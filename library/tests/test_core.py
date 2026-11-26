@@ -2,8 +2,8 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from .models import ArchiveGroup, AuditLog, Journal, Material, MaterialCategory, MaterialCollection, PublicationMetadata, UploadBatch, StoredFile, UserAccountState
-from .permissions import accessible_materials, accessible_collections
+from ..models import ArchiveGroup, AuditLog, Journal, Material, MaterialCategory, MaterialCollection, PublicationMetadata, UploadBatch, StoredFile, UserAccountState
+from ..permissions import accessible_materials, accessible_collections
 
 
 class MaterialAccessTests(TestCase):

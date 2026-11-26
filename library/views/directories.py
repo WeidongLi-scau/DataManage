@@ -14,13 +14,24 @@ from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 
-from .models import ArchiveGroup, Folder, Material
-from .permissions import accessible_groups, accessible_materials, can_manage_material, manageable_groups
-from .search import enqueue_index_versions
-from .services.folders import ancestors, can_create, can_manage_folder, clean_name, create_folder, descendants, folder_path, visible_folders
-from .services.validation import parse_ascii_int as _parse_ascii_int
-from .workflow_views import audit
-from .services.folders import folder_choices as choices
+import library.views as views_pkg
+
+from ..models import ArchiveGroup, Folder, Material
+from ..permissions import accessible_groups, accessible_materials, can_manage_material, manageable_groups
+from ..services.folders import (
+    ancestors,
+    can_create,
+    can_manage_folder,
+    clean_name,
+    create_folder,
+    descendants,
+    folder_choices as choices,
+    folder_path,
+    visible_folders,
+)
+from ..services.search import enqueue_index_versions
+from ..services.validation import parse_ascii_int as _parse_ascii_int
+from ._helpers import audit, selected_materials
 
 
 @login_required
@@ -30,7 +41,15 @@ def browse(request, group_id, folder_id=None):
     all_folders = choices(request.user, group)
     breadcrumbs = ancestors(folder)
     active_ids = {item.pk for item in breadcrumbs}
-    nodes = {item.pk: {"folder": item, "children": [], "expanded": not folder or item.pk in active_ids, "in_path": item.pk in active_ids} for item in all_folders}
+    nodes = {
+        item.pk: {
+            "folder": item,
+            "children": [],
+            "expanded": not folder or item.pk in active_ids,
+            "in_path": item.pk in active_ids,
+        }
+        for item in all_folders
+    }
     tree_nodes = []
     for item in all_folders:
         if item.parent_id in nodes:
@@ -44,13 +63,16 @@ def browse(request, group_id, folder_id=None):
     folder_ids = descendants(folder) if folder else {item.pk for item in all_folders}
     materials = accessible_materials(request.user).select_related("folder__group", "category")
     if query:
-        from .search import search_materials
-        results = search_materials(request.user, query)
+        results = views_pkg.search_materials(request.user, query)
         ids = [item.pk for item in results] if isinstance(results, list) else results.values("pk")
         materials = materials.filter(pk__in=ids)
         found_folders = visible_folders(request.user).filter(Q(name__icontains=query) | Q(description__icontains=query))
         if scope == "current":
-            materials = materials.filter(folder=folder) if folder else materials.filter(folder__group=group, folder__parent__isnull=True)
+            materials = (
+                materials.filter(folder=folder)
+                if folder
+                else materials.filter(folder__group=group, folder__parent__isnull=True)
+            )
             found_folders = found_folders.filter(group=group, parent=folder)
         elif scope == "subtree":
             materials = materials.filter(folder_id__in=folder_ids)
@@ -62,19 +84,37 @@ def browse(request, group_id, folder_id=None):
     allowed_group_ids = set(accessible_groups(request.user).values_list("pk", flat=True))
     folder_path_map = {item.pk: f"{item.group.name} / {item.display_path}" for item in all_folders}
     for item in page:
-        item.can_open_folder = bool(item.folder and item.folder.group_id in allowed_group_ids and item.folder.deleted_at is None)
+        item.can_open_folder = bool(
+            item.folder and item.folder.group_id in allowed_group_ids and item.folder.deleted_at is None
+        )
         if item.can_open_folder:
             item.visible_path = folder_path_map.get(item.folder_id) or folder_path(item.folder)
         else:
             item.visible_path = "原归档项目不可访问，可按现有资料授权查看"
         item.can_manage = can_manage_material(request.user, item)
-    cross = accessible_materials(request.user).filter(groups=group).exclude(folder__group=group) if not folder and not query else Material.objects.none()
-    return render(request, "library/directory.html", {
-        "group": group, "folder": folder, "breadcrumbs": breadcrumbs, "tree_nodes": tree_nodes,
-        "folders": found_folders.order_by("name"), "page_obj": page, "query": query, "scope": scope,
-        "filter_query": urlencode({"q": query, "scope": scope}), "can_create": can_create(request.user, group),
-        "can_manage_folder": folder and can_manage_folder(request.user, folder), "cross_materials": cross,
-    })
+    cross = (
+        accessible_materials(request.user).filter(groups=group).exclude(folder__group=group)
+        if not folder and not query
+        else Material.objects.none()
+    )
+    return render(
+        request,
+        "library/directory.html",
+        {
+            "group": group,
+            "folder": folder,
+            "breadcrumbs": breadcrumbs,
+            "tree_nodes": tree_nodes,
+            "folders": found_folders.order_by("name"),
+            "page_obj": page,
+            "query": query,
+            "scope": scope,
+            "filter_query": urlencode({"q": query, "scope": scope}),
+            "can_create": can_create(request.user, group),
+            "can_manage_folder": folder and can_manage_folder(request.user, folder),
+            "cross_materials": cross,
+        },
+    )
 
 
 def subtree_records(folder):
@@ -95,7 +135,11 @@ def folder_action(request, group_id, folder_id=None, action="create"):
     if action in {"move", "delete"} and any(not can_manage_material(request.user, item) for item in records):
         messages.error(request, "此目录包含你无权管理的资料，请联系项目负责人或管理员处理。")
         return redirect("folder_browse", group_id=group.pk, folder_id=folder.pk)
-    targets = choices(request.user) if action == "move" and (request.user.is_staff or request.user.is_superuser) else choices(request.user, group)
+    targets = (
+        choices(request.user)
+        if action == "move" and (request.user.is_staff or request.user.is_superuser)
+        else choices(request.user, group)
+    )
     targets = [item for item in targets if item.pk not in affected_ids]
     error = None
     if request.method == "POST":
@@ -112,8 +156,12 @@ def folder_action(request, group_id, folder_id=None, action="create"):
                 list(ArchiveGroup.objects.select_for_update().filter(pk__in=group_ids_to_lock).order_by("pk"))
                 if action == "create":
                     if folder:
-                        folder = get_object_or_404(Folder.objects.select_for_update(), pk=folder.pk, group=group, deleted_at__isnull=True)
-                    new_folder = create_folder(group, folder, request.POST.get("name", ""), request.user, request.POST.get("description", "")[:500])
+                        folder = get_object_or_404(
+                            Folder.objects.select_for_update(), pk=folder.pk, group=group, deleted_at__isnull=True
+                        )
+                    new_folder = create_folder(
+                        group, folder, request.POST.get("name", ""), request.user, request.POST.get("description", "")[:500]
+                    )
                     audit(request.user, "folder.create", new_folder)
                     return redirect("folder_browse", group_id=group.pk, folder_id=new_folder.pk)
 
@@ -124,14 +172,21 @@ def folder_action(request, group_id, folder_id=None, action="create"):
                     for item in Folder.objects.select_for_update().filter(pk__in=lock_folder_ids).order_by("pk")
                 }
                 folder = locked_folders.get(folder.pk)
-                if not folder or folder.deleted_at is not None or folder.group_id != group.pk or not can_manage_folder(request.user, folder):
+                if (
+                    not folder
+                    or folder.deleted_at is not None
+                    or folder.group_id != group.pk
+                    or not can_manage_folder(request.user, folder)
+                ):
                     raise Http404
                 locked_records = list(
                     Material.objects.select_for_update()
                     .filter(folder_id__in=affected_ids, deleted_at__isnull=True)
                     .order_by("pk")
                 )
-                if action in {"move", "delete"} and any(not can_manage_material(request.user, item) for item in locked_records):
+                if action in {"move", "delete"} and any(
+                    not can_manage_material(request.user, item) for item in locked_records
+                ):
                     messages.error(request, "此目录包含你无权管理的资料，请联系项目负责人或管理员处理。")
                     return redirect("folder_browse", group_id=group.pk, folder_id=folder.pk)
 
@@ -154,12 +209,23 @@ def folder_action(request, group_id, folder_id=None, action="create"):
                             raise ValidationError("不能移动到自身或自己的子文件夹。")
                     target_group = parent.group if parent else group
                     cross = target_group.pk != group.pk
-                    if cross and (not (request.user.is_staff or request.user.is_superuser) or request.POST.get("authorization_confirmed") != "yes"):
+                    if cross and (
+                        not (request.user.is_staff or request.user.is_superuser)
+                        or request.POST.get("authorization_confirmed") != "yes"
+                    ):
                         raise ValidationError("跨项目移动需要管理员明确确认授权变化。")
-                    if Folder.objects.filter(group=target_group, parent=parent, normalized_name=name.casefold(), deleted_at__isnull=True).exclude(pk=folder.pk).exists():
+                    if (
+                        Folder.objects.filter(
+                            group=target_group, parent=parent, normalized_name=name.casefold(), deleted_at__isnull=True
+                        )
+                        .exclude(pk=folder.pk)
+                        .exists()
+                    ):
                         raise ValidationError("目标位置已有同名文件夹，请更换名称。")
                     if cross:
-                        if Folder.objects.filter(pk__in=descendants(folder, include_deleted=True), deleted_at__isnull=False).exists():
+                        if Folder.objects.filter(
+                            pk__in=descendants(folder, include_deleted=True), deleted_at__isnull=False
+                        ).exists():
                             raise ValidationError("请先恢复目录内已删除的子文件夹，再执行跨项目移动。")
                         Folder.objects.filter(pk__in=affected_ids).update(group=target_group)
                         version_ids = []
@@ -194,12 +260,23 @@ def folder_action(request, group_id, folder_id=None, action="create"):
             return redirect("folder_browse", group_id=folder.group_id, folder_id=folder.pk)
         except (ValidationError, IntegrityError) as exc:
             error = "；".join(exc.messages) if isinstance(exc, ValidationError) else "同级已有同名文件夹，请更换名称。"
-    return render(request, "library/folder_action.html", {"group": group, "folder": folder, "action": action, "targets": targets, "error": error, "affected_count": records.count(), "folder_count": len(affected_ids)})
+    return render(
+        request,
+        "library/folder_action.html",
+        {
+            "group": group,
+            "folder": folder,
+            "action": action,
+            "targets": targets,
+            "error": error,
+            "affected_count": records.count(),
+            "folder_count": len(affected_ids),
+        },
+    )
 
 
 @login_required
 def move_materials(request):
-    from .workflow_views import selected_materials
     items = selected_materials(request) if request.method == "POST" else None
     if not items or any(not can_manage_material(request.user, item) for item in items):
         raise Http404
@@ -222,8 +299,7 @@ def move_materials(request):
                 list(ArchiveGroup.objects.select_for_update().filter(pk__in=group_ids_to_lock).order_by("pk"))
                 folder_ids_to_lock = sorted({target_preview.pk} | {item.folder_id for item in items if item.folder_id})
                 locked_folders = {
-                    f.pk: f
-                    for f in Folder.objects.select_for_update().filter(pk__in=folder_ids_to_lock).order_by("pk")
+                    f.pk: f for f in Folder.objects.select_for_update().filter(pk__in=folder_ids_to_lock).order_by("pk")
                 }
                 target = locked_folders.get(target_preview.pk)
                 if not target or target.deleted_at is not None or not accessible_groups(request.user).filter(pk=target.group_id).exists():
@@ -272,13 +348,16 @@ def move_materials(request):
 def folder_download(request, folder_id, selected_roots=None):
     folder = get_object_or_404(visible_folders(request.user), pk=folder_id)
     folder_ids = set().union(*(descendants(root) for root in (selected_roots or [folder])))
-    items = list(accessible_materials(request.user).filter(folder_id__in=folder_ids).select_related("folder", "current_version"))
-    if len(items) > 2000 or sum(item.current_version.file_size for item in items if item.current_version_id) > 1024 ** 3:
+    items = list(
+        accessible_materials(request.user).filter(folder_id__in=folder_ids).select_related("folder", "current_version")
+    )
+    if len(items) > 2000 or sum(item.current_version.file_size for item in items if item.current_version_id) > 1024**3:
         messages.error(request, "目录打包超过 2000 份或 1 GB，请选择子目录分批下载。")
         return redirect("folder_browse", group_id=folder.group_id, folder_id=folder.pk)
     output = tempfile.TemporaryFile()
     try:
         folders = {item.pk: item for item in Folder.objects.filter(pk__in=folder_ids)}
+
         def relative(item):
             names = []
             root_id = item.pk
@@ -290,6 +369,7 @@ def folder_download(request, folder_id, selected_roots=None):
             if selected_roots and len(selected_roots) > 1:
                 path = f"目录{root_id}/" + path
             return path
+
         with zipfile.ZipFile(output, "w", zipfile.ZIP_STORED, allowZip64=True) as archive:
             for node in folders.values():
                 archive.writestr(relative(node) + "/", b"")
@@ -305,7 +385,9 @@ def folder_download(request, folder_id, selected_roots=None):
                 while archive_name.casefold() in used:
                     archive_name = relative(folders[item.folder_id]) + f"/{uuid.uuid4().hex[:8]}-" + name
                 used.add(archive_name.casefold())
-                with version.original_file.open("rb") as source, archive.open(archive_name, "w", force_zip64=True) as destination:
+                with version.original_file.open("rb") as source, archive.open(
+                    archive_name, "w", force_zip64=True
+                ) as destination:
                     while chunk := source.read(1024 * 1024):
                         destination.write(chunk)
         output.seek(0)
@@ -339,11 +421,12 @@ def folder_restore(request, folder_id):
                 token = folder.deletion_batch
                 if not token:
                     raise ValidationError("目录缺少恢复批次，请联系管理员检查。")
-                batch_folder_ids = set(Folder.objects.filter(deletion_batch=token, deleted_at__isnull=False).values_list("pk", flat=True))
+                batch_folder_ids = set(
+                    Folder.objects.filter(deletion_batch=token, deleted_at__isnull=False).values_list("pk", flat=True)
+                )
                 lock_folder_ids = sorted(batch_folder_ids | {folder.pk} | ({parent_pk} if parent_pk is not None else set()))
                 locked_folders = {
-                    f.pk: f
-                    for f in Folder.objects.select_for_update().filter(pk__in=lock_folder_ids).order_by("pk")
+                    f.pk: f for f in Folder.objects.select_for_update().filter(pk__in=lock_folder_ids).order_by("pk")
                 }
                 folder = locked_folders.get(folder.pk)
                 if not folder or folder.deleted_at is None:
@@ -351,15 +434,20 @@ def folder_restore(request, folder_id):
                 parent = None
                 if parent_pk is not None:
                     parent = locked_folders.get(parent_pk)
-                    if not parent or parent.deleted_at is not None or parent.group_id != folder.group_id or not accessible_groups(request.user).filter(pk=parent.group_id).exists():
+                    if (
+                        not parent
+                        or parent.deleted_at is not None
+                        or parent.group_id != folder.group_id
+                        or not accessible_groups(request.user).filter(pk=parent.group_id).exists()
+                    ):
                         raise Http404
                 name = clean_name(request.POST.get("name", folder.name))
-                if Folder.objects.filter(group_id=folder.group_id, parent=parent, normalized_name=name.casefold(), deleted_at__isnull=True).exists():
+                if Folder.objects.filter(
+                    group_id=folder.group_id, parent=parent, normalized_name=name.casefold(), deleted_at__isnull=True
+                ).exists():
                     raise ValidationError("恢复位置已有同名目录，请修改名称或选择其他位置。")
                 locked_materials = list(
-                    Material.objects.select_for_update()
-                    .filter(folder_deletion_batch=token)
-                    .order_by("pk")
+                    Material.objects.select_for_update().filter(folder_deletion_batch=token).order_by("pk")
                 )
                 folder.name, folder.parent = name, parent
                 folder.save()
@@ -377,7 +465,11 @@ def folder_restore(request, folder_id):
             return redirect("folder_browse", group_id=folder.group_id, folder_id=folder.pk)
         except (ValidationError, IntegrityError) as exc:
             error = "；".join(exc.messages) if isinstance(exc, ValidationError) else "恢复位置发生名称冲突。"
-    return render(request, "library/folder_restore.html", {"folder": folder, "targets": choices(request.user, folder.group), "error": error})
+    return render(
+        request,
+        "library/folder_restore.html",
+        {"folder": folder, "targets": choices(request.user, folder.group), "error": error},
+    )
 
 
 @login_required
@@ -437,7 +529,9 @@ def batch_folders(request):
         excluded |= found
 
     if not is_admin and excluded:
-        if Material.objects.filter(folder_id__in=excluded, deleted_at__isnull=True).exclude(uploaded_by=request.user).exists():
+        if Material.objects.filter(folder_id__in=excluded, deleted_at__isnull=True).exclude(
+            uploaded_by=request.user
+        ).exists():
             raise Http404
 
     targets = []
@@ -461,7 +555,9 @@ def batch_folders(request):
         try:
             with transaction.atomic():
                 expected_root_groups = {item.pk: item.group_id for item in roots}
-                group_ids_to_lock = sorted(set(expected_root_groups.values()) | ({target_preview.group_id} if target_preview else set()))
+                group_ids_to_lock = sorted(
+                    set(expected_root_groups.values()) | ({target_preview.group_id} if target_preview else set())
+                )
                 list(ArchiveGroup.objects.select_for_update().filter(pk__in=group_ids_to_lock).order_by("pk"))
 
                 fresh_roots = {
@@ -478,8 +574,7 @@ def batch_folders(request):
 
                 lock_folder_ids = sorted(excluded | ({target_pk} if target_pk is not None else set()))
                 locked_folders = {
-                    f.pk: f
-                    for f in Folder.objects.select_for_update().filter(pk__in=lock_folder_ids).order_by("pk")
+                    f.pk: f for f in Folder.objects.select_for_update().filter(pk__in=lock_folder_ids).order_by("pk")
                 }
                 locked_roots = [locked_folders.get(item.pk) for item in roots]
                 if any(
@@ -556,7 +651,9 @@ def batch_folders(request):
                                     continue
                                 deleted_record_ids.add(record.pk)
                                 record.deleted_at, record.deleted_by, record.folder_deletion_batch = now, request.user, token
-                                record.save(update_fields=["deleted_at", "deleted_by", "folder_deletion_batch", "updated_at"])
+                                record.save(
+                                    update_fields=["deleted_at", "deleted_by", "folder_deletion_batch", "updated_at"]
+                                )
                                 if record.current_version_id:
                                     version_ids.append(record.current_version_id)
                         audit(request.user, "folder.batch.delete", item)
@@ -568,4 +665,8 @@ def batch_folders(request):
             return redirect("folder_root", group_id=roots[0].group_id)
         except (ValidationError, IntegrityError) as exc:
             error = "；".join(exc.messages) if isinstance(exc, ValidationError) else "文件夹名称冲突，请检查目标位置。"
-    return render(request, "library/batch_folders.html", {"folders": roots, "targets": targets, "operation": operation, "error": error})
+    return render(
+        request,
+        "library/batch_folders.html",
+        {"folders": roots, "targets": targets, "operation": operation, "error": error},
+    )

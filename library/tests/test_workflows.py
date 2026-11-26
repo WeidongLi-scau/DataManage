@@ -11,8 +11,8 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
-from .models import ArchiveGroup, AuditLog, Material, MaterialCategory, MaterialCollection, MaterialVersion, PublicationMetadata, UploadBatch, UserAccountState
-from .services.uploads import create_version
+from ..models import ArchiveGroup, AuditLog, Material, MaterialCategory, MaterialCollection, MaterialVersion, PublicationMetadata, UploadBatch, UserAccountState
+from ..services.uploads import create_version
 
 
 class WorkflowTests(TestCase):
@@ -75,7 +75,7 @@ class WorkflowTests(TestCase):
 
     @override_settings(MEILI_ENABLED=True)
     def test_historical_processing_cannot_overwrite_current_search_document(self):
-        from .search import index_version
+        from ..search import index_version
         item = self.material()
         old = item.current_version
         new = create_version(material=item, uploaded_file=SimpleUploadedFile("current.txt", b"current version text"), user=self.alice, version_number=2)

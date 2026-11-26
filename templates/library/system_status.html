@@ -1,1 +1,81 @@
-{% extends 'library/base.html' %}{% load library_extras %}{% block title %}系统状态 · 组内资料库{% endblock %}{% block content %}<div class="page-heading"><div><h1>系统状态</h1><p>查看容量、文件处理队列和检索服务。</p></div><div class="heading-actions"><a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a><a class="button secondary" href="{% url 'home' %}">返回资料库</a></div></div>{% if low_disk %}<div class="alert warning">可用磁盘空间低于 2 GB，请尽快处理。当前系统未配置备份，磁盘故障可能导致数据丢失。</div>{% endif %}<section class="status-grid"><article class="status-card"><small>磁盘可用空间</small><strong>{{ disk_free|filesizeformat }}</strong><span>总容量 {{ disk_total|filesizeformat }} · 已用 {{ disk_percent }}%</span><div class="meter"><i style="width:{{ disk_percent }}%"></i></div></article><article class="status-card"><small>唯一文件对象占用</small><strong>{{ stored_bytes|filesizeformat }}</strong><span>{{ material_count }} 份资料 · {{ version_count }} 个版本</span></article><article class="status-card"><small>文件处理队列</small><strong>{{ pending_count }}</strong><span>待处理或处理中 · {{ failed_count }} 个解析失败 · {% if queue_mode == 'sync' %}同步处理模式{% elif redis_available %}Redis 连接正常 · {{ rq_worker_count }} 个在线 Worker{% else %}Redis 不可用{% endif %}</span>{% if failed_count %}<a class="table-action" href="#failed-versions">查看失败记录</a>{% endif %}</article><article class="status-card"><small>检索服务</small><strong class="status-word {% if not search_enabled %}neutral{% elif search_available %}ok{% else %}bad{% endif %}">{% if not search_enabled %}已关闭（数据库回退模式）{% elif search_available %}运行正常{% else %}连接异常（数据库回退模式）{% endif %}</strong><span>{% if not search_enabled %}当前已停用独立全文搜索引擎（MEILI_ENABLED=0），系统稳定使用数据库检索{% elif search_available %}全文索引检索已连接{% else %}检索服务不可达，已自动回退数据库查询{% endif %}</span></article><article class="status-card"><small>账户与分组</small><strong>{{ user_count }} / {{ group_count }}</strong><span>启用账户 / 启用分组</span></article></section>{% if failed_count %}{% recent_failed_versions 10 as failed_versions %}{% if failed_versions %}<section id="failed-versions" class="status-note"><h2>最近解析失败记录</h2><ul class="workflow-material-list">{% for version in failed_versions %}<li><div><a href="{% url 'material_detail' version.material_id %}">{{ version.material.title }}（v{{ version.version_number }}）</a><small>{{ version.original_name }} · <time datetime="{{ version.created_at|date:'c' }}">{{ version.created_at|date:'Y-m-d H:i' }}</time>{% if version.error_message %} · {{ version.error_message }}{% endif %}</small></div><a class="table-action" href="{% url 'material_detail' version.material_id %}">查看详情<span class="visually-hidden"> {{ version.material.title }}</span></a></li>{% endfor %}</ul></section>{% endif %}{% endif %}<section class="status-note"><h2>维护提示</h2><ul><li>用户、项目组、资料集合、分类和期刊目录可在“系统管理”中维护。</li><li>搜索索引可从数据库中的资料元数据与正文抽取结果重建。</li><li>重复文件使用共享文件对象；请勿直接删除文件存储目录中的内容。</li></ul>{% if queue_mode == 'sync' %}<code>当前为同步处理模式；运行日志输出至启动 Django 的终端或进程输出。</code>{% else %}<code>当前为异步队列模式；请通过容器或服务日志（Web / Worker）查看运行与任务日志。</code>{% endif %}</section>{% endblock %}
+{% extends 'library/base.html' %}
+{% load library_extras %}
+{% block title %}系统状态 · 组内资料库{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <h1>系统状态</h1>
+    <p>查看容量、文件处理队列和检索服务。</p>
+  </div>
+  <div class="heading-actions">
+    <a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a>
+    <a class="button secondary" href="{% url 'home' %}">返回资料库</a>
+  </div>
+</div>
+{% if low_disk %}
+  <div class="alert warning">可用磁盘空间低于 2 GB，请尽快处理。当前系统未配置备份，磁盘故障可能导致数据丢失。</div>
+{% endif %}
+<section class="status-grid">
+  <article class="status-card">
+    <small>磁盘可用空间</small>
+    <strong>{{ disk_free|filesizeformat }}</strong>
+    <span>总容量 {{ disk_total|filesizeformat }} · 已用 {{ disk_percent }}%</span>
+    <div class="meter"><i style="width:{{ disk_percent }}%"></i></div>
+  </article>
+  <article class="status-card">
+    <small>唯一文件对象占用</small>
+    <strong>{{ stored_bytes|filesizeformat }}</strong>
+    <span>{{ material_count }} 份资料 · {{ version_count }} 个版本</span>
+  </article>
+  <article class="status-card">
+    <small>文件处理队列</small>
+    <strong>{{ pending_count }}</strong>
+    <span>待处理或处理中 · {{ failed_count }} 个解析失败 · {% if queue_mode == 'sync' %}同步处理模式{% elif redis_available %}Redis 连接正常 · {{ rq_worker_count }} 个在线 Worker{% else %}Redis 不可用{% endif %}</span>
+    {% if failed_count %}
+      <a class="table-action" href="#failed-versions">查看失败记录</a>
+    {% endif %}
+  </article>
+  <article class="status-card">
+    <small>检索服务</small>
+    <strong class="status-word {% if not search_enabled %}neutral{% elif search_available %}ok{% else %}bad{% endif %}">{% if not search_enabled %}已关闭（数据库回退模式）{% elif search_available %}运行正常{% else %}连接异常（数据库回退模式）{% endif %}</strong>
+    <span>{% if not search_enabled %}当前已停用独立全文搜索引擎（MEILI_ENABLED=0），系统稳定使用数据库检索{% elif search_available %}全文索引检索已连接{% else %}检索服务不可达，已自动回退数据库查询{% endif %}</span>
+  </article>
+  <article class="status-card">
+    <small>账户与分组</small>
+    <strong>{{ user_count }} / {{ group_count }}</strong>
+    <span>启用账户 / 启用分组</span>
+  </article>
+</section>
+{% if failed_count %}
+  {% recent_failed_versions 10 as failed_versions %}
+  {% if failed_versions %}
+    <section id="failed-versions" class="status-note">
+      <h2>最近解析失败记录</h2>
+      <ul class="workflow-material-list">
+        {% for version in failed_versions %}
+          <li>
+            <div>
+              <a href="{% url 'material_detail' version.material_id %}">{{ version.material.title }}（v{{ version.version_number }}）</a>
+              <small>{{ version.original_name }} · <time datetime="{{ version.created_at|date:'c' }}">{{ version.created_at|date:'Y-m-d H:i' }}</time>{% if version.error_message %} · {{ version.error_message }}{% endif %}</small>
+            </div>
+            <a class="table-action" href="{% url 'material_detail' version.material_id %}">查看详情<span class="visually-hidden"> {{ version.material.title }}</span></a>
+          </li>
+        {% endfor %}
+      </ul>
+    </section>
+  {% endif %}
+{% endif %}
+<section class="status-note">
+  <h2>维护提示</h2>
+  <ul>
+    <li>用户、项目组、资料集合、分类和期刊目录可在“系统管理”中维护。</li>
+    <li>搜索索引可从数据库中的资料元数据与正文抽取结果重建。</li>
+    <li>重复文件使用共享文件对象；请勿直接删除文件存储目录中的内容。</li>
+  </ul>
+  {% if queue_mode == 'sync' %}
+    <code>当前为同步处理模式；运行日志输出至启动 Django 的终端或进程输出。</code>
+  {% else %}
+    <code>当前为异步队列模式；请通过容器或服务日志（Web / Worker）查看运行与任务日志。</code>
+  {% endif %}
+</section>
+{% endblock %}

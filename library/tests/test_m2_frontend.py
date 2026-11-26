@@ -376,8 +376,36 @@ class M2FrontendRegressionTests(TestCase):
         self.assertIn(root_mat.title, sys_html)
         self.assertNotIn(deleted_mat.title, sys_html)
 
+    def test_system_status_excludes_soft_deleted_failed_materials_from_failed_count(self):
+        deleted_folder = Folder.objects.create(
+            group=self.group,
+            name="已删除失败目录",
+            deleted_at=timezone.now(),
+        )
+        soft_deleted_mat, _ = self._create_material(
+            title="已软删失败资料",
+            folder=self.folder,
+            status=MaterialVersion.Status.FAILED,
+        )
+        soft_deleted_mat.deleted_at = timezone.now()
+        soft_deleted_mat.save(update_fields=["deleted_at"])
+        self._create_material(
+            title="已删目录内失败资料",
+            folder=deleted_folder,
+            status=MaterialVersion.Status.FAILED,
+        )
+
+        self.client.force_login(self.staff)
+        resp = self.client.get(reverse("system_status"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.context["failed_count"], 0)
+        html = resp.content.decode()
+        self.assertIn("0 个解析失败", html)
+        self.assertNotIn('href="#failed-versions"', html)
+        self.assertNotIn('id="failed-versions"', html)
+
     def test_app_css_hidden_cascade_button_contrast_and_overflow_rules(self):
-        css = Path(__file__).resolve().parent.joinpath("static/library/app.css").read_text(encoding="utf-8")
+        css = Path(__file__).resolve().parent.parent.joinpath("static/library/app.css").read_text(encoding="utf-8")
         self.assertIn("[hidden] { display: none !important; }", css)
         self.assertIn(".button.secondary { border-color: var(--border-control);", css)
         self.assertIn(".button.ghost { border-color: var(--border-control);", css)
