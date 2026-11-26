@@ -54,9 +54,10 @@ services:
       REDIS_URL: redis://redis:6379/0
       MEILI_URL: http://meilisearch:7700
       DATA_ROOT: /app/data
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
     command: >
       sh -c "python manage.py migrate --noinput &&
-      python manage.py configure_search &&
+      (python manage.py configure_search || echo 'WARNING: configure_search failed; continuing with DB search fallback' >&2) &&
       python manage.py collectstatic --noinput &&
       exec gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 3 --timeout 180"
     volumes:
@@ -74,6 +75,7 @@ services:
       interval: 15s
       timeout: 5s
       retries: 10
+      start_period: 30s
     networks: [backend]
 
   worker:
@@ -96,6 +98,12 @@ services:
         condition: service_healthy
       meilisearch:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, pathlib, redis; redis.from_url(os.environ['REDIS_URL'], socket_connect_timeout=2).ping(); assert any('rqworker' in p.read_text(errors='ignore') for p in pathlib.Path('/proc').glob('[0-9]*/cmdline'))"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
     networks: [backend]
 
   nginx:
@@ -109,6 +117,11 @@ services:
     depends_on:
       web:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/nginx-health"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
     networks: [backend, edge]
 
 networks:

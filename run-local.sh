@@ -10,6 +10,8 @@ fi
 set -a
 source .env.local
 set +a
+: "${DJANGO_DEBUG:=1}"
+export DJANGO_DEBUG
 
 mkdir -p "${DATA_ROOT}/files"
 .venv/bin/python manage.py migrate
