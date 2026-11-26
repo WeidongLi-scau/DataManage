@@ -1,0 +1,27 @@
+name: Feature Request
+description: Propose an improvement or new capability for DataManage (TeamInfo)
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: Describe the user or operational workflow that is currently missing or difficult.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Design
+      description: Outline the desired UX, API/URL routes, or configuration behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: boundaries
+    attributes:
+      label: Authorization, Data Boundary & Accessibility Considerations
+      description: |
+        Please consider:
+        - Does this affect ArchiveGroup access boundaries, Folder permissions, StoredFile deduplication, or AuditLog?
+        - How should non-JS, mobile, dark-mode, screen-reader, and IME users interact with it?

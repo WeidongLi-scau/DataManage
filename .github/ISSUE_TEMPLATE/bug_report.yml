@@ -1,0 +1,58 @@
+name: Bug Report
+description: Report a reproducible defect or unexpected behavior in DataManage (TeamInfo)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue.
+        **Privacy reminder:** Never paste `.env` / `.env.local` secrets, private keys, or confidential research files.
+  - type: dropdown
+    id: deployment_mode
+    attributes:
+      label: Deployment Mode
+      options:
+        - Docker Compose (PostgreSQL + Meilisearch + Redis + Nginx)
+        - Local SQLite (run-local.sh)
+        - Test / CI Environment
+    validations:
+      required: true
+  - type: input
+    id: version_or_commit
+    attributes:
+      label: Commit / Branch
+      placeholder: e.g. main or feat/audit-ux-reliability-oss (<short-sha>)
+  - type: input
+    id: browser_viewport
+    attributes:
+      label: Browser & Viewport (if UI / Accessibility issue)
+      placeholder: e.g. Chrome 131 / 1440x900 Light or 390x844 Dark
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Clear numbered steps to reproduce the issue.
+      placeholder: |
+        1. Log in as ...
+        2. Navigate to ...
+        3. Submit ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual Behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Traceback (Sanitized)
+      render: text
