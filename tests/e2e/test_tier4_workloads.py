@@ -33,16 +33,12 @@ ensure_e2e_django()
 
 def _extract_home_titles(html_text: str) -> list[str]:
     return [
-        html.unescape(t)
-        for t in re.findall(r'<a class="material-title" href="/materials/\d+/">([^<]+)</a>', html_text)
+        html.unescape(t) for t in re.findall(r'<a class="material-title" href="/materials/\d+/">([^<]+)</a>', html_text)
     ]
 
 
 def _extract_pub_titles(html_text: str) -> list[str]:
-    return [
-        html.unescape(t)
-        for t in re.findall(r'<li><div><a href="/materials/\d+/">([^<]+)</a>', html_text)
-    ]
+    return [html.unescape(t) for t in re.findall(r'<li><div><a href="/materials/\d+/">([^<]+)</a>', html_text)]
 
 
 class Tier4WorkloadsTests(unittest.TestCase):
@@ -55,6 +51,7 @@ class Tier4WorkloadsTests(unittest.TestCase):
 
     def test_t4_s1_new_researcher_onboarding_to_first_publication_archive(self) -> None:
         from django.contrib.auth import get_user_model
+
         from library.models import ArchiveGroup, AuditLog, Journal, MaterialCategory, UserAccountState
 
         user_model = get_user_model()
@@ -139,9 +136,7 @@ class Tier4WorkloadsTests(unittest.TestCase):
 
             new_pw = "T4-S1-Researcher!2026"
             self.assertEqual(
-                researcher_client.change_initial_password(
-                    initial_pw, new_pw, allow_redirects=False
-                ).status_code,
+                researcher_client.change_initial_password(initial_pw, new_pw, allow_redirects=False).status_code,
                 302,
             )
             self.assertFalse(UserAccountState.objects.get(user=researcher).must_change_password)
@@ -230,17 +225,13 @@ class Tier4WorkloadsTests(unittest.TestCase):
             self.assertEqual(_extract_pub_titles(pubs_html), ["Edge Intelligence for Scientific Archives"])
             self.assertIn("张研究员", pubs_html)
 
-            csv_resp = researcher_client.get(
-                "/publications/", params={"format": "csv"}, allow_redirects=False
-            )
+            csv_resp = researcher_client.get("/publications/", params={"format": "csv"}, allow_redirects=False)
             self.assertEqual(csv_resp.status_code, 200)
             rows = list(csv.reader(io.StringIO(csv_resp.content.decode("utf-8-sig"))))
             self.assertEqual(len(rows), 2)
             self.assertIn("10.1109/t4s1.iot.2025", rows[1])
 
-            xlsx_resp = researcher_client.get(
-                "/publications/", params={"format": "xlsx"}, allow_redirects=False
-            )
+            xlsx_resp = researcher_client.get("/publications/", params={"format": "xlsx"}, allow_redirects=False)
             self.assertEqual(xlsx_resp.status_code, 200)
             with zipfile.ZipFile(io.BytesIO(xlsx_resp.content)) as zf:
                 xml_root = ET.fromstring(zf.read("xl/worksheets/sheet1.xml").decode("utf-8"))
@@ -249,9 +240,7 @@ class Tier4WorkloadsTests(unittest.TestCase):
                 [el.text for el in xml_root.iter() if el.text],
             )
 
-            bib_resp = researcher_client.get(
-                "/publications/", params={"format": "bib"}, allow_redirects=False
-            )
+            bib_resp = researcher_client.get("/publications/", params={"format": "bib"}, allow_redirects=False)
             self.assertEqual(bib_resp.status_code, 200)
             parsed_bib = bibtexparser.parse_string(bib_resp.text)
             self.assertEqual(len(parsed_bib.entries), 1)
@@ -374,8 +363,7 @@ class Tier4WorkloadsTests(unittest.TestCase):
                 b2_files = [
                     n
                     for n in names
-                    if n.startswith("T4_S2_Workspace/RawData/batch1_final/batch2/")
-                    and not n.endswith("/")
+                    if n.startswith("T4_S2_Workspace/RawData/batch1_final/batch2/") and not n.endswith("/")
                 ]
                 self.assertEqual(len(b2_files), 2)
                 self.assertEqual(len({n.casefold() for n in b2_files}), 2)
@@ -441,9 +429,7 @@ class Tier4WorkloadsTests(unittest.TestCase):
         with LiveE2EServer(isolated=True) as srv:
             uploader = SeedFactory.create_user("t4_s3_uploader", must_change_password=False)
             staff = SeedFactory.create_user("t4_s3_staff", is_staff=True, must_change_password=False)
-            group = SeedFactory.create_group(
-                "T4_S3 Group", members=[uploader, staff], managers=[uploader]
-            )
+            group = SeedFactory.create_group("T4_S3 Group", members=[uploader, staff], managers=[uploader])
             cat = SeedFactory.create_category("T4_S3 Active Cat", is_active=True)
             journal = SeedFactory.create_journal("T4_S3 Journal", abbreviation="T4S3J", is_active=True)
 
@@ -564,9 +550,7 @@ class Tier4WorkloadsTests(unittest.TestCase):
                 _extract_home_titles(up_client.get("/", params={"q": "T4S3_Docx_AlphaToken"}).text),
                 [],
             )
-            hist_prev = up_client.get(
-                f"/materials/{mat.pk}/versions/{v1.pk}/preview/content/", allow_redirects=False
-            )
+            hist_prev = up_client.get(f"/materials/{mat.pk}/versions/{v1.pk}/preview/content/", allow_redirects=False)
             self.assertEqual(hist_prev.status_code, 200)
             self.assertEqual(hist_prev.headers.get("Content-Type"), "application/pdf")
             self.assertEqual(hist_prev.headers.get("X-Frame-Options"), "SAMEORIGIN")
@@ -645,17 +629,11 @@ class Tier4WorkloadsTests(unittest.TestCase):
             mgr_b = SeedFactory.create_user("t4_s4_mgr_b", must_change_password=False)
             member_b = SeedFactory.create_user("t4_s4_member_b", must_change_password=False)
 
-            group_a = SeedFactory.create_group(
-                "T4_S4 Team A", members=[mgr_a, member_a], managers=[mgr_a]
-            )
-            group_b = SeedFactory.create_group(
-                "T4_S4 Team B", members=[mgr_b, member_b], managers=[mgr_b]
-            )
+            group_a = SeedFactory.create_group("T4_S4 Team A", members=[mgr_a, member_a], managers=[mgr_a])
+            group_b = SeedFactory.create_group("T4_S4 Team B", members=[mgr_b, member_b], managers=[mgr_b])
             folder_a = SeedFactory.create_folder(group_a, "TeamA_Vault", created_by=mgr_a)
             col_a = SeedFactory.create_collection("TeamA Col", groups=[group_a], created_by=mgr_a)
-            col_ab = SeedFactory.create_collection(
-                "Shared AB Col", groups=[group_a, group_b], created_by=superuser
-            )
+            col_ab = SeedFactory.create_collection("Shared AB Col", groups=[group_a, group_b], created_by=superuser)
             mat_a, _ = SeedFactory.create_material_with_version(
                 title="TeamA Confidential Spec",
                 uploaded_by=member_a,

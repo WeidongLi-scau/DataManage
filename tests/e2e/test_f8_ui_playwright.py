@@ -15,17 +15,16 @@ from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
-import unittest
 from typing import Any
+import unittest
 
 from tests.e2e.harness import (
     DEFAULT_E2E_PASSWORD,
+    REPO_ROOT,
     IsolatedSubprocessServer,
     LiveE2EServer,
-    REPO_ROOT,
     SeedFactory,
     detect_playwright_runtime,
     ensure_e2e_django,
@@ -68,9 +67,7 @@ class _LinkAttrParser(HTMLParser):
         tag_l = tag.lower()
         if tag_l == "a" and self._capture_a_href is not None:
             if self._capture_a_aria == "page":
-                self.nav_aria_current.append(
-                    (self._capture_a_href, "".join(self._capture_text).strip())
-                )
+                self.nav_aria_current.append((self._capture_a_href, "".join(self._capture_text).strip()))
             self._capture_a_href = None
             self._capture_a_aria = None
             self._capture_text = []
@@ -185,15 +182,12 @@ def _run_chromium_scenario(
     )
     stdout = proc.stdout.strip()
     if not stdout:
-        test_case.fail(
-            f"Node Playwright produced no output (rc={proc.returncode}): stderr={proc.stderr}"
-        )
+        test_case.fail(f"Node Playwright produced no output (rc={proc.returncode}): stderr={proc.stderr}")
     try:
         result = json.loads(stdout.splitlines()[-1])
     except json.JSONDecodeError as exc:
         test_case.fail(
-            f"Invalid JSON from Node Playwright (rc={proc.returncode}): {exc}\n"
-            f"stdout={stdout}\nstderr={proc.stderr}"
+            f"Invalid JSON from Node Playwright (rc={proc.returncode}): {exc}\nstdout={stdout}\nstderr={proc.stderr}"
         )
 
     if result.get("status") == "unavailable":
@@ -1280,7 +1274,6 @@ return results;
         self.assertEqual(data["/manage/collections/"]["text"], "旧资料集合")
 
     def test_tier2_native_dialog_delete_flow_and_preview_button_visibility(self) -> None:
-        from library.models import Material
 
         disposable_pdf, _ = SeedFactory.create_material_with_version(
             title="F8 Dialog Delete Target",

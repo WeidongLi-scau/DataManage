@@ -17,8 +17,8 @@ import library.views as views_pkg
 from ..forms import MaterialMetadataForm
 from ..models import ArchiveGroup, Folder, Journal, Material, MaterialVersion, UploadBatchItem
 from ..permissions import accessible_collections, accessible_materials, can_manage_material
-from ..services.search import enqueue_index_versions
 from ..services import uploads as uploads_service
+from ..services.search import enqueue_index_versions
 from ..services.uploads import rollback_blob_cleanup
 from ..templatetags.library_extras import can_preview_version
 from ._helpers import _audit, _group_queryset
@@ -47,9 +47,12 @@ def retry_processing(request, material_id, version_id):
     with transaction.atomic():
         if material.folder_id:
             Folder.objects.select_for_update().filter(pk=material.folder_id, deleted_at__isnull=True).first()
-        locked = Material.objects.select_for_update().select_related("folder").filter(
-            pk=material.pk, deleted_at__isnull=True
-        ).first()
+        locked = (
+            Material.objects.select_for_update()
+            .select_related("folder")
+            .filter(pk=material.pk, deleted_at__isnull=True)
+            .first()
+        )
         if (
             not locked
             or (locked.folder_id and locked.folder.deleted_at is not None)
@@ -324,7 +327,9 @@ def recycle_bin(request):
         raise Http404
     materials = accessible_materials(request.user, include_deleted=True).filter(deleted_at__isnull=False)
     folders = Folder.objects.filter(deleted_at__isnull=False).select_related("group", "parent")
-    folders = [folder for folder in folders if not folder.parent or folder.parent.deletion_batch != folder.deletion_batch]
+    folders = [
+        folder for folder in folders if not folder.parent or folder.parent.deletion_batch != folder.deletion_batch
+    ]
     return render(request, "library/recycle_bin.html", {"materials": materials, "folders": folders})
 
 

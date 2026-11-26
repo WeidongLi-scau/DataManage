@@ -1,7 +1,7 @@
-import tempfile
-import zipfile
 from pathlib import Path
+import tempfile
 from urllib.parse import urlencode
+import zipfile
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
@@ -80,7 +80,9 @@ def restore_version(request, material_id, version_id):
             ):
                 raise Http404
             source = get_object_or_404(locked.versions.select_for_update(), pk=version_id)
-            number = (locked.versions.order_by("-version_number").values_list("version_number", flat=True).first() or 0) + 1
+            number = (
+                locked.versions.order_by("-version_number").values_list("version_number", flat=True).first() or 0
+            ) + 1
             version = MaterialVersion.objects.create(
                 material=locked,
                 version_number=number,
@@ -142,9 +144,10 @@ def bulk_materials(request):
                     for item in materials:
                         version = item.current_version
                         name = Path(version.original_name.replace("\\", "/")).name
-                        with version.original_file.open("rb") as source, archive.open(
-                            f"{item.pk}/{name}", "w", force_zip64=True
-                        ) as target:
+                        with (
+                            version.original_file.open("rb") as source,
+                            archive.open(f"{item.pk}/{name}", "w", force_zip64=True) as target,
+                        ):
                             while chunk := source.read(1024 * 1024):
                                 target.write(chunk)
                 output.seek(0)
@@ -152,7 +155,9 @@ def bulk_materials(request):
                 output.close()
                 context["error"] = "部分原文件暂时无法读取，请检查后重试。"
             else:
-                audit(request.user, "material.bulk.download", materials[0], material_ids=[item.pk for item in materials])
+                audit(
+                    request.user, "material.bulk.download", materials[0], material_ids=[item.pk for item in materials]
+                )
                 response = FileResponse(
                     output, as_attachment=True, filename="team-materials.zip", content_type="application/zip"
                 )
@@ -212,7 +217,9 @@ def bulk_materials(request):
                             | set(ArchiveGroup.objects.filter(materials__in=material_pks).values_list("pk", flat=True))
                         )
                         if group_ids_to_lock:
-                            list(ArchiveGroup.objects.select_for_update().filter(pk__in=group_ids_to_lock).order_by("pk"))
+                            list(
+                                ArchiveGroup.objects.select_for_update().filter(pk__in=group_ids_to_lock).order_by("pk")
+                            )
                         folder_ids_to_lock = sorted({item.folder_id for item in materials if item.folder_id})
                         if folder_ids_to_lock:
                             list(Folder.objects.select_for_update().filter(pk__in=folder_ids_to_lock).order_by("pk"))
@@ -233,7 +240,10 @@ def bulk_materials(request):
                             raise Http404
                         version_ids = []
                         for item in locked:
-                            if action == "add_collection" and not item.groups.filter(pk__in=target.groups.values("pk")).exists():
+                            if (
+                                action == "add_collection"
+                                and not item.groups.filter(pk__in=target.groups.values("pk")).exists()
+                            ):
                                 raise Http404
                             if action == "remove_group":
                                 remaining = item.groups.exclude(pk=target.pk)
@@ -262,7 +272,9 @@ def bulk_materials(request):
                             elif action == "delete":
                                 changed_fields.extend(["deleted_at", "deleted_by"])
                             item.save(update_fields=changed_fields)
-                            audit(request.user, f"material.bulk.{action}", item, target_id=target.pk if target else None)
+                            audit(
+                                request.user, f"material.bulk.{action}", item, target_id=target.pk if target else None
+                            )
                             if item.current_version_id:
                                 version_ids.append(item.current_version_id)
                         if version_ids:

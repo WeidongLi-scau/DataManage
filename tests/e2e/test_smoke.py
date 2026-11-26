@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 import re
 import tempfile
@@ -10,8 +9,8 @@ import unittest
 
 from tests.e2e.harness import (
     DEFAULT_E2E_PASSWORD,
-    LiveE2EServer,
     REPO_ROOT,
+    LiveE2EServer,
     SeedFactory,
     ensure_e2e_django,
 )

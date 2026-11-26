@@ -15,4 +15,3 @@ class Command(BaseCommand):
         except Exception as exc:
             raise CommandError(f"无法配置搜索索引：{exc}") from exc
         self.stdout.write(self.style.SUCCESS("搜索索引已配置。"))
-

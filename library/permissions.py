@@ -13,7 +13,9 @@ def accessible_groups(user):
 def accessible_materials(user, include_deleted=False, *, allowed_group_ids=None):
     queryset = Material.objects.select_related("current_version", "uploaded_by").prefetch_related("groups")
     if not include_deleted:
-        queryset = queryset.filter(deleted_at__isnull=True).filter(Q(folder__isnull=True) | Q(folder__deleted_at__isnull=True))
+        queryset = queryset.filter(deleted_at__isnull=True).filter(
+            Q(folder__isnull=True) | Q(folder__deleted_at__isnull=True)
+        )
     if user.is_superuser or user.is_staff:
         return queryset
     if allowed_group_ids is not None:
@@ -38,4 +40,3 @@ def accessible_collections(user):
 
 def can_manage_collection(user, collection):
     return user.is_superuser or user.is_staff or collection.groups.filter(managers=user).exists()
-

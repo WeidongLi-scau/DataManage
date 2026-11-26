@@ -108,9 +108,7 @@ class F6IsolationTests(unittest.TestCase):
     # ------------------------------------------------------------------
 
     def test_tier1_public_group_visible_to_all_active_users(self) -> None:
-        pub_folder = SeedFactory.create_folder(
-            self.public_group, "F6 公开目录", created_by=self.staff
-        )
+        pub_folder = SeedFactory.create_folder(self.public_group, "F6 公开目录", created_by=self.staff)
         pub_bytes = make_text_bytes("public group payload")
         pub_mat, _ = SeedFactory.create_material_with_version(
             title="F6 Public Visible Material",
@@ -153,9 +151,7 @@ class F6IsolationTests(unittest.TestCase):
             outsider_client.close()
 
     def test_tier1_private_group_isolated_to_members_and_managers(self) -> None:
-        folder_a = SeedFactory.create_folder(
-            self.group_a, "F6 A专属目录", created_by=self.manager_a
-        )
+        folder_a = SeedFactory.create_folder(self.group_a, "F6 A专属目录", created_by=self.manager_a)
         priv_bytes = make_text_bytes("private group A payload")
         priv_mat, _ = SeedFactory.create_material_with_version(
             title="F6 Private A Secret Doc",
@@ -235,12 +231,8 @@ class F6IsolationTests(unittest.TestCase):
     def test_tier1_non_uploader_isolation_within_shared_group(self) -> None:
         from library.models import MaterialVersion
 
-        folder_a = SeedFactory.create_folder(
-            self.group_a, "F6 Peer Isolation Dir", created_by=self.owner_a
-        )
-        other_folder_a = SeedFactory.create_folder(
-            self.group_a, "F6 Peer Move Target", created_by=self.owner_a
-        )
+        folder_a = SeedFactory.create_folder(self.group_a, "F6 Peer Isolation Dir", created_by=self.owner_a)
+        other_folder_a = SeedFactory.create_folder(self.group_a, "F6 Peer Move Target", created_by=self.owner_a)
         pdf_bytes = make_pdf_bytes("Owner PDF")
         mat, ver1 = SeedFactory.create_material_with_version(
             title="F6 Owner Protected Material",
@@ -429,9 +421,7 @@ class F6IsolationTests(unittest.TestCase):
     def test_tier2_non_member_404_across_all_private_endpoints_and_anon_302(self) -> None:
         from library.models import UploadBatch
 
-        folder_a = SeedFactory.create_folder(
-            self.group_a, "F6 NonMember Probe Dir", created_by=self.owner_a
-        )
+        folder_a = SeedFactory.create_folder(self.group_a, "F6 NonMember Probe Dir", created_by=self.owner_a)
         mat_a, ver_a = SeedFactory.create_material_with_version(
             title="F6 Private Probe Target",
             uploaded_by=self.owner_a,
@@ -561,6 +551,7 @@ class F6IsolationTests(unittest.TestCase):
 
     def test_tier2_be02_staff_blocked_superuser_escalation_self_disable_restricted_groups(self) -> None:
         from django.contrib.auth import get_user_model
+
         from library.models import UserAccountState
 
         user_model = get_user_model()
@@ -580,9 +571,7 @@ class F6IsolationTests(unittest.TestCase):
             users_list = staff_client.get("/manage/users/")
             self.assertEqual(users_list.status_code, 200)
             self.assertNotIn(self.superuser.username, users_list.text)
-            self.assertEqual(
-                staff_client.get(f"/manage/users/{self.superuser.pk}/").status_code, 404
-            )
+            self.assertEqual(staff_client.get(f"/manage/users/{self.superuser.pk}/").status_code, 404)
             self.assertEqual(
                 staff_client.post(
                     f"/manage/users/{self.superuser.pk}/",
@@ -592,9 +581,7 @@ class F6IsolationTests(unittest.TestCase):
                 404,
             )
             self.assertEqual(
-                staff_client.get(
-                    f"/manage/users/{self.superuser.pk}/reset-password/"
-                ).status_code,
+                staff_client.get(f"/manage/users/{self.superuser.pk}/reset-password/").status_code,
                 404,
             )
             self.assertEqual(
@@ -681,9 +668,7 @@ class F6IsolationTests(unittest.TestCase):
         staff_client = self.server.make_client()
         try:
             outsider_client.login(self.outsider.username, DEFAULT_E2E_PASSWORD, expect_success=True)
-            self.assertEqual(
-                outsider_client.get(f"/manage/collections/{col.pk}/").status_code, 404
-            )
+            self.assertEqual(outsider_client.get(f"/manage/collections/{col.pk}/").status_code, 404)
             self.assertEqual(
                 outsider_client.post(
                     f"/manage/collections/{col.pk}/",
@@ -735,9 +720,7 @@ class F6IsolationTests(unittest.TestCase):
             staff_client.close()
 
     def test_tier2_admin_endpoints_return_404_for_regular_members(self) -> None:
-        folder_a = SeedFactory.create_folder(
-            self.group_a, "F6 Admin Route Probe", created_by=self.owner_a
-        )
+        folder_a = SeedFactory.create_folder(self.group_a, "F6 Admin Route Probe", created_by=self.owner_a)
         cat = SeedFactory.create_category("F6 Admin Probe Cat")
         journal = SeedFactory.create_journal("F6 Admin Probe Journal")
 

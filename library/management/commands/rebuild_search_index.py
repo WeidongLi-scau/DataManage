@@ -1,6 +1,6 @@
-import requests
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
+import requests
 
 from library.models import Material
 from library.services.search import _headers, _wait_for_task, ensure_index, search_document, update_index_settings
@@ -60,4 +60,3 @@ class Command(BaseCommand):
         if task_uid:
             _wait_for_task(task_uid)
         return len(documents)
-

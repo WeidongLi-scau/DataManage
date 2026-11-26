@@ -20,4 +20,3 @@ class PasswordChangeRequiredMiddleware:
 
             return redirect("first_password_change")
         return self.get_response(request)
-

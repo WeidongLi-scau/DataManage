@@ -5,8 +5,6 @@ from __future__ import annotations
 from datetime import date, timedelta
 from pathlib import Path
 import unittest
-import zipfile
-import io
 
 from django.utils import timezone
 
@@ -129,9 +127,7 @@ class F5MaterialsTests(unittest.TestCase):
                 content_resp = client.get(f"/materials/{mat.pk}/preview/content/")
                 self.assertEqual(content_resp.status_code, 200)
                 self.assertEqual(content_resp.headers.get("Content-Type"), expected_ctype)
-                self.assertTrue(
-                    content_resp.headers.get("Content-Disposition", "").startswith("inline")
-                )
+                self.assertTrue(content_resp.headers.get("Content-Disposition", "").startswith("inline"))
                 self.assertEqual(content_resp.headers.get("X-Frame-Options"), "SAMEORIGIN")
                 self.assertEqual(content_resp.headers.get("X-Content-Type-Options"), "nosniff")
                 self.assertEqual(content_resp.headers.get("Cache-Control"), "private, no-store")
@@ -348,15 +344,9 @@ class F5MaterialsTests(unittest.TestCase):
             dl_v3 = client.get(f"/materials/{mat.pk}/download/")
             self.assertEqual(dl_v3.status_code, 200)
             self.assertEqual(dl_v3.content, v1_bytes)
-            dl_v2 = client.get(
-                f"/materials/{mat.pk}/versions/{mat.versions.get(version_number=2).pk}/download/"
-            )
+            dl_v2 = client.get(f"/materials/{mat.pk}/versions/{mat.versions.get(version_number=2).pk}/download/")
             self.assertEqual(dl_v2.content, v2_bytes)
-            self.assertTrue(
-                AuditLog.objects.filter(
-                    action="material.version.restore", object_id=str(mat.pk)
-                ).exists()
-            )
+            self.assertTrue(AuditLog.objects.filter(action="material.version.restore", object_id=str(mat.pk)).exists())
         finally:
             client.close()
 
@@ -592,9 +582,7 @@ class F5MaterialsTests(unittest.TestCase):
             file_bytes=make_text_bytes("Stale text"),
             status=MaterialVersion.Status.PROCESSING,
         )
-        MaterialVersion.objects.filter(pk=ver_stale.pk).update(
-            created_at=timezone.now() - timedelta(minutes=11)
-        )
+        MaterialVersion.objects.filter(pk=ver_stale.pk).update(created_at=timezone.now() - timedelta(minutes=11))
 
         # 4) READY version -> never re-enqueued
         mat_ready, ver_ready = SeedFactory.create_material_with_version(
@@ -668,9 +656,7 @@ class F5MaterialsTests(unittest.TestCase):
             self.assertEqual(r5.status_code, 200)
             self.assertIn("该版本不需要重新处理。", r5.text)
             self.assertFalse(
-                AuditLog.objects.filter(
-                    action="material.processing.retry", object_id=str(mat_ready.pk)
-                ).exists()
+                AuditLog.objects.filter(action="material.processing.retry", object_id=str(mat_ready.pk)).exists()
             )
         finally:
             owner_client.close()
@@ -700,9 +686,7 @@ class F5MaterialsTests(unittest.TestCase):
             self.assertEqual(detail.status_code, 200)
             self.assertIn("原文件暂时无法读取，请联系管理员检查存储。", detail.text)
             self.assertEqual(
-                AuditLog.objects.filter(
-                    action="material.download", object_id=str(mat.pk)
-                ).count(),
+                AuditLog.objects.filter(action="material.download", object_id=str(mat.pk)).count(),
                 0,
             )
 
@@ -720,9 +704,7 @@ class F5MaterialsTests(unittest.TestCase):
             client.close()
 
     def test_tier2_restore_material_inside_deleted_folder_guard_and_bulk_bounds(self) -> None:
-        nested = SeedFactory.create_folder(
-            self.group, "待恢复父目录", parent=self.folder, created_by=self.owner
-        )
+        nested = SeedFactory.create_folder(self.group, "待恢复父目录", parent=self.folder, created_by=self.owner)
         mat, _ = SeedFactory.create_material_with_version(
             title="F5 Folder Guard Item",
             uploaded_by=self.owner,

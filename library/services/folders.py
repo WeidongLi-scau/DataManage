@@ -9,13 +9,21 @@ from library.permissions import accessible_groups
 
 def clean_name(value):
     value = unicodedata.normalize("NFC", value).strip()
-    if not value or value in {".", ".."} or len(value) > 160 or any(char in value for char in '/\\\x00') or any(ord(char) < 32 for char in value):
+    if (
+        not value
+        or value in {".", ".."}
+        or len(value) > 160
+        or any(char in value for char in "/\\\x00")
+        or any(ord(char) < 32 for char in value)
+    ):
         raise ValidationError("名称须为 1–160 个字符，不能包含斜杠、控制字符或使用 .、..。")
     return value
 
 
 def visible_folders(user):
-    return Folder.objects.filter(group__in=accessible_groups(user), deleted_at__isnull=True).select_related("group", "parent")
+    return Folder.objects.filter(group__in=accessible_groups(user), deleted_at__isnull=True).select_related(
+        "group", "parent"
+    )
 
 
 def folder_choices(user, group=None):
@@ -32,11 +40,21 @@ def folder_choices(user, group=None):
 
 
 def can_create(user, group):
-    return user.is_staff or user.is_superuser or group.members.filter(pk=user.pk).exists() or group.managers.filter(pk=user.pk).exists()
+    return (
+        user.is_staff
+        or user.is_superuser
+        or group.members.filter(pk=user.pk).exists()
+        or group.managers.filter(pk=user.pk).exists()
+    )
 
 
 def can_manage_folder(user, folder):
-    return user.is_staff or user.is_superuser or folder.created_by_id == user.pk or folder.group.managers.filter(pk=user.pk).exists()
+    return (
+        user.is_staff
+        or user.is_superuser
+        or folder.created_by_id == user.pk
+        or folder.group.managers.filter(pk=user.pk).exists()
+    )
 
 
 def descendants(folder, include_deleted=False):
@@ -78,14 +96,20 @@ def create_folder(group, parent, name, user, description=""):
         ArchiveGroup.objects.select_for_update().get(pk=group.pk)
         locked_parent = None
         if parent is not None:
-            locked_parent = Folder.objects.select_for_update().filter(pk=parent.pk, group=group, deleted_at__isnull=True).first()
+            locked_parent = (
+                Folder.objects.select_for_update().filter(pk=parent.pk, group=group, deleted_at__isnull=True).first()
+            )
             if locked_parent is None:
                 raise ValidationError("上级目录不属于当前项目或已删除。")
-        if Folder.objects.filter(group=group, parent=locked_parent, normalized_name=normalized, deleted_at__isnull=True).exists():
+        if Folder.objects.filter(
+            group=group, parent=locked_parent, normalized_name=normalized, deleted_at__isnull=True
+        ).exists():
             raise ValidationError("同级目录已有相同名称，请更换名称。")
         try:
             with transaction.atomic():
-                return Folder.objects.create(group=group, parent=locked_parent, name=name, description=description, created_by=user)
+                return Folder.objects.create(
+                    group=group, parent=locked_parent, name=name, description=description, created_by=user
+                )
         except IntegrityError as exc:
             raise ValidationError("同级目录已有相同名称，请更换名称。") from exc
 
@@ -99,15 +123,21 @@ def get_or_create_folder(group, parent, name, user, description=""):
         ArchiveGroup.objects.select_for_update().get(pk=group.pk)
         locked_parent = None
         if parent is not None:
-            locked_parent = Folder.objects.select_for_update().filter(pk=parent.pk, group=group, deleted_at__isnull=True).first()
+            locked_parent = (
+                Folder.objects.select_for_update().filter(pk=parent.pk, group=group, deleted_at__isnull=True).first()
+            )
             if locked_parent is None:
                 raise ValidationError("上级目录不属于当前项目或已删除。")
-        existing = Folder.objects.select_for_update().filter(
-            group=group,
-            parent=locked_parent,
-            normalized_name=normalized,
-            deleted_at__isnull=True,
-        ).first()
+        existing = (
+            Folder.objects.select_for_update()
+            .filter(
+                group=group,
+                parent=locked_parent,
+                normalized_name=normalized,
+                deleted_at__isnull=True,
+            )
+            .first()
+        )
         if existing is not None:
             return existing, False
         try:
@@ -150,7 +180,11 @@ def upload_parts(raw_path):
 def resolve_upload_folder(base, parts, user):
     with transaction.atomic():
         ArchiveGroup.objects.select_for_update().get(pk=base.group_id)
-        parent = Folder.objects.select_for_update().filter(pk=base.pk, group_id=base.group_id, deleted_at__isnull=True).first()
+        parent = (
+            Folder.objects.select_for_update()
+            .filter(pk=base.pk, group_id=base.group_id, deleted_at__isnull=True)
+            .first()
+        )
         if parent is None:
             raise ValidationError("目标文件夹已删除或不可用。")
         for name in parts[:-1]:

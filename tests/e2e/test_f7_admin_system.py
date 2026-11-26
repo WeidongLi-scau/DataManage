@@ -65,6 +65,7 @@ class F7AdminSystemTests(unittest.TestCase):
 
     def test_tier1_manage_overview_active_counts(self) -> None:
         from django.contrib.auth import get_user_model
+
         from library.models import ArchiveGroup, Journal, MaterialCategory, MaterialCollection
 
         user_model = get_user_model()
@@ -72,12 +73,8 @@ class F7AdminSystemTests(unittest.TestCase):
         SeedFactory.create_user("f7_inactive_u", is_active=False, must_change_password=False)
         active_g = SeedFactory.create_group("F7 Active Count Group", is_active=True)
         SeedFactory.create_group("F7 Inactive Count Group", is_active=False)
-        SeedFactory.create_collection(
-            "F7 Active Col", groups=[active_g], created_by=self.staff, is_active=True
-        )
-        SeedFactory.create_collection(
-            "F7 Inactive Col", groups=[active_g], created_by=self.staff, is_active=False
-        )
+        SeedFactory.create_collection("F7 Active Col", groups=[active_g], created_by=self.staff, is_active=True)
+        SeedFactory.create_collection("F7 Inactive Col", groups=[active_g], created_by=self.staff, is_active=False)
         SeedFactory.create_category("F7 Active Cat", is_active=True)
         SeedFactory.create_category("F7 Inactive Cat", is_active=False)
         SeedFactory.create_journal("F7 Active Journal", is_active=True)
@@ -111,6 +108,7 @@ class F7AdminSystemTests(unittest.TestCase):
 
     def test_tier1_manage_users_create_password_nostore_audit_and_edit(self) -> None:
         from django.contrib.auth import get_user_model
+
         from library.models import AuditLog, UserAccountState
 
         user_model = get_user_model()
@@ -147,9 +145,7 @@ class F7AdminSystemTests(unittest.TestCase):
             audit = AuditLog.objects.get(action="account.create", object_id=str(new_user.pk))
             self.assertNotIn(initial_password, repr(audit.details))
             self.assertNotIn(initial_password, staff_client.get("/manage/users/").text)
-            self.assertNotIn(
-                initial_password, staff_client.get(f"/manage/users/{new_user.pk}/").text
-            )
+            self.assertNotIn(initial_password, staff_client.get(f"/manage/users/{new_user.pk}/").text)
 
             # New user can log in with initial password and hits forced password change
             login_resp = new_client.login("f7_new_researcher", initial_password, allow_redirects=False)
@@ -367,13 +363,9 @@ class F7AdminSystemTests(unittest.TestCase):
             self.assertEqual(user_model.objects.filter(username__iexact="CaseDupUser").count(), 1)
 
             # BE-02: staff gets 404 on superuser edit, superuser gets 200
-            self.assertEqual(
-                staff_client.get(f"/manage/users/{self.superuser.pk}/").status_code, 404
-            )
+            self.assertEqual(staff_client.get(f"/manage/users/{self.superuser.pk}/").status_code, 404)
             su_client.login(self.superuser.username, DEFAULT_E2E_PASSWORD, expect_success=True)
-            self.assertEqual(
-                su_client.get(f"/manage/users/{self.superuser.pk}/").status_code, 200
-            )
+            self.assertEqual(su_client.get(f"/manage/users/{self.superuser.pk}/").status_code, 200)
         finally:
             staff_client.close()
             su_client.close()
@@ -448,9 +440,7 @@ class F7AdminSystemTests(unittest.TestCase):
                 "目录中已有相同名称的期刊，请选择现有条目或调整名称。",
                 dup_journal.text,
             )
-            self.assertEqual(
-                Journal.objects.filter(normalized_name="nature communications").count(), 1
-            )
+            self.assertEqual(Journal.objects.filter(normalized_name="nature communications").count(), 1)
 
             dup_cat = client.post(
                 "/manage/categories/",
@@ -501,13 +491,9 @@ class F7AdminSystemTests(unittest.TestCase):
             self.assertGreaterEqual(len(new_pw), 24)
 
             self.assertTrue(UserAccountState.objects.get(user=target).must_change_password)
-            audit = AuditLog.objects.filter(
-                action="account.password.reset", object_id=str(target.pk)
-            ).latest("id")
+            audit = AuditLog.objects.filter(action="account.password.reset", object_id=str(target.pk)).latest("id")
             self.assertNotIn(new_pw, repr(audit.details))
-            self.assertNotIn(
-                new_pw, staff_client.get(f"/manage/users/{target.pk}/reset-password/").text
-            )
+            self.assertNotIn(new_pw, staff_client.get(f"/manage/users/{target.pk}/reset-password/").text)
 
             # Old password rejected; new password triggers forced password change
             bad_login = target_client.login(target.username, DEFAULT_E2E_PASSWORD, allow_redirects=False)
@@ -544,6 +530,7 @@ class F7AdminSystemTests(unittest.TestCase):
         from pathlib import Path
         import subprocess
         import sys
+
         from tests.e2e.harness import REPO_ROOT
 
         srv = IsolatedSubprocessServer(

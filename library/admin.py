@@ -2,7 +2,16 @@ from django.contrib import admin
 from django.contrib.auth import get_user_model
 from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin
 
-from .models import ArchiveGroup, AuditLog, Journal, MaterialCategory, MaterialCollection, MaterialVersion, PublicationMetadata, StoredFile, UploadBatch
+from .models import (
+    ArchiveGroup,
+    AuditLog,
+    Journal,
+    MaterialCategory,
+    MaterialCollection,
+    PublicationMetadata,
+    StoredFile,
+    UploadBatch,
+)
 
 
 @admin.register(ArchiveGroup)
@@ -163,4 +172,3 @@ class StoredFileAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
-

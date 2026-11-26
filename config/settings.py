@@ -1,9 +1,8 @@
 import os
-import sys
 from pathlib import Path
+import sys
 
 from django.core.exceptions import ImproperlyConfigured
-
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 TESTING = (len(sys.argv) > 1 and sys.argv[1] == "test") or ("pytest" in sys.modules)
@@ -12,14 +11,10 @@ SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "local-development-only-secret-
 if not DEBUG and not TESTING and (len(SECRET_KEY) < 50 or "replace-with" in SECRET_KEY):
     raise ImproperlyConfigured("Set a unique, strong DJANGO_SECRET_KEY before production startup.")
 ALLOWED_HOSTS = [
-    host.strip()
-    for host in os.environ.get("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
-    if host.strip()
+    host.strip() for host in os.environ.get("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",") if host.strip()
 ]
 CSRF_TRUSTED_ORIGINS = [
-    origin.strip()
-    for origin in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",")
-    if origin.strip()
+    origin.strip() for origin in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",") if origin.strip()
 ]
 
 INSTALLED_APPS = [
@@ -136,11 +131,7 @@ if ENABLE_HTTPS:
     if not SECURE_HSTS_PRELOAD:
         SILENCED_SYSTEM_CHECKS.append("security.W021")
 
-TRUSTED_PROXY_CIDRS = [
-    cidr.strip()
-    for cidr in os.environ.get("TRUSTED_PROXY_CIDRS", "").split(",")
-    if cidr.strip()
-]
+TRUSTED_PROXY_CIDRS = [cidr.strip() for cidr in os.environ.get("TRUSTED_PROXY_CIDRS", "").split(",") if cidr.strip()]
 LOGIN_THROTTLE_LIMIT = int(os.environ.get("LOGIN_THROTTLE_LIMIT", "5"))
 LOGIN_THROTTLE_IP_LIMIT = int(os.environ.get("LOGIN_THROTTLE_IP_LIMIT", "20"))
 LOGIN_THROTTLE_WINDOW_SECONDS = int(os.environ.get("LOGIN_THROTTLE_WINDOW_SECONDS", "300"))
@@ -154,10 +145,13 @@ MEILI_ENABLED = os.environ.get("MEILI_ENABLED", "1" if os.environ.get("DB_ENGINE
 MEILI_URL = os.environ.get("MEILI_URL", "http://127.0.0.1:7700")
 MEILI_MASTER_KEY = os.environ.get("MEILI_MASTER_KEY", "")
 MEILI_INDEX = os.environ.get("MEILI_INDEX", "teaminfo_documents")
-DEV_SYNC_FILE_PROCESSING = os.environ.get(
-    "DEV_SYNC_FILE_PROCESSING",
-    "0" if os.environ.get("DB_ENGINE") == "postgres" else "1",
-) == "1"
+DEV_SYNC_FILE_PROCESSING = (
+    os.environ.get(
+        "DEV_SYNC_FILE_PROCESSING",
+        "0" if os.environ.get("DB_ENGINE") == "postgres" else "1",
+    )
+    == "1"
+)
 RQ_QUEUES = {
     "default": {
         "URL": os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0"),
@@ -184,4 +178,3 @@ LOGGING = {
         "level": os.environ.get("DJANGO_LOG_LEVEL", "INFO"),
     },
 }
-

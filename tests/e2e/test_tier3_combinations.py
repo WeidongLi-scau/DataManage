@@ -30,16 +30,12 @@ ensure_e2e_django()
 
 def _extract_home_titles(html_text: str) -> list[str]:
     return [
-        html.unescape(t)
-        for t in re.findall(r'<a class="material-title" href="/materials/\d+/">([^<]+)</a>', html_text)
+        html.unescape(t) for t in re.findall(r'<a class="material-title" href="/materials/\d+/">([^<]+)</a>', html_text)
     ]
 
 
 def _extract_pub_titles(html_text: str) -> list[str]:
-    return [
-        html.unescape(t)
-        for t in re.findall(r'<li><div><a href="/materials/\d+/">([^<]+)</a>', html_text)
-    ]
+    return [html.unescape(t) for t in re.findall(r'<li><div><a href="/materials/\d+/">([^<]+)</a>', html_text)]
 
 
 class Tier3CombinationsTests(unittest.TestCase):
@@ -70,9 +66,7 @@ class Tier3CombinationsTests(unittest.TestCase):
         public_group = SeedFactory.seed_public_group("T3_01 Public")
         group_a = SeedFactory.create_group("T3_01 Group A", members=[member_a])
         group_b = SeedFactory.create_group("T3_01 Group B", members=[member_b])
-        shared_col = SeedFactory.create_collection(
-            "T3_01 Shared Col", groups=[group_a, group_b], created_by=staff
-        )
+        shared_col = SeedFactory.create_collection("T3_01 Shared Col", groups=[group_a, group_b], created_by=staff)
 
         pdf_a = make_pdf_bytes("T3_01 A secret payload")
         mat_a, _ = SeedFactory.create_material_with_version(
@@ -113,9 +107,7 @@ class Tier3CombinationsTests(unittest.TestCase):
         )
 
         staff_client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
-        reset_get = staff_client.get(
-            f"/manage/users/{member_a.pk}/reset-password/", allow_redirects=False
-        )
+        reset_get = staff_client.get(f"/manage/users/{member_a.pk}/reset-password/", allow_redirects=False)
         self.assertEqual(reset_get.status_code, 200)
         reset_post = staff_client.post(
             f"/manage/users/{member_a.pk}/reset-password/",
@@ -174,11 +166,7 @@ class Tier3CombinationsTests(unittest.TestCase):
         self.assertEqual(changed.status_code, 302)
         self.assertEqual(changed.headers.get("Location"), "/")
         self.assertFalse(UserAccountState.objects.get(user=member_a).must_change_password)
-        self.assertTrue(
-            AuditLog.objects.filter(
-                actor=member_a, action="account.initial_password.changed"
-            ).exists()
-        )
+        self.assertTrue(AuditLog.objects.filter(actor=member_a, action="account.initial_password.changed").exists())
 
         # Authorized F6 access restored; collection does not leak Group B material
         self.assertEqual(a_client.get(f"/materials/{mat_a.pk}/", allow_redirects=False).status_code, 200)
@@ -298,12 +286,8 @@ class Tier3CombinationsTests(unittest.TestCase):
         dst_browse = client.get(f"/projects/{group.pk}/files/{dst_parent.pk}/", allow_redirects=False)
         self.assertEqual(src_browse.status_code, 200)
         self.assertEqual(dst_browse.status_code, 200)
-        src_dir_list = re.search(
-            r'<ul class="directory-folders">.*?</ul>', src_browse.text, re.DOTALL
-        )
-        dst_dir_list = re.search(
-            r'<ul class="directory-folders">.*?</ul>', dst_browse.text, re.DOTALL
-        )
+        src_dir_list = re.search(r'<ul class="directory-folders">.*?</ul>', src_browse.text, re.DOTALL)
+        dst_dir_list = re.search(r'<ul class="directory-folders">.*?</ul>', dst_browse.text, re.DOTALL)
         self.assertIsNotNone(src_dir_list)
         self.assertIsNotNone(dst_dir_list)
         self.assertNotIn("bundle_renamed", src_dir_list.group(0))
@@ -327,9 +311,7 @@ class Tier3CombinationsTests(unittest.TestCase):
             ):
                 self.assertIn(expected_dir, names)
             dup_entries = [
-                n
-                for n in names
-                if n.startswith("T3_02_DstParent/bundle_renamed/leaf_dup/") and not n.endswith("/")
+                n for n in names if n.startswith("T3_02_DstParent/bundle_renamed/leaf_dup/") and not n.endswith("/")
             ]
             self.assertEqual(len(dup_entries), 3)
             self.assertEqual(len({e.casefold() for e in dup_entries}), 3)
@@ -341,9 +323,7 @@ class Tier3CombinationsTests(unittest.TestCase):
             self.assertEqual(spec_bytes, spec_pdf)
 
         self.assertTrue(
-            AuditLog.objects.filter(
-                actor=member, action="folder.download", object_id=str(dst_parent.pk)
-            ).exists()
+            AuditLog.objects.filter(actor=member, action="folder.download", object_id=str(dst_parent.pk)).exists()
         )
 
     def test_t3_03_f2_x_f3_bibtex_upload_active_journal_match_and_search_export(self) -> None:
@@ -457,15 +437,11 @@ class Tier3CombinationsTests(unittest.TestCase):
 
         # Search & filter parity on / and /publications/
         self.assertEqual(
-            _extract_home_titles(
-                client.get("/", params={"journal": "IEEE Transactions on Edge Systems"}).text
-            ),
+            _extract_home_titles(client.get("/", params={"journal": "IEEE Transactions on Edge Systems"}).text),
             ["T3_03 Edge Orchestration"],
         )
         self.assertEqual(
-            _extract_home_titles(
-                client.get("/", params={"q": "IEEE Transactions on Edge Systems"}).text
-            ),
+            _extract_home_titles(client.get("/", params={"q": "IEEE Transactions on Edge Systems"}).text),
             ["T3_03 Edge Orchestration"],
         )
         self.assertEqual(
@@ -541,9 +517,7 @@ class Tier3CombinationsTests(unittest.TestCase):
         group_a = SeedFactory.create_group("T3_04 Group A", members=[user_a])
         group_b = SeedFactory.create_group("T3_04 Group B", members=[user_b])
         inactive_group = SeedFactory.create_group("T3_04 Inactive", members=[user_a], is_active=False)
-        shared_col = SeedFactory.create_collection(
-            "T3_04 Shared Col", groups=[group_a, group_b], created_by=staff
-        )
+        shared_col = SeedFactory.create_collection("T3_04 Shared Col", groups=[group_a, group_b], created_by=staff)
 
         pub_a, _ = SeedFactory.create_material_with_version(
             title="T3IsoToken_GroupA_Pub",
@@ -587,9 +561,7 @@ class Tier3CombinationsTests(unittest.TestCase):
         client = self._new_client()
         client.login(user_a.username, DEFAULT_E2E_PASSWORD, expect_success=True)
 
-        q_titles = _extract_home_titles(
-            client.get("/", params={"q": "T3IsoToken"}, allow_redirects=False).text
-        )
+        q_titles = _extract_home_titles(client.get("/", params={"q": "T3IsoToken"}, allow_redirects=False).text)
         self.assertIn(pub_a.title, q_titles)
         self.assertIn(pub_pub.title, q_titles)
         self.assertNotIn(pub_b.title, q_titles)
@@ -617,9 +589,7 @@ class Tier3CombinationsTests(unittest.TestCase):
             404,
         )
         self.assertEqual(
-            client.get(
-                "/publications/", params={"group": str(inactive_group.pk)}, allow_redirects=False
-            ).status_code,
+            client.get("/publications/", params={"group": str(inactive_group.pk)}, allow_redirects=False).status_code,
             404,
         )
 
@@ -653,9 +623,7 @@ class Tier3CombinationsTests(unittest.TestCase):
         group = SeedFactory.create_group("T3_05 Group", members=[member, staff], managers=[member])
 
         parent_folder = SeedFactory.create_folder(group, "T3_05_DelParent", created_by=member)
-        child_folder = SeedFactory.create_folder(
-            group, "T3_05_DelChild", parent=parent_folder, created_by=member
-        )
+        child_folder = SeedFactory.create_folder(group, "T3_05_DelChild", parent=parent_folder, created_by=member)
 
         pdf_bytes = make_pdf_bytes("T3_05 Folder Delete PDF")
         mat_pdf, ver_pdf = SeedFactory.create_material_with_version(
@@ -768,9 +736,7 @@ class Tier3CombinationsTests(unittest.TestCase):
         self.assertIn("T3_05_DelParent", rb.text)
         self.assertIn("请先恢复所属文件夹", rb.text)
 
-        child_restore = staff_client.get(
-            f"/folders/{child_folder.pk}/restore/", allow_redirects=False
-        )
+        child_restore = staff_client.get(f"/folders/{child_folder.pk}/restore/", allow_redirects=False)
         self.assertEqual(child_restore.status_code, 302)
         self.assertEqual(child_restore.headers.get("Location"), "/recycle-bin/")
 
@@ -820,9 +786,7 @@ class Tier3CombinationsTests(unittest.TestCase):
             200,
         )
         self.assertEqual(member_client.get(f"/materials/{mat_pdf.pk}/preview/", allow_redirects=False).status_code, 200)
-        pdf_preview = member_client.get(
-            f"/materials/{mat_pdf.pk}/preview/content/", allow_redirects=False
-        )
+        pdf_preview = member_client.get(f"/materials/{mat_pdf.pk}/preview/content/", allow_redirects=False)
         self.assertEqual(pdf_preview.status_code, 200)
         self.assertEqual(pdf_preview.headers.get("Content-Type"), "application/pdf")
         dl_after = member_client.get(f"/materials/{mat_pdf.pk}/download/", allow_redirects=False)
@@ -852,15 +816,11 @@ class Tier3CombinationsTests(unittest.TestCase):
         member_shared = SeedFactory.create_user("t3_06_member_shared", must_change_password=False)
         member_b = SeedFactory.create_user("t3_06_member_b", must_change_password=False)
 
-        grp_a = SeedFactory.create_group(
-            "T3_06 Group A", members=[member_a, dual_mgr], managers=[dual_mgr]
-        )
+        grp_a = SeedFactory.create_group("T3_06 Group A", members=[member_a, dual_mgr], managers=[dual_mgr])
         grp_shared = SeedFactory.create_group(
             "T3_06 Group Shared", members=[member_shared, dual_mgr], managers=[dual_mgr]
         )
-        grp_b = SeedFactory.create_group(
-            "T3_06 Group B", members=[member_b, dual_mgr], managers=[dual_mgr]
-        )
+        grp_b = SeedFactory.create_group("T3_06 Group B", members=[member_b, dual_mgr], managers=[dual_mgr])
 
         fld_src = SeedFactory.create_folder(grp_a, "T3_06_Src", created_by=dual_mgr)
         fld_subtree = SeedFactory.create_folder(grp_a, "T3_06_Subtree", created_by=dual_mgr)
@@ -972,12 +932,8 @@ class Tier3CombinationsTests(unittest.TestCase):
         self.assertEqual(list(mat_sub.groups.values_list("pk", flat=True)), [grp_b.pk])
         self.assertEqual(mat_direct.collections.count(), 0)
         self.assertEqual(mat_sub.collections.count(), 0)
-        self.assertTrue(
-            AuditLog.objects.filter(action="material.folder.move", object_id=str(mat_direct.pk)).exists()
-        )
-        self.assertTrue(
-            AuditLog.objects.filter(action="folder.move", object_id=str(fld_subtree.pk)).exists()
-        )
+        self.assertTrue(AuditLog.objects.filter(action="material.folder.move", object_id=str(mat_direct.pk)).exists())
+        self.assertTrue(AuditLog.objects.filter(action="folder.move", object_id=str(fld_subtree.pk)).exists())
 
         # Old-group and former extra-group members lose access (404); new-group member gains access (200)
         a_client.login(member_a.username, DEFAULT_E2E_PASSWORD, expect_success=True)
@@ -1080,9 +1036,7 @@ class Tier3CombinationsTests(unittest.TestCase):
 
         # While record_type == material, publication filters & /publications/ & exports exclude it
         self.assertEqual(
-            _extract_home_titles(
-                client.get("/", params={"group": str(group.pk), "record_type": "publication"}).text
-            ),
+            _extract_home_titles(client.get("/", params={"group": str(group.pk), "record_type": "publication"}).text),
             [],
         )
         self.assertEqual(_extract_home_titles(client.get("/", params={"author": "T307Author"}).text), [])
@@ -1131,9 +1085,7 @@ class Tier3CombinationsTests(unittest.TestCase):
         self.assertIn(f"/materials/{mat.pk}/versions/{v1.pk}/preview/content/", vp_page.text)
         self.assertIn(f"/materials/{mat.pk}/versions/{v1.pk}/download/", vp_page.text)
 
-        vp_content = client.get(
-            f"/materials/{mat.pk}/versions/{v1.pk}/preview/content/", allow_redirects=False
-        )
+        vp_content = client.get(f"/materials/{mat.pk}/versions/{v1.pk}/preview/content/", allow_redirects=False)
         self.assertEqual(vp_content.status_code, 200)
         self.assertEqual(vp_content.headers.get("Content-Type"), "application/pdf")
         self.assertTrue(vp_content.headers.get("Content-Disposition", "").startswith("inline"))
@@ -1143,9 +1095,7 @@ class Tier3CombinationsTests(unittest.TestCase):
         self.assertIn("frame-ancestors 'self'", vp_content.headers.get("Content-Security-Policy", ""))
         self.assertEqual(vp_content.content, v1_pdf)
         self.assertTrue(
-            AuditLog.objects.filter(
-                action="material.preview", object_id=str(mat.pk), details={"version": 1}
-            ).exists()
+            AuditLog.objects.filter(action="material.preview", object_id=str(mat.pk), details={"version": 1}).exists()
         )
         self.assertTrue(
             AuditLog.objects.filter(
@@ -1205,14 +1155,10 @@ class Tier3CombinationsTests(unittest.TestCase):
             [],
         )
         self.assertEqual(
-            _extract_pub_titles(
-                client.get("/publications/", params={"group": str(group.pk), "year": "2025"}).text
-            ),
+            _extract_pub_titles(client.get("/publications/", params={"group": str(group.pk), "year": "2025"}).text),
             ["T3_07 Restored Publication"],
         )
-        bib_out = client.get(
-            "/publications/", params={"group": str(group.pk), "year": "2025", "format": "bib"}
-        ).text
+        bib_out = client.get("/publications/", params={"group": str(group.pk), "year": "2025", "format": "bib"}).text
         self.assertIn("T3_07 Restored Publication", bib_out)
         self.assertIn("10.1000/t307.2025", bib_out)
 
@@ -1231,12 +1177,8 @@ class Tier3CombinationsTests(unittest.TestCase):
         group_b = SeedFactory.create_group("T3_08 Group B", members=[staff])
         inactive_group = SeedFactory.create_group("T3_08 Inactive Group", is_active=False)
 
-        col_ab = SeedFactory.create_collection(
-            "T3_08 Col AB", groups=[group_a, group_b], created_by=staff
-        )
-        col_a_only = SeedFactory.create_collection(
-            "T3_08 Col A Only", groups=[group_a], created_by=mgr_a
-        )
+        col_ab = SeedFactory.create_collection("T3_08 Col AB", groups=[group_a, group_b], created_by=staff)
+        col_a_only = SeedFactory.create_collection("T3_08 Col A Only", groups=[group_a], created_by=mgr_a)
 
         staff_client = self._new_client()
         super_client = self._new_client()
@@ -1488,9 +1430,7 @@ class Tier3CombinationsTests(unittest.TestCase):
             error_message="模拟工作进程异常",
         )
 
-        self.assertEqual(
-            client.get(f"/materials/{mat_b.pk}/preview/", allow_redirects=False).status_code, 302
-        )
+        self.assertEqual(client.get(f"/materials/{mat_b.pk}/preview/", allow_redirects=False).status_code, 302)
         self.assertEqual(
             client.get(f"/materials/{mat_b.pk}/preview/content/", allow_redirects=False).status_code,
             404,
@@ -1517,9 +1457,7 @@ class Tier3CombinationsTests(unittest.TestCase):
         self.assertTrue(bool(ver_b.preview_file))
         self.assertEqual(retry_item.status, MaterialVersion.Status.READY)
         self.assertTrue(
-            AuditLog.objects.filter(
-                actor=owner, action="material.processing.retry", object_id=str(mat_b.pk)
-            ).exists()
+            AuditLog.objects.filter(actor=owner, action="material.processing.retry", object_id=str(mat_b.pk)).exists()
         )
         self.assertIn("已完成", client.get(f"/batches/{retry_batch.pk}/").text)
         self.assertEqual(
@@ -1541,6 +1479,7 @@ class Tier3CombinationsTests(unittest.TestCase):
 
     def test_t3_10_f1_x_f7_x_f6_admin_create_user_forced_change_cjk_profile_and_group_upload(self) -> None:
         from django.contrib.auth import get_user_model
+
         from library.models import AuditLog, Material, UserAccountState
 
         user_model = get_user_model()
@@ -1601,11 +1540,7 @@ class Tier3CombinationsTests(unittest.TestCase):
         self.assertEqual(changed.status_code, 302)
         self.assertEqual(changed.headers.get("Location"), "/")
         self.assertFalse(UserAccountState.objects.get(user=new_user).must_change_password)
-        self.assertTrue(
-            AuditLog.objects.filter(
-                actor=new_user, action="account.initial_password.changed"
-            ).exists()
-        )
+        self.assertTrue(AuditLog.objects.filter(actor=new_user, action="account.initial_password.changed").exists())
 
         # Update profile with CJK last_name + first_name -> 司马迁
         prof_resp = new_client.post(

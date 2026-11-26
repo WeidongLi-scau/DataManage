@@ -2,16 +2,30 @@ from django.urls import path
 
 from . import views
 
-
 urlpatterns = [
     path("folders/batch/", views.batch_folders, name="batch_folders"),
     path("projects/<int:group_id>/files/", views.browse, name="folder_root"),
     path("projects/<int:group_id>/files/<int:folder_id>/", views.browse, name="folder_browse"),
     path("projects/<int:group_id>/folders/new/", views.folder_action, name="root_folder_create"),
     path("projects/<int:group_id>/folders/<int:folder_id>/new/", views.folder_action, name="folder_create"),
-    path("projects/<int:group_id>/folders/<int:folder_id>/rename/", views.folder_action, {"action": "rename"}, name="folder_rename"),
-    path("projects/<int:group_id>/folders/<int:folder_id>/move/", views.folder_action, {"action": "move"}, name="folder_move"),
-    path("projects/<int:group_id>/folders/<int:folder_id>/delete/", views.folder_action, {"action": "delete"}, name="folder_delete"),
+    path(
+        "projects/<int:group_id>/folders/<int:folder_id>/rename/",
+        views.folder_action,
+        {"action": "rename"},
+        name="folder_rename",
+    ),
+    path(
+        "projects/<int:group_id>/folders/<int:folder_id>/move/",
+        views.folder_action,
+        {"action": "move"},
+        name="folder_move",
+    ),
+    path(
+        "projects/<int:group_id>/folders/<int:folder_id>/delete/",
+        views.folder_action,
+        {"action": "delete"},
+        name="folder_delete",
+    ),
     path("folders/<int:folder_id>/download/", views.folder_download, name="folder_download"),
     path("folders/<int:folder_id>/restore/", views.folder_restore, name="folder_restore"),
     path("materials/move/", views.move_materials, name="move_materials"),
@@ -31,11 +45,25 @@ urlpatterns = [
     path("materials/<int:material_id>/", views.material_detail, name="material_detail"),
     path("materials/<int:material_id>/edit/", views.edit_material, name="edit_material"),
     path("materials/<int:material_id>/replace/", views.replace_material, name="replace_material"),
-    path("materials/<int:material_id>/versions/<int:version_id>/retry/", views.retry_processing, name="retry_processing"),
-    path("materials/<int:material_id>/versions/<int:version_id>/download/", views.download_material, name="version_download"),
-    path("materials/<int:material_id>/versions/<int:version_id>/preview/", views.preview_material, name="version_preview"),
-    path("materials/<int:material_id>/versions/<int:version_id>/preview/content/", views.preview_content, name="version_preview_content"),
-    path("materials/<int:material_id>/versions/<int:version_id>/restore/", views.restore_version, name="restore_version"),
+    path(
+        "materials/<int:material_id>/versions/<int:version_id>/retry/", views.retry_processing, name="retry_processing"
+    ),
+    path(
+        "materials/<int:material_id>/versions/<int:version_id>/download/",
+        views.download_material,
+        name="version_download",
+    ),
+    path(
+        "materials/<int:material_id>/versions/<int:version_id>/preview/", views.preview_material, name="version_preview"
+    ),
+    path(
+        "materials/<int:material_id>/versions/<int:version_id>/preview/content/",
+        views.preview_content,
+        name="version_preview_content",
+    ),
+    path(
+        "materials/<int:material_id>/versions/<int:version_id>/restore/", views.restore_version, name="restore_version"
+    ),
     path("materials/<int:material_id>/download/", views.download_material, name="download_material"),
     path("materials/<int:material_id>/preview/", views.preview_material, name="preview_material"),
     path("materials/<int:material_id>/preview/content/", views.preview_content, name="preview_content"),

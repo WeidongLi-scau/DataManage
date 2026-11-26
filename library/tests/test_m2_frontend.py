@@ -1,11 +1,10 @@
-from io import StringIO
 from pathlib import Path
 import re
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.template import Context, Template
+from django.template import Template
 from django.template.loader import render_to_string
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
@@ -44,7 +43,17 @@ class M2FrontendRegressionTests(TestCase):
         self.folder = Folder.objects.create(group=self.group, name="实验数据目录")
         self.sub_folder = Folder.objects.create(group=self.group, parent=self.folder, name="子目录一")
 
-    def _create_material(self, *, title="测试资料", filename="notes.txt", content=b"hello", tags="实验, 记录，归档", uploader=None, folder=None, status=MaterialVersion.Status.READY):
+    def _create_material(
+        self,
+        *,
+        title="测试资料",
+        filename="notes.txt",
+        content=b"hello",
+        tags="实验, 记录，归档",
+        uploader=None,
+        folder=None,
+        status=MaterialVersion.Status.READY,
+    ):
         uploader = uploader or self.staff
         folder = folder or self.folder
         material = Material.objects.create(
@@ -104,6 +113,7 @@ class M2FrontendRegressionTests(TestCase):
             self.assertEqual(resp_403.status_code, 404)
 
             from django.views.defaults import permission_denied
+
             rendered_403_resp = permission_denied(resp_404.wsgi_request, Exception("forbidden"))
             self.assertEqual(rendered_403_resp.status_code, 403)
             self.assertIn("无权访问此页面", rendered_403_resp.content.decode())
@@ -147,7 +157,7 @@ class M2FrontendRegressionTests(TestCase):
         self.assertEqual(owner_resp.status_code, 200)
         owner_html = owner_resp.content.decode()
         self.assertIn('<dialog id="delete-material-dialog"', owner_html)
-        self.assertIn('data-delete-fallback', owner_html)
+        self.assertIn("data-delete-fallback", owner_html)
         self.assertIn('value="cancel" autofocus', owner_html)
 
     def test_must_change_password_suppresses_nav_and_profile_link(self):
@@ -164,7 +174,13 @@ class M2FrontendRegressionTests(TestCase):
 
     def test_aria_current_page_uniqueness_on_collections_and_management(self):
         self.client.force_login(self.staff)
-        for url_name in ("manage_collections", "management_home", "manage_users", "manage_categories", "manage_journals"):
+        for url_name in (
+            "manage_collections",
+            "management_home",
+            "manage_users",
+            "manage_categories",
+            "manage_journals",
+        ):
             resp = self.client.get(reverse(url_name))
             self.assertEqual(resp.status_code, 200)
             html = resp.content.decode()
@@ -254,7 +270,7 @@ class M2FrontendRegressionTests(TestCase):
         self.assertIn('<progress id="upload-progress"', get_html)
         # Verify directory picker sits inside Card 2 (after #upload-heading), not Card 1
         card2_idx = get_html.index('id="upload-heading"')
-        dir_picker_idx = get_html.index('data-directory-picker')
+        dir_picker_idx = get_html.index("data-directory-picker")
         self.assertGreater(dir_picker_idx, card2_idx)
 
         post_resp = self.client.post(reverse("upload"), data={"record_type": "material", "title": "无分组测试"})
@@ -286,7 +302,7 @@ class M2FrontendRegressionTests(TestCase):
 
         dir_html = self.client.get(reverse("folder_browse", args=[self.group.pk, self.folder.pk])).content.decode()
         self.assertIn('<details class="toolbar-disclosure">', dir_html)
-        self.assertIn('data-folder-batch-toolbar', dir_html)
+        self.assertIn("data-folder-batch-toolbar", dir_html)
         self.assertNotIn("打开所在文件夹", dir_html)
         self.assertNotIn('title="实验数据目录"', dir_html)
 
@@ -309,6 +325,7 @@ class M2FrontendRegressionTests(TestCase):
             self.assertIn(reverse("material_detail", args=[mat.pk]), html_disabled)
 
         import requests as req_lib
+
         with override_settings(MEILI_ENABLED=True), patch("requests.get", side_effect=req_lib.RequestException("down")):
             html_down = self.client.get(reverse("system_status")).content.decode()
             self.assertIn('class="status-word bad">连接异常（数据库回退模式）', html_down)

@@ -151,8 +151,7 @@ def main(argv: list[str] | None = None) -> int:
         loader = unittest.TestLoader()
         if args.patterns:
             loader.testNamePatterns = [
-                f"*{pat}*" if "*" not in pat and "?" not in pat else pat
-                for pat in args.patterns
+                f"*{pat}*" if "*" not in pat and "?" not in pat else pat for pat in args.patterns
             ]
 
         if args.targets:

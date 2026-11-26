@@ -20,8 +20,8 @@ from __future__ import annotations
 
 import atexit
 from contextlib import contextmanager
-from html.parser import HTMLParser
 import hashlib
+from html.parser import HTMLParser
 import importlib.util
 import io
 import json
@@ -30,7 +30,6 @@ import os
 from pathlib import Path
 import secrets
 import shutil
-import socket
 import socketserver
 import sqlite3
 import subprocess
@@ -38,8 +37,8 @@ import sys
 import tempfile
 import threading
 import time
-import unittest
 from typing import Any
+import unittest
 from urllib.parse import urlencode
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer
 
@@ -48,7 +47,7 @@ import requests
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _FALLBACK_TMP_DIR: Path | None = None
 _TEMPLATE_DB_PATH: Path | None = None
-_ACTIVE_SERVERS: set["LiveE2EServer"] = set()
+_ACTIVE_SERVERS: set[LiveE2EServer] = set()
 _SQLITE_HOOK_REGISTERED = False
 
 
@@ -258,7 +257,7 @@ class _StaticRootMiddleware:
         path_info = environ.get("PATH_INFO", "")
         method = environ.get("REQUEST_METHOD", "GET").upper()
         if method in {"GET", "HEAD"} and path_info.startswith(self.static_url):
-            rel = path_info[len(self.static_url):].lstrip("/")
+            rel = path_info[len(self.static_url) :].lstrip("/")
             if not rel:
                 return self._not_found(start_response)
             candidate = (self.static_root / rel).resolve()
@@ -459,13 +458,13 @@ class LiveE2EServer:
         self._prev_db_name: Any = None
         self._started = False
 
-    def __enter__(self) -> "LiveE2EServer":
+    def __enter__(self) -> LiveE2EServer:
         return self.start()
 
     def __exit__(self, exc_type, exc, tb) -> None:
         self.stop()
 
-    def start(self) -> "LiveE2EServer":
+    def start(self) -> LiveE2EServer:
         if self._started:
             return self
 
@@ -473,7 +472,6 @@ class LiveE2EServer:
 
         from django.conf import settings
         from django.core.management import call_command
-        from django.db import connections
         from django.test import override_settings
 
         _ACTIVE_SERVERS.add(self)
@@ -524,9 +522,7 @@ class LiveE2EServer:
                     overrides["STORAGES"] = storages_cfg
                 elif self.debug is True:
                     storages_cfg = {k: dict(v) for k, v in settings.STORAGES.items()}
-                    storages_cfg["staticfiles"] = {
-                        "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"
-                    }
+                    storages_cfg["staticfiles"] = {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"}
                     overrides["STORAGES"] = storages_cfg
             if self.meili_enabled is not None:
                 overrides["MEILI_ENABLED"] = self.meili_enabled
@@ -666,9 +662,7 @@ class LiveE2EServer:
         while time.monotonic() < deadline:
             if proc.poll() is not None:
                 stderr_out = proc.stderr.read() if proc.stderr else ""
-                raise RuntimeError(
-                    f"IsolatedSubprocessServer exited early (rc={proc.returncode}):\n{stderr_out}"
-                )
+                raise RuntimeError(f"IsolatedSubprocessServer exited early (rc={proc.returncode}):\n{stderr_out}")
             line = proc.stdout.readline()
             if line.startswith("TEAMINFO_E2E_PORT="):
                 port = int(line.strip().split("=", 1)[1])
@@ -763,7 +757,7 @@ class LiveE2EServer:
             shutil.rmtree(self.temp_dir, ignore_errors=True)
             self.temp_dir = None
 
-    def make_client(self) -> "E2EHttpClient":
+    def make_client(self) -> E2EHttpClient:
         if not self.base_url:
             raise RuntimeError("LiveE2EServer must be started before creating a client.")
         return E2EHttpClient(self.base_url)
@@ -1056,6 +1050,7 @@ class SeedFactory:
         must_change_password: bool = False,
     ):
         from django.contrib.auth import get_user_model
+
         from library.models import UserAccountState
 
         user_model = get_user_model()
@@ -1202,6 +1197,7 @@ class SeedFactory:
         pub_kwargs: dict[str, Any] | None = None,
     ):
         from django.core.files.base import ContentFile
+
         from library.models import Material, MaterialVersion, PublicationMetadata, StoredFile
 
         digest = hashlib.sha256(file_bytes).hexdigest()
@@ -1303,12 +1299,7 @@ def make_pdf_bytes(text: str = "TeamInfo E2E PDF") -> bytes:
     buf.write(b"0000000000 65535 f \n")
     for off in offsets[1:]:
         buf.write(f"{off:010d} 00000 n \n".encode("ascii"))
-    buf.write(
-        (
-            f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
-            f"startxref\n{xref_pos}\n%%EOF\n"
-        ).encode("ascii")
-    )
+    buf.write((f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n").encode("ascii"))
     return buf.getvalue()
 
 
@@ -1381,8 +1372,7 @@ def make_many_files(
 ) -> list[tuple[str, tuple[str, bytes, str]]]:
     """Generate `count` distinct multipart file tuples for `/upload/` boundary tests."""
     return [
-        ("files", (f"{prefix}_{i:04d}{ext}", f"{prefix} payload #{i}\n".encode("utf-8"), content_type))
-        for i in range(count)
+        ("files", (f"{prefix}_{i:04d}{ext}", f"{prefix} payload #{i}\n".encode(), content_type)) for i in range(count)
     ]
 
 
@@ -1476,9 +1466,7 @@ def launch_browser(*, headless: bool = True, **launch_kwargs: Any):
             finally:
                 browser.close()
     except Exception as exc:
-        raise PlaywrightUnavailableError(
-            f"Playwright failed to launch Chromium ({info['reason']}): {exc}"
-        ) from exc
+        raise PlaywrightUnavailableError(f"Playwright failed to launch Chromium ({info['reason']}): {exc}") from exc
 
 
 @contextmanager
