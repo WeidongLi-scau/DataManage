@@ -1,4 +1,14 @@
 document.addEventListener("DOMContentLoaded", () => {
+  // FE-18: Prevent active IME composition Enter (isComposing / keyCode 229) from submitting any form
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    if (!event.isComposing && event.keyCode !== 229) return;
+    const target = event.target;
+    if (!(target instanceof HTMLInputElement) || !target.form) return;
+    if (["submit", "button", "reset", "file", "checkbox", "radio", "image"].includes(target.type)) return;
+    event.preventDefault();
+  });
+
   // Bulk selection count & checkbox sync (home & directory)
   document.querySelectorAll(".bulk-select-form").forEach((form) => {
     const all = form.querySelector("[data-select-page]");

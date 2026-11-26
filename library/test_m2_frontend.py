@@ -9,6 +9,7 @@ from django.template import Context, Template
 from django.template.loader import render_to_string
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from library.forms import LoginForm, ManagedUserEditForm, PersonalProfileForm
 from library.models import ArchiveGroup, Folder, Material, MaterialVersion, UploadBatch, UserAccountState
@@ -322,3 +323,62 @@ class M2FrontendRegressionTests(TestCase):
         self.assertIn('data-label="处理状态"', html)
         self.assertIn('data-label="说明"', html)
         self.assertRegex(html, r'<time datetime="[^"]+">\d{4}-\d{2}-\d{2} \d{2}:\d{2}</time>')
+
+    def test_manage_form_fields_wraps_boolean_checkboxes_in_labels(self):
+        self.client.force_login(self.staff)
+        for url in (
+            reverse("edit_managed_user", args=[self.member.pk]),
+            reverse("manage_groups"),
+            reverse("manage_categories"),
+            reverse("manage_journals"),
+        ):
+            resp = self.client.get(url)
+            self.assertEqual(resp.status_code, 200)
+            html = resp.content.decode()
+            self.assertRegex(
+                html,
+                r'<label class="checkbox-field" for="id_is_active">\s*<input[^>]+name="is_active"',
+                f"Expected wrapped is_active checkbox on {url}",
+            )
+
+    def test_recent_failed_versions_excludes_soft_deleted_folders(self):
+        deleted_folder = Folder.objects.create(
+            group=self.group,
+            name="已删除实验目录",
+            deleted_at=timezone.now(),
+        )
+        active_mat, active_ver = self._create_material(
+            title="有效目录失败资料",
+            folder=self.folder,
+            status=MaterialVersion.Status.FAILED,
+        )
+        root_mat, root_ver = self._create_material(
+            title="根目录失败资料",
+            folder=None,
+            status=MaterialVersion.Status.FAILED,
+        )
+        root_mat.folder = None
+        root_mat.save(update_fields=["folder"])
+        deleted_mat, deleted_ver = self._create_material(
+            title="已删除目录失败资料",
+            folder=deleted_folder,
+            status=MaterialVersion.Status.FAILED,
+        )
+
+        failed_ids = {ver.pk for ver in recent_failed_versions(limit=20)}
+        self.assertIn(active_ver.pk, failed_ids)
+        self.assertIn(root_ver.pk, failed_ids)
+        self.assertNotIn(deleted_ver.pk, failed_ids)
+
+        self.client.force_login(self.staff)
+        sys_html = self.client.get(reverse("system_status")).content.decode()
+        self.assertIn(active_mat.title, sys_html)
+        self.assertIn(root_mat.title, sys_html)
+        self.assertNotIn(deleted_mat.title, sys_html)
+
+    def test_app_css_hidden_cascade_button_contrast_and_overflow_rules(self):
+        css = Path(__file__).resolve().parent.joinpath("static/library/app.css").read_text(encoding="utf-8")
+        self.assertIn("[hidden] { display: none !important; }", css)
+        self.assertIn(".button.secondary { border-color: var(--border-control);", css)
+        self.assertIn(".button.ghost { border-color: var(--border-control);", css)
+        self.assertRegex(css, r"\.manage-panel h2\s*\{[^}]*overflow-wrap:\s*anywhere;")
