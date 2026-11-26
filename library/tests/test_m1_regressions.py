@@ -1,5 +1,4 @@
 from datetime import date, timedelta
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -12,11 +11,10 @@ from django import forms
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import IntegrityError
-from django.template import Context, Template
-from django.test import Client, RequestFactory, TestCase, override_settings
-from django.test.utils import CaptureQueriesContext
 from django.db import connection
+from django.template import Context, Template
+from django.test import RequestFactory, TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
@@ -30,13 +28,12 @@ from ..models import (
     MaterialCollection,
     MaterialVersion,
     PublicationMetadata,
-    StoredFile,
     UploadBatch,
     UploadBatchItem,
     UserAccountState,
 )
-from ..search import index_versions, search_document, search_materials
-from ..services.folders import create_folder, get_or_create_folder, resolve_upload_folder
+from ..search import search_document, search_materials
+from ..services.folders import create_folder, get_or_create_folder
 from ..services.uploads import create_version, rollback_blob_cleanup
 from ..services.validation import MAX_DB_INT32, MAX_DB_INT64, parse_ascii_int, parse_safe_date
 
@@ -369,7 +366,9 @@ class M1DataCorrectnessTests(TestCase):
             uploaded_by=self.manager,
         )
         material.groups.add(self.g1)
-        PublicationMetadata.objects.create(material=material, journal=journal, journal_name=journal.name, publication_year=2020)
+        PublicationMetadata.objects.create(
+            material=material, journal=journal, journal_name=journal.name, publication_year=2020
+        )
 
         self.client.force_login(self.manager)
         get_resp = self.client.get(reverse("edit_material", args=[material.pk]))
@@ -533,11 +532,15 @@ class M1ConcurrencyLimitsReliabilityTests(TestCase):
         with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory)):
             mat = Material.objects.create(title="原始标题", uploaded_by=self.alice, folder=self.folder)
             mat.groups.add(self.group)
-            v1 = create_version(material=mat, uploaded_file=SimpleUploadedFile("v1.txt", b"v1"), user=self.alice, version_number=1)
+            v1 = create_version(
+                material=mat, uploaded_file=SimpleUploadedFile("v1.txt", b"v1"), user=self.alice, version_number=1
+            )
             mat.current_version = v1
             mat.save()
 
-            v2 = create_version(material=mat, uploaded_file=SimpleUploadedFile("v2.txt", b"v2"), user=self.alice, version_number=2)
+            v2 = create_version(
+                material=mat, uploaded_file=SimpleUploadedFile("v2.txt", b"v2"), user=self.alice, version_number=2
+            )
 
             orig_save = Material.save
 
@@ -561,7 +564,9 @@ class M1ConcurrencyLimitsReliabilityTests(TestCase):
         with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory)):
             mat = Material.objects.create(title="缺失文件", uploaded_by=self.alice, folder=self.folder)
             mat.groups.add(self.group)
-            v1 = create_version(material=mat, uploaded_file=SimpleUploadedFile("gone.txt", b"bye"), user=self.alice, version_number=1)
+            v1 = create_version(
+                material=mat, uploaded_file=SimpleUploadedFile("gone.txt", b"bye"), user=self.alice, version_number=1
+            )
             mat.current_version = v1
             mat.save()
             (Path(directory) / v1.original_file.name).unlink()
@@ -574,7 +579,12 @@ class M1ConcurrencyLimitsReliabilityTests(TestCase):
         with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory)):
             existing_mat = Material.objects.create(title="已存在", uploaded_by=self.alice)
             existing_mat.groups.add(self.group)
-            existing_ver = create_version(material=existing_mat, uploaded_file=SimpleUploadedFile("dup.txt", b"shared-bytes"), user=self.alice, version_number=1)
+            existing_ver = create_version(
+                material=existing_mat,
+                uploaded_file=SimpleUploadedFile("dup.txt", b"shared-bytes"),
+                user=self.alice,
+                version_number=1,
+            )
             existing_path = Path(directory) / existing_ver.original_file.name
             self.assertTrue(existing_path.exists())
 
@@ -584,7 +594,12 @@ class M1ConcurrencyLimitsReliabilityTests(TestCase):
 
                 with rollback_blob_cleanup(), transaction.atomic():
                     m2 = Material.objects.create(title="失败新文件", uploaded_by=self.alice)
-                    v_new = create_version(material=m2, uploaded_file=SimpleUploadedFile("unique.txt", b"unique-orphan-bytes"), user=self.alice, version_number=1)
+                    v_new = create_version(
+                        material=m2,
+                        uploaded_file=SimpleUploadedFile("unique.txt", b"unique-orphan-bytes"),
+                        user=self.alice,
+                        version_number=1,
+                    )
                     new_path = Path(directory) / v_new.original_file.name
                     self.assertTrue(new_path.exists())
                     raise RuntimeError("boom after create_version")
@@ -594,7 +609,12 @@ class M1ConcurrencyLimitsReliabilityTests(TestCase):
             with self.assertRaises(RuntimeError):
                 with rollback_blob_cleanup(), transaction.atomic():
                     m3 = Material.objects.create(title="失败复用", uploaded_by=self.alice)
-                    create_version(material=m3, uploaded_file=SimpleUploadedFile("dup2.txt", b"shared-bytes"), user=self.alice, version_number=1)
+                    create_version(
+                        material=m3,
+                        uploaded_file=SimpleUploadedFile("dup2.txt", b"shared-bytes"),
+                        user=self.alice,
+                        version_number=1,
+                    )
                     raise RuntimeError("boom reusing existing")
             self.assertTrue(existing_path.exists())
 
@@ -603,13 +623,21 @@ class M1ConcurrencyLimitsReliabilityTests(TestCase):
             batch = UploadBatch.objects.create(created_by=self.alice, title="批")
             mat = Material.objects.create(title="卡住任务", uploaded_by=self.alice, upload_batch=batch)
             mat.groups.add(self.group)
-            ver = create_version(material=mat, uploaded_file=SimpleUploadedFile("stuck.txt", b"abc"), user=self.alice, version_number=1)
+            ver = create_version(
+                material=mat, uploaded_file=SimpleUploadedFile("stuck.txt", b"abc"), user=self.alice, version_number=1
+            )
             ver.status = MaterialVersion.Status.PROCESSING
             ver.error_message = "old error"
             ver.save()
             mat.current_version = ver
             mat.save()
-            item = UploadBatchItem.objects.create(batch=batch, material=mat, original_name="stuck.txt", status=MaterialVersion.Status.FAILED, error_message="old")
+            item = UploadBatchItem.objects.create(
+                batch=batch,
+                material=mat,
+                original_name="stuck.txt",
+                status=MaterialVersion.Status.FAILED,
+                error_message="old",
+            )
 
             # Fresh processing version cannot be retried by regular owner
             self.client.force_login(self.alice)
@@ -648,7 +676,9 @@ class M1ConcurrencyLimitsReliabilityTests(TestCase):
             nonlocal race_injected
             if not race_injected:
                 race_injected = True
-                child_new = Folder.objects.create(group=self.group, parent=root_del, name="并发新子目录", created_by=self.alice)
+                child_new = Folder.objects.create(
+                    group=self.group, parent=root_del, name="并发新子目录", created_by=self.alice
+                )
                 mat_new = Material.objects.create(title="并发子目录资料", uploaded_by=self.alice, folder=child_new)
                 mat_new.groups.add(self.group)
             return orig_select_for_update()
@@ -675,7 +705,9 @@ class M1ConcurrencyLimitsReliabilityTests(TestCase):
             nonlocal perm_race_injected
             if not perm_race_injected:
                 perm_race_injected = True
-                child_other = Folder.objects.create(group=self.group, parent=root_perm, name="他人资料目录", created_by=self.alice)
+                child_other = Folder.objects.create(
+                    group=self.group, parent=root_perm, name="他人资料目录", created_by=self.alice
+                )
                 foreign = Material.objects.create(title="他人资料", uploaded_by=self.staff, folder=child_other)
                 foreign.groups.add(self.group)
             return orig_select_for_update()
@@ -742,7 +774,9 @@ class M1PerformanceSearchOpsTests(TestCase):
     def setUpTestData(cls):
         users = get_user_model()
         cls.admin = users.objects.create_superuser("perf-admin", password="Safe-password-!2026")
-        cls.alice = users.objects.create_user("perf-alice", password="Safe-password-!2026", first_name="伟", last_name="李")
+        cls.alice = users.objects.create_user(
+            "perf-alice", password="Safe-password-!2026", first_name="伟", last_name="李"
+        )
         cls.group = ArchiveGroup.objects.create(name="性能组")
         cls.group.members.add(cls.alice)
         cls.category = MaterialCategory.objects.create(name="数据集")
@@ -770,7 +804,12 @@ class M1PerformanceSearchOpsTests(TestCase):
                 )
                 mat.groups.add(self.group)
                 mat.collections.add(self.collection)
-                ver = create_version(material=mat, uploaded_file=SimpleUploadedFile(f"f{i}.txt", f"body{i}".encode()), user=self.alice, version_number=1)
+                ver = create_version(
+                    material=mat,
+                    uploaded_file=SimpleUploadedFile(f"f{i}.txt", f"body{i}".encode()),
+                    user=self.alice,
+                    version_number=1,
+                )
                 mat.current_version = ver
                 mat.save()
                 materials.append(mat)
@@ -788,7 +827,10 @@ class M1PerformanceSearchOpsTests(TestCase):
             mock_resp.raise_for_status.return_value = None
             with override_settings(MEILI_ENABLED=True), patch("library.search.requests.post", return_value=mock_resp):
                 with CaptureQueriesContext(connection) as ctx_meili:
-                    resp = self.client.get(reverse("home"), {"q": "样本", "group": str(self.group.pk), "collection": str(self.collection.pk)})
+                    resp = self.client.get(
+                        reverse("home"),
+                        {"q": "样本", "group": str(self.group.pk), "collection": str(self.collection.pk)},
+                    )
             self.assertEqual(resp.status_code, 200)
             self.assertLessEqual(len(ctx_meili), 25, msg=f"home Meili queries={len(ctx_meili)}")
 
@@ -822,13 +864,21 @@ class M1PerformanceSearchOpsTests(TestCase):
             self.assertLessEqual(len(ctx_batch), 12)
 
     def test_perf02_batch_indexing_uses_single_chunked_put_or_rq(self):
-        with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory), MEILI_ENABLED=True):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            override_settings(MEDIA_ROOT=Path(directory), MEILI_ENABLED=True),
+        ):
             items = []
             for i in range(3):
                 mat = Material.objects.create(title=f"批量索引-{i}", uploaded_by=self.alice)
                 mat.groups.add(self.group)
                 mat.collections.add(self.collection)
-                ver = create_version(material=mat, uploaded_file=SimpleUploadedFile(f"b{i}.txt", f"b{i}".encode()), user=self.alice, version_number=1)
+                ver = create_version(
+                    material=mat,
+                    uploaded_file=SimpleUploadedFile(f"b{i}.txt", f"b{i}".encode()),
+                    user=self.alice,
+                    version_number=1,
+                )
                 mat.current_version = ver
                 mat.save()
                 items.append(mat)
@@ -838,7 +888,12 @@ class M1PerformanceSearchOpsTests(TestCase):
                 with self.captureOnCommitCallbacks(execute=True):
                     self.client.post(
                         reverse("bulk_materials"),
-                        {"materials": [m.pk for m in items], "action": "category", "target": self.category.pk, "confirmed": "yes"},
+                        {
+                            "materials": [m.pk for m in items],
+                            "action": "category",
+                            "target": self.category.pk,
+                            "confirmed": "yes",
+                        },
                     )
                 self.assertEqual(put_mock.call_count, 1)
                 self.assertEqual(len(put_mock.call_args.kwargs["json"]), 3)
@@ -855,7 +910,12 @@ class M1PerformanceSearchOpsTests(TestCase):
         with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory)):
             # Group-less admin record
             admin_only = Material.objects.create(title="管理员无组资料", uploaded_by=self.admin)
-            v_adm = create_version(material=admin_only, uploaded_file=SimpleUploadedFile("adm.txt", b"adm"), user=self.admin, version_number=1)
+            v_adm = create_version(
+                material=admin_only,
+                uploaded_file=SimpleUploadedFile("adm.txt", b"adm"),
+                user=self.admin,
+                version_number=1,
+            )
             admin_only.current_version = v_adm
             admin_only.save()
             self.assertIn(admin_only, list(search_materials(self.admin, "无组资料")))
@@ -867,23 +927,45 @@ class M1PerformanceSearchOpsTests(TestCase):
                 self.assertEqual(post_mock.call_args.kwargs["json"]["filter"], "is_deleted = false")
 
             # Toggled record_type=material with preserved PublicationMetadata must NOT leak in pub filters/sort
-            toggled = Material.objects.create(title="普通资料含残留书目", uploaded_by=self.alice, record_type=Material.RecordType.MATERIAL, document_date=None)
+            toggled = Material.objects.create(
+                title="普通资料含残留书目",
+                uploaded_by=self.alice,
+                record_type=Material.RecordType.MATERIAL,
+                document_date=None,
+            )
             toggled.groups.add(self.group)
-            PublicationMetadata.objects.create(material=toggled, authors="GhostAuthor", publication_year=2022, publication_date=date(2022, 5, 1))
-            vt = create_version(material=toggled, uploaded_file=SimpleUploadedFile("t.txt", b"t"), user=self.alice, version_number=1)
+            PublicationMetadata.objects.create(
+                material=toggled, authors="GhostAuthor", publication_year=2022, publication_date=date(2022, 5, 1)
+            )
+            vt = create_version(
+                material=toggled, uploaded_file=SimpleUploadedFile("t.txt", b"t"), user=self.alice, version_number=1
+            )
             toggled.current_version = vt
             toggled.save()
 
-            dated_mat = Material.objects.create(title="有日期资料", uploaded_by=self.alice, document_date=date(2024, 6, 1))
+            dated_mat = Material.objects.create(
+                title="有日期资料", uploaded_by=self.alice, document_date=date(2024, 6, 1)
+            )
             dated_mat.groups.add(self.group)
-            vd = create_version(material=dated_mat, uploaded_file=SimpleUploadedFile("d.txt", b"d"), user=self.alice, version_number=1)
+            vd = create_version(
+                material=dated_mat, uploaded_file=SimpleUploadedFile("d.txt", b"d"), user=self.alice, version_number=1
+            )
             dated_mat.current_version = vd
             dated_mat.save()
 
-            pub_date_only = Material.objects.create(title="仅发表日期成果", uploaded_by=self.alice, record_type=Material.RecordType.PUBLICATION)
+            pub_date_only = Material.objects.create(
+                title="仅发表日期成果", uploaded_by=self.alice, record_type=Material.RecordType.PUBLICATION
+            )
             pub_date_only.groups.add(self.group)
-            PublicationMetadata.objects.create(material=pub_date_only, publication_date=date(2023, 8, 15), publication_year=None)
-            vp = create_version(material=pub_date_only, uploaded_file=SimpleUploadedFile("p.txt", b"p"), user=self.alice, version_number=1)
+            PublicationMetadata.objects.create(
+                material=pub_date_only, publication_date=date(2023, 8, 15), publication_year=None
+            )
+            vp = create_version(
+                material=pub_date_only,
+                uploaded_file=SimpleUploadedFile("p.txt", b"p"),
+                user=self.alice,
+                version_number=1,
+            )
             pub_date_only.current_version = vp
             pub_date_only.save()
 
@@ -905,10 +987,14 @@ class M1PerformanceSearchOpsTests(TestCase):
             # Nulls last on list path
             with patch("library.views.search_materials", return_value=[toggled, pub_date_only, dated_mat]):
                 list_desc = self.client.get(reverse("home"), {"q": "x", "sort": "-document_date"})
-                self.assertEqual([m.pk for m in list_desc.context["page_obj"]], [dated_mat.pk, pub_date_only.pk, toggled.pk])
+                self.assertEqual(
+                    [m.pk for m in list_desc.context["page_obj"]], [dated_mat.pk, pub_date_only.pk, toggled.pk]
+                )
 
             # DB fallback author/year filter does NOT match toggled record_type=material
-            self.assertEqual(self.client.get(reverse("home"), {"author": "GhostAuthor"}).context["page_obj"].paginator.count, 0)
+            self.assertEqual(
+                self.client.get(reverse("home"), {"author": "GhostAuthor"}).context["page_obj"].paginator.count, 0
+            )
             self.assertEqual(self.client.get(reverse("home"), {"year": "2022"}).context["page_obj"].paginator.count, 0)
 
             # F-04 unified year filter matches publication_date__year when publication_year is None
@@ -931,12 +1017,16 @@ class M1PerformanceSearchOpsTests(TestCase):
 
         # /system/ distinguishes MEILI_ENABLED=0 vs unreachable and async Redis/RQ worker count
         self.client.force_login(self.admin)
-        with tempfile.TemporaryDirectory() as directory, override_settings(DATA_ROOT=Path(directory), MEILI_ENABLED=False, DEV_SYNC_FILE_PROCESSING=True):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            override_settings(DATA_ROOT=Path(directory), MEILI_ENABLED=False, DEV_SYNC_FILE_PROCESSING=True),
+        ):
             sys_resp = self.client.get(reverse("system_status"))
             self.assertContains(sys_resp, "已关闭（数据库回退模式）")
             self.assertContains(sys_resp, "同步处理模式")
 
         import requests
+
         fake_conn = MagicMock()
         fake_conn.ping.return_value = True
         with (
@@ -955,13 +1045,19 @@ class M1PerformanceSearchOpsTests(TestCase):
             "{% load library_extras %}{{ u|display_name }}|{{ en|display_name }}|{{ blank|display_name }}|{{ row|display_name }}|{% for t in tags|split_tags %}[{{ t }}]{% endfor %}"
         )
         rendered = tpl.render(
-            Context({
-                "u": self.alice,
-                "en": SimpleNamespace(first_name="Ada", last_name="Lovelace", username="ada"),
-                "blank": SimpleNamespace(first_name="", last_name="", username="only_user"),
-                "row": {"uploaded_by__first_name": "明", "uploaded_by__last_name": "陈", "uploaded_by__username": "cm"},
-                "tags": "a, b， c ,, ",
-            })
+            Context(
+                {
+                    "u": self.alice,
+                    "en": SimpleNamespace(first_name="Ada", last_name="Lovelace", username="ada"),
+                    "blank": SimpleNamespace(first_name="", last_name="", username="only_user"),
+                    "row": {
+                        "uploaded_by__first_name": "明",
+                        "uploaded_by__last_name": "陈",
+                        "uploaded_by__username": "cm",
+                    },
+                    "tags": "a, b， c ,, ",
+                }
+            )
         )
         self.assertEqual(rendered, "李伟|Ada Lovelace|only_user|陈明|[a][b][c]")
 
@@ -969,14 +1065,21 @@ class M1PerformanceSearchOpsTests(TestCase):
         with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory)):
             mat = Material.objects.create(title="预览测试", uploaded_by=self.alice)
             mat.groups.add(self.group)
-            txt_ver = create_version(material=mat, uploaded_file=SimpleUploadedFile("note.txt", b"txt"), user=self.alice, version_number=1)
+            txt_ver = create_version(
+                material=mat, uploaded_file=SimpleUploadedFile("note.txt", b"txt"), user=self.alice, version_number=1
+            )
             mat.current_version = txt_ver
             mat.save()
             detail_resp = self.client.get(reverse("material_detail", args=[mat.pk]))
             self.assertFalse(detail_resp.context["can_preview"])
             self.assertFalse(detail_resp.context["versions"][0].can_preview)
 
-            pdf_ver = create_version(material=mat, uploaded_file=SimpleUploadedFile("doc.pdf", b"%PDF-1.4"), user=self.alice, version_number=2)
+            pdf_ver = create_version(
+                material=mat,
+                uploaded_file=SimpleUploadedFile("doc.pdf", b"%PDF-1.4"),
+                user=self.alice,
+                version_number=2,
+            )
             mat.current_version = pdf_ver
             mat.save()
             detail_resp = self.client.get(reverse("material_detail", args=[mat.pk]))
@@ -990,10 +1093,18 @@ class M1PerformanceSearchOpsTests(TestCase):
 
     def test_perf03_meilisearch_extension_filter_injection_blocked(self):
         UserAccountState.objects.filter(user=self.alice).update(must_change_password=False)
-        with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory), MEILI_ENABLED=True):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            override_settings(MEDIA_ROOT=Path(directory), MEILI_ENABLED=True),
+        ):
             mat = Material.objects.create(title="test doc", uploaded_by=self.alice)
             mat.groups.add(self.group)
-            ver = create_version(material=mat, uploaded_file=SimpleUploadedFile("test.pdf", b"%PDF-1.4"), user=self.alice, version_number=1)
+            ver = create_version(
+                material=mat,
+                uploaded_file=SimpleUploadedFile("test.pdf", b"%PDF-1.4"),
+                user=self.alice,
+                version_number=1,
+            )
             mat.current_version = ver
             mat.save()
 
@@ -1123,9 +1234,13 @@ class M1PerformanceSearchOpsTests(TestCase):
         deleted_folder.deleted_at = timezone.now()
         deleted_folder.deletion_batch = uuid.uuid4()
         deleted_folder.save(update_fields=["deleted_at", "deletion_batch"])
-        admin_material = Material.objects.create(title="Admin Boundary Material", uploaded_by=self.admin, folder=active_folder)
+        admin_material = Material.objects.create(
+            title="Admin Boundary Material", uploaded_by=self.admin, folder=active_folder
+        )
         admin_material.groups.add(self.group)
-        alice_material = Material.objects.create(title="Alice Boundary Material", uploaded_by=self.alice, folder=active_folder)
+        alice_material = Material.objects.create(
+            title="Alice Boundary Material", uploaded_by=self.alice, folder=active_folder
+        )
         alice_material.groups.add(self.group)
 
         for value in ("9" * 30, "9" * 5000):
@@ -1344,7 +1459,12 @@ class M1PerformanceSearchOpsTests(TestCase):
                     multi_field.clean([out_of_range_pk])
 
             group_form = ArchiveGroupForm(
-                data={"name": "Int32BoundGroup", "members": [out_of_range_pk], "managers": [out_of_range_pk], "is_active": "on"}
+                data={
+                    "name": "Int32BoundGroup",
+                    "members": [out_of_range_pk],
+                    "managers": [out_of_range_pk],
+                    "is_active": "on",
+                }
             )
             self.assertFalse(group_form.is_valid())
             self.assertIn("members", group_form.errors)
@@ -1353,7 +1473,12 @@ class M1PerformanceSearchOpsTests(TestCase):
             self.client.force_login(self.admin)
             group_resp = self.client.post(
                 reverse("manage_groups"),
-                {"name": "Int32BoundGroup", "members": [out_of_range_pk], "managers": [out_of_range_pk], "is_active": "on"},
+                {
+                    "name": "Int32BoundGroup",
+                    "members": [out_of_range_pk],
+                    "managers": [out_of_range_pk],
+                    "is_active": "on",
+                },
             )
             self.assertEqual(group_resp.status_code, 200)
             self.assertIn("members", group_resp.context["form"].errors)
@@ -1367,7 +1492,12 @@ class M1PerformanceSearchOpsTests(TestCase):
             multi_field.clean([users(username="unsaved")])
 
         valid_group_form = ArchiveGroupForm(
-            data={"name": "MaxInt32ValidGroup", "members": [str(MAX_DB_INT32)], "managers": [str(MAX_DB_INT32)], "is_active": "on"}
+            data={
+                "name": "MaxInt32ValidGroup",
+                "members": [str(MAX_DB_INT32)],
+                "managers": [str(MAX_DB_INT32)],
+                "is_active": "on",
+            }
         )
         self.assertTrue(valid_group_form.is_valid(), valid_group_form.errors)
 

@@ -2,8 +2,19 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from ..models import ArchiveGroup, AuditLog, Journal, Material, MaterialCategory, MaterialCollection, PublicationMetadata, UploadBatch, StoredFile, UserAccountState
-from ..permissions import accessible_materials, accessible_collections
+from ..models import (
+    ArchiveGroup,
+    AuditLog,
+    Journal,
+    Material,
+    MaterialCategory,
+    MaterialCollection,
+    PublicationMetadata,
+    StoredFile,
+    UploadBatch,
+    UserAccountState,
+)
+from ..permissions import accessible_collections, accessible_materials
 
 
 class MaterialAccessTests(TestCase):
@@ -68,10 +79,14 @@ class MaterialAccessTests(TestCase):
         self.client.force_login(self.bob)
         for groups in ([], [self.private.pk]):
             with self.subTest(groups=groups):
-                response = self.client.post(reverse("upload"), {
-                    "record_type": "material", "groups": groups,
-                    "files": SimpleUploadedFile("blocked.txt", b"do not store"),
-                })
+                response = self.client.post(
+                    reverse("upload"),
+                    {
+                        "record_type": "material",
+                        "groups": groups,
+                        "files": SimpleUploadedFile("blocked.txt", b"do not store"),
+                    },
+                )
                 self.assertEqual(response.status_code, 200)
                 self.assertIn("groups", response.context["form"].errors)
         self.assertFalse(Material.objects.filter(title="blocked").exists())
@@ -83,20 +98,34 @@ class MaterialAccessTests(TestCase):
         self.assertContains(response, "请选择至少一个文件。")
 
     def test_upload_file_metadata_order_and_shared_fallback(self):
-        import tempfile
         from pathlib import Path
+        import tempfile
         from unittest.mock import patch
+
         from django.core.files.uploadedfile import SimpleUploadedFile
 
         self.client.force_login(self.alice)
-        with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory)), patch("library.views._enqueue_processing"):
-            response = self.client.post(reverse("upload"), {
-                "record_type": "material", "groups": [self.private.pk],
-                "description": "共同说明", "tags": "共同标签",
-                "file_0_title": "第二份文件的新标题", "file_0_description": "", "file_0_tags": "",
-                "file_1_title": "追加文件", "file_1_description": "单独说明", "file_1_tags": "单独标签",
-                "files": [SimpleUploadedFile("second.txt", b"second"), SimpleUploadedFile("added.txt", b"added")],
-            })
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            override_settings(MEDIA_ROOT=Path(directory)),
+            patch("library.views._enqueue_processing"),
+        ):
+            response = self.client.post(
+                reverse("upload"),
+                {
+                    "record_type": "material",
+                    "groups": [self.private.pk],
+                    "description": "共同说明",
+                    "tags": "共同标签",
+                    "file_0_title": "第二份文件的新标题",
+                    "file_0_description": "",
+                    "file_0_tags": "",
+                    "file_1_title": "追加文件",
+                    "file_1_description": "单独说明",
+                    "file_1_tags": "单独标签",
+                    "files": [SimpleUploadedFile("second.txt", b"second"), SimpleUploadedFile("added.txt", b"added")],
+                },
+            )
         self.assertEqual(response.status_code, 302)
         first = Material.objects.get(title="第二份文件的新标题")
         second = Material.objects.get(title="追加文件")
@@ -117,8 +146,9 @@ class MaterialAccessTests(TestCase):
 
     @override_settings(MAX_UPLOAD_SIZE=5)
     def test_upload_rejects_file_over_limit(self):
-        from django.core.files.uploadedfile import SimpleUploadedFile
         from unittest.mock import patch
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
 
         self.client.force_login(self.alice)
         with patch("library.views._enqueue_processing"):
@@ -138,9 +168,10 @@ class MaterialAccessTests(TestCase):
         self.assertFalse(Material.objects.filter(title="sample").exists())
 
     def test_valid_file_upload_creates_material(self):
-        import tempfile
         from pathlib import Path
+        import tempfile
         from unittest.mock import patch
+
         from django.core.files.uploadedfile import SimpleUploadedFile
 
         self.client.force_login(self.alice)
@@ -166,9 +197,10 @@ class MaterialAccessTests(TestCase):
         self.assertEqual(material.current_version.original_name, "sample.txt")
 
     def test_pending_image_cannot_be_previewed_before_validation(self):
-        import tempfile
         from pathlib import Path
+        import tempfile
         from unittest.mock import patch
+
         from django.core.files.uploadedfile import SimpleUploadedFile
 
         self.client.force_login(self.alice)
@@ -184,7 +216,9 @@ class MaterialAccessTests(TestCase):
                             "tags": "",
                             "record_type": "material",
                             "groups": [self.private.pk],
-                            "files": SimpleUploadedFile("spoof.png", b"<script>alert(1)</script>", content_type="image/png"),
+                            "files": SimpleUploadedFile(
+                                "spoof.png", b"<script>alert(1)</script>", content_type="image/png"
+                            ),
                         },
                     )
                 material = Material.objects.get(title="spoof")
@@ -192,10 +226,12 @@ class MaterialAccessTests(TestCase):
         self.assertEqual(response.status_code, 302)
 
     def test_pdf_preview_is_embedded_and_independent_of_text_extraction_status(self):
-        import tempfile
         from pathlib import Path
+        import tempfile
         from unittest.mock import patch
+
         from django.core.files.uploadedfile import SimpleUploadedFile
+
         from library.models import MaterialVersion
         from library.tasks import process_version
 
@@ -234,9 +270,11 @@ class MaterialAccessTests(TestCase):
         self.assertEqual(b"".join(content.streaming_content), pdf_bytes)
 
     def test_preview_content_endpoint_obeys_group_permissions(self):
-        import tempfile
         from pathlib import Path
+        import tempfile
+
         from django.core.files.uploadedfile import SimpleUploadedFile
+
         from library.models import MaterialVersion
 
         material = Material.objects.create(title="私有 PDF", uploaded_by=self.alice)
@@ -265,10 +303,12 @@ class MaterialAccessTests(TestCase):
             self.assertTrue(settings.DEV_SYNC_FILE_PROCESSING)
 
     def test_pdf_without_extractable_text_remains_previewable(self):
-        import tempfile
         from pathlib import Path
+        import tempfile
         from unittest.mock import patch
+
         from django.core.files.uploadedfile import SimpleUploadedFile
+
         from library.models import MaterialVersion
         from library.tasks import process_version
 
@@ -304,11 +344,13 @@ class MaterialAccessTests(TestCase):
         self.assertEqual(b"".join(preview_content.streaming_content), pdf_bytes)
 
     def test_valid_pdf_has_native_inline_preview_content(self):
-        import tempfile
         from io import BytesIO
         from pathlib import Path
-        from pypdf import PdfWriter
+        import tempfile
+
         from django.core.files.uploadedfile import SimpleUploadedFile
+        from pypdf import PdfWriter
+
         from library.models import MaterialVersion
 
         output = BytesIO()
@@ -342,9 +384,11 @@ class MaterialAccessTests(TestCase):
         self.assertTrue(preview_content["Content-Disposition"].startswith("inline;"))
 
     def test_docx_preview_can_use_generated_pdf_even_if_indexing_failed(self):
-        import tempfile
         from pathlib import Path
+        import tempfile
+
         from django.core.files.uploadedfile import SimpleUploadedFile
+
         from library.models import MaterialVersion
 
         material = Material.objects.create(title="DOCX 在线预览", uploaded_by=self.alice)
@@ -386,12 +430,14 @@ class MaterialAccessTests(TestCase):
         self.assertContains(response, "磁盘可用空间")
 
     def test_docx_text_is_extracted_by_worker(self):
-        import tempfile
         from io import BytesIO
         from pathlib import Path
+        import tempfile
         from unittest.mock import patch
-        from docx import Document as DocxDocument
+
         from django.core.files.uploadedfile import SimpleUploadedFile
+        from docx import Document as DocxDocument
+
         from library.models import MaterialVersion
         from library.tasks import process_version
 
@@ -420,31 +466,36 @@ class MaterialAccessTests(TestCase):
         self.assertIn("组内检索测试内容", version.extracted_text)
 
     def test_duplicate_upload_reuses_blob_but_keeps_independent_records(self):
-        import tempfile
         from pathlib import Path
+        import tempfile
         from unittest.mock import patch
+
         from django.core.files.uploadedfile import SimpleUploadedFile
+
         from library.models import MaterialVersion
 
         second_group = ArchiveGroup.objects.create(name="项目乙")
         second_group.members.add(self.alice)
         self.client.force_login(self.alice)
-        with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory), MAX_UPLOAD_SIZE=100):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            override_settings(MEDIA_ROOT=Path(directory), MAX_UPLOAD_SIZE=100),
+        ):
             with patch("library.views._enqueue_processing"):
                 response = self.client.post(
                     reverse("upload"),
                     {
-                    "record_type": "material",
-                    "title": "复用样本",
-                    "description": "同一文件的独立记录",
-                    "category": self.category.pk,
-                    "tags": "测试",
-                    "document_date": "2025-03-04",
-                    "groups": [self.private.pk, second_group.pk],
-                    "files": [
-                        SimpleUploadedFile("first.bin", b"same bytes"),
-                        SimpleUploadedFile("second.bin", b"same bytes"),
-                    ],
+                        "record_type": "material",
+                        "title": "复用样本",
+                        "description": "同一文件的独立记录",
+                        "category": self.category.pk,
+                        "tags": "测试",
+                        "document_date": "2025-03-04",
+                        "groups": [self.private.pk, second_group.pk],
+                        "files": [
+                            SimpleUploadedFile("first.bin", b"same bytes"),
+                            SimpleUploadedFile("second.bin", b"same bytes"),
+                        ],
                     },
                 )
             batch = UploadBatch.objects.get(created_by=self.alice)
@@ -466,21 +517,31 @@ class MaterialAccessTests(TestCase):
             self.assertEqual(b"".join(download.streaming_content), b"same bytes")
 
     def test_batch_upload_records_one_file_failure_and_continues(self):
-        import tempfile
         from pathlib import Path
+        import tempfile
         from unittest.mock import patch
+
         from django.core.files.uploadedfile import SimpleUploadedFile
+
         from library.models import MaterialVersion
         from library.services.uploads import create_version as save_version
 
         def save_or_fail(*, material, uploaded_file, user, version_number):
             if uploaded_file.name == "broken.bin":
                 raise OSError("simulated storage error")
-            return save_version(material=material, uploaded_file=uploaded_file, user=user, version_number=version_number)
+            return save_version(
+                material=material, uploaded_file=uploaded_file, user=user, version_number=version_number
+            )
 
         self.client.force_login(self.alice)
-        with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory), MAX_UPLOAD_SIZE=100):
-            with patch("library.views._enqueue_processing"), patch("library.services.uploads.create_version", side_effect=save_or_fail):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            override_settings(MEDIA_ROOT=Path(directory), MAX_UPLOAD_SIZE=100),
+        ):
+            with (
+                patch("library.views._enqueue_processing"),
+                patch("library.services.uploads.create_version", side_effect=save_or_fail),
+            ):
                 response = self.client.post(
                     reverse("upload"),
                     {
@@ -502,7 +563,9 @@ class MaterialAccessTests(TestCase):
         batch = UploadBatch.objects.get(created_by=self.alice)
         items = list(batch.items.order_by("id"))
         self.assertRedirects(response, reverse("upload_batch_detail", args=[batch.pk]))
-        self.assertEqual([item.status for item in items], [MaterialVersion.Status.FAILED, MaterialVersion.Status.PENDING])
+        self.assertEqual(
+            [item.status for item in items], [MaterialVersion.Status.FAILED, MaterialVersion.Status.PENDING]
+        )
         self.assertEqual(batch.materials.count(), 1)
         self.assertEqual(items[0].error_message, "资料记录创建失败；请检查文件后重试。")
         good_material = batch.materials.get()
@@ -528,7 +591,9 @@ class MaterialAccessTests(TestCase):
     def test_bibtex_parser_preserves_structured_fields(self):
         from library.services.bibliography import parse_bibtex
 
-        parsed = parse_bibtex("@article{key, title={Example}, author={Li, Wei and Chen, Ming}, year={2024}, journal={Sample Journal}, volume={8}, number={2}, pages={10--18}, doi={10.1000/example}}")
+        parsed = parse_bibtex(
+            "@article{key, title={Example}, author={Li, Wei and Chen, Ming}, year={2024}, journal={Sample Journal}, volume={8}, number={2}, pages={10--18}, doi={10.1000/example}}"
+        )
         self.assertEqual(parsed["title"], "Example")
         self.assertEqual(parsed["publication_year"], 2024)
         self.assertIsNone(parsed["publication_date"])
@@ -538,6 +603,7 @@ class MaterialAccessTests(TestCase):
 
     def test_bibtex_date_parsing_supports_month_names_and_partial_dates(self):
         from datetime import date
+
         from library.services.bibliography import parse_bibtex
 
         named_month = parse_bibtex("@article{x, year={2023}, month={sep}}")
@@ -554,13 +620,18 @@ class MaterialAccessTests(TestCase):
         self.assertIsNone(partial_iso_date["publication_date"])
 
     def test_publication_upload_persists_bibtex_and_metadata(self):
-        import tempfile
         from pathlib import Path
+        import tempfile
         from unittest.mock import patch
+
         from django.core.files.uploadedfile import SimpleUploadedFile
+
         journal = Journal.objects.create(name="Test Journal")
         self.client.force_login(self.alice)
-        with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory), MAX_UPLOAD_SIZE=100):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            override_settings(MEDIA_ROOT=Path(directory), MAX_UPLOAD_SIZE=100),
+        ):
             with patch("library.views._enqueue_processing"):
                 response = self.client.post(
                     reverse("upload"),
@@ -601,7 +672,9 @@ class MaterialAccessTests(TestCase):
         self.client.force_login(self.alice)
         response = self.client.post(
             reverse("parse_bibtex"),
-            {"bibtex": "@article{x, title={Example}, author={A Author}, date={2023-9-4}, journal={IEEE Internet of Things Journal}}"},
+            {
+                "bibtex": "@article{x, title={Example}, author={A Author}, date={2023-9-4}, journal={IEEE Internet of Things Journal}}"
+            },
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["publication_date"], "2023-09-04")
@@ -630,7 +703,9 @@ class MaterialAccessTests(TestCase):
         self.assertTrue(MaterialCategory.objects.filter(name="实验记录", is_active=True).exists())
 
     def test_management_center_creates_and_edits_member(self):
-        administrator = get_user_model().objects.create_superuser(username="account-manager", password="safe-password-!2026")
+        administrator = get_user_model().objects.create_superuser(
+            username="account-manager", password="safe-password-!2026"
+        )
         self.client.force_login(administrator)
         response = self.client.post(
             reverse("manage_users"),
@@ -667,16 +742,24 @@ class MaterialAccessTests(TestCase):
         self.assertEqual(member.first_name, "Updated")
 
     def test_member_creation_form_only_requests_username_and_groups(self):
-        administrator = get_user_model().objects.create_superuser(username="simple-manager", password="safe-password-!2026")
+        administrator = get_user_model().objects.create_superuser(
+            username="simple-manager", password="safe-password-!2026"
+        )
         self.client.force_login(administrator)
         response = self.client.get(reverse("manage_users"))
         self.assertEqual(set(response.context["form"].fields), {"username", "archive_groups"})
         response = self.client.post(reverse("manage_users"), {"username": "username-only"})
         self.assertEqual(response.status_code, 200)
-        self.assertTrue(get_user_model().objects.get(username="username-only").check_password(response.context["credentials"]["password"]))
+        self.assertTrue(
+            get_user_model()
+            .objects.get(username="username-only")
+            .check_password(response.context["credentials"]["password"])
+        )
 
     def test_generated_passwords_are_distinct_and_duplicate_names_rejected(self):
-        administrator = get_user_model().objects.create_superuser(username="unique-manager", password="safe-password-!2026")
+        administrator = get_user_model().objects.create_superuser(
+            username="unique-manager", password="safe-password-!2026"
+        )
         self.client.force_login(administrator)
         passwords = []
         for username in ("generated-one", "generated-two"):
@@ -704,12 +787,21 @@ class MaterialAccessTests(TestCase):
         session = self.client.session
         session.pop("must_change_password", None)
         session.save()
-        self.assertRedirects(self.client.get(reverse("home")), reverse("first_password_change"), fetch_redirect_response=False)
-        self.assertRedirects(self.client.get("/admin/"), reverse("first_password_change"), fetch_redirect_response=False)
+        self.assertRedirects(
+            self.client.get(reverse("home")), reverse("first_password_change"), fetch_redirect_response=False
+        )
+        self.assertRedirects(
+            self.client.get("/admin/"), reverse("first_password_change"), fetch_redirect_response=False
+        )
         self.assertEqual(self.client.get(reverse("first_password_change")).status_code, 200)
-        response = self.client.post(reverse("first_password_change"), {
-            "old_password": "test-password-!2026", "new_password1": "My-personal-password-!8426", "new_password2": "My-personal-password-!8426",
-        })
+        response = self.client.post(
+            reverse("first_password_change"),
+            {
+                "old_password": "test-password-!2026",
+                "new_password1": "My-personal-password-!8426",
+                "new_password2": "My-personal-password-!8426",
+            },
+        )
         self.assertRedirects(response, reverse("home"))
         self.assertFalse(UserAccountState.objects.get(user=self.alice).must_change_password)
         self.client.post(reverse("logout"))
@@ -734,5 +826,3 @@ class MaterialAccessTests(TestCase):
         self.assertIn(material, accessible_materials(self.bob))
         material.groups.remove(second_group)
         self.assertNotIn(material, accessible_materials(self.bob))
-
-

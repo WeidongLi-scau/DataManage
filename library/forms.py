@@ -1,5 +1,5 @@
 from django import forms
-from django.contrib.auth import authenticate, get_user_model
+from django.contrib.auth import get_user_model
 from django.contrib.auth.forms import UsernameField
 from django.db.models import Q
 
@@ -105,7 +105,9 @@ class LoginForm(forms.Form):
 
 
 class MaterialFieldsMixin:
-    def configure_material_fields(self, *, group_queryset, collection_queryset, include_groups=True, category_id=None, journal_id=None):
+    def configure_material_fields(
+        self, *, group_queryset, collection_queryset, include_groups=True, category_id=None, journal_id=None
+    ):
         category_q = Q(is_active=True) | Q(pk=category_id) if category_id else Q(is_active=True)
         journal_q = Q(is_active=True) | Q(pk=journal_id) if journal_id else Q(is_active=True)
         self.fields["category"].queryset = MaterialCategory.objects.filter(category_q)
@@ -118,13 +120,27 @@ class MaterialFieldsMixin:
 
 class UploadMetadataForm(MaterialFieldsMixin, forms.Form):
     record_type = forms.ChoiceField(label="资料类型", choices=(("material", "一般资料"), ("publication", "已发表成果")))
-    title = forms.CharField(label="标题（选择文件后可逐个编辑）", max_length=255, required=False, widget=forms.Textarea(attrs={"rows": 2}))
+    title = forms.CharField(
+        label="标题（选择文件后可逐个编辑）", max_length=255, required=False, widget=forms.Textarea(attrs={"rows": 2})
+    )
     description = forms.CharField(label="资料说明", required=False, widget=forms.Textarea(attrs={"rows": 3}))
-    category = BoundedModelChoiceField(label="分类", queryset=MaterialCategory.objects.none(), required=False, empty_label="未分类")
+    category = BoundedModelChoiceField(
+        label="分类", queryset=MaterialCategory.objects.none(), required=False, empty_label="未分类"
+    )
     tags = forms.CharField(label="标签（逗号分隔）", max_length=500, required=False)
     document_date = forms.DateField(label="资料日期", required=False, widget=forms.DateInput(attrs={"type": "date"}))
-    groups = BoundedModelMultipleChoiceField(label="所属项目/课题组", queryset=ArchiveGroup.objects.none(), widget=forms.CheckboxSelectMultiple, error_messages={"required": "请至少选择一个所属项目/课题组。"})
-    collections = BoundedModelMultipleChoiceField(label="资料集合", queryset=MaterialCollection.objects.none(), required=False, widget=forms.CheckboxSelectMultiple)
+    groups = BoundedModelMultipleChoiceField(
+        label="所属项目/课题组",
+        queryset=ArchiveGroup.objects.none(),
+        widget=forms.CheckboxSelectMultiple,
+        error_messages={"required": "请至少选择一个所属项目/课题组。"},
+    )
+    collections = BoundedModelMultipleChoiceField(
+        label="资料集合",
+        queryset=MaterialCollection.objects.none(),
+        required=False,
+        widget=forms.CheckboxSelectMultiple,
+    )
     bibtex_raw = forms.CharField(label="BibTeX", required=False, widget=forms.Textarea(attrs={"rows": 5}))
     authors = forms.CharField(label="作者", required=False, widget=forms.Textarea(attrs={"rows": 2}))
     publication_date = forms.DateField(label="发表日期", required=False, widget=forms.DateInput(attrs={"type": "date"}))
@@ -135,7 +151,9 @@ class UploadMetadataForm(MaterialFieldsMixin, forms.Form):
         coerce=lambda value: int(value) if value else None,
         required=False,
     )
-    journal = BoundedModelChoiceField(label="期刊目录匹配项", queryset=Journal.objects.none(), required=False, widget=forms.HiddenInput)
+    journal = BoundedModelChoiceField(
+        label="期刊目录匹配项", queryset=Journal.objects.none(), required=False, widget=forms.HiddenInput
+    )
     journal_name = forms.CharField(
         label="期刊 / 来源名称",
         max_length=255,
@@ -160,11 +178,23 @@ class MaterialMetadataForm(MaterialFieldsMixin, forms.Form):
     record_type = forms.ChoiceField(label="资料类型", choices=(("material", "一般资料"), ("publication", "已发表成果")))
     title = forms.CharField(label="标题", max_length=255)
     description = forms.CharField(label="资料说明", required=False, widget=forms.Textarea(attrs={"rows": 4}))
-    category = BoundedModelChoiceField(label="分类", queryset=MaterialCategory.objects.none(), required=False, empty_label="未分类")
+    category = BoundedModelChoiceField(
+        label="分类", queryset=MaterialCategory.objects.none(), required=False, empty_label="未分类"
+    )
     tags = forms.CharField(label="标签（逗号分隔）", max_length=500, required=False)
     document_date = forms.DateField(label="资料日期", required=False, widget=forms.DateInput(attrs={"type": "date"}))
-    groups = BoundedModelMultipleChoiceField(label="所属项目/课题组", queryset=ArchiveGroup.objects.none(), widget=forms.CheckboxSelectMultiple, required=False)
-    collections = BoundedModelMultipleChoiceField(label="资料集合", queryset=MaterialCollection.objects.none(), required=False, widget=forms.CheckboxSelectMultiple)
+    groups = BoundedModelMultipleChoiceField(
+        label="所属项目/课题组",
+        queryset=ArchiveGroup.objects.none(),
+        widget=forms.CheckboxSelectMultiple,
+        required=False,
+    )
+    collections = BoundedModelMultipleChoiceField(
+        label="资料集合",
+        queryset=MaterialCollection.objects.none(),
+        required=False,
+        widget=forms.CheckboxSelectMultiple,
+    )
     bibtex_raw = forms.CharField(label="BibTeX", required=False, widget=forms.Textarea(attrs={"rows": 5}))
     authors = forms.CharField(label="作者", required=False, widget=forms.Textarea(attrs={"rows": 2}))
     publication_date = forms.DateField(label="发表日期", required=False, widget=forms.DateInput(attrs={"type": "date"}))
@@ -175,7 +205,9 @@ class MaterialMetadataForm(MaterialFieldsMixin, forms.Form):
         coerce=lambda value: int(value) if value else None,
         required=False,
     )
-    journal = BoundedModelChoiceField(label="期刊目录匹配项", queryset=Journal.objects.none(), required=False, widget=forms.HiddenInput)
+    journal = BoundedModelChoiceField(
+        label="期刊目录匹配项", queryset=Journal.objects.none(), required=False, widget=forms.HiddenInput
+    )
     journal_name = forms.CharField(
         label="期刊 / 来源名称",
         max_length=255,
@@ -188,11 +220,22 @@ class MaterialMetadataForm(MaterialFieldsMixin, forms.Form):
     doi = forms.CharField(label="DOI", max_length=255, required=False)
     url = forms.URLField(label="成果链接", max_length=500, required=False)
 
-    def __init__(self, *args, group_queryset=None, collection_queryset=None, include_groups=True, category_id=None, journal_id=None, **kwargs):
+    def __init__(
+        self,
+        *args,
+        group_queryset=None,
+        collection_queryset=None,
+        include_groups=True,
+        category_id=None,
+        journal_id=None,
+        **kwargs,
+    ):
         super().__init__(*args, **kwargs)
         self.configure_material_fields(
             group_queryset=group_queryset if group_queryset is not None else ArchiveGroup.objects.none(),
-            collection_queryset=collection_queryset if collection_queryset is not None else MaterialCollection.objects.none(),
+            collection_queryset=collection_queryset
+            if collection_queryset is not None
+            else MaterialCollection.objects.none(),
             include_groups=include_groups,
             category_id=category_id,
             journal_id=journal_id,
@@ -201,8 +244,15 @@ class MaterialMetadataForm(MaterialFieldsMixin, forms.Form):
 
 class MaterialCollectionForm(forms.Form):
     name = forms.CharField(label="集合名称", max_length=160)
-    description = forms.CharField(label="集合说明", max_length=500, required=False, widget=forms.Textarea(attrs={"rows": 3}))
-    groups = BoundedModelMultipleChoiceField(label="所属项目/课题组", queryset=ArchiveGroup.objects.none(), required=False, widget=forms.CheckboxSelectMultiple)
+    description = forms.CharField(
+        label="集合说明", max_length=500, required=False, widget=forms.Textarea(attrs={"rows": 3})
+    )
+    groups = BoundedModelMultipleChoiceField(
+        label="所属项目/课题组",
+        queryset=ArchiveGroup.objects.none(),
+        required=False,
+        widget=forms.CheckboxSelectMultiple,
+    )
 
     def __init__(self, *args, group_queryset=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -234,7 +284,9 @@ class JournalForm(forms.ModelForm):
 
 
 class ManagedUserCreateForm(forms.ModelForm):
-    archive_groups = BoundedModelMultipleChoiceField(label="项目/课题组", queryset=ArchiveGroup.objects.none(), required=False, widget=forms.CheckboxSelectMultiple)
+    archive_groups = BoundedModelMultipleChoiceField(
+        label="项目/课题组", queryset=ArchiveGroup.objects.none(), required=False, widget=forms.CheckboxSelectMultiple
+    )
 
     class Meta:
         model = get_user_model()
@@ -250,16 +302,27 @@ class ManagedUserCreateForm(forms.ModelForm):
 
     def __init__(self, *args, group_queryset=None, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["archive_groups"].queryset = group_queryset if group_queryset is not None else ArchiveGroup.objects.none()
+        self.fields["archive_groups"].queryset = (
+            group_queryset if group_queryset is not None else ArchiveGroup.objects.none()
+        )
 
 
 class ManagedUserEditForm(forms.ModelForm):
-    archive_groups = BoundedModelMultipleChoiceField(label="项目/课题组", queryset=ArchiveGroup.objects.none(), required=False, widget=forms.CheckboxSelectMultiple)
+    archive_groups = BoundedModelMultipleChoiceField(
+        label="项目/课题组", queryset=ArchiveGroup.objects.none(), required=False, widget=forms.CheckboxSelectMultiple
+    )
 
     class Meta:
         model = get_user_model()
         fields = ("username", "last_name", "first_name", "email", "is_active", "is_staff")
-        labels = {"username": "用户名", "last_name": "姓", "first_name": "名", "email": "邮箱", "is_active": "账户启用", "is_staff": "管理员权限"}
+        labels = {
+            "username": "用户名",
+            "last_name": "姓",
+            "first_name": "名",
+            "email": "邮箱",
+            "is_active": "账户启用",
+            "is_staff": "管理员权限",
+        }
 
     def __init__(self, *args, group_queryset=None, actor=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -268,9 +331,7 @@ class ManagedUserEditForm(forms.ModelForm):
         self.fields["archive_groups"].queryset = groups
         self.fields["archive_groups"].initial = self.instance.archive_groups.filter(pk__in=groups.values("pk"))
         self._preserved_groups = (
-            list(self.instance.archive_groups.exclude(pk__in=groups.values("pk")))
-            if self.instance.pk
-            else []
+            list(self.instance.archive_groups.exclude(pk__in=groups.values("pk"))) if self.instance.pk else []
         )
         if self.actor and not self.actor.is_superuser:
             self.fields["is_staff"].disabled = True
@@ -319,7 +380,13 @@ class ArchiveGroupForm(forms.ModelForm):
     class Meta:
         model = ArchiveGroup
         fields = ["name", "description", "members", "managers", "is_active"]
-        labels = {"name": "分组名称", "description": "分组说明", "members": "成员", "managers": "项目负责人/集合管理员", "is_active": "启用"}
+        labels = {
+            "name": "分组名称",
+            "description": "分组说明",
+            "members": "成员",
+            "managers": "项目负责人/集合管理员",
+            "is_active": "启用",
+        }
         widgets = {"members": forms.CheckboxSelectMultiple, "managers": forms.CheckboxSelectMultiple}
         field_classes = {"members": BoundedModelMultipleChoiceField, "managers": BoundedModelMultipleChoiceField}
 

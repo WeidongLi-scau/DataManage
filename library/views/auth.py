@@ -105,10 +105,7 @@ def _is_login_throttled(username, client_ip):
                 ):
                     break
                 continue
-            if (
-                (details.get("username") or "").strip().casefold() == user_key
-                and details.get("remote_ip") == client_ip
-            ):
+            if (details.get("username") or "").strip().casefold() == user_key and details.get("remote_ip") == client_ip:
                 consecutive_user_failures += 1
                 if consecutive_user_failures >= user_limit:
                     return True

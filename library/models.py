@@ -56,19 +56,21 @@ class Journal(models.Model):
     class Meta:
         ordering = ["name"]
 
+    def __str__(self):
+        return self.name
+
     def save(self, *args, **kwargs):
         self.normalized_name = " ".join(self.name.split()).casefold()
         super().save(*args, **kwargs)
-
-    def __str__(self):
-        return self.name
 
 
 class MaterialCollection(models.Model):
     name = models.CharField(max_length=160)
     description = models.CharField(max_length=500, blank=True)
     groups = models.ManyToManyField(ArchiveGroup, related_name="collections")
-    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="created_collections")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="created_collections"
+    )
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -114,16 +116,24 @@ class Folder(models.Model):
     class Meta:
         ordering = ["name", "pk"]
         constraints = [
-            models.UniqueConstraint(fields=["group", "parent", "normalized_name"], condition=models.Q(deleted_at__isnull=True, parent__isnull=False), name="unique_active_child_folder"),
-            models.UniqueConstraint(fields=["group", "normalized_name"], condition=models.Q(deleted_at__isnull=True, parent__isnull=True), name="unique_active_root_folder"),
+            models.UniqueConstraint(
+                fields=["group", "parent", "normalized_name"],
+                condition=models.Q(deleted_at__isnull=True, parent__isnull=False),
+                name="unique_active_child_folder",
+            ),
+            models.UniqueConstraint(
+                fields=["group", "normalized_name"],
+                condition=models.Q(deleted_at__isnull=True, parent__isnull=True),
+                name="unique_active_root_folder",
+            ),
         ]
+
+    def __str__(self):
+        return self.name
 
     def save(self, *args, **kwargs):
         self.normalized_name = self.name.strip().casefold()
         super().save(*args, **kwargs)
-
-    def __str__(self):
-        return self.name
 
 
 class Material(models.Model):
@@ -135,11 +145,15 @@ class Material(models.Model):
     folder = models.ForeignKey(Folder, null=True, blank=True, on_delete=models.PROTECT, related_name="materials")
     folder_deletion_batch = models.UUIDField(null=True, blank=True)
     description = models.TextField(blank=True)
-    category = models.ForeignKey(MaterialCategory, null=True, blank=True, on_delete=models.SET_NULL, related_name="materials")
+    category = models.ForeignKey(
+        MaterialCategory, null=True, blank=True, on_delete=models.SET_NULL, related_name="materials"
+    )
     tags = models.CharField(max_length=500, blank=True, help_text="多个标签用逗号分隔")
     groups = models.ManyToManyField(ArchiveGroup, related_name="materials")
     collections = models.ManyToManyField(MaterialCollection, blank=True, related_name="materials")
-    upload_batch = models.ForeignKey(UploadBatch, null=True, blank=True, on_delete=models.SET_NULL, related_name="materials")
+    upload_batch = models.ForeignKey(
+        UploadBatch, null=True, blank=True, on_delete=models.SET_NULL, related_name="materials"
+    )
     record_type = models.CharField(max_length=20, choices=RecordType.choices, default=RecordType.MATERIAL)
     document_date = models.DateField(null=True, blank=True)
     uploaded_by = models.ForeignKey(
@@ -195,7 +209,9 @@ class MaterialVersion(models.Model):
     material = models.ForeignKey(Material, on_delete=models.CASCADE, related_name="versions")
     version_number = models.PositiveIntegerField()
     original_file = models.FileField(upload_to=original_upload_path)
-    stored_file = models.ForeignKey(StoredFile, null=True, blank=True, on_delete=models.PROTECT, related_name="versions")
+    stored_file = models.ForeignKey(
+        StoredFile, null=True, blank=True, on_delete=models.PROTECT, related_name="versions"
+    )
     preview_file = models.FileField(upload_to=preview_upload_path, blank=True)
     original_name = models.CharField(max_length=255)
     extension = models.CharField(max_length=20, blank=True)
@@ -210,9 +226,7 @@ class MaterialVersion(models.Model):
 
     class Meta:
         ordering = ["-version_number"]
-        constraints = [
-            models.UniqueConstraint(fields=["material", "version_number"], name="unique_material_version")
-        ]
+        constraints = [models.UniqueConstraint(fields=["material", "version_number"], name="unique_material_version")]
 
     def __str__(self):
         return f"{self.material.title} v{self.version_number}"
@@ -220,9 +234,13 @@ class MaterialVersion(models.Model):
 
 class UploadBatchItem(models.Model):
     batch = models.ForeignKey(UploadBatch, on_delete=models.CASCADE, related_name="items")
-    material = models.OneToOneField(Material, null=True, blank=True, on_delete=models.SET_NULL, related_name="batch_item")
+    material = models.OneToOneField(
+        Material, null=True, blank=True, on_delete=models.SET_NULL, related_name="batch_item"
+    )
     original_name = models.CharField(max_length=255)
-    status = models.CharField(max_length=20, choices=MaterialVersion.Status.choices, default=MaterialVersion.Status.PENDING)
+    status = models.CharField(
+        max_length=20, choices=MaterialVersion.Status.choices, default=MaterialVersion.Status.PENDING
+    )
     error_message = models.CharField(max_length=500, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -267,4 +285,3 @@ class AuditLog(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
-

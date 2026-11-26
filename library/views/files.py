@@ -116,5 +116,7 @@ def preview_content(request, material_id, version_id=None):
     response["Content-Disposition"] = content_disposition_header(False, filename)
     response["X-Content-Type-Options"] = "nosniff"
     response["Cache-Control"] = "private, no-store"
-    response["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'"
+    response["Content-Security-Policy"] = (
+        "default-src 'none'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'"
+    )
     return response

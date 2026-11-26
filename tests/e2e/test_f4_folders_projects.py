@@ -19,6 +19,7 @@ ensure_e2e_django()
 
 from django.core.files.base import ContentFile  # noqa: E402
 from django.db import transaction  # noqa: E402
+
 from library.models import Folder, Material, MaterialVersion, StoredFile  # noqa: E402
 
 
@@ -469,7 +470,9 @@ class F4FoldersAndProjectsTests(unittest.TestCase):
                 allow_redirects=False,
             )
             self.assertEqual(created.status_code, 302)
-            cafe_id = int(re.match(rf"^/projects/{self.group_a.pk}/files/(\d+)/$", created.headers["Location"]).group(1))
+            cafe_id = int(
+                re.match(rf"^/projects/{self.group_a.pk}/files/(\d+)/$", created.headers["Location"]).group(1)
+            )
 
             # Duplicate case-insensitive ("café") and NFD ("Cafe\u0301") rejected
             for dup_name in ("café", "Cafe\u0301"):
@@ -809,7 +812,7 @@ class F4FoldersAndProjectsTests(unittest.TestCase):
                         for i, m in enumerate(mats)
                     ]
                 )
-                for m, v in zip(mats, vers):
+                for m, v in zip(mats, vers, strict=True):
                     m.current_version_id = v.pk
                 Material.objects.bulk_update(mats, ["current_version_id"], batch_size=500)
 

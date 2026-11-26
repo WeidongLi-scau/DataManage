@@ -12,7 +12,8 @@ import library.views as views_pkg
 from ..models import Material, MaterialCategory
 from ..permissions import accessible_collections, accessible_materials
 from ..services.folders import folder_choices
-from ..services.validation import MAX_DB_INT32, parse_ascii_int as _parse_ascii_int, parse_safe_date
+from ..services.validation import MAX_DB_INT32, parse_safe_date
+from ..services.validation import parse_ascii_int as _parse_ascii_int
 from ._helpers import _group_queryset
 
 _SAFE_EXTENSION_RE = re.compile(r"[a-z0-9][a-z0-9._+-]{0,19}")
@@ -150,9 +151,13 @@ def home(request):
         if record_type in dict(Material.RecordType.choices):
             results = [item for item in results if item.record_type == record_type]
         if document_after:
-            results = [item for item in results if item_document_date(item) and item_document_date(item) >= document_after]
+            results = [
+                item for item in results if item_document_date(item) and item_document_date(item) >= document_after
+            ]
         if document_before:
-            results = [item for item in results if item_document_date(item) and item_document_date(item) <= document_before]
+            results = [
+                item for item in results if item_document_date(item) and item_document_date(item) <= document_before
+            ]
         if author_filter:
             results = [
                 item
@@ -245,11 +250,16 @@ def home(request):
                 | Q(record_type=Material.RecordType.PUBLICATION, publication__publication_date__lte=document_before)
             )
         if author_filter:
-            results = results.filter(record_type=Material.RecordType.PUBLICATION, publication__authors__icontains=author_filter)
+            results = results.filter(
+                record_type=Material.RecordType.PUBLICATION, publication__authors__icontains=author_filter
+            )
         if journal_filter:
             results = results.filter(
                 Q(record_type=Material.RecordType.PUBLICATION)
-                & (Q(publication__journal_name__icontains=journal_filter) | Q(publication__journal__name__icontains=journal_filter))
+                & (
+                    Q(publication__journal_name__icontains=journal_filter)
+                    | Q(publication__journal__name__icontains=journal_filter)
+                )
             )
         if year_int is not None:
             results = results.filter(
@@ -257,11 +267,17 @@ def home(request):
                 & (Q(publication__publication_year=year_int) | Q(publication__publication_date__year=year_int))
             )
         if volume_filter:
-            results = results.filter(record_type=Material.RecordType.PUBLICATION, publication__volume__icontains=volume_filter)
+            results = results.filter(
+                record_type=Material.RecordType.PUBLICATION, publication__volume__icontains=volume_filter
+            )
         if issue_filter:
-            results = results.filter(record_type=Material.RecordType.PUBLICATION, publication__issue__icontains=issue_filter)
+            results = results.filter(
+                record_type=Material.RecordType.PUBLICATION, publication__issue__icontains=issue_filter
+            )
         if doi_filter:
-            results = results.filter(record_type=Material.RecordType.PUBLICATION, publication__doi__icontains=doi_filter)
+            results = results.filter(
+                record_type=Material.RecordType.PUBLICATION, publication__doi__icontains=doi_filter
+            )
         if sort in filters:
             if sort.lstrip("-") == "document_date":
                 effective_expr = Case(
@@ -338,14 +354,12 @@ def home(request):
         "groups": allowed_groups,
         "collections": accessible_collections(request.user),
         "categories": MaterialCategory.objects.filter(is_active=True),
-        "extensions": base_materials
-        .filter(current_version__isnull=False)
+        "extensions": base_materials.filter(current_version__isnull=False)
         .exclude(current_version__extension="")
         .order_by()
         .values_list("current_version__extension", flat=True)
         .distinct(),
-        "uploaders": base_materials
-        .order_by("uploaded_by__username")
+        "uploaders": base_materials.order_by("uploaded_by__username")
         .values("uploaded_by_id", "uploaded_by__username", "uploaded_by__first_name", "uploaded_by__last_name")
         .distinct(),
     }

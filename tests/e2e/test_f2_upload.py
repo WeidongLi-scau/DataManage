@@ -578,7 +578,14 @@ class F2UploadAndBibtexTests(unittest.TestCase):
             corrupt_files = [
                 ("files", ("corrupt.png", b"not-a-png", "image/png")),
                 ("files", ("corrupt.pdf", b"not-a-pdf", "application/pdf")),
-                ("files", ("corrupt.docx", b"not-a-docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")),
+                (
+                    "files",
+                    (
+                        "corrupt.docx",
+                        b"not-a-docx",
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    ),
+                ),
             ]
             upload_resp = client.upload_files(
                 files=corrupt_files,

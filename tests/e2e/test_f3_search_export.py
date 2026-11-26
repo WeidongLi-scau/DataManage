@@ -24,6 +24,7 @@ from tests.e2e.harness import (
 ensure_e2e_django()
 
 from django.utils import timezone  # noqa: E402
+
 from library.models import Material, PublicationMetadata  # noqa: E402
 
 
@@ -220,15 +221,11 @@ class F3SearchAndExportTests(unittest.TestCase):
             self.assertNotIn(m_group_b_pub.title, by_parent_folder)
 
             # Group + category + type=pdf (with and without leading dot) + record_type + uploader
-            by_type_pdf = _extract_home_titles(
-                client.get("/", params={"group": self.group_a.pk, "type": "pdf"}).text
-            )
+            by_type_pdf = _extract_home_titles(client.get("/", params={"group": self.group_a.pk, "type": "pdf"}).text)
             self.assertIn(m_parent_pdf.title, by_type_pdf)
             self.assertNotIn(m_child_txt.title, by_type_pdf)
 
-            by_dot_pdf = _extract_home_titles(
-                client.get("/", params={"group": self.group_a.pk, "type": ".pdf"}).text
-            )
+            by_dot_pdf = _extract_home_titles(client.get("/", params={"group": self.group_a.pk, "type": ".pdf"}).text)
             self.assertIn(m_parent_pdf.title, by_dot_pdf)
             self.assertNotIn(m_child_txt.title, by_dot_pdf)
 
@@ -453,13 +450,28 @@ class F3SearchAndExportTests(unittest.TestCase):
                 rows = list(csv.reader(io.StringIO(raw_csv.lstrip("\ufeff"))))
                 self.assertEqual(
                     rows[0],
-                    ["标题", "作者", "发表年份", "发表月份", "发表日期", "期刊/来源", "卷", "期", "页码", "DOI", "链接", "项目组"],
+                    [
+                        "标题",
+                        "作者",
+                        "发表年份",
+                        "发表月份",
+                        "发表日期",
+                        "期刊/来源",
+                        "卷",
+                        "期",
+                        "页码",
+                        "DOI",
+                        "链接",
+                        "项目组",
+                    ],
                 )
                 titles_csv = [r[0] for r in rows[1:]]
                 self.assertEqual(sorted(titles_csv), ["Visible Export Paper One", "Visible Export Paper Two"])
 
                 # XLSX export
-                xlsx_resp = client.get("/publications/", params={"year": "2025", "format": "xlsx"}, allow_redirects=False)
+                xlsx_resp = client.get(
+                    "/publications/", params={"year": "2025", "format": "xlsx"}, allow_redirects=False
+                )
                 self.assertEqual(xlsx_resp.status_code, 200)
                 self.assertEqual(
                     xlsx_resp.headers.get("Content-Type"),
@@ -688,7 +700,7 @@ class F3SearchAndExportTests(unittest.TestCase):
             u = SeedFactory.create_user("f3_csv_sec_user", must_change_password=False)
             g = SeedFactory.create_group("F3 Sec Export", members=[u], managers=[u])
             SeedFactory.create_material_with_version(
-                title="=HYPERLINK(\"https://evil\",\"click\")\x01",
+                title='=HYPERLINK("https://evil","click")\x01',
                 uploaded_by=u,
                 groups=[g],
                 record_type="publication",

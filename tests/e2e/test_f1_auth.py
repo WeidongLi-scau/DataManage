@@ -17,6 +17,7 @@ from tests.e2e.harness import (
 ensure_e2e_django()
 
 from django.contrib.auth import get_user_model  # noqa: E402
+
 from library.models import AuditLog, UserAccountState  # noqa: E402
 
 
@@ -140,9 +141,7 @@ class F1AuthAndProfileTests(unittest.TestCase):
             state = UserAccountState.objects.get(user=user)
             self.assertIsNotNone(user.last_login)
             self.assertFalse(state.must_change_password)
-            self.assertTrue(
-                AuditLog.objects.filter(actor=user, action="account.initial_password.changed").exists()
-            )
+            self.assertTrue(AuditLog.objects.filter(actor=user, action="account.initial_password.changed").exists())
 
             # Old password rejected, new password accepted
             client.logout()
@@ -644,10 +643,7 @@ class F1ThrottlingTests(unittest.TestCase):
             extra_env={"LOGIN_THROTTLE_IP_LIMIT": "4"},
         ) as srv:
             user = SeedFactory.create_user("f1_reset_throttle_user", must_change_password=False)
-            other_users = [
-                SeedFactory.create_user(f"f1_ip_cap_{i}", must_change_password=False)
-                for i in range(5)
-            ]
+            other_users = [SeedFactory.create_user(f"f1_ip_cap_{i}", must_change_password=False) for i in range(5)]
             client = srv.make_client()
             try:
                 ip_reset = {"X-Forwarded-For": "198.51.100.20"}

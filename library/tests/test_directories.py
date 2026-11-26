@@ -1,11 +1,11 @@
 import importlib
 import io
 import json
-import tempfile
-import zipfile
 from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
+import zipfile
 
 from django.apps import apps
 from django.contrib.auth import get_user_model
@@ -47,7 +47,9 @@ class DirectoryTests(TestCase):
         owner = owner or self.alice
         item = Material.objects.create(title=title, uploaded_by=owner, folder=folder)
         item.groups.add(folder.group)
-        version = create_version(material=item, uploaded_file=SimpleUploadedFile("application.txt", content), user=owner, version_number=1)
+        version = create_version(
+            material=item, uploaded_file=SimpleUploadedFile("application.txt", content), user=owner, version_number=1
+        )
         item.current_version = version
         item.save()
         return item
@@ -62,7 +64,9 @@ class DirectoryTests(TestCase):
         self.assertContains(response, "待申请项目")
         self.assertContains(response, item.title)
         self.assertNotContains(response, "私密文件夹")
-        self.assertEqual(self.client.get(reverse("folder_browse", args=[self.other.pk, self.hidden.pk])).status_code, 404)
+        self.assertEqual(
+            self.client.get(reverse("folder_browse", args=[self.other.pk, self.hidden.pk])).status_code, 404
+        )
 
     def test_project_manager_can_browse_and_create_without_duplicate_membership(self):
         self.other.managers.add(self.alice)
@@ -72,13 +76,21 @@ class DirectoryTests(TestCase):
         self.assertTrue(Folder.objects.filter(group=self.other, name="负责人创建").exists())
 
     def test_create_duplicate_rename_move_cycle_and_same_name_conflict(self):
-        self.assertContains(self.client.post(self.url("folder_create", self.root), {"name": self.child.name}), "同级目录已有")
-        response = self.client.post(self.url("folder_create", self.year), {"name": "具体项目", "description": "申请材料"})
+        self.assertContains(
+            self.client.post(self.url("folder_create", self.root), {"name": self.child.name}), "同级目录已有"
+        )
+        response = self.client.post(
+            self.url("folder_create", self.year), {"name": "具体项目", "description": "申请材料"}
+        )
         self.assertEqual(response.status_code, 302)
         created = Folder.objects.get(name="具体项目")
         self.assertEqual(created.parent, self.year)
-        self.assertContains(self.client.post(self.url("folder_move", self.child), {"parent": created.pk}), "不能移动到自身")
-        self.assertEqual(self.client.post(self.url("folder_rename", created), {"name": "新的项目名称"}).status_code, 302)
+        self.assertContains(
+            self.client.post(self.url("folder_move", self.child), {"parent": created.pk}), "不能移动到自身"
+        )
+        self.assertEqual(
+            self.client.post(self.url("folder_rename", created), {"name": "新的项目名称"}).status_code, 302
+        )
         created.refresh_from_db()
         self.assertEqual(created.name, "新的项目名称")
         self.assertEqual(self.client.post(self.url("folder_move", created), {"parent": self.root.pk}).status_code, 302)
@@ -94,11 +106,16 @@ class DirectoryTests(TestCase):
 
     def test_directory_upload_preserves_nested_paths_and_duplicate_files(self):
         with patch("library.views._enqueue_processing"):
-            response = self.client.post(reverse("upload"), {
-                "folder": self.year.pk, "record_type": "material", "groups": [self.group.pk],
-                "relative_paths": json.dumps(["具体项目/附件/a.txt", "具体项目/附件/a.txt"]),
-                "files": [SimpleUploadedFile("a.txt", b"one"), SimpleUploadedFile("a.txt", b"two")],
-            })
+            response = self.client.post(
+                reverse("upload"),
+                {
+                    "folder": self.year.pk,
+                    "record_type": "material",
+                    "groups": [self.group.pk],
+                    "relative_paths": json.dumps(["具体项目/附件/a.txt", "具体项目/附件/a.txt"]),
+                    "files": [SimpleUploadedFile("a.txt", b"one"), SimpleUploadedFile("a.txt", b"two")],
+                },
+            )
         self.assertEqual(response.status_code, 302)
         folder = Folder.objects.get(name="附件")
         self.assertEqual(folder.parent.name, "具体项目")
@@ -106,8 +123,21 @@ class DirectoryTests(TestCase):
         self.assertEqual(Material.objects.filter(folder=folder).count(), 2)
 
     def test_upload_rejects_forged_path_and_mismatched_project(self):
-        for paths, groups in ((["../a.txt"], [self.group.pk]), (["a.txt"], [self.other.pk]), (["wrong.txt"], [self.group.pk])):
-            response = self.client.post(reverse("upload"), {"folder": self.year.pk, "record_type": "material", "groups": groups, "relative_paths": json.dumps(paths), "files": SimpleUploadedFile("a.txt", b"test")})
+        for paths, groups in (
+            (["../a.txt"], [self.group.pk]),
+            (["a.txt"], [self.other.pk]),
+            (["wrong.txt"], [self.group.pk]),
+        ):
+            response = self.client.post(
+                reverse("upload"),
+                {
+                    "folder": self.year.pk,
+                    "record_type": "material",
+                    "groups": groups,
+                    "relative_paths": json.dumps(paths),
+                    "files": SimpleUploadedFile("a.txt", b"test"),
+                },
+            )
             self.assertEqual(response.status_code, 200)
         self.assertFalse(Material.objects.exists())
 
@@ -191,7 +221,7 @@ class DirectoryTests(TestCase):
 
     def test_download_preserves_tree_and_duplicate_filenames(self):
         a = self.material(content=b"first")
-        b = self.material(content=b"second")
+        self.material(content=b"second")
         response = self.client.get(reverse("folder_download", args=[self.child.pk]))
         payload = b"".join(response.streaming_content)
         response.close()
@@ -204,6 +234,7 @@ class DirectoryTests(TestCase):
         active = self.material()
         prior = self.material(title="此前已删除文件")
         from django.utils import timezone
+
         prior.deleted_at = timezone.now()
         prior.save()
         self.assertEqual(self.client.post(self.url("folder_delete")).status_code, 302)
@@ -214,9 +245,13 @@ class DirectoryTests(TestCase):
         create_folder(self.group, self.root, self.child.name, self.alice)
         self.client.force_login(self.admin)
         restore = reverse("folder_restore", args=[self.child.pk])
-        self.assertContains(self.client.post(restore, {"name": self.child.name, "parent": self.root.pk}), "已有同名目录")
+        self.assertContains(
+            self.client.post(restore, {"name": self.child.name, "parent": self.root.pk}), "已有同名目录"
+        )
         self.assertEqual(self.client.post(restore, {"name": "恢复的目录", "parent": self.root.pk}).status_code, 302)
-        active.refresh_from_db(); prior.refresh_from_db(); self.year.refresh_from_db()
+        active.refresh_from_db()
+        prior.refresh_from_db()
+        self.year.refresh_from_db()
         self.assertIsNone(active.deleted_at)
         self.assertIsNotNone(prior.deleted_at)
         self.assertIsNone(self.year.deleted_at)
@@ -235,17 +270,30 @@ class DirectoryTests(TestCase):
         self.material(folder=two, content=b"second")
         url = reverse("batch_folders")
         response = self.client.post(url, {"folders": [one.pk, two.pk], "operation": "download"})
-        payload = b"".join(response.streaming_content); response.close()
+        payload = b"".join(response.streaming_content)
+        response.close()
         with zipfile.ZipFile(io.BytesIO(payload)) as archive:
             self.assertEqual(len([name for name in archive.namelist() if name.endswith("application.txt")]), 2)
-        response = self.client.post(url, {"folders": [one.pk, two.pk], "operation": "move", "parent": self.year.pk, "confirmed": "yes"})
+        response = self.client.post(
+            url, {"folders": [one.pk, two.pk], "operation": "move", "parent": self.year.pk, "confirmed": "yes"}
+        )
         self.assertEqual(response.status_code, 302)
-        one.refresh_from_db(); two.refresh_from_db()
+        one.refresh_from_db()
+        two.refresh_from_db()
         self.assertEqual(one.parent, self.year)
         self.assertEqual(two.parent, self.year)
-        self.assertEqual(self.client.post(url, {"folders": [one.pk, self.hidden.pk], "operation": "delete", "confirmed": "yes"}).status_code, 404)
-        self.assertEqual(self.client.post(url, {"folders": [one.pk, two.pk], "operation": "delete", "confirmed": "yes"}).status_code, 302)
-        one.refresh_from_db(); two.refresh_from_db()
+        self.assertEqual(
+            self.client.post(
+                url, {"folders": [one.pk, self.hidden.pk], "operation": "delete", "confirmed": "yes"}
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.post(url, {"folders": [one.pk, two.pk], "operation": "delete", "confirmed": "yes"}).status_code,
+            302,
+        )
+        one.refresh_from_db()
+        two.refresh_from_db()
         self.assertIsNotNone(one.deleted_at)
         self.assertIsNotNone(two.deleted_at)
 
@@ -256,7 +304,9 @@ class DirectoryTests(TestCase):
         self.assertContains(self.client.post(url, {"parent": self.hidden.pk}), "明确确认授权变化")
         response = self.client.post(url, {"parent": self.hidden.pk, "authorization_confirmed": "yes"})
         self.assertEqual(response.status_code, 302)
-        self.child.refresh_from_db(); self.year.refresh_from_db(); item.refresh_from_db()
+        self.child.refresh_from_db()
+        self.year.refresh_from_db()
+        item.refresh_from_db()
         self.assertEqual(self.child.group, self.other)
         self.assertEqual(self.year.group, self.other)
         self.assertEqual(list(item.groups.all()), [self.other])
@@ -272,7 +322,8 @@ class DirectoryTests(TestCase):
         single.collections.add(collection)
         migration = importlib.import_module("library.migrations.0008_archive_existing_materials")
         migration.archive_existing(apps, SimpleNamespace(connection=SimpleNamespace(alias="default")))
-        old.refresh_from_db(); single.refresh_from_db()
+        old.refresh_from_db()
+        single.refresh_from_db()
         self.assertEqual(old.folder.name, "待整理资料")
         self.assertEqual(set(old.groups.all()), {self.group, self.other})
         self.assertEqual(single.folder.name, collection.name)

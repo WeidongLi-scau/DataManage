@@ -1,17 +1,25 @@
 import csv
 import io
-import tempfile
-import zipfile
 from pathlib import Path
+import tempfile
 from unittest.mock import patch
 from xml.etree import ElementTree
+import zipfile
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
-from ..models import ArchiveGroup, AuditLog, Material, MaterialCategory, MaterialCollection, MaterialVersion, PublicationMetadata, UploadBatch, UserAccountState
+from ..models import (
+    ArchiveGroup,
+    AuditLog,
+    Material,
+    MaterialCategory,
+    MaterialCollection,
+    PublicationMetadata,
+    UploadBatch,
+)
 from ..services.uploads import create_version
 
 
@@ -42,7 +50,12 @@ class WorkflowTests(TestCase):
     def material(self, title="我的资料", owner=None, group=None, content=b"original contents"):
         item = Material.objects.create(title=title, uploaded_by=owner or self.alice)
         item.groups.add(group or self.group)
-        version = create_version(material=item, uploaded_file=SimpleUploadedFile("original.txt", content), user=owner or self.alice, version_number=1)
+        version = create_version(
+            material=item,
+            uploaded_file=SimpleUploadedFile("original.txt", content),
+            user=owner or self.alice,
+            version_number=1,
+        )
         item.current_version = version
         item.save()
         return item
@@ -68,7 +81,10 @@ class WorkflowTests(TestCase):
         hidden = MaterialCollection.objects.create(name="乙组集合", created_by=self.bob)
         hidden.groups.add(self.other)
         item.collections.add(hidden)
-        response = self.client.post(reverse("edit_material", args=[item.pk]), {"record_type": "material", "title": "更新说明", "groups": [self.group.pk]})
+        response = self.client.post(
+            reverse("edit_material", args=[item.pk]),
+            {"record_type": "material", "title": "更新说明", "groups": [self.group.pk]},
+        )
         self.assertEqual(response.status_code, 302)
         self.assertSetEqual(set(item.groups.all()), {self.group, self.other, inactive})
         self.assertIn(hidden, item.collections.all())
@@ -76,9 +92,15 @@ class WorkflowTests(TestCase):
     @override_settings(MEILI_ENABLED=True)
     def test_historical_processing_cannot_overwrite_current_search_document(self):
         from ..search import index_version
+
         item = self.material()
         old = item.current_version
-        new = create_version(material=item, uploaded_file=SimpleUploadedFile("current.txt", b"current version text"), user=self.alice, version_number=2)
+        new = create_version(
+            material=item,
+            uploaded_file=SimpleUploadedFile("current.txt", b"current version text"),
+            user=self.alice,
+            version_number=2,
+        )
         item.current_version = new
         item.save()
         with patch("library.search.requests.put") as send, patch("library.search.ensure_index"):
@@ -88,7 +110,16 @@ class WorkflowTests(TestCase):
             self.assertEqual(send.call_args.kwargs["json"][0]["original_name"], "current.txt")
 
     def test_personal_settings_only_updates_profile_fields(self):
-        response = self.client.post(reverse("personal_settings"), {"section": "profile", "first_name": "成员", "email": "member@example.test", "is_staff": "on", "username": "changed"})
+        response = self.client.post(
+            reverse("personal_settings"),
+            {
+                "section": "profile",
+                "first_name": "成员",
+                "email": "member@example.test",
+                "is_staff": "on",
+                "username": "changed",
+            },
+        )
         self.assertRedirects(response, reverse("personal_settings"))
         self.alice.refresh_from_db()
         self.assertEqual(self.alice.first_name, "成员")
@@ -98,7 +129,15 @@ class WorkflowTests(TestCase):
     def test_personal_password_change_keeps_current_session_and_invalidates_others(self):
         other_client = Client()
         other_client.force_login(self.alice)
-        response = self.client.post(reverse("personal_settings"), {"section": "password", "old_password": "Starting-password-!123", "new_password1": "Brand-new-secret-!78234", "new_password2": "Brand-new-secret-!78234"})
+        response = self.client.post(
+            reverse("personal_settings"),
+            {
+                "section": "password",
+                "old_password": "Starting-password-!123",
+                "new_password1": "Brand-new-secret-!78234",
+                "new_password2": "Brand-new-secret-!78234",
+            },
+        )
         self.assertRedirects(response, reverse("personal_settings"))
         self.assertEqual(self.client.get(reverse("home")).status_code, 200)
         self.assertEqual(other_client.get(reverse("home")).status_code, 302)
@@ -148,7 +187,9 @@ class WorkflowTests(TestCase):
         self.assertContains(response, "确认执行")
         item.refresh_from_db()
         self.assertIsNone(item.category)
-        self.assertEqual(self.bulk([item], action="category", target=self.category.pk, confirmed="yes").status_code, 302)
+        self.assertEqual(
+            self.bulk([item], action="category", target=self.category.pk, confirmed="yes").status_code, 302
+        )
         item.refresh_from_db()
         self.assertEqual(item.category, self.category)
 
@@ -173,24 +214,36 @@ class WorkflowTests(TestCase):
 
     def test_bulk_collection_validates_project_and_preserves_other_relations(self):
         mine = self.material()
-        self.assertEqual(self.bulk([mine], action="add_collection", target=self.collection.pk, confirmed="yes").status_code, 302)
+        self.assertEqual(
+            self.bulk([mine], action="add_collection", target=self.collection.pk, confirmed="yes").status_code, 302
+        )
         self.assertIn(self.collection, mine.collections.all())
-        self.assertEqual(self.bulk([mine], action="remove_collection", target=self.collection.pk, confirmed="yes").status_code, 302)
+        self.assertEqual(
+            self.bulk([mine], action="remove_collection", target=self.collection.pk, confirmed="yes").status_code, 302
+        )
         self.assertFalse(mine.collections.exists())
         incompatible = MaterialCollection.objects.create(name="其他项目集合", created_by=self.bob)
         incompatible.groups.add(self.other)
         self.client.force_login(self.admin)
-        self.assertContains(self.bulk([mine], action="add_collection", target=incompatible.pk, confirmed="yes"), "不匹配")
+        self.assertContains(
+            self.bulk([mine], action="add_collection", target=incompatible.pk, confirmed="yes"), "不匹配"
+        )
         self.assertFalse(mine.collections.exists())
 
     def test_bulk_group_removal_cannot_leave_no_group_or_break_collection(self):
         item = self.material()
-        self.assertContains(self.bulk([item], action="remove_group", target=self.group.pk, confirmed="yes"), "失去全部项目归属")
+        self.assertContains(
+            self.bulk([item], action="remove_group", target=self.group.pk, confirmed="yes"), "失去全部项目归属"
+        )
         self.assertEqual(self.bulk([item], action="add_group", target=self.public.pk, confirmed="yes").status_code, 302)
         item.collections.add(self.collection)
-        self.assertContains(self.bulk([item], action="remove_group", target=self.group.pk, confirmed="yes"), "集合与项目不再匹配")
+        self.assertContains(
+            self.bulk([item], action="remove_group", target=self.group.pk, confirmed="yes"), "集合与项目不再匹配"
+        )
         item.collections.clear()
-        self.assertEqual(self.bulk([item], action="remove_group", target=self.group.pk, confirmed="yes").status_code, 302)
+        self.assertEqual(
+            self.bulk([item], action="remove_group", target=self.group.pk, confirmed="yes").status_code, 302
+        )
         self.assertSetEqual(set(item.groups.all()), {self.public})
 
     def test_bulk_delete_preserves_shared_file_and_other_record(self):
@@ -206,7 +259,12 @@ class WorkflowTests(TestCase):
     def test_history_download_and_restore_create_new_version(self):
         item = self.material()
         original = item.current_version
-        new = create_version(material=item, uploaded_file=SimpleUploadedFile("new.txt", b"new version contents"), user=self.alice, version_number=2)
+        new = create_version(
+            material=item,
+            uploaded_file=SimpleUploadedFile("new.txt", b"new version contents"),
+            user=self.alice,
+            version_number=2,
+        )
         item.current_version = new
         item.save()
         response = self.client.get(reverse("version_download", args=[item.pk, original.pk]))
@@ -223,14 +281,28 @@ class WorkflowTests(TestCase):
     def test_history_endpoints_reject_cross_record_or_project_version_ids(self):
         mine = self.material()
         hidden = self.material(owner=self.bob, group=self.other)
-        self.assertEqual(self.client.get(reverse("version_download", args=[mine.pk, hidden.current_version_id])).status_code, 404)
-        self.assertEqual(self.client.post(reverse("restore_version", args=[hidden.pk, hidden.current_version_id])).status_code, 404)
+        self.assertEqual(
+            self.client.get(reverse("version_download", args=[mine.pk, hidden.current_version_id])).status_code, 404
+        )
+        self.assertEqual(
+            self.client.post(reverse("restore_version", args=[hidden.pk, hidden.current_version_id])).status_code, 404
+        )
 
     def test_exports_obey_filters_permissions_and_preserve_structured_fields(self):
         visible = self.material("论文标题")
         visible.record_type = "publication"
         visible.save()
-        PublicationMetadata.objects.create(material=visible, authors="A and B", publication_year=2023, publication_month=9, journal_name="Example Journal", volume="10", issue="17", pages="15679-15689", doi="10.1234/test")
+        PublicationMetadata.objects.create(
+            material=visible,
+            authors="A and B",
+            publication_year=2023,
+            publication_month=9,
+            journal_name="Example Journal",
+            volume="10",
+            issue="17",
+            pages="15679-15689",
+            doi="10.1234/test",
+        )
         hidden = self.material("私密论文", owner=self.bob, group=self.other)
         hidden.record_type = "publication"
         hidden.save()
@@ -246,6 +318,7 @@ class WorkflowTests(TestCase):
         self.assertEqual(self.client.get(url, {"group": self.other.pk, "format": "csv"}).status_code, 404)
         bib = self.client.get(url, {"format": "bib"})
         import bibtexparser
+
         entries = bibtexparser.parse_string(bib.content.decode()).entries
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0].fields_dict["doi"].value, "10.1234/test")

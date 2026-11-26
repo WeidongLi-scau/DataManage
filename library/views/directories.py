@@ -1,8 +1,8 @@
+from pathlib import Path
 import tempfile
+from urllib.parse import urlencode
 import uuid
 import zipfile
-from pathlib import Path
-from urllib.parse import urlencode
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
@@ -25,9 +25,11 @@ from ..services.folders import (
     clean_name,
     create_folder,
     descendants,
-    folder_choices as choices,
     folder_path,
     visible_folders,
+)
+from ..services.folders import (
+    folder_choices as choices,
 )
 from ..services.search import enqueue_index_versions
 from ..services.validation import parse_ascii_int as _parse_ascii_int
@@ -160,7 +162,11 @@ def folder_action(request, group_id, folder_id=None, action="create"):
                             Folder.objects.select_for_update(), pk=folder.pk, group=group, deleted_at__isnull=True
                         )
                     new_folder = create_folder(
-                        group, folder, request.POST.get("name", ""), request.user, request.POST.get("description", "")[:500]
+                        group,
+                        folder,
+                        request.POST.get("name", ""),
+                        request.user,
+                        request.POST.get("description", "")[:500],
                     )
                     audit(request.user, "folder.create", new_folder)
                     return redirect("folder_browse", group_id=group.pk, folder_id=new_folder.pk)
@@ -254,7 +260,9 @@ def folder_action(request, group_id, folder_id=None, action="create"):
                             version_ids.append(item.current_version_id)
                     if version_ids:
                         transaction.on_commit(lambda ids=version_ids: enqueue_index_versions(ids))
-                    audit(request.user, "folder.delete", folder, folders=len(affected_ids), materials=len(locked_records))
+                    audit(
+                        request.user, "folder.delete", folder, folders=len(affected_ids), materials=len(locked_records)
+                    )
                     messages.success(request, "目录及其资料已移入回收站。")
                     return redirect("folder_root", group_id=group.pk)
             return redirect("folder_browse", group_id=folder.group_id, folder_id=folder.pk)
@@ -302,7 +310,11 @@ def move_materials(request):
                     f.pk: f for f in Folder.objects.select_for_update().filter(pk__in=folder_ids_to_lock).order_by("pk")
                 }
                 target = locked_folders.get(target_preview.pk)
-                if not target or target.deleted_at is not None or not accessible_groups(request.user).filter(pk=target.group_id).exists():
+                if (
+                    not target
+                    or target.deleted_at is not None
+                    or not accessible_groups(request.user).filter(pk=target.group_id).exists()
+                ):
                     raise Http404
                 locked_items = list(
                     Material.objects.select_for_update()
@@ -310,7 +322,9 @@ def move_materials(request):
                     .filter(pk__in=item_pks, deleted_at__isnull=True)
                     .order_by("pk")
                 )
-                visible_ids = set(accessible_materials(request.user).filter(pk__in=item_pks).values_list("pk", flat=True))
+                visible_ids = set(
+                    accessible_materials(request.user).filter(pk__in=item_pks).values_list("pk", flat=True)
+                )
                 if (
                     len(locked_items) != len(items)
                     or len(visible_ids) != len(items)
@@ -385,9 +399,10 @@ def folder_download(request, folder_id, selected_roots=None):
                 while archive_name.casefold() in used:
                     archive_name = relative(folders[item.folder_id]) + f"/{uuid.uuid4().hex[:8]}-" + name
                 used.add(archive_name.casefold())
-                with version.original_file.open("rb") as source, archive.open(
-                    archive_name, "w", force_zip64=True
-                ) as destination:
+                with (
+                    version.original_file.open("rb") as source,
+                    archive.open(archive_name, "w", force_zip64=True) as destination,
+                ):
                     while chunk := source.read(1024 * 1024):
                         destination.write(chunk)
         output.seek(0)
@@ -424,7 +439,9 @@ def folder_restore(request, folder_id):
                 batch_folder_ids = set(
                     Folder.objects.filter(deletion_batch=token, deleted_at__isnull=False).values_list("pk", flat=True)
                 )
-                lock_folder_ids = sorted(batch_folder_ids | {folder.pk} | ({parent_pk} if parent_pk is not None else set()))
+                lock_folder_ids = sorted(
+                    batch_folder_ids | {folder.pk} | ({parent_pk} if parent_pk is not None else set())
+                )
                 locked_folders = {
                     f.pk: f for f in Folder.objects.select_for_update().filter(pk__in=lock_folder_ids).order_by("pk")
                 }
@@ -529,9 +546,11 @@ def batch_folders(request):
         excluded |= found
 
     if not is_admin and excluded:
-        if Material.objects.filter(folder_id__in=excluded, deleted_at__isnull=True).exclude(
-            uploaded_by=request.user
-        ).exists():
+        if (
+            Material.objects.filter(folder_id__in=excluded, deleted_at__isnull=True)
+            .exclude(uploaded_by=request.user)
+            .exists()
+        ):
             raise Http404
 
     targets = []
@@ -584,7 +603,10 @@ def batch_folders(request):
                     raise Http404
                 if not is_admin:
                     managed_group_ids = set(manageable_groups(request.user).values_list("pk", flat=True))
-                    if any(item.created_by_id != request.user.pk and item.group_id not in managed_group_ids for item in locked_roots):
+                    if any(
+                        item.created_by_id != request.user.pk and item.group_id not in managed_group_ids
+                        for item in locked_roots
+                    ):
                         raise Http404
                 locked_materials = list(
                     Material.objects.select_for_update()
@@ -650,7 +672,11 @@ def batch_folders(request):
                                 if record.pk in deleted_record_ids:
                                     continue
                                 deleted_record_ids.add(record.pk)
-                                record.deleted_at, record.deleted_by, record.folder_deletion_batch = now, request.user, token
+                                record.deleted_at, record.deleted_by, record.folder_deletion_batch = (
+                                    now,
+                                    request.user,
+                                    token,
+                                )
                                 record.save(
                                     update_fields=["deleted_at", "deleted_by", "folder_deletion_batch", "updated_at"]
                                 )

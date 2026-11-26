@@ -30,11 +30,19 @@ from ..models import (
     UploadBatchItem,
 )
 from ..permissions import accessible_collections
-from ..services.bibliography import parse_bibtex as parse_entry
-from ..services.folders import can_create, folder_path, get_or_create_folder, resolve_upload_folder, upload_parts, visible_folders
 from ..services import uploads as uploads_service
+from ..services.bibliography import parse_bibtex as parse_entry
+from ..services.folders import (
+    can_create,
+    folder_path,
+    get_or_create_folder,
+    resolve_upload_folder,
+    upload_parts,
+    visible_folders,
+)
 from ..services.uploads import clean_upload_filename, rollback_blob_cleanup
-from ..services.validation import parse_ascii_int as _parse_ascii_int, parse_safe_date
+from ..services.validation import parse_ascii_int as _parse_ascii_int
+from ..services.validation import parse_safe_date
 from ._helpers import _audit, _group_queryset
 
 logger = logging.getLogger(__name__)
@@ -108,7 +116,10 @@ def upload(request):
             ):
                 raise ValidationError("上传文件与目录路径数量不一致，请重新选择文件。")
             relative_paths = [upload_parts(path) for path in raw_paths] if raw_paths else [[] for _ in files]
-            if any(parts and parts[-1] != clean_upload_filename(uploaded.name) for parts, uploaded in zip(relative_paths, files)):
+            if any(
+                parts and parts[-1] != clean_upload_filename(uploaded.name)
+                for parts, uploaded in zip(relative_paths, files, strict=True)
+            ):
                 raise ValidationError("文件名与目录路径不一致，请重新选择文件。")
         except (ValueError, ValidationError) as exc:
             form.add_error(None, "；".join(exc.messages) if isinstance(exc, ValidationError) else "上传路径格式无效。")
@@ -140,7 +151,9 @@ def upload(request):
             if sum(item.size for item in files) > max_batch_size:
                 form.add_error(None, "本次批量上传总量超过 1 GB 上限，请分批上传。")
         if form.is_valid() and files and not form.errors:
-            if selected_folder and set(form.cleaned_data["groups"].values_list("pk", flat=True)) != {selected_folder.group_id}:
+            if selected_folder and set(form.cleaned_data["groups"].values_list("pk", flat=True)) != {
+                selected_folder.group_id
+            }:
                 form.add_error("groups", "目录上传只能使用该目录所属项目的授权。")
             if selected_folder is None and not form.errors:
                 primary = form.cleaned_data["groups"].order_by("is_public", "pk").first()
@@ -163,8 +176,11 @@ def upload(request):
                     else form.cleaned_data["category"]
                 )
                 item_values = {
-                    "title": (request.POST.get(f"{prefix}_title", "").strip() or shared_title or Path(clean_name).stem)[:255],
-                    "description": request.POST.get(f"{prefix}_description", "").strip() or form.cleaned_data["description"],
+                    "title": (request.POST.get(f"{prefix}_title", "").strip() or shared_title or Path(clean_name).stem)[
+                        :255
+                    ],
+                    "description": request.POST.get(f"{prefix}_description", "").strip()
+                    or form.cleaned_data["description"],
                     "category": file_category,
                     "tags": (request.POST.get(f"{prefix}_tags", "").strip() or form.cleaned_data["tags"])[:500],
                     "record_type": form.cleaned_data["record_type"],
@@ -191,9 +207,11 @@ def upload(request):
                         )
                         if len(locked_groups) != len(selected_group_ids):
                             raise ValidationError("所选项目分组已停用或不可用。")
-                        locked_folder = Folder.objects.select_for_update().filter(
-                            pk=selected_folder.pk, deleted_at__isnull=True
-                        ).first()
+                        locked_folder = (
+                            Folder.objects.select_for_update()
+                            .filter(pk=selected_folder.pk, deleted_at__isnull=True)
+                            .first()
+                        )
                         if locked_folder is None:
                             raise ValidationError("目标文件夹已删除或不可用。")
                         target_folder = resolve_upload_folder(locked_folder, relative_paths[file_index], request.user)
@@ -221,8 +239,17 @@ def upload(request):
                         material.save(update_fields=["current_version", "updated_at"])
                         if form.cleaned_data["record_type"] == Material.RecordType.PUBLICATION:
                             _save_publication(material, item_values)
-                        UploadBatchItem.objects.create(batch=batch, material=material, original_name=version.original_name)
-                        _audit(request, "material.upload", material, file_name=clean_name, size=uploaded.size, batch=batch.pk)
+                        UploadBatchItem.objects.create(
+                            batch=batch, material=material, original_name=version.original_name
+                        )
+                        _audit(
+                            request,
+                            "material.upload",
+                            material,
+                            file_name=clean_name,
+                            size=uploaded.size,
+                            batch=batch.pk,
+                        )
                         transaction.on_commit(lambda version_id=version.pk: views_pkg._enqueue_processing(version_id))
                 except Exception as exc:
                     logger.exception("Could not save uploaded file %s in batch %s", clean_name, batch.pk)

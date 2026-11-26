@@ -130,11 +130,14 @@ def manage_collections(request, collection_id=None):
             raise Http404
     if collection:
         if is_admin:
-            form_groups = ArchiveGroup.objects.filter(Q(is_active=True) | Q(collections=collection)).distinct().order_by("name")
+            form_groups = (
+                ArchiveGroup.objects.filter(Q(is_active=True) | Q(collections=collection)).distinct().order_by("name")
+            )
         else:
             form_groups = (
                 ArchiveGroup.objects.filter(
-                    Q(is_active=True, managers=request.user) | Q(pk__in=collection.groups.filter(managers=request.user).values("pk"))
+                    Q(is_active=True, managers=request.user)
+                    | Q(pk__in=collection.groups.filter(managers=request.user).values("pk"))
                 )
                 .distinct()
                 .order_by("name")
@@ -148,7 +151,9 @@ def manage_collections(request, collection_id=None):
     )
     if request.method == "POST" and form.is_valid():
         selected_groups = list(form.cleaned_data["groups"])
-        unmanaged_groups = [] if (is_admin or not collection) else list(collection.groups.exclude(pk__in=form_groups.values("pk")))
+        unmanaged_groups = (
+            [] if (is_admin or not collection) else list(collection.groups.exclude(pk__in=form_groups.values("pk")))
+        )
         final_groups = selected_groups + unmanaged_groups
         if not final_groups:
             form.add_error("groups", "集合至少需要关联一个项目/课题组。")

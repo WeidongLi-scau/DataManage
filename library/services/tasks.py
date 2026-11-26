@@ -8,10 +8,10 @@ import sys
 import tempfile
 import zipfile
 
-from PIL import Image
-from docx import Document as DocxDocument
 from django.core.files import File
 from django.db import transaction
+from docx import Document as DocxDocument
+from PIL import Image
 from pypdf import PdfReader
 
 from ..models import MaterialVersion
@@ -66,7 +66,9 @@ def process_version(version_id):
                 reader = PdfReader(str(path), strict=False)
                 version.extracted_text = "\n".join(page.extract_text() or "" for page in reader.pages)[:1_000_000]
             except Exception as exc:
-                logger.warning("Could not extract searchable text from PDF version %s: %s", version_id, type(exc).__name__)
+                logger.warning(
+                    "Could not extract searchable text from PDF version %s: %s", version_id, type(exc).__name__
+                )
                 version.extracted_text = ""
                 version.error_message = "PDF 原件已保存，可在线预览；正文解析失败，未加入全文检索。"
         elif version.extension == ".docx" and _is_docx(path):

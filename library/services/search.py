@@ -1,9 +1,9 @@
 import logging
 import sys
 
-import requests
 from django.conf import settings
 from django.db.models import F, Q
+import requests
 
 from ..models import Material, MaterialVersion
 from ..permissions import accessible_groups, accessible_materials
@@ -38,7 +38,9 @@ def index_version(version):
     url = f"{settings.MEILI_URL}/indexes/{settings.MEILI_INDEX}/documents?primaryKey=id"
     try:
         _compat("ensure_index", ensure_index, _ORIG_ENSURE_INDEX)()
-        response = _compat("requests", requests, _ORIG_REQUESTS).put(url, json=[document], headers=_headers(), timeout=8)
+        response = _compat("requests", requests, _ORIG_REQUESTS).put(
+            url, json=[document], headers=_headers(), timeout=8
+        )
         response.raise_for_status()
     except requests.RequestException:
         logger.exception("Could not update search index for material %s", material.pk)
@@ -47,13 +49,7 @@ def index_version(version):
 def index_versions(versions_or_ids, chunk_size=50):
     if not settings.MEILI_ENABLED:
         return
-    version_ids = list(
-        dict.fromkeys(
-            v.pk if hasattr(v, "pk") else int(v)
-            for v in versions_or_ids
-            if v is not None
-        )
-    )
+    version_ids = list(dict.fromkeys(v.pk if hasattr(v, "pk") else int(v) for v in versions_or_ids if v is not None))
     if not version_ids:
         return
     versions = list(
@@ -77,7 +73,7 @@ def index_versions(versions_or_ids, chunk_size=50):
     doc_fn = _compat("search_document", search_document, _ORIG_SEARCH_DOCUMENT)
     req_mod = _compat("requests", requests, _ORIG_REQUESTS)
     for i in range(0, len(versions), chunk_size):
-        chunk = versions[i:i + chunk_size]
+        chunk = versions[i : i + chunk_size]
         documents = [doc_fn(version) for version in chunk]
         try:
             response = req_mod.put(url, json=documents, headers=_headers(), timeout=30)
@@ -96,7 +92,7 @@ def enqueue_index_versions(version_ids):
     from django_rq import enqueue
 
     for i in range(0, len(ids), 200):
-        chunk = ids[i:i + 200]
+        chunk = ids[i : i + 200]
         try:
             enqueue("library.tasks.index_versions_task", chunk, job_timeout=300)
         except Exception:
@@ -136,16 +132,19 @@ def search_document(version):
     if material.record_type == Material.RecordType.PUBLICATION:
         publication = getattr(material, "publication", None)
         if publication:
-            document.update({
-                "authors": publication.authors,
-                "journal_name": publication.displayed_journal,
-                "publication_year": publication.publication_year or (publication.publication_date.year if publication.publication_date else None),
-                "volume": publication.volume,
-                "issue": publication.issue,
-                "pages": publication.pages,
-                "doi": publication.doi,
-                "bibtex_raw": publication.bibtex_raw,
-            })
+            document.update(
+                {
+                    "authors": publication.authors,
+                    "journal_name": publication.displayed_journal,
+                    "publication_year": publication.publication_year
+                    or (publication.publication_date.year if publication.publication_date else None),
+                    "volume": publication.volume,
+                    "issue": publication.issue,
+                    "pages": publication.pages,
+                    "doi": publication.doi,
+                    "bibtex_raw": publication.bibtex_raw,
+                }
+            )
     return document
 
 
@@ -188,7 +187,15 @@ def update_index_settings():
                 "localizedAttributes": [
                     {
                         "locales": ["cmn"],
-                        "attributePatterns": ["title", "description", "tags", "category", "extracted_text", "authors", "journal_name"],
+                        "attributePatterns": [
+                            "title",
+                            "description",
+                            "tags",
+                            "category",
+                            "extracted_text",
+                            "authors",
+                            "journal_name",
+                        ],
                     }
                 ],
                 "pagination": {"maxTotalHits": 5000},
@@ -300,11 +307,7 @@ def search_materials(user, query, limit=5000, *, meili_filters=None, meili_sort=
         | Q(publication__pages__icontains=query)
         | Q(publication__doi__icontains=query)
         | Q(publication__bibtex_raw__icontains=query)
-        | (
-            Q(publication__publication_year=year_query)
-            if year_query is not None
-            else Q(pk__in=[])
-        )
+        | (Q(publication__publication_year=year_query) if year_query is not None else Q(pk__in=[]))
     )
     return queryset.filter(
         Q(title__icontains=query)
