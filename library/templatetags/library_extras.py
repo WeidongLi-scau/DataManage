@@ -2,6 +2,7 @@ from collections.abc import Mapping
 import re
 
 from django import template
+from django.db.models import Q
 
 from library.models import MaterialVersion
 
@@ -77,6 +78,7 @@ def recent_failed_versions(limit=10):
             status=MaterialVersion.Status.FAILED,
             material__deleted_at__isnull=True,
         )
+        .filter(Q(material__folder__isnull=True) | Q(material__folder__deleted_at__isnull=True))
         .select_related("material")
         .order_by("-created_at")[:limit]
     )

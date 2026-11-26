@@ -55,10 +55,9 @@ document.addEventListener("DOMContentLoaded", () => {
   journalNameInput?.addEventListener("change", () => matchJournal(journalNameInput.value));
   if (journalNameInput?.value) matchJournal(journalNameInput.value);
 
-  // FE-18: Prevent accidental Enter submission on single-line metadata inputs while protecting IME confirmation
+  // FE-18: Prevent accidental Enter submission on single-line metadata inputs (including during IME composition)
   form?.addEventListener("keydown", (event) => {
     if (event.key !== "Enter") return;
-    if (event.isComposing || event.keyCode === 229) return;
     const target = event.target;
     if (!(target instanceof HTMLInputElement)) return;
     if (["submit", "button", "reset", "file", "checkbox", "radio", "image"].includes(target.type)) return;
@@ -405,7 +404,7 @@ document.addEventListener("DOMContentLoaded", () => {
   if (groupSet) {
     const choices = Array.from(groupSet.querySelectorAll('input[type="checkbox"]'));
     const groupError = document.querySelector("#group-error");
-    syncGroupError = (isError) => {
+    syncGroupError = (isError, customMessage = "") => {
       const desc = isError ? "group-help group-error" : "group-help";
       groupSet.setAttribute("aria-describedby", desc);
       choices.forEach((choice) => {
@@ -414,20 +413,25 @@ document.addEventListener("DOMContentLoaded", () => {
       });
       if (groupError) {
         if (isError) {
-          groupError.textContent = "请至少选择一个所属项目/课题组。";
+          if (customMessage) {
+            groupError.textContent = customMessage;
+          } else if (!groupError.textContent.trim()) {
+            groupError.textContent = "请至少选择一个所属项目/课题组。";
+          }
           groupError.hidden = false;
         } else {
           groupError.hidden = true;
+          groupError.textContent = "";
         }
       }
       return !isError;
     };
-    const hasServerError = Boolean(groupError && !groupError.hidden && groupError.textContent.trim());
-    syncGroupError(hasServerError);
+    const initialGroupError = groupError && !groupError.hidden ? groupError.textContent.trim() : "";
+    syncGroupError(Boolean(initialGroupError), initialGroupError);
     choices.forEach((choice) => {
       choice.addEventListener("change", () => {
         const valid = choices.some((item) => item.checked);
-        syncGroupError(!valid);
+        syncGroupError(!valid, valid ? "" : "请至少选择一个所属项目/课题组。");
       });
     });
   }
@@ -435,6 +439,79 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // FE-09 + FE-18: Unified upload form submit validation & inline <progress> upload
   if (form && dropZone) {
+    const clearServerValidationErrors = () => {
+      form.querySelectorAll(".alert.error").forEach((el) => el.remove());
+      form.querySelectorAll("[data-server-field-error]").forEach((el) => el.remove());
+      form.querySelectorAll("[data-server-invalid]").forEach((el) => {
+        el.removeAttribute("data-server-invalid");
+        if (el.getAttribute("aria-invalid") === "true" && !el.closest("#upload-groups")) {
+          el.setAttribute("aria-invalid", "false");
+        }
+      });
+    };
+
+    const syncServerValidationErrors = (doc) => {
+      clearServerValidationErrors();
+      const errorMessages = [];
+      const seen = new Set();
+      const pushMessage = (msg) => {
+        const clean = msg?.trim();
+        if (clean && !seen.has(clean)) {
+          seen.add(clean);
+          errorMessages.push(clean);
+        }
+      };
+
+      const docAlert = doc.querySelector(".alert.error");
+      if (docAlert) {
+        const items = Array.from(docAlert.querySelectorAll("li"));
+        if (items.length) {
+          items.forEach((li) => pushMessage(li.textContent));
+        } else {
+          const clone = docAlert.cloneNode(true);
+          clone.querySelectorAll("p").forEach((p) => {
+            if (p.textContent.includes("重新选择待上传文件")) p.remove();
+          });
+          pushMessage(clone.textContent);
+        }
+      }
+
+      const docGroupError = doc.querySelector("#group-error");
+      const docGroupText = docGroupError && !docGroupError.hidden ? docGroupError.textContent.trim() : "";
+      if (docGroupText) {
+        syncGroupError(true, docGroupText);
+        pushMessage(docGroupText);
+      } else if (groupSet) {
+        const choices = Array.from(groupSet.querySelectorAll('input[type="checkbox"]'));
+        if (choices.some((choice) => choice.checked)) {
+          syncGroupError(false);
+        }
+      }
+
+      doc.querySelectorAll("form.upload-layout small.field-error").forEach((docError) => {
+        const msg = docError.textContent.trim();
+        if (!msg) return;
+        pushMessage(msg);
+        const docBox = docError.closest(".field, .bibtex-input, fieldset.manage-checks");
+        const fieldName = docBox?.querySelector("[name]")?.getAttribute("name");
+        const liveControl = fieldName ? form.querySelector(`[name="${CSS.escape(fieldName)}"]`) : null;
+        const liveBox = liveControl?.closest(".field, .bibtex-input, fieldset.manage-checks");
+        if (liveBox) {
+          const errEl = document.createElement("small");
+          errEl.className = "field-error";
+          errEl.setAttribute("data-server-field-error", "");
+          errEl.textContent = msg;
+          liveBox.append(errEl);
+          liveBox.querySelectorAll("input, select, textarea").forEach((ctrl) => {
+            ctrl.setAttribute("aria-invalid", "true");
+            ctrl.setAttribute("data-server-invalid", "");
+          });
+        }
+      });
+
+      return errorMessages;
+    };
+
     const showFormErrorBanner = (message) => {
       let alertBox = form.querySelector(".alert.error[data-upload-alert]");
       if (!alertBox) {
@@ -448,6 +525,18 @@ document.addEventListener("DOMContentLoaded", () => {
       alertBox.textContent = message;
       alertBox.focus();
     };
+
+    form.addEventListener("change", (event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLElement)) return;
+      const box = target.closest(".field, .bibtex-input, fieldset.manage-checks");
+      if (!box || box.id === "upload-groups") return;
+      box.querySelectorAll("[data-server-field-error]").forEach((el) => el.remove());
+      box.querySelectorAll("[data-server-invalid]").forEach((ctrl) => {
+        ctrl.removeAttribute("data-server-invalid");
+        ctrl.setAttribute("aria-invalid", "false");
+      });
+    });
 
     form.addEventListener("submit", (event) => {
       if (submittedFiles && queue.length === 0) {
@@ -469,7 +558,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const choices = Array.from(groupSet.querySelectorAll('input[type="checkbox"]'));
         if (!choices.some((choice) => choice.checked)) {
           event.preventDefault();
-          syncGroupError(true);
+          syncGroupError(true, "请至少选择一个所属项目/课题组。");
           if (choices.length) {
             choices[0].focus();
           } else {
@@ -491,6 +580,7 @@ document.addEventListener("DOMContentLoaded", () => {
       }
 
       event.preventDefault();
+      clearServerValidationErrors();
       const submitBtn = form.querySelector('button[type="submit"]');
       if (submitBtn) submitBtn.disabled = true;
       progressWrap.hidden = false;
@@ -548,14 +638,18 @@ document.addEventListener("DOMContentLoaded", () => {
             window.location.assign(xhr.responseURL);
             return;
           }
-          if (xhr.responseURL && xhr.responseURL !== window.location.href) {
+          if (targetPath && targetPath !== window.location.pathname) {
             window.location.assign(xhr.responseURL);
             return;
           }
           const doc = new DOMParser().parseFromString(xhr.responseText, "text/html");
-          const serverError = doc.querySelector(".alert.error")?.textContent?.trim();
+          const errorMessages = syncServerValidationErrors(doc);
           resetProgress();
-          showFormErrorBanner(serverError || "上传信息校验未通过，请检查下方字段；已选文件仍保留。");
+          showFormErrorBanner(
+            errorMessages.length
+              ? `${errorMessages.join("；")}（已选文件仍保留。）`
+              : "上传信息校验未通过，请检查下方字段；已选文件仍保留。"
+          );
           return;
         }
         resetProgress();
