@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+      - name: Install dev dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Ruff lint
+        run: ruff check .
+      - name: Ruff format check
+        run: ruff format --check .
+      - name: Compile Python bytecode
+        run: python -m compileall -q config library tests
+      - name: Shell syntax check
+        run: bash -n run-local.sh scripts/backup.sh scripts/restore.sh
+      - name: Django system check
+        env:
+          DJANGO_DEBUG: "1"
+        run: python manage.py check
+      - name: Django deploy security check
+        run: |
+          DJANGO_DEBUG=0 ENABLE_HTTPS=1 \
+            DJANGO_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(64))')" \
+            SQLITE_PATH=/tmp/ci-check.sqlite3 DATA_ROOT=/tmp/ci-check-data \
+            python manage.py check --deploy --fail-level WARNING
+      - name: Migration drift check
+        env:
+          DJANGO_DEBUG: "1"
+          SQLITE_PATH: /tmp/ci-migrations.sqlite3
+          DATA_ROOT: /tmp/ci-migrations-data
+        run: python manage.py makemigrations --check --dry-run
+      - name: Collectstatic check
+        run: |
+          DJANGO_DEBUG=0 \
+            DJANGO_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(64))')" \
+            SQLITE_PATH=/tmp/ci-static.sqlite3 DATA_ROOT=/tmp/ci-static-data \
+            STATIC_ROOT=/tmp/ci-staticfiles \
+            python manage.py collectstatic --noinput
+
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+      - name: Install dev dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Run Django unit and regression tests with coverage
+        env:
+          SQLITE_PATH: /tmp/ci-unit.sqlite3
+          DATA_ROOT: /tmp/ci-unit-data
+          STATIC_ROOT: /tmp/ci-unit-static
+        run: |
+          coverage run manage.py test -v 2
+          coverage report
+      - name: Backup and restore SQLite smoke test
+        run: |
+          T=$(mktemp -d /tmp/ci-backup-test.XXXXXX)
+          trap 'rm -rf "$T"' EXIT
+          mkdir -p "$T/src-data/files/objects/ab"
+          printf 'sample-blob' > "$T/src-data/files/objects/ab/abcdef01"
+          sqlite3 "$T/src.sqlite3" "CREATE TABLE sample(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO sample VALUES (1, 'teaminfo');"
+          bash scripts/backup.sh --mode sqlite --sqlite-path "$T/src.sqlite3" --data-root "$T/src-data" --output-dir "$T/backups"
+          ARCHIVE=$(ls "$T"/backups/teaminfo-backup-*.tar.gz | head -n 1)
+          bash scripts/restore.sh --mode sqlite --archive "$ARCHIVE" --sqlite-path "$T/dst.sqlite3" --data-root "$T/dst-data" --yes
+          test "$(sqlite3 "$T/dst.sqlite3" 'SELECT name FROM sample WHERE id=1;')" = "teaminfo"
+          cmp -s "$T/src-data/files/objects/ab/abcdef01" "$T/dst-data/files/objects/ab/abcdef01"
+
+  e2e-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        debug_flag: ["", "--debug"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install Python dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Install LibreOffice and CJK fonts for DOCX preview E2E
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libreoffice-writer fonts-noto-cjk
+      - name: Install Node Playwright and Chromium
+        run: |
+          npm --prefix /tmp/teaminfo-ui-tools install --no-save playwright
+          /tmp/teaminfo-ui-tools/node_modules/.bin/playwright install chromium --with-deps
+      - name: Run 4-tier E2E test suite
+        run: python tests/e2e/run_e2e.py ${{ matrix.debug_flag }} -v
+
+  docker-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Docker Compose configuration
+        env:
+          DATABASE_PASSWORD: ci-dummy-password
+          MEILI_MASTER_KEY: ci-dummy-key
+        run: docker compose --env-file /dev/null config -q
+      - name: Build application Docker image
+        run: docker build -t teaminfo:ci .

@@ -1,0 +1,48 @@
+[project]
+name = "teaminfo"
+version = "0.1.0"
+description = "DataManage (TeamInfo) — Research group document and publication management system"
+readme = "README.md"
+requires-python = ">=3.13"
+
+[tool.ruff]
+target-version = "py313"
+line-length = 120
+extend-exclude = [
+    ".venv",
+    ".local-data",
+    "staticfiles",
+    "library/migrations",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "DJ"]
+ignore = [
+    "E501",   # Long Chinese UI/error strings wrapped by formatter where feasible
+    "DJ008",  # Existing helper models (AuditLog, UserAccountState, etc.) omit __str__
+    "B904",   # Existing Http404/ValidationError re-raises inside except blocks
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["config", "library", "tests"]
+
+[tool.ruff.lint.per-file-ignores]
+"library/tests/*.py" = ["B011"]
+"tests/e2e/*.py" = ["B011"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.coverage.run]
+source = ["config", "library"]
+branch = true
+omit = [
+    "library/migrations/*",
+    "library/tests/*",
+    "manage.py",
+]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
