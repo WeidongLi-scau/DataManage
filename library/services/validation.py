@@ -11,7 +11,9 @@ def parse_ascii_int(value, *, min_value=0, max_value=MAX_DB_INT64):
         return None
     if isinstance(value, int):
         return value if min_value <= value <= max_value else None
-    text = (value if isinstance(value, str) else str(value)).strip()
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
     if not text or len(text) > MAX_DB_INT64_DIGITS:
         return None
     if not (text.isascii() and text.isdigit()):

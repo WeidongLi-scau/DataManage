@@ -1383,3 +1383,54 @@ class M1PerformanceSearchOpsTests(TestCase):
                 any(out_of_range_pk in q["sql"] for q in queries),
                 msg=f"Out-of-range uploader PK {out_of_range_pk} leaked into SQL query",
             )
+
+    def test_bounded_model_choice_fields_reject_wrong_model_and_non_int_str_with_zero_queries(self):
+        from .forms import BoundedModelChoiceField, BoundedModelMultipleChoiceField
+
+        users = get_user_model()
+        choice_field = BoundedModelChoiceField(queryset=users.objects.all())
+        multi_field = BoundedModelMultipleChoiceField(queryset=users.objects.all())
+        wrong_group = ArchiveGroup.objects.create(pk=99, name=str(self.alice.pk))
+        wrong_group_null = ArchiveGroup(pk=100, name=f"{self.alice.pk}\x00")
+        unsaved_user = users(username="unsaved-bounded-check")
+
+        for bad_single in (wrong_group, wrong_group_null, True, False, 1.0, object(), unsaved_user):
+            with self.assertNumQueries(0):
+                with self.assertRaises(forms.ValidationError) as ctx:
+                    choice_field.to_python(bad_single)
+                self.assertEqual(ctx.exception.code, "invalid_choice")
+
+        for empty_val in (None, ""):
+            with self.assertNumQueries(0):
+                self.assertIsNone(choice_field.to_python(empty_val))
+
+        with self.assertNumQueries(0):
+            with self.assertRaises(forms.ValidationError) as ctx:
+                choice_field.to_python(f"{self.alice.pk}\x00")
+            self.assertEqual(ctx.exception.code, "null_characters_not_allowed")
+
+        self.assertEqual(choice_field.to_python(self.alice), self.alice)
+
+        for bad_multi in (wrong_group, wrong_group_null, True, False, 1.0, object(), None):
+            with self.assertNumQueries(0):
+                with self.assertRaises(forms.ValidationError) as ctx:
+                    multi_field._check_values([bad_multi])
+                self.assertEqual(ctx.exception.code, "invalid_pk_value")
+
+        with self.assertNumQueries(0):
+            with self.assertRaises(forms.ValidationError) as ctx:
+                multi_field._check_values([unsaved_user])
+            self.assertEqual(ctx.exception.code, "invalid_list")
+
+        with self.assertNumQueries(0):
+            with self.assertRaises(forms.ValidationError) as ctx:
+                multi_field._check_values([f"{self.alice.pk}\x00"])
+            self.assertEqual(ctx.exception.code, "null_characters_not_allowed")
+
+        self.assertEqual(list(multi_field._check_values([self.alice])), [self.alice])
+
+        self.assertIsNone(parse_ascii_int(wrong_group))
+        self.assertIsNone(parse_ascii_int(1.0))
+        self.assertIsNone(parse_ascii_int(True))
+        self.assertIsNone(parse_ascii_int(False))
+        self.assertIsNone(parse_ascii_int(object()))
