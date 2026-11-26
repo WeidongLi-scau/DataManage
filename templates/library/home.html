@@ -1,4 +1,4 @@
-{% extends 'library/base.html' %}{% load static directory_tags %}
+{% extends 'library/base.html' %}{% load static directory_tags library_extras %}
 {% block title %}资料检索 · 组内资料库{% endblock %}
 {% block content %}
 <section class="page-heading library-heading">
@@ -43,7 +43,7 @@
       <summary>更多筛选{% if collection_filter or uploader_filter or uploaded_after or uploaded_before or document_after or document_before or author_filter or journal_filter or year_filter or volume_filter or issue_filter or doi_filter %}<span class="filter-active">已应用</span>{% endif %}</summary>
       <div class="advanced-filter-fields">
         <label for="legacy-collection">旧资料集合（兼容筛选）<select name="collection" id="legacy-collection" aria-describedby="legacy-collection-help"><option value="">不限制旧集合</option>{% for collection in collections %}<option value="{{ collection.id }}" {% if collection_filter == collection.id|stringformat:'s' %}selected{% endif %}>{{ collection.name }}</option>{% endfor %}</select><small id="legacy-collection-help">仅匹配旧集合关联；目录中新上传或移动的资料请用“归档文件夹”检索。</small></label>
-        <label>上传者<select name="uploader"><option value="">所有上传者</option>{% for uploader in uploaders %}<option value="{{ uploader.uploaded_by_id }}" {% if uploader_filter == uploader.uploaded_by_id|stringformat:'s' %}selected{% endif %}>{{ uploader.uploaded_by__first_name }} {{ uploader.uploaded_by__last_name }}{% if not uploader.uploaded_by__first_name and not uploader.uploaded_by__last_name %}{{ uploader.uploaded_by__username }}{% endif %}</option>{% endfor %}</select></label>
+        <label>上传者<select name="uploader"><option value="">所有上传者</option>{% for uploader in uploaders %}<option value="{{ uploader.uploaded_by_id }}" {% if uploader_filter == uploader.uploaded_by_id|stringformat:'s' %}selected{% endif %}>{{ uploader|display_name }}</option>{% endfor %}</select></label>
         <label>资料日期从<input type="date" name="document_after" value="{{ document_after }}"></label>
         <label>资料日期至<input type="date" name="document_before" value="{{ document_before }}"></label>
         <label>上传日期从<input type="date" name="after" value="{{ uploaded_after }}"></label>
@@ -77,9 +77,9 @@
             <p class="material-description">{{ material.description|default:material.original_name|truncatechars:150 }}</p>
             <div class="meta-line">
               {% if material.record_type == 'publication' and material.publication.publication_date %}<span>发表 {{ material.publication.publication_date|date:'Y-m-d' }}</span>{% elif material.record_type == 'publication' and material.publication.publication_year %}<span>发表 {{ material.publication.publication_year }}</span>{% elif material.document_date %}<span>资料日期 {{ material.document_date|date:'Y-m-d' }}</span>{% endif %}
-              <span>{{ material.uploaded_by.get_full_name|default:material.uploaded_by.username }}</span><span>上传 {{ material.created_at|date:'Y-m-d' }}</span><span>{{ material.current_version.file_size|filesizeformat }}</span><span class="processing-pill {{ material.processing_status }}">{{ material.current_version.get_status_display|default:'处理中' }}</span>
+              <span>{{ material.uploaded_by|display_name }}</span><span>上传 <time datetime="{{ material.created_at|date:'c' }}">{{ material.created_at|date:'Y-m-d' }}</time></span><span>{{ material.current_version.file_size|filesizeformat }}</span><span class="processing-pill {{ material.processing_status }}">{{ material.current_version.get_status_display|default:'处理中' }}</span>
             </div>
-            <div class="tag-row">{% for group in material.groups.all %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}{% for collection in material.collections.all %}<span class="tag">{{ collection.name }}</span>{% endfor %}{% if material.category %}<span class="tag">{{ material.category.name }}</span>{% endif %}{% if material.tags %}<span class="tag">{{ material.tags }}</span>{% endif %}{% if material.record_type == 'publication' and material.publication.displayed_journal %}<span class="tag journal-tag">{{ material.publication.displayed_journal }}</span>{% endif %}</div>
+            <div class="tag-row">{% for group in material.groups.all %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}{% for collection in material.collections.all %}<span class="tag">{{ collection.name }}</span>{% endfor %}{% if material.category %}<span class="tag">{{ material.category.name }}</span>{% endif %}{% for tag in material.tags|split_tags %}<span class="tag">{{ tag }}</span>{% endfor %}{% if material.record_type == 'publication' and material.publication.displayed_journal %}<span class="tag journal-tag">{{ material.publication.displayed_journal }}</span>{% endif %}</div>
           </div>
           <a class="card-action" href="{% url 'material_detail' material.id %}">查看详情<span aria-hidden="true">→</span></a>
         </article>
@@ -91,6 +91,5 @@
   {% endif %}
   {% if page_obj.paginator.num_pages > 1 %}<nav class="pagination" aria-label="资料列表分页">{% if page_obj.has_previous %}<a href="?{{ pagination_query }}&page={{ page_obj.previous_page_number }}">← 上一页</a>{% endif %}<span>第 {{ page_obj.number }} / {{ page_obj.paginator.num_pages }} 页</span>{% if page_obj.has_next %}<a href="?{{ pagination_query }}&page={{ page_obj.next_page_number }}">下一页 →</a>{% endif %}</nav>{% endif %}
 </section>
-<script src="{% static 'library/workflows.js' %}" defer></script>
 <script src="{% static 'library/search-filters.js' %}" defer></script>
 {% endblock %}

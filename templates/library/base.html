@@ -1,44 +1,62 @@
-{% load static %}
+{% load static library_extras %}
 <!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="theme-color" content="#f3f6f4">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f3f6f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1613" media="(prefers-color-scheme: dark)">
+  <meta name="text-scale" content="scale">
   <title>{% block title %}组内资料库{% endblock %}</title>
   <link rel="stylesheet" href="{% static 'library/app.css' %}">
-  <link rel="stylesheet" href="{% static 'library/status.css' %}">
+  <script src="{% static 'library/workflows.js' %}" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">跳转到主要内容</a>
+  {% with is_forced_pw=must_change_password url_name=request.resolver_match.url_name|default:'' %}
   <header class="topbar">
     <div class="topbar-inner">
-      <a class="brand" href="{% url 'home' %}" aria-label="组内资料库首页">
-        <span class="brand-mark" aria-hidden="true">知</span>
-        <span class="brand-copy">组内资料库<small>TEAM KNOWLEDGE BASE</small></span>
-      </a>
+      {% if is_forced_pw or url_name == 'first_password_change' %}
+        <span class="brand">
+          <span class="brand-mark" aria-hidden="true">知</span>
+          <span class="brand-copy">组内资料库<small>TEAM KNOWLEDGE BASE</small></span>
+        </span>
+      {% else %}
+        <a class="brand" href="{% url 'home' %}" aria-label="组内资料库首页">
+          <span class="brand-mark" aria-hidden="true">知</span>
+          <span class="brand-copy">组内资料库<small>TEAM KNOWLEDGE BASE</small></span>
+        </a>
+      {% endif %}
       {% if request.user.is_authenticated %}
-        <nav class="main-nav" aria-label="主导航">
-          <a href="{% url 'home' %}" {% if request.resolver_match.url_name == 'home' %}aria-current="page"{% endif %}>资料检索</a>
-          <a href="{% url 'projects' %}" {% if request.resolver_match.url_name == 'projects' or request.resolver_match.url_name == 'project_detail' %}aria-current="page"{% endif %}>项目资料</a>
-          <a href="{% url 'publications' %}" {% if request.resolver_match.url_name == 'publications' %}aria-current="page"{% endif %}>已发表成果</a>
-          <a href="{% url 'upload' %}" {% if request.resolver_match.url_name == 'upload' %}aria-current="page"{% endif %}>上传资料</a>
-          <a href="{% url 'manage_collections' %}" {% if 'collection' in request.resolver_match.url_name %}aria-current="page"{% endif %}>旧资料集合</a>
-          {% if request.user.is_staff or request.user.is_superuser %}
-            <a href="{% url 'recycle_bin' %}" {% if request.resolver_match.url_name == 'recycle_bin' %}aria-current="page"{% endif %}>回收站</a>
-            <a href="{% url 'system_status' %}" {% if request.resolver_match.url_name == 'system_status' %}aria-current="page"{% endif %}>系统状态</a>
-            <a href="{% url 'management_home' %}" {% if 'manage' in request.resolver_match.url_name %}aria-current="page"{% endif %}>系统管理</a>
-          {% endif %}
-        </nav>
+        {% if not is_forced_pw and url_name != 'first_password_change' %}
+          <nav class="main-nav" aria-label="主导航">
+            <a href="{% url 'home' %}" {% if url_name == 'home' %}aria-current="page"{% endif %}>资料检索</a>
+            <a href="{% url 'projects' %}" {% if url_name == 'projects' or url_name == 'project_detail' or url_name == 'folder_root' or url_name == 'folder_browse' %}aria-current="page"{% endif %}>项目资料</a>
+            <a href="{% url 'publications' %}" {% if url_name == 'publications' %}aria-current="page"{% endif %}>已发表成果</a>
+            <a href="{% url 'upload' %}" {% if url_name == 'upload' %}aria-current="page"{% endif %}>上传资料</a>
+            <a href="{% url 'manage_collections' %}" {% if url_name == 'manage_collections' or url_name == 'edit_collection' %}aria-current="page"{% endif %}>旧资料集合</a>
+            {% if request.user.is_staff or request.user.is_superuser %}
+              <a href="{% url 'recycle_bin' %}" {% if url_name == 'recycle_bin' %}aria-current="page"{% endif %}>回收站</a>
+              <a href="{% url 'system_status' %}" {% if url_name == 'system_status' %}aria-current="page"{% endif %}>系统状态</a>
+              <a href="{% url 'management_home' %}" {% if url_name == 'management_home' or url_name == 'manage_users' or url_name == 'edit_managed_user' or url_name == 'manage_groups' or url_name == 'edit_managed_group' or url_name == 'manage_categories' or url_name == 'edit_category' or url_name == 'manage_journals' or url_name == 'edit_journal' or url_name == 'reset_member_password' %}aria-current="page"{% endif %}>系统管理</a>
+            {% endif %}
+          </nav>
+        {% endif %}
         <div class="user-menu">
           <span class="user-indicator" aria-hidden="true"></span>
-          <a class="user-name" href="{% url 'personal_settings' %}" aria-label="个人设置：{{ request.user.get_full_name|default:request.user.username }}">{{ request.user.get_full_name|default:request.user.username }}</a>
+          {% if is_forced_pw or url_name == 'first_password_change' %}
+            <span class="user-name">{{ request.user|display_name }}</span>
+          {% else %}
+            <a class="user-name" href="{% url 'personal_settings' %}" aria-label="个人设置：{{ request.user|display_name }}">{{ request.user|display_name }}</a>
+          {% endif %}
           <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="link-button" type="submit">退出</button></form>
         </div>
       {% endif %}
     </div>
   </header>
-  <main id="main-content" class="page-shell">
+  {% endwith %}
+  <main id="main-content" class="page-shell" tabindex="-1">
     {% if messages %}<div class="messages" role="status">{% for message in messages %}<div class="alert {{ message.tags }}">{{ message }}</div>{% endfor %}</div>{% endif %}
     {% block content %}{% endblock %}
   </main>

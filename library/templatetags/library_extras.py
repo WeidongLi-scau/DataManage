@@ -3,6 +3,8 @@ import re
 
 from django import template
 
+from library.models import MaterialVersion
+
 register = template.Library()
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]")
@@ -49,3 +51,32 @@ def split_tags(value):
     if not value:
         return []
     return [part.strip() for part in re.split(r"[,，]+", str(value)) if part.strip()]
+
+
+@register.filter(name="prepare_password_field")
+def prepare_password_field(bound_field):
+    if bound_field is None:
+        return bound_field
+    attrs = bound_field.field.widget.attrs
+    if bound_field.name == "old_password":
+        attrs.setdefault("autocomplete", "current-password")
+        attrs.setdefault("enterkeyhint", "next")
+    elif bound_field.name == "new_password1":
+        attrs.setdefault("autocomplete", "new-password")
+        attrs.setdefault("enterkeyhint", "next")
+    elif bound_field.name == "new_password2":
+        attrs.setdefault("autocomplete", "new-password")
+        attrs.setdefault("enterkeyhint", "done")
+    return bound_field
+
+
+@register.simple_tag
+def recent_failed_versions(limit=10):
+    return list(
+        MaterialVersion.objects.filter(
+            status=MaterialVersion.Status.FAILED,
+            material__deleted_at__isnull=True,
+        )
+        .select_related("material")
+        .order_by("-created_at")[:limit]
+    )
