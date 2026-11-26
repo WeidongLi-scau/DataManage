@@ -1,0 +1,16 @@
+{% extends 'library/base.html' %}
+{% block title %}页面不存在 · 组内资料库{% endblock %}
+{% block content %}
+<section class="manage-panel error-state-panel" aria-labelledby="error-404-title">
+  <h1 id="error-404-title">页面不存在或暂无访问权限</h1>
+  <p class="muted">你访问的链接可能已失效、目标资料或文件夹已被移除，或当前账户不在该项目的授权范围内。</p>
+  <div class="form-actions">
+    {% if request.user.is_authenticated %}
+      <a class="button primary" href="{% url 'home' %}">返回资料检索</a>
+      <a class="button ghost" href="{% url 'projects' %}">查看我的项目</a>
+    {% else %}
+      <a class="button primary" href="{% url 'login' %}">前往登录</a>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

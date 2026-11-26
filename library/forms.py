@@ -79,8 +79,29 @@ class BoundedModelMultipleChoiceField(forms.ModelMultipleChoiceField):
 
 
 class LoginForm(forms.Form):
-    username = forms.CharField(label="用户名", max_length=150)
-    password = forms.CharField(label="密码", strip=False, widget=forms.PasswordInput)
+    username = forms.CharField(
+        label="用户名",
+        max_length=150,
+        widget=forms.TextInput(
+            attrs={
+                "autocomplete": "username",
+                "autocorrect": "off",
+                "autocapitalize": "none",
+                "spellcheck": "false",
+                "enterkeyhint": "next",
+            }
+        ),
+    )
+    password = forms.CharField(
+        label="密码",
+        strip=False,
+        widget=forms.PasswordInput(
+            attrs={
+                "autocomplete": "current-password",
+                "enterkeyhint": "done",
+            }
+        ),
+    )
 
 
 class MaterialFieldsMixin:
@@ -237,8 +258,8 @@ class ManagedUserEditForm(forms.ModelForm):
 
     class Meta:
         model = get_user_model()
-        fields = ("username", "first_name", "last_name", "email", "is_active", "is_staff")
-        labels = {"username": "用户名", "first_name": "名", "last_name": "姓", "email": "邮箱", "is_active": "账户启用", "is_staff": "管理员权限"}
+        fields = ("username", "last_name", "first_name", "email", "is_active", "is_staff")
+        labels = {"username": "用户名", "last_name": "姓", "first_name": "名", "email": "邮箱", "is_active": "账户启用", "is_staff": "管理员权限"}
 
     def __init__(self, *args, group_queryset=None, actor=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -278,8 +299,20 @@ class ManagedUserEditForm(forms.ModelForm):
 class PersonalProfileForm(forms.ModelForm):
     class Meta:
         model = get_user_model()
-        fields = ("first_name", "last_name", "email")
-        labels = {"first_name": "名", "last_name": "姓", "email": "邮箱"}
+        fields = ("last_name", "first_name", "email")
+        labels = {"last_name": "姓", "first_name": "名", "email": "邮箱"}
+        widgets = {
+            "last_name": forms.TextInput(attrs={"autocomplete": "family-name"}),
+            "first_name": forms.TextInput(attrs={"autocomplete": "given-name"}),
+            "email": forms.EmailInput(
+                attrs={
+                    "autocomplete": "email",
+                    "autocorrect": "off",
+                    "autocapitalize": "none",
+                    "spellcheck": "false",
+                }
+            ),
+        }
 
 
 class ArchiveGroupForm(forms.ModelForm):
