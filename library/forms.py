@@ -23,9 +23,15 @@ class BoundedModelChoiceField(forms.ModelChoiceField):
     def to_python(self, value):
         if value in self.empty_values:
             return None
-        self.validate_no_null_characters(value)
         if not self.to_field_name:
             raw_pk = value.pk if (self.queryset is not None and isinstance(value, self.queryset.model)) else value
+            if isinstance(raw_pk, bool) or not isinstance(raw_pk, (int, str)):
+                raise forms.ValidationError(
+                    self.error_messages["invalid_choice"],
+                    code="invalid_choice",
+                    params={"value": value},
+                )
+            self.validate_no_null_characters(raw_pk)
             parsed_pk = parse_ascii_int(raw_pk, min_value=1, max_value=_pk_max_value(self.queryset))
             if parsed_pk is None:
                 raise forms.ValidationError(
@@ -34,6 +40,8 @@ class BoundedModelChoiceField(forms.ModelChoiceField):
                     params={"value": value},
                 )
             value = parsed_pk
+        else:
+            self.validate_no_null_characters(value)
         return super().to_python(value)
 
 
@@ -51,6 +59,12 @@ class BoundedModelMultipleChoiceField(forms.ModelMultipleChoiceField):
             normalized = []
             for pk in unique_values:
                 raw_pk = pk.pk if (self.queryset is not None and isinstance(pk, self.queryset.model)) else pk
+                if isinstance(raw_pk, bool) or not isinstance(raw_pk, (int, str)):
+                    raise forms.ValidationError(
+                        self.error_messages["invalid_pk_value"],
+                        code="invalid_pk_value",
+                        params={"pk": raw_pk},
+                    )
                 self.validate_no_null_characters(raw_pk)
                 parsed_pk = parse_ascii_int(raw_pk, min_value=1, max_value=max_pk)
                 if parsed_pk is None:
