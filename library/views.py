@@ -28,7 +28,7 @@ from .models import ArchiveGroup, AuditLog, Folder, Journal, Material, MaterialC
 from .permissions import accessible_collections, accessible_groups, accessible_materials, can_manage_material
 from .search import enqueue_index_versions, search_materials
 from .services.uploads import clean_upload_filename, rollback_blob_cleanup
-from .services.validation import parse_ascii_int as _parse_ascii_int, parse_safe_date
+from .services.validation import MAX_DB_INT32, parse_ascii_int as _parse_ascii_int, parse_safe_date
 from .templatetags.library_extras import can_preview_version
 
 logger = logging.getLogger(__name__)
@@ -252,7 +252,7 @@ def home(request):
     author_filter = request.GET.get("author", "").strip()[:200]
     journal_filter = request.GET.get("journal", "").strip()[:200]
     year_filter = request.GET.get("year", "").strip()
-    uploader_pk = _parse_ascii_int(uploader_id)
+    uploader_pk = _parse_ascii_int(uploader_id, min_value=1, max_value=MAX_DB_INT32)
     collection_pk = _parse_ascii_int(collection_id)
     year_int = _parse_ascii_int(year_filter, min_value=1, max_value=9999)
     volume_filter = request.GET.get("volume", "").strip()[:80]

@@ -1,5 +1,7 @@
 from django.utils.dateparse import parse_date
 
+MAX_DB_INT16 = 32_767
+MAX_DB_INT32 = 2_147_483_647
 MAX_DB_INT64 = 9_223_372_036_854_775_807
 MAX_DB_INT64_DIGITS = 19
 

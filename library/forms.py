@@ -4,7 +4,19 @@ from django.contrib.auth.forms import UsernameField
 from django.db.models import Q
 
 from .models import ArchiveGroup, Journal, MaterialCategory, MaterialCollection
-from .services.validation import parse_ascii_int
+from .services.validation import MAX_DB_INT16, MAX_DB_INT32, MAX_DB_INT64, parse_ascii_int
+
+
+def _pk_max_value(queryset):
+    if queryset is None:
+        return MAX_DB_INT64
+    pk_field = queryset.model._meta.pk
+    internal_type = pk_field.get_internal_type() if pk_field is not None else ""
+    if internal_type in {"AutoField", "IntegerField"}:
+        return MAX_DB_INT32
+    if internal_type in {"SmallAutoField", "SmallIntegerField"}:
+        return MAX_DB_INT16
+    return MAX_DB_INT64
 
 
 class BoundedModelChoiceField(forms.ModelChoiceField):
@@ -13,8 +25,8 @@ class BoundedModelChoiceField(forms.ModelChoiceField):
             return None
         self.validate_no_null_characters(value)
         if not self.to_field_name:
-            raw_pk = value.pk if isinstance(value, self.queryset.model) else value
-            parsed_pk = parse_ascii_int(raw_pk, min_value=1)
+            raw_pk = value.pk if (self.queryset is not None and isinstance(value, self.queryset.model)) else value
+            parsed_pk = parse_ascii_int(raw_pk, min_value=1, max_value=_pk_max_value(self.queryset))
             if parsed_pk is None:
                 raise forms.ValidationError(
                     self.error_messages["invalid_choice"],
@@ -35,10 +47,12 @@ class BoundedModelMultipleChoiceField(forms.ModelMultipleChoiceField):
                     self.error_messages["invalid_list"],
                     code="invalid_list",
                 )
+            max_pk = _pk_max_value(self.queryset)
             normalized = []
             for pk in unique_values:
-                self.validate_no_null_characters(pk)
-                parsed_pk = parse_ascii_int(pk, min_value=1)
+                raw_pk = pk.pk if (self.queryset is not None and isinstance(pk, self.queryset.model)) else pk
+                self.validate_no_null_characters(raw_pk)
+                parsed_pk = parse_ascii_int(raw_pk, min_value=1, max_value=max_pk)
                 if parsed_pk is None:
                     raise forms.ValidationError(
                         self.error_messages["invalid_pk_value"],
