@@ -1,4 +1,5 @@
 .git
+.github
 .env*
 __pycache__
 *.py[cod]
@@ -11,4 +12,10 @@ staticfiles
 .codex
 .aws
 .ssh
-
+docs
+tests/e2e
+backups
+.ruff_cache
+.pytest_cache
+.coverage
+htmlcov

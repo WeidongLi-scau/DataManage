@@ -33,3 +33,10 @@ staticfiles/
 .DS_Store
 .idea/
 .vscode/
+
+# Coverage, lint, test, and backup artifacts
+.coverage
+htmlcov/
+.ruff_cache/
+.pytest_cache/
+backups/

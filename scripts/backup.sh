@@ -1,0 +1,234 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/backup.sh [OPTIONS]
+
+Create a consistent backup bundle (database dump + MEDIA_ROOT files + SHA-256 manifest)
+for DataManage (TeamInfo).
+
+Options:
+  --mode MODE          auto | sqlite | postgres (default: auto)
+  --env-file PATH      Path to environment file (.env or .env.local)
+  --output-dir DIR     Directory to store backup tarballs (default: ./backups)
+  --data-root DIR      Override DATA_ROOT / HOST_DATA_ROOT (expects <DIR>/files)
+  --sqlite-path PATH   Override SQLITE_PATH (sqlite mode)
+  --compose-file PATH  Docker Compose file (default: compose.yaml)
+  --db-service NAME    Compose PostgreSQL service name (default: db)
+  --dry-run            Validate inputs and print planned paths without writing
+  -h, --help           Show this help message
+EOF
+}
+
+MODE="auto"
+ENV_FILE=""
+OUTPUT_DIR="./backups"
+CLI_DATA_ROOT=""
+CLI_SQLITE_PATH=""
+CLI_COMPOSE_FILE=""
+CLI_DB_SERVICE=""
+DRY_RUN="0"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --mode)
+      MODE="${2:?--mode requires a value}"
+      shift 2
+      ;;
+    --env-file)
+      ENV_FILE="${2:?--env-file requires a path}"
+      shift 2
+      ;;
+    --output-dir)
+      OUTPUT_DIR="${2:?--output-dir requires a path}"
+      shift 2
+      ;;
+    --data-root)
+      CLI_DATA_ROOT="${2:?--data-root requires a path}"
+      shift 2
+      ;;
+    --sqlite-path)
+      CLI_SQLITE_PATH="${2:?--sqlite-path requires a path}"
+      shift 2
+      ;;
+    --compose-file)
+      CLI_COMPOSE_FILE="${2:?--compose-file requires a path}"
+      shift 2
+      ;;
+    --db-service)
+      CLI_DB_SERVICE="${2:?--db-service requires a name}"
+      shift 2
+      ;;
+    --dry-run)
+      DRY_RUN="1"
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+case "$MODE" in
+  auto|sqlite|postgres) ;;
+  *)
+    echo "Invalid --mode '$MODE' (expected auto, sqlite, or postgres)." >&2
+    exit 2
+    ;;
+esac
+
+if [[ -n "$ENV_FILE" ]]; then
+  if [[ ! -f "$ENV_FILE" ]]; then
+    echo "Environment file not found: $ENV_FILE" >&2
+    exit 1
+  fi
+  set -a
+  # shellcheck disable=SC1090
+  source "$ENV_FILE"
+  set +a
+else
+  if [[ "$MODE" == "postgres" && -f ".env" ]]; then
+    set -a
+    source ".env"
+    set +a
+  elif [[ "$MODE" == "sqlite" && -f ".env.local" ]]; then
+    set -a
+    source ".env.local"
+    set +a
+  elif [[ "$MODE" == "auto" ]]; then
+    if [[ -z "${DB_ENGINE:-}" && -f ".env.local" ]]; then
+      set -a
+      source ".env.local"
+      set +a
+    elif [[ -z "${DB_ENGINE:-}" && -f ".env" ]]; then
+      set -a
+      source ".env"
+      set +a
+    fi
+  fi
+fi
+
+if [[ "$MODE" == "auto" ]]; then
+  if [[ "${DB_ENGINE:-sqlite}" == "postgres" ]]; then
+    MODE="postgres"
+  else
+    MODE="sqlite"
+  fi
+fi
+
+COMPOSE_FILE="${CLI_COMPOSE_FILE:-${COMPOSE_FILE:-compose.yaml}}"
+DB_SERVICE="${CLI_DB_SERVICE:-${DB_SERVICE:-db}}"
+
+if [[ "$MODE" == "postgres" ]]; then
+  DATA_ROOT_RESOLVED="${CLI_DATA_ROOT:-${HOST_DATA_ROOT:-/srv/teaminfo/data}}"
+  SQLITE_PATH_RESOLVED=""
+else
+  DATA_ROOT_RESOLVED="${CLI_DATA_ROOT:-${DATA_ROOT:-./data}}"
+  SQLITE_PATH_RESOLVED="${CLI_SQLITE_PATH:-${SQLITE_PATH:-${DATA_ROOT_RESOLVED}/teaminfo.sqlite3}}"
+fi
+
+MEDIA_DIR="${DATA_ROOT_RESOLVED%/}/files"
+if [[ ! -d "$MEDIA_DIR" ]]; then
+  echo "Media directory not found: $MEDIA_DIR" >&2
+  exit 1
+fi
+
+if [[ "$MODE" == "sqlite" ]]; then
+  if ! command -v sqlite3 >/dev/null 2>&1; then
+    echo "sqlite3 command is required for sqlite backup." >&2
+    exit 1
+  fi
+  if [[ ! -f "$SQLITE_PATH_RESOLVED" ]]; then
+    echo "SQLite database file not found: $SQLITE_PATH_RESOLVED" >&2
+    exit 1
+  fi
+else
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "docker command is required for postgres backup." >&2
+    exit 1
+  fi
+  if [[ ! -f "$COMPOSE_FILE" ]]; then
+    echo "Compose file not found: $COMPOSE_FILE" >&2
+    exit 1
+  fi
+  : "${DATABASE_PASSWORD:?DATABASE_PASSWORD must be set (via --env-file or environment) for postgres backup}"
+fi
+
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+UTC_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+BUNDLE_NAME="teaminfo-backup-${MODE}-${STAMP}"
+OUT_ARCHIVE="${OUTPUT_DIR%/}/${BUNDLE_NAME}.tar.gz"
+
+if [[ "$DRY_RUN" == "1" ]]; then
+  echo "[dry-run] mode=${MODE}"
+  if [[ "$MODE" == "sqlite" ]]; then
+    echo "[dry-run] sqlite_path=${SQLITE_PATH_RESOLVED}"
+  else
+    echo "[dry-run] compose_file=${COMPOSE_FILE} db_service=${DB_SERVICE} db=${DATABASE_NAME:-teaminfo} user=${DATABASE_USER:-teaminfo}"
+  fi
+  echo "[dry-run] media_dir=${MEDIA_DIR}"
+  echo "[dry-run] output_archive=${OUT_ARCHIVE}"
+  exit 0
+fi
+
+STAGE_PARENT="$(mktemp -d -- "${TMPDIR:-/tmp}/teaminfo-backup.XXXXXX")"
+chmod 700 "$STAGE_PARENT"
+trap 'rm -rf -- "$STAGE_PARENT"' EXIT
+
+STAGE="${STAGE_PARENT}/${BUNDLE_NAME}"
+mkdir -p "$STAGE"
+
+GIT_SHA="unknown"
+if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  GIT_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+fi
+
+cat > "$STAGE/metadata.txt" <<EOF
+format=1
+created_at=${UTC_ISO}
+mode=${MODE}
+git_sha=${GIT_SHA}
+EOF
+
+if [[ "$MODE" == "sqlite" ]]; then
+  sqlite3 "$SQLITE_PATH_RESOLVED" ".backup '$STAGE/db.sqlite3'"
+  INTEGRITY="$(sqlite3 "$STAGE/db.sqlite3" "PRAGMA integrity_check;")"
+  if [[ "$INTEGRITY" != "ok" ]]; then
+    echo "SQLite backup integrity_check failed: $INTEGRITY" >&2
+    exit 1
+  fi
+else
+  docker compose -f "$COMPOSE_FILE" exec -T \
+    -e PGPASSWORD="$DATABASE_PASSWORD" \
+    "$DB_SERVICE" \
+    pg_dump -U "${DATABASE_USER:-teaminfo}" -d "${DATABASE_NAME:-teaminfo}" -Fc \
+    > "$STAGE/db.dump"
+  if [[ ! -s "$STAGE/db.dump" ]]; then
+    echo "PostgreSQL pg_dump produced an empty archive." >&2
+    exit 1
+  fi
+fi
+
+tar -C "$(dirname "$MEDIA_DIR")" -czf "$STAGE/files.tar.gz" "$(basename "$MEDIA_DIR")"
+
+(
+  cd "$STAGE"
+  sha256sum metadata.txt db.* files.tar.gz > SHA256SUMS
+)
+
+mkdir -p "$OUTPUT_DIR"
+tar -C "$STAGE_PARENT" -czf "$OUT_ARCHIVE" "$BUNDLE_NAME"
+(
+  cd "$(dirname "$OUT_ARCHIVE")"
+  sha256sum "$(basename "$OUT_ARCHIVE")" > "$(basename "$OUT_ARCHIVE").sha256"
+)
+
+echo "Backup created: ${OUT_ARCHIVE}"
+echo "Checksum file:  ${OUT_ARCHIVE}.sha256"
