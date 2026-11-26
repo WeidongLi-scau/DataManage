@@ -1,4 +1,3 @@
-from functools import wraps
 import secrets
 
 from django.contrib import messages
@@ -7,34 +6,20 @@ from django.db import transaction
 from django.db.models import Count, Q
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
-from django.views.decorators.http import require_http_methods
 from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_http_methods
 
-from .forms import ArchiveGroupForm, JournalForm, ManagedUserCreateForm, ManagedUserEditForm, MaterialCategoryForm, MaterialCollectionForm
-from .models import ArchiveGroup, AuditLog, Journal, MaterialCategory, MaterialCollection, UserAccountState
-from .permissions import can_manage_collection, manageable_groups
-
-
-def staff_view(view):
-    @wraps(view)
-    def wrapped(request, *args, **kwargs):
-        if not request.user.is_authenticated:
-            return redirect("login")
-        if not (request.user.is_staff or request.user.is_superuser):
-            raise Http404
-        return view(request, *args, **kwargs)
-
-    return wrapped
-
-
-def collection_manager_view(view):
-    @wraps(view)
-    def wrapped(request, *args, **kwargs):
-        if not request.user.is_authenticated:
-            return redirect("login")
-        return view(request, *args, **kwargs)
-
-    return wrapped
+from ..forms import (
+    ArchiveGroupForm,
+    JournalForm,
+    ManagedUserCreateForm,
+    ManagedUserEditForm,
+    MaterialCategoryForm,
+    MaterialCollectionForm,
+)
+from ..models import ArchiveGroup, AuditLog, Journal, MaterialCategory, MaterialCollection, UserAccountState
+from ..permissions import can_manage_collection, manageable_groups
+from ._helpers import collection_manager_view, staff_view
 
 
 @staff_view
@@ -78,7 +63,12 @@ def manage_users(request, user_id=None):
                     user.archive_groups.set(form.cleaned_data["archive_groups"])
                     UserAccountState.objects.create(user=user)
                     credentials = {"username": user.username, "password": initial_password}
-                AuditLog.objects.create(actor=request.user, action="account.update" if user_id else "account.create", object_type="User", object_id=str(user.pk))
+                AuditLog.objects.create(
+                    actor=request.user,
+                    action="account.update" if user_id else "account.create",
+                    object_type="User",
+                    object_id=str(user.pk),
+                )
             if user_id:
                 messages.success(request, f"成员账户“{user.username}”已保存。")
                 return redirect("manage_users")
@@ -93,7 +83,11 @@ def manage_users(request, user_id=None):
     users_qs = user_model.objects.prefetch_related("archive_groups").order_by("username")
     if not request.user.is_superuser:
         users_qs = users_qs.filter(is_superuser=False)
-    return render(request, "library/manage_users.html", {"form": form, "users": users_qs, "editing": user, "credentials": credentials})
+    return render(
+        request,
+        "library/manage_users.html",
+        {"form": form, "users": users_qs, "editing": user, "credentials": credentials},
+    )
 
 
 @staff_view
@@ -107,10 +101,19 @@ def manage_groups(request, group_id=None):
     form = ArchiveGroupForm(request.POST or None, instance=group)
     if request.method == "POST" and form.is_valid():
         item = form.save()
-        AuditLog.objects.create(actor=request.user, action="group.update" if group else "group.create", object_type="ArchiveGroup", object_id=str(item.pk))
+        AuditLog.objects.create(
+            actor=request.user,
+            action="group.update" if group else "group.create",
+            object_type="ArchiveGroup",
+            object_id=str(item.pk),
+        )
         messages.success(request, "项目/课题分组已保存。")
         return redirect("manage_groups")
-    groups_qs = ArchiveGroup.objects.annotate(member_count=Count("members", distinct=True)).prefetch_related("managers").order_by("name")
+    groups_qs = (
+        ArchiveGroup.objects.annotate(member_count=Count("members", distinct=True))
+        .prefetch_related("managers")
+        .order_by("name")
+    )
     return render(request, "library/manage_groups.html", {"form": form, "groups": groups_qs, "editing": group})
 
 
@@ -129,9 +132,13 @@ def manage_collections(request, collection_id=None):
         if is_admin:
             form_groups = ArchiveGroup.objects.filter(Q(is_active=True) | Q(collections=collection)).distinct().order_by("name")
         else:
-            form_groups = ArchiveGroup.objects.filter(
-                Q(is_active=True, managers=request.user) | Q(pk__in=collection.groups.filter(managers=request.user).values("pk"))
-            ).distinct().order_by("name")
+            form_groups = (
+                ArchiveGroup.objects.filter(
+                    Q(is_active=True, managers=request.user) | Q(pk__in=collection.groups.filter(managers=request.user).values("pk"))
+                )
+                .distinct()
+                .order_by("name")
+            )
     else:
         form_groups = groups
     form = MaterialCollectionForm(
@@ -158,7 +165,12 @@ def manage_collections(request, collection_id=None):
                 item.description = form.cleaned_data["description"]
                 item.save()
                 item.groups.set(final_groups)
-                AuditLog.objects.create(actor=request.user, action="collection.update" if collection else "collection.create", object_type="MaterialCollection", object_id=str(item.pk))
+                AuditLog.objects.create(
+                    actor=request.user,
+                    action="collection.update" if collection else "collection.create",
+                    object_type="MaterialCollection",
+                    object_id=str(item.pk),
+                )
             messages.success(request, "资料集合已保存。")
             return redirect("manage_collections")
     collections = (
@@ -166,7 +178,11 @@ def manage_collections(request, collection_id=None):
         if is_admin
         else MaterialCollection.objects.filter(groups__in=groups).distinct().prefetch_related("groups")
     )
-    return render(request, "library/manage_collections.html", {"form": form, "collections": collections, "editing": collection})
+    return render(
+        request,
+        "library/manage_collections.html",
+        {"form": form, "collections": collections, "editing": collection},
+    )
 
 
 @staff_view
@@ -177,10 +193,19 @@ def manage_categories(request, category_id=None):
     form = MaterialCategoryForm(request.POST or None, instance=category)
     if request.method == "POST" and form.is_valid():
         item = form.save()
-        AuditLog.objects.create(actor=request.user, action="category.update" if category else "category.create", object_type="MaterialCategory", object_id=str(item.pk))
+        AuditLog.objects.create(
+            actor=request.user,
+            action="category.update" if category else "category.create",
+            object_type="MaterialCategory",
+            object_id=str(item.pk),
+        )
         messages.success(request, "资料分类已保存。")
         return redirect("manage_categories")
-    return render(request, "library/manage_categories.html", {"form": form, "categories": MaterialCategory.objects.order_by("name"), "editing": category})
+    return render(
+        request,
+        "library/manage_categories.html",
+        {"form": form, "categories": MaterialCategory.objects.order_by("name"), "editing": category},
+    )
 
 
 @staff_view
@@ -191,7 +216,16 @@ def manage_journals(request, journal_id=None):
     form = JournalForm(request.POST or None, instance=journal)
     if request.method == "POST" and form.is_valid():
         item = form.save()
-        AuditLog.objects.create(actor=request.user, action="journal.update" if journal else "journal.create", object_type="Journal", object_id=str(item.pk))
+        AuditLog.objects.create(
+            actor=request.user,
+            action="journal.update" if journal else "journal.create",
+            object_type="Journal",
+            object_id=str(item.pk),
+        )
         messages.success(request, "期刊目录已保存。")
         return redirect("manage_journals")
-    return render(request, "library/manage_journals.html", {"form": form, "journals": Journal.objects.order_by("name"), "editing": journal})
+    return render(
+        request,
+        "library/manage_journals.html",
+        {"form": form, "journals": Journal.objects.order_by("name"), "editing": journal},
+    )

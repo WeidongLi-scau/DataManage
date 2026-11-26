@@ -50,11 +50,11 @@ class BoundedModelMultipleChoiceField(forms.ModelMultipleChoiceField):
         if not self.to_field_name:
             try:
                 unique_values = frozenset(value)
-            except TypeError:
+            except TypeError as exc:
                 raise forms.ValidationError(
                     self.error_messages["invalid_list"],
                     code="invalid_list",
-                )
+                ) from exc
             max_pk = _pk_max_value(self.queryset)
             normalized = []
             for pk in unique_values:

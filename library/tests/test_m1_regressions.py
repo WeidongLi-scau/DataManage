@@ -20,7 +20,7 @@ from django.db import connection
 from django.urls import reverse
 from django.utils import timezone
 
-from .models import (
+from ..models import (
     ArchiveGroup,
     AuditLog,
     Folder,
@@ -35,10 +35,10 @@ from .models import (
     UploadBatchItem,
     UserAccountState,
 )
-from .search import index_versions, search_document, search_materials
-from .services.folders import create_folder, get_or_create_folder, resolve_upload_folder
-from .services.uploads import create_version, rollback_blob_cleanup
-from .services.validation import MAX_DB_INT32, MAX_DB_INT64, parse_ascii_int, parse_safe_date
+from ..search import index_versions, search_document, search_materials
+from ..services.folders import create_folder, get_or_create_folder, resolve_upload_folder
+from ..services.uploads import create_version, rollback_blob_cleanup
+from ..services.validation import MAX_DB_INT32, MAX_DB_INT64, parse_ascii_int, parse_safe_date
 
 
 class M1SecurityTests(TestCase):
@@ -161,7 +161,7 @@ class M1SecurityTests(TestCase):
             self.assertEqual(other_resp.status_code, 302)
 
     def test_sec01_default_trusted_proxy_cidrs_prevents_lan_xff_spoofing(self):
-        from .views import _get_client_ip
+        from ..views import _get_client_ip
 
         compose_text = (settings.BASE_DIR / "compose.yaml").read_text(encoding="utf-8")
         env_example_text = (settings.BASE_DIR / ".env.example").read_text(encoding="utf-8")
@@ -450,7 +450,7 @@ class M1DataCorrectnessTests(TestCase):
             self.assertEqual(mat_long.title, "T" * 255)
 
             # Verify tasks.py persists content_type when entering PROCESSING
-            from .tasks import process_version
+            from ..tasks import process_version
 
             version = mat.current_version
             with patch("library.tasks.Path.open", side_effect=OSError("stop mid-flight")):
@@ -845,7 +845,7 @@ class M1PerformanceSearchOpsTests(TestCase):
 
             # Async mode enqueues library.tasks.index_versions_task
             with override_settings(DEV_SYNC_FILE_PROCESSING=False), patch("django_rq.enqueue") as rq_mock:
-                from .search import enqueue_index_versions
+                from ..search import enqueue_index_versions
 
                 enqueue_index_versions([m.current_version_id for m in items])
                 rq_mock.assert_called_once()
@@ -1091,7 +1091,7 @@ class M1PerformanceSearchOpsTests(TestCase):
             self.assertEqual(proc.stdout.strip(), custom_static)
 
     def test_parse_ascii_int_enforces_64bit_and_length_bounds(self):
-        from .services.bibliography import parse_bibtex
+        from ..services.bibliography import parse_bibtex
 
         self.assertEqual(parse_ascii_int("9223372036854775807"), MAX_DB_INT64)
         self.assertEqual(parse_ascii_int(" 42 "), 42)
@@ -1297,7 +1297,7 @@ class M1PerformanceSearchOpsTests(TestCase):
             self.assertIn("managers", group_resp.context["form"].errors)
 
     def test_parse_bibtex_rejects_negative_unicode_and_invalid_calendar_dates(self):
-        from .services.bibliography import parse_bibtex
+        from ..services.bibliography import parse_bibtex
 
         self.assertIsNone(parse_ascii_int("0", min_value=1))
         self.assertEqual(parse_ascii_int("1", min_value=1, max_value=9999), 1)
@@ -1326,7 +1326,7 @@ class M1PerformanceSearchOpsTests(TestCase):
         self.assertEqual(fallback_bib["publication_date"], date(2024, 5, 12))
 
     def test_autofield_user_pk_enforces_int32_bounds_in_forms_and_home_uploader(self):
-        from .forms import ArchiveGroupForm, BoundedModelChoiceField, BoundedModelMultipleChoiceField
+        from ..forms import ArchiveGroupForm, BoundedModelChoiceField, BoundedModelMultipleChoiceField
 
         UserAccountState.objects.filter(user=self.alice).update(must_change_password=False)
         UserAccountState.objects.filter(user=self.admin).update(must_change_password=False)
@@ -1385,7 +1385,7 @@ class M1PerformanceSearchOpsTests(TestCase):
             )
 
     def test_bounded_model_choice_fields_reject_wrong_model_and_non_int_str_with_zero_queries(self):
-        from .forms import BoundedModelChoiceField, BoundedModelMultipleChoiceField
+        from ..forms import BoundedModelChoiceField, BoundedModelMultipleChoiceField
 
         users = get_user_model()
         choice_field = BoundedModelChoiceField(queryset=users.objects.all())

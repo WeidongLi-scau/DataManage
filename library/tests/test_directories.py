@@ -14,9 +14,9 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from .models import ArchiveGroup, Folder, Material, MaterialCollection
-from .services.folders import create_folder, upload_parts
-from .services.uploads import create_version
+from ..models import ArchiveGroup, Folder, Material, MaterialCollection
+from ..services.folders import create_folder, upload_parts
+from ..services.uploads import create_version
 
 
 class DirectoryTests(TestCase):

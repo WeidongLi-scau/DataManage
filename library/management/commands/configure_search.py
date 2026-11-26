@@ -1,6 +1,6 @@
 from django.core.management.base import BaseCommand, CommandError
 
-from library.search import _wait_for_task, ensure_index, update_index_settings
+from library.services.search import _wait_for_task, ensure_index, update_index_settings
 
 
 class Command(BaseCommand):

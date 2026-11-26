@@ -1,0 +1,238 @@
+from datetime import timedelta
+import ipaddress
+import logging
+import secrets
+
+from django.conf import settings
+from django.contrib import messages
+from django.contrib.auth import get_user_model, login, logout, update_session_auth_hash
+from django.contrib.auth.decorators import login_required
+from django.contrib.auth.forms import PasswordChangeForm
+from django.db import transaction
+from django.db.models import Q
+from django.http import Http404
+from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
+from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_POST
+
+import library.views as views_pkg
+
+from ..forms import LoginForm, PersonalProfileForm
+from ..models import AuditLog, UserAccountState
+from ._helpers import _audit, audit, staff_view
+
+logger = logging.getLogger(__name__)
+
+
+def _trusted_proxy_networks():
+    networks = []
+    for cidr in getattr(settings, "TRUSTED_PROXY_CIDRS", []):
+        try:
+            networks.append(ipaddress.ip_network(cidr, strict=False))
+        except ValueError:
+            logger.warning("Ignoring invalid TRUSTED_PROXY_CIDRS entry: %s", cidr)
+    return networks
+
+
+def _parse_ip(raw_value):
+    try:
+        return ipaddress.ip_address((raw_value or "").strip())
+    except ValueError:
+        return None
+
+
+def _get_client_ip(request):
+    remote_raw = (request.META.get("REMOTE_ADDR") or "").strip()
+    remote_ip = _parse_ip(remote_raw)
+    trusted_networks = _trusted_proxy_networks()
+    if not remote_ip or not trusted_networks or not any(remote_ip in net for net in trusted_networks):
+        return str(remote_ip) if remote_ip else remote_raw
+
+    forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR", "")
+    if forwarded_for:
+        for candidate_raw in reversed([part.strip() for part in forwarded_for.split(",") if part.strip()]):
+            candidate_ip = _parse_ip(candidate_raw)
+            if candidate_ip and not any(candidate_ip in net for net in trusted_networks):
+                return str(candidate_ip)
+
+    real_ip = _parse_ip(request.META.get("HTTP_X_REAL_IP", ""))
+    if real_ip and not any(real_ip in net for net in trusted_networks):
+        return str(real_ip)
+    if real_ip:
+        return str(real_ip)
+    return str(remote_ip)
+
+
+def _is_login_throttled(username, client_ip):
+    window_seconds = getattr(settings, "LOGIN_THROTTLE_WINDOW_SECONDS", 300)
+    user_limit = getattr(settings, "LOGIN_THROTTLE_LIMIT", 5)
+    ip_limit = getattr(settings, "LOGIN_THROTTLE_IP_LIMIT", 20)
+    if window_seconds <= 0 or (user_limit <= 0 and ip_limit <= 0):
+        return False
+
+    cutoff = timezone.now() - timedelta(seconds=window_seconds)
+    if ip_limit > 0:
+        ip_failures = AuditLog.objects.filter(
+            action="login.failure",
+            created_at__gte=cutoff,
+            details__remote_ip=client_ip,
+        ).count()
+        if ip_failures >= ip_limit:
+            return True
+
+    raw_username = (username or "").strip()
+    user_key = raw_username.casefold()
+    if user_limit > 0 and user_key:
+        entries = (
+            AuditLog.objects.filter(created_at__gte=cutoff)
+            .filter(
+                Q(action="login.failure", details__remote_ip=client_ip)
+                | Q(action="login.success", actor__username__iexact=raw_username, details__remote_ip=client_ip)
+            )
+            .select_related("actor")
+            .order_by("-created_at", "-pk")
+        )
+        consecutive_user_failures = 0
+        for entry in entries:
+            details = entry.details or {}
+            if entry.action == "login.success":
+                if (
+                    entry.actor_id
+                    and entry.actor.username.casefold() == user_key
+                    and details.get("remote_ip") == client_ip
+                ):
+                    break
+                continue
+            if (
+                (details.get("username") or "").strip().casefold() == user_key
+                and details.get("remote_ip") == client_ip
+            ):
+                consecutive_user_failures += 1
+                if consecutive_user_failures >= user_limit:
+                    return True
+    return False
+
+
+@never_cache
+def login_view(request):
+    if request.user.is_authenticated:
+        return redirect("home")
+    form = LoginForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        client_ip = _get_client_ip(request)
+        username = form.cleaned_data["username"].strip()
+        if _is_login_throttled(username, client_ip):
+            form.add_error(None, "登录尝试过于频繁，请 5 分钟后再试。")
+            return render(request, "library/login.html", {"form": form}, status=429)
+        user = views_pkg.authenticate(
+            request,
+            username=form.cleaned_data["username"],
+            password=form.cleaned_data["password"],
+        )
+        if user is not None and user.is_active:
+            account_state, _ = UserAccountState.objects.get_or_create(
+                user=user, defaults={"must_change_password": user.last_login is None}
+            )
+            login(request, user)
+            AuditLog.objects.create(actor=user, action="login.success", details={"remote_ip": client_ip})
+            if account_state.must_change_password:
+                request.session["must_change_password"] = True
+                return redirect("first_password_change")
+            target = request.POST.get("next") or request.GET.get("next", "")
+            if url_has_allowed_host_and_scheme(target, {request.get_host()}, require_https=request.is_secure()):
+                return redirect(target)
+            return redirect("home")
+        AuditLog.objects.create(
+            action="login.failure",
+            details={
+                "username": username,
+                "remote_ip": client_ip,
+            },
+        )
+        form.add_error(None, "用户名或密码不正确，或账户已停用。")
+    return render(request, "library/login.html", {"form": form})
+
+
+@login_required
+@never_cache
+def first_password_change(request):
+    if (
+        not request.session.get("must_change_password")
+        and not UserAccountState.objects.filter(user=request.user, must_change_password=True).exists()
+    ):
+        return redirect("home")
+    form = PasswordChangeForm(request.user, request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        with transaction.atomic():
+            user = form.save()
+            UserAccountState.objects.update_or_create(user=user, defaults={"must_change_password": False})
+        update_session_auth_hash(request, user)
+        request.session.pop("must_change_password", None)
+        _audit(request, "account.initial_password.changed")
+        messages.success(request, "密码已更新。")
+        return redirect("home")
+    return render(request, "library/password_change.html", {"form": form, "must_change_password": True})
+
+
+@login_required
+@require_POST
+def logout_view(request):
+    _audit(request, "logout")
+    logout(request)
+    return redirect("login")
+
+
+@login_required
+@never_cache
+def personal_settings(request):
+    profile_form = PersonalProfileForm(
+        request.POST if request.method == "POST" and request.POST.get("section") == "profile" else None,
+        instance=request.user,
+    )
+    password_form = PasswordChangeForm(
+        request.user,
+        request.POST if request.method == "POST" and request.POST.get("section") == "password" else None,
+    )
+    if request.method == "POST":
+        if request.POST.get("section") == "profile" and profile_form.is_valid():
+            profile_form.save()
+            audit(request.user, "account.profile.update", request.user)
+            messages.success(request, "个人信息已保存。")
+            return redirect("personal_settings")
+        if request.POST.get("section") == "password" and password_form.is_valid():
+            with transaction.atomic():
+                user = password_form.save()
+                UserAccountState.objects.update_or_create(user=user, defaults={"must_change_password": False})
+            update_session_auth_hash(request, user)
+            request.session.pop("must_change_password", None)
+            audit(user, "account.password.changed", user)
+            messages.success(request, "密码已修改，当前登录保持有效。")
+            return redirect("personal_settings")
+    return render(
+        request,
+        "library/personal_settings.html",
+        {"profile_form": profile_form, "password_form": password_form},
+    )
+
+
+@staff_view
+@never_cache
+def reset_member_password(request, user_id):
+    member = get_object_or_404(get_user_model(), pk=user_id)
+    if member.pk == request.user.pk:
+        return redirect("personal_settings")
+    if member.is_superuser and not request.user.is_superuser:
+        raise Http404
+    credentials = None
+    if request.method == "POST":
+        with transaction.atomic():
+            member = get_user_model().objects.select_for_update().get(pk=member.pk)
+            password = secrets.token_urlsafe(18)
+            member.set_password(password)
+            member.save(update_fields=["password"])
+            UserAccountState.objects.update_or_create(user=member, defaults={"must_change_password": True})
+            audit(request.user, "account.password.reset", member)
+        credentials = {"username": member.username, "password": password}
+    return render(request, "library/reset_password.html", {"member": member, "credentials": credentials})
