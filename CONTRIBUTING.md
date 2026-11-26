@@ -2,7 +2,7 @@
 
 Thank you for your interest in contributing to DataManage (TeamInfo). All contributors are expected to follow our [Code of Conduct](CODE_OF_CONDUCT.md).
 
-> **License Notice:** This repository does not currently include a `LICENSE` file; a formal open-source license awaits maintainer selection. Please check with the maintainers before submitting substantial contributions if explicit licensing terms are required for your organization.
+> **License Notice:** `License: Pending maintainer selection.` This repository does not currently include a `LICENSE` file; a formal open-source license awaits maintainer selection. Please check with the maintainers before submitting substantial contributions if explicit licensing terms are required for your organization.
 
 ## Repository Layout
 
@@ -54,11 +54,12 @@ Run all checks in an isolated temporary directory so `.local-data/` and any runn
 TMP_TEST=$(mktemp -d) && trap 'rm -rf "$TMP_TEST"' EXIT
 export SQLITE_PATH="$TMP_TEST/test.sqlite3" DATA_ROOT="$TMP_TEST/data" STATIC_ROOT="$TMP_TEST/static"
 
+# Requires dev tooling from requirements-dev.txt
 .venv/bin/ruff check .
 .venv/bin/ruff format --check .
 .venv/bin/python -m compileall -q config library tests
 DJANGO_DEBUG=1 .venv/bin/python manage.py check
-DJANGO_DEBUG=0 ENABLE_HTTPS=1 DJANGO_SECRET_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(64))')" \
+DJANGO_DEBUG=0 ENABLE_HTTPS=1 DJANGO_SECRET_KEY="$(.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(64))')" \
   .venv/bin/python manage.py check --deploy --fail-level WARNING
 DJANGO_DEBUG=1 .venv/bin/python manage.py makemigrations --check --dry-run
 .venv/bin/python manage.py test -v 2

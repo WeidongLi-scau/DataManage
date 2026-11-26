@@ -83,7 +83,7 @@ docker compose exec web python manage.py bootstrap_admin
 
 - 浏览器访问 `http://<LAN_BIND_IP>:8080`（默认绑定 `127.0.0.1:8080`）。
 - 首次登录将强制修改密码。日常成员、项目/课题组、资料集合、分类与期刊维护统一使用自有管理中心 **`/manage/`**；`/admin/` 仅作为底层 Django Admin 维护入口（在 `/manage/users/` 提供超级管理员入口）。
-- 国内网络环境构建镜像可通过构建参数指定镜像源：`docker compose build --build-arg APT_MIRROR=mirrors.aliyun.com --build-arg PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple`。
+- 国内网络环境构建镜像可通过构建参数指定镜像源（`APT_MIRROR` 仅传镜像域名，不含 `/debian`）：`docker compose build --build-arg APT_MIRROR=mirrors.aliyun.com --build-arg PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple`。
 - 完整环境变量、TLS 反向代理（`ENABLE_HTTPS=1`）、搜索索引重建与升级说明见 [部署与运维指南](docs/deployment.md)。
 
 ## 测试与质量检查
@@ -109,16 +109,22 @@ SQLITE_PATH="$TMP_TEST/test.sqlite3" DATA_ROOT="$TMP_TEST/data" STATIC_ROOT="$TM
 代码检查与部署预检：
 
 ```bash
+# 需先安装 requirements-dev.txt
 .venv/bin/ruff check .
-.venv/bin/python manage.py makemigrations --check --dry-run
-DJANGO_DEBUG=0 ENABLE_HTTPS=1 DJANGO_SECRET_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(64))')" \
+.venv/bin/ruff format --check .
+
+TMP_CHECK=$(mktemp -d) && trap 'rm -rf "$TMP_CHECK"' EXIT
+DJANGO_DEBUG=1 SQLITE_PATH="$TMP_CHECK/check.sqlite3" DATA_ROOT="$TMP_CHECK/data" \
+  .venv/bin/python manage.py makemigrations --check --dry-run
+DJANGO_DEBUG=0 ENABLE_HTTPS=1 DJANGO_SECRET_KEY="$(.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(64))')" \
+  SQLITE_PATH="$TMP_CHECK/deploy.sqlite3" DATA_ROOT="$TMP_CHECK/data" \
   .venv/bin/python manage.py check --deploy --fail-level WARNING
-DATABASE_PASSWORD=dummy MEILI_MASTER_KEY=dummy docker compose --env-file /dev/null config -q
+test -f .env && docker compose config -q || (cp .env.example .env && trap 'rm -f .env' EXIT && docker compose config -q)
 ```
 
 ## 备份、恢复与安全
 
-- **宿主机 CLI 备份与恢复**：系统提供 [`scripts/backup.sh`](scripts/backup.sh) 与 [`scripts/restore.sh`](scripts/restore.sh)，用于对数据库（PostgreSQL `pg_dump` 或 WAL 安全的 SQLite `.backup`）及 `${HOST_DATA_ROOT}/files` 执行带 SHA-256 校验和的打包与恢复验证（Web 界面不提供自动定时备份）。详情见 [部署与运维指南](docs/deployment.md#备份与恢复)。
+- **宿主机 CLI 备份与恢复**：系统提供 [`scripts/backup.sh`](scripts/backup.sh) 与 [`scripts/restore.sh`](scripts/restore.sh)，用于对数据库（PostgreSQL `pg_dump` 或 WAL 安全的 SQLite `.backup`）及 `${HOST_DATA_ROOT}/files` 执行带 SHA-256 校验和的打包与恢复验证（Web 界面不提供自动定时备份）。详情见 [部署与运维指南](docs/deployment.md#7-backup--restore)。
 - **安全实践**：生产环境默认 `DJANGO_DEBUG=0`，文件不映射为静态 URL，下载与预览强制 `Cache-Control: private, no-store` 与 `X-Content-Type-Options: nosniff`。漏洞报告与安全机制详见 [`SECURITY.md`](SECURITY.md)。
 
 ## 社区与相关文档
@@ -130,9 +136,15 @@ DATABASE_PASSWORD=dummy MEILI_MASTER_KEY=dummy docker compose --env-file /dev/nu
 - [安全策略 (`SECURITY.md`)](SECURITY.md)
 - [行为准则 (`CODE_OF_CONDUCT.md`)](CODE_OF_CONDUCT.md)
 - [变更日志 (`CHANGELOG.md`)](CHANGELOG.md)
-- 历史需求与技术规格文档（归档于 `docs/specs/`，架构与运维细则以 `docs/architecture.md` 与 `docs/deployment.md` 为准）：
+- [历史需求与技术规格归档索引 (`docs/specs/README.md`)](docs/specs/README.md)（架构与运维细则以 `docs/architecture.md` 与 `docs/deployment.md` 为准）：
   - [需求说明书](docs/specs/需求说明书.md)
   - [技术方案与部署说明](docs/specs/技术方案与部署说明.md)
   - [功能优化需求说明书](docs/specs/功能优化需求说明书.md)
   - [功能优化技术方案](docs/specs/功能优化技术方案.md)
   - [目录管理实施说明](docs/specs/目录管理实施说明.md)
+
+## License
+
+License: Pending maintainer selection.
+
+本仓库暂未包含 `LICENSE` 文件；在正式开源发布或二次分发前，请向项目维护者确认最终授权协议。
