@@ -1,10 +1,15 @@
 FROM python:3.13-slim-bookworm
 
+ARG APT_MIRROR=deb.debian.org
+ARG PIP_INDEX_URL=https://pypi.org/simple
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1
 
-RUN sed -i 's|deb.debian.org/debian|mirrors.aliyun.com/debian|g' /etc/apt/sources.list.d/debian.sources \
+RUN if [ "${APT_MIRROR}" != "deb.debian.org" ]; then \
+        sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources; \
+    fi \
     && apt-get -o Acquire::Retries=5 update && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
     libreoffice-writer \
     fonts-noto-cjk \
@@ -13,7 +18,7 @@ RUN sed -i 's|deb.debian.org/debian|mirrors.aliyun.com/debian|g' /etc/apt/source
 WORKDIR /app
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir --retries 5 --timeout 60 \
-    --index-url https://mirrors.aliyun.com/pypi/simple/ -r /app/requirements.txt
+    --index-url "${PIP_INDEX_URL}" -r /app/requirements.txt
 COPY . /app
 RUN mkdir -p /app/data/files /app/staticfiles && useradd --system --uid 10001 --create-home appuser \
     && chown -R appuser:appuser /app
@@ -21,4 +26,3 @@ RUN mkdir -p /app/data/files /app/staticfiles && useradd --system --uid 10001 --
 USER appuser
 EXPOSE 8000
 CMD ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000", "--workers", "3", "--timeout", "180"]
-

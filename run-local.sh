@@ -11,8 +11,9 @@ set -a
 source .env.local
 set +a
 : "${DJANGO_DEBUG:=1}"
+: "${LOCAL_BIND_ADDRESS:=127.0.0.1:8000}"
 export DJANGO_DEBUG
 
 mkdir -p "${DATA_ROOT}/files"
 .venv/bin/python manage.py migrate
-exec .venv/bin/python manage.py runserver 127.0.0.1:8000
+exec .venv/bin/python manage.py runserver "${LOCAL_BIND_ADDRESS}"
