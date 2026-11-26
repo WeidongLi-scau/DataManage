@@ -1,7 +1,7 @@
 import bibtexparser
 from datetime import date
 
-from django.utils.dateparse import parse_date
+from .validation import parse_ascii_int, parse_safe_date
 
 
 MONTHS = {
@@ -32,30 +32,25 @@ def parse_bibtex(text):
         raise ValueError("BibTeX 中没有可识别的文献条目")
     fields = {name.casefold(): field.value.strip() for name, field in library.entries[0].fields_dict.items()}
     year_text = fields.get("year", "")
-    try:
-        year = int(year_text[:4]) if year_text else None
-    except ValueError:
-        year = None
+    year = parse_ascii_int(year_text[:4], min_value=1, max_value=9999) if year_text else None
     raw_date = fields.get("date", "").strip()
     normalized_date = raw_date.replace("/", "-")
     date_parts = normalized_date.split("-")
     if date_parts and not year and _is_ascii_digits(date_parts[0], max_len=4):
-        year = int(date_parts[0])
+        year = parse_ascii_int(date_parts[0], min_value=1, max_value=9999)
     if len(date_parts) >= 3 and all(_is_ascii_digits(part, max_len=4) for part in date_parts[:3]):
         normalized_date = "-".join((date_parts[0], date_parts[1].zfill(2), date_parts[2].zfill(2)))
-    publication_date = parse_date(normalized_date[:10]) if raw_date else None
+    publication_date = parse_safe_date(normalized_date[:10]) if raw_date else None
     month_text = fields.get("month", "")
-    try:
-        month = int(month_text) if len(month_text) <= 4 else None
-        if month is not None and not 1 <= month <= 12:
-            month = None
-    except ValueError:
+    month = parse_ascii_int(month_text, min_value=1, max_value=12) if len(month_text) <= 4 else None
+    if month is None:
         month = MONTHS.get(month_text.casefold().rstrip("."))
     day_text = fields.get("day", "")
     if raw_date:
         if len(date_parts) > 1 and _is_ascii_digits(date_parts[1], max_len=4):
-            parsed_month = int(date_parts[1])
-            month = parsed_month if 1 <= parsed_month <= 12 else month
+            parsed_month = parse_ascii_int(date_parts[1], min_value=1, max_value=12)
+            if parsed_month is not None:
+                month = parsed_month
         elif len(date_parts) > 1:
             month = MONTHS.get(date_parts[1].casefold().rstrip("."), month)
         if len(date_parts) > 2 and _is_ascii_digits(date_parts[2], max_len=2):

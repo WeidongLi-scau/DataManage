@@ -18,7 +18,6 @@ from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
-from django.utils.dateparse import parse_date
 from django.utils.http import content_disposition_header, url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
@@ -29,7 +28,7 @@ from .models import ArchiveGroup, AuditLog, Folder, Journal, Material, MaterialC
 from .permissions import accessible_collections, accessible_groups, accessible_materials, can_manage_material
 from .search import enqueue_index_versions, search_materials
 from .services.uploads import clean_upload_filename, rollback_blob_cleanup
-from .services.validation import parse_ascii_int as _parse_ascii_int
+from .services.validation import parse_ascii_int as _parse_ascii_int, parse_safe_date
 from .templatetags.library_extras import can_preview_version
 
 logger = logging.getLogger(__name__)
@@ -113,18 +112,22 @@ def _is_login_throttled(username, client_ip):
             AuditLog.objects.filter(created_at__gte=cutoff)
             .filter(
                 Q(action="login.failure", details__remote_ip=client_ip)
-                | Q(action="login.success", actor__username__iexact=raw_username)
+                | Q(action="login.success", actor__username__iexact=raw_username, details__remote_ip=client_ip)
             )
             .select_related("actor")
             .order_by("-created_at", "-pk")
         )
         consecutive_user_failures = 0
         for entry in entries:
+            details = entry.details or {}
             if entry.action == "login.success":
-                if entry.actor_id and entry.actor.username.casefold() == user_key:
+                if (
+                    entry.actor_id
+                    and entry.actor.username.casefold() == user_key
+                    and details.get("remote_ip") == client_ip
+                ):
                     break
                 continue
-            details = entry.details or {}
             if (
                 (details.get("username") or "").strip().casefold() == user_key
                 and details.get("remote_ip") == client_ip
@@ -240,18 +243,18 @@ def home(request):
             folder_error = "所选文件夹不属于当前项目或已不可访问，请重新选择。"
 
     uploader_id = request.GET.get("uploader", "").strip()
-    uploaded_after = parse_date(request.GET.get("after", ""))
-    uploaded_before = parse_date(request.GET.get("before", ""))
-    document_after = parse_date(request.GET.get("document_after", ""))
-    document_before = parse_date(request.GET.get("document_before", ""))
+    uploaded_after = parse_safe_date(request.GET.get("after", ""))
+    uploaded_before = parse_safe_date(request.GET.get("before", ""))
+    document_after = parse_safe_date(request.GET.get("document_after", ""))
+    document_before = parse_safe_date(request.GET.get("document_before", ""))
     collection_id = request.GET.get("collection", "").strip()
     record_type = request.GET.get("record_type", "").strip()
     author_filter = request.GET.get("author", "").strip()[:200]
     journal_filter = request.GET.get("journal", "").strip()[:200]
-    year_filter = request.GET.get("year", "").strip()[:4]
+    year_filter = request.GET.get("year", "").strip()
     uploader_pk = _parse_ascii_int(uploader_id)
     collection_pk = _parse_ascii_int(collection_id)
-    year_int = _parse_ascii_int(year_filter)
+    year_int = _parse_ascii_int(year_filter, min_value=1, max_value=9999)
     volume_filter = request.GET.get("volume", "").strip()[:80]
     issue_filter = request.GET.get("issue", "").strip()[:80]
     doi_filter = request.GET.get("doi", "").strip()[:255]
@@ -531,10 +534,7 @@ def upload(request):
             raw_date = request.POST.get(f"file_{file_index}_document_date", "").strip()
             parsed_date = None
             if raw_date:
-                try:
-                    parsed_date = parse_date(raw_date)
-                except ValueError:
-                    parsed_date = None
+                parsed_date = parse_safe_date(raw_date)
                 if parsed_date is None:
                     form.add_error(None, f"第 {file_index + 1} 个文件的资料日期格式无效（应为 YYYY-MM-DD）。")
             parsed_file_dates.append(parsed_date)
