@@ -280,8 +280,8 @@ def publications(request):
         .order_by("-publication__publication_year", "-created_at")
     )
     params = {key: request.GET.get(key, "").strip() for key in ("year", "author", "journal", "group")}
-    target_year = _parse_ascii_int(params["year"])
-    if target_year is not None and target_year <= 32767:
+    target_year = _parse_ascii_int(params["year"], min_value=1, max_value=9999)
+    if target_year is not None:
         items = items.filter(
             Q(publication__publication_year=target_year) | Q(publication__publication_date__year=target_year)
         )

@@ -37,7 +37,7 @@ from .models import (
 from .search import index_versions, search_document, search_materials
 from .services.folders import create_folder, get_or_create_folder, resolve_upload_folder
 from .services.uploads import create_version, rollback_blob_cleanup
-from .services.validation import MAX_DB_INT64, parse_ascii_int
+from .services.validation import MAX_DB_INT64, parse_ascii_int, parse_safe_date
 
 
 class M1SecurityTests(TestCase):
@@ -222,11 +222,27 @@ class M1SecurityTests(TestCase):
             self.assertEqual(resp.status_code, 429)
             auth_mock.assert_not_called()
 
-            # Case-insensitive login.success resets consecutive failures even with >200 flood rows
+            # Cross-IP login.success must NOT reset the attacker IP's cooldown
             AuditLog.objects.create(
                 actor=self.member,
                 action="login.success",
                 details={"remote_ip": "198.51.100.91"},
+            )
+            with patch("library.views.authenticate", return_value=None) as auth_mock:
+                still_throttled = self.client.post(
+                    reverse("login"),
+                    {"username": self.member.username.upper(), "password": "Safe-password-!2026"},
+                    REMOTE_ADDR="172.18.0.5",
+                    HTTP_X_FORWARDED_FOR="198.51.100.90",
+                )
+            self.assertEqual(still_throttled.status_code, 429)
+            auth_mock.assert_not_called()
+
+            # Same-IP case-insensitive login.success resets consecutive failures even with >200 flood rows
+            AuditLog.objects.create(
+                actor=self.member,
+                action="login.success",
+                details={"remote_ip": "198.51.100.90"},
             )
             resp_after_success = self.client.post(
                 reverse("login"),
@@ -1160,3 +1176,141 @@ class M1PerformanceSearchOpsTests(TestCase):
                 {"folders": [active_folder.pk], "operation": "move", "parent": value, "confirmed": "yes"},
             )
             self.assertEqual(batch_move_resp.status_code, 200)
+
+    def test_year_range_and_f04_parity_between_home_and_publications(self):
+        UserAccountState.objects.filter(user=self.alice).update(must_change_password=False)
+        UserAccountState.objects.filter(user=self.admin).update(must_change_password=False)
+        pub_2024 = Material.objects.create(
+            title="2024 成果",
+            uploaded_by=self.alice,
+            record_type=Material.RecordType.PUBLICATION,
+        )
+        pub_2024.groups.add(self.group)
+        PublicationMetadata.objects.create(material=pub_2024, publication_year=2024)
+
+        pub_2023 = Material.objects.create(
+            title="2023 成果",
+            uploaded_by=self.alice,
+            record_type=Material.RecordType.PUBLICATION,
+        )
+        pub_2023.groups.add(self.group)
+        PublicationMetadata.objects.create(material=pub_2023, publication_date=date(2023, 5, 1))
+
+        self.client.force_login(self.alice)
+        for year_val in ("2024", "0", "0000", "0" * 50, "10000", "20245", "32767", "32768", "99999", "9" * 30, "-2024"):
+            home_resp = self.client.get(reverse("home"), {"year": year_val, "record_type": "publication"})
+            pubs_resp = self.client.get(reverse("publications"), {"year": year_val})
+            self.assertEqual(home_resp.status_code, 200, msg=f"home year={year_val!r}")
+            self.assertEqual(pubs_resp.status_code, 200, msg=f"publications year={year_val!r}")
+            home_ids = sorted(m.pk for m in home_resp.context["page_obj"])
+            pubs_ids = sorted(m.pk for m in pubs_resp.context["page_obj"])
+            self.assertEqual(home_ids, pubs_ids, msg=f"F-04 parity mismatch for year={year_val!r}")
+            if year_val == "2024":
+                self.assertEqual(home_ids, [pub_2024.pk])
+            else:
+                self.assertEqual(home_ids, sorted([pub_2023.pk, pub_2024.pk]))
+
+    def test_home_invalid_date_filters_and_parse_safe_date(self):
+        self.assertIsNone(parse_safe_date(None))
+        self.assertIsNone(parse_safe_date(123))
+        self.assertIsNone(parse_safe_date("2024-02-30"))
+        self.assertIsNone(parse_safe_date("0000-01-01"))
+        self.assertIsNone(parse_safe_date("2024-99-99"))
+        self.assertEqual(parse_safe_date(" 2024-02-29 "), date(2024, 2, 29))
+
+        UserAccountState.objects.filter(user=self.alice).update(must_change_password=False)
+        self.client.force_login(self.alice)
+        for param in ("after", "before", "document_after", "document_before"):
+            for bad_date in ("2024-02-30", "0000-01-01", "0000-00-00", "2024-13-01", "9999-99-99"):
+                resp = self.client.get(reverse("home"), {param: bad_date})
+                self.assertEqual(resp.status_code, 200, msg=f"{param}={bad_date}")
+
+    def test_model_choice_and_multiple_choice_fields_reject_oversized_int_without_overflow(self):
+        UserAccountState.objects.filter(user=self.alice).update(must_change_password=False)
+        UserAccountState.objects.filter(user=self.admin).update(must_change_password=False)
+        mat = Material.objects.create(title="表单溢出测试", uploaded_by=self.alice)
+        mat.groups.add(self.group)
+
+        for bad_pk in ("9" * 30, "9223372036854775808", "0", "-1"):
+            self.client.force_login(self.alice)
+            up_resp = self.client.post(
+                reverse("upload"),
+                {
+                    "record_type": "material",
+                    "title": "T",
+                    "groups": [bad_pk],
+                    "collections": [bad_pk],
+                    "category": bad_pk,
+                    "journal": bad_pk,
+                    "files": SimpleUploadedFile("t.txt", b"x"),
+                },
+            )
+            self.assertEqual(up_resp.status_code, 200)
+            self.assertIn("groups", up_resp.context["form"].errors)
+            self.assertIn("collections", up_resp.context["form"].errors)
+            self.assertIn("category", up_resp.context["form"].errors)
+            self.assertIn("journal", up_resp.context["form"].errors)
+
+            edit_resp = self.client.post(
+                reverse("edit_material", args=[mat.pk]),
+                {
+                    "record_type": "material",
+                    "title": "T",
+                    "groups": [bad_pk],
+                    "collections": [bad_pk],
+                    "category": bad_pk,
+                    "journal": bad_pk,
+                },
+            )
+            self.assertEqual(edit_resp.status_code, 200)
+            self.assertIn("groups", edit_resp.context["form"].errors)
+
+            self.client.force_login(self.admin)
+            coll_resp = self.client.post(
+                reverse("manage_collections"),
+                {"name": "C", "groups": [bad_pk]},
+            )
+            self.assertEqual(coll_resp.status_code, 200)
+            self.assertIn("groups", coll_resp.context["form"].errors)
+
+            user_create_resp = self.client.post(
+                reverse("manage_users"),
+                {"username": "new-overflow-user", "archive_groups": [bad_pk]},
+            )
+            self.assertEqual(user_create_resp.status_code, 200)
+            self.assertIn("archive_groups", user_create_resp.context["form"].errors)
+
+            user_edit_resp = self.client.post(
+                reverse("edit_managed_user", args=[self.alice.pk]),
+                {"username": self.alice.username, "is_active": "on", "archive_groups": [bad_pk]},
+            )
+            self.assertEqual(user_edit_resp.status_code, 200)
+            self.assertIn("archive_groups", user_edit_resp.context["form"].errors)
+
+            group_resp = self.client.post(
+                reverse("manage_groups"),
+                {"name": "OverflowGroup", "members": [bad_pk], "managers": [bad_pk], "is_active": "on"},
+            )
+            self.assertEqual(group_resp.status_code, 200)
+            self.assertIn("members", group_resp.context["form"].errors)
+            self.assertIn("managers", group_resp.context["form"].errors)
+
+    def test_parse_bibtex_rejects_negative_unicode_and_invalid_calendar_dates(self):
+        from .services.bibliography import parse_bibtex
+
+        self.assertIsNone(parse_ascii_int("0", min_value=1))
+        self.assertEqual(parse_ascii_int("1", min_value=1, max_value=9999), 1)
+        self.assertEqual(parse_ascii_int("9999", min_value=1, max_value=9999), 9999)
+        self.assertIsNone(parse_ascii_int("10000", min_value=1, max_value=9999))
+
+        for bib, expected_year, expected_month in (
+            ("@article{k, title={T}, date={0000-00-00}}", None, None),
+            ("@article{k, title={T}, date={2024-02-31}}", 2024, 2),
+            ("@article{k, title={T}, year={-1}, month={\u0663}}", None, None),
+            ("@article{k, title={T}, year={\u0663}, month={-1}}", None, None),
+            ("@article{k, title={T}, year={0000}, month={13}}", None, None),
+        ):
+            parsed = parse_bibtex(bib)
+            self.assertIsNone(parsed["publication_date"], msg=bib)
+            self.assertEqual(parsed["publication_year"], expected_year, msg=bib)
+            self.assertEqual(parsed["publication_month"], expected_month, msg=bib)
