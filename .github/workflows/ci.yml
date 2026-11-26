@@ -121,9 +121,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Validate Docker Compose configuration
-        env:
-          DATABASE_PASSWORD: ci-dummy-password
-          MEILI_MASTER_KEY: ci-dummy-key
-        run: docker compose --env-file /dev/null config -q
+        run: |
+          cp .env.example .env
+          trap 'rm -f .env' EXIT
+          docker compose config -q
       - name: Build application Docker image
         run: docker build -t teaminfo:ci .
