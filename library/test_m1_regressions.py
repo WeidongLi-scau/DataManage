@@ -1,0 +1,794 @@
+from datetime import date, timedelta
+import json
+import os
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import IntegrityError
+from django.template import Context, Template
+from django.test import Client, TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
+from django.db import connection
+from django.urls import reverse
+from django.utils import timezone
+
+from .models import (
+    ArchiveGroup,
+    AuditLog,
+    Folder,
+    Journal,
+    Material,
+    MaterialCategory,
+    MaterialCollection,
+    MaterialVersion,
+    PublicationMetadata,
+    StoredFile,
+    UploadBatch,
+    UploadBatchItem,
+    UserAccountState,
+)
+from .search import index_versions, search_document, search_materials
+from .services.folders import create_folder, get_or_create_folder, resolve_upload_folder
+from .services.uploads import create_version, rollback_blob_cleanup
+
+
+class M1SecurityTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        users = get_user_model()
+        cls.superuser = users.objects.create_superuser("m1-superuser", password="Safe-password-!2026")
+        cls.staff = users.objects.create_user("m1-staff", password="Safe-password-!2026", is_staff=True)
+        cls.member = users.objects.create_user("m1-member", password="Safe-password-!2026")
+        cls.active_group = ArchiveGroup.objects.create(name="活跃项目")
+        cls.active_group.members.add(cls.member)
+        cls.inactive_group = ArchiveGroup.objects.create(name="停用项目", is_active=False)
+        cls.public_group = ArchiveGroup.objects.create(name="公共资料", is_public=True)
+        cls.member.archive_groups.add(cls.inactive_group, cls.public_group)
+        UserAccountState.objects.create(user=cls.superuser, must_change_password=False)
+        UserAccountState.objects.create(user=cls.staff, must_change_password=False)
+        UserAccountState.objects.create(user=cls.member, must_change_password=False)
+
+    def test_be02_staff_cannot_view_edit_or_escalate_superuser_or_self_deactivate(self):
+        self.client.force_login(self.staff)
+        list_resp = self.client.get(reverse("manage_users"))
+        self.assertEqual(list_resp.status_code, 200)
+        self.assertNotIn(self.superuser, list(list_resp.context["users"]))
+        self.assertEqual(self.client.get(reverse("edit_managed_user", args=[self.superuser.pk])).status_code, 404)
+        self.assertEqual(
+            self.client.post(
+                reverse("edit_managed_user", args=[self.superuser.pk]),
+                {"username": self.superuser.username, "is_active": ""},
+            ).status_code,
+            404,
+        )
+        self.superuser.refresh_from_db()
+        self.assertTrue(self.superuser.is_active)
+
+        # Non-superuser staff cannot grant is_staff to a regular member and preserves historical groups
+        resp = self.client.post(
+            reverse("edit_managed_user", args=[self.member.pk]),
+            {
+                "username": self.member.username,
+                "first_name": "张",
+                "last_name": "三",
+                "email": "",
+                "is_active": "on",
+                "is_staff": "on",
+                "archive_groups": [self.active_group.pk],
+            },
+        )
+        self.assertRedirects(resp, reverse("manage_users"))
+        self.member.refresh_from_db()
+        self.assertFalse(self.member.is_staff)
+        self.assertSetEqual(
+            set(self.member.archive_groups.all()),
+            {self.active_group, self.inactive_group, self.public_group},
+        )
+
+        # Staff cannot self-deactivate
+        self_resp = self.client.post(
+            reverse("edit_managed_user", args=[self.staff.pk]),
+            {
+                "username": self.staff.username,
+                "first_name": "",
+                "last_name": "",
+                "email": "",
+                "archive_groups": [],
+            },
+        )
+        self.assertEqual(self_resp.status_code, 200)
+        self.assertIn("is_active", self_resp.context["form"].errors)
+        self.staff.refresh_from_db()
+        self.assertTrue(self.staff.is_active)
+
+    def test_sec01_trusted_proxy_ip_extraction_and_login_throttling(self):
+        # Untrusted peer cannot spoof X-Forwarded-For
+        with override_settings(TRUSTED_PROXY_CIDRS=["10.0.0.0/8"]):
+            self.client.post(
+                reverse("login"),
+                {"username": self.member.username, "password": "wrong"},
+                REMOTE_ADDR="198.51.100.77",
+                HTTP_X_FORWARDED_FOR="203.0.113.1",
+                HTTP_X_REAL_IP="203.0.113.2",
+            )
+            last_log = AuditLog.objects.filter(action="login.failure").first()
+            self.assertEqual(last_log.details["remote_ip"], "198.51.100.77")
+
+            # Trusted proxy uses rightmost untrusted X-Forwarded-For IP
+            for _ in range(4):
+                self.client.post(
+                    reverse("login"),
+                    {"username": self.member.username, "password": "wrong"},
+                    REMOTE_ADDR="10.0.0.5",
+                    HTTP_X_FORWARDED_FOR="203.0.113.9, 198.51.100.12, 10.0.0.2",
+                )
+            last_log = AuditLog.objects.filter(action="login.failure").first()
+            self.assertEqual(last_log.details["remote_ip"], "198.51.100.12")
+
+            # 5th failure from same IP hits threshold; 6th returns 429 without calling authenticate
+            self.client.post(
+                reverse("login"),
+                {"username": self.member.username, "password": "wrong"},
+                REMOTE_ADDR="10.0.0.5",
+                HTTP_X_FORWARDED_FOR="198.51.100.12",
+            )
+            with patch("library.views.authenticate") as auth_mock:
+                throttled = self.client.post(
+                    reverse("login"),
+                    {"username": self.member.username, "password": "Safe-password-!2026"},
+                    REMOTE_ADDR="10.0.0.5",
+                    HTTP_X_FORWARDED_FOR="198.51.100.12",
+                )
+            self.assertEqual(throttled.status_code, 429)
+            auth_mock.assert_not_called()
+
+            # Different username from same IP is not yet blocked (under IP limit=20)
+            other_resp = self.client.post(
+                reverse("login"),
+                {"username": self.staff.username, "password": "Safe-password-!2026"},
+                REMOTE_ADDR="10.0.0.5",
+                HTTP_X_FORWARDED_FOR="198.51.100.12",
+            )
+            self.assertEqual(other_resp.status_code, 302)
+
+    def test_sec02_sensitive_endpoints_have_no_store_headers(self):
+        with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory)):
+            material = Material.objects.create(title="私密文档", uploaded_by=self.member)
+            material.groups.add(self.active_group)
+            version = create_version(
+                material=material,
+                uploaded_file=SimpleUploadedFile("secret.pdf", b"%PDF-1.4\nbody"),
+                user=self.member,
+                version_number=1,
+            )
+            material.current_version = version
+            material.save()
+
+            self.client.force_login(self.superuser)
+            for name, kwargs in (
+                ("download_material", {"material_id": material.pk}),
+                ("preview_content", {"material_id": material.pk}),
+                ("preview_material", {"material_id": material.pk}),
+                ("material_detail", {"material_id": material.pk}),
+                ("recycle_bin", {}),
+                ("system_status", {}),
+                ("management_home", {}),
+                ("manage_groups", {}),
+                ("manage_collections", {}),
+                ("manage_categories", {}),
+                ("manage_journals", {}),
+            ):
+                resp = self.client.get(reverse(name, kwargs=kwargs))
+                self.assertEqual(resp.status_code, 200, msg=name)
+                self.assertIn("no-store", resp.headers.get("Cache-Control", ""), msg=name)
+                if name in {"download_material", "preview_content"}:
+                    self.assertIn("private", resp.headers.get("Cache-Control", ""), msg=name)
+                if hasattr(resp, "close"):
+                    resp.close()
+
+    def test_sec03_and_f06_debug_default_and_libreoffice_flags(self):
+        # Verify DJANGO_DEBUG defaults to "0" in config.settings logic
+        from config import settings as project_settings
+
+        self.assertFalse(project_settings.DEBUG)
+        self.assertIn("security.W019", project_settings.SILENCED_SYSTEM_CHECKS)
+
+        from library.tasks import _create_docx_preview
+
+        with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory)):
+            material = Material.objects.create(title="Docx", uploaded_by=self.member)
+            material.groups.add(self.active_group)
+            version = create_version(
+                material=material,
+                uploaded_file=SimpleUploadedFile("doc.docx", b"fake"),
+                user=self.member,
+                version_number=1,
+            )
+            src = Path(directory) / "src.docx"
+            src.write_bytes(b"fake")
+
+            def fake_run(cmd, **kwargs):
+                outdir = Path(cmd[cmd.index("--outdir") + 1])
+                (outdir / "source.pdf").write_bytes(b"%PDF-1.4\nok")
+                return SimpleNamespace(returncode=0)
+
+            with patch("library.tasks.subprocess.run", side_effect=fake_run) as run_mock:
+                _create_docx_preview(version, src)
+            cmd = run_mock.call_args.args[0]
+            for flag in ("--headless", "--nologo", "--nodefault", "--norestore", "--nolockcheck"):
+                self.assertIn(flag, cmd)
+            self.assertIn("HOME", run_mock.call_args.kwargs["env"])
+
+
+class M1DataCorrectnessTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        users = get_user_model()
+        cls.staff = users.objects.create_user("data-staff", password="Safe-password-!2026", is_staff=True)
+        cls.manager = users.objects.create_user("data-manager", password="Safe-password-!2026")
+        cls.other_manager = users.objects.create_user("data-other", password="Safe-password-!2026")
+        cls.g1 = ArchiveGroup.objects.create(name="分组一")
+        cls.g2 = ArchiveGroup.objects.create(name="分组二")
+        cls.g1.members.add(cls.manager)
+        cls.g1.managers.add(cls.manager)
+        cls.g2.members.add(cls.other_manager)
+        cls.g2.managers.add(cls.other_manager)
+        UserAccountState.objects.create(user=cls.staff, must_change_password=False)
+        UserAccountState.objects.create(user=cls.manager, must_change_password=False)
+        UserAccountState.objects.create(user=cls.other_manager, must_change_password=False)
+
+    def test_be01_manage_collections_staff_removal_and_manager_unmanaged_preservation(self):
+        collection = MaterialCollection.objects.create(name="跨组集合", created_by=self.manager)
+        collection.groups.add(self.g1, self.g2)
+
+        # Non-staff manager edits collection without TypeError, preserves g2 even if unchecking g1
+        self.client.force_login(self.manager)
+        edit_url = reverse("edit_collection", args=[collection.pk])
+        self.assertEqual(self.client.get(edit_url).status_code, 200)
+        resp = self.client.post(edit_url, {"name": "仅保留乙组", "description": "", "groups": []})
+        self.assertRedirects(resp, reverse("manage_collections"))
+        collection.refresh_from_db()
+        self.assertSetEqual(set(collection.groups.all()), {self.g2})
+
+        # Staff user (not in group.managers) can remove g2 and set only g1
+        self.client.force_login(self.staff)
+        resp = self.client.post(edit_url, {"name": "管理员调整", "description": "", "groups": [self.g1.pk]})
+        self.assertRedirects(resp, reverse("manage_collections"))
+        collection.refresh_from_db()
+        self.assertSetEqual(set(collection.groups.all()), {self.g1})
+
+    def test_be03_edit_material_preserves_deactivated_category_and_journal(self):
+        cat = MaterialCategory.objects.create(name="历史分类", is_active=False)
+        journal = Journal.objects.create(name="Historical Journal", is_active=False)
+        material = Material.objects.create(
+            title="历史论文",
+            category=cat,
+            record_type=Material.RecordType.PUBLICATION,
+            uploaded_by=self.manager,
+        )
+        material.groups.add(self.g1)
+        PublicationMetadata.objects.create(material=material, journal=journal, journal_name=journal.name, publication_year=2020)
+
+        self.client.force_login(self.manager)
+        get_resp = self.client.get(reverse("edit_material", args=[material.pk]))
+        self.assertEqual(get_resp.status_code, 200)
+        self.assertIn(journal, list(get_resp.context["journals"]))
+        self.assertIn(cat, list(get_resp.context["form"].fields["category"].queryset))
+        self.assertIn(journal, list(get_resp.context["form"].fields["journal"].queryset))
+
+        post_resp = self.client.post(
+            reverse("edit_material", args=[material.pk]),
+            {
+                "record_type": "publication",
+                "title": "历史论文-修订",
+                "category": cat.pk,
+                "journal": journal.pk,
+                "journal_name": journal.name,
+                "publication_year": "2020",
+                "groups": [self.g1.pk],
+            },
+        )
+        self.assertRedirects(post_resp, reverse("material_detail", args=[material.pk]))
+        material.refresh_from_db()
+        self.assertEqual(material.category_id, cat.pk)
+        self.assertEqual(material.publication.journal_id, journal.pk)
+
+    def test_be05_f11_be08_upload_validation_truncation_fallback_and_backslash(self):
+        self.client.force_login(self.manager)
+        with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory)):
+            # Invalid per-file document_date -> HTTP 200 form error, zero UploadBatch created
+            for bad_date in ("2024-02-31", "not-a-date"):
+                resp = self.client.post(
+                    reverse("upload"),
+                    {
+                        "record_type": "material",
+                        "groups": [self.g1.pk],
+                        "file_0_document_date": bad_date,
+                        "files": SimpleUploadedFile("a.txt", b"hello"),
+                    },
+                )
+                self.assertEqual(resp.status_code, 200)
+                self.assertFalse(UploadBatch.objects.exists())
+
+            # Empty file_0_title falls back to shared title; long per-file title/tags sliced; backslash normalized
+            with patch("library.views._enqueue_processing"):
+                resp = self.client.post(
+                    reverse("upload"),
+                    {
+                        "record_type": "material",
+                        "title": "Shared Fallback Title",
+                        "tags": "shared",
+                        "groups": [self.g1.pk],
+                        "file_0_title": "",
+                        "file_0_tags": "tag," * 150,
+                        "files": SimpleUploadedFile(r"C:\Users\alice\win_report.txt", b"win bytes"),
+                    },
+                )
+            self.assertEqual(resp.status_code, 302)
+            mat = Material.objects.get()
+            self.assertEqual(mat.title, "Shared Fallback Title")
+            self.assertEqual(len(mat.tags), 500)
+            self.assertEqual(mat.current_version.original_name, "win_report.txt")
+
+            # Over-length per-file title (>255) is safely sliced to 255
+            with patch("library.views._enqueue_processing"):
+                resp2 = self.client.post(
+                    reverse("upload"),
+                    {
+                        "record_type": "material",
+                        "title": "",
+                        "groups": [self.g1.pk],
+                        "file_0_title": "T" * 300,
+                        "files": SimpleUploadedFile("long.txt", b"long title bytes"),
+                    },
+                )
+            self.assertEqual(resp2.status_code, 302)
+            mat_long = Material.objects.exclude(pk=mat.pk).get()
+            self.assertEqual(len(mat_long.title), 255)
+            self.assertEqual(mat_long.title, "T" * 255)
+
+            # Verify tasks.py persists content_type when entering PROCESSING
+            from .tasks import process_version
+
+            version = mat.current_version
+            with patch("library.tasks.Path.open", side_effect=OSError("stop mid-flight")):
+                process_version(version.pk)
+            version.refresh_from_db()
+            self.assertEqual(version.content_type, "application/octet-stream")
+
+
+class M1ConcurrencyLimitsReliabilityTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        users = get_user_model()
+        cls.staff = users.objects.create_user("rel-staff", password="Safe-password-!2026", is_staff=True)
+        cls.alice = users.objects.create_user("rel-alice", password="Safe-password-!2026")
+        cls.group = ArchiveGroup.objects.create(name="可靠性组")
+        cls.group.members.add(cls.alice)
+        cls.folder = create_folder(cls.group, None, "根目录", cls.alice)
+        UserAccountState.objects.create(user=cls.staff, must_change_password=False)
+        UserAccountState.objects.create(user=cls.alice, must_change_password=False)
+
+    def test_f01_150_file_upload_succeeds_and_over_cap_renders_form_error(self):
+        self.client.force_login(self.alice)
+        with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory)):
+            files = [SimpleUploadedFile(f"f_{i}.txt", f"body-{i}".encode()) for i in range(150)]
+            with patch("library.views._enqueue_processing"):
+                resp = self.client.post(
+                    reverse("upload"),
+                    {"record_type": "material", "groups": [self.group.pk], "files": files},
+                )
+            self.assertEqual(resp.status_code, 302)
+            self.assertEqual(Material.objects.count(), 150)
+
+            with override_settings(MAX_UPLOAD_FILES=3):
+                for field_name in ("files", "directory_files"):
+                    over_files = [SimpleUploadedFile(f"o_{i}.txt", b"x") for i in range(4)]
+                    resp = self.client.post(
+                        reverse("upload"),
+                        {"record_type": "material", "groups": [self.group.pk], field_name: over_files},
+                    )
+                    self.assertEqual(resp.status_code, 200)
+                    self.assertContains(resp, "单次最多上传 3 个文件")
+
+    def test_f03_get_or_create_folder_recovers_from_integrity_error_race(self):
+        orig_filter = Folder.objects.filter
+        race_injected = False
+        group, parent_folder, user = self.group, self.folder, self.alice
+
+        class EmptyFirstWrapper:
+            def __init__(self, qs):
+                self._qs = qs
+
+            def first(self):
+                nonlocal race_injected
+                if not race_injected:
+                    race_injected = True
+                    Folder.objects.create(group=group, parent=parent_folder, name="并发目录", created_by=user)
+                    return None
+                return self._qs.first()
+
+            def __getattr__(self, name):
+                return getattr(self._qs, name)
+
+        def fake_select_for_update():
+            class RaceQS:
+                def filter(inner_self, **kwargs):
+                    qs = orig_filter(**kwargs)
+                    if kwargs.get("normalized_name") == "并发目录".casefold():
+                        return EmptyFirstWrapper(qs)
+                    return qs
+
+            return RaceQS()
+
+        with patch.object(Folder.objects, "select_for_update", side_effect=fake_select_for_update):
+            folder, created = get_or_create_folder(self.group, self.folder, "并发目录", self.alice)
+        self.assertFalse(created)
+        self.assertEqual(folder.name, "并发目录")
+
+    def test_be04_edit_material_preserves_concurrent_current_version(self):
+        self.client.force_login(self.alice)
+        with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory)):
+            mat = Material.objects.create(title="原始标题", uploaded_by=self.alice, folder=self.folder)
+            mat.groups.add(self.group)
+            v1 = create_version(material=mat, uploaded_file=SimpleUploadedFile("v1.txt", b"v1"), user=self.alice, version_number=1)
+            mat.current_version = v1
+            mat.save()
+
+            v2 = create_version(material=mat, uploaded_file=SimpleUploadedFile("v2.txt", b"v2"), user=self.alice, version_number=2)
+
+            orig_save = Material.save
+
+            def simulate_concurrent_replace(instance, *args, **kwargs):
+                if instance.pk == mat.pk and "title" in (kwargs.get("update_fields") or []):
+                    Material.objects.filter(pk=mat.pk).update(current_version=v2)
+                return orig_save(instance, *args, **kwargs)
+
+            with patch.object(Material, "save", autospec=True, side_effect=simulate_concurrent_replace):
+                resp = self.client.post(
+                    reverse("edit_material", args=[mat.pk]),
+                    {"record_type": "material", "title": "新标题", "groups": [self.group.pk]},
+                )
+            self.assertEqual(resp.status_code, 302)
+            mat.refresh_from_db()
+            self.assertEqual(mat.title, "新标题")
+            self.assertEqual(mat.current_version_id, v2.pk)
+
+    def test_rel01_download_missing_blob_redirects_cleanly_without_audit(self):
+        self.client.force_login(self.alice)
+        with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory)):
+            mat = Material.objects.create(title="缺失文件", uploaded_by=self.alice, folder=self.folder)
+            mat.groups.add(self.group)
+            v1 = create_version(material=mat, uploaded_file=SimpleUploadedFile("gone.txt", b"bye"), user=self.alice, version_number=1)
+            mat.current_version = v1
+            mat.save()
+            (Path(directory) / v1.original_file.name).unlink()
+
+            resp = self.client.get(reverse("download_material", args=[mat.pk]))
+            self.assertRedirects(resp, reverse("material_detail", args=[mat.pk]), fetch_redirect_response=False)
+            self.assertFalse(AuditLog.objects.filter(action="material.download").exists())
+
+    def test_rel02_rollback_blob_cleanup_deletes_new_blob_and_preserves_existing(self):
+        with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory)):
+            existing_mat = Material.objects.create(title="已存在", uploaded_by=self.alice)
+            existing_mat.groups.add(self.group)
+            existing_ver = create_version(material=existing_mat, uploaded_file=SimpleUploadedFile("dup.txt", b"shared-bytes"), user=self.alice, version_number=1)
+            existing_path = Path(directory) / existing_ver.original_file.name
+            self.assertTrue(existing_path.exists())
+
+            # Failure after creating a NEW unique blob -> blob is deleted on rollback
+            with self.assertRaises(RuntimeError):
+                from django.db import transaction
+
+                with rollback_blob_cleanup(), transaction.atomic():
+                    m2 = Material.objects.create(title="失败新文件", uploaded_by=self.alice)
+                    v_new = create_version(material=m2, uploaded_file=SimpleUploadedFile("unique.txt", b"unique-orphan-bytes"), user=self.alice, version_number=1)
+                    new_path = Path(directory) / v_new.original_file.name
+                    self.assertTrue(new_path.exists())
+                    raise RuntimeError("boom after create_version")
+            self.assertFalse(new_path.exists())
+
+            # Failure reusing an EXISTING StoredFile -> shared blob MUST stay on disk!
+            with self.assertRaises(RuntimeError):
+                with rollback_blob_cleanup(), transaction.atomic():
+                    m3 = Material.objects.create(title="失败复用", uploaded_by=self.alice)
+                    create_version(material=m3, uploaded_file=SimpleUploadedFile("dup2.txt", b"shared-bytes"), user=self.alice, version_number=1)
+                    raise RuntimeError("boom reusing existing")
+            self.assertTrue(existing_path.exists())
+
+    def test_be07_retry_processing_stuck_pending_processing_and_batch_item_sync(self):
+        with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory)):
+            batch = UploadBatch.objects.create(created_by=self.alice, title="批")
+            mat = Material.objects.create(title="卡住任务", uploaded_by=self.alice, upload_batch=batch)
+            mat.groups.add(self.group)
+            ver = create_version(material=mat, uploaded_file=SimpleUploadedFile("stuck.txt", b"abc"), user=self.alice, version_number=1)
+            ver.status = MaterialVersion.Status.PROCESSING
+            ver.error_message = "old error"
+            ver.save()
+            mat.current_version = ver
+            mat.save()
+            item = UploadBatchItem.objects.create(batch=batch, material=mat, original_name="stuck.txt", status=MaterialVersion.Status.FAILED, error_message="old")
+
+            # Fresh processing version cannot be retried by regular owner
+            self.client.force_login(self.alice)
+            detail_resp = self.client.get(reverse("material_detail", args=[mat.pk]))
+            self.assertFalse(detail_resp.context["versions"][0].can_retry)
+            with patch("library.views._enqueue_processing") as enq, self.captureOnCommitCallbacks(execute=True):
+                self.client.post(reverse("retry_processing", args=[mat.pk, ver.pk]))
+            enq.assert_not_called()
+
+            # Staff can retry stuck PROCESSING version; UploadBatchItem resets to PENDING
+            self.client.force_login(self.staff)
+            detail_resp = self.client.get(reverse("material_detail", args=[mat.pk]))
+            self.assertTrue(detail_resp.context["versions"][0].can_retry)
+            with patch("library.views._enqueue_processing") as enq, self.captureOnCommitCallbacks(execute=True):
+                self.client.post(reverse("retry_processing", args=[mat.pk, ver.pk]))
+            enq.assert_called_once_with(ver.pk)
+            ver.refresh_from_db()
+            item.refresh_from_db()
+            self.assertEqual(ver.status, MaterialVersion.Status.PENDING)
+            self.assertEqual(item.status, MaterialVersion.Status.PENDING)
+            self.assertEqual(item.error_message, "")
+
+            # Stale (>10 min) PENDING version can be retried by regular owner
+            MaterialVersion.objects.filter(pk=ver.pk).update(created_at=timezone.now() - timedelta(minutes=15))
+            self.client.force_login(self.alice)
+            detail_resp = self.client.get(reverse("material_detail", args=[mat.pk]))
+            self.assertTrue(detail_resp.context["versions"][0].can_retry)
+
+
+class M1PerformanceSearchOpsTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        users = get_user_model()
+        cls.admin = users.objects.create_superuser("perf-admin", password="Safe-password-!2026")
+        cls.alice = users.objects.create_user("perf-alice", password="Safe-password-!2026", first_name="伟", last_name="李")
+        cls.group = ArchiveGroup.objects.create(name="性能组")
+        cls.group.members.add(cls.alice)
+        cls.category = MaterialCategory.objects.create(name="数据集")
+        cls.collection = MaterialCollection.objects.create(name="集合A", created_by=cls.alice)
+        cls.collection.groups.add(cls.group)
+        UserAccountState.objects.create(user=cls.admin, must_change_password=False)
+        UserAccountState.objects.create(user=cls.alice, must_change_password=False)
+
+    def test_perf01_home_manage_and_batch_folders_query_counts(self):
+        with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory)):
+            # Build depth-5 folder tree and 25 materials
+            parent = None
+            folders = []
+            for depth in range(5):
+                parent = create_folder(self.group, parent, f"层级{depth}", self.alice)
+                folders.append(parent)
+            materials = []
+            for i in range(25):
+                mat = Material.objects.create(
+                    title=f"样本资料-{i}",
+                    uploaded_by=self.alice,
+                    folder=folders[i % len(folders)],
+                    category=self.category,
+                    document_date=date(2025, 1, 1 + (i % 20)) if i % 3 else None,
+                )
+                mat.groups.add(self.group)
+                mat.collections.add(self.collection)
+                ver = create_version(material=mat, uploaded_file=SimpleUploadedFile(f"f{i}.txt", f"body{i}".encode()), user=self.alice, version_number=1)
+                mat.current_version = ver
+                mat.save()
+                materials.append(mat)
+
+            self.client.force_login(self.alice)
+            with CaptureQueriesContext(connection) as ctx:
+                resp = self.client.get(reverse("home"))
+            self.assertEqual(resp.status_code, 200)
+            self.assertLessEqual(len(ctx), 20, msg=f"home DB queries={len(ctx)}")
+
+            # Mocked Meilisearch 25-hit path with group + collection filter
+            hits = [{"id": m.pk} for m in materials]
+            mock_resp = MagicMock()
+            mock_resp.json.return_value = {"hits": hits}
+            mock_resp.raise_for_status.return_value = None
+            with override_settings(MEILI_ENABLED=True), patch("library.search.requests.post", return_value=mock_resp):
+                with CaptureQueriesContext(connection) as ctx_meili:
+                    resp = self.client.get(reverse("home"), {"q": "样本", "group": str(self.group.pk), "collection": str(self.collection.pk)})
+            self.assertEqual(resp.status_code, 200)
+            self.assertLessEqual(len(ctx_meili), 25, msg=f"home Meili queries={len(ctx_meili)}")
+
+            # manage_users & manage_groups O(1) queries
+            users = get_user_model()
+            for i in range(10):
+                u = users.objects.create_user(f"u-{i}", password="Safe-password-!2026")
+                u.archive_groups.add(self.group)
+                g = ArchiveGroup.objects.create(name=f"组-{i}")
+                g.members.add(u)
+                g.managers.add(u)
+
+            self.client.force_login(self.admin)
+            with CaptureQueriesContext(connection) as ctx_users:
+                u_resp = self.client.get(reverse("manage_users"))
+            self.assertEqual(u_resp.status_code, 200)
+            self.assertLessEqual(len(ctx_users), 10)
+
+            with CaptureQueriesContext(connection) as ctx_groups:
+                g_resp = self.client.get(reverse("manage_groups"))
+            self.assertEqual(g_resp.status_code, 200)
+            self.assertLessEqual(len(ctx_groups), 10)
+
+            # batch_folders across depth-5 tree
+            with CaptureQueriesContext(connection) as ctx_batch:
+                b_resp = self.client.post(
+                    reverse("batch_folders"),
+                    {"folders": [f.pk for f in folders], "operation": "move"},
+                )
+            self.assertEqual(b_resp.status_code, 200)
+            self.assertLessEqual(len(ctx_batch), 12)
+
+    def test_perf02_batch_indexing_uses_single_chunked_put_or_rq(self):
+        with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory), MEILI_ENABLED=True):
+            items = []
+            for i in range(3):
+                mat = Material.objects.create(title=f"批量索引-{i}", uploaded_by=self.alice)
+                mat.groups.add(self.group)
+                mat.collections.add(self.collection)
+                ver = create_version(material=mat, uploaded_file=SimpleUploadedFile(f"b{i}.txt", f"b{i}".encode()), user=self.alice, version_number=1)
+                mat.current_version = ver
+                mat.save()
+                items.append(mat)
+
+            with patch("library.search.ensure_index"), patch("library.search.requests.put") as put_mock:
+                self.client.force_login(self.alice)
+                with self.captureOnCommitCallbacks(execute=True):
+                    self.client.post(
+                        reverse("bulk_materials"),
+                        {"materials": [m.pk for m in items], "action": "category", "target": self.category.pk, "confirmed": "yes"},
+                    )
+                self.assertEqual(put_mock.call_count, 1)
+                self.assertEqual(len(put_mock.call_args.kwargs["json"]), 3)
+
+            # Async mode enqueues library.tasks.index_versions_task
+            with override_settings(DEV_SYNC_FILE_PROCESSING=False), patch("django_rq.enqueue") as rq_mock:
+                from .search import enqueue_index_versions
+
+                enqueue_index_versions([m.current_version_id for m in items])
+                rq_mock.assert_called_once()
+                self.assertEqual(rq_mock.call_args.args[0], "library.tasks.index_versions_task")
+
+    def test_perf03_be06_f04_search_parity_nulls_last_and_year_filter(self):
+        with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory)):
+            # Group-less admin record
+            admin_only = Material.objects.create(title="管理员无组资料", uploaded_by=self.admin)
+            v_adm = create_version(material=admin_only, uploaded_file=SimpleUploadedFile("adm.txt", b"adm"), user=self.admin, version_number=1)
+            admin_only.current_version = v_adm
+            admin_only.save()
+            self.assertIn(admin_only, list(search_materials(self.admin, "无组资料")))
+            with override_settings(MEILI_ENABLED=True), patch("library.search.requests.post") as post_mock:
+                post_mock.return_value.json.return_value = {"hits": [{"id": admin_only.pk}]}
+                post_mock.return_value.raise_for_status.return_value = None
+                hits = search_materials(self.admin, "无组资料")
+                self.assertEqual(hits, [admin_only])
+                self.assertEqual(post_mock.call_args.kwargs["json"]["filter"], "is_deleted = false")
+
+            # Toggled record_type=material with preserved PublicationMetadata must NOT leak in pub filters/sort
+            toggled = Material.objects.create(title="普通资料含残留书目", uploaded_by=self.alice, record_type=Material.RecordType.MATERIAL, document_date=None)
+            toggled.groups.add(self.group)
+            PublicationMetadata.objects.create(material=toggled, authors="GhostAuthor", publication_year=2022, publication_date=date(2022, 5, 1))
+            vt = create_version(material=toggled, uploaded_file=SimpleUploadedFile("t.txt", b"t"), user=self.alice, version_number=1)
+            toggled.current_version = vt
+            toggled.save()
+
+            dated_mat = Material.objects.create(title="有日期资料", uploaded_by=self.alice, document_date=date(2024, 6, 1))
+            dated_mat.groups.add(self.group)
+            vd = create_version(material=dated_mat, uploaded_file=SimpleUploadedFile("d.txt", b"d"), user=self.alice, version_number=1)
+            dated_mat.current_version = vd
+            dated_mat.save()
+
+            pub_date_only = Material.objects.create(title="仅发表日期成果", uploaded_by=self.alice, record_type=Material.RecordType.PUBLICATION)
+            pub_date_only.groups.add(self.group)
+            PublicationMetadata.objects.create(material=pub_date_only, publication_date=date(2023, 8, 15), publication_year=None)
+            vp = create_version(material=pub_date_only, uploaded_file=SimpleUploadedFile("p.txt", b"p"), user=self.alice, version_number=1)
+            pub_date_only.current_version = vp
+            pub_date_only.save()
+
+            # Check search_document document_date=None for undated
+            doc_toggled = search_document(vt)
+            self.assertIsNone(doc_toggled["document_date"])
+            self.assertEqual(search_document(vp)["document_date"], "2023-08-15")
+
+            self.client.force_login(self.alice)
+            # Nulls last on both -document_date and document_date (ORM path)
+            desc_resp = self.client.get(reverse("home"), {"sort": "-document_date"})
+            desc_ids = [m.pk for m in desc_resp.context["page_obj"]]
+            self.assertEqual(desc_ids, [dated_mat.pk, pub_date_only.pk, toggled.pk])
+
+            asc_resp = self.client.get(reverse("home"), {"sort": "document_date"})
+            asc_ids = [m.pk for m in asc_resp.context["page_obj"]]
+            self.assertEqual(asc_ids, [pub_date_only.pk, dated_mat.pk, toggled.pk])
+
+            # Nulls last on list path
+            with patch("library.views.search_materials", return_value=[toggled, pub_date_only, dated_mat]):
+                list_desc = self.client.get(reverse("home"), {"q": "x", "sort": "-document_date"})
+                self.assertEqual([m.pk for m in list_desc.context["page_obj"]], [dated_mat.pk, pub_date_only.pk, toggled.pk])
+
+            # DB fallback author/year filter does NOT match toggled record_type=material
+            self.assertEqual(self.client.get(reverse("home"), {"author": "GhostAuthor"}).context["page_obj"].paginator.count, 0)
+            self.assertEqual(self.client.get(reverse("home"), {"year": "2022"}).context["page_obj"].paginator.count, 0)
+
+            # F-04 unified year filter matches publication_date__year when publication_year is None
+            home_year = self.client.get(reverse("home"), {"year": "2023"})
+            self.assertEqual([m.pk for m in home_year.context["page_obj"]], [pub_date_only.pk])
+            pubs_year = self.client.get(reverse("publications"), {"year": "2023"})
+            self.assertEqual([m.pk for m in pubs_year.context["page_obj"]], [pub_date_only.pk])
+
+    def test_ops01_health_system_status_and_m2_helpers(self):
+        # /health/ DB check OK & 503 on error
+        ok_health = self.client.get(reverse("health"))
+        self.assertEqual(ok_health.status_code, 200)
+        self.assertEqual(ok_health.json(), {"status": "ok", "database": "ok"})
+
+        with patch("library.views.connections") as conn_mock:
+            conn_mock.__getitem__.return_value.cursor.side_effect = RuntimeError("db credentials secret://pw")
+            fail_health = self.client.get(reverse("health"))
+        self.assertEqual(fail_health.status_code, 503)
+        self.assertEqual(fail_health.json(), {"status": "error", "database": "unavailable"})
+
+        # /system/ distinguishes MEILI_ENABLED=0 vs unreachable and async Redis/RQ worker count
+        self.client.force_login(self.admin)
+        with tempfile.TemporaryDirectory() as directory, override_settings(DATA_ROOT=Path(directory), MEILI_ENABLED=False, DEV_SYNC_FILE_PROCESSING=True):
+            sys_resp = self.client.get(reverse("system_status"))
+            self.assertContains(sys_resp, "已关闭（数据库回退模式）")
+            self.assertContains(sys_resp, "同步处理模式")
+
+        import requests
+        fake_conn = MagicMock()
+        fake_conn.ping.return_value = True
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            override_settings(DATA_ROOT=Path(directory), MEILI_ENABLED=True, DEV_SYNC_FILE_PROCESSING=False),
+            patch("requests.get", side_effect=requests.ConnectionError("down")),
+            patch("redis.from_url", return_value=fake_conn),
+            patch("rq.Worker.all", return_value=[object(), object()]),
+        ):
+            sys_resp = self.client.get(reverse("system_status"))
+            self.assertContains(sys_resp, "连接异常（数据库回退模式）")
+            self.assertContains(sys_resp, "Redis 连接正常 · 2 个在线 Worker")
+
+        # M2 template helpers: can_preview, display_name, split_tags, must_change_password
+        tpl = Template(
+            "{% load library_extras %}{{ u|display_name }}|{{ en|display_name }}|{{ blank|display_name }}|{{ row|display_name }}|{% for t in tags|split_tags %}[{{ t }}]{% endfor %}"
+        )
+        rendered = tpl.render(
+            Context({
+                "u": self.alice,
+                "en": SimpleNamespace(first_name="Ada", last_name="Lovelace", username="ada"),
+                "blank": SimpleNamespace(first_name="", last_name="", username="only_user"),
+                "row": {"uploaded_by__first_name": "明", "uploaded_by__last_name": "陈", "uploaded_by__username": "cm"},
+                "tags": "a, b， c ,, ",
+            })
+        )
+        self.assertEqual(rendered, "李伟|Ada Lovelace|only_user|陈明|[a][b][c]")
+
+        # can_preview on material_detail and filter
+        with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory)):
+            mat = Material.objects.create(title="预览测试", uploaded_by=self.alice)
+            mat.groups.add(self.group)
+            txt_ver = create_version(material=mat, uploaded_file=SimpleUploadedFile("note.txt", b"txt"), user=self.alice, version_number=1)
+            mat.current_version = txt_ver
+            mat.save()
+            detail_resp = self.client.get(reverse("material_detail", args=[mat.pk]))
+            self.assertFalse(detail_resp.context["can_preview"])
+            self.assertFalse(detail_resp.context["versions"][0].can_preview)
+
+            pdf_ver = create_version(material=mat, uploaded_file=SimpleUploadedFile("doc.pdf", b"%PDF-1.4"), user=self.alice, version_number=2)
+            mat.current_version = pdf_ver
+            mat.save()
+            detail_resp = self.client.get(reverse("material_detail", args=[mat.pk]))
+            self.assertTrue(detail_resp.context["can_preview"])
+
+        # must_change_password context flag
+        UserAccountState.objects.filter(user=self.alice).update(must_change_password=True)
+        self.client.force_login(self.alice)
+        pw_resp = self.client.get(reverse("first_password_change"))
+        self.assertTrue(pw_resp.context["must_change_password"])
