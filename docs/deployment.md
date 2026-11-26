@@ -7,7 +7,7 @@
 
 ### Optional Mirror Build Arguments
 
-`Dockerfile` defaults to upstream Debian (`APT_MIRROR=deb.debian.org`) and PyPI (`PIP_INDEX_URL=https://pypi.org/simple`) so CI and international hosts build cleanly without modification. To build using domestic mirrors, pass `--build-arg` or set `APT_MIRROR` / `PIP_INDEX_URL` in `.env` (forwarded automatically by [`compose.yaml`](../compose.yaml)):
+`Dockerfile` defaults to upstream Debian (`APT_MIRROR=""`) and PyPI (`PIP_INDEX_URL="https://pypi.org/simple"`) so CI and international hosts build cleanly without modification. To build using domestic mirrors, pass `--build-arg` (note: `APT_MIRROR` is the mirror hostname only, e.g. `mirrors.aliyun.com`, without `/debian` or scheme) or set `APT_MIRROR` / `PIP_INDEX_URL` in `.env` (forwarded automatically by [`compose.yaml`](../compose.yaml)):
 
 ```bash
 docker compose build \
@@ -118,7 +118,7 @@ Nginx inside `compose.yaml` serves HTTP on port `80` (mapped to `${LAN_BIND_IP}:
   docker compose exec web python manage.py rebuild_search_index
   ```
 
-## 7. 备份与恢复
+## 7. Backup & Restore
 
 TeamInfo provides host CLI scripts [`scripts/backup.sh`](../scripts/backup.sh) and [`scripts/restore.sh`](../scripts/restore.sh) (there is no web-UI scheduled backup). Both scripts verify SHA-256 checksums (`SHA256SUMS` inside the bundle plus an adjacent `.tar.gz.sha256` sidecar) and support `--dry-run` and `--help`.
 

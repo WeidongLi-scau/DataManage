@@ -111,7 +111,7 @@ To prevent deadlocks across concurrent requests and workers, database transactio
 
 ## 6. Historical Specifications
 
-Original Chinese requirement and design specifications from earlier phases are archived in [`docs/specs/`](specs/需求说明书.md):
+Original Chinese requirement and design specifications from earlier phases are archived and indexed in [`docs/specs/README.md`](specs/README.md):
 
 - [`docs/specs/需求说明书.md`](specs/需求说明书.md)
 - [`docs/specs/技术方案与部署说明.md`](specs/技术方案与部署说明.md)

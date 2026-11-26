@@ -59,3 +59,13 @@ Implemented in [`library/static/library/app.css`](../library/static/library/app.
 | Upload queue, XHR `<progress>` & rAF | `upload.html`, `upload.js` | `test_m2_frontend.py`, `test_f8_ui_playwright.py` |
 | IME composition `Enter` guard | `workflows.js`, `upload.js` | `test_f8_ui_playwright.py` & `test_t4_s6` (Chromium CDP) |
 | Password toggle, copy, `aria-current`, `<time>` | `base.html`, `forms.py`, `workflows.js`, `manage_users.html` | `test_m2_frontend.py`, `test_f8_ui_playwright.py` |
+
+## 6. Browser & Playwright Verification Matrix
+
+All UI, accessibility, responsive layout, and IME guarantees are verified continuously via `tests/e2e/test_f8_ui_playwright.py` and `tests/e2e/test_tier4_workloads.py` (`test_t4_s6_chromium_playwright_multi_step_user_journey`) using headless Chromium:
+
+- **Viewports & Input Modes:** Desktop (`1440×900`), mobile touch (`390×844`, `hasTouch: true`), and narrow mobile (`320×640`).
+- **Color & Motion Preferences:** Light mode (`prefers-color-scheme: light`), Dark mode (`prefers-color-scheme: dark`), and `prefers-reduced-motion: reduce`.
+- **Scaling & Progressive Enhancement:** `24px` root text-scale verification and `javaScriptEnabled: false` fallback paths (delete `<details data-delete-fallback>`, form submissions).
+- **CJK IME Safety:** Chromium CDP composition events verifying `Enter` during active IME composition never triggers unintended search or form submission.
+- **Execution:** Run `.venv/bin/python tests/e2e/run_e2e.py -v` (and `--debug -v`) from repository root.
