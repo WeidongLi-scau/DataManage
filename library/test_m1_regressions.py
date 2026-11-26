@@ -37,6 +37,7 @@ from .models import (
 from .search import index_versions, search_document, search_materials
 from .services.folders import create_folder, get_or_create_folder, resolve_upload_folder
 from .services.uploads import create_version, rollback_blob_cleanup
+from .services.validation import MAX_DB_INT64, parse_ascii_int
 
 
 class M1SecurityTests(TestCase):
@@ -1071,3 +1072,91 @@ class M1PerformanceSearchOpsTests(TestCase):
                 check=True,
             )
             self.assertEqual(proc.stdout.strip(), custom_static)
+
+    def test_parse_ascii_int_enforces_64bit_and_length_bounds(self):
+        from .services.bibliography import parse_bibtex
+
+        self.assertEqual(parse_ascii_int("9223372036854775807"), MAX_DB_INT64)
+        self.assertEqual(parse_ascii_int(" 42 "), 42)
+        self.assertIsNone(parse_ascii_int("9223372036854775808"))
+        self.assertIsNone(parse_ascii_int("9" * 30))
+        self.assertIsNone(parse_ascii_int("9" * 5000))
+        self.assertIsNone(parse_ascii_int("0" * 20 + "1"))
+        self.assertIsNone(parse_ascii_int(10**5000))
+        self.assertIsNone(parse_ascii_int(True))
+        self.assertEqual(parse_ascii_int("32767", max_value=32767), 32767)
+        self.assertIsNone(parse_ascii_int("32768", max_value=32767))
+
+        # Direct search_materials DB fallback and parse_bibtex must handle huge digit inputs
+        self.assertEqual(list(search_materials(self.alice, "9" * 5000)), [])
+        parsed = parse_bibtex(
+            f"@article{{k, title={{T}}, date={{{'9' * 5000}-{'9' * 5000}-01}}, month={{{'9' * 5000}}}, day={{{'9' * 30}}}}}"
+        )
+        self.assertIsNone(parsed["publication_year"])
+        self.assertIsNone(parsed["publication_month"])
+        self.assertIsNone(parsed["publication_date"])
+
+    def test_oversized_and_huge_ascii_ints_never_return_500(self):
+        import uuid
+
+        UserAccountState.objects.filter(user=self.alice).update(must_change_password=False)
+        UserAccountState.objects.filter(user=self.admin).update(must_change_password=False)
+        active_folder = create_folder(self.group, None, "ActiveDir", self.admin)
+        deleted_folder = create_folder(self.group, None, "DelDir", self.admin)
+        deleted_folder.deleted_at = timezone.now()
+        deleted_folder.deletion_batch = uuid.uuid4()
+        deleted_folder.save(update_fields=["deleted_at", "deletion_batch"])
+        admin_material = Material.objects.create(title="Admin Boundary Material", uploaded_by=self.admin, folder=active_folder)
+        admin_material.groups.add(self.group)
+        alice_material = Material.objects.create(title="Alice Boundary Material", uploaded_by=self.alice, folder=active_folder)
+        alice_material.groups.add(self.group)
+
+        for value in ("9" * 30, "9" * 5000):
+            for user, owned_material in ((self.alice, alice_material), (self.admin, admin_material)):
+                self.client.force_login(user)
+                for param in ("category", "uploader", "group", "folder", "collection", "year", "q"):
+                    resp = self.client.get(reverse("home"), {param: value})
+                    self.assertEqual(resp.status_code, 200, f"home ?{param}=len({len(value)}) failed")
+
+                pub_resp = self.client.get(reverse("publications"), {"year": value, "group": value})
+                self.assertEqual(pub_resp.status_code, 200)
+
+                upload_resp = self.client.get(reverse("upload"), {"folder": value})
+                self.assertEqual(upload_resp.status_code, 404)
+
+                bulk_resp = self.client.post(reverse("bulk_materials"), {"materials": [value]})
+                self.assertEqual(bulk_resp.status_code, 302)
+
+                bulk_target_resp = self.client.post(
+                    reverse("bulk_materials"),
+                    {"materials": [owned_material.pk], "action": "category", "target": value},
+                )
+                self.assertEqual(bulk_target_resp.status_code, 200)
+
+                batch_resp = self.client.post(reverse("batch_folders"), {"folders": [value]})
+                self.assertEqual(batch_resp.status_code, 302)
+
+                move_mat_resp = self.client.post(
+                    reverse("move_materials"),
+                    {"materials": [owned_material.pk], "folder": value, "confirmed": "yes"},
+                )
+                self.assertEqual(move_mat_resp.status_code, 404)
+
+            self.client.force_login(self.admin)
+            restore_resp = self.client.post(
+                reverse("folder_restore", args=[deleted_folder.pk]),
+                {"name": "DelDir", "parent": value},
+            )
+            self.assertEqual(restore_resp.status_code, 404)
+
+            folder_move_resp = self.client.post(
+                reverse("folder_move", args=[self.group.pk, active_folder.pk]),
+                {"name": "ActiveDir", "parent": value},
+            )
+            self.assertEqual(folder_move_resp.status_code, 404)
+
+            batch_move_resp = self.client.post(
+                reverse("batch_folders"),
+                {"folders": [active_folder.pk], "operation": "move", "parent": value, "confirmed": "yes"},
+            )
+            self.assertEqual(batch_move_resp.status_code, 200)

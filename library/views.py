@@ -29,19 +29,11 @@ from .models import ArchiveGroup, AuditLog, Folder, Journal, Material, MaterialC
 from .permissions import accessible_collections, accessible_groups, accessible_materials, can_manage_material
 from .search import enqueue_index_versions, search_materials
 from .services.uploads import clean_upload_filename, rollback_blob_cleanup
+from .services.validation import parse_ascii_int as _parse_ascii_int
 from .templatetags.library_extras import can_preview_version
 
 logger = logging.getLogger(__name__)
 _SAFE_EXTENSION_RE = re.compile(r"[a-z0-9][a-z0-9._+-]{0,19}")
-
-
-def _parse_ascii_int(value):
-    if value is None:
-        return None
-    text = value if isinstance(value, str) else str(value)
-    if text and text.isascii() and text.isdigit():
-        return int(text)
-    return None
 
 
 def _audit(request, action, obj=None, **details):

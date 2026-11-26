@@ -18,17 +18,9 @@ from .models import ArchiveGroup, Folder, Material
 from .permissions import accessible_groups, accessible_materials, can_manage_material, manageable_groups
 from .search import enqueue_index_versions
 from .services.folders import ancestors, can_create, can_manage_folder, clean_name, create_folder, descendants, folder_path, visible_folders
+from .services.validation import parse_ascii_int as _parse_ascii_int
 from .workflow_views import audit
 from .services.folders import folder_choices as choices
-
-
-def _parse_ascii_int(value):
-    if value is None:
-        return None
-    text = value if isinstance(value, str) else str(value)
-    if text and text.isascii() and text.isdigit():
-        return int(text)
-    return None
 
 
 @login_required

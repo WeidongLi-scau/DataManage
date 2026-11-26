@@ -23,6 +23,7 @@ from .models import ArchiveGroup, AuditLog, Folder, Material, MaterialCategory, 
 from .permissions import accessible_collections, accessible_groups, accessible_materials, can_manage_material
 from .search import enqueue_index_versions
 from .services.exports import export_response
+from .services.validation import parse_ascii_int as _parse_ascii_int
 
 
 def audit(user, action, obj, **details):
@@ -129,15 +130,6 @@ def restore_version(request, material_id, version_id):
         messages.success(request, f"已将 v{source.version_number} 恢复为新版本 v{number}，全部历史仍保留。")
         return redirect("material_detail", material_id=material.pk)
     return render(request, "library/restore_version.html", {"material": material, "source": source})
-
-
-def _parse_ascii_int(value):
-    if value is None:
-        return None
-    text = value if isinstance(value, str) else str(value)
-    if text and text.isascii() and text.isdigit():
-        return int(text)
-    return None
 
 
 def selected_materials(request):
