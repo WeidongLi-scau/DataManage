@@ -1,12 +1,45 @@
-{% load library_extras %}{% if form.non_field_errors %}<div class="alert error" role="alert">{{ form.non_field_errors }}</div>{% endif %}
-{% for field in form %}
-{% with prepared=field|prepare_password_field %}
-{% if prepared.name == 'groups' or prepared.name == 'members' or prepared.name == 'managers' or prepared.name == 'archive_groups' %}
-<fieldset class="manage-checks"><legend>{{ prepared.label }}</legend><div>{{ prepared }}</div>{% for error in prepared.errors %}<small class="field-error">{{ error }}</small>{% endfor %}</fieldset>
-{% elif prepared.widget_type == 'checkbox' %}
-<div class="field"><label class="checkbox-field" for="{{ prepared.id_for_label }}">{{ prepared }}<span>{{ prepared.label }}</span></label>{% if prepared.help_text %}<small class="muted">{{ prepared.help_text }}</small>{% endif %}{% for error in prepared.errors %}<small class="field-error">{{ error }}</small>{% endfor %}</div>
-{% else %}
-<div class="field"><label for="{{ prepared.id_for_label }}">{{ prepared.label }}</label>{% if prepared.widget_type == 'password' %}<div class="password-control">{{ prepared }}<button type="button" class="button ghost password-toggle" aria-pressed="false" data-password-toggle="{{ prepared.id_for_label }}" hidden>显示<span class="visually-hidden">{{ prepared.label }}</span></button></div>{% else %}{{ prepared }}{% endif %}{% if prepared.help_text %}<small class="muted">{{ prepared.help_text }}</small>{% endif %}{% for error in prepared.errors %}<small class="field-error">{{ error }}</small>{% endfor %}</div>
+{% load library_extras %}
+{% if form.non_field_errors %}
+  <div class="alert error" role="alert">{{ form.non_field_errors }}</div>
 {% endif %}
-{% endwith %}
+{% for field in form %}
+  {% with prepared=field|prepare_password_field %}
+    {% if prepared.name == 'groups' or prepared.name == 'members' or prepared.name == 'managers' or prepared.name == 'archive_groups' %}
+      <fieldset class="manage-checks">
+        <legend>{{ prepared.label }}</legend>
+        <div>{{ prepared }}</div>
+        {% for error in prepared.errors %}
+          <small class="field-error">{{ error }}</small>
+        {% endfor %}
+      </fieldset>
+    {% elif prepared.widget_type == 'checkbox' %}
+      <div class="field">
+        <label class="checkbox-field" for="{{ prepared.id_for_label }}">{{ prepared }}<span>{{ prepared.label }}</span></label>
+        {% if prepared.help_text %}
+          <small class="muted">{{ prepared.help_text }}</small>
+        {% endif %}
+        {% for error in prepared.errors %}
+          <small class="field-error">{{ error }}</small>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="field">
+        <label for="{{ prepared.id_for_label }}">{{ prepared.label }}</label>
+        {% if prepared.widget_type == 'password' %}
+          <div class="password-control">
+            {{ prepared }}
+            <button type="button" class="button ghost password-toggle" aria-pressed="false" data-password-toggle="{{ prepared.id_for_label }}" hidden>显示<span class="visually-hidden">{{ prepared.label }}</span></button>
+          </div>
+        {% else %}
+          {{ prepared }}
+        {% endif %}
+        {% if prepared.help_text %}
+          <small class="muted">{{ prepared.help_text }}</small>
+        {% endif %}
+        {% for error in prepared.errors %}
+          <small class="field-error">{{ error }}</small>
+        {% endfor %}
+      </div>
+    {% endif %}
+  {% endwith %}
 {% endfor %}
