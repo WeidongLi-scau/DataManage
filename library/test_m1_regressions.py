@@ -2,6 +2,8 @@ from datetime import date, timedelta
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -11,7 +13,7 @@ from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError
 from django.template import Context, Template
-from django.test import Client, TestCase, override_settings
+from django.test import Client, RequestFactory, TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.db import connection
 from django.urls import reverse
@@ -155,6 +157,83 @@ class M1SecurityTests(TestCase):
                 HTTP_X_FORWARDED_FOR="198.51.100.12",
             )
             self.assertEqual(other_resp.status_code, 302)
+
+    def test_sec01_default_trusted_proxy_cidrs_prevents_lan_xff_spoofing(self):
+        from .views import _get_client_ip
+
+        compose_text = (settings.BASE_DIR / "compose.yaml").read_text(encoding="utf-8")
+        env_example_text = (settings.BASE_DIR / ".env.example").read_text(encoding="utf-8")
+        nginx_text = (settings.BASE_DIR / "deploy" / "nginx.conf").read_text(encoding="utf-8")
+        self.assertIn("127.0.0.1/32,172.16.0.0/12", compose_text)
+        self.assertIn("TRUSTED_PROXY_CIDRS=127.0.0.1/32,172.16.0.0/12", env_example_text)
+        self.assertNotIn("10.0.0.0/8", compose_text)
+        self.assertNotIn("192.168.0.0/16", compose_text)
+        self.assertNotIn("10.0.0.0/8", env_example_text)
+        self.assertNotIn("192.168.0.0/16", env_example_text)
+        self.assertNotIn("$proxy_add_x_forwarded_for", nginx_text)
+        self.assertIn("proxy_set_header X-Forwarded-For $remote_addr;", nginx_text)
+
+        factory = RequestFactory()
+        with override_settings(TRUSTED_PROXY_CIDRS=["127.0.0.1/32", "172.16.0.0/12"]):
+            req = factory.post(
+                reverse("login"),
+                REMOTE_ADDR="172.18.0.5",
+                HTTP_X_FORWARDED_FOR="203.0.113.99, 192.168.1.60",
+                HTTP_X_REAL_IP="192.168.1.60",
+            )
+            self.assertEqual(_get_client_ip(req), "192.168.1.60")
+
+        # Explicit multi-hop trusted proxy chain still resolves rightmost untrusted hop
+        with override_settings(TRUSTED_PROXY_CIDRS=["127.0.0.1/32", "172.16.0.0/12", "10.0.0.0/8"]):
+            req_multi = factory.post(
+                reverse("login"),
+                REMOTE_ADDR="172.18.0.5",
+                HTTP_X_FORWARDED_FOR="203.0.113.99, 198.51.100.12, 10.0.0.2",
+                HTTP_X_REAL_IP="10.0.0.2",
+            )
+            self.assertEqual(_get_client_ip(req_multi), "198.51.100.12")
+
+    def test_sec01_login_throttle_survives_over_200_unrelated_failures(self):
+        with override_settings(TRUSTED_PROXY_CIDRS=["127.0.0.1/32", "172.16.0.0/12"]):
+            for _ in range(5):
+                self.client.post(
+                    reverse("login"),
+                    {"username": self.member.username, "password": "wrong"},
+                    REMOTE_ADDR="172.18.0.5",
+                    HTTP_X_FORWARDED_FOR="198.51.100.90",
+                )
+            AuditLog.objects.bulk_create(
+                [
+                    AuditLog(
+                        action="login.failure",
+                        details={"username": f"flood_{i}", "remote_ip": f"203.0.113.{i % 250}"},
+                    )
+                    for i in range(205)
+                ]
+            )
+            with patch("library.views.authenticate", return_value=None) as auth_mock:
+                resp = self.client.post(
+                    reverse("login"),
+                    {"username": self.member.username, "password": "Safe-password-!2026"},
+                    REMOTE_ADDR="172.18.0.5",
+                    HTTP_X_FORWARDED_FOR="198.51.100.90",
+                )
+            self.assertEqual(resp.status_code, 429)
+            auth_mock.assert_not_called()
+
+            # Case-insensitive login.success resets consecutive failures even with >200 flood rows
+            AuditLog.objects.create(
+                actor=self.member,
+                action="login.success",
+                details={"remote_ip": "198.51.100.91"},
+            )
+            resp_after_success = self.client.post(
+                reverse("login"),
+                {"username": self.member.username.upper(), "password": "wrong"},
+                REMOTE_ADDR="172.18.0.5",
+                HTTP_X_FORWARDED_FOR="198.51.100.90",
+            )
+            self.assertEqual(resp_after_success.status_code, 200)
 
     def test_sec02_sensitive_endpoints_have_no_store_headers(self):
         with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory)):
@@ -541,6 +620,104 @@ class M1ConcurrencyLimitsReliabilityTests(TestCase):
             detail_resp = self.client.get(reverse("material_detail", args=[mat.pk]))
             self.assertTrue(detail_resp.context["versions"][0].can_retry)
 
+    def test_be04_batch_folders_recomputes_descendants_inside_lock(self):
+        # 1) Concurrent child folder + material created before ArchiveGroup lock on batch delete
+        root_del = create_folder(self.group, None, "并发删根", self.alice)
+        race_injected = False
+        orig_select_for_update = ArchiveGroup.objects.select_for_update
+
+        def inject_child_before_lock():
+            nonlocal race_injected
+            if not race_injected:
+                race_injected = True
+                child_new = Folder.objects.create(group=self.group, parent=root_del, name="并发新子目录", created_by=self.alice)
+                mat_new = Material.objects.create(title="并发子目录资料", uploaded_by=self.alice, folder=child_new)
+                mat_new.groups.add(self.group)
+            return orig_select_for_update()
+
+        self.client.force_login(self.alice)
+        with patch.object(ArchiveGroup.objects, "select_for_update", side_effect=inject_child_before_lock):
+            resp = self.client.post(
+                reverse("batch_folders"),
+                {"folders": [root_del.pk], "operation": "delete", "confirmed": "yes"},
+            )
+        self.assertEqual(resp.status_code, 302)
+        root_del.refresh_from_db()
+        child_new = Folder.objects.get(name="并发新子目录")
+        mat_new = Material.objects.get(title="并发子目录资料")
+        self.assertIsNotNone(root_del.deleted_at)
+        self.assertIsNotNone(child_new.deleted_at)
+        self.assertIsNotNone(mat_new.deleted_at)
+
+        # 2) Concurrent child material owned by another user created before lock blocks non-admin delete
+        root_perm = create_folder(self.group, None, "并发权限根", self.alice)
+        perm_race_injected = False
+
+        def inject_foreign_material_before_lock():
+            nonlocal perm_race_injected
+            if not perm_race_injected:
+                perm_race_injected = True
+                child_other = Folder.objects.create(group=self.group, parent=root_perm, name="他人资料目录", created_by=self.alice)
+                foreign = Material.objects.create(title="他人资料", uploaded_by=self.staff, folder=child_other)
+                foreign.groups.add(self.group)
+            return orig_select_for_update()
+
+        with patch.object(ArchiveGroup.objects, "select_for_update", side_effect=inject_foreign_material_before_lock):
+            resp_perm = self.client.post(
+                reverse("batch_folders"),
+                {"folders": [root_perm.pk], "operation": "delete", "confirmed": "yes"},
+            )
+        self.assertEqual(resp_perm.status_code, 404)
+        root_perm.refresh_from_db()
+        self.assertIsNone(root_perm.deleted_at)
+
+        # 3) Concurrent move of target inside root before ArchiveGroup lock prevents cycle
+        root_move = create_folder(self.group, None, "并发移根", self.alice)
+        target_move = create_folder(self.group, None, "并发目标", self.alice)
+        move_race_injected = False
+
+        def inject_cycle_before_lock():
+            nonlocal move_race_injected
+            if not move_race_injected:
+                move_race_injected = True
+                Folder.objects.filter(pk=target_move.pk).update(parent=root_move)
+            return orig_select_for_update()
+
+        with patch.object(ArchiveGroup.objects, "select_for_update", side_effect=inject_cycle_before_lock):
+            resp_move = self.client.post(
+                reverse("batch_folders"),
+                {"folders": [root_move.pk], "operation": "move", "parent": target_move.pk, "confirmed": "yes"},
+            )
+        self.assertEqual(resp_move.status_code, 200)
+        self.assertContains(resp_move, "不能移动到所选文件夹或其子目录")
+        root_move.refresh_from_db()
+        self.assertIsNone(root_move.parent_id)
+
+    def test_be04_folder_action_move_rechecks_concurrent_target_group_change(self):
+        other_group = ArchiveGroup.objects.create(name="另一组")
+        source = create_folder(self.group, None, "源目录", self.staff)
+        target = create_folder(self.group, None, "同组目标", self.staff)
+        race_injected = False
+        orig_select_for_update = ArchiveGroup.objects.select_for_update
+
+        def move_target_to_other_group():
+            nonlocal race_injected
+            if not race_injected:
+                race_injected = True
+                Folder.objects.filter(pk=target.pk).update(group=other_group)
+            return orig_select_for_update()
+
+        self.client.force_login(self.staff)
+        with patch.object(ArchiveGroup.objects, "select_for_update", side_effect=move_target_to_other_group):
+            resp = self.client.post(
+                reverse("folder_move", args=[self.group.pk, source.pk]),
+                {"parent": target.pk},
+            )
+        self.assertEqual(resp.status_code, 404)
+        source.refresh_from_db()
+        self.assertEqual(source.group_id, self.group.pk)
+        self.assertIsNone(source.parent_id)
+
 
 class M1PerformanceSearchOpsTests(TestCase):
     @classmethod
@@ -792,3 +969,105 @@ class M1PerformanceSearchOpsTests(TestCase):
         self.client.force_login(self.alice)
         pw_resp = self.client.get(reverse("first_password_change"))
         self.assertTrue(pw_resp.context["must_change_password"])
+
+    def test_perf03_meilisearch_extension_filter_injection_blocked(self):
+        UserAccountState.objects.filter(user=self.alice).update(must_change_password=False)
+        with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory), MEILI_ENABLED=True):
+            mat = Material.objects.create(title="test doc", uploaded_by=self.alice)
+            mat.groups.add(self.group)
+            ver = create_version(material=mat, uploaded_file=SimpleUploadedFile("test.pdf", b"%PDF-1.4"), user=self.alice, version_number=1)
+            mat.current_version = ver
+            mat.save()
+
+            self.client.force_login(self.alice)
+            mock_resp = MagicMock()
+            mock_resp.json.return_value = {"hits": [{"id": mat.pk}]}
+            mock_resp.raise_for_status.return_value = None
+
+            for malicious_type in ('pdf" OR "a"="a', 'pdf" OR is_deleted = true', "pdf\\"):
+                with patch("library.search.requests.post", return_value=mock_resp) as post_mock:
+                    resp = self.client.get(reverse("home"), {"q": "test", "type": malicious_type})
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(resp.context["page_obj"].paginator.count, 0)
+                filter_expr = post_mock.call_args.kwargs["json"]["filter"]
+                self.assertNotIn("extension =", filter_expr)
+                self.assertNotIn('"a"="a"', filter_expr)
+                self.assertNotIn("\\", filter_expr)
+
+            # Safe extension still pushes down to Meilisearch
+            with patch("library.search.requests.post", return_value=mock_resp) as post_mock:
+                ok_resp = self.client.get(reverse("home"), {"q": "test", "type": "pdf"})
+            self.assertEqual(ok_resp.status_code, 200)
+            self.assertEqual(ok_resp.context["page_obj"].paginator.count, 1)
+            self.assertIn('extension = ".pdf"', post_mock.call_args.kwargs["json"]["filter"])
+
+    def test_unicode_isdigit_params_do_not_raise_value_error(self):
+        UserAccountState.objects.filter(user=self.alice).update(must_change_password=False)
+        self.client.force_login(self.alice)
+        for bad in ("\u00b2", "\u0663"):  # '²', '٣'
+            home_resp = self.client.get(
+                reverse("home"),
+                {
+                    "q": bad,
+                    "folder": bad,
+                    "category": bad,
+                    "group": bad,
+                    "uploader": bad,
+                    "collection": bad,
+                    "year": bad,
+                },
+            )
+            self.assertEqual(home_resp.status_code, 200)
+            pub_resp = self.client.get(reverse("publications"), {"year": bad, "group": bad})
+            self.assertEqual(pub_resp.status_code, 200)
+            self.assertEqual(self.client.get(reverse("upload"), {"folder": bad}).status_code, 404)
+            self.assertEqual(self.client.post(reverse("bulk_materials"), {"materials": [bad]}).status_code, 302)
+            self.assertEqual(self.client.post(reverse("batch_folders"), {"folders": [bad]}).status_code, 302)
+
+    def test_item_document_date_missing_publication_metadata_matches_orm_nulls_last(self):
+        UserAccountState.objects.filter(user=self.alice).update(must_change_password=False)
+        with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory)):
+            pub_no_meta = Material.objects.create(
+                title="缺书目行成果",
+                uploaded_by=self.alice,
+                record_type=Material.RecordType.PUBLICATION,
+                document_date=date(2020, 1, 1),
+            )
+            pub_no_meta.groups.add(self.group)
+            dated = Material.objects.create(
+                title="普通日期资料",
+                uploaded_by=self.alice,
+                record_type=Material.RecordType.MATERIAL,
+                document_date=date(2024, 6, 1),
+            )
+            dated.groups.add(self.group)
+
+            self.client.force_login(self.alice)
+            orm_resp = self.client.get(reverse("home"), {"sort": "-document_date"})
+            self.assertEqual([m.pk for m in orm_resp.context["page_obj"]], [dated.pk, pub_no_meta.pk])
+
+            with patch("library.views.search_materials", return_value=[pub_no_meta, dated]):
+                list_resp = self.client.get(reverse("home"), {"q": "x", "sort": "-document_date"})
+                self.assertEqual([m.pk for m in list_resp.context["page_obj"]], [dated.pk, pub_no_meta.pk])
+                filtered_resp = self.client.get(reverse("home"), {"q": "x", "document_after": "2019-01-01"})
+                self.assertEqual([m.pk for m in filtered_resp.context["page_obj"]], [dated.pk])
+
+    def test_settings_static_root_env_override(self):
+        with tempfile.TemporaryDirectory() as directory:
+            custom_static = str(Path(directory) / "custom_static")
+            env = {
+                **os.environ,
+                "STATIC_ROOT": custom_static,
+                "DJANGO_DEBUG": "0",
+                "DJANGO_SECRET_KEY": "test-secret-key-" + ("x" * 50),
+                "DJANGO_SETTINGS_MODULE": "config.settings",
+            }
+            proc = subprocess.run(
+                [sys.executable, "-c", "from django.conf import settings; print(settings.STATIC_ROOT)"],
+                cwd=settings.BASE_DIR,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(proc.stdout.strip(), custom_static)

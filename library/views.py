@@ -1,6 +1,7 @@
 from datetime import datetime, time, timedelta
 import ipaddress
 import logging
+import re
 import shutil
 from pathlib import Path
 
@@ -31,6 +32,16 @@ from .services.uploads import clean_upload_filename, rollback_blob_cleanup
 from .templatetags.library_extras import can_preview_version
 
 logger = logging.getLogger(__name__)
+_SAFE_EXTENSION_RE = re.compile(r"[a-z0-9][a-z0-9._+-]{0,19}")
+
+
+def _parse_ascii_int(value):
+    if value is None:
+        return None
+    text = value if isinstance(value, str) else str(value)
+    if text and text.isascii() and text.isdigit():
+        return int(text)
+    return None
 
 
 def _audit(request, action, obj=None, **details):
@@ -94,30 +105,42 @@ def _is_login_throttled(username, client_ip):
         return False
 
     cutoff = timezone.now() - timedelta(seconds=window_seconds)
-    user_key = (username or "").strip().casefold()
-    entries = (
-        AuditLog.objects.filter(action__in=["login.failure", "login.success"], created_at__gte=cutoff)
-        .select_related("actor")
-        .order_by("-created_at")[:200]
-    )
-    consecutive_user_failures = 0
-    user_resolved = False
-    ip_failures = 0
-    for entry in entries:
-        details = entry.details or {}
-        entry_ip = details.get("remote_ip", "")
-        if entry.action == "login.failure" and entry_ip == client_ip:
-            ip_failures += 1
-        if not user_resolved and user_key:
-            if entry.action == "login.success" and entry.actor_id and entry.actor.username.casefold() == user_key:
-                user_resolved = True
-            elif (
-                entry.action == "login.failure"
-                and (details.get("username") or "").strip().casefold() == user_key
-                and entry_ip == client_ip
+    if ip_limit > 0:
+        ip_failures = AuditLog.objects.filter(
+            action="login.failure",
+            created_at__gte=cutoff,
+            details__remote_ip=client_ip,
+        ).count()
+        if ip_failures >= ip_limit:
+            return True
+
+    raw_username = (username or "").strip()
+    user_key = raw_username.casefold()
+    if user_limit > 0 and user_key:
+        entries = (
+            AuditLog.objects.filter(created_at__gte=cutoff)
+            .filter(
+                Q(action="login.failure", details__remote_ip=client_ip)
+                | Q(action="login.success", actor__username__iexact=raw_username)
+            )
+            .select_related("actor")
+            .order_by("-created_at", "-pk")
+        )
+        consecutive_user_failures = 0
+        for entry in entries:
+            if entry.action == "login.success":
+                if entry.actor_id and entry.actor.username.casefold() == user_key:
+                    break
+                continue
+            details = entry.details or {}
+            if (
+                (details.get("username") or "").strip().casefold() == user_key
+                and details.get("remote_ip") == client_ip
             ):
                 consecutive_user_failures += 1
-    return (user_limit > 0 and consecutive_user_failures >= user_limit) or (ip_limit > 0 and ip_failures >= ip_limit)
+                if consecutive_user_failures >= user_limit:
+                    return True
+    return False
 
 
 @never_cache
@@ -199,13 +222,16 @@ def home(request):
     category = request.GET.get("category", "").strip()[:120]
     group_id = request.GET.get("group", "").strip()
     folder_id = request.GET.get("folder", "").strip()
+    category_pk = _parse_ascii_int(category)
+    group_pk = _parse_ascii_int(group_id)
+    folder_pk = _parse_ascii_int(folder_id)
     selected_folder = None
     folder_error = ""
     folder_ids = set()
     if folder_id:
-        if folder_id.isdigit():
-            candidate_folder = folder_map.get(int(folder_id))
-            if candidate_folder and (not group_id.isdigit() or candidate_folder.group_id == int(group_id)):
+        if folder_pk is not None:
+            candidate_folder = folder_map.get(folder_pk)
+            if candidate_folder and (group_pk is None or candidate_folder.group_id == group_pk):
                 selected_folder = candidate_folder
         if selected_folder:
             children_map = {}
@@ -231,6 +257,9 @@ def home(request):
     author_filter = request.GET.get("author", "").strip()[:200]
     journal_filter = request.GET.get("journal", "").strip()[:200]
     year_filter = request.GET.get("year", "").strip()[:4]
+    uploader_pk = _parse_ascii_int(uploader_id)
+    collection_pk = _parse_ascii_int(collection_id)
+    year_int = _parse_ascii_int(year_filter)
     volume_filter = request.GET.get("volume", "").strip()[:80]
     issue_filter = request.GET.get("issue", "").strip()[:80]
     doi_filter = request.GET.get("doi", "").strip()[:255]
@@ -240,30 +269,30 @@ def home(request):
     meili_filters = []
     if folder_id and selected_folder:
         meili_filters.append(f"folder_id IN [{','.join(str(fid) for fid in sorted(folder_ids))}]")
-    if extension:
+    if extension and _SAFE_EXTENSION_RE.fullmatch(extension):
         meili_filters.append(f'extension = ".{extension}"')
-    if category.isdigit():
-        meili_filters.append(f"category_id = {int(category)}")
-    if group_id.isdigit():
-        meili_filters.append(f"group_ids = {int(group_id)}")
-    if uploader_id.isdigit():
-        meili_filters.append(f"uploaded_by_id = {int(uploader_id)}")
+    if category_pk is not None:
+        meili_filters.append(f"category_id = {category_pk}")
+    if group_pk is not None:
+        meili_filters.append(f"group_ids = {group_pk}")
+    if uploader_pk is not None:
+        meili_filters.append(f"uploaded_by_id = {uploader_pk}")
     if uploaded_after:
         start_ts = int(timezone.make_aware(datetime.combine(uploaded_after, time.min)).timestamp())
         meili_filters.append(f"uploaded_at >= {start_ts}")
     if uploaded_before:
         end_ts = int(timezone.make_aware(datetime.combine(uploaded_before, time.max)).timestamp())
         meili_filters.append(f"uploaded_at <= {end_ts}")
-    if collection_id.isdigit():
-        meili_filters.append(f"collection_ids = {int(collection_id)}")
+    if collection_pk is not None:
+        meili_filters.append(f"collection_ids = {collection_pk}")
     if record_type in dict(Material.RecordType.choices):
         meili_filters.append(f'record_type = "{record_type}"')
     if document_after:
         meili_filters.append(f'document_date >= "{document_after.isoformat()}"')
     if document_before:
         meili_filters.append(f'document_date <= "{document_before.isoformat()}"')
-    if year_filter.isdigit():
-        meili_filters.append(f'record_type = "{Material.RecordType.PUBLICATION}" AND publication_year = {int(year_filter)}')
+    if year_int is not None:
+        meili_filters.append(f'record_type = "{Material.RecordType.PUBLICATION}" AND publication_year = {year_int}')
 
     meili_sort = None
     if sort in filters:
@@ -286,8 +315,10 @@ def home(request):
             results = results.filter(folder_id__in=folder_ids)
 
     def item_document_date(item):
-        if item.record_type == Material.RecordType.PUBLICATION and hasattr(item, "publication"):
-            return item.publication.publication_date
+        if item.record_type == Material.RecordType.PUBLICATION:
+            if hasattr(item, "publication"):
+                return item.publication.publication_date
+            return None
         return item.document_date
 
     if isinstance(results, list):
@@ -295,22 +326,18 @@ def home(request):
             results = [item for item in results if item.folder_id in folder_ids]
         if extension:
             results = [item for item in results if item.extension.lstrip(".").lower() == extension]
-        if category.isdigit():
-            target_category_id = int(category)
-            results = [item for item in results if item.category_id == target_category_id]
-        if group_id.isdigit():
-            target_group_id = int(group_id)
-            results = [item for item in results if any(g.pk == target_group_id for g in item.groups.all())]
-        if uploader_id.isdigit():
-            target_uploader_id = int(uploader_id)
-            results = [item for item in results if item.uploaded_by_id == target_uploader_id]
+        if category_pk is not None:
+            results = [item for item in results if item.category_id == category_pk]
+        if group_pk is not None:
+            results = [item for item in results if any(g.pk == group_pk for g in item.groups.all())]
+        if uploader_pk is not None:
+            results = [item for item in results if item.uploaded_by_id == uploader_pk]
         if uploaded_after:
             results = [item for item in results if timezone.localdate(item.created_at) >= uploaded_after]
         if uploaded_before:
             results = [item for item in results if timezone.localdate(item.created_at) <= uploaded_before]
-        if collection_id.isdigit():
-            target_collection_id = int(collection_id)
-            results = [item for item in results if any(c.pk == target_collection_id for c in item.collections.all())]
+        if collection_pk is not None:
+            results = [item for item in results if any(c.pk == collection_pk for c in item.collections.all())]
         if record_type in dict(Material.RecordType.choices):
             results = [item for item in results if item.record_type == record_type]
         if document_after:
@@ -321,16 +348,15 @@ def home(request):
             results = [item for item in results if item.record_type == Material.RecordType.PUBLICATION and hasattr(item, "publication") and author_filter.casefold() in item.publication.authors.casefold()]
         if journal_filter:
             results = [item for item in results if item.record_type == Material.RecordType.PUBLICATION and hasattr(item, "publication") and journal_filter.casefold() in item.publication.displayed_journal.casefold()]
-        if year_filter.isdigit():
-            target_year = int(year_filter)
+        if year_int is not None:
             results = [
                 item
                 for item in results
                 if item.record_type == Material.RecordType.PUBLICATION
                 and hasattr(item, "publication")
                 and (
-                    item.publication.publication_year == target_year
-                    or (item.publication.publication_date and item.publication.publication_date.year == target_year)
+                    item.publication.publication_year == year_int
+                    or (item.publication.publication_date and item.publication.publication_date.year == year_int)
                 )
             ]
         if volume_filter:
@@ -355,18 +381,18 @@ def home(request):
             results = results.filter(folder_id__in=folder_ids)
         if extension:
             results = results.filter(current_version__extension__iexact=f".{extension}")
-        if category.isdigit():
-            results = results.filter(category_id=int(category))
-        if group_id.isdigit():
-            results = results.filter(groups__id=int(group_id))
-        if uploader_id.isdigit():
-            results = results.filter(uploaded_by_id=int(uploader_id))
+        if category_pk is not None:
+            results = results.filter(category_id=category_pk)
+        if group_pk is not None:
+            results = results.filter(groups__id=group_pk)
+        if uploader_pk is not None:
+            results = results.filter(uploaded_by_id=uploader_pk)
         if uploaded_after:
             results = results.filter(created_at__date__gte=uploaded_after)
         if uploaded_before:
             results = results.filter(created_at__date__lte=uploaded_before)
-        if collection_id.isdigit():
-            results = results.filter(collections__id=int(collection_id))
+        if collection_pk is not None:
+            results = results.filter(collections__id=collection_pk)
         if record_type in dict(Material.RecordType.choices):
             results = results.filter(record_type=record_type)
         if document_after:
@@ -386,11 +412,10 @@ def home(request):
                 Q(record_type=Material.RecordType.PUBLICATION)
                 & (Q(publication__journal_name__icontains=journal_filter) | Q(publication__journal__name__icontains=journal_filter))
             )
-        if year_filter.isdigit():
-            target_year = int(year_filter)
+        if year_int is not None:
             results = results.filter(
                 Q(record_type=Material.RecordType.PUBLICATION)
-                & (Q(publication__publication_year=target_year) | Q(publication__publication_date__year=target_year))
+                & (Q(publication__publication_year=year_int) | Q(publication__publication_date__year=year_int))
             )
         if volume_filter:
             results = results.filter(record_type=Material.RecordType.PUBLICATION, publication__volume__icontains=volume_filter)
@@ -472,9 +497,10 @@ def upload(request):
     from .services.folders import can_create, folder_path, get_or_create_folder, resolve_upload_folder, upload_parts, visible_folders
 
     folder_id = request.POST.get("folder") if request.method == "POST" else request.GET.get("folder")
-    if folder_id and not folder_id.isdigit():
+    folder_pk = _parse_ascii_int(folder_id)
+    if folder_id and folder_pk is None:
         raise Http404
-    selected_folder = get_object_or_404(visible_folders(request.user), pk=folder_id) if folder_id and folder_id.isdigit() else None
+    selected_folder = get_object_or_404(visible_folders(request.user), pk=folder_pk) if folder_pk is not None else None
     if selected_folder and not can_create(request.user, selected_folder.group):
         raise Http404
     allowed_groups = _group_queryset(request.user)
@@ -548,7 +574,8 @@ def upload(request):
                 clean_name = clean_upload_filename(uploaded.name)
                 prefix = f"file_{file_index}"
                 file_category_id = request.POST.get(f"{prefix}_category", "")
-                file_category = MaterialCategory.objects.filter(pk=file_category_id, is_active=True).first() if file_category_id.isdigit() else form.cleaned_data["category"]
+                file_category_pk = _parse_ascii_int(file_category_id)
+                file_category = MaterialCategory.objects.filter(pk=file_category_pk, is_active=True).first() if file_category_pk is not None else form.cleaned_data["category"]
                 item_values = {
                     "title": (request.POST.get(f"{prefix}_title", "").strip() or shared_title or Path(clean_name).stem)[:255],
                     "description": request.POST.get(f"{prefix}_description", "").strip() or form.cleaned_data["description"],

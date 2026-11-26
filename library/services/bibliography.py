@@ -20,6 +20,10 @@ MONTHS = {
 }
 
 
+def _is_ascii_digits(value):
+    return bool(value) and value.isascii() and value.isdigit()
+
+
 def parse_bibtex(text):
     library = bibtexparser.parse_string(text)
     if not library.entries:
@@ -33,9 +37,9 @@ def parse_bibtex(text):
     raw_date = fields.get("date", "").strip()
     normalized_date = raw_date.replace("/", "-")
     date_parts = normalized_date.split("-")
-    if date_parts and not year and date_parts[0].isdigit():
+    if date_parts and not year and _is_ascii_digits(date_parts[0]):
         year = int(date_parts[0])
-    if len(date_parts) >= 3 and all(part.isdigit() for part in date_parts[:3]):
+    if len(date_parts) >= 3 and all(_is_ascii_digits(part) for part in date_parts[:3]):
         normalized_date = "-".join((date_parts[0], date_parts[1].zfill(2), date_parts[2].zfill(2)))
     publication_date = parse_date(normalized_date[:10]) if raw_date else None
     month_text = fields.get("month", "")
@@ -47,17 +51,17 @@ def parse_bibtex(text):
         month = MONTHS.get(month_text.casefold().rstrip("."))
     day_text = fields.get("day", "")
     if raw_date:
-        if len(date_parts) > 1 and date_parts[1].isdigit():
+        if len(date_parts) > 1 and _is_ascii_digits(date_parts[1]):
             parsed_month = int(date_parts[1])
             month = parsed_month if 1 <= parsed_month <= 12 else month
         elif len(date_parts) > 1:
             month = MONTHS.get(date_parts[1].casefold().rstrip("."), month)
-        if len(date_parts) > 2 and date_parts[2].isdigit():
+        if len(date_parts) > 2 and _is_ascii_digits(date_parts[2]):
             day_text = date_parts[2]
     if publication_date:
         year = publication_date.year
         month = publication_date.month
-    if not publication_date and year and month and day_text.isdigit():
+    if not publication_date and year and month and _is_ascii_digits(day_text):
         try:
             publication_date = date(year, month, int(day_text))
         except ValueError:

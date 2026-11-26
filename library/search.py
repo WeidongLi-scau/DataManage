@@ -227,7 +227,11 @@ def search_materials(user, query, limit=5000, *, meili_filters=None, meili_sort=
                 timeout=3,
             )
             response.raise_for_status()
-            ids = [int(hit["id"]) for hit in response.json().get("hits", []) if str(hit.get("id", "")).isdigit()]
+            ids = [
+                int(hit["id"])
+                for hit in response.json().get("hits", [])
+                if (hit_id := str(hit.get("id", ""))).isascii() and hit_id.isdigit()
+            ]
             if not ids:
                 return []
             permitted = {
@@ -249,7 +253,11 @@ def search_materials(user, query, limit=5000, *, meili_filters=None, meili_sort=
         | Q(publication__pages__icontains=query)
         | Q(publication__doi__icontains=query)
         | Q(publication__bibtex_raw__icontains=query)
-        | (Q(publication__publication_year=int(query)) if query.isdigit() else Q(pk__in=[]))
+        | (
+            Q(publication__publication_year=int(query))
+            if (query.isascii() and query.isdigit() and int(query) <= 32767)
+            else Q(pk__in=[])
+        )
     )
     return queryset.filter(
         Q(title__icontains=query)

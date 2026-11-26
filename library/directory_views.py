@@ -22,6 +22,15 @@ from .workflow_views import audit
 from .services.folders import folder_choices as choices
 
 
+def _parse_ascii_int(value):
+    if value is None:
+        return None
+    text = value if isinstance(value, str) else str(value)
+    if text and text.isascii() and text.isdigit():
+        return int(text)
+    return None
+
+
 @login_required
 def browse(request, group_id, folder_id=None):
     group = get_object_or_404(accessible_groups(request.user), pk=group_id)
@@ -101,9 +110,10 @@ def folder_action(request, group_id, folder_id=None, action="create"):
         target_raw = request.POST.get("parent", "") if action == "move" else ""
         target_preview = None
         if action == "move" and target_raw:
-            if not target_raw.isdigit():
+            target_pk = _parse_ascii_int(target_raw)
+            if target_pk is None:
                 raise Http404
-            target_preview = get_object_or_404(visible_folders(request.user), pk=int(target_raw))
+            target_preview = get_object_or_404(visible_folders(request.user), pk=target_pk)
         try:
             with transaction.atomic():
                 group_ids_to_lock = sorted({group.pk} | ({target_preview.group_id} if target_preview else set()))
@@ -139,7 +149,12 @@ def folder_action(request, group_id, folder_id=None, action="create"):
                     if action == "move":
                         if target_preview:
                             parent = locked_folders.get(target_preview.pk)
-                            if not parent or parent.deleted_at is not None or not accessible_groups(request.user).filter(pk=parent.group_id).exists():
+                            if (
+                                not parent
+                                or parent.deleted_at is not None
+                                or parent.group_id != target_preview.group_id
+                                or not accessible_groups(request.user).filter(pk=parent.group_id).exists()
+                            ):
                                 raise Http404
                         else:
                             parent = None
@@ -200,9 +215,10 @@ def move_materials(request):
     error = None
     if request.POST.get("confirmed") == "yes":
         target_id = request.POST.get("folder", "")
-        if not target_id.isdigit():
+        target_pk = _parse_ascii_int(target_id)
+        if target_pk is None:
             raise Http404
-        target_preview = get_object_or_404(visible_folders(request.user), pk=target_id)
+        target_preview = get_object_or_404(visible_folders(request.user), pk=target_pk)
         try:
             with transaction.atomic():
                 item_pks = sorted(item.pk for item in items)
@@ -322,7 +338,8 @@ def folder_restore(request, folder_id):
     error = None
     if request.method == "POST":
         parent_id = request.POST.get("parent", "")
-        if parent_id and not parent_id.isdigit():
+        parent_pk = _parse_ascii_int(parent_id)
+        if parent_id and parent_pk is None:
             raise Http404
         try:
             with transaction.atomic():
@@ -331,7 +348,7 @@ def folder_restore(request, folder_id):
                 if not token:
                     raise ValidationError("目录缺少恢复批次，请联系管理员检查。")
                 batch_folder_ids = set(Folder.objects.filter(deletion_batch=token, deleted_at__isnull=False).values_list("pk", flat=True))
-                lock_folder_ids = sorted(batch_folder_ids | {folder.pk} | ({int(parent_id)} if parent_id.isdigit() else set()))
+                lock_folder_ids = sorted(batch_folder_ids | {folder.pk} | ({parent_pk} if parent_pk is not None else set()))
                 locked_folders = {
                     f.pk: f
                     for f in Folder.objects.select_for_update().filter(pk__in=lock_folder_ids).order_by("pk")
@@ -340,8 +357,8 @@ def folder_restore(request, folder_id):
                 if not folder or folder.deleted_at is None:
                     raise Http404
                 parent = None
-                if parent_id.isdigit():
-                    parent = locked_folders.get(int(parent_id))
+                if parent_pk is not None:
+                    parent = locked_folders.get(parent_pk)
                     if not parent or parent.deleted_at is not None or parent.group_id != folder.group_id or not accessible_groups(request.user).filter(pk=parent.group_id).exists():
                         raise Http404
                 name = clean_name(request.POST.get("name", folder.name))
@@ -376,11 +393,12 @@ def batch_folders(request):
     if request.method != "POST":
         raise Http404
     raw = request.POST.getlist("folders")
-    if not raw or len(raw) > 100 or any(not value.isdigit() for value in raw):
+    parsed_ids = [_parse_ascii_int(value) for value in raw]
+    if not raw or len(raw) > 100 or any(value is None for value in parsed_ids):
         messages.error(request, "请选择 1–100 个文件夹。")
         return redirect("projects")
 
-    selected_ids = {int(value) for value in raw}
+    selected_ids = set(parsed_ids)
     all_visible = list(visible_folders(request.user))
     visible_by_id = {item.pk: item for item in all_visible}
     if not selected_ids.issubset(visible_by_id):
@@ -446,18 +464,36 @@ def batch_folders(request):
     error = None
     if request.POST.get("confirmed") == "yes":
         target_id = request.POST.get("parent", "") if operation == "move" else ""
-        target_preview = visible_by_id.get(int(target_id)) if target_id.isdigit() else None
+        target_pk = _parse_ascii_int(target_id)
+        target_preview = visible_by_id.get(target_pk) if target_pk is not None else None
         try:
             with transaction.atomic():
-                group_ids_to_lock = sorted({item.group_id for item in roots} | ({target_preview.group_id} if target_preview else set()))
+                expected_root_groups = {item.pk: item.group_id for item in roots}
+                group_ids_to_lock = sorted(set(expected_root_groups.values()) | ({target_preview.group_id} if target_preview else set()))
                 list(ArchiveGroup.objects.select_for_update().filter(pk__in=group_ids_to_lock).order_by("pk"))
-                lock_folder_ids = sorted(excluded | ({int(target_id)} if target_id.isdigit() else set()))
+
+                fresh_roots = {
+                    item.pk: item
+                    for item in Folder.objects.filter(pk__in=expected_root_groups.keys(), deleted_at__isnull=True)
+                }
+                if len(fresh_roots) != len(roots) or any(
+                    fresh_roots[pk].group_id != group_id for pk, group_id in expected_root_groups.items()
+                ):
+                    raise Http404
+
+                descendants_map = {root.pk: descendants(fresh_roots[root.pk]) for root in roots}
+                excluded = set().union(*descendants_map.values()) if descendants_map else set()
+
+                lock_folder_ids = sorted(excluded | ({target_pk} if target_pk is not None else set()))
                 locked_folders = {
                     f.pk: f
                     for f in Folder.objects.select_for_update().filter(pk__in=lock_folder_ids).order_by("pk")
                 }
                 locked_roots = [locked_folders.get(item.pk) for item in roots]
-                if any(not item or item.deleted_at is not None for item in locked_roots):
+                if any(
+                    not item or item.deleted_at is not None or item.group_id != expected_root_groups[item.pk]
+                    for item in locked_roots
+                ):
                     raise Http404
                 if not is_admin:
                     managed_group_ids = set(manageable_groups(request.user).values_list("pk", flat=True))
@@ -472,10 +508,17 @@ def batch_folders(request):
                     raise Http404
 
                 if operation == "move":
-                    if not target_id.isdigit():
+                    if target_pk is None:
                         raise ValidationError("请选择目标文件夹。")
-                    target = locked_folders.get(int(target_id))
-                    if not target or target.deleted_at is not None or not accessible_groups(request.user).filter(pk=target.group_id).exists():
+                    if target_preview is None:
+                        raise Http404
+                    target = locked_folders.get(target_pk)
+                    if (
+                        not target
+                        or target.deleted_at is not None
+                        or (target_preview and target.group_id != target_preview.group_id)
+                        or not accessible_groups(request.user).filter(pk=target.group_id).exists()
+                    ):
                         raise Http404
                     if target.pk in excluded:
                         raise ValidationError("不能移动到所选文件夹或其子目录。")
@@ -506,12 +549,20 @@ def batch_folders(request):
                     for record in locked_materials:
                         by_folder_id.setdefault(record.folder_id, []).append(record)
                     version_ids = []
+                    deleted_folder_ids = set()
+                    deleted_record_ids = set()
                     for item in locked_roots:
-                        ids = descendants_map[item.pk]
+                        ids = descendants_map[item.pk] - deleted_folder_ids
+                        if not ids:
+                            continue
+                        deleted_folder_ids |= ids
                         token = uuid.uuid4()
                         Folder.objects.filter(pk__in=ids).update(deleted_at=now, deletion_batch=token)
                         for fid in ids:
                             for record in by_folder_id.get(fid, []):
+                                if record.pk in deleted_record_ids:
+                                    continue
+                                deleted_record_ids.add(record.pk)
                                 record.deleted_at, record.deleted_by, record.folder_deletion_batch = now, request.user, token
                                 record.save(update_fields=["deleted_at", "deleted_by", "folder_deletion_batch", "updated_at"])
                                 if record.current_version_id:

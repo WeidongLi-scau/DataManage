@@ -131,11 +131,21 @@ def restore_version(request, material_id, version_id):
     return render(request, "library/restore_version.html", {"material": material, "source": source})
 
 
+def _parse_ascii_int(value):
+    if value is None:
+        return None
+    text = value if isinstance(value, str) else str(value)
+    if text and text.isascii() and text.isdigit():
+        return int(text)
+    return None
+
+
 def selected_materials(request):
     raw_ids = request.POST.getlist("materials")
-    if not raw_ids or len(raw_ids) > 200 or any(not value.isdigit() for value in raw_ids):
+    parsed_ids = [_parse_ascii_int(value) for value in raw_ids]
+    if not raw_ids or len(raw_ids) > 200 or any(value is None for value in parsed_ids):
         return None
-    ids = {int(value) for value in raw_ids}
+    ids = set(parsed_ids)
     materials = list(accessible_materials(request.user).filter(pk__in=ids).select_related("category", "publication").prefetch_related("collections"))
     if len(materials) != len(ids):
         raise Http404
@@ -186,19 +196,20 @@ def bulk_materials(request):
             context["error"] = "请选择有效操作。"
         else:
             target_id = request.POST.get("target", "")
+            target_pk = _parse_ascii_int(target_id)
             if action == "category":
-                if target_id and not target_id.isdigit():
+                if target_id and target_pk is None:
                     context["error"] = "请选择有效分类。"
                 else:
-                    target = get_object_or_404(context["categories"], pk=target_id) if target_id else None
+                    target = get_object_or_404(context["categories"], pk=target_pk) if target_pk is not None else None
             elif action.endswith("collection"):
-                target = get_object_or_404(context["collections"], pk=target_id) if target_id.isdigit() else None
+                target = get_object_or_404(context["collections"], pk=target_pk) if target_pk is not None else None
                 if target is None:
                     context["error"] = "请选择资料集合。"
                 elif action == "add_collection" and any(not item.groups.filter(pk__in=target.groups.values("pk")).exists() for item in materials):
                     context["error"] = "所选集合与部分资料的项目组不匹配，请分开处理。"
             elif action.endswith("group"):
-                target = get_object_or_404(context["groups"], pk=target_id) if target_id.isdigit() else None
+                target = get_object_or_404(context["groups"], pk=target_pk) if target_pk is not None else None
                 if target is None:
                     context["error"] = "请选择项目组。"
                 elif action == "remove_group":
@@ -277,8 +288,8 @@ def publications(request):
         .order_by("-publication__publication_year", "-created_at")
     )
     params = {key: request.GET.get(key, "").strip() for key in ("year", "author", "journal", "group")}
-    if params["year"].isdigit():
-        target_year = int(params["year"])
+    target_year = _parse_ascii_int(params["year"])
+    if target_year is not None and target_year <= 32767:
         items = items.filter(
             Q(publication__publication_year=target_year) | Q(publication__publication_date__year=target_year)
         )
@@ -286,8 +297,9 @@ def publications(request):
         items = items.filter(publication__authors__icontains=params["author"])
     if params["journal"]:
         items = items.filter(Q(publication__journal_name__icontains=params["journal"]) | Q(publication__journal__name__icontains=params["journal"]))
-    if params["group"].isdigit():
-        group = get_object_or_404(accessible_groups(request.user), pk=params["group"])
+    group_pk = _parse_ascii_int(params["group"])
+    if group_pk is not None:
+        group = get_object_or_404(accessible_groups(request.user), pk=group_pk)
         items = items.filter(groups=group)
     items = items.distinct()
     export_format = request.GET.get("format")
