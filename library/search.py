@@ -6,6 +6,7 @@ from django.db.models import F, Q
 
 from .models import Material, MaterialVersion
 from .permissions import accessible_groups, accessible_materials
+from .services.validation import parse_ascii_int
 
 logger = logging.getLogger(__name__)
 
@@ -228,9 +229,9 @@ def search_materials(user, query, limit=5000, *, meili_filters=None, meili_sort=
             )
             response.raise_for_status()
             ids = [
-                int(hit["id"])
+                parsed_id
                 for hit in response.json().get("hits", [])
-                if (hit_id := str(hit.get("id", ""))).isascii() and hit_id.isdigit()
+                if (parsed_id := parse_ascii_int(hit.get("id"))) is not None
             ]
             if not ids:
                 return []
@@ -244,6 +245,7 @@ def search_materials(user, query, limit=5000, *, meili_filters=None, meili_sort=
         except requests.RequestException:
             logger.warning("Search engine unavailable; using database fallback", exc_info=True)
 
+    year_query = parse_ascii_int(query, max_value=32767)
     pub_q = (
         Q(publication__authors__icontains=query)
         | Q(publication__journal__name__icontains=query)
@@ -254,8 +256,8 @@ def search_materials(user, query, limit=5000, *, meili_filters=None, meili_sort=
         | Q(publication__doi__icontains=query)
         | Q(publication__bibtex_raw__icontains=query)
         | (
-            Q(publication__publication_year=int(query))
-            if (query.isascii() and query.isdigit() and int(query) <= 32767)
+            Q(publication__publication_year=year_query)
+            if year_query is not None
             else Q(pk__in=[])
         )
     )
