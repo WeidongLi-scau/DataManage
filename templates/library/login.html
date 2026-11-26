@@ -2,7 +2,49 @@
 {% block title %}登录 · 组内资料库{% endblock %}
 {% block content %}
 <section class="login-layout">
-  <div class="login-intro"><h1>把重要资料<br><em>收在一处，找得更快。</em></h1><p>面向课题组的内部资料空间。按项目归档，按关键词检索，在授权范围内安全查看。</p><div class="login-stat"><span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M4 5.5h16v13H4zM8 9h8M8 12h8M8 15h5"/></svg></span><span><b>资料有序</b><small>项目分组 · 正文检索 · 版本留存</small></span></div></div>
-  <div class="login-card"><div class="card-kicker">欢迎回来</div><h2 id="login-heading">登录资料库</h2><p class="muted">请使用管理员分配的个人账户</p>{% if form.non_field_errors %}<div class="alert error" role="alert">{{ form.non_field_errors }}</div>{% endif %}<form method="post" class="stack-form" aria-labelledby="login-heading">{% csrf_token %}{% for field in form %}{% with prepared=field|prepare_password_field %}<div class="field"><label for="{{ prepared.id_for_label }}">{{ prepared.label }}</label>{% if prepared.widget_type == 'password' %}<div class="password-control">{{ prepared }}<button type="button" class="button ghost password-toggle" aria-pressed="false" data-password-toggle="{{ prepared.id_for_label }}" hidden>显示<span class="visually-hidden">{{ prepared.label }}</span></button></div>{% else %}{{ prepared }}{% endif %}{% for error in prepared.errors %}<small class="field-error">{{ error }}</small>{% endfor %}</div>{% endwith %}{% endfor %}<button class="button primary full" type="submit">进入资料库</button></form><div class="login-note">仅限授权成员访问</div></div>
+  <div class="login-intro">
+    <h1>把重要资料<br><em>收在一处，找得更快。</em></h1>
+    <p>面向课题组的内部资料空间。按项目归档，按关键词检索，在授权范围内安全查看。</p>
+    <div class="login-stat">
+      <span class="stat-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none"><path d="M4 5.5h16v13H4zM8 9h8M8 12h8M8 15h5"/></svg>
+      </span>
+      <span>
+        <b>资料有序</b>
+        <small>项目分组 · 正文检索 · 版本留存</small>
+      </span>
+    </div>
+  </div>
+  <div class="login-card">
+    <div class="card-kicker">欢迎回来</div>
+    <h2 id="login-heading">登录资料库</h2>
+    <p class="muted">请使用管理员分配的个人账户</p>
+    {% if form.non_field_errors %}
+      <div class="alert error" role="alert">{{ form.non_field_errors }}</div>
+    {% endif %}
+    <form method="post" class="stack-form" aria-labelledby="login-heading">
+      {% csrf_token %}
+      {% for field in form %}
+        {% with prepared=field|prepare_password_field %}
+          <div class="field">
+            <label for="{{ prepared.id_for_label }}">{{ prepared.label }}</label>
+            {% if prepared.widget_type == 'password' %}
+              <div class="password-control">
+                {{ prepared }}
+                <button type="button" class="button ghost password-toggle" aria-pressed="false" data-password-toggle="{{ prepared.id_for_label }}" hidden>显示<span class="visually-hidden">{{ prepared.label }}</span></button>
+              </div>
+            {% else %}
+              {{ prepared }}
+            {% endif %}
+            {% for error in prepared.errors %}
+              <small class="field-error">{{ error }}</small>
+            {% endfor %}
+          </div>
+        {% endwith %}
+      {% endfor %}
+      <button class="button primary full" type="submit">进入资料库</button>
+    </form>
+    <div class="login-note">仅限授权成员访问</div>
+  </div>
 </section>
 {% endblock %}
