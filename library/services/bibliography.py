@@ -32,7 +32,7 @@ def parse_bibtex(text):
         raise ValueError("BibTeX 中没有可识别的文献条目")
     fields = {name.casefold(): field.value.strip() for name, field in library.entries[0].fields_dict.items()}
     year_text = fields.get("year", "")
-    year = parse_ascii_int(year_text[:4], min_value=1, max_value=9999) if year_text else None
+    year = parse_ascii_int(year_text, min_value=1, max_value=9999) if year_text else None
     raw_date = fields.get("date", "").strip()
     normalized_date = raw_date.replace("/", "-")
     date_parts = normalized_date.split("-")

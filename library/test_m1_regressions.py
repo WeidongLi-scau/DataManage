@@ -8,6 +8,7 @@ import tempfile
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from django import forms
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -37,7 +38,7 @@ from .models import (
 from .search import index_versions, search_document, search_materials
 from .services.folders import create_folder, get_or_create_folder, resolve_upload_folder
 from .services.uploads import create_version, rollback_blob_cleanup
-from .services.validation import MAX_DB_INT64, parse_ascii_int, parse_safe_date
+from .services.validation import MAX_DB_INT32, MAX_DB_INT64, parse_ascii_int, parse_safe_date
 
 
 class M1SecurityTests(TestCase):
@@ -1309,8 +1310,76 @@ class M1PerformanceSearchOpsTests(TestCase):
             ("@article{k, title={T}, year={-1}, month={\u0663}}", None, None),
             ("@article{k, title={T}, year={\u0663}, month={-1}}", None, None),
             ("@article{k, title={T}, year={0000}, month={13}}", None, None),
+            ("@article{k, title={T}, year={99999}}", None, None),
+            ("@article{k, title={T}, year={10000}}", None, None),
+            ("@article{k, title={T}, year={20245}}", None, None),
         ):
             parsed = parse_bibtex(bib)
             self.assertIsNone(parsed["publication_date"], msg=bib)
             self.assertEqual(parsed["publication_year"], expected_year, msg=bib)
             self.assertEqual(parsed["publication_month"], expected_month, msg=bib)
+
+        valid_bib = parse_bibtex("@article{k, title={T}, year={2024}}")
+        self.assertEqual(valid_bib["publication_year"], 2024)
+        fallback_bib = parse_bibtex("@article{k, title={T}, year={99999}, date={2024-05-12}}")
+        self.assertEqual(fallback_bib["publication_year"], 2024)
+        self.assertEqual(fallback_bib["publication_date"], date(2024, 5, 12))
+
+    def test_autofield_user_pk_enforces_int32_bounds_in_forms_and_home_uploader(self):
+        from .forms import ArchiveGroupForm, BoundedModelChoiceField, BoundedModelMultipleChoiceField
+
+        UserAccountState.objects.filter(user=self.alice).update(must_change_password=False)
+        UserAccountState.objects.filter(user=self.admin).update(must_change_password=False)
+        users = get_user_model()
+        user_max32 = users.objects.create_user(pk=MAX_DB_INT32, username="max32-user", password="Safe-password-!2026")
+        choice_field = BoundedModelChoiceField(queryset=users.objects.all())
+        multi_field = BoundedModelMultipleChoiceField(queryset=users.objects.all())
+
+        for out_of_range_pk in (str(MAX_DB_INT32 + 1), str(MAX_DB_INT64)):
+            with self.assertNumQueries(0):
+                with self.assertRaises(forms.ValidationError):
+                    choice_field.clean(out_of_range_pk)
+            with self.assertNumQueries(0):
+                with self.assertRaises(forms.ValidationError):
+                    multi_field.clean([out_of_range_pk])
+
+            group_form = ArchiveGroupForm(
+                data={"name": "Int32BoundGroup", "members": [out_of_range_pk], "managers": [out_of_range_pk], "is_active": "on"}
+            )
+            self.assertFalse(group_form.is_valid())
+            self.assertIn("members", group_form.errors)
+            self.assertIn("managers", group_form.errors)
+
+            self.client.force_login(self.admin)
+            group_resp = self.client.post(
+                reverse("manage_groups"),
+                {"name": "Int32BoundGroup", "members": [out_of_range_pk], "managers": [out_of_range_pk], "is_active": "on"},
+            )
+            self.assertEqual(group_resp.status_code, 200)
+            self.assertIn("members", group_resp.context["form"].errors)
+            self.assertIn("managers", group_resp.context["form"].errors)
+
+        self.assertEqual(choice_field.clean(str(MAX_DB_INT32)), user_max32)
+        self.assertEqual(choice_field.clean(user_max32), user_max32)
+        self.assertEqual(list(multi_field.clean([str(MAX_DB_INT32)])), [user_max32])
+        self.assertCountEqual(list(multi_field.clean([self.alice, user_max32])), [self.alice, user_max32])
+        with self.assertRaises(forms.ValidationError):
+            multi_field.clean([users(username="unsaved")])
+
+        valid_group_form = ArchiveGroupForm(
+            data={"name": "MaxInt32ValidGroup", "members": [str(MAX_DB_INT32)], "managers": [str(MAX_DB_INT32)], "is_active": "on"}
+        )
+        self.assertTrue(valid_group_form.is_valid(), valid_group_form.errors)
+
+        mat = Material.objects.create(title="Int32 Uploader Filter Material", uploaded_by=self.alice)
+        mat.groups.add(self.group)
+        self.client.force_login(self.alice)
+        for out_of_range_pk in (str(MAX_DB_INT32 + 1), str(MAX_DB_INT64)):
+            with CaptureQueriesContext(connection) as queries:
+                resp = self.client.get(reverse("home"), {"uploader": out_of_range_pk})
+            self.assertEqual(resp.status_code, 200)
+            self.assertIn(mat, list(resp.context["page_obj"]))
+            self.assertFalse(
+                any(out_of_range_pk in q["sql"] for q in queries),
+                msg=f"Out-of-range uploader PK {out_of_range_pk} leaked into SQL query",
+            )
