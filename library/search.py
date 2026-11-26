@@ -2,10 +2,10 @@ import logging
 
 import requests
 from django.conf import settings
-from django.db.models import Q
+from django.db.models import F, Q
 
-from .models import ArchiveGroup, Material
-from .permissions import accessible_materials, accessible_groups
+from .models import Material, MaterialVersion
+from .permissions import accessible_groups, accessible_materials
 
 logger = logging.getLogger(__name__)
 
@@ -33,8 +33,74 @@ def index_version(version):
         logger.exception("Could not update search index for material %s", material.pk)
 
 
+def index_versions(versions_or_ids, chunk_size=50):
+    if not settings.MEILI_ENABLED:
+        return
+    version_ids = list(
+        dict.fromkeys(
+            v.pk if hasattr(v, "pk") else int(v)
+            for v in versions_or_ids
+            if v is not None
+        )
+    )
+    if not version_ids:
+        return
+    versions = list(
+        MaterialVersion.objects.filter(pk__in=version_ids, material__current_version_id=F("pk"))
+        .select_related(
+            "material",
+            "material__category",
+            "material__publication",
+            "material__publication__journal",
+        )
+        .prefetch_related("material__groups", "material__collections")
+    )
+    if not versions:
+        return
+    url = f"{settings.MEILI_URL}/indexes/{settings.MEILI_INDEX}/documents?primaryKey=id"
+    try:
+        ensure_index()
+    except requests.RequestException:
+        logger.exception("Could not initialize search index for batch indexing")
+        return
+    for i in range(0, len(versions), chunk_size):
+        chunk = versions[i:i + chunk_size]
+        documents = [search_document(version) for version in chunk]
+        try:
+            response = requests.put(url, json=documents, headers=_headers(), timeout=30)
+            response.raise_for_status()
+        except requests.RequestException:
+            logger.exception("Could not batch update search index for %s documents", len(documents))
+
+
+def enqueue_index_versions(version_ids):
+    ids = list(dict.fromkeys(int(vid) for vid in version_ids if vid))
+    if not ids or not settings.MEILI_ENABLED:
+        return
+    if settings.DEV_SYNC_FILE_PROCESSING:
+        index_versions(ids)
+        return
+    from django_rq import enqueue
+
+    for i in range(0, len(ids), 200):
+        chunk = ids[i:i + 200]
+        try:
+            enqueue("library.tasks.index_versions_task", chunk, job_timeout=300)
+        except Exception:
+            logger.warning("Could not enqueue batch search indexing; falling back to sync", exc_info=True)
+            index_versions(chunk)
+
+
 def search_document(version):
     material = version.material
+    effective_date = None
+    if material.record_type == Material.RecordType.PUBLICATION:
+        publication = getattr(material, "publication", None)
+        if publication and publication.publication_date:
+            effective_date = publication.publication_date.isoformat()
+    elif material.document_date:
+        effective_date = material.document_date.isoformat()
+
     document = {
         "id": material.pk,
         "title": material.title,
@@ -42,12 +108,14 @@ def search_document(version):
         "tags": material.tags,
         "category_id": material.category_id,
         "category": material.category.name if material.category_id else "",
+        "folder_id": material.folder_id,
+        "uploaded_by_id": material.uploaded_by_id,
         "original_name": version.original_name,
         "extracted_text": version.extracted_text[:1_000_000],
-        "group_ids": list(material.groups.values_list("id", flat=True)),
-        "collection_ids": list(material.collections.values_list("id", flat=True)),
+        "group_ids": [group.pk for group in material.groups.all()],
+        "collection_ids": [collection.pk for collection in material.collections.all()],
         "record_type": material.record_type,
-        "document_date": material.document_date.isoformat() if material.document_date else "",
+        "document_date": effective_date,
         "is_deleted": material.deleted_at is not None,
         "uploaded_at": int(material.created_at.timestamp()),
         "extension": version.extension,
@@ -75,7 +143,7 @@ def update_index_settings():
             url,
             json={
                 "searchableAttributes": ["title", "original_name", "description", "tags", "category", "extracted_text", "authors", "journal_name", "volume", "issue", "pages", "doi", "bibtex_raw", "publication_year"],
-                "filterableAttributes": ["group_ids", "collection_ids", "is_deleted", "extension", "category_id", "record_type", "document_date", "publication_year"],
+                "filterableAttributes": ["group_ids", "collection_ids", "is_deleted", "extension", "category_id", "record_type", "document_date", "publication_year", "folder_id", "uploaded_by_id", "uploaded_at"],
                 "sortableAttributes": ["uploaded_at", "document_date", "publication_year", "title"],
                 "localizedAttributes": [{"locales": ["cmn"], "attributePatterns": ["title", "description", "tags", "category", "extracted_text", "authors", "journal_name"]}],
                 "pagination": {"maxTotalHits": 5000},
@@ -127,42 +195,53 @@ def _wait_for_task(task_uid, timeout=60):
     raise requests.Timeout("Timed out waiting for Meilisearch task")
 
 
-def search_materials(user, query, limit=2500):
-    allowed_ids = list(accessible_groups(user).values_list("id", flat=True))
-    if user.is_staff or user.is_superuser:
-        allowed_ids = list(ArchiveGroup.objects.values_list("id", flat=True))
-    queryset = accessible_materials(user).filter(groups__in=allowed_ids).distinct()
+def search_materials(user, query, limit=5000, *, meili_filters=None, meili_sort=None):
+    is_admin = user.is_staff or user.is_superuser
+    allowed_ids = None if is_admin else list(accessible_groups(user).values_list("id", flat=True))
+    queryset = accessible_materials(user, allowed_group_ids=allowed_ids)
     if not query:
         return queryset
 
-    if allowed_ids and settings.MEILI_ENABLED:
+    if not is_admin and not allowed_ids:
+        return queryset.none()
+
+    if settings.MEILI_ENABLED:
         url = f"{settings.MEILI_URL}/indexes/{settings.MEILI_INDEX}/search"
+        clauses = ["is_deleted = false"]
+        if not is_admin:
+            clauses.append(f"group_ids IN [{','.join(str(value) for value in allowed_ids)}]")
+        if meili_filters:
+            clauses.extend(meili_filters)
+        payload = {
+            "q": query,
+            "limit": limit,
+            "filter": " AND ".join(clauses),
+        }
+        if meili_sort:
+            payload["sort"] = meili_sort
         try:
             response = requests.post(
                 url,
-                json={
-                    "q": query,
-                    "limit": limit,
-                    "filter": f"group_ids IN [{','.join(str(value) for value in allowed_ids)}] AND is_deleted = false",
-                },
+                json=payload,
                 headers=_headers(),
                 timeout=3,
             )
             response.raise_for_status()
             ids = [int(hit["id"]) for hit in response.json().get("hits", []) if str(hit.get("id", "")).isdigit()]
-            permitted = {item.pk: item for item in queryset.filter(pk__in=ids)}
+            if not ids:
+                return []
+            permitted = {
+                item.pk: item
+                for item in queryset.filter(pk__in=ids)
+                .select_related("folder", "folder__group", "category", "publication", "publication__journal")
+                .prefetch_related("collections")
+            }
             return [permitted[item_id] for item_id in ids if item_id in permitted]
         except requests.RequestException:
             logger.warning("Search engine unavailable; using database fallback", exc_info=True)
 
-    return queryset.filter(
-        Q(title__icontains=query)
-        | Q(description__icontains=query)
-        | Q(tags__icontains=query)
-        | Q(category__name__icontains=query)
-        | Q(current_version__original_name__icontains=query)
-        | Q(current_version__extracted_text__icontains=query)
-        | Q(publication__authors__icontains=query)
+    pub_q = (
+        Q(publication__authors__icontains=query)
         | Q(publication__journal__name__icontains=query)
         | Q(publication__journal_name__icontains=query)
         | Q(publication__volume__icontains=query)
@@ -171,5 +250,13 @@ def search_materials(user, query, limit=2500):
         | Q(publication__doi__icontains=query)
         | Q(publication__bibtex_raw__icontains=query)
         | (Q(publication__publication_year=int(query)) if query.isdigit() else Q(pk__in=[]))
+    )
+    return queryset.filter(
+        Q(title__icontains=query)
+        | Q(description__icontains=query)
+        | Q(tags__icontains=query)
+        | Q(category__name__icontains=query)
+        | Q(current_version__original_name__icontains=query)
+        | Q(current_version__extracted_text__icontains=query)
+        | (Q(record_type=Material.RecordType.PUBLICATION) & pub_q)
     ).distinct()
-

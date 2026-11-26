@@ -25,8 +25,13 @@ class Command(BaseCommand):
             if delete_task:
                 _wait_for_task(delete_task)
             versions = (
-                Material.objects.select_related("current_version")
-                .prefetch_related("groups")
+                Material.objects.select_related(
+                    "current_version",
+                    "category",
+                    "publication",
+                    "publication__journal",
+                )
+                .prefetch_related("groups", "collections")
                 .exclude(current_version__isnull=True)
                 .order_by("id")
             )

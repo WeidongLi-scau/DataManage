@@ -10,8 +10,8 @@ from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import PasswordChangeForm
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Count
-from django.http import FileResponse, Http404, HttpResponse
+from django.db.models import Count, Q
+from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
@@ -19,8 +19,9 @@ from django.views.decorators.http import require_POST
 
 from .forms import PersonalProfileForm
 from .management_views import staff_view
-from .models import ArchiveGroup, AuditLog, Material, MaterialCategory, MaterialCollection, MaterialVersion, UploadBatch, UserAccountState
+from .models import ArchiveGroup, AuditLog, Folder, Material, MaterialCategory, MaterialVersion, UploadBatch, UserAccountState
 from .permissions import accessible_collections, accessible_groups, accessible_materials, can_manage_material
+from .search import enqueue_index_versions
 from .services.exports import export_response
 
 
@@ -44,6 +45,7 @@ def personal_settings(request):
                 user = password_form.save()
                 UserAccountState.objects.update_or_create(user=user, defaults={"must_change_password": False})
             update_session_auth_hash(request, user)
+            request.session.pop("must_change_password", None)
             audit(user, "account.password.changed", user)
             messages.success(request, "密码已修改，当前登录保持有效。")
             return redirect("personal_settings")
@@ -99,21 +101,31 @@ def restore_version(request, material_id, version_id):
     source = get_object_or_404(material.versions, pk=version_id)
     if request.method == "POST":
         with transaction.atomic():
-            material = Material.objects.select_for_update().get(pk=material.pk)
-            number = material.versions.order_by("-version_number").values_list("version_number", flat=True).first() + 1
+            if material.folder_id:
+                Folder.objects.select_for_update().filter(pk=material.folder_id, deleted_at__isnull=True).first()
+            locked = Material.objects.select_for_update().select_related("folder").filter(pk=material.pk, deleted_at__isnull=True).first()
+            if (
+                not locked
+                or (locked.folder_id and locked.folder.deleted_at is not None)
+                or not accessible_materials(request.user).filter(pk=locked.pk).exists()
+                or not can_manage_material(request.user, locked)
+            ):
+                raise Http404
+            source = get_object_or_404(locked.versions.select_for_update(), pk=version_id)
+            number = (locked.versions.order_by("-version_number").values_list("version_number", flat=True).first() or 0) + 1
             version = MaterialVersion.objects.create(
-                material=material, version_number=number, original_file=source.original_file.name,
+                material=locked, version_number=number, original_file=source.original_file.name,
                 stored_file=source.stored_file, preview_file=source.preview_file.name,
                 original_name=source.original_name, extension=source.extension,
                 content_type=source.content_type, file_size=source.file_size, sha256=source.sha256,
                 extracted_text=source.extracted_text, status=source.status, error_message=source.error_message,
                 created_by=request.user,
             )
-            material.current_version = version
-            material.save(update_fields=["current_version", "updated_at"])
-            audit(request.user, "material.version.restore", material, source_version=source.version_number, new_version=number)
+            locked.current_version = version
+            locked.save(update_fields=["current_version", "updated_at"])
+            audit(request.user, "material.version.restore", locked, source_version=source.version_number, new_version=number)
             from .views import _enqueue_processing
-            transaction.on_commit(lambda: _enqueue_processing(version.pk))
+            transaction.on_commit(lambda version_id=version.pk: _enqueue_processing(version_id))
         messages.success(request, f"已将 v{source.version_number} 恢复为新版本 v{number}，全部历史仍保留。")
         return redirect("material_detail", material_id=material.pk)
     return render(request, "library/restore_version.html", {"material": material, "source": source})
@@ -163,7 +175,7 @@ def bulk_materials(request):
             else:
                 audit(request.user, "material.bulk.download", materials[0], material_ids=[item.pk for item in materials])
                 response = FileResponse(output, as_attachment=True, filename="team-materials.zip", content_type="application/zip")
-                response["Cache-Control"] = "no-store"
+                response["Cache-Control"] = "private, no-store"
                 return response
     elif action:
         if not editable:
@@ -199,10 +211,26 @@ def bulk_materials(request):
                 context.update(confirm=True, action_label=actions[action], target=target)
                 if request.POST.get("confirmed") == "yes":
                     with transaction.atomic():
-                        locked = list(Material.objects.select_for_update().filter(pk__in=[item.pk for item in materials]).order_by("pk"))
-                        visible_ids = set(accessible_materials(request.user).filter(pk__in=[item.pk for item in locked]).values_list("pk", flat=True))
-                        if len(visible_ids) != len(materials) or any(not can_manage_material(request.user, item) for item in locked):
+                        material_pks = sorted(item.pk for item in materials)
+                        group_ids_to_lock = sorted(
+                            ({target.pk} if action.endswith("group") and target else set())
+                            | set(ArchiveGroup.objects.filter(materials__in=material_pks).values_list("pk", flat=True))
+                        )
+                        if group_ids_to_lock:
+                            list(ArchiveGroup.objects.select_for_update().filter(pk__in=group_ids_to_lock).order_by("pk"))
+                        folder_ids_to_lock = sorted({item.folder_id for item in materials if item.folder_id})
+                        if folder_ids_to_lock:
+                            list(Folder.objects.select_for_update().filter(pk__in=folder_ids_to_lock).order_by("pk"))
+                        locked = list(
+                            Material.objects.select_for_update()
+                            .select_related("folder")
+                            .filter(pk__in=material_pks, deleted_at__isnull=True)
+                            .order_by("pk")
+                        )
+                        visible_ids = set(accessible_materials(request.user).filter(pk__in=material_pks).values_list("pk", flat=True))
+                        if len(locked) != len(materials) or len(visible_ids) != len(materials) or any(not can_manage_material(request.user, item) for item in locked):
                             raise Http404
+                        version_ids = []
                         for item in locked:
                             if action == "add_collection" and not item.groups.filter(pk__in=target.groups.values("pk")).exists():
                                 raise Http404
@@ -231,8 +259,9 @@ def bulk_materials(request):
                             item.save(update_fields=changed_fields)
                             audit(request.user, f"material.bulk.{action}", item, target_id=target.pk if target else None)
                             if item.current_version_id:
-                                from .search import index_version
-                                transaction.on_commit(lambda version=item.current_version: index_version(version))
+                                version_ids.append(item.current_version_id)
+                        if version_ids:
+                            transaction.on_commit(lambda ids=version_ids: enqueue_index_versions(ids))
                     messages.success(request, f"已完成：{actions[action]}，共 {len(materials)} 份资料。")
                     return redirect("home")
     return render(request, "library/bulk_materials.html", context)
@@ -240,14 +269,22 @@ def bulk_materials(request):
 
 @login_required
 def publications(request):
-    items = accessible_materials(request.user).filter(record_type=Material.RecordType.PUBLICATION).select_related("publication", "publication__journal", "category").prefetch_related("collections").order_by("-publication__publication_year", "-created_at")
+    items = (
+        accessible_materials(request.user)
+        .filter(record_type=Material.RecordType.PUBLICATION)
+        .select_related("publication", "publication__journal", "category")
+        .prefetch_related("groups")
+        .order_by("-publication__publication_year", "-created_at")
+    )
     params = {key: request.GET.get(key, "").strip() for key in ("year", "author", "journal", "group")}
     if params["year"].isdigit():
-        items = items.filter(publication__publication_year=int(params["year"]))
+        target_year = int(params["year"])
+        items = items.filter(
+            Q(publication__publication_year=target_year) | Q(publication__publication_date__year=target_year)
+        )
     if params["author"]:
         items = items.filter(publication__authors__icontains=params["author"])
     if params["journal"]:
-        from django.db.models import Q
         items = items.filter(Q(publication__journal_name__icontains=params["journal"]) | Q(publication__journal__name__icontains=params["journal"]))
     if params["group"].isdigit():
         group = get_object_or_404(accessible_groups(request.user), pk=params["group"])
@@ -255,6 +292,7 @@ def publications(request):
     items = items.distinct()
     export_format = request.GET.get("format")
     if export_format in {"csv", "xlsx", "bib"}:
-        audit(request.user, "publication.export", request.user, format=export_format, count=items.count())
-        return export_response(items, export_format)
+        export_items = list(items)
+        audit(request.user, "publication.export", request.user, format=export_format, count=len(export_items))
+        return export_response(export_items, export_format)
     return render(request, "library/publications.html", {"page_obj": Paginator(items, 20).get_page(request.GET.get("page")), "filters": params, "filter_query": urlencode(params), "groups": accessible_groups(request.user)})

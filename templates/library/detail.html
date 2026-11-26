@@ -10,6 +10,6 @@
 <span class="version-number">v{{ version.version_number }}</span><span>{{ version.original_name }}</span><span>{{ version.created_by.get_full_name|default:version.created_by.username }}</span><span>{{ version.created_at|date:'Y-m-d H:i' }}</span><span class="processing-pill {{ version.status }}">{{ version.get_status_display }}</span>
 <div class="version-actions"><a class="table-action" href="{% url 'version_download' material.pk version.pk %}">下载 v{{ version.version_number }}</a><a class="table-action" href="{% url 'version_preview' material.pk version.pk %}">预览<span class="visually-hidden"> v{{ version.version_number }}</span></a>
 {% if can_manage and version.pk != material.current_version_id %}<a class="table-action" href="{% url 'restore_version' material.pk version.pk %}">恢复为新版本<span class="visually-hidden">（来源 v{{ version.version_number }}）</span></a>{% endif %}
-{% if version.status == 'failed' and can_manage %}<form method="post" action="{% url 'retry_processing' material.id version.id %}">{% csrf_token %}<button class="link-button" type="submit">重试<span class="visually-hidden"> v{{ version.version_number }}</span></button></form>{% endif %}</div>
+{% if version.can_retry %}<form method="post" action="{% url 'retry_processing' material.id version.id %}">{% csrf_token %}<button class="link-button" type="submit">重试<span class="visually-hidden"> v{{ version.version_number }}</span></button></form>{% endif %}</div>
 </div>{% empty %}<p class="muted">暂无版本记录。</p>{% endfor %}</div></section>
 {% endblock %}

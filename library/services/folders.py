@@ -1,7 +1,7 @@
 import unicodedata
 
 from django.core.exceptions import ValidationError
-from django.db import transaction
+from django.db import IntegrityError, transaction
 
 from library.models import ArchiveGroup, Folder
 from library.permissions import accessible_groups
@@ -71,14 +71,65 @@ def folder_path(folder):
 
 def create_folder(group, parent, name, user, description=""):
     name = clean_name(name)
-    if parent and (parent.group_id != group.pk or parent.deleted_at):
+    normalized = name.casefold()
+    if parent is not None and parent.group_id != group.pk:
         raise ValidationError("上级目录不属于当前项目或已删除。")
-    # Serializes sibling creation on PostgreSQL; unique constraints guard collisions.
     with transaction.atomic():
         ArchiveGroup.objects.select_for_update().get(pk=group.pk)
-        if Folder.objects.filter(group=group, parent=parent, normalized_name=name.casefold(), deleted_at__isnull=True).exists():
+        locked_parent = None
+        if parent is not None:
+            locked_parent = Folder.objects.select_for_update().filter(pk=parent.pk, group=group, deleted_at__isnull=True).first()
+            if locked_parent is None:
+                raise ValidationError("上级目录不属于当前项目或已删除。")
+        if Folder.objects.filter(group=group, parent=locked_parent, normalized_name=normalized, deleted_at__isnull=True).exists():
             raise ValidationError("同级目录已有相同名称，请更换名称。")
-        return Folder.objects.create(group=group, parent=parent, name=name, description=description, created_by=user)
+        try:
+            with transaction.atomic():
+                return Folder.objects.create(group=group, parent=locked_parent, name=name, description=description, created_by=user)
+        except IntegrityError as exc:
+            raise ValidationError("同级目录已有相同名称，请更换名称。") from exc
+
+
+def get_or_create_folder(group, parent, name, user, description=""):
+    name = clean_name(name)
+    normalized = name.casefold()
+    if parent is not None and parent.group_id != group.pk:
+        raise ValidationError("上级目录不属于当前项目或已删除。")
+    with transaction.atomic():
+        ArchiveGroup.objects.select_for_update().get(pk=group.pk)
+        locked_parent = None
+        if parent is not None:
+            locked_parent = Folder.objects.select_for_update().filter(pk=parent.pk, group=group, deleted_at__isnull=True).first()
+            if locked_parent is None:
+                raise ValidationError("上级目录不属于当前项目或已删除。")
+        existing = Folder.objects.select_for_update().filter(
+            group=group,
+            parent=locked_parent,
+            normalized_name=normalized,
+            deleted_at__isnull=True,
+        ).first()
+        if existing is not None:
+            return existing, False
+        try:
+            with transaction.atomic():
+                folder = Folder.objects.create(
+                    group=group,
+                    parent=locked_parent,
+                    name=name,
+                    description=description,
+                    created_by=user,
+                )
+            return folder, True
+        except IntegrityError:
+            existing = Folder.objects.filter(
+                group=group,
+                parent=locked_parent,
+                normalized_name=normalized,
+                deleted_at__isnull=True,
+            ).first()
+            if existing is not None:
+                return existing, False
+            raise
 
 
 def upload_parts(raw_path):
@@ -97,8 +148,11 @@ def upload_parts(raw_path):
 
 
 def resolve_upload_folder(base, parts, user):
-    parent = base
-    for name in parts[:-1]:
-        existing = Folder.objects.filter(group=base.group, parent=parent, normalized_name=clean_name(name).casefold(), deleted_at__isnull=True).first()
-        parent = existing or create_folder(base.group, parent, name, user)
-    return parent
+    with transaction.atomic():
+        ArchiveGroup.objects.select_for_update().get(pk=base.group_id)
+        parent = Folder.objects.select_for_update().filter(pk=base.pk, group_id=base.group_id, deleted_at__isnull=True).first()
+        if parent is None:
+            raise ValidationError("目标文件夹已删除或不可用。")
+        for name in parts[:-1]:
+            parent, _ = get_or_create_folder(base.group, parent, name, user)
+        return parent

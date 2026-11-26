@@ -1,0 +1,51 @@
+from collections.abc import Mapping
+import re
+
+from django import template
+
+register = template.Library()
+
+_CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]")
+
+
+def can_preview_version(version):
+    if not version or not version.original_file:
+        return False
+    extension = (version.extension or "").lower()
+    if extension in {".pdf", ".png"}:
+        return True
+    if extension == ".docx":
+        return bool(version.preview_file)
+    return False
+
+
+@register.filter(name="can_preview")
+def can_preview(version):
+    return can_preview_version(version)
+
+
+@register.filter(name="display_name")
+def display_name(value):
+    if value is None:
+        return ""
+    if isinstance(value, Mapping):
+        first_name = (value.get("first_name") or value.get("uploaded_by__first_name") or "").strip()
+        last_name = (value.get("last_name") or value.get("uploaded_by__last_name") or "").strip()
+        username = (value.get("username") or value.get("uploaded_by__username") or "").strip()
+    else:
+        first_name = (getattr(value, "first_name", "") or "").strip()
+        last_name = (getattr(value, "last_name", "") or "").strip()
+        username = (getattr(value, "username", "") or "").strip()
+    full_raw = f"{last_name}{first_name}"
+    if full_raw:
+        if _CJK_RE.search(full_raw):
+            return full_raw
+        return " ".join(part for part in (first_name, last_name) if part)
+    return username
+
+
+@register.filter(name="split_tags")
+def split_tags(value):
+    if not value:
+        return []
+    return [part.strip() for part in re.split(r"[,，]+", str(value)) if part.strip()]

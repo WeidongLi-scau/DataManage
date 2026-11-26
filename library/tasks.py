@@ -1,5 +1,6 @@
 import hashlib
 import logging
+import os
 import shutil
 import subprocess
 import tempfile
@@ -29,12 +30,19 @@ def _is_docx(path):
         return False
 
 
+def index_versions_task(version_ids):
+    from .search import index_versions
+
+    index_versions(version_ids)
+
+
 def process_version(version_id):
-    version = MaterialVersion.objects.select_related("material").get(pk=version_id)
-    version.status = MaterialVersion.Status.PROCESSING
-    version.error_message = ""
-    version.content_type = "application/octet-stream"
-    version.save(update_fields=["status", "error_message"])
+    with transaction.atomic():
+        version = MaterialVersion.objects.select_for_update().select_related("material").get(pk=version_id)
+        version.status = MaterialVersion.Status.PROCESSING
+        version.error_message = ""
+        version.content_type = "application/octet-stream"
+        version.save(update_fields=["status", "error_message", "content_type"])
     try:
         path = Path(version.original_file.path)
         digest = hashlib.sha256()
@@ -93,14 +101,27 @@ def _create_docx_preview(version, source_path):
         shutil.copyfile(source_path, safe_input)
         profile = temp / "profile"
         subprocess.run(
-            ["libreoffice", f"-env:UserInstallation={profile.as_uri()}", "--headless", "--convert-to", "pdf", "--outdir", str(temp), str(safe_input)],
+            [
+                "libreoffice",
+                f"-env:UserInstallation={profile.as_uri()}",
+                "--headless",
+                "--nologo",
+                "--nodefault",
+                "--norestore",
+                "--nolockcheck",
+                "--convert-to",
+                "pdf",
+                "--outdir",
+                str(temp),
+                str(safe_input),
+            ],
             check=True,
             capture_output=True,
             timeout=120,
+            env={**os.environ, "HOME": str(temp)},
         )
         output = temp / "source.pdf"
         if not output.exists():
             raise RuntimeError("LibreOffice did not create a preview file")
         with output.open("rb") as pdf:
             version.preview_file.save(f"{version.pk}.pdf", File(pdf), save=False)
-

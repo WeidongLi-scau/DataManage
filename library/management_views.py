@@ -4,6 +4,7 @@ import secrets
 from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.db.models import Count, Q
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_http_methods
@@ -37,6 +38,7 @@ def collection_manager_view(view):
 
 
 @staff_view
+@never_cache
 def management_home(request):
     context = {
         "user_count": get_user_model().objects.filter(is_active=True).count(),
@@ -54,10 +56,16 @@ def management_home(request):
 def manage_users(request, user_id=None):
     user_model = get_user_model()
     user = get_object_or_404(user_model, pk=user_id) if user_id else None
-    groups = ArchiveGroup.objects.all()
+    if user and user.is_superuser and not request.user.is_superuser:
+        raise Http404
+    groups = ArchiveGroup.objects.filter(is_active=True, is_public=False).order_by("name")
     credentials = None
     if request.method == "POST":
-        form = ManagedUserEditForm(request.POST, instance=user, group_queryset=groups) if user else ManagedUserCreateForm(request.POST, group_queryset=groups)
+        form = (
+            ManagedUserEditForm(request.POST, instance=user, group_queryset=groups, actor=request.user)
+            if user
+            else ManagedUserCreateForm(request.POST, group_queryset=groups)
+        )
         if form.is_valid():
             with transaction.atomic():
                 if user_id:
@@ -77,11 +85,19 @@ def manage_users(request, user_id=None):
             user = None
             form = ManagedUserCreateForm(group_queryset=groups)
     else:
-        form = ManagedUserEditForm(instance=user, group_queryset=groups) if user else ManagedUserCreateForm(group_queryset=groups)
-    return render(request, "library/manage_users.html", {"form": form, "users": user_model.objects.order_by("username"), "editing": user, "credentials": credentials})
+        form = (
+            ManagedUserEditForm(instance=user, group_queryset=groups, actor=request.user)
+            if user
+            else ManagedUserCreateForm(group_queryset=groups)
+        )
+    users_qs = user_model.objects.prefetch_related("archive_groups").order_by("username")
+    if not request.user.is_superuser:
+        users_qs = users_qs.filter(is_superuser=False)
+    return render(request, "library/manage_users.html", {"form": form, "users": users_qs, "editing": user, "credentials": credentials})
 
 
 @staff_view
+@never_cache
 @require_http_methods(["GET", "POST"])
 def manage_groups(request, group_id=None):
     group = get_object_or_404(ArchiveGroup, pk=group_id) if group_id else None
@@ -94,45 +110,67 @@ def manage_groups(request, group_id=None):
         AuditLog.objects.create(actor=request.user, action="group.update" if group else "group.create", object_type="ArchiveGroup", object_id=str(item.pk))
         messages.success(request, "项目/课题分组已保存。")
         return redirect("manage_groups")
-    return render(request, "library/manage_groups.html", {"form": form, "groups": ArchiveGroup.objects.order_by("name"), "editing": group})
+    groups_qs = ArchiveGroup.objects.annotate(member_count=Count("members", distinct=True)).prefetch_related("managers").order_by("name")
+    return render(request, "library/manage_groups.html", {"form": form, "groups": groups_qs, "editing": group})
 
 
 @collection_manager_view
+@never_cache
 @require_http_methods(["GET", "POST"])
 def manage_collections(request, collection_id=None):
+    is_admin = request.user.is_superuser or request.user.is_staff
     groups = manageable_groups(request.user)
     collection = None
     if collection_id:
         collection = get_object_or_404(MaterialCollection, pk=collection_id)
         if not can_manage_collection(request.user, collection):
             raise Http404
+    if collection:
+        if is_admin:
+            form_groups = ArchiveGroup.objects.filter(Q(is_active=True) | Q(collections=collection)).distinct().order_by("name")
+        else:
+            form_groups = ArchiveGroup.objects.filter(
+                Q(is_active=True, managers=request.user) | Q(pk__in=collection.groups.filter(managers=request.user).values("pk"))
+            ).distinct().order_by("name")
+    else:
+        form_groups = groups
     form = MaterialCollectionForm(
-        request.POST or None,
-        group_queryset=groups if not collection else groups | collection.groups.filter(managers=request.user),
-        initial={"groups": collection.groups.all()} if collection else None,
+        request.POST if request.method == "POST" else None,
+        group_queryset=form_groups,
+        initial={"groups": collection.groups.filter(pk__in=form_groups.values("pk"))} if collection else None,
     )
     if request.method == "POST" and form.is_valid():
-        if not form.cleaned_data["groups"]:
+        selected_groups = list(form.cleaned_data["groups"])
+        unmanaged_groups = [] if (is_admin or not collection) else list(collection.groups.exclude(pk__in=form_groups.values("pk")))
+        final_groups = selected_groups + unmanaged_groups
+        if not final_groups:
             form.add_error("groups", "集合至少需要关联一个项目/课题组。")
         else:
-            item = collection or MaterialCollection(created_by=request.user)
-            item.name = form.cleaned_data["name"]
-            item.description = form.cleaned_data["description"]
-            item.save()
-            selected_groups = form.cleaned_data["groups"]
-            if collection:
-                unmanaged_groups = collection.groups.exclude(managers=request.user)
-                item.groups.set(list(selected_groups) + list(unmanaged_groups))
-            else:
-                item.groups.set(selected_groups)
-            AuditLog.objects.create(actor=request.user, action="collection.update" if collection else "collection.create", object_type="MaterialCollection", object_id=str(item.pk))
+            with transaction.atomic():
+                if collection:
+                    item = MaterialCollection.objects.select_for_update().get(pk=collection.pk)
+                    if not is_admin:
+                        unmanaged_groups = list(item.groups.exclude(pk__in=form_groups.values("pk")))
+                        final_groups = selected_groups + unmanaged_groups
+                else:
+                    item = MaterialCollection(created_by=request.user)
+                item.name = form.cleaned_data["name"]
+                item.description = form.cleaned_data["description"]
+                item.save()
+                item.groups.set(final_groups)
+                AuditLog.objects.create(actor=request.user, action="collection.update" if collection else "collection.create", object_type="MaterialCollection", object_id=str(item.pk))
             messages.success(request, "资料集合已保存。")
             return redirect("manage_collections")
-    collections = MaterialCollection.objects.filter(groups__in=groups).distinct().prefetch_related("groups")
+    collections = (
+        MaterialCollection.objects.all().prefetch_related("groups")
+        if is_admin
+        else MaterialCollection.objects.filter(groups__in=groups).distinct().prefetch_related("groups")
+    )
     return render(request, "library/manage_collections.html", {"form": form, "collections": collections, "editing": collection})
 
 
 @staff_view
+@never_cache
 @require_http_methods(["GET", "POST"])
 def manage_categories(request, category_id=None):
     category = get_object_or_404(MaterialCategory, pk=category_id) if category_id else None
@@ -146,6 +184,7 @@ def manage_categories(request, category_id=None):
 
 
 @staff_view
+@never_cache
 @require_http_methods(["GET", "POST"])
 def manage_journals(request, journal_id=None):
     journal = get_object_or_404(Journal, pk=journal_id) if journal_id else None

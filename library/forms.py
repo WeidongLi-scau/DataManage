@@ -1,6 +1,7 @@
 from django import forms
 from django.contrib.auth import authenticate, get_user_model
 from django.contrib.auth.forms import UsernameField
+from django.db.models import Q
 
 from .models import ArchiveGroup, Journal, MaterialCategory, MaterialCollection
 
@@ -11,11 +12,13 @@ class LoginForm(forms.Form):
 
 
 class MaterialFieldsMixin:
-    def configure_material_fields(self, *, group_queryset, collection_queryset, include_groups=True):
-        self.fields["category"].queryset = MaterialCategory.objects.filter(is_active=True)
+    def configure_material_fields(self, *, group_queryset, collection_queryset, include_groups=True, category_id=None, journal_id=None):
+        category_q = Q(is_active=True) | Q(pk=category_id) if category_id else Q(is_active=True)
+        journal_q = Q(is_active=True) | Q(pk=journal_id) if journal_id else Q(is_active=True)
+        self.fields["category"].queryset = MaterialCategory.objects.filter(category_q)
         self.fields["groups"].queryset = group_queryset
         self.fields["collections"].queryset = collection_queryset
-        self.fields["journal"].queryset = Journal.objects.filter(is_active=True)
+        self.fields["journal"].queryset = Journal.objects.filter(journal_q)
         if not include_groups:
             self.fields.pop("groups")
 
@@ -92,23 +95,25 @@ class MaterialMetadataForm(MaterialFieldsMixin, forms.Form):
     doi = forms.CharField(label="DOI", max_length=255, required=False)
     url = forms.URLField(label="成果链接", max_length=500, required=False)
 
-    def __init__(self, *args, group_queryset=None, collection_queryset=None, include_groups=True, **kwargs):
+    def __init__(self, *args, group_queryset=None, collection_queryset=None, include_groups=True, category_id=None, journal_id=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.configure_material_fields(
-            group_queryset=group_queryset or ArchiveGroup.objects.none(),
-            collection_queryset=collection_queryset or MaterialCollection.objects.none(),
+            group_queryset=group_queryset if group_queryset is not None else ArchiveGroup.objects.none(),
+            collection_queryset=collection_queryset if collection_queryset is not None else MaterialCollection.objects.none(),
             include_groups=include_groups,
+            category_id=category_id,
+            journal_id=journal_id,
         )
 
 
 class MaterialCollectionForm(forms.Form):
     name = forms.CharField(label="集合名称", max_length=160)
     description = forms.CharField(label="集合说明", max_length=500, required=False, widget=forms.Textarea(attrs={"rows": 3}))
-    groups = forms.ModelMultipleChoiceField(label="所属项目/课题组", queryset=ArchiveGroup.objects.none(), widget=forms.CheckboxSelectMultiple)
+    groups = forms.ModelMultipleChoiceField(label="所属项目/课题组", queryset=ArchiveGroup.objects.none(), required=False, widget=forms.CheckboxSelectMultiple)
 
     def __init__(self, *args, group_queryset=None, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["groups"].queryset = group_queryset or ArchiveGroup.objects.none()
+        self.fields["groups"].queryset = group_queryset if group_queryset is not None else ArchiveGroup.objects.none()
 
 
 class MaterialCategoryForm(forms.ModelForm):
@@ -152,7 +157,7 @@ class ManagedUserCreateForm(forms.ModelForm):
 
     def __init__(self, *args, group_queryset=None, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["archive_groups"].queryset = group_queryset or ArchiveGroup.objects.none()
+        self.fields["archive_groups"].queryset = group_queryset if group_queryset is not None else ArchiveGroup.objects.none()
 
 
 class ManagedUserEditForm(forms.ModelForm):
@@ -163,16 +168,38 @@ class ManagedUserEditForm(forms.ModelForm):
         fields = ("username", "first_name", "last_name", "email", "is_active", "is_staff")
         labels = {"username": "用户名", "first_name": "名", "last_name": "姓", "email": "邮箱", "is_active": "账户启用", "is_staff": "管理员权限"}
 
-    def __init__(self, *args, group_queryset=None, **kwargs):
+    def __init__(self, *args, group_queryset=None, actor=None, **kwargs):
         super().__init__(*args, **kwargs)
-        groups = group_queryset or ArchiveGroup.objects.none()
+        self.actor = actor
+        groups = group_queryset if group_queryset is not None else ArchiveGroup.objects.none()
         self.fields["archive_groups"].queryset = groups
-        self.fields["archive_groups"].initial = self.instance.archive_groups.all()
+        self.fields["archive_groups"].initial = self.instance.archive_groups.filter(pk__in=groups.values("pk"))
+        self._preserved_groups = (
+            list(self.instance.archive_groups.exclude(pk__in=groups.values("pk")))
+            if self.instance.pk
+            else []
+        )
+        if self.actor and not self.actor.is_superuser:
+            self.fields["is_staff"].disabled = True
+
+    def clean_is_staff(self):
+        value = self.cleaned_data.get("is_staff")
+        if self.actor and not self.actor.is_superuser and not self.instance.is_staff and value:
+            raise forms.ValidationError("只有超级管理员可以授予管理员权限。")
+        if self.actor and self.instance.pk == self.actor.pk and self.instance.is_staff and not value:
+            raise forms.ValidationError("不能取消当前登录账户的管理员权限。")
+        return value
+
+    def clean_is_active(self):
+        value = self.cleaned_data.get("is_active")
+        if self.actor and self.instance.pk == self.actor.pk and not value:
+            raise forms.ValidationError("不能停用当前登录账户。")
+        return value
 
     def save(self, commit=True):
         user = super().save(commit=commit)
         if commit:
-            user.archive_groups.set(self.cleaned_data["archive_groups"])
+            user.archive_groups.set(list(self.cleaned_data["archive_groups"]) + self._preserved_groups)
         return user
 
 
