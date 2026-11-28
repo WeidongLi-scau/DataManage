@@ -15,8 +15,6 @@ from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
-import library.views as views_pkg
-
 from ..forms import UploadMetadataForm
 from ..models import (
     ArchiveGroup,
@@ -43,7 +41,7 @@ from ..services.folders import (
 from ..services.uploads import clean_upload_filename, rollback_blob_cleanup
 from ..services.validation import parse_ascii_int as _parse_ascii_int
 from ..services.validation import parse_safe_date
-from ._helpers import _audit, _group_queryset
+from ._helpers import _audit, _call_audit, _call_enqueue_processing, _call_group_queryset, _compat, _group_queryset
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +79,9 @@ def _save_publication(material, values):
     return publication
 
 
+_ORIG_SAVE_PUBLICATION = _save_publication
+
+
 @login_required
 def upload(request):
     folder_id = request.POST.get("folder") if request.method == "POST" else request.GET.get("folder")
@@ -90,7 +91,7 @@ def upload(request):
     selected_folder = get_object_or_404(visible_folders(request.user), pk=folder_pk) if folder_pk is not None else None
     if selected_folder and not can_create(request.user, selected_folder.group):
         raise Http404
-    allowed_groups = _group_queryset(request.user)
+    allowed_groups = _call_group_queryset(_group_queryset, request.user)
     allowed_collections = accessible_collections(request.user).filter(groups__in=allowed_groups).distinct()
     form = UploadMetadataForm(
         request.POST if request.method == "POST" else None,
@@ -238,11 +239,14 @@ def upload(request):
                         material.current_version = version
                         material.save(update_fields=["current_version", "updated_at"])
                         if form.cleaned_data["record_type"] == Material.RecordType.PUBLICATION:
-                            _save_publication(material, item_values)
+                            _compat("_save_publication", _save_publication, _ORIG_SAVE_PUBLICATION, "library.views")(
+                                material, item_values
+                            )
                         UploadBatchItem.objects.create(
                             batch=batch, material=material, original_name=version.original_name
                         )
-                        _audit(
+                        _call_audit(
+                            _audit,
                             request,
                             "material.upload",
                             material,
@@ -250,7 +254,7 @@ def upload(request):
                             size=uploaded.size,
                             batch=batch.pk,
                         )
-                        transaction.on_commit(lambda version_id=version.pk: views_pkg._enqueue_processing(version_id))
+                        transaction.on_commit(lambda version_id=version.pk: _call_enqueue_processing(version_id))
                 except Exception as exc:
                     logger.exception("Could not save uploaded file %s in batch %s", clean_name, batch.pk)
                     UploadBatchItem.objects.create(
@@ -259,7 +263,14 @@ def upload(request):
                         status=MaterialVersion.Status.FAILED,
                         error_message="资料记录创建失败；请检查文件后重试。",
                     )
-                    _audit(request, "material.upload.failure", batch, file_name=clean_name, error=type(exc).__name__)
+                    _call_audit(
+                        _audit,
+                        request,
+                        "material.upload.failure",
+                        batch,
+                        file_name=clean_name,
+                        error=type(exc).__name__,
+                    )
                     failed_count += 1
             success_count = len(files) - failed_count
             messages.success(request, f"批量上传已处理：{success_count} 个成功，{failed_count} 个失败。")

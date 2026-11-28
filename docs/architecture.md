@@ -62,7 +62,7 @@ Defined in [`run-local.sh`](../run-local.sh) and [`.env.local.example`](../.env.
     - `search.py` & `tasks.py` — Meilisearch indexing/search (filter pushdown + DB re-verification) and RQ worker processing (`process_version`, `_create_docx_preview`).
     - `validation.py` — `parse_ascii_int` (64-bit / 32-bit `MAX_DB_INT32` bounds) and `parse_safe_date`.
   - `search.py` & `tasks.py` — Thin backward-compatible shims preserving `library.tasks.*` RQ dotted job paths and test patch targets.
-  - `tests/` — `test_core.py`, `test_workflows.py`, `test_directories.py`, `test_m1_regressions.py`, `test_m2_frontend.py` (125 tests total).
+  - `tests/` — `test_core.py`, `test_workflows.py`, `test_directories.py`, `test_m1_regressions.py`, `test_m2_frontend.py`, `test_m3_shims.py` (134 tests total).
 - `templates/` — `templates/403.html`, `404.html`, `500.html` (zero-dependency fallback) and `templates/library/*.html`.
 - `tests/e2e/` — Opaque-box 4-tier E2E test suite (`run_e2e.py`, 105 tests).
 

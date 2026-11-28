@@ -7,21 +7,19 @@ from django.db.models import Case, F, OrderBy, Q, When
 from django.shortcuts import render
 from django.utils import timezone
 
-import library.views as views_pkg
-
 from ..models import Material, MaterialCategory
 from ..permissions import accessible_collections, accessible_materials
 from ..services.folders import folder_choices
 from ..services.validation import MAX_DB_INT32, parse_safe_date
 from ..services.validation import parse_ascii_int as _parse_ascii_int
-from ._helpers import _group_queryset
+from ._helpers import _call_group_queryset, _call_search_materials, _group_queryset
 
 _SAFE_EXTENSION_RE = re.compile(r"[a-z0-9][a-z0-9._+-]{0,19}")
 
 
 @login_required
 def home(request):
-    allowed_groups = list(_group_queryset(request.user))
+    allowed_groups = list(_call_group_queryset(_group_queryset, request.user))
     allowed_group_ids = [group.pk for group in allowed_groups]
     folder_options = folder_choices(request.user)
     folder_map = {folder.pk: folder for folder in folder_options}
@@ -118,9 +116,9 @@ def home(request):
     if folder_id and not selected_folder:
         results = accessible_materials(request.user, allowed_group_ids=allowed_group_ids).none()
     elif query:
-        results = views_pkg.search_materials(request.user, query, meili_filters=meili_filters, meili_sort=meili_sort)
+        results = _call_search_materials(request.user, query, meili_filters=meili_filters, meili_sort=meili_sort)
     else:
-        results = views_pkg.search_materials(request.user, query)
+        results = _call_search_materials(request.user, query)
         if folder_id:
             results = results.filter(folder_id__in=folder_ids)
 

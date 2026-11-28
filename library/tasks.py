@@ -5,6 +5,7 @@ from .services.tasks import (
     _create_docx_preview,
     _is_docx,
     index_version,
+    index_versions,
     index_versions_task,
     process_version,
 )
@@ -15,6 +16,7 @@ __all__ = [
     "_create_docx_preview",
     "_is_docx",
     "index_version",
+    "index_versions",
     "index_versions_task",
     "process_version",
 ]

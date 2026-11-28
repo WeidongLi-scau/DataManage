@@ -13,14 +13,18 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 
-import library.views as views_pkg
-
 from ..models import ArchiveGroup, Folder, Material, MaterialCategory, MaterialVersion
 from ..permissions import accessible_collections, accessible_groups, accessible_materials, can_manage_material
 from ..services.exports import export_response
-from ..services.search import enqueue_index_versions
 from ..services.validation import parse_ascii_int as _parse_ascii_int
-from ._helpers import audit, selected_materials
+from ._helpers import (
+    _call_enqueue_index_versions,
+    _call_enqueue_processing,
+    _call_public_audit,
+    _call_selected_materials,
+    audit,
+    selected_materials,
+)
 
 
 @login_required
@@ -101,14 +105,15 @@ def restore_version(request, material_id, version_id):
             )
             locked.current_version = version
             locked.save(update_fields=["current_version", "updated_at"])
-            audit(
+            _call_public_audit(
+                audit,
                 request.user,
                 "material.version.restore",
                 locked,
                 source_version=source.version_number,
                 new_version=number,
             )
-            transaction.on_commit(lambda version_id=version.pk: views_pkg._enqueue_processing(version_id))
+            transaction.on_commit(lambda version_id=version.pk: _call_enqueue_processing(version_id))
         messages.success(request, f"已将 v{source.version_number} 恢复为新版本 v{number}，全部历史仍保留。")
         return redirect("material_detail", material_id=material.pk)
     return render(request, "library/restore_version.html", {"material": material, "source": source})
@@ -117,7 +122,7 @@ def restore_version(request, material_id, version_id):
 @login_required
 @require_POST
 def bulk_materials(request):
-    materials = selected_materials(request)
+    materials = _call_selected_materials(selected_materials, request)
     if materials is None:
         messages.error(request, "请先选择 1–200 份资料。")
         return redirect("home")
@@ -155,8 +160,12 @@ def bulk_materials(request):
                 output.close()
                 context["error"] = "部分原文件暂时无法读取，请检查后重试。"
             else:
-                audit(
-                    request.user, "material.bulk.download", materials[0], material_ids=[item.pk for item in materials]
+                _call_public_audit(
+                    audit,
+                    request.user,
+                    "material.bulk.download",
+                    materials[0],
+                    material_ids=[item.pk for item in materials],
                 )
                 response = FileResponse(
                     output, as_attachment=True, filename="team-materials.zip", content_type="application/zip"
@@ -272,13 +281,17 @@ def bulk_materials(request):
                             elif action == "delete":
                                 changed_fields.extend(["deleted_at", "deleted_by"])
                             item.save(update_fields=changed_fields)
-                            audit(
-                                request.user, f"material.bulk.{action}", item, target_id=target.pk if target else None
+                            _call_public_audit(
+                                audit,
+                                request.user,
+                                f"material.bulk.{action}",
+                                item,
+                                target_id=target.pk if target else None,
                             )
                             if item.current_version_id:
                                 version_ids.append(item.current_version_id)
                         if version_ids:
-                            transaction.on_commit(lambda ids=version_ids: enqueue_index_versions(ids))
+                            transaction.on_commit(lambda ids=version_ids: _call_enqueue_index_versions(ids))
                     messages.success(request, f"已完成：{actions[action]}，共 {len(materials)} 份资料。")
                     return redirect("home")
     return render(request, "library/bulk_materials.html", context)
@@ -314,7 +327,9 @@ def publications(request):
     export_format = request.GET.get("format")
     if export_format in {"csv", "xlsx", "bib"}:
         export_items = list(items)
-        audit(request.user, "publication.export", request.user, format=export_format, count=len(export_items))
+        _call_public_audit(
+            audit, request.user, "publication.export", request.user, format=export_format, count=len(export_items)
+        )
         return export_response(export_items, export_format)
     return render(
         request,

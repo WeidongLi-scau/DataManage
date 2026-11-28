@@ -12,17 +12,22 @@ from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
-import library.views as views_pkg
-
 from ..forms import MaterialMetadataForm
 from ..models import ArchiveGroup, Folder, Journal, Material, MaterialVersion, UploadBatchItem
 from ..permissions import accessible_collections, accessible_materials, can_manage_material
 from ..services import uploads as uploads_service
-from ..services.search import enqueue_index_versions
 from ..services.uploads import rollback_blob_cleanup
 from ..templatetags.library_extras import can_preview_version
-from ._helpers import _audit, _group_queryset
-from .uploads import _save_publication
+from ._helpers import (
+    _audit,
+    _call_audit,
+    _call_enqueue_index_versions,
+    _call_enqueue_processing,
+    _call_group_queryset,
+    _compat,
+    _group_queryset,
+)
+from .uploads import _ORIG_SAVE_PUBLICATION, _save_publication
 
 
 def _can_retry_version(user, material, version, *, now=None):
@@ -36,6 +41,9 @@ def _can_retry_version(user, material, version, *, now=None):
         now = now or timezone.now()
         return version.created_at <= now - timedelta(minutes=10)
     return False
+
+
+_ORIG_CAN_RETRY_VERSION = _can_retry_version
 
 
 @login_required
@@ -61,7 +69,9 @@ def retry_processing(request, material_id, version_id):
         ):
             raise Http404
         version = get_object_or_404(MaterialVersion.objects.select_for_update(), pk=version_id, material=locked)
-        if not _can_retry_version(request.user, locked, version):
+        if not _compat("_can_retry_version", _can_retry_version, _ORIG_CAN_RETRY_VERSION, "library.views")(
+            request.user, locked, version
+        ):
             messages.info(request, "该版本不需要重新处理。")
         else:
             version.status = MaterialVersion.Status.PENDING
@@ -72,8 +82,8 @@ def retry_processing(request, material_id, version_id):
                     status=MaterialVersion.Status.PENDING,
                     error_message="",
                 )
-            _audit(request, "material.processing.retry", locked, version=version.version_number)
-            transaction.on_commit(lambda vid=version.pk: views_pkg._enqueue_processing(vid))
+            _call_audit(_audit, request, "material.processing.retry", locked, version=version.version_number)
+            transaction.on_commit(lambda vid=version.pk: _call_enqueue_processing(vid))
             messages.success(request, "已重新提交文件处理任务。")
     return redirect("material_detail", material_id=material.pk)
 
@@ -92,7 +102,9 @@ def material_detail(request, material_id):
     versions = list(material.versions.select_related("created_by").all())
     for version in versions:
         version.can_preview = can_preview_version(version)
-        version.can_retry = _can_retry_version(request.user, material, version, now=now)
+        version.can_retry = _compat("_can_retry_version", _can_retry_version, _ORIG_CAN_RETRY_VERSION, "library.views")(
+            request.user, material, version, now=now
+        )
     return render(
         request,
         "library/detail.html",
@@ -118,7 +130,7 @@ def edit_material(request, material_id):
     allowed_groups = (
         ArchiveGroup.objects.filter(is_active=True)
         if request.user.is_staff or request.user.is_superuser
-        else _group_queryset(request.user)
+        else _call_group_queryset(_group_queryset, request.user)
     )
     allowed_collections = accessible_collections(request.user).filter(groups__in=allowed_groups).distinct()
     current_journal_id = getattr(getattr(material, "publication", None), "journal_id", None)
@@ -219,10 +231,16 @@ def edit_material(request, material_id):
                 locked.groups.set(selected_groups)
                 locked.collections.set(selected_collections)
                 if locked.record_type == Material.RecordType.PUBLICATION:
-                    _save_publication(locked, form.cleaned_data)
-                _audit(request, "material.update", locked)
+                    _compat(
+                        "_save_publication",
+                        _save_publication,
+                        _ORIG_SAVE_PUBLICATION,
+                        "library.views",
+                        "library.views.uploads",
+                    )(locked, form.cleaned_data)
+                _call_audit(_audit, request, "material.update", locked)
                 if locked.current_version_id:
-                    transaction.on_commit(lambda vid=locked.current_version_id: enqueue_index_versions([vid]))
+                    transaction.on_commit(lambda vid=locked.current_version_id: _call_enqueue_index_versions([vid]))
             messages.success(request, "资料信息已更新。")
             return redirect("material_detail", material_id=material.pk)
         except ValidationError:
@@ -279,8 +297,8 @@ def replace_material(request, material_id):
             )
             locked.current_version = version
             locked.save(update_fields=["current_version", "updated_at"])
-            _audit(request, "material.replace", locked, version=version.version_number)
-            transaction.on_commit(lambda version_id=version.pk: views_pkg._enqueue_processing(version_id))
+            _call_audit(_audit, request, "material.replace", locked, version=version.version_number)
+            transaction.on_commit(lambda version_id=version.pk: _call_enqueue_processing(version_id))
         messages.success(request, "已接收新版本，旧版本仍保留。")
     return redirect("material_detail", material_id=material.pk)
 
@@ -313,9 +331,9 @@ def delete_material(request, material_id):
         locked.deleted_at = timezone.now()
         locked.deleted_by = request.user
         locked.save(update_fields=["deleted_at", "deleted_by", "updated_at"])
-        _audit(request, "material.delete", locked)
+        _call_audit(_audit, request, "material.delete", locked)
         if locked.current_version_id:
-            transaction.on_commit(lambda vid=locked.current_version_id: enqueue_index_versions([vid]))
+            transaction.on_commit(lambda vid=locked.current_version_id: _call_enqueue_index_versions([vid]))
     messages.success(request, "资料已移入回收站，管理员可随时恢复。")
     return redirect("home")
 
@@ -360,8 +378,8 @@ def restore_material(request, material_id):
         locked.deleted_at = None
         locked.deleted_by = None
         locked.save(update_fields=["deleted_at", "deleted_by", "updated_at"])
-        _audit(request, "material.restore", locked)
+        _call_audit(_audit, request, "material.restore", locked)
         if locked.current_version_id:
-            transaction.on_commit(lambda vid=locked.current_version_id: enqueue_index_versions([vid]))
+            transaction.on_commit(lambda vid=locked.current_version_id: _call_enqueue_index_versions([vid]))
     messages.success(request, "资料已恢复。")
     return redirect("recycle_bin" if request.user.is_staff or request.user.is_superuser else "home")
