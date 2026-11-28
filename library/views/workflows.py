@@ -7,7 +7,8 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count, Q, Value
+from django.db.models.functions import Coalesce, NullIf
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
@@ -351,6 +352,25 @@ def publications(request):
             audit, request.user, "publication.export", request.user, format=export_format, count=len(export_items)
         )
         return export_response(export_items, export_format)
+    year_summary = list(
+        items.exclude(publication__publication_year__isnull=True)
+        .values("publication__publication_year")
+        .annotate(total=Count("pk", distinct=True))
+        .order_by("-publication__publication_year")[:6]
+    )
+    journal_summary = list(
+        items.annotate(
+            resolved_journal=Coalesce(
+                NullIf("publication__journal_name", Value("")),
+                "publication__journal__name",
+                Value(""),
+            )
+        )
+        .exclude(resolved_journal="")
+        .values("resolved_journal")
+        .annotate(total=Count("pk", distinct=True))
+        .order_by("-total", "resolved_journal")[:5]
+    )
     return render(
         request,
         "library/publications.html",
@@ -359,5 +379,7 @@ def publications(request):
             "filters": params,
             "filter_query": urlencode(params),
             "groups": accessible_groups(request.user),
+            "year_summary": year_summary,
+            "journal_summary": journal_summary,
         },
     )

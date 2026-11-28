@@ -7,6 +7,7 @@
     <p>按年份、作者、期刊与项目检索成果；支持 BibTeX / GB/T 7714 / APA 一键复制及批量导出。</p>
   </div>
   <div class="heading-actions">
+    <a class="button primary" href="{% url 'publications_import_bib' %}">批量导入 BibTeX</a>
     <a class="button secondary" href="?{{ filter_query }}&amp;format=xlsx">导出 Excel</a>
     <a class="button secondary" href="?{{ filter_query }}&amp;format=csv">导出 CSV</a>
     <a class="button secondary" href="?{{ filter_query }}&amp;format=bib">导出 BibTeX</a>
@@ -34,24 +35,67 @@
   </form>
 </section>
 
+{% if year_summary or journal_summary %}
+  <section class="pub-overview-strip" aria-label="成果分布概览">
+    {% if year_summary %}
+      <div class="pub-overview-group">
+        <span class="pub-overview-label">年份分布</span>
+        <div class="tag-row">
+          {% for row in year_summary %}
+            <a class="tag tabular" href="?year={{ row.publication__publication_year }}{% if filters.author %}&amp;author={{ filters.author|urlencode }}{% endif %}{% if filters.journal %}&amp;journal={{ filters.journal|urlencode }}{% endif %}{% if filters.group %}&amp;group={{ filters.group|urlencode }}{% endif %}">{{ row.publication__publication_year }} · {{ row.total }} 篇</a>
+          {% endfor %}
+        </div>
+      </div>
+    {% endif %}
+    {% if journal_summary %}
+      <div class="pub-overview-group">
+        <span class="pub-overview-label">主要期刊 / 来源</span>
+        <div class="tag-row">
+          {% for row in journal_summary %}
+            <a class="tag tabular" href="?journal={{ row.resolved_journal|urlencode }}{% if filters.year %}&amp;year={{ filters.year|urlencode }}{% endif %}{% if filters.author %}&amp;author={{ filters.author|urlencode }}{% endif %}{% if filters.group %}&amp;group={{ filters.group|urlencode }}{% endif %}">{{ row.resolved_journal }} · {{ row.total }}</a>
+          {% endfor %}
+        </div>
+      </div>
+    {% endif %}
+  </section>
+{% endif %}
+
 <section class="workflow-section" aria-labelledby="pub-list-heading">
-  <div class="results-head" style="margin-block-end:0.625rem">
+  <div class="results-head pub-results-head">
     <h2 id="pub-list-heading">成果清单 · <span class="tabular">{{ page_obj.paginator.count }}</span> 项</h2>
   </div>
   {% if page_obj.object_list %}
+    <div class="pub-bulk-bar" data-pub-bulk-bar data-js-only>
+      <div class="pub-bulk-bar-left">
+        <label class="select-all-inline"><input type="checkbox" data-pub-select-all> 全选本页</label>
+        <span class="result-count tabular" data-pub-selected-count>已选 0 篇</span>
+      </div>
+      <div class="pub-bulk-bar-actions">
+        <button type="button" class="button sm secondary" data-pub-bulk-copy="gbt" disabled>批量复制 GB/T 7714</button>
+        <button type="button" class="button sm secondary" data-pub-bulk-copy="apa" disabled>批量复制 APA</button>
+        <button type="button" class="button sm secondary" data-pub-bulk-copy="bibtex" disabled>批量复制 BibTeX</button>
+        <button type="button" class="button sm ghost" data-pub-clear-selection disabled>取消选择</button>
+        <span class="copy-status" role="status" aria-live="polite" data-pub-copy-status></span>
+      </div>
+    </div>
     <ul class="pub-list">
       {% for material in page_obj %}
         <li><div><a href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
             <small class="muted">{{ material.publication.authors|format_authors|default:'作者未填写' }}</small>
             <small class="muted tabular">{{ material.publication.publication_year|default:'年份未填写' }} · {{ material.publication.displayed_journal|default:'期刊未填写' }}{% if material.publication.volume %} · Vol. {{ material.publication.volume }}{% endif %}{% if material.publication.pages %} · pp. {{ material.publication.pages|format_pages }}{% endif %}{% if material.publication.doi %} · DOI {{ material.publication.doi }}{% endif %}</small>
           </div>
+          <label class="pub-select-label"><input type="checkbox" name="pub_select" value="{{ material.pk }}" data-pub-select><span class="visually-hidden">选择 {{ material.title }}</span></label>
           <div class="heading-actions pub-item-actions">
             <a class="button sm ghost" href="{% url 'material_detail' material.pk %}">详情</a>
-            <a class="button sm secondary" href="{% url 'download_material' material.pk %}">下载</a>
+            {% if material.current_version_id %}
+              <a class="button sm secondary" href="{% url 'download_material' material.pk %}">下载</a>
+            {% else %}
+              <span class="record-type-label">仅书目记录</span>
+            {% endif %}
           </div>
           <details class="pub-cite-disclosure">
             <summary>引用格式（BibTeX / GB/T 7714 / APA）</summary>
-            <div class="citation-box" data-citation-box style="margin-block-start:0.5rem">
+            <div class="citation-box pub-citation-box" data-citation-box>
               <div class="citation-tabs">
                 <div class="citation-tab-list" role="tablist" aria-label="成果 {{ material.pk }} 引用格式">
                   <button type="button" class="citation-tab" role="tab" aria-selected="true" data-cite-tab="bibtex">BibTeX</button>

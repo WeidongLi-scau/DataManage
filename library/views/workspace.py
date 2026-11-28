@@ -1,0 +1,367 @@
+import json
+from urllib.parse import urlencode
+
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.core.paginator import Paginator
+from django.db import IntegrityError, transaction
+from django.db.models import F, Q
+from django.http import JsonResponse, QueryDict
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+from django.utils.http import url_has_allowed_host_and_scheme
+from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_POST
+
+from ..models import RecentMaterialAccess, SavedFilter, StarredMaterial
+from ..permissions import accessible_materials
+from ._helpers import _audit, _call_audit
+
+SAVED_FILTER_KEYS = (
+    "q",
+    "type",
+    "category",
+    "group",
+    "folder",
+    "uploader",
+    "after",
+    "before",
+    "document_after",
+    "document_before",
+    "collection",
+    "record_type",
+    "author",
+    "journal",
+    "year",
+    "volume",
+    "issue",
+    "doi",
+    "sort",
+)
+
+
+def _is_json_request(request):
+    return request.headers.get("X-Requested-With") == "XMLHttpRequest" or "application/json" in (
+        request.headers.get("Accept", "")
+    )
+
+
+def _safe_redirect_url(request, raw_url, fallback_url):
+    candidate = (raw_url or "").strip()
+    if candidate and url_has_allowed_host_and_scheme(
+        candidate, allowed_hosts={request.get_host()}, require_https=request.is_secure()
+    ):
+        return candidate
+    return fallback_url
+
+
+def _request_payload(request):
+    if (request.content_type or "").split(";")[0].strip().lower() == "application/json":
+        try:
+            data = json.loads(request.body.decode("utf-8") or "{}")
+            return data if isinstance(data, dict) else {}
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return {}
+    return request.POST
+
+
+def sanitize_filter_query(raw_query):
+    if not isinstance(raw_query, str):
+        return "", {}
+    cleaned_raw = raw_query.strip().lstrip("?")
+    if not cleaned_raw:
+        return "", {}
+    parsed = QueryDict(cleaned_raw, mutable=False)
+    output = QueryDict(mutable=True)
+    params = {}
+    for key in SAVED_FILTER_KEYS:
+        val = (parsed.get(key) or "").strip()
+        if not val:
+            continue
+        output[key] = val[:255]
+        params[key] = val[:255]
+    return output.urlencode(), params
+
+
+def _default_filter_name(clean_params):
+    parts = []
+    if clean_params.get("q"):
+        parts.append(clean_params["q"])
+    if clean_params.get("record_type") == "publication":
+        parts.append("已发表成果")
+    elif clean_params.get("record_type") == "material":
+        parts.append("一般资料")
+    if clean_params.get("type"):
+        parts.append(clean_params["type"].upper())
+    if clean_params.get("year"):
+        parts.append(clean_params["year"])
+    label = " · ".join(parts).strip()
+    return (label or "常用筛选")[:80]
+
+
+def _serialize_saved_filter(sf):
+    return {
+        "id": sf.pk,
+        "name": sf.name,
+        "query_string": sf.query_string,
+        "query_params": sf.query_params,
+        "updated_at": sf.updated_at.isoformat() if sf.updated_at else "",
+    }
+
+
+@login_required
+@require_POST
+def material_star_toggle(request, material_id):
+    material = get_object_or_404(accessible_materials(request.user), pk=material_id)
+    with transaction.atomic():
+        deleted, _ = StarredMaterial.objects.filter(user=request.user, material=material).delete()
+        if deleted:
+            starred = False
+        else:
+            StarredMaterial.objects.get_or_create(user=request.user, material=material)
+            starred = True
+        count = StarredMaterial.objects.filter(material=material).count()
+    _call_audit(_audit, request, "material.star" if starred else "material.unstar", material)
+    if _is_json_request(request):
+        return JsonResponse({"ok": True, "starred": starred, "count": count})
+    messages.success(request, "已加入我的星标。" if starred else "已取消星标。")
+    fallback = reverse("material_detail", args=[material.pk])
+    return redirect(_safe_redirect_url(request, request.POST.get("next"), fallback))
+
+
+@login_required
+@never_cache
+def workspace_starred(request):
+    query = request.GET.get("q", "").strip()[:120]
+    qs = (
+        accessible_materials(request.user)
+        .filter(starred_by__user=request.user)
+        .select_related("folder", "folder__group", "category", "publication", "publication__journal")
+        .prefetch_related("collections")
+        .annotate(starred_at=F("starred_by__created_at"))
+        .order_by("-starred_at", "-pk")
+    )
+    if query:
+        qs = qs.filter(
+            Q(title__icontains=query)
+            | Q(current_version__original_name__icontains=query)
+            | Q(tags__icontains=query)
+            | Q(publication__authors__icontains=query)
+        )
+    page_obj = Paginator(qs, 20).get_page(request.GET.get("page"))
+    filter_query = urlencode({"q": query}) if query else ""
+    return render(
+        request,
+        "library/workspace_starred.html",
+        {
+            "page_obj": page_obj,
+            "query": query,
+            "filter_query": filter_query,
+        },
+    )
+
+
+@login_required
+@never_cache
+def workspace_recent(request):
+    active_tab = request.GET.get("tab", "all").strip().lower()
+    if active_tab not in {"all", "personal", "team"}:
+        active_tab = "all"
+
+    accessible_qs = accessible_materials(request.user)
+    personal_qs = (
+        RecentMaterialAccess.objects.filter(user=request.user, material__in=accessible_qs)
+        .select_related(
+            "material",
+            "material__current_version",
+            "material__uploaded_by",
+            "material__folder",
+            "material__folder__group",
+            "material__category",
+            "material__publication",
+            "material__publication__journal",
+        )
+        .prefetch_related("material__groups")
+        .order_by("-accessed_at", "-pk")
+    )
+    team_accesses_qs = (
+        RecentMaterialAccess.objects.filter(material__in=accessible_qs)
+        .select_related(
+            "user",
+            "material",
+            "material__current_version",
+            "material__uploaded_by",
+            "material__folder",
+            "material__folder__group",
+            "material__category",
+            "material__publication",
+        )
+        .prefetch_related("material__groups")
+        .order_by("-accessed_at", "-pk")
+    )
+    team_updates_qs = accessible_qs.select_related(
+        "folder", "folder__group", "category", "publication", "publication__journal"
+    ).order_by("-updated_at", "-pk")
+
+    page_obj = None
+    if active_tab == "personal":
+        page_obj = Paginator(personal_qs, 20).get_page(request.GET.get("page"))
+        personal_items = list(page_obj.object_list)
+        team_accesses = []
+        team_updates = []
+    elif active_tab == "team":
+        page_obj = Paginator(team_accesses_qs, 20).get_page(request.GET.get("page"))
+        personal_items = []
+        team_accesses = list(page_obj.object_list)
+        team_updates = list(team_updates_qs[:15])
+    else:
+        personal_items = list(personal_qs[:20])
+        team_accesses = list(team_accesses_qs[:20])
+        team_updates = list(team_updates_qs[:15])
+
+    return render(
+        request,
+        "library/workspace_recent.html",
+        {
+            "active_tab": active_tab,
+            "personal_items": personal_items,
+            "team_accesses": team_accesses,
+            "team_updates": team_updates,
+            "page_obj": page_obj,
+            "filter_query": urlencode({"tab": active_tab}) if active_tab != "all" else "",
+        },
+    )
+
+
+@login_required
+@never_cache
+def saved_filters(request):
+    is_json = _is_json_request(request)
+    if request.method == "POST":
+        payload = _request_payload(request)
+        raw_query = payload.get("query_string", "")
+        clean_qs, clean_params = sanitize_filter_query(raw_query)
+        fallback = reverse("home")
+        next_url = _safe_redirect_url(request, payload.get("next"), f"{fallback}?{clean_qs}" if clean_qs else fallback)
+
+        if not clean_qs:
+            if is_json:
+                return JsonResponse({"ok": False, "error": "筛选条件不能为空。"}, status=400)
+            messages.error(request, "筛选条件不能为空，请先设置条件后再保存。")
+            return redirect(next_url)
+
+        mode = str(payload.get("mode") or "").strip().lower()
+        name = " ".join(str(payload.get("name") or "").split())[:80]
+
+        if mode == "quick":
+            existing_same = (
+                SavedFilter.objects.filter(user=request.user, query_string=clean_qs)
+                .order_by("-updated_at", "-pk")
+                .first()
+            )
+            if existing_same is not None:
+                existing_same.save(update_fields=["updated_at"])
+                if is_json:
+                    return JsonResponse({"ok": True, "filter": _serialize_saved_filter(existing_same)}, status=200)
+                messages.success(request, f"已保存筛选组合“{existing_same.name}”。")
+                return redirect(next_url)
+
+            base_name = name or _default_filter_name(clean_params)
+            candidate = base_name
+            suffix = 2
+            while SavedFilter.objects.filter(user=request.user, name=candidate).exists():
+                tag = f" ({suffix})"
+                candidate = f"{base_name[: 80 - len(tag)]}{tag}"
+                suffix += 1
+            name = candidate
+        else:
+            if not name:
+                if is_json:
+                    return JsonResponse({"ok": False, "error": "请输入筛选组合名称。"}, status=400)
+                messages.error(request, "请输入筛选组合名称。")
+                return redirect(next_url)
+            if SavedFilter.objects.filter(user=request.user, name=name).exists():
+                if is_json:
+                    return JsonResponse({"ok": False, "error": "已存在同名筛选组合，请使用其他名称。"}, status=400)
+                messages.error(request, "已存在同名筛选组合，请使用其他名称。")
+                return redirect(next_url)
+
+        try:
+            with transaction.atomic():
+                sf = SavedFilter.objects.create(
+                    user=request.user,
+                    name=name,
+                    query_string=clean_qs,
+                    query_params=clean_params,
+                )
+        except IntegrityError:
+            if is_json:
+                return JsonResponse({"ok": False, "error": "已存在同名筛选组合，请使用其他名称。"}, status=400)
+            messages.error(request, "已存在同名筛选组合，请使用其他名称。")
+            return redirect(next_url)
+
+        if is_json:
+            return JsonResponse({"ok": True, "filter": _serialize_saved_filter(sf)}, status=201)
+        messages.success(request, f"已保存筛选组合“{sf.name}”。")
+        return redirect(next_url)
+
+    filters = list(SavedFilter.objects.filter(user=request.user).order_by("-updated_at", "-pk"))
+    if is_json:
+        return JsonResponse({"ok": True, "filters": [_serialize_saved_filter(sf) for sf in filters]})
+    return render(request, "library/saved_filters.html", {"saved_filters": filters})
+
+
+@login_required
+@require_POST
+def saved_filter_edit(request, filter_id):
+    is_json = _is_json_request(request)
+    sf = get_object_or_404(SavedFilter, pk=filter_id, user=request.user)
+    payload = _request_payload(request)
+    next_url = _safe_redirect_url(request, payload.get("next"), reverse("saved_filters"))
+
+    name = " ".join(str(payload.get("name") or "").split())[:80]
+    if not name:
+        if is_json:
+            return JsonResponse({"ok": False, "error": "筛选组合名称不能为空。"}, status=400)
+        messages.error(request, "筛选组合名称不能为空。")
+        return redirect(next_url)
+
+    if SavedFilter.objects.filter(user=request.user, name=name).exclude(pk=sf.pk).exists():
+        if is_json:
+            return JsonResponse({"ok": False, "error": "已存在同名筛选组合，请使用其他名称。"}, status=400)
+        messages.error(request, "已存在同名筛选组合，请使用其他名称。")
+        return redirect(next_url)
+
+    update_fields = ["name", "updated_at"]
+    if "query_string" in payload:
+        clean_qs, clean_params = sanitize_filter_query(str(payload.get("query_string") or ""))
+        if not clean_qs:
+            if is_json:
+                return JsonResponse({"ok": False, "error": "筛选条件不能为空。"}, status=400)
+            messages.error(request, "筛选条件不能为空。")
+            return redirect(next_url)
+        sf.query_string = clean_qs
+        sf.query_params = clean_params
+        update_fields.extend(["query_string", "query_params"])
+
+    sf.name = name
+    sf.save(update_fields=update_fields)
+    if is_json:
+        return JsonResponse({"ok": True, "filter": _serialize_saved_filter(sf)})
+    messages.success(request, f"已更新筛选组合“{sf.name}”。")
+    return redirect(next_url)
+
+
+@login_required
+@require_POST
+def saved_filter_delete(request, filter_id):
+    is_json = _is_json_request(request)
+    sf = get_object_or_404(SavedFilter, pk=filter_id, user=request.user)
+    payload = _request_payload(request)
+    next_url = _safe_redirect_url(request, payload.get("next"), reverse("saved_filters"))
+    deleted_name = sf.name
+    sf.delete()
+    if is_json:
+        return JsonResponse({"ok": True, "deleted_id": filter_id})
+    messages.success(request, f"已删除筛选组合“{deleted_name}”。")
+    return redirect(next_url)

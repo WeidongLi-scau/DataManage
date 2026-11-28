@@ -16,6 +16,7 @@ from django.utils.http import content_disposition_header, http_date
 from django.views.decorators.cache import never_cache
 from PIL import Image
 
+from ..models import RecentMaterialAccess
 from ..permissions import accessible_materials
 from ._helpers import _audit, _call_audit, _compat
 
@@ -298,6 +299,7 @@ def download_material(request, material_id, version_id=None):
         logger.warning("Missing or unreadable file for material %s version %s", material.pk, version.pk, exc_info=True)
         messages.error(request, "原文件暂时无法读取，请联系管理员检查存储。")
         return redirect("material_detail", material_id=material.pk)
+    RecentMaterialAccess.record(request.user, material)
     _call_audit(_audit, request, "material.download", material, version=version.version_number)
     return response
 
@@ -314,6 +316,7 @@ def preview_material(request, material_id, version_id=None):
     except (Http404, OSError, ValueError):
         messages.info(request, "该文件类型暂不支持在线预览，请下载查看。")
         return redirect("material_detail", material_id=material.pk)
+    RecentMaterialAccess.record(request.user, material)
     _call_audit(_audit, request, "material.preview", material, version=version.version_number)
     return render(
         request,

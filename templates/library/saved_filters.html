@@ -1,0 +1,54 @@
+{% extends 'library/base.html' %}{% load library_extras %}
+{% block title %}已存筛选组合 · 组内资料库{% endblock %}
+{% block content %}
+<section class="page-heading">
+  <div>
+    <h1>已存筛选组合</h1>
+    <p>跨设备同步保存在服务端的常用检索条件；可重命名、一键打开或删除。</p>
+  </div>
+  <div class="heading-actions">
+    <a class="button secondary" href="{% url 'home' %}">返回资料检索</a>
+  </div>
+</section>
+
+<section class="manage-panel" aria-labelledby="saved-filters-list-heading">
+  <h2 id="saved-filters-list-heading">我的筛选组合 · <span class="tabular">{{ saved_filters|length }}</span> 项</h2>
+  {% if saved_filters %}
+    <ul class="saved-filter-manage-list">
+      {% for sf in saved_filters %}
+        <li class="saved-filter-manage-row">
+          <div class="saved-filter-manage-info">
+            <a class="saved-filter-name" href="{% url 'home' %}?{{ sf.query_string }}">{{ sf.name }}</a>
+            <small class="muted tabular">更新于 <time datetime="{{ sf.updated_at|date:'c' }}">{{ sf.updated_at|date:'Y-m-d H:i' }}</time></small>
+            <code class="saved-filter-query">{{ sf.query_string }}</code>
+          </div>
+          <div class="saved-filter-manage-actions">
+            <a class="button sm secondary" href="{% url 'home' %}?{{ sf.query_string }}">应用筛选</a>
+            <details class="saved-filter-rename-disclosure">
+              <summary class="button sm ghost">重命名<span class="visually-hidden"> {{ sf.name }}</span></summary>
+              <form method="post" action="{% url 'saved_filter_edit' sf.pk %}" class="saved-filter-rename-form">
+                {% csrf_token %}
+                <input type="hidden" name="next" value="{% url 'saved_filters' %}">
+                <label for="sf-name-{{ sf.pk }}">新名称</label>
+                <input id="sf-name-{{ sf.pk }}" type="text" name="name" value="{{ sf.name }}" maxlength="80" required>
+                <button type="submit" class="button sm primary">保存</button>
+              </form>
+            </details>
+            <form method="post" action="{% url 'saved_filter_delete' sf.pk %}" class="inline-action-form">
+              {% csrf_token %}
+              <input type="hidden" name="next" value="{% url 'saved_filters' %}">
+              <button type="submit" class="button sm danger">删除<span class="visually-hidden"> {{ sf.name }}</span></button>
+            </form>
+          </div>
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <div class="empty-state">
+      <h3>暂无已存筛选组合</h3>
+      <p>在“资料检索”页面设置筛选条件后，点击“保存筛选组合”即可同步到您的账户。</p>
+      <a class="button primary" href="{% url 'home' %}">前往资料检索</a>
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

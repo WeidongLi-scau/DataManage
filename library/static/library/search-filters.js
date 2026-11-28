@@ -2,6 +2,13 @@
   const VIEW_KEY = "teaminfo:view-mode";
   const PRESET_KEY = "teaminfo:saved-filters";
 
+  const getCsrfToken = () => {
+    const input = document.querySelector('input[name="csrfmiddlewaretoken"]');
+    if (input instanceof HTMLInputElement && input.value) return input.value;
+    const match = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
+    return match ? decodeURIComponent(match[1]) : "";
+  };
+
   // 1. Project -> Folder cascading selector
   const group = document.querySelector("#search-group");
   const folder = document.querySelector("#search-folder");
@@ -55,70 +62,283 @@
     });
   }
 
-  // 3. Saved Filter Presets (localStorage, strictly textContent + query-only links)
+  // 3. Saved Filter Presets (SSR server-synced + localStorage fallback)
   const saveBtn = document.querySelector("[data-save-preset]");
   const presetBar = document.querySelector("[data-saved-presets]");
   const presetList = document.querySelector("[data-preset-list]");
   if (presetBar && presetList) {
-    const loadPresets = () => {
+    const saveUrl = presetBar.dataset.saveUrl || "/filters/saved/";
+    const isServerSynced = presetBar.dataset.serverSynced === "1";
+
+    const SAVED_FILTER_KEYS = [
+      "q",
+      "type",
+      "category",
+      "group",
+      "folder",
+      "uploader",
+      "after",
+      "before",
+      "document_after",
+      "document_before",
+      "collection",
+      "record_type",
+      "author",
+      "journal",
+      "year",
+      "volume",
+      "issue",
+      "doi",
+      "sort",
+    ];
+
+    const normalizeFilterQuery = (rawQuery) => {
+      const source = new URLSearchParams(String(rawQuery || "").replace(/^\?/, ""));
+      const cleaned = new URLSearchParams();
+      SAVED_FILTER_KEYS.forEach((key) => {
+        const values = source.getAll(key);
+        const raw = values.length ? values[values.length - 1] : "";
+        const trimmed = raw.trim();
+        if (trimmed) {
+          cleaned.set(key, trimmed.slice(0, 255));
+        }
+      });
+      return cleaned.toString();
+    };
+
+    const readSsrPresets = () =>
+      Array.from(presetList.querySelectorAll("[data-preset-chip]"))
+        .map((el) => {
+          const rawQuery = (el.dataset.query || "").replace(/^\?/, "");
+          return {
+            id: el.dataset.filterId ? Number(el.dataset.filterId) : null,
+            label: (el.dataset.label || el.querySelector("a")?.textContent || "").trim(),
+            query: normalizeFilterQuery(rawQuery) || rawQuery,
+            editUrl: el.dataset.editUrl || "",
+            deleteUrl: el.dataset.deleteUrl || "",
+            synced: true,
+          };
+        })
+        .filter((item) => item.label && item.query);
+
+    const loadLocalPresets = () => {
       try {
         const parsed = JSON.parse(localStorage.getItem(PRESET_KEY) || "[]");
         return Array.isArray(parsed)
-          ? parsed.filter((item) => item && typeof item.label === "string" && typeof item.query === "string")
+          ? parsed
+              .filter((item) => item && typeof item.label === "string" && typeof item.query === "string")
+              .map((item) => ({
+                id: typeof item.id === "number" ? item.id : null,
+                label: item.label.trim(),
+                query: normalizeFilterQuery(item.query),
+                editUrl: typeof item.editUrl === "string" ? item.editUrl : "",
+                deleteUrl: typeof item.deleteUrl === "string" ? item.deleteUrl : "",
+                synced: Boolean(item.synced),
+              }))
+              .filter((item) => item.label && item.query)
           : [];
       } catch {
         return [];
       }
     };
-    const savePresets = (items) => {
+
+    const saveLocalPresets = (items) => {
       try {
-        localStorage.setItem(PRESET_KEY, JSON.stringify(items.slice(0, 8)));
+        localStorage.setItem(PRESET_KEY, JSON.stringify(items.slice(0, 20)));
       } catch {}
     };
+
+    let currentPresets = (() => {
+      const ssr = readSsrPresets();
+      const local = loadLocalPresets();
+      if (!isServerSynced) return local;
+      const ssrQueries = new Set(ssr.map((item) => item.query));
+      const unsyncedLocal = local.filter((item) => !item.synced && !ssrQueries.has(item.query));
+      const merged = [...ssr, ...unsyncedLocal];
+      saveLocalPresets(merged);
+      return merged;
+    })();
+
+    const postServerFilter = async (url, payload) => {
+      const token = getCsrfToken();
+      const body = new URLSearchParams(payload);
+      const response = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Accept": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+          ...(token ? { "X-CSRFToken": token } : {}),
+        },
+        body,
+      });
+      if (!response.ok) {
+        let message = "操作失败";
+        try {
+          const data = await response.json();
+          if (data?.error) message = data.error;
+        } catch {}
+        throw new Error(message);
+      }
+      return response.json();
+    };
+
     const renderPresets = () => {
-      const presets = loadPresets();
       presetList.replaceChildren();
-      presetBar.hidden = presets.length === 0;
-      presets.forEach((preset, idx) => {
+      presetBar.hidden = currentPresets.length === 0;
+      currentPresets.forEach((preset, idx) => {
         const chip = document.createElement("span");
         chip.className = "preset-chip";
+        chip.dataset.presetChip = "";
+        chip.dataset.query = preset.query;
+        chip.dataset.label = preset.label;
+        if (preset.id) chip.dataset.filterId = String(preset.id);
+
         const link = document.createElement("a");
-        const queryClean = preset.query.replace(/^\?/, "");
-        link.href = `${window.location.pathname}?${queryClean}`;
+        link.href = `${window.location.pathname}?${preset.query}`;
         link.textContent = preset.label;
+
+        const renameBtn = document.createElement("button");
+        renameBtn.type = "button";
+        renameBtn.className = "preset-chip-action";
+        renameBtn.textContent = "重命名";
+        renameBtn.setAttribute("aria-label", `重命名筛选组合 ${preset.label}`);
+        renameBtn.addEventListener("click", () => {
+          if (chip.querySelector(".preset-rename-inline")) return;
+          const editor = document.createElement("span");
+          editor.className = "preset-rename-inline";
+          const input = document.createElement("input");
+          input.type = "text";
+          input.value = preset.label;
+          input.maxLength = 80;
+          input.setAttribute("aria-label", `输入筛选组合 ${preset.label} 的新名称`);
+          const okBtn = document.createElement("button");
+          okBtn.type = "button";
+          okBtn.textContent = "保存";
+          const cancelBtn = document.createElement("button");
+          cancelBtn.type = "button";
+          cancelBtn.textContent = "取消";
+
+          const closeEditor = () => renderPresets();
+          const commitRename = async () => {
+            const nextName = input.value.trim().slice(0, 80);
+            if (!nextName) {
+              input.focus();
+              return;
+            }
+            if (preset.id) {
+              const editUrl = preset.editUrl || `/filters/saved/${preset.id}/edit/`;
+              try {
+                const data = await postServerFilter(editUrl, { name: nextName });
+                currentPresets[idx].label = data?.filter?.name || nextName;
+                saveLocalPresets(currentPresets);
+                renderPresets();
+                window.TeamInfoUI?.showToast(`已重命名为“${currentPresets[idx].label}”`, { level: "success" });
+                return;
+              } catch (err) {
+                window.TeamInfoUI?.showToast(err.message || "重命名失败", { level: "error" });
+                return;
+              }
+            }
+            currentPresets[idx].label = nextName;
+            saveLocalPresets(currentPresets);
+            renderPresets();
+          };
+
+          okBtn.addEventListener("click", commitRename);
+          cancelBtn.addEventListener("click", closeEditor);
+          input.addEventListener("keydown", (event) => {
+            if (event.isComposing || event.keyCode === 229) return;
+            if (event.key === "Enter") {
+              event.preventDefault();
+              commitRename();
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              closeEditor();
+            }
+          });
+          editor.append(input, okBtn, cancelBtn);
+          chip.replaceChildren(editor);
+          input.focus();
+          input.select();
+        });
+
         const removeBtn = document.createElement("button");
         removeBtn.type = "button";
         removeBtn.textContent = "×";
         removeBtn.setAttribute("aria-label", `删除已存筛选 ${preset.label}`);
-        removeBtn.addEventListener("click", () => {
-          const next = loadPresets();
-          next.splice(idx, 1);
-          savePresets(next);
+        removeBtn.addEventListener("click", async () => {
+          const target = currentPresets[idx];
+          currentPresets.splice(idx, 1);
+          saveLocalPresets(currentPresets);
           renderPresets();
+          if (target?.id) {
+            const deleteUrl = target.deleteUrl || `/filters/saved/${target.id}/delete/`;
+            try {
+              await postServerFilter(deleteUrl, {});
+            } catch {
+              // Keep local state consistent even if offline
+            }
+          }
+          window.TeamInfoUI?.announce(`已删除筛选组合 ${target?.label || ""}`);
         });
-        chip.append(link, removeBtn);
+
+        chip.append(link, renameBtn, removeBtn);
         presetList.append(chip);
       });
+    };
+
+    const syncUnsyncedToServer = async (preset) => {
+      try {
+        const data = await postServerFilter(saveUrl, {
+          name: preset.label,
+          query_string: preset.query,
+          mode: "quick",
+        });
+        if (data?.filter?.id) {
+          preset.id = data.filter.id;
+          preset.label = data.filter.name || preset.label;
+          preset.query = data.filter.query_string || preset.query;
+          preset.editUrl = `/filters/saved/${preset.id}/edit/`;
+          preset.deleteUrl = `/filters/saved/${preset.id}/delete/`;
+          preset.synced = true;
+          currentPresets = currentPresets.filter(
+            (item) => item === preset || (item.id !== preset.id && item.query !== preset.query)
+          );
+          saveLocalPresets(currentPresets);
+          renderPresets();
+        }
+      } catch {
+        // Retain localStorage fallback when offline/unavailable
+      }
     };
 
     if (saveBtn) {
       saveBtn.hidden = false;
       saveBtn.addEventListener("click", () => {
-        const params = new URLSearchParams(window.location.search);
-        params.delete("page");
-        const queryStr = params.toString();
+        const queryStr = normalizeFilterQuery(window.location.search);
         if (!queryStr) return;
         const chips = Array.from(document.querySelectorAll(".filter-chip"))
           .map((el) => el.textContent.replace(/×\s*$/, "").trim())
           .slice(0, 2);
         const defaultLabel = chips.join(" · ").slice(0, 32) || "常用筛选";
-        const presets = loadPresets().filter((item) => item.query !== queryStr);
-        presets.unshift({ label: defaultLabel, query: queryStr });
-        savePresets(presets);
+        currentPresets = currentPresets.filter((item) => item.query !== queryStr);
+        const newPreset = {
+          id: null,
+          label: defaultLabel,
+          query: queryStr,
+          editUrl: "",
+          deleteUrl: "",
+          synced: false,
+        };
+        currentPresets.unshift(newPreset);
+        saveLocalPresets(currentPresets);
         renderPresets();
         window.TeamInfoUI?.showToast(`已保存筛选组合“${defaultLabel}”`, { level: "success" });
+        syncUnsyncedToServer(newPreset);
       });
     }
+
     renderPresets();
+    currentPresets.filter((item) => !item.synced).forEach((item) => syncUnsyncedToServer(item));
   }
 })();

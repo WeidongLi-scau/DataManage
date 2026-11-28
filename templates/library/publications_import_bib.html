@@ -1,0 +1,201 @@
+{% extends 'library/base.html' %}{% load library_extras %}
+{% block title %}批量导入 BibTeX · 组内资料库{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <h1>批量导入 BibTeX</h1>
+    <p>上传 <code>.bib</code> 文件或粘贴多条 BibTeX 条目，先核对与查重再批量录入已发表成果库。</p>
+  </div>
+  <div class="heading-actions">
+    <a class="button ghost" href="{% url 'publications' %}">返回已发表成果</a>
+  </div>
+</div>
+
+{% if errors %}
+  <div class="alert error" role="alert">
+    <div>
+      <strong>请检查以下问题：</strong>
+      <ul>
+        {% for err in errors %}
+          <li>{{ err }}</li>
+        {% endfor %}
+      </ul>
+    </div>
+  </div>
+{% endif %}
+
+{% if step == 'preview' %}
+  <section class="manage-panel" aria-labelledby="bib-preview-heading">
+    <h2 id="bib-preview-heading">核对解析结果与重复预警 · 共 <span class="tabular">{{ entries|length }}</span> 条</h2>
+    {% if failed_count %}
+      <p class="alert warning" role="status">另有 <span class="tabular">{{ failed_count }}</span> 段原始文本未能识别为标准 BibTeX 条目，请核对后决定是否补充。</p>
+    {% endif %}
+    <form method="post" action="{% url 'publications_import_bib' %}" class="manage-form">
+      {% csrf_token %}
+      <input type="hidden" name="step" value="confirm">
+
+      <div class="bib-import-meta-grid">
+        <fieldset class="manage-checks">
+          <legend>所属项目/课题组 <span class="required-label">必填</span></legend>
+          <div>
+            {% for group in groups %}
+              <label for="bib-group-{{ group.pk }}">
+                <input id="bib-group-{{ group.pk }}" type="checkbox" name="groups" value="{{ group.pk }}" {% if group.pk in selected_group_ids %}checked{% endif %}>
+                <span>{{ group.name }}</span>
+              </label>
+            {% endfor %}
+          </div>
+        </fieldset>
+
+        <div class="bib-import-optional-col">
+          <div class="field">
+            <label for="bib-category">资料分类（可选）</label>
+            <select id="bib-category" name="category">
+              <option value="">未分类</option>
+              {% for cat in categories %}
+                <option value="{{ cat.pk }}" {% if selected_category_id == cat.pk|stringformat:'s' %}selected{% endif %}>{{ cat.name }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          {% if collections %}
+            <fieldset class="manage-checks">
+              <legend>旧资料集合（可选）</legend>
+              <div>
+                {% for col in collections %}
+                  <label for="bib-col-{{ col.pk }}">
+                    <input id="bib-col-{{ col.pk }}" type="checkbox" name="collections" value="{{ col.pk }}" {% if col.pk in selected_collection_ids %}checked{% endif %}>
+                    <span>{{ col.name }}</span>
+                  </label>
+                {% endfor %}
+              </div>
+            </fieldset>
+          {% endif %}
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="manage-table bib-preview-table">
+          <caption>BibTeX 批量导入核对表</caption>
+          <thead>
+            <tr>
+              <th scope="col">导入</th>
+              <th scope="col">重复预警</th>
+              <th scope="col">论文标题 / 作者</th>
+              <th scope="col">期刊 / 年份 / 卷期页</th>
+              <th scope="col">DOI / 链接</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for entry in entries %}
+              <tr class="{% if entry.has_duplicate %}bib-row-duplicate{% endif %}">
+                <td data-label="导入">
+                  <input type="hidden" name="entry_indices" value="{{ entry.index }}">
+                  <input type="hidden" name="entry_{{ entry.index }}_citation_key" value="{{ entry.citation_key }}">
+                  <input type="hidden" name="entry_{{ entry.index }}_bibtex_raw" value="{{ entry.bibtex_raw }}">
+                  <input type="hidden" name="entry_{{ entry.index }}_publication_month" value="{{ entry.publication_month|default:'' }}">
+                  <input type="hidden" name="entry_{{ entry.index }}_publication_date" value="{{ entry.publication_date|default:'' }}">
+                  <label class="bib-select-cell" for="bib-entry-select-{{ entry.index }}">
+                    <input id="bib-entry-select-{{ entry.index }}" type="checkbox" name="selected_entries" value="{{ entry.index }}" {% if entry.selected %}checked{% endif %}>
+                    <span class="tabular">#{{ forloop.counter }}</span>
+                  </label>
+                </td>
+                <td data-label="重复预警">
+                  {% if entry.has_duplicate %}
+                    <ul class="bib-dup-list">
+                      {% for dup in entry.duplicate_matches %}
+                        <li>
+                          <span class="processing-pill pending">{{ dup.reason }}</span>
+                          {% if dup.material_id %}
+                            <a href="{% url 'material_detail' dup.material_id %}">{{ dup.title|truncatechars:45 }}</a>
+                          {% endif %}
+                        </li>
+                      {% endfor %}
+                    </ul>
+                  {% else %}
+                    <span class="processing-pill ready">未发现重复</span>
+                  {% endif %}
+                  {% if entry.row_errors %}
+                    <div class="field-error">{% for re_msg in entry.row_errors %}{{ re_msg }}{% if not forloop.last %}；{% endif %}{% endfor %}</div>
+                  {% endif %}
+                </td>
+                <td data-label="论文标题 / 作者">
+                  <div class="bib-cell-stack">
+                    <label class="visually-hidden" for="entry-{{ entry.index }}-title">第 {{ forloop.counter }} 条标题</label>
+                    <input id="entry-{{ entry.index }}-title" type="text" name="entry_{{ entry.index }}_title" value="{{ entry.title }}" maxlength="255">
+                    <label class="visually-hidden" for="entry-{{ entry.index }}-authors">第 {{ forloop.counter }} 条作者</label>
+                    <input id="entry-{{ entry.index }}-authors" type="text" name="entry_{{ entry.index }}_authors" value="{{ entry.authors }}" placeholder="作者列表">
+                  </div>
+                </td>
+                <td data-label="期刊 / 年份 / 卷期页">
+                  <div class="bib-cell-stack">
+                    <label class="visually-hidden" for="entry-{{ entry.index }}-journal">第 {{ forloop.counter }} 条期刊</label>
+                    <input id="entry-{{ entry.index }}-journal" type="text" name="entry_{{ entry.index }}_journal_name" value="{{ entry.journal_name }}" maxlength="255" placeholder="期刊或会议名称">
+                    <div class="bib-inline-fields">
+                      <label class="visually-hidden" for="entry-{{ entry.index }}-year">年份</label>
+                      <input id="entry-{{ entry.index }}-year" type="text" inputmode="numeric" name="entry_{{ entry.index }}_publication_year" value="{{ entry.publication_year|default:'' }}" maxlength="4" placeholder="年份">
+                      <label class="visually-hidden" for="entry-{{ entry.index }}-vol">卷</label>
+                      <input id="entry-{{ entry.index }}-vol" type="text" name="entry_{{ entry.index }}_volume" value="{{ entry.volume }}" maxlength="80" placeholder="卷">
+                      <label class="visually-hidden" for="entry-{{ entry.index }}-issue">期</label>
+                      <input id="entry-{{ entry.index }}-issue" type="text" name="entry_{{ entry.index }}_issue" value="{{ entry.issue }}" maxlength="80" placeholder="期">
+                      <label class="visually-hidden" for="entry-{{ entry.index }}-pages">页码</label>
+                      <input id="entry-{{ entry.index }}-pages" type="text" name="entry_{{ entry.index }}_pages" value="{{ entry.pages }}" maxlength="120" placeholder="页码">
+                    </div>
+                  </div>
+                </td>
+                <td data-label="DOI / 链接">
+                  <div class="bib-cell-stack">
+                    <label class="visually-hidden" for="entry-{{ entry.index }}-doi">第 {{ forloop.counter }} 条 DOI</label>
+                    <input id="entry-{{ entry.index }}-doi" type="text" name="entry_{{ entry.index }}_doi" value="{{ entry.doi }}" maxlength="255" placeholder="DOI">
+                    <label class="visually-hidden" for="entry-{{ entry.index }}-url">第 {{ forloop.counter }} 条链接</label>
+                    <input id="entry-{{ entry.index }}-url" type="text" name="entry_{{ entry.index }}_url" value="{{ entry.url }}" maxlength="500" placeholder="https://...">
+                  </div>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="form-actions">
+        <a class="button ghost" href="{% url 'publications_import_bib' %}">重新上传 / 粘贴</a>
+        <button type="submit" class="button primary">确认导入勾选文献</button>
+      </div>
+    </form>
+  </section>
+{% else %}
+  <section class="form-card" aria-labelledby="bib-upload-heading">
+    <h2 id="bib-upload-heading">导入 .bib 文件或粘贴 BibTeX 文本</h2>
+    <form method="post" enctype="multipart/form-data" action="{% url 'publications_import_bib' %}" class="manage-form">
+      {% csrf_token %}
+      <input type="hidden" name="step" value="preview">
+
+      <div class="field">
+        <label for="bib-file-input">选择 .bib 文件（最大 2 MB，单次最多 200 条）</label>
+        <input id="bib-file-input" type="file" name="bib_file" accept=".bib,text/plain">
+      </div>
+
+      <div class="field">
+        <label for="bib-text-input">或直接粘贴 BibTeX 内容</label>
+        <textarea id="bib-text-input" name="bibtex_text" rows="10" placeholder="@article{key2025,&#10;  title={Example Paper},&#10;  author={Zhang, Ming and Li, Hua},&#10;  journal={Nature},&#10;  year={2025},&#10;  doi={10.1000/xyz}&#10;}">{{ bibtex_text }}</textarea>
+      </div>
+
+      <fieldset class="manage-checks">
+        <legend>默认归属项目/课题组</legend>
+        <div>
+          {% for group in groups %}
+            <label for="bib-init-group-{{ group.pk }}">
+              <input id="bib-init-group-{{ group.pk }}" type="checkbox" name="groups" value="{{ group.pk }}" {% if group.pk in selected_group_ids %}checked{% endif %}>
+              <span>{{ group.name }}</span>
+            </label>
+          {% endfor %}
+        </div>
+      </fieldset>
+
+      <div class="form-actions">
+        <a class="button ghost" href="{% url 'publications' %}">取消</a>
+        <button type="submit" class="button primary">解析并查重预览</button>
+      </div>
+    </form>
+  </section>
+{% endif %}
+{% endblock %}

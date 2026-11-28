@@ -714,5 +714,273 @@
         }
       });
     });
+
+    // 13. Material Star Toggle Progressive Enhancement ([data-star-form])
+    document.querySelectorAll("[data-star-form]").forEach((form) => {
+      const btn = form.querySelector("[data-star-toggle]");
+      const labelEl = form.querySelector("[data-star-label]");
+      const countEl = form.querySelector("[data-star-count]");
+      if (!btn) return;
+      let busy = false;
+      form.addEventListener("submit", async (event) => {
+        if (busy) {
+          event.preventDefault();
+          return;
+        }
+        event.preventDefault();
+        busy = true;
+        btn.setAttribute("aria-busy", "true");
+        try {
+          const response = await fetch(form.action, {
+            method: "POST",
+            headers: {
+              "Accept": "application/json",
+              "X-Requested-With": "XMLHttpRequest",
+            },
+            body: new FormData(form),
+          });
+          if (!response.ok) throw new Error("star toggle failed");
+          const data = await response.json();
+          const starred = Boolean(data.starred);
+          btn.setAttribute("aria-pressed", String(starred));
+          if (labelEl) labelEl.textContent = starred ? "已星标" : "星标";
+          if (countEl && typeof data.count === "number") countEl.textContent = String(data.count);
+          const msg = starred ? "已加入我的星标" : "已取消星标";
+          announce(msg);
+          showToast(msg, { level: "success" });
+        } catch {
+          form.submit();
+        } finally {
+          busy = false;
+          btn.removeAttribute("aria-busy");
+        }
+      });
+    });
+
+    // 14. Publications Multi-Select Bulk Citation Copy ([data-pub-bulk-bar])
+    const pubBulkBar = document.querySelector("[data-pub-bulk-bar]");
+    if (pubBulkBar) {
+      const selectAll = pubBulkBar.querySelector("[data-pub-select-all]");
+      const countEl = pubBulkBar.querySelector("[data-pub-selected-count]");
+      const clearBtn = pubBulkBar.querySelector("[data-pub-clear-selection]");
+      const copyStatus = pubBulkBar.querySelector("[data-pub-copy-status]");
+      const bulkCopyBtns = Array.from(pubBulkBar.querySelectorAll("[data-pub-bulk-copy]"));
+      const boxes = Array.from(document.querySelectorAll("[data-pub-select]"));
+
+      const legacyPubCopy = (text) => {
+        const previousFocus = document.activeElement;
+        const field = Object.assign(document.createElement("textarea"), { value: text });
+        field.setAttribute("readonly", "");
+        field.style.cssText = "position:fixed;inset-block-start:0;opacity:0";
+        document.body.append(field);
+        field.select();
+        try {
+          return document.execCommand("copy");
+        } finally {
+          field.remove();
+          previousFocus?.focus({ preventScroll: true });
+        }
+      };
+
+      const syncPubSelection = () => {
+        const selected = boxes.filter((box) => box.checked);
+        const count = selected.length;
+        if (selectAll) {
+          selectAll.checked = boxes.length > 0 && count === boxes.length;
+          selectAll.indeterminate = count > 0 && count < boxes.length;
+        }
+        if (countEl) countEl.textContent = `已选 ${count} 篇`;
+        bulkCopyBtns.forEach((btn) => {
+          btn.disabled = count === 0;
+        });
+        if (clearBtn) clearBtn.disabled = count === 0;
+      };
+
+      selectAll?.addEventListener("change", () => {
+        boxes.forEach((box) => {
+          box.checked = selectAll.checked;
+        });
+        syncPubSelection();
+      });
+
+      clearBtn?.addEventListener("click", () => {
+        boxes.forEach((box) => {
+          box.checked = false;
+        });
+        syncPubSelection();
+      });
+
+      boxes.forEach((box) => box.addEventListener("change", syncPubSelection));
+
+      let statusTimer = null;
+      bulkCopyBtns.forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const format = btn.dataset.pubBulkCopy || "gbt";
+          const checkedItems = boxes
+            .filter((box) => box.checked)
+            .map((box) => box.closest(".pub-list > li"))
+            .filter(Boolean);
+          if (!checkedItems.length) return;
+          const entries = checkedItems
+            .map((item) => item.querySelector(`[data-cite-panel="${format}"]`)?.textContent?.trim() || "")
+            .filter(Boolean);
+          if (!entries.length) return;
+          const joined = entries.join(format === "bibtex" ? "\n\n" : "\n");
+          let copied = false;
+          try {
+            if (navigator.clipboard?.writeText) {
+              await navigator.clipboard.writeText(joined);
+              copied = true;
+            } else {
+              copied = legacyPubCopy(joined);
+            }
+          } catch {
+            try {
+              copied = legacyPubCopy(joined);
+            } catch {
+              copied = false;
+            }
+          }
+          const labels = { gbt: "GB/T 7714", apa: "APA", bibtex: "BibTeX" };
+          const msg = copied
+            ? `已批量复制 ${entries.length} 篇 ${labels[format] || format} 参考文献`
+            : "批量复制失败，请检查剪贴板权限";
+          if (copyStatus) {
+            copyStatus.textContent = msg;
+            clearTimeout(statusTimer);
+            statusTimer = setTimeout(() => {
+              copyStatus.textContent = "";
+            }, 3500);
+          }
+          showToast(msg, { level: copied ? "success" : "warning" });
+        });
+      });
+
+      syncPubSelection();
+    }
+
+    // 15. Related Materials Autocomplete Search ([data-relation-add-form])
+    document.querySelectorAll("[data-relation-add-form]").forEach((form) => {
+      const searchInput = form.querySelector("[data-relation-search]");
+      const resultsList = form.querySelector("[data-relation-results]");
+      const targetSelect = form.querySelector("[data-relation-select]");
+      const searchUrl = form.dataset.searchUrl;
+      if (!searchInput || !resultsList || !targetSelect || !searchUrl) return;
+
+      let debounceId = null;
+      let controller = null;
+      let activeIdx = -1;
+
+      const closeResults = () => {
+        resultsList.hidden = true;
+        resultsList.replaceChildren();
+        searchInput.setAttribute("aria-expanded", "false");
+        activeIdx = -1;
+      };
+
+      const selectCandidate = (item) => {
+        const val = String(item.id);
+        let option = Array.from(targetSelect.options).find((opt) => opt.value === val);
+        if (!option) {
+          option = document.createElement("option");
+          option.value = val;
+          option.textContent = item.extension
+            ? `${item.title} (${item.extension.toUpperCase()})`
+            : item.title;
+          targetSelect.append(option);
+        }
+        targetSelect.value = val;
+        searchInput.value = item.title;
+        closeResults();
+        announce(`已选择关联资料：${item.title}`);
+      };
+
+      const syncOptionFocus = (nextIdx) => {
+        const opts = Array.from(resultsList.querySelectorAll('[role="option"]'));
+        if (!opts.length) return;
+        activeIdx = ((nextIdx % opts.length) + opts.length) % opts.length;
+        opts.forEach((opt, idx) => {
+          opt.setAttribute("aria-selected", String(idx === activeIdx));
+        });
+      };
+
+      const runSearch = async (query) => {
+        controller?.abort();
+        controller = new AbortController();
+        try {
+          const url = new URL(searchUrl, window.location.origin);
+          url.searchParams.set("q", query);
+          const response = await fetch(url.toString(), {
+            headers: {
+              "Accept": "application/json",
+              "X-Requested-With": "XMLHttpRequest",
+            },
+            signal: controller.signal,
+          });
+          if (!response.ok) return;
+          const data = await response.json();
+          const items = Array.isArray(data.results) ? data.results : [];
+          resultsList.replaceChildren();
+          activeIdx = -1;
+          if (!items.length) {
+            const emptyLi = document.createElement("li");
+            emptyLi.className = "relation-suggest-empty muted";
+            emptyLi.textContent = "未找到匹配的可关联资料";
+            resultsList.append(emptyLi);
+          } else {
+            items.forEach((item) => {
+              const li = document.createElement("li");
+              li.setAttribute("role", "option");
+              li.setAttribute("aria-selected", "false");
+              li.tabIndex = -1;
+              const btn = document.createElement("button");
+              btn.type = "button";
+              btn.className = "relation-suggest-btn";
+              const titleSpan = document.createElement("span");
+              titleSpan.textContent = item.title;
+              const metaSpan = document.createElement("small");
+              metaSpan.textContent = item.extension
+                ? `${item.record_type} · ${item.extension.toUpperCase()}`
+                : item.record_type;
+              btn.append(titleSpan, metaSpan);
+              btn.addEventListener("click", () => selectCandidate(item));
+              li.append(btn);
+              resultsList.append(li);
+            });
+          }
+          resultsList.hidden = false;
+          searchInput.setAttribute("aria-expanded", "true");
+        } catch (err) {
+          if (err?.name !== "AbortError") closeResults();
+        }
+      };
+
+      searchInput.addEventListener("input", () => {
+        clearTimeout(debounceId);
+        const q = searchInput.value.trim();
+        debounceId = setTimeout(() => runSearch(q), 200);
+      });
+
+      searchInput.addEventListener("keydown", (event) => {
+        if (event.isComposing || event.keyCode === 229) return;
+        const opts = Array.from(resultsList.querySelectorAll('[role="option"]'));
+        if (event.key === "ArrowDown" && opts.length) {
+          event.preventDefault();
+          syncOptionFocus(activeIdx + 1);
+        } else if (event.key === "ArrowUp" && opts.length) {
+          event.preventDefault();
+          syncOptionFocus(activeIdx - 1);
+        } else if (event.key === "Enter" && !resultsList.hidden && activeIdx >= 0 && opts[activeIdx]) {
+          event.preventDefault();
+          opts[activeIdx].querySelector("button")?.click();
+        } else if (event.key === "Escape") {
+          closeResults();
+        }
+      });
+
+      document.addEventListener("click", (event) => {
+        if (!form.contains(event.target)) closeResults();
+      });
+    });
   });
 })();

@@ -1,0 +1,81 @@
+{% extends 'library/base.html' %}{% load directory_tags library_extras %}
+{% block title %}我的星标 · 组内资料库{% endblock %}
+{% block content %}
+<section class="page-heading">
+  <div>
+    <h1>我的星标</h1>
+    <p>共 <span class="tabular">{{ page_obj.paginator.count }}</span> 项已星标授权资料；权限撤销或移入回收站后将自动隐藏。</p>
+  </div>
+  <div class="heading-actions">
+    <a class="button secondary" href="{% url 'workspace_recent' %}">最近动态</a>
+    <a class="button ghost" href="{% url 'home' %}">返回资料检索</a>
+  </div>
+</section>
+
+<search class="search-surface">
+  <form class="search-form" method="get" action="{% url 'workspace_starred' %}" aria-label="在星标资料中筛选">
+    <div class="search-box">
+      <label class="visually-hidden" for="starred-query">筛选星标资料</label>
+      <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.2 4.2"/></svg>
+      <input id="starred-query" type="search" name="q" value="{{ query }}" placeholder="按标题、文件名、作者或标签筛选星标资料…" autocomplete="off">
+      <button class="button primary" type="submit">筛选</button>
+      {% if query %}<a class="button ghost" href="{% url 'workspace_starred' %}">清除</a>{% endif %}
+    </div>
+  </form>
+</search>
+
+<section class="results-section" aria-labelledby="starred-list-heading">
+  <div class="results-head">
+    <h2 id="starred-list-heading">星标清单 · <span class="tabular">{{ page_obj.paginator.count }}</span> 项</h2>
+  </div>
+  {% if page_obj.object_list %}
+    <div class="material-list">
+      {% for material in page_obj.object_list %}
+        <article class="material-card workspace-material-card">
+          <div class="file-badge" aria-hidden="true">{% if material.extension == '.pdf' %}PDF{% elif material.extension == '.docx' %}DOC{% elif material.extension == '.png' %}PNG{% else %}{{ material.extension|slice:'1:'|upper|default:'FILE' }}{% endif %}</div>
+          <div class="material-main">
+            <div class="material-title-row">
+              <a class="material-title" href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
+              {% if material.record_type == 'publication' %}<span class="record-type-label publication">已发表成果</span>{% endif %}
+            </div>
+            <p class="material-description">{{ material.description|default:material.original_name|truncatechars:140 }}</p>
+            <div class="meta-line">
+              {% archive_location material as location %}{% if location %}<span class="archive-path"><a href="{% url 'folder_browse' location.folder.group_id location.folder.pk %}">{{ location.path }}</a></span>{% endif %}
+              <span>{{ material.uploaded_by|display_name }}</span>
+              <span>星标于 <time datetime="{{ material.starred_at|date:'c' }}">{{ material.starred_at|date:'Y-m-d H:i' }}</time></span>
+              {% if material.current_version_id %}<span class="tabular">{{ material.current_version.file_size|filesizeformat }}</span>{% endif %}
+            </div>
+            {% if material.groups.all or material.category or material.tags %}
+              <div class="tag-row">
+                {% for group in material.groups.all %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
+                {% if material.category %}<span class="tag">{{ material.category.name }}</span>{% endif %}
+                {% for tag in material.tags|split_tags|slice:":4" %}<span class="tag">{{ tag }}</span>{% endfor %}
+              </div>
+            {% endif %}
+          </div>
+          <div class="heading-actions">
+            <a class="button sm secondary" href="{% url 'material_detail' material.pk %}">查看</a>
+            <form method="post" action="{% url 'material_star_toggle' material.pk %}" class="inline-action-form">
+              {% csrf_token %}
+              <input type="hidden" name="next" value="{{ request.get_full_path }}">
+              <button type="submit" class="button sm ghost">取消星标<span class="visually-hidden"> {{ material.title }}</span></button>
+            </form>
+          </div>
+        </article>
+      {% endfor %}
+    </div>
+    {% include 'library/simple_pagination.html' %}
+  {% else %}
+    <div class="empty-state">
+      <div class="empty-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg></div>
+      <h3>{% if query %}没有匹配的星标资料{% else %}暂无星标资料{% endif %}</h3>
+      <p>{% if query %}尝试调整关键词或查看全部星标。{% else %}打开任意资料详情页并点击“星标”，即可将常用文献或数据集收入此处。{% endif %}</p>
+      {% if query %}
+        <a class="button secondary" href="{% url 'workspace_starred' %}">查看全部星标</a>
+      {% else %}
+        <a class="button primary" href="{% url 'home' %}">前往资料检索</a>
+      {% endif %}
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

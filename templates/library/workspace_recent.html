@@ -1,0 +1,118 @@
+{% extends 'library/base.html' %}{% load directory_tags library_extras %}
+{% block title %}最近动态 · 组内资料库{% endblock %}
+{% block content %}
+<section class="page-heading">
+  <div>
+    <h1>最近动态</h1>
+    <p>汇集个人最近查看、下载与项目组近期更新；严格按当前授权范围实时过滤。</p>
+  </div>
+  <div class="heading-actions">
+    <a class="button secondary" href="{% url 'workspace_starred' %}">我的星标</a>
+    <a class="button ghost" href="{% url 'home' %}">返回资料检索</a>
+  </div>
+</section>
+
+<nav class="filter-tabs workspace-tabs" aria-label="最近动态视图切换">
+  <a href="{% url 'workspace_recent' %}" {% if active_tab == 'all' %}aria-current="page"{% endif %}>全部动态</a>
+  <a href="{% url 'workspace_recent' %}?tab=personal" {% if active_tab == 'personal' %}aria-current="page"{% endif %}>个人最近访问</a>
+  <a href="{% url 'workspace_recent' %}?tab=team" {% if active_tab == 'team' %}aria-current="page"{% endif %}>团队最近动态</a>
+</nav>
+
+{% if active_tab == 'all' or active_tab == 'personal' %}
+  <section class="workflow-section" aria-labelledby="personal-recent-heading">
+    <div class="results-head">
+      <h2 id="personal-recent-heading">个人最近访问</h2>
+      <span class="result-count tabular">{% if page_obj %}{{ page_obj.paginator.count }}{% else %}{{ personal_items|length }}{% endif %} 项</span>
+    </div>
+    {% if personal_items %}
+      <ul class="workflow-material-list">
+        {% for entry in personal_items %}
+          <li>
+            <div>
+              <a href="{% url 'material_detail' entry.material.pk %}">{{ entry.material.title }}</a>
+              <small>
+                {{ entry.material.get_record_type_display }}
+                · 访问于 <time datetime="{{ entry.accessed_at|date:'c' }}">{{ entry.accessed_at|date:'Y-m-d H:i' }}</time>
+                · {{ entry.material.uploaded_by|display_name }}
+                {% if entry.material.current_version_id %}· <span class="tabular">{{ entry.material.current_version.file_size|filesizeformat }}</span>{% endif %}
+              </small>
+            </div>
+            <a class="table-action" href="{% url 'material_detail' entry.material.pk %}">查看<span class="visually-hidden"> {{ entry.material.title }}</span></a>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <div class="empty-state">
+        <h3>暂无个人访问记录</h3>
+        <p>浏览、在线预览或下载任意资料后，将自动出现在这里。</p>
+        <a class="button primary" href="{% url 'home' %}">浏览资料库</a>
+      </div>
+    {% endif %}
+  </section>
+{% endif %}
+
+{% if active_tab == 'all' or active_tab == 'team' %}
+  <section class="workflow-section" aria-labelledby="team-access-heading">
+    <div class="results-head">
+      <h2 id="team-access-heading">团队最近访问</h2>
+      <span class="result-count tabular">{% if page_obj %}{{ page_obj.paginator.count }}{% else %}{{ team_accesses|length }}{% endif %} 项</span>
+    </div>
+    {% if team_accesses %}
+      <ul class="workflow-material-list">
+        {% for entry in team_accesses %}
+          <li>
+            <div>
+              <a href="{% url 'material_detail' entry.material.pk %}">{{ entry.material.title }}</a>
+              <small>
+                {{ entry.user|display_name }} 访问
+                · <time datetime="{{ entry.accessed_at|date:'c' }}">{{ entry.accessed_at|date:'Y-m-d H:i' }}</time>
+                {% for group in entry.material.groups.all %}· {{ group.name }}{% endfor %}
+              </small>
+            </div>
+            <a class="table-action" href="{% url 'material_detail' entry.material.pk %}">查看<span class="visually-hidden"> {{ entry.material.title }}</span></a>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <div class="empty-state">
+        <h3>暂无团队访问记录</h3>
+        <p>授权项目组成员查看或下载资料后，将在此展示最新动态。</p>
+      </div>
+    {% endif %}
+  </section>
+
+  <section class="workflow-section" aria-labelledby="team-updates-heading">
+    <div class="results-head">
+      <h2 id="team-updates-heading">团队最近更新</h2>
+      <span class="result-count tabular">{{ team_updates|length }} 项</span>
+    </div>
+    {% if team_updates %}
+      <ul class="workflow-material-list">
+        {% for material in team_updates %}
+          <li>
+            <div>
+              <a href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
+              <small>
+                {{ material.get_record_type_display }}
+                · 更新于 <time datetime="{{ material.updated_at|date:'c' }}">{{ material.updated_at|date:'Y-m-d H:i' }}</time>
+                · {{ material.uploaded_by|display_name }}
+                {% for group in material.groups.all %}· {{ group.name }}{% endfor %}
+              </small>
+            </div>
+            <a class="table-action" href="{% url 'material_detail' material.pk %}">查看<span class="visually-hidden"> {{ material.title }}</span></a>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <div class="empty-state">
+        <h3>暂无团队更新</h3>
+        <p>当前可访问项目组尚未新增资料。</p>
+      </div>
+    {% endif %}
+  </section>
+{% endif %}
+
+{% if page_obj %}
+  {% include 'library/simple_pagination.html' %}
+{% endif %}
+{% endblock %}

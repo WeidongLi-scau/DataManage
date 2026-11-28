@@ -82,19 +82,27 @@
                 <nav class="main-nav" aria-label="主导航">
                   <div class="nav-group">
                     <div class="nav-section-label">工作区</div>
-                    <a href="{% url 'home' %}" {% if url_name == 'home' %}aria-current="page"{% endif %} title="资料检索">
+                    <a href="{% url 'home' %}" {% if url_name == 'home' or url_name == 'saved_filters' or url_name == 'material_detail' or url_name == 'edit_material' or url_name == 'preview_material' or url_name == 'version_preview' or url_name == 'restore_version' or url_name == 'bulk_materials' or url_name == 'personal_settings' %}aria-current="page"{% endif %} title="资料检索">
                       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
                       <span>资料检索</span>
                     </a>
-                    <a href="{% url 'projects' %}" {% if url_name == 'projects' or url_name == 'project_detail' or url_name == 'folder_root' or url_name == 'folder_browse' %}aria-current="page"{% endif %} title="项目资料">
+                    <a href="{% url 'workspace_starred' %}" {% if url_name == 'workspace_starred' %}aria-current="page"{% endif %} title="我的星标">
+                      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>
+                      <span>我的星标</span>
+                    </a>
+                    <a href="{% url 'workspace_recent' %}" {% if url_name == 'workspace_recent' %}aria-current="page"{% endif %} title="最近动态">
+                      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.8 1.8"/></svg>
+                      <span>最近动态</span>
+                    </a>
+                    <a href="{% url 'projects' %}" {% if url_name == 'projects' or url_name == 'project_detail' or url_name == 'folder_root' or url_name == 'folder_browse' or url_name == 'move_materials' or url_name == 'batch_folders' %}aria-current="page"{% endif %} title="项目资料">
                       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H10l2 2h7.5A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>
                       <span>项目资料</span>
                     </a>
-                    <a href="{% url 'publications' %}" {% if url_name == 'publications' %}aria-current="page"{% endif %} title="已发表成果">
+                    <a href="{% url 'publications' %}" {% if url_name == 'publications' or url_name == 'publications_import_bib' %}aria-current="page"{% endif %} title="已发表成果">
                       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v18H6.5A2.5 2.5 0 0 1 4 18.5z"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>
                       <span>已发表成果</span>
                     </a>
-                    <a href="{% url 'upload' %}" {% if url_name == 'upload' %}aria-current="page"{% endif %} title="上传资料">
+                    <a href="{% url 'upload' %}" {% if url_name == 'upload' or url_name == 'upload_batch_detail' or url_name == 'my_upload_batches' %}aria-current="page"{% endif %} title="上传资料">
                       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0-4 4m4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
                       <span>上传资料</span>
                     </a>
@@ -208,8 +216,12 @@
       <div class="cmd-results" id="cmd-palette-results" role="listbox" aria-label="快捷入口">
         <div class="cmd-group-title">工作区</div>
         <a class="cmd-item" role="option" href="{% url 'home' %}" data-cmd-keywords="检索 搜索 home search"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>资料检索</span><small>主工作区</small></a>
+        <a class="cmd-item" role="option" href="{% url 'workspace_starred' %}" data-cmd-keywords="星标 收藏 starred"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>我的星标</span><small>个人收藏</small></a>
+        <a class="cmd-item" role="option" href="{% url 'workspace_recent' %}" data-cmd-keywords="最近 动态 访问 recent activity"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.8 1.8"/></svg>最近动态</span><small>个人与团队</small></a>
+        <a class="cmd-item" role="option" href="{% url 'saved_filters' %}" data-cmd-keywords="筛选 预设 saved filters"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg>已存筛选管理</span><small>检索预设</small></a>
         <a class="cmd-item" role="option" href="{% url 'projects' %}" data-cmd-keywords="项目 目录 文件夹 projects folders"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H10l2 2h7.5A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>项目资料与目录</span><small>目录</small></a>
         <a class="cmd-item" role="option" href="{% url 'publications' %}" data-cmd-keywords="成果 论文 引用 publications bibtex"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v18H6.5A2.5 2.5 0 0 1 4 18.5z"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>已发表成果</span><small>书目与引用</small></a>
+        <a class="cmd-item" role="option" href="{% url 'publications_import_bib' %}" data-cmd-keywords="导入 bibtex 批量 import"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0-4 4m4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>批量导入 BibTeX</span><small>成果录入</small></a>
         <a class="cmd-item" role="option" href="{% url 'upload' %}" data-cmd-keywords="上传 新增 文件 upload"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0-4 4m4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>上传资料</span><small>批量上传</small></a>
         <a class="cmd-item" role="option" href="{% url 'my_upload_batches' %}" data-cmd-keywords="我的上传 批次 batches"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>我的上传批次</span><small>上传记录</small></a>
         <div class="cmd-group-title">治理与设置</div>

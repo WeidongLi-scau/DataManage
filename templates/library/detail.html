@@ -11,37 +11,56 @@
       <a class="back-link" href="{% url 'folder_browse' location.folder.group_id location.folder.pk %}">{{ location.path }}</a>
     {% endif %}
   </div>
-  <span class="processing-pill {{ material.processing_status }}">{{ material.current_version.get_status_display }}</span>
+  {% if material.current_version_id %}
+    <span class="processing-pill {{ material.processing_status }}">{{ material.current_version.get_status_display }}</span>
+  {% else %}
+    <span class="processing-pill">仅书目记录</span>
+  {% endif %}
 </div>
 
 <div class="detail-workspace">
   <div class="detail-primary">
     <section class="detail-card">
       <div class="detail-title-row">
-        <div style="min-inline-size:0;flex:1 1 20rem">
+        <div class="detail-title-main">
           <h1>{{ material.title }}</h1>
           <div class="detail-title-sub">
             <span class="record-type-label {% if material.record_type == 'publication' %}publication{% endif %}">{% if material.record_type == 'publication' %}已发表成果{% else %}一般资料{% endif %}</span>
-            <span class="muted tabular" style="font-size:0.78125rem">v{{ material.current_version.version_number }} · {{ material.current_version.file_size|filesizeformat }}</span>
+            {% if material.current_version_id %}
+              <span class="muted tabular detail-version-meta">v{{ material.current_version.version_number }} · {{ material.current_version.file_size|filesizeformat }}</span>
+            {% else %}
+              <span class="muted tabular detail-version-meta">暂无附件版本</span>
+            {% endif %}
           </div>
         </div>
         <div class="detail-actions">
-          {% if can_preview and material.processing_status != 'failed' %}
-            <a class="button secondary" href="{% url 'preview_material' material.id %}">在线预览</a>
-          {% elif material.processing_status == 'failed' %}
-            <span class="preview-hint muted">当前版本不可预览</span>
-          {% else %}
-            <span class="preview-hint muted">该格式暂不支持在线预览，请直接下载</span>
+          <form method="post" action="{% url 'material_star_toggle' material.pk %}" class="inline-action-form" data-star-form>
+            {% csrf_token %}
+            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+            <button type="submit" class="button secondary star-toggle-btn" aria-pressed="{{ is_starred|yesno:'true,false' }}" data-star-toggle data-material-id="{{ material.pk }}">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>
+              <span data-star-label>{% if is_starred %}已星标{% else %}星标{% endif %}</span>
+              <span class="tabular star-count-badge" data-star-count>{{ star_count }}</span>
+            </button>
+          </form>
+          {% if material.current_version_id %}
+            {% if can_preview and material.processing_status != 'failed' %}
+              <a class="button secondary" href="{% url 'preview_material' material.id %}">在线预览</a>
+            {% elif material.processing_status == 'failed' %}
+              <span class="preview-hint muted">当前版本不可预览</span>
+            {% else %}
+              <span class="preview-hint muted">该格式暂不支持在线预览，请直接下载</span>
+            {% endif %}
+            <a class="button primary" href="{% url 'download_material' material.id %}">下载原件</a>
           {% endif %}
-          <a class="button primary" href="{% url 'download_material' material.id %}">下载原件</a>
         </div>
       </div>
 
-      {% if material.current_version.error_message %}
-        <div class="preview-failed-state" style="margin-block-start:0.875rem;border-radius:var(--radius-md)">
+      {% if material.current_version_id and material.current_version.error_message %}
+        <div class="preview-failed-state detail-failed-banner">
           <span>{{ material.current_version.error_message|friendly_error }}</span>
           {% if can_manage and material.current_version.status == 'failed' %}
-            <form method="post" action="{% url 'retry_processing' material.id material.current_version_id %}" style="margin:0">
+            <form method="post" action="{% url 'retry_processing' material.id material.current_version_id %}" class="inline-action-form">
               {% csrf_token %}
               <button class="button sm secondary" type="submit">重试转换与解析</button>
             </form>
@@ -96,7 +115,7 @@
           </div>
 
           {% if material.publication.bibtex_raw %}
-            <details class="bibtex-details" style="margin-block-start:0.625rem">
+            <details class="bibtex-details detail-bibtex-details">
               <summary>查看导入时的原始 BibTeX</summary>
               <pre>{{ material.publication.bibtex_raw }}</pre>
             </details>
@@ -115,7 +134,7 @@
           <div class="preview-toolbar-controls">
             {% if material.extension == '.png' %}
               <button type="button" class="button sm ghost" data-preview-zoom-out data-js-only aria-label="缩小预览">−</button>
-              <span class="muted tabular" data-preview-zoom-label data-js-only style="font-size:0.75rem;min-inline-size:2.75rem;text-align:center">100%</span>
+              <span class="muted tabular preview-zoom-label" data-preview-zoom-label data-js-only>100%</span>
               <button type="button" class="button sm ghost" data-preview-zoom-in data-js-only aria-label="放大预览">+</button>
               <button type="button" class="button sm ghost" data-preview-fit data-js-only>适应宽度</button>
             {% endif %}
@@ -137,7 +156,7 @@
           </div>
         {% endif %}
       </section>
-    {% elif material.processing_status == 'failed' %}
+    {% elif material.current_version_id and material.processing_status == 'failed' %}
       <section class="inline-preview-panel" aria-label="预览不可用说明">
         <div class="preview-toolbar">
           <span class="preview-toolbar-title">
@@ -145,22 +164,176 @@
             <span>{{ material.original_name }}</span>
           </span>
         </div>
-        <div class="empty-state" style="border:0;border-radius:0">
+        <div class="empty-state preview-empty-flat">
           <h3>当前版本无法生成在线预览</h3>
           <p>文件签名校验或文档转换未通过，原件已安全保存。可点击上方“重试转换与解析”，或直接下载原文件检查。</p>
           <a class="button sm secondary" href="{% url 'download_material' material.id %}">下载原件检查</a>
         </div>
       </section>
     {% endif %}
+
+    <section id="annotations-section" class="detail-card collab-section" aria-labelledby="annotations-heading">
+      <div class="collab-head">
+        <h2 id="annotations-heading">版本批注与讨论 · <span class="tabular">{{ annotations|length }}</span> 条</h2>
+        {% if versions|length > 1 %}
+          <nav class="filter-tabs" aria-label="按版本筛选批注">
+            <a href="{% url 'material_detail' material.pk %}#annotations-section" {% if not ann_version_filter %}aria-current="page"{% endif %}>全部</a>
+            {% for ver in versions %}
+              <a href="{% url 'material_detail' material.pk %}?ann_version={{ ver.version_number }}#annotations-section" {% if ann_version_filter == ver.version_number %}aria-current="page"{% endif %}>v{{ ver.version_number }}</a>
+            {% endfor %}
+          </nav>
+        {% endif %}
+      </div>
+
+      <form method="post" action="{% url 'material_annotation_create' material.pk %}" class="annotation-create-form">
+        {% csrf_token %}
+        <div class="annotation-form-grid">
+          <div class="field">
+            <label for="ann-version-select">绑定版本</label>
+            <select id="ann-version-select" name="version_id">
+              {% for ver in versions %}
+                <option value="{{ ver.pk }}" {% if ver.pk == material.current_version_id %}selected{% endif %}>v{{ ver.version_number }} · {{ ver.original_name|truncatechars:40 }}</option>
+              {% empty %}
+                <option value="">v1（仅书目记录）</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="field annotation-body-field">
+            <label for="ann-body-input">批注内容</label>
+            <textarea id="ann-body-input" name="body" rows="3" maxlength="5000" required placeholder="记录实验复核要点、审稿意见或版本修改说明…"></textarea>
+          </div>
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="button primary">发布批注</button>
+        </div>
+      </form>
+
+      {% if annotations %}
+        <ul class="annotation-list">
+          {% for ann in annotations %}
+            <li class="annotation-item" id="annotation-{{ ann.pk }}">
+              <div class="annotation-item-head">
+                <div class="annotation-item-meta">
+                  <strong>{{ ann.author|display_name|default:'已注销成员' }}</strong>
+                  <span class="version-number">v{{ ann.version_number }}</span>
+                  <span class="muted"><time datetime="{{ ann.created_at|date:'c' }}">{{ ann.created_at|date:'Y-m-d H:i' }}</time></span>
+                  {% if ann.edited_by_id %}
+                    <span class="muted">· 由 {{ ann.edited_by|display_name }} 编辑</span>
+                  {% endif %}
+                </div>
+                {% if ann.can_modify %}
+                  <div class="annotation-item-actions">
+                    <form method="post" action="{% url 'material_annotation_delete' ann.pk %}" class="inline-action-form">
+                      {% csrf_token %}
+                      <button type="submit" class="link-button danger">删除<span class="visually-hidden">批注 #{{ ann.pk }}</span></button>
+                    </form>
+                  </div>
+                {% endif %}
+              </div>
+              <p class="annotation-body prewrap">{{ ann.body }}</p>
+              {% if ann.can_modify %}
+                <details class="annotation-edit-disclosure">
+                  <summary class="table-action">编辑批注<span class="visually-hidden"> #{{ ann.pk }}</span></summary>
+                  <form method="post" action="{% url 'material_annotation_edit' ann.pk %}" class="annotation-edit-form">
+                    {% csrf_token %}
+                    <label for="ann-edit-body-{{ ann.pk }}">修改批注内容</label>
+                    <textarea id="ann-edit-body-{{ ann.pk }}" name="body" rows="3" maxlength="5000" required>{{ ann.body }}</textarea>
+                    <div class="form-actions">
+                      <button type="submit" class="button sm primary">保存修改</button>
+                    </div>
+                  </form>
+                </details>
+              {% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="muted collab-empty">当前暂无版本批注；可在上方选择版本号后添加首条批注。</p>
+      {% endif %}
+    </section>
+
+    <section id="relations-section" class="detail-card collab-section" aria-labelledby="relations-heading">
+      <div class="collab-head">
+        <h2 id="relations-heading">关联资料 · <span class="tabular">{{ relation_pairs|length }}</span> 项</h2>
+      </div>
+
+      {% if relation_pairs %}
+        <ul class="relation-list" data-relation-list>
+          {% for item in relation_pairs %}
+            <li class="relation-item">
+              <div class="relation-item-main">
+                <a href="{% url 'material_detail' item.target.pk %}">{{ item.target.title }}</a>
+                <div class="relation-item-meta">
+                  <span class="record-type-label">{{ item.relation.get_relation_type_display }}</span>
+                  {% if item.target.extension %}<span class="tag">{{ item.target.extension|slice:'1:'|upper }}</span>{% endif %}
+                  <span class="muted">{{ item.target.uploaded_by|display_name }}</span>
+                </div>
+              </div>
+              {% if item.can_delete %}
+                <form method="post" action="{% url 'material_relation_delete' material.pk item.relation.pk %}" class="inline-action-form">
+                  {% csrf_token %}
+                  <button type="submit" class="link-button danger">移除<span class="visually-hidden">关联 {{ item.target.title }}</span></button>
+                </form>
+              {% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="muted collab-empty">暂无可访问的关联资料；可将论文、实验数据集、复现脚本与组会汇报建立双向关联。</p>
+      {% endif %}
+
+      <div class="relation-add-box">
+        <form method="get" action="{% url 'material_detail' material.pk %}#relations-section" class="relation-filter-form" data-no-js-only>
+          <div class="field">
+            <label for="rel-q-input">筛选候选资料</label>
+            <div class="relation-filter-row">
+              <input id="rel-q-input" type="search" name="rel_q" value="{{ rel_q }}" placeholder="输入标题、文件名或标签筛选…">
+              <button type="submit" class="button sm secondary">筛选</button>
+            </div>
+          </div>
+        </form>
+
+        <form method="post" action="{% url 'material_relation_add' material.pk %}" class="relation-add-form" data-relation-add-form data-search-url="{% url 'material_relation_search' material.pk %}">
+          {% csrf_token %}
+          <div class="relation-add-grid">
+            <div class="field">
+              <label for="rel-type-select">关联类型</label>
+              <select id="rel-type-select" name="relation_type">
+                {% for val, label in relation_types %}
+                  <option value="{{ val }}">{{ label }}</option>
+                {% endfor %}
+              </select>
+            </div>
+            <div class="field relation-search-field" data-js-only>
+              <label for="rel-search-input">搜索要关联的资料</label>
+              <input id="rel-search-input" type="search" autocomplete="off" placeholder="输入关键词联想授权资料…" data-relation-search aria-autocomplete="list" aria-controls="rel-search-results" aria-expanded="false">
+              <ul id="rel-search-results" class="relation-suggest-list" role="listbox" aria-label="候选关联资料" data-relation-results hidden></ul>
+            </div>
+            <div class="field">
+              <label for="rel-target-select">目标资料</label>
+              <select id="rel-target-select" name="target_material_id" required data-relation-select>
+                <option value="">请选择可访问的关联资料</option>
+                {% for cand in relation_candidates %}
+                  <option value="{{ cand.pk }}">{{ cand.title }}{% if cand.extension %} ({{ cand.extension|upper }}){% endif %}</option>
+                {% endfor %}
+              </select>
+            </div>
+          </div>
+          <div class="form-actions">
+            <button type="submit" class="button primary">建立双向关联</button>
+          </div>
+        </form>
+      </div>
+    </section>
   </div>
 
   <aside class="detail-inspector">
     <section class="detail-card">
-      <h2 style="font-size:0.875rem;font-weight:650">元数据与归属</h2>
+      <h2 class="detail-inspector-heading">元数据与归属</h2>
       <div class="detail-meta">
         <div class="detail-meta-wide">
           <small>原始文件</small>
-          <span>{{ material.original_name }}</span>
+          <span>{{ material.original_name|default:'暂无附件' }}</span>
         </div>
         <div>
           <small>上传者</small>
@@ -176,11 +349,11 @@
         </div>
         <div>
           <small>文件大小</small>
-          <span class="tabular">{{ material.current_version.file_size|filesizeformat }}</span>
+          <span class="tabular">{% if material.current_version_id %}{{ material.current_version.file_size|filesizeformat }}{% else %}—{% endif %}</span>
         </div>
         <div>
           <small>当前版本</small>
-          <span class="tabular">v{{ material.current_version.version_number }}</span>
+          <span class="tabular">{% if material.current_version_id %}v{{ material.current_version.version_number }}{% else %}暂无版本{% endif %}</span>
         </div>
       </div>
 
@@ -197,7 +370,7 @@
       {% if can_manage %}
         <div class="detail-footer">
           <a class="button sm secondary" href="{% url 'edit_material' material.id %}">编辑资料信息</a>
-          <form method="post" action="{% url 'move_materials' %}" style="margin:0">
+          <form method="post" action="{% url 'move_materials' %}" class="inline-action-form">
             {% csrf_token %}
             <input type="hidden" name="materials" value="{{ material.pk }}">
             <button class="button sm ghost" type="submit">移动到文件夹</button>
@@ -260,7 +433,7 @@
               {% endif %}
               {% if can_manage and version.pk != material.current_version_id %}
                 <a class="table-action" href="{% url 'restore_version' material.pk version.pk %}" data-fallback-restore-v="{{ version.pk }}">恢复为新版本<span class="visually-hidden">（来源 v{{ version.version_number }}）</span></a>
-                <button type="button" class="table-action" style="border:0;background:transparent;padding:0" command="show-modal" commandfor="restore-version-dialog-{{ version.pk }}" data-modal-open="restore-version-dialog-{{ version.pk }}" data-modal-replaces="[data-fallback-restore-v='{{ version.pk }}']" hidden>回滚到此版本</button>
+                <button type="button" class="table-action table-action-button" command="show-modal" commandfor="restore-version-dialog-{{ version.pk }}" data-modal-open="restore-version-dialog-{{ version.pk }}" data-modal-replaces="[data-fallback-restore-v='{{ version.pk }}']" hidden>回滚到此版本</button>
                 <dialog id="restore-version-dialog-{{ version.pk }}" class="confirm-dialog" closedby="any" aria-labelledby="restore-v-title-{{ version.pk }}">
                   <h1 id="restore-v-title-{{ version.pk }}">确认将 v{{ version.version_number }} 恢复为新版本？</h1>
                   <p class="dialog-body">将基于 <strong>v{{ version.version_number }}</strong>（{{ version.original_name }}）生成新的当前版本，所有已有版本历史均会完整保留。</p>
@@ -276,7 +449,7 @@
               {% if version.can_retry %}
                 <form method="post" action="{% url 'retry_processing' material.id version.id %}">
                   {% csrf_token %}
-                  <button class="table-action" style="border:0;background:transparent;padding:0" type="submit">重试<span class="visually-hidden"> v{{ version.version_number }}</span></button>
+                  <button class="table-action table-action-button" type="submit">重试<span class="visually-hidden"> v{{ version.version_number }}</span></button>
                 </form>
               {% endif %}
             </div>

@@ -77,11 +77,21 @@ def _is_ascii_digits(value, *, max_len=None):
     return max_len is None or len(value) <= max_len
 
 
-def parse_bibtex(text):
-    library = bibtexparser.parse_string(text)
-    if not library.entries:
-        raise ValueError("BibTeX 中没有可识别的文献条目")
-    entry = library.entries[0]
+def normalize_doi(doi):
+    text = str(doi or "").strip()
+    if not text:
+        return ""
+    text = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", text, flags=re.IGNORECASE)
+    return re.sub(r"\s+", "", text).casefold()
+
+
+def normalize_title(title):
+    text = unicodedata.normalize("NFKC", str(title or ""))
+    text = re.sub(r"[^\w\s]", " ", text)
+    return " ".join(text.split()).casefold()
+
+
+def _entry_to_dict(entry, *, total_entries=1, include_raw=False):
     fields = {name.casefold(): _clean_bibtex_value(field.value) for name, field in entry.fields_dict.items()}
     year_text = fields.get("year", "")
     year = parse_ascii_int(year_text, min_value=1, max_value=9999) if year_text else None
@@ -120,8 +130,8 @@ def parse_bibtex(text):
     authors = fields.get("author", fields.get("editor", ""))
     journal_name = fields.get("journal", fields.get("journaltitle", fields.get("booktitle", "")))
     warnings = []
-    if len(library.entries) > 1:
-        warnings.append(f"检测到 {len(library.entries)} 条 BibTeX 文献，已默认解析第 1 条。")
+    if total_entries > 1:
+        warnings.append(f"检测到 {total_entries} 条 BibTeX 文献，已默认解析第 1 条。")
     if not title:
         warnings.append("未解析到标题（title），请手动补充。")
     if not authors:
@@ -131,7 +141,7 @@ def parse_bibtex(text):
     if year is None and publication_date is None:
         warnings.append("未解析到有效发表年份（year/date），请确认。")
 
-    return {
+    result = {
         "title": title,
         "authors": authors,
         "publication_date": publication_date,
@@ -147,4 +157,31 @@ def parse_bibtex(text):
         "entry_type": getattr(entry, "entry_type", "article") or "article",
         "citation_key": getattr(entry, "key", "") or "",
         "warnings": warnings,
+    }
+    if include_raw:
+        result["bibtex_raw"] = (getattr(entry, "raw", "") or "").strip()
+    return result
+
+
+def parse_bibtex(text):
+    library = bibtexparser.parse_string(text)
+    if not library.entries:
+        raise ValueError("BibTeX 中没有可识别的文献条目")
+    return _entry_to_dict(library.entries[0], total_entries=len(library.entries))
+
+
+def parse_bibtex_batch(text, *, max_entries=200):
+    library = bibtexparser.parse_string(text)
+    if not library.entries:
+        raise ValueError("BibTeX 中没有可识别的文献条目")
+    if len(library.entries) > max_entries:
+        raise ValueError(f"单次最多解析 {max_entries} 条 BibTeX 文献，请拆分后导入。")
+    entries = []
+    for idx, entry in enumerate(library.entries):
+        item = _entry_to_dict(entry, total_entries=1, include_raw=True)
+        item["index"] = idx
+        entries.append(item)
+    return {
+        "entries": entries,
+        "failed_count": len(getattr(library, "failed_blocks", [])),
     }
