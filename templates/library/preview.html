@@ -1,22 +1,35 @@
-{% extends 'library/base.html' %}
+{% extends 'library/base.html' %}{% load static %}
 {% block title %}在线预览 · {{ material.title }}{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/detail.css' %}">{% endblock %}
 {% block content %}
 <div class="preview-heading">
   <div class="preview-heading-copy">
-    <a class="back-link" href="{% url 'material_detail' material.id %}">返回资料详情</a>
+    <a class="back-link" href="{% url 'material_detail' material.id %}">← 返回资料详情</a>
     <h1>{{ material.title }}</h1>
-    <p>{{ preview_name }} · v{{ preview_version.version_number }}</p>
+    <p>{{ preview_name }} · <span class="tabular">v{{ preview_version.version_number }}</span></p>
   </div>
   <div class="preview-actions">
     <a class="button ghost" href="{% url 'material_detail' material.id %}">详情</a>
     <a class="button primary" href="{{ download_url }}">下载此版本原件</a>
   </div>
 </div>
-<section class="preview-frame" aria-label="{{ material.title }} 文件预览">
-  {% if preview_type == 'application/pdf' %}
-    <iframe src="{{ preview_url }}" title="{{ material.title }} PDF 预览" loading="eager" referrerpolicy="same-origin"></iframe>
-  {% elif preview_type == 'image/png' %}
-    <div class="image-preview"><img src="{{ preview_url }}" alt="{{ material.title }}"></div>
-  {% endif %}
+<section class="inline-preview-panel" data-preview-workspace aria-label="{{ material.title }} 文件预览">
+  <div class="preview-toolbar">
+    <span class="preview-toolbar-title">{{ preview_name }}</span>
+    <div class="preview-toolbar-controls">
+      <button type="button" class="button sm ghost" data-preview-zoom-out aria-label="缩小">−</button>
+      <span class="muted tabular" data-preview-zoom-label style="font-size:0.75rem">100%</span>
+      <button type="button" class="button sm ghost" data-preview-zoom-in aria-label="放大">+</button>
+      <button type="button" class="button sm ghost" data-preview-fit>适应宽度</button>
+      <button type="button" class="button sm ghost" data-preview-fullscreen>全屏</button>
+    </div>
+  </div>
+  <div class="preview-frame preview-stage" data-preview-stage>
+    {% if preview_type == 'application/pdf' %}
+      <iframe src="{{ preview_url }}" title="{{ material.title }} PDF 预览" loading="eager" referrerpolicy="same-origin"></iframe>
+    {% elif preview_type == 'image/png' %}
+      <div class="image-preview"><img src="{{ preview_url }}" alt="{{ material.title }}" data-preview-img></div>
+    {% endif %}
+  </div>
 </section>
 {% endblock %}

@@ -6,18 +6,19 @@
     <h1>{{ group.name }}</h1>
     <p>{{ group.description|default:'暂无项目说明' }}</p>
   </div>
-  <a class="button ghost" href="{% url 'projects' %}">返回项目列表</a>
+  <div class="heading-actions">
+    <a class="button primary" href="{% url 'folder_root' group.pk %}">打开项目目录</a>
+    <a class="button ghost" href="{% url 'projects' %}">返回项目列表</a>
+  </div>
 </div>
 <section class="manage-panel">
-  <h2>项目文件夹</h2>
-  <p>按多级目录浏览、上传和整理项目资料。</p>
-  <a class="button primary" href="{% url 'folder_root' group.pk %}">打开项目目录</a>
-  <p class="muted">负责人：{% for manager in group.managers.all %}{{ manager|display_name }}{% if not forloop.last %}、{% endif %}{% empty %}未指定{% endfor %}</p>
+  <h2>项目归档与负责人</h2>
+  <p class="muted" style="margin-block-end:0.625rem">负责人：{% for manager in group.managers.all %}{{ manager|display_name }}{% if not forloop.last %}、{% endif %}{% empty %}未指定{% endfor %}</p>
   <details>
-    <summary>旧资料集合（兼容入口）</summary>
-    <div class="tag-row">
+    <summary class="table-action" style="cursor:pointer">旧资料集合（兼容入口）</summary>
+    <div class="tag-row" style="margin-block-start:0.5rem">
       {% for collection in collections %}
-        <a class="button secondary" href="{% url 'home' %}?group={{ group.pk }}&amp;collection={{ collection.pk }}">{{ collection.name }}</a>
+        <a class="button sm secondary" href="{% url 'home' %}?group={{ group.pk }}&amp;collection={{ collection.pk }}">{{ collection.name }}</a>
       {% empty %}
         <p class="muted">暂无旧集合。</p>
       {% endfor %}
@@ -25,8 +26,8 @@
   </details>
 </section>
 <section class="manage-panel workflow-section">
-  <div class="results-head">
-    <h2>最近更新 · {{ material_count }} 份资料</h2>
+  <div class="results-head" style="margin-block-end:0.625rem">
+    <h2>最近更新 · <span class="tabular">{{ material_count }}</span> 份资料</h2>
     <a class="table-action" href="{% url 'home' %}?group={{ group.pk }}">检索本项目</a>
   </div>
   {% include 'library/simple_material_list.html' %}

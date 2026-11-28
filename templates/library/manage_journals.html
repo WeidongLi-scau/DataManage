@@ -1,10 +1,11 @@
-{% extends 'library/base.html' %}
+{% extends 'library/base.html' %}{% load static %}
 {% block title %}期刊目录 · 系统管理{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>
     <h1>期刊目录</h1>
-    <p>成果录入可选择目录期刊，也可以手动填写目录外的名称。</p>
+    <p>成果录入与 BibTeX 导入时自动匹配目录期刊；目录外期刊亦可手动填写。</p>
   </div>
   <div class="heading-actions">
     <a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a>
@@ -19,14 +20,24 @@
       <span id="journal-form-title" class="visually-hidden">期刊目录表单</span>
       {% include 'library/manage_form_fields.html' %}
       <div class="form-actions">
+        {% if editing %}<a class="button ghost" href="{% url 'manage_journals' %}">取消编辑</a>{% endif %}
         <button class="button primary" type="submit">保存期刊</button>
       </div>
     </form>
   </section>
   <section class="manage-panel">
-    <h2>期刊列表</h2>
+    <div class="table-toolbar">
+      <div>
+        <h2>期刊列表</h2>
+        <span class="muted tabular" style="font-size:0.75rem" data-table-count="manage-journals-table"></span>
+      </div>
+      <div class="table-filter-box">
+        <label class="visually-hidden" for="filter-journals">搜索期刊</label>
+        <input id="filter-journals" type="search" placeholder="筛选期刊全称或缩写…" data-table-filter="manage-journals-table">
+      </div>
+    </div>
     <div class="table-wrap" tabindex="0" role="region" aria-label="期刊目录列表">
-      <table class="manage-table">
+      <table class="manage-table" id="manage-journals-table">
         <caption>期刊名称及缩写</caption>
         <thead>
           <tr>
@@ -41,12 +52,12 @@
             <tr>
               <th scope="row">{{ journal.name }}</th>
               <td data-label="缩写">{{ journal.abbreviation|default:'—' }}</td>
-              <td data-label="状态">{% if journal.is_active %}启用{% else %}停用{% endif %}</td>
+              <td data-label="状态"><span class="status-dot-label {% if journal.is_active %}is-active{% else %}is-inactive{% endif %}">{% if journal.is_active %}启用{% else %}停用{% endif %}</span></td>
               <td data-label="操作"><a class="table-action" href="{% url 'edit_journal' journal.pk %}">编辑</a></td>
             </tr>
           {% empty %}
-            <tr>
-              <td colspan="4">期刊目录为空；成果仍可手动填写期刊名称。</td>
+            <tr data-empty-row="1">
+              <td colspan="4" class="muted">期刊目录为空；成果仍可手动填写期刊名称。</td>
             </tr>
           {% endfor %}
         </tbody>

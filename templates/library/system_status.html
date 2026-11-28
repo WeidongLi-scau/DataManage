@@ -1,21 +1,33 @@
-{% extends 'library/base.html' %}
-{% load library_extras %}
+{% extends 'library/base.html' %}{% load static library_extras %}
 {% block title %}系统状态 · 组内资料库{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>
     <h1>系统状态</h1>
-    <p>查看容量、文件处理队列和检索服务。</p>
+    <p>实时观测存储容量、异步文件处理队列、全文检索健康度与僵死任务恢复。</p>
   </div>
   <div class="heading-actions">
     <a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a>
     <a class="button secondary" href="{% url 'home' %}">返回资料库</a>
   </div>
 </div>
+
 {% if low_disk %}
-  <div class="alert warning">可用磁盘空间低于 2 GB，请尽快处理。当前系统未配置备份，磁盘故障可能导致数据丢失。</div>
+  <div class="alert warning" style="margin-block-end:1rem">可用磁盘空间低于 2 GB，请尽快清理或扩容。当前系统未配置自动异地备份，磁盘故障可能导致数据丢失。</div>
 {% endif %}
-<section class="status-grid">
+
+{% if stale_processing_count %}
+  <div class="alert warning" style="margin-block-end:1rem">
+    <span>检测到 <strong class="tabular">{{ stale_processing_count }}</strong> 个长时间停留在“处理中”的超时僵死任务，可立即释放以便重试。</span>
+    <form method="post" action="{% url 'recover_stale_tasks' %}" style="margin:0">
+      {% csrf_token %}
+      <button type="submit" class="button sm primary">自动释放僵死任务</button>
+    </form>
+  </div>
+{% endif %}
+
+<section class="status-grid" aria-label="核心运行指标">
   <article class="status-card">
     <small>磁盘可用空间</small>
     <strong>{{ disk_free|filesizeformat }}</strong>
@@ -23,54 +35,109 @@
     <div class="meter"><i style="width:{{ disk_percent }}%"></i></div>
   </article>
   <article class="status-card">
-    <small>唯一文件对象占用</small>
+    <small>唯一文件存储</small>
     <strong>{{ stored_bytes|filesizeformat }}</strong>
-    <span>{{ material_count }} 份资料 · {{ version_count }} 个版本</span>
+    <span class="tabular">{{ material_count }} 份有效资料 · {{ version_count }} 个版本</span>
   </article>
   <article class="status-card">
     <small>文件处理队列</small>
     <strong>{{ pending_count }}</strong>
-    <span>待处理或处理中 · {{ failed_count }} 个解析失败 · {% if queue_mode == 'sync' %}同步处理模式{% elif redis_available %}Redis 连接正常 · {{ rq_worker_count }} 个在线 Worker{% else %}Redis 不可用{% endif %}</span>
+    <span>排队或处理中 · {{ failed_count }} 个解析失败{% if queue_mode == 'async' and redis_available %} · 队列积压 {{ rq_queue_depth }}{% endif %}</span>
     {% if failed_count %}
       <a class="table-action" href="#failed-versions">查看失败记录</a>
     {% endif %}
   </article>
   <article class="status-card">
-    <small>检索服务</small>
-    <strong class="status-word {% if not search_enabled %}neutral{% elif search_available %}ok{% else %}bad{% endif %}">{% if not search_enabled %}已关闭（数据库回退模式）{% elif search_available %}运行正常{% else %}连接异常（数据库回退模式）{% endif %}</strong>
-    <span>{% if not search_enabled %}当前已停用独立全文搜索引擎（MEILI_ENABLED=0），系统稳定使用数据库检索{% elif search_available %}全文索引检索已连接{% else %}检索服务不可达，已自动回退数据库查询{% endif %}</span>
-  </article>
-  <article class="status-card">
-    <small>账户与分组</small>
+    <small>账户与授权组</small>
     <strong>{{ user_count }} / {{ group_count }}</strong>
-    <span>启用账户 / 启用分组</span>
+    <span>启用成员账户 / 启用项目分组</span>
   </article>
 </section>
-{% if failed_count %}
-  {% recent_failed_versions 10 as failed_versions %}
-  {% if failed_versions %}
-    <section id="failed-versions" class="status-note">
-      <h2>最近解析失败记录</h2>
-      <ul class="workflow-material-list">
-        {% for version in failed_versions %}
-          <li>
-            <div>
-              <a href="{% url 'material_detail' version.material_id %}">{{ version.material.title }}（v{{ version.version_number }}）</a>
-              <small>{{ version.original_name }} · <time datetime="{{ version.created_at|date:'c' }}">{{ version.created_at|date:'Y-m-d H:i' }}</time>{% if version.error_message %} · {{ version.error_message }}{% endif %}</small>
-            </div>
-            <a class="table-action" href="{% url 'material_detail' version.material_id %}">查看详情<span class="visually-hidden"> {{ version.material.title }}</span></a>
-          </li>
-        {% endfor %}
-      </ul>
-    </section>
-  {% endif %}
+
+<section class="service-health-grid" aria-label="后台服务状态">
+  <article class="service-health-card">
+    <div class="service-health-head">
+      <h2>全文检索服务</h2>
+      <strong class="status-word {% if not search_enabled %}neutral{% elif search_available %}ok{% else %}bad{% endif %}">{% if not search_enabled %}已关闭（数据库回退模式）{% elif search_available %}运行正常{% else %}连接异常（数据库回退模式）{% endif %}</strong>
+    </div>
+    <p class="muted" style="font-size:0.8125rem">
+      {% if not search_enabled %}
+        当前已关闭独立全文搜索引擎（MEILI_ENABLED=0），系统稳定使用数据库检索与高亮回退。
+      {% elif search_available %}
+        Meilisearch 已就绪，支持中英文分词与结构化过滤。
+      {% else %}
+        Meilisearch 暂不可达，已自动回退至数据库查询，检索与高亮语义保持一致。
+      {% endif %}
+    </p>
+  </article>
+  <article class="service-health-card">
+    <div class="service-health-head">
+      <h2>异步处理引擎</h2>
+      <span class="processing-pill {% if queue_mode == 'sync' %}ready{% elif redis_available %}ready{% else %}failed{% endif %}">
+        {% if queue_mode == 'sync' %}同步处理模式{% elif redis_available %}Redis 连接正常 · {{ rq_worker_count }} 个在线 Worker{% else %}Redis 不可用{% endif %}
+      </span>
+    </div>
+    <p class="muted" style="font-size:0.8125rem">
+      {% if queue_mode == 'sync' %}
+        当前为单机同步模式，上传时直接完成文本抽取与预览转换；运行日志输出至服务标准输出。
+      {% else %}
+        当前为 RQ 异步队列模式，支持幂等校验、背压保护与僵死任务释放。
+      {% endif %}
+    </p>
+  </article>
+</section>
+
+{% if failed_count and failed_versions %}
+  <section id="failed-versions" class="manage-panel" style="margin-block-end:1rem">
+    <div class="table-toolbar">
+      <h2>最近解析失败记录（{{ failed_versions|length }}）</h2>
+      <div class="table-filter-box">
+        <label class="visually-hidden" for="failed-versions-filter">筛选失败记录</label>
+        <input id="failed-versions-filter" type="search" placeholder="筛选文件名、标题或错误信息…" data-table-filter="failed-versions-table">
+      </div>
+    </div>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="解析失败版本列表">
+      <table class="manage-table" id="failed-versions-table">
+        <caption>仅统计有效目录与未删除资料的失败版本</caption>
+        <thead>
+          <tr>
+            <th scope="col">资料 / 版本</th>
+            <th scope="col">原始文件</th>
+            <th scope="col">时间</th>
+            <th scope="col">错误说明</th>
+            <th scope="col">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for version in failed_versions %}
+            <tr>
+              <th scope="row"><a class="table-action" href="{% url 'material_detail' version.material_id %}">{{ version.material.title }}（v{{ version.version_number }}）</a></th>
+              <td data-label="原始文件">{{ version.original_name }}</td>
+              <td data-label="时间"><time datetime="{{ version.created_at|date:'c' }}">{{ version.created_at|date:'Y-m-d H:i' }}</time></td>
+              <td data-label="错误说明">{{ version.error_message|default:'—' }}</td>
+              <td data-label="操作">
+                <div class="table-actions">
+                  <form method="post" action="{% url 'retry_processing' version.material_id version.pk %}" style="margin:0">
+                    {% csrf_token %}
+                    <button type="submit" class="button sm secondary">重试</button>
+                  </form>
+                  <a class="table-action" href="{% url 'material_detail' version.material_id %}">详情<span class="visually-hidden"> {{ version.material.title }}</span></a>
+                </div>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
 {% endif %}
+
 <section class="status-note">
-  <h2>维护提示</h2>
+  <h2>维护说明</h2>
   <ul>
-    <li>用户、项目组、资料集合、分类和期刊目录可在“系统管理”中维护。</li>
-    <li>搜索索引可从数据库中的资料元数据与正文抽取结果重建。</li>
-    <li>重复文件使用共享文件对象；请勿直接删除文件存储目录中的内容。</li>
+    <li>成员账户、项目授权组、资料集合、分类与期刊目录统一在“系统管理”中维护。</li>
+    <li>全文搜索索引可随时通过管理命令从数据库元数据与已抽取正文无损重建。</li>
+    <li>相同内容文件通过 SHA-256 共享底层对象，请勿手工删除存储目录中的文件。</li>
   </ul>
   {% if queue_mode == 'sync' %}
     <code>当前为同步处理模式；运行日志输出至启动 Django 的终端或进程输出。</code>

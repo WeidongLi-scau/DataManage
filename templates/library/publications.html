@@ -1,18 +1,24 @@
-{% extends 'library/base.html' %}
+{% extends 'library/base.html' %}{% load library_extras %}
 {% block title %}已发表成果 · 组内资料库{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>
     <h1>已发表成果</h1>
-    <p>按年份、作者、期刊和项目查看成果；导出当前筛选范围内你有权访问的全部记录。</p>
+    <p>按年份、作者、期刊与项目检索成果；支持 BibTeX / GB/T 7714 / APA 一键复制及批量导出。</p>
+  </div>
+  <div class="heading-actions">
+    <a class="button secondary" href="?{{ filter_query }}&amp;format=xlsx">导出 Excel</a>
+    <a class="button secondary" href="?{{ filter_query }}&amp;format=csv">导出 CSV</a>
+    <a class="button secondary" href="?{{ filter_query }}&amp;format=bib">导出 BibTeX</a>
   </div>
 </div>
+
 <section class="manage-panel">
   <h2>筛选成果</h2>
   <form method="get" action="{% url 'publications' %}" class="publication-filters">
-    <label>发表年份<input name="year" value="{{ filters.year }}" inputmode="numeric" maxlength="4"></label>
-    <label>作者<input name="author" value="{{ filters.author }}" type="search"></label>
-    <label>期刊 / 来源<input name="journal" value="{{ filters.journal }}" type="search"></label>
+    <label>发表年份<input name="year" value="{{ filters.year }}" inputmode="numeric" maxlength="4" placeholder="如 2025"></label>
+    <label>作者<input name="author" value="{{ filters.author }}" type="search" placeholder="姓名关键词"></label>
+    <label>期刊 / 来源<input name="journal" value="{{ filters.journal }}" type="search" placeholder="期刊或会议名称"></label>
     <label>项目
       <select name="group">
         <option value="">全部可访问项目</option>
@@ -27,22 +33,55 @@
     </div>
   </form>
 </section>
+
 <section class="manage-panel workflow-section">
-  <div class="results-head">
-    <h2>成果清单 · {{ page_obj.paginator.count }} 项</h2>
-    <div class="heading-actions">
-      <a class="button secondary" href="?{{ filter_query }}&amp;format=xlsx">导出 Excel</a>
-      <a class="button secondary" href="?{{ filter_query }}&amp;format=csv">导出 CSV</a>
-      <a class="button secondary" href="?{{ filter_query }}&amp;format=bib">导出 BibTeX</a>
-    </div>
+  <div class="results-head" style="margin-block-end:0.625rem">
+    <h2>成果清单 · <span class="tabular">{{ page_obj.paginator.count }}</span> 项</h2>
   </div>
-  <ul class="workflow-material-list">
-    {% for material in page_obj %}
-      <li><div><a href="{% url 'material_detail' material.pk %}">{{ material.title }}</a><small>{{ material.publication.authors|default:'作者未填写' }}</small><small>{{ material.publication.publication_year|default:'年份未填写' }} · {{ material.publication.displayed_journal|default:'期刊未填写' }}{% if material.publication.doi %} · DOI {{ material.publication.doi }}{% endif %}</small></div></li>
-    {% empty %}
-      <li>没有匹配的成果，尝试调整筛选条件。</li>
-    {% endfor %}
-  </ul>
+  {% if page_obj.object_list %}
+    <div style="border:1px solid var(--border);border-radius:var(--radius-md);background:var(--surface)">
+      {% for material in page_obj %}
+        <article class="pub-item">
+          <div class="pub-item-head">
+            <div class="pub-item-meta">
+              <a class="material-title" href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
+              <small class="muted">{{ material.publication.authors|default:'作者未填写' }}</small>
+              <small class="muted tabular">{{ material.publication.publication_year|default:'年份未填写' }} · {{ material.publication.displayed_journal|default:'期刊未填写' }}{% if material.publication.volume %} · Vol. {{ material.publication.volume }}{% endif %}{% if material.publication.pages %} · pp. {{ material.publication.pages }}{% endif %}{% if material.publication.doi %} · DOI {{ material.publication.doi }}{% endif %}</small>
+            </div>
+            <div class="heading-actions">
+              <a class="button sm ghost" href="{% url 'material_detail' material.pk %}">详情</a>
+              <a class="button sm secondary" href="{% url 'download_material' material.pk %}">下载</a>
+            </div>
+          </div>
+          <details class="pub-cite-disclosure">
+            <summary>引用格式（BibTeX / GB/T 7714 / APA）</summary>
+            <div class="citation-box" data-citation-box style="margin-block-start:0.5rem">
+              <div class="citation-tabs">
+                <div class="citation-tab-list" role="tablist" aria-label="成果 {{ material.pk }} 引用格式">
+                  <button type="button" class="citation-tab" role="tab" aria-selected="true" data-cite-tab="bibtex">BibTeX</button>
+                  <button type="button" class="citation-tab" role="tab" aria-selected="false" data-cite-tab="gbt">GB/T 7714</button>
+                  <button type="button" class="citation-tab" role="tab" aria-selected="false" data-cite-tab="apa">APA</button>
+                </div>
+                <div class="copy-control">
+                  <button type="button" class="button sm secondary copy-button" command="--copy" commandfor="pub-cite-bibtex-{{ material.pk }}" data-copy-target="pub-cite-bibtex-{{ material.pk }}" data-copy-success="已复制引用" hidden>一键复制</button>
+                  <span class="copy-status" role="status" aria-live="polite"></span>
+                </div>
+              </div>
+              <pre id="pub-cite-bibtex-{{ material.pk }}" class="citation-panel" data-cite-panel="bibtex">{{ material|citation_bibtex }}</pre>
+              <pre id="pub-cite-gbt-{{ material.pk }}" class="citation-panel" data-cite-panel="gbt" hidden>{{ material|citation_gbt7714 }}</pre>
+              <pre id="pub-cite-apa-{{ material.pk }}" class="citation-panel" data-cite-panel="apa" hidden>{{ material|citation_apa }}</pre>
+            </div>
+          </details>
+        </article>
+      {% endfor %}
+    </div>
+  {% else %}
+    <div class="empty-state">
+      <h3>没有匹配的成果</h3>
+      <p>尝试放宽年份、作者或期刊条件，或在“上传资料”中录入新的已发表成果。</p>
+      <a class="button secondary" href="{% url 'publications' %}">重置筛选</a>
+    </div>
+  {% endif %}
   {% include 'library/simple_pagination.html' %}
 </section>
 {% endblock %}
