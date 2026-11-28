@@ -61,7 +61,7 @@
           </a>
         {% endfor %}
         <a class="clear-filters" href="{% url 'home' %}">重置全部</a>
-        <button type="button" class="button sm ghost" data-save-preset hidden>保存筛选组合</button>
+        {% if page_obj.paginator.count %}<button type="button" class="button sm ghost" data-save-preset data-js-only>保存筛选组合</button>{% endif %}
       </div>
     {% endif %}
 
@@ -87,11 +87,15 @@
           <label>期<input type="search" name="issue" value="{{ issue_filter }}"></label>
           <label>DOI<input type="search" name="doi" value="{{ doi_filter }}"></label>
         </div>
+        <div class="advanced-filter-actions">
+          <button class="button sm secondary" type="submit">应用筛选</button>
+        </div>
       </details>
-      <div class="search-actions">
-        <button class="button secondary" type="submit">应用筛选</button>
-        {% if has_filters and not active_filter_chips %}<a class="clear-filters" href="{% url 'home' %}">清除条件</a>{% endif %}
-      </div>
+      {% if has_filters and not active_filter_chips %}
+        <div class="search-actions">
+          <a class="clear-filters" href="{% url 'home' %}">清除条件</a>
+        </div>
+      {% endif %}
     </div>
   </form>
 </search>
@@ -147,6 +151,7 @@
                 <p class="material-description">{{ material.description|default:material.original_name|truncatechars:150 }}</p>
               {% endif %}
               <div class="meta-line">
+                <span class="mobile-ext-badge">{% if material.extension == '.pdf' %}PDF{% elif material.extension == '.docx' %}DOC{% elif material.extension == '.png' %}PNG{% else %}{{ material.extension|slice:'1:'|upper|default:'FILE' }}{% endif %}</span>
                 {% archive_location material as location %}{% if location %}<span class="archive-path"><a href="{% url 'folder_browse' location.folder.group_id location.folder.pk %}">{{ location.path }}</a></span>{% endif %}
                 <span>{{ material.uploaded_by|display_name }}</span>
                 <span><time datetime="{{ material.created_at|date:'c' }}">{{ material.created_at|date:'Y-m-d' }}</time></span>

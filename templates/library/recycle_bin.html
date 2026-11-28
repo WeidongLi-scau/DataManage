@@ -91,9 +91,9 @@
                 <p class="material-description">{{ material.original_name }} · 移入时间 <time datetime="{{ material.deleted_at|date:'c' }}">{{ material.deleted_at|date:'Y-m-d H:i' }}</time>{% if material.deleted_by %} · 操作人 {{ material.deleted_by|display_name }}{% endif %}</p>
               </div>
               {% if material.folder.deleted_at %}
-                <span class="muted" style="font-size:0.78125rem">请先恢复所属文件夹</span>
+                <span class="muted card-action" style="font-size:0.78125rem">请先恢复所属文件夹</span>
               {% else %}
-                <button class="button sm secondary" type="submit" formaction="{% url 'restore_material' material.id %}" formnovalidate>恢复资料</button>
+                <button class="button sm secondary card-action" type="submit" formaction="{% url 'restore_material' material.id %}" formnovalidate>恢复资料</button>
               {% endif %}
             </article>
           {% endfor %}
