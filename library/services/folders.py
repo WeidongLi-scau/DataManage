@@ -20,14 +20,21 @@ def clean_name(value):
     return value
 
 
-def visible_folders(user):
-    return Folder.objects.filter(group__in=accessible_groups(user), deleted_at__isnull=True).select_related(
-        "group", "parent"
-    )
+def visible_folders(user, *, allowed_group_ids=None):
+    qs = Folder.objects.filter(deleted_at__isnull=True).select_related("group", "parent")
+    if allowed_group_ids is not None:
+        if not allowed_group_ids:
+            return qs.none()
+        return qs.filter(group_id__in=allowed_group_ids)
+    return qs.filter(group__in=accessible_groups(user))
 
 
-def folder_choices(user, group=None):
-    folders = list(visible_folders(user).filter(group=group) if group else visible_folders(user))
+def folder_choices(user, group=None, *, allowed_group_ids=None, group_verified=False):
+    if group is not None and group_verified:
+        folders = list(Folder.objects.filter(group=group, deleted_at__isnull=True).select_related("group", "parent"))
+    else:
+        qs = visible_folders(user, allowed_group_ids=allowed_group_ids)
+        folders = list(qs.filter(group=group) if group else qs)
     by_id = {folder.pk: folder for folder in folders}
     for folder in folders:
         names, seen, current = [], set(), folder

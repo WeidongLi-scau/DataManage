@@ -1,27 +1,41 @@
 from datetime import datetime, time
 import re
 
+from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
-from django.db.models import Case, F, OrderBy, Q, When
+from django.db.models import Case, Exists, F, OrderBy, OuterRef, Q, When
 from django.shortcuts import render
+from django.urls import reverse
 from django.utils import timezone
 
-from ..models import Material, MaterialCategory
+from ..models import Material, MaterialCategory, MaterialVersion
 from ..permissions import accessible_collections, accessible_materials
 from ..services.folders import folder_choices
+from ..services.search import build_search_snippet, highlight_text
 from ..services.validation import MAX_DB_INT32, parse_safe_date
 from ..services.validation import parse_ascii_int as _parse_ascii_int
+from ..templatetags.library_extras import display_name as format_display_name
 from ._helpers import _call_group_queryset, _call_search_materials, _group_queryset
 
 _SAFE_EXTENSION_RE = re.compile(r"[a-z0-9][a-z0-9._+-]{0,19}")
+
+
+def _remove_filter_url(request, keys_to_remove):
+    params = request.GET.copy()
+    params.pop("page", None)
+    for key in keys_to_remove:
+        params.pop(key, None)
+    encoded = params.urlencode()
+    base = reverse("home")
+    return f"{base}?{encoded}" if encoded else base
 
 
 @login_required
 def home(request):
     allowed_groups = list(_call_group_queryset(_group_queryset, request.user))
     allowed_group_ids = [group.pk for group in allowed_groups]
-    folder_options = folder_choices(request.user)
+    folder_options = folder_choices(request.user, allowed_group_ids=allowed_group_ids)
     folder_map = {folder.pk: folder for folder in folder_options}
     folder_path_map = {folder.pk: f"{folder.group.name} / {folder.display_path}" for folder in folder_options}
 
@@ -289,17 +303,164 @@ def home(request):
                 )
             else:
                 results = results.order_by(sort)
-        results = (
-            results.select_related("folder", "folder__group", "category", "publication", "publication__journal")
-            .prefetch_related("collections")
-            .distinct()
-        )
+        results = results.select_related(
+            "folder", "folder__group", "category", "publication", "publication__journal"
+        ).prefetch_related("collections")
 
     paginator = Paginator(results, 20)
     page_obj = paginator.get_page(request.GET.get("page"))
+    page_items = list(page_obj.object_list)
+    if query and page_items:
+        version_ids = [item.current_version_id for item in page_items if item.current_version_id]
+        extracted_map = (
+            dict(MaterialVersion.objects.filter(pk__in=version_ids).values_list("pk", "extracted_text"))
+            if version_ids
+            else {}
+        )
+        for item in page_items:
+            item.highlighted_title = highlight_text(item.title, query)
+            snippet, source_label = build_search_snippet(
+                item,
+                query,
+                extracted_text=extracted_map.get(item.current_version_id, ""),
+            )
+            item.search_snippet = snippet
+            item.search_snippet_source = source_label
     pagination_params = request.GET.copy()
     pagination_params.pop("page", None)
     base_materials = accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
+    categories = list(MaterialCategory.objects.filter(is_active=True))
+    collections = list(accessible_collections(request.user, allowed_group_ids=allowed_group_ids))
+    uploader_rows = list(
+        get_user_model()
+        .objects.filter(Exists(base_materials.filter(uploaded_by_id=OuterRef("pk"))))
+        .order_by("username")
+        .values("id", "username", "first_name", "last_name")
+    )
+    uploaders = [
+        {
+            "uploaded_by_id": row["id"],
+            "uploaded_by__username": row["username"],
+            "uploaded_by__first_name": row["first_name"],
+            "uploaded_by__last_name": row["last_name"],
+        }
+        for row in uploader_rows
+    ]
+    extensions = list(
+        MaterialVersion.objects.filter(Exists(base_materials.filter(current_version_id=OuterRef("pk"))))
+        .exclude(extension="")
+        .order_by("extension")
+        .values_list("extension", flat=True)
+        .distinct()
+    )
+
+    group_name_map = {group.pk: group.name for group in allowed_groups}
+    category_name_map = {item.pk: item.name for item in categories}
+    collection_name_map = {item.pk: item.name for item in collections}
+    uploader_name_map = {item["uploaded_by_id"]: format_display_name(item) for item in uploaders}
+    record_type_labels = dict(Material.RecordType.choices)
+
+    active_filter_chips = []
+    if query:
+        active_filter_chips.append(
+            {"key": "q", "label": "关键词", "value": query, "remove_url": _remove_filter_url(request, ["q"])}
+        )
+    if extension:
+        active_filter_chips.append(
+            {
+                "key": "type",
+                "label": "类型",
+                "value": extension.upper(),
+                "remove_url": _remove_filter_url(request, ["type"]),
+            }
+        )
+    if record_type in record_type_labels:
+        active_filter_chips.append(
+            {
+                "key": "record_type",
+                "label": "属性",
+                "value": record_type_labels[record_type],
+                "remove_url": _remove_filter_url(request, ["record_type"]),
+            }
+        )
+    if group_pk is not None and group_pk in group_name_map:
+        active_filter_chips.append(
+            {
+                "key": "group",
+                "label": "项目组",
+                "value": group_name_map[group_pk],
+                "remove_url": _remove_filter_url(request, ["group", "folder"]),
+            }
+        )
+    if selected_folder:
+        active_filter_chips.append(
+            {
+                "key": "folder",
+                "label": "目录",
+                "value": selected_folder.display_path,
+                "remove_url": _remove_filter_url(request, ["folder"]),
+            }
+        )
+    if category_pk is not None and category_pk in category_name_map:
+        active_filter_chips.append(
+            {
+                "key": "category",
+                "label": "分类",
+                "value": category_name_map[category_pk],
+                "remove_url": _remove_filter_url(request, ["category"]),
+            }
+        )
+    if collection_pk is not None and collection_pk in collection_name_map:
+        active_filter_chips.append(
+            {
+                "key": "collection",
+                "label": "旧集合",
+                "value": collection_name_map[collection_pk],
+                "remove_url": _remove_filter_url(request, ["collection"]),
+            }
+        )
+    if uploader_pk is not None and uploader_pk in uploader_name_map:
+        active_filter_chips.append(
+            {
+                "key": "uploader",
+                "label": "上传者",
+                "value": uploader_name_map[uploader_pk],
+                "remove_url": _remove_filter_url(request, ["uploader"]),
+            }
+        )
+    if uploaded_after or uploaded_before:
+        span = f"{request.GET.get('after', '…')} ~ {request.GET.get('before', '…')}"
+        active_filter_chips.append(
+            {
+                "key": "upload_date",
+                "label": "上传日期",
+                "value": span,
+                "remove_url": _remove_filter_url(request, ["after", "before"]),
+            }
+        )
+    if document_after or document_before:
+        span = f"{request.GET.get('document_after', '…')} ~ {request.GET.get('document_before', '…')}"
+        active_filter_chips.append(
+            {
+                "key": "doc_date",
+                "label": "资料/发表日期",
+                "value": span,
+                "remove_url": _remove_filter_url(request, ["document_after", "document_before"]),
+            }
+        )
+    for key, label, value in (
+        ("author", "作者", author_filter),
+        ("journal", "期刊", journal_filter),
+        ("year", "年份", year_filter),
+        ("volume", "卷", volume_filter),
+        ("issue", "期", issue_filter),
+        ("doi", "DOI", doi_filter),
+    ):
+        if value:
+            active_filter_chips.append(
+                {"key": key, "label": label, "value": value, "remove_url": _remove_filter_url(request, [key])}
+            )
+
     context = {
         "page_obj": page_obj,
         "has_filters": any(
@@ -325,6 +486,7 @@ def home(request):
                 "doi",
             )
         ),
+        "active_filter_chips": active_filter_chips,
         "query": query,
         "type_filter": extension,
         "category_filter": category,
@@ -351,15 +513,9 @@ def home(request):
         "doi_filter": doi_filter,
         "pagination_query": pagination_params.urlencode(),
         "groups": allowed_groups,
-        "collections": accessible_collections(request.user),
-        "categories": MaterialCategory.objects.filter(is_active=True),
-        "extensions": base_materials.filter(current_version__isnull=False)
-        .exclude(current_version__extension="")
-        .order_by()
-        .values_list("current_version__extension", flat=True)
-        .distinct(),
-        "uploaders": base_materials.order_by("uploaded_by__username")
-        .values("uploaded_by_id", "uploaded_by__username", "uploaded_by__first_name", "uploaded_by__last_name")
-        .distinct(),
+        "collections": collections,
+        "categories": categories,
+        "extensions": extensions,
+        "uploaders": uploaders,
     }
     return render(request, "library/home.html", context)
