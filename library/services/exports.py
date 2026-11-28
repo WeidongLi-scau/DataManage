@@ -78,7 +78,7 @@ def format_citation_gbt7714(material):
     )
     volume = (pub.volume if pub else "").strip()
     issue = (pub.issue if pub else "").strip()
-    pages = (pub.pages if pub else "").strip()
+    pages = re.sub(r"--+", "–", (pub.pages if pub else "").strip())
     doi = (pub.doi if pub else "").strip()
 
     prefix = f"{author_str}. " if author_str else ""
@@ -125,7 +125,7 @@ def format_citation_apa(material):
     journal = (pub.displayed_journal if pub else "").strip()
     volume = (pub.volume if pub else "").strip()
     issue = (pub.issue if pub else "").strip()
-    pages = (pub.pages if pub else "").strip()
+    pages = re.sub(r"--+", "–", (pub.pages if pub else "").strip())
     doi = (pub.doi if pub else "").strip()
     url = (pub.url if pub else "").strip()
 

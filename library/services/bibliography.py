@@ -1,5 +1,6 @@
 from datetime import date
 import re
+import unicodedata
 
 import bibtexparser
 
@@ -13,12 +14,25 @@ _LATEX_ESCAPES = {
     r"\#": "#",
 }
 _LATEX_ESCAPE_RE = re.compile(r"\\([&%_$#])")
+_LATEX_DIACRITICS = {
+    '"': "\u0308",
+    "'": "\u0301",
+    "`": "\u0300",
+    "^": "\u0302",
+    "~": "\u0303",
+    "c": "\u0327",
+}
+_LATEX_DIACRITIC_RE = re.compile(r"""\\(["'`^~c])\{?([A-Za-z])\}?""")
 
 
 def _clean_bibtex_value(raw_value):
     text = str(raw_value or "").strip()
     if not text:
         return ""
+    text = _LATEX_DIACRITIC_RE.sub(
+        lambda m: unicodedata.normalize("NFC", m.group(2) + _LATEX_DIACRITICS[m.group(1)]),
+        text,
+    )
     text = _LATEX_ESCAPE_RE.sub(lambda m: _LATEX_ESCAPES.get(m.group(0), m.group(1)), text)
     # Remove redundant BibTeX casing braces without disturbing content
     text = text.replace("{", "").replace("}", "")
