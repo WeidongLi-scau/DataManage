@@ -88,7 +88,7 @@ def browse(request, group_id, folder_id=None):
         else:
             tree_nodes.append(nodes[item.pk])
 
-    query = request.GET.get("q", "").strip()[:200]
+    query = request.GET.get("q", "").replace("\x00", "").strip()[:200]
     scope = request.GET.get("scope", "subtree")
     if scope not in {"current", "subtree", "all"}:
         scope = "subtree"
@@ -114,17 +114,41 @@ def browse(request, group_id, folder_id=None):
     materials = accessible_materials(request.user, allowed_group_ids=allowed_group_ids).select_related(
         "folder__group", "category"
     )
+    ordered_materials = None
     if query:
         results = _call_search_materials(request.user, query)
-        ids = [item.pk for item in results] if isinstance(results, list) else results.values("pk")
-        materials = materials.filter(pk__in=ids)
+        if isinstance(results, list):
+            if scope == "current":
+                if folder:
+                    scoped = [item for item in results if item.folder_id == folder.pk]
+                else:
+                    root_ids = {item.pk for item in all_folders if item.parent_id is None}
+                    scoped = [item for item in results if item.folder_id in root_ids]
+            elif scope == "subtree":
+                scoped = [item for item in results if item.folder_id in folder_ids]
+            else:
+                scoped = list(results)
+            ids = [item.pk for item in scoped]
+            if len(ids) <= 900:
+                materials = materials.filter(pk__in=ids)
+            else:
+                hydrated = []
+                for idx in range(0, len(ids), 900):
+                    hydrated.extend(materials.filter(pk__in=ids[idx : idx + 900]))
+                hydrated.sort(key=lambda item: item.pk)
+                hydrated.sort(key=lambda item: item.updated_at, reverse=True)
+                ordered_materials = hydrated
+        else:
+            ids = results.values("pk")
+            materials = materials.filter(pk__in=ids)
         query_cf = query.casefold()
         if scope == "current":
-            materials = (
-                materials.filter(folder=folder)
-                if folder
-                else materials.filter(folder__group=group, folder__parent__isnull=True)
-            )
+            if ordered_materials is None:
+                materials = (
+                    materials.filter(folder=folder)
+                    if folder
+                    else materials.filter(folder__group=group, folder__parent__isnull=True)
+                )
             parent_target = folder.pk if folder else None
             matching_pks = [
                 item.pk
@@ -138,7 +162,8 @@ def browse(request, group_id, folder_id=None):
                 else Folder.objects.none()
             )
         elif scope == "subtree":
-            materials = materials.filter(folder_id__in=folder_ids)
+            if ordered_materials is None:
+                materials = materials.filter(folder_id__in=folder_ids)
             matching_pks = [
                 item.pk
                 for item in all_folders
@@ -166,7 +191,10 @@ def browse(request, group_id, folder_id=None):
             else Folder.objects.none()
         )
 
-    page = Paginator(materials.order_by("-updated_at", "pk"), 30).get_page(request.GET.get("page"))
+    page = Paginator(
+        ordered_materials if ordered_materials is not None else materials.order_by("-updated_at", "pk"),
+        30,
+    ).get_page(request.GET.get("page"))
 
     if allowed_group_ids is None:
         if query and scope == "all":

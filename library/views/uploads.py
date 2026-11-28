@@ -138,6 +138,17 @@ def upload(request):
             form.add_error(None, "；".join(exc.messages) if isinstance(exc, ValidationError) else "上传路径格式无效。")
         if not files:
             form.add_error(None, "请选择至少一个文件。")
+        raw_batch_id = (request.POST.get("batch_id") or "").strip()
+        existing_batch = None
+        if raw_batch_id:
+            batch_pk = _parse_ascii_int(raw_batch_id, min_value=1)
+            existing_batch = (
+                UploadBatch.objects.filter(pk=batch_pk, created_by=request.user).first()
+                if batch_pk is not None
+                else None
+            )
+            if existing_batch is None:
+                form.add_error(None, "指定的上传批次不存在或无权追加。")
         max_upload_files = getattr(settings, "MAX_UPLOAD_FILES", 500)
         if len(files) > max_upload_files:
             form.add_error(None, f"单次最多上传 {max_upload_files} 个文件，请分批上传。")
@@ -172,7 +183,7 @@ def upload(request):
                 primary = form.cleaned_data["groups"].order_by("is_public", "pk").first()
                 selected_folder, _ = get_or_create_folder(primary, None, "待整理资料", request.user)
         if form.is_valid() and files and not form.errors:
-            batch = UploadBatch.objects.create(
+            batch = existing_batch or UploadBatch.objects.create(
                 created_by=request.user, title=f"批量上传 {timezone.localtime():%Y-%m-%d %H:%M}"
             )
             failed_count = 0
@@ -330,6 +341,10 @@ def upload(request):
                 },
                 status=400,
             )
+    max_files_cap = max(1, int(getattr(settings, "MAX_UPLOAD_FILES", 500)))
+    max_batch_mb_cap = max(1, int(getattr(settings, "MAX_BATCH_UPLOAD_SIZE", 1024 * 1024 * 1024)) // (1024 * 1024))
+    chunk_max_files = max(1, min(int(getattr(settings, "UPLOAD_CHUNK_MAX_FILES", 50)), max_files_cap))
+    chunk_max_size_mb = max(1, min(int(getattr(settings, "UPLOAD_CHUNK_MAX_SIZE_MB", 200)), max_batch_mb_cap))
     return render(
         request,
         "library/upload.html",
@@ -338,6 +353,8 @@ def upload(request):
             "categories": MaterialCategory.objects.filter(is_active=True),
             "journals": Journal.objects.filter(is_active=True),
             "max_size_mb": settings.MAX_UPLOAD_SIZE // (1024 * 1024),
+            "chunk_max_files": chunk_max_files,
+            "chunk_max_size_mb": chunk_max_size_mb,
             "selected_folder": selected_folder,
             "folder_choices": [(f.pk, folder_path(f), f.group_id) for f in visible_folders(request.user)],
         },

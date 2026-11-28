@@ -28,12 +28,14 @@
     <div class="table-toolbar">
       <div>
         <h2>期刊列表</h2>
-        <span class="muted tabular" style="font-size:0.75rem" data-table-count="manage-journals-table"></span>
+        <span class="muted tabular table-count" data-table-count="manage-journals-table" data-total-count="{{ page_obj.paginator.count }}">共 {{ page_obj.paginator.count }} 项{% if page_obj.paginator.num_pages > 1 %}（本页 {{ journals|length }} 项）{% endif %}</span>
       </div>
-      <div class="table-filter-box">
+      <form method="get" action="{% url 'manage_journals' %}" class="table-filter-box" role="search">
         <label class="visually-hidden" for="filter-journals">搜索期刊</label>
-        <input id="filter-journals" type="search" placeholder="筛选期刊全称或缩写…" data-table-filter="manage-journals-table">
-      </div>
+        <input id="filter-journals" name="q" type="search" value="{{ query }}" placeholder="筛选期刊全称或缩写…" data-table-filter="manage-journals-table" data-server-query="{{ query }}">
+        <button type="submit" class="button sm secondary">筛选</button>
+        {% if query %}<a class="button sm ghost" href="{% url 'manage_journals' %}">重置</a>{% endif %}
+      </form>
     </div>
     <div class="table-wrap" tabindex="0" role="region" aria-label="期刊目录列表">
       <table class="manage-table" id="manage-journals-table">
@@ -56,12 +58,13 @@
             </tr>
           {% empty %}
             <tr data-empty-row="1">
-              <td colspan="4" class="muted">期刊目录为空；成果仍可手动填写期刊名称。</td>
+              <td colspan="4" class="muted">{% if query %}未找到匹配“{{ query }}”的期刊。{% else %}期刊目录为空；成果仍可手动填写期刊名称。{% endif %}</td>
             </tr>
           {% endfor %}
         </tbody>
       </table>
     </div>
+    {% include 'library/simple_pagination.html' %}
   </section>
 </div>
 {% endblock %}

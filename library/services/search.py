@@ -291,7 +291,7 @@ def update_index_settings():
                         ],
                     }
                 ],
-                "pagination": {"maxTotalHits": 5000},
+                "pagination": {"maxTotalHits": max(1, int(getattr(settings, "MEILI_MAX_TOTAL_HITS", 50000)))},
             },
             headers=_compat("_headers", _headers, _ORIG_HEADERS)(),
             timeout=8,
@@ -341,7 +341,9 @@ def _wait_for_task(task_uid, timeout=60):
     raise requests.Timeout("Timed out waiting for Meilisearch task")
 
 
-def search_materials(user, query, limit=5000, *, meili_filters=None, meili_sort=None):
+def search_materials(user, query, limit=None, *, meili_filters=None, meili_sort=None):
+    if limit is None:
+        limit = max(1, int(getattr(settings, "MEILI_MAX_TOTAL_HITS", 50000)))
     is_admin = user.is_staff or user.is_superuser
     allowed_ids = None if is_admin else list(accessible_groups(user).values_list("id", flat=True))
     queryset = accessible_materials(user, allowed_group_ids=allowed_ids)
@@ -380,12 +382,14 @@ def search_materials(user, query, limit=5000, *, meili_filters=None, meili_sort=
             ]
             if not ids:
                 return []
-            permitted = {
-                item.pk: item
-                for item in queryset.filter(pk__in=ids)
-                .select_related("folder", "folder__group", "category", "publication", "publication__journal")
-                .prefetch_related("collections")
-            }
+            permitted = {}
+            base_qs = queryset.select_related(
+                "folder", "folder__group", "category", "publication", "publication__journal"
+            ).prefetch_related("collections")
+            for idx in range(0, len(ids), 900):
+                batch_ids = ids[idx : idx + 900]
+                for item in base_qs.filter(pk__in=batch_ids):
+                    permitted[item.pk] = item
             return [permitted[item_id] for item_id in ids if item_id in permitted]
         except requests.RequestException:
             logger.warning("Search engine unavailable; using database fallback", exc_info=True)

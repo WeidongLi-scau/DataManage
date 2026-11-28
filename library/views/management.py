@@ -4,7 +4,8 @@ from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count, Exists, OuterRef, Q
+from django.db.models.functions import Concat
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils.http import urlencode
@@ -32,6 +33,10 @@ from ..services.audit import (
     format_audit_details,
 )
 from ._helpers import _audit, _call_audit, collection_manager_view, staff_view
+
+
+def _clean_query(request):
+    return (request.GET.get("q") or "").replace("\x00", "").strip()[:120]
 
 
 @staff_view
@@ -92,13 +97,37 @@ def manage_users(request, user_id=None):
             if user
             else ManagedUserCreateForm(group_queryset=groups)
         )
-    users_qs = user_model.objects.prefetch_related("archive_groups").order_by("username")
+    query = _clean_query(request)
+    users_qs = user_model.objects.prefetch_related("archive_groups").order_by("username", "pk")
     if not request.user.is_superuser:
         users_qs = users_qs.filter(is_superuser=False)
+    if query:
+        group_match = ArchiveGroup.members.through.objects.filter(
+            user_id=OuterRef("pk"),
+            archivegroup__name__icontains=query,
+        )
+        users_qs = users_qs.annotate(full_name_zh=Concat("last_name", "first_name")).filter(
+            Q(username__icontains=query)
+            | Q(first_name__icontains=query)
+            | Q(last_name__icontains=query)
+            | Q(email__icontains=query)
+            | Q(full_name_zh__icontains=query)
+            | Exists(group_match)
+        )
+    page_obj = Paginator(users_qs, 50).get_page(request.GET.get("page"))
+    filter_query = urlencode({"q": query}) if query else ""
     return render(
         request,
         "library/manage_users.html",
-        {"form": form, "users": users_qs, "editing": user, "credentials": credentials},
+        {
+            "form": form,
+            "users": page_obj,
+            "page_obj": page_obj,
+            "query": query,
+            "filter_query": filter_query,
+            "editing": user,
+            "credentials": credentials,
+        },
     )
 
 
@@ -121,12 +150,39 @@ def manage_groups(request, group_id=None):
         )
         messages.success(request, "项目/课题分组已保存。")
         return redirect("manage_groups")
+    query = _clean_query(request)
     groups_qs = (
         ArchiveGroup.objects.annotate(member_count=Count("members", distinct=True))
         .prefetch_related("managers")
-        .order_by("name")
+        .order_by("name", "pk")
     )
-    return render(request, "library/manage_groups.html", {"form": form, "groups": groups_qs, "editing": group})
+    if query:
+        manager_match = ArchiveGroup.managers.through.objects.annotate(
+            mgr_full_name_zh=Concat("user__last_name", "user__first_name")
+        ).filter(
+            Q(archivegroup_id=OuterRef("pk"))
+            & (
+                Q(user__username__icontains=query)
+                | Q(user__first_name__icontains=query)
+                | Q(user__last_name__icontains=query)
+                | Q(mgr_full_name_zh__icontains=query)
+            )
+        )
+        groups_qs = groups_qs.filter(Q(name__icontains=query) | Q(description__icontains=query) | Exists(manager_match))
+    page_obj = Paginator(groups_qs, 50).get_page(request.GET.get("page"))
+    filter_query = urlencode({"q": query}) if query else ""
+    return render(
+        request,
+        "library/manage_groups.html",
+        {
+            "form": form,
+            "groups": page_obj,
+            "page_obj": page_obj,
+            "query": query,
+            "filter_query": filter_query,
+            "editing": group,
+        },
+    )
 
 
 @collection_manager_view
@@ -190,15 +246,34 @@ def manage_collections(request, collection_id=None):
                 )
             messages.success(request, "资料集合已保存。")
             return redirect("manage_collections")
-    collections = (
-        MaterialCollection.objects.all().prefetch_related("groups")
+    query = _clean_query(request)
+    collections_qs = (
+        MaterialCollection.objects.all()
         if is_admin
-        else MaterialCollection.objects.filter(groups__in=groups).distinct().prefetch_related("groups")
+        else MaterialCollection.objects.filter(groups__in=groups).distinct()
     )
+    if query:
+        col_group_match = MaterialCollection.groups.through.objects.filter(
+            materialcollection_id=OuterRef("pk"),
+            archivegroup__name__icontains=query,
+        )
+        collections_qs = collections_qs.filter(
+            Q(name__icontains=query) | Q(description__icontains=query) | Exists(col_group_match)
+        )
+    collections_qs = collections_qs.prefetch_related("groups").order_by("name", "pk")
+    page_obj = Paginator(collections_qs, 50).get_page(request.GET.get("page"))
+    filter_query = urlencode({"q": query}) if query else ""
     return render(
         request,
         "library/manage_collections.html",
-        {"form": form, "collections": collections, "editing": collection},
+        {
+            "form": form,
+            "collections": page_obj,
+            "page_obj": page_obj,
+            "query": query,
+            "filter_query": filter_query,
+            "editing": collection,
+        },
     )
 
 
@@ -218,10 +293,23 @@ def manage_categories(request, category_id=None):
         )
         messages.success(request, "资料分类已保存。")
         return redirect("manage_categories")
+    query = _clean_query(request)
+    categories_qs = MaterialCategory.objects.order_by("name", "pk")
+    if query:
+        categories_qs = categories_qs.filter(name__icontains=query)
+    page_obj = Paginator(categories_qs, 50).get_page(request.GET.get("page"))
+    filter_query = urlencode({"q": query}) if query else ""
     return render(
         request,
         "library/manage_categories.html",
-        {"form": form, "categories": MaterialCategory.objects.order_by("name"), "editing": category},
+        {
+            "form": form,
+            "categories": page_obj,
+            "page_obj": page_obj,
+            "query": query,
+            "filter_query": filter_query,
+            "editing": category,
+        },
     )
 
 
@@ -241,10 +329,23 @@ def manage_journals(request, journal_id=None):
         )
         messages.success(request, "期刊目录已保存。")
         return redirect("manage_journals")
+    query = _clean_query(request)
+    journals_qs = Journal.objects.order_by("name", "pk")
+    if query:
+        journals_qs = journals_qs.filter(Q(name__icontains=query) | Q(abbreviation__icontains=query))
+    page_obj = Paginator(journals_qs, 50).get_page(request.GET.get("page"))
+    filter_query = urlencode({"q": query}) if query else ""
     return render(
         request,
         "library/manage_journals.html",
-        {"form": form, "journals": Journal.objects.order_by("name"), "editing": journal},
+        {
+            "form": form,
+            "journals": page_obj,
+            "page_obj": page_obj,
+            "query": query,
+            "filter_query": filter_query,
+            "editing": journal,
+        },
     )
 
 
@@ -254,11 +355,11 @@ def manage_journals(request, journal_id=None):
 def manage_audit(request):
     queryset = filter_audit_logs(request.GET)
     active_filters = {
-        "actor": request.GET.get("actor", "").strip(),
-        "action": request.GET.get("action", "").strip(),
-        "date_from": request.GET.get("date_from", "").strip(),
-        "date_to": request.GET.get("date_to", "").strip(),
-        "q": request.GET.get("q", "").strip(),
+        "actor": request.GET.get("actor", "").replace("\x00", "").strip(),
+        "action": request.GET.get("action", "").replace("\x00", "").strip(),
+        "date_from": request.GET.get("date_from", "").replace("\x00", "").strip(),
+        "date_to": request.GET.get("date_to", "").replace("\x00", "").strip(),
+        "q": request.GET.get("q", "").replace("\x00", "").strip(),
     }
 
     if request.GET.get("export") == "csv":

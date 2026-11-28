@@ -5,6 +5,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Q
 from django.http import Http404, JsonResponse
@@ -508,12 +509,12 @@ def recycle_bin(request):
     active_type = request.GET.get("type", "all").strip().lower()
     if active_type not in {"all", "materials", "folders"}:
         active_type = "all"
-    query = request.GET.get("q", "").strip()[:120]
+    query = request.GET.get("q", "").replace("\x00", "").strip()[:120]
 
     materials_qs = (
         accessible_materials(request.user, include_deleted=True)
         .filter(deleted_at__isnull=False)
-        .select_related("deleted_by", "folder")
+        .select_related("deleted_by", "folder", "folder__group")
         .order_by("-deleted_at", "-pk")
     )
     all_folders = list(
@@ -528,7 +529,9 @@ def recycle_bin(request):
 
     if query:
         materials_qs = materials_qs.filter(
-            Q(title__icontains=query) | Q(current_version__original_name__icontains=query)
+            Q(title__icontains=query)
+            | Q(current_version__original_name__icontains=query)
+            | Q(folder__group__name__icontains=query)
         )
         query_cf = query.casefold()
         root_folders = [
@@ -537,8 +540,41 @@ def recycle_bin(request):
             if query_cf in folder.name.casefold() or query_cf in folder.group.name.casefold()
         ]
 
-    materials = materials_qs if active_type in {"all", "materials"} else Material.objects.none()
-    folders = root_folders if active_type in {"all", "folders"} else []
+    filtered_material_count = materials_qs.count()
+    filtered_folder_count = len(root_folders)
+    extra_folders_count = 0
+    show_folders_section = False
+
+    if active_type == "folders":
+        page_obj = Paginator(root_folders, 50).get_page(request.GET.get("page"))
+        folders = list(page_obj.object_list)
+        materials = []
+        show_folders_section = True
+    elif active_type == "materials":
+        page_obj = Paginator(materials_qs, 50).get_page(request.GET.get("page"))
+        materials = list(page_obj.object_list)
+        folders = []
+    else:
+        mat_paginator = Paginator(materials_qs, 50)
+        if mat_paginator.count == 0 and root_folders:
+            page_obj = Paginator(root_folders, 50).get_page(request.GET.get("page"))
+            folders = list(page_obj.object_list)
+            materials = []
+            show_folders_section = True
+        else:
+            page_obj = mat_paginator.get_page(request.GET.get("page"))
+            materials = list(page_obj.object_list)
+            show_folders_section = page_obj.number == 1
+            folders = root_folders[:50] if show_folders_section else []
+            extra_folders_count = max(0, len(root_folders) - 50) if show_folders_section else 0
+
+    filter_pairs = []
+    if active_type != "all":
+        filter_pairs.append(("type", active_type))
+    if query:
+        filter_pairs.append(("q", query))
+    filter_query = urlencode(filter_pairs)
+
     return render(
         request,
         "library/recycle_bin.html",
@@ -549,6 +585,12 @@ def recycle_bin(request):
             "query": query,
             "all_material_count": all_material_count,
             "all_folder_count": all_folder_count,
+            "filtered_material_count": filtered_material_count,
+            "filtered_folder_count": filtered_folder_count,
+            "page_obj": page_obj,
+            "filter_query": filter_query,
+            "extra_folders_count": extra_folders_count,
+            "show_folders_section": show_folders_section,
         },
     )
 
