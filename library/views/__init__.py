@@ -31,6 +31,7 @@ from .directories import (
 )
 from .files import _preview_asset, download_material, preview_content, preview_material
 from .management import (
+    manage_audit,
     manage_categories,
     manage_collections,
     manage_groups,
@@ -56,7 +57,7 @@ from .materials import (
     retry_processing,
 )
 from .search import home
-from .system import health, recover_stale_tasks, system_status
+from .system import health, recover_stale_tasks, system_reindex_search, system_status
 from .uploads import (
     _save_publication,
     my_upload_batches,
@@ -138,6 +139,7 @@ __all__ = [
     "saved_filter_edit",
     "saved_filter_delete",
     "management_home",
+    "manage_audit",
     "manage_users",
     "manage_groups",
     "manage_collections",
@@ -145,5 +147,6 @@ __all__ = [
     "manage_journals",
     "health",
     "system_status",
+    "system_reindex_search",
     "recover_stale_tasks",
 ]

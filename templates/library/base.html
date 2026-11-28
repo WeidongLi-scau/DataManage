@@ -122,7 +122,7 @@
                         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>
                         <span>系统状态</span>
                       </a>
-                      <a href="{% url 'management_home' %}" {% if url_name == 'management_home' or url_name == 'manage_users' or url_name == 'edit_managed_user' or url_name == 'manage_groups' or url_name == 'edit_managed_group' or url_name == 'manage_categories' or url_name == 'edit_category' or url_name == 'manage_journals' or url_name == 'edit_journal' or url_name == 'reset_member_password' %}aria-current="page"{% endif %} title="系统管理">
+                      <a href="{% url 'management_home' %}" {% if url_name == 'management_home' or url_name == 'manage_users' or url_name == 'edit_managed_user' or url_name == 'manage_groups' or url_name == 'edit_managed_group' or url_name == 'manage_categories' or url_name == 'edit_category' or url_name == 'manage_journals' or url_name == 'edit_journal' or url_name == 'reset_member_password' or url_name == 'manage_audit' %}aria-current="page"{% endif %} title="系统管理">
                         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="var(--rail)"/><circle cx="15" cy="12" r="2" fill="var(--rail)"/><circle cx="11" cy="18" r="2" fill="var(--rail)"/></svg>
                         <span>系统管理</span>
                       </a>
@@ -230,6 +230,7 @@
         {% if request.user.is_staff or request.user.is_superuser %}
           <a class="cmd-item" role="option" href="{% url 'recycle_bin' %}" data-cmd-keywords="回收站 删除 恢复 recycle"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>回收站</span><small>恢复与清理</small></a>
           <a class="cmd-item" role="option" href="{% url 'system_status' %}" data-cmd-keywords="状态 队列 磁盘 system status"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>系统状态</span><small>运行观测</small></a>
+          <a class="cmd-item" role="option" href="{% url 'manage_audit' %}" data-cmd-keywords="审计 日志 安全 导出 audit log"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 12h6M9 16h6M7 4h10a2 2 0 0 1 2 2v14l-3-2-3 2-3-2-3 2V6a2 2 0 0 1 2-2z"/></svg>审计日志中心</span><small>合规检索</small></a>
           <a class="cmd-item" role="option" href="{% url 'management_home' %}" data-cmd-keywords="系统管理 用户 分组 分类 期刊 manage"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>系统管理</span><small>后台维护</small></a>
         {% endif %}
         <div class="cmd-group-title">外观主题</div>

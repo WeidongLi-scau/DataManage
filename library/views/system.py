@@ -17,7 +17,8 @@ import requests
 import library.views as views_pkg
 
 from ..models import ArchiveGroup, Material, MaterialVersion, StoredFile
-from ._helpers import _audit, _call_audit, _compat
+from ..services.storage_governance import estimate_orphan_storage
+from ._helpers import _audit, _call_audit, _compat, staff_view
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +81,82 @@ def system_status(request):
     visible_version_q = Q(material__deleted_at__isnull=True) & (
         Q(material__folder__isnull=True) | Q(material__folder__deleted_at__isnull=True)
     )
+    active_indexable_count = (
+        Material.objects.filter(deleted_at__isnull=True)
+        .filter(Q(folder__isnull=True) | Q(folder__deleted_at__isnull=True))
+        .filter(current_version__isnull=False)
+        .count()
+    )
+
+    from ..services import search as search_service
+
+    meili_stats_available = False
+    meili_index_exists = False
+    meili_total_docs = None
+    meili_doc_count = None
+    meili_is_indexing = False
+    index_drift = None
+    index_drift_abs = None
+    if search_available:
+        get_stats_fn = _compat(
+            "get_index_stats",
+            search_service.get_index_stats,
+            search_service._ORIG_GET_INDEX_STATS,
+            "library.search",
+            "library.services.search",
+        )
+        meili_stats = get_stats_fn()
+        meili_stats_available = bool(meili_stats.get("stats_available"))
+        meili_index_exists = bool(meili_stats.get("index_exists"))
+        meili_total_docs = meili_stats.get("number_of_documents")
+        active_docs = meili_stats.get("active_documents")
+        meili_doc_count = active_docs if active_docs is not None else meili_total_docs
+        meili_is_indexing = bool(meili_stats.get("is_indexing"))
+        if meili_doc_count is not None:
+            index_drift = meili_doc_count - active_indexable_count
+            index_drift_abs = abs(index_drift)
+
+    orphan_stats = estimate_orphan_storage(grace_hours=None)
+    orphan_stored_file_count = orphan_stats["orphan_stored_file_count"]
+    orphan_stored_file_bytes = orphan_stats["orphan_stored_file_bytes"]
+    orphan_preview_count = orphan_stats["orphan_preview_count"]
+    orphan_preview_bytes = orphan_stats["orphan_preview_bytes"]
+    untracked_object_count = orphan_stats["untracked_object_count"]
+    untracked_object_bytes = orphan_stats["untracked_object_bytes"]
+    orphan_file_count = orphan_stats["orphan_file_count"]
+    orphan_reclaimable_bytes = orphan_stats["orphan_reclaimable_bytes"]
+    referenced_bytes = max(0, storage_bytes - orphan_stored_file_bytes)
+
+    group_bytes_map: dict[int, int] = {}
+    for group_id, _sf_id, file_size in (
+        MaterialVersion.objects.filter(stored_file__isnull=False, material__groups__isnull=False)
+        .values_list("material__groups__id", "stored_file_id", "stored_file__file_size")
+        .distinct()
+    ):
+        group_bytes_map[group_id] = group_bytes_map.get(group_id, 0) + (file_size or 0)
+
+    group_storage_rows = []
+    for group in ArchiveGroup.objects.annotate(
+        material_count=Count("materials", filter=Q(materials__deleted_at__isnull=True), distinct=True)
+    ).order_by("name"):
+        group_bytes = group_bytes_map.get(group.pk, 0)
+        if not group.is_active and group_bytes <= 0:
+            continue
+        share_percent = round((group_bytes * 100) / storage_bytes, 1) if storage_bytes > 0 else 0.0
+        group_storage_rows.append(
+            {
+                "group": group,
+                "name": group.name,
+                "is_public": group.is_public,
+                "is_active": group.is_active,
+                "material_count": group.material_count,
+                "bytes": group_bytes,
+                "share_percent": share_percent,
+            }
+        )
+    group_storage_rows.sort(key=lambda row: (-row["bytes"], row["name"]))
+    storage_progress_max = max([storage_bytes, *(row["bytes"] for row in group_storage_rows), 1])
+
     stale_cutoff = timezone.now() - timedelta(minutes=getattr(settings, "STALE_PROCESSING_MINUTES", 15))
     version_stats = MaterialVersion.objects.aggregate(
         version_count=Count("pk"),
@@ -114,6 +191,17 @@ def system_status(request):
         "disk_free": usage.free,
         "disk_percent": round((usage.used / usage.total) * 100) if usage.total else 0,
         "stored_bytes": storage_bytes,
+        "referenced_bytes": referenced_bytes,
+        "orphan_file_count": orphan_file_count,
+        "orphan_reclaimable_bytes": orphan_reclaimable_bytes,
+        "orphan_stored_file_count": orphan_stored_file_count,
+        "orphan_stored_file_bytes": orphan_stored_file_bytes,
+        "orphan_preview_count": orphan_preview_count,
+        "orphan_preview_bytes": orphan_preview_bytes,
+        "untracked_object_count": untracked_object_count,
+        "untracked_object_bytes": untracked_object_bytes,
+        "group_storage_rows": group_storage_rows,
+        "storage_progress_max": storage_progress_max,
         "material_count": Material.objects.filter(deleted_at__isnull=True).count(),
         "version_count": version_stats["version_count"] or 0,
         "pending_count": pending_count,
@@ -124,6 +212,14 @@ def system_status(request):
         "group_count": ArchiveGroup.objects.filter(is_active=True).count(),
         "search_enabled": search_enabled,
         "search_available": search_available,
+        "active_indexable_count": active_indexable_count,
+        "meili_stats_available": meili_stats_available,
+        "meili_index_exists": meili_index_exists,
+        "meili_total_docs": meili_total_docs,
+        "meili_doc_count": meili_doc_count,
+        "meili_is_indexing": meili_is_indexing,
+        "index_drift": index_drift,
+        "index_drift_abs": index_drift_abs,
         "queue_mode": queue_mode,
         "redis_available": redis_available,
         "rq_worker_count": rq_worker_count,
@@ -131,6 +227,56 @@ def system_status(request):
         "low_disk": usage.free < 2 * 1024 * 1024 * 1024,
     }
     return render(request, "library/system_status.html", context)
+
+
+@staff_view
+@require_POST
+def system_reindex_search(request):
+    if not settings.MEILI_ENABLED:
+        messages.info(request, "全文搜索引擎当前已关闭（MEILI_ENABLED=0），无需重建索引。")
+        return redirect("system_status")
+
+    from ..services import search as search_service
+
+    rebuild_fn = _compat(
+        "rebuild_search_index_all",
+        search_service.rebuild_search_index_all,
+        search_service._ORIG_REBUILD_SEARCH_INDEX_ALL,
+        "library.search",
+        "library.services.search",
+    )
+
+    if settings.DEV_SYNC_FILE_PROCESSING:
+        try:
+            count = rebuild_fn()
+            _call_audit(_audit, request, "system.search.reindex", mode="sync", count=count, ok=True)
+            messages.success(request, f"已同步重建全文检索索引，共同步 {count} 条有效资料。")
+        except Exception:
+            logger.exception("Synchronous search index rebuild failed")
+            _call_audit(_audit, request, "system.search.reindex", mode="sync", count=0, ok=False)
+            messages.error(request, "同步重建全文索引失败，请检查 Meilisearch 服务状态。")
+        return redirect("system_status")
+
+    try:
+        from django_rq import enqueue
+
+        enqueue(
+            "library.tasks.rebuild_search_index_task",
+            job_timeout=getattr(settings, "RQ_PROCESS_TIMEOUT", 600),
+        )
+        _call_audit(_audit, request, "system.search.reindex", mode="async", ok=True)
+        messages.success(request, "已提交后台全文索引重建任务，请稍后刷新查看同步状态。")
+    except Exception:
+        logger.warning("Could not enqueue search index rebuild; falling back to sync", exc_info=True)
+        try:
+            count = rebuild_fn()
+            _call_audit(_audit, request, "system.search.reindex", mode="sync_fallback", count=count, ok=True)
+            messages.success(request, f"后台队列暂不可用，已同步重建 {count} 条资料的全文索引。")
+        except Exception:
+            logger.exception("Fallback search index rebuild failed")
+            _call_audit(_audit, request, "system.search.reindex", mode="sync_fallback", count=0, ok=False)
+            messages.error(request, "重建全文索引失败，请检查 Meilisearch 与 Redis 服务状态。")
+    return redirect("system_status")
 
 
 @login_required

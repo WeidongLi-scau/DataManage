@@ -10,6 +10,7 @@ from .services.tasks import (
     index_versions,
     index_versions_task,
     process_version,
+    rebuild_search_index_task,
     recover_stale_processing_versions,
 )
 
@@ -24,5 +25,6 @@ __all__ = [
     "index_versions",
     "index_versions_task",
     "process_version",
+    "rebuild_search_index_task",
     "recover_stale_processing_versions",
 ]

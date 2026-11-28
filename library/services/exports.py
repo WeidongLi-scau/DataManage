@@ -188,6 +188,15 @@ def spreadsheet(rows):
     return output.getvalue()
 
 
+def sanitize_csv_cell(value):
+    if value is None:
+        return ""
+    text = str(value)
+    if text.lstrip().startswith(("=", "+", "-", "@")) or text.startswith(("\t", "\r", "\n")):
+        return "'" + text
+    return value
+
+
 def export_response(items, format):
     if format == "bib":
         content = "\n".join(bibliography(item) for item in items)
@@ -200,14 +209,7 @@ def export_response(items, format):
         writer = csv.writer(output)
         writer.writerow(HEADERS)
         for item in items:
-            writer.writerow(
-                [
-                    "'" + str(value)
-                    if str(value).lstrip().startswith(("=", "+", "-", "@")) or str(value).startswith(("\t", "\r", "\n"))
-                    else value
-                    for value in publication_row(item)
-                ]
-            )
+            writer.writerow([sanitize_csv_cell(value) for value in publication_row(item)])
         content = "\ufeff" + output.getvalue()
         content_type = "text/csv; charset=utf-8"
     response = HttpResponse(content, content_type=content_type)

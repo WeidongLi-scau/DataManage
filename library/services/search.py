@@ -413,12 +413,147 @@ def search_materials(user, query, limit=5000, *, meili_filters=None, meili_sort=
     )
 
 
+def get_index_stats():
+    if not settings.MEILI_ENABLED:
+        return {
+            "stats_available": False,
+            "index_exists": False,
+            "number_of_documents": None,
+            "active_documents": None,
+            "is_indexing": False,
+        }
+    req_mod = _compat("requests", requests, _ORIG_REQUESTS)
+    headers = _compat("_headers", _headers, _ORIG_HEADERS)()
+    stats_url = f"{settings.MEILI_URL}/indexes/{settings.MEILI_INDEX}/stats"
+    try:
+        response = req_mod.get(stats_url, headers=headers, timeout=2)
+        if getattr(response, "status_code", None) == 404:
+            return {
+                "stats_available": True,
+                "index_exists": False,
+                "number_of_documents": 0,
+                "active_documents": 0,
+                "is_indexing": False,
+            }
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, dict):
+            return {
+                "stats_available": False,
+                "index_exists": False,
+                "number_of_documents": None,
+                "active_documents": None,
+                "is_indexing": False,
+            }
+        raw_docs = data.get("numberOfDocuments")
+        if not (isinstance(raw_docs, int) and not isinstance(raw_docs, bool)):
+            return {
+                "stats_available": False,
+                "index_exists": False,
+                "number_of_documents": None,
+                "active_documents": None,
+                "is_indexing": False,
+            }
+        is_indexing = bool(data.get("isIndexing")) if isinstance(data.get("isIndexing"), bool) else False
+    except requests.RequestException:
+        return {
+            "stats_available": False,
+            "index_exists": False,
+            "number_of_documents": None,
+            "active_documents": None,
+            "is_indexing": False,
+        }
+
+    active_documents = raw_docs
+    search_url = f"{settings.MEILI_URL}/indexes/{settings.MEILI_INDEX}/search"
+    try:
+        search_resp = req_mod.post(
+            search_url,
+            json={"q": "", "filter": "is_deleted = false", "limit": 0},
+            headers=headers,
+            timeout=2,
+        )
+        if getattr(search_resp, "ok", False):
+            search_data = search_resp.json()
+            if isinstance(search_data, dict):
+                est = search_data.get("estimatedTotalHits")
+                if isinstance(est, int) and not isinstance(est, bool):
+                    active_documents = est
+    except requests.RequestException:
+        pass
+
+    return {
+        "stats_available": True,
+        "index_exists": True,
+        "number_of_documents": raw_docs,
+        "active_documents": active_documents,
+        "is_indexing": is_indexing,
+    }
+
+
+def rebuild_search_index_all(chunk_size=50):
+    if not settings.MEILI_ENABLED:
+        return 0
+    req_mod = _compat("requests", requests, _ORIG_REQUESTS)
+    headers_fn = _compat("_headers", _headers, _ORIG_HEADERS)
+    wait_fn = _compat("_wait_for_task", _wait_for_task, _ORIG_WAIT_FOR_TASK)
+    doc_fn = _compat("search_document", search_document, _ORIG_SEARCH_DOCUMENT)
+
+    _compat("ensure_index", ensure_index, _ORIG_ENSURE_INDEX)()
+    settings_task = _compat("update_index_settings", update_index_settings, _ORIG_UPDATE_INDEX_SETTINGS)()
+    if settings_task:
+        wait_fn(settings_task)
+
+    del_resp = req_mod.delete(
+        f"{settings.MEILI_URL}/indexes/{settings.MEILI_INDEX}/documents",
+        headers=headers_fn(),
+        timeout=10,
+    )
+    del_resp.raise_for_status()
+    del_json = del_resp.json()
+    if isinstance(del_json, dict) and del_json.get("taskUid"):
+        wait_fn(del_json["taskUid"])
+
+    materials = (
+        Material.objects.filter(deleted_at__isnull=True)
+        .filter(Q(folder__isnull=True) | Q(folder__deleted_at__isnull=True))
+        .exclude(current_version__isnull=True)
+        .select_related("current_version", "category", "publication", "publication__journal")
+        .prefetch_related("groups", "collections")
+        .order_by("id")
+    )
+    put_url = f"{settings.MEILI_URL}/indexes/{settings.MEILI_INDEX}/documents?primaryKey=id"
+    batch = []
+    count = 0
+    for material in materials.iterator(chunk_size=chunk_size):
+        batch.append(doc_fn(material.current_version))
+        if len(batch) >= chunk_size:
+            put_resp = req_mod.put(put_url, json=batch, headers=headers_fn(), timeout=60)
+            put_resp.raise_for_status()
+            put_json = put_resp.json()
+            if isinstance(put_json, dict) and put_json.get("taskUid"):
+                wait_fn(put_json["taskUid"])
+            count += len(batch)
+            batch = []
+    if batch:
+        put_resp = req_mod.put(put_url, json=batch, headers=headers_fn(), timeout=60)
+        put_resp.raise_for_status()
+        put_json = put_resp.json()
+        if isinstance(put_json, dict) and put_json.get("taskUid"):
+            wait_fn(put_json["taskUid"])
+        count += len(batch)
+    return count
+
+
 _ORIG_REQUESTS = requests
 _ORIG_HEADERS = _headers
 _ORIG_ENSURE_INDEX = ensure_index
+_ORIG_UPDATE_INDEX_SETTINGS = update_index_settings
 _ORIG_WAIT_FOR_TASK = _wait_for_task
 _ORIG_SEARCH_DOCUMENT = search_document
 _ORIG_INDEX_VERSION = index_version
 _ORIG_INDEX_VERSIONS = index_versions
 _ORIG_ENQUEUE_INDEX_VERSIONS = enqueue_index_versions
 _ORIG_SEARCH_MATERIALS = search_materials
+_ORIG_GET_INDEX_STATS = get_index_stats
+_ORIG_REBUILD_SEARCH_INDEX_ALL = rebuild_search_index_all

@@ -28,7 +28,7 @@ from .preview import (
     TEXT_PREVIEW_MIME_TYPES,
     validate_image_stream,
 )
-from .search import index_version, index_versions
+from .search import index_version, index_versions, rebuild_search_index_all
 
 logger = logging.getLogger(__name__)
 _LOG_CTRL_RE = re.compile(r"[\r\n\t\x00-\x1f\x7f]")
@@ -318,6 +318,15 @@ def index_versions_task(version_ids):
     )
 
 
+def rebuild_search_index_task():
+    return _compat(
+        "rebuild_search_index_all",
+        rebuild_search_index_all,
+        _ORIG_REBUILD_SEARCH_INDEX_ALL,
+        ("library.search", "library.services.search"),
+    )()
+
+
 def process_version(version_id, *, force=False):
     started = time.monotonic()
     stale_minutes = max(1, int(getattr(settings, "STALE_PROCESSING_MINUTES", 15)))
@@ -537,6 +546,7 @@ _ORIG_IS_DOCX = _is_docx
 _ORIG_IS_OFFICE_ARCHIVE = _is_office_archive
 _ORIG_INDEX_VERSION = index_version
 _ORIG_INDEX_VERSIONS = index_versions
+_ORIG_REBUILD_SEARCH_INDEX_ALL = rebuild_search_index_all
 _ORIG_CREATE_OFFICE_PREVIEW = _create_office_preview
 _ORIG_CREATE_DOCX_PREVIEW = _create_docx_preview
 _ORIG_PROCESS_VERSION = process_version

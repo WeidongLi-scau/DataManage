@@ -39,6 +39,10 @@
     .manage-links {
       grid-template-columns: repeat(3, minmax(0, 1fr));
     }
+
+    .manage-links a:last-child:nth-child(3n + 1) {
+      grid-column: 1 / -1;
+    }
   }
 
   .manage-links a {
@@ -286,5 +290,260 @@
     color: var(--text-secondary);
     font-family: var(--font-mono);
     font-size: 0.78125rem;
+  }
+
+  .status-alert {
+    margin-block-end: 1rem;
+  }
+
+  .status-panel {
+    margin-block-end: 1rem;
+  }
+
+  .status-metric-row {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .service-health-desc {
+    margin: 0;
+    font-size: 0.8125rem;
+  }
+
+  .service-telemetry {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem 0.875rem;
+    font-size: 0.8125rem;
+    color: var(--text-secondary);
+  }
+
+  .service-telemetry strong {
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .service-health-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin-block-start: 0.25rem;
+  }
+
+  .storage-summary-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.5rem 1.25rem;
+    margin-block-end: 0.875rem;
+    padding: 0.625rem 0.875rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface-subtle);
+    color: var(--text-secondary);
+    font-size: 0.8125rem;
+  }
+
+  .storage-summary-strip strong {
+    color: var(--text);
+    font-weight: 650;
+  }
+
+  .storage-summary-strip code {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+  }
+
+  .storage-share-cell {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    min-inline-size: 8.5rem;
+  }
+
+  .storage-share-cell > span {
+    flex-shrink: 0;
+    min-inline-size: 3.25rem;
+    text-align: end;
+    color: var(--text-secondary);
+    font-size: 0.78125rem;
+  }
+
+  /* Native <progress> styling (modern-web-guidance: progress) */
+  .status-progress {
+    --progress-fill: var(--accent);
+    appearance: none;
+    inline-size: 100%;
+    block-size: 0.4375rem;
+    margin-block-start: 0.25rem;
+    border: 0 solid;
+    border-radius: 999px;
+    background: var(--surface-strong);
+    overflow: clip;
+  }
+
+  .storage-share-cell .status-progress {
+    margin-block-start: 0;
+    flex: 1 1 auto;
+  }
+
+  .status-progress.is-warning {
+    --progress-fill: var(--warn-ink);
+  }
+
+  .status-progress::-webkit-progress-bar {
+    background: transparent;
+  }
+
+  .status-progress::-webkit-progress-value {
+    background: var(--progress-fill);
+    border-radius: 999px;
+    transition: inline-size 0.25s ease;
+  }
+
+  .status-progress::-moz-progress-bar {
+    background: var(--progress-fill);
+    border-radius: 999px;
+    transition: inline-size 0.25s ease;
+  }
+
+  @media (forced-colors: active) {
+    .status-progress {
+      border: 1px solid ButtonText;
+      forced-color-adjust: none;
+    }
+
+    .status-progress::-webkit-progress-value {
+      background: Highlight;
+    }
+
+    .status-progress::-moz-progress-bar {
+      background: Highlight;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .status-progress::-webkit-progress-value {
+      transition: none;
+    }
+
+    .status-progress::-moz-progress-bar {
+      transition: none;
+    }
+  }
+
+  /* Audit Log Center */
+  .audit-filter-panel {
+    margin-block-end: 1rem;
+  }
+
+  .audit-filter-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.75rem;
+    align-items: end;
+  }
+
+  @media (min-width: 48rem) {
+    .audit-filter-form {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .audit-filter-query {
+      grid-column: 1 / -1;
+    }
+  }
+
+  @media (min-width: 68rem) {
+    .audit-filter-form {
+      grid-template-columns: 12.5rem 13.5rem 9.75rem 9.75rem minmax(11rem, 1fr) auto;
+    }
+
+    .audit-filter-query {
+      grid-column: auto;
+    }
+  }
+
+  .audit-filter-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-inline-size: 0;
+  }
+
+  .audit-filter-field label {
+    color: var(--muted);
+    font-size: 0.75rem;
+    font-weight: 560;
+  }
+
+  .audit-filter-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .audit-results-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .audit-summary-text {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 0.8125rem;
+  }
+
+  .audit-summary-text strong {
+    color: var(--text);
+  }
+
+  .audit-cat-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.125rem 0.5rem;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--surface-subtle);
+    color: var(--text-secondary);
+    font-size: 0.72rem;
+    font-weight: 560;
+    white-space: nowrap;
+  }
+
+  .audit-action-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 0.125rem;
+    min-inline-size: 0;
+  }
+
+  .audit-action-cell strong {
+    font-size: 0.8125rem;
+    font-weight: 600;
+  }
+
+  .audit-code {
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    overflow-wrap: anywhere;
+  }
+
+  .audit-object-cell,
+  .audit-details-cell {
+    overflow-wrap: anywhere;
+  }
+
+  .audit-details-cell {
+    color: var(--text-secondary);
+    font-size: 0.78125rem;
+    max-inline-size: 28rem;
   }
 }
