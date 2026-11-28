@@ -225,16 +225,7 @@
     const cmdDialog = document.getElementById("command-palette");
     const cmdInput = document.getElementById("cmd-palette-input");
     const cmdList = document.getElementById("cmd-palette-results");
-    document.querySelectorAll("[data-open-command-palette]").forEach((btn) => {
-      btn.hidden = false;
-      btn.addEventListener("click", () => {
-        if (cmdDialog && typeof cmdDialog.showModal === "function") {
-          cmdDialog.showModal();
-          cmdInput?.focus();
-          cmdInput?.select();
-        }
-      });
-    });
+    let openCommandPalette = () => {};
 
     if (cmdDialog && cmdInput && cmdList) {
       bindDialogLightDismiss(cmdDialog);
@@ -253,6 +244,14 @@
           item.setAttribute("aria-selected", String(idx === activeIndex));
         });
         items[activeIndex]?.scrollIntoView({ block: "nearest" });
+      };
+
+      openCommandPalette = () => {
+        if (typeof cmdDialog.showModal !== "function") return;
+        cmdDialog.showModal();
+        syncActive(0);
+        cmdInput.focus();
+        cmdInput.select();
       };
 
       const filterPalette = () => {
@@ -323,6 +322,11 @@
       });
     }
 
+    document.querySelectorAll("[data-open-command-palette]").forEach((btn) => {
+      btn.hidden = false;
+      btn.addEventListener("click", openCommandPalette);
+    });
+
     document.addEventListener("keydown", (event) => {
       if (event.isComposing || event.keyCode === 229) return;
       const openDialog = document.querySelector("dialog[open]");
@@ -333,9 +337,7 @@
           if (cmdDialog.open) {
             cmdDialog.close();
           } else {
-            cmdDialog.showModal();
-            cmdInput?.focus();
-            cmdInput?.select();
+            openCommandPalette();
           }
         }
         return;
@@ -350,8 +352,7 @@
           if ("select" in pageSearch) pageSearch.select();
         } else if (cmdDialog && typeof cmdDialog.showModal === "function") {
           event.preventDefault();
-          cmdDialog.showModal();
-          cmdInput?.focus();
+          openCommandPalette();
         }
         return;
       }
@@ -403,7 +404,11 @@
           el.textContent = `已选 ${count} 项`;
         });
         if (stickyBar) {
-          stickyBar.hidden = count === 0;
+          if (count > 0) {
+            stickyBar.setAttribute("data-sticky-active", "");
+          } else {
+            stickyBar.removeAttribute("data-sticky-active");
+          }
         }
         boxes[0]?.setCustomValidity(count ? "" : "请先选择至少一份资料。");
       };

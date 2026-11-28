@@ -7,12 +7,11 @@
     <h1>旧资料集合</h1>
     <p>维护兼容集合关联；日常资料归档请使用“项目资料”的多级目录。</p>
   </div>
-  <div class="heading-actions">
-    {% if request.user.is_staff or request.user.is_superuser %}
+  {% if request.user.is_staff or request.user.is_superuser %}
+    <div class="heading-actions">
       <a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a>
-    {% endif %}
-    <a class="button secondary" href="{% url 'home' %}">返回资料库</a>
-  </div>
+    </div>
+  {% endif %}
 </div>
 <div class="manage-columns">
   <section class="manage-panel">

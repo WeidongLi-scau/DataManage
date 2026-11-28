@@ -20,7 +20,7 @@
   <aside class="manage-panel directory-sidebar">
     <div class="directory-sidebar-heading">
       <h2>项目目录</h2>
-      <button type="button" class="tree-expand-all" aria-expanded="true" aria-controls="project-folder-tree" hidden>收起全部</button>
+      <button type="button" class="tree-expand-all" aria-expanded="true" aria-controls="project-folder-tree" data-js-only>收起全部</button>
     </div>
     <p class="directory-tree-hint">点击箭头展开层级，点击名称进入目录</p>
     <nav id="project-folder-tree" class="directory-tree" aria-label="项目文件夹树">
@@ -199,7 +199,7 @@
         <p class="muted">位置：{{ group.name }}{% if folder %} / {{ folder.name }}{% endif %}</p>
         <div class="field">
           <label for="modal-new-folder-name">文件夹名称（必填）</label>
-          <input id="modal-new-folder-name" name="name" maxlength="160" required placeholder="例如：2026 实验原始数据">
+          <input id="modal-new-folder-name" type="text" name="name" maxlength="160" required placeholder="例如：2026 实验原始数据">
         </div>
         <div class="field">
           <label for="modal-new-folder-desc">说明（选填）</label>
@@ -226,7 +226,7 @@
       <div class="dialog-body manage-form">
         <div class="field">
           <label for="modal-rename-folder-name">文件夹名称</label>
-          <input id="modal-rename-folder-name" name="name" maxlength="160" required value="{{ folder.name }}">
+          <input id="modal-rename-folder-name" type="text" name="name" maxlength="160" required value="{{ folder.name }}">
         </div>
         <div class="field">
           <label for="modal-rename-folder-desc">说明（选填）</label>

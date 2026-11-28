@@ -92,6 +92,21 @@ def version_token(dt):
     return str(int(dt.timestamp() * 1_000_000)) if dt else ""
 
 
+@register.filter(name="format_authors")
+def format_authors(value):
+    if not value:
+        return ""
+    parts = [p.strip() for p in re.split(r"\s+and\s+", str(value).strip(), flags=re.IGNORECASE) if p.strip()]
+    return " · ".join(parts) if parts else str(value)
+
+
+@register.filter(name="format_pages")
+def format_pages(value):
+    if not value:
+        return ""
+    return re.sub(r"--+", "–", str(value).strip())
+
+
 @register.simple_tag
 def recent_failed_versions(limit=10):
     return list(

@@ -48,12 +48,42 @@
     font-size: 0.78125rem;
   }
 
+  .has-js #id_files,
   .file-picker-enhanced {
     position: absolute;
     inline-size: 1px;
     block-size: 1px;
     opacity: 0;
     pointer-events: none;
+  }
+
+  /* Balanced 6-track desktop metadata grid (zero swiss-cheese dead space) */
+  @media (min-width: 48rem) {
+    .material-fields-form .form-grid:not(.publication-grid) {
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+    }
+
+    .material-fields-form .form-grid:not(.publication-grid) > [data-field="record_type"],
+    .material-fields-form .form-grid:not(.publication-grid) > [data-field="category"],
+    .material-fields-form .form-grid:not(.publication-grid) > [data-field="tags"],
+    .material-fields-form .form-grid:not(.publication-grid) > [data-field="document_date"] {
+      grid-column: span 2;
+    }
+
+    .material-fields-form .form-grid:not(.publication-grid) > [data-field="title"] {
+      grid-column: span 4;
+    }
+
+    .material-fields-form .form-grid:not(.publication-grid) > [data-field="description"] {
+      grid-column: 1 / -1;
+    }
+  }
+
+  [data-field="title"] textarea {
+    min-block-size: 2.25rem;
+    block-size: 2.25rem;
+    resize: none;
+    overflow: hidden;
   }
 
   .drop-zone-actions {

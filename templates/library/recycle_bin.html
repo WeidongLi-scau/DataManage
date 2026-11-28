@@ -6,7 +6,6 @@
     <h1>回收站</h1>
     <p>软删除的资料与文件夹集中保留在此，支持筛选、批量恢复及二次确认保护的彻底清理。</p>
   </div>
-  <a class="button ghost" href="{% url 'home' %}">返回资料库</a>
 </div>
 
 <section class="manage-panel" style="margin-block-end:1rem">
@@ -26,8 +25,10 @@
 </section>
 
 {% if active_type == 'all' or active_type == 'folders' %}
-  <section class="manage-panel" style="margin-block-end:1rem">
-    <h2>已删除文件夹</h2>
+  <section class="workflow-section" style="margin-block-end:1.25rem" aria-labelledby="deleted-folders-heading">
+    <div class="results-head" style="margin-block-end:0.625rem">
+      <h2 id="deleted-folders-heading">已删除文件夹</h2>
+    </div>
     <ul class="workflow-material-list">
       {% for folder in folders %}
         <li>
@@ -36,7 +37,7 @@
             <small>移入时间 <time datetime="{{ folder.deleted_at|date:'c' }}">{{ folder.deleted_at|date:'Y-m-d H:i' }}</time></small>
           </div>
           <div class="heading-actions">
-            <a class="button sm secondary" href="{% url 'folder_restore' folder.pk %}">恢复文件夹 {{ folder.name }}</a>
+            <a class="button sm secondary" href="{% url 'folder_restore' folder.pk %}">恢复文件夹<span class="visually-hidden"> {{ folder.name }}</span></a>
             <button type="button" class="button sm danger" command="show-modal" commandfor="purge-folder-{{ folder.pk }}" data-modal-open="purge-folder-{{ folder.pk }}" hidden>彻底清理</button>
             <dialog id="purge-folder-{{ folder.pk }}" class="confirm-dialog" closedby="any" aria-labelledby="purge-folder-title-{{ folder.pk }}">
               <h1 id="purge-folder-title-{{ folder.pk }}">确认彻底清理文件夹？</h1>

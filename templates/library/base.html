@@ -42,14 +42,14 @@
               <span class="brand-mark" aria-hidden="true">
                 <svg viewBox="0 0 24 24"><rect x="4" y="4" width="11" height="14" rx="2"/><path d="M9 8h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9"/></svg>
               </span>
-              <span class="brand-copy"><strong>组内资料库</strong><small>RESEARCH WORKSPACE</small></span>
+              <span class="brand-copy"><strong>组内资料库</strong><small>课题组知识库</small></span>
             </span>
           {% else %}
             <a class="brand" href="{% url 'home' %}" aria-label="组内资料库首页">
               <span class="brand-mark" aria-hidden="true">
                 <svg viewBox="0 0 24 24"><rect x="4" y="4" width="11" height="14" rx="2"/><path d="M9 8h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9"/></svg>
               </span>
-              <span class="brand-copy"><strong>组内资料库</strong><small>RESEARCH WORKSPACE</small></span>
+              <span class="brand-copy"><strong>组内资料库</strong><small>课题组知识库</small></span>
             </a>
           {% endif %}
 
@@ -72,7 +72,7 @@
           <div class="workspace-nav-panel" id="workspace-nav-panel">
             {% if not is_forced_pw and url_name != 'first_password_change' %}
               <div class="nav-top-block">
-                <button type="button" class="cmd-trigger" data-open-command-palette hidden>
+                <button type="button" class="cmd-trigger" data-open-command-palette data-js-only>
                   <span class="cmd-trigger-label">
                     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
                     <span class="cmd-trigger-text">搜索或跳转…</span>
@@ -125,7 +125,7 @@
             {% endif %}
 
             <div class="rail-dock">
-              <div class="theme-switch" role="group" aria-label="外观主题" data-theme-group hidden>
+              <div class="theme-switch" role="group" aria-label="外观主题" data-theme-group data-js-only>
                 <button type="button" data-theme-set="light" aria-pressed="false" title="浅色模式">
                   <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
                   <span class="theme-label">浅色</span>
@@ -153,7 +153,7 @@
             </div>
           </div>
         {% else %}
-          <div class="theme-switch" role="group" aria-label="外观主题" data-theme-group hidden>
+          <div class="theme-switch" role="group" aria-label="外观主题" data-theme-group data-js-only>
             <button type="button" data-theme-set="light" aria-pressed="false" title="浅色模式">
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2"/></svg>
               <span class="theme-label">浅色</span>
@@ -207,23 +207,23 @@
       </div>
       <div class="cmd-results" id="cmd-palette-results" role="listbox" aria-label="快捷入口">
         <div class="cmd-group-title">工作区</div>
-        <a class="cmd-item" role="option" href="{% url 'home' %}" data-cmd-keywords="检索 搜索 home search"><span class="cmd-item-main">资料检索</span><small>/</small></a>
-        <a class="cmd-item" role="option" href="{% url 'projects' %}" data-cmd-keywords="项目 目录 文件夹 projects folders"><span class="cmd-item-main">项目资料与目录</span><small>/projects/</small></a>
-        <a class="cmd-item" role="option" href="{% url 'publications' %}" data-cmd-keywords="成果 论文 引用 publications bibtex"><span class="cmd-item-main">已发表成果</span><small>/publications/</small></a>
-        <a class="cmd-item" role="option" href="{% url 'upload' %}" data-cmd-keywords="上传 新增 文件 upload"><span class="cmd-item-main">上传资料</span><small>/upload/</small></a>
-        <a class="cmd-item" role="option" href="{% url 'my_upload_batches' %}" data-cmd-keywords="我的上传 批次 batches"><span class="cmd-item-main">我的上传批次</span><small>/my/uploads/</small></a>
+        <a class="cmd-item" role="option" href="{% url 'home' %}" data-cmd-keywords="检索 搜索 home search"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>资料检索</span><small>主工作区</small></a>
+        <a class="cmd-item" role="option" href="{% url 'projects' %}" data-cmd-keywords="项目 目录 文件夹 projects folders"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H10l2 2h7.5A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>项目资料与目录</span><small>目录</small></a>
+        <a class="cmd-item" role="option" href="{% url 'publications' %}" data-cmd-keywords="成果 论文 引用 publications bibtex"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v18H6.5A2.5 2.5 0 0 1 4 18.5z"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>已发表成果</span><small>书目与引用</small></a>
+        <a class="cmd-item" role="option" href="{% url 'upload' %}" data-cmd-keywords="上传 新增 文件 upload"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0-4 4m4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>上传资料</span><small>批量上传</small></a>
+        <a class="cmd-item" role="option" href="{% url 'my_upload_batches' %}" data-cmd-keywords="我的上传 批次 batches"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>我的上传批次</span><small>上传记录</small></a>
         <div class="cmd-group-title">治理与设置</div>
-        <a class="cmd-item" role="option" href="{% url 'manage_collections' %}" data-cmd-keywords="集合 collections"><span class="cmd-item-main">旧资料集合</span><small>/manage/collections/</small></a>
-        <a class="cmd-item" role="option" href="{% url 'personal_settings' %}" data-cmd-keywords="个人 设置 密码 主题 account settings"><span class="cmd-item-main">个人设置</span><small>/account/</small></a>
+        <a class="cmd-item" role="option" href="{% url 'manage_collections' %}" data-cmd-keywords="集合 collections"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 4.5-9 4.5-9-4.5z"/><path d="m3 12 9 4.5 9-4.5"/></svg>旧资料集合</span><small>兼容集合</small></a>
+        <a class="cmd-item" role="option" href="{% url 'personal_settings' %}" data-cmd-keywords="个人 设置 密码 主题 account settings"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>个人设置</span><small>账户与偏好</small></a>
         {% if request.user.is_staff or request.user.is_superuser %}
-          <a class="cmd-item" role="option" href="{% url 'recycle_bin' %}" data-cmd-keywords="回收站 删除 恢复 recycle"><span class="cmd-item-main">回收站</span><small>/recycle-bin/</small></a>
-          <a class="cmd-item" role="option" href="{% url 'system_status' %}" data-cmd-keywords="状态 队列 磁盘 system status"><span class="cmd-item-main">系统状态</span><small>/system/</small></a>
-          <a class="cmd-item" role="option" href="{% url 'management_home' %}" data-cmd-keywords="系统管理 用户 分组 分类 期刊 manage"><span class="cmd-item-main">系统管理</span><small>/manage/</small></a>
+          <a class="cmd-item" role="option" href="{% url 'recycle_bin' %}" data-cmd-keywords="回收站 删除 恢复 recycle"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>回收站</span><small>恢复与清理</small></a>
+          <a class="cmd-item" role="option" href="{% url 'system_status' %}" data-cmd-keywords="状态 队列 磁盘 system status"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>系统状态</span><small>运行观测</small></a>
+          <a class="cmd-item" role="option" href="{% url 'management_home' %}" data-cmd-keywords="系统管理 用户 分组 分类 期刊 manage"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>系统管理</span><small>后台维护</small></a>
         {% endif %}
         <div class="cmd-group-title">外观主题</div>
-        <button type="button" class="cmd-item" role="option" data-cmd-theme="light" data-cmd-keywords="浅色 亮色 主题 light"><span class="cmd-item-main">切换为浅色主题</span><small>Light</small></button>
-        <button type="button" class="cmd-item" role="option" data-cmd-theme="dark" data-cmd-keywords="深色 暗色 主题 dark"><span class="cmd-item-main">切换为深色主题</span><small>Dark</small></button>
-        <button type="button" class="cmd-item" role="option" data-cmd-theme="system" data-cmd-keywords="跟随系统 自动 主题 system"><span class="cmd-item-main">主题跟随系统</span><small>System</small></button>
+        <button type="button" class="cmd-item" role="option" data-cmd-theme="light" data-cmd-keywords="浅色 亮色 主题 light"><span class="cmd-item-main">切换为浅色主题</span><small>浅色</small></button>
+        <button type="button" class="cmd-item" role="option" data-cmd-theme="dark" data-cmd-keywords="深色 暗色 主题 dark"><span class="cmd-item-main">切换为深色主题</span><small>深色</small></button>
+        <button type="button" class="cmd-item" role="option" data-cmd-theme="system" data-cmd-keywords="跟随系统 自动 主题 system"><span class="cmd-item-main">主题跟随系统</span><small>自动</small></button>
       </div>
       <div class="cmd-footer">
         <span>回车：打开选中项或直接全文检索</span>

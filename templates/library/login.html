@@ -20,7 +20,7 @@
             {% if prepared.widget_type == 'password' %}
               <div class="password-control">
                 {{ prepared }}
-                <button type="button" class="button sm ghost password-toggle" aria-pressed="false" data-password-toggle="{{ prepared.id_for_label }}" hidden>显示<span class="visually-hidden">{{ prepared.label }}</span></button>
+                <button type="button" class="button sm ghost password-toggle" aria-pressed="false" data-password-toggle="{{ prepared.id_for_label }}" data-js-only>显示<span class="visually-hidden">{{ prepared.label }}</span></button>
               </div>
             {% else %}
               {{ prepared }}
