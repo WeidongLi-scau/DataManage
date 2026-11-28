@@ -75,6 +75,15 @@ def system_status(request):
         .count()
     )
 
+    pending_count = (
+        MaterialVersion.objects.filter(
+            status__in=[MaterialVersion.Status.PENDING, MaterialVersion.Status.PROCESSING],
+            material__deleted_at__isnull=True,
+        )
+        .filter(Q(material__folder__isnull=True) | Q(material__folder__deleted_at__isnull=True))
+        .count()
+    )
+
     context = {
         "disk_total": usage.total,
         "disk_used": usage.used,
@@ -83,7 +92,7 @@ def system_status(request):
         "stored_bytes": storage_bytes,
         "material_count": Material.objects.filter(deleted_at__isnull=True).count(),
         "version_count": MaterialVersion.objects.count(),
-        "pending_count": MaterialVersion.objects.filter(status__in=["pending", "processing"]).count(),
+        "pending_count": pending_count,
         "failed_count": failed_count,
         "user_count": get_user_model().objects.filter(is_active=True).count(),
         "group_count": ArchiveGroup.objects.filter(is_active=True).count(),

@@ -675,9 +675,19 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const updateRecordFields = () => {
     const isPublication = typeSelect?.value === "publication";
-    if (publicationFields) publicationFields.hidden = !isPublication;
+    if (publicationFields) {
+      publicationFields.hidden = !isPublication;
+      publicationFields.querySelectorAll("input, select, textarea, button").forEach((el) => {
+        el.disabled = !isPublication;
+      });
+    }
     const documentDate = document.querySelector('[data-field="document_date"]');
-    if (documentDate) documentDate.hidden = isPublication;
+    if (documentDate) {
+      documentDate.hidden = isPublication;
+      documentDate.querySelectorAll("input, select, textarea, button").forEach((el) => {
+        el.disabled = isPublication;
+      });
+    }
   };
   typeSelect?.addEventListener("change", updateRecordFields);
   updateRecordFields();

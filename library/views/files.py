@@ -1,5 +1,7 @@
 import logging
 from pathlib import Path
+import struct
+import zlib
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
@@ -38,8 +40,19 @@ def _preview_asset(version):
         if extension == ".png":
             if signature != b"\x89PNG\r\n\x1a\n":
                 raise Http404
-            with Image.open(source) as image:
-                image.verify()
+            try:
+                with Image.open(source) as image:
+                    image.verify()
+            except (
+                OSError,
+                ValueError,
+                SyntaxError,
+                EOFError,
+                zlib.error,
+                struct.error,
+                Image.DecompressionBombError,
+            ) as exc:
+                raise Http404 from exc
             return file_field, filename, "image/png"
         if not signature.startswith(b"%PDF-"):
             raise Http404

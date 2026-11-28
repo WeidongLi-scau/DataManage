@@ -213,7 +213,8 @@ def home(request):
             if sort_field == "document_date":
                 dated = [item for item in results if item_document_date(item) is not None]
                 undated = [item for item in results if item_document_date(item) is None]
-                dated.sort(key=lambda item: (item_document_date(item), item.created_at), reverse=reverse)
+                dated.sort(key=lambda item: item.created_at, reverse=True)
+                dated.sort(key=item_document_date, reverse=reverse)
                 undated.sort(key=lambda item: item.created_at, reverse=True)
                 results = dated + undated
             else:
