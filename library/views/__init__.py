@@ -6,6 +6,7 @@ from ._helpers import (
     _audit,
     _enqueue_processing,
     _group_queryset,
+    _rq_queue_depth,
     audit,
     collection_manager_view,
     selected_materials,
@@ -43,12 +44,13 @@ from .materials import (
     edit_material,
     material_detail,
     recycle_bin,
+    recycle_bin_batch,
     replace_material,
     restore_material,
     retry_processing,
 )
 from .search import home
-from .system import health, system_status
+from .system import health, recover_stale_tasks, system_status
 from .uploads import _save_publication, my_upload_batches, parse_bibtex, upload, upload_batch_detail
 from .workflows import bulk_materials, projects, publications, restore_version
 
@@ -58,6 +60,7 @@ __all__ = [
     "search_materials",
     "enqueue_index_versions",
     "_enqueue_processing",
+    "_rq_queue_depth",
     "_get_client_ip",
     "_audit",
     "audit",
@@ -85,6 +88,7 @@ __all__ = [
     "replace_material",
     "delete_material",
     "recycle_bin",
+    "recycle_bin_batch",
     "restore_material",
     "download_material",
     "preview_material",
@@ -107,4 +111,5 @@ __all__ = [
     "manage_journals",
     "health",
     "system_status",
+    "recover_stale_tasks",
 ]

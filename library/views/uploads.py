@@ -11,6 +11,7 @@ from django.db import transaction
 from django.db.models import Count, Q
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
@@ -105,6 +106,9 @@ def upload(request):
         elif len(private_groups) == 1:
             form.initial["groups"] = [private_groups[0].pk]
     if request.method == "POST":
+        is_ajax = request.headers.get("X-Requested-With") == "XMLHttpRequest" or "application/json" in (
+            request.headers.get("Accept", "")
+        )
         files = request.FILES.getlist("files") + request.FILES.getlist("directory_files")
         relative_paths = []
         form.is_valid()
@@ -164,6 +168,7 @@ def upload(request):
                 created_by=request.user, title=f"批量上传 {timezone.localtime():%Y-%m-%d %H:%M}"
             )
             failed_count = 0
+            item_results = []
             selected_group_ids = sorted(form.cleaned_data["groups"].values_list("pk", flat=True))
             shared_title = form.cleaned_data["title"].strip()
             for file_index, uploaded in enumerate(files):
@@ -255,6 +260,15 @@ def upload(request):
                             batch=batch.pk,
                         )
                         transaction.on_commit(lambda version_id=version.pk: _call_enqueue_processing(version_id))
+                    item_results.append(
+                        {
+                            "index": file_index,
+                            "name": clean_name,
+                            "ok": True,
+                            "material_id": material.pk,
+                            "material_url": reverse("material_detail", args=[material.pk]),
+                        }
+                    )
                 except Exception as exc:
                     logger.exception("Could not save uploaded file %s in batch %s", clean_name, batch.pk)
                     UploadBatchItem.objects.create(
@@ -272,9 +286,34 @@ def upload(request):
                         error=type(exc).__name__,
                     )
                     failed_count += 1
+                    item_results.append(
+                        {
+                            "index": file_index,
+                            "name": clean_name,
+                            "ok": False,
+                            "error": "资料记录创建失败；请检查文件后重试。",
+                        }
+                    )
             success_count = len(files) - failed_count
+            batch_url = reverse("upload_batch_detail", args=[batch.pk])
+            if is_ajax:
+                return JsonResponse(
+                    {
+                        "ok": failed_count == 0,
+                        "partial": failed_count > 0 and success_count > 0,
+                        "batch_id": batch.pk,
+                        "batch_url": batch_url,
+                        "success_count": success_count,
+                        "failed_count": failed_count,
+                        "items": item_results,
+                    },
+                    status=200 if success_count > 0 or failed_count == 0 else 400,
+                )
             messages.success(request, f"批量上传已处理：{success_count} 个成功，{failed_count} 个失败。")
             return redirect("upload_batch_detail", batch_id=batch.pk)
+        if is_ajax:
+            error_messages = [msg for msgs in form.errors.values() for msg in msgs]
+            return JsonResponse({"ok": False, "errors": error_messages or ["上传校验未通过，请检查表单。"]}, status=400)
     return render(
         request,
         "library/upload.html",
@@ -292,17 +331,67 @@ def upload(request):
 @login_required
 @never_cache
 def upload_batch_detail(request, batch_id):
-    batch = get_object_or_404(UploadBatch.objects.prefetch_related("items__material"), pk=batch_id)
+    batch = get_object_or_404(
+        UploadBatch.objects.prefetch_related("items__material", "items__material__folder"),
+        pk=batch_id,
+    )
     if not (request.user.is_staff or request.user.is_superuser or batch.created_by_id == request.user.id):
         raise Http404
-    return render(request, "library/upload_batch.html", {"batch": batch})
+    all_items = list(batch.items.all())
+    status_filter = request.GET.get("status", "").strip().lower()
+    if status_filter not in {"", "failed", "pending", "ready"}:
+        status_filter = ""
+    ready_count = sum(1 for item in all_items if item.status == MaterialVersion.Status.READY)
+    failed_count = sum(1 for item in all_items if item.status == MaterialVersion.Status.FAILED)
+    pending_count = sum(
+        1 for item in all_items if item.status in {MaterialVersion.Status.PENDING, MaterialVersion.Status.PROCESSING}
+    )
+    if status_filter == "failed":
+        filtered_items = [item for item in all_items if item.status == MaterialVersion.Status.FAILED]
+    elif status_filter == "pending":
+        filtered_items = [
+            item
+            for item in all_items
+            if item.status in {MaterialVersion.Status.PENDING, MaterialVersion.Status.PROCESSING}
+        ]
+    elif status_filter == "ready":
+        filtered_items = [item for item in all_items if item.status == MaterialVersion.Status.READY]
+    else:
+        filtered_items = all_items
+    target_folder_id = next(
+        (item.material.folder_id for item in all_items if item.material_id and item.material.folder_id),
+        None,
+    )
+    reupload_url = f"{reverse('upload')}?folder={target_folder_id}" if target_folder_id else reverse("upload")
+    return render(
+        request,
+        "library/upload_batch.html",
+        {
+            "batch": batch,
+            "items": filtered_items,
+            "total_count": len(all_items),
+            "ready_count": ready_count,
+            "failed_count": failed_count,
+            "pending_count": pending_count,
+            "status_filter": status_filter,
+            "reupload_url": reupload_url,
+        },
+    )
 
 
 @login_required
 def my_upload_batches(request):
     batches = (
         UploadBatch.objects.filter(created_by=request.user)
-        .annotate(item_count=Count("items"))
+        .annotate(
+            item_count=Count("items"),
+            ready_count=Count("items", filter=Q(items__status=MaterialVersion.Status.READY)),
+            failed_count=Count("items", filter=Q(items__status=MaterialVersion.Status.FAILED)),
+            pending_count=Count(
+                "items",
+                filter=Q(items__status__in=[MaterialVersion.Status.PENDING, MaterialVersion.Status.PROCESSING]),
+            ),
+        )
         .order_by("-created_at", "-pk")
     )
     return render(
@@ -330,6 +419,7 @@ def parse_bibtex(request):
     )
     values["journal_id"] = journal.pk if journal else None
     values["journal_name"] = journal.name if journal else journal_name
+    values["journal_matched"] = bool(journal)
     for field in ("publication_date",):
         if values[field]:
             values[field] = values[field].isoformat()

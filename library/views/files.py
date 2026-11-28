@@ -1,14 +1,18 @@
 import logging
-from pathlib import Path
+import os
+from pathlib import Path, PurePosixPath
+import re
 import struct
+from urllib.parse import quote
 import zlib
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.http import FileResponse, Http404
+from django.http import FileResponse, Http404, HttpResponse, HttpResponseNotModified, StreamingHttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
-from django.utils.http import content_disposition_header
+from django.utils.http import content_disposition_header, http_date
 from django.views.decorators.cache import never_cache
 from PIL import Image
 
@@ -16,6 +20,204 @@ from ..permissions import accessible_materials
 from ._helpers import _audit, _call_audit, _compat
 
 logger = logging.getLogger(__name__)
+
+_BYTE_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+_RANGE_CHUNK_SIZE = 65536
+
+
+class _RangedFileIterator:
+    """Streams a single byte slice of an open binary file and guarantees close()."""
+
+    def __init__(self, file_handle, start, length, chunk_size=_RANGE_CHUNK_SIZE):
+        self.file_handle = file_handle
+        self.remaining = length
+        self.chunk_size = chunk_size
+        self.file_handle.seek(start)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.remaining <= 0:
+            self.close()
+            raise StopIteration
+        chunk = self.file_handle.read(min(self.chunk_size, self.remaining))
+        if not chunk:
+            self.close()
+            raise StopIteration
+        self.remaining -= len(chunk)
+        return chunk
+
+    def close(self):
+        if self.file_handle and not self.file_handle.closed:
+            self.file_handle.close()
+
+
+def _parse_byte_range(range_header, file_size):
+    """Parse an RFC 9110 single byte-range header.
+
+    Returns:
+      - None if header absent or multi-range (serve full 200 per RFC 9110)
+      - "invalid" if syntactically bad or unsatisfiable (serve 416)
+      - (start, end) inclusive bounds for a valid single byte range (serve 206)
+    """
+    if not range_header:
+        return None
+    raw = range_header.strip()
+    if not raw.lower().startswith("bytes="):
+        return None
+    if "," in raw:
+        return None
+    match = _BYTE_RANGE_RE.fullmatch(raw)
+    if not match:
+        return "invalid"
+    start_str, end_str = match.groups()
+    if not start_str and not end_str:
+        return "invalid"
+    if file_size <= 0:
+        return "invalid"
+    if not start_str:
+        suffix = int(end_str)
+        if suffix <= 0:
+            return "invalid"
+        start = max(0, file_size - suffix)
+        end = file_size - 1
+        return start, end
+    start = int(start_str)
+    if start >= file_size:
+        return "invalid"
+    if not end_str:
+        end = file_size - 1
+    else:
+        end = min(int(end_str), file_size - 1)
+        if end < start:
+            return "invalid"
+    return start, end
+
+
+def _compute_etag(version, file_size, *, is_preview=False):
+    prefix = "p-" if is_preview else ""
+    seed = (version.sha256 or f"v{version.pk}-{version.version_number}")[:24]
+    return f'"{prefix}{seed}-{file_size}"'
+
+
+def _etag_matches(if_none_match, etag):
+    if not if_none_match:
+        return False
+    target = etag.removeprefix("W/").strip()
+    for token in if_none_match.split(","):
+        cleaned = token.strip()
+        if cleaned == "*" or cleaned.removeprefix("W/").strip() == target:
+            return True
+    return False
+
+
+def _safe_x_accel_uri(file_field):
+    prefix = getattr(settings, "NGINX_X_ACCEL_REDIRECT_PREFIX", "")
+    if not prefix or not file_field or not file_field.name:
+        return None
+    normalized = file_field.name.replace("\\", "/").lstrip("/")
+    posix = PurePosixPath(normalized)
+    if not posix.parts or any(part in {".", ".."} for part in posix.parts):
+        return None
+    return f"{prefix}/{quote(posix.as_posix(), safe='/')}"
+
+
+def _file_size_and_mtime(file_field, version):
+    try:
+        path = file_field.path
+        stat = os.stat(path)
+        return stat.st_size, stat.st_mtime
+    except (AttributeError, NotImplementedError, OSError):
+        try:
+            size = file_field.size
+        except (OSError, ValueError):
+            size = version.file_size or 0
+        mtime = version.created_at.timestamp() if version.created_at else None
+        return size, mtime
+
+
+def _build_file_response(
+    request,
+    file_field,
+    *,
+    version,
+    filename,
+    content_type,
+    as_attachment,
+    is_preview=False,
+    csp=None,
+):
+    file_size, mtime = _file_size_and_mtime(file_field, version)
+    etag = _compute_etag(version, file_size, is_preview=is_preview)
+    last_modified = http_date(mtime) if mtime is not None else None
+
+    if _etag_matches(request.META.get("HTTP_IF_NONE_MATCH", ""), etag):
+        response = HttpResponseNotModified()
+        response["ETag"] = etag
+        if last_modified:
+            response["Last-Modified"] = last_modified
+        response["X-Content-Type-Options"] = "nosniff"
+        response["Cache-Control"] = "private, no-store"
+        if csp:
+            response["Content-Security-Policy"] = csp
+        return response
+
+    accel_uri = _safe_x_accel_uri(file_field)
+    if accel_uri:
+        response = HttpResponse(b"", content_type=content_type)
+        response["X-Accel-Redirect"] = accel_uri
+        response["Content-Disposition"] = content_disposition_header(as_attachment, filename)
+        response["Accept-Ranges"] = "bytes"
+        response["ETag"] = etag
+        if last_modified:
+            response["Last-Modified"] = last_modified
+        response["X-Content-Type-Options"] = "nosniff"
+        response["Cache-Control"] = "private, no-store"
+        if csp:
+            response["Content-Security-Policy"] = csp
+        return response
+
+    parsed_range = _parse_byte_range(request.META.get("HTTP_RANGE", ""), file_size)
+    if parsed_range == "invalid":
+        response = HttpResponse(status=416)
+        response["Content-Range"] = f"bytes */{file_size}"
+        response["Accept-Ranges"] = "bytes"
+        response["X-Content-Type-Options"] = "nosniff"
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+    file_handle = file_field.open("rb")
+    if parsed_range is not None:
+        start, end = parsed_range
+        length = end - start + 1
+        response = StreamingHttpResponse(
+            _RangedFileIterator(file_handle, start, length),
+            status=206,
+            content_type=content_type,
+        )
+        response["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+        response["Content-Length"] = str(length)
+        response["Content-Disposition"] = content_disposition_header(as_attachment, filename)
+    else:
+        response = FileResponse(
+            file_handle,
+            as_attachment=as_attachment,
+            filename=filename,
+            content_type=content_type,
+        )
+        if not as_attachment:
+            response["Content-Disposition"] = content_disposition_header(False, filename)
+
+    response["Accept-Ranges"] = "bytes"
+    response["ETag"] = etag
+    if last_modified:
+        response["Last-Modified"] = last_modified
+    response["X-Content-Type-Options"] = "nosniff"
+    response["Cache-Control"] = "private, no-store"
+    if csp:
+        response["Content-Security-Policy"] = csp
+    return response
 
 
 def _preview_asset(version):
@@ -69,20 +271,20 @@ def download_material(request, material_id, version_id=None):
     if not version or not version.original_file:
         raise Http404
     try:
-        file_handle = version.original_file.open("rb")
+        response = _build_file_response(
+            request,
+            version.original_file,
+            version=version,
+            filename=version.original_name,
+            content_type="application/octet-stream",
+            as_attachment=True,
+            is_preview=False,
+        )
     except OSError:
         logger.warning("Missing or unreadable file for material %s version %s", material.pk, version.pk, exc_info=True)
         messages.error(request, "原文件暂时无法读取，请联系管理员检查存储。")
         return redirect("material_detail", material_id=material.pk)
     _call_audit(_audit, request, "material.download", material, version=version.version_number)
-    response = FileResponse(
-        file_handle,
-        as_attachment=True,
-        filename=version.original_name,
-        content_type="application/octet-stream",
-    )
-    response["X-Content-Type-Options"] = "nosniff"
-    response["Cache-Control"] = "private, no-store"
     return response
 
 
@@ -132,11 +334,13 @@ def preview_content(request, material_id, version_id=None):
     except (Http404, OSError, ValueError) as exc:
         raise Http404 from exc
     _call_audit(_audit, request, "material.preview.content", material, version=version.version_number)
-    response = FileResponse(file_field.open("rb"), content_type=content_type)
-    response["Content-Disposition"] = content_disposition_header(False, filename)
-    response["X-Content-Type-Options"] = "nosniff"
-    response["Cache-Control"] = "private, no-store"
-    response["Content-Security-Policy"] = (
-        "default-src 'none'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'"
+    return _build_file_response(
+        request,
+        file_field,
+        version=version,
+        filename=filename,
+        content_type=content_type,
+        as_attachment=False,
+        is_preview=True,
+        csp="default-src 'none'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'",
     )
-    return response

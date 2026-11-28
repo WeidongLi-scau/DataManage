@@ -152,10 +152,14 @@ DEV_SYNC_FILE_PROCESSING = (
     )
     == "1"
 )
+RQ_PROCESS_TIMEOUT = int(os.environ.get("RQ_PROCESS_TIMEOUT", "600"))
+RQ_MAX_QUEUE_DEPTH = int(os.environ.get("RQ_MAX_QUEUE_DEPTH", "500"))
+STALE_PROCESSING_MINUTES = int(os.environ.get("STALE_PROCESSING_MINUTES", "15"))
+NGINX_X_ACCEL_REDIRECT_PREFIX = os.environ.get("NGINX_X_ACCEL_REDIRECT_PREFIX", "").strip().rstrip("/")
 RQ_QUEUES = {
     "default": {
         "URL": os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0"),
-        "DEFAULT_TIMEOUT": 600,
+        "DEFAULT_TIMEOUT": RQ_PROCESS_TIMEOUT,
     }
 }
 
