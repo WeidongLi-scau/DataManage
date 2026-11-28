@@ -569,6 +569,16 @@ class Tier4WorkloadsTests(unittest.TestCase):
             self.assertEqual(mat.current_version.version_number, 3)
             self.assertEqual(mat.versions.count(), 3)
             self.assertTrue(bool(mat.current_version.preview_file))
+            prev_v3_page = up_client.get(f"/materials/{mat.pk}/preview/", allow_redirects=False)
+            self.assertEqual(prev_v3_page.status_code, 200)
+            prev_v3 = up_client.get(f"/materials/{mat.pk}/preview/content/", allow_redirects=False)
+            self.assertEqual(prev_v3.status_code, 200)
+            self.assertEqual(prev_v3.headers.get("Content-Type"), "application/pdf")
+            self.assertTrue(prev_v3.content.startswith(b"%PDF-"))
+            self.assertEqual(prev_v3.headers.get("X-Frame-Options"), "SAMEORIGIN")
+            self.assertEqual(prev_v3.headers.get("X-Content-Type-Options"), "nosniff")
+            self.assertEqual(prev_v3.headers.get("Cache-Control"), "private, no-store")
+            self.assertIn("frame-ancestors 'self'", prev_v3.headers.get("Content-Security-Policy", ""))
             self.assertEqual(
                 _extract_home_titles(up_client.get("/", params={"q": "T4S3_Docx_AlphaToken"}).text),
                 ["T4_S3 Revised Pub"],
