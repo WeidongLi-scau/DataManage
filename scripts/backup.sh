@@ -125,6 +125,10 @@ fi
 
 COMPOSE_FILE="${CLI_COMPOSE_FILE:-${COMPOSE_FILE:-compose.yaml}}"
 DB_SERVICE="${CLI_DB_SERVICE:-${DB_SERVICE:-db}}"
+COMPOSE_ARGS=(-f "$COMPOSE_FILE")
+if [[ -n "$ENV_FILE" ]]; then
+  COMPOSE_ARGS+=(--env-file "$ENV_FILE")
+fi
 
 if [[ "$MODE" == "postgres" ]]; then
   DATA_ROOT_RESOLVED="${CLI_DATA_ROOT:-${HOST_DATA_ROOT:-/srv/teaminfo/data}}"
@@ -205,7 +209,7 @@ if [[ "$MODE" == "sqlite" ]]; then
     exit 1
   fi
 else
-  docker compose -f "$COMPOSE_FILE" exec -T \
+  docker compose "${COMPOSE_ARGS[@]}" exec -T \
     -e PGPASSWORD="$DATABASE_PASSWORD" \
     "$DB_SERVICE" \
     pg_dump -U "${DATABASE_USER:-teaminfo}" -d "${DATABASE_NAME:-teaminfo}" -Fc \

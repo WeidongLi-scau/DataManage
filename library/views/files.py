@@ -206,6 +206,8 @@ def _build_file_response(
         response["Accept-Ranges"] = "bytes"
         response["X-Content-Type-Options"] = "nosniff"
         response["Cache-Control"] = "private, no-store"
+        if csp:
+            response["Content-Security-Policy"] = csp
         return response
 
     file_handle = file_field.open("rb")
@@ -280,11 +282,13 @@ def _preview_asset(version):
 _ORIG_PREVIEW_ASSET = _preview_asset
 
 
-def _rate_limit_response(message="预览请求过于频繁，请稍后再试。"):
+def _rate_limit_response(message="预览请求过于频繁，请稍后再试。", *, csp=None):
     response = HttpResponse(message, status=429, content_type="text/plain; charset=utf-8")
     response["Retry-After"] = str(max(1, int(getattr(settings, "PREVIEW_RATE_WINDOW_SECONDS", 60))))
     response["X-Content-Type-Options"] = "nosniff"
     response["Cache-Control"] = "private, no-store"
+    if csp:
+        response["Content-Security-Policy"] = csp
     return response
 
 
@@ -364,7 +368,7 @@ def preview_content(request, material_id, version_id=None):
     try:
         check_preview_rate_limit(request.user.pk)
     except PreviewRateLimitError:
-        return _rate_limit_response("Too Many Requests")
+        return _rate_limit_response("Too Many Requests", csp=_PREVIEW_SANDBOX_CSP)
     try:
         file_field, filename, content_type = _compat(
             "_preview_asset", _preview_asset, _ORIG_PREVIEW_ASSET, "library.views"

@@ -5,3 +5,5 @@ urlpatterns = [
     path("admin/", admin.site.urls),
     path("", include("library.urls")),
 ]
+
+handler500 = "library.views.system.server_error"

@@ -12,6 +12,8 @@ RUN if [ -n "${APT_MIRROR}" ] && [ "${APT_MIRROR}" != "deb.debian.org" ]; then \
     fi \
     && apt-get -o Acquire::Retries=5 update && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
     libreoffice-writer \
+    libreoffice-impress \
+    libreoffice-calc \
     fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/*
 

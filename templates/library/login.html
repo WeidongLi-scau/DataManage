@@ -9,7 +9,7 @@
   <div class="login-card">
     <h2 id="login-heading">账户验证</h2>
     {% if form.non_field_errors %}
-      <div class="alert error" role="alert" style="margin-block-start:0.625rem">{{ form.non_field_errors }}</div>
+      <div class="alert error login-form-alert" role="alert">{{ form.non_field_errors }}</div>
     {% endif %}
     <form method="post" class="stack-form" aria-labelledby="login-heading">
       {% csrf_token %}

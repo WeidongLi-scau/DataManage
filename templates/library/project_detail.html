@@ -13,10 +13,10 @@
 </div>
 <section class="manage-panel">
   <h2>项目归档与负责人</h2>
-  <p class="muted" style="margin-block-end:0.625rem">负责人：{% for manager in group.managers.all %}{{ manager|display_name }}{% if not forloop.last %}、{% endif %}{% empty %}未指定{% endfor %}</p>
+  <p class="muted project-managers-line">负责人：{% for manager in group.managers.all %}{{ manager|display_name }}{% if not forloop.last %}、{% endif %}{% empty %}未指定{% endfor %}</p>
   <details>
-    <summary class="table-action" style="cursor:pointer">旧资料集合（兼容入口）</summary>
-    <div class="tag-row" style="margin-block-start:0.5rem">
+    <summary class="table-action project-legacy-summary">旧资料集合（兼容入口）</summary>
+    <div class="tag-row project-legacy-tags">
       {% for collection in collections %}
         <a class="button sm secondary" href="{% url 'home' %}?group={{ group.pk }}&amp;collection={{ collection.pk }}">{{ collection.name }}</a>
       {% empty %}
@@ -26,7 +26,7 @@
   </details>
 </section>
 <section class="manage-panel workflow-section">
-  <div class="results-head" style="margin-block-end:0.625rem">
+  <div class="results-head project-results-head">
     <h2>最近更新 · <span class="tabular">{{ material_count }}</span> 份资料</h2>
     <a class="table-action" href="{% url 'home' %}?group={{ group.pk }}">检索本项目</a>
   </div>
