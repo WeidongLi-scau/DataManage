@@ -39,19 +39,15 @@
     <h2 id="pub-list-heading">成果清单 · <span class="tabular">{{ page_obj.paginator.count }}</span> 项</h2>
   </div>
   {% if page_obj.object_list %}
-    <div style="border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--surface);overflow:hidden">
+    <ul class="pub-list">
       {% for material in page_obj %}
-        <article class="pub-item">
-          <div class="pub-item-head">
-            <div class="pub-item-meta">
-              <a class="material-title" href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
-              <small class="muted">{{ material.publication.authors|format_authors|default:'作者未填写' }}</small>
-              <small class="muted tabular">{{ material.publication.publication_year|default:'年份未填写' }} · {{ material.publication.displayed_journal|default:'期刊未填写' }}{% if material.publication.volume %} · Vol. {{ material.publication.volume }}{% endif %}{% if material.publication.pages %} · pp. {{ material.publication.pages|format_pages }}{% endif %}{% if material.publication.doi %} · DOI {{ material.publication.doi }}{% endif %}</small>
-            </div>
-            <div class="heading-actions">
-              <a class="button sm ghost" href="{% url 'material_detail' material.pk %}">详情</a>
-              <a class="button sm secondary" href="{% url 'download_material' material.pk %}">下载</a>
-            </div>
+        <li><div><a href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
+            <small class="muted">{{ material.publication.authors|format_authors|default:'作者未填写' }}</small>
+            <small class="muted tabular">{{ material.publication.publication_year|default:'年份未填写' }} · {{ material.publication.displayed_journal|default:'期刊未填写' }}{% if material.publication.volume %} · Vol. {{ material.publication.volume }}{% endif %}{% if material.publication.pages %} · pp. {{ material.publication.pages|format_pages }}{% endif %}{% if material.publication.doi %} · DOI {{ material.publication.doi }}{% endif %}</small>
+          </div>
+          <div class="heading-actions pub-item-actions">
+            <a class="button sm ghost" href="{% url 'material_detail' material.pk %}">详情</a>
+            <a class="button sm secondary" href="{% url 'download_material' material.pk %}">下载</a>
           </div>
           <details class="pub-cite-disclosure">
             <summary>引用格式（BibTeX / GB/T 7714 / APA）</summary>
@@ -72,9 +68,9 @@
               <pre id="pub-cite-apa-{{ material.pk }}" class="citation-panel" data-cite-panel="apa" hidden>{{ material|citation_apa }}</pre>
             </div>
           </details>
-        </article>
+        </li>
       {% endfor %}
-    </div>
+    </ul>
   {% else %}
     <div class="empty-state">
       <h3>没有匹配的成果</h3>

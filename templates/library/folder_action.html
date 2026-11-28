@@ -35,22 +35,22 @@
       </div>
     {% else %}
       <label for="folder-name">文件夹名称（必填）</label>
-      <input id="folder-name" name="name" maxlength="160" required value="{% if action != 'create' %}{{ folder.name }}{% endif %}">
+      <input id="folder-name" name="name" maxlength="160" required value="{{ form_name }}">
       {% if action == 'move' %}
         <label for="folder-parent">移动到</label>
         <select id="folder-parent" name="parent">
-          <option value="">项目根目录</option>
+          <option value="" {% if not form_parent %}selected{% endif %}>项目根目录</option>
           {% for target in targets %}
-            <option value="{{ target.pk }}">{{ target.group.name }} / {{ target.display_path }}</option>
+            <option value="{{ target.pk }}" {% if form_parent == target.pk|stringformat:'s' %}selected{% endif %}>{{ target.group.name }} / {{ target.display_path }}</option>
           {% endfor %}
         </select>
         <p class="muted">目录和内部资料一起移动；同项目授权保持不变。</p>
         {% if request.user.is_staff or request.user.is_superuser %}
-          <label><input type="checkbox" name="authorization_confirmed" value="yes"> 如跨项目移动，我确认将内部全部资料的授权替换为目标项目，并清除旧集合关联。</label>
+          <label><input type="checkbox" name="authorization_confirmed" value="yes" {% if authorization_confirmed %}checked{% endif %}> 如跨项目移动，我确认将内部全部资料的授权替换为目标项目，并清除旧集合关联。</label>
         {% endif %}
       {% else %}
         <label for="folder-description">说明（选填）</label>
-        <textarea id="folder-description" name="description" rows="3" maxlength="500">{% if action == 'rename' %}{{ folder.description }}{% endif %}</textarea>
+        <textarea id="folder-description" name="description" rows="3" maxlength="500">{{ form_description }}</textarea>
       {% endif %}
       <div class="form-actions">
         <a class="button ghost" href="{% if folder %}{% url 'folder_browse' group.pk folder.pk %}{% else %}{% url 'folder_root' group.pk %}{% endif %}">取消</a>

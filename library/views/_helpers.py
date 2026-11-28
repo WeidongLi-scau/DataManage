@@ -85,9 +85,10 @@ def _enqueue_processing(version_id):
             version.status = MaterialVersion.Status.FAILED
             version.error_message = "本地文件处理失败；原件已保存，可重试。"
             version.save(update_fields=["status", "error_message", "updated_at"])
-            UploadBatchItem.objects.filter(material=version.material).update(
-                status=version.status, error_message=version.error_message
-            )
+            UploadBatchItem.objects.filter(
+                material_id=version.material_id,
+                material__current_version_id=version.pk,
+            ).update(status=version.status, error_message=version.error_message)
         return
     from django_rq import enqueue
 
@@ -107,9 +108,10 @@ def _enqueue_processing(version_id):
         version.error_message = "后台处理队列繁忙；原文件已保存，请稍后点击重试。"
         version.save(update_fields=["status", "error_message", "updated_at"])
         if hasattr(version.material, "batch_item"):
-            UploadBatchItem.objects.filter(material=version.material).update(
-                status=version.status, error_message=version.error_message
-            )
+            UploadBatchItem.objects.filter(
+                material_id=version.material_id,
+                material__current_version_id=version.pk,
+            ).update(status=version.status, error_message=version.error_message)
         from ..services import search as search_service
 
         index_fn = _compat(
@@ -132,9 +134,10 @@ def _enqueue_processing(version_id):
         version.error_message = "后台处理服务暂不可用；原文件已保存，可稍后重试。"
         version.save(update_fields=["status", "error_message", "updated_at"])
         if hasattr(version.material, "batch_item"):
-            UploadBatchItem.objects.filter(material=version.material).update(
-                status=version.status, error_message=version.error_message
-            )
+            UploadBatchItem.objects.filter(
+                material_id=version.material_id,
+                material__current_version_id=version.pk,
+            ).update(status=version.status, error_message=version.error_message)
         from ..services import search as search_service
 
         index_fn = _compat(

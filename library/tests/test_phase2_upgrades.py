@@ -377,7 +377,7 @@ class Phase2UpgradesTestCase(TestCase):
             self.client.force_login(self.staff)
             resp = self.client.get(reverse("home"), {"q": "tactile", "category": str(self.category.pk)})
             self.assertEqual(resp.status_code, 200)
-            self.assertContains(resp, '<mark class="search-hl">Tactile</mark>')
+            self.assertContains(resp, '<mark class="search-hl">tactile</mark>')
             chips = resp.context["active_filter_chips"]
             self.assertEqual(len(chips), 2)
             # Removing q chip preserves category filter
@@ -585,3 +585,72 @@ class Phase2UpgradesTestCase(TestCase):
             r_history = self.client.get(reverse("my_upload_batches"))
             self.assertEqual(r_history.status_code, 200)
             self.assertContains(r_history, "bad.pdf" if False else "1 失败")
+
+    # ------------------------------------------------------------------
+    # 8. Code-Review Hardening Regressions (Range DoS/If-Range, 409 Form Preserve,
+    #    Purge Subfolder Safety, RQ Active Processing Skip, LaTeX \cite Safety)
+    # ------------------------------------------------------------------
+    def test_code_review_hardening_regressions(self):
+        self.client.force_login(self.staff)
+        payload = b"0123456789ABCDEFGHIJ"
+        with tempfile.TemporaryDirectory() as tmpdir, override_settings(MEDIA_ROOT=Path(tmpdir)):
+            material, version = self._create_material_with_file(content=payload, filename="hardening.bin")
+            url = reverse("download_material", args=[material.pk])
+
+            # Case-insensitive BYTES= range works
+            r_upper = self.client.get(url, HTTP_RANGE="BYTES=0-3")
+            self.assertEqual(r_upper.status_code, 206)
+            self.assertEqual(b"".join(r_upper.streaming_content), b"0123")
+
+            # Huge 5000-digit Range header does NOT crash 500 (returns 416)
+            r_dos = self.client.get(url, HTTP_RANGE="bytes=0-" + ("9" * 5000))
+            self.assertEqual(r_dos.status_code, 416)
+
+            # If-Range mismatch falls back to full 200 instead of mismatched 206
+            r_if_mismatch = self.client.get(url, HTTP_RANGE="bytes=0-3", HTTP_IF_RANGE='"stale-etag"')
+            self.assertEqual(r_if_mismatch.status_code, 200)
+            self.assertEqual(b"".join(r_if_mismatch.streaming_content), payload)
+
+            # Active PROCESSING version is skipped by duplicate RQ delivery
+            MaterialVersion.objects.filter(pk=version.pk).update(
+                status=MaterialVersion.Status.PROCESSING,
+                updated_at=timezone.now(),
+            )
+            with patch("library.services.tasks.Path") as mock_path:
+                res = process_version(version.pk)
+            self.assertEqual(res, MaterialVersion.Status.PROCESSING)
+            mock_path.assert_not_called()
+
+        # Folder 409 preserves user's submitted name rather than overwriting with latest_folder.name
+        folder = create_folder(self.group, self.root_folder, "原始名称", self.staff)
+        stale_token = _version_token(folder.updated_at)
+        Folder.objects.filter(pk=folder.pk).update(
+            name="并发他人修改名",
+            updated_at=folder.updated_at + timedelta(seconds=5),
+        )
+        r_409 = self.client.post(
+            reverse("folder_rename", args=[self.group.pk, folder.pk]),
+            {"name": "我提交的新名称", "description": "我的说明", "expected_updated_at": stale_token},
+        )
+        self.assertEqual(r_409.status_code, 409)
+        self.assertContains(r_409, 'value="我提交的新名称"', status_code=409)
+        self.assertContains(r_409, "并发他人修改名", status_code=409)
+
+        # purge_folder with earlier-deleted child subfolder safely rejects instead of ProtectedError 500
+        parent_f = create_folder(self.group, self.root_folder, "父目录待删", self.staff)
+        child_f = create_folder(self.group, parent_f, "早先删除的子目录", self.staff)
+        self.client.post(reverse("folder_delete", args=[self.group.pk, child_f.pk]), {"confirmed": "yes"})
+        self.client.post(reverse("folder_delete", args=[self.group.pk, parent_f.pk]), {"confirmed": "yes"})
+        r_purge = self.client.post(
+            reverse("recycle_bin_batch"),
+            {"operation": "purge_folder", "folder_id": parent_f.pk, "confirmed": "yes"},
+            follow=True,
+        )
+        self.assertEqual(r_purge.status_code, 200)
+        self.assertContains(r_purge, "子目录")
+        self.assertTrue(Folder.objects.filter(pk=parent_f.pk).exists())
+
+        # LaTeX \cite is not mangled by cedilla regex, while \c{c} -> ç
+        parsed = parse_bibtex(r"@article{k1, title={See \cite{ref} and Fran\c{c}ois}, year={2026}}")
+        self.assertIn(r"\cite", parsed["title"])
+        self.assertIn("François", parsed["title"])

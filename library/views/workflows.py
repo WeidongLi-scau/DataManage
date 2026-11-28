@@ -72,7 +72,7 @@ def restore_version(request, material_id, version_id):
             if material.folder_id:
                 Folder.objects.select_for_update().filter(pk=material.folder_id, deleted_at__isnull=True).first()
             locked = (
-                Material.objects.select_for_update()
+                Material.objects.select_for_update(of=("self",))
                 .select_related("folder")
                 .filter(pk=material.pk, deleted_at__isnull=True)
                 .first()
@@ -234,7 +234,7 @@ def bulk_materials(request):
                         if folder_ids_to_lock:
                             list(Folder.objects.select_for_update().filter(pk__in=folder_ids_to_lock).order_by("pk"))
                         locked = list(
-                            Material.objects.select_for_update()
+                            Material.objects.select_for_update(of=("self",))
                             .select_related("folder")
                             .filter(pk__in=material_pks, deleted_at__isnull=True)
                             .order_by("pk")

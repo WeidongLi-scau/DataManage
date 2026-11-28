@@ -81,6 +81,7 @@ def build_search_snippet(material, query, *, extracted_text="", max_len=180):
                 ("DOI", pub.doi or ""),
             ]
         )
+    candidates.append(("标题", material.title or ""))
 
     for source_label, raw_value in candidates:
         compact = re.sub(r"\s+", " ", raw_value).strip()

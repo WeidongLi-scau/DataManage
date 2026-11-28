@@ -1257,12 +1257,16 @@
     color: var(--accent-ink);
   }
 
-  /* Persistent Toast Notifications (popover="manual" top layer) */
+  /* Persistent Toast Notifications (popover="manual" on region so toasts stack cleanly in Top Layer) */
   .toast-region {
     position: fixed;
-    inset-block-end: 1rem;
-    inset-inline-end: 1rem;
+    inset: auto 1rem 1rem auto;
     z-index: 90;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    overflow: visible;
     display: flex;
     flex-direction: column-reverse;
     gap: 0.5rem;
@@ -1270,9 +1274,16 @@
     pointer-events: none;
   }
 
-  .toast[popover] {
+  .toast-region[popover]:not(:popover-open) {
+    display: none;
+  }
+
+  .toast-region[popover]:popover-open {
+    display: flex;
+  }
+
+  .toast {
     position: relative;
-    inset: auto;
     margin: 0;
     padding: 0.75rem 0.875rem;
     border: 1px solid var(--border-strong);
@@ -1285,34 +1296,27 @@
     align-items: flex-start;
     gap: 0.625rem;
     font-size: 0.84375rem;
-    opacity: 0;
-    transition: opacity 180ms ease, transform 180ms ease, overlay 180ms allow-discrete, display 180ms allow-discrete;
-    transition-behavior: allow-discrete;
-  }
-
-  .toast[popover]:popover-open {
-    opacity: 1;
-    transform: translateY(0);
+    transition: opacity 160ms ease, transform 160ms ease;
   }
 
   @starting-style {
-    .toast[popover]:popover-open {
+    .toast {
       opacity: 0;
     }
   }
 
   @media (prefers-reduced-motion: no-preference) {
     @starting-style {
-      .toast[popover]:popover-open {
+      .toast {
         transform: translateY(0.5rem);
       }
     }
   }
 
-  .toast[popover].is-success { border-color: var(--ok-border); background: var(--ok-bg); color: var(--ok-ink); }
-  .toast[popover].is-warning { border-color: var(--warn-border); background: var(--warn-bg); color: var(--warn-ink); }
-  .toast[popover].is-error { border-color: var(--bad-border); background: var(--bad-bg); color: var(--bad-ink); }
-  .toast[popover].is-info { border-color: var(--border-strong); }
+  .toast.is-success { border-color: var(--ok-border); background: var(--ok-bg); color: var(--ok-ink); }
+  .toast.is-warning { border-color: var(--warn-border); background: var(--warn-bg); color: var(--warn-ink); }
+  .toast.is-error { border-color: var(--bad-border); background: var(--bad-bg); color: var(--bad-ink); }
+  .toast.is-info { border-color: var(--border-strong); }
 
   .toast-body {
     flex: 1 1 auto;
@@ -2662,32 +2666,56 @@
     font-weight: 560;
   }
 
-  .pub-item {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
+  .pub-list {
+    list-style: none;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    overflow: hidden;
+  }
+
+  .pub-list > li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.5rem 0.75rem;
+    align-items: start;
     padding: 0.875rem 1rem;
     border-block-end: 1px solid var(--border);
   }
 
-  .pub-item:last-child {
+  .pub-list > li:last-child {
     border-block-end: 0;
   }
 
-  .pub-item-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 0.5rem;
-  }
-
-  .pub-item-meta {
+  .pub-list > li > div:first-child {
     display: flex;
     flex-direction: column;
     gap: 0.1875rem;
     min-inline-size: 0;
-    flex: 1 1 20rem;
+  }
+
+  .pub-list > li > div:first-child > a {
+    color: var(--text);
+    font-size: 0.9375rem;
+    font-weight: 620;
+    line-height: 1.4;
+    text-decoration: none;
+    overflow-wrap: anywhere;
+  }
+
+  .pub-list > li > div:first-child > a:hover {
+    color: var(--accent-ink);
+    text-decoration: underline;
+  }
+
+  .pub-list .pub-cite-disclosure {
+    grid-column: 1 / -1;
+  }
+
+  @media (max-width: 40rem) {
+    .pub-list > li {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 
   .pub-cite-disclosure summary {

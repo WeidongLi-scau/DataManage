@@ -313,7 +313,15 @@ def upload(request):
             return redirect("upload_batch_detail", batch_id=batch.pk)
         if is_ajax:
             error_messages = [msg for msgs in form.errors.values() for msg in msgs]
-            return JsonResponse({"ok": False, "errors": error_messages or ["上传校验未通过，请检查表单。"]}, status=400)
+            field_errors = {field: list(msgs) for field, msgs in form.errors.items() if field != "__all__"}
+            return JsonResponse(
+                {
+                    "ok": False,
+                    "errors": error_messages or ["上传校验未通过，请检查表单。"],
+                    "field_errors": field_errors,
+                },
+                status=400,
+            )
     return render(
         request,
         "library/upload.html",
@@ -359,7 +367,14 @@ def upload_batch_detail(request, batch_id):
     else:
         filtered_items = all_items
     target_folder_id = next(
-        (item.material.folder_id for item in all_items if item.material_id and item.material.folder_id),
+        (
+            item.material.folder_id
+            for item in all_items
+            if item.material_id
+            and item.material.folder_id
+            and item.material.folder
+            and item.material.folder.deleted_at is None
+        ),
         None,
     )
     reupload_url = f"{reverse('upload')}?folder={target_folder_id}" if target_folder_id else reverse("upload")

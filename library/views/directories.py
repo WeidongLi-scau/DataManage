@@ -404,6 +404,21 @@ def folder_action(request, group_id, folder_id=None, action="create"):
             error = "该目录刚刚被其他页面或成员修改，请确认最新状态后再决定是否覆盖保存。"
         except (ValidationError, IntegrityError) as exc:
             error = "；".join(exc.messages) if isinstance(exc, ValidationError) else "同级已有同名文件夹，请更换名称。"
+    form_name = (
+        request.POST.get("name", "")
+        if request.method == "POST"
+        else (folder.name if folder and action != "create" else "")
+    )
+    form_description = (
+        request.POST.get("description", "")
+        if request.method == "POST"
+        else (folder.description if folder and action != "create" else "")
+    )
+    form_parent = (
+        request.POST.get("parent", "")
+        if request.method == "POST"
+        else (str(folder.parent_id) if folder and folder.parent_id else "")
+    )
     return render(
         request,
         "library/folder_action.html",
@@ -418,6 +433,12 @@ def folder_action(request, group_id, folder_id=None, action="create"):
             "expected_updated_at": expected_updated_at,
             "concurrency_conflict": concurrency_conflict,
             "latest_folder": latest_folder,
+            "form_name": form_name,
+            "form_description": form_description,
+            "form_parent": form_parent,
+            "authorization_confirmed": request.POST.get("authorization_confirmed") == "yes"
+            if request.method == "POST"
+            else False,
         },
         status=409 if concurrency_conflict else 200,
     )
@@ -457,7 +478,7 @@ def move_materials(request):
                 ):
                     raise Http404
                 locked_items = list(
-                    Material.objects.select_for_update()
+                    Material.objects.select_for_update(of=("self",))
                     .select_related("folder")
                     .filter(pk__in=item_pks, deleted_at__isnull=True)
                     .order_by("pk")

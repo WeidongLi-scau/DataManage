@@ -62,7 +62,7 @@ def recover_stale_processing_versions(*, stale_minutes=None, now=None):
     recovered = 0
     with transaction.atomic():
         stale_versions = list(
-            MaterialVersion.objects.select_for_update()
+            MaterialVersion.objects.select_for_update(of=("self",))
             .select_related("material")
             .filter(status=MaterialVersion.Status.PROCESSING, updated_at__lte=cutoff)
             .order_by("pk")
@@ -71,15 +71,20 @@ def recover_stale_processing_versions(*, stale_minutes=None, now=None):
             version.status = MaterialVersion.Status.FAILED
             version.error_message = message
             version.save(update_fields=["status", "error_message", "updated_at"])
-            if version.material.current_version_id == version.pk:
-                UploadBatchItem.objects.filter(material=version.material).update(
-                    status=MaterialVersion.Status.FAILED,
-                    error_message=message,
-                )
+            UploadBatchItem.objects.filter(
+                material_id=version.material_id,
+                material__current_version_id=version.pk,
+            ).update(
+                status=MaterialVersion.Status.FAILED,
+                error_message=message,
+            )
             recovered += 1
     if recovered:
         logger.warning("Recovered stale processing tasks count=%s cutoff_minutes=%s", recovered, minutes)
     return recovered
+
+
+_ORIG_RECOVER_STALE_PROCESSING_VERSIONS = recover_stale_processing_versions
 
 
 def index_versions_task(version_ids):
@@ -90,8 +95,10 @@ def index_versions_task(version_ids):
 
 def process_version(version_id, *, force=False):
     started = time.monotonic()
+    stale_minutes = max(1, int(getattr(settings, "STALE_PROCESSING_MINUTES", 15)))
+    stale_cutoff = timezone.now() - timedelta(minutes=stale_minutes)
     with transaction.atomic():
-        version = MaterialVersion.objects.select_for_update().select_related("material").get(pk=version_id)
+        version = MaterialVersion.objects.select_for_update(of=("self",)).select_related("material").get(pk=version_id)
         if (
             not force
             and version.status == MaterialVersion.Status.READY
@@ -105,12 +112,29 @@ def process_version(version_id, *, force=False):
                 _sanitize_log(version.extension),
             )
             already_ready = True
+            already_processing = False
+        elif (
+            not force
+            and version.status == MaterialVersion.Status.PROCESSING
+            and version.updated_at
+            and version.updated_at > stale_cutoff
+        ):
+            logger.info(
+                "task.process_version.already_processing version_id=%s material_id=%s",
+                version.pk,
+                version.material_id,
+            )
+            already_ready = False
+            already_processing = True
         else:
             already_ready = False
+            already_processing = False
             version.status = MaterialVersion.Status.PROCESSING
             version.error_message = ""
             version.content_type = "application/octet-stream"
             version.save(update_fields=["status", "error_message", "content_type", "updated_at"])
+    if already_processing:
+        return version.status
     if already_ready:
         _compat("index_version", index_version, _ORIG_INDEX_VERSION, ("library.search", "library.services.search"))(
             version
@@ -182,11 +206,10 @@ def process_version(version_id, *, force=False):
             "updated_at",
         ]
     )
-    if version.material.current_version_id == version.pk and hasattr(version.material, "batch_item"):
-        batch_item = version.material.batch_item
-        batch_item.status = version.status
-        batch_item.error_message = version.error_message
-        batch_item.save(update_fields=["status", "error_message"])
+    UploadBatchItem.objects.filter(
+        material_id=version.material_id,
+        material__current_version_id=version.pk,
+    ).update(status=version.status, error_message=version.error_message)
     _compat("index_version", index_version, _ORIG_INDEX_VERSION, ("library.search", "library.services.search"))(version)
     elapsed_ms = int((time.monotonic() - started) * 1000)
     logger.info(

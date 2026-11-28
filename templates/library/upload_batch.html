@@ -4,7 +4,7 @@
 <div class="page-heading">
   <div>
     <h1>批量上传结果</h1>
-    <p>{{ batch.title }} · <time datetime="{{ batch.created_at|date:'c' }}">{{ batch.created_at|date:'Y-m-d H:i' }}</time> · 共 <span class="tabular">{{ total_count }}</span> 个文件（完成 {{ ready_count }} · 处理中 {{ pending_count }} · 失败 {{ failed_count }}）</p>
+    <p>{{ batch.title }} · <time datetime="{{ batch.created_at|date:'c' }}">{{ batch.created_at|date:'Y-m-d H:i' }}</time> · 共 <span class="tabular">{{ total_count }} 个文件</span>（完成 {{ ready_count }} · 处理中 {{ pending_count }} · 失败 {{ failed_count }}）</p>
   </div>
   <div class="heading-actions">
     <a class="button secondary" href="{{ reupload_url }}">{% if failed_count %}重新上传 / 补传{% else %}继续上传{% endif %}</a>
@@ -27,7 +27,7 @@
       <a href="{% url 'upload_batch_detail' batch.pk %}" {% if not status_filter %}aria-current="page"{% endif %}>全部 ({{ total_count }})</a>
       <a href="{% url 'upload_batch_detail' batch.pk %}?status=failed" {% if status_filter == 'failed' %}aria-current="page"{% endif %}>失败 ({{ failed_count }})</a>
       <a href="{% url 'upload_batch_detail' batch.pk %}?status=pending" {% if status_filter == 'pending' %}aria-current="page"{% endif %}>处理中 ({{ pending_count }})</a>
-      <a href="{% url 'upload_batch_detail' batch.pk %}?status=ready" {% if status_filter == 'ready' %}aria-current="page"{% endif %}>已完成 ({{ ready_count }})</a>
+      <a href="{% url 'upload_batch_detail' batch.pk %}?status=ready" {% if status_filter == 'ready' %}aria-current="page"{% endif %}>成功 ({{ ready_count }})</a>
     </nav>
   </div>
   <div class="table-wrap" tabindex="0" role="region" aria-label="本批上传文件状态">

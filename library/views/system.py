@@ -17,8 +17,7 @@ import requests
 import library.views as views_pkg
 
 from ..models import ArchiveGroup, Material, MaterialVersion, StoredFile
-from ..services.tasks import recover_stale_processing_versions
-from ._helpers import _audit, _call_audit
+from ._helpers import _audit, _call_audit, _compat
 
 logger = logging.getLogger(__name__)
 
@@ -139,7 +138,15 @@ def system_status(request):
 def recover_stale_tasks(request):
     if not (request.user.is_staff or request.user.is_superuser):
         raise Http404
-    recovered = recover_stale_processing_versions()
+    from ..services import tasks as tasks_service
+
+    recover_fn = _compat(
+        "recover_stale_processing_versions",
+        tasks_service.recover_stale_processing_versions,
+        tasks_service._ORIG_RECOVER_STALE_PROCESSING_VERSIONS,
+        "library.tasks",
+    )
+    recovered = recover_fn()
     _call_audit(_audit, request, "system.tasks.recover_stale", recovered=recovered)
     if recovered:
         messages.success(request, f"已自动释放 {recovered} 个超时僵尸任务，可在下方或资料详情页重试。")

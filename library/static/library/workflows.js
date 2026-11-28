@@ -82,7 +82,7 @@
     });
   };
 
-  // --- Toast Notification API (popover="manual") ---
+  // --- Toast Notification API (popover="manual" on #toast-region container) ---
   const showToast = (message, { level = "info", undoForm = null, durationMs = null } = {}) => {
     const region = document.getElementById("toast-region");
     if (!region || !message) return null;
@@ -90,9 +90,6 @@
 
     const toast = document.createElement("div");
     toast.className = `toast is-${level}`;
-    if (typeof toast.showPopover === "function") {
-      toast.setAttribute("popover", "manual");
-    }
 
     const body = document.createElement("div");
     body.className = "toast-body";
@@ -117,14 +114,20 @@
     toast.append(body, closeBtn);
     region.append(toast);
 
+    if (typeof region.showPopover === "function") {
+      try {
+        if (!region.matches(":popover-open")) region.showPopover();
+      } catch {}
+    }
+
     const dismiss = () => {
       clearTimeout(timerId);
-      if (typeof toast.hidePopover === "function") {
+      toast.remove();
+      if (!region.children.length && typeof region.hidePopover === "function") {
         try {
-          toast.hidePopover();
+          if (region.matches(":popover-open")) region.hidePopover();
         } catch {}
       }
-      toast.remove();
     };
     closeBtn.addEventListener("click", dismiss);
 
@@ -140,12 +143,7 @@
     toast.addEventListener("focusin", pause);
     toast.addEventListener("focusout", resume);
 
-    if (typeof toast.showPopover === "function") {
-      try {
-        toast.showPopover();
-      } catch {}
-    }
-    announce(message);
+    announce(undoForm ? `${message}，提供撤销操作` : message);
     return toast;
   };
 
@@ -595,8 +593,42 @@
           copyBtn.dataset.copyTarget = activePanelId;
         }
       };
-      tabs.forEach((tab) => {
+      tabs.forEach((tab, idx) => {
         tab.addEventListener("click", () => activate(tab.dataset.citeTab));
+        tab.addEventListener("keydown", (event) => {
+          if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+          event.preventDefault();
+          const nextIdx = (idx + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+          activate(tabs[nextIdx].dataset.citeTab);
+          tabs[nextIdx].focus();
+        });
+      });
+    });
+
+    // 10b. Recycle Bin Batch Purge Confirmation Dialog (isolated form, zero inline onclick)
+    document.querySelectorAll("[data-open-purge-materials]").forEach((trigger) => {
+      const dialog = document.getElementById("purge-selected-materials-dialog");
+      const sourceForm = document.getElementById("recycle-materials-form");
+      const idsHost = dialog?.querySelector("[data-purge-ids]");
+      const countHost = dialog?.querySelector("[data-purge-count]");
+      if (!dialog || !sourceForm || !idsHost) return;
+      bindDialogLightDismiss(dialog);
+      trigger.addEventListener("click", () => {
+        const checked = Array.from(sourceForm.querySelectorAll('input[name="materials"]:checked'));
+        if (!checked.length) {
+          showToast("请先勾选至少 1 份待清理资料。", { level: "warning" });
+          return;
+        }
+        idsHost.replaceChildren();
+        checked.forEach((box) => {
+          const input = document.createElement("input");
+          input.type = "hidden";
+          input.name = "materials";
+          input.value = box.value;
+          idsHost.append(input);
+        });
+        if (countHost) countHost.textContent = String(checked.length);
+        if (typeof dialog.showModal === "function") dialog.showModal();
       });
     });
 
