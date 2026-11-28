@@ -336,6 +336,15 @@ class ManagedUserEditForm(forms.ModelForm):
         if self.actor and not self.actor.is_superuser:
             self.fields["is_staff"].disabled = True
 
+    def clean_username(self):
+        username = self.cleaned_data["username"]
+        matches = get_user_model().objects.filter(username__iexact=username)
+        if self.instance.pk:
+            matches = matches.exclude(pk=self.instance.pk)
+        if matches.exists():
+            raise forms.ValidationError("该用户名已存在，请使用其他用户名。")
+        return username
+
     def clean_is_staff(self):
         value = self.cleaned_data.get("is_staff")
         if self.actor and not self.actor.is_superuser and not self.instance.is_staff and value:

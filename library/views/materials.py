@@ -374,7 +374,7 @@ def restore_material(request, material_id):
             raise Http404
         if locked.folder and locked.folder.deleted_at:
             messages.error(request, "请先从回收站恢复所属文件夹。")
-            return redirect("recycle_bin")
+            return redirect("recycle_bin" if request.user.is_staff or request.user.is_superuser else "home")
         locked.deleted_at = None
         locked.deleted_by = None
         locked.save(update_fields=["deleted_at", "deleted_by", "updated_at"])
