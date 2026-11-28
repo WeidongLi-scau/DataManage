@@ -20,7 +20,7 @@ Implemented in [`library/static/library/app.css`](../library/static/library/app.
 - **Contrast & Forced Colors:**
   - Text/surface pairings exceed WCAG AA `4.5:1` (`>= 5.25:1` in light mode, `>= 6.43:1` in dark mode).
   - Non-text controls (`.button.secondary`, `.button.ghost`, form borders, `--focus-ring`) meet WCAG 1.4.11 `>= 3.0:1` (`>= 3.11:1` light, `>= 3.34:1` dark).
-  - `@media (forced-colors: active)` preserves visible button/badge borders and `2px solid Highlight` focus outlines.
+  - `@media (forced-colors: active)` preserves visible button/badge borders and `3px solid Highlight` focus outlines.
 
 ## 2. Typography & OS Text Scaling
 

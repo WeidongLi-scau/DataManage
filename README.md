@@ -26,11 +26,11 @@ DataManage (TeamInfo) 是面向课题组与科研团队的内部文档资料与�
 │   ├── management/commands/ # bootstrap_admin、configure_search、rebuild_search_index
 │   ├── migrations/          # 数据库迁移（0001..0008）
 │   ├── static/library/      # 原生 CSS 与模块化 JS（app.css、upload.js、directory.js 等）
-│   ├── tests/               # 单元与回归测试套件（134 项测试）
+│   ├── tests/               # 单元与回归测试套件（145 项测试）
 │   ├── search.py            # 向后兼容导入垫片（转发至 library.services.search）
 │   └── tasks.py             # 向后兼容 RQ 任务垫片（转发至 library.services.tasks）
 ├── templates/               # Django HTML 模板及自定义 403/404/500 页面
-├── tests/e2e/               # 独立黑盒 4 层端到端测试套件（105 项测试）
+├── tests/e2e/               # 独立黑盒 5 层端到端测试套件（107 项测试）
 ├── deploy/                  # Nginx 反向代理与限流配置
 ├── scripts/                 # 宿主机 CLI 备份（backup.sh）与恢复（restore.sh）脚本
 ├── docs/                    # 架构、部署、设计系统与历史需求规格（docs/specs/）
@@ -96,7 +96,7 @@ SQLITE_PATH="$TMP_TEST/test.sqlite3" DATA_ROOT="$TMP_TEST/data" STATIC_ROOT="$TM
   .venv/bin/python manage.py test -v 2
 ```
 
-运行 4 层黑盒端到端（E2E）测试套件（自动在 `/tmp/teaminfo-e2e-*` 隔离运行并清理）：
+运行 5 层黑盒端到端（E2E）测试套件（自动在 `/tmp/teaminfo-e2e-*` 隔离运行并清理）：
 
 ```bash
 # 生产对齐模式（DJANGO_DEBUG=0，含 ManifestStaticFilesStorage）
