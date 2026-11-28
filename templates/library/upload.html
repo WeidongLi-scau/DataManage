@@ -9,7 +9,7 @@
   </div>
   <div class="heading-actions">
     <a class="button secondary" href="{% url 'my_upload_batches' %}">我的上传</a>
-    <a class="back-link" href="{% url 'home' %}">← 返回资料列表</a>
+    <a class="button ghost" href="{% url 'home' %}">返回资料列表</a>
   </div>
 </div>
 
@@ -191,7 +191,7 @@
 
   <div class="form-actions">
     <a class="button ghost" href="{% url 'home' %}">取消</a>
-    <button class="button primary" type="submit">开始上传</button>
+    <button class="button primary" type="submit" id="upload-submit-btn">开始上传</button>
   </div>
 </form>
 

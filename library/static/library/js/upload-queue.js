@@ -29,6 +29,7 @@
       const cancelBtn = document.querySelector("#cancel-upload");
       const retryBtn = document.querySelector("#retry-failed-uploads");
       const groupSet = document.querySelector("#upload-groups");
+      const submitBtn = document.querySelector("#upload-submit-btn") || form.querySelector('button[type="submit"]');
 
       const queue = [];
       let nextFileId = 0;
@@ -132,6 +133,11 @@
         updateDuplicateWarnings();
         if (retryBtn) {
           retryBtn.hidden = !queue.some((entry) => entry.status === "failed");
+        }
+        if (submitBtn && submittedFiles) {
+          const isEmpty = queue.length === 0;
+          submitBtn.classList.toggle("is-queue-empty", isEmpty);
+          submitBtn.setAttribute("aria-disabled", String(isEmpty));
         }
       };
 
@@ -459,8 +465,6 @@
         alertBox.focus();
       };
 
-      const submitBtn = form.querySelector('button[type="submit"]');
-
       const sendUpload = (entriesToSend) => {
         if (!window.XMLHttpRequest || !window.FormData || !progressWrap || !progressEl || !progressLabel) {
           return false;
@@ -653,6 +657,8 @@
           event.preventDefault();
         }
       });
+
+      syncQueue();
 
       return {
         syncSingleParsedTitle(parsedTitle) {

@@ -61,11 +61,11 @@
         {% if can_create %}
           {% if folder %}
             <a class="button primary" href="{% url 'upload' %}?folder={{ folder.pk }}">上传到此目录</a>
-            <a class="button secondary" href="{% url 'folder_create' group.pk folder.pk %}" data-fallback-new-folder>新建文件夹</a>
-            <button type="button" class="button secondary" command="show-modal" commandfor="new-folder-dialog" data-modal-open="new-folder-dialog" data-modal-replaces="[data-fallback-new-folder]" hidden>新建文件夹</button>
+            <a class="button secondary" href="{% url 'folder_create' group.pk folder.pk %}" data-fallback-new-folder data-no-js-only>新建文件夹</a>
+            <button type="button" class="button secondary" command="show-modal" commandfor="new-folder-dialog" data-modal-open="new-folder-dialog" data-modal-replaces="[data-fallback-new-folder]" data-js-only>新建文件夹</button>
           {% else %}
-            <a class="button primary" href="{% url 'root_folder_create' group.pk %}" data-fallback-new-folder>新建文件夹</a>
-            <button type="button" class="button primary" command="show-modal" commandfor="new-folder-dialog" data-modal-open="new-folder-dialog" data-modal-replaces="[data-fallback-new-folder]" hidden>新建文件夹</button>
+            <a class="button primary" href="{% url 'root_folder_create' group.pk %}" data-fallback-new-folder data-no-js-only>新建文件夹</a>
+            <button type="button" class="button primary" command="show-modal" commandfor="new-folder-dialog" data-modal-open="new-folder-dialog" data-modal-replaces="[data-fallback-new-folder]" data-js-only>新建文件夹</button>
           {% endif %}
         {% endif %}
         {% if folder %}

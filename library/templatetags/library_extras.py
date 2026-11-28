@@ -107,6 +107,21 @@ def format_pages(value):
     return re.sub(r"--+", "–", str(value).strip())
 
 
+_PY_EXC_RE = re.compile(
+    r"(?:[A-Za-z_][A-Za-z0-9_]*(?:Error|Exception|Warning))\s*(?:[:：]\s*|\(([^()]*)\)|（([^（）]*)）)"
+)
+
+
+@register.filter(name="friendly_error")
+def friendly_error(value):
+    if not value:
+        return ""
+    text = str(value).strip()
+    cleaned = _PY_EXC_RE.sub(lambda m: (m.group(1) or m.group(2) or "").strip(), text)
+    cleaned = re.sub(r"[:：]\s*$", "", cleaned).strip()
+    return cleaned or "文件解析或转换未通过，请重试或下载原件检查。"
+
+
 @register.simple_tag
 def recent_failed_versions(limit=10):
     return list(

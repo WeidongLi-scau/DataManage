@@ -255,6 +255,17 @@
   }
 
   /* Upload Progress & Cancel/Retry Bar */
+  .button.primary.is-queue-empty {
+    background: var(--surface-subtle);
+    border-color: var(--border-control);
+    color: var(--muted);
+  }
+
+  .button.primary.is-queue-empty:hover {
+    background: var(--surface-strong);
+    color: var(--text-secondary);
+  }
+
   .upload-progress {
     display: flex;
     flex-direction: column;

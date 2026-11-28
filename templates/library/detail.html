@@ -29,7 +29,7 @@
           {% if can_preview and material.processing_status != 'failed' %}
             <a class="button secondary" href="{% url 'preview_material' material.id %}">在线预览</a>
           {% elif material.processing_status == 'failed' %}
-            <span class="preview-hint muted">解析失败，暂不支持在线预览</span>
+            <span class="preview-hint muted">当前版本不可预览</span>
           {% else %}
             <span class="preview-hint muted">该格式暂不支持在线预览，请直接下载</span>
           {% endif %}
@@ -39,7 +39,7 @@
 
       {% if material.current_version.error_message %}
         <div class="preview-failed-state" style="margin-block-start:0.875rem;border-radius:var(--radius-md)">
-          <span>{{ material.current_version.error_message }}</span>
+          <span>{{ material.current_version.error_message|friendly_error }}</span>
           {% if can_manage and material.current_version.status == 'failed' %}
             <form method="post" action="{% url 'retry_processing' material.id material.current_version_id %}" style="margin:0">
               {% csrf_token %}
@@ -59,7 +59,7 @@
           <h2>成果书目与一键引用</h2>
           <dl class="publication-details">
             {% if material.publication.authors %}
-              <div><dt>作者</dt><dd>{{ material.publication.authors|format_authors }}</dd></div>
+              <div class="pub-authors"><dt>作者</dt><dd>{{ material.publication.authors|format_authors }}</dd></div>
             {% endif %}
             {% if material.publication.displayed_journal %}
               <div><dt>期刊 / 来源</dt><dd>{{ material.publication.displayed_journal }}</dd></div>
@@ -97,7 +97,7 @@
 
           {% if material.publication.bibtex_raw %}
             <details class="bibtex-details" style="margin-block-start:0.625rem">
-              <summary>查看原始 BibTeX</summary>
+              <summary>查看导入时的原始 BibTeX</summary>
               <pre>{{ material.publication.bibtex_raw }}</pre>
             </details>
           {% endif %}
@@ -144,7 +144,6 @@
             <span class="file-badge" aria-hidden="true">{{ material.extension|slice:'1:'|upper|default:'FILE' }}</span>
             <span>{{ material.original_name }}</span>
           </span>
-          <span class="processing-pill failed">解析失败</span>
         </div>
         <div class="empty-state" style="border:0;border-radius:0">
           <h3>当前版本无法生成在线预览</h3>
