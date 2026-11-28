@@ -1,176 +1,264 @@
-{% extends 'library/base.html' %}{% load directory_tags library_extras %}
+{% extends 'library/base.html' %}{% load static directory_tags library_extras %}
 {% block title %}{{ material.title }} · 组内资料库{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/detail.css' %}">{% endblock %}
 {% block content %}
 {% archive_location material as location %}
-{% if location %}
-  <nav class="directory-breadcrumb" aria-label="归档位置">
-    <a href="{% url 'folder_browse' location.folder.group_id location.folder.pk %}">{{ location.path }}</a>
-  </nav>
-{% endif %}
 <div class="detail-top">
-  <a class="back-link" href="{% url 'home' %}">← 返回资料列表</a>
+  <div class="heading-actions">
+    <a class="back-link" href="{% url 'home' %}">← 返回资料列表</a>
+    {% if location %}
+      <span class="muted" aria-hidden="true">/</span>
+      <a class="back-link" href="{% url 'folder_browse' location.folder.group_id location.folder.pk %}">{{ location.path }}</a>
+    {% endif %}
+  </div>
   <span class="processing-pill {{ material.processing_status }}">{{ material.current_version.get_status_display }}</span>
 </div>
-<section class="detail-card">
-  <div class="detail-title-row">
-    <div>
-      <span class="record-type-label {% if material.record_type == 'publication' %}publication{% endif %}">{% if material.record_type == 'publication' %}已发表成果{% else %}一般资料{% endif %}</span>
-      <h1>{{ material.title }}</h1>
-    </div>
-    <div class="detail-actions">
-      {% if can_preview %}
-        <a class="button secondary" href="{% url 'preview_material' material.id %}">在线预览</a>
-      {% else %}
-        <span class="preview-hint muted">该格式暂不支持在线预览，请直接下载</span>
-      {% endif %}
-      <a class="button primary" href="{% url 'download_material' material.id %}">下载原件</a>
-    </div>
-  </div>
-  <div class="detail-meta">
-    <div>
-      <small>原始文件</small>
-      <span>{{ material.original_name }}</span>
-    </div>
-    <div>
-      <small>上传者</small>
-      <span>{{ material.uploaded_by|display_name }}</span>
-    </div>
-    <div>
-      <small>上传时间</small>
-      <span><time datetime="{{ material.created_at|date:'c' }}">{{ material.created_at|date:'Y-m-d H:i' }}</time></span>
-    </div>
-    <div>
-      <small>{% if material.record_type == 'publication' %}发表日期{% else %}资料日期{% endif %}</small>
-      <span>{% if material.record_type == 'publication' and material.publication.publication_date %}{{ material.publication.publication_date|date:'Y-m-d' }}{% elif material.document_date %}{{ material.document_date|date:'Y-m-d' }}{% elif material.record_type == 'publication' and material.publication.publication_year %}{{ material.publication.publication_year }}{% if material.publication.publication_month %}-{{ material.publication.publication_month|stringformat:'02d' }}{% endif %}{% else %}未填写{% endif %}</span>
-    </div>
-    <div>
-      <small>文件大小</small>
-      <span>{{ material.current_version.file_size|filesizeformat }}</span>
-    </div>
-    <div>
-      <small>当前版本</small>
-      <span>v{{ material.current_version.version_number }}</span>
-    </div>
-  </div>
-  {% if material.record_type == 'publication' and material.publication %}
-    <section class="detail-section">
-      <h2>成果书目信息</h2>
-      <dl class="publication-details">
-        {% if material.publication.authors %}
-          <div><dt>作者</dt><dd>{{ material.publication.authors }}</dd></div>
-        {% endif %}
-        {% if material.publication.displayed_journal %}
-          <div><dt>期刊 / 来源</dt><dd>{{ material.publication.displayed_journal }}</dd></div>
-        {% endif %}
-        {% if material.publication.volume or material.publication.issue %}
-          <div><dt>卷 / 期</dt><dd>{{ material.publication.volume|default:'—' }} / {{ material.publication.issue|default:'—' }}</dd></div>
-        {% endif %}
-        {% if material.publication.pages %}
-          <div><dt>页码</dt><dd>{{ material.publication.pages }}</dd></div>
-        {% endif %}
-        {% if material.publication.doi %}
-          <div><dt>DOI</dt><dd>{{ material.publication.doi }}</dd></div>
-        {% endif %}
-        {% if material.publication.url %}
-          <div><dt>链接</dt><dd><a href="{{ material.publication.url }}" rel="noopener noreferrer">{{ material.publication.url }}</a></dd></div>
-        {% endif %}
-      </dl>
-      {% if material.publication.bibtex_raw %}
-        <details class="bibtex-details">
-          <summary>查看 BibTeX</summary>
-          <pre>{{ material.publication.bibtex_raw }}</pre>
-        </details>
-      {% endif %}
-    </section>
-  {% endif %}
-  <section class="detail-section">
-    <h2>资料说明</h2>
-    <p class="prewrap">{{ material.description|default:'暂无说明' }}</p>
-  </section>
-  <section class="detail-section">
-    <h2>分类、项目组与集合</h2>
-    <div class="tag-row">
-      {% if material.category %}<span class="tag">{{ material.category.name }}</span>{% endif %}
-      {% for group in material.groups.all %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
-      {% for collection in material.collections.all %}<span class="tag">{{ collection.name }}</span>{% endfor %}
-      {% for tag in material.tags|split_tags %}<span class="tag">{{ tag }}</span>{% endfor %}
-    </div>
-  </section>
-  {% if material.current_version.error_message %}
-    <div class="alert warning">{{ material.current_version.error_message }}</div>
-  {% endif %}
-  {% if can_manage %}
-    <div class="detail-footer">
-      <form method="post" action="{% url 'move_materials' %}">
-        {% csrf_token %}
-        <input type="hidden" name="materials" value="{{ material.pk }}">
-        <button class="link-button" type="submit">移动到文件夹</button>
-      </form>
-      <a href="{% url 'edit_material' material.id %}">编辑资料信息</a>
-      <details class="replace-details">
-        <summary>替换文件</summary>
-        <form method="post" enctype="multipart/form-data" action="{% url 'replace_material' material.id %}">
-          {% csrf_token %}
-          <label>选择新版本文件（最大 100 MB）<input type="file" name="file" required></label>
-          <button class="button primary" type="submit">上传新版本</button>
-        </form>
-      </details>
-      <details class="delete-details" data-delete-fallback>
-        <summary class="link-button danger">移入回收站</summary>
-        <div class="delete-fallback-confirm">
-          <p>确认将“{{ material.title }}”移入回收站？原文件与版本历史会保留，管理员可随时恢复。</p>
-          <form method="post" action="{% url 'delete_material' material.id %}">
-            {% csrf_token %}
-            <button class="button danger" type="submit">确认移入回收站</button>
-          </form>
+
+<div class="detail-workspace">
+  <div class="detail-primary">
+    <section class="detail-card">
+      <div class="detail-title-row">
+        <div>
+          <span class="record-type-label {% if material.record_type == 'publication' %}publication{% endif %}">{% if material.record_type == 'publication' %}已发表成果{% else %}一般资料{% endif %}</span>
+          <h1>{{ material.title }}</h1>
         </div>
-      </details>
-      <button class="link-button danger" type="button" command="show-modal" commandfor="delete-material-dialog" data-open-delete-dialog hidden>移入回收站</button>
-      <dialog id="delete-material-dialog" class="confirm-dialog" aria-labelledby="delete-dialog-title">
-        <h1 id="delete-dialog-title">确认移入回收站？</h1>
-        <p class="dialog-body">将把“<strong>{{ material.title }}</strong>”移入回收站。关联项目将暂时无法访问此资料；原文件与版本历史仍保留，管理员可随时恢复。</p>
-        <div class="dialog-actions">
-          <form method="dialog">
-            <button class="button ghost" type="submit" value="cancel" autofocus>取消</button>
-          </form>
-          <form method="post" action="{% url 'delete_material' material.id %}">
-            {% csrf_token %}
-            <button class="button danger" type="submit">确认移入回收站</button>
-          </form>
+        <div class="detail-actions">
+          {% if can_preview %}
+            <a class="button secondary" href="{% url 'preview_material' material.id %}">在线预览</a>
+          {% else %}
+            <span class="preview-hint muted">该格式暂不支持在线预览，请直接下载</span>
+          {% endif %}
+          <a class="button primary" href="{% url 'download_material' material.id %}">下载原件</a>
         </div>
-      </dialog>
-    </div>
-  {% endif %}
-</section>
-<section class="versions-card">
-  <h2>版本历史</h2>
-  <div class="version-list">
-    {% for version in versions %}
-      <div class="version-row">
-        <span class="version-number">v{{ version.version_number }}</span>
-        <span>{{ version.original_name }}</span>
-        <span>{{ version.created_by|display_name }}</span>
-        <span><time datetime="{{ version.created_at|date:'c' }}">{{ version.created_at|date:'Y-m-d H:i' }}</time></span>
-        <span class="processing-pill {{ version.status }}">{{ version.get_status_display }}</span>
-        <div class="version-actions">
-          <a class="table-action" href="{% url 'version_download' material.pk version.pk %}">下载 v{{ version.version_number }}</a>
-          {% if version.can_preview %}
-            <a class="table-action" href="{% url 'version_preview' material.pk version.pk %}">预览<span class="visually-hidden"> v{{ version.version_number }}</span></a>
-          {% endif %}
-          {% if can_manage and version.pk != material.current_version_id %}
-            <a class="table-action" href="{% url 'restore_version' material.pk version.pk %}">恢复为新版本<span class="visually-hidden">（来源 v{{ version.version_number }}）</span></a>
-          {% endif %}
-          {% if version.can_retry %}
-            <form method="post" action="{% url 'retry_processing' material.id version.id %}">
+      </div>
+
+      {% if material.current_version.error_message %}
+        <div class="preview-failed-state" style="margin-block-start:0.875rem;border-radius:var(--radius-md)">
+          <span>{{ material.current_version.error_message }}</span>
+          {% if can_manage and material.current_version.status == 'failed' %}
+            <form method="post" action="{% url 'retry_processing' material.id material.current_version_id %}">
               {% csrf_token %}
-              <button class="link-button" type="submit">重试<span class="visually-hidden"> v{{ version.version_number }}</span></button>
+              <button class="button sm secondary" type="submit">重试转换与解析</button>
             </form>
           {% endif %}
         </div>
-      </div>
-    {% empty %}
-      <p class="muted">暂无版本记录。</p>
-    {% endfor %}
+      {% endif %}
+
+      <section class="detail-section">
+        <h2>资料说明</h2>
+        <p class="prewrap">{{ material.description|default:'暂无说明' }}</p>
+      </section>
+
+      {% if material.record_type == 'publication' and material.publication %}
+        <section class="detail-section">
+          <h2>成果书目与一键引用</h2>
+          <dl class="publication-details">
+            {% if material.publication.authors %}
+              <div><dt>作者</dt><dd>{{ material.publication.authors }}</dd></div>
+            {% endif %}
+            {% if material.publication.displayed_journal %}
+              <div><dt>期刊 / 来源</dt><dd>{{ material.publication.displayed_journal }}</dd></div>
+            {% endif %}
+            {% if material.publication.volume or material.publication.issue %}
+              <div><dt>卷 / 期</dt><dd class="tabular">{{ material.publication.volume|default:'—' }} / {{ material.publication.issue|default:'—' }}</dd></div>
+            {% endif %}
+            {% if material.publication.pages %}
+              <div><dt>页码</dt><dd class="tabular">{{ material.publication.pages }}</dd></div>
+            {% endif %}
+            {% if material.publication.doi %}
+              <div><dt>DOI</dt><dd>{{ material.publication.doi }}</dd></div>
+            {% endif %}
+            {% if material.publication.url %}
+              <div><dt>链接</dt><dd><a href="{{ material.publication.url }}" rel="noopener noreferrer">{{ material.publication.url }}</a></dd></div>
+            {% endif %}
+          </dl>
+
+          <div class="citation-box" data-citation-box>
+            <div class="citation-tabs">
+              <div class="citation-tab-list" role="tablist" aria-label="引用格式">
+                <button type="button" class="citation-tab" role="tab" aria-selected="true" data-cite-tab="bibtex">BibTeX</button>
+                <button type="button" class="citation-tab" role="tab" aria-selected="false" data-cite-tab="gbt">GB/T 7714</button>
+                <button type="button" class="citation-tab" role="tab" aria-selected="false" data-cite-tab="apa">APA</button>
+              </div>
+              <div class="copy-control">
+                <button type="button" class="button sm secondary copy-button" command="--copy" commandfor="cite-bibtex-{{ material.pk }}" data-copy-target="cite-bibtex-{{ material.pk }}" data-copy-success="已复制引用内容" hidden>复制引用</button>
+                <span class="copy-status" role="status" aria-live="polite"></span>
+              </div>
+            </div>
+            <pre id="cite-bibtex-{{ material.pk }}" class="citation-panel" data-cite-panel="bibtex">{{ material|citation_bibtex }}</pre>
+            <pre id="cite-gbt-{{ material.pk }}" class="citation-panel" data-cite-panel="gbt" hidden>{{ material|citation_gbt7714 }}</pre>
+            <pre id="cite-apa-{{ material.pk }}" class="citation-panel" data-cite-panel="apa" hidden>{{ material|citation_apa }}</pre>
+          </div>
+
+          {% if material.publication.bibtex_raw %}
+            <details class="bibtex-details" style="margin-block-start:0.625rem">
+              <summary>查看原始 BibTeX</summary>
+              <pre>{{ material.publication.bibtex_raw }}</pre>
+            </details>
+          {% endif %}
+        </section>
+      {% endif %}
+    </section>
+
+    {% if can_preview %}
+      <section class="inline-preview-panel" data-preview-workspace aria-label="{{ material.title }} 协同预览工作区">
+        <div class="preview-toolbar">
+          <span class="preview-toolbar-title">
+            <span class="file-badge" aria-hidden="true">{{ material.extension|slice:'1:'|upper }}</span>
+            <span>{{ material.original_name }} · v{{ material.current_version.version_number }}</span>
+          </span>
+          <div class="preview-toolbar-controls">
+            <button type="button" class="button sm ghost" data-preview-zoom-out aria-label="缩小预览">−</button>
+            <span class="muted tabular" data-preview-zoom-label style="font-size:0.75rem;min-inline-size:2.75rem;text-align:center">100%</span>
+            <button type="button" class="button sm ghost" data-preview-zoom-in aria-label="放大预览">+</button>
+            <button type="button" class="button sm ghost" data-preview-fit>适应宽度</button>
+            <button type="button" class="button sm ghost" data-preview-fullscreen>全屏</button>
+            <a class="button sm secondary" href="{% url 'preview_material' material.id %}" target="_blank" rel="noopener">独立窗口打开</a>
+          </div>
+        </div>
+        <div class="preview-stage" data-preview-stage>
+          {% if material.extension == '.png' %}
+            <div class="image-preview"><img src="{% url 'preview_content' material.id %}" alt="{{ material.title }}" data-preview-img loading="lazy"></div>
+          {% else %}
+            <iframe src="{% url 'preview_content' material.id %}" title="{{ material.title }} 在线预览" loading="lazy" referrerpolicy="same-origin"></iframe>
+          {% endif %}
+        </div>
+      </section>
+    {% endif %}
   </div>
-</section>
+
+  <aside class="detail-inspector">
+    <section class="detail-card">
+      <h2 style="font-size:0.875rem;font-weight:650">元数据与归属</h2>
+      <div class="detail-meta">
+        <div>
+          <small>原始文件</small>
+          <span>{{ material.original_name }}</span>
+        </div>
+        <div>
+          <small>上传者</small>
+          <span>{{ material.uploaded_by|display_name }}</span>
+        </div>
+        <div>
+          <small>上传时间</small>
+          <span><time datetime="{{ material.created_at|date:'c' }}">{{ material.created_at|date:'Y-m-d H:i' }}</time></span>
+        </div>
+        <div>
+          <small>{% if material.record_type == 'publication' %}发表日期{% else %}资料日期{% endif %}</small>
+          <span class="tabular">{% if material.record_type == 'publication' and material.publication.publication_date %}{{ material.publication.publication_date|date:'Y-m-d' }}{% elif material.document_date %}{{ material.document_date|date:'Y-m-d' }}{% elif material.record_type == 'publication' and material.publication.publication_year %}{{ material.publication.publication_year }}{% if material.publication.publication_month %}-{{ material.publication.publication_month|stringformat:'02d' }}{% endif %}{% else %}未填写{% endif %}</span>
+        </div>
+        <div>
+          <small>文件大小</small>
+          <span class="tabular">{{ material.current_version.file_size|filesizeformat }}</span>
+        </div>
+        <div>
+          <small>当前版本</small>
+          <span class="tabular">v{{ material.current_version.version_number }}</span>
+        </div>
+      </div>
+
+      <section class="detail-section">
+        <h2>分类、项目组与标签</h2>
+        <div class="tag-row">
+          {% if material.category %}<span class="tag">{{ material.category.name }}</span>{% endif %}
+          {% for group in material.groups.all %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
+          {% for collection in material.collections.all %}<span class="tag">{{ collection.name }}</span>{% endfor %}
+          {% for tag in material.tags|split_tags %}<span class="tag">{{ tag }}</span>{% endfor %}
+        </div>
+      </section>
+
+      {% if can_manage %}
+        <div class="detail-footer">
+          <a class="button sm secondary" href="{% url 'edit_material' material.id %}">编辑资料信息</a>
+          <form method="post" action="{% url 'move_materials' %}" style="margin:0">
+            {% csrf_token %}
+            <input type="hidden" name="materials" value="{{ material.pk }}">
+            <button class="button sm ghost" type="submit">移动到文件夹</button>
+          </form>
+          <details class="replace-details">
+            <summary>替换文件（上传新版本）</summary>
+            <form method="post" enctype="multipart/form-data" action="{% url 'replace_material' material.id %}">
+              {% csrf_token %}
+              <label>选择新版本文件（最大 100 MB）<input type="file" name="file" required></label>
+              <button class="button sm primary" type="submit">上传新版本</button>
+            </form>
+          </details>
+          <details class="delete-details" data-delete-fallback>
+            <summary class="link-button danger">移入回收站</summary>
+            <div class="delete-fallback-confirm">
+              <p>确认将“{{ material.title }}”移入回收站？原文件与版本历史会保留，管理员可随时恢复。</p>
+              <form method="post" action="{% url 'delete_material' material.id %}">
+                {% csrf_token %}
+                <button class="button sm danger" type="submit">确认移入回收站</button>
+              </form>
+            </div>
+          </details>
+          <button class="link-button danger" type="button" command="show-modal" commandfor="delete-material-dialog" data-open-delete-dialog hidden>移入回收站</button>
+          <dialog id="delete-material-dialog" class="confirm-dialog" closedby="any" aria-labelledby="delete-dialog-title">
+            <h1 id="delete-dialog-title">确认移入回收站？</h1>
+            <p class="dialog-body">将把“<strong>{{ material.title }}</strong>”移入回收站。关联项目将暂时无法访问此资料；原文件与版本历史仍保留，管理员可随时恢复。</p>
+            <div class="dialog-actions">
+              <form method="dialog">
+                <button class="button ghost" type="submit" value="cancel" autofocus>取消</button>
+              </form>
+              <form method="post" action="{% url 'delete_material' material.id %}">
+                {% csrf_token %}
+                <button class="button danger" type="submit">确认移入回收站</button>
+              </form>
+            </div>
+          </dialog>
+        </div>
+      {% endif %}
+    </section>
+
+    <section class="versions-card">
+      <h2>版本历史（{{ versions|length }}）</h2>
+      <div class="version-list">
+        {% for version in versions %}
+          <div class="version-row{% if version.pk == material.current_version_id %} is-current{% endif %}">
+            <div class="version-row-top">
+              <span class="version-number">v{{ version.version_number }}{% if version.pk == material.current_version_id %} · 当前{% endif %}</span>
+              <span class="processing-pill {{ version.status }}">{{ version.get_status_display }}</span>
+            </div>
+            <div class="version-meta">
+              <span>{{ version.original_name }}</span>
+              <span class="tabular">{{ version.file_size|filesizeformat }}</span>
+              <span>{{ version.created_by|display_name }}</span>
+              <span><time datetime="{{ version.created_at|date:'c' }}">{{ version.created_at|date:'Y-m-d H:i' }}</time></span>
+            </div>
+            <div class="version-actions">
+              <a class="table-action" href="{% url 'version_download' material.pk version.pk %}">下载 v{{ version.version_number }}</a>
+              {% if version.can_preview %}
+                <a class="table-action" href="{% url 'version_preview' material.pk version.pk %}">预览<span class="visually-hidden"> v{{ version.version_number }}</span></a>
+              {% endif %}
+              {% if can_manage and version.pk != material.current_version_id %}
+                <a class="table-action" href="{% url 'restore_version' material.pk version.pk %}" data-fallback-restore-v="{{ version.pk }}">恢复为新版本<span class="visually-hidden">（来源 v{{ version.version_number }}）</span></a>
+                <button type="button" class="link-button" command="show-modal" commandfor="restore-version-dialog-{{ version.pk }}" data-modal-open="restore-version-dialog-{{ version.pk }}" data-modal-replaces="[data-fallback-restore-v='{{ version.pk }}']" hidden>回滚到此版本</button>
+                <dialog id="restore-version-dialog-{{ version.pk }}" class="confirm-dialog" closedby="any" aria-labelledby="restore-v-title-{{ version.pk }}">
+                  <h1 id="restore-v-title-{{ version.pk }}">确认将 v{{ version.version_number }} 恢复为新版本？</h1>
+                  <p class="dialog-body">将基于 <strong>v{{ version.version_number }}</strong>（{{ version.original_name }}）生成新的当前版本，所有已有版本历史均会完整保留。</p>
+                  <div class="dialog-actions">
+                    <form method="dialog"><button class="button ghost" type="submit" autofocus>取消</button></form>
+                    <form method="post" action="{% url 'restore_version' material.pk version.pk %}">
+                      {% csrf_token %}
+                      <button class="button primary" type="submit">确认恢复为新版本</button>
+                    </form>
+                  </div>
+                </dialog>
+              {% endif %}
+              {% if version.can_retry %}
+                <form method="post" action="{% url 'retry_processing' material.id version.id %}">
+                  {% csrf_token %}
+                  <button class="link-button" type="submit">重试<span class="visually-hidden"> v{{ version.version_number }}</span></button>
+                </form>
+              {% endif %}
+            </div>
+          </div>
+        {% empty %}
+          <p class="muted">暂无版本记录。</p>
+        {% endfor %}
+      </div>
+    </section>
+  </aside>
+</div>
 {% endblock %}

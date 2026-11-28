@@ -1,5 +1,6 @@
 {% extends 'library/base.html' %}{% load static %}
 {% block title %}编辑资料 · 组内资料库{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/upload.css' %}">{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>
@@ -8,11 +9,26 @@
   </div>
   <a class="back-link" href="{% url 'material_detail' material.id %}">← 返回详情</a>
 </div>
+
 <form method="post" class="form-layout material-fields-form" aria-labelledby="metadata-heading">
   {% csrf_token %}
+  <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}">
+
+  {% if concurrency_conflict and latest_material %}
+    <div class="conflict-banner" role="alert">
+      <strong>检测到并发编辑冲突：该资料在你打开表单后已被他人或其他标签页修改</strong>
+      <p>当前最新保存标题为“{{ latest_material.title }}”，最后更新时间 <time datetime="{{ latest_material.updated_at|date:'c' }}">{{ latest_material.updated_at|date:'Y-m-d H:i:s' }}</time>。为防止静默覆盖他人改动，本次保存已暂停。</p>
+      <div class="conflict-banner-actions">
+        <a class="button sm secondary" href="{% url 'edit_material' material.id %}">重新加载最新版本</a>
+        <button class="button sm primary" type="submit" name="force_overwrite" value="1">仍以我的修改覆盖保存</button>
+      </div>
+    </div>
+  {% endif %}
+
   {% if form.non_field_errors %}
     <div class="alert error" role="alert">{{ form.non_field_errors }}</div>
   {% endif %}
+
   <section class="form-card">
     <h2 id="metadata-heading">资料信息</h2>
     <div class="form-grid">
@@ -29,6 +45,7 @@
       {% endfor %}
     </div>
   </section>
+
   <section class="form-card">
     <h2>项目与资料集合</h2>
     <p class="muted">只调整你可选的项目与集合；未在此处列出的已有归属会保留。</p>
@@ -44,9 +61,10 @@
       {% endif %}
     {% endfor %}
   </section>
+
   <section id="publication-fields" class="form-card publication-fields" aria-labelledby="publication-heading" hidden>
     <h2 id="publication-heading">已发表成果书目信息</h2>
-    <p class="muted">可从目录中选择或手动输入期刊名称。</p>
+    <p class="muted">粘贴 BibTeX 自动解析并回填下方字段；也可手动调整或补充。</p>
     {{ form.journal }}
     <datalist id="journal-options">
       {% for journal in journals %}
@@ -57,8 +75,11 @@
     <div class="bibtex-input">
       <label for="id_bibtex_raw">BibTeX</label>
       {{ form.bibtex_raw }}
-      <button class="button secondary" type="button" data-parse-bibtex>读取书目信息</button>
-      <p class="muted" data-bibtex-status aria-live="polite">原始 BibTeX 会保留；解析后请核对结构化字段。</p>
+      <div class="bibtex-actions">
+        <button class="button secondary" type="button" data-parse-bibtex>读取书目信息</button>
+        <p class="muted" data-bibtex-status aria-live="polite">原始 BibTeX 会保留；解析后请核对结构化字段。</p>
+      </div>
+      <div class="bibtex-preview" data-bibtex-preview hidden></div>
       {% for error in form.bibtex_raw.errors %}
         <small class="field-error">{{ error }}</small>
       {% endfor %}
@@ -81,10 +102,12 @@
       {% endfor %}
     </div>
   </section>
+
   <div class="form-actions">
     <a class="button ghost" href="{% url 'material_detail' material.id %}">取消</a>
     <button class="button primary" type="submit">保存修改</button>
   </div>
 </form>
+<script src="{% static 'library/js/bibtex.js' %}" defer></script>
 <script src="{% static 'library/upload.js' %}" defer></script>
 {% endblock %}

@@ -1,10 +1,11 @@
-{% extends 'library/base.html' %}{% load library_extras %}
+{% extends 'library/base.html' %}{% load static library_extras %}
 {% block title %}项目与课题组 · 系统管理{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>
     <h1>项目 / 课题组</h1>
-    <p>分组决定资料访问权限；负责人可在所属组内创建资料集合。</p>
+    <p>分组决定资料访问权限边界；负责人可在所属组内管理目录与集合。</p>
   </div>
   <div class="heading-actions">
     <a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a>
@@ -22,15 +23,25 @@
         <span id="group-form-title" class="visually-hidden">项目/课题组表单</span>
         {% include 'library/manage_form_fields.html' %}
         <div class="form-actions">
+          {% if editing %}<a class="button ghost" href="{% url 'manage_groups' %}">取消编辑</a>{% endif %}
           <button class="button primary" type="submit">保存分组</button>
         </div>
       </form>
     {% endif %}
   </section>
   <section class="manage-panel">
-    <h2>已有分组</h2>
+    <div class="table-toolbar">
+      <div>
+        <h2>已有分组</h2>
+        <span class="muted tabular" style="font-size:0.75rem" data-table-count="manage-groups-table"></span>
+      </div>
+      <div class="table-filter-box">
+        <label class="visually-hidden" for="filter-groups">搜索分组</label>
+        <input id="filter-groups" type="search" placeholder="筛选分组名称或负责人…" data-table-filter="manage-groups-table">
+      </div>
+    </div>
     <div class="table-wrap" tabindex="0" role="region" aria-label="项目与课题组列表">
-      <table class="manage-table">
+      <table class="manage-table" id="manage-groups-table">
         <caption>授权分组和成员信息</caption>
         <thead>
           <tr>
@@ -47,20 +58,20 @@
             <tr>
               <th scope="row">{{ group.name }}</th>
               <td data-label="类型">{% if group.is_public %}公共{% else %}项目/课题{% endif %}</td>
-              <td data-label="成员">{{ group.member_count }}</td>
+              <td data-label="成员" class="tabular">{{ group.member_count }}</td>
               <td data-label="负责人">{% for manager in group.managers.all %}{{ manager|display_name }}{% if not forloop.last %}、{% endif %}{% empty %}未指定{% endfor %}</td>
-              <td data-label="状态">{% if group.is_active %}启用{% else %}停用{% endif %}</td>
+              <td data-label="状态"><span class="status-dot-label {% if group.is_active %}is-active{% else %}is-inactive{% endif %}">{% if group.is_active %}启用{% else %}停用{% endif %}</span></td>
               <td data-label="操作">
                 {% if not group.is_public %}
                   <a class="table-action" href="{% url 'edit_managed_group' group.pk %}">编辑</a>
                 {% else %}
-                  系统组
+                  <span class="muted">系统组</span>
                 {% endif %}
               </td>
             </tr>
           {% empty %}
-            <tr>
-              <td colspan="6">暂无分组。</td>
+            <tr data-empty-row="1">
+              <td colspan="6" class="muted">暂无分组。</td>
             </tr>
           {% endfor %}
         </tbody>

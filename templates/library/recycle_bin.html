@@ -1,51 +1,119 @@
-{% extends 'library/base.html' %}
+{% extends 'library/base.html' %}{% load library_extras %}
 {% block title %}回收站 · 组内资料库{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>
     <h1>回收站</h1>
-    <p>已移除的资料会保留在此处，可恢复到资料库。</p>
+    <p>软删除的资料与文件夹集中保留在此，支持筛选、批量恢复及二次确认保护的彻底清理。</p>
   </div>
   <a class="button ghost" href="{% url 'home' %}">返回资料库</a>
 </div>
-<section class="manage-panel">
-  <h2>已删除文件夹</h2>
-  <ul class="workflow-material-list">
-    {% for folder in folders %}
-      <li>
-        <div>{{ folder.group.name }} / {{ folder.name }}</div>
-        <a class="button secondary" href="{% url 'folder_restore' folder.pk %}">恢复文件夹 {{ folder.name }}</a>
-      </li>
-    {% empty %}
-      <li>没有已删除的文件夹。</li>
-    {% endfor %}
-  </ul>
-</section>
-<section class="workflow-section" aria-labelledby="deleted-materials-heading">
-  <h2 id="deleted-materials-heading">已删除资料</h2>
-  <div class="material-list">
-    {% for material in materials %}
-      <article class="material-card">
-        <div class="file-badge">回收</div>
-        <div class="material-main">
-          <span class="material-title">{{ material.title }}</span>
-          <p class="material-description">{{ material.original_name }} · 移入时间 <time datetime="{{ material.deleted_at|date:'c' }}">{{ material.deleted_at|date:'Y-m-d H:i' }}</time></p>
-        </div>
-        {% if material.folder.deleted_at %}
-          <span class="muted">请先恢复所属文件夹</span>
-        {% else %}
-          <form method="post" action="{% url 'restore_material' material.id %}">
-            {% csrf_token %}
-            <button class="button secondary" type="submit">恢复资料</button>
-          </form>
-        {% endif %}
-      </article>
-    {% empty %}
-      <div class="empty-state">
-        <h3>回收站为空</h3>
-        <p>移除的资料会显示在这里，方便恢复。</p>
-      </div>
-    {% endfor %}
+
+<section class="manage-panel" style="margin-block-end:1rem">
+  <div class="results-head">
+    <nav class="filter-tabs" aria-label="回收站分类筛选">
+      <a href="{% url 'recycle_bin' %}{% if query %}?q={{ query|urlencode }}{% endif %}" {% if active_type == 'all' %}aria-current="page"{% endif %}>全部 (<span class="tabular">{{ all_material_count|add:all_folder_count }}</span>)</a>
+      <a href="{% url 'recycle_bin' %}?type=materials{% if query %}&amp;q={{ query|urlencode }}{% endif %}" {% if active_type == 'materials' %}aria-current="page"{% endif %}>资料 (<span class="tabular">{{ all_material_count }}</span>)</a>
+      <a href="{% url 'recycle_bin' %}?type=folders{% if query %}&amp;q={{ query|urlencode }}{% endif %}" {% if active_type == 'folders' %}aria-current="page"{% endif %}>文件夹 (<span class="tabular">{{ all_folder_count }}</span>)</a>
+    </nav>
+    <form method="get" action="{% url 'recycle_bin' %}" style="display:flex;gap:0.5rem;align-items:center">
+      <input type="hidden" name="type" value="{{ active_type }}">
+      <label class="visually-hidden" for="recycle-search">筛选回收站内容</label>
+      <input id="recycle-search" name="q" type="search" value="{{ query }}" placeholder="搜索名称或项目…" style="max-inline-size:15rem">
+      <button class="button sm secondary" type="submit">筛选</button>
+    </form>
   </div>
 </section>
+
+{% if active_type == 'all' or active_type == 'folders' %}
+  <section class="manage-panel" style="margin-block-end:1rem">
+    <h2>已删除文件夹</h2>
+    <ul class="workflow-material-list">
+      {% for folder in folders %}
+        <li>
+          <div>
+            <strong>{{ folder.group.name }} / {{ folder.name }}</strong>
+            <small>移入时间 <time datetime="{{ folder.deleted_at|date:'c' }}">{{ folder.deleted_at|date:'Y-m-d H:i' }}</time></small>
+          </div>
+          <div class="heading-actions">
+            <a class="button sm secondary" href="{% url 'folder_restore' folder.pk %}">恢复文件夹 {{ folder.name }}</a>
+            <button type="button" class="button sm danger" command="show-modal" commandfor="purge-folder-{{ folder.pk }}" data-modal-open="purge-folder-{{ folder.pk }}" hidden>彻底清理</button>
+            <dialog id="purge-folder-{{ folder.pk }}" class="confirm-dialog" closedby="any" aria-labelledby="purge-folder-title-{{ folder.pk }}">
+              <h1 id="purge-folder-title-{{ folder.pk }}">确认彻底清理文件夹？</h1>
+              <p class="dialog-body">将永久删除“<strong>{{ folder.group.name }} / {{ folder.name }}</strong>”及其批次内软删除的子目录与资料记录（若共享文件内容仍被其他有效资料引用，共享存储对象不会受影响）。此操作不可撤销。</p>
+              <div class="dialog-actions">
+                <form method="dialog"><button class="button ghost" type="submit" autofocus>取消</button></form>
+                <form method="post" action="{% url 'recycle_bin_batch' %}">
+                  {% csrf_token %}
+                  <input type="hidden" name="operation" value="purge_folder">
+                  <input type="hidden" name="folder_id" value="{{ folder.pk }}">
+                  <input type="hidden" name="confirmed" value="yes">
+                  <button class="button danger" type="submit">确认彻底清理</button>
+                </form>
+              </div>
+            </dialog>
+          </div>
+        </li>
+      {% empty %}
+        <li class="muted">没有已删除的文件夹。</li>
+      {% endfor %}
+    </ul>
+  </section>
+{% endif %}
+
+{% if active_type == 'all' or active_type == 'materials' %}
+  <section class="workflow-section" aria-labelledby="deleted-materials-heading">
+    {% if materials %}
+      <form method="post" action="{% url 'recycle_bin_batch' %}" class="bulk-select-form" id="recycle-materials-form">
+        {% csrf_token %}
+        <div class="results-head" style="margin-block-end:0.625rem">
+          <div class="results-head-left">
+            <h2 id="deleted-materials-heading">已删除资料</h2>
+            <label class="select-all-inline"><input type="checkbox" data-select-page> 全选本页资料</label>
+          </div>
+        </div>
+        <div class="bulk-selection-toolbar" data-sticky-bar>
+          <span class="bulk-bar-count" data-selection-count role="status">已选 0 项</span>
+          <div class="bulk-bar-actions">
+            <button type="submit" class="button sm primary" name="operation" value="restore_materials">批量恢复所选</button>
+            <button type="button" class="button sm danger" command="show-modal" commandfor="purge-selected-materials-dialog" data-modal-open="purge-selected-materials-dialog" hidden>彻底清理所选</button>
+            <button type="button" class="button sm ghost" data-clear-selection>取消选择</button>
+          </div>
+        </div>
+        <div class="material-list">
+          {% for material in materials %}
+            <article class="material-card">
+              <label class="material-select"><input type="checkbox" name="materials" value="{{ material.pk }}"><span class="visually-hidden">选择 {{ material.title }}</span></label>
+              <div class="file-badge" aria-hidden="true">回收</div>
+              <div class="material-main">
+                <span class="material-title">{{ material.title }}</span>
+                <p class="material-description">{{ material.original_name }} · 移入时间 <time datetime="{{ material.deleted_at|date:'c' }}">{{ material.deleted_at|date:'Y-m-d H:i' }}</time>{% if material.deleted_by %} · 操作人 {{ material.deleted_by|display_name }}{% endif %}</p>
+              </div>
+              {% if material.folder.deleted_at %}
+                <span class="muted" style="font-size:0.78125rem">请先恢复所属文件夹</span>
+              {% else %}
+                <button class="button sm secondary" type="submit" formaction="{% url 'restore_material' material.id %}" formnovalidate>恢复资料</button>
+              {% endif %}
+            </article>
+          {% endfor %}
+        </div>
+
+        <dialog id="purge-selected-materials-dialog" class="confirm-dialog" closedby="any" aria-labelledby="purge-mat-title">
+          <h1 id="purge-mat-title">确认彻底清理所选资料？</h1>
+          <p class="dialog-body">所选软删除资料及其版本记录将被永久删除且无法恢复；若其底层文件对象仍被其他有效资料引用，则不会被删除。</p>
+          <div class="dialog-actions">
+            <button type="button" class="button ghost" onclick="this.closest('dialog').close()" autofocus>取消</button>
+            <button type="submit" class="button danger" name="operation" value="purge_materials" onclick="var i=document.createElement('input');i.type='hidden';i.name='confirmed';i.value='yes';this.form.append(i);">确认永久清理</button>
+          </div>
+        </dialog>
+      </form>
+    {% else %}
+      <h2 id="deleted-materials-heading">已删除资料</h2>
+      <div class="empty-state" style="margin-block-start:0.625rem">
+        <h3>回收站为空</h3>
+        <p>移除的资料会显示在这里，方便随时恢复或按需清理。</p>
+      </div>
+    {% endif %}
+  </section>
+{% endif %}
 {% endblock %}

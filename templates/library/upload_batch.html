@@ -4,14 +4,32 @@
 <div class="page-heading">
   <div>
     <h1>批量上传结果</h1>
-    <p>{{ batch.title }} · <time datetime="{{ batch.created_at|date:'c' }}">{{ batch.created_at|date:'Y-m-d H:i' }}</time> · {{ batch.items.count }} 个文件</p>
+    <p>{{ batch.title }} · <time datetime="{{ batch.created_at|date:'c' }}">{{ batch.created_at|date:'Y-m-d H:i' }}</time> · 共 <span class="tabular">{{ total_count }}</span> 个文件（完成 {{ ready_count }} · 处理中 {{ pending_count }} · 失败 {{ failed_count }}）</p>
   </div>
   <div class="heading-actions">
-    <a class="button secondary" href="{% url 'upload' %}">继续上传</a>
+    <a class="button secondary" href="{{ reupload_url }}">{% if failed_count %}重新上传 / 补传{% else %}继续上传{% endif %}</a>
+    <a class="button ghost" href="{% url 'my_upload_batches' %}">我的上传</a>
     <a class="button ghost" href="{% url 'home' %}">返回资料库</a>
   </div>
 </div>
+
+{% if failed_count %}
+  <div class="alert warning" role="status" style="margin-block-end:0.875rem">
+    <span>此批次中有 <strong class="tabular">{{ failed_count }}</strong> 项失败。已创建的资料可在详情页重试解析；创建失败的文件可点击“重新上传 / 补传”重新提交。</span>
+    <a class="button sm secondary" href="{{ reupload_url }}">前往补传</a>
+  </div>
+{% endif %}
+
 <section class="manage-panel">
+  <div class="results-head" style="margin-block-end:0.75rem">
+    <h2>文件处理明细</h2>
+    <nav class="filter-tabs" aria-label="按状态筛选批次文件">
+      <a href="{% url 'upload_batch_detail' batch.pk %}" {% if not status_filter %}aria-current="page"{% endif %}>全部 ({{ total_count }})</a>
+      <a href="{% url 'upload_batch_detail' batch.pk %}?status=failed" {% if status_filter == 'failed' %}aria-current="page"{% endif %}>失败 ({{ failed_count }})</a>
+      <a href="{% url 'upload_batch_detail' batch.pk %}?status=pending" {% if status_filter == 'pending' %}aria-current="page"{% endif %}>处理中 ({{ pending_count }})</a>
+      <a href="{% url 'upload_batch_detail' batch.pk %}?status=ready" {% if status_filter == 'ready' %}aria-current="page"{% endif %}>已完成 ({{ ready_count }})</a>
+    </nav>
+  </div>
   <div class="table-wrap" tabindex="0" role="region" aria-label="本批上传文件状态">
     <table class="manage-table">
       <caption>此批次中每个文件的独立处理结果</caption>
@@ -21,25 +39,42 @@
           <th scope="col">资料记录</th>
           <th scope="col">处理状态</th>
           <th scope="col">说明</th>
+          <th scope="col">操作</th>
         </tr>
       </thead>
       <tbody>
-        {% for item in batch.items.all %}
+        {% for item in items %}
           <tr>
             <th scope="row">{{ item.original_name }}</th>
             <td data-label="资料记录">
               {% if item.material_id and not item.material.deleted_at %}
                 <a class="table-action" href="{% url 'material_detail' item.material_id %}">{{ item.material.title }}</a>
-              {% else %}
+              {% elif item.material_id %}
                 资料记录已移入回收站
+              {% else %}
+                未生成资料记录
               {% endif %}
             </td>
             <td data-label="处理状态"><span class="processing-pill {{ item.status }}">{{ item.get_status_display }}</span></td>
             <td data-label="说明">{{ item.error_message|default:'—' }}</td>
+            <td data-label="操作">
+              {% if item.status == 'failed' and item.material_id and item.material.current_version_id and not item.material.deleted_at %}
+                <form method="post" action="{% url 'retry_processing' item.material_id item.material.current_version_id %}" style="margin:0">
+                  {% csrf_token %}
+                  <button type="submit" class="button sm secondary">重试解析</button>
+                </form>
+              {% elif item.status == 'failed' %}
+                <a class="table-action" href="{{ reupload_url }}">补传文件</a>
+              {% elif item.material_id and not item.material.deleted_at %}
+                <a class="table-action" href="{% url 'material_detail' item.material_id %}">查看详情</a>
+              {% else %}
+                —
+              {% endif %}
+            </td>
           </tr>
         {% empty %}
           <tr>
-            <td colspan="4">批次中没有文件记录。</td>
+            <td colspan="5" class="muted">当前筛选下没有文件记录。</td>
           </tr>
         {% endfor %}
       </tbody>

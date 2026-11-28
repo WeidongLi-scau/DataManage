@@ -1,10 +1,11 @@
-{% extends 'library/base.html' %}
+{% extends 'library/base.html' %}{% load static %}
 {% block title %}资料集合 · 组内资料库{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>
     <h1>旧资料集合</h1>
-    <p>此处维护旧集合关联，与项目文件夹分别保存。日常归档请进入“项目资料”的目录，检索时使用“归档文件夹”。</p>
+    <p>维护兼容集合关联；日常资料归档请使用“项目资料”的多级目录。</p>
   </div>
   <div class="heading-actions">
     {% if request.user.is_staff or request.user.is_superuser %}
@@ -21,17 +22,27 @@
       <span id="collection-form-title" class="visually-hidden">资料集合表单</span>
       {% include 'library/manage_form_fields.html' %}
       <div class="form-actions">
+        {% if editing %}<a class="button ghost" href="{% url 'manage_collections' %}">取消编辑</a>{% endif %}
         <button class="button primary" type="submit">保存集合</button>
       </div>
     </form>
     {% if not form.fields.groups.queryset %}
-      <p class="muted">你目前没有负责的项目组。请联系管理员指派集合管理权限。</p>
+      <p class="muted" style="margin-block-start:0.5rem">你目前没有负责的项目组。请联系管理员指派集合管理权限。</p>
     {% endif %}
   </section>
   <section class="manage-panel">
-    <h2>可管理的集合</h2>
+    <div class="table-toolbar">
+      <div>
+        <h2>可管理的集合</h2>
+        <span class="muted tabular" style="font-size:0.75rem" data-table-count="manage-collections-table"></span>
+      </div>
+      <div class="table-filter-box">
+        <label class="visually-hidden" for="filter-collections">搜索集合</label>
+        <input id="filter-collections" type="search" placeholder="筛选集合名称或项目组…" data-table-filter="manage-collections-table">
+      </div>
+    </div>
     <div class="table-wrap" tabindex="0" role="region" aria-label="资料集合列表">
-      <table class="manage-table">
+      <table class="manage-table" id="manage-collections-table">
         <caption>资料集合及其关联授权组</caption>
         <thead>
           <tr>
@@ -48,12 +59,12 @@
               <th scope="row">{{ collection.name }}</th>
               <td data-label="说明">{{ collection.description|default:'—' }}</td>
               <td data-label="所属项目组">{% for group in collection.groups.all %}{{ group.name }}{% if not forloop.last %}、{% endif %}{% endfor %}</td>
-              <td data-label="状态">{% if collection.is_active %}启用{% else %}停用{% endif %}</td>
+              <td data-label="状态"><span class="status-dot-label {% if collection.is_active %}is-active{% else %}is-inactive{% endif %}">{% if collection.is_active %}启用{% else %}停用{% endif %}</span></td>
               <td data-label="操作"><a class="table-action" href="{% url 'edit_collection' collection.pk %}">编辑</a></td>
             </tr>
           {% empty %}
-            <tr>
-              <td colspan="5">还没有可管理的集合。</td>
+            <tr data-empty-row="1">
+              <td colspan="5" class="muted">还没有可管理的集合。</td>
             </tr>
           {% endfor %}
         </tbody>

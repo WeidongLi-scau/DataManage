@@ -1,0 +1,667 @@
+(() => {
+  const yieldMainThread = () => {
+    if (typeof scheduler !== "undefined" && typeof scheduler.yield === "function") {
+      return scheduler.yield();
+    }
+    return new Promise((resolve) => setTimeout(resolve, 0));
+  };
+
+  window.TeamInfoUploadQueue = {
+    init(form) {
+      const fileInput = document.querySelector("#id_files");
+      const fileSummary = document.querySelector("#selected-files");
+      const fileMetadata = document.querySelector("#per-file-metadata");
+      const dropZone = document.querySelector("#upload-drop-zone");
+      if (!form || !dropZone || !fileInput) return null;
+
+      const categories = JSON.parse(document.querySelector("#category-options")?.textContent || "[]");
+      const commonTitle = document.querySelector("#id_title");
+      const titleField = commonTitle?.closest("[data-field='title']");
+      const selectionError = document.querySelector("#file-selection-error");
+      const queueWarnings = document.querySelector("#queue-warnings");
+      const clearFiles = document.querySelector("#clear-files");
+      const directoryInput = document.querySelector("#id_directory_files");
+      const pathInput = document.querySelector("#relative-paths");
+      const folderSelect = document.querySelector("#upload-folder");
+      const progressWrap = document.querySelector("#upload-progress-wrap");
+      const progressEl = document.querySelector("#upload-progress");
+      const progressLabel = document.querySelector("#upload-progress-label");
+      const cancelBtn = document.querySelector("#cancel-upload");
+      const retryBtn = document.querySelector("#retry-failed-uploads");
+      const groupSet = document.querySelector("#upload-groups");
+
+      const queue = [];
+      let nextFileId = 0;
+      let activeXhr = null;
+
+      const formatSize = (size) =>
+        size < 1024
+          ? `${size} B`
+          : size < 1048576
+            ? `${(size / 1024).toFixed(1)} KB`
+            : `${(size / 1048576).toFixed(1)} MB`;
+
+      const fitTitles = (inputs) => {
+        const targets = inputs.filter((el) => el && el.isConnected);
+        if (!targets.length) return;
+        for (const input of targets) input.style.height = "auto";
+        const heights = targets.map((input) => input.scrollHeight);
+        for (let i = 0; i < targets.length; i += 1) targets[i].style.height = `${heights[i] + 2}px`;
+      };
+      const fitTitle = (input) => fitTitles([input]);
+
+      const syncFolderGroup = () => {
+        const groupId = folderSelect?.selectedOptions[0]?.dataset.group;
+        if (!groupId) return;
+        document.querySelectorAll('[name="groups"]').forEach((input) => {
+          input.checked = input.value === groupId;
+          input.dispatchEvent(new Event("change"));
+        });
+      };
+      folderSelect?.addEventListener("change", syncFolderGroup);
+
+      let submittedFiles;
+      if (typeof DataTransfer !== "undefined") {
+        submittedFiles = document.createElement("input");
+        submittedFiles.type = "file";
+        submittedFiles.name = "files";
+        submittedFiles.multiple = true;
+        submittedFiles.hidden = true;
+        fileInput.after(submittedFiles);
+        fileInput.removeAttribute("name");
+        fileInput.required = false;
+        fileInput.classList.add("file-picker-enhanced");
+        const filePicker = document.querySelector("[data-file-picker]");
+        const dropHint = document.querySelector("[data-drop-hint]");
+        if (filePicker) filePicker.hidden = false;
+        if (dropHint) dropHint.hidden = false;
+        const directoryPicker = document.querySelector("[data-directory-picker]");
+        if (directoryInput && "webkitdirectory" in directoryInput && directoryPicker) {
+          directoryPicker.hidden = false;
+        }
+      }
+
+      const updateDuplicateWarnings = () => {
+        if (!queueWarnings) return;
+        const counts = new Map();
+        const zeroByte = [];
+        queue.forEach((entry) => {
+          const key = (entry.path || entry.file.name).toLocaleLowerCase();
+          counts.set(key, (counts.get(key) || 0) + 1);
+          if (entry.file.size === 0) zeroByte.push(entry.file.name);
+        });
+        const dupes = Array.from(counts.entries())
+          .filter(([, count]) => count > 1)
+          .map(([name]) => name);
+        const notes = [];
+        if (dupes.length) {
+          notes.push(`队列中存在重名文件（${dupes.slice(0, 4).join("、")}），提交后会各自建立独立资料记录，不覆盖原件。`);
+        }
+        if (zeroByte.length) {
+          notes.push(`检测到空文件（0 B）：${zeroByte.slice(0, 4).join("、")}，请确认是否为预期文件。`);
+        }
+        queueWarnings.hidden = notes.length === 0;
+        queueWarnings.textContent = notes.join(" ");
+      };
+
+      const syncQueue = () => {
+        if (submittedFiles) {
+          const transfer = new DataTransfer();
+          queue.forEach((entry) => transfer.items.add(entry.file));
+          submittedFiles.files = transfer.files;
+          fileInput.setCustomValidity("");
+          if (queue.length > 0 && selectionError && selectionError.textContent === "请选择至少一个文件。") {
+            selectionError.hidden = true;
+            selectionError.textContent = "";
+          }
+        }
+        queue.forEach((entry, index) => {
+          entry.row.querySelectorAll("[data-file-field]").forEach((control) => {
+            control.name = `file_${index}_${control.dataset.fileField}`;
+          });
+        });
+        if (fileSummary) {
+          fileSummary.textContent = queue.length
+            ? `已选择 ${queue.length} 个文件 · 共 ${formatSize(queue.reduce((sum, entry) => sum + entry.file.size, 0))}`
+            : "尚未选择文件";
+        }
+        if (clearFiles) clearFiles.hidden = !queue.length || !submittedFiles;
+        if (titleField) titleField.hidden = queue.length > 0;
+        if (queue.length === 1 && commonTitle) commonTitle.value = queue[0].title.value;
+        if (pathInput) pathInput.value = JSON.stringify(queue.map((entry) => entry.path || entry.file.name));
+        updateDuplicateWarnings();
+        if (retryBtn) {
+          retryBtn.hidden = !queue.some((entry) => entry.status === "failed");
+        }
+      };
+
+      const addFiles = async (files, paths = []) => {
+        if (!fileMetadata) return;
+        const maxFileMb = Number(dropZone.dataset.maxFileSize || 100);
+        const maxBatchMb = Number(dropZone.dataset.maxBatchSizeMb || 1024);
+        const maxFiles = Number(dropZone.dataset.maxFiles || 500);
+        const maxFileBytes = maxFileMb * 1048576;
+        const maxBatchBytes = maxBatchMb * 1048576;
+        let runningBytes = queue.reduce((sum, entry) => sum + entry.file.size, 0);
+
+        const oversized = [];
+        const countExceeded = [];
+        const batchExceeded = [];
+        const fileArray = Array.from(files);
+        const fragment = document.createDocumentFragment();
+        const newTitleInputs = [];
+
+        for (let fileIndex = 0; fileIndex < fileArray.length; fileIndex += 1) {
+          const file = fileArray[fileIndex];
+          if (fileIndex > 0 && fileIndex % 40 === 0) {
+            await yieldMainThread();
+          }
+          if (file.size > maxFileBytes) {
+            oversized.push(`${file.name}（${formatSize(file.size)}）`);
+            continue;
+          }
+          if (queue.length >= maxFiles) {
+            countExceeded.push(file.name);
+            continue;
+          }
+          if (runningBytes + file.size > maxBatchBytes) {
+            batchExceeded.push(file.name);
+            continue;
+          }
+          runningBytes += file.size;
+
+          const entry = {
+            file,
+            path: paths[fileIndex] || file.webkitRelativePath || file.name,
+            status: "queued",
+          };
+          const row = document.createElement("article");
+          row.className = "file-metadata-row";
+          entry.row = row;
+
+          const header = document.createElement("div");
+          header.className = "file-metadata-header";
+          const heading = document.createElement("h3");
+          heading.id = `file-heading-${nextFileId}`;
+          heading.textContent = entry.path;
+          row.setAttribute("aria-labelledby", heading.id);
+          const size = document.createElement("span");
+          size.className = "file-size";
+          size.textContent = formatSize(file.size);
+          const statusEl = document.createElement("span");
+          statusEl.className = "file-row-status muted";
+          statusEl.textContent = "待上传";
+          entry.statusEl = statusEl;
+          header.append(heading, size, statusEl);
+
+          if (submittedFiles) {
+            const remove = document.createElement("button");
+            remove.type = "button";
+            remove.className = "button sm ghost remove-file";
+            remove.textContent = "移除";
+            remove.setAttribute("aria-label", `移除 ${file.name}`);
+            remove.addEventListener("click", () => {
+              const index = queue.indexOf(entry);
+              if (index === -1) return;
+              queue.splice(index, 1);
+              row.remove();
+              syncQueue();
+              (
+                queue[index]?.row.querySelector("button") ||
+                queue[index - 1]?.row.querySelector("button") ||
+                fileInput
+              )?.focus();
+            });
+            header.append(remove);
+          }
+          row.append(header);
+
+          [
+            { name: "title", label: "标题（可编辑）", type: "textarea", value: file.name.replace(/\.[^.]+$/, "").slice(0, 255) },
+            { name: "description", label: "资料说明", type: "text" },
+            { name: "category", label: "分类", type: "select" },
+            { name: "tags", label: "标签", type: "text" },
+            { name: "document_date", label: "资料日期", type: "date" },
+          ].forEach((field) => {
+            const controlId = `id_file_${nextFileId}_${field.name}`;
+            const label = document.createElement("label");
+            if (field.name === "title") label.className = "file-title-field";
+            label.htmlFor = controlId;
+            label.append(document.createTextNode(field.label));
+            const control = document.createElement(["select", "textarea"].includes(field.type) ? field.type : "input");
+            control.id = controlId;
+            control.dataset.fileField = field.name;
+            if (field.type === "select") {
+              const empty = document.createElement("option");
+              empty.value = "";
+              empty.textContent = "使用公共分类";
+              control.append(empty);
+              categories.forEach((category) => {
+                const option = document.createElement("option");
+                option.value = category.id;
+                option.textContent = category.name;
+                control.append(option);
+              });
+            } else if (field.type === "textarea") {
+              control.rows = 2;
+              control.maxLength = 255;
+              control.value = field.value;
+              entry.title = control;
+              newTitleInputs.push(control);
+              control.addEventListener("input", () => {
+                fitTitle(control);
+                if (queue.length === 1 && commonTitle) commonTitle.value = control.value;
+              });
+            } else {
+              control.type = field.type;
+              if (field.name === "tags") control.maxLength = 500;
+              if (field.type === "text") control.placeholder = "留空使用公共信息";
+            }
+            label.append(control);
+            row.append(label);
+          });
+          fragment.append(row);
+          queue.push(entry);
+          nextFileId += 1;
+        }
+
+        fileMetadata.append(fragment);
+        if (newTitleInputs.length) requestAnimationFrame(() => fitTitles(newTitleInputs));
+
+        if (selectionError) {
+          const errorParts = [];
+          if (oversized.length) {
+            errorParts.push(`以下文件超过 ${maxFileMb} MB，未加入列表：${oversized.join("；")}。`);
+          }
+          if (countExceeded.length) {
+            errorParts.push(`单批最多上传 ${maxFiles} 个文件，以下文件未加入列表：${countExceeded.join("；")}。`);
+          }
+          if (batchExceeded.length) {
+            const batchLabel = maxBatchMb >= 1024 ? "1 GB" : `${maxBatchMb} MB`;
+            errorParts.push(`单批总大小不能超过 ${batchLabel}，以下文件未加入列表：${batchExceeded.join("；")}。`);
+          }
+          if (errorParts.length) {
+            errorParts.push("已有队列文件已保留。");
+            selectionError.hidden = false;
+            selectionError.textContent = errorParts.join(" ");
+          } else {
+            selectionError.hidden = true;
+            selectionError.textContent = "";
+          }
+        }
+        syncQueue();
+      };
+
+      fileInput.addEventListener("change", () => {
+        if (!submittedFiles) {
+          queue.splice(0);
+          fileMetadata?.replaceChildren();
+        }
+        addFiles(fileInput.files);
+        if (submittedFiles) fileInput.value = "";
+      });
+      directoryInput?.addEventListener("change", () => {
+        addFiles(directoryInput.files);
+        directoryInput.value = "";
+      });
+      clearFiles?.addEventListener("click", () => {
+        queue.splice(0);
+        fileMetadata?.replaceChildren();
+        if (selectionError) {
+          selectionError.hidden = true;
+          selectionError.textContent = "";
+        }
+        syncQueue();
+        fileInput.focus();
+      });
+
+      let resizeRaf = 0;
+      window.addEventListener("resize", () => {
+        if (!queue.length) return;
+        if (resizeRaf) cancelAnimationFrame(resizeRaf);
+        resizeRaf = requestAnimationFrame(() => {
+          resizeRaf = 0;
+          fitTitles(queue.map((entry) => entry.title));
+        });
+      });
+
+      // Drag and drop on upload page
+      if (submittedFiles) {
+        syncQueue();
+        let dragDepth = 0;
+        const isFileDrag = (event) => Array.from(event.dataTransfer?.types || []).includes("Files");
+        document.addEventListener("dragover", (event) => {
+          if (isFileDrag(event)) event.preventDefault();
+        });
+        document.addEventListener("drop", (event) => {
+          if (!isFileDrag(event)) return;
+          event.preventDefault();
+          dragDepth = 0;
+          dropZone.classList.remove("is-dragging");
+        });
+        dropZone.addEventListener("dragenter", (event) => {
+          if (!isFileDrag(event)) return;
+          event.preventDefault();
+          dragDepth += 1;
+          dropZone.classList.add("is-dragging");
+        });
+        dropZone.addEventListener("dragleave", () => {
+          dragDepth = Math.max(0, dragDepth - 1);
+          if (!dragDepth) dropZone.classList.remove("is-dragging");
+        });
+        dropZone.addEventListener("dragover", (event) => {
+          if (isFileDrag(event)) event.dataTransfer.dropEffect = "copy";
+        });
+        dropZone.addEventListener("drop", async (event) => {
+          if (!isFileDrag(event)) return;
+          event.preventDefault();
+          const files = [];
+          const paths = [];
+          const entries = Array.from(event.dataTransfer.items || [])
+            .filter((item) => item.kind === "file")
+            .map((item) => item.webkitGetAsEntry?.());
+          const fallback = Array.from(event.dataTransfer.files);
+          const visit = async (entry, parent = "") => {
+            const path = parent + entry.name;
+            if (entry.isFile) {
+              const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+              files.push(file);
+              paths.push(path);
+            } else if (entry.isDirectory) {
+              const reader = entry.createReader();
+              let children;
+              do {
+                children = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+                for (const child of children) await visit(child, `${path}/`);
+              } while (children.length);
+            }
+          };
+          try {
+            if (entries.length && entries.every(Boolean)) {
+              for (const entry of entries) await visit(entry);
+              await addFiles(files, paths);
+              if (!files.length && selectionError) {
+                selectionError.hidden = false;
+                selectionError.textContent = "选择的文件夹没有文件。空目录请在项目目录中新建。";
+              }
+            } else {
+              await addFiles(fallback);
+            }
+          } catch {
+            if (selectionError) {
+              selectionError.hidden = false;
+              selectionError.textContent = "读取文件夹失败，请使用“选择文件夹”按钮重试。";
+            }
+          }
+        });
+      }
+
+      // Group validation sync
+      let syncGroupError = () => true;
+      if (groupSet) {
+        const choices = Array.from(groupSet.querySelectorAll('input[type="checkbox"]'));
+        const groupError = document.querySelector("#group-error");
+        syncGroupError = (isError, customMessage = "") => {
+          const desc = isError ? "group-help group-error" : "group-help";
+          groupSet.setAttribute("aria-describedby", desc);
+          choices.forEach((choice) => {
+            choice.setAttribute("aria-describedby", desc);
+            choice.setAttribute("aria-invalid", isError ? "true" : "false");
+          });
+          if (groupError) {
+            if (isError) {
+              groupError.textContent = customMessage || groupError.textContent.trim() || "请至少选择一个所属项目/课题组。";
+              groupError.hidden = false;
+            } else {
+              groupError.hidden = true;
+              groupError.textContent = "";
+            }
+          }
+          return !isError;
+        };
+        const initialGroupError = groupError && !groupError.hidden ? groupError.textContent.trim() : "";
+        syncGroupError(Boolean(initialGroupError), initialGroupError);
+        choices.forEach((choice) => {
+          choice.addEventListener("change", () => {
+            const valid = choices.some((item) => item.checked);
+            syncGroupError(!valid, valid ? "" : "请至少选择一个所属项目/课题组。");
+          });
+        });
+      }
+      syncFolderGroup();
+
+      const clearServerErrors = () => {
+        form.querySelectorAll(".alert.error").forEach((el) => el.remove());
+        form.querySelectorAll("[data-server-field-error]").forEach((el) => el.remove());
+      };
+
+      const showBanner = (message, { level = "error", batchUrl = "" } = {}) => {
+        let alertBox = form.querySelector("[data-upload-alert]");
+        if (!alertBox) {
+          alertBox = document.createElement("div");
+          alertBox.setAttribute("role", "alert");
+          alertBox.setAttribute("data-upload-alert", "");
+          alertBox.tabIndex = -1;
+          form.prepend(alertBox);
+        }
+        alertBox.className = `alert ${level}`;
+        alertBox.replaceChildren();
+        const span = document.createElement("span");
+        span.textContent = message;
+        alertBox.append(span);
+        if (batchUrl) {
+          const link = document.createElement("a");
+          link.className = "button sm secondary";
+          link.href = batchUrl;
+          link.textContent = "查看本次批次详情";
+          alertBox.append(link);
+        }
+        alertBox.focus();
+      };
+
+      const submitBtn = form.querySelector('button[type="submit"]');
+
+      const sendUpload = (entriesToSend) => {
+        if (!window.XMLHttpRequest || !window.FormData || !progressWrap || !progressEl || !progressLabel) {
+          return false;
+        }
+        clearServerErrors();
+        const fd = new FormData(form);
+        // Replace files/relative_paths with the targeted subset (all or failed-only on retry)
+        fd.delete("files");
+        fd.delete("directory_files");
+        const relPaths = [];
+        entriesToSend.forEach((entry, idx) => {
+          fd.append("files", entry.file);
+          relPaths.push(entry.path || entry.file.name);
+          entry.row.querySelectorAll("[data-file-field]").forEach((ctrl) => {
+            fd.set(`file_${idx}_${ctrl.dataset.fileField}`, ctrl.value);
+          });
+          entry.status = "uploading";
+          entry.row.classList.remove("is-failed", "is-done");
+          if (entry.statusEl) entry.statusEl.textContent = "上传中…";
+        });
+        fd.set("relative_paths", JSON.stringify(relPaths));
+
+        if (submitBtn) submitBtn.disabled = true;
+        if (retryBtn) retryBtn.hidden = true;
+        if (cancelBtn) cancelBtn.hidden = false;
+        progressWrap.hidden = false;
+        progressEl.max = 100;
+        progressEl.value = 0;
+        progressEl.textContent = "0%";
+        progressLabel.textContent = `正在上传 ${entriesToSend.length} 个文件（0%）…`;
+
+        const resetProgress = (keepVisible = false) => {
+          if (!keepVisible) progressWrap.hidden = true;
+          if (cancelBtn) cancelBtn.hidden = true;
+          if (submitBtn) submitBtn.disabled = false;
+          activeXhr = null;
+        };
+
+        const xhr = new XMLHttpRequest();
+        activeXhr = xhr;
+        xhr.open("POST", form.getAttribute("action") || window.location.href, true);
+        xhr.setRequestHeader("X-Requested-With", "XMLHttpRequest");
+        xhr.setRequestHeader("Accept", "application/json");
+
+        xhr.upload.addEventListener("progress", (progressEvent) => {
+          if (!progressEvent.lengthComputable) return;
+          const pct = Math.min(100, Math.round((progressEvent.loaded / progressEvent.total) * 100));
+          if (pct >= 100) {
+            progressEl.removeAttribute("value");
+            progressEl.textContent = "100%";
+            progressLabel.textContent = "文件已发送，正在等待服务器保存与入队…";
+          } else {
+            progressEl.value = pct;
+            progressEl.textContent = `${pct}%`;
+            progressLabel.textContent = `正在上传 ${entriesToSend.length} 个文件（${pct}%）…`;
+          }
+        });
+
+        xhr.addEventListener("load", () => {
+          let payload = null;
+          try {
+            payload = JSON.parse(xhr.responseText || "{}");
+          } catch {
+            payload = null;
+          }
+
+          if (payload && payload.batch_url && payload.failed_count === 0) {
+            entriesToSend.forEach((entry) => {
+              entry.status = "done";
+              entry.row.classList.add("is-done");
+              if (entry.statusEl) entry.statusEl.textContent = "已入库";
+            });
+            window.location.assign(payload.batch_url);
+            return;
+          }
+
+          if (payload && Array.isArray(payload.items) && payload.items.length) {
+            payload.items.forEach((result) => {
+              const entry = entriesToSend[result.index];
+              if (!entry) return;
+              if (result.ok) {
+                entry.status = "done";
+                entry.row.classList.add("is-done");
+                entry.row.classList.remove("is-failed");
+                if (entry.statusEl) entry.statusEl.textContent = "已入库";
+              } else {
+                entry.status = "failed";
+                entry.row.classList.add("is-failed");
+                if (entry.statusEl) entry.statusEl.textContent = `失败：${result.error || "请重试"}`;
+              }
+            });
+            resetProgress(true);
+            progressEl.value = 100;
+            progressLabel.textContent = `部分完成：${payload.success_count} 个成功，${payload.failed_count} 个失败。`;
+            if (retryBtn) retryBtn.hidden = !queue.some((entry) => entry.status === "failed");
+            showBanner(
+              `本次上传 ${payload.success_count} 个成功，${payload.failed_count} 个失败。可点击“重试失败项”补传失败文件。`,
+              { level: "warning", batchUrl: payload.batch_url }
+            );
+            return;
+          }
+
+          resetProgress(false);
+          entriesToSend.forEach((entry) => {
+            entry.status = "failed";
+            entry.row.classList.add("is-failed");
+            if (entry.statusEl) entry.statusEl.textContent = "上传未通过";
+          });
+          if (retryBtn) retryBtn.hidden = false;
+          if (xhr.status === 413) {
+            showBanner("请求体过大（HTTP 413），请减少单批文件总量后重试；已选文件仍保留。");
+          } else if (payload && Array.isArray(payload.errors) && payload.errors.length) {
+            showBanner(`${payload.errors.join("；")}（已选文件仍保留。）`);
+          } else {
+            showBanner(`上传失败（HTTP ${xhr.status}），已选文件仍保留，可点击重试。`);
+          }
+        });
+
+        xhr.addEventListener("error", () => {
+          entriesToSend.forEach((entry) => {
+            entry.status = "failed";
+            entry.row.classList.add("is-failed");
+            if (entry.statusEl) entry.statusEl.textContent = "网络中断";
+          });
+          resetProgress(true);
+          progressLabel.textContent = "网络中断，已选文件已保留。";
+          if (retryBtn) retryBtn.hidden = false;
+          showBanner("网络异常导致上传中断，已选文件仍保留，可点击“重试失败项”。");
+        });
+
+        xhr.addEventListener("abort", () => {
+          entriesToSend.forEach((entry) => {
+            entry.status = "queued";
+            entry.row.classList.remove("is-failed");
+            if (entry.statusEl) entry.statusEl.textContent = "已取消";
+          });
+          resetProgress(false);
+          showBanner("上传已取消，已选文件仍保留。", { level: "warning" });
+        });
+
+        xhr.send(fd);
+        return true;
+      };
+
+      cancelBtn?.addEventListener("click", () => {
+        activeXhr?.abort();
+      });
+
+      retryBtn?.addEventListener("click", () => {
+        const failedEntries = queue.filter((entry) => entry.status === "failed");
+        if (!failedEntries.length) return;
+        sendUpload(failedEntries);
+      });
+
+      form.addEventListener("submit", (event) => {
+        if (submittedFiles && queue.length === 0) {
+          event.preventDefault();
+          if (selectionError) {
+            selectionError.hidden = false;
+            selectionError.textContent = "请选择至少一个文件。";
+          }
+          const picker = document.querySelector("[data-file-picker]:not([hidden])");
+          if (picker) {
+            document.getElementById(picker.getAttribute("for"))?.focus();
+          } else {
+            fileInput.focus();
+          }
+          return;
+        }
+        if (groupSet) {
+          const choices = Array.from(groupSet.querySelectorAll('input[type="checkbox"]'));
+          if (!choices.some((choice) => choice.checked)) {
+            event.preventDefault();
+            syncGroupError(true, "请至少选择一个所属项目/课题组。");
+            if (choices.length) choices[0].focus();
+            else {
+              groupSet.tabIndex = -1;
+              groupSet.focus();
+            }
+            return;
+          }
+        }
+        if (!form.checkValidity()) {
+          event.preventDefault();
+          form.reportValidity();
+          return;
+        }
+        const pendingEntries = queue.filter((entry) => entry.status !== "done");
+        if (sendUpload(pendingEntries.length ? pendingEntries : queue)) {
+          event.preventDefault();
+        }
+      });
+
+      return {
+        syncSingleParsedTitle(parsedTitle) {
+          if (queue.length === 1 && queue[0].title) {
+            queue[0].title.value = parsedTitle.slice(0, 255);
+            fitTitle(queue[0].title);
+          }
+        },
+      };
+    },
+  };
+})();

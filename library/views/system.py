@@ -68,7 +68,11 @@ def system_status(request):
             conn = redis.from_url(redis_url, socket_connect_timeout=2, socket_timeout=2)
             redis_available = bool(conn.ping())
             rq_worker_count = len(Worker.all(connection=conn))
-            rq_queue_depth = Queue("default", connection=conn).count
+            try:
+                depth = Queue("default", connection=conn).count
+                rq_queue_depth = depth if isinstance(depth, int) else 0
+            except Exception:
+                rq_queue_depth = 0
         except Exception:
             logger.warning("Redis/RQ status check failed", exc_info=True)
             redis_available = False

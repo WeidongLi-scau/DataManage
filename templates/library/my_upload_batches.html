@@ -3,26 +3,56 @@
 {% block content %}
 <div class="page-heading">
   <div>
-    <h1>我的上传</h1>
-    <p>查看每次上传的文件数量和独立处理结果。</p>
+    <h1>我的上传批次</h1>
+    <p>按批次追踪每次上传的成功、处理中与失败明细，支持一键补传。</p>
   </div>
   <a class="button primary" href="{% url 'upload' %}">上传资料</a>
 </div>
 <section class="manage-panel">
-  <h2>上传批次</h2>
-  <ul class="workflow-material-list">
-    {% for batch in page_obj %}
-      <li>
-        <div>
-          <a href="{% url 'upload_batch_detail' batch.pk %}">{{ batch.title }}</a>
-          <small><time datetime="{{ batch.created_at|date:'c' }}">{{ batch.created_at|date:'Y-m-d H:i' }}</time> · {{ batch.item_count }} 个文件</small>
-        </div>
-        <a class="table-action" href="{% url 'upload_batch_detail' batch.pk %}">查看结果<span class="visually-hidden"> {{ batch.pk }}</span></a>
-      </li>
-    {% empty %}
-      <li>还没有上传批次。</li>
-    {% endfor %}
-  </ul>
+  <h2>上传历史</h2>
+  <div class="table-wrap" tabindex="0" role="region" aria-label="我的上传批次列表">
+    <table class="manage-table">
+      <caption>历史上传批次统计</caption>
+      <thead>
+        <tr>
+          <th scope="col">批次</th>
+          <th scope="col">上传时间</th>
+          <th scope="col">文件数</th>
+          <th scope="col">状态摘要</th>
+          <th scope="col">操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for batch in page_obj %}
+          <tr>
+            <th scope="row"><a class="table-action" href="{% url 'upload_batch_detail' batch.pk %}">{{ batch.title }}</a></th>
+            <td data-label="上传时间"><time datetime="{{ batch.created_at|date:'c' }}">{{ batch.created_at|date:'Y-m-d H:i' }}</time></td>
+            <td data-label="文件数" class="tabular">{{ batch.item_count }}</td>
+            <td data-label="状态摘要">
+              <div class="tag-row">
+                {% if batch.ready_count %}<span class="processing-pill ready">{{ batch.ready_count }} 已完成</span>{% endif %}
+                {% if batch.pending_count %}<span class="processing-pill pending">{{ batch.pending_count }} 处理中</span>{% endif %}
+                {% if batch.failed_count %}<span class="processing-pill failed">{{ batch.failed_count }} 失败</span>{% endif %}
+                {% if not batch.ready_count and not batch.pending_count and not batch.failed_count %}<span class="muted">空批次</span>{% endif %}
+              </div>
+            </td>
+            <td data-label="操作">
+              <div class="table-actions">
+                <a class="table-action" href="{% url 'upload_batch_detail' batch.pk %}">查看明细<span class="visually-hidden"> {{ batch.pk }}</span></a>
+                {% if batch.failed_count %}
+                  <a class="table-action" href="{% url 'upload_batch_detail' batch.pk %}?status=failed">定位失败项</a>
+                {% endif %}
+              </div>
+            </td>
+          </tr>
+        {% empty %}
+          <tr>
+            <td colspan="5" class="muted">还没有上传批次。</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
   {% include 'library/simple_pagination.html' %}
 </section>
 {% endblock %}
