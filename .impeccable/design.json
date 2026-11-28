@@ -1,0 +1,170 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-28T21:00:00+08:00",
+  "title": "Design System: TeamInfo Research Workspace",
+  "extensions": {
+    "colorMeta": {
+      "cobalt-primary": {
+        "role": "primary",
+        "displayName": "Archival Cobalt",
+        "canonical": "#2254d1",
+        "tonalRamp": ["#091326", "#102352", "#1a43ad", "#2254d1", "#4675e8", "#6c9eff", "#b8d0ff", "#eef2ff"]
+      },
+      "paper-canvas": {
+        "role": "neutral",
+        "displayName": "Paper Canvas",
+        "canonical": "#f7f7f8",
+        "tonalRamp": ["#0d0f12", "#15181e", "#252b36", "#525968", "#858d9e", "#cdd2dc", "#f1f2f4", "#ffffff"]
+      },
+      "graphite-canvas": {
+        "role": "neutral",
+        "displayName": "Deep Graphite Canvas",
+        "canonical": "#0d0f12",
+        "tonalRamp": ["#07080a", "#0d0f12", "#101318", "#15181e", "#1b1f27", "#252b36", "#353d4d", "#6c7589"]
+      },
+      "status-ok-ink": {
+        "role": "semantic",
+        "displayName": "Verified Moss",
+        "canonical": "#156235",
+        "tonalRamp": ["#0b2416", "#11241b", "#156235", "#16a34a", "#34d399", "#7ee2a8", "#bce6cb", "#effaf3"]
+      },
+      "status-warn-ink": {
+        "role": "semantic",
+        "displayName": "Amber Notice",
+        "canonical": "#824b0b",
+        "tonalRamp": ["#261e10", "#4a3717", "#824b0b", "#b4690e", "#d97706", "#f59e0b", "#f3d796", "#fef9ec"]
+      },
+      "status-bad-ink": {
+        "role": "semantic",
+        "displayName": "Crimson Alert",
+        "canonical": "#991b1b",
+        "tonalRamp": ["#2a1416", "#552328", "#991b1b", "#b91c1c", "#dc2626", "#f87171", "#f5c2c2", "#fef2f2"]
+      }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display", "purpose": "Focused auth and primary workspace page titles." },
+      "headline": { "displayName": "Headline", "purpose": "Material detail headings and major workspace panels." },
+      "title": { "displayName": "Title", "purpose": "Section headers, material list titles, and dialog headings." },
+      "body": { "displayName": "Body", "purpose": "Primary descriptions, metadata, and form inputs." },
+      "label": { "displayName": "Label", "purpose": "Form labels, table headers, rail groups, and chips." },
+      "mono": { "displayName": "Monospace", "purpose": "Version badges, BibTeX/citation blocks, and keyboard shortcut hints." }
+    },
+    "shadows": [
+      { "name": "shadow-xs", "value": "0 1px 2px rgb(17 19 24 / 5%)", "purpose": "Active segmented control segment lift (light mode)." },
+      { "name": "shadow-float", "value": "0 14px 36px rgb(17 19 24 / 14%), 0 2px 6px rgb(17 19 24 / 6%)", "purpose": "Floating dialogs, command palette, sticky bulk action bar, and toast stack." }
+    ],
+    "motion": [
+      { "name": "transition-fast", "value": "120ms ease", "purpose": "Button, nav item, border, and chevron hover/state transitions." },
+      { "name": "transition-dialog", "value": "150ms ease", "purpose": "Dialog modal entrance and exit (with transition-behavior: allow-discrete)." }
+    ],
+    "breakpoints": [
+      { "name": "xs", "value": "23.75rem (380px)" },
+      { "name": "sm", "value": "40rem (640px)" },
+      { "name": "md", "value": "48rem (768px)" },
+      { "name": "lg", "value": "60rem (960px)" },
+      { "name": "xl", "value": "64rem (1024px)" },
+      { "name": "2xl", "value": "84rem (1344px)" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Single high-emphasis action per toolbar or form.",
+      "html": "<button class=\"ds-btn-primary\" type=\"button\">上传资料</button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; gap: 0.375rem; min-block-size: 2.125rem; padding: 0.4375rem 0.875rem; border: 1px solid transparent; border-radius: var(--radius-sm, 0.375rem); background: var(--accent, #2254d1); color: var(--accent-on, #ffffff); font-size: 0.84375rem; font-weight: 560; transition: background-color 120ms ease; cursor: pointer; } .ds-btn-primary:hover { background: var(--accent-hover, #1a43ad); } .ds-btn-primary:focus-visible { outline: 2px solid var(--focus-ring, #2254d1); outline-offset: 2px; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Default neutral action with WCAG 3:1 control border.",
+      "html": "<button class=\"ds-btn-secondary\" type=\"button\">在线预览</button>",
+      "css": ".ds-btn-secondary { display: inline-flex; align-items: center; gap: 0.375rem; min-block-size: 2.125rem; padding: 0.4375rem 0.875rem; border: 1px solid var(--border-control, #858d9e); border-radius: var(--radius-sm, 0.375rem); background: var(--surface, #ffffff); color: var(--text, #111318); font-size: 0.84375rem; font-weight: 550; transition: background-color 120ms ease, border-color 120ms ease; cursor: pointer; } .ds-btn-secondary:hover { background: var(--surface-subtle, #f4f5f7); } .ds-btn-secondary:focus-visible { outline: 2px solid var(--focus-ring, #2254d1); outline-offset: 2px; }"
+    },
+    {
+      "name": "Removable Filter Chip",
+      "kind": "chip",
+      "refersTo": "filter-chip",
+      "description": "Active query filter with single-click removal.",
+      "html": "<a class=\"ds-filter-chip\" href=\"#\"><span>关键词:</span> <span>tactile</span> <span aria-hidden=\"true\">×</span></a>",
+      "css": ".ds-filter-chip { display: inline-flex; align-items: center; gap: 0.3125rem; padding: 0.1875rem 0.625rem; border: 1px solid var(--border, #e2e5eb); border-radius: 999px; background: var(--surface-subtle, #f4f5f7); color: var(--text-secondary, #343a46); font-size: 0.75rem; font-weight: 550; text-decoration: none; transition: border-color 120ms ease, background-color 120ms ease; } .ds-filter-chip:hover { border-color: var(--border-control, #858d9e); background: var(--surface-strong, #e9ecf0); } .ds-filter-chip:focus-visible { outline: 2px solid var(--focus-ring, #2254d1); outline-offset: 2px; }"
+    },
+    {
+      "name": "Search Input with Shortcut Hint",
+      "kind": "input",
+      "refersTo": "input-field",
+      "description": "Primary search control with inline / focus shortcut indicator.",
+      "html": "<div class=\"ds-search-wrap\"><svg class=\"ds-search-ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"10.8\" cy=\"10.8\" r=\"6.8\"/><path d=\"m16 16 4.2 4.2\"/></svg><input class=\"ds-search-input\" type=\"search\" placeholder=\"搜索标题、文件名、作者或正文…\" /><kbd class=\"ds-kbd\">/</kbd></div>",
+      "css": ".ds-search-wrap { position: relative; display: flex; align-items: center; } .ds-search-ico { position: absolute; inset-inline-start: 0.75rem; inline-size: 1rem; block-size: 1rem; stroke: var(--muted, #525968); stroke-width: 1.8; fill: none; pointer-events: none; } .ds-search-input { inline-size: 100%; min-block-size: 2.5rem; padding: 0.4375rem 2.5rem 0.4375rem 2.25rem; border: 1px solid var(--border-control, #858d9e); border-radius: var(--radius-sm, 0.375rem); background: var(--surface, #ffffff); color: var(--text, #111318); font-size: 0.875rem; } .ds-search-input:focus-visible { border-color: var(--focus-ring, #2254d1); outline: 2px solid var(--focus-ring, #2254d1); outline-offset: 1px; } .ds-kbd { position: absolute; inset-inline-end: 0.625rem; padding: 0.0625rem 0.375rem; border: 1px solid var(--border-strong, #cdd2dc); border-radius: 0.25rem; background: var(--surface-subtle, #f4f5f7); color: var(--muted, #525968); font-family: var(--font-mono, monospace); font-size: 0.7rem; }"
+    },
+    {
+      "name": "Workspace Rail Navigation Item",
+      "kind": "nav",
+      "refersTo": "workspace-card",
+      "description": "Compact left-rail link with monochrome SVG icon and restrained cobalt active fill.",
+      "html": "<a class=\"ds-nav-item\" href=\"#\" aria-current=\"page\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"10.8\" cy=\"10.8\" r=\"6.8\"/><path d=\"m16 16 4.2 4.2\"/></svg><span>资料检索</span></a>",
+      "css": ".ds-nav-item { display: flex; align-items: center; gap: 0.5625rem; min-block-size: 2.125rem; padding: 0.375rem 0.625rem; border-radius: var(--radius-sm, 0.375rem); color: var(--text-secondary, #343a46); font-size: 0.84375rem; font-weight: 500; text-decoration: none; transition: background-color 120ms ease, color 120ms ease; } .ds-nav-item svg { inline-size: 1rem; block-size: 1rem; stroke: currentColor; stroke-width: 1.7; fill: none; } .ds-nav-item:hover { background: var(--surface-strong, #e9ecf0); color: var(--text, #111318); } .ds-nav-item[aria-current=\"page\"] { background: var(--surface-accent, #eef2ff); color: var(--accent-ink, #1d44ab); font-weight: 600; }"
+    },
+    {
+      "name": "Sticky Contextual Bulk Action Bar",
+      "kind": "custom",
+      "refersTo": "workspace-card",
+      "description": "Floating high-contrast pill bar appearing only when >= 1 item is selected.",
+      "html": "<div class=\"ds-bulk-bar\" role=\"region\" aria-label=\"批量操作\"><span>已选 3 项</span><button type=\"button\" class=\"ds-bulk-primary\">批量操作 / 下载</button><button type=\"button\" class=\"ds-bulk-ghost\">取消选择</button></div>",
+      "css": ".ds-bulk-bar { display: inline-flex; align-items: center; gap: 0.625rem; padding: 0.5rem 0.75rem 0.5rem 1rem; border-radius: 999px; background: var(--surface-inverse, #14171f); color: var(--text-inverse, #f4f6fa); box-shadow: var(--shadow-float, 0 14px 36px rgb(17 19 24 / 14%)); font-size: 0.8125rem; font-variant-numeric: tabular-nums; } .ds-bulk-primary { padding: 0.3125rem 0.75rem; border: 0; border-radius: 999px; background: var(--accent, #2254d1); color: var(--accent-on, #ffffff); font-weight: 580; cursor: pointer; } .ds-bulk-ghost { padding: 0.3125rem 0.625rem; border: 1px solid rgb(255 255 255 / 22%); border-radius: 999px; background: transparent; color: inherit; cursor: pointer; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Archival Instrument",
+    "overview": "TeamInfo is a high-density, server-rendered research-group knowledge base modeled after precision productivity tools (Linear, GitHub, Notion, Stripe, Zotero). Every surface recedes so technical papers, datasets, directory trees, and bibliographic metadata lead from the first pixel. Light mode adopts cool archival paper with crisp carbon ink; dark mode adopts deep graphite with elevated slate panels and zero neon haze.\n\nConfirmed visual rejections: no mint-green SaaS canvases, no oversized marketing hero headers, no nested card-in-card shells, no rainbow pill clutter, and no permanently occupying bulk toolbars when nothing is selected.",
+    "keyCharacteristics": [
+      "Neutral paper-and-ink light mode paired with deep-graphite dark mode, switchable across Light / Dark / System without first-paint flash (zero FOUC).",
+      "Strict 1px hairline borders defining hierarchy instead of diffuse ambient shadows.",
+      "Restrained cobalt-indigo accent reserved exclusively for primary actions, keyboard focus, and active navigation states.",
+      "Zero external CDN dependencies: native system sans + CJK typography, monochrome inline SVG icons, CSS @layer cascade, and progressive enhancement without JavaScript."
+    ],
+    "rules": [
+      {
+        "name": "The One Accent Rule",
+        "body": "Cobalt-indigo appears on at most 10% of any viewport—strictly primary buttons, active nav/tabs, focus outlines, and links. Never tint page canvases or neutral cards with brand color.",
+        "section": "colors"
+      },
+      {
+        "name": "The Single Semantic Channel Rule",
+        "body": "Never pair warning-amber backgrounds with danger-red pills on the same error state; every failure state uses danger tokens consistently.",
+        "section": "colors"
+      },
+      {
+        "name": "The Tabular Numerals Rule",
+        "body": "Every numeric column, file size, date, version stamp, and counter applies font-variant-numeric: tabular-nums so rows align vertically without jitter.",
+        "section": "typography"
+      },
+      {
+        "name": "The Unbroken-Token Wrap Rule",
+        "body": "Filenames, DOIs, and paths always enforce overflow-wrap: anywhere so long underscore-joined filenames never punch out of narrow 320px containers.",
+        "section": "typography"
+      },
+      {
+        "name": "The Flat-By-Default Rule",
+        "body": "Static cards, panels, and list containers never cast diffuse drop shadows; depth is reserved strictly for overlays, modals, and floating action bars.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do use CSS @layer reset, tokens, base, layout, components, pages, utilities; without @import, splitting page-specific styles into css/{directory,detail,upload,manage}.css.",
+      "Do mark JS-only progressive controls with data-js-only (revealed synchronously by the <head> html.has-js script before first paint) to maintain CLS = 0.",
+      "Do guard every keyboard shortcut (Enter, /, ⌘K, Esc) against active IME composition (event.isComposing || event.keyCode === 229) and editable inputs.",
+      "Do preserve scrollbar-width: auto, explicit @media (forced-colors: active) borders, and prefers-reduced-motion: reduce overrides.",
+      "Do keep every numeric metric, date, version, and file size in tabular-nums, and wrap long unbroken identifiers with overflow-wrap: anywhere."
+    ],
+    "donts": [
+      "Don't reintroduce tinted green/blue page canvases, marketing hero banners, or diffuse ambient shadows on static cards.",
+      "Don't nest bordered cards inside bordered cards; use hairline dividers (border-block-end: 1px solid var(--border)) for lists, timelines, and metadata rows.",
+      "Don't load external fonts, icon libraries, or third-party CDNs; keep 100% of assets self-hosted for ManifestStaticFilesStorage.",
+      "Don't display raw Python exception class names (ValueError, RuntimeError) in researcher-facing UI notices.",
+      "Don't break non-JS progressive enhancement routes or existing server-rendered URLs when adding <dialog> modal shortcuts."
+    ]
+  }
+}

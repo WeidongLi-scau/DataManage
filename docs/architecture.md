@@ -39,32 +39,32 @@ Defined in [`run-local.sh`](../run-local.sh) and [`.env.local.example`](../.env.
   - `settings.py` — Environment-driven database, storage, HTTPS/proxy security, upload limits, Meilisearch, RQ, and structured logging configuration.
   - `urls.py` — Mounts Django Admin at `/admin/` and `library.urls` at `/`.
 - `library/`:
-  - `models.py` — 13 domain models (`ArchiveGroup`, `MaterialCategory`, `Journal`, `MaterialCollection`, `UploadBatch`, `StoredFile`, `Folder`, `Material`, `MaterialVersion`, `UploadBatchItem`, `PublicationMetadata`, `UserAccountState`, `AuditLog`).
-  - `permissions.py` — `ArchiveGroup` access boundary predicates (`accessible_groups`, `accessible_materials`, `can_manage_material`, `manageable_groups`, `accessible_collections`).
+  - `models.py` — 13 domain models (`ArchiveGroup`, `MaterialCategory`, `Journal`, `MaterialCollection`, `UploadBatch`, `StoredFile`, `Folder`, `Material`, `MaterialVersion`, `UploadBatchItem`, `PublicationMetadata`, `UserAccountState`, `AuditLog`) with composite indexes (`0009_phase2_indexes_and_timestamps.py`) and `updated_at` optimistic concurrency timestamps on `Material`, `Folder`, and `MaterialVersion`.
+  - `permissions.py` — `ArchiveGroup` access boundary predicates (`accessible_groups`, `accessible_materials`, `can_manage_material`, `manageable_groups`, `accessible_collections`) using `Exists(...)` subqueries on M2M through tables and deferring `current_version__extracted_text` by default.
   - `forms.py` — Login, upload, metadata, profile, password, and management forms with `BoundedModelChoiceField` / `BoundedModelMultipleChoiceField` PK validation.
-  - `middleware.py` & `context_processors.py` — `PasswordChangeRequiredMiddleware` and `account_flags` (`must_change_password`).
+  - `middleware.py` & `context_processors.py` — `PasswordChangeRequiredMiddleware` and `account_flags` (`must_change_password`, `undo_deleted_material`).
   - `views/` — Domain-split views:
     - `auth.py` — Login throttling, trusted proxy IP extraction, forced password change, logout, personal settings, password reset.
-    - `search.py` — Main `/` search/filter/sort page (`home`).
-    - `uploads.py` — Unified file/folder batch upload (`upload`), batch detail, user upload history, BibTeX parsing.
-    - `materials.py` — Material detail, edit, version replacement, retry processing, soft delete, recycle bin, restore.
-    - `files.py` — Authorized downloads and PDF/PNG/DOCX preview streaming (`no-store`, `nosniff`, `CSP`).
-    - `directories.py` — Project folder tree (`browse`), folder create/rename/move/delete, cross-project move, folder ZIP download, batch folder actions, folder restore.
+    - `search.py` — Main `/` search/filter/sort page (`home`) with XSS-safe snippet highlighting across Meilisearch & DB fallback and removable filter chips.
+    - `uploads.py` — Unified file/folder batch upload (`upload`, with AJAX JSON queue mode for cancel/retry), batch detail with status filter & reupload entry, user upload history with annotated ready/failed/pending counts, and BibTeX parsing with preview warnings.
+    - `materials.py` — Material detail (collaborative inline preview + inspector + BibTeX/GB-T 7714/APA citations), edit with optimistic concurrency (`expected_updated_at` → HTTP 409 + safe recovery), version replacement, retry processing, soft delete (with session Undo), recycle bin filtering & batch restore/two-step purge (`recycle_bin_batch`).
+    - `files.py` — Authorized downloads and PDF/PNG/DOCX preview streaming supporting RFC 9110 `Range` (`206`/`416`/`Accept-Ranges`), `ETag`/`Last-Modified`/`304`, optional Nginx `X-Accel-Redirect` (`NGINX_X_ACCEL_REDIRECT_PREFIX`), and strict `Cache-Control: private, no-store`, `nosniff`, and `CSP`.
+    - `directories.py` — Project folder tree (`browse`), folder create/rename/move/delete (with optimistic concurrency on rename/move), cross-project move, folder ZIP download, batch folder actions, folder restore.
     - `workflows.py` — Project spaces, version restore, bulk material operations/ZIP, publications catalog & XLSX/CSV/BibTeX exports.
     - `management.py` — Custom `/manage/` admin center (`management_home`, users, groups, collections, categories, journals).
-    - `system.py` — `/health/` and `/system/` diagnostics.
-    - `_helpers.py` — Shared audit helpers, decorators (`staff_view`, `collection_manager_view`), RQ enqueue dispatch.
+    - `system.py` — `/health/`, `/system/` diagnostics (single-aggregate version counts, stale-processing detection, failed-version queue), and `POST /system/recover-stale/`.
+    - `_helpers.py` — Shared audit helpers, decorators (`staff_view`, `collection_manager_view`), RQ enqueue dispatch with queue-depth backpressure (`RQ_MAX_QUEUE_DEPTH`) and job timeout (`RQ_PROCESS_TIMEOUT`).
   - `services/`:
     - `uploads.py` — Content-addressed SHA-256 `StoredFile` creation and `rollback_blob_cleanup`.
     - `folders.py` — Path normalization (`clean_name`, `upload_parts`, max 2048 chars / 20 levels), `ancestors`, `descendants`, `get_or_create_folder`.
-    - `exports.py` — Streaming ZIP assembly and XLSX/CSV/BibTeX export with CSV formula neutralization.
-    - `bibliography.py` — BibTeX parser, journal catalog matcher, partial date/year validation.
-    - `search.py` & `tasks.py` — Meilisearch indexing/search (filter pushdown + DB re-verification) and RQ worker processing (`process_version`, `_create_docx_preview`).
+    - `exports.py` — Streaming ZIP assembly, XLSX/CSV/BibTeX export with CSV formula neutralization, and GB/T 7714 & APA citation formatters.
+    - `bibliography.py` — Enhanced BibTeX parser (LaTeX brace/escape cleanup, `entry_type`, `citation_key`, `warnings`), journal catalog matcher, partial date/year validation.
+    - `search.py` & `tasks.py` — Meilisearch indexing/search (filter pushdown + DB re-verification + parity `highlight_text`/`build_search_snippet`) and hardened RQ worker processing (`process_version` idempotency guard, `recover_stale_processing_versions`, `_create_docx_preview`, sanitized structured logs).
     - `validation.py` — `parse_ascii_int` (64-bit / 32-bit `MAX_DB_INT32` bounds) and `parse_safe_date`.
   - `search.py` & `tasks.py` — Thin backward-compatible shims preserving `library.tasks.*` RQ dotted job paths and test patch targets.
-  - `tests/` — `test_core.py`, `test_workflows.py`, `test_directories.py`, `test_m1_regressions.py`, `test_m2_frontend.py`, `test_m3_shims.py`, `test_tier5_adversarial.py` (145 tests total).
+  - `tests/` — Unit & regression suites (`test_core.py`, `test_workflows.py`, `test_directories.py`, `test_m1_regressions.py`, `test_m2_frontend.py`, `test_m3_shims.py`, `test_tier5_adversarial.py`, `test_phase2_upgrades.py`).
 - `templates/` — `templates/403.html`, `404.html`, `500.html` (zero-dependency fallback) and `templates/library/*.html`.
-- `tests/e2e/` — Opaque-box 5-tier E2E test suite (`run_e2e.py`, 107 tests).
+- `tests/e2e/` — Opaque-box 5-tier + Phase 2 Playwright E2E test suite (`run_e2e.py`).
 
 ## 3. Core Domain & Storage Invariants
 
