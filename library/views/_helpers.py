@@ -1,5 +1,6 @@
 from functools import wraps
 import logging
+import sys
 
 from django.conf import settings
 from django.http import Http404
@@ -36,12 +37,30 @@ def _group_queryset(user):
     return accessible_groups(user).order_by("name")
 
 
+def _compat(name, local_obj, orig_obj, *mod_names):
+    if local_obj is not orig_obj:
+        return local_obj
+    for mod_name in mod_names:
+        mod = sys.modules.get(mod_name)
+        if mod is not None:
+            mod_obj = getattr(mod, name, orig_obj)
+            if mod_obj is not orig_obj:
+                return mod_obj
+    return orig_obj
+
+
 def _enqueue_processing(version_id):
     if settings.DEV_SYNC_FILE_PROCESSING:
-        from ..services.tasks import process_version
+        from ..services import tasks as tasks_service
 
+        process_fn = _compat(
+            "process_version",
+            tasks_service.process_version,
+            tasks_service._ORIG_PROCESS_VERSION,
+            "library.tasks",
+        )
         try:
-            process_version(version_id)
+            process_fn(version_id)
         except Exception:
             logger.exception("Could not process material version %s synchronously", version_id)
             version = MaterialVersion.objects.get(pk=version_id)
@@ -66,9 +85,17 @@ def _enqueue_processing(version_id):
             UploadBatchItem.objects.filter(material=version.material).update(
                 status=version.status, error_message=version.error_message
             )
-        from ..services.search import index_version
+        from ..services import search as search_service
 
-        index_version(version)
+        index_fn = _compat(
+            "index_version",
+            search_service.index_version,
+            search_service._ORIG_INDEX_VERSION,
+            "library.search",
+            "library.tasks",
+            "library.services.tasks",
+        )
+        index_fn(version)
 
 
 def staff_view(view):
@@ -108,6 +135,71 @@ def selected_materials(request):
     if len(materials) != len(ids):
         raise Http404
     return materials
+
+
+_ORIG_AUDIT = _audit
+_ORIG_PUBLIC_AUDIT = audit
+_ORIG_GROUP_QUERYSET = _group_queryset
+_ORIG_ENQUEUE_PROCESSING = _enqueue_processing
+_ORIG_SELECTED_MATERIALS = selected_materials
+
+
+def _call_audit(local_fn, request, action, obj=None, **details):
+    return _compat("_audit", local_fn, _ORIG_AUDIT, "library.views", "library.views._helpers")(
+        request, action, obj, **details
+    )
+
+
+def _call_public_audit(local_fn, user, action, obj, **details):
+    return _compat("audit", local_fn, _ORIG_PUBLIC_AUDIT, "library.views", "library.views._helpers")(
+        user, action, obj, **details
+    )
+
+
+def _call_group_queryset(local_fn, user):
+    return _compat("_group_queryset", local_fn, _ORIG_GROUP_QUERYSET, "library.views", "library.views._helpers")(user)
+
+
+def _call_selected_materials(local_fn, request):
+    return _compat("selected_materials", local_fn, _ORIG_SELECTED_MATERIALS, "library.views", "library.views._helpers")(
+        request
+    )
+
+
+def _call_enqueue_processing(version_id):
+    return _compat(
+        "_enqueue_processing",
+        _enqueue_processing,
+        _ORIG_ENQUEUE_PROCESSING,
+        "library.views",
+        "library.views._helpers",
+    )(version_id)
+
+
+def _call_enqueue_index_versions(version_ids):
+    from ..services import search as search_service
+
+    return _compat(
+        "enqueue_index_versions",
+        search_service._ORIG_ENQUEUE_INDEX_VERSIONS,
+        search_service._ORIG_ENQUEUE_INDEX_VERSIONS,
+        "library.views",
+        "library.search",
+        "library.services.search",
+    )(version_ids)
+
+
+def _call_search_materials(*args, **kwargs):
+    from ..services import search as search_service
+
+    return _compat(
+        "search_materials",
+        search_service._ORIG_SEARCH_MATERIALS,
+        search_service._ORIG_SEARCH_MATERIALS,
+        "library.views",
+        "library.search",
+        "library.services.search",
+    )(*args, **kwargs)
 
 
 __all__ = [

@@ -14,8 +14,6 @@ from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 
-import library.views as views_pkg
-
 from ..models import ArchiveGroup, Folder, Material
 from ..permissions import accessible_groups, accessible_materials, can_manage_material, manageable_groups
 from ..services.folders import (
@@ -31,9 +29,16 @@ from ..services.folders import (
 from ..services.folders import (
     folder_choices as choices,
 )
-from ..services.search import enqueue_index_versions
 from ..services.validation import parse_ascii_int as _parse_ascii_int
-from ._helpers import audit, selected_materials
+from ._helpers import (
+    _call_enqueue_index_versions,
+    _call_public_audit,
+    _call_search_materials,
+    _call_selected_materials,
+    _compat,
+    audit,
+    selected_materials,
+)
 
 
 @login_required
@@ -65,7 +70,7 @@ def browse(request, group_id, folder_id=None):
     folder_ids = descendants(folder) if folder else {item.pk for item in all_folders}
     materials = accessible_materials(request.user).select_related("folder__group", "category")
     if query:
-        results = views_pkg.search_materials(request.user, query)
+        results = _call_search_materials(request.user, query)
         ids = [item.pk for item in results] if isinstance(results, list) else results.values("pk")
         materials = materials.filter(pk__in=ids)
         found_folders = visible_folders(request.user).filter(Q(name__icontains=query) | Q(description__icontains=query))
@@ -124,6 +129,9 @@ def subtree_records(folder):
     return ids, Material.objects.filter(folder_id__in=ids, deleted_at__isnull=True)
 
 
+_ORIG_SUBTREE_RECORDS = subtree_records
+
+
 @login_required
 def folder_action(request, group_id, folder_id=None, action="create"):
     group = get_object_or_404(accessible_groups(request.user), pk=group_id)
@@ -133,7 +141,11 @@ def folder_action(request, group_id, folder_id=None, action="create"):
             raise Http404
     elif not folder or not can_manage_folder(request.user, folder):
         raise Http404
-    affected_ids, records = subtree_records(folder) if folder else (set(), Material.objects.none())
+    affected_ids, records = (
+        _compat("subtree_records", subtree_records, _ORIG_SUBTREE_RECORDS, "library.views")(folder)
+        if folder
+        else (set(), Material.objects.none())
+    )
     if action in {"move", "delete"} and any(not can_manage_material(request.user, item) for item in records):
         messages.error(request, "此目录包含你无权管理的资料，请联系项目负责人或管理员处理。")
         return redirect("folder_browse", group_id=group.pk, folder_id=folder.pk)
@@ -168,7 +180,7 @@ def folder_action(request, group_id, folder_id=None, action="create"):
                         request.user,
                         request.POST.get("description", "")[:500],
                     )
-                    audit(request.user, "folder.create", new_folder)
+                    _call_public_audit(audit, request.user, "folder.create", new_folder)
                     return redirect("folder_browse", group_id=group.pk, folder_id=new_folder.pk)
 
                 affected_ids = descendants(folder)
@@ -242,13 +254,13 @@ def folder_action(request, group_id, folder_id=None, action="create"):
                             if item.current_version_id:
                                 version_ids.append(item.current_version_id)
                         if version_ids:
-                            transaction.on_commit(lambda ids=version_ids: enqueue_index_versions(ids))
+                            transaction.on_commit(lambda ids=version_ids: _call_enqueue_index_versions(ids))
                         folder.group = target_group
                     folder.name, folder.parent = name, parent
                     if action == "rename":
                         folder.description = request.POST.get("description", "")[:500]
                     folder.save()
-                    audit(request.user, f"folder.{action}", folder)
+                    _call_public_audit(audit, request.user, f"folder.{action}", folder)
                 elif action == "delete":
                     token, now = uuid.uuid4(), timezone.now()
                     Folder.objects.filter(pk__in=affected_ids).update(deleted_at=now, deletion_batch=token)
@@ -259,9 +271,14 @@ def folder_action(request, group_id, folder_id=None, action="create"):
                         if item.current_version_id:
                             version_ids.append(item.current_version_id)
                     if version_ids:
-                        transaction.on_commit(lambda ids=version_ids: enqueue_index_versions(ids))
-                    audit(
-                        request.user, "folder.delete", folder, folders=len(affected_ids), materials=len(locked_records)
+                        transaction.on_commit(lambda ids=version_ids: _call_enqueue_index_versions(ids))
+                    _call_public_audit(
+                        audit,
+                        request.user,
+                        "folder.delete",
+                        folder,
+                        folders=len(affected_ids),
+                        materials=len(locked_records),
                     )
                     messages.success(request, "目录及其资料已移入回收站。")
                     return redirect("folder_root", group_id=group.pk)
@@ -285,7 +302,7 @@ def folder_action(request, group_id, folder_id=None, action="create"):
 
 @login_required
 def move_materials(request):
-    items = selected_materials(request) if request.method == "POST" else None
+    items = _call_selected_materials(selected_materials, request) if request.method == "POST" else None
     if not items or any(not can_manage_material(request.user, item) for item in items):
         raise Http404
     targets = choices(request.user)
@@ -346,11 +363,11 @@ def move_materials(request):
                         locked.groups.add(target.group)
                     locked.folder = target
                     locked.save(update_fields=["folder", "updated_at"])
-                    audit(request.user, "material.folder.move", locked, folder_id=target.pk)
+                    _call_public_audit(audit, request.user, "material.folder.move", locked, folder_id=target.pk)
                     if locked.current_version_id:
                         version_ids.append(locked.current_version_id)
                 if version_ids:
-                    transaction.on_commit(lambda ids=version_ids: enqueue_index_versions(ids))
+                    transaction.on_commit(lambda ids=version_ids: _call_enqueue_index_versions(ids))
             messages.success(request, f"已移动 {len(items)} 份资料，历史版本保留。")
             return redirect("folder_browse", group_id=target.group_id, folder_id=target.pk)
         except ValidationError as exc:
@@ -410,7 +427,7 @@ def folder_download(request, folder_id, selected_roots=None):
         output.close()
         messages.error(request, "部分原文件暂时无法读取，请检查后重试。")
         return redirect("folder_browse", group_id=folder.group_id, folder_id=folder.pk)
-    audit(request.user, "folder.download", folder, count=len(items))
+    _call_public_audit(audit, request.user, "folder.download", folder, count=len(items))
     response = FileResponse(output, as_attachment=True, filename=f"{folder.name}.zip", content_type="application/zip")
     response["Cache-Control"] = "private, no-store"
     return response
@@ -476,8 +493,8 @@ def folder_restore(request, folder_id):
                     if item.current_version_id:
                         version_ids.append(item.current_version_id)
                 if version_ids:
-                    transaction.on_commit(lambda ids=version_ids: enqueue_index_versions(ids))
-                audit(request.user, "folder.restore", folder)
+                    transaction.on_commit(lambda ids=version_ids: _call_enqueue_index_versions(ids))
+                _call_public_audit(audit, request.user, "folder.restore", folder)
             messages.success(request, "目录层级及本次删除的资料已恢复。")
             return redirect("folder_browse", group_id=folder.group_id, folder_id=folder.pk)
         except (ValidationError, IntegrityError) as exc:
@@ -651,7 +668,7 @@ def batch_folders(request):
                     for item in locked_roots:
                         item.parent = target
                         item.save()
-                        audit(request.user, "folder.batch.move", item, parent_id=target.pk)
+                        _call_public_audit(audit, request.user, "folder.batch.move", item, parent_id=target.pk)
                 elif operation == "delete":
                     now = timezone.now()
                     by_folder_id = {}
@@ -682,9 +699,9 @@ def batch_folders(request):
                                 )
                                 if record.current_version_id:
                                     version_ids.append(record.current_version_id)
-                        audit(request.user, "folder.batch.delete", item)
+                        _call_public_audit(audit, request.user, "folder.batch.delete", item)
                     if version_ids:
-                        transaction.on_commit(lambda ids=version_ids: enqueue_index_versions(ids))
+                        transaction.on_commit(lambda ids=version_ids: _call_enqueue_index_versions(ids))
                 else:
                     raise ValidationError("请选择移动、删除或下载操作。")
             messages.success(request, f"已处理 {len(roots)} 个文件夹，子目录和资料一起处理。")

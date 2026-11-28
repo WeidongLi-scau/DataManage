@@ -20,12 +20,15 @@ from .search import index_version, index_versions
 logger = logging.getLogger(__name__)
 
 
-def _compat(name, local_obj, orig_obj):
-    shim = sys.modules.get("library.tasks")
-    if shim is not None:
-        shim_obj = getattr(shim, name, orig_obj)
-        if shim_obj is not orig_obj:
-            return shim_obj
+def _compat(name, local_obj, orig_obj, extra_modules=()):
+    if local_obj is not orig_obj:
+        return local_obj
+    for mod_name in ("library.tasks", *extra_modules):
+        shim = sys.modules.get(mod_name)
+        if shim is not None:
+            shim_obj = getattr(shim, name, orig_obj)
+            if shim_obj is not orig_obj:
+                return shim_obj
     return local_obj
 
 
@@ -41,7 +44,9 @@ def _is_docx(path):
 
 
 def index_versions_task(version_ids):
-    _compat("index_versions", index_versions, _ORIG_INDEX_VERSIONS)(version_ids)
+    _compat("index_versions", index_versions, _ORIG_INDEX_VERSIONS, ("library.search", "library.services.search"))(
+        version_ids
+    )
 
 
 def process_version(version_id):
@@ -71,7 +76,7 @@ def process_version(version_id):
                 )
                 version.extracted_text = ""
                 version.error_message = "PDF 原件已保存，可在线预览；正文解析失败，未加入全文检索。"
-        elif version.extension == ".docx" and _is_docx(path):
+        elif version.extension == ".docx" and _compat("_is_docx", _is_docx, _ORIG_IS_DOCX)(path):
             document = DocxDocument(str(path))
             paragraphs = [paragraph.text for paragraph in document.paragraphs]
             table_cells = [cell.text for table in document.tables for row in table.rows for cell in row.cells]
@@ -100,7 +105,7 @@ def process_version(version_id):
         batch_item.status = version.status
         batch_item.error_message = version.error_message
         batch_item.save(update_fields=["status", "error_message"])
-    _compat("index_version", index_version, _ORIG_INDEX_VERSION)(version)
+    _compat("index_version", index_version, _ORIG_INDEX_VERSION, ("library.search", "library.services.search"))(version)
     return version.status
 
 
@@ -139,6 +144,8 @@ def _create_docx_preview(version, source_path):
 
 _ORIG_PATH = Path
 _ORIG_SUBPROCESS = subprocess
+_ORIG_IS_DOCX = _is_docx
 _ORIG_INDEX_VERSION = index_version
 _ORIG_INDEX_VERSIONS = index_versions
 _ORIG_CREATE_DOCX_PREVIEW = _create_docx_preview
+_ORIG_PROCESS_VERSION = process_version

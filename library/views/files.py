@@ -11,7 +11,7 @@ from django.views.decorators.cache import never_cache
 from PIL import Image
 
 from ..permissions import accessible_materials
-from ._helpers import _audit
+from ._helpers import _audit, _call_audit, _compat
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +46,9 @@ def _preview_asset(version):
     return file_field, filename, "application/pdf"
 
 
+_ORIG_PREVIEW_ASSET = _preview_asset
+
+
 @login_required
 def download_material(request, material_id, version_id=None):
     material = get_object_or_404(accessible_materials(request.user), pk=material_id)
@@ -58,7 +61,7 @@ def download_material(request, material_id, version_id=None):
         logger.warning("Missing or unreadable file for material %s version %s", material.pk, version.pk, exc_info=True)
         messages.error(request, "原文件暂时无法读取，请联系管理员检查存储。")
         return redirect("material_detail", material_id=material.pk)
-    _audit(request, "material.download", material, version=version.version_number)
+    _call_audit(_audit, request, "material.download", material, version=version.version_number)
     response = FileResponse(
         file_handle,
         as_attachment=True,
@@ -76,11 +79,13 @@ def preview_material(request, material_id, version_id=None):
     material = get_object_or_404(accessible_materials(request.user), pk=material_id)
     version = get_object_or_404(material.versions, pk=version_id) if version_id else material.current_version
     try:
-        file_field, filename, content_type = _preview_asset(version)
+        file_field, filename, content_type = _compat(
+            "_preview_asset", _preview_asset, _ORIG_PREVIEW_ASSET, "library.views"
+        )(version)
     except (Http404, OSError, ValueError):
         messages.info(request, "该文件类型暂不支持在线预览，请下载查看。")
         return redirect("material_detail", material_id=material.pk)
-    _audit(request, "material.preview", material, version=version.version_number)
+    _call_audit(_audit, request, "material.preview", material, version=version.version_number)
     return render(
         request,
         "library/preview.html",
@@ -108,10 +113,12 @@ def preview_content(request, material_id, version_id=None):
     material = get_object_or_404(accessible_materials(request.user), pk=material_id)
     version = get_object_or_404(material.versions, pk=version_id) if version_id else material.current_version
     try:
-        file_field, filename, content_type = _preview_asset(version)
+        file_field, filename, content_type = _compat(
+            "_preview_asset", _preview_asset, _ORIG_PREVIEW_ASSET, "library.views"
+        )(version)
     except (Http404, OSError, ValueError) as exc:
         raise Http404 from exc
-    _audit(request, "material.preview.content", material, version=version.version_number)
+    _call_audit(_audit, request, "material.preview.content", material, version=version.version_number)
     response = FileResponse(file_field.open("rb"), content_type=content_type)
     response["Content-Disposition"] = content_disposition_header(False, filename)
     response["X-Content-Type-Options"] = "nosniff"

@@ -13,6 +13,8 @@ logger = logging.getLogger(__name__)
 
 
 def _compat(name, local_obj, orig_obj):
+    if local_obj is not orig_obj:
+        return local_obj
     shim = sys.modules.get("library.search")
     if shim is not None:
         shim_obj = getattr(shim, name, orig_obj)
@@ -39,7 +41,7 @@ def index_version(version):
     try:
         _compat("ensure_index", ensure_index, _ORIG_ENSURE_INDEX)()
         response = _compat("requests", requests, _ORIG_REQUESTS).put(
-            url, json=[document], headers=_headers(), timeout=8
+            url, json=[document], headers=_compat("_headers", _headers, _ORIG_HEADERS)(), timeout=8
         )
         response.raise_for_status()
     except requests.RequestException:
@@ -76,7 +78,9 @@ def index_versions(versions_or_ids, chunk_size=50):
         chunk = versions[i : i + chunk_size]
         documents = [doc_fn(version) for version in chunk]
         try:
-            response = req_mod.put(url, json=documents, headers=_headers(), timeout=30)
+            response = req_mod.put(
+                url, json=documents, headers=_compat("_headers", _headers, _ORIG_HEADERS)(), timeout=30
+            )
             response.raise_for_status()
         except requests.RequestException:
             logger.exception("Could not batch update search index for %s documents", len(documents))
@@ -87,7 +91,7 @@ def enqueue_index_versions(version_ids):
     if not ids or not settings.MEILI_ENABLED:
         return
     if settings.DEV_SYNC_FILE_PROCESSING:
-        index_versions(ids)
+        _compat("index_versions", index_versions, _ORIG_INDEX_VERSIONS)(ids)
         return
     from django_rq import enqueue
 
@@ -97,7 +101,7 @@ def enqueue_index_versions(version_ids):
             enqueue("library.tasks.index_versions_task", chunk, job_timeout=300)
         except Exception:
             logger.warning("Could not enqueue batch search indexing; falling back to sync", exc_info=True)
-            index_versions(chunk)
+            _compat("index_versions", index_versions, _ORIG_INDEX_VERSIONS)(chunk)
 
 
 def search_document(version):
@@ -200,7 +204,7 @@ def update_index_settings():
                 ],
                 "pagination": {"maxTotalHits": 5000},
             },
-            headers=_headers(),
+            headers=_compat("_headers", _headers, _ORIG_HEADERS)(),
             timeout=8,
         )
         response.raise_for_status()
@@ -216,7 +220,7 @@ def ensure_index():
         response = _compat("requests", requests, _ORIG_REQUESTS).post(
             url,
             json={"uid": settings.MEILI_INDEX, "primaryKey": "id"},
-            headers=_headers(),
+            headers=_compat("_headers", _headers, _ORIG_HEADERS)(),
             timeout=8,
         )
         if response.status_code == 409:
@@ -237,7 +241,7 @@ def _wait_for_task(task_uid, timeout=60):
     url = f"{settings.MEILI_URL}/tasks/{task_uid}"
     req_mod = _compat("requests", requests, _ORIG_REQUESTS)
     while time.monotonic() < deadline:
-        response = req_mod.get(url, headers=_headers(), timeout=5)
+        response = req_mod.get(url, headers=_compat("_headers", _headers, _ORIG_HEADERS)(), timeout=5)
         response.raise_for_status()
         task = response.json()
         if task.get("status") == "succeeded":
@@ -276,7 +280,7 @@ def search_materials(user, query, limit=5000, *, meili_filters=None, meili_sort=
             response = _compat("requests", requests, _ORIG_REQUESTS).post(
                 url,
                 json=payload,
-                headers=_headers(),
+                headers=_compat("_headers", _headers, _ORIG_HEADERS)(),
                 timeout=3,
             )
             response.raise_for_status()
@@ -321,6 +325,11 @@ def search_materials(user, query, limit=5000, *, meili_filters=None, meili_sort=
 
 
 _ORIG_REQUESTS = requests
+_ORIG_HEADERS = _headers
 _ORIG_ENSURE_INDEX = ensure_index
 _ORIG_WAIT_FOR_TASK = _wait_for_task
 _ORIG_SEARCH_DOCUMENT = search_document
+_ORIG_INDEX_VERSION = index_version
+_ORIG_INDEX_VERSIONS = index_versions
+_ORIG_ENQUEUE_INDEX_VERSIONS = enqueue_index_versions
+_ORIG_SEARCH_MATERIALS = search_materials

@@ -21,7 +21,7 @@ import library.views as views_pkg
 
 from ..forms import LoginForm, PersonalProfileForm
 from ..models import AuditLog, UserAccountState
-from ._helpers import _audit, audit, staff_view
+from ._helpers import _audit, _call_audit, _call_public_audit, _compat, audit, staff_view
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +63,9 @@ def _get_client_ip(request):
     if real_ip:
         return str(real_ip)
     return str(remote_ip)
+
+
+_ORIG_GET_CLIENT_IP = _get_client_ip
 
 
 def _is_login_throttled(username, client_ip):
@@ -118,7 +121,7 @@ def login_view(request):
         return redirect("home")
     form = LoginForm(request.POST or None)
     if request.method == "POST" and form.is_valid():
-        client_ip = _get_client_ip(request)
+        client_ip = _compat("_get_client_ip", _get_client_ip, _ORIG_GET_CLIENT_IP, "library.views")(request)
         username = form.cleaned_data["username"].strip()
         if _is_login_throttled(username, client_ip):
             form.add_error(None, "登录尝试过于频繁，请 5 分钟后再试。")
@@ -167,7 +170,7 @@ def first_password_change(request):
             UserAccountState.objects.update_or_create(user=user, defaults={"must_change_password": False})
         update_session_auth_hash(request, user)
         request.session.pop("must_change_password", None)
-        _audit(request, "account.initial_password.changed")
+        _call_audit(_audit, request, "account.initial_password.changed")
         messages.success(request, "密码已更新。")
         return redirect("home")
     return render(request, "library/password_change.html", {"form": form, "must_change_password": True})
@@ -176,7 +179,7 @@ def first_password_change(request):
 @login_required
 @require_POST
 def logout_view(request):
-    _audit(request, "logout")
+    _call_audit(_audit, request, "logout")
     logout(request)
     return redirect("login")
 
@@ -195,7 +198,7 @@ def personal_settings(request):
     if request.method == "POST":
         if request.POST.get("section") == "profile" and profile_form.is_valid():
             profile_form.save()
-            audit(request.user, "account.profile.update", request.user)
+            _call_public_audit(audit, request.user, "account.profile.update", request.user)
             messages.success(request, "个人信息已保存。")
             return redirect("personal_settings")
         if request.POST.get("section") == "password" and password_form.is_valid():
@@ -204,7 +207,7 @@ def personal_settings(request):
                 UserAccountState.objects.update_or_create(user=user, defaults={"must_change_password": False})
             update_session_auth_hash(request, user)
             request.session.pop("must_change_password", None)
-            audit(user, "account.password.changed", user)
+            _call_public_audit(audit, user, "account.password.changed", user)
             messages.success(request, "密码已修改，当前登录保持有效。")
             return redirect("personal_settings")
     return render(
@@ -230,6 +233,6 @@ def reset_member_password(request, user_id):
             member.set_password(password)
             member.save(update_fields=["password"])
             UserAccountState.objects.update_or_create(user=member, defaults={"must_change_password": True})
-            audit(request.user, "account.password.reset", member)
+            _call_public_audit(audit, request.user, "account.password.reset", member)
         credentials = {"username": member.username, "password": password}
     return render(request, "library/reset_password.html", {"member": member, "credentials": credentials})
