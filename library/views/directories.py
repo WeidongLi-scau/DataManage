@@ -17,7 +17,6 @@ from django.utils import timezone
 from ..models import ArchiveGroup, Folder, Material
 from ..permissions import accessible_groups, accessible_materials, can_manage_material, manageable_groups
 from ..services.folders import (
-    ancestors,
     can_create,
     can_manage_folder,
     clean_name,
@@ -36,17 +35,40 @@ from ._helpers import (
     _call_search_materials,
     _call_selected_materials,
     _compat,
+    _version_token,
     audit,
     selected_materials,
 )
 
 
+class _FolderConcurrencyConflict(Exception):
+    def __init__(self, latest):
+        super().__init__("folder_concurrency_conflict")
+        self.latest = latest
+
+
 @login_required
 def browse(request, group_id, folder_id=None):
     group = get_object_or_404(accessible_groups(request.user), pk=group_id)
-    folder = get_object_or_404(visible_folders(request.user), pk=folder_id, group=group) if folder_id else None
-    all_folders = choices(request.user, group)
-    breadcrumbs = ancestors(folder)
+    all_folders = choices(request.user, group, group_verified=True)
+    by_id = {item.pk: item for item in all_folders}
+    folder = None
+    if folder_id is not None:
+        folder = by_id.get(folder_id)
+        if folder is None:
+            raise Http404
+
+    # Compute breadcrumbs in-memory from already-loaded all_folders (zero N+1 queries)
+    breadcrumbs = []
+    if folder:
+        seen_anc = set()
+        curr = folder
+        while curr and curr.pk not in seen_anc:
+            seen_anc.add(curr.pk)
+            breadcrumbs.append(curr)
+            curr = by_id.get(curr.parent_id)
+        breadcrumbs.reverse()
+
     active_ids = {item.pk for item in breadcrumbs}
     nodes = {
         item.pk: {
@@ -57,53 +79,131 @@ def browse(request, group_id, folder_id=None):
         }
         for item in all_folders
     }
+    children_id_map = {}
     tree_nodes = []
     for item in all_folders:
+        children_id_map.setdefault(item.parent_id, []).append(item.pk)
         if item.parent_id in nodes:
             nodes[item.parent_id]["children"].append(nodes[item.pk])
         else:
             tree_nodes.append(nodes[item.pk])
+
     query = request.GET.get("q", "").strip()[:200]
     scope = request.GET.get("scope", "subtree")
     if scope not in {"current", "subtree", "all"}:
         scope = "subtree"
-    folder_ids = descendants(folder) if folder else {item.pk for item in all_folders}
-    materials = accessible_materials(request.user).select_related("folder__group", "category")
+
+    # Compute descendants in-memory (zero extra DB queries)
+    if folder:
+        folder_ids = set()
+        pending = [folder.pk]
+        while pending:
+            pk = pending.pop()
+            if pk in folder_ids:
+                continue
+            folder_ids.add(pk)
+            pending.extend(children_id_map.get(pk, []))
+    else:
+        folder_ids = set(by_id.keys())
+
+    is_admin = request.user.is_staff or request.user.is_superuser
+    allowed_group_ids = None
+    if not is_admin:
+        allowed_group_ids = list(accessible_groups(request.user).values_list("pk", flat=True))
+
+    materials = accessible_materials(request.user, allowed_group_ids=allowed_group_ids).select_related(
+        "folder__group", "category"
+    )
     if query:
         results = _call_search_materials(request.user, query)
         ids = [item.pk for item in results] if isinstance(results, list) else results.values("pk")
         materials = materials.filter(pk__in=ids)
-        found_folders = visible_folders(request.user).filter(Q(name__icontains=query) | Q(description__icontains=query))
+        query_cf = query.casefold()
         if scope == "current":
             materials = (
                 materials.filter(folder=folder)
                 if folder
                 else materials.filter(folder__group=group, folder__parent__isnull=True)
             )
-            found_folders = found_folders.filter(group=group, parent=folder)
+            parent_target = folder.pk if folder else None
+            matching_pks = [
+                item.pk
+                for item in all_folders
+                if item.parent_id == parent_target
+                and (query_cf in item.name.casefold() or query_cf in (item.description or "").casefold())
+            ]
+            found_folders = (
+                Folder.objects.filter(pk__in=matching_pks).select_related("group").order_by("name", "pk")
+                if matching_pks
+                else Folder.objects.none()
+            )
         elif scope == "subtree":
             materials = materials.filter(folder_id__in=folder_ids)
-            found_folders = found_folders.filter(pk__in=folder_ids)
+            matching_pks = [
+                item.pk
+                for item in all_folders
+                if item.pk in folder_ids
+                and (query_cf in item.name.casefold() or query_cf in (item.description or "").casefold())
+            ]
+            found_folders = (
+                Folder.objects.filter(pk__in=matching_pks).select_related("group").order_by("name", "pk")
+                if matching_pks
+                else Folder.objects.none()
+            )
+        else:
+            found_folders = (
+                visible_folders(request.user, allowed_group_ids=allowed_group_ids)
+                .filter(Q(name__icontains=query) | Q(description__icontains=query))
+                .order_by("name", "pk")
+            )
     else:
         materials = materials.filter(folder=folder) if folder else materials.none()
-        found_folders = visible_folders(request.user).filter(group=group, parent=folder)
+        parent_target = folder.pk if folder else None
+        matching_pks = [item.pk for item in all_folders if item.parent_id == parent_target]
+        found_folders = (
+            Folder.objects.filter(pk__in=matching_pks).select_related("group").order_by("name", "pk")
+            if matching_pks
+            else Folder.objects.none()
+        )
+
     page = Paginator(materials.order_by("-updated_at", "pk"), 30).get_page(request.GET.get("page"))
-    allowed_group_ids = set(accessible_groups(request.user).values_list("pk", flat=True))
+
+    if allowed_group_ids is None:
+        if query and scope == "all":
+            allowed_group_id_set = set(accessible_groups(request.user).values_list("pk", flat=True))
+        else:
+            allowed_group_id_set = {group.pk}
+    else:
+        allowed_group_id_set = set(allowed_group_ids)
+
     folder_path_map = {item.pk: f"{item.group.name} / {item.display_path}" for item in all_folders}
     for item in page:
         item.can_open_folder = bool(
-            item.folder and item.folder.group_id in allowed_group_ids and item.folder.deleted_at is None
+            item.folder and item.folder.group_id in allowed_group_id_set and item.folder.deleted_at is None
         )
         if item.can_open_folder:
             item.visible_path = folder_path_map.get(item.folder_id) or folder_path(item.folder)
         else:
             item.visible_path = "原归档项目不可访问，可按现有资料授权查看"
         item.can_manage = can_manage_material(request.user, item)
+
+    if is_admin:
+        user_can_create = True
+        user_can_manage_folder = bool(folder)
+    else:
+        is_group_manager = group.managers.filter(pk=request.user.pk).exists()
+        user_can_create = is_group_manager or group.members.filter(pk=request.user.pk).exists()
+        user_can_manage_folder = bool(folder and (folder.created_by_id == request.user.pk or is_group_manager))
+
     cross = (
-        accessible_materials(request.user).filter(groups=group).exclude(folder__group=group)
+        accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
+        .filter(groups=group)
+        .exclude(folder__group=group)
         if not folder and not query
         else Material.objects.none()
     )
+    folder_move_targets = [item for item in all_folders if item.pk not in folder_ids] if folder else []
+    folder_updated_token = str(int(folder.updated_at.timestamp() * 1_000_000)) if folder and folder.updated_at else ""
     return render(
         request,
         "library/directory.html",
@@ -112,14 +212,17 @@ def browse(request, group_id, folder_id=None):
             "folder": folder,
             "breadcrumbs": breadcrumbs,
             "tree_nodes": tree_nodes,
-            "folders": found_folders.order_by("name"),
+            "folders": found_folders,
             "page_obj": page,
             "query": query,
             "scope": scope,
             "filter_query": urlencode({"q": query, "scope": scope}),
-            "can_create": can_create(request.user, group),
-            "can_manage_folder": folder and can_manage_folder(request.user, folder),
+            "can_create": user_can_create,
+            "can_manage_folder": user_can_manage_folder,
             "cross_materials": cross,
+            "folder_targets": all_folders,
+            "folder_move_targets": folder_move_targets,
+            "folder_updated_token": folder_updated_token,
         },
     )
 
@@ -156,6 +259,9 @@ def folder_action(request, group_id, folder_id=None, action="create"):
     )
     targets = [item for item in targets if item.pk not in affected_ids]
     error = None
+    concurrency_conflict = False
+    latest_folder = None
+    expected_updated_at = _version_token(folder.updated_at) if folder else ""
     if request.method == "POST":
         target_raw = request.POST.get("parent", "") if action == "move" else ""
         target_preview = None
@@ -197,6 +303,14 @@ def folder_action(request, group_id, folder_id=None, action="create"):
                     or not can_manage_folder(request.user, folder)
                 ):
                     raise Http404
+                if action in {"rename", "move"}:
+                    submitted_token = request.POST.get("expected_updated_at", "").strip()
+                    if (
+                        submitted_token
+                        and request.POST.get("force_overwrite") != "1"
+                        and submitted_token != _version_token(folder.updated_at)
+                    ):
+                        raise _FolderConcurrencyConflict(folder)
                 locked_records = list(
                     Material.objects.select_for_update()
                     .filter(folder_id__in=affected_ids, deleted_at__isnull=True)
@@ -283,6 +397,11 @@ def folder_action(request, group_id, folder_id=None, action="create"):
                     messages.success(request, "目录及其资料已移入回收站。")
                     return redirect("folder_root", group_id=group.pk)
             return redirect("folder_browse", group_id=folder.group_id, folder_id=folder.pk)
+        except _FolderConcurrencyConflict as exc:
+            concurrency_conflict = True
+            latest_folder = exc.latest
+            expected_updated_at = _version_token(exc.latest.updated_at)
+            error = "该目录刚刚被其他页面或成员修改，请确认最新状态后再决定是否覆盖保存。"
         except (ValidationError, IntegrityError) as exc:
             error = "；".join(exc.messages) if isinstance(exc, ValidationError) else "同级已有同名文件夹，请更换名称。"
     return render(
@@ -296,7 +415,11 @@ def folder_action(request, group_id, folder_id=None, action="create"):
             "error": error,
             "affected_count": records.count(),
             "folder_count": len(affected_ids),
+            "expected_updated_at": expected_updated_at,
+            "concurrency_conflict": concurrency_conflict,
+            "latest_folder": latest_folder,
         },
+        status=409 if concurrency_conflict else 200,
     )
 
 

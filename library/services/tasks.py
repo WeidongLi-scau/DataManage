@@ -1,23 +1,34 @@
+from datetime import timedelta
 import hashlib
 import logging
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 
+from django.conf import settings
 from django.core.files import File
 from django.db import transaction
+from django.utils import timezone
 from docx import Document as DocxDocument
 from PIL import Image
 from pypdf import PdfReader
 
-from ..models import MaterialVersion
+from ..models import MaterialVersion, UploadBatchItem
 from .search import index_version, index_versions
 
 logger = logging.getLogger(__name__)
+_LOG_CTRL_RE = re.compile(r"[\r\n\t\x00-\x1f\x7f]")
+
+
+def _sanitize_log(value, max_len=64):
+    cleaned = _LOG_CTRL_RE.sub(" ", str(value or "")).strip()
+    return cleaned[:max_len]
 
 
 def _compat(name, local_obj, orig_obj, extra_modules=()):
@@ -43,19 +54,68 @@ def _is_docx(path):
         return False
 
 
+def recover_stale_processing_versions(*, stale_minutes=None, now=None):
+    """Self-heal zombie PROCESSING tasks that timed out or whose worker died."""
+    minutes = stale_minutes if stale_minutes is not None else getattr(settings, "STALE_PROCESSING_MINUTES", 15)
+    cutoff = (now or timezone.now()) - timedelta(minutes=max(1, int(minutes)))
+    message = "后台处理超时，任务已自动释放，可点击重试。"
+    recovered = 0
+    with transaction.atomic():
+        stale_versions = list(
+            MaterialVersion.objects.select_for_update()
+            .select_related("material")
+            .filter(status=MaterialVersion.Status.PROCESSING, updated_at__lte=cutoff)
+            .order_by("pk")
+        )
+        for version in stale_versions:
+            version.status = MaterialVersion.Status.FAILED
+            version.error_message = message
+            version.save(update_fields=["status", "error_message", "updated_at"])
+            if version.material.current_version_id == version.pk:
+                UploadBatchItem.objects.filter(material=version.material).update(
+                    status=MaterialVersion.Status.FAILED,
+                    error_message=message,
+                )
+            recovered += 1
+    if recovered:
+        logger.warning("Recovered stale processing tasks count=%s cutoff_minutes=%s", recovered, minutes)
+    return recovered
+
+
 def index_versions_task(version_ids):
     _compat("index_versions", index_versions, _ORIG_INDEX_VERSIONS, ("library.search", "library.services.search"))(
         version_ids
     )
 
 
-def process_version(version_id):
+def process_version(version_id, *, force=False):
+    started = time.monotonic()
     with transaction.atomic():
         version = MaterialVersion.objects.select_for_update().select_related("material").get(pk=version_id)
-        version.status = MaterialVersion.Status.PROCESSING
-        version.error_message = ""
-        version.content_type = "application/octet-stream"
-        version.save(update_fields=["status", "error_message", "content_type"])
+        if (
+            not force
+            and version.status == MaterialVersion.Status.READY
+            and version.sha256
+            and (version.extension != ".docx" or bool(version.preview_file))
+        ):
+            logger.info(
+                "task.process_version.idempotent_skip version_id=%s material_id=%s ext=%s",
+                version.pk,
+                version.material_id,
+                _sanitize_log(version.extension),
+            )
+            already_ready = True
+        else:
+            already_ready = False
+            version.status = MaterialVersion.Status.PROCESSING
+            version.error_message = ""
+            version.content_type = "application/octet-stream"
+            version.save(update_fields=["status", "error_message", "content_type", "updated_at"])
+    if already_ready:
+        _compat("index_version", index_version, _ORIG_INDEX_VERSION, ("library.search", "library.services.search"))(
+            version
+        )
+        return version.status
     try:
         path = _compat("Path", Path, _ORIG_PATH)(version.original_file.path)
         digest = hashlib.sha256()
@@ -72,7 +132,9 @@ def process_version(version_id):
                 version.extracted_text = "\n".join(page.extract_text() or "" for page in reader.pages)[:1_000_000]
             except Exception as exc:
                 logger.warning(
-                    "Could not extract searchable text from PDF version %s: %s", version_id, type(exc).__name__
+                    "task.process_version.pdf_extract_failed version_id=%s err=%s",
+                    version_id,
+                    _sanitize_log(type(exc).__name__),
                 )
                 version.extracted_text = ""
                 version.error_message = "PDF 原件已保存，可在线预览；正文解析失败，未加入全文检索。"
@@ -84,8 +146,12 @@ def process_version(version_id):
             version.content_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             try:
                 _compat("_create_docx_preview", _create_docx_preview, _ORIG_CREATE_DOCX_PREVIEW)(version, path)
-            except Exception:
-                logger.warning("Could not create DOCX preview for version %s", version_id, exc_info=True)
+            except Exception as exc:
+                logger.warning(
+                    "task.process_version.docx_preview_failed version_id=%s err=%s",
+                    version_id,
+                    _sanitize_log(type(exc).__name__),
+                )
                 version.error_message = "DOCX 原件已保存；在线转换预览暂不可用，可下载原件查看。"
         elif version.extension == ".png" and signature == b"\x89PNG\r\n\x1a\n":
             with Image.open(path) as image:
@@ -96,16 +162,41 @@ def process_version(version_id):
                 raise ValueError("File signature does not match its extension")
         version.status = MaterialVersion.Status.READY
     except Exception as exc:
-        logger.exception("Could not process material version %s", version_id)
+        logger.warning(
+            "task.process_version.failed version_id=%s material_id=%s ext=%s err=%s",
+            version_id,
+            version.material_id,
+            _sanitize_log(version.extension),
+            _sanitize_log(type(exc).__name__),
+        )
         version.status = MaterialVersion.Status.FAILED
         version.error_message = f"文件解析失败：{type(exc).__name__}"[:500]
-    version.save(update_fields=["sha256", "extracted_text", "content_type", "status", "error_message", "preview_file"])
+    version.save(
+        update_fields=[
+            "sha256",
+            "extracted_text",
+            "content_type",
+            "status",
+            "error_message",
+            "preview_file",
+            "updated_at",
+        ]
+    )
     if version.material.current_version_id == version.pk and hasattr(version.material, "batch_item"):
         batch_item = version.material.batch_item
         batch_item.status = version.status
         batch_item.error_message = version.error_message
         batch_item.save(update_fields=["status", "error_message"])
     _compat("index_version", index_version, _ORIG_INDEX_VERSION, ("library.search", "library.services.search"))(version)
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    logger.info(
+        "task.process_version.done version_id=%s material_id=%s ext=%s status=%s elapsed_ms=%s",
+        version.pk,
+        version.material_id,
+        _sanitize_log(version.extension),
+        _sanitize_log(version.status),
+        elapsed_ms,
+    )
     return version.status
 
 

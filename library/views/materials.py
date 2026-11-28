@@ -13,10 +13,11 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
 from ..forms import MaterialMetadataForm
-from ..models import ArchiveGroup, Folder, Journal, Material, MaterialVersion, UploadBatchItem
+from ..models import ArchiveGroup, Folder, Journal, Material, MaterialVersion, StoredFile, UploadBatchItem
 from ..permissions import accessible_collections, accessible_materials, can_manage_material
 from ..services import uploads as uploads_service
-from ..services.uploads import rollback_blob_cleanup
+from ..services.uploads import cleanup_unreferenced_blob, rollback_blob_cleanup
+from ..services.validation import parse_ascii_int as _parse_ascii_int
 from ..templatetags.library_extras import can_preview_version
 from ._helpers import (
     _audit,
@@ -26,8 +27,15 @@ from ._helpers import (
     _call_group_queryset,
     _compat,
     _group_queryset,
+    _version_token,
 )
 from .uploads import _ORIG_SAVE_PUBLICATION, _save_publication
+
+
+class _ConcurrencyConflict(Exception):
+    def __init__(self, latest):
+        super().__init__("concurrency_conflict")
+        self.latest = latest
 
 
 def _can_retry_version(user, material, version, *, now=None):
@@ -164,6 +172,9 @@ def edit_material(request, material_id):
             "url": getattr(getattr(material, "publication", None), "url", ""),
         },
     )
+    expected_updated_at = _version_token(material.updated_at)
+    concurrency_conflict = False
+    latest_material = None
     if request.method == "POST" and form.is_valid():
         try:
             with transaction.atomic():
@@ -190,6 +201,13 @@ def edit_material(request, material_id):
                     or not can_manage_material(request.user, locked)
                 ):
                     raise Http404
+                submitted_token = request.POST.get("expected_updated_at", "").strip()
+                if (
+                    submitted_token
+                    and request.POST.get("force_overwrite") != "1"
+                    and submitted_token != _version_token(locked.updated_at)
+                ):
+                    raise _ConcurrencyConflict(locked)
                 preserved_groups = list(locked.groups.exclude(pk__in=allowed_groups))
                 preserved_collections = list(locked.collections.exclude(pk__in=allowed_collections))
                 selected_groups = list(form.cleaned_data["groups"]) + preserved_groups
@@ -243,6 +261,10 @@ def edit_material(request, material_id):
                     transaction.on_commit(lambda vid=locked.current_version_id: _call_enqueue_index_versions([vid]))
             messages.success(request, "资料信息已更新。")
             return redirect("material_detail", material_id=material.pk)
+        except _ConcurrencyConflict as exc:
+            concurrency_conflict = True
+            latest_material = exc.latest
+            expected_updated_at = _version_token(exc.latest.updated_at)
         except ValidationError:
             pass
     journals_qs = (
@@ -253,7 +275,16 @@ def edit_material(request, material_id):
     return render(
         request,
         "library/edit.html",
-        {"form": form, "material": material, "include_groups": include_groups, "journals": journals_qs},
+        {
+            "form": form,
+            "material": material,
+            "include_groups": include_groups,
+            "journals": journals_qs,
+            "expected_updated_at": expected_updated_at,
+            "concurrency_conflict": concurrency_conflict,
+            "latest_material": latest_material,
+        },
+        status=409 if concurrency_conflict else 200,
     )
 
 
@@ -334,8 +365,26 @@ def delete_material(request, material_id):
         _call_audit(_audit, request, "material.delete", locked)
         if locked.current_version_id:
             transaction.on_commit(lambda vid=locked.current_version_id: _call_enqueue_index_versions([vid]))
+    request.session["undo_deleted_material"] = {"id": locked.pk, "title": locked.title[:120]}
     messages.success(request, "资料已移入回收站，管理员可随时恢复。")
     return redirect("home")
+
+
+def _cleanup_stored_files_and_previews(stored_file_ids, preview_names):
+    for preview_name in dict.fromkeys(name for name in preview_names if name):
+        try:
+            from django.core.files.storage import default_storage
+
+            if not MaterialVersion.objects.filter(preview_file=preview_name).exists():
+                default_storage.delete(preview_name)
+        except Exception:
+            pass
+    for sf_id in dict.fromkeys(sid for sid in stored_file_ids if sid):
+        sf = StoredFile.objects.filter(pk=sf_id).first()
+        if sf and not MaterialVersion.objects.filter(stored_file_id=sf.pk).exists():
+            blob_name = sf.file.name
+            sf.delete()
+            cleanup_unreferenced_blob(blob_name)
 
 
 @login_required
@@ -343,12 +392,195 @@ def delete_material(request, material_id):
 def recycle_bin(request):
     if not (request.user.is_staff or request.user.is_superuser):
         raise Http404
-    materials = accessible_materials(request.user, include_deleted=True).filter(deleted_at__isnull=False)
-    folders = Folder.objects.filter(deleted_at__isnull=False).select_related("group", "parent")
-    folders = [
-        folder for folder in folders if not folder.parent or folder.parent.deletion_batch != folder.deletion_batch
+    active_type = request.GET.get("type", "all").strip().lower()
+    if active_type not in {"all", "materials", "folders"}:
+        active_type = "all"
+    query = request.GET.get("q", "").strip()[:120]
+
+    materials_qs = (
+        accessible_materials(request.user, include_deleted=True)
+        .filter(deleted_at__isnull=False)
+        .select_related("deleted_by", "folder")
+        .order_by("-deleted_at", "-pk")
+    )
+    all_folders = list(
+        Folder.objects.filter(deleted_at__isnull=False).select_related("group", "parent").order_by("-deleted_at", "-pk")
+    )
+    root_folders = [
+        folder for folder in all_folders if not folder.parent or folder.parent.deletion_batch != folder.deletion_batch
     ]
-    return render(request, "library/recycle_bin.html", {"materials": materials, "folders": folders})
+
+    all_material_count = materials_qs.count()
+    all_folder_count = len(root_folders)
+
+    if query:
+        materials_qs = materials_qs.filter(
+            Q(title__icontains=query) | Q(current_version__original_name__icontains=query)
+        )
+        query_cf = query.casefold()
+        root_folders = [
+            folder
+            for folder in root_folders
+            if query_cf in folder.name.casefold() or query_cf in folder.group.name.casefold()
+        ]
+
+    materials = materials_qs if active_type in {"all", "materials"} else Material.objects.none()
+    folders = root_folders if active_type in {"all", "folders"} else []
+    return render(
+        request,
+        "library/recycle_bin.html",
+        {
+            "materials": materials,
+            "folders": folders,
+            "active_type": active_type,
+            "query": query,
+            "all_material_count": all_material_count,
+            "all_folder_count": all_folder_count,
+        },
+    )
+
+
+@login_required
+@require_POST
+def recycle_bin_batch(request):
+    if not (request.user.is_staff or request.user.is_superuser):
+        raise Http404
+    operation = request.POST.get("operation", "").strip()
+    if operation == "restore_materials":
+        raw_ids = request.POST.getlist("materials")
+        parsed_ids = [_parse_ascii_int(value) for value in raw_ids]
+        if not raw_ids or len(raw_ids) > 200 or any(value is None for value in parsed_ids):
+            messages.error(request, "请选择 1–200 份待恢复资料。")
+            return redirect("recycle_bin")
+        restored = 0
+        skipped_folder = 0
+        version_ids = []
+        with transaction.atomic():
+            locked_items = list(
+                Material.objects.select_for_update()
+                .select_related("folder")
+                .filter(pk__in=sorted(set(parsed_ids)), deleted_at__isnull=False)
+                .order_by("pk")
+            )
+            for item in locked_items:
+                if item.folder and item.folder.deleted_at is not None:
+                    skipped_folder += 1
+                    continue
+                item.deleted_at = None
+                item.deleted_by = None
+                item.folder_deletion_batch = None
+                item.save(update_fields=["deleted_at", "deleted_by", "folder_deletion_batch", "updated_at"])
+                _call_audit(_audit, request, "material.restore", item, batch=True)
+                if item.current_version_id:
+                    version_ids.append(item.current_version_id)
+                restored += 1
+            if version_ids:
+                transaction.on_commit(lambda ids=version_ids: _call_enqueue_index_versions(ids))
+        if restored and skipped_folder:
+            messages.warning(request, f"已恢复 {restored} 份资料；另有 {skipped_folder} 份因所属目录仍在回收站未恢复。")
+        elif restored:
+            messages.success(request, f"已批量恢复 {restored} 份资料。")
+        else:
+            messages.error(request, "所选资料所属文件夹仍在回收站，请先恢复对应文件夹。")
+        return redirect("recycle_bin")
+
+    if operation == "purge_materials":
+        if request.POST.get("confirmed") != "yes":
+            messages.error(request, "请先二次确认彻底清理操作。")
+            return redirect("recycle_bin")
+        raw_ids = request.POST.getlist("materials")
+        parsed_ids = [_parse_ascii_int(value) for value in raw_ids]
+        if not raw_ids or len(raw_ids) > 200 or any(value is None for value in parsed_ids):
+            messages.error(request, "请选择 1–200 份待清理资料。")
+            return redirect("recycle_bin")
+        stored_file_ids = []
+        preview_names = []
+        purged = 0
+        with transaction.atomic():
+            locked_items = list(
+                Material.objects.select_for_update()
+                .filter(pk__in=sorted(set(parsed_ids)), deleted_at__isnull=False)
+                .order_by("pk")
+            )
+            for item in locked_items:
+                versions = list(item.versions.all())
+                stored_file_ids.extend(v.stored_file_id for v in versions if v.stored_file_id)
+                preview_names.extend(v.preview_file.name for v in versions if v.preview_file)
+                item_pk, item_title = item.pk, item.title
+                item.current_version = None
+                item.save(update_fields=["current_version"])
+                item.delete()
+                _call_audit(_audit, request, "material.purge", None, material_id=item_pk, title=item_title[:120])
+                purged += 1
+            transaction.on_commit(
+                lambda sf_ids=list(stored_file_ids), previews=list(preview_names): _cleanup_stored_files_and_previews(
+                    sf_ids, previews
+                )
+            )
+        messages.success(request, f"已彻底清理 {purged} 份回收站资料。")
+        return redirect("recycle_bin")
+
+    if operation == "purge_folder":
+        if request.POST.get("confirmed") != "yes":
+            messages.error(request, "请先二次确认彻底清理文件夹操作。")
+            return redirect("recycle_bin")
+        folder_pk = _parse_ascii_int(request.POST.get("folder_id", ""))
+        if folder_pk is None:
+            raise Http404
+        stored_file_ids = []
+        preview_names = []
+        with transaction.atomic():
+            root = get_object_or_404(Folder.objects.select_for_update(), pk=folder_pk, deleted_at__isnull=False)
+            if root.parent and root.parent.deletion_batch == root.deletion_batch:
+                messages.error(request, "请从该批次最上层文件夹执行清理。")
+                return redirect("recycle_bin")
+            batch_folders = (
+                list(
+                    Folder.objects.select_for_update()
+                    .filter(deletion_batch=root.deletion_batch, deleted_at__isnull=False)
+                    .order_by("pk")
+                )
+                if root.deletion_batch
+                else [root]
+            )
+            folder_ids = [f.pk for f in batch_folders]
+            if Material.objects.filter(folder_id__in=folder_ids, deleted_at__isnull=True).exists():
+                messages.error(request, "该目录下仍有未删除资料，无法彻底清理。")
+                return redirect("recycle_bin")
+            deleted_mats = list(
+                Material.objects.select_for_update()
+                .filter(folder_id__in=folder_ids, deleted_at__isnull=False)
+                .order_by("pk")
+            )
+            for mat in deleted_mats:
+                versions = list(mat.versions.all())
+                stored_file_ids.extend(v.stored_file_id for v in versions if v.stored_file_id)
+                preview_names.extend(v.preview_file.name for v in versions if v.preview_file)
+                mat.current_version = None
+                mat.save(update_fields=["current_version"])
+                mat.delete()
+            # Delete folders bottom-up by breaking parent links first (PROTECT safe)
+            Folder.objects.filter(pk__in=folder_ids).update(parent=None)
+            Folder.objects.filter(pk__in=folder_ids).delete()
+            _call_audit(
+                _audit,
+                request,
+                "folder.purge",
+                None,
+                folder_id=folder_pk,
+                folder_count=len(folder_ids),
+                material_count=len(deleted_mats),
+            )
+            transaction.on_commit(
+                lambda sf_ids=list(stored_file_ids), previews=list(preview_names): _cleanup_stored_files_and_previews(
+                    sf_ids, previews
+                )
+            )
+        messages.success(request, f"已彻底清理目录及关联资料（{len(folder_ids)} 个目录，{len(deleted_mats)} 份资料）。")
+        return redirect("recycle_bin")
+
+    messages.error(request, "无效的回收站批量操作。")
+    return redirect("recycle_bin")
 
 
 @login_required

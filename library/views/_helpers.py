@@ -49,6 +49,24 @@ def _compat(name, local_obj, orig_obj, *mod_names):
     return orig_obj
 
 
+def _rq_queue_depth():
+    max_depth = getattr(settings, "RQ_MAX_QUEUE_DEPTH", 500)
+    if max_depth <= 0:
+        return None
+    try:
+        from django_rq import get_queue
+
+        queue = get_queue("default")
+        depth = queue.count
+        return depth if isinstance(depth, int) else None
+    except Exception:
+        return None
+
+
+def _version_token(dt):
+    return str(int(dt.timestamp() * 1_000_000)) if dt else ""
+
+
 def _enqueue_processing(version_id):
     if settings.DEV_SYNC_FILE_PROCESSING:
         from ..services import tasks as tasks_service
@@ -66,21 +84,53 @@ def _enqueue_processing(version_id):
             version = MaterialVersion.objects.get(pk=version_id)
             version.status = MaterialVersion.Status.FAILED
             version.error_message = "本地文件处理失败；原件已保存，可重试。"
-            version.save(update_fields=["status", "error_message"])
+            version.save(update_fields=["status", "error_message", "updated_at"])
             UploadBatchItem.objects.filter(material=version.material).update(
                 status=version.status, error_message=version.error_message
             )
         return
     from django_rq import enqueue
 
+    max_depth = getattr(settings, "RQ_MAX_QUEUE_DEPTH", 500)
+    depth = _compat(
+        "_rq_queue_depth", _rq_queue_depth, _ORIG_RQ_QUEUE_DEPTH, "library.views", "library.views._helpers"
+    )()
+    if max_depth > 0 and depth is not None and depth >= max_depth:
+        logger.warning(
+            "rq.backpressure.rejected version_id=%s queue_depth=%s max_depth=%s",
+            version_id,
+            depth,
+            max_depth,
+        )
+        version = MaterialVersion.objects.get(pk=version_id)
+        version.status = MaterialVersion.Status.FAILED
+        version.error_message = "后台处理队列繁忙；原文件已保存，请稍后点击重试。"
+        version.save(update_fields=["status", "error_message", "updated_at"])
+        if hasattr(version.material, "batch_item"):
+            UploadBatchItem.objects.filter(material=version.material).update(
+                status=version.status, error_message=version.error_message
+            )
+        from ..services import search as search_service
+
+        index_fn = _compat(
+            "index_version",
+            search_service.index_version,
+            search_service._ORIG_INDEX_VERSION,
+            "library.search",
+            "library.tasks",
+            "library.services.tasks",
+        )
+        index_fn(version)
+        return
+
     try:
-        enqueue("library.tasks.process_version", version_id, job_timeout=600)
+        enqueue("library.tasks.process_version", version_id, job_timeout=getattr(settings, "RQ_PROCESS_TIMEOUT", 600))
     except Exception:
         logger.exception("Could not enqueue material processing job %s", version_id)
         version = MaterialVersion.objects.get(pk=version_id)
         version.status = MaterialVersion.Status.FAILED
         version.error_message = "后台处理服务暂不可用；原文件已保存，可稍后重试。"
-        version.save(update_fields=["status", "error_message"])
+        version.save(update_fields=["status", "error_message", "updated_at"])
         if hasattr(version.material, "batch_item"):
             UploadBatchItem.objects.filter(material=version.material).update(
                 status=version.status, error_message=version.error_message
@@ -142,6 +192,7 @@ _ORIG_PUBLIC_AUDIT = audit
 _ORIG_GROUP_QUERYSET = _group_queryset
 _ORIG_ENQUEUE_PROCESSING = _enqueue_processing
 _ORIG_SELECTED_MATERIALS = selected_materials
+_ORIG_RQ_QUEUE_DEPTH = _rq_queue_depth
 
 
 def _call_audit(local_fn, request, action, obj=None, **details):
@@ -207,6 +258,8 @@ __all__ = [
     "_audit",
     "_enqueue_processing",
     "_group_queryset",
+    "_rq_queue_depth",
+    "_version_token",
     "audit",
     "collection_manager_view",
     "selected_materials",
