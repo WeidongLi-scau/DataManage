@@ -32,7 +32,7 @@ jobs:
       - name: Compile Python bytecode
         run: python -m compileall -q config library tests
       - name: Shell syntax check
-        run: bash -n run-local.sh scripts/backup.sh scripts/restore.sh
+        run: bash -n run-local.sh scripts/backup.sh scripts/restore.sh scripts/restore-check.sh scripts/verify_topology.sh
       - name: Django system check
         env:
           DJANGO_DEBUG: "1"
@@ -127,3 +127,156 @@ jobs:
           docker compose config -q
       - name: Build application Docker image
         run: docker build -t teaminfo:ci .
+
+  postgres-topology-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: teaminfo
+          POSTGRES_USER: teaminfo
+          POSTGRES_PASSWORD: ci-postgres-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U teaminfo -d teaminfo"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      meilisearch:
+        image: getmeili/meilisearch:v1.56.2
+        env:
+          MEILI_MASTER_KEY: ci-meili-master-key
+          MEILI_NO_ANALYTICS: "true"
+        ports:
+          - 7700:7700
+        options: >-
+          --health-cmd "curl -fsS http://127.0.0.1:7700/health"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+      - name: Install Python dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Install Nginx and LibreOffice dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nginx libreoffice-writer libreoffice-impress libreoffice-calc fonts-noto-cjk
+      - name: Check migrations and run PostgreSQL/Redis/RQ/Meilisearch topology tests
+        env:
+          DJANGO_DEBUG: "0"
+          DJANGO_SECRET_KEY: ci-topology-secret-key-must-exceed-fifty-characters-1234567890
+          DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,testserver
+          DB_ENGINE: postgres
+          DATABASE_NAME: teaminfo
+          DATABASE_USER: teaminfo
+          DATABASE_PASSWORD: ci-postgres-password
+          DATABASE_HOST: 127.0.0.1
+          DATABASE_PORT: "5432"
+          REDIS_URL: redis://127.0.0.1:6379/0
+          MEILI_ENABLED: "1"
+          MEILI_URL: http://127.0.0.1:7700
+          MEILI_MASTER_KEY: ci-meili-master-key
+          DEV_SYNC_FILE_PROCESSING: "0"
+          RUN_TOPOLOGY_TESTS: "1"
+          DATA_ROOT: /tmp/ci-topo-data
+          STATIC_ROOT: /tmp/ci-topo-static
+        run: |
+          mkdir -p "$DATA_ROOT/files" "$STATIC_ROOT"
+          python manage.py makemigrations --check --dry-run
+          python manage.py migrate --noinput
+          python manage.py test tests.integration.test_topology.PostgresAndServicesTopologyTests -v 2
+      - name: Run Live Nginx X-Accel-Redirect and Range edge tests
+        env:
+          DJANGO_DEBUG: "0"
+          DJANGO_SECRET_KEY: ci-topology-secret-key-must-exceed-fifty-characters-1234567890
+          DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
+          DB_ENGINE: postgres
+          DATABASE_NAME: teaminfo
+          DATABASE_USER: teaminfo
+          DATABASE_PASSWORD: ci-postgres-password
+          DATABASE_HOST: 127.0.0.1
+          DATABASE_PORT: "5432"
+          REDIS_URL: redis://127.0.0.1:6379/0
+          MEILI_ENABLED: "1"
+          MEILI_URL: http://127.0.0.1:7700
+          MEILI_MASTER_KEY: ci-meili-master-key
+          DEV_SYNC_FILE_PROCESSING: "0"
+          NGINX_X_ACCEL_REDIRECT_PREFIX: /internal-files
+          DATA_ROOT: /tmp/ci-topo-edge-data
+          STATIC_ROOT: /tmp/ci-topo-edge-static
+        run: |
+          mkdir -p "$DATA_ROOT/files" "$STATIC_ROOT" /tmp/ci-nginx/run /tmp/ci-nginx/logs
+          python manage.py migrate --noinput
+          python manage.py configure_search
+          python manage.py collectstatic --noinput
+          GROUP_ID=$(python manage.py shell -c "
+          from django.contrib.auth import get_user_model
+          from library.models import ArchiveGroup, UserAccountState
+          User = get_user_model()
+          u, _ = User.objects.get_or_create(username='topo_edge_user', defaults={'is_staff': True})
+          u.set_password('TopologyEdgePass123!')
+          u.is_staff = True
+          u.save()
+          UserAccountState.objects.update_or_create(user=u, defaults={'must_change_password': False})
+          g, _ = ArchiveGroup.objects.get_or_create(name='CI Edge Group', defaults={'is_active': True})
+          g.members.add(u)
+          print(g.pk)
+          " | tail -n 1 | tr -d '\r')
+          gunicorn config.wsgi:application --bind 127.0.0.1:18000 --workers 2 --timeout 60 &
+          GUNICORN_PID=$!
+          python manage.py rqworker default &
+          WORKER_PID=$!
+          python - <<'PY'
+          from pathlib import Path
+          import os
+          conf = Path("deploy/nginx.conf").read_text(encoding="utf-8")
+          conf = conf.replace("listen 80;", "listen 127.0.0.1:18080;")
+          conf = conf.replace("http://web:8000", "http://127.0.0.1:18000")
+          conf = conf.replace("/srv/static/", os.environ["STATIC_ROOT"].rstrip("/") + "/")
+          conf = conf.replace("/app/data/files/", os.environ["DATA_ROOT"].rstrip("/") + "/files/")
+          wrapper = (
+              "pid /tmp/ci-nginx/nginx.pid;\n"
+              "error_log /tmp/ci-nginx/logs/error.log;\n"
+              "events { worker_connections 128; }\n"
+              "http {\n"
+              "  include /etc/nginx/mime.types;\n"
+              "  access_log /tmp/ci-nginx/logs/access.log;\n"
+              "  client_body_temp_path /tmp/ci-nginx/body;\n"
+              "  proxy_temp_path /tmp/ci-nginx/proxy;\n"
+              "  fastcgi_temp_path /tmp/ci-nginx/fastcgi;\n"
+              "  uwsgi_temp_path /tmp/ci-nginx/uwsgi;\n"
+              "  scgi_temp_path /tmp/ci-nginx/scgi;\n"
+              + conf
+              + "\n}\n"
+          )
+          Path("/tmp/ci-nginx/nginx.conf").write_text(wrapper, encoding="utf-8")
+          PY
+          nginx -c /tmp/ci-nginx/nginx.conf -p /tmp/ci-nginx
+          trap 'nginx -c /tmp/ci-nginx/nginx.conf -p /tmp/ci-nginx -s quit || true; kill "$GUNICORN_PID" "$WORKER_PID" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/health/ >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          TOPOLOGY_BASE_URL=http://127.0.0.1:18080 \
+          TOPOLOGY_USERNAME=topo_edge_user \
+          TOPOLOGY_PASSWORD=TopologyEdgePass123! \
+          TOPOLOGY_GROUP_ID="$GROUP_ID" \
+            python -m unittest tests.integration.test_topology.LiveNginxEdgeTopologyTests -v

@@ -94,6 +94,10 @@ fi
 
 COMPOSE_FILE="${CLI_COMPOSE_FILE:-${COMPOSE_FILE:-compose.yaml}}"
 DB_SERVICE="${CLI_DB_SERVICE:-${DB_SERVICE:-db}}"
+COMPOSE_ARGS=(-f "$COMPOSE_FILE")
+if [[ -n "$ENV_FILE" ]]; then
+  COMPOSE_ARGS+=(--env-file "$ENV_FILE")
+fi
 
 if [[ -f "${ARCHIVE}.sha256" ]]; then
   EXPECTED_SHA="$(awk 'NR==1 {print $1}' "${ARCHIVE}.sha256")"
@@ -226,7 +230,7 @@ else
   if command -v pg_restore >/dev/null 2>&1; then
     TOC_OUTPUT="$(pg_restore --list "$BUNDLE_DIR/db.dump")"
   elif command -v docker >/dev/null 2>&1 && [[ -f "$COMPOSE_FILE" ]]; then
-    TOC_OUTPUT="$(docker compose -f "$COMPOSE_FILE" exec -T "$DB_SERVICE" pg_restore --list < "$BUNDLE_DIR/db.dump")"
+    TOC_OUTPUT="$(docker compose "${COMPOSE_ARGS[@]}" exec -T "$DB_SERVICE" pg_restore --list < "$BUNDLE_DIR/db.dump")"
   else
     echo "Neither local pg_restore nor docker compose ($COMPOSE_FILE) is available to verify db.dump." >&2
     exit 1

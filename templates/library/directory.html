@@ -43,7 +43,7 @@
   >
     {% if can_create and folder %}
       <div class="directory-drop-overlay" data-drop-overlay hidden>
-        <svg class="icon" style="inline-size:2rem;block-size:2rem" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0-4 4m4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0-4 4m4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
         <span>释放文件或文件夹，直接上传到“{{ folder.name }}”</span>
       </div>
     {% endif %}
@@ -207,7 +207,7 @@
         </div>
       </div>
       <div class="dialog-actions">
-        <button type="button" class="button ghost" onclick="this.closest('dialog').close()">取消</button>
+        <button type="button" class="button ghost" data-dialog-close>取消</button>
         <button type="submit" class="button primary">创建文件夹</button>
       </div>
     </form>
@@ -234,7 +234,7 @@
         </div>
       </div>
       <div class="dialog-actions">
-        <button type="button" class="button ghost" onclick="this.closest('dialog').close()">取消</button>
+        <button type="button" class="button ghost" data-dialog-close>取消</button>
         <button type="submit" class="button primary">保存修改</button>
       </div>
     </form>
@@ -264,7 +264,7 @@
         {% endif %}
       </div>
       <div class="dialog-actions">
-        <button type="button" class="button ghost" onclick="this.closest('dialog').close()">取消</button>
+        <button type="button" class="button ghost" data-dialog-close>取消</button>
         <button type="submit" class="button primary">确认移动</button>
       </div>
     </form>
@@ -306,7 +306,7 @@
         </div>
       </div>
       <div class="dialog-actions">
-        <button type="button" class="button ghost" onclick="this.closest('dialog').close()">取消</button>
+        <button type="button" class="button ghost" data-dialog-close>取消</button>
         <button type="submit" class="button primary">确认移动</button>
       </div>
     </form>

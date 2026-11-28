@@ -20,7 +20,7 @@
   </section>
   <section class="manage-panel">
     <h2 id="change-heading">修改密码</h2>
-    <p class="muted" style="margin-block-end:0.625rem">修改后当前登录保持有效，其他设备需要使用新密码重新登录。</p>
+    <p class="muted settings-note">修改后当前登录保持有效，其他设备需要使用新密码重新登录。</p>
     <form method="post" action="{% url 'personal_settings' %}" class="manage-form" aria-labelledby="change-heading">
       {% csrf_token %}
       <input type="hidden" name="section" value="password">
@@ -29,10 +29,10 @@
     </form>
   </section>
 </div>
-<section class="manage-panel" style="margin-block-start:1rem">
+<section class="manage-panel settings-appearance-panel">
   <h2 id="appearance-heading">外观主题偏好</h2>
-  <p class="muted" style="margin-block-end:0.75rem">选择浅色、深色或跟随系统偏好；设置会保存在当前浏览器并在多标签页间同步。</p>
-  <div class="theme-switch" role="group" aria-labelledby="appearance-heading" data-theme-group data-js-only style="max-inline-size:20rem">
+  <p class="muted settings-appearance-desc">选择浅色、深色或跟随系统偏好；设置会保存在当前浏览器并在多标签页间同步。</p>
+  <div class="theme-switch settings-theme-switch" role="group" aria-labelledby="appearance-heading" data-theme-group data-js-only>
     <button type="button" data-theme-set="light" aria-pressed="false">浅色</button>
     <button type="button" data-theme-set="system" aria-pressed="true">跟随系统</button>
     <button type="button" data-theme-set="dark" aria-pressed="false">深色</button>

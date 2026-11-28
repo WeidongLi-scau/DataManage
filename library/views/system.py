@@ -7,8 +7,9 @@ from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
 from django.db.models import Count, Q, Sum
-from django.http import Http404, JsonResponse
+from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
+from django.template import loader
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
@@ -32,6 +33,13 @@ def health(request):
         logger.exception("Database health check failed")
         return JsonResponse({"status": "error", "database": "unavailable"}, status=503)
     return JsonResponse({"status": "ok", "database": "ok"})
+
+
+def server_error(request):
+    """Zero-DB, zero-StaticFilesManifest 500 handler passing request CSP nonce."""
+    template = loader.get_template("500.html")
+    body = template.render({"csp_nonce": getattr(request, "csp_nonce", "")})
+    return HttpResponse(body, status=500, content_type="text/html; charset=utf-8")
 
 
 @login_required

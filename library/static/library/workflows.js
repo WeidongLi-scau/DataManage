@@ -108,8 +108,15 @@
     closeBtn.type = "button";
     closeBtn.className = "toast-close";
     closeBtn.setAttribute("aria-label", "关闭通知");
-    closeBtn.innerHTML =
-      '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+    const svgNs = "http://www.w3.org/2000/svg";
+    const closeSvg = document.createElementNS(svgNs, "svg");
+    closeSvg.setAttribute("class", "icon");
+    closeSvg.setAttribute("viewBox", "0 0 24 24");
+    closeSvg.setAttribute("aria-hidden", "true");
+    const closePath = document.createElementNS(svgNs, "path");
+    closePath.setAttribute("d", "M18 6 6 18M6 6l12 12");
+    closeSvg.append(closePath);
+    closeBtn.append(closeSvg);
 
     toast.append(body, closeBtn);
     region.append(toast);
@@ -469,6 +476,12 @@
       }
     });
 
+    document.addEventListener("click", (event) => {
+      const closeTrigger = event.target.closest("[data-dialog-close]");
+      if (!closeTrigger) return;
+      closeTrigger.closest("dialog")?.close();
+    });
+
     // 8. Accessible password visibility toggle
     document.querySelectorAll("[data-password-toggle]").forEach((button) => {
       const input = document.getElementById(button.dataset.passwordToggle);
@@ -494,7 +507,7 @@
         const previousFocus = document.activeElement;
         const field = Object.assign(document.createElement("textarea"), { value: text });
         field.setAttribute("readonly", "");
-        field.style.cssText = "position:fixed;inset-block-start:0;opacity:0";
+        field.className = "clipboard-proxy";
         document.body.append(field);
         field.select();
         try {
@@ -956,7 +969,7 @@
         const previousFocus = document.activeElement;
         const field = Object.assign(document.createElement("textarea"), { value: text });
         field.setAttribute("readonly", "");
-        field.style.cssText = "position:fixed;inset-block-start:0;opacity:0";
+        field.className = "clipboard-proxy";
         document.body.append(field);
         field.select();
         try {

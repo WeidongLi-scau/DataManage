@@ -51,13 +51,16 @@ services:
         APT_MIRROR: ${APT_MIRROR:-}
         PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
     restart: unless-stopped
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     environment:
       DB_ENGINE: postgres
       DATABASE_HOST: db
       REDIS_URL: redis://redis:6379/0
       MEILI_URL: http://meilisearch:7700
       DATA_ROOT: /app/data
+      NGINX_X_ACCEL_REDIRECT_PREFIX: ${NGINX_X_ACCEL_REDIRECT_PREFIX:-/internal-files}
       TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-127.0.0.1/32,172.16.0.0/12}
     command: >
       sh -c "python manage.py migrate --noinput &&
@@ -89,7 +92,9 @@ services:
         APT_MIRROR: ${APT_MIRROR:-}
         PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
     restart: unless-stopped
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     environment:
       DB_ENGINE: postgres
       DATABASE_HOST: db
@@ -122,6 +127,7 @@ services:
     volumes:
       - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
       - static_data:/srv/static:ro
+      - ${HOST_DATA_ROOT:-/srv/teaminfo/data}/files:/app/data/files:ro
     depends_on:
       web:
         condition: service_healthy

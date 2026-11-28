@@ -14,14 +14,14 @@
 </div>
 
 {% if failed_count %}
-  <div class="alert warning" role="status" style="margin-block-end:0.875rem">
+  <div class="alert warning batch-warning-alert" role="status">
     <span>此批次中有 <strong class="tabular">{{ failed_count }}</strong> 项失败。已创建的资料可在详情页重试解析；创建失败的文件可点击“重新上传 / 补传”重新提交。</span>
     <a class="button sm secondary" href="{{ reupload_url }}">前往补传</a>
   </div>
 {% endif %}
 
 <section class="manage-panel">
-  <div class="results-head" style="margin-block-end:0.75rem">
+  <div class="results-head batch-results-head">
     <h2>文件处理明细</h2>
     <nav class="filter-tabs" aria-label="按状态筛选批次文件">
       <a href="{% url 'upload_batch_detail' batch.pk %}" {% if not status_filter %}aria-current="page"{% endif %}>全部 ({{ total_count }})</a>
@@ -59,7 +59,7 @@
             <td data-label="说明">{{ item.error_message|default:'—' }}</td>
             <td data-label="操作">
               {% if item.status == 'failed' and item.material_id and item.material.current_version_id and not item.material.deleted_at %}
-                <form method="post" action="{% url 'retry_processing' item.material_id item.material.current_version_id %}" style="margin:0">
+                <form method="post" action="{% url 'retry_processing' item.material_id item.material.current_version_id %}" class="inline-action-form">
                   {% csrf_token %}
                   <button type="submit" class="button sm secondary">重试解析</button>
                 </form>

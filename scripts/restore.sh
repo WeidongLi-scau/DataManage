@@ -179,6 +179,10 @@ fi
 
 COMPOSE_FILE="${CLI_COMPOSE_FILE:-${COMPOSE_FILE:-compose.yaml}}"
 DB_SERVICE="${CLI_DB_SERVICE:-${DB_SERVICE:-db}}"
+COMPOSE_ARGS=(-f "$COMPOSE_FILE")
+if [[ -n "$ENV_FILE" ]]; then
+  COMPOSE_ARGS+=(--env-file "$ENV_FILE")
+fi
 
 if [[ "$MODE" == "sqlite" ]]; then
   if ! command -v sqlite3 >/dev/null 2>&1; then
@@ -262,8 +266,8 @@ else
     exit 1
   fi
   : "${DATABASE_PASSWORD:?DATABASE_PASSWORD must be set (via --env-file or environment) for postgres restore}"
-  docker compose -f "$COMPOSE_FILE" stop web worker >/dev/null 2>&1 || true
-  docker compose -f "$COMPOSE_FILE" exec -T \
+  docker compose "${COMPOSE_ARGS[@]}" stop web worker >/dev/null 2>&1 || true
+  docker compose "${COMPOSE_ARGS[@]}" exec -T \
     -e PGPASSWORD="$DATABASE_PASSWORD" \
     "$DB_SERVICE" \
     pg_restore -U "${DATABASE_USER:-teaminfo}" -d "${DATABASE_NAME:-teaminfo}" \
@@ -274,7 +278,7 @@ else
     mv "$TARGET_MEDIA_DIR" "${TARGET_MEDIA_DIR}.pre-restore-${STAMP}"
   fi
   mv "$MEDIA_STAGE/files" "$TARGET_MEDIA_DIR"
-  docker compose -f "$COMPOSE_FILE" up -d
+  docker compose "${COMPOSE_ARGS[@]}" up -d
   echo "PostgreSQL restore complete."
   echo "Next steps:"
   echo "  1. Ensure container UID 10001 owns restored files: chown -R 10001:10001 \"${TARGET_MEDIA_DIR}\""

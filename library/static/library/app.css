@@ -3221,6 +3221,57 @@
     max-inline-size: 40rem;
   }
 
+  .clipboard-proxy {
+    position: fixed;
+    inset-block-start: 0;
+    opacity: 0;
+  }
+
+  .login-form-alert {
+    margin-block-start: 0.625rem;
+  }
+
+  .settings-note {
+    margin-block-end: 0.625rem;
+  }
+
+  .settings-appearance-panel {
+    margin-block-start: 1rem;
+  }
+
+  .settings-appearance-desc {
+    margin-block-end: 0.75rem;
+  }
+
+  .settings-theme-switch {
+    max-inline-size: 20rem;
+  }
+
+  .project-managers-line {
+    margin-block-end: 0.625rem;
+  }
+
+  .project-legacy-summary {
+    cursor: pointer;
+  }
+
+  .project-legacy-tags {
+    margin-block-start: 0.5rem;
+  }
+
+  .project-results-head,
+  .projects-results-head {
+    margin-block-end: 0.625rem;
+  }
+
+  .batch-warning-alert {
+    margin-block-end: 0.875rem;
+  }
+
+  .batch-results-head {
+    margin-block-end: 0.75rem;
+  }
+
   @media (forced-colors: active) {
     .button,
     .manage-panel,

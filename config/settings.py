@@ -30,6 +30,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "library.middleware.StrictCSPMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -104,6 +105,8 @@ STORAGES = {
 DATA_ROOT = Path(os.environ.get("DATA_ROOT", BASE_DIR / "data"))
 MEDIA_ROOT = DATA_ROOT / "files"
 MEDIA_URL = "/private-files/"
+FILE_UPLOAD_PERMISSIONS = 0o644
+FILE_UPLOAD_DIRECTORY_PERMISSIONS = 0o755
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 LOGIN_URL = "login"
@@ -116,6 +119,7 @@ SESSION_EXPIRE_AT_BROWSER_CLOSE = True
 X_FRAME_OPTIONS = "SAMEORIGIN"
 SECURE_CONTENT_TYPE_NOSNIFF = True
 SECURE_REFERRER_POLICY = "same-origin"
+SECURE_CROSS_ORIGIN_OPENER_POLICY = "same-origin"
 SILENCED_SYSTEM_CHECKS = ["security.W019"]  # X_FRAME_OPTIONS = "SAMEORIGIN" is required for PDF iframe previews.
 ENABLE_HTTPS = os.environ.get("ENABLE_HTTPS", "0") == "1"
 if ENABLE_HTTPS:
