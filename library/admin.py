@@ -6,9 +6,14 @@ from .models import (
     ArchiveGroup,
     AuditLog,
     Journal,
+    MaterialAnnotation,
     MaterialCategory,
     MaterialCollection,
+    MaterialRelation,
     PublicationMetadata,
+    RecentMaterialAccess,
+    SavedFilter,
+    StarredMaterial,
     StoredFile,
     UploadBatch,
 )
@@ -172,3 +177,44 @@ class StoredFileAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+@admin.register(StarredMaterial)
+class StarredMaterialAdmin(admin.ModelAdmin):
+    list_display = ("user", "material", "created_at")
+    search_fields = ("user__username", "material__title")
+    raw_id_fields = ("user", "material")
+    readonly_fields = ("created_at",)
+
+
+@admin.register(RecentMaterialAccess)
+class RecentMaterialAccessAdmin(admin.ModelAdmin):
+    list_display = ("user", "material", "accessed_at")
+    search_fields = ("user__username", "material__title")
+    raw_id_fields = ("user", "material")
+    readonly_fields = ("accessed_at",)
+
+
+@admin.register(SavedFilter)
+class SavedFilterAdmin(admin.ModelAdmin):
+    list_display = ("name", "user", "updated_at")
+    search_fields = ("name", "user__username", "query_string")
+    raw_id_fields = ("user",)
+    readonly_fields = ("created_at", "updated_at")
+
+
+@admin.register(MaterialAnnotation)
+class MaterialAnnotationAdmin(admin.ModelAdmin):
+    list_display = ("material", "version_number", "author", "created_at", "updated_at")
+    search_fields = ("material__title", "author__username", "body")
+    raw_id_fields = ("material", "version", "author", "edited_by")
+    readonly_fields = ("created_at", "updated_at")
+
+
+@admin.register(MaterialRelation)
+class MaterialRelationAdmin(admin.ModelAdmin):
+    list_display = ("from_material", "relation_type", "to_material", "created_by", "created_at")
+    list_filter = ("relation_type",)
+    search_fields = ("from_material__title", "to_material__title", "created_by__username")
+    raw_id_fields = ("from_material", "to_material", "created_by")
+    readonly_fields = ("created_at",)
