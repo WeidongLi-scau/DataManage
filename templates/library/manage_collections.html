@@ -26,19 +26,21 @@
       </div>
     </form>
     {% if not form.fields.groups.queryset %}
-      <p class="muted" style="margin-block-start:0.5rem">你目前没有负责的项目组。请联系管理员指派集合管理权限。</p>
+      <p class="muted manage-form-hint-top">你目前没有负责的项目组。请联系管理员指派集合管理权限。</p>
     {% endif %}
   </section>
   <section class="manage-panel">
     <div class="table-toolbar">
       <div>
         <h2>可管理的集合</h2>
-        <span class="muted tabular" style="font-size:0.75rem" data-table-count="manage-collections-table"></span>
+        <span class="muted tabular table-count" data-table-count="manage-collections-table" data-total-count="{{ page_obj.paginator.count }}">共 {{ page_obj.paginator.count }} 项{% if page_obj.paginator.num_pages > 1 %}（本页 {{ collections|length }} 项）{% endif %}</span>
       </div>
-      <div class="table-filter-box">
+      <form method="get" action="{% url 'manage_collections' %}" class="table-filter-box" role="search">
         <label class="visually-hidden" for="filter-collections">搜索集合</label>
-        <input id="filter-collections" type="search" placeholder="筛选集合名称或项目组…" data-table-filter="manage-collections-table">
-      </div>
+        <input id="filter-collections" name="q" type="search" value="{{ query }}" placeholder="筛选集合名称或项目组…" data-table-filter="manage-collections-table" data-server-query="{{ query }}">
+        <button type="submit" class="button sm secondary">筛选</button>
+        {% if query %}<a class="button sm ghost" href="{% url 'manage_collections' %}">重置</a>{% endif %}
+      </form>
     </div>
     <div class="table-wrap" tabindex="0" role="region" aria-label="资料集合列表">
       <table class="manage-table" id="manage-collections-table">
@@ -63,12 +65,13 @@
             </tr>
           {% empty %}
             <tr data-empty-row="1">
-              <td colspan="5" class="muted">还没有可管理的集合。</td>
+              <td colspan="5" class="muted">{% if query %}未找到匹配“{{ query }}”的集合。{% else %}还没有可管理的集合。{% endif %}</td>
             </tr>
           {% endfor %}
         </tbody>
       </table>
     </div>
+    {% include 'library/simple_pagination.html' %}
   </section>
 </div>
 {% endblock %}

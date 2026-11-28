@@ -1,5 +1,6 @@
-{% extends 'library/base.html' %}{% load library_extras %}
+{% extends 'library/base.html' %}{% load static library_extras %}
 {% block title %}回收站 · 组内资料库{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>
@@ -8,26 +9,34 @@
   </div>
 </div>
 
-<section class="manage-panel" style="margin-block-end:1rem">
+<section class="manage-panel recycle-filter-panel">
   <div class="results-head">
     <nav class="filter-tabs" aria-label="回收站分类筛选">
       <a href="{% url 'recycle_bin' %}{% if query %}?q={{ query|urlencode }}{% endif %}" {% if active_type == 'all' %}aria-current="page"{% endif %}>全部 (<span class="tabular">{{ all_material_count|add:all_folder_count }}</span>)</a>
       <a href="{% url 'recycle_bin' %}?type=materials{% if query %}&amp;q={{ query|urlencode }}{% endif %}" {% if active_type == 'materials' %}aria-current="page"{% endif %}>资料 (<span class="tabular">{{ all_material_count }}</span>)</a>
       <a href="{% url 'recycle_bin' %}?type=folders{% if query %}&amp;q={{ query|urlencode }}{% endif %}" {% if active_type == 'folders' %}aria-current="page"{% endif %}>文件夹 (<span class="tabular">{{ all_folder_count }}</span>)</a>
     </nav>
-    <form method="get" action="{% url 'recycle_bin' %}" style="display:flex;gap:0.5rem;align-items:center">
-      <input type="hidden" name="type" value="{{ active_type }}">
-      <label class="visually-hidden" for="recycle-search">筛选回收站内容</label>
-      <input id="recycle-search" name="q" type="search" value="{{ query }}" placeholder="搜索名称或项目…" style="max-inline-size:15rem">
-      <button class="button sm secondary" type="submit">筛选</button>
-    </form>
+    <search>
+      <form method="get" action="{% url 'recycle_bin' %}" class="recycle-search-form">
+        {% if active_type != 'all' %}<input type="hidden" name="type" value="{{ active_type }}">{% endif %}
+        <label class="visually-hidden" for="recycle-search">筛选回收站内容</label>
+        <input id="recycle-search" class="recycle-search-input" name="q" type="search" value="{{ query }}" placeholder="搜索名称或项目…">
+        <button class="button sm secondary" type="submit">筛选</button>
+        {% if query %}
+          <a class="button sm ghost" href="{% url 'recycle_bin' %}{% if active_type != 'all' %}?type={{ active_type }}{% endif %}">重置</a>
+        {% endif %}
+      </form>
+    </search>
   </div>
 </section>
 
-{% if active_type == 'all' or active_type == 'folders' %}
-  <section class="workflow-section" style="margin-block-end:1.25rem" aria-labelledby="deleted-folders-heading">
-    <div class="results-head" style="margin-block-end:0.625rem">
-      <h2 id="deleted-folders-heading">已删除文件夹</h2>
+{% if show_folders_section and active_type == 'all' or active_type == 'folders' %}
+  <section class="workflow-section recycle-folders-section" aria-labelledby="deleted-folders-heading">
+    <div class="results-head recycle-section-head">
+      <h2 id="deleted-folders-heading">已删除文件夹{% if filtered_folder_count %}（<span class="tabular">{{ filtered_folder_count }}</span>）{% endif %}</h2>
+      {% if extra_folders_count > 0 %}
+        <a class="table-action" href="{% url 'recycle_bin' %}?type=folders{% if query %}&amp;q={{ query|urlencode }}{% endif %}">仅显示前 50 个，点击查看全部 {{ filtered_folder_count }} 个</a>
+      {% endif %}
     </div>
     <ul class="workflow-material-list">
       {% for folder in folders %}
@@ -38,9 +47,9 @@
           </div>
           <div class="heading-actions">
             <a class="button sm secondary" href="{% url 'folder_restore' folder.pk %}">恢复文件夹<span class="visually-hidden"> {{ folder.name }}</span></a>
-            <details class="delete-details" style="inline-size:auto" data-no-js-only>
+            <details class="delete-details recycle-delete-details" data-no-js-only>
               <summary class="button sm danger">彻底清理</summary>
-              <form method="post" action="{% url 'recycle_bin_batch' %}" style="margin-block-start:0.375rem">
+              <form method="post" action="{% url 'recycle_bin_batch' %}" class="recycle-purge-form">
                 {% csrf_token %}
                 <input type="hidden" name="operation" value="purge_folder">
                 <input type="hidden" name="folder_id" value="{{ folder.pk }}">
@@ -77,9 +86,10 @@
     {% if materials %}
       <form method="post" action="{% url 'recycle_bin_batch' %}" class="bulk-select-form" id="recycle-materials-form">
         {% csrf_token %}
-        <div class="results-head" style="margin-block-end:0.625rem">
+        <div class="results-head recycle-section-head">
           <div class="results-head-left">
             <h2 id="deleted-materials-heading">已删除资料</h2>
+            <span class="muted tabular recycle-count-hint">共 {{ filtered_material_count }} 份{% if page_obj.paginator.num_pages > 1 %}（本页 {{ materials|length }} 份）{% endif %}</span>
             <label class="select-all-inline"><input type="checkbox" data-select-page> 全选本页资料</label>
           </div>
         </div>
@@ -103,7 +113,7 @@
                 <p class="material-description">{{ material.original_name }} · 移入时间 <time datetime="{{ material.deleted_at|date:'c' }}">{{ material.deleted_at|date:'Y-m-d H:i' }}</time>{% if material.deleted_by %} · 操作人 {{ material.deleted_by|display_name }}{% endif %}</p>
               </div>
               {% if material.folder.deleted_at %}
-                <span class="muted card-action" style="font-size:0.78125rem">请先恢复所属文件夹</span>
+                <span class="muted card-action recycle-folder-hint">请先恢复所属文件夹</span>
               {% else %}
                 <button class="button sm secondary card-action" type="submit" formaction="{% url 'restore_material' material.id %}" formnovalidate>恢复资料</button>
               {% endif %}
@@ -128,11 +138,13 @@
       </dialog>
     {% else %}
       <h2 id="deleted-materials-heading">已删除资料</h2>
-      <div class="empty-state" style="margin-block-start:0.625rem">
-        <h3>回收站为空</h3>
-        <p>移除的资料会显示在这里，方便随时恢复或按需清理。</p>
+      <div class="empty-state recycle-empty-state">
+        <h3>{% if query %}没有匹配的已删除资料{% else %}回收站为空{% endif %}</h3>
+        <p>{% if query %}尝试更换关键词或点击“重置”查看全部内容。{% else %}移除的资料会显示在这里，方便随时恢复或按需清理。{% endif %}</p>
       </div>
     {% endif %}
   </section>
 {% endif %}
+
+{% include 'library/simple_pagination.html' %}
 {% endblock %}

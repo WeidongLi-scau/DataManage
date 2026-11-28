@@ -32,12 +32,14 @@
     <div class="table-toolbar">
       <div>
         <h2>已有分组</h2>
-        <span class="muted tabular" style="font-size:0.75rem" data-table-count="manage-groups-table"></span>
+        <span class="muted tabular table-count" data-table-count="manage-groups-table" data-total-count="{{ page_obj.paginator.count }}">共 {{ page_obj.paginator.count }} 项{% if page_obj.paginator.num_pages > 1 %}（本页 {{ groups|length }} 项）{% endif %}</span>
       </div>
-      <div class="table-filter-box">
+      <form method="get" action="{% url 'manage_groups' %}" class="table-filter-box" role="search">
         <label class="visually-hidden" for="filter-groups">搜索分组</label>
-        <input id="filter-groups" type="search" placeholder="筛选分组名称或负责人…" data-table-filter="manage-groups-table">
-      </div>
+        <input id="filter-groups" name="q" type="search" value="{{ query }}" placeholder="筛选分组名称或负责人…" data-table-filter="manage-groups-table" data-server-query="{{ query }}">
+        <button type="submit" class="button sm secondary">筛选</button>
+        {% if query %}<a class="button sm ghost" href="{% url 'manage_groups' %}">重置</a>{% endif %}
+      </form>
     </div>
     <div class="table-wrap" tabindex="0" role="region" aria-label="项目与课题组列表">
       <table class="manage-table" id="manage-groups-table">
@@ -70,12 +72,13 @@
             </tr>
           {% empty %}
             <tr data-empty-row="1">
-              <td colspan="6" class="muted">暂无分组。</td>
+              <td colspan="6" class="muted">{% if query %}未找到匹配“{{ query }}”的分组。{% else %}暂无分组。{% endif %}</td>
             </tr>
           {% endfor %}
         </tbody>
       </table>
     </div>
+    {% include 'library/simple_pagination.html' %}
   </section>
 </div>
 {% endblock %}

@@ -31,14 +31,14 @@
         <option value="{{ id }}" data-group="{{ group_id }}" {% if selected_folder.pk == id %}selected{% endif %}>{{ path }}</option>
       {% endfor %}
     </select>
-    <p class="field-help" style="margin-block-start:0.375rem">选择文件夹后资料自动沿用该文件夹所属项目授权；整文件夹上传会保留原有子目录结构，重名文件保存为独立记录。</p>
+    <p class="field-help upload-help-top">选择文件夹后资料自动沿用该文件夹所属项目授权；整文件夹上传会保留原有子目录结构，重名文件保存为独立记录。</p>
     <input type="hidden" name="relative_paths" id="relative-paths" value="[]">
   </section>
 
   <section class="form-card">
     <h2 id="upload-heading">选择文件</h2>
-    <p class="field-help" style="margin-block-end:0.625rem">单文件上限 {{ max_size_mb }} MB，单批最多 500 个文件、总量不超过 1 GB；支持拖拽、逐项移除、上传中取消与失败项一键重试。</p>
-    <div class="drop-zone" id="upload-drop-zone" data-max-file-size="{{ max_size_mb }}" data-max-batch-size-mb="1024" data-max-files="500">
+    <p class="field-help upload-help-bottom">单文件上限 {{ max_size_mb }} MB，单批建议不超过 {{ chunk_max_files }} 个文件 / {{ chunk_max_size_mb }} MB（超出时自动分片提交，每批上限 500 个 / 1 GB）；支持拖拽、逐项移除、上传中取消与失败项一键重试。</p>
+    <div class="drop-zone" id="upload-drop-zone" data-max-file-size="{{ max_size_mb }}" data-max-batch-size-mb="1024" data-max-files="500" data-chunk-max-files="{{ chunk_max_files }}" data-chunk-max-size-mb="{{ chunk_max_size_mb }}" data-chunk-concurrency="1">
       <span class="upload-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v5h14v-5"/></svg></span>
       <label for="id_files"><strong>选择一个或多个文件<span data-drop-hint data-js-only>，或拖放到这里</span></strong></label>
       <small id="file-help">不限制文件类型；单文件自定义标题/标签优先于下方公共信息。</small>
@@ -58,6 +58,33 @@
     </div>
     <p id="queue-warnings" class="queue-warnings" role="status" hidden></p>
     <p id="file-selection-error" class="field-error" role="alert" hidden></p>
+    <fieldset id="queue-batch-controls" class="queue-batch-bar" hidden>
+      <legend>批量设置队列属性</legend>
+      <div class="queue-batch-fields">
+        <div class="queue-batch-field">
+          <label for="batch-apply-category">分类</label>
+          <select id="batch-apply-category" data-batch-field="category">
+            <option value="">不更改</option>
+            <option value="__clear__">恢复使用公共分类</option>
+            {% for category in categories %}
+              <option value="{{ category.id }}">{{ category.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="queue-batch-field">
+          <label for="batch-apply-tags">标签</label>
+          <input id="batch-apply-tags" data-batch-field="tags" type="text" maxlength="500" placeholder="留空则不改">
+        </div>
+        <div class="queue-batch-field">
+          <label for="batch-apply-date">资料日期</label>
+          <input id="batch-apply-date" data-batch-field="document_date" type="date">
+        </div>
+        <div class="queue-batch-action">
+          <button type="button" class="button sm secondary" id="apply-batch-metadata">一键应用到队列</button>
+        </div>
+      </div>
+      <p id="batch-metadata-status" class="field-help queue-batch-status" role="status" aria-live="polite" hidden></p>
+    </fieldset>
     <div id="per-file-metadata" class="per-file-metadata"></div>
   </section>
 
@@ -80,7 +107,7 @@
 
   <section class="form-card">
     <h2>项目与资料集合</h2>
-    <p class="field-help" id="group-help" style="margin-block-end:0.625rem">必须选择至少一个所属项目/课题组；选择公共资料组将对全体成员可见。</p>
+    <p class="field-help upload-help-bottom" id="group-help">必须选择至少一个所属项目/课题组；选择公共资料组将对全体成员可见。</p>
     {% for field in form %}
       {% if field.name == 'groups' %}
         <fieldset class="manage-checks" id="upload-groups" aria-describedby="group-help{% if field.errors %} group-error{% endif %}">
@@ -92,7 +119,7 @@
           <p id="group-error" class="field-error" {% if not field.errors %}hidden{% endif %}>{% for error in field.errors %}{{ error }}{% endfor %}</p>
         </fieldset>
       {% elif field.name == 'collections' %}
-        <fieldset class="manage-checks" style="margin-block-start:0.625rem">
+        <fieldset class="manage-checks upload-checks-spaced">
           <legend>{{ field.label }}（选填）</legend>
           {{ field }}
           {% for error in field.errors %}
@@ -101,12 +128,12 @@
         </fieldset>
       {% endif %}
     {% endfor %}
-    <div style="margin-block-start:0.5rem"><a class="table-action" href="{% url 'manage_collections' %}">管理旧资料集合</a></div>
+    <div class="upload-collections-manage"><a class="table-action" href="{% url 'manage_collections' %}">管理旧资料集合</a></div>
   </section>
 
   <section id="publication-fields" class="form-card publication-fields" aria-labelledby="publication-heading" hidden>
     <h2 id="publication-heading">已发表成果书目信息</h2>
-    <p class="field-help" style="margin-block-end:0.625rem">粘贴 BibTeX 自动解析回填并生成预览核对卡；目录中未收录的期刊也可手动填写。</p>
+    <p class="field-help upload-help-bottom">粘贴 BibTeX 自动解析回填并生成预览核对卡；目录中未收录的期刊也可手动填写。</p>
     <datalist id="journal-options">
       {% for journal in journals %}
         <option value="{{ journal.name }}">{% if journal.abbreviation %}{{ journal.abbreviation }}{% endif %}</option>
@@ -187,6 +214,12 @@
       <button type="button" class="button sm danger" id="cancel-upload" hidden>取消上传</button>
     </div>
     <progress id="upload-progress" max="100" value="0">0%</progress>
+    <div id="upload-progress-meta" class="upload-progress-meta tabular" hidden>
+      <span id="upload-chunk-status"></span>
+      <span id="upload-transferred"></span>
+      <span id="upload-speed"></span>
+      <span id="upload-eta"></span>
+    </div>
   </div>
 
   <div class="form-actions">

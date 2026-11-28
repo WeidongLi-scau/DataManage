@@ -28,12 +28,14 @@
     <div class="table-toolbar">
       <div>
         <h2>已配置分类</h2>
-        <span class="muted tabular" style="font-size:0.75rem" data-table-count="manage-categories-table"></span>
+        <span class="muted tabular table-count" data-table-count="manage-categories-table" data-total-count="{{ page_obj.paginator.count }}">共 {{ page_obj.paginator.count }} 项{% if page_obj.paginator.num_pages > 1 %}（本页 {{ categories|length }} 项）{% endif %}</span>
       </div>
-      <div class="table-filter-box">
+      <form method="get" action="{% url 'manage_categories' %}" class="table-filter-box" role="search">
         <label class="visually-hidden" for="filter-categories">搜索分类</label>
-        <input id="filter-categories" type="search" placeholder="筛选分类名称…" data-table-filter="manage-categories-table">
-      </div>
+        <input id="filter-categories" name="q" type="search" value="{{ query }}" placeholder="筛选分类名称…" data-table-filter="manage-categories-table" data-server-query="{{ query }}">
+        <button type="submit" class="button sm secondary">筛选</button>
+        {% if query %}<a class="button sm ghost" href="{% url 'manage_categories' %}">重置</a>{% endif %}
+      </form>
     </div>
     <div class="table-wrap" tabindex="0" role="region" aria-label="资料分类列表">
       <table class="manage-table" id="manage-categories-table">
@@ -54,12 +56,13 @@
             </tr>
           {% empty %}
             <tr data-empty-row="1">
-              <td colspan="3" class="muted">尚未创建分类。可先添加“项目报告”“实验记录”等常用分类。</td>
+              <td colspan="3" class="muted">{% if query %}未找到匹配“{{ query }}”的分类。{% else %}尚未创建分类。可先添加“项目报告”“实验记录”等常用分类。{% endif %}</td>
             </tr>
           {% endfor %}
         </tbody>
       </table>
     </div>
+    {% include 'library/simple_pagination.html' %}
   </section>
 </div>
 {% endblock %}

@@ -20,20 +20,56 @@
       const selectionError = document.querySelector("#file-selection-error");
       const queueWarnings = document.querySelector("#queue-warnings");
       const clearFiles = document.querySelector("#clear-files");
+      const batchControls = document.querySelector("#queue-batch-controls");
+      const batchCategory = document.querySelector("#batch-apply-category");
+      const batchTags = document.querySelector("#batch-apply-tags");
+      const batchDate = document.querySelector("#batch-apply-date");
+      const applyBatchBtn = document.querySelector("#apply-batch-metadata");
+      const batchStatus = document.querySelector("#batch-metadata-status");
       const directoryInput = document.querySelector("#id_directory_files");
       const pathInput = document.querySelector("#relative-paths");
       const folderSelect = document.querySelector("#upload-folder");
       const progressWrap = document.querySelector("#upload-progress-wrap");
       const progressEl = document.querySelector("#upload-progress");
       const progressLabel = document.querySelector("#upload-progress-label");
+      const progressMeta = document.querySelector("#upload-progress-meta");
+      const chunkStatusEl = document.querySelector("#upload-chunk-status");
+      const transferredEl = document.querySelector("#upload-transferred");
+      const speedEl = document.querySelector("#upload-speed");
+      const etaEl = document.querySelector("#upload-eta");
       const cancelBtn = document.querySelector("#cancel-upload");
       const retryBtn = document.querySelector("#retry-failed-uploads");
       const groupSet = document.querySelector("#upload-groups");
       const submitBtn = document.querySelector("#upload-submit-btn") || form.querySelector('button[type="submit"]');
 
+      const canChunkXhr = Boolean(window.XMLHttpRequest && window.FormData);
+      const getLimits = () => {
+        const maxFileMb = Math.max(1, Number(dropZone.dataset.maxFileSize || 100));
+        const maxBatchMb = Math.max(1, Number(dropZone.dataset.maxBatchSizeMb || 1024));
+        const maxFiles = Math.max(1, Number(dropZone.dataset.maxFiles || 500));
+        const chunkMaxFiles = Math.max(1, Number(dropZone.dataset.chunkMaxFiles || 50));
+        const chunkMaxSizeMb = Math.max(1, Number(dropZone.dataset.chunkMaxSizeMb || 200));
+        const chunkConcurrency = Math.max(1, Math.min(2, Number(dropZone.dataset.chunkConcurrency || 1)));
+        return {
+          maxFileMb,
+          maxBatchMb,
+          maxFiles,
+          maxFileBytes: maxFileMb * 1048576,
+          maxBatchBytes: maxBatchMb * 1048576,
+          chunkMaxFiles,
+          chunkMaxSizeMb,
+          chunkMaxBytes: chunkMaxSizeMb * 1048576,
+          chunkConcurrency,
+        };
+      };
+
       const queue = [];
       let nextFileId = 0;
-      let activeXhr = null;
+      let currentBatchId = null;
+      let currentBatchUrl = "";
+      let isUploading = false;
+      let abortReason = null;
+      const activeXhrs = new Set();
 
       const formatSize = (size) =>
         size < 1024
@@ -41,6 +77,42 @@
           : size < 1048576
             ? `${(size / 1024).toFixed(1)} KB`
             : `${(size / 1048576).toFixed(1)} MB`;
+
+      const formatSpeed = (bps) =>
+        bps < 1024
+          ? `${Math.round(bps)} B/s`
+          : bps < 1048576
+            ? `${(bps / 1024).toFixed(1)} KB/s`
+            : `${(bps / 1048576).toFixed(2)} MB/s`;
+
+      const formatEta = (seconds) => {
+        if (!Number.isFinite(seconds) || seconds < 0) return "剩余时间计算中";
+        if (seconds < 60) return `剩余约 ${Math.max(1, Math.round(seconds))} 秒`;
+        const mins = Math.floor(seconds / 60);
+        const secs = Math.round(seconds % 60);
+        return `剩余约 ${mins} 分 ${secs} 秒`;
+      };
+
+      const planChunks = (entries, chunkMaxFiles, chunkMaxBytes) => {
+        const chunks = [];
+        let current = [];
+        let currentBytes = 0;
+        entries.forEach((entry) => {
+          const size = entry.file.size || 0;
+          if (
+            current.length > 0 &&
+            (current.length >= chunkMaxFiles || currentBytes + size > chunkMaxBytes)
+          ) {
+            chunks.push(current);
+            current = [];
+            currentBytes = 0;
+          }
+          current.push(entry);
+          currentBytes += size;
+        });
+        if (current.length) chunks.push(current);
+        return chunks;
+      };
 
       const fitTitles = (inputs) => {
         const targets = inputs.filter((el) => el && el.isConnected);
@@ -82,7 +154,7 @@
         }
       }
 
-      const updateDuplicateWarnings = () => {
+      const updateQueueWarnings = () => {
         if (!queueWarnings) return;
         const counts = new Map();
         const zeroByte = [];
@@ -101,19 +173,49 @@
         if (zeroByte.length) {
           notes.push(`检测到空文件（0 B）：${zeroByte.slice(0, 4).join("、")}，请确认是否为预期文件。`);
         }
+        const pending = queue.filter((entry) => entry.status !== "done");
+        const pendingBytes = pending.reduce((sum, entry) => sum + entry.file.size, 0);
+        const limits = getLimits();
+        if (
+          pending.length > limits.chunkMaxFiles ||
+          pendingBytes > limits.chunkMaxBytes ||
+          pending.length > limits.maxFiles ||
+          pendingBytes > limits.maxBatchBytes
+        ) {
+          const planned = planChunks(pending, limits.chunkMaxFiles, limits.chunkMaxBytes);
+          const totalMb = (pendingBytes / 1048576).toFixed(1);
+          notes.push(
+            `当前队列共 ${pending.length} 个文件（${totalMb} MB），已超过单批安全阈值（${limits.chunkMaxFiles} 个 / ${limits.chunkMaxSizeMb} MB），提交时将自动拆分为 ${planned.length} 个分片批次上传，避免触碰服务器与 Nginx 上限。`
+          );
+        }
+        if (typeof navigator !== "undefined" && navigator.onLine === false && queue.length > 0) {
+          notes.push("当前处于离线状态，恢复网络连接后可继续上传。");
+        }
         queueWarnings.hidden = notes.length === 0;
         queueWarnings.textContent = notes.join(" ");
       };
 
       const syncQueue = () => {
         if (submittedFiles) {
-          const transfer = new DataTransfer();
-          queue.forEach((entry) => transfer.items.add(entry.file));
-          submittedFiles.files = transfer.files;
+          try {
+            const transfer = new DataTransfer();
+            queue.forEach((entry) => transfer.items.add(entry.file));
+            submittedFiles.files = transfer.files;
+          } catch {
+            // Large queues (> browser DataTransfer cap) are still submitted via XHR FormData chunks
+          }
           fileInput.setCustomValidity("");
           if (queue.length > 0 && selectionError && selectionError.textContent === "请选择至少一个文件。") {
             selectionError.hidden = true;
             selectionError.textContent = "";
+          }
+        }
+        if (queue.length === 0) {
+          currentBatchId = null;
+          currentBatchUrl = "";
+          if (batchStatus) {
+            batchStatus.hidden = true;
+            batchStatus.textContent = "";
           }
         }
         queue.forEach((entry, index) => {
@@ -126,13 +228,14 @@
             ? `已选择 ${queue.length} 个文件 · 共 ${formatSize(queue.reduce((sum, entry) => sum + entry.file.size, 0))}`
             : "尚未选择文件";
         }
+        if (batchControls) batchControls.hidden = queue.length === 0;
         if (clearFiles) clearFiles.hidden = !queue.length || !submittedFiles;
         if (titleField) titleField.hidden = queue.length > 0;
         if (queue.length === 1 && commonTitle) commonTitle.value = queue[0].title.value;
         if (pathInput) pathInput.value = JSON.stringify(queue.map((entry) => entry.path || entry.file.name));
-        updateDuplicateWarnings();
+        updateQueueWarnings();
         if (retryBtn) {
-          retryBtn.hidden = !queue.some((entry) => entry.status === "failed");
+          retryBtn.hidden = !queue.some((entry) => entry.status === "failed" || entry.status === "paused");
         }
         if (submitBtn && submittedFiles) {
           const isEmpty = queue.length === 0;
@@ -141,13 +244,49 @@
         }
       };
 
+      applyBatchBtn?.addEventListener("click", () => {
+        const catVal = batchCategory?.value || "";
+        const tagsVal = batchTags?.value.trim() || "";
+        const dateVal = batchDate?.value || "";
+        if (!catVal && !tagsVal && !dateVal) {
+          if (batchStatus) {
+            batchStatus.hidden = false;
+            batchStatus.textContent = "请先选择或填写至少一项要批量应用的属性。";
+          }
+          return;
+        }
+        const targets = queue.filter((entry) => entry.status !== "done");
+        if (!targets.length) {
+          if (batchStatus) {
+            batchStatus.hidden = false;
+            batchStatus.textContent = "当前队列中没有待上传文件可更新。";
+          }
+          return;
+        }
+        targets.forEach((entry) => {
+          if (catVal) {
+            const catEl = entry.row.querySelector('[data-file-field="category"]');
+            if (catEl) catEl.value = catVal === "__clear__" ? "" : catVal;
+          }
+          if (tagsVal) {
+            const tagsEl = entry.row.querySelector('[data-file-field="tags"]');
+            if (tagsEl) tagsEl.value = tagsVal;
+          }
+          if (dateVal) {
+            const dateEl = entry.row.querySelector('[data-file-field="document_date"]');
+            if (dateEl) dateEl.value = dateVal;
+          }
+        });
+        if (batchStatus) {
+          batchStatus.hidden = false;
+          batchStatus.textContent = `已将所选属性应用到 ${targets.length} 个待传文件。`;
+        }
+      });
+
       const addFiles = async (files, paths = []) => {
         if (!fileMetadata) return;
-        const maxFileMb = Number(dropZone.dataset.maxFileSize || 100);
-        const maxBatchMb = Number(dropZone.dataset.maxBatchSizeMb || 1024);
-        const maxFiles = Number(dropZone.dataset.maxFiles || 500);
-        const maxFileBytes = maxFileMb * 1048576;
-        const maxBatchBytes = maxBatchMb * 1048576;
+        const limits = getLimits();
+        const { maxFileMb, maxBatchMb, maxFiles, maxFileBytes, maxBatchBytes } = limits;
         let runningBytes = queue.reduce((sum, entry) => sum + entry.file.size, 0);
 
         const oversized = [];
@@ -166,13 +305,15 @@
             oversized.push(`${file.name}（${formatSize(file.size)}）`);
             continue;
           }
-          if (queue.length >= maxFiles) {
-            countExceeded.push(file.name);
-            continue;
-          }
-          if (runningBytes + file.size > maxBatchBytes) {
-            batchExceeded.push(file.name);
-            continue;
+          if (!canChunkXhr) {
+            if (queue.length >= maxFiles) {
+              countExceeded.push(file.name);
+              continue;
+            }
+            if (runningBytes + file.size > maxBatchBytes) {
+              batchExceeded.push(file.name);
+              continue;
+            }
           }
           runningBytes += file.size;
 
@@ -466,118 +607,387 @@
       };
 
       const sendUpload = (entriesToSend) => {
-        if (!window.XMLHttpRequest || !window.FormData || !progressWrap || !progressEl || !progressLabel) {
+        if (!canChunkXhr || !progressWrap || !progressEl || !progressLabel) {
           return false;
         }
+        if (isUploading) return true;
         clearServerErrors();
-        const fd = new FormData(form);
-        // Replace files/relative_paths with the targeted subset (all or failed-only on retry)
-        fd.delete("files");
-        fd.delete("directory_files");
-        const relPaths = [];
-        entriesToSend.forEach((entry, idx) => {
-          fd.append("files", entry.file);
-          relPaths.push(entry.path || entry.file.name);
-          entry.row.querySelectorAll("[data-file-field]").forEach((ctrl) => {
-            fd.set(`file_${idx}_${ctrl.dataset.fileField}`, ctrl.value);
-          });
-          entry.status = "uploading";
-          entry.row.classList.remove("is-failed", "is-done");
-          if (entry.statusEl) entry.statusEl.textContent = "上传中…";
-        });
-        fd.set("relative_paths", JSON.stringify(relPaths));
 
+        if (typeof navigator !== "undefined" && navigator.onLine === false) {
+          entriesToSend.forEach((entry) => {
+            entry.status = "paused";
+            entry.row.classList.remove("is-failed", "is-done");
+            entry.row.classList.add("is-paused");
+            if (entry.statusEl) entry.statusEl.textContent = "网络中断已暂停";
+          });
+          if (retryBtn) retryBtn.hidden = false;
+          updateQueueWarnings();
+          showBanner("当前网络已断开，已选文件已保留，恢复网络后请点击“重试失败项”继续上传。");
+          return true;
+        }
+
+        const limits = getLimits();
+        const chunks = planChunks(entriesToSend, limits.chunkMaxFiles, limits.chunkMaxBytes);
+        const totalChunks = chunks.length;
+        const batchTotalBytes = Math.max(
+          1,
+          entriesToSend.reduce((sum, entry) => sum + entry.file.size, 0)
+        );
+        const chunkBytesList = chunks.map((chunk) =>
+          Math.max(
+            1,
+            chunk.reduce((sum, entry) => sum + entry.file.size, 0)
+          )
+        );
+
+        entriesToSend.forEach((entry) => {
+          entry.status = "queued";
+          entry.row.classList.remove("is-failed", "is-done", "is-paused");
+          if (entry.statusEl) entry.statusEl.textContent = totalChunks > 1 ? "等待分片上传…" : "上传中…";
+        });
+
+        isUploading = true;
+        abortReason = null;
         if (submitBtn) submitBtn.disabled = true;
         if (retryBtn) retryBtn.hidden = true;
         if (cancelBtn) cancelBtn.hidden = false;
         progressWrap.hidden = false;
+        if (progressMeta) progressMeta.hidden = false;
         progressEl.max = 100;
         progressEl.value = 0;
         progressEl.textContent = "0%";
-        progressLabel.textContent = `正在上传 ${entriesToSend.length} 个文件（0%）…`;
+        progressLabel.textContent =
+          totalChunks > 1
+            ? `正在分片上传 ${entriesToSend.length} 个文件（第 1/${totalChunks} 批，0%）…`
+            : `正在上传 ${entriesToSend.length} 个文件（0%）…`;
 
-        const resetProgress = (keepVisible = false) => {
-          if (!keepVisible) progressWrap.hidden = true;
-          if (cancelBtn) cancelBtn.hidden = true;
-          if (submitBtn) submitBtn.disabled = false;
-          activeXhr = null;
-        };
+        let completedBytes = 0;
+        let smoothedBps = 0;
+        let lastSampleTime = performance.now();
+        let lastSampleBytes = 0;
+        const chunkLoadedBytes = new Array(totalChunks).fill(0);
 
-        const xhr = new XMLHttpRequest();
-        activeXhr = xhr;
-        xhr.open("POST", form.getAttribute("action") || window.location.href, true);
-        xhr.setRequestHeader("X-Requested-With", "XMLHttpRequest");
-        xhr.setRequestHeader("Accept", "application/json");
-
-        xhr.upload.addEventListener("progress", (progressEvent) => {
-          if (!progressEvent.lengthComputable) return;
-          const pct = Math.min(100, Math.round((progressEvent.loaded / progressEvent.total) * 100));
-          if (pct >= 100) {
+        const updateTelemetry = (chunkIndex) => {
+          const inFlightBytes = chunkLoadedBytes.reduce((sum, val) => sum + val, 0);
+          const loadedTotal = Math.min(batchTotalBytes, completedBytes + inFlightBytes);
+          const pct = Math.min(100, Math.round((loadedTotal / batchTotalBytes) * 100));
+          const now = performance.now();
+          if (now - lastSampleTime >= 250 && loadedTotal >= lastSampleBytes) {
+            const dt = (now - lastSampleTime) / 1000;
+            if (dt > 0) {
+              const instantBps = (loadedTotal - lastSampleBytes) / dt;
+              smoothedBps = smoothedBps > 0 ? 0.3 * instantBps + 0.7 * smoothedBps : instantBps;
+            }
+            lastSampleTime = now;
+            lastSampleBytes = loadedTotal;
+          }
+          if (pct >= 100 && chunkIndex >= totalChunks - 1) {
             progressEl.removeAttribute("value");
             progressEl.textContent = "100%";
             progressLabel.textContent = "文件已发送，正在等待服务器保存与入队…";
           } else {
             progressEl.value = pct;
             progressEl.textContent = `${pct}%`;
-            progressLabel.textContent = `正在上传 ${entriesToSend.length} 个文件（${pct}%）…`;
+            progressLabel.textContent =
+              totalChunks > 1
+                ? `正在分片上传 ${entriesToSend.length} 个文件（第 ${chunkIndex + 1}/${totalChunks} 批，${pct}%）…`
+                : `正在上传 ${entriesToSend.length} 个文件（${pct}%）…`;
           }
-        });
+          if (chunkStatusEl) {
+            chunkStatusEl.textContent = totalChunks > 1 ? `分片 ${chunkIndex + 1} / ${totalChunks}` : "单批直传";
+          }
+          if (transferredEl) {
+            transferredEl.textContent = `${formatSize(loadedTotal)} / ${formatSize(batchTotalBytes)}`;
+          }
+          if (speedEl) {
+            speedEl.textContent = smoothedBps > 0 ? formatSpeed(smoothedBps) : "计算速率中…";
+          }
+          if (etaEl) {
+            etaEl.textContent =
+              smoothedBps > 0 ? formatEta(Math.max(0, batchTotalBytes - loadedTotal) / smoothedBps) : "剩余时间计算中";
+          }
+        };
 
-        xhr.addEventListener("load", () => {
-          let payload = null;
-          try {
-            payload = JSON.parse(xhr.responseText || "{}");
-          } catch {
-            payload = null;
+        updateTelemetry(0);
+
+        const finishUi = (keepProgressVisible = false) => {
+          isUploading = false;
+          activeXhrs.clear();
+          if (!keepProgressVisible) {
+            progressWrap.hidden = true;
+            if (progressMeta) progressMeta.hidden = true;
+          }
+          if (cancelBtn) cancelBtn.hidden = true;
+          if (submitBtn) submitBtn.disabled = false;
+          if (retryBtn) {
+            retryBtn.hidden = !queue.some((entry) => entry.status === "failed" || entry.status === "paused");
+          }
+          updateQueueWarnings();
+        };
+
+        const uploadSingleChunk = (chunkEntries, chunkIndex) =>
+          new Promise((resolve) => {
+            const fd = new FormData(form);
+            fd.delete("files");
+            fd.delete("directory_files");
+            for (const key of Array.from(fd.keys())) {
+              if (/^file_\d+_/.test(key)) fd.delete(key);
+            }
+            const relPaths = [];
+            chunkEntries.forEach((entry, idx) => {
+              fd.append("files", entry.file);
+              relPaths.push(entry.path || entry.file.name);
+              entry.row.querySelectorAll("[data-file-field]").forEach((ctrl) => {
+                fd.set(`file_${idx}_${ctrl.dataset.fileField}`, ctrl.value);
+              });
+              entry.status = "uploading";
+              entry.row.classList.remove("is-failed", "is-done", "is-paused");
+              if (entry.statusEl) entry.statusEl.textContent = "上传中…";
+            });
+            fd.set("relative_paths", JSON.stringify(relPaths));
+            if (currentBatchId !== null) {
+              fd.set("batch_id", String(currentBatchId));
+            }
+
+            const xhr = new XMLHttpRequest();
+            activeXhrs.add(xhr);
+            xhr.open("POST", form.getAttribute("action") || window.location.href, true);
+            xhr.setRequestHeader("X-Requested-With", "XMLHttpRequest");
+            xhr.setRequestHeader("Accept", "application/json");
+
+            xhr.upload.addEventListener("progress", (progressEvent) => {
+              if (!progressEvent.lengthComputable || !progressEvent.total) return;
+              const ratio = Math.min(1, progressEvent.loaded / progressEvent.total);
+              chunkLoadedBytes[chunkIndex] = Math.round(chunkBytesList[chunkIndex] * ratio);
+              updateTelemetry(chunkIndex);
+            });
+
+            xhr.addEventListener("load", () => {
+              activeXhrs.delete(xhr);
+              chunkLoadedBytes[chunkIndex] = 0;
+              completedBytes += chunkBytesList[chunkIndex];
+              let payload = null;
+              try {
+                payload = JSON.parse(xhr.responseText || "{}");
+              } catch {
+                payload = null;
+              }
+              resolve({ kind: "load", status: xhr.status, payload, chunkEntries, chunkIndex });
+            });
+
+            xhr.addEventListener("error", () => {
+              activeXhrs.delete(xhr);
+              chunkLoadedBytes[chunkIndex] = 0;
+              resolve({ kind: "error", status: xhr.status, payload: null, chunkEntries, chunkIndex });
+            });
+
+            xhr.addEventListener("abort", () => {
+              activeXhrs.delete(xhr);
+              chunkLoadedBytes[chunkIndex] = 0;
+              resolve({ kind: "abort", status: 0, payload: null, chunkEntries, chunkIndex });
+            });
+
+            xhr.send(fd);
+          });
+
+        (async () => {
+          let haltedReason = null;
+          let lastErrorMeta = null;
+
+          const processChunkOutcome = (outcome) => {
+            const { kind, status, payload, chunkEntries } = outcome;
+            if (kind === "abort") {
+              if (abortReason === "network") {
+                chunkEntries.forEach((entry) => {
+                  entry.status = "failed";
+                  entry.row.classList.add("is-failed");
+                  if (entry.statusEl) entry.statusEl.textContent = "网络中断";
+                });
+                haltedReason = "network";
+              } else {
+                chunkEntries.forEach((entry) => {
+                  entry.status = "queued";
+                  entry.row.classList.remove("is-failed", "is-paused");
+                  if (entry.statusEl) entry.statusEl.textContent = "已取消";
+                });
+                haltedReason = "user";
+              }
+              return;
+            }
+            if (kind === "error") {
+              chunkEntries.forEach((entry) => {
+                entry.status = "failed";
+                entry.row.classList.add("is-failed");
+                if (entry.statusEl) entry.statusEl.textContent = "网络中断";
+              });
+              haltedReason = "network";
+              return;
+            }
+
+            if (payload && payload.batch_id) {
+              currentBatchId = payload.batch_id;
+              if (payload.batch_url) currentBatchUrl = payload.batch_url;
+            }
+
+            if (payload && Array.isArray(payload.items) && payload.items.length) {
+              payload.items.forEach((result) => {
+                const entry = chunkEntries[result.index];
+                if (!entry) return;
+                if (result.ok) {
+                  entry.status = "done";
+                  entry.row.classList.add("is-done");
+                  entry.row.classList.remove("is-failed", "is-paused");
+                  if (entry.statusEl) entry.statusEl.textContent = "已入库";
+                } else {
+                  entry.status = "failed";
+                  entry.row.classList.add("is-failed");
+                  entry.row.classList.remove("is-done", "is-paused");
+                  if (entry.statusEl) entry.statusEl.textContent = `失败：${result.error || "请重试"}`;
+                }
+              });
+              return;
+            }
+
+            if (status === 200 && payload && payload.ok) {
+              chunkEntries.forEach((entry) => {
+                entry.status = "done";
+                entry.row.classList.add("is-done");
+                entry.row.classList.remove("is-failed", "is-paused");
+                if (entry.statusEl) entry.statusEl.textContent = "已入库";
+              });
+              return;
+            }
+
+            chunkEntries.forEach((entry) => {
+              entry.status = "failed";
+              entry.row.classList.add("is-failed");
+              entry.row.classList.remove("is-done", "is-paused");
+              if (entry.statusEl) {
+                entry.statusEl.textContent = status === 413 ? "请求体过大" : "上传未通过";
+              }
+            });
+            lastErrorMeta = { status, payload };
+            if (payload && payload.field_errors && typeof payload.field_errors === "object" && Object.keys(payload.field_errors).length) {
+              haltedReason = "validation";
+            }
+          };
+
+          // Chunk 0 always runs first so currentBatchId is established cleanly
+          const firstOutcome = await uploadSingleChunk(chunks[0], 0);
+          processChunkOutcome(firstOutcome);
+          let nextChunkIdx = 1;
+
+          if (!haltedReason && nextChunkIdx < totalChunks) {
+            const workerCount = currentBatchId !== null ? Math.min(limits.chunkConcurrency, totalChunks - 1) : 1;
+            const runWorker = async () => {
+              while (!haltedReason) {
+                const myIdx = nextChunkIdx;
+                if (myIdx >= totalChunks) break;
+                nextChunkIdx += 1;
+                const outcome = await uploadSingleChunk(chunks[myIdx], myIdx);
+                processChunkOutcome(outcome);
+              }
+            };
+            await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
           }
 
-          if (payload && payload.batch_url && payload.failed_count === 0) {
+          // Mark any unsent entries after halt
+          if (haltedReason) {
+            for (let idx = nextChunkIdx; idx < totalChunks; idx += 1) {
+              chunks[idx].forEach((entry) => {
+                if (entry.status === "done" || entry.status === "failed") return;
+                if (haltedReason === "network") {
+                  entry.status = "paused";
+                  entry.row.classList.add("is-paused");
+                  if (entry.statusEl) entry.statusEl.textContent = "网络中断已暂停";
+                } else {
+                  entry.status = "queued";
+                  entry.row.classList.remove("is-failed", "is-paused");
+                  if (entry.statusEl) entry.statusEl.textContent = "已取消";
+                }
+              });
+            }
+          }
+
+          if (haltedReason === "user") {
+            finishUi(false);
+            showBanner("上传已取消，已选文件仍保留。", { level: "warning", batchUrl: currentBatchUrl });
+            return;
+          }
+
+          if (haltedReason === "network") {
+            finishUi(true);
+            progressLabel.textContent = "网络中断，已选文件已保留。";
+            if (etaEl) etaEl.textContent = "等待网络恢复";
+            showBanner("网络异常导致上传中断，未发送分片已暂停并保留，恢复网络后请点击“重试失败项”。", {
+              level: "error",
+              batchUrl: currentBatchUrl,
+            });
+            return;
+          }
+
+          const totalSuccess = entriesToSend.filter((entry) => entry.status === "done").length;
+          const totalFailed = entriesToSend.filter((entry) => entry.status === "failed").length;
+          const anyRemainingUnsent = queue.some((entry) => entry.status === "failed" || entry.status === "paused");
+
+          if (totalFailed === 0 && !anyRemainingUnsent && currentBatchUrl) {
             entriesToSend.forEach((entry) => {
               entry.status = "done";
               entry.row.classList.add("is-done");
               if (entry.statusEl) entry.statusEl.textContent = "已入库";
             });
-            window.location.assign(payload.batch_url);
+            window.location.assign(currentBatchUrl);
             return;
           }
 
-          if (payload && Array.isArray(payload.items) && payload.items.length) {
-            payload.items.forEach((result) => {
-              const entry = entriesToSend[result.index];
-              if (!entry) return;
-              if (result.ok) {
-                entry.status = "done";
-                entry.row.classList.add("is-done");
-                entry.row.classList.remove("is-failed");
-                if (entry.statusEl) entry.statusEl.textContent = "已入库";
-              } else {
-                entry.status = "failed";
-                entry.row.classList.add("is-failed");
-                if (entry.statusEl) entry.statusEl.textContent = `失败：${result.error || "请重试"}`;
+          if (totalChunks === 1 && lastErrorMeta) {
+            const { status, payload } = lastErrorMeta;
+            finishUi(false);
+            if (status === 413) {
+              showBanner("请求体过大（HTTP 413），请减少单批文件总量后重试；已选文件仍保留。");
+            } else if (
+              payload &&
+              payload.field_errors &&
+              typeof payload.field_errors === "object" &&
+              Object.keys(payload.field_errors).length
+            ) {
+              Object.entries(payload.field_errors).forEach(([fieldName, msgs]) => {
+                const target = form.querySelector(`[name="${fieldName}"]`);
+                const container = target?.closest("fieldset, .field, .form-card") || form;
+                (Array.isArray(msgs) ? msgs : [msgs]).forEach((msg) => {
+                  const err = document.createElement("small");
+                  err.className = "field-error";
+                  err.setAttribute("data-server-field-error", "1");
+                  err.setAttribute("role", "alert");
+                  err.textContent = String(msg);
+                  container.append(err);
+                });
+              });
+              if (Array.isArray(payload.errors) && payload.errors.length) {
+                showBanner(`${payload.errors.join("；")}（已选文件仍保留。）`);
               }
-            });
-            resetProgress(true);
-            progressEl.value = 100;
-            progressLabel.textContent = `部分完成：${payload.success_count} 个成功，${payload.failed_count} 个失败。`;
-            if (retryBtn) retryBtn.hidden = !queue.some((entry) => entry.status === "failed");
-            showBanner(
-              `本次上传 ${payload.success_count} 个成功，${payload.failed_count} 个失败。可点击“重试失败项”补传失败文件。`,
-              { level: "warning", batchUrl: payload.batch_url }
-            );
+            } else if (payload && Array.isArray(payload.errors) && payload.errors.length) {
+              showBanner(`${payload.errors.join("；")}（已选文件仍保留。）`);
+            } else {
+              showBanner(`上传失败（HTTP ${status}），已选文件仍保留，可点击重试。`);
+            }
             return;
           }
 
-          resetProgress(false);
-          entriesToSend.forEach((entry) => {
-            entry.status = "failed";
-            entry.row.classList.add("is-failed");
-            if (entry.statusEl) entry.statusEl.textContent = "上传未通过";
-          });
-          if (retryBtn) retryBtn.hidden = false;
-          if (xhr.status === 413) {
-            showBanner("请求体过大（HTTP 413），请减少单批文件总量后重试；已选文件仍保留。");
-          } else if (payload && payload.field_errors && typeof payload.field_errors === "object" && Object.keys(payload.field_errors).length) {
-            Object.entries(payload.field_errors).forEach(([fieldName, msgs]) => {
+          finishUi(true);
+          progressEl.value = 100;
+          progressEl.textContent = "100%";
+          progressLabel.textContent =
+            totalChunks > 1
+              ? `分片处理完成：${totalSuccess} 个成功，${totalFailed} 个失败。`
+              : `部分完成：${totalSuccess} 个成功，${totalFailed} 个失败。`;
+          if (etaEl) etaEl.textContent = "已完成";
+
+          if (
+            lastErrorMeta?.payload?.field_errors &&
+            Object.keys(lastErrorMeta.payload.field_errors).length
+          ) {
+            Object.entries(lastErrorMeta.payload.field_errors).forEach(([fieldName, msgs]) => {
               const target = form.querySelector(`[name="${fieldName}"]`);
               const container = target?.closest("fieldset, .field, .form-card") || form;
               (Array.isArray(msgs) ? msgs : [msgs]).forEach((msg) => {
@@ -589,50 +999,47 @@
                 container.append(err);
               });
             });
-            if (Array.isArray(payload.errors) && payload.errors.length) {
-              showBanner(`${payload.errors.join("；")}（已选文件仍保留。）`);
-            }
-          } else if (payload && Array.isArray(payload.errors) && payload.errors.length) {
-            showBanner(`${payload.errors.join("；")}（已选文件仍保留。）`);
-          } else {
-            showBanner(`上传失败（HTTP ${xhr.status}），已选文件仍保留，可点击重试。`);
           }
-        });
 
-        xhr.addEventListener("error", () => {
-          entriesToSend.forEach((entry) => {
-            entry.status = "failed";
-            entry.row.classList.add("is-failed");
-            if (entry.statusEl) entry.statusEl.textContent = "网络中断";
-          });
-          resetProgress(true);
-          progressLabel.textContent = "网络中断，已选文件已保留。";
-          if (retryBtn) retryBtn.hidden = false;
-          showBanner("网络异常导致上传中断，已选文件仍保留，可点击“重试失败项”。");
-        });
+          showBanner(
+            `本次上传 ${totalSuccess} 个成功，${totalFailed} 个失败。可点击“重试失败项”补传失败文件。`,
+            { level: totalSuccess > 0 ? "warning" : "error", batchUrl: currentBatchUrl }
+          );
+        })();
 
-        xhr.addEventListener("abort", () => {
-          entriesToSend.forEach((entry) => {
-            entry.status = "queued";
-            entry.row.classList.remove("is-failed");
-            if (entry.statusEl) entry.statusEl.textContent = "已取消";
-          });
-          resetProgress(false);
-          showBanner("上传已取消，已选文件仍保留。", { level: "warning" });
-        });
-
-        xhr.send(fd);
         return true;
       };
 
       cancelBtn?.addEventListener("click", () => {
-        activeXhr?.abort();
+        abortReason = "user";
+        activeXhrs.forEach((xhr) => xhr.abort());
       });
 
       retryBtn?.addEventListener("click", () => {
-        const failedEntries = queue.filter((entry) => entry.status === "failed");
-        if (!failedEntries.length) return;
-        sendUpload(failedEntries);
+        const failedOrPaused = queue.filter((entry) => entry.status === "failed" || entry.status === "paused");
+        if (!failedOrPaused.length) return;
+        sendUpload(failedOrPaused);
+      });
+
+      window.addEventListener("offline", () => {
+        updateQueueWarnings();
+        if (isUploading) {
+          abortReason = "network";
+          activeXhrs.forEach((xhr) => xhr.abort());
+        } else if (queue.length > 0) {
+          showBanner("网络连接已断开，恢复连接后可继续上传。");
+        }
+      });
+
+      window.addEventListener("online", () => {
+        updateQueueWarnings();
+        if (!isUploading && queue.some((entry) => entry.status === "failed" || entry.status === "paused")) {
+          if (retryBtn) retryBtn.hidden = false;
+          showBanner("网络已恢复连接，请点击“重试失败项”继续上传未完成文件。", {
+            level: "warning",
+            batchUrl: currentBatchUrl,
+          });
+        }
       });
 
       form.addEventListener("submit", (event) => {
