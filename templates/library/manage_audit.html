@@ -1,0 +1,145 @@
+{% extends 'library/base.html' %}{% load static library_extras %}
+{% block title %}审计日志中心 · 系统管理{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <h1>审计日志中心</h1>
+    <p>按操作人、动作类型、时间区间与关键词追溯系统关键行为，支持公式安全 CSV 导出。</p>
+  </div>
+  <div class="heading-actions">
+    <a class="button secondary" href="?{{ csv_export_query }}">导出 CSV</a>
+    <a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a>
+  </div>
+</div>
+
+<search class="manage-panel audit-filter-panel">
+  <form method="get" action="{% url 'manage_audit' %}" class="audit-filter-form">
+    <div class="audit-filter-field">
+      <label for="audit-actor">操作人</label>
+      <select id="audit-actor" name="actor">
+        <option value="">全部成员</option>
+        <option value="__system__"{% if filters.actor == "__system__" %} selected{% endif %}>系统 / 匿名</option>
+        {% for member in actor_choices %}
+          <option value="{{ member.pk }}"{% if filters.actor == member.pk|stringformat:"s" or filters.actor == member.username %} selected{% endif %}>{{ member|display_name }}（{{ member.username }}）</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div class="audit-filter-field">
+      <label for="audit-action">动作类型</label>
+      <select id="audit-action" name="action">
+        <option value="">全部动作</option>
+        <optgroup label="按动作分类">
+          {% for group_key, group_label, _actions in action_groups %}
+            <option value="cat:{{ group_key }}"{% if filters.action == group_key or filters.action == "cat:"|add:group_key %} selected{% endif %}>分类：{{ group_label }}</option>
+          {% endfor %}
+        </optgroup>
+        {% for group_key, group_label, actions in action_groups %}
+          <optgroup label="{{ group_label }}">
+            {% for action_code, action_label in actions %}
+              <option value="{{ action_code }}"{% if filters.action == action_code %} selected{% endif %}>{{ action_label }}（{{ action_code }}）</option>
+            {% endfor %}
+          </optgroup>
+        {% endfor %}
+        {% if extra_actions %}
+          <optgroup label="其他记录动作">
+            {% for action_code in extra_actions %}
+              <option value="{{ action_code }}"{% if filters.action == action_code %} selected{% endif %}>{{ action_code }}</option>
+            {% endfor %}
+          </optgroup>
+        {% endif %}
+      </select>
+    </div>
+
+    <div class="audit-filter-field">
+      <label for="audit-date-from">起始日期</label>
+      <input id="audit-date-from" type="date" name="date_from" value="{{ filters.date_from }}">
+    </div>
+
+    <div class="audit-filter-field">
+      <label for="audit-date-to">截止日期</label>
+      <input id="audit-date-to" type="date" name="date_to" value="{{ filters.date_to }}">
+    </div>
+
+    <div class="audit-filter-field audit-filter-query">
+      <label for="audit-q">关键词</label>
+      <input id="audit-q" type="search" name="q" value="{{ filters.q }}" placeholder="检索动作、对象 ID、IP 或详情…">
+    </div>
+
+    <div class="audit-filter-actions">
+      <button type="submit" class="button primary">筛选</button>
+      {% if has_filters %}
+        <a class="button ghost" href="{% url 'manage_audit' %}">重置</a>
+      {% endif %}
+    </div>
+  </form>
+</search>
+
+<section class="manage-panel audit-results-panel" aria-labelledby="audit-table-caption">
+  <div class="table-toolbar">
+    <p class="audit-summary-text">共 <strong class="tabular">{{ total_count }}</strong> 条审计记录{% if page_obj.paginator.num_pages > 1 %} · 第 <span class="tabular">{{ page_obj.number }} / {{ page_obj.paginator.num_pages }}</span> 页{% endif %}</p>
+  </div>
+
+  {% if page_obj.object_list %}
+    <div class="table-wrap" tabindex="0" role="region" aria-labelledby="audit-table-caption">
+      <table class="manage-table audit-table" id="audit-log-table">
+        <caption id="audit-table-caption">系统审计日志列表</caption>
+        <thead>
+          <tr>
+            <th scope="col">时间</th>
+            <th scope="col">操作人</th>
+            <th scope="col">分类</th>
+            <th scope="col">动作</th>
+            <th scope="col">对象</th>
+            <th scope="col">详情</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for entry in page_obj.object_list %}
+            <tr>
+              <th scope="row" class="tabular">
+                <time datetime="{{ entry.created_at|date:'c' }}">{{ entry.created_at|date:'Y-m-d H:i:s' }}</time>
+              </th>
+              <td data-label="操作人">
+                {% if entry.actor %}
+                  <span>{{ entry.actor|display_name }}</span>
+                  <small class="muted">（{{ entry.actor.username }}）</small>
+                {% else %}
+                  <span class="muted">系统 / 匿名</span>
+                {% endif %}
+              </td>
+              <td data-label="分类">
+                <span class="audit-cat-pill">{{ entry.group_label }}</span>
+              </td>
+              <td data-label="动作">
+                <div class="audit-action-cell">
+                  <strong>{{ entry.action_label }}</strong>
+                  <code class="audit-code">{{ entry.action }}</code>
+                </div>
+              </td>
+              <td data-label="对象" class="tabular audit-object-cell">
+                {% if entry.object_type %}
+                  {{ entry.object_type }}{% if entry.object_id %} #{{ entry.object_id }}{% endif %}
+                {% else %}
+                  —
+                {% endif %}
+              </td>
+              <td data-label="详情" class="audit-details-cell">{{ entry.details_summary|default:"—" }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% include 'library/simple_pagination.html' %}
+  {% else %}
+    <div class="empty-state">
+      <strong>未找到符合条件的审计记录</strong>
+      <p>尝试放宽日期区间、清空关键词或切换动作分类后重新筛选。</p>
+      {% if has_filters %}
+        <a class="button secondary" href="{% url 'manage_audit' %}">查看全部记录</a>
+      {% endif %}
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

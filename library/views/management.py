@@ -2,10 +2,12 @@ import secrets
 
 from django.contrib import messages
 from django.contrib.auth import get_user_model
+from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Count, Q
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
+from django.utils.http import urlencode
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
@@ -19,7 +21,17 @@ from ..forms import (
 )
 from ..models import ArchiveGroup, AuditLog, Journal, MaterialCategory, MaterialCollection, UserAccountState
 from ..permissions import can_manage_collection, manageable_groups
-from ._helpers import collection_manager_view, staff_view
+from ..services.audit import (
+    AUDIT_ACTION_GROUP_LABELS,
+    AUDIT_ACTION_GROUPS,
+    AUDIT_ACTION_LABELS,
+    AUDIT_EXPORT_MAX_ROWS,
+    audit_csv_response,
+    describe_audit_action,
+    filter_audit_logs,
+    format_audit_details,
+)
+from ._helpers import _audit, _call_audit, collection_manager_view, staff_view
 
 
 @staff_view
@@ -233,4 +245,68 @@ def manage_journals(request, journal_id=None):
         request,
         "library/manage_journals.html",
         {"form": form, "journals": Journal.objects.order_by("name"), "editing": journal},
+    )
+
+
+@staff_view
+@never_cache
+@require_http_methods(["GET"])
+def manage_audit(request):
+    queryset = filter_audit_logs(request.GET)
+    active_filters = {
+        "actor": request.GET.get("actor", "").strip(),
+        "action": request.GET.get("action", "").strip(),
+        "date_from": request.GET.get("date_from", "").strip(),
+        "date_to": request.GET.get("date_to", "").strip(),
+        "q": request.GET.get("q", "").strip(),
+    }
+
+    if request.GET.get("export") == "csv":
+        max_pk = AuditLog.objects.order_by("-pk").values_list("pk", flat=True).first()
+        export_qs = queryset.filter(pk__lte=max_pk) if max_pk is not None else queryset.none()
+        export_count = export_qs[:AUDIT_EXPORT_MAX_ROWS].count()
+        _call_audit(
+            _audit,
+            request,
+            "audit.export",
+            None,
+            count=export_count,
+            filters={k: v for k, v in active_filters.items() if v},
+        )
+        return audit_csv_response(export_qs)
+
+    paginator = Paginator(queryset, 50)
+    page_obj = paginator.get_page(request.GET.get("page"))
+    for entry in page_obj.object_list:
+        group_label, action_label = describe_audit_action(entry.action)
+        entry.group_label = group_label
+        entry.action_label = action_label
+        entry.details_summary = format_audit_details(entry.details)
+
+    filter_pairs = [(k, v) for k, v in active_filters.items() if v]
+    filter_query = urlencode(filter_pairs)
+    csv_export_query = urlencode([*filter_pairs, ("export", "csv")])
+
+    actor_choices = get_user_model().objects.order_by("username").only("id", "username", "first_name", "last_name")
+    db_actions = set(AuditLog.objects.order_by().values_list("action", flat=True).distinct())
+    action_groups = [
+        (key, AUDIT_ACTION_GROUP_LABELS[key], [(act, AUDIT_ACTION_LABELS.get(act, act)) for act in actions])
+        for key, actions in AUDIT_ACTION_GROUPS.items()
+    ]
+    extra_actions = sorted(db_actions - set(AUDIT_ACTION_LABELS))
+
+    return render(
+        request,
+        "library/manage_audit.html",
+        {
+            "page_obj": page_obj,
+            "total_count": paginator.count,
+            "filters": active_filters,
+            "has_filters": bool(filter_pairs),
+            "filter_query": filter_query,
+            "csv_export_query": csv_export_query,
+            "actor_choices": actor_choices,
+            "action_groups": action_groups,
+            "extra_actions": extra_actions,
+        },
     )

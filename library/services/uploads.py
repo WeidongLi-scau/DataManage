@@ -54,7 +54,10 @@ def rollback_blob_cleanup():
 def create_version(*, material, uploaded_file, user, version_number):
     created_blobs = _active_created_blobs.get()
     sha256 = checksum(uploaded_file)
-    stored_file = StoredFile.objects.filter(sha256=sha256).first()
+    stored_file_qs = StoredFile.objects.filter(sha256=sha256)
+    if transaction.get_connection().in_atomic_block:
+        stored_file_qs = stored_file_qs.select_for_update()
+    stored_file = stored_file_qs.first()
     newly_saved_blob = None
     if stored_file is None:
         uploaded_file.seek(0)
