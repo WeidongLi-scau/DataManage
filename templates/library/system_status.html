@@ -9,7 +9,6 @@
   </div>
   <div class="heading-actions">
     <a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a>
-    <a class="button secondary" href="{% url 'home' %}">返回资料库</a>
   </div>
 </div>
 
@@ -41,8 +40,13 @@
   </article>
   <article class="status-card">
     <small>文件处理队列</small>
-    <strong>{{ pending_count }}</strong>
-    <span>排队或处理中 · {{ failed_count }} 个解析失败{% if queue_mode == 'async' and redis_available %} · 队列积压 {{ rq_queue_depth }}{% endif %}</span>
+    <div style="display:flex;align-items:baseline;gap:0.5rem;flex-wrap:wrap">
+      <strong>{{ pending_count }}</strong>
+      {% if failed_count %}
+        <span class="processing-pill failed">{{ failed_count }} 个解析失败</span>
+      {% endif %}
+    </div>
+    <span>排队或处理中{% if not failed_count %} · 0 个解析失败{% endif %}{% if queue_mode == 'async' and redis_available %} · 队列积压 {{ rq_queue_depth }}{% endif %}</span>
     {% if failed_count %}
       <a class="table-action" href="#failed-versions">查看失败记录</a>
     {% endif %}
@@ -140,9 +144,9 @@
     <li>相同内容文件通过 SHA-256 共享底层对象，请勿手工删除存储目录中的文件。</li>
   </ul>
   {% if queue_mode == 'sync' %}
-    <code>当前为同步处理模式；运行日志输出至启动 Django 的终端或进程输出。</code>
+    <code>日志位置：Django 启动终端 / 标准输出（同步模式）。</code>
   {% else %}
-    <code>当前为异步队列模式；请通过容器或服务日志（Web / Worker）查看运行与任务日志。</code>
+    <code>日志位置：容器或系统服务的 Web / Worker 标准输出（异步模式）。</code>
   {% endif %}
 </section>
 {% endblock %}

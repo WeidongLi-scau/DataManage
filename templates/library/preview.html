@@ -17,11 +17,13 @@
   <div class="preview-toolbar">
     <span class="preview-toolbar-title">{{ preview_name }}</span>
     <div class="preview-toolbar-controls">
-      <button type="button" class="button sm ghost" data-preview-zoom-out aria-label="缩小">−</button>
-      <span class="muted tabular" data-preview-zoom-label style="font-size:0.75rem">100%</span>
-      <button type="button" class="button sm ghost" data-preview-zoom-in aria-label="放大">+</button>
-      <button type="button" class="button sm ghost" data-preview-fit>适应宽度</button>
-      <button type="button" class="button sm ghost" data-preview-fullscreen>全屏</button>
+      {% if preview_type == 'image/png' %}
+        <button type="button" class="button sm ghost" data-preview-zoom-out aria-label="缩小">−</button>
+        <span class="muted tabular" data-preview-zoom-label style="font-size:0.75rem">100%</span>
+        <button type="button" class="button sm ghost" data-preview-zoom-in aria-label="放大">+</button>
+        <button type="button" class="button sm ghost" data-preview-fit>适应宽度</button>
+      {% endif %}
+      <button type="button" class="button sm ghost" data-preview-fullscreen data-js-only>全屏</button>
     </div>
   </div>
   <div class="preview-frame preview-stage" data-preview-stage>

@@ -16,7 +16,7 @@
 <section class="manage-panel">
   <h2>筛选成果</h2>
   <form method="get" action="{% url 'publications' %}" class="publication-filters">
-    <label>发表年份<input name="year" value="{{ filters.year }}" inputmode="numeric" maxlength="4" placeholder="如 2025"></label>
+    <label>发表年份<input type="text" name="year" value="{{ filters.year }}" inputmode="numeric" maxlength="4" placeholder="如 2025"></label>
     <label>作者<input name="author" value="{{ filters.author }}" type="search" placeholder="姓名关键词"></label>
     <label>期刊 / 来源<input name="journal" value="{{ filters.journal }}" type="search" placeholder="期刊或会议名称"></label>
     <label>项目
@@ -34,19 +34,19 @@
   </form>
 </section>
 
-<section class="manage-panel workflow-section">
+<section class="workflow-section" aria-labelledby="pub-list-heading">
   <div class="results-head" style="margin-block-end:0.625rem">
-    <h2>成果清单 · <span class="tabular">{{ page_obj.paginator.count }}</span> 项</h2>
+    <h2 id="pub-list-heading">成果清单 · <span class="tabular">{{ page_obj.paginator.count }}</span> 项</h2>
   </div>
   {% if page_obj.object_list %}
-    <div style="border:1px solid var(--border);border-radius:var(--radius-md);background:var(--surface)">
+    <div style="border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--surface);overflow:hidden">
       {% for material in page_obj %}
         <article class="pub-item">
           <div class="pub-item-head">
             <div class="pub-item-meta">
               <a class="material-title" href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
-              <small class="muted">{{ material.publication.authors|default:'作者未填写' }}</small>
-              <small class="muted tabular">{{ material.publication.publication_year|default:'年份未填写' }} · {{ material.publication.displayed_journal|default:'期刊未填写' }}{% if material.publication.volume %} · Vol. {{ material.publication.volume }}{% endif %}{% if material.publication.pages %} · pp. {{ material.publication.pages }}{% endif %}{% if material.publication.doi %} · DOI {{ material.publication.doi }}{% endif %}</small>
+              <small class="muted">{{ material.publication.authors|format_authors|default:'作者未填写' }}</small>
+              <small class="muted tabular">{{ material.publication.publication_year|default:'年份未填写' }} · {{ material.publication.displayed_journal|default:'期刊未填写' }}{% if material.publication.volume %} · Vol. {{ material.publication.volume }}{% endif %}{% if material.publication.pages %} · pp. {{ material.publication.pages|format_pages }}{% endif %}{% if material.publication.doi %} · DOI {{ material.publication.doi }}{% endif %}</small>
             </div>
             <div class="heading-actions">
               <a class="button sm ghost" href="{% url 'material_detail' material.pk %}">详情</a>
@@ -63,7 +63,7 @@
                   <button type="button" class="citation-tab" role="tab" aria-selected="false" data-cite-tab="apa">APA</button>
                 </div>
                 <div class="copy-control">
-                  <button type="button" class="button sm secondary copy-button" command="--copy" commandfor="pub-cite-bibtex-{{ material.pk }}" data-copy-target="pub-cite-bibtex-{{ material.pk }}" data-copy-success="已复制引用" hidden>一键复制</button>
+                  <button type="button" class="button sm secondary copy-button" command="--copy" commandfor="pub-cite-bibtex-{{ material.pk }}" data-copy-target="pub-cite-bibtex-{{ material.pk }}" data-copy-success="已复制引用" data-js-only>一键复制</button>
                   <span class="copy-status" role="status" aria-live="polite"></span>
                 </div>
               </div>

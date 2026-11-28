@@ -293,6 +293,7 @@ class ManagedUserCreateForm(forms.ModelForm):
         fields = ("username",)
         field_classes = {"username": UsernameField}
         labels = {"username": "用户名（必填）"}
+        help_texts = {"username": "支持字母、数字及 @ . + - _（最多 150 字符）"}
 
     def clean_username(self):
         username = self.cleaned_data["username"]
@@ -323,6 +324,7 @@ class ManagedUserEditForm(forms.ModelForm):
             "is_active": "账户启用",
             "is_staff": "管理员权限",
         }
+        help_texts = {"username": "支持字母、数字及 @ . + - _"}
 
     def __init__(self, *args, group_queryset=None, actor=None, **kwargs):
         super().__init__(*args, **kwargs)

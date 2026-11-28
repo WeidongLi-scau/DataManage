@@ -18,13 +18,18 @@
   <div class="detail-primary">
     <section class="detail-card">
       <div class="detail-title-row">
-        <div>
-          <span class="record-type-label {% if material.record_type == 'publication' %}publication{% endif %}">{% if material.record_type == 'publication' %}已发表成果{% else %}一般资料{% endif %}</span>
+        <div style="min-inline-size:0;flex:1 1 20rem">
           <h1>{{ material.title }}</h1>
+          <div class="detail-title-sub">
+            <span class="record-type-label {% if material.record_type == 'publication' %}publication{% endif %}">{% if material.record_type == 'publication' %}已发表成果{% else %}一般资料{% endif %}</span>
+            <span class="muted tabular" style="font-size:0.78125rem">v{{ material.current_version.version_number }} · {{ material.current_version.file_size|filesizeformat }}</span>
+          </div>
         </div>
         <div class="detail-actions">
-          {% if can_preview %}
+          {% if can_preview and material.processing_status != 'failed' %}
             <a class="button secondary" href="{% url 'preview_material' material.id %}">在线预览</a>
+          {% elif material.processing_status == 'failed' %}
+            <span class="preview-hint muted">解析失败，暂不支持在线预览</span>
           {% else %}
             <span class="preview-hint muted">该格式暂不支持在线预览，请直接下载</span>
           {% endif %}
@@ -36,7 +41,7 @@
         <div class="preview-failed-state" style="margin-block-start:0.875rem;border-radius:var(--radius-md)">
           <span>{{ material.current_version.error_message }}</span>
           {% if can_manage and material.current_version.status == 'failed' %}
-            <form method="post" action="{% url 'retry_processing' material.id material.current_version_id %}">
+            <form method="post" action="{% url 'retry_processing' material.id material.current_version_id %}" style="margin:0">
               {% csrf_token %}
               <button class="button sm secondary" type="submit">重试转换与解析</button>
             </form>
@@ -54,7 +59,7 @@
           <h2>成果书目与一键引用</h2>
           <dl class="publication-details">
             {% if material.publication.authors %}
-              <div><dt>作者</dt><dd>{{ material.publication.authors }}</dd></div>
+              <div><dt>作者</dt><dd>{{ material.publication.authors|format_authors }}</dd></div>
             {% endif %}
             {% if material.publication.displayed_journal %}
               <div><dt>期刊 / 来源</dt><dd>{{ material.publication.displayed_journal }}</dd></div>
@@ -63,13 +68,13 @@
               <div><dt>卷 / 期</dt><dd class="tabular">{{ material.publication.volume|default:'—' }} / {{ material.publication.issue|default:'—' }}</dd></div>
             {% endif %}
             {% if material.publication.pages %}
-              <div><dt>页码</dt><dd class="tabular">{{ material.publication.pages }}</dd></div>
+              <div><dt>页码</dt><dd class="tabular">{{ material.publication.pages|format_pages }}</dd></div>
             {% endif %}
             {% if material.publication.doi %}
               <div><dt>DOI</dt><dd>{{ material.publication.doi }}</dd></div>
             {% endif %}
             {% if material.publication.url %}
-              <div><dt>链接</dt><dd><a href="{{ material.publication.url }}" rel="noopener noreferrer">{{ material.publication.url }}</a></dd></div>
+              <div><dt>链接</dt><dd><a href="{{ material.publication.url }}" rel="noopener noreferrer">{{ material.publication.doi|default:material.publication.url }}</a></dd></div>
             {% endif %}
           </dl>
 
@@ -81,7 +86,7 @@
                 <button type="button" class="citation-tab" role="tab" aria-selected="false" data-cite-tab="apa">APA</button>
               </div>
               <div class="copy-control">
-                <button type="button" class="button sm secondary copy-button" command="--copy" commandfor="cite-bibtex-{{ material.pk }}" data-copy-target="cite-bibtex-{{ material.pk }}" data-copy-success="已复制引用内容" hidden>复制引用</button>
+                <button type="button" class="button sm secondary copy-button" command="--copy" commandfor="cite-bibtex-{{ material.pk }}" data-copy-target="cite-bibtex-{{ material.pk }}" data-copy-success="已复制引用内容" data-js-only>复制引用</button>
                 <span class="copy-status" role="status" aria-live="polite"></span>
               </div>
             </div>
@@ -100,7 +105,7 @@
       {% endif %}
     </section>
 
-    {% if can_preview %}
+    {% if can_preview and material.processing_status != 'failed' %}
       <section class="inline-preview-panel" data-preview-workspace aria-label="{{ material.title }} 协同预览工作区">
         <div class="preview-toolbar">
           <span class="preview-toolbar-title">
@@ -108,11 +113,13 @@
             <span>{{ material.original_name }} · v{{ material.current_version.version_number }}</span>
           </span>
           <div class="preview-toolbar-controls">
-            <button type="button" class="button sm ghost" data-preview-zoom-out aria-label="缩小预览">−</button>
-            <span class="muted tabular" data-preview-zoom-label style="font-size:0.75rem;min-inline-size:2.75rem;text-align:center">100%</span>
-            <button type="button" class="button sm ghost" data-preview-zoom-in aria-label="放大预览">+</button>
-            <button type="button" class="button sm ghost" data-preview-fit>适应宽度</button>
-            <button type="button" class="button sm ghost" data-preview-fullscreen>全屏</button>
+            {% if material.extension == '.png' %}
+              <button type="button" class="button sm ghost" data-preview-zoom-out aria-label="缩小预览">−</button>
+              <span class="muted tabular" data-preview-zoom-label style="font-size:0.75rem;min-inline-size:2.75rem;text-align:center">100%</span>
+              <button type="button" class="button sm ghost" data-preview-zoom-in aria-label="放大预览">+</button>
+              <button type="button" class="button sm ghost" data-preview-fit>适应宽度</button>
+            {% endif %}
+            <button type="button" class="button sm ghost" data-preview-fullscreen data-js-only>全屏</button>
             <a class="button sm secondary" href="{% url 'preview_material' material.id %}" target="_blank" rel="noopener">独立窗口打开</a>
           </div>
         </div>
@@ -123,6 +130,27 @@
             <iframe src="{% url 'preview_content' material.id %}" title="{{ material.title }} 在线预览" loading="lazy" referrerpolicy="same-origin"></iframe>
           {% endif %}
         </div>
+        {% if material.extension != '.png' %}
+          <div class="preview-fallback-bar">
+            <span>若浏览器未内置 PDF 渲染插件，请使用独立窗口或下载查看。</span>
+            <a class="table-action" href="{% url 'download_material' material.id %}">直接下载 PDF</a>
+          </div>
+        {% endif %}
+      </section>
+    {% elif material.processing_status == 'failed' %}
+      <section class="inline-preview-panel" aria-label="预览不可用说明">
+        <div class="preview-toolbar">
+          <span class="preview-toolbar-title">
+            <span class="file-badge" aria-hidden="true">{{ material.extension|slice:'1:'|upper|default:'FILE' }}</span>
+            <span>{{ material.original_name }}</span>
+          </span>
+          <span class="processing-pill failed">解析失败</span>
+        </div>
+        <div class="empty-state" style="border:0;border-radius:0">
+          <h3>当前版本无法生成在线预览</h3>
+          <p>文件签名校验或文档转换未通过，原件已安全保存。可点击上方“重试转换与解析”，或直接下载原文件检查。</p>
+          <a class="button sm secondary" href="{% url 'download_material' material.id %}">下载原件检查</a>
+        </div>
       </section>
     {% endif %}
   </div>
@@ -131,7 +159,7 @@
     <section class="detail-card">
       <h2 style="font-size:0.875rem;font-weight:650">元数据与归属</h2>
       <div class="detail-meta">
-        <div>
+        <div class="detail-meta-wide">
           <small>原始文件</small>
           <span>{{ material.original_name }}</span>
         </div>
@@ -228,12 +256,12 @@
             </div>
             <div class="version-actions">
               <a class="table-action" href="{% url 'version_download' material.pk version.pk %}">下载 v{{ version.version_number }}</a>
-              {% if version.can_preview %}
+              {% if version.can_preview and version.status != 'failed' %}
                 <a class="table-action" href="{% url 'version_preview' material.pk version.pk %}">预览<span class="visually-hidden"> v{{ version.version_number }}</span></a>
               {% endif %}
               {% if can_manage and version.pk != material.current_version_id %}
                 <a class="table-action" href="{% url 'restore_version' material.pk version.pk %}" data-fallback-restore-v="{{ version.pk }}">恢复为新版本<span class="visually-hidden">（来源 v{{ version.version_number }}）</span></a>
-                <button type="button" class="link-button" command="show-modal" commandfor="restore-version-dialog-{{ version.pk }}" data-modal-open="restore-version-dialog-{{ version.pk }}" data-modal-replaces="[data-fallback-restore-v='{{ version.pk }}']" hidden>回滚到此版本</button>
+                <button type="button" class="table-action" style="border:0;background:transparent;padding:0" command="show-modal" commandfor="restore-version-dialog-{{ version.pk }}" data-modal-open="restore-version-dialog-{{ version.pk }}" data-modal-replaces="[data-fallback-restore-v='{{ version.pk }}']" hidden>回滚到此版本</button>
                 <dialog id="restore-version-dialog-{{ version.pk }}" class="confirm-dialog" closedby="any" aria-labelledby="restore-v-title-{{ version.pk }}">
                   <h1 id="restore-v-title-{{ version.pk }}">确认将 v{{ version.version_number }} 恢复为新版本？</h1>
                   <p class="dialog-body">将基于 <strong>v{{ version.version_number }}</strong>（{{ version.original_name }}）生成新的当前版本，所有已有版本历史均会完整保留。</p>
@@ -249,7 +277,7 @@
               {% if version.can_retry %}
                 <form method="post" action="{% url 'retry_processing' material.id version.id %}">
                   {% csrf_token %}
-                  <button class="link-button" type="submit">重试<span class="visually-hidden"> v{{ version.version_number }}</span></button>
+                  <button class="table-action" style="border:0;background:transparent;padding:0" type="submit">重试<span class="visually-hidden"> v{{ version.version_number }}</span></button>
                 </form>
               {% endif %}
             </div>

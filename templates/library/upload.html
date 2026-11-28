@@ -40,13 +40,13 @@
     <p class="field-help" style="margin-block-end:0.625rem">单文件上限 {{ max_size_mb }} MB，单批最多 500 个文件、总量不超过 1 GB；支持拖拽、逐项移除、上传中取消与失败项一键重试。</p>
     <div class="drop-zone" id="upload-drop-zone" data-max-file-size="{{ max_size_mb }}" data-max-batch-size-mb="1024" data-max-files="500">
       <span class="upload-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v5h14v-5"/></svg></span>
-      <label for="id_files"><strong>选择一个或多个文件<span data-drop-hint hidden>，或拖放到这里</span></strong></label>
+      <label for="id_files"><strong>选择一个或多个文件<span data-drop-hint data-js-only>，或拖放到这里</span></strong></label>
       <small id="file-help">不限制文件类型；单文件自定义标题/标签优先于下方公共信息。</small>
       <input id="id_files" type="file" name="files" multiple required aria-describedby="file-help selected-files file-selection-error">
       <input id="id_directory_files" type="file" multiple webkitdirectory class="visually-hidden" aria-label="选择整个文件夹">
       <div class="drop-zone-actions">
-        <label for="id_files" class="button sm secondary" data-file-picker hidden>添加文件</label>
-        <label for="id_directory_files" class="button sm secondary" data-directory-picker hidden>选择文件夹</label>
+        <label for="id_files" class="button sm secondary" data-file-picker data-js-only>添加文件</label>
+        <label for="id_directory_files" class="button sm secondary" data-directory-picker data-js-only>选择文件夹</label>
       </div>
     </div>
     <div class="file-queue-toolbar">

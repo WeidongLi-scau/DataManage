@@ -4,7 +4,7 @@
 <section class="page-heading library-heading">
   <div>
     <h1>资料检索</h1>
-    <p>当前共 <span class="tabular">{{ page_obj.paginator.count }}</span> 项授权资料，支持全文、目录与书目组合检索。</p>
+    <p>{% if has_filters %}当前筛选匹配 <span class="tabular">{{ page_obj.paginator.count }}</span> 项资料。{% else %}当前共 <span class="tabular">{{ page_obj.paginator.count }}</span> 项授权资料，支持全文、目录与书目组合检索。{% endif %}</p>
   </div>
   <div class="heading-actions">
     <a class="button primary" href="{% url 'upload' %}">
@@ -90,7 +90,7 @@
       </details>
       <div class="search-actions">
         <button class="button secondary" type="submit">应用筛选</button>
-        {% if has_filters %}<a class="clear-filters" href="{% url 'home' %}">清除条件</a>{% endif %}
+        {% if has_filters and not active_filter_chips %}<a class="clear-filters" href="{% url 'home' %}">清除条件</a>{% endif %}
       </div>
     </div>
   </form>
@@ -108,7 +108,7 @@
         </div>
         <div class="results-controls">
           <span class="secure-label">仅显示授权资料</span>
-          <div class="view-toggle" role="group" aria-label="列表视图切换" data-view-toggle hidden>
+          <div class="view-toggle" role="group" aria-label="列表视图切换" data-view-toggle data-js-only>
             <button type="button" data-view-mode="list" aria-pressed="true" title="紧凑列表视图">
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
               <span>列表</span>
@@ -124,7 +124,7 @@
       <div class="bulk-selection-toolbar" data-sticky-bar>
         <span class="bulk-bar-count" data-selection-count role="status">已选 0 项</span>
         <div class="bulk-bar-actions">
-          <button type="submit" class="button sm primary">整理或下载所选资料</button>
+          <button type="submit" class="button sm primary">批量操作 / 下载</button>
           <button type="submit" class="button sm secondary" formaction="{% url 'move_materials' %}">移动到目录</button>
           <button type="button" class="button sm ghost" data-clear-selection>取消选择</button>
         </div>
