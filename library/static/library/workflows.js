@@ -282,7 +282,7 @@
           const hint = document.createElement("small");
           hint.textContent = "Enter";
           dynamicSearchItem.append(main, hint);
-          cmdList.prepend(dynamicSearchItem);
+          cmdList.append(dynamicSearchItem);
           matched += 1;
         }
         if (matched > 0) syncActive(0);
