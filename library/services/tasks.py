@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 import zipfile
 
 from django.conf import settings
@@ -16,10 +17,17 @@ from django.core.files import File
 from django.db import transaction
 from django.utils import timezone
 from docx import Document as DocxDocument
-from PIL import Image
 from pypdf import PdfReader
 
 from ..models import MaterialVersion, UploadBatchItem
+from .preview import (
+    IMAGE_PREVIEW_FORMATS,
+    OFFICE_MIME_TYPES,
+    OFFICE_PREVIEW_EXTENSIONS,
+    TEXT_PREVIEW_EXTENSIONS,
+    TEXT_PREVIEW_MIME_TYPES,
+    validate_image_stream,
+)
 from .search import index_version, index_versions
 
 logger = logging.getLogger(__name__)
@@ -43,6 +51,16 @@ def _compat(name, local_obj, orig_obj, extra_modules=()):
     return local_obj
 
 
+_OFFICE_MARKERS = {
+    ".docx": "word/document.xml",
+    ".pptx": "ppt/presentation.xml",
+    ".xlsx": "xl/workbook.xml",
+}
+_PPTX_SLIDE_RE = re.compile(r"^ppt/slides/slide(\d+)\.xml$")
+_PPTX_NOTES_RE = re.compile(r"^ppt/notesSlides/notesSlide(\d+)\.xml$")
+_XLSX_SHEET_RE = re.compile(r"^xl/worksheets/sheet(\d+)\.xml$")
+
+
 def _is_docx(path):
     try:
         with zipfile.ZipFile(path) as archive:
@@ -52,6 +70,213 @@ def _is_docx(path):
             return any(item.filename == "word/document.xml" for item in entries)
     except (OSError, zipfile.BadZipFile):
         return False
+
+
+def _is_office_archive(path, extension):
+    ext = (extension or "").lower()
+    if ext == ".docx":
+        return _compat("_is_docx", _is_docx, _ORIG_IS_DOCX)(path)
+    marker = _OFFICE_MARKERS.get(ext)
+    if not marker:
+        return False
+    try:
+        with zipfile.ZipFile(path) as archive:
+            entries = archive.infolist()
+            if len(entries) > 5000:
+                return False
+            total_uncompressed = sum(item.file_size for item in entries if isinstance(item.file_size, int))
+            total_compressed = sum(item.compress_size for item in entries if isinstance(item.compress_size, int))
+            if total_uncompressed > 250_000_000:
+                return False
+            if (
+                total_uncompressed > 50_000_000
+                and total_compressed > 0
+                and (total_uncompressed / total_compressed) > 100
+            ):
+                return False
+            return any(item.filename == marker for item in entries)
+    except (OSError, zipfile.BadZipFile):
+        return False
+
+
+def _decode_xml_for_guard(raw: bytes) -> str:
+    if raw.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        return raw.decode("utf-32", errors="ignore")
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors="ignore")
+    if raw.startswith(b"\x00\x00\x00<"):
+        return raw.decode("utf-32-be", errors="ignore")
+    if raw.startswith(b"<\x00\x00\x00"):
+        return raw.decode("utf-32-le", errors="ignore")
+    if raw.startswith(b"\x00<") or (len(raw) >= 4 and raw[0] == 0 and raw[2] == 0 and raw[1] != 0):
+        return raw.decode("utf-16-be", errors="ignore")
+    if raw.startswith(b"<\x00") or (len(raw) >= 4 and raw[1] == 0 and raw[3] == 0 and raw[0] != 0):
+        return raw.decode("utf-16-le", errors="ignore")
+    if b"\x00" in raw[:64]:
+        return raw.replace(b"\x00", b"").decode("utf-8", errors="ignore")
+    return raw.decode("utf-8", errors="ignore")
+
+
+def _read_zip_xml_root(archive, filename, remaining_budget):
+    with archive.open(filename, "r") as source:
+        raw = source.read(remaining_budget + 1)
+    if len(raw) > remaining_budget:
+        raise ValueError("XML payload exceeds safety budget")
+    decoded_lower = _decode_xml_for_guard(raw).lower()
+    if "<!entity" in decoded_lower or "<!doctype" in decoded_lower:
+        raise ValueError("XML DOCTYPE/ENTITY declarations are not allowed")
+    return ET.fromstring(raw), remaining_budget - len(raw)
+
+
+def _extract_pptx_text(path, *, max_xml_bytes=20 * 1024 * 1024, max_chars=1_000_000):
+    chunks = []
+    total_chars = 0
+    budget = max_xml_bytes
+    with zipfile.ZipFile(path) as archive:
+        names = archive.namelist()
+        slides = sorted(
+            ((int(m.group(1)), name) for name in names if (m := _PPTX_SLIDE_RE.match(name))),
+            key=lambda item: item[0],
+        )
+        notes = sorted(
+            ((int(m.group(1)), name) for name in names if (m := _PPTX_NOTES_RE.match(name))),
+            key=lambda item: item[0],
+        )
+        for _, name in [*slides, *notes]:
+            if budget <= 0 or total_chars >= max_chars:
+                break
+            root, budget = _read_zip_xml_root(archive, name, budget)
+            for elem in root.iter():
+                if (elem.tag.endswith("}t") or elem.tag == "t") and elem.text:
+                    cleaned = elem.text.replace("\x00", "").strip()
+                    if not cleaned:
+                        continue
+                    sep = 1 if chunks else 0
+                    remaining = max_chars - total_chars - sep
+                    if remaining <= 0:
+                        total_chars = max_chars
+                        break
+                    if len(cleaned) > remaining:
+                        cleaned = cleaned[:remaining]
+                    chunks.append(cleaned)
+                    total_chars += sep + len(cleaned)
+                    if total_chars >= max_chars:
+                        break
+            root.clear()
+    return "\n".join(chunks)[:max_chars]
+
+
+def _extract_xlsx_text(path, *, max_xml_bytes=20 * 1024 * 1024, max_chars=1_000_000):
+    lines = []
+    total_chars = 0
+    budget = max_xml_bytes
+    shared_strings = []
+    with zipfile.ZipFile(path) as archive:
+        names = set(archive.namelist())
+        if "xl/sharedStrings.xml" in names and budget > 0:
+            ss_root, budget = _read_zip_xml_root(archive, "xl/sharedStrings.xml", budget)
+            for si in ss_root:
+                if not (si.tag.endswith("}si") or si.tag == "si"):
+                    continue
+                parts = []
+                si_len = 0
+                for elem in si.iter():
+                    if (elem.tag.endswith("}t") or elem.tag == "t") and elem.text:
+                        piece = elem.text.replace("\x00", "")
+                        if not piece:
+                            continue
+                        rem = max_chars - si_len
+                        if rem <= 0:
+                            break
+                        if len(piece) > rem:
+                            piece = piece[:rem]
+                        parts.append(piece)
+                        si_len += len(piece)
+                        if si_len >= max_chars:
+                            break
+                shared_strings.append("".join(parts))
+            ss_root.clear()
+
+        sheets = sorted(
+            ((int(m.group(1)), name) for name in names if (m := _XLSX_SHEET_RE.match(name))),
+            key=lambda item: item[0],
+        )
+        for _, name in sheets:
+            if budget <= 0 or total_chars >= max_chars:
+                break
+            sheet_root, budget = _read_zip_xml_root(archive, name, budget)
+            for row in sheet_root.iter():
+                if total_chars >= max_chars:
+                    break
+                if not (row.tag.endswith("}row") or row.tag == "row"):
+                    continue
+                line_sep = 1 if lines else 0
+                if total_chars + line_sep >= max_chars:
+                    total_chars = max_chars
+                    break
+                row_budget = max_chars - total_chars - line_sep
+                row_cells = []
+                row_chars = 0
+                for cell in row:
+                    if not (cell.tag.endswith("}c") or cell.tag == "c"):
+                        continue
+                    cell_type = cell.attrib.get("t", "")
+                    value_text = ""
+                    if cell_type == "inlineStr":
+                        cell_budget = row_budget - row_chars - (1 if row_cells else 0)
+                        if cell_budget <= 0:
+                            break
+                        parts = []
+                        inline_len = 0
+                        for elem in cell.iter():
+                            if (elem.tag.endswith("}t") or elem.tag == "t") and elem.text:
+                                piece = elem.text.replace("\x00", "")
+                                if not piece:
+                                    continue
+                                rem = cell_budget - inline_len
+                                if rem <= 0:
+                                    break
+                                if len(piece) > rem:
+                                    piece = piece[:rem]
+                                parts.append(piece)
+                                inline_len += len(piece)
+                                if inline_len >= cell_budget:
+                                    break
+                        value_text = "".join(parts)
+                    else:
+                        v_elem = next(
+                            (child for child in cell if child.tag.endswith("}v") or child.tag == "v"),
+                            None,
+                        )
+                        if v_elem is not None and v_elem.text:
+                            raw_val = v_elem.text.replace("\x00", "").strip()
+                            if cell_type == "s":
+                                try:
+                                    idx = int(raw_val)
+                                    if 0 <= idx < len(shared_strings):
+                                        value_text = shared_strings[idx]
+                                except ValueError:
+                                    value_text = ""
+                            else:
+                                value_text = raw_val
+                    if value_text:
+                        cell_sep = 1 if row_cells else 0
+                        remaining = row_budget - row_chars - cell_sep
+                        if remaining <= 0:
+                            break
+                        if len(value_text) > remaining:
+                            value_text = value_text[:remaining]
+                        row_cells.append(value_text)
+                        row_chars += cell_sep + len(value_text)
+                        if row_chars >= row_budget:
+                            break
+                if row_cells:
+                    lines.append("\t".join(row_cells))
+                    total_chars += line_sep + row_chars
+                    if total_chars >= max_chars:
+                        break
+            sheet_root.clear()
+    return "\n".join(lines)[:max_chars]
 
 
 def recover_stale_processing_versions(*, stale_minutes=None, now=None):
@@ -99,11 +324,12 @@ def process_version(version_id, *, force=False):
     stale_cutoff = timezone.now() - timedelta(minutes=stale_minutes)
     with transaction.atomic():
         version = MaterialVersion.objects.select_for_update(of=("self",)).select_related("material").get(pk=version_id)
+        ext = (version.extension or "").lower()
         if (
             not force
             and version.status == MaterialVersion.Status.READY
             and version.sha256
-            and (version.extension != ".docx" or bool(version.preview_file))
+            and (ext not in OFFICE_PREVIEW_EXTENSIONS or bool(version.preview_file))
         ):
             logger.info(
                 "task.process_version.idempotent_skip version_id=%s material_id=%s ext=%s",
@@ -148,12 +374,15 @@ def process_version(version_id, *, force=False):
                 digest.update(chunk)
         version.sha256 = digest.hexdigest()
         with path.open("rb") as source:
-            signature = source.read(8)
-        if version.extension == ".pdf" and signature.startswith(b"%PDF-"):
+            signature = source.read(12)
+        ext = (version.extension or "").lower()
+        if ext == ".pdf" and signature.startswith(b"%PDF-"):
             version.content_type = "application/pdf"
             try:
                 reader = PdfReader(str(path), strict=False)
-                version.extracted_text = "\n".join(page.extract_text() or "" for page in reader.pages)[:1_000_000]
+                version.extracted_text = "\n".join(page.extract_text() or "" for page in reader.pages).replace(
+                    "\x00", ""
+                )[:1_000_000]
             except Exception as exc:
                 logger.warning(
                     "task.process_version.pdf_extract_failed version_id=%s err=%s",
@@ -162,12 +391,12 @@ def process_version(version_id, *, force=False):
                 )
                 version.extracted_text = ""
                 version.error_message = "PDF 原件已保存，可在线预览；正文解析失败，未加入全文检索。"
-        elif version.extension == ".docx" and _compat("_is_docx", _is_docx, _ORIG_IS_DOCX)(path):
+        elif ext == ".docx" and _compat("_is_docx", _is_docx, _ORIG_IS_DOCX)(path):
             document = DocxDocument(str(path))
             paragraphs = [paragraph.text for paragraph in document.paragraphs]
             table_cells = [cell.text for table in document.tables for row in table.rows for cell in row.cells]
-            version.extracted_text = "\n".join(paragraphs + table_cells)[:1_000_000]
-            version.content_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            version.extracted_text = "\n".join(paragraphs + table_cells).replace("\x00", "")[:1_000_000]
+            version.content_type = OFFICE_MIME_TYPES[".docx"]
             try:
                 _compat("_create_docx_preview", _create_docx_preview, _ORIG_CREATE_DOCX_PREVIEW)(version, path)
             except Exception as exc:
@@ -177,12 +406,51 @@ def process_version(version_id, *, force=False):
                     _sanitize_log(type(exc).__name__),
                 )
                 version.error_message = "DOCX 原件已保存；在线转换预览暂不可用，可下载原件查看。"
-        elif version.extension == ".png" and signature == b"\x89PNG\r\n\x1a\n":
-            with Image.open(path) as image:
-                image.verify()
-            version.content_type = "image/png"
+        elif ext in {".pptx", ".xlsx"} and _compat("_is_office_archive", _is_office_archive, _ORIG_IS_OFFICE_ARCHIVE)(
+            path, ext
+        ):
+            version.content_type = OFFICE_MIME_TYPES[ext]
+            try:
+                version.extracted_text = _extract_pptx_text(path) if ext == ".pptx" else _extract_xlsx_text(path)
+            except Exception as exc:
+                logger.warning(
+                    "task.process_version.office_extract_failed version_id=%s ext=%s err=%s",
+                    version_id,
+                    _sanitize_log(ext),
+                    _sanitize_log(type(exc).__name__),
+                )
+                version.extracted_text = ""
+            try:
+                _compat("_create_office_preview", _create_office_preview, _ORIG_CREATE_OFFICE_PREVIEW)(
+                    version, path, ext
+                )
+            except Exception as exc:
+                logger.warning(
+                    "task.process_version.office_preview_failed version_id=%s ext=%s err=%s",
+                    version_id,
+                    _sanitize_log(ext),
+                    _sanitize_log(type(exc).__name__),
+                )
+                version.error_message = f"{ext.lstrip('.').upper()} 原件已保存；在线转换预览暂不可用，可下载原件查看。"
+            if not version.extracted_text.strip() and version.preview_file:
+                try:
+                    reader = PdfReader(str(version.preview_file.path), strict=False)
+                    version.extracted_text = "\n".join(page.extract_text() or "" for page in reader.pages).replace(
+                        "\x00", ""
+                    )[:1_000_000]
+                except Exception:
+                    pass
+        elif ext in IMAGE_PREVIEW_FORMATS:
+            with path.open("rb") as img_stream:
+                version.content_type = validate_image_stream(img_stream, ext)
+        elif ext in TEXT_PREVIEW_EXTENSIONS:
+            max_bytes = max(1, int(getattr(settings, "PREVIEW_TEXT_MAX_BYTES", 2 * 1024 * 1024)))
+            with path.open("rb") as text_stream:
+                raw_text = text_stream.read(max_bytes)
+            version.extracted_text = raw_text.decode("utf-8", errors="replace").replace("\x00", "")[:1_000_000]
+            version.content_type = TEXT_PREVIEW_MIME_TYPES[ext]
         else:
-            if version.extension in {".pdf", ".docx", ".png"}:
+            if ext in {".pdf"} | OFFICE_PREVIEW_EXTENSIONS | set(IMAGE_PREVIEW_FORMATS):
                 raise ValueError("File signature does not match its extension")
         version.status = MaterialVersion.Status.READY
     except Exception as exc:
@@ -223,10 +491,13 @@ def process_version(version_id, *, force=False):
     return version.status
 
 
-def _create_docx_preview(version, source_path):
-    with tempfile.TemporaryDirectory(prefix="teaminfo-docx-") as temporary_directory:
+def _create_office_preview(version, source_path, extension=None):
+    ext = (extension or getattr(version, "extension", "") or Path(source_path).suffix or ".docx").lower()
+    if ext not in OFFICE_PREVIEW_EXTENSIONS:
+        ext = ".docx"
+    with tempfile.TemporaryDirectory(prefix="teaminfo-office-") as temporary_directory:
         temp = Path(temporary_directory)
-        safe_input = temp / "source.docx"
+        safe_input = temp / f"source{ext}"
         shutil.copyfile(source_path, safe_input)
         profile = temp / "profile"
         _compat("subprocess", subprocess, _ORIG_SUBPROCESS).run(
@@ -256,10 +527,16 @@ def _create_docx_preview(version, source_path):
             version.preview_file.save(f"{version.pk}.pdf", File(pdf), save=False)
 
 
+def _create_docx_preview(version, source_path):
+    return _create_office_preview(version, source_path, ".docx")
+
+
 _ORIG_PATH = Path
 _ORIG_SUBPROCESS = subprocess
 _ORIG_IS_DOCX = _is_docx
+_ORIG_IS_OFFICE_ARCHIVE = _is_office_archive
 _ORIG_INDEX_VERSION = index_version
 _ORIG_INDEX_VERSIONS = index_versions
+_ORIG_CREATE_OFFICE_PREVIEW = _create_office_preview
 _ORIG_CREATE_DOCX_PREVIEW = _create_docx_preview
 _ORIG_PROCESS_VERSION = process_version

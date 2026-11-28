@@ -2,9 +2,7 @@ import logging
 import os
 from pathlib import Path, PurePosixPath
 import re
-import struct
 from urllib.parse import quote
-import zlib
 
 from django.conf import settings
 from django.contrib import messages
@@ -14,11 +12,23 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.http import content_disposition_header, http_date
 from django.views.decorators.cache import never_cache
-from PIL import Image
 
 from ..models import RecentMaterialAccess
 from ..permissions import accessible_materials
+from ..services.preview import (
+    IMAGE_PREVIEW_FORMATS,
+    OFFICE_PREVIEW_EXTENSIONS,
+    TEXT_PREVIEW_EXTENSIONS,
+    TEXT_PREVIEW_MIME_TYPES,
+    PreviewRateLimitError,
+    build_preview_context,
+    check_preview_rate_limit,
+    read_bounded_text,
+    validate_image_stream,
+)
 from ._helpers import _audit, _call_audit, _compat
+
+_PREVIEW_SANDBOX_CSP = "default-src 'none'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'"
 
 logger = logging.getLogger(__name__)
 
@@ -238,45 +248,44 @@ def _build_file_response(
 def _preview_asset(version):
     if not version or not version.original_file:
         raise Http404
-    extension = version.extension.lower()
+    extension = (version.extension or "").lower()
     if extension == ".pdf":
         file_field = version.original_file
         filename = version.original_name
-    elif extension == ".docx" and version.preview_file:
+    elif extension in OFFICE_PREVIEW_EXTENSIONS and version.preview_file:
         file_field = version.preview_file
         filename = f"{Path(version.original_name).stem}.pdf"
-    elif extension == ".png":
+    elif extension in IMAGE_PREVIEW_FORMATS:
         file_field = version.original_file
         filename = version.original_name
+    elif extension in TEXT_PREVIEW_EXTENSIONS:
+        file_field = version.original_file
+        filename = version.original_name
+        with file_field.open("rb") as source:
+            source.read(1)
+        return file_field, filename, TEXT_PREVIEW_MIME_TYPES[extension]
     else:
         raise Http404
 
     with file_field.open("rb") as source:
+        if extension in IMAGE_PREVIEW_FORMATS:
+            mime_type = validate_image_stream(source, extension)
+            return file_field, filename, mime_type
         signature = source.read(8)
-        source.seek(0)
-        if extension == ".png":
-            if signature != b"\x89PNG\r\n\x1a\n":
-                raise Http404
-            try:
-                with Image.open(source) as image:
-                    image.verify()
-            except (
-                OSError,
-                ValueError,
-                SyntaxError,
-                EOFError,
-                zlib.error,
-                struct.error,
-                Image.DecompressionBombError,
-            ) as exc:
-                raise Http404 from exc
-            return file_field, filename, "image/png"
         if not signature.startswith(b"%PDF-"):
             raise Http404
     return file_field, filename, "application/pdf"
 
 
 _ORIG_PREVIEW_ASSET = _preview_asset
+
+
+def _rate_limit_response(message="预览请求过于频繁，请稍后再试。"):
+    response = HttpResponse(message, status=429, content_type="text/plain; charset=utf-8")
+    response["Retry-After"] = str(max(1, int(getattr(settings, "PREVIEW_RATE_WINDOW_SECONDS", 60))))
+    response["X-Content-Type-Options"] = "nosniff"
+    response["Cache-Control"] = "private, no-store"
+    return response
 
 
 @login_required
@@ -310,6 +319,10 @@ def preview_material(request, material_id, version_id=None):
     material = get_object_or_404(accessible_materials(request.user), pk=material_id)
     version = get_object_or_404(material.versions, pk=version_id) if version_id else material.current_version
     try:
+        check_preview_rate_limit(request.user.pk)
+    except PreviewRateLimitError:
+        return _rate_limit_response()
+    try:
         file_field, filename, content_type = _compat(
             "_preview_asset", _preview_asset, _ORIG_PREVIEW_ASSET, "library.views"
         )(version)
@@ -318,6 +331,17 @@ def preview_material(request, material_id, version_id=None):
         return redirect("material_detail", material_id=material.pk)
     RecentMaterialAccess.record(request.user, material)
     _call_audit(_audit, request, "material.preview", material, version=version.version_number)
+    preview_url = (
+        reverse("version_preview_content", args=[material.pk, version.pk])
+        if version_id
+        else reverse("preview_content", args=[material.pk])
+    )
+    download_url = (
+        reverse("version_download", args=[material.pk, version.pk])
+        if version_id
+        else reverse("download_material", args=[material.pk])
+    )
+    preview_ctx = build_preview_context(version, content_type=content_type, preview_url=preview_url)
     return render(
         request,
         "library/preview.html",
@@ -325,17 +349,10 @@ def preview_material(request, material_id, version_id=None):
             "material": material,
             "preview_name": filename,
             "preview_type": content_type,
-            "preview_url": (
-                reverse("version_preview_content", args=[material.pk, version.pk])
-                if version_id
-                else reverse("preview_content", args=[material.pk])
-            ),
+            "preview_url": preview_url,
             "preview_version": version,
-            "download_url": (
-                reverse("version_download", args=[material.pk, version.pk])
-                if version_id
-                else reverse("download_material", args=[material.pk])
-            ),
+            "download_url": download_url,
+            **preview_ctx,
         },
     )
 
@@ -345,11 +362,27 @@ def preview_content(request, material_id, version_id=None):
     material = get_object_or_404(accessible_materials(request.user), pk=material_id)
     version = get_object_or_404(material.versions, pk=version_id) if version_id else material.current_version
     try:
+        check_preview_rate_limit(request.user.pk)
+    except PreviewRateLimitError:
+        return _rate_limit_response("Too Many Requests")
+    try:
         file_field, filename, content_type = _compat(
             "_preview_asset", _preview_asset, _ORIG_PREVIEW_ASSET, "library.views"
         )(version)
     except (Http404, OSError, ValueError) as exc:
         raise Http404 from exc
+    if content_type in TEXT_PREVIEW_MIME_TYPES.values():
+        try:
+            text, _, _ = read_bounded_text(file_field)
+        except OSError as exc:
+            raise Http404 from exc
+        response = HttpResponse(text, content_type="text/plain; charset=utf-8")
+        response["Content-Disposition"] = content_disposition_header(False, filename)
+        response["X-Content-Type-Options"] = "nosniff"
+        response["Cache-Control"] = "private, no-store"
+        response["Content-Security-Policy"] = _PREVIEW_SANDBOX_CSP
+        _call_audit(_audit, request, "material.preview.content", material, version=version.version_number)
+        return response
     try:
         response = _build_file_response(
             request,
@@ -359,7 +392,7 @@ def preview_content(request, material_id, version_id=None):
             content_type=content_type,
             as_attachment=False,
             is_preview=True,
-            csp="default-src 'none'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'",
+            csp=_PREVIEW_SANDBOX_CSP,
         )
     except OSError as exc:
         raise Http404 from exc

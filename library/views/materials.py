@@ -29,6 +29,12 @@ from ..models import (
 )
 from ..permissions import accessible_collections, accessible_materials, can_manage_material
 from ..services import uploads as uploads_service
+from ..services.preview import (
+    TEXT_PREVIEW_EXTENSIONS,
+    PreviewRateLimitError,
+    build_detail_preview_context,
+    check_preview_rate_limit,
+)
 from ..services.uploads import rollback_blob_cleanup
 from ..services.validation import parse_ascii_int as _parse_ascii_int
 from ..templatetags.library_extras import can_preview_version
@@ -161,6 +167,53 @@ def material_detail(request, material_id):
         )
     relation_candidates = list(candidates_qs.order_by("-updated_at", "-pk")[:30])
 
+    view_mode = "text" if request.GET.get("view", "").strip().lower() == "text" else "original"
+    current_version = material.current_version
+    can_preview = can_preview_version(current_version)
+    preview_ctx = {
+        "active_preview_mode": view_mode,
+        "preview_kind": "unavailable",
+        "preview_payload": {},
+        "preview_content_url": reverse("preview_content", args=[material.pk]) if current_version else "",
+        "extracted_text": "",
+        "extracted_truncated": False,
+        "has_extracted_text": False,
+    }
+    if current_version and current_version.original_file:
+        ext = (current_version.extension or "").lower()
+        rate_limited = False
+        if can_preview and material.processing_status != "failed" and ext in TEXT_PREVIEW_EXTENSIONS:
+            try:
+                check_preview_rate_limit(request.user.pk)
+            except PreviewRateLimitError:
+                rate_limited = True
+        if rate_limited:
+            stored_text = (current_version.extracted_text or "").replace("\x00", "")
+            preview_ctx.update(
+                {
+                    "preview_kind": "rate_limited",
+                    "preview_payload": {"error": "预览请求过于频繁，请稍后再试。"},
+                    "extracted_text": stored_text,
+                    "extracted_truncated": len(stored_text) >= 1_000_000,
+                    "has_extracted_text": bool(stored_text.strip()),
+                }
+            )
+        elif can_preview and material.processing_status != "failed":
+            preview_ctx = build_detail_preview_context(
+                current_version,
+                view_mode=view_mode,
+                preview_url=reverse("preview_content", args=[material.pk]),
+            )
+        else:
+            stored_text = (current_version.extracted_text or "").replace("\x00", "")
+            preview_ctx.update(
+                {
+                    "extracted_text": stored_text,
+                    "extracted_truncated": len(stored_text) >= 1_000_000,
+                    "has_extracted_text": bool(stored_text.strip()),
+                }
+            )
+
     return render(
         request,
         "library/detail.html",
@@ -168,7 +221,7 @@ def material_detail(request, material_id):
             "material": material,
             "versions": versions,
             "can_manage": can_manage,
-            "can_preview": can_preview_version(material.current_version),
+            "can_preview": can_preview,
             "is_starred": is_starred,
             "star_count": star_count,
             "annotations": annotations,
@@ -177,6 +230,8 @@ def material_detail(request, material_id):
             "relation_candidates": relation_candidates,
             "rel_q": rel_q,
             "relation_types": MaterialRelation.RelationType.choices,
+            "download_url": reverse("download_material", args=[material.pk]) if current_version else "",
+            **preview_ctx,
         },
     )
 

@@ -6,6 +6,7 @@ from django.db.models import Q
 
 from library.models import MaterialVersion
 from library.services.exports import bibliography, format_citation_apa, format_citation_gbt7714
+from library.services.preview import can_preview_version as _can_preview_version
 
 register = template.Library()
 
@@ -13,14 +14,7 @@ _CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]")
 
 
 def can_preview_version(version):
-    if not version or not version.original_file:
-        return False
-    extension = (version.extension or "").lower()
-    if extension in {".pdf", ".png"}:
-        return True
-    if extension == ".docx":
-        return bool(version.preview_file)
-    return False
+    return _can_preview_version(version)
 
 
 @register.filter(name="can_preview")

@@ -124,17 +124,17 @@ class M2FrontendRegressionTests(TestCase):
             self.assertNotIn("/static/", rendered_500)
 
     def test_can_preview_gating_on_material_detail(self):
-        txt_mat, _ = self._create_material(title="纯文本资料", filename="readme.txt")
+        bin_mat, _ = self._create_material(title="二进制资料", filename="archive.bin")
         pdf_mat, _ = self._create_material(title="PDF报告", filename="report.pdf", content=b"%PDF-1.4\n")
         self.client.force_login(self.staff)
 
-        txt_resp = self.client.get(reverse("material_detail", args=[txt_mat.pk]))
-        self.assertEqual(txt_resp.status_code, 200)
-        txt_html = txt_resp.content.decode()
-        self.assertNotIn(reverse("preview_material", args=[txt_mat.pk]), txt_html)
-        self.assertNotIn(">在线预览<", txt_html)
-        self.assertIn("该格式暂不支持在线预览，请直接下载", txt_html)
-        self.assertNotIn(reverse("version_preview", args=[txt_mat.pk, txt_mat.current_version_id]), txt_html)
+        bin_resp = self.client.get(reverse("material_detail", args=[bin_mat.pk]))
+        self.assertEqual(bin_resp.status_code, 200)
+        bin_html = bin_resp.content.decode()
+        self.assertNotIn(reverse("preview_material", args=[bin_mat.pk]), bin_html)
+        self.assertNotIn(">在线预览<", bin_html)
+        self.assertIn("该格式暂不支持在线预览，请直接下载", bin_html)
+        self.assertNotIn(reverse("version_preview", args=[bin_mat.pk, bin_mat.current_version_id]), bin_html)
 
         pdf_resp = self.client.get(reverse("material_detail", args=[pdf_mat.pk]))
         self.assertEqual(pdf_resp.status_code, 200)

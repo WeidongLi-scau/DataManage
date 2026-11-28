@@ -1065,10 +1065,13 @@ class M1PerformanceSearchOpsTests(TestCase):
         with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory)):
             mat = Material.objects.create(title="预览测试", uploaded_by=self.alice)
             mat.groups.add(self.group)
-            txt_ver = create_version(
-                material=mat, uploaded_file=SimpleUploadedFile("note.txt", b"txt"), user=self.alice, version_number=1
+            bin_ver = create_version(
+                material=mat,
+                uploaded_file=SimpleUploadedFile("archive.bin", b"\x00\x01\x02"),
+                user=self.alice,
+                version_number=1,
             )
-            mat.current_version = txt_ver
+            mat.current_version = bin_ver
             mat.save()
             detail_resp = self.client.get(reverse("material_detail", args=[mat.pk]))
             self.assertFalse(detail_resp.context["can_preview"])

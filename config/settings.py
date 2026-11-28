@@ -141,6 +141,11 @@ DATA_UPLOAD_MAX_NUMBER_FIELDS = int(os.environ.get("DATA_UPLOAD_MAX_NUMBER_FIELD
 MAX_UPLOAD_FILES = int(os.environ.get("MAX_UPLOAD_FILES", 500))
 MAX_UPLOAD_SIZE = int(os.environ.get("MAX_UPLOAD_SIZE", 100 * 1024 * 1024))
 MAX_BATCH_UPLOAD_SIZE = int(os.environ.get("MAX_BATCH_UPLOAD_SIZE", 1024 * 1024 * 1024))
+PREVIEW_TEXT_MAX_BYTES = int(os.environ.get("PREVIEW_TEXT_MAX_BYTES", 2 * 1024 * 1024))
+PREVIEW_CSV_MAX_ROWS = int(os.environ.get("PREVIEW_CSV_MAX_ROWS", 500))
+PREVIEW_CSV_MAX_COLS = int(os.environ.get("PREVIEW_CSV_MAX_COLS", 100))
+PREVIEW_RATE_LIMIT = int(os.environ.get("PREVIEW_RATE_LIMIT", 120))
+PREVIEW_RATE_WINDOW_SECONDS = int(os.environ.get("PREVIEW_RATE_WINDOW_SECONDS", 60))
 MEILI_ENABLED = os.environ.get("MEILI_ENABLED", "1" if os.environ.get("DB_ENGINE") == "postgres" else "0") == "1"
 MEILI_URL = os.environ.get("MEILI_URL", "http://127.0.0.1:7700")
 MEILI_MASTER_KEY = os.environ.get("MEILI_MASTER_KEY", "")
