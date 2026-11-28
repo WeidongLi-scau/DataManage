@@ -591,12 +591,26 @@ for (const scheme of ["light", "dark"]) {
         a: outA,
       };
     };
+    const effectiveOpacity = (el) => {
+      let op = 1;
+      let cur = el;
+      while (cur) {
+        op *= Number(getComputedStyle(cur).opacity || 1);
+        cur = cur.parentElement;
+      }
+      return op;
+    };
+    const fgWithOpacity = (el) => {
+      const c = parseRgba(getComputedStyle(el).color);
+      return { ...c, a: c.a * effectiveOpacity(el) };
+    };
     const resolveBg = (el) => {
       const layers = [];
       let cur = el;
       let hitOpaque = false;
       while (cur) {
-        const bg = parseRgba(getComputedStyle(cur).backgroundColor);
+        const rawBg = parseRgba(getComputedStyle(cur).backgroundColor);
+        const bg = { ...rawBg, a: rawBg.a * effectiveOpacity(cur) };
         if (bg.a > 0) {
           layers.push(bg);
           if (bg.a >= 0.999) {
@@ -640,20 +654,20 @@ for (const scheme of ["light", "dark"]) {
       bodyOwn,
       bodyOwnRaw,
       bodyResolved: resolveBg(document.body),
-      bodyFg: parseRgba(bodyStyle.color),
-      h1Fg: parseRgba(getComputedStyle(h1).color),
+      bodyFg: fgWithOpacity(document.body),
+      h1Fg: fgWithOpacity(h1),
       h1Bg: resolveBg(h1),
-      headingPFg: parseRgba(getComputedStyle(headingP).color),
+      headingPFg: fgWithOpacity(headingP),
       headingPBg: resolveBg(headingP),
       surfOwn,
       surfOwnRaw,
       surfResolved: resolveBg(surface),
-      surfLabelFg: parseRgba(getComputedStyle(surfLabel).color),
+      surfLabelFg: fgWithOpacity(surfLabel),
       surfLabelBg: resolveBg(surfLabel),
       cardOwn,
       cardOwnRaw,
       cardResolved: resolveBg(card),
-      descFg: parseRgba(getComputedStyle(desc).color),
+      descFg: fgWithOpacity(desc),
       descBg: resolveBg(desc),
     };
   });
