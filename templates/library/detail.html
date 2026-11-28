@@ -81,18 +81,18 @@
           <div class="citation-box" data-citation-box>
             <div class="citation-tabs">
               <div class="citation-tab-list" role="tablist" aria-label="引用格式">
-                <button type="button" class="citation-tab" role="tab" aria-selected="true" data-cite-tab="bibtex">BibTeX</button>
-                <button type="button" class="citation-tab" role="tab" aria-selected="false" data-cite-tab="gbt">GB/T 7714</button>
-                <button type="button" class="citation-tab" role="tab" aria-selected="false" data-cite-tab="apa">APA</button>
+                <button type="button" class="citation-tab" role="tab" aria-selected="true" aria-controls="cite-bibtex-{{ material.pk }}" data-cite-tab="bibtex">BibTeX</button>
+                <button type="button" class="citation-tab" role="tab" aria-selected="false" aria-controls="cite-gbt-{{ material.pk }}" data-cite-tab="gbt">GB/T 7714</button>
+                <button type="button" class="citation-tab" role="tab" aria-selected="false" aria-controls="cite-apa-{{ material.pk }}" data-cite-tab="apa">APA</button>
               </div>
               <div class="copy-control">
                 <button type="button" class="button sm secondary copy-button" command="--copy" commandfor="cite-bibtex-{{ material.pk }}" data-copy-target="cite-bibtex-{{ material.pk }}" data-copy-success="已复制引用内容" data-js-only>复制引用</button>
                 <span class="copy-status" role="status" aria-live="polite"></span>
               </div>
             </div>
-            <pre id="cite-bibtex-{{ material.pk }}" class="citation-panel" data-cite-panel="bibtex">{{ material|citation_bibtex }}</pre>
-            <pre id="cite-gbt-{{ material.pk }}" class="citation-panel" data-cite-panel="gbt" hidden>{{ material|citation_gbt7714 }}</pre>
-            <pre id="cite-apa-{{ material.pk }}" class="citation-panel" data-cite-panel="apa" hidden>{{ material|citation_apa }}</pre>
+            <pre id="cite-bibtex-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="bibtex">{{ material|citation_bibtex }}</pre>
+            <pre id="cite-gbt-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="gbt" hidden>{{ material|citation_gbt7714 }}</pre>
+            <pre id="cite-apa-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="apa" hidden>{{ material|citation_apa }}</pre>
           </div>
 
           {% if material.publication.bibtex_raw %}
@@ -114,10 +114,10 @@
           </span>
           <div class="preview-toolbar-controls">
             {% if material.extension == '.png' %}
-              <button type="button" class="button sm ghost" data-preview-zoom-out aria-label="缩小预览">−</button>
-              <span class="muted tabular" data-preview-zoom-label style="font-size:0.75rem;min-inline-size:2.75rem;text-align:center">100%</span>
-              <button type="button" class="button sm ghost" data-preview-zoom-in aria-label="放大预览">+</button>
-              <button type="button" class="button sm ghost" data-preview-fit>适应宽度</button>
+              <button type="button" class="button sm ghost" data-preview-zoom-out data-js-only aria-label="缩小预览">−</button>
+              <span class="muted tabular" data-preview-zoom-label data-js-only style="font-size:0.75rem;min-inline-size:2.75rem;text-align:center">100%</span>
+              <button type="button" class="button sm ghost" data-preview-zoom-in data-js-only aria-label="放大预览">+</button>
+              <button type="button" class="button sm ghost" data-preview-fit data-js-only>适应宽度</button>
             {% endif %}
             <button type="button" class="button sm ghost" data-preview-fullscreen data-js-only>全屏</button>
             <a class="button sm secondary" href="{% url 'preview_material' material.id %}" target="_blank" rel="noopener">独立窗口打开</a>

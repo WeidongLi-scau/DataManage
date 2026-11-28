@@ -141,7 +141,7 @@
             <div class="file-badge" aria-hidden="true">{% if material.extension == '.pdf' %}PDF{% elif material.extension == '.docx' %}DOC{% elif material.extension == '.png' %}PNG{% else %}{{ material.extension|slice:'1:'|upper|default:'FILE' }}{% endif %}</div>
             <div class="material-main">
               <div class="material-title-row">
-                <a class="material-title" href="{% url 'material_detail' material.id %}">{% if material.highlighted_title %}{{ material.highlighted_title }}{% else %}{{ material.title }}{% endif %}</a>
+                <a class="material-title" href="{% url 'material_detail' material.id %}">{{ material.title }}</a>
                 {% if material.record_type == 'publication' %}<span class="record-type-label publication">已发表成果</span>{% endif %}
                 {% if material.processing_status != 'ready' %}<span class="processing-pill {{ material.processing_status }}">{{ material.current_version.get_status_display|default:'处理中' }}</span>{% endif %}
               </div>

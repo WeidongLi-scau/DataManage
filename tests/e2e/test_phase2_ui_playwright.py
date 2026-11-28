@@ -479,6 +479,13 @@ await Promise.all([
   page.click('#delete-material-dialog button.danger'),
 ]);
 await page.waitForSelector('#toast-region [data-toast-undo-form] button[type="submit"]', { timeout: 5000 });
+const toastRect = await page.evaluate(() => {
+  const r = document.querySelector("#toast-region .toast").getBoundingClientRect();
+  return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, vw: window.innerWidth, vh: window.innerHeight };
+});
+if (toastRect.left < toastRect.vw / 2 || toastRect.top < toastRect.vh / 2) {
+  throw new Error(`Toast escaped bottom-right quadrant: ${JSON.stringify(toastRect)}`);
+}
 await Promise.all([
   page.waitForNavigation({ waitUntil: "networkidle" }),
   page.click('#toast-region [data-toast-undo-form] button[type="submit"]'),

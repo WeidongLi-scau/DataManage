@@ -21,7 +21,7 @@ from ._helpers import _audit, _call_audit, _compat
 
 logger = logging.getLogger(__name__)
 
-_BYTE_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+_BYTE_RANGE_RE = re.compile(r"^bytes=(\d{0,18})-(\d{0,18})$", re.IGNORECASE)
 _RANGE_CHUNK_SIZE = 65536
 
 
@@ -165,6 +165,11 @@ def _build_file_response(
 
     accel_uri = _safe_x_accel_uri(file_field)
     if accel_uri:
+        try:
+            os.stat(file_field.path)
+        except (AttributeError, NotImplementedError):
+            if not file_field.storage.exists(file_field.name):
+                raise OSError("Stored file not found") from None
         response = HttpResponse(b"", content_type=content_type)
         response["X-Accel-Redirect"] = accel_uri
         response["Content-Disposition"] = content_disposition_header(as_attachment, filename)
@@ -178,7 +183,12 @@ def _build_file_response(
             response["Content-Security-Policy"] = csp
         return response
 
-    parsed_range = _parse_byte_range(request.META.get("HTTP_RANGE", ""), file_size)
+    if_range = request.META.get("HTTP_IF_RANGE", "").strip()
+    range_allowed = True
+    if if_range:
+        range_allowed = (if_range == etag) or (last_modified is not None and if_range == last_modified)
+
+    parsed_range = _parse_byte_range(request.META.get("HTTP_RANGE", ""), file_size) if range_allowed else None
     if parsed_range == "invalid":
         response = HttpResponse(status=416)
         response["Content-Range"] = f"bytes */{file_size}"
@@ -188,26 +198,30 @@ def _build_file_response(
         return response
 
     file_handle = file_field.open("rb")
-    if parsed_range is not None:
-        start, end = parsed_range
-        length = end - start + 1
-        response = StreamingHttpResponse(
-            _RangedFileIterator(file_handle, start, length),
-            status=206,
-            content_type=content_type,
-        )
-        response["Content-Range"] = f"bytes {start}-{end}/{file_size}"
-        response["Content-Length"] = str(length)
-        response["Content-Disposition"] = content_disposition_header(as_attachment, filename)
-    else:
-        response = FileResponse(
-            file_handle,
-            as_attachment=as_attachment,
-            filename=filename,
-            content_type=content_type,
-        )
-        if not as_attachment:
-            response["Content-Disposition"] = content_disposition_header(False, filename)
+    try:
+        if parsed_range is not None:
+            start, end = parsed_range
+            length = end - start + 1
+            response = StreamingHttpResponse(
+                _RangedFileIterator(file_handle, start, length),
+                status=206,
+                content_type=content_type,
+            )
+            response["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+            response["Content-Length"] = str(length)
+            response["Content-Disposition"] = content_disposition_header(as_attachment, filename)
+        else:
+            response = FileResponse(
+                file_handle,
+                as_attachment=as_attachment,
+                filename=filename,
+                content_type=content_type,
+            )
+            if not as_attachment:
+                response["Content-Disposition"] = content_disposition_header(False, filename)
+    except Exception:
+        file_handle.close()
+        raise
 
     response["Accept-Ranges"] = "bytes"
     response["ETag"] = etag
@@ -333,14 +347,18 @@ def preview_content(request, material_id, version_id=None):
         )(version)
     except (Http404, OSError, ValueError) as exc:
         raise Http404 from exc
+    try:
+        response = _build_file_response(
+            request,
+            file_field,
+            version=version,
+            filename=filename,
+            content_type=content_type,
+            as_attachment=False,
+            is_preview=True,
+            csp="default-src 'none'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'",
+        )
+    except OSError as exc:
+        raise Http404 from exc
     _call_audit(_audit, request, "material.preview.content", material, version=version.version_number)
-    return _build_file_response(
-        request,
-        file_field,
-        version=version,
-        filename=filename,
-        content_type=content_type,
-        as_attachment=False,
-        is_preview=True,
-        csp="default-src 'none'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'",
-    )
+    return response

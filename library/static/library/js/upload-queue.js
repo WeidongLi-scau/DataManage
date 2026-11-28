@@ -576,6 +576,22 @@
           if (retryBtn) retryBtn.hidden = false;
           if (xhr.status === 413) {
             showBanner("请求体过大（HTTP 413），请减少单批文件总量后重试；已选文件仍保留。");
+          } else if (payload && payload.field_errors && typeof payload.field_errors === "object" && Object.keys(payload.field_errors).length) {
+            Object.entries(payload.field_errors).forEach(([fieldName, msgs]) => {
+              const target = form.querySelector(`[name="${fieldName}"]`);
+              const container = target?.closest("fieldset, .field, .form-card") || form;
+              (Array.isArray(msgs) ? msgs : [msgs]).forEach((msg) => {
+                const err = document.createElement("small");
+                err.className = "field-error";
+                err.setAttribute("data-server-field-error", "1");
+                err.setAttribute("role", "alert");
+                err.textContent = String(msg);
+                container.append(err);
+              });
+            });
+            if (Array.isArray(payload.errors) && payload.errors.length) {
+              showBanner(`${payload.errors.join("；")}（已选文件仍保留。）`);
+            }
           } else if (payload && Array.isArray(payload.errors) && payload.errors.length) {
             showBanner(`${payload.errors.join("；")}（已选文件仍保留。）`);
           } else {

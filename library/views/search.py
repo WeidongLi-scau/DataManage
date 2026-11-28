@@ -133,8 +133,6 @@ def home(request):
         results = _call_search_materials(request.user, query, meili_filters=meili_filters, meili_sort=meili_sort)
     else:
         results = _call_search_materials(request.user, query)
-        if folder_id:
-            results = results.filter(folder_id__in=folder_ids)
 
     def item_document_date(item):
         if item.record_type == Material.RecordType.PUBLICATION:
@@ -429,7 +427,7 @@ def home(request):
             }
         )
     if uploaded_after or uploaded_before:
-        span = f"{request.GET.get('after', '…')} ~ {request.GET.get('before', '…')}"
+        span = f"{uploaded_after.isoformat() if uploaded_after else '…'} ~ {uploaded_before.isoformat() if uploaded_before else '…'}"
         active_filter_chips.append(
             {
                 "key": "upload_date",
@@ -439,7 +437,7 @@ def home(request):
             }
         )
     if document_after or document_before:
-        span = f"{request.GET.get('document_after', '…')} ~ {request.GET.get('document_before', '…')}"
+        span = f"{document_after.isoformat() if document_after else '…'} ~ {document_before.isoformat() if document_before else '…'}"
         active_filter_chips.append(
             {
                 "key": "doc_date",

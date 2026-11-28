@@ -126,11 +126,18 @@
         if (dropCancel) dropCancel.hidden = true;
         try {
           const data = JSON.parse(xhr.responseText || "{}");
-          if (xhr.status >= 200 && xhr.status < 300 && data.success_count > 0) {
+          if (xhr.status >= 200 && xhr.status < 300 && data.success_count > 0 && !data.failed_count) {
             if (dropLabel) {
-              dropLabel.textContent = `上传完成：${data.success_count} 个成功${data.failed_count ? `，${data.failed_count} 个失败` : ""}，正在刷新目录…`;
+              dropLabel.textContent = `上传完成：${data.success_count} 个成功，正在刷新目录…`;
             }
             window.location.reload();
+            return;
+          }
+          if (xhr.status >= 200 && xhr.status < 300 && data.success_count > 0 && data.failed_count > 0) {
+            if (dropLabel) {
+              dropLabel.textContent = `部分完成：${data.success_count} 个成功，${data.failed_count} 个失败，请刷新目录或查看批次详情。`;
+            }
+            if (dropRetry) dropRetry.hidden = false;
             return;
           }
           const msg = (data.errors || []).join("；") || "上传未完成，请重试。";
@@ -186,6 +193,10 @@
       event.preventDefault();
       dragDepth = 0;
       dropOverlay.hidden = true;
+      if (activeXhr) {
+        window.TeamInfoUI?.showToast("已有拖拽上传正在进行，请等待当前上传完成或先取消。", { level: "warning" });
+        return;
+      }
 
       const files = [];
       const paths = [];

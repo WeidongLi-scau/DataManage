@@ -22,17 +22,21 @@ _LATEX_DIACRITICS = {
     "~": "\u0303",
     "c": "\u0327",
 }
-_LATEX_DIACRITIC_RE = re.compile(r"""\\(["'`^~c])\{?([A-Za-z])\}?""")
+_LATEX_DIACRITIC_RE = re.compile(r"""\\(["'`^~])\{?([A-Za-z])\}?|\\c(?:\{([A-Za-z])\}|\s+([A-Za-z]))""")
 
 
 def _clean_bibtex_value(raw_value):
     text = str(raw_value or "").strip()
     if not text:
         return ""
-    text = _LATEX_DIACRITIC_RE.sub(
-        lambda m: unicodedata.normalize("NFC", m.group(2) + _LATEX_DIACRITICS[m.group(1)]),
-        text,
-    )
+
+    def _replace_diacritic(match):
+        if match.group(1):
+            return unicodedata.normalize("NFC", match.group(2) + _LATEX_DIACRITICS[match.group(1)])
+        letter = match.group(3) or match.group(4)
+        return unicodedata.normalize("NFC", letter + _LATEX_DIACRITICS["c"])
+
+    text = _LATEX_DIACRITIC_RE.sub(_replace_diacritic, text)
     text = _LATEX_ESCAPE_RE.sub(lambda m: _LATEX_ESCAPES.get(m.group(0), m.group(1)), text)
     # Remove redundant BibTeX casing braces without disturbing content
     text = text.replace("{", "").replace("}", "")

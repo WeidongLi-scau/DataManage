@@ -38,7 +38,17 @@
           </div>
           <div class="heading-actions">
             <a class="button sm secondary" href="{% url 'folder_restore' folder.pk %}">恢复文件夹<span class="visually-hidden"> {{ folder.name }}</span></a>
-            <button type="button" class="button sm danger" command="show-modal" commandfor="purge-folder-{{ folder.pk }}" data-modal-open="purge-folder-{{ folder.pk }}" hidden>彻底清理</button>
+            <details class="delete-details" style="inline-size:auto" data-no-js-only>
+              <summary class="button sm danger">彻底清理</summary>
+              <form method="post" action="{% url 'recycle_bin_batch' %}" style="margin-block-start:0.375rem">
+                {% csrf_token %}
+                <input type="hidden" name="operation" value="purge_folder">
+                <input type="hidden" name="folder_id" value="{{ folder.pk }}">
+                <input type="hidden" name="confirmed" value="yes">
+                <button class="button sm danger" type="submit">确认彻底清理</button>
+              </form>
+            </details>
+            <button type="button" class="button sm danger" command="show-modal" commandfor="purge-folder-{{ folder.pk }}" data-modal-open="purge-folder-{{ folder.pk }}" data-js-only>彻底清理</button>
             <dialog id="purge-folder-{{ folder.pk }}" class="confirm-dialog" closedby="any" aria-labelledby="purge-folder-title-{{ folder.pk }}">
               <h1 id="purge-folder-title-{{ folder.pk }}">确认彻底清理文件夹？</h1>
               <p class="dialog-body">将永久删除“<strong>{{ folder.group.name }} / {{ folder.name }}</strong>”及其批次内软删除的子目录与资料记录（若共享文件内容仍被其他有效资料引用，共享存储对象不会受影响）。此操作不可撤销。</p>
@@ -77,8 +87,10 @@
           <span class="bulk-bar-count" data-selection-count role="status">已选 0 项</span>
           <div class="bulk-bar-actions">
             <button type="submit" class="button sm primary" name="operation" value="restore_materials">批量恢复所选</button>
-            <button type="button" class="button sm danger" command="show-modal" commandfor="purge-selected-materials-dialog" data-modal-open="purge-selected-materials-dialog" hidden>彻底清理所选</button>
-            <button type="button" class="button sm ghost" data-clear-selection>取消选择</button>
+            <button type="button" class="button sm danger" data-open-purge-materials data-js-only>彻底清理所选</button>
+            <label class="select-all-inline" data-no-js-only><input type="checkbox" name="confirmed" value="yes"> 确认永久清理</label>
+            <button type="submit" class="button sm danger" name="operation" value="purge_materials" data-no-js-only>彻底清理所选</button>
+            <button type="button" class="button sm ghost" data-clear-selection data-js-only>取消选择</button>
           </div>
         </div>
         <div class="material-list">
@@ -99,15 +111,21 @@
           {% endfor %}
         </div>
 
-        <dialog id="purge-selected-materials-dialog" class="confirm-dialog" closedby="any" aria-labelledby="purge-mat-title">
-          <h1 id="purge-mat-title">确认彻底清理所选资料？</h1>
-          <p class="dialog-body">所选软删除资料及其版本记录将被永久删除且无法恢复；若其底层文件对象仍被其他有效资料引用，则不会被删除。</p>
-          <div class="dialog-actions">
-            <button type="button" class="button ghost" onclick="this.closest('dialog').close()" autofocus>取消</button>
-            <button type="submit" class="button danger" name="operation" value="purge_materials" onclick="var i=document.createElement('input');i.type='hidden';i.name='confirmed';i.value='yes';this.form.append(i);">确认永久清理</button>
-          </div>
-        </dialog>
       </form>
+      <dialog id="purge-selected-materials-dialog" class="confirm-dialog" closedby="any" aria-labelledby="purge-mat-title">
+        <h1 id="purge-mat-title">确认彻底清理所选资料？</h1>
+        <p class="dialog-body">已选 <strong class="tabular" data-purge-count>0</strong> 份软删除资料及其版本记录将被永久删除且无法恢复；若其底层文件对象仍被其他有效资料引用，则不会被删除。</p>
+        <div class="dialog-actions">
+          <form method="dialog"><button type="submit" class="button ghost" autofocus>取消</button></form>
+          <form method="post" action="{% url 'recycle_bin_batch' %}" id="purge-selected-confirm-form">
+            {% csrf_token %}
+            <input type="hidden" name="operation" value="purge_materials">
+            <input type="hidden" name="confirmed" value="yes">
+            <div data-purge-ids></div>
+            <button type="submit" class="button danger">确认永久清理</button>
+          </form>
+        </div>
+      </dialog>
     {% else %}
       <h2 id="deleted-materials-heading">已删除资料</h2>
       <div class="empty-state" style="margin-block-start:0.625rem">

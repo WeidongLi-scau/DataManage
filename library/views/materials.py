@@ -13,10 +13,10 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
 from ..forms import MaterialMetadataForm
-from ..models import ArchiveGroup, Folder, Journal, Material, MaterialVersion, StoredFile, UploadBatchItem
+from ..models import ArchiveGroup, Folder, Journal, Material, MaterialVersion, UploadBatchItem
 from ..permissions import accessible_collections, accessible_materials, can_manage_material
 from ..services import uploads as uploads_service
-from ..services.uploads import cleanup_unreferenced_blob, rollback_blob_cleanup
+from ..services.uploads import rollback_blob_cleanup
 from ..services.validation import parse_ascii_int as _parse_ascii_int
 from ..templatetags.library_extras import can_preview_version
 from ._helpers import (
@@ -64,7 +64,7 @@ def retry_processing(request, material_id, version_id):
         if material.folder_id:
             Folder.objects.select_for_update().filter(pk=material.folder_id, deleted_at__isnull=True).first()
         locked = (
-            Material.objects.select_for_update()
+            Material.objects.select_for_update(of=("self",))
             .select_related("folder")
             .filter(pk=material.pk, deleted_at__isnull=True)
             .first()
@@ -84,7 +84,7 @@ def retry_processing(request, material_id, version_id):
         else:
             version.status = MaterialVersion.Status.PENDING
             version.error_message = ""
-            version.save(update_fields=["status", "error_message"])
+            version.save(update_fields=["status", "error_message", "updated_at"])
             if locked.current_version_id == version.pk:
                 UploadBatchItem.objects.filter(material=locked).update(
                     status=MaterialVersion.Status.PENDING,
@@ -172,7 +172,9 @@ def edit_material(request, material_id):
             "url": getattr(getattr(material, "publication", None), "url", ""),
         },
     )
-    expected_updated_at = _version_token(material.updated_at)
+    expected_updated_at = (
+        request.POST.get("expected_updated_at", "").strip() if request.method == "POST" else ""
+    ) or _version_token(material.updated_at)
     concurrency_conflict = False
     latest_material = None
     if request.method == "POST" and form.is_valid():
@@ -189,7 +191,7 @@ def edit_material(request, material_id):
                 if material.folder_id:
                     Folder.objects.select_for_update().filter(pk=material.folder_id, deleted_at__isnull=True).first()
                 locked = (
-                    Material.objects.select_for_update()
+                    Material.objects.select_for_update(of=("self",))
                     .select_related("folder")
                     .filter(pk=material.pk, deleted_at__isnull=True)
                     .first()
@@ -305,7 +307,7 @@ def replace_material(request, material_id):
             if material.folder_id:
                 Folder.objects.select_for_update().filter(pk=material.folder_id, deleted_at__isnull=True).first()
             locked = (
-                Material.objects.select_for_update()
+                Material.objects.select_for_update(of=("self",))
                 .select_related("folder")
                 .filter(pk=material.pk, deleted_at__isnull=True)
                 .first()
@@ -345,7 +347,7 @@ def delete_material(request, material_id):
         if material.folder_id:
             Folder.objects.select_for_update().filter(pk=material.folder_id, deleted_at__isnull=True).first()
         locked = (
-            Material.objects.select_for_update()
+            Material.objects.select_for_update(of=("self",))
             .select_related("folder")
             .filter(pk=material.pk, deleted_at__isnull=True)
             .first()
@@ -370,7 +372,13 @@ def delete_material(request, material_id):
     return redirect("home")
 
 
-def _cleanup_stored_files_and_previews(stored_file_ids, preview_names):
+def _cleanup_previews(preview_names):
+    """Reclaim UUID-scoped preview PDFs that are no longer referenced by any version.
+
+    Content-addressed StoredFile blobs (`objects/<sha[:2]>/<sha>`) are intentionally retained
+    across online purges to eliminate concurrent upload-vs-purge TOCTOU data loss and ProtectedError
+    races; unreferenced blobs can be reclaimed safely via an offline maintenance pass.
+    """
     for preview_name in dict.fromkeys(name for name in preview_names if name):
         try:
             from django.core.files.storage import default_storage
@@ -379,12 +387,6 @@ def _cleanup_stored_files_and_previews(stored_file_ids, preview_names):
                 default_storage.delete(preview_name)
         except Exception:
             pass
-    for sf_id in dict.fromkeys(sid for sid in stored_file_ids if sid):
-        sf = StoredFile.objects.filter(pk=sf_id).first()
-        if sf and not MaterialVersion.objects.filter(stored_file_id=sf.pk).exists():
-            blob_name = sf.file.name
-            sf.delete()
-            cleanup_unreferenced_blob(blob_name)
 
 
 @login_required
@@ -455,15 +457,36 @@ def recycle_bin_batch(request):
         restored = 0
         skipped_folder = 0
         version_ids = []
+        unique_ids = sorted(set(parsed_ids))
+        candidate_meta = list(
+            Material.objects.filter(pk__in=unique_ids, deleted_at__isnull=False).values_list(
+                "folder_id", "folder__group_id"
+            )
+        )
+        folder_ids_to_lock = sorted({fid for fid, _ in candidate_meta if fid is not None})
+        group_ids_to_lock = sorted(
+            {gid for _, gid in candidate_meta if gid is not None}
+            | set(ArchiveGroup.objects.filter(materials__in=unique_ids).values_list("pk", flat=True))
+        )
         with transaction.atomic():
+            if group_ids_to_lock:
+                list(ArchiveGroup.objects.select_for_update().filter(pk__in=group_ids_to_lock).order_by("pk"))
+            locked_folders = (
+                {f.pk: f for f in Folder.objects.select_for_update().filter(pk__in=folder_ids_to_lock).order_by("pk")}
+                if folder_ids_to_lock
+                else {}
+            )
             locked_items = list(
-                Material.objects.select_for_update()
+                Material.objects.select_for_update(of=("self",))
                 .select_related("folder")
-                .filter(pk__in=sorted(set(parsed_ids)), deleted_at__isnull=False)
+                .filter(pk__in=unique_ids, deleted_at__isnull=False)
                 .order_by("pk")
             )
             for item in locked_items:
-                if item.folder and item.folder.deleted_at is not None:
+                locked_folder = locked_folders.get(item.folder_id) if item.folder_id else None
+                if locked_folder is None and item.folder_id:
+                    locked_folder = item.folder
+                if locked_folder and locked_folder.deleted_at is not None:
                     skipped_folder += 1
                     continue
                 item.deleted_at = None
@@ -493,7 +516,6 @@ def recycle_bin_batch(request):
         if not raw_ids or len(raw_ids) > 200 or any(value is None for value in parsed_ids):
             messages.error(request, "请选择 1–200 份待清理资料。")
             return redirect("recycle_bin")
-        stored_file_ids = []
         preview_names = []
         purged = 0
         with transaction.atomic():
@@ -504,7 +526,6 @@ def recycle_bin_batch(request):
             )
             for item in locked_items:
                 versions = list(item.versions.all())
-                stored_file_ids.extend(v.stored_file_id for v in versions if v.stored_file_id)
                 preview_names.extend(v.preview_file.name for v in versions if v.preview_file)
                 item_pk, item_title = item.pk, item.title
                 item.current_version = None
@@ -512,11 +533,8 @@ def recycle_bin_batch(request):
                 item.delete()
                 _call_audit(_audit, request, "material.purge", None, material_id=item_pk, title=item_title[:120])
                 purged += 1
-            transaction.on_commit(
-                lambda sf_ids=list(stored_file_ids), previews=list(preview_names): _cleanup_stored_files_and_previews(
-                    sf_ids, previews
-                )
-            )
+            if preview_names:
+                transaction.on_commit(lambda previews=list(preview_names): _cleanup_previews(previews))
         messages.success(request, f"已彻底清理 {purged} 份回收站资料。")
         return redirect("recycle_bin")
 
@@ -527,23 +545,38 @@ def recycle_bin_batch(request):
         folder_pk = _parse_ascii_int(request.POST.get("folder_id", ""))
         if folder_pk is None:
             raise Http404
-        stored_file_ids = []
+        root_preview = get_object_or_404(Folder, pk=folder_pk, deleted_at__isnull=False)
         preview_names = []
         with transaction.atomic():
-            root = get_object_or_404(Folder.objects.select_for_update(), pk=folder_pk, deleted_at__isnull=False)
-            if root.parent and root.parent.deletion_batch == root.deletion_batch:
+            ArchiveGroup.objects.select_for_update().filter(pk=root_preview.group_id).first()
+            candidate_folder_ids = (
+                list(
+                    Folder.objects.filter(
+                        deletion_batch=root_preview.deletion_batch,
+                        deleted_at__isnull=False,
+                    ).values_list("pk", flat=True)
+                )
+                if root_preview.deletion_batch
+                else [folder_pk]
+            )
+            if folder_pk not in candidate_folder_ids:
+                candidate_folder_ids.append(folder_pk)
+            locked_folders = list(
+                Folder.objects.select_for_update()
+                .filter(pk__in=sorted(set(candidate_folder_ids)), deleted_at__isnull=False)
+                .order_by("pk")
+            )
+            locked_map = {f.pk: f for f in locked_folders}
+            root = locked_map.get(folder_pk)
+            if root is None:
+                raise Http404
+            if root.parent_id and root.parent and root.parent.deletion_batch == root.deletion_batch:
                 messages.error(request, "请从该批次最上层文件夹执行清理。")
                 return redirect("recycle_bin")
-            batch_folders = (
-                list(
-                    Folder.objects.select_for_update()
-                    .filter(deletion_batch=root.deletion_batch, deleted_at__isnull=False)
-                    .order_by("pk")
-                )
-                if root.deletion_batch
-                else [root]
-            )
-            folder_ids = [f.pk for f in batch_folders]
+            folder_ids = [f.pk for f in locked_folders]
+            if Folder.objects.filter(parent_id__in=folder_ids).exclude(pk__in=folder_ids).exists():
+                messages.error(request, "该目录下仍存在独立删除或未清理的子目录，请先清理或恢复子目录后再执行此操作。")
+                return redirect("recycle_bin")
             if Material.objects.filter(folder_id__in=folder_ids, deleted_at__isnull=True).exists():
                 messages.error(request, "该目录下仍有未删除资料，无法彻底清理。")
                 return redirect("recycle_bin")
@@ -554,7 +587,6 @@ def recycle_bin_batch(request):
             )
             for mat in deleted_mats:
                 versions = list(mat.versions.all())
-                stored_file_ids.extend(v.stored_file_id for v in versions if v.stored_file_id)
                 preview_names.extend(v.preview_file.name for v in versions if v.preview_file)
                 mat.current_version = None
                 mat.save(update_fields=["current_version"])
@@ -571,11 +603,8 @@ def recycle_bin_batch(request):
                 folder_count=len(folder_ids),
                 material_count=len(deleted_mats),
             )
-            transaction.on_commit(
-                lambda sf_ids=list(stored_file_ids), previews=list(preview_names): _cleanup_stored_files_and_previews(
-                    sf_ids, previews
-                )
-            )
+            if preview_names:
+                transaction.on_commit(lambda previews=list(preview_names): _cleanup_previews(previews))
         messages.success(request, f"已彻底清理目录及关联资料（{len(folder_ids)} 个目录，{len(deleted_mats)} 份资料）。")
         return redirect("recycle_bin")
 
@@ -595,7 +624,7 @@ def restore_material(request, material_id):
         if material.folder_id:
             Folder.objects.select_for_update().filter(pk=material.folder_id).first()
         locked = (
-            Material.objects.select_for_update()
+            Material.objects.select_for_update(of=("self",))
             .select_related("folder")
             .filter(pk=material.pk, deleted_at__isnull=False)
             .first()
