@@ -669,13 +669,53 @@
       applyFilter();
     });
 
-    // 12. Inline Preview Workspace Controls (zoom / fit-width / fullscreen)
+    // 12. Inline Preview Workspace Controls (tabs / zoom / fit-width / fullscreen) & Split Resizer
     document.querySelectorAll("[data-preview-workspace]").forEach((workspace) => {
       const stage = workspace.querySelector("[data-preview-stage]");
       const img = workspace.querySelector("[data-preview-img]");
       const frame = workspace.querySelector("iframe");
       const zoomLabel = workspace.querySelector("[data-preview-zoom-label]");
+      const modeTabs = Array.from(workspace.querySelectorAll("[data-preview-mode]"));
+      const modePanels = Array.from(workspace.querySelectorAll("[data-preview-panel]"));
+      const originalControls = workspace.querySelector("[data-preview-original-controls]");
       let scale = 1;
+
+      if (modeTabs.length && modePanels.length) {
+        const activateMode = (mode, { focusTab = false } = {}) => {
+          modeTabs.forEach((tab) => {
+            const active = tab.dataset.previewMode === mode;
+            tab.setAttribute("aria-selected", String(active));
+            if (active && focusTab) tab.focus();
+          });
+          modePanels.forEach((panel) => {
+            panel.hidden = panel.dataset.previewPanel !== mode;
+          });
+          if (originalControls) {
+            originalControls.hidden = mode !== "original";
+          }
+        };
+
+        modeTabs.forEach((tab, idx) => {
+          tab.addEventListener("click", () => activateMode(tab.dataset.previewMode));
+          tab.addEventListener("keydown", (event) => {
+            if (event.isComposing || event.keyCode === 229) return;
+            let nextIdx = -1;
+            if (event.key === "ArrowRight") {
+              nextIdx = (idx + 1) % modeTabs.length;
+            } else if (event.key === "ArrowLeft") {
+              nextIdx = (idx - 1 + modeTabs.length) % modeTabs.length;
+            } else if (event.key === "Home") {
+              nextIdx = 0;
+            } else if (event.key === "End") {
+              nextIdx = modeTabs.length - 1;
+            }
+            if (nextIdx >= 0) {
+              event.preventDefault();
+              activateMode(modeTabs[nextIdx].dataset.previewMode, { focusTab: true });
+            }
+          });
+        });
+      }
 
       const updateZoom = () => {
         if (img) {
@@ -714,6 +754,130 @@
         }
       });
     });
+
+    const DETAIL_SPLIT_KEY = "teaminfo:detail-inspector-width";
+    const DEFAULT_INSPECTOR_PX = 344;
+    const MIN_INSPECTOR_PX = 280;
+    const MAX_INSPECTOR_PX = 520;
+    const detailResizer = document.querySelector("[data-detail-resizer]");
+    const detailWorkspace = detailResizer?.closest(".detail-workspace");
+    if (detailResizer && detailWorkspace) {
+      const desktopMq = window.matchMedia("(min-width: 64rem)");
+
+      const getMaxWidth = () => {
+        const half = Math.floor(detailWorkspace.clientWidth * 0.48);
+        return Math.max(MIN_INSPECTOR_PX, Math.min(MAX_INSPECTOR_PX, half || MAX_INSPECTOR_PX));
+      };
+
+      const clampWidth = (px) => Math.max(MIN_INSPECTOR_PX, Math.min(getMaxWidth(), Math.round(px)));
+
+      const applyInspectorWidth = (px, { persist = false } = {}) => {
+        const maxW = getMaxWidth();
+        const clamped = clampWidth(px);
+        detailWorkspace.style.setProperty("--inspector-w", `${clamped}px`);
+        detailResizer.setAttribute("aria-valuemax", String(maxW));
+        detailResizer.setAttribute("aria-valuenow", String(clamped));
+        if (persist) {
+          try {
+            localStorage.setItem(DETAIL_SPLIT_KEY, String(clamped));
+          } catch {}
+        }
+        return clamped;
+      };
+
+      const resetInspectorWidth = () => {
+        detailWorkspace.style.removeProperty("--inspector-w");
+        detailResizer.setAttribute("aria-valuemax", String(getMaxWidth()));
+        detailResizer.setAttribute("aria-valuenow", String(DEFAULT_INSPECTOR_PX));
+        try {
+          localStorage.removeItem(DETAIL_SPLIT_KEY);
+        } catch {}
+      };
+
+      const syncDesktopSplit = () => {
+        const isDesktop = desktopMq.matches;
+        detailResizer.hidden = !isDesktop;
+        detailWorkspace.classList.toggle("has-resizer", isDesktop);
+        if (!isDesktop) {
+          detailWorkspace.classList.remove("is-resizing-split");
+          detailResizer.classList.remove("is-dragging");
+          return;
+        }
+        let saved = null;
+        try {
+          const raw = localStorage.getItem(DETAIL_SPLIT_KEY);
+          if (raw !== null) {
+            const parsed = Number.parseInt(raw, 10);
+            if (Number.isFinite(parsed)) saved = parsed;
+          }
+        } catch {}
+        if (saved !== null) {
+          applyInspectorWidth(saved, { persist: false });
+        } else {
+          detailResizer.setAttribute("aria-valuemax", String(getMaxWidth()));
+          detailResizer.setAttribute("aria-valuenow", String(DEFAULT_INSPECTOR_PX));
+        }
+      };
+
+      syncDesktopSplit();
+      window.addEventListener("resize", syncDesktopSplit);
+      if (typeof desktopMq.addEventListener === "function") {
+        desktopMq.addEventListener("change", syncDesktopSplit);
+      }
+
+      detailResizer.addEventListener("pointerdown", (event) => {
+        if (event.button !== 0 || !desktopMq.matches) return;
+        event.preventDefault();
+        detailResizer.classList.add("is-dragging");
+        detailWorkspace.classList.add("is-resizing-split");
+        detailResizer.setPointerCapture?.(event.pointerId);
+      });
+
+      detailResizer.addEventListener("pointermove", (event) => {
+        if (!detailResizer.classList.contains("is-dragging")) return;
+        const rect = detailWorkspace.getBoundingClientRect();
+        applyInspectorWidth(rect.right - event.clientX, { persist: false });
+      });
+
+      const finishDrag = () => {
+        if (!detailResizer.classList.contains("is-dragging")) return;
+        detailResizer.classList.remove("is-dragging");
+        detailWorkspace.classList.remove("is-resizing-split");
+        const current = Number.parseInt(detailResizer.getAttribute("aria-valuenow") || "", 10);
+        if (Number.isFinite(current)) {
+          applyInspectorWidth(current, { persist: true });
+        }
+      };
+
+      detailResizer.addEventListener("lostpointercapture", finishDrag);
+      detailResizer.addEventListener("pointerup", finishDrag);
+      detailResizer.addEventListener("pointercancel", finishDrag);
+
+      detailResizer.addEventListener("dblclick", () => {
+        if (!desktopMq.matches) return;
+        resetInspectorWidth();
+        announce("已重置元数据检查器宽度");
+      });
+
+      detailResizer.addEventListener("keydown", (event) => {
+        if (event.isComposing || event.keyCode === 229 || !desktopMq.matches) return;
+        const step = event.shiftKey ? 48 : 16;
+        const current = Number.parseInt(detailResizer.getAttribute("aria-valuenow") || String(DEFAULT_INSPECTOR_PX), 10);
+        if (event.key === "ArrowLeft") {
+          event.preventDefault();
+          const next = applyInspectorWidth(current + step, { persist: true });
+          announce(`元数据检查器宽度 ${next} 像素`);
+        } else if (event.key === "ArrowRight") {
+          event.preventDefault();
+          const next = applyInspectorWidth(current - step, { persist: true });
+          announce(`元数据检查器宽度 ${next} 像素`);
+        } else if (event.key === "Home") {
+          event.preventDefault();
+          resetInspectorWidth();
+          announce("已重置元数据检查器宽度");
+        }
+      });
+    }
 
     // 13. Material Star Toggle Progressive Enhancement ([data-star-form])
     document.querySelectorAll("[data-star-form]").forEach((form) => {

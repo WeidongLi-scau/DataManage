@@ -131,30 +131,57 @@
             <span class="file-badge" aria-hidden="true">{{ material.extension|slice:'1:'|upper }}</span>
             <span>{{ material.original_name }} · v{{ material.current_version.version_number }}</span>
           </span>
+          <div class="preview-mode-tabs" role="tablist" aria-label="预览视图" data-js-only>
+            <button type="button" class="preview-mode-tab" role="tab" id="tab-preview-original" aria-selected="{% if active_preview_mode == 'original' %}true{% else %}false{% endif %}" data-preview-mode="original">原始预览</button>
+            <button type="button" class="preview-mode-tab" role="tab" id="tab-preview-text" aria-selected="{% if active_preview_mode == 'text' %}true{% else %}false{% endif %}" data-preview-mode="text">已提取全文</button>
+          </div>
+          <div class="preview-mode-tabs" data-no-js-only>
+            <a class="preview-mode-tab{% if active_preview_mode == 'original' %} is-active{% endif %}" href="?view=original">原始预览</a>
+            <a class="preview-mode-tab{% if active_preview_mode == 'text' %} is-active{% endif %}" href="?view=text">已提取全文</a>
+          </div>
           <div class="preview-toolbar-controls">
-            {% if material.extension == '.png' %}
-              <button type="button" class="button sm ghost" data-preview-zoom-out data-js-only aria-label="缩小预览">−</button>
-              <span class="muted tabular preview-zoom-label" data-preview-zoom-label data-js-only>100%</span>
-              <button type="button" class="button sm ghost" data-preview-zoom-in data-js-only aria-label="放大预览">+</button>
-              <button type="button" class="button sm ghost" data-preview-fit data-js-only>适应宽度</button>
+            {% if preview_kind == 'image' %}
+              <span class="preview-image-controls" data-preview-original-controls{% if active_preview_mode == 'text' %} hidden{% endif %}>
+                <button type="button" class="button sm ghost" data-preview-zoom-out data-js-only aria-label="缩小预览">−</button>
+                <span class="muted tabular preview-zoom-label" data-preview-zoom-label data-js-only>100%</span>
+                <button type="button" class="button sm ghost" data-preview-zoom-in data-js-only aria-label="放大预览">+</button>
+                <button type="button" class="button sm ghost" data-preview-fit data-js-only>适应宽度</button>
+              </span>
             {% endif %}
             <button type="button" class="button sm ghost" data-preview-fullscreen data-js-only>全屏</button>
             <a class="button sm secondary" href="{% url 'preview_material' material.id %}" target="_blank" rel="noopener">独立窗口打开</a>
           </div>
         </div>
-        <div class="preview-stage" data-preview-stage>
-          {% if material.extension == '.png' %}
-            <div class="image-preview"><img src="{% url 'preview_content' material.id %}" alt="{{ material.title }}" data-preview-img loading="lazy"></div>
-          {% else %}
-            <iframe src="{% url 'preview_content' material.id %}" title="{{ material.title }} 在线预览" loading="lazy" referrerpolicy="same-origin"></iframe>
+        <div id="panel-preview-original" role="tabpanel" aria-labelledby="tab-preview-original" data-preview-panel="original"{% if active_preview_mode == 'text' %} hidden{% endif %}>
+          <div class="preview-stage" data-preview-stage>
+            {% include 'library/partials/preview_stage.html' %}
+          </div>
+          {% if preview_kind == 'pdf' %}
+            <div class="preview-fallback-bar">
+              <span>若浏览器未内置 PDF 渲染插件，请使用独立窗口或下载查看。</span>
+              <a class="table-action" href="{% url 'download_material' material.id %}">{% if preview_payload.is_office_converted %}直接下载原件{% else %}直接下载 PDF{% endif %}</a>
+            </div>
           {% endif %}
         </div>
-        {% if material.extension != '.png' %}
-          <div class="preview-fallback-bar">
-            <span>若浏览器未内置 PDF 渲染插件，请使用独立窗口或下载查看。</span>
-            <a class="table-action" href="{% url 'download_material' material.id %}">直接下载 PDF</a>
+        <div id="panel-preview-text" role="tabpanel" aria-labelledby="tab-preview-text" data-preview-panel="text"{% if active_preview_mode != 'text' %} hidden{% endif %}>
+          <div class="preview-text-header">
+            <span class="muted tabular">已提取文本 · {{ extracted_text|length }} 字符{% if extracted_truncated %}（已截断展示）{% endif %}</span>
+            {% if has_extracted_text %}
+              <div class="copy-control">
+                <button type="button" class="button sm secondary copy-button" command="--copy" commandfor="extracted-text-body" data-copy-target="extracted-text-body" data-copy-success="已复制全文" data-js-only>复制全文</button>
+                <span class="copy-status" role="status" aria-live="polite"></span>
+              </div>
+            {% endif %}
           </div>
-        {% endif %}
+          {% if has_extracted_text %}
+            <pre id="extracted-text-body" class="extracted-text-body" tabindex="0">{{ extracted_text }}</pre>
+          {% else %}
+            <div class="empty-state preview-empty-flat">
+              <h3>暂无已提取全文</h3>
+              <p>该文件当前未提取到可检索文本（例如扫描版 PDF、图片或尚未完成后台解析），可切换回“原始预览”或下载原件查看。</p>
+            </div>
+          {% endif %}
+        </div>
       </section>
     {% elif material.current_version_id and material.processing_status == 'failed' %}
       <section class="inline-preview-panel" aria-label="预览不可用说明">
@@ -169,6 +196,17 @@
           <p>文件签名校验或文档转换未通过，原件已安全保存。可点击上方“重试转换与解析”，或直接下载原文件检查。</p>
           <a class="button sm secondary" href="{% url 'download_material' material.id %}">下载原件检查</a>
         </div>
+      </section>
+    {% elif has_extracted_text %}
+      <section class="detail-card collab-section" aria-labelledby="extracted-text-heading">
+        <div class="collab-head">
+          <h2 id="extracted-text-heading">已提取全文 · <span class="tabular">{{ extracted_text|length }}</span> 字符</h2>
+          <div class="copy-control">
+            <button type="button" class="button sm secondary copy-button" command="--copy" commandfor="extracted-text-body" data-copy-target="extracted-text-body" data-copy-success="已复制全文" data-js-only>复制全文</button>
+            <span class="copy-status" role="status" aria-live="polite"></span>
+          </div>
+        </div>
+        <pre id="extracted-text-body" class="extracted-text-body" tabindex="0">{{ extracted_text }}</pre>
       </section>
     {% endif %}
 
@@ -326,6 +364,8 @@
       </div>
     </section>
   </div>
+
+  <div class="detail-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整元数据检查器宽度（可用左右方向键调整，Home 键重置）" aria-valuemin="280" aria-valuemax="520" aria-valuenow="344" data-detail-resizer data-js-only hidden><span class="detail-resizer-grip" aria-hidden="true"></span></div>
 
   <aside class="detail-inspector">
     <section class="detail-card">

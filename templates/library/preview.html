@@ -17,21 +17,17 @@
   <div class="preview-toolbar">
     <span class="preview-toolbar-title">{{ preview_name }}</span>
     <div class="preview-toolbar-controls">
-      {% if preview_type == 'image/png' %}
-        <button type="button" class="button sm ghost" data-preview-zoom-out aria-label="缩小">−</button>
-        <span class="muted tabular" data-preview-zoom-label style="font-size:0.75rem">100%</span>
-        <button type="button" class="button sm ghost" data-preview-zoom-in aria-label="放大">+</button>
-        <button type="button" class="button sm ghost" data-preview-fit>适应宽度</button>
+      {% if preview_kind == 'image' %}
+        <button type="button" class="button sm ghost" data-preview-zoom-out data-js-only aria-label="缩小">−</button>
+        <span class="muted tabular preview-zoom-label" data-preview-zoom-label data-js-only>100%</span>
+        <button type="button" class="button sm ghost" data-preview-zoom-in data-js-only aria-label="放大">+</button>
+        <button type="button" class="button sm ghost" data-preview-fit data-js-only>适应宽度</button>
       {% endif %}
       <button type="button" class="button sm ghost" data-preview-fullscreen data-js-only>全屏</button>
     </div>
   </div>
   <div class="preview-frame preview-stage" data-preview-stage>
-    {% if preview_type == 'application/pdf' %}
-      <iframe src="{{ preview_url }}" title="{{ material.title }} PDF 预览" loading="eager" referrerpolicy="same-origin"></iframe>
-    {% elif preview_type == 'image/png' %}
-      <div class="image-preview"><img src="{{ preview_url }}" alt="{{ material.title }}" data-preview-img></div>
-    {% endif %}
+    {% include 'library/partials/preview_stage.html' %}
   </div>
 </section>
 {% endblock %}

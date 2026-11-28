@@ -1,0 +1,68 @@
+{% if preview_kind == 'image' %}
+  <div class="image-preview"><img src="{{ preview_content_url }}" alt="{{ material.title }}" data-preview-img loading="lazy"></div>
+{% elif preview_kind == 'pdf' %}
+  <iframe src="{{ preview_content_url }}" title="{{ material.title }} PDF 预览" loading="lazy" referrerpolicy="same-origin"></iframe>
+{% elif preview_kind == 'markdown' %}
+  {% if preview_payload.truncated %}
+    <div class="preview-truncation-banner" role="note">文件超过在线预览大小限制，仅展示前 {{ preview_payload.max_bytes_mb|default:2 }} MB 内容；完整内容请下载原件查看。</div>
+  {% endif %}
+  <div class="markdown-preview prose" tabindex="0">{{ preview_payload.html }}</div>
+{% elif preview_kind == 'csv' %}
+  {% if preview_payload.truncated or preview_payload.rows_truncated or preview_payload.cols_truncated %}
+    <div class="preview-truncation-banner" role="note">仅展示前 {{ preview_payload.max_rows|default:500 }} 行、{{ preview_payload.max_cols|default:100 }} 列内容（单文件上限 {{ preview_payload.max_bytes_mb|default:2 }} MB），完整数据请下载原件查看。</div>
+  {% endif %}
+  {% if preview_payload.headers or preview_payload.rows %}
+    <div class="csv-preview-wrap" tabindex="0" role="region" aria-label="{{ material.title }} CSV 表格预览">
+      <table class="csv-preview-table">
+        {% if preview_payload.headers %}
+          <thead>
+            <tr>
+              {% for cell in preview_payload.headers %}
+                <th scope="col">{{ cell }}</th>
+              {% endfor %}
+            </tr>
+          </thead>
+        {% endif %}
+        <tbody>
+          {% for row in preview_payload.rows %}
+            <tr>
+              {% for cell in row %}
+                <td>{{ cell }}</td>
+              {% endfor %}
+            </tr>
+          {% empty %}
+            <tr>
+              <td colspan="{{ preview_payload.col_count|default:1 }}" class="muted">该 CSV 文件仅包含表头，暂无数据行。</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div class="empty-state preview-empty-flat">
+      <h3>CSV 内容为空</h3>
+      <p>当前文件没有可展示的表格行，可下载原件检查。</p>
+    </div>
+  {% endif %}
+{% elif preview_kind == 'text' %}
+  {% if preview_payload.truncated %}
+    <div class="preview-truncation-banner" role="note">文件超过在线预览大小限制，仅展示前 {{ preview_payload.max_bytes_mb|default:2 }} MB 内容；完整内容请下载原件查看。</div>
+  {% endif %}
+  <pre class="code-preview" tabindex="0"><code>{{ preview_payload.text }}</code></pre>
+{% elif preview_kind == 'rate_limited' %}
+  <div class="empty-state preview-empty-flat">
+    <h3>预览请求过于频繁</h3>
+    <p>{{ preview_payload.error|default:'请稍候片刻再刷新预览，或直接下载原件查看。' }}</p>
+    {% if download_url %}
+      <a class="button sm secondary" href="{{ download_url }}">下载原件</a>
+    {% endif %}
+  </div>
+{% else %}
+  <div class="empty-state preview-empty-flat">
+    <h3>暂无法展示在线预览</h3>
+    <p>{{ preview_payload.error|default:'当前文件无法生成在线预览，请直接下载原件查看。' }}</p>
+    {% if download_url %}
+      <a class="button sm secondary" href="{{ download_url }}">下载原件</a>
+    {% endif %}
+  </div>
+{% endif %}
