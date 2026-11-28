@@ -1,0 +1,251 @@
+@layer pages {
+  .drop-zone {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    padding: 1.5rem 1.25rem;
+    border: 1.5px dashed var(--border-control);
+    border-radius: var(--radius-lg);
+    background: var(--surface-subtle);
+    text-align: center;
+    transition: border-color 140ms ease, background-color 140ms ease;
+  }
+
+  .drop-zone.is-dragging {
+    border-color: var(--accent);
+    background: var(--surface-accent);
+  }
+
+  .upload-icon {
+    display: grid;
+    place-items: center;
+    inline-size: 2.5rem;
+    block-size: 2.5rem;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-secondary);
+  }
+
+  .upload-icon svg {
+    inline-size: 1.25rem;
+    block-size: 1.25rem;
+    stroke: currentColor;
+    stroke-width: 1.75;
+    fill: none;
+  }
+
+  .drop-zone label {
+    font-size: 0.90625rem;
+    color: var(--text);
+  }
+
+  .drop-zone small {
+    color: var(--muted);
+    font-size: 0.78125rem;
+  }
+
+  .file-picker-enhanced {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .drop-zone-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.5rem;
+    margin-block-start: 0.25rem;
+  }
+
+  .file-queue-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-block-start: 0.75rem;
+  }
+
+  .selected-files {
+    color: var(--text-secondary);
+    font-size: 0.8125rem;
+    font-weight: 580;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .queue-warnings {
+    margin-block-start: 0.5rem;
+    padding: 0.625rem 0.75rem;
+    border: 1px solid var(--warn-border);
+    border-radius: var(--radius-md);
+    background: var(--warn-bg);
+    color: var(--warn-ink);
+    font-size: 0.8125rem;
+  }
+
+  .per-file-metadata {
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+    margin-block-start: 0.625rem;
+  }
+
+  .file-metadata-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(11.5rem, 1fr));
+    gap: 0.625rem 0.75rem;
+    padding: 0.875rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--surface-subtle);
+  }
+
+  .file-metadata-row.is-failed {
+    border-color: var(--bad-border);
+    background: var(--bad-bg);
+  }
+
+  .file-metadata-row.is-done {
+    border-color: var(--ok-border);
+  }
+
+  .file-metadata-header {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    padding-block-end: 0.5rem;
+    border-block-end: 1px solid var(--border);
+  }
+
+  .file-metadata-header h3 {
+    flex: 1 1 12rem;
+    font-size: 0.84375rem;
+    font-weight: 620;
+    overflow-wrap: anywhere;
+  }
+
+  .file-size {
+    color: var(--muted);
+    font-size: 0.75rem;
+  }
+
+  .file-row-status {
+    font-size: 0.75rem;
+    font-weight: 560;
+  }
+
+  .file-metadata-row label {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    color: var(--muted);
+    font-size: 0.75rem;
+    font-weight: 550;
+  }
+
+  .file-title-field {
+    grid-column: 1 / -1;
+  }
+
+  .file-title-field textarea {
+    min-block-size: 2.5rem;
+  }
+
+  /* BibTeX Import & Preview Card */
+  .bibtex-input {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin-block-end: 1rem;
+  }
+
+  .bibtex-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .bibtex-preview {
+    padding: 0.75rem 0.875rem;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    background: var(--surface-subtle);
+    font-size: 0.8125rem;
+  }
+
+  .bibtex-preview-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+    gap: 0.375rem 0.75rem;
+    margin-block-start: 0.5rem;
+  }
+
+  .bibtex-preview-item {
+    display: flex;
+    flex-direction: column;
+    gap: 0.0625rem;
+  }
+
+  .bibtex-preview-item small {
+    color: var(--muted);
+    font-size: 0.7rem;
+  }
+
+  .bibtex-warnings {
+    margin-block-start: 0.5rem;
+    padding-inline-start: 1.125rem;
+    color: var(--warn-ink);
+    font-size: 0.78125rem;
+  }
+
+  .publication-grid {
+    margin-block-start: 0.5rem;
+  }
+
+  .journal-control {
+    display: flex;
+    gap: 0.375rem;
+  }
+
+  .publication-date-summary {
+    display: block;
+    color: var(--accent-ink);
+    font-size: 0.75rem;
+    font-weight: 560;
+  }
+
+  /* Upload Progress & Cancel/Retry Bar */
+  .upload-progress {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.875rem 1rem;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+  }
+
+  .upload-progress-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .upload-progress progress {
+    inline-size: 100%;
+    block-size: 0.5625rem;
+    accent-color: var(--accent);
+  }
+}
