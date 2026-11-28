@@ -1,7 +1,8 @@
 import uuid
 
 from django.conf import settings
-from django.db import models
+from django.core.exceptions import ValidationError
+from django.db import models, transaction
 from django.utils import timezone
 
 
@@ -310,4 +311,250 @@ class AuditLog(models.Model):
     created_at = models.DateTimeField(default=timezone.now, db_index=True)
 
     class Meta:
-        ordering = ["-created_at"]
+        ordering = ["-created_at", "-pk"]
+        indexes = [
+            models.Index(fields=["action", "-created_at"], name="audit_action_created_idx"),
+            models.Index(fields=["actor", "-created_at"], name="audit_actor_created_idx"),
+        ]
+
+
+class StarredMaterial(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="starred_materials")
+    material = models.ForeignKey(Material, on_delete=models.CASCADE, related_name="starred_by")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        indexes = [
+            models.Index(fields=["user", "-created_at"], name="star_user_created_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(fields=["user", "material"], name="unique_user_starred_material"),
+        ]
+
+    def __str__(self):
+        return f"Star({self.user_id}, {self.material_id})"
+
+
+class RecentMaterialAccess(models.Model):
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="recent_material_accesses"
+    )
+    material = models.ForeignKey(Material, on_delete=models.CASCADE, related_name="recent_accesses")
+    accessed_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["-accessed_at", "-pk"]
+        indexes = [
+            models.Index(fields=["user", "-accessed_at"], name="recent_user_accessed_idx"),
+            models.Index(fields=["-accessed_at"], name="recent_accessed_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(fields=["user", "material"], name="unique_user_recent_material"),
+        ]
+
+    def __str__(self):
+        return f"Recent({self.user_id}, {self.material_id})"
+
+    @classmethod
+    def record(cls, user, material, *, accessed_at=None):
+        return cls.objects.update_or_create(
+            user=user,
+            material=material,
+            defaults={"accessed_at": accessed_at if accessed_at is not None else timezone.now()},
+        )
+
+
+class SavedFilter(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="saved_filters")
+    name = models.CharField(max_length=80)
+    query_string = models.TextField(blank=True)
+    query_params = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at", "-pk"]
+        indexes = [
+            models.Index(fields=["user", "-updated_at"], name="savedfilter_user_upd_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(fields=["user", "name"], name="unique_user_saved_filter"),
+        ]
+
+    def __str__(self):
+        return self.name
+
+
+class MaterialAnnotation(models.Model):
+    material = models.ForeignKey(Material, on_delete=models.CASCADE, related_name="annotations")
+    version = models.ForeignKey(
+        MaterialVersion, null=True, blank=True, on_delete=models.SET_NULL, related_name="annotations"
+    )
+    version_number = models.PositiveIntegerField(default=1)
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="material_annotations"
+    )
+    edited_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    body = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["created_at", "pk"]
+        indexes = [
+            models.Index(fields=["material", "created_at"], name="annot_mat_created_idx"),
+            models.Index(fields=["material", "version_number"], name="annot_mat_vernum_idx"),
+        ]
+
+    def __str__(self):
+        return f"Annotation({self.material_id} v{self.version_number})"
+
+    def save(self, *args, **kwargs):
+        if self.version_id:
+            self.version_number = self.version.version_number
+            if "update_fields" in kwargs and kwargs["update_fields"] is not None:
+                update_fields = set(kwargs["update_fields"])
+                if "version" in update_fields:
+                    update_fields.add("version_number")
+                    kwargs["update_fields"] = list(update_fields)
+        super().save(*args, **kwargs)
+
+    def clean(self):
+        super().clean()
+        if self.version_id and self.material_id and self.version.material_id != self.material_id:
+            raise ValidationError({"version": "批注所选版本不属于当前资料。"})
+
+
+class MaterialRelationQuerySet(models.QuerySet):
+    def for_material(self, material):
+        material_id = material.pk if isinstance(material, models.Model) else material
+        return self.filter(models.Q(from_material_id=material_id) | models.Q(to_material_id=material_id))
+
+    def for_accessible(self, material, accessible_queryset):
+        material_id = material.pk if isinstance(material, models.Model) else material
+        return self.filter(
+            models.Q(from_material_id=material_id, to_material__in=accessible_queryset)
+            | models.Q(to_material_id=material_id, from_material__in=accessible_queryset)
+        ).select_related("from_material", "to_material", "created_by")
+
+
+class MaterialRelation(models.Model):
+    class RelationType(models.TextChoices):
+        PAPER_DATASET = "paper_dataset", "论文 ↔ 数据集"
+        PAPER_CODE = "paper_code", "论文 ↔ 代码/脚本"
+        PAPER_SLIDES = "paper_slides", "论文 ↔ 汇报/幻灯片"
+        RELATED = "related", "相关资料"
+
+    from_material = models.ForeignKey(Material, on_delete=models.CASCADE, related_name="outgoing_relations")
+    to_material = models.ForeignKey(Material, on_delete=models.CASCADE, related_name="incoming_relations")
+    relation_type = models.CharField(max_length=32, choices=RelationType.choices, default=RelationType.RELATED)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="created_material_relations",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    objects = MaterialRelationQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        indexes = [
+            models.Index(fields=["to_material", "-created_at"], name="matrel_to_created_idx"),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=~models.Q(from_material=models.F("to_material")), name="matrel_no_self_loop"
+            ),
+            models.UniqueConstraint(fields=["from_material", "to_material"], name="unique_material_relation_edge"),
+        ]
+
+    def __str__(self):
+        return f"Relation({self.from_material_id} -> {self.to_material_id}: {self.relation_type})"
+
+    def clean(self):
+        super().clean()
+        if self.from_material_id and self.to_material_id:
+            if self.from_material_id == self.to_material_id:
+                raise ValidationError("资料不能与自身建立关联。")
+            existing = type(self).objects.filter(
+                models.Q(from_material_id=self.from_material_id, to_material_id=self.to_material_id)
+                | models.Q(from_material_id=self.to_material_id, to_material_id=self.from_material_id)
+            )
+            if self.pk:
+                existing = existing.exclude(pk=self.pk)
+            if existing.exists():
+                raise ValidationError("这两条资料之间已存在关联。")
+
+    @classmethod
+    def link(cls, from_material, to_material, *, relation_type=RelationType.RELATED, created_by=None):
+        if from_material.pk is None or to_material.pk is None:
+            raise ValidationError("关联资料必须已保存。")
+        if from_material.pk == to_material.pk:
+            raise ValidationError("资料不能与自身建立关联。")
+        with transaction.atomic():
+            existing = (
+                cls.objects.filter(
+                    models.Q(from_material=from_material, to_material=to_material)
+                    | models.Q(from_material=to_material, to_material=from_material)
+                )
+                .order_by("pk")
+                .first()
+            )
+            if existing is not None:
+                return existing, False
+            relation = cls.objects.create(
+                from_material=from_material,
+                to_material=to_material,
+                relation_type=relation_type,
+                created_by=created_by,
+            )
+            return relation, True
+
+    @classmethod
+    def related_materials_for(cls, material, accessible_queryset=None):
+        material_id = material.pk if isinstance(material, models.Model) else material
+        base_qs = (
+            accessible_queryset if accessible_queryset is not None else Material.objects.filter(deleted_at__isnull=True)
+        )
+        outgoing = cls.objects.filter(from_material_id=material_id, to_material_id=models.OuterRef("pk"))
+        incoming = cls.objects.filter(to_material_id=material_id, from_material_id=models.OuterRef("pk"))
+        return base_qs.exclude(pk=material_id).filter(models.Exists(outgoing) | models.Exists(incoming))
+
+    @classmethod
+    def relation_pairs_for(cls, material, accessible_queryset=None):
+        material_id = material.pk if isinstance(material, models.Model) else material
+        base_qs = (
+            accessible_queryset if accessible_queryset is not None else Material.objects.filter(deleted_at__isnull=True)
+        )
+        allowed_ids = set(base_qs.exclude(pk=material_id).values_list("pk", flat=True))
+        if not allowed_ids:
+            return []
+        relations = (
+            cls.objects.for_material(material_id)
+            .filter(
+                models.Q(from_material_id=material_id, to_material_id__in=allowed_ids)
+                | models.Q(to_material_id=material_id, from_material_id__in=allowed_ids)
+            )
+            .select_related(
+                "from_material",
+                "to_material",
+                "from_material__current_version",
+                "to_material__current_version",
+                "created_by",
+            )
+        )
+        pairs = []
+        seen_target_ids = set()
+        for rel in relations:
+            target = rel.to_material if rel.from_material_id == material_id else rel.from_material
+            if target.pk in seen_target_ids or target.pk not in allowed_ids:
+                continue
+            seen_target_ids.add(target.pk)
+            pairs.append((rel, target))
+        return pairs
