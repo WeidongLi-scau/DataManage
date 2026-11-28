@@ -5,6 +5,7 @@ from django import template
 from django.db.models import Q
 
 from library.models import MaterialVersion
+from library.services.exports import bibliography, format_citation_apa, format_citation_gbt7714
 
 register = template.Library()
 
@@ -69,6 +70,26 @@ def prepare_password_field(bound_field):
         attrs.setdefault("autocomplete", "new-password")
         attrs.setdefault("enterkeyhint", "done")
     return bound_field
+
+
+@register.filter(name="citation_bibtex")
+def citation_bibtex(material):
+    return bibliography(material).strip()
+
+
+@register.filter(name="citation_gbt7714")
+def citation_gbt7714(material):
+    return format_citation_gbt7714(material)
+
+
+@register.filter(name="citation_apa")
+def citation_apa(material):
+    return format_citation_apa(material)
+
+
+@register.filter(name="version_token")
+def version_token(dt):
+    return str(int(dt.timestamp() * 1_000_000)) if dt else ""
 
 
 @register.simple_tag

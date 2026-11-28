@@ -54,6 +54,107 @@ def bibliography(material):
     return f"@article{{material{material.pk},\n" + ",\n".join(fields) + "\n}\n"
 
 
+def _split_authors(raw_authors):
+    if not raw_authors:
+        return []
+    parts = re.split(r"\s+and\s+|[;；、]", str(raw_authors).strip(), flags=re.IGNORECASE)
+    return [part.strip() for part in parts if part.strip()]
+
+
+def format_citation_gbt7714(material):
+    """Format a GB/T 7714-2015 bibliographic reference string."""
+    pub = getattr(material, "publication", None)
+    authors = _split_authors(pub.authors if pub else "")
+    if len(authors) > 3:
+        author_str = ", ".join(authors[:3]) + ", 等"
+    elif authors:
+        author_str = ", ".join(authors)
+    else:
+        author_str = ""
+    title = (material.title or "").strip().rstrip(".")
+    journal = (pub.displayed_journal if pub else "").strip()
+    year = (
+        str(pub.publication_year or (pub.publication_date.year if pub and pub.publication_date else "")) if pub else ""
+    )
+    volume = (pub.volume if pub else "").strip()
+    issue = (pub.issue if pub else "").strip()
+    pages = (pub.pages if pub else "").strip()
+    doi = (pub.doi if pub else "").strip()
+
+    prefix = f"{author_str}. " if author_str else ""
+    body = f"{prefix}{title}[J]."
+    tail_parts = []
+    if journal:
+        tail_parts.append(journal)
+    if year:
+        tail_parts.append(year)
+    vol_issue = ""
+    if volume and issue:
+        vol_issue = f"{volume}({issue})"
+    elif volume:
+        vol_issue = volume
+    elif issue:
+        vol_issue = f"({issue})"
+    if vol_issue:
+        tail_parts.append(vol_issue)
+    tail = ", ".join(tail_parts)
+    if pages:
+        tail = f"{tail}: {pages}" if tail else pages
+    if tail:
+        body = f"{body} {tail}."
+    if doi:
+        body = f"{body} DOI: {doi}."
+    return body
+
+
+def format_citation_apa(material):
+    """Format an APA 7th bibliographic reference string."""
+    pub = getattr(material, "publication", None)
+    authors = _split_authors(pub.authors if pub else "")
+    if len(authors) > 1:
+        author_str = ", ".join(authors[:-1]) + ", & " + authors[-1]
+    elif authors:
+        author_str = authors[0]
+    else:
+        author_str = ""
+    year = (
+        str(pub.publication_year or (pub.publication_date.year if pub and pub.publication_date else "")) if pub else ""
+    )
+    year_str = f"({year})" if year else "(n.d.)"
+    title = (material.title or "").strip().rstrip(".")
+    journal = (pub.displayed_journal if pub else "").strip()
+    volume = (pub.volume if pub else "").strip()
+    issue = (pub.issue if pub else "").strip()
+    pages = (pub.pages if pub else "").strip()
+    doi = (pub.doi if pub else "").strip()
+    url = (pub.url if pub else "").strip()
+
+    parts = []
+    if author_str:
+        parts.append(f"{author_str} {year_str}.")
+    else:
+        parts.append(f"{title}. {year_str}.")
+    if author_str:
+        parts.append(f"{title}.")
+    venue_bits = []
+    if journal:
+        venue_bits.append(journal)
+    if volume and issue:
+        venue_bits.append(f"{volume}({issue})")
+    elif volume:
+        venue_bits.append(volume)
+    if pages:
+        venue_bits.append(pages)
+    if venue_bits:
+        parts.append(", ".join(venue_bits) + ".")
+    if doi:
+        doi_link = doi if doi.startswith(("http://", "https://")) else f"https://doi.org/{doi}"
+        parts.append(doi_link)
+    elif url:
+        parts.append(url)
+    return " ".join(parts)
+
+
 def spreadsheet(rows):
     # Inline strings preserve DOI/page formatting and never become Excel formulas.
     ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"

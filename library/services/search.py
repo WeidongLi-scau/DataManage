@@ -1,8 +1,11 @@
 import logging
+import re
 import sys
 
 from django.conf import settings
 from django.db.models import F, Q
+from django.utils.html import escape
+from django.utils.safestring import mark_safe
 import requests
 
 from ..models import Material, MaterialVersion
@@ -10,6 +13,91 @@ from ..permissions import accessible_groups, accessible_materials
 from .validation import parse_ascii_int
 
 logger = logging.getLogger(__name__)
+
+
+def _query_terms(query):
+    cleaned = (query or "").strip()
+    if not cleaned:
+        return []
+    tokens = [part for part in re.split(r"\s+", cleaned) if part]
+    ordered = [cleaned, *tokens] if len(tokens) > 1 else tokens
+    unique = []
+    seen = set()
+    for token in sorted(ordered, key=len, reverse=True):
+        key = token.casefold()
+        if key not in seen:
+            seen.add(key)
+            unique.append(token)
+    return unique[:8]
+
+
+def _highlight_pattern(query):
+    terms = _query_terms(query)
+    if not terms:
+        return None
+    return re.compile("|".join(re.escape(term) for term in terms), re.IGNORECASE)
+
+
+def highlight_text(text, query):
+    raw = str(text or "")
+    if not raw:
+        return ""
+    pattern = _highlight_pattern(query)
+    if pattern is None:
+        return escape(raw)
+    pieces = []
+    cursor = 0
+    for match in pattern.finditer(raw):
+        start, end = match.span()
+        if start > cursor:
+            pieces.append(escape(raw[cursor:start]))
+        pieces.append(f'<mark class="search-hl">{escape(raw[start:end])}</mark>')
+        cursor = end
+    if cursor == 0:
+        return escape(raw)
+    if cursor < len(raw):
+        pieces.append(escape(raw[cursor:]))
+    return mark_safe("".join(pieces))
+
+
+def build_search_snippet(material, query, *, extracted_text="", max_len=180):
+    """Build an XSS-safe highlighted snippet consistent across Meilisearch & DB fallback."""
+    pattern = _highlight_pattern(query)
+    if pattern is None:
+        return "", ""
+
+    pub = getattr(material, "publication", None) if material.record_type == Material.RecordType.PUBLICATION else None
+    candidates = [
+        ("摘要", material.description or ""),
+        ("正文", extracted_text or ""),
+        ("文件名", material.original_name or ""),
+        ("标签", material.tags or ""),
+    ]
+    if pub:
+        candidates.extend(
+            [
+                ("作者", pub.authors or ""),
+                ("期刊", pub.displayed_journal or ""),
+                ("DOI", pub.doi or ""),
+            ]
+        )
+
+    for source_label, raw_value in candidates:
+        compact = re.sub(r"\s+", " ", raw_value).strip()
+        if not compact:
+            continue
+        match = pattern.search(compact)
+        if not match:
+            continue
+        start_idx = max(0, match.start() - max_len // 3)
+        end_idx = min(len(compact), start_idx + max_len)
+        if end_idx - start_idx < max_len and start_idx > 0:
+            start_idx = max(0, end_idx - max_len)
+        window = compact[start_idx:end_idx]
+        prefix = "…" if start_idx > 0 else ""
+        suffix = "…" if end_idx < len(compact) else ""
+        return mark_safe(f"{prefix}{highlight_text(window, query)}{suffix}"), source_label
+    return "", ""
 
 
 def _compat(name, local_obj, orig_obj):
@@ -321,7 +409,7 @@ def search_materials(user, query, limit=5000, *, meili_filters=None, meili_sort=
         | Q(current_version__original_name__icontains=query)
         | Q(current_version__extracted_text__icontains=query)
         | (Q(record_type=Material.RecordType.PUBLICATION) & pub_q)
-    ).distinct()
+    )
 
 
 _ORIG_REQUESTS = requests

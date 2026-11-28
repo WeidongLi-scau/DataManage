@@ -112,9 +112,14 @@ class Folder(models.Model):
     deleted_at = models.DateTimeField(null=True, blank=True)
     deletion_batch = models.UUIDField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ["name", "pk"]
+        indexes = [
+            models.Index(fields=["group", "deleted_at", "parent", "name"], name="folder_grp_del_par_name_idx"),
+            models.Index(fields=["deleted_at", "deletion_batch"], name="folder_del_batch_idx"),
+        ]
         constraints = [
             models.UniqueConstraint(
                 fields=["group", "parent", "normalized_name"],
@@ -175,7 +180,14 @@ class Material(models.Model):
 
     class Meta:
         ordering = ["-updated_at"]
-        indexes = [models.Index(fields=["deleted_at", "updated_at"])]
+        indexes = [
+            models.Index(fields=["deleted_at", "updated_at"]),
+            models.Index(fields=["deleted_at", "created_at"], name="mat_del_created_idx"),
+            models.Index(fields=["deleted_at", "folder", "updated_at"], name="mat_del_folder_upd_idx"),
+            models.Index(fields=["deleted_at", "record_type", "document_date"], name="mat_del_type_docdate_idx"),
+            models.Index(fields=["deleted_at", "category"], name="mat_del_cat_idx"),
+            models.Index(fields=["deleted_at", "uploaded_by"], name="mat_del_uploader_idx"),
+        ]
 
     def __str__(self):
         return self.title
@@ -223,9 +235,15 @@ class MaterialVersion(models.Model):
     error_message = models.CharField(max_length=500, blank=True)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
     created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ["-version_number"]
+        indexes = [
+            models.Index(fields=["status", "created_at"], name="mv_status_created_idx"),
+            models.Index(fields=["status", "updated_at"], name="mv_status_updated_idx"),
+            models.Index(fields=["extension"], name="mv_extension_idx"),
+        ]
         constraints = [models.UniqueConstraint(fields=["material", "version_number"], name="unique_material_version")]
 
     def __str__(self):
@@ -246,6 +264,9 @@ class UploadBatchItem(models.Model):
 
     class Meta:
         ordering = ["id"]
+        indexes = [
+            models.Index(fields=["batch", "status"], name="ubi_batch_status_idx"),
+        ]
 
 
 class PublicationMetadata(models.Model):
@@ -262,6 +283,11 @@ class PublicationMetadata(models.Model):
     pages = models.CharField(max_length=120, blank=True)
     doi = models.CharField(max_length=255, blank=True)
     url = models.URLField(max_length=500, blank=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["publication_year", "publication_date"], name="pub_year_date_idx"),
+        ]
 
     @property
     def displayed_journal(self):

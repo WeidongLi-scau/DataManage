@@ -48,14 +48,15 @@ def projects(request, group_id=None):
         .order_by("-updated_at")
     )
     collections = accessible_collections(request.user).filter(groups=group)
+    page_obj = Paginator(materials, 20).get_page(request.GET.get("page"))
     return render(
         request,
         "library/project_detail.html",
         {
             "group": group,
             "collections": collections,
-            "page_obj": Paginator(materials, 20).get_page(request.GET.get("page")),
-            "material_count": materials.count(),
+            "page_obj": page_obj,
+            "material_count": page_obj.paginator.count,
         },
     )
 
@@ -323,10 +324,29 @@ def publications(request):
     if group_pk is not None:
         group = get_object_or_404(accessible_groups(request.user), pk=group_pk)
         items = items.filter(groups=group)
-    items = items.distinct()
     export_format = request.GET.get("format")
     if export_format in {"csv", "xlsx", "bib"}:
-        export_items = list(items)
+        export_items = list(
+            items.select_related(None)
+            .select_related("publication", "publication__journal")
+            .only(
+                "id",
+                "title",
+                "record_type",
+                "created_at",
+                "publication__authors",
+                "publication__publication_year",
+                "publication__publication_month",
+                "publication__publication_date",
+                "publication__journal_name",
+                "publication__journal__name",
+                "publication__volume",
+                "publication__issue",
+                "publication__pages",
+                "publication__doi",
+                "publication__url",
+            )
+        )
         _call_public_audit(
             audit, request.user, "publication.export", request.user, format=export_format, count=len(export_items)
         )

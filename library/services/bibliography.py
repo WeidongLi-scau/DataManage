@@ -1,8 +1,29 @@
 from datetime import date
+import re
 
 import bibtexparser
 
 from .validation import parse_ascii_int, parse_safe_date
+
+_LATEX_ESCAPES = {
+    r"\&": "&",
+    r"\%": "%",
+    r"\_": "_",
+    r"\$": "$",
+    r"\#": "#",
+}
+_LATEX_ESCAPE_RE = re.compile(r"\\([&%_$#])")
+
+
+def _clean_bibtex_value(raw_value):
+    text = str(raw_value or "").strip()
+    if not text:
+        return ""
+    text = _LATEX_ESCAPE_RE.sub(lambda m: _LATEX_ESCAPES.get(m.group(0), m.group(1)), text)
+    # Remove redundant BibTeX casing braces without disturbing content
+    text = text.replace("{", "").replace("}", "")
+    return re.sub(r"\s+", " ", text).strip()
+
 
 MONTHS = {
     "jan": 1,
@@ -42,7 +63,8 @@ def parse_bibtex(text):
     library = bibtexparser.parse_string(text)
     if not library.entries:
         raise ValueError("BibTeX 中没有可识别的文献条目")
-    fields = {name.casefold(): field.value.strip() for name, field in library.entries[0].fields_dict.items()}
+    entry = library.entries[0]
+    fields = {name.casefold(): _clean_bibtex_value(field.value) for name, field in entry.fields_dict.items()}
     year_text = fields.get("year", "")
     year = parse_ascii_int(year_text, min_value=1, max_value=9999) if year_text else None
     raw_date = fields.get("date", "").strip()
@@ -75,17 +97,36 @@ def parse_bibtex(text):
             publication_date = date(year, month, int(day_text))
         except (ValueError, OverflowError):
             publication_date = None
+
+    title = fields.get("title", "")
+    authors = fields.get("author", fields.get("editor", ""))
+    journal_name = fields.get("journal", fields.get("journaltitle", fields.get("booktitle", "")))
+    warnings = []
+    if len(library.entries) > 1:
+        warnings.append(f"检测到 {len(library.entries)} 条 BibTeX 文献，已默认解析第 1 条。")
+    if not title:
+        warnings.append("未解析到标题（title），请手动补充。")
+    if not authors:
+        warnings.append("未解析到作者（author），请手动补充。")
+    if not journal_name:
+        warnings.append("未解析到期刊或会议名称，请手动补充。")
+    if year is None and publication_date is None:
+        warnings.append("未解析到有效发表年份（year/date），请确认。")
+
     return {
-        "title": fields.get("title", ""),
-        "authors": fields.get("author", fields.get("editor", "")),
+        "title": title,
+        "authors": authors,
         "publication_date": publication_date,
         "publication_year": year,
         "publication_month": month,
         "publication_day": publication_date.day if publication_date else None,
-        "journal_name": fields.get("journal", fields.get("journaltitle", fields.get("booktitle", ""))),
+        "journal_name": journal_name,
         "volume": fields.get("volume", ""),
         "issue": fields.get("number", fields.get("issue", "")),
         "pages": fields.get("pages", ""),
         "doi": fields.get("doi", ""),
         "url": fields.get("url", ""),
+        "entry_type": getattr(entry, "entry_type", "article") or "article",
+        "citation_key": getattr(entry, "key", "") or "",
+        "warnings": warnings,
     }
