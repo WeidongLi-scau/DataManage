@@ -14,10 +14,10 @@ Thank you for your interest in contributing to DataManage (TeamInfo). All contri
   - `management/commands/` — `bootstrap_admin`, `configure_search`, `rebuild_search_index`.
   - `migrations/` — Schema and data migrations (`0001`–`0008`).
   - `static/library/` — CSS design tokens (`app.css`) and vanilla JS modules.
-  - `tests/` — Unit and regression tests (`test_core.py`, `test_workflows.py`, `test_directories.py`, `test_m1_regressions.py`, `test_m2_frontend.py`).
+  - `tests/` — Unit and regression tests (`test_core.py`, `test_workflows.py`, `test_directories.py`, `test_m1_regressions.py`, `test_m2_frontend.py`, `test_m3_shims.py`, `test_tier5_adversarial.py`).
   - `search.py` & `tasks.py` — Thin backward-compatible shims preserving `library.tasks.*` RQ dotted job paths and test patch targets.
 - `templates/` — Django HTML templates (`templates/library/*.html` and `templates/{403,404,500}.html`).
-- `tests/e2e/` — Opaque-box 4-tier E2E test suite (`run_e2e.py`).
+- `tests/e2e/` — Opaque-box 5-tier E2E test suite (`run_e2e.py`, including `test_tier5_adversarial.py`).
 - `scripts/` — Operational CLI scripts (`backup.sh`, `restore.sh`).
 - `deploy/` — Nginx configuration (`nginx.conf`).
 - `docs/` — Architecture, deployment, design system, and historical specifications (`docs/specs/`).

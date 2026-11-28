@@ -113,7 +113,7 @@ jobs:
         run: |
           npm --prefix /tmp/teaminfo-ui-tools install --no-save playwright
           /tmp/teaminfo-ui-tools/node_modules/.bin/playwright install chromium --with-deps
-      - name: Run 4-tier E2E test suite
+      - name: Run 5-tier E2E test suite
         run: python tests/e2e/run_e2e.py ${{ matrix.debug_flag }} -v
 
   docker-validate:
