@@ -9,7 +9,7 @@ from django.shortcuts import render
 from django.urls import reverse
 from django.utils import timezone
 
-from ..models import Material, MaterialCategory, MaterialVersion
+from ..models import Material, MaterialCategory, MaterialVersion, SavedFilter
 from ..permissions import accessible_collections, accessible_materials
 from ..services.folders import folder_choices
 from ..services.search import build_search_snippet, highlight_text
@@ -17,6 +17,7 @@ from ..services.validation import MAX_DB_INT32, parse_safe_date
 from ..services.validation import parse_ascii_int as _parse_ascii_int
 from ..templatetags.library_extras import display_name as format_display_name
 from ._helpers import _call_group_queryset, _call_search_materials, _group_queryset
+from .workspace import sanitize_filter_query
 
 _SAFE_EXTENSION_RE = re.compile(r"[a-z0-9][a-z0-9._+-]{0,19}")
 
@@ -459,6 +460,9 @@ def home(request):
                 {"key": key, "label": label, "value": value, "remove_url": _remove_filter_url(request, [key])}
             )
 
+    clean_filter_qs, _ = sanitize_filter_query(request.GET.urlencode())
+    user_saved_filters = list(SavedFilter.objects.filter(user=request.user).order_by("-updated_at", "-pk"))
+
     context = {
         "page_obj": page_obj,
         "has_filters": any(
@@ -515,5 +519,7 @@ def home(request):
         "categories": categories,
         "extensions": extensions,
         "uploaders": uploaders,
+        "saved_filters": user_saved_filters,
+        "current_filter_query": clean_filter_qs,
     }
     return render(request, "library/home.html", context)

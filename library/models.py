@@ -2,7 +2,7 @@ import uuid
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.db import models, transaction
+from django.db import IntegrityError, models, transaction
 from django.utils import timezone
 
 
@@ -413,13 +413,15 @@ class MaterialAnnotation(models.Model):
         return f"Annotation({self.material_id} v{self.version_number})"
 
     def save(self, *args, **kwargs):
-        if self.version_id:
+        update_fields = kwargs.get("update_fields")
+        if update_fields is not None:
+            update_fields_set = set(update_fields)
+            if self.version_id and ("version" in update_fields_set or "version_id" in update_fields_set):
+                self.version_number = self.version.version_number
+                update_fields_set.add("version_number")
+                kwargs["update_fields"] = list(update_fields_set)
+        elif self.version_id:
             self.version_number = self.version.version_number
-            if "update_fields" in kwargs and kwargs["update_fields"] is not None:
-                update_fields = set(kwargs["update_fields"])
-                if "version" in update_fields:
-                    update_fields.add("version_number")
-                    kwargs["update_fields"] = list(update_fields)
         super().save(*args, **kwargs)
 
     def clean(self):
@@ -497,31 +499,43 @@ class MaterialRelation(models.Model):
             raise ValidationError("关联资料必须已保存。")
         if from_material.pk == to_material.pk:
             raise ValidationError("资料不能与自身建立关联。")
+        pair_filter = models.Q(from_material=from_material, to_material=to_material) | models.Q(
+            from_material=to_material, to_material=from_material
+        )
         with transaction.atomic():
-            existing = (
-                cls.objects.filter(
-                    models.Q(from_material=from_material, to_material=to_material)
-                    | models.Q(from_material=to_material, to_material=from_material)
-                )
+            list(
+                Material.objects.select_for_update()
+                .filter(pk__in=sorted((from_material.pk, to_material.pk)))
                 .order_by("pk")
-                .first()
             )
+            existing = cls.objects.filter(pair_filter).order_by("pk").first()
             if existing is not None:
                 return existing, False
-            relation = cls.objects.create(
-                from_material=from_material,
-                to_material=to_material,
-                relation_type=relation_type,
-                created_by=created_by,
-            )
-            return relation, True
+            try:
+                with transaction.atomic():
+                    relation = cls.objects.create(
+                        from_material=from_material,
+                        to_material=to_material,
+                        relation_type=relation_type,
+                        created_by=created_by,
+                    )
+                    return relation, True
+            except IntegrityError:
+                existing = cls.objects.filter(pair_filter).order_by("pk").first()
+                if existing is not None:
+                    return existing, False
+                raise
+
+    @classmethod
+    def _default_accessible_base(cls):
+        return Material.objects.filter(deleted_at__isnull=True).filter(
+            models.Q(folder__isnull=True) | models.Q(folder__deleted_at__isnull=True)
+        )
 
     @classmethod
     def related_materials_for(cls, material, accessible_queryset=None):
         material_id = material.pk if isinstance(material, models.Model) else material
-        base_qs = (
-            accessible_queryset if accessible_queryset is not None else Material.objects.filter(deleted_at__isnull=True)
-        )
+        base_qs = accessible_queryset if accessible_queryset is not None else cls._default_accessible_base()
         outgoing = cls.objects.filter(from_material_id=material_id, to_material_id=models.OuterRef("pk"))
         incoming = cls.objects.filter(to_material_id=material_id, from_material_id=models.OuterRef("pk"))
         return base_qs.exclude(pk=material_id).filter(models.Exists(outgoing) | models.Exists(incoming))
@@ -529,17 +543,13 @@ class MaterialRelation(models.Model):
     @classmethod
     def relation_pairs_for(cls, material, accessible_queryset=None):
         material_id = material.pk if isinstance(material, models.Model) else material
-        base_qs = (
-            accessible_queryset if accessible_queryset is not None else Material.objects.filter(deleted_at__isnull=True)
-        )
-        allowed_ids = set(base_qs.exclude(pk=material_id).values_list("pk", flat=True))
-        if not allowed_ids:
-            return []
+        base_qs = accessible_queryset if accessible_queryset is not None else cls._default_accessible_base()
+        allowed_subquery = base_qs.exclude(pk=material_id).values("pk")
         relations = (
             cls.objects.for_material(material_id)
             .filter(
-                models.Q(from_material_id=material_id, to_material_id__in=allowed_ids)
-                | models.Q(to_material_id=material_id, from_material_id__in=allowed_ids)
+                models.Q(from_material_id=material_id, to_material_id__in=allowed_subquery)
+                | models.Q(to_material_id=material_id, from_material_id__in=allowed_subquery)
             )
             .select_related(
                 "from_material",
@@ -553,7 +563,7 @@ class MaterialRelation(models.Model):
         seen_target_ids = set()
         for rel in relations:
             target = rel.to_material if rel.from_material_id == material_id else rel.from_material
-            if target.pk in seen_target_ids or target.pk not in allowed_ids:
+            if target.pk in seen_target_ids:
                 continue
             seen_target_ids.add(target.pk)
             pairs.append((rel, target))

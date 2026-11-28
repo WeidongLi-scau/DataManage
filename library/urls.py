@@ -35,6 +35,12 @@ urlpatterns = [
     path("my/uploads/", views.my_upload_batches, name="my_upload_batches"),
     path("materials/bulk/", views.bulk_materials, name="bulk_materials"),
     path("publications/", views.publications, name="publications"),
+    path("publications/import-bib/", views.publications_import_bib, name="publications_import_bib"),
+    path("workspace/starred/", views.workspace_starred, name="workspace_starred"),
+    path("workspace/recent/", views.workspace_recent, name="workspace_recent"),
+    path("filters/saved/", views.saved_filters, name="saved_filters"),
+    path("filters/saved/<int:filter_id>/edit/", views.saved_filter_edit, name="saved_filter_edit"),
+    path("filters/saved/<int:filter_id>/delete/", views.saved_filter_delete, name="saved_filter_delete"),
     path("manage/users/<int:user_id>/reset-password/", views.reset_member_password, name="reset_member_password"),
     path("login/", views.login_view, name="login"),
     path("logout/", views.logout_view, name="logout"),
@@ -69,6 +75,23 @@ urlpatterns = [
     path("materials/<int:material_id>/preview/content/", views.preview_content, name="preview_content"),
     path("materials/<int:material_id>/delete/", views.delete_material, name="delete_material"),
     path("materials/<int:material_id>/restore/", views.restore_material, name="restore_material"),
+    path("materials/<int:material_id>/star/", views.material_star_toggle, name="material_star_toggle"),
+    path(
+        "materials/<int:material_id>/annotations/", views.material_annotation_create, name="material_annotation_create"
+    ),
+    path("annotations/<int:annotation_id>/edit/", views.material_annotation_edit, name="material_annotation_edit"),
+    path(
+        "annotations/<int:annotation_id>/delete/", views.material_annotation_delete, name="material_annotation_delete"
+    ),
+    path(
+        "materials/<int:material_id>/relations/search/", views.material_relation_search, name="material_relation_search"
+    ),
+    path("materials/<int:material_id>/relations/", views.material_relation_add, name="material_relation_add"),
+    path(
+        "materials/<int:material_id>/relations/<int:relation_id>/delete/",
+        views.material_relation_delete,
+        name="material_relation_delete",
+    ),
     path("recycle-bin/", views.recycle_bin, name="recycle_bin"),
     path("recycle-bin/batch/", views.recycle_bin_batch, name="recycle_bin_batch"),
     path("system/", views.system_status, name="system_status"),

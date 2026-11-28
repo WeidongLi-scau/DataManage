@@ -2,6 +2,7 @@ import json
 import logging
 from pathlib import Path
 
+from django import forms
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
@@ -28,9 +29,16 @@ from ..models import (
     UploadBatch,
     UploadBatchItem,
 )
-from ..permissions import accessible_collections
+from ..permissions import accessible_collections, accessible_materials
 from ..services import uploads as uploads_service
-from ..services.bibliography import parse_bibtex as parse_entry
+from ..services.bibliography import (
+    normalize_doi,
+    normalize_title,
+    parse_bibtex_batch,
+)
+from ..services.bibliography import (
+    parse_bibtex as parse_entry,
+)
 from ..services.folders import (
     can_create,
     folder_path,
@@ -439,3 +447,317 @@ def parse_bibtex(request):
         if values[field]:
             values[field] = values[field].isoformat()
     return JsonResponse(values)
+
+
+def _decode_bib_bytes(raw_bytes):
+    for encoding in ("utf-8-sig", "gb18030", "latin-1"):
+        try:
+            return raw_bytes.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw_bytes.decode("utf-8", errors="replace")
+
+
+def _build_publication_duplicate_maps(user):
+    doi_map = {}
+    title_map = {}
+    existing_pubs = (
+        accessible_materials(user)
+        .filter(record_type=Material.RecordType.PUBLICATION)
+        .order_by("pk")
+        .values_list("pk", "title", "publication__doi")
+    )
+    for item_id, item_title, raw_doi in existing_pubs:
+        norm_doi = normalize_doi(raw_doi)
+        if norm_doi and norm_doi not in doi_map:
+            doi_map[norm_doi] = (item_id, item_title)
+        norm_title = normalize_title(item_title)
+        if norm_title and norm_title not in title_map:
+            title_map[norm_title] = (item_id, item_title)
+    return doi_map, title_map
+
+
+def _annotate_bib_duplicates(entries, doi_map, title_map):
+    seen_dois = {}
+    seen_titles = {}
+    for entry in entries:
+        matches = []
+        norm_doi = normalize_doi(entry.get("doi", ""))
+        norm_title = normalize_title(entry.get("title", ""))
+        if norm_doi and norm_doi in doi_map:
+            mat_id, mat_title = doi_map[norm_doi]
+            matches.append({"reason": "DOI 与已有成果重复", "material_id": mat_id, "title": mat_title})
+        if norm_title and norm_title in title_map:
+            mat_id, mat_title = title_map[norm_title]
+            matches.append({"reason": "标题与已有成果重复", "material_id": mat_id, "title": mat_title})
+        if norm_doi and norm_doi in seen_dois:
+            matches.append(
+                {"reason": f"与本批次第 {seen_dois[norm_doi] + 1} 条 DOI 重复", "material_id": None, "title": ""}
+            )
+        if norm_title and norm_title in seen_titles:
+            matches.append(
+                {"reason": f"与本批次第 {seen_titles[norm_title] + 1} 条标题重复", "material_id": None, "title": ""}
+            )
+        if norm_doi and norm_doi not in seen_dois:
+            seen_dois[norm_doi] = entry["index"]
+        if norm_title and norm_title not in seen_titles:
+            seen_titles[norm_title] = entry["index"]
+        entry["duplicate_matches"] = matches
+        entry["has_duplicate"] = bool(matches)
+        entry["selected"] = bool(entry.get("title")) and not entry["has_duplicate"]
+    return entries
+
+
+@login_required
+@never_cache
+def publications_import_bib(request):
+    allowed_groups = list(_call_group_queryset(_group_queryset, request.user))
+    allowed_group_map = {group.pk: group for group in allowed_groups}
+    allowed_collections = list(accessible_collections(request.user).filter(groups__in=allowed_groups).distinct())
+    allowed_collection_map = {col.pk: col for col in allowed_collections}
+    categories = list(MaterialCategory.objects.filter(is_active=True))
+    category_map = {cat.pk: cat for cat in categories}
+
+    private_groups = [group.pk for group in allowed_groups if not group.is_public]
+    default_group_ids = [private_groups[0]] if len(private_groups) == 1 else []
+
+    context = {
+        "step": "upload",
+        "groups": allowed_groups,
+        "collections": allowed_collections,
+        "categories": categories,
+        "selected_group_ids": set(default_group_ids),
+        "selected_collection_ids": set(),
+        "selected_category_id": "",
+        "bibtex_text": "",
+        "entries": [],
+        "failed_count": 0,
+        "errors": [],
+    }
+
+    if request.method != "POST":
+        return render(request, "library/publications_import_bib.html", context)
+
+    step = (request.POST.get("step") or "preview").strip().lower()
+    raw_group_ids = request.POST.getlist("groups")
+    parsed_group_ids = [_parse_ascii_int(val) for val in raw_group_ids]
+    selected_group_ids = [gid for gid in parsed_group_ids if gid is not None and gid in allowed_group_map]
+    if raw_group_ids and len(selected_group_ids) != len(raw_group_ids):
+        context["errors"].append("包含无权限或无效的项目分组。")
+    context["selected_group_ids"] = set(selected_group_ids) if raw_group_ids else set(default_group_ids)
+
+    raw_cat_id = (request.POST.get("category") or "").strip()
+    cat_pk = _parse_ascii_int(raw_cat_id) if raw_cat_id else None
+    selected_category = category_map.get(cat_pk) if cat_pk is not None else None
+    if raw_cat_id and selected_category is None:
+        context["errors"].append("所选资料分类无效。")
+    context["selected_category_id"] = str(selected_category.pk) if selected_category else ""
+
+    raw_collection_ids = request.POST.getlist("collections")
+    parsed_col_ids = [_parse_ascii_int(val) for val in raw_collection_ids]
+    selected_collections = [
+        allowed_collection_map[cid] for cid in parsed_col_ids if cid is not None and cid in allowed_collection_map
+    ]
+    if raw_collection_ids and len(selected_collections) != len(raw_collection_ids):
+        context["errors"].append("包含无权限或无效的资料集合。")
+    context["selected_collection_ids"] = {col.pk for col in selected_collections}
+
+    if step == "confirm":
+        raw_indices = request.POST.getlist("entry_indices")
+        parsed_indices = [_parse_ascii_int(val, min_value=0, max_value=199) for val in raw_indices]
+        all_indices = list(dict.fromkeys(idx for idx in parsed_indices if idx is not None))
+        raw_selected = request.POST.getlist("selected_entries")
+        parsed_selected = [_parse_ascii_int(val, min_value=0, max_value=199) for val in raw_selected]
+        selected_set = {idx for idx in parsed_selected if idx is not None}
+
+        if not selected_group_ids:
+            context["errors"].append("请至少选择一个所属项目/课题组。")
+        elif any(not col.groups.filter(pk__in=selected_group_ids).exists() for col in selected_collections):
+            context["errors"].append("所选资料集合与项目分组不匹配，请调整。")
+        if not raw_selected or any(idx is None for idx in parsed_selected):
+            context["errors"].append("请至少勾选 1 条待导入文献。")
+        if len(selected_set) > 200:
+            context["errors"].append("单次最多导入 200 条文献。")
+
+        url_validator = forms.URLField(required=False, max_length=500, assume_scheme="https")
+        entries_for_render = []
+        rows_to_create = []
+        for idx in all_indices:
+            prefix = f"entry_{idx}_"
+            title = (request.POST.get(f"{prefix}title") or "").strip()
+            authors = (request.POST.get(f"{prefix}authors") or "").strip()
+            journal_name = (request.POST.get(f"{prefix}journal_name") or "").strip()[:255]
+            year_raw = (request.POST.get(f"{prefix}publication_year") or "").strip()
+            month_raw = (request.POST.get(f"{prefix}publication_month") or "").strip()
+            date_raw = (request.POST.get(f"{prefix}publication_date") or "").strip()
+            volume = (request.POST.get(f"{prefix}volume") or "").strip()[:80]
+            issue = (request.POST.get(f"{prefix}issue") or "").strip()[:80]
+            pages = (request.POST.get(f"{prefix}pages") or "").strip()[:120]
+            doi = (request.POST.get(f"{prefix}doi") or "").strip()[:255]
+            url_raw = (request.POST.get(f"{prefix}url") or "").strip()
+            citation_key = (request.POST.get(f"{prefix}citation_key") or "").strip()[:120]
+            bibtex_raw = (request.POST.get(f"{prefix}bibtex_raw") or "").strip()
+
+            row_errors = []
+            pub_year = None
+            if year_raw:
+                pub_year = _parse_ascii_int(year_raw, min_value=1500, max_value=2200)
+                if pub_year is None:
+                    row_errors.append("发表年份须为 1500–2200。")
+            pub_month = None
+            if month_raw:
+                pub_month = _parse_ascii_int(month_raw, min_value=1, max_value=12)
+                if pub_month is None:
+                    row_errors.append("发表月份须为 1–12。")
+            pub_date = None
+            if date_raw:
+                pub_date = parse_safe_date(date_raw)
+                if pub_date is None:
+                    row_errors.append("发表日期格式无效（应为 YYYY-MM-DD）。")
+            cleaned_url = ""
+            if url_raw:
+                try:
+                    cleaned_url = url_validator.clean(url_raw)
+                except ValidationError:
+                    row_errors.append("成果链接格式无效。")
+
+            is_checked = idx in selected_set
+            if is_checked:
+                if not title:
+                    row_errors.append("标题不能为空。")
+                elif len(title) > 255:
+                    row_errors.append("标题不能超过 255 个字符。")
+
+            entry_obj = {
+                "index": idx,
+                "title": title,
+                "authors": authors,
+                "journal_name": journal_name,
+                "publication_year": pub_year if pub_year is not None else year_raw,
+                "publication_month": pub_month if pub_month is not None else month_raw,
+                "publication_date": pub_date.isoformat() if pub_date else date_raw,
+                "volume": volume,
+                "issue": issue,
+                "pages": pages,
+                "doi": doi,
+                "url": cleaned_url or url_raw,
+                "citation_key": citation_key,
+                "bibtex_raw": bibtex_raw,
+                "row_errors": row_errors,
+                "selected": is_checked,
+            }
+            entries_for_render.append(entry_obj)
+            if is_checked and row_errors:
+                context["errors"].append(f"第 {idx + 1} 条文献校验未通过：{'；'.join(row_errors)}")
+            elif is_checked:
+                rows_to_create.append(
+                    {
+                        "title": title,
+                        "authors": authors,
+                        "journal_name": journal_name,
+                        "publication_year": pub_year,
+                        "publication_month": pub_month,
+                        "publication_date": pub_date,
+                        "volume": volume,
+                        "issue": issue,
+                        "pages": pages,
+                        "doi": doi,
+                        "url": cleaned_url,
+                        "citation_key": citation_key,
+                        "bibtex_raw": bibtex_raw,
+                    }
+                )
+
+        if not context["errors"] and rows_to_create:
+            created_materials = []
+            with transaction.atomic():
+                locked_groups = list(
+                    ArchiveGroup.objects.select_for_update()
+                    .filter(pk__in=sorted(selected_group_ids), is_active=True)
+                    .order_by("pk")
+                )
+                if len(locked_groups) != len(selected_group_ids):
+                    context["errors"].append("所选项目分组已停用或不可用。")
+                else:
+                    for row in rows_to_create:
+                        material = Material.objects.create(
+                            title=row["title"],
+                            record_type=Material.RecordType.PUBLICATION,
+                            category=selected_category,
+                            uploaded_by=request.user,
+                        )
+                        material.groups.set(locked_groups)
+                        if selected_collections:
+                            material.collections.set(selected_collections)
+                        _compat("_save_publication", _save_publication, _ORIG_SAVE_PUBLICATION, "library.views")(
+                            material, row
+                        )
+                        _call_audit(
+                            _audit,
+                            request,
+                            "publication.import_bib",
+                            material,
+                            citation_key=row["citation_key"],
+                            doi=row["doi"],
+                        )
+                        created_materials.append(material)
+            if not context["errors"]:
+                messages.success(request, f"已成功导入 {len(created_materials)} 条学术成果。")
+                return redirect("publications")
+
+        doi_map, title_map = _build_publication_duplicate_maps(request.user)
+        _annotate_bib_duplicates(entries_for_render, doi_map, title_map)
+        for entry_obj in entries_for_render:
+            entry_obj["selected"] = entry_obj["index"] in selected_set
+        context["step"] = "preview"
+        context["entries"] = entries_for_render
+        return render(request, "library/publications_import_bib.html", context)
+
+    # Preview step (upload .bib or paste BibTeX text)
+    bibtex_text = (request.POST.get("bibtex_text") or "").strip()
+    bib_file = request.FILES.get("bib_file")
+    if bib_file is not None:
+        if bib_file.size > 2 * 1024 * 1024:
+            context["errors"].append("BibTeX 文件不能超过 2 MB。")
+            return render(request, "library/publications_import_bib.html", context)
+        raw_content = _decode_bib_bytes(bib_file.read()).strip()
+        if raw_content:
+            bibtex_text = raw_content
+    context["bibtex_text"] = bibtex_text
+
+    if not bibtex_text:
+        context["errors"].append("请上传 .bib 文件或粘贴 BibTeX 内容。")
+        return render(request, "library/publications_import_bib.html", context)
+
+    try:
+        parsed_batch = parse_bibtex_batch(bibtex_text, max_entries=200)
+    except ValueError as exc:
+        context["errors"].append(str(exc))
+        return render(request, "library/publications_import_bib.html", context)
+    except Exception:
+        context["errors"].append("BibTeX 内容解析失败，请检查条目语法是否完整。")
+        return render(request, "library/publications_import_bib.html", context)
+
+    entries = parsed_batch["entries"]
+    for entry in entries:
+        j_name = entry.get("journal_name", "")
+        norm_j = " ".join(j_name.split()).casefold()
+        if norm_j:
+            journal = Journal.objects.filter(
+                (Q(normalized_name=norm_j) | Q(abbreviation__iexact=j_name)) & Q(is_active=True)
+            ).first()
+            if journal:
+                entry["journal_name"] = journal.name
+                entry["journal_matched"] = True
+        if entry.get("publication_date"):
+            entry["publication_date"] = entry["publication_date"].isoformat()
+        else:
+            entry["publication_date"] = ""
+
+    doi_map, title_map = _build_publication_duplicate_maps(request.user)
+    _annotate_bib_duplicates(entries, doi_map, title_map)
+
+    context["step"] = "preview"
+    context["entries"] = entries
+    context["failed_count"] = parsed_batch["failed_count"]
+    return render(request, "library/publications_import_bib.html", context)

@@ -1,19 +1,32 @@
 from datetime import timedelta
+from urllib.parse import urlencode
 
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import Q
-from django.http import Http404
+from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
 from ..forms import MaterialMetadataForm
-from ..models import ArchiveGroup, Folder, Journal, Material, MaterialVersion, UploadBatchItem
+from ..models import (
+    ArchiveGroup,
+    Folder,
+    Journal,
+    Material,
+    MaterialAnnotation,
+    MaterialRelation,
+    MaterialVersion,
+    RecentMaterialAccess,
+    StarredMaterial,
+    UploadBatchItem,
+)
 from ..permissions import accessible_collections, accessible_materials, can_manage_material
 from ..services import uploads as uploads_service
 from ..services.uploads import rollback_blob_cleanup
@@ -105,6 +118,7 @@ def material_detail(request, material_id):
         .prefetch_related("collections"),
         pk=material_id,
     )
+    RecentMaterialAccess.record(request.user, material)
     can_manage = can_manage_material(request.user, material)
     now = timezone.now()
     versions = list(material.versions.select_related("created_by").all())
@@ -113,6 +127,40 @@ def material_detail(request, material_id):
         version.can_retry = _compat("_can_retry_version", _can_retry_version, _ORIG_CAN_RETRY_VERSION, "library.views")(
             request.user, material, version, now=now
         )
+
+    is_starred = StarredMaterial.objects.filter(user=request.user, material=material).exists()
+    star_count = StarredMaterial.objects.filter(material=material).count()
+
+    ann_version_raw = (request.GET.get("ann_version") or "").strip()
+    ann_version_filter = _parse_ascii_int(ann_version_raw, min_value=1, max_value=10000) if ann_version_raw else None
+    annotations_qs = material.annotations.select_related("author", "edited_by", "version").order_by("created_at", "pk")
+    if ann_version_filter is not None:
+        annotations_qs = annotations_qs.filter(version_number=ann_version_filter)
+    annotations = list(annotations_qs)
+    for ann in annotations:
+        ann.can_modify = request.user.is_staff or request.user.is_superuser or ann.author_id == request.user.id
+
+    accessible_qs = accessible_materials(request.user)
+    raw_relation_pairs = MaterialRelation.relation_pairs_for(material, accessible_qs)
+    relation_pairs = []
+    related_ids = set()
+    for rel, target in raw_relation_pairs:
+        related_ids.add(target.pk)
+        can_delete_rel = (
+            request.user.is_staff or request.user.is_superuser or rel.created_by_id == request.user.id or can_manage
+        )
+        relation_pairs.append({"relation": rel, "target": target, "can_delete": can_delete_rel})
+
+    rel_q = (request.GET.get("rel_q") or "").strip()[:120]
+    candidates_qs = accessible_qs.exclude(pk=material.pk)
+    if related_ids:
+        candidates_qs = candidates_qs.exclude(pk__in=related_ids)
+    if rel_q:
+        candidates_qs = candidates_qs.filter(
+            Q(title__icontains=rel_q) | Q(current_version__original_name__icontains=rel_q) | Q(tags__icontains=rel_q)
+        )
+    relation_candidates = list(candidates_qs.order_by("-updated_at", "-pk")[:30])
+
     return render(
         request,
         "library/detail.html",
@@ -121,6 +169,14 @@ def material_detail(request, material_id):
             "versions": versions,
             "can_manage": can_manage,
             "can_preview": can_preview_version(material.current_version),
+            "is_starred": is_starred,
+            "star_count": star_count,
+            "annotations": annotations,
+            "ann_version_filter": ann_version_filter,
+            "relation_pairs": relation_pairs,
+            "relation_candidates": relation_candidates,
+            "rel_q": rel_q,
+            "relation_types": MaterialRelation.RelationType.choices,
         },
     )
 
@@ -644,3 +700,285 @@ def restore_material(request, material_id):
             transaction.on_commit(lambda vid=locked.current_version_id: _call_enqueue_index_versions([vid]))
     messages.success(request, "资料已恢复。")
     return redirect("recycle_bin" if request.user.is_staff or request.user.is_superuser else "home")
+
+
+def _is_json_request(request):
+    return request.headers.get("X-Requested-With") == "XMLHttpRequest" or "application/json" in (
+        request.headers.get("Accept", "")
+    )
+
+
+@login_required
+@require_POST
+def material_annotation_create(request, material_id):
+    material = get_object_or_404(accessible_materials(request.user), pk=material_id)
+    is_json = _is_json_request(request)
+    body = (request.POST.get("body") or "").strip()[:5000]
+    if not body:
+        if is_json:
+            return JsonResponse({"ok": False, "error": "批注内容不能为空。"}, status=400)
+        messages.error(request, "批注内容不能为空。")
+        return redirect(f"{reverse('material_detail', args=[material.pk])}#annotations-section")
+
+    raw_version_id = (request.POST.get("version_id") or "").strip()
+    if raw_version_id:
+        version_id = _parse_ascii_int(raw_version_id)
+        if version_id is None:
+            raise Http404
+        version = get_object_or_404(material.versions, pk=version_id)
+    else:
+        version = material.current_version
+    version_number = version.version_number if version else 1
+
+    annotation = MaterialAnnotation(
+        material=material,
+        version=version,
+        version_number=version_number,
+        author=request.user,
+        body=body,
+    )
+    annotation.full_clean()
+    annotation.save()
+    _call_audit(
+        _audit,
+        request,
+        "material.annotation.create",
+        material,
+        annotation_id=annotation.pk,
+        version_number=annotation.version_number,
+    )
+    if is_json:
+        return JsonResponse(
+            {
+                "ok": True,
+                "annotation": {
+                    "id": annotation.pk,
+                    "version_id": annotation.version_id,
+                    "version_number": annotation.version_number,
+                    "body": annotation.body,
+                },
+            },
+            status=201,
+        )
+    messages.success(request, "已添加版本批注。")
+    return redirect(f"{reverse('material_detail', args=[material.pk])}#annotations-section")
+
+
+@login_required
+@require_POST
+def material_annotation_edit(request, annotation_id):
+    annotation = get_object_or_404(MaterialAnnotation.objects.select_related("material"), pk=annotation_id)
+    if not accessible_materials(request.user).filter(pk=annotation.material_id).exists():
+        raise Http404
+    is_json = _is_json_request(request)
+    if not (request.user.is_staff or request.user.is_superuser or annotation.author_id == request.user.id):
+        if is_json:
+            return JsonResponse({"ok": False, "error": "只有批注作者或管理员可以编辑该批注。"}, status=403)
+        raise PermissionDenied("只有批注作者或管理员可以编辑该批注。")
+
+    body = (request.POST.get("body") or "").strip()[:5000]
+    if not body:
+        if is_json:
+            return JsonResponse({"ok": False, "error": "批注内容不能为空。"}, status=400)
+        messages.error(request, "批注内容不能为空。")
+        return redirect(f"{reverse('material_detail', args=[annotation.material_id])}#annotations-section")
+
+    raw_version_id = (request.POST.get("version_id") or "").strip()
+    if raw_version_id:
+        version_id = _parse_ascii_int(raw_version_id)
+        if version_id is None:
+            raise Http404
+        version = get_object_or_404(annotation.material.versions, pk=version_id)
+        annotation.version = version
+        annotation.version_number = version.version_number
+
+    annotation.body = body
+    annotation.edited_by = request.user
+    annotation.full_clean()
+    annotation.save()
+    _call_audit(
+        _audit,
+        request,
+        "material.annotation.edit",
+        annotation.material,
+        annotation_id=annotation.pk,
+        version_number=annotation.version_number,
+    )
+    if is_json:
+        return JsonResponse(
+            {
+                "ok": True,
+                "annotation": {
+                    "id": annotation.pk,
+                    "version_id": annotation.version_id,
+                    "version_number": annotation.version_number,
+                    "body": annotation.body,
+                },
+            }
+        )
+    messages.success(request, "批注已更新。")
+    return redirect(f"{reverse('material_detail', args=[annotation.material_id])}#annotations-section")
+
+
+@login_required
+@require_POST
+def material_annotation_delete(request, annotation_id):
+    annotation = get_object_or_404(MaterialAnnotation.objects.select_related("material"), pk=annotation_id)
+    if not accessible_materials(request.user).filter(pk=annotation.material_id).exists():
+        raise Http404
+    is_json = _is_json_request(request)
+    if not (request.user.is_staff or request.user.is_superuser or annotation.author_id == request.user.id):
+        if is_json:
+            return JsonResponse({"ok": False, "error": "只有批注作者或管理员可以删除该批注。"}, status=403)
+        raise PermissionDenied("只有批注作者或管理员可以删除该批注。")
+
+    ann_pk = annotation.pk
+    ver_num = annotation.version_number
+    material = annotation.material
+    annotation.delete()
+    _call_audit(
+        _audit,
+        request,
+        "material.annotation.delete",
+        material,
+        annotation_id=ann_pk,
+        version_number=ver_num,
+    )
+    if is_json:
+        return JsonResponse({"ok": True, "deleted_id": ann_pk})
+    messages.success(request, "批注已删除。")
+    return redirect(f"{reverse('material_detail', args=[material.pk])}#annotations-section")
+
+
+@login_required
+@never_cache
+def material_relation_search(request, material_id):
+    accessible_qs = accessible_materials(request.user)
+    material = get_object_or_404(accessible_qs, pk=material_id)
+    q = (request.GET.get("q") or "").strip()[:120]
+    if not (_is_json_request(request) or request.GET.get("format") == "json"):
+        base_url = reverse("material_detail", args=[material.pk])
+        return redirect(
+            f"{base_url}?{urlencode({'rel_q': q})}#relations-section" if q else f"{base_url}#relations-section"
+        )
+
+    existing_ids = MaterialRelation.related_materials_for(material, accessible_qs).values("pk")
+    candidates = accessible_qs.exclude(pk=material.pk).exclude(pk__in=existing_ids)
+    if q:
+        candidates = candidates.filter(
+            Q(title__icontains=q) | Q(current_version__original_name__icontains=q) | Q(tags__icontains=q)
+        )
+    results = [
+        {
+            "id": item.pk,
+            "title": item.title,
+            "record_type": item.get_record_type_display(),
+            "extension": item.extension,
+            "original_name": item.original_name,
+        }
+        for item in candidates.order_by("-updated_at", "-pk")[:20]
+    ]
+    return JsonResponse({"ok": True, "results": results})
+
+
+@login_required
+@require_POST
+def material_relation_add(request, material_id):
+    accessible_qs = accessible_materials(request.user)
+    material = get_object_or_404(accessible_qs, pk=material_id)
+    is_json = _is_json_request(request)
+    target_id = _parse_ascii_int(request.POST.get("target_material_id", ""))
+    if target_id is None:
+        if is_json:
+            return JsonResponse({"ok": False, "error": "请选择有效的关联资料。"}, status=400)
+        messages.error(request, "请选择有效的关联资料。")
+        return redirect(f"{reverse('material_detail', args=[material.pk])}#relations-section")
+
+    target = get_object_or_404(accessible_qs, pk=target_id)
+    relation_type = (request.POST.get("relation_type") or MaterialRelation.RelationType.RELATED).strip()
+    if relation_type not in MaterialRelation.RelationType.values:
+        relation_type = MaterialRelation.RelationType.RELATED
+
+    try:
+        relation, created = MaterialRelation.link(
+            material,
+            target,
+            relation_type=relation_type,
+            created_by=request.user,
+        )
+    except ValidationError as exc:
+        err = "；".join(exc.messages)
+        if is_json:
+            return JsonResponse({"ok": False, "error": err}, status=400)
+        messages.error(request, err)
+        return redirect(f"{reverse('material_detail', args=[material.pk])}#relations-section")
+
+    if created:
+        _call_audit(
+            _audit,
+            request,
+            "material.relation.create",
+            material,
+            relation_id=relation.pk,
+            target_id=target.pk,
+            relation_type=relation.relation_type,
+        )
+    if is_json:
+        return JsonResponse(
+            {
+                "ok": True,
+                "created": created,
+                "relation": {
+                    "id": relation.pk,
+                    "relation_type": relation.relation_type,
+                    "relation_label": relation.get_relation_type_display(),
+                    "target_id": target.pk,
+                    "target_title": target.title,
+                    "target_url": reverse("material_detail", args=[target.pk]),
+                    "target_extension": target.extension,
+                },
+            },
+            status=201 if created else 200,
+        )
+    if created:
+        messages.success(request, f"已建立与“{target.title}”的关联。")
+    else:
+        messages.info(request, f"与“{target.title}”的关联已存在。")
+    return redirect(f"{reverse('material_detail', args=[material.pk])}#relations-section")
+
+
+@login_required
+@require_POST
+def material_relation_delete(request, material_id, relation_id):
+    accessible_qs = accessible_materials(request.user)
+    material = get_object_or_404(accessible_qs, pk=material_id)
+    relation = get_object_or_404(MaterialRelation.objects.for_material(material), pk=relation_id)
+    other_id = relation.to_material_id if relation.from_material_id == material.pk else relation.from_material_id
+    if not accessible_qs.filter(pk=other_id).exists():
+        raise Http404
+
+    is_json = _is_json_request(request)
+    if not (
+        request.user.is_staff
+        or request.user.is_superuser
+        or relation.created_by_id == request.user.id
+        or can_manage_material(request.user, material)
+    ):
+        if is_json:
+            return JsonResponse({"ok": False, "error": "无权移除此资料关联。"}, status=403)
+        raise PermissionDenied("无权移除此资料关联。")
+
+    rel_pk = relation.pk
+    relation.delete()
+    _call_audit(
+        _audit,
+        request,
+        "material.relation.delete",
+        material,
+        relation_id=rel_pk,
+        target_id=other_id,
+    )
+    if is_json:
+        return JsonResponse({"ok": True, "deleted_id": rel_pk})
+    messages.success(request, "已移除资料关联。")
+    return redirect(f"{reverse('material_detail', args=[material.pk])}#relations-section")

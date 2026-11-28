@@ -164,7 +164,7 @@ class UploadMetadataForm(MaterialFieldsMixin, forms.Form):
     issue = forms.CharField(label="期", max_length=80, required=False)
     pages = forms.CharField(label="页码", max_length=120, required=False)
     doi = forms.CharField(label="DOI", max_length=255, required=False)
-    url = forms.URLField(label="成果链接", max_length=500, required=False)
+    url = forms.URLField(label="成果链接", max_length=500, required=False, assume_scheme="https")
 
     def __init__(self, *args, group_queryset=None, collection_queryset=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -218,7 +218,7 @@ class MaterialMetadataForm(MaterialFieldsMixin, forms.Form):
     issue = forms.CharField(label="期", max_length=80, required=False)
     pages = forms.CharField(label="页码", max_length=120, required=False)
     doi = forms.CharField(label="DOI", max_length=255, required=False)
-    url = forms.URLField(label="成果链接", max_length=500, required=False)
+    url = forms.URLField(label="成果链接", max_length=500, required=False, assume_scheme="https")
 
     def __init__(
         self,

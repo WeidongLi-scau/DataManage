@@ -42,7 +42,13 @@ from .materials import (
     _can_retry_version,
     delete_material,
     edit_material,
+    material_annotation_create,
+    material_annotation_delete,
+    material_annotation_edit,
     material_detail,
+    material_relation_add,
+    material_relation_delete,
+    material_relation_search,
     recycle_bin,
     recycle_bin_batch,
     replace_material,
@@ -51,8 +57,23 @@ from .materials import (
 )
 from .search import home
 from .system import health, recover_stale_tasks, system_status
-from .uploads import _save_publication, my_upload_batches, parse_bibtex, upload, upload_batch_detail
+from .uploads import (
+    _save_publication,
+    my_upload_batches,
+    parse_bibtex,
+    publications_import_bib,
+    upload,
+    upload_batch_detail,
+)
 from .workflows import bulk_materials, projects, publications, restore_version
+from .workspace import (
+    material_star_toggle,
+    saved_filter_delete,
+    saved_filter_edit,
+    saved_filters,
+    workspace_recent,
+    workspace_starred,
+)
 
 __all__ = [
     "authenticate",
@@ -82,6 +103,7 @@ __all__ = [
     "upload_batch_detail",
     "my_upload_batches",
     "parse_bibtex",
+    "publications_import_bib",
     "retry_processing",
     "material_detail",
     "edit_material",
@@ -90,6 +112,12 @@ __all__ = [
     "recycle_bin",
     "recycle_bin_batch",
     "restore_material",
+    "material_annotation_create",
+    "material_annotation_edit",
+    "material_annotation_delete",
+    "material_relation_search",
+    "material_relation_add",
+    "material_relation_delete",
     "download_material",
     "preview_material",
     "preview_content",
@@ -103,6 +131,12 @@ __all__ = [
     "restore_version",
     "bulk_materials",
     "publications",
+    "material_star_toggle",
+    "workspace_starred",
+    "workspace_recent",
+    "saved_filters",
+    "saved_filter_edit",
+    "saved_filter_delete",
     "management_home",
     "manage_users",
     "manage_groups",
