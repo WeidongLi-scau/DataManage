@@ -5,62 +5,232 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#f3f6f4" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#0f1613" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f7f7f8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0d0f12" media="(prefers-color-scheme: dark)">
   <meta name="text-scale" content="scale">
+  <script>
+    (function () {
+      try {
+        var root = document.documentElement;
+        root.classList.add("has-js");
+        var theme = localStorage.getItem("teaminfo:theme");
+        if (theme === "light" || theme === "dark") {
+          root.dataset.theme = theme;
+          var cs = document.querySelector('meta[name="color-scheme"]');
+          if (cs) cs.setAttribute("content", theme);
+        }
+        if (localStorage.getItem("teaminfo:sidebar") === "collapsed") {
+          root.dataset.sidebar = "collapsed";
+        }
+      } catch (e) {}
+    })();
+  </script>
   <title>{% block title %}组内资料库{% endblock %}</title>
   <link rel="stylesheet" href="{% static 'library/app.css' %}">
+  {% block extra_css %}{% endblock %}
   <script src="{% static 'library/workflows.js' %}" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">跳转到主要内容</a>
   {% with is_forced_pw=must_change_password url_name=request.resolver_match.url_name|default:'' %}
-  <header class="topbar">
-    <div class="topbar-inner">
-      {% if is_forced_pw or url_name == 'first_password_change' %}
-        <span class="brand">
-          <span class="brand-mark" aria-hidden="true">知</span>
-          <span class="brand-copy">组内资料库<small>TEAM KNOWLEDGE BASE</small></span>
-        </span>
-      {% else %}
-        <a class="brand" href="{% url 'home' %}" aria-label="组内资料库首页">
-          <span class="brand-mark" aria-hidden="true">知</span>
-          <span class="brand-copy">组内资料库<small>TEAM KNOWLEDGE BASE</small></span>
-        </a>
-      {% endif %}
-      {% if request.user.is_authenticated %}
-        {% if not is_forced_pw and url_name != 'first_password_change' %}
-          <nav class="main-nav" aria-label="主导航">
-            <a href="{% url 'home' %}" {% if url_name == 'home' %}aria-current="page"{% endif %}>资料检索</a>
-            <a href="{% url 'projects' %}" {% if url_name == 'projects' or url_name == 'project_detail' or url_name == 'folder_root' or url_name == 'folder_browse' %}aria-current="page"{% endif %}>项目资料</a>
-            <a href="{% url 'publications' %}" {% if url_name == 'publications' %}aria-current="page"{% endif %}>已发表成果</a>
-            <a href="{% url 'upload' %}" {% if url_name == 'upload' %}aria-current="page"{% endif %}>上传资料</a>
-            <a href="{% url 'manage_collections' %}" {% if url_name == 'manage_collections' or url_name == 'edit_collection' %}aria-current="page"{% endif %}>旧资料集合</a>
-            {% if request.user.is_staff or request.user.is_superuser %}
-              <a href="{% url 'recycle_bin' %}" {% if url_name == 'recycle_bin' %}aria-current="page"{% endif %}>回收站</a>
-              <a href="{% url 'system_status' %}" {% if url_name == 'system_status' %}aria-current="page"{% endif %}>系统状态</a>
-              <a href="{% url 'management_home' %}" {% if url_name == 'management_home' or url_name == 'manage_users' or url_name == 'edit_managed_user' or url_name == 'manage_groups' or url_name == 'edit_managed_group' or url_name == 'manage_categories' or url_name == 'edit_category' or url_name == 'manage_journals' or url_name == 'edit_journal' or url_name == 'reset_member_password' %}aria-current="page"{% endif %}>系统管理</a>
-            {% endif %}
-          </nav>
-        {% endif %}
-        <div class="user-menu">
-          <span class="user-indicator" aria-hidden="true"></span>
+  <div class="workspace-frame{% if not request.user.is_authenticated or is_forced_pw or url_name == 'first_password_change' %} is-auth-shell{% endif %}">
+    <header class="topbar" id="workspace-topbar">
+      <div class="topbar-inner">
+        <div class="topbar-brand-row">
           {% if is_forced_pw or url_name == 'first_password_change' %}
-            <span class="user-name">{{ request.user|display_name }}</span>
+            <span class="brand">
+              <span class="brand-mark" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><rect x="4" y="4" width="11" height="14" rx="2"/><path d="M9 8h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9"/></svg>
+              </span>
+              <span class="brand-copy"><strong>组内资料库</strong><small>RESEARCH WORKSPACE</small></span>
+            </span>
           {% else %}
-            <a class="user-name" href="{% url 'personal_settings' %}" aria-label="个人设置：{{ request.user|display_name }}">{{ request.user|display_name }}</a>
+            <a class="brand" href="{% url 'home' %}" aria-label="组内资料库首页">
+              <span class="brand-mark" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><rect x="4" y="4" width="11" height="14" rx="2"/><path d="M9 8h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9"/></svg>
+              </span>
+              <span class="brand-copy"><strong>组内资料库</strong><small>RESEARCH WORKSPACE</small></span>
+            </a>
           {% endif %}
-          <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="link-button" type="submit">退出</button></form>
+
+          {% if request.user.is_authenticated and not is_forced_pw and url_name != 'first_password_change' %}
+            <button type="button" class="icon-button rail-collapse-btn" data-sidebar-toggle aria-label="折叠或展开侧边栏" aria-pressed="false" title="折叠或展开侧边栏">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+            </button>
+            <div class="topbar-mobile-actions">
+              <button type="button" class="icon-button" data-open-command-palette aria-label="快速搜索与跳转" title="快速搜索与跳转">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              </button>
+              <button type="button" class="icon-button" data-mobile-drawer-toggle aria-expanded="false" aria-controls="workspace-nav-panel" aria-label="打开导航菜单">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+              </button>
+            </div>
+          {% endif %}
         </div>
-      {% endif %}
+
+        {% if request.user.is_authenticated %}
+          <div class="workspace-nav-panel" id="workspace-nav-panel">
+            {% if not is_forced_pw and url_name != 'first_password_change' %}
+              <div class="nav-top-block">
+                <button type="button" class="cmd-trigger" data-open-command-palette hidden>
+                  <span class="cmd-trigger-label">
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                    <span class="cmd-trigger-text">搜索或跳转…</span>
+                  </span>
+                  <kbd>⌘K</kbd>
+                </button>
+                <nav class="main-nav" aria-label="主导航">
+                  <div class="nav-group">
+                    <div class="nav-section-label">工作区</div>
+                    <a href="{% url 'home' %}" {% if url_name == 'home' %}aria-current="page"{% endif %} title="资料检索">
+                      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                      <span>资料检索</span>
+                    </a>
+                    <a href="{% url 'projects' %}" {% if url_name == 'projects' or url_name == 'project_detail' or url_name == 'folder_root' or url_name == 'folder_browse' %}aria-current="page"{% endif %} title="项目资料">
+                      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H10l2 2h7.5A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>
+                      <span>项目资料</span>
+                    </a>
+                    <a href="{% url 'publications' %}" {% if url_name == 'publications' %}aria-current="page"{% endif %} title="已发表成果">
+                      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v18H6.5A2.5 2.5 0 0 1 4 18.5z"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>
+                      <span>已发表成果</span>
+                    </a>
+                    <a href="{% url 'upload' %}" {% if url_name == 'upload' %}aria-current="page"{% endif %} title="上传资料">
+                      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0-4 4m4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
+                      <span>上传资料</span>
+                    </a>
+                  </div>
+                  <div class="nav-group">
+                    <div class="nav-section-label">治理与维护</div>
+                    <a href="{% url 'manage_collections' %}" {% if url_name == 'manage_collections' or url_name == 'edit_collection' %}aria-current="page"{% endif %} title="旧资料集合">
+                      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 4.5-9 4.5-9-4.5z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/></svg>
+                      <span>旧资料集合</span>
+                    </a>
+                    {% if request.user.is_staff or request.user.is_superuser %}
+                      <a href="{% url 'recycle_bin' %}" {% if url_name == 'recycle_bin' %}aria-current="page"{% endif %} title="回收站">
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>
+                        <span>回收站</span>
+                      </a>
+                      <a href="{% url 'system_status' %}" {% if url_name == 'system_status' %}aria-current="page"{% endif %} title="系统状态">
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>
+                        <span>系统状态</span>
+                      </a>
+                      <a href="{% url 'management_home' %}" {% if url_name == 'management_home' or url_name == 'manage_users' or url_name == 'edit_managed_user' or url_name == 'manage_groups' or url_name == 'edit_managed_group' or url_name == 'manage_categories' or url_name == 'edit_category' or url_name == 'manage_journals' or url_name == 'edit_journal' or url_name == 'reset_member_password' %}aria-current="page"{% endif %} title="系统管理">
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="var(--rail)"/><circle cx="15" cy="12" r="2" fill="var(--rail)"/><circle cx="11" cy="18" r="2" fill="var(--rail)"/></svg>
+                        <span>系统管理</span>
+                      </a>
+                    {% endif %}
+                  </div>
+                </nav>
+              </div>
+            {% endif %}
+
+            <div class="rail-dock">
+              <div class="theme-switch" role="group" aria-label="外观主题" data-theme-group hidden>
+                <button type="button" data-theme-set="light" aria-pressed="false" title="浅色模式">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+                  <span class="theme-label">浅色</span>
+                </button>
+                <button type="button" data-theme-set="system" aria-pressed="true" title="跟随系统">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+                  <span class="theme-label">系统</span>
+                </button>
+                <button type="button" data-theme-set="dark" aria-pressed="false" title="深色模式">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>
+                  <span class="theme-label">深色</span>
+                </button>
+              </div>
+              <div class="user-menu">
+                <span class="user-identity">
+                  <span class="user-indicator" aria-hidden="true">{{ request.user|display_name|slice:":1" }}</span>
+                  {% if is_forced_pw or url_name == 'first_password_change' %}
+                    <span class="user-name">{{ request.user|display_name }}</span>
+                  {% else %}
+                    <a class="user-name" href="{% url 'personal_settings' %}" aria-label="个人设置：{{ request.user|display_name }}">{{ request.user|display_name }}</a>
+                  {% endif %}
+                </span>
+                <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="link-button" type="submit">退出</button></form>
+              </div>
+            </div>
+          </div>
+        {% else %}
+          <div class="theme-switch" role="group" aria-label="外观主题" data-theme-group hidden>
+            <button type="button" data-theme-set="light" aria-pressed="false" title="浅色模式">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2"/></svg>
+              <span class="theme-label">浅色</span>
+            </button>
+            <button type="button" data-theme-set="system" aria-pressed="true" title="跟随系统">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8"/></svg>
+              <span class="theme-label">系统</span>
+            </button>
+            <button type="button" data-theme-set="dark" aria-pressed="false" title="深色模式">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>
+              <span class="theme-label">深色</span>
+            </button>
+          </div>
+        {% endif %}
+      </div>
+    </header>
+
+    <div class="workspace-content-col">
+      <main id="main-content" class="page-shell" tabindex="-1">
+        {% if messages %}
+          <div class="messages" role="status" data-server-messages>
+            {% for message in messages %}
+              <div class="alert {{ message.tags }}" data-toast-source data-toast-level="{{ message.level_tag|default:'info' }}">
+                <span>{{ message }}</span>
+                {% if forloop.first and undo_deleted_material %}
+                  <form method="post" action="{% url 'restore_material' undo_deleted_material.id %}" data-toast-undo-form>
+                    {% csrf_token %}
+                    <button class="button sm secondary" type="submit">撤销移入回收站</button>
+                  </form>
+                {% endif %}
+              </div>
+            {% endfor %}
+          </div>
+        {% endif %}
+        {% block content %}{% endblock %}
+      </main>
+      <footer class="footer">课题组内部资料库 <span aria-hidden="true">·</span> 仅供授权成员使用</footer>
     </div>
-  </header>
+  </div>
+
+  <div id="toast-region" class="toast-region" role="region" aria-label="系统通知"></div>
+  <div id="live-announcer" class="visually-hidden" role="status" aria-live="polite"></div>
+
+  {% if request.user.is_authenticated and not is_forced_pw and url_name != 'first_password_change' %}
+    <dialog id="command-palette" class="command-palette" closedby="any" aria-labelledby="cmd-palette-title">
+      <h1 id="cmd-palette-title" class="visually-hidden">快速搜索与命令面板</h1>
+      <div class="cmd-input-row">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="cmd-palette-input" type="search" placeholder="输入关键词回车搜索资料，或快速跳转页面…" autocomplete="off" aria-label="命令或搜索关键词">
+        <kbd>Esc</kbd>
+      </div>
+      <div class="cmd-results" id="cmd-palette-results" role="listbox" aria-label="快捷入口">
+        <div class="cmd-group-title">工作区</div>
+        <a class="cmd-item" role="option" href="{% url 'home' %}" data-cmd-keywords="检索 搜索 home search"><span class="cmd-item-main">资料检索</span><small>/</small></a>
+        <a class="cmd-item" role="option" href="{% url 'projects' %}" data-cmd-keywords="项目 目录 文件夹 projects folders"><span class="cmd-item-main">项目资料与目录</span><small>/projects/</small></a>
+        <a class="cmd-item" role="option" href="{% url 'publications' %}" data-cmd-keywords="成果 论文 引用 publications bibtex"><span class="cmd-item-main">已发表成果</span><small>/publications/</small></a>
+        <a class="cmd-item" role="option" href="{% url 'upload' %}" data-cmd-keywords="上传 新增 文件 upload"><span class="cmd-item-main">上传资料</span><small>/upload/</small></a>
+        <a class="cmd-item" role="option" href="{% url 'my_upload_batches' %}" data-cmd-keywords="我的上传 批次 batches"><span class="cmd-item-main">我的上传批次</span><small>/my/uploads/</small></a>
+        <div class="cmd-group-title">治理与设置</div>
+        <a class="cmd-item" role="option" href="{% url 'manage_collections' %}" data-cmd-keywords="集合 collections"><span class="cmd-item-main">旧资料集合</span><small>/manage/collections/</small></a>
+        <a class="cmd-item" role="option" href="{% url 'personal_settings' %}" data-cmd-keywords="个人 设置 密码 主题 account settings"><span class="cmd-item-main">个人设置</span><small>/account/</small></a>
+        {% if request.user.is_staff or request.user.is_superuser %}
+          <a class="cmd-item" role="option" href="{% url 'recycle_bin' %}" data-cmd-keywords="回收站 删除 恢复 recycle"><span class="cmd-item-main">回收站</span><small>/recycle-bin/</small></a>
+          <a class="cmd-item" role="option" href="{% url 'system_status' %}" data-cmd-keywords="状态 队列 磁盘 system status"><span class="cmd-item-main">系统状态</span><small>/system/</small></a>
+          <a class="cmd-item" role="option" href="{% url 'management_home' %}" data-cmd-keywords="系统管理 用户 分组 分类 期刊 manage"><span class="cmd-item-main">系统管理</span><small>/manage/</small></a>
+        {% endif %}
+        <div class="cmd-group-title">外观主题</div>
+        <button type="button" class="cmd-item" role="option" data-cmd-theme="light" data-cmd-keywords="浅色 亮色 主题 light"><span class="cmd-item-main">切换为浅色主题</span><small>Light</small></button>
+        <button type="button" class="cmd-item" role="option" data-cmd-theme="dark" data-cmd-keywords="深色 暗色 主题 dark"><span class="cmd-item-main">切换为深色主题</span><small>Dark</small></button>
+        <button type="button" class="cmd-item" role="option" data-cmd-theme="system" data-cmd-keywords="跟随系统 自动 主题 system"><span class="cmd-item-main">主题跟随系统</span><small>System</small></button>
+      </div>
+      <div class="cmd-footer">
+        <span>回车：打开选中项或直接全文检索</span>
+        <span>快捷键：<kbd>⌘K</kbd> / <kbd>/</kbd></span>
+      </div>
+    </dialog>
+  {% endif %}
   {% endwith %}
-  <main id="main-content" class="page-shell" tabindex="-1">
-    {% if messages %}<div class="messages" role="status">{% for message in messages %}<div class="alert {{ message.tags }}">{{ message }}</div>{% endfor %}</div>{% endif %}
-    {% block content %}{% endblock %}
-  </main>
-  <footer class="footer">课题组内部资料库 <span aria-hidden="true">·</span> 仅供授权成员使用</footer>
 </body>
 </html>
-
