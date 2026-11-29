@@ -1198,3 +1198,65 @@ class AgentCLIIntegrationTests(LiveServerTestCase):
                 finally:
                     os.chmod(unreadable_txt, 0o600)
                     os.chmod(unreadable_bib, 0o600)
+
+    def test_non_utf8_stdin_returns_exit_2_without_traceback(self):
+        import importlib.util
+        import io
+        from unittest.mock import patch
+
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": str(self.home_dir),
+            "XDG_CONFIG_HOME": str(self.xdg_dir),
+            "PYTHONIOENCODING": "utf-8",
+            "TEAMINFO_URL": self.live_server_url,
+            "TEAMINFO_TOKEN": self.alice_rw_token,
+        }
+        raw_cases = [
+            ["bib-import", "--bibtex-stdin", "--group", str(self.group_a.pk)],
+            ["bib-import", "--bibtex-stdin", "--group", str(self.group_a.pk), "--json"],
+            ["bib-import", "-", "--group", str(self.group_a.pk)],
+            ["bib-import", "-", "--group", str(self.group_a.pk), "--json"],
+            ["login", "--url", self.live_server_url, "--token-stdin"],
+            ["login", "--url", self.live_server_url, "--token-stdin", "--json"],
+        ]
+        for argv in raw_cases:
+            res = subprocess.run(
+                [sys.executable, str(CLI_PATH), *argv],
+                input=b"\xff\xfe\n",
+                capture_output=True,
+                env=env,
+                cwd=str(self.work_dir),
+                timeout=30,
+            )
+            stderr_text = res.stderr.decode("utf-8", errors="replace")
+            self.assertEqual(res.returncode, 2, f"argv={argv} stderr={stderr_text}")
+            self.assertEqual(res.stdout, b"")
+            self.assertNotIn("Traceback", stderr_text)
+            if "--json" in argv:
+                err_obj = json.loads(stderr_text)
+                self.assertEqual(err_obj["error"]["code"], "FILE_READ_ERROR")
+                self.assertEqual(err_obj["error"]["exit_code"], 2)
+            else:
+                self.assertIn("FILE_READ_ERROR", stderr_text)
+
+        # Fallback when sys.stdin lacks .buffer (e.g., io.StringIO) also rejects lone surrogates cleanly
+        spec = importlib.util.spec_from_file_location("teaminfo_cli_stdin_mod", CLI_PATH)
+        assert spec is not None and spec.loader is not None
+        cli_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli_mod)
+
+        with patch.object(cli_mod.sys, "stdin", io.StringIO("\udcff\udcfe\n")):
+            with self.assertRaises(cli_mod.CLIError) as ctx_tok:
+                cli_mod._read_stdin_utf8("token", encoding="utf-8")
+            self.assertEqual(ctx_tok.exception.exit_code, 2)
+            self.assertEqual(ctx_tok.exception.code, "FILE_READ_ERROR")
+
+        with patch.object(cli_mod.sys, "stdin", io.StringIO("\udcff\udcfe\n")):
+            with self.assertRaises(cli_mod.CLIError) as ctx_bib:
+                cli_mod._read_stdin_utf8("BibTeX", encoding="utf-8-sig")
+            self.assertEqual(ctx_bib.exception.exit_code, 2)
+            self.assertEqual(ctx_bib.exception.code, "FILE_READ_ERROR")
+
+        with patch.object(cli_mod.sys, "stdin", io.StringIO("\ufeff@article{k, title={T}}")):
+            self.assertEqual(cli_mod._read_stdin_utf8("BibTeX", encoding="utf-8-sig"), "@article{k, title={T}}")

@@ -580,7 +580,7 @@ class SkillInstallerBehaviorTests(TestCase):
                         self.send_response(200)
                         self.send_header("Content-Type", "application/gzip")
                         self.end_headers()
-                        self.wfile.write(artifacts.tar_gz_bytes)
+                        self.wfile.write(artifacts.tar_bytes)
                     elif self.path == "/SHA256SUMS":
                         self.send_response(200)
                         self.send_header("Content-Type", "text/plain")
