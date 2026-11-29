@@ -1,3 +1,4 @@
+from datetime import timedelta
 import hashlib
 import json
 from pathlib import Path
@@ -8,6 +9,7 @@ from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, TestCase, override_settings
+from django.utils import timezone
 
 from library.api.openapi import OPERATION_SPECS, build_openapi_schema
 from library.api.urls import urlpatterns as api_urlpatterns
@@ -605,6 +607,10 @@ class ReplaceUpdateAndBatchOrganizeTests(AgentAPIWriteTestBase):
             err_body = self._assert_error(resp, 409, "CONFLICT_OPTIMISTIC_LOCK")
             self.assertEqual(len(err_body["error"]["details"]["conflicts"]), 1)
             self.assertEqual(err_body["error"]["details"]["conflicts"][0]["material_id"], m2.pk)
+            self.assertEqual(
+                err_body["error"]["details"]["conflicts"][0]["current_version_token"],
+                _version_token(m2.updated_at),
+            )
             m1.refresh_from_db()
             self.assertEqual(m1.folder_id, self.folder_a.pk)
             self.assertIsNone(m1.category_id)
@@ -1145,3 +1151,417 @@ class OpenAPIParityTests(AgentAPIWriteTestBase):
 
         self.assertEqual(emitted_ops, expected_pairs)
         self.assertEqual(schema, build_openapi_schema())
+
+    def test_openapi_query_parameters_match_live_handlers(self):
+        resp = self.client.get("/api/v1/openapi.json", **self._auth(self.alice_read))
+        self.assertEqual(resp.status_code, 200)
+        paths = resp.json()["paths"]
+
+        mat_params = {p["name"] for p in paths["/api/v1/materials/"]["get"]["parameters"] if p["in"] == "query"}
+        for expected_param in (
+            "q",
+            "group",
+            "folder",
+            "recursive",
+            "category",
+            "collection",
+            "uploader",
+            "tag",
+            "tags",
+            "record_type",
+            "type",
+            "year",
+            "after",
+            "before",
+            "document_after",
+            "document_before",
+            "author",
+            "journal",
+            "volume",
+            "issue",
+            "doi",
+            "starred",
+            "sort",
+            "page",
+            "page_size",
+            "fields",
+        ):
+            self.assertIn(expected_param, mat_params)
+        for stale_param in ("group_id", "folder_id", "category_id", "collection_id"):
+            self.assertNotIn(stale_param, mat_params)
+
+        pub_params = {p["name"] for p in paths["/api/v1/publications/"]["get"]["parameters"] if p["in"] == "query"}
+        self.assertIn("group", pub_params)
+        self.assertNotIn("group_id", pub_params)
+
+        recent_params = {
+            p["name"] for p in paths["/api/v1/workspace/recent/"]["get"]["parameters"] if p["in"] == "query"
+        }
+        self.assertIn("limit", recent_params)
+
+        # Using OpenAPI-advertised parameter names on live handlers enforces 404 concealment and filtering
+        self._assert_error(
+            self.client.get(f"/api/v1/materials/?group={self.group_b.pk}", **self._auth(self.alice_read)),
+            404,
+            "NOT_FOUND",
+        )
+        self._assert_error(
+            self.client.get(f"/api/v1/publications/?group={self.group_b.pk}", **self._auth(self.alice_read)),
+            404,
+            "NOT_FOUND",
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir, override_settings(MEDIA_ROOT=Path(tmpdir)):
+            mat_a, _ = _make_material(
+                title="Filtered Alpha",
+                uploaded_by=self.alice,
+                groups=[self.group_a],
+                folder=self.folder_a,
+                category=self.cat1,
+                collections=[self.col_a],
+            )
+            ok_resp = self.client.get(
+                f"/api/v1/materials/?group={self.group_a.pk}&folder={self.folder_a.pk}"
+                f"&category={self.cat1.pk}&collection={self.col_a.pk}",
+                **self._auth(self.alice_read),
+            )
+            self.assertEqual(ok_resp.status_code, 200)
+            self.assertEqual([item["id"] for item in ok_resp.json()["items"]], [mat_a.pk])
+
+
+class RegressionHardeningTests(AgentAPIWriteTestBase):
+    def test_non_member_cannot_publish_to_public_group_via_patch_or_batch_organize(self):
+        with tempfile.TemporaryDirectory() as tmpdir, override_settings(MEDIA_ROOT=Path(tmpdir)):
+            # Bob is manager/member of group_b, NOT a member of public_group
+            pub_folder = Folder.objects.create(group=self.public_group, name="PublicDir", created_by=self.alice)
+            bob_unfoldered, _ = _make_material(
+                title="Bob Private Unfoldered",
+                uploaded_by=self.bob,
+                groups=[self.group_b],
+                folder=None,
+                record_type=Material.RecordType.PUBLICATION,
+            )
+
+            # 1. PATCH /api/v1/materials/<id>/ adding public_group where can_create=False -> 403
+            resp = self._json_req(
+                "PATCH",
+                f"/api/v1/materials/{bob_unfoldered.pk}/",
+                {
+                    "expected_updated_at": _version_token(bob_unfoldered.updated_at),
+                    "group_ids": [self.group_b.pk, self.public_group.pk],
+                },
+                token=self.bob_full,
+            )
+            self._assert_error(resp, 403, "SCOPE_INSUFFICIENT")
+            bob_unfoldered.refresh_from_db()
+            self.assertEqual(list(bob_unfoldered.groups.values_list("pk", flat=True)), [self.group_b.pk])
+
+            # 2. batch-organize moving folder=None into public_folder -> 403
+            resp = self._json_req(
+                "POST",
+                "/api/v1/materials/batch-organize/",
+                {
+                    "items": [
+                        {
+                            "material_id": bob_unfoldered.pk,
+                            "expected_updated_at": _version_token(bob_unfoldered.updated_at),
+                        }
+                    ],
+                    "operations": {"folder_id": pub_folder.pk},
+                    "authorization_confirmed": True,
+                },
+                token=self.bob_full,
+            )
+            self._assert_error(resp, 403, "SCOPE_INSUFFICIENT")
+
+            # 3. batch-organize add_group_ids / set_group_ids adding public_group -> 403 (both dry_run and live)
+            for op in (
+                {"add_group_ids": [self.public_group.pk]},
+                {"set_group_ids": [self.group_b.pk, self.public_group.pk]},
+            ):
+                for dry in (True, False):
+                    resp = self._json_req(
+                        "POST",
+                        "/api/v1/materials/batch-organize/",
+                        {
+                            "items": [
+                                {
+                                    "material_id": bob_unfoldered.pk,
+                                    "expected_updated_at": _version_token(bob_unfoldered.updated_at),
+                                }
+                            ],
+                            "operations": op,
+                            "dry_run": dry,
+                        },
+                        token=self.bob_full,
+                    )
+                    self._assert_error(resp, 403, "SCOPE_INSUFFICIENT")
+
+            # 4. Inaccessible private group in add_group_ids still returns 404
+            private_c = ArchiveGroup.objects.create(name="Secret Charlie", is_public=False)
+            resp = self._json_req(
+                "POST",
+                "/api/v1/materials/batch-organize/",
+                {
+                    "items": [
+                        {
+                            "material_id": bob_unfoldered.pk,
+                            "expected_updated_at": _version_token(bob_unfoldered.updated_at),
+                        }
+                    ],
+                    "operations": {"add_group_ids": [private_c.pk]},
+                },
+                token=self.bob_full,
+            )
+            self._assert_error(resp, 404, "NOT_FOUND")
+
+            # 5. Material already belonging to public_group can still be updated by its authorized uploader
+            bob_already_pub, _ = _make_material(
+                title="Already Public",
+                uploaded_by=self.bob,
+                groups=[self.group_b, self.public_group],
+                folder=self.folder_b,
+            )
+            resp = self._json_req(
+                "PATCH",
+                f"/api/v1/materials/{bob_already_pub.pk}/",
+                {
+                    "expected_updated_at": _version_token(bob_already_pub.updated_at),
+                    "title": "Already Public Updated",
+                    "group_ids": [self.group_b.pk, self.public_group.pk],
+                },
+                token=self.bob_full,
+            )
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.json()["title"], "Already Public Updated")
+
+    def test_batch_organize_folder_none_cross_group_guard(self):
+        with tempfile.TemporaryDirectory() as tmpdir, override_settings(MEDIA_ROOT=Path(tmpdir)):
+            # Bob is a member of group_a AND manager/member of group_b
+            bob_unfoldered, _ = _make_material(
+                title="Bob GroupB Unfoldered",
+                uploaded_by=self.bob,
+                groups=[self.group_b],
+                folder=None,
+                record_type=Material.RecordType.PUBLICATION,
+            )
+
+            # Non-staff Bob CANNOT move folder=None group_b item into group_a folder_a -> 403
+            resp = self._json_req(
+                "POST",
+                "/api/v1/materials/batch-organize/",
+                {
+                    "items": [
+                        {
+                            "material_id": bob_unfoldered.pk,
+                            "expected_updated_at": _version_token(bob_unfoldered.updated_at),
+                        }
+                    ],
+                    "operations": {"folder_id": self.folder_a.pk},
+                    "authorization_confirmed": True,
+                },
+                token=self.bob_full,
+            )
+            self._assert_error(resp, 403, "SCOPE_INSUFFICIENT")
+
+            # Staff WITHOUT authorization_confirmed -> 400 VALIDATION_ERROR
+            resp = self._json_req(
+                "POST",
+                "/api/v1/materials/batch-organize/",
+                {
+                    "items": [
+                        {
+                            "material_id": bob_unfoldered.pk,
+                            "expected_updated_at": _version_token(bob_unfoldered.updated_at),
+                        }
+                    ],
+                    "operations": {"folder_id": self.folder_a.pk},
+                },
+                token=self.staff_full,
+            )
+            err = self._assert_error(resp, 400, "VALIDATION_ERROR")
+            self.assertEqual(err["error"]["details"]["reason"], "authorization_confirmation_required")
+
+            # Non-staff Bob CAN move folder=None group_b item into same-group folder_b
+            resp = self._json_req(
+                "POST",
+                "/api/v1/materials/batch-organize/",
+                {
+                    "items": [
+                        {
+                            "material_id": bob_unfoldered.pk,
+                            "expected_updated_at": _version_token(bob_unfoldered.updated_at),
+                        }
+                    ],
+                    "operations": {"folder_id": self.folder_b.pk},
+                },
+                token=self.bob_full,
+            )
+            self.assertEqual(resp.status_code, 200)
+            bob_unfoldered.refresh_from_db()
+            self.assertEqual(bob_unfoldered.folder_id, self.folder_b.pk)
+
+            # Staff WITH authorization_confirmed CAN move another folder=None group_b item into folder_a
+            bob_unfoldered_2, _ = _make_material(
+                title="Bob GroupB Unfoldered 2",
+                uploaded_by=self.bob,
+                groups=[self.group_b],
+                folder=None,
+                record_type=Material.RecordType.PUBLICATION,
+            )
+            resp = self._json_req(
+                "POST",
+                "/api/v1/materials/batch-organize/",
+                {
+                    "items": [
+                        {
+                            "material_id": bob_unfoldered_2.pk,
+                            "expected_updated_at": _version_token(bob_unfoldered_2.updated_at),
+                        }
+                    ],
+                    "operations": {"folder_id": self.folder_a.pk},
+                    "authorization_confirmed": True,
+                },
+                token=self.staff_full,
+            )
+            self.assertEqual(resp.status_code, 200)
+            bob_unfoldered_2.refresh_from_db()
+            self.assertEqual(bob_unfoldered_2.folder_id, self.folder_a.pk)
+            self.assertIn(self.group_a.pk, list(bob_unfoldered_2.groups.values_list("pk", flat=True)))
+
+    def test_upload_rejects_combined_folder_path_over_2048_in_dry_run_and_live(self):
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            override_settings(MEDIA_ROOT=Path(tmpdir), DEV_SYNC_FILE_PROCESSING=True),
+        ):
+            # Build 13 nested folders whose combined path length is exactly 2048: 12 * 158 + 152 + 12 slashes = 2048
+            # Let's compute exact lengths: 12 folders of 159 chars + 1 folder of 128 chars + 12 '/' = 1908 + 128 + 12 = 2048
+            parent = None
+            for idx in range(12):
+                parent = Folder.objects.create(
+                    group=self.group_a,
+                    parent=parent,
+                    name=f"{chr(65 + idx)}" * 159,
+                    created_by=self.alice,
+                )
+            deep_2048 = Folder.objects.create(
+                group=self.group_a,
+                parent=parent,
+                name="M" * 128,
+                created_by=self.alice,
+            )
+            folder_count_before = Folder.objects.count()
+
+            for dry in ("true", "false"):
+                resp = self.client.post(
+                    "/api/v1/materials/upload/",
+                    {
+                        "file": SimpleUploadedFile("deep.txt", b"payload"),
+                        "folder_id": str(deep_2048.pk),
+                        "relative_paths": json.dumps(["Z" * 100 + "/deep.txt"]),
+                        "dry_run": dry,
+                    },
+                    **self._auth(self.alice_write),
+                )
+                err = self._assert_error(resp, 400, "VALIDATION_ERROR")
+                self.assertEqual(err["error"]["details"]["field"], "relative_paths")
+                self.assertEqual(err["error"]["details"]["path_length"], 2149)
+            self.assertEqual(Folder.objects.count(), folder_count_before)
+
+            # Uploading directly into the 2048-char folder without creating subfolders succeeds
+            with self.captureOnCommitCallbacks(execute=True):
+                resp = self.client.post(
+                    "/api/v1/materials/upload/",
+                    {
+                        "file": SimpleUploadedFile("direct.txt", b"payload-direct"),
+                        "folder_id": str(deep_2048.pk),
+                        "relative_paths": json.dumps(["direct.txt"]),
+                    },
+                    **self._auth(self.alice_write),
+                )
+            self.assertEqual(resp.status_code, 201)
+
+    def test_cross_group_folder_move_bumps_descendant_version_token(self):
+        parent = Folder.objects.create(group=self.group_a, name="CGParent", created_by=self.alice)
+        child = Folder.objects.create(group=self.group_a, parent=parent, name="CGChild", created_by=self.alice)
+        old_dt = timezone.now() - timedelta(hours=1)
+        Folder.objects.filter(pk=child.pk).update(updated_at=old_dt)
+        child.refresh_from_db()
+        old_token = _version_token(child.updated_at)
+
+        resp = self._json_req(
+            "PATCH",
+            f"/api/v1/folders/{parent.pk}/",
+            {
+                "expected_updated_at": _version_token(parent.updated_at),
+                "parent_id": self.folder_b.pk,
+                "authorization_confirmed": True,
+            },
+            token=self.staff_full,
+        )
+        self.assertEqual(resp.status_code, 200)
+        child.refresh_from_db()
+        self.assertEqual(child.group_id, self.group_b.pk)
+        new_token = _version_token(child.updated_at)
+        self.assertNotEqual(new_token, old_token)
+
+        # Old version_token for child is now rejected with 409 CONFLICT_OPTIMISTIC_LOCK
+        stale_resp = self._json_req(
+            "PATCH",
+            f"/api/v1/folders/{child.pk}/",
+            {"expected_updated_at": old_token, "description": "stale"},
+            token=self.staff_full,
+        )
+        self._assert_error(stale_resp, 409, "CONFLICT_OPTIMISTIC_LOCK")
+
+    def test_multipart_import_bib_rejects_null_bytes(self):
+        resp = self.client.post(
+            "/api/v1/publications/import-bib/",
+            {
+                "bib_file": SimpleUploadedFile("bad.bib", b"@article{k, title={Null\x00Byte}}"),
+                "group_ids": str(self.group_a.pk),
+            },
+            **self._auth(self.alice_write),
+        )
+        err = self._assert_error(resp, 400, "VALIDATION_ERROR")
+        self.assertEqual(err["error"]["details"]["reason"], "null_byte")
+
+        resp = self.client.post(
+            "/api/v1/publications/import-bib/",
+            {
+                "bibtex": "@article{k, title={Null\x00Post}}",
+                "group_ids": str(self.group_a.pk),
+            },
+            **self._auth(self.alice_write),
+        )
+        err = self._assert_error(resp, 400, "VALIDATION_ERROR")
+        self.assertEqual(err["error"]["details"]["reason"], "null_byte")
+
+    def test_concurrent_target_folder_group_shift_returns_409(self):
+        with tempfile.TemporaryDirectory() as tmpdir, override_settings(MEDIA_ROOT=Path(tmpdir)):
+            mat, _ = _make_material(
+                title="TOCTOU Mat",
+                uploaded_by=self.alice,
+                groups=[self.group_a],
+                folder=self.folder_a,
+            )
+            sub_a = Folder.objects.create(
+                group=self.group_a, parent=self.folder_a, name="SubShift", created_by=self.alice
+            )
+            # Simulate concurrent group shift between preview read and select_for_update lock
+            stale_preview = Folder.objects.select_related("group").get(pk=sub_a.pk)
+            Folder.objects.filter(pk=sub_a.pk).update(group=self.group_b)
+            with patch("library.api.views_write.visible_folders") as mock_vf:
+                mock_vf.return_value.filter.return_value.first.return_value = stale_preview
+                resp = self._json_req(
+                    "POST",
+                    "/api/v1/materials/batch-organize/",
+                    {
+                        "items": [{"material_id": mat.pk, "expected_updated_at": _version_token(mat.updated_at)}],
+                        "operations": {"folder_id": sub_a.pk},
+                        "authorization_confirmed": True,
+                    },
+                    token=self.staff_full,
+                )
+            err = self._assert_error(resp, 409, "CONFLICT_OPTIMISTIC_LOCK")
+            self.assertEqual(err["error"]["details"]["reason"], "target_folder_group_changed")
