@@ -1124,6 +1124,191 @@ class SkillInstallerBehaviorTests(TestCase):
                 finally:
                     os.chmod(locked_dir, 0o700)
 
+    def test_corrupt_truncated_encrypted_archives_incomplete_download_and_tilde_home_exit_2(self):
+        artifacts = build_skill_bundle_artifacts()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            # 1) Truncated .tar.gz (EOFError) -> exit 2 INVALID_ARCHIVE (no traceback)
+            trunc_tar = tmp_dir / "truncated.tar.gz"
+            trunc_tar.write_bytes(artifacts.tar_bytes[: max(32, len(artifacts.tar_bytes) // 2)])
+            res_trunc = self._run_installer(
+                "--home",
+                str(tmp_dir / "h_trunc"),
+                "--agents",
+                "none",
+                "--bundle",
+                str(trunc_tar),
+                "--no-verify-sha256",
+                "--json",
+            )
+            self.assertEqual(res_trunc.returncode, 2, res_trunc.stderr)
+            self.assertEqual(res_trunc.stdout, "")
+            self.assertNotIn("Traceback", res_trunc.stderr)
+            self.assertEqual(json.loads(res_trunc.stderr)["error"]["code"], "INVALID_ARCHIVE")
+
+            # 2) Corrupt deflate stream inside .zip (zlib.error) -> exit 2 INVALID_ARCHIVE (no traceback)
+            corrupt_zip = tmp_dir / "corrupt.zip"
+            with zipfile.ZipFile(corrupt_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("teaminfo-library/SKILL.md", "A" * 512 + "B" * 512)
+            raw_zip = bytearray(corrupt_zip.read_bytes())
+            # Corrupt compressed data right after local file header ("teaminfo-library/SKILL.md")
+            marker = b"teaminfo-library/SKILL.md"
+            idx = raw_zip.find(marker)
+            self.assertNotEqual(idx, -1)
+            payload_pos = idx + len(marker) + 2
+            raw_zip[payload_pos] ^= 0xFF
+            raw_zip[payload_pos + 1] ^= 0xFF
+            corrupt_zip.write_bytes(bytes(raw_zip))
+
+            res_czip = self._run_installer(
+                "--home",
+                str(tmp_dir / "h_czip"),
+                "--agents",
+                "none",
+                "--bundle",
+                str(corrupt_zip),
+                "--no-verify-sha256",
+                "--json",
+            )
+            self.assertEqual(res_czip.returncode, 2, res_czip.stderr)
+            self.assertEqual(res_czip.stdout, "")
+            self.assertNotIn("Traceback", res_czip.stderr)
+            self.assertEqual(json.loads(res_czip.stderr)["error"]["code"], "INVALID_ARCHIVE")
+
+            # 3) Encrypted .zip entry (RuntimeError) -> exit 2 INVALID_ARCHIVE (no traceback)
+            enc_zip = tmp_dir / "encrypted.zip"
+            with zipfile.ZipFile(enc_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("teaminfo-library/SKILL.md", "hello")
+            enc_bytes = bytearray(enc_zip.read_bytes())
+            # Set general purpose bit 0 (encrypted) in both local header (offset 6) and central directory header
+            enc_bytes[6] |= 0x01
+            cd_idx = enc_bytes.find(b"PK\x01\x02")
+            self.assertNotEqual(cd_idx, -1)
+            enc_bytes[cd_idx + 8] |= 0x01
+            enc_zip.write_bytes(bytes(enc_bytes))
+
+            res_enc = self._run_installer(
+                "--home",
+                str(tmp_dir / "h_enc"),
+                "--agents",
+                "none",
+                "--bundle",
+                str(enc_zip),
+                "--no-verify-sha256",
+                "--json",
+            )
+            self.assertEqual(res_enc.returncode, 2, res_enc.stderr)
+            self.assertEqual(res_enc.stdout, "")
+            self.assertNotIn("Traceback", res_enc.stderr)
+            self.assertEqual(json.loads(res_enc.stderr)["error"]["code"], "INVALID_ARCHIVE")
+
+            home_ok = tmp_dir / "h_ok_cfg"
+            self.assertEqual(
+                self._run_installer("--home", str(home_ok), "--agents", "none", "--source", str(SKILL_DIR)).returncode,
+                0,
+            )
+
+            # 4) Unresolvable ~user in --home / --bundle / --source / --sha256-file / TEAMINFO_CONFIG -> exit 2 INVALID_PATH
+            tilde_cases = [
+                (["--home", "~no_such_user_xyz_999", "--agents", "none", "--check", "--json"], None),
+                (
+                    [
+                        "--home",
+                        str(tmp_dir / "h_tb"),
+                        "--agents",
+                        "none",
+                        "--bundle",
+                        "~no_such_user_xyz_999/b.tar.gz",
+                        "--json",
+                    ],
+                    None,
+                ),
+                (
+                    [
+                        "--home",
+                        str(tmp_dir / "h_ts"),
+                        "--agents",
+                        "none",
+                        "--source",
+                        "~no_such_user_xyz_999/src",
+                        "--json",
+                    ],
+                    None,
+                ),
+                (
+                    [
+                        "--home",
+                        str(home_ok),
+                        "--agents",
+                        "none",
+                        "--check",
+                        "--sha256-file",
+                        "~no_such_user_xyz_999/SUMS",
+                        "--json",
+                    ],
+                    None,
+                ),
+            ]
+            for argv, extra_env in tilde_cases:
+                res_t = self._run_installer(*argv, env_extra=extra_env)
+                self.assertEqual(res_t.returncode, 2, f"argv={argv} stderr={res_t.stderr}")
+                self.assertEqual(res_t.stdout, "")
+                self.assertNotIn("Traceback", res_t.stderr)
+                self.assertEqual(json.loads(res_t.stderr)["error"]["code"], "INVALID_PATH")
+
+            # Also verify TEAMINFO_CONFIG=~no_such_user_xyz_999 during --check --url
+            res_cfg_tilde = self._run_installer(
+                "--home",
+                str(home_ok),
+                "--agents",
+                "none",
+                "--check",
+                "--url",
+                "http://127.0.0.1:8000",
+                "--json",
+                env_extra={"TEAMINFO_CONFIG": "~no_such_user_xyz_999/cfg.json"},
+            )
+            self.assertEqual(res_cfg_tilde.returncode, 2, res_cfg_tilde.stderr)
+            self.assertNotIn("Traceback", res_cfg_tilde.stderr)
+            self.assertEqual(json.loads(res_cfg_tilde.stderr)["error"]["code"], "INVALID_PATH")
+
+            # 5) Truncated HTTP response (IncompleteRead) on --bundle-url -> exit 2 DOWNLOAD_FAILED (no traceback)
+            class IncompleteHandler(http.server.BaseHTTPRequestHandler):
+                def do_GET(self):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/gzip")
+                    self.send_header("Content-Length", "1000")
+                    self.end_headers()
+                    self.wfile.write(b"truncated")
+                    self.wfile.flush()
+
+                def log_message(self, format, *args):
+                    return
+
+            class ReusableTCPServer(socketserver.TCPServer):
+                allow_reuse_address = True
+
+            with ReusableTCPServer(("127.0.0.1", 0), IncompleteHandler) as srv:
+                base_url = f"http://127.0.0.1:{srv.server_address[1]}"
+                thread = threading.Thread(target=srv.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    res_dl = self._run_installer(
+                        "--home",
+                        str(tmp_dir / "h_dl_inc"),
+                        "--agents",
+                        "none",
+                        "--bundle-url",
+                        f"{base_url}/bundle.tar.gz",
+                        "--json",
+                    )
+                    self.assertEqual(res_dl.returncode, 2, res_dl.stderr)
+                    self.assertNotIn("Traceback", res_dl.stderr)
+                    self.assertEqual(json.loads(res_dl.stderr)["error"]["code"], "DOWNLOAD_FAILED")
+                finally:
+                    srv.shutdown()
+
 
 class SkillSpecAndMarketplaceContractTests(TestCase):
     def test_skill_md_word_count_and_frontmatter(self):
