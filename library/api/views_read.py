@@ -207,9 +207,10 @@ def _materials_list_view(request):
         return err
 
     query = request.GET.get("q", "").strip()[:200]
-    raw_ext = request.GET.get("type", "").strip().lower().lstrip(".")
-    if raw_ext and not _SAFE_EXTENSION_RE.fullmatch(raw_ext):
-        return api_error("VALIDATION_ERROR", "Invalid file type filter.", details={"field": "type"})
+    raw_type_param = request.GET.get("type", "").strip().lower()
+    raw_ext = raw_type_param.lstrip(".")
+    if raw_type_param and (not raw_ext or not _SAFE_EXTENSION_RE.fullmatch(raw_ext)):
+        return api_error("VALIDATION_ERROR", "Invalid file extension filter.", status=400, details={"field": "type"})
 
     raw_record_type = request.GET.get("record_type", "").strip()
     if raw_record_type and raw_record_type not in dict(Material.RecordType.choices):
@@ -299,6 +300,15 @@ def _materials_list_view(request):
                 pending.extend(children_map.get(pk, []))
         else:
             folder_ids = {selected_folder.pk}
+
+    if collection_pk is not None:
+        collection_ok = (
+            accessible_collections(user).filter(pk=collection_pk).exists()
+            if is_admin
+            else (collection_pk in allowed_collection_id_set)
+        )
+        if not collection_ok:
+            return api_error("NOT_FOUND", "Collection not found.", status=404)
 
     meili_filters = []
     if folder_pk is not None:

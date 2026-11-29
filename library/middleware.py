@@ -39,6 +39,10 @@ class StrictCSPMiddleware:
         return response
 
 
+def _is_agent_api_path(path: str) -> bool:
+    return path == "/api/v1" or path.startswith("/api/v1/")
+
+
 class PasswordChangeRequiredMiddleware:
     allowed_paths = {"/password/change/", "/logout/", "/health/"}
 
@@ -56,7 +60,7 @@ class PasswordChangeRequiredMiddleware:
             )
         )
         request.must_change_password = must_change
-        if must_change and request.path not in self.allowed_paths and not request.path.startswith("/api/v1/"):
+        if must_change and request.path not in self.allowed_paths and not _is_agent_api_path(request.path):
             from django.shortcuts import redirect
 
             return redirect("first_password_change")
@@ -70,7 +74,7 @@ class AgentAPIMiddleware:
         self.get_response = get_response
 
     def process_exception(self, request, exception):
-        if not request.path.startswith("/api/v1/"):
+        if not _is_agent_api_path(request.path):
             return None
         from .api.auth import api_error
 
@@ -82,10 +86,13 @@ class AgentAPIMiddleware:
         return api_error("INTERNAL_ERROR", "Internal server error.", status=500)
 
     def __call__(self, request):
-        if not request.path.startswith("/api/v1/"):
+        if not _is_agent_api_path(request.path):
             return self.get_response(request)
 
-        from .api.auth import _apply_api_security_headers, api_error
+        from .api.auth import _apply_api_security_headers, api_error, api_not_found
+
+        if request.path == "/api/v1":
+            return _apply_api_security_headers(api_not_found(request))
 
         try:
             response = self.get_response(request)
