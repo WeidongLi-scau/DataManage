@@ -706,6 +706,76 @@ UserAccountState.objects.update_or_create(user=u, defaults={"must_change_passwor
                 )
                 self.assertEqual(mcp_cli.returncode, 3)
 
+    def test_tier5_install_py_bundle_url_case_insensitive_zip_suffix(self) -> None:
+        import http.server
+        import socketserver
+        import threading
+
+        client = self.server.make_client()
+        try:
+            client.login(self.member.username, DEFAULT_E2E_PASSWORD, expect_success=True)
+            zip_resp = client.get("/account/agent-skill/bundle.zip")
+            self.assertEqual(zip_resp.status_code, 200)
+        finally:
+            client.close()
+
+        zip_bytes = zip_resp.content
+        zip_sha = hashlib.sha256(zip_bytes).hexdigest()
+        sums_bytes = f"{zip_sha}  BUNDLE.ZIP\n".encode()
+
+        class UpperZipHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                if self.path == "/BUNDLE.ZIP":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/zip")
+                    self.end_headers()
+                    self.wfile.write(zip_bytes)
+                elif self.path == "/SHA256SUMS":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain")
+                    self.end_headers()
+                    self.wfile.write(sums_bytes)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        class ReusableTCPServer(socketserver.TCPServer):
+            allow_reuse_address = True
+
+        install_py = REPO_ROOT / "skills" / "teaminfo-library" / "scripts" / "install.py"
+        with ReusableTCPServer(("127.0.0.1", 0), UpperZipHandler) as srv:
+            port = srv.server_address[1]
+            thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with tempfile.TemporaryDirectory() as tmp_dir:
+                    home = Path(tmp_dir) / "home"
+                    res = subprocess.run(
+                        [
+                            sys.executable,
+                            str(install_py),
+                            "--home",
+                            str(home),
+                            "--agents",
+                            "codex",
+                            "--bundle-url",
+                            f"http://127.0.0.1:{port}/BUNDLE.ZIP",
+                            "--json",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                    )
+                    self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+                    payload = json.loads(res.stdout)
+                    self.assertEqual(payload["bundle_sha256"], zip_sha)
+                    self.assertTrue((home / ".codex" / "skills" / "teaminfo-library" / "SKILL.md").exists())
+            finally:
+                srv.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

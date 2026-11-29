@@ -918,3 +918,181 @@ class AgentCLIIntegrationTests(LiveServerTestCase):
         self.assertNotIn("Traceback", res_json.stderr)
         err_obj = json.loads(res_json.stderr)
         self.assertEqual(err_obj["error"]["code"], "CLI_USAGE_ERROR")
+
+    def test_pat_redaction_on_case_variants_typos_and_unknown_flags(self):
+        secret = "ti_pat_deadbeef_SECRET_LEAK_GUARD_999"
+        flag_cases = [
+            [f"--TOKEN={secret}", "me"],
+            [f"--tok={secret}", "me"],
+            [f"--token-extra={secret}", "me"],
+            ["me", f"--TOKEN={secret}"],
+            ["me", f"--tok={secret}"],
+        ]
+        for argv in flag_cases:
+            for extra in ([], ["--json"]):
+                full_argv = argv + extra
+                res = self._run_cli(full_argv, use_env_creds=False)
+                self.assertEqual(res.returncode, 2, f"argv={full_argv} stderr={res.stderr}")
+                self.assertEqual(res.stdout, "")
+                self.assertNotIn(secret, res.stderr)
+                self.assertNotIn(secret, res.stdout)
+                if extra:
+                    payload = json.loads(res.stderr)
+                    self.assertEqual(payload["error"]["code"], "CLI_USAGE_ERROR")
+                    self.assertNotIn(secret, json.dumps(payload))
+
+        unknown_cases = [
+            ["me", f"--unknown={secret}"],
+            ["me", "--unknown", secret],
+            ["--json", "me", f"--unknown={secret}"],
+            ["--json", "me", "--unknown", secret],
+        ]
+        for argv in unknown_cases:
+            res = self._run_cli(argv, use_env_creds=False)
+            self.assertEqual(res.returncode, 2, f"argv={argv} stderr={res.stderr}")
+            self.assertEqual(res.stdout, "")
+            self.assertNotIn(secret, res.stderr)
+            self.assertNotIn(secret, res.stdout)
+            self.assertIn("ti_pat_[REDACTED]", res.stderr)
+            if "--json" in argv:
+                payload = json.loads(res.stderr)
+                self.assertEqual(payload["error"]["code"], "CLI_USAGE_ERROR")
+                self.assertIn("ti_pat_[REDACTED]", payload["error"]["message"])
+
+    def test_upload_chunks_check_hash_over_200_files_and_detects_late_duplicate(self):
+        import importlib.util
+        from unittest.mock import patch
+
+        batch_dir = self.work_dir / "bulk_205"
+        batch_dir.mkdir(parents=True, exist_ok=True)
+        paths = []
+        for idx in range(205):
+            fpath = batch_dir / f"bulk_{idx:03d}.txt"
+            fpath.write_bytes(f"unique-tier5-bulk-payload-{idx:03d}".encode())
+            paths.append(fpath)
+
+        # Unit check verifying exact chunk sizes [200, 5] and late duplicate index mapping
+        spec = importlib.util.spec_from_file_location("teaminfo_cli_mod", CLI_PATH)
+        assert spec is not None and spec.loader is not None
+        cli_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli_mod)
+
+        seen_hash_batches = []
+
+        def fake_api_request_json(*, method, path, json_body=None, multipart=None, **_kwargs):
+            if path == "/api/v1/materials/check-hash/":
+                batch = list((json_body or {}).get("hashes") or [])
+                seen_hash_batches.append(len(batch))
+                batch_idx = len(seen_hash_batches) - 1
+                results = []
+                for pos, digest in enumerate(batch):
+                    global_idx = batch_idx * 200 + pos
+                    is_dup = global_idx == 203
+                    results.append(
+                        {
+                            "sha256": digest,
+                            "duplicate": is_dup,
+                            "matches": [{"material_id": 999, "title": "Dup203"}] if is_dup else [],
+                        }
+                    )
+                return {"results": results, "has_duplicates": any(r["duplicate"] for r in results)}
+            raise AssertionError(f"Unexpected API call {method} {path}")
+
+        args = cli_mod.build_parser().parse_args(
+            ["upload", *[str(p) for p in paths], "--group", str(self.group_a.pk), "--json"]
+        )
+        with (
+            patch.object(
+                cli_mod,
+                "_resolve_credentials",
+                return_value={"base_url": self.live_server_url, "token": self.alice_rw_token},
+            ),
+            patch.object(cli_mod, "_api_request_json", side_effect=fake_api_request_json),
+        ):
+            with self.assertRaises(cli_mod.CLIError) as ctx:
+                cli_mod._cmd_upload(args)
+        self.assertEqual(seen_hash_batches, [200, 5])
+        self.assertEqual(ctx.exception.code, "HASH_DUPLICATE")
+        self.assertEqual(ctx.exception.exit_code, 5)
+        self.assertEqual(len(ctx.exception.details["duplicates"]), 1)
+        self.assertEqual(ctx.exception.details["duplicates"][0]["file"], str(paths[203]))
+
+        # Live-server end-to-end 205-file upload succeeds cleanly against 200-hash server cap
+        res_up = self._run_cli(
+            ["upload", *[str(p) for p in paths], "--group", str(self.group_a.pk), "--json"],
+        )
+        self.assertEqual(res_up.returncode, 0, res_up.stderr)
+        payload = json.loads(res_up.stdout)
+        self.assertEqual(payload["created_count"], 205)
+
+        # Re-uploading 205 files where index 203 is now a real duplicate fails with exit 5 on index 203
+        unique_only = []
+        for idx in range(205):
+            if idx == 203:
+                unique_only.append(paths[203])
+            else:
+                fp = batch_dir / f"fresh_{idx:03d}.txt"
+                fp.write_bytes(f"fresh-tier5-bulk-payload-{idx:03d}".encode())
+                unique_only.append(fp)
+        res_dup = self._run_cli(
+            ["upload", *[str(p) for p in unique_only], "--group", str(self.group_a.pk), "--json"],
+        )
+        self.assertEqual(res_dup.returncode, 5, res_dup.stderr)
+        dup_err = json.loads(res_dup.stderr)
+        self.assertEqual(dup_err["error"]["code"], "HASH_DUPLICATE")
+        self.assertEqual(len(dup_err["error"]["details"]["duplicates"]), 1)
+        self.assertEqual(dup_err["error"]["details"]["duplicates"][0]["file"], str(paths[203]))
+
+    def test_login_profile_precedence_and_empty_url_rejection(self):
+        # 1) TEAMINFO_PROFILE sets profile when --profile is omitted
+        res_env_prof = self._run_cli(
+            ["login", "--url", self.live_server_url, "--token-stdin", "--json"],
+            use_env_creds=False,
+            extra_env={"TEAMINFO_PROFILE": "lab"},
+            stdin_text=f"{self.alice_rw_token}\n",
+        )
+        self.assertEqual(res_env_prof.returncode, 0, res_env_prof.stderr)
+        self.assertEqual(json.loads(res_env_prof.stdout)["profile"], "lab")
+        cfg_path = self.xdg_dir / "teaminfo" / "config.json"
+        cfg_1 = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(cfg_1["active_profile"], "lab")
+        self.assertIn("lab", cfg_1["profiles"])
+
+        # 2) Without --profile and TEAMINFO_PROFILE, login reuses config active_profile ("lab")
+        res_active_prof = self._run_cli(
+            ["login", "--url", self.live_server_url, "--token-stdin", "--json"],
+            use_env_creds=False,
+            stdin_text=f"{self.alice_ro_token}\n",
+        )
+        self.assertEqual(res_active_prof.returncode, 0, res_active_prof.stderr)
+        self.assertEqual(json.loads(res_active_prof.stdout)["profile"], "lab")
+
+        # 3) Explicit --profile overrides TEAMINFO_PROFILE and active_profile
+        res_flag_prof = self._run_cli(
+            ["--profile", "prod", "login", "--url", self.live_server_url, "--token-stdin", "--json"],
+            use_env_creds=False,
+            extra_env={"TEAMINFO_PROFILE": "lab"},
+            stdin_text=f"{self.alice_rw_token}\n",
+        )
+        self.assertEqual(res_flag_prof.returncode, 0, res_flag_prof.stderr)
+        self.assertEqual(json.loads(res_flag_prof.stdout)["profile"], "prod")
+        cfg_2 = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(cfg_2["active_profile"], "prod")
+        self.assertIn("prod", cfg_2["profiles"])
+
+        # 4) Explicit --url "" must fail with exit 2 (never silently fall back to TEAMINFO_URL)
+        res_empty_login = self._run_cli(
+            ["--url", "", "login", "--token-stdin", "--json"],
+            use_env_creds=False,
+            extra_env={"TEAMINFO_URL": self.live_server_url},
+            stdin_text=f"{self.alice_rw_token}\n",
+        )
+        self.assertEqual(res_empty_login.returncode, 2, res_empty_login.stderr)
+        self.assertEqual(json.loads(res_empty_login.stderr)["error"]["code"], "INVALID_URL")
+
+        res_empty_me = self._run_cli(
+            ["--url", "", "me", "--json"],
+            use_env_creds=True,
+        )
+        self.assertEqual(res_empty_me.returncode, 2, res_empty_me.stderr)
+        self.assertEqual(json.loads(res_empty_me.stderr)["error"]["code"], "INVALID_URL")

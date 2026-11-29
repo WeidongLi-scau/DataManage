@@ -467,6 +467,56 @@ class SkillInstallerBehaviorTests(TestCase):
             finally:
                 srv.shutdown()
 
+    def test_bundle_url_case_insensitive_zip_suffix(self):
+        artifacts = build_skill_bundle_artifacts()
+        upper_sums = f"{artifacts.zip_sha256}  BUNDLE.ZIP\n"
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/BUNDLE.ZIP":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/zip")
+                    self.end_headers()
+                    self.wfile.write(artifacts.zip_bytes)
+                elif self.path == "/SHA256SUMS":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain")
+                    self.end_headers()
+                    self.wfile.write(upper_sums.encode("utf-8"))
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def log_message(self, format, *args):
+                return
+
+        class ReusableTCPServer(socketserver.TCPServer):
+            allow_reuse_address = True
+
+        with ReusableTCPServer(("127.0.0.1", 0), Handler) as srv:
+            port = srv.server_address[1]
+            thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base_url = f"http://127.0.0.1:{port}"
+                with tempfile.TemporaryDirectory() as tmp:
+                    home = Path(tmp) / "home"
+                    res = self._run_installer(
+                        "--home",
+                        str(home),
+                        "--agents",
+                        "codex",
+                        "--bundle-url",
+                        f"{base_url}/BUNDLE.ZIP",
+                        "--json",
+                    )
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    payload = json.loads(res.stdout)
+                    self.assertEqual(payload["bundle_sha256"], artifacts.zip_sha256)
+                    self.assertTrue((home / ".codex" / "skills" / "teaminfo-library" / "SKILL.md").exists())
+            finally:
+                srv.shutdown()
+
     def test_rejects_token_cli_flags_without_echoing_secret(self):
         secret = "ti_pat_12345678_super_secret_should_not_echo"
         for args in (
