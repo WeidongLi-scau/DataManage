@@ -1,16 +1,88 @@
-from django.views.decorators.http import require_GET
+from django.conf import settings
 
-from ..permissions import accessible_groups
+from ..models import PAT_VALID_SCOPES, Journal, MaterialCategory
+from ..permissions import accessible_collections, accessible_groups
+from ..services.preview import (
+    IMAGE_PREVIEW_FORMATS,
+    OFFICE_PREVIEW_EXTENSIONS,
+    PREVIEWABLE_EXTENSIONS,
+    TEXT_PREVIEW_EXTENSIONS,
+)
 from ..templatetags.library_extras import display_name
-from .auth import agent_api_endpoint, api_json_response
+from .auth import agent_method_dispatch, api_json_response
+from .serializers import (
+    serialize_category_summary,
+    serialize_collection_summary,
+    serialize_group_summary,
+    serialize_journal_summary,
+)
+
+EXTRACTED_TEXT_MAX_CHARS = 1_000_000
 
 
-@agent_api_endpoint(scope="read")
-@require_GET
-def me(request):
+def _capabilities_view(request):
+    meili_enabled = bool(getattr(settings, "MEILI_ENABLED", False))
+    x_accel_prefix = getattr(settings, "NGINX_X_ACCEL_REDIRECT_PREFIX", "")
+    return api_json_response(
+        {
+            "api_version": "v1",
+            "server_version": getattr(settings, "TEAMINFO_SERVER_VERSION", "1.0.0"),
+            "skill_version": getattr(settings, "TEAMINFO_SKILL_VERSION", "1.0.0"),
+            "min_skill_version": getattr(settings, "TEAMINFO_MIN_SKILL_VERSION", "1.0.0"),
+            "meili_enabled": meili_enabled,
+            "limits": {
+                "max_upload_size": int(getattr(settings, "MAX_UPLOAD_SIZE", 100 * 1024 * 1024)),
+                "max_batch_upload_size": int(getattr(settings, "MAX_BATCH_UPLOAD_SIZE", 1024 * 1024 * 1024)),
+                "max_upload_files": int(getattr(settings, "MAX_UPLOAD_FILES", 500)),
+                "upload_chunk_max_files": int(getattr(settings, "UPLOAD_CHUNK_MAX_FILES", 50)),
+                "upload_chunk_max_size_mb": int(getattr(settings, "UPLOAD_CHUNK_MAX_SIZE_MB", 200)),
+                "preview_text_max_bytes": int(getattr(settings, "PREVIEW_TEXT_MAX_BYTES", 2 * 1024 * 1024)),
+                "max_text_slice_limit": int(getattr(settings, "AGENT_API_MAX_TEXT_SLICE", 50000)),
+                "extracted_text_max_chars": EXTRACTED_TEXT_MAX_CHARS,
+                "rate_limit_requests": int(getattr(settings, "AGENT_API_RATE_LIMIT", 120)),
+                "rate_limit_window_seconds": int(getattr(settings, "AGENT_API_RATE_WINDOW_SECONDS", 60)),
+                "pagination_default_page_size": 20,
+                "pagination_max_page_size": 100,
+            },
+            "supported_formats": {
+                "upload_any_extension": True,
+                "previewable_extensions": sorted(PREVIEWABLE_EXTENSIONS),
+                "text_extraction_extensions": sorted({".pdf"} | OFFICE_PREVIEW_EXTENSIONS | TEXT_PREVIEW_EXTENSIONS),
+                "office_extensions": sorted(OFFICE_PREVIEW_EXTENSIONS),
+                "image_extensions": sorted(IMAGE_PREVIEW_FORMATS),
+                "text_extensions": sorted(TEXT_PREVIEW_EXTENSIONS),
+            },
+            "features": {
+                "meilisearch_enabled": meili_enabled,
+                "sync_file_processing": bool(getattr(settings, "DEV_SYNC_FILE_PROCESSING", False)),
+                "optimistic_locking": True,
+                "soft_delete_only": True,
+                "hard_purge_exposed": False,
+                "range_downloads": True,
+                "x_accel_redirect_enabled": bool(x_accel_prefix),
+            },
+            "scopes": list(PAT_VALID_SCOPES),
+            "citation_formats": ["bibtex", "gbt7714", "apa"],
+        }
+    )
+
+
+def _me_view(request):
     user = request.agent_user
     token = request.agent_token
-    groups = accessible_groups(user).order_by("name", "pk")
+    is_admin = bool(user.is_staff or user.is_superuser)
+    groups = list(accessible_groups(user).order_by("name", "pk"))
+    allowed_group_id_set = None if is_admin else {g.pk for g in groups}
+    allowed_group_ids = None if is_admin else [g.pk for g in groups]
+
+    collections = list(
+        accessible_collections(user, allowed_group_ids=allowed_group_ids)
+        .prefetch_related("groups")
+        .order_by("name", "pk")
+    )
+    categories = list(MaterialCategory.objects.filter(is_active=True).order_by("name", "pk"))
+    journals = list(Journal.objects.filter(is_active=True).order_by("name", "pk"))
+
     return api_json_response(
         {
             "user": {
@@ -28,13 +100,15 @@ def me(request):
                 "expires_at": token.expires_at.isoformat() if token.expires_at else None,
                 "last_used_at": token.last_used_at.isoformat() if token.last_used_at else None,
             },
-            "accessible_groups": [
-                {
-                    "id": group.pk,
-                    "name": group.name,
-                    "is_public": bool(group.is_public),
-                }
-                for group in groups
+            "accessible_groups": [serialize_group_summary(group) for group in groups],
+            "accessible_collections": [
+                serialize_collection_summary(col, allowed_group_id_set=allowed_group_id_set) for col in collections
             ],
+            "categories": [serialize_category_summary(cat) for cat in categories],
+            "journals": [serialize_journal_summary(j) for j in journals],
         }
     )
+
+
+capabilities = agent_method_dispatch({"GET": ("read", _capabilities_view)})
+me = agent_method_dispatch({"GET": ("read", _me_view)})
