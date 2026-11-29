@@ -139,8 +139,18 @@ def _validate_base_url(raw_url: str) -> str:
     cleaned = raw_url.strip()
     if not cleaned:
         raise CLIError(EXIT_USAGE, "INVALID_URL", "Server URL cannot be empty.")
-    parsed = urllib.parse.urlsplit(cleaned)
-    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+    try:
+        parsed = urllib.parse.urlsplit(cleaned)
+        hostname = parsed.hostname
+        _ = parsed.port
+    except ValueError as exc:
+        raise CLIError(
+            EXIT_USAGE,
+            "INVALID_URL",
+            f"Unsupported server URL {raw_url!r}: {exc}",
+            details={"url": raw_url},
+        ) from exc
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc or not hostname:
         raise CLIError(
             EXIT_USAGE,
             "INVALID_URL",
@@ -151,10 +161,14 @@ def _validate_base_url(raw_url: str) -> str:
 
 
 def _is_non_loopback_http(url: str) -> bool:
-    parsed = urllib.parse.urlsplit(url)
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        hostname = parsed.hostname
+    except ValueError:
+        return False
     if parsed.scheme.lower() != "http":
         return False
-    host = (parsed.hostname or "").lower()
+    host = (hostname or "").lower()
     return host not in _LOOPBACK_HOSTS
 
 
@@ -2083,10 +2097,14 @@ def _cmd_bib_import(args: argparse.Namespace) -> int:
             raw_bytes = path.read_bytes()
         except OSError as exc:
             raise CLIError(EXIT_USAGE, "FILE_READ_ERROR", f"Failed to read BibTeX file '{source}': {exc}")
-        try:
-            bibtex_text = raw_bytes.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            bibtex_text = raw_bytes.decode("latin-1", errors="replace")
+        for encoding in ("utf-8-sig", "gb18030", "latin-1"):
+            try:
+                bibtex_text = raw_bytes.decode(encoding)
+                break
+            except UnicodeDecodeError:
+                continue
+        else:
+            bibtex_text = raw_bytes.decode("utf-8", errors="replace")
 
     if not bibtex_text.strip():
         raise CLIError(EXIT_USAGE, "EMPTY_BIBTEX", "BibTeX input cannot be empty.")
