@@ -1,0 +1,626 @@
+import re
+
+from django.conf import settings
+from django.urls.converters import IntConverter
+
+_DJANGO_PARAM_RE = re.compile(r"<(?:[^:>]+:)?([^>]+)>")
+
+_ERROR_RESPONSE_REF = {"$ref": "#/components/responses/ErrorResponse"}
+
+_COMMON_ERROR_RESPONSES = {
+    "401": _ERROR_RESPONSE_REF,
+    "403": _ERROR_RESPONSE_REF,
+    "404": _ERROR_RESPONSE_REF,
+    "429": _ERROR_RESPONSE_REF,
+}
+
+
+def _op(summary: str, tag: str, *, query_params=None, request_body=None, success_status="200", success_desc="Success"):
+    spec = {
+        "summary": summary,
+        "tags": [tag],
+        "responses": {
+            success_status: {
+                "description": success_desc,
+                "content": {"application/json": {"schema": {"type": "object"}}},
+            },
+            **_COMMON_ERROR_RESPONSES,
+        },
+    }
+    if query_params:
+        spec["parameters"] = query_params
+    if request_body is not None:
+        spec["requestBody"] = request_body
+    return spec
+
+
+def _json_body(required=True, schema=None, description=""):
+    body = {
+        "required": required,
+        "content": {
+            "application/json": {
+                "schema": schema or {"type": "object"},
+            }
+        },
+    }
+    if description:
+        body["description"] = description
+    return body
+
+
+def _multipart_body(description=""):
+    return {
+        "required": True,
+        "description": description,
+        "content": {
+            "multipart/form-data": {
+                "schema": {"type": "object"},
+            }
+        },
+    }
+
+
+def _qparam(name: str, schema_type: str = "string", description: str = "", required: bool = False):
+    return {
+        "name": name,
+        "in": "query",
+        "required": required,
+        "description": description,
+        "schema": {"type": schema_type},
+    }
+
+
+OPERATION_SPECS: dict[tuple[str, str], dict] = {
+    ("capabilities", "GET"): _op("Get Agent API capabilities and limits", "Discovery"),
+    ("me", "GET"): _op("Get current token, user, groups, collections, categories, and journals", "Discovery"),
+    ("openapi_spec", "GET"): _op("Get OpenAPI 3.1 contract for /api/v1/", "Discovery"),
+    ("materials_list", "GET"): _op(
+        "Search and list accessible materials",
+        "Materials Read",
+        query_params=[
+            _qparam("q", "string", "Search query"),
+            _qparam("group_id", "integer", "Filter by ArchiveGroup ID"),
+            _qparam("folder_id", "integer", "Filter by Folder ID"),
+            _qparam("recursive", "boolean", "Include descendant folders when folder_id is set"),
+            _qparam("category_id", "integer", "Filter by MaterialCategory ID"),
+            _qparam("collection_id", "integer", "Filter by MaterialCollection ID"),
+            _qparam("tag", "string", "Filter by tag"),
+            _qparam("record_type", "string", "Filter by material or publication"),
+            _qparam("type", "string", "Filter by file extension"),
+            _qparam("year", "integer", "Filter by publication year"),
+            _qparam("starred", "boolean", "Only starred materials"),
+            _qparam("sort", "string", "Sort order"),
+            _qparam("page", "integer", "Page number"),
+            _qparam("page_size", "integer", "Page size (max 100)"),
+            _qparam("fields", "string", "Comma-separated field projection"),
+        ],
+    ),
+    ("materials_check_hash", "POST"): _op(
+        "Check SHA-256 hashes against accessible material versions",
+        "Materials Write",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "properties": {
+                    "sha256": {"type": "string"},
+                    "hashes": {"type": "array", "items": {"type": "string"}, "maxItems": 200},
+                },
+            }
+        ),
+    ),
+    ("materials_upload", "POST"): _op(
+        "Upload one or more materials with optional dry_run and duplicate detection",
+        "Materials Write",
+        request_body=_multipart_body(
+            "Multipart upload payload (files/file, folder_id/group_ids, dry_run, allow_duplicate)"
+        ),
+        success_status="201",
+        success_desc="Created (or 200 on dry_run)",
+    ),
+    ("materials_batch_organize", "POST"): _op(
+        "Atomically organize multiple materials with per-item optimistic locking and dry_run",
+        "Materials Write",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "required": ["items", "operations"],
+                "properties": {
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["material_id", "expected_updated_at"],
+                            "properties": {
+                                "material_id": {"type": "integer"},
+                                "expected_updated_at": {"type": "string"},
+                            },
+                        },
+                    },
+                    "operations": {"type": "object"},
+                    "dry_run": {"type": "boolean"},
+                    "authorization_confirmed": {"type": "boolean"},
+                },
+            }
+        ),
+    ),
+    ("material_detail", "GET"): _op(
+        "Get full material detail, versions, citations, annotations, and relations",
+        "Materials Read",
+        query_params=[_qparam("ann_version", "integer", "Filter annotations by version number")],
+    ),
+    ("material_detail", "PATCH"): _op(
+        "Partially update material metadata with mandatory optimistic lock",
+        "Materials Write",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "required": ["expected_updated_at"],
+                "properties": {
+                    "expected_updated_at": {"type": "string"},
+                    "title": {"type": "string"},
+                    "description": {"type": "string"},
+                    "category_id": {"type": ["integer", "null"]},
+                    "tags": {"type": ["string", "array"]},
+                    "record_type": {"type": "string"},
+                    "document_date": {"type": ["string", "null"]},
+                    "group_ids": {"type": "array", "items": {"type": "integer"}},
+                    "collection_ids": {"type": "array", "items": {"type": "integer"}},
+                    "publication": {"type": "object"},
+                },
+            }
+        ),
+    ),
+    ("material_detail", "DELETE"): _op(
+        "Soft-delete a material into the recycle bin",
+        "Soft Delete & Restore",
+        request_body=_json_body(required=False),
+    ),
+    ("material_replace", "POST"): _op(
+        "Upload a new file version for an existing material with mandatory optimistic lock",
+        "Materials Write",
+        request_body=_multipart_body("Multipart payload with file and expected_updated_at"),
+    ),
+    ("material_restore", "POST"): _op(
+        "Restore a soft-deleted material from the recycle bin",
+        "Soft Delete & Restore",
+    ),
+    ("material_star", "POST"): _op(
+        "Star or toggle star state on an accessible material",
+        "Collaboration",
+        request_body=_json_body(
+            required=False,
+            schema={"type": "object", "properties": {"starred": {"type": "boolean"}}},
+        ),
+    ),
+    ("material_star", "DELETE"): _op("Unstar an accessible material", "Collaboration"),
+    ("material_annotations", "GET"): _op(
+        "List version-bound annotations on an accessible material",
+        "Collaboration",
+        query_params=[_qparam("version_number", "integer", "Filter by version number")],
+    ),
+    ("material_annotations", "POST"): _op(
+        "Create a version-bound annotation on an accessible material",
+        "Collaboration",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "required": ["body"],
+                "properties": {
+                    "body": {"type": "string"},
+                    "version_id": {"type": "integer"},
+                    "version_number": {"type": "integer"},
+                },
+            }
+        ),
+        success_status="201",
+    ),
+    ("annotation_detail", "PATCH"): _op(
+        "Edit an annotation (author or staff)",
+        "Collaboration",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "properties": {
+                    "body": {"type": "string"},
+                    "version_id": {"type": "integer"},
+                    "version_number": {"type": "integer"},
+                    "expected_updated_at": {"type": "string"},
+                },
+            }
+        ),
+    ),
+    ("annotation_detail", "DELETE"): _op("Delete an annotation (author or staff)", "Collaboration"),
+    ("material_relations", "GET"): _op("List accessible bidirectional relations for a material", "Collaboration"),
+    ("material_relations", "POST"): _op(
+        "Create a bidirectional relation between two accessible materials",
+        "Collaboration",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "required": ["target_material_id"],
+                "properties": {
+                    "target_material_id": {"type": "integer"},
+                    "relation_type": {"type": "string"},
+                },
+            }
+        ),
+        success_status="201",
+    ),
+    ("material_relation_detail", "DELETE"): _op("Remove a bidirectional relation", "Collaboration"),
+    ("material_text", "GET"): _op(
+        "Read extracted full-text slice with offset and limit",
+        "Materials Read",
+        query_params=[
+            _qparam("version_id", "integer", "Specific version ID"),
+            _qparam("offset", "integer", "Character offset (>= 0)"),
+            _qparam("limit", "integer", "Slice length"),
+        ],
+    ),
+    ("material_download", "GET"): {
+        "summary": "Download current version binary stream (supports Range and X-Accel-Redirect)",
+        "tags": ["Materials Read"],
+        "responses": {
+            "200": {"description": "Binary file stream"},
+            "206": {"description": "Partial content"},
+            "304": {"description": "Not modified"},
+            **_COMMON_ERROR_RESPONSES,
+        },
+    },
+    ("material_version_download", "GET"): {
+        "summary": "Download specific version binary stream (supports Range and X-Accel-Redirect)",
+        "tags": ["Materials Read"],
+        "responses": {
+            "200": {"description": "Binary file stream"},
+            "206": {"description": "Partial content"},
+            "304": {"description": "Not modified"},
+            **_COMMON_ERROR_RESPONSES,
+        },
+    },
+    ("project_tree", "GET"): _op(
+        "Get folder hierarchy tree for an accessible project group",
+        "Folders",
+        query_params=[_qparam("folder_id", "integer", "Subtree root folder ID")],
+    ),
+    ("project_folders", "POST"): _op(
+        "Create a folder in an accessible project group",
+        "Folders",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": {"type": "string"},
+                    "parent_id": {"type": ["integer", "null"]},
+                    "description": {"type": "string"},
+                },
+            }
+        ),
+        success_status="201",
+    ),
+    ("folder_detail", "PATCH"): _op(
+        "Rename or move a folder with mandatory optimistic lock",
+        "Folders",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "required": ["expected_updated_at"],
+                "properties": {
+                    "expected_updated_at": {"type": "string"},
+                    "name": {"type": "string"},
+                    "description": {"type": "string"},
+                    "parent_id": {"type": ["integer", "null"]},
+                    "authorization_confirmed": {"type": "boolean"},
+                },
+            }
+        ),
+    ),
+    ("folder_detail", "DELETE"): _op("Soft-delete a folder subtree and contained materials", "Soft Delete & Restore"),
+    ("folder_restore", "POST"): _op(
+        "Restore a soft-deleted folder batch from the recycle bin",
+        "Soft Delete & Restore",
+        request_body=_json_body(
+            required=False,
+            schema={
+                "type": "object",
+                "properties": {
+                    "parent_id": {"type": ["integer", "null"]},
+                    "name": {"type": "string"},
+                },
+            },
+        ),
+    ),
+    ("workspace_starred", "GET"): _op(
+        "List materials starred by the current user",
+        "Workspace",
+        query_params=[
+            _qparam("q", "string", "Filter query"),
+            _qparam("page", "integer", "Page number"),
+            _qparam("page_size", "integer", "Page size"),
+            _qparam("fields", "string", "Comma-separated field projection"),
+        ],
+    ),
+    ("workspace_recent", "GET"): _op(
+        "List recent personal and team material activity",
+        "Workspace",
+        query_params=[
+            _qparam("tab", "string", "all, personal, or team"),
+            _qparam("page", "integer", "Page number"),
+            _qparam("page_size", "integer", "Page size"),
+            _qparam("fields", "string", "Comma-separated field projection"),
+        ],
+    ),
+    ("saved_filters", "GET"): _op("List saved search filters owned by the current user", "Workspace"),
+    ("saved_filters", "POST"): _op(
+        "Create a saved search filter for the current user",
+        "Workspace",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": {"type": "string"},
+                    "query_string": {"type": "string"},
+                    "query_params": {"type": "object"},
+                },
+            }
+        ),
+        success_status="201",
+    ),
+    ("saved_filter_detail", "PATCH"): _op(
+        "Update a saved search filter owned by the current user",
+        "Workspace",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "query_string": {"type": "string"},
+                    "query_params": {"type": "object"},
+                    "expected_updated_at": {"type": "string"},
+                },
+            }
+        ),
+    ),
+    ("saved_filter_detail", "DELETE"): _op("Delete a saved search filter owned by the current user", "Workspace"),
+    ("publications_list", "GET"): _op(
+        "List publications or export formatted citations (json, bibtex, gbt7714, apa)",
+        "Publications",
+        query_params=[
+            _qparam("ids", "string", "Comma-separated publication material IDs"),
+            _qparam("format", "string", "json, bibtex, gbt7714, or apa"),
+            _qparam("year", "integer", "Filter by publication year"),
+            _qparam("author", "string", "Filter by author"),
+            _qparam("journal", "string", "Filter by journal"),
+            _qparam("group_id", "integer", "Filter by ArchiveGroup ID"),
+            _qparam("q", "string", "Search query"),
+            _qparam("page", "integer", "Page number"),
+            _qparam("page_size", "integer", "Page size"),
+            _qparam("fields", "string", "Comma-separated field projection"),
+        ],
+    ),
+    ("publications_import_bib", "POST"): _op(
+        "Parse and import BibTeX publication entries with duplicate detection and dry_run",
+        "Publications",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "required": ["bibtex"],
+                "properties": {
+                    "bibtex": {"type": "string"},
+                    "group_ids": {"type": "array", "items": {"type": "integer"}},
+                    "category_id": {"type": ["integer", "null"]},
+                    "collection_ids": {"type": "array", "items": {"type": "integer"}},
+                    "dry_run": {"type": "boolean"},
+                    "skip_duplicates": {"type": "boolean"},
+                    "selected_indices": {"type": "array", "items": {"type": "integer"}},
+                },
+            }
+        ),
+        success_status="201",
+        success_desc="Created (or 200 on dry_run/all skipped)",
+    ),
+}
+
+
+def _route_to_openapi_path(route: str) -> str:
+    converted = _DJANGO_PARAM_RE.sub(r"{\1}", route)
+    if not converted.startswith("/"):
+        converted = "/" + converted
+    return f"/api/v1{converted}"
+
+
+def _path_parameters_for_pattern(pattern) -> list[dict]:
+    converters = getattr(pattern.pattern, "converters", None) or {}
+    params = []
+    for name, converter in converters.items():
+        schema_type = "integer" if isinstance(converter, IntConverter) else "string"
+        params.append(
+            {
+                "name": name,
+                "in": "path",
+                "required": True,
+                "schema": {"type": schema_type},
+            }
+        )
+    return params
+
+
+def build_openapi_schema() -> dict:
+    from . import urls as api_urls
+
+    paths: dict[str, dict] = {}
+    seen_operations: set[tuple[str, str]] = set()
+
+    for pattern in api_urls.urlpatterns:
+        agent_methods = getattr(pattern.callback, "_agent_methods", None)
+        if not agent_methods:
+            continue
+        raw_route = getattr(pattern.pattern, "_route", None)
+        if raw_route is None:
+            continue
+        openapi_path = _route_to_openapi_path(raw_route)
+        if "purge" in openapi_path.lower():
+            raise RuntimeError(f"Forbidden purge path detected in Agent API URLs: {openapi_path}")
+
+        path_params = _path_parameters_for_pattern(pattern)
+        path_item = paths.setdefault(openapi_path, {})
+        for method, required_scope in agent_methods.items():
+            op_key = (pattern.name, method)
+            if op_key not in OPERATION_SPECS:
+                raise RuntimeError(f"Missing OpenAPI specification for route operation {op_key!r}")
+            seen_operations.add(op_key)
+
+            base_spec = dict(OPERATION_SPECS[op_key])
+            merged_params = list(path_params)
+            if "parameters" in base_spec:
+                merged_params.extend(base_spec["parameters"])
+            if merged_params:
+                base_spec["parameters"] = merged_params
+            base_spec["operationId"] = f"{pattern.name}_{method.lower()}"
+            base_spec["x-required-scope"] = required_scope
+            base_spec["security"] = [{"bearerAuth": [required_scope]}]
+            path_item[method.lower()] = base_spec
+
+    orphan_specs = sorted(set(OPERATION_SPECS.keys()) - seen_operations)
+    if orphan_specs:
+        raise RuntimeError(f"Orphan OpenAPI OPERATION_SPECS entries not in live URLs: {orphan_specs}")
+
+    return {
+        "openapi": "3.1.0",
+        "info": {
+            "title": "TeamInfo Agent REST API",
+            "version": getattr(settings, "TEAMINFO_SERVER_VERSION", "1.0.0"),
+            "description": "Stateless Bearer-PAT API for AI Agents operating on TeamInfo materials, folders, and publications.",
+        },
+        "servers": [{"url": "/"}],
+        "security": [{"bearerAuth": []}],
+        "paths": paths,
+        "components": {
+            "securitySchemes": {
+                "bearerAuth": {
+                    "type": "http",
+                    "scheme": "bearer",
+                    "bearerFormat": "Personal Access Token (ti_pat_<prefix>_<secret>)",
+                }
+            },
+            "responses": {
+                "ErrorResponse": {
+                    "description": "Unified Agent API JSON error envelope",
+                    "content": {
+                        "application/json": {
+                            "schema": {"$ref": "#/components/schemas/ErrorEnvelope"},
+                        }
+                    },
+                }
+            },
+            "schemas": {
+                "ErrorEnvelope": {
+                    "type": "object",
+                    "required": ["error"],
+                    "properties": {
+                        "error": {
+                            "type": "object",
+                            "required": ["code", "message", "details"],
+                            "properties": {
+                                "code": {
+                                    "type": "string",
+                                    "enum": [
+                                        "AUTH_INVALID",
+                                        "SCOPE_INSUFFICIENT",
+                                        "NOT_FOUND",
+                                        "VALIDATION_ERROR",
+                                        "CONFLICT_OPTIMISTIC_LOCK",
+                                        "HASH_DUPLICATE",
+                                        "PAYLOAD_TOO_LARGE",
+                                        "RATE_LIMITED",
+                                        "METHOD_NOT_ALLOWED",
+                                        "INTERNAL_ERROR",
+                                    ],
+                                },
+                                "message": {"type": "string"},
+                                "details": {"type": "object"},
+                            },
+                        }
+                    },
+                },
+                "OptimisticLockConflict": {
+                    "type": "object",
+                    "properties": {
+                        "reason": {"type": "string"},
+                        "expected_updated_at": {"type": ["string", "null"]},
+                        "current_updated_at": {"type": ["string", "null"]},
+                        "current_version_token": {"type": "string"},
+                        "latest": {"type": "object"},
+                    },
+                },
+                "Folder": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer"},
+                        "name": {"type": "string"},
+                        "description": {"type": "string"},
+                        "parent_id": {"type": ["integer", "null"]},
+                        "group_id": {"type": "integer"},
+                        "display_path": {"type": "string"},
+                        "updated_at": {"type": "string"},
+                        "version_token": {"type": "string"},
+                    },
+                },
+                "MaterialSummary": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer"},
+                        "title": {"type": "string"},
+                        "record_type": {"type": "string"},
+                        "tags": {"type": "array", "items": {"type": "string"}},
+                        "updated_at": {"type": "string"},
+                        "version_token": {"type": "string"},
+                    },
+                },
+                "MaterialDetail": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer"},
+                        "title": {"type": "string"},
+                        "updated_at": {"type": "string"},
+                        "version_token": {"type": "string"},
+                        "versions": {"type": "array", "items": {"type": "object"}},
+                        "annotations": {"type": "array", "items": {"type": "object"}},
+                        "relations": {"type": "array", "items": {"type": "object"}},
+                    },
+                },
+                "Annotation": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer"},
+                        "material_id": {"type": "integer"},
+                        "version_id": {"type": ["integer", "null"]},
+                        "version_number": {"type": "integer"},
+                        "body": {"type": "string"},
+                        "updated_at": {"type": "string"},
+                        "version_token": {"type": "string"},
+                    },
+                },
+                "Relation": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer"},
+                        "relation_type": {"type": "string"},
+                        "direction": {"type": "string"},
+                        "target": {"type": "object"},
+                    },
+                },
+                "SavedFilter": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer"},
+                        "name": {"type": "string"},
+                        "query_string": {"type": "string"},
+                        "query_params": {"type": "object"},
+                        "updated_at": {"type": "string"},
+                        "version_token": {"type": "string"},
+                    },
+                },
+            },
+        },
+    }
