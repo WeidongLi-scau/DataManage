@@ -1,0 +1,1010 @@
+#!/usr/bin/env python3
+"""Cross-platform installer for TeamInfo Agent Skill (Python 3.9+ stdlib)."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from typing import Any
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+
+INSTALLER_VERSION = "1.0.0"
+SKILL_NAME = "teaminfo-library"
+RECEIPT_FILENAME = ".teaminfo-install.json"
+
+DEFAULT_AGENTS = ("claude", "codex", "gemini", "cursor")
+EXTRA_AGENTS = ("antigravity", "opencode")
+ALL_AGENTS = DEFAULT_AGENTS + EXTRA_AGENTS
+
+EXCLUDED_DIRS = frozenset(
+    {
+        "__pycache__",
+        ".git",
+        ".venv",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        "node_modules",
+    }
+)
+EXCLUDED_FILES = frozenset(
+    {
+        ".DS_Store",
+        "Thumbs.db",
+        ".env",
+        "config.json",
+        RECEIPT_FILENAME,
+    }
+)
+EXCLUDED_SUFFIXES = frozenset({".pyc", ".pyo", ".pyd", ".sqlite3", ".log"})
+REQUIRED_SKILL_FILES = (
+    "SKILL.md",
+    "scripts/teaminfo_cli.py",
+)
+PAT_SECRET_RE = re.compile(rb"ti_pat_[0-9a-fA-F]{8}_[A-Za-z0-9_-]{8,}")
+CLI_VERSION_RE = re.compile(r'^CLI_VERSION\s*=\s*["\']([^"\']+)["\']', re.MULTILINE)
+
+
+class InstallerError(Exception):
+    """Structured installer error with stable non-zero exit code."""
+
+    def __init__(self, code: str, message: str, *, exit_code: int = 2, details: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.exit_code = exit_code
+        self.details = details if details is not None else {}
+
+
+class _StrictArgumentParser(argparse.ArgumentParser):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        kwargs["allow_abbrev"] = False
+        super().__init__(*args, **kwargs)
+
+    def error(self, message: str) -> None:  # type: ignore[override]
+        raise InstallerError("INVALID_ARGS", message, exit_code=2)
+
+
+def _reject_secret_cli_flags(argv: list[str]) -> None:
+    for arg in argv:
+        if arg == "--":
+            break
+        if arg == "--token" or arg.startswith("--token="):
+            raise InstallerError(
+                "FORBIDDEN_TOKEN_FLAG",
+                "Refusing --token on command line; tokens must never appear in argv/ps history. "
+                "Use TEAMINFO_TOKEN or ~/.config/teaminfo/config.json instead.",
+                exit_code=2,
+            )
+
+
+def _parse_semver(raw: str) -> tuple[int, ...]:
+    parts: list[int] = []
+    for piece in str(raw or "").strip().lstrip("v").split("."):
+        match = re.match(r"^(\d+)", piece)
+        if not match:
+            break
+        parts.append(int(match.group(1)))
+    return tuple(parts) if parts else (0,)
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _is_excluded_relpath(rel_posix: str) -> bool:
+    parts = PurePosixPath(rel_posix).parts
+    if not parts:
+        return True
+    for part in parts[:-1]:
+        if part in EXCLUDED_DIRS or part.startswith("."):
+            return True
+    filename = parts[-1]
+    if filename in EXCLUDED_FILES or filename.startswith(".env.") or filename.startswith("."):
+        return True
+    suffix = PurePosixPath(filename).suffix.lower()
+    if suffix in EXCLUDED_SUFFIXES:
+        return True
+    return False
+
+
+def _validate_archive_relpath(raw_name: str) -> str | None:
+    if "\x00" in raw_name:
+        raise InstallerError("UNSAFE_ARCHIVE", "Archive entry contains null byte.")
+    normalized = raw_name.replace("\\", "/").strip()
+    if not normalized or normalized in (".", "./"):
+        return None
+    if normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized):
+        raise InstallerError("UNSAFE_ARCHIVE", f"Archive entry uses absolute path: {raw_name!r}")
+    parts = [p for p in normalized.split("/") if p not in ("", ".")]
+    if any(p == ".." for p in parts):
+        raise InstallerError("UNSAFE_ARCHIVE", f"Archive entry attempts path traversal: {raw_name!r}")
+    if parts and parts[0] == SKILL_NAME:
+        parts = parts[1:]
+    if not parts:
+        return None
+    return "/".join(parts)
+
+
+def _scan_bytes_for_secrets(rel_posix: str, data: bytes) -> None:
+    if PAT_SECRET_RE.search(data):
+        raise InstallerError(
+            "SECRET_DETECTED",
+            f"Refusing file containing a TeamInfo PAT secret: {rel_posix}",
+        )
+
+
+def _resolve_home_dir(home_override: str | None) -> tuple[Path, bool]:
+    if home_override:
+        return Path(home_override).expanduser().resolve(), True
+    return Path.home().resolve(), False
+
+
+def _canonical_dir_for(home_dir: Path) -> Path:
+    return home_dir / ".agents" / "skills" / SKILL_NAME
+
+
+def _resolve_agent_targets(agents_arg: str, home_dir: Path, *, home_overridden: bool) -> list[tuple[str, Path]]:
+    raw_items = [item.strip().lower() for item in (agents_arg or "all").split(",") if item.strip()]
+    if not raw_items or raw_items == ["none"]:
+        return []
+    selected: list[str] = []
+    for item in raw_items:
+        if item == "none":
+            return []
+        if item == "all":
+            for name in DEFAULT_AGENTS:
+                if name not in selected:
+                    selected.append(name)
+        elif item in ALL_AGENTS:
+            if item not in selected:
+                selected.append(item)
+        else:
+            raise InstallerError(
+                "INVALID_AGENT",
+                f"Unknown agent target {item!r}; valid choices: {', '.join(ALL_AGENTS)}, all, none.",
+            )
+
+    opencode_base = home_dir / ".config"
+    if not home_overridden and os.name == "posix":
+        xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+        if xdg:
+            opencode_base = Path(xdg).expanduser().resolve()
+
+    mapping: dict[str, Path] = {
+        "claude": home_dir / ".claude" / "skills" / SKILL_NAME,
+        "codex": home_dir / ".codex" / "skills" / SKILL_NAME,
+        "gemini": home_dir / ".gemini" / "skills" / SKILL_NAME,
+        "cursor": home_dir / ".cursor" / "skills" / SKILL_NAME,
+        "antigravity": home_dir / ".gemini" / "antigravity" / "skills" / SKILL_NAME,
+        "opencode": opencode_base / "opencode" / "skills" / SKILL_NAME,
+    }
+    return [(name, mapping[name]) for name in selected]
+
+
+def _parse_sha256sums(text: str) -> dict[str, str]:
+    sums: dict[str, str] = {}
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = re.match(r"^([0-9a-fA-F]{64})\s+\*?(.+)$", line)
+        if not match:
+            raise InstallerError("INVALID_SHA256SUMS", f"Malformed SHA256SUMS line {line_no}.")
+        digest = match.group(1).lower()
+        name = match.group(2).strip().replace("\\", "/")
+        sums[name] = digest
+        sums.setdefault(PurePosixPath(name).name, digest)
+    return sums
+
+
+def _verify_bundle_sha256(
+    bundle_path: Path,
+    *,
+    expected_sha256: str | None = None,
+    sha256_file: Path | None = None,
+    sha256_text: str | None = None,
+    no_verify: bool = False,
+) -> str:
+    actual = _sha256_file(bundle_path)
+    if no_verify:
+        return actual
+
+    if expected_sha256:
+        cleaned = expected_sha256.strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", cleaned):
+            raise InstallerError("INVALID_SHA256", "Expected SHA-256 must be a 64-character hex string.")
+        if actual != cleaned:
+            raise InstallerError(
+                "SHA256_MISMATCH",
+                f"SHA-256 mismatch for {bundle_path.name}: expected {cleaned}, got {actual}.",
+            )
+        return actual
+
+    sums_content = sha256_text
+    if sums_content is None and sha256_file is not None:
+        if not sha256_file.is_file():
+            raise InstallerError("SHA256_FILE_NOT_FOUND", f"SHA256SUMS file not found: {sha256_file}")
+        sums_content = sha256_file.read_text(encoding="utf-8")
+    elif sums_content is None:
+        sibling = bundle_path.parent / "SHA256SUMS"
+        if sibling.is_file():
+            sums_content = sibling.read_text(encoding="utf-8")
+
+    if sums_content is not None:
+        parsed = _parse_sha256sums(sums_content)
+        expected = parsed.get(bundle_path.name)
+        if not expected:
+            raise InstallerError(
+                "SHA256_ENTRY_MISSING",
+                f"No checksum entry for {bundle_path.name!r} found in SHA256SUMS.",
+            )
+        if actual != expected:
+            raise InstallerError(
+                "SHA256_MISMATCH",
+                f"SHA-256 mismatch for {bundle_path.name}: expected {expected}, got {actual}.",
+            )
+    return actual
+
+
+def _download_to_path(url: str, dest: Path, *, timeout: float = 30.0) -> None:
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise InstallerError("INVALID_URL", f"Unsupported URL {url!r}; expected http:// or https://.")
+    req = urllib.request.Request(url, method="GET", headers={"User-Agent": f"teaminfo-installer/{INSTALLER_VERSION}"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with dest.open("wb") as fh:
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
+        raise InstallerError("DOWNLOAD_FAILED", f"Failed to download {url}: {exc}")
+
+
+def _extract_tar_safely(bundle_path: Path, stage_dir: Path) -> None:
+    try:
+        with tarfile.open(bundle_path, mode="r:*") as tf:
+            for member in tf.getmembers():
+                if member.issym() or member.islnk() or member.isfifo() or member.ischr() or member.isblk():
+                    raise InstallerError(
+                        "UNSAFE_ARCHIVE",
+                        f"Archive contains unsupported special entry {member.name!r}.",
+                    )
+                rel_posix = _validate_archive_relpath(member.name)
+                if rel_posix is None:
+                    continue
+                if member.isdir():
+                    if not _is_excluded_relpath(f"{rel_posix}/placeholder"):
+                        (stage_dir / rel_posix).mkdir(parents=True, exist_ok=True)
+                    continue
+                if not member.isreg():
+                    raise InstallerError("UNSAFE_ARCHIVE", f"Unsupported archive member type: {member.name!r}")
+                if _is_excluded_relpath(rel_posix):
+                    continue
+                extracted = tf.extractfile(member)
+                if extracted is None:
+                    raise InstallerError("UNSAFE_ARCHIVE", f"Could not read archive entry {member.name!r}")
+                data = extracted.read()
+                _scan_bytes_for_secrets(rel_posix, data)
+                dest = (stage_dir / rel_posix).resolve()
+                if stage_dir.resolve() not in dest.parents:
+                    raise InstallerError("UNSAFE_ARCHIVE", f"Path traversal detected for {member.name!r}")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+                if os.name == "posix" and (member.mode & 0o111 or dest.suffix in (".py", ".sh")):
+                    dest.chmod(0o755)
+    except (tarfile.TarError, OSError) as exc:
+        if isinstance(exc, InstallerError):
+            raise
+        raise InstallerError("INVALID_ARCHIVE", f"Failed to read tar archive {bundle_path}: {exc}")
+
+
+def _extract_zip_safely(bundle_path: Path, stage_dir: Path) -> None:
+    try:
+        with zipfile.ZipFile(bundle_path, mode="r") as zf:
+            for info in zf.infolist():
+                unix_mode = (info.external_attr >> 16) & 0o170000
+                if unix_mode == stat.S_IFLNK:
+                    raise InstallerError("UNSAFE_ARCHIVE", f"Zip archive contains symlink entry {info.filename!r}.")
+                rel_posix = _validate_archive_relpath(info.filename)
+                if rel_posix is None:
+                    continue
+                if info.is_dir():
+                    if not _is_excluded_relpath(f"{rel_posix}/placeholder"):
+                        (stage_dir / rel_posix).mkdir(parents=True, exist_ok=True)
+                    continue
+                if _is_excluded_relpath(rel_posix):
+                    continue
+                data = zf.read(info)
+                _scan_bytes_for_secrets(rel_posix, data)
+                dest = (stage_dir / rel_posix).resolve()
+                if stage_dir.resolve() not in dest.parents:
+                    raise InstallerError("UNSAFE_ARCHIVE", f"Path traversal detected for {info.filename!r}")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+                if os.name == "posix" and (((info.external_attr >> 16) & 0o111) or dest.suffix in (".py", ".sh")):
+                    dest.chmod(0o755)
+    except (zipfile.BadZipFile, OSError) as exc:
+        if isinstance(exc, InstallerError):
+            raise
+        raise InstallerError("INVALID_ARCHIVE", f"Failed to read zip archive {bundle_path}: {exc}")
+
+
+def _copy_source_safely(source_dir: Path, stage_dir: Path) -> None:
+    if not source_dir.is_dir():
+        raise InstallerError("SOURCE_NOT_FOUND", f"Skill source directory not found: {source_dir}")
+    resolved_source = source_dir.resolve()
+    for root, dirnames, filenames in os.walk(resolved_source, followlinks=False):
+        root_path = Path(root)
+        dirnames[:] = sorted(
+            d for d in dirnames if d not in EXCLUDED_DIRS and not d.startswith(".") and not (root_path / d).is_symlink()
+        )
+        for fname in sorted(filenames):
+            src_file = root_path / fname
+            if src_file.is_symlink() or not src_file.is_file():
+                continue
+            rel_posix = src_file.relative_to(resolved_source).as_posix()
+            if _is_excluded_relpath(rel_posix):
+                continue
+            data = src_file.read_bytes()
+            _scan_bytes_for_secrets(rel_posix, data)
+            dest = stage_dir / rel_posix
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+            if os.name == "posix":
+                dest.chmod(0o755 if dest.suffix in (".py", ".sh") else 0o644)
+
+
+def _validate_skill_tree(skill_dir: Path) -> dict[str, Any]:
+    for req_rel in REQUIRED_SKILL_FILES:
+        if not (skill_dir / req_rel).is_file():
+            raise InstallerError("MISSING_SKILL_FILE", f"Required skill file missing: {req_rel}")
+
+    skill_md = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+    word_count = len(skill_md.split())
+    if word_count >= 500:
+        raise InstallerError(
+            "SKILL_MD_TOO_LONG",
+            f"SKILL.md has {word_count} words (must be < 500).",
+        )
+    fm_match = re.match(r"^---\s*\n(.*?)\n---\s*\n", skill_md, re.DOTALL)
+    if not fm_match:
+        raise InstallerError("SKILL_MD_INVALID_FRONTMATTER", "SKILL.md is missing valid YAML frontmatter.")
+    fm_body = fm_match.group(1)
+    name_match = re.search(r"^name:\s*(.+)$", fm_body, re.MULTILINE)
+    desc_match = re.search(r"^description:\s*(.+)$", fm_body, re.MULTILINE)
+    if not name_match or name_match.group(1).strip().strip("\"'") != SKILL_NAME:
+        raise InstallerError("SKILL_MD_INVALID_NAME", f"SKILL.md frontmatter name must be {SKILL_NAME!r}.")
+    if not desc_match:
+        raise InstallerError("SKILL_MD_INVALID_DESC", "SKILL.md frontmatter is missing description.")
+    desc_val = desc_match.group(1).strip().strip("\"'")
+    if not desc_val.startswith("Use when") or len(desc_val) > 500:
+        raise InstallerError(
+            "SKILL_MD_INVALID_DESC",
+            "SKILL.md description must start with 'Use when' and be <= 500 characters.",
+        )
+
+    cli_src = (skill_dir / "scripts" / "teaminfo_cli.py").read_text(encoding="utf-8")
+    ver_match = CLI_VERSION_RE.search(cli_src)
+    cli_version = ver_match.group(1) if ver_match else INSTALLER_VERSION
+
+    files_sha256: dict[str, str] = {}
+    for root, dirnames, filenames in os.walk(skill_dir, followlinks=False):
+        root_path = Path(root)
+        dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_DIRS and not d.startswith("."))
+        for fname in sorted(filenames):
+            fpath = root_path / fname
+            if fpath.is_symlink() or not fpath.is_file():
+                continue
+            rel_posix = fpath.relative_to(skill_dir).as_posix()
+            if _is_excluded_relpath(rel_posix):
+                continue
+            files_sha256[rel_posix] = _sha256_file(fpath)
+
+    return {
+        "cli_version": cli_version,
+        "skill_md_words": word_count,
+        "files_sha256": files_sha256,
+    }
+
+
+def _is_windows_junction(path: Path) -> bool:
+    if os.name != "nt" or not path.exists():
+        return False
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return bool(getattr(st, "st_reparse_tag", 0))
+
+
+def _remove_path_safely(path: Path) -> None:
+    if path.is_symlink():
+        path.unlink()
+        return
+    if _is_windows_junction(path):
+        path.rmdir()
+        return
+    if path.is_dir():
+        shutil.rmtree(path)
+    elif path.exists():
+        path.unlink()
+
+
+def _link_or_copy_agent_target(
+    canonical_dir: Path,
+    target_dir: Path,
+    *,
+    force_copy: bool,
+    allow_overwrite: bool,
+) -> str:
+    target_dir.parent.mkdir(parents=True, exist_ok=True)
+    if target_dir.is_symlink() or target_dir.exists():
+        if target_dir.is_symlink():
+            try:
+                if target_dir.resolve() == canonical_dir.resolve() and not force_copy:
+                    return "symlink"
+            except OSError:
+                pass
+            if not allow_overwrite:
+                raise InstallerError(
+                    "TARGET_EXISTS",
+                    f"Existing symlink at {target_dir} points elsewhere; pass --force to replace.",
+                )
+            target_dir.unlink()
+        else:
+            if not allow_overwrite:
+                raise InstallerError(
+                    "TARGET_EXISTS",
+                    f"Existing path at {target_dir} would be overwritten; pass --force to replace.",
+                )
+            _remove_path_safely(target_dir)
+
+    if not force_copy:
+        try:
+            os.symlink(str(canonical_dir), str(target_dir), target_is_directory=True)
+            return "symlink"
+        except (OSError, NotImplementedError):
+            if os.name != "nt":
+                raise InstallerError(
+                    "SYMLINK_FAILED",
+                    f"Failed to create symlink {target_dir} -> {canonical_dir}; retry with --copy.",
+                )
+
+        if os.name == "nt":
+            try:
+                subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(target_dir), str(canonical_dir)],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                return "junction"
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+    shutil.copytree(
+        canonical_dir,
+        target_dir,
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", RECEIPT_FILENAME),
+    )
+    return "copy"
+
+
+def _load_receipt(canonical_dir: Path) -> dict[str, Any] | None:
+    receipt_path = canonical_dir / RECEIPT_FILENAME
+    if not receipt_path.is_file():
+        return None
+    try:
+        data = json.loads(receipt_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _resolve_optional_token(base_url: str) -> str | None:
+    env_tok = os.environ.get("TEAMINFO_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    override = os.environ.get("TEAMINFO_CONFIG", "").strip()
+    if override:
+        cfg_path = Path(override).expanduser()
+    elif os.name == "posix" and os.environ.get("XDG_CONFIG_HOME", "").strip():
+        cfg_path = Path(os.environ["XDG_CONFIG_HOME"].strip()).expanduser() / "teaminfo" / "config.json"
+    else:
+        cfg_path = Path.home() / ".config" / "teaminfo" / "config.json"
+    if not cfg_path.is_file():
+        return None
+    try:
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(cfg, dict):
+        return None
+    profiles = cfg.get("profiles") or {}
+    active = cfg.get("active_profile") or "default"
+    prof = profiles.get(active) if isinstance(profiles, dict) else None
+    if isinstance(prof, dict):
+        prof_url = str(prof.get("url") or "").rstrip("/")
+        if not prof_url or prof_url == base_url.rstrip("/"):
+            tok = str(prof.get("token") or "").strip()
+            if tok:
+                return tok
+    return None
+
+
+def _fetch_server_capabilities(base_url: str, *, timeout: float = 15.0) -> dict[str, Any]:
+    parsed = urllib.parse.urlsplit(base_url.strip())
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise InstallerError("INVALID_URL", f"Invalid server URL: {base_url!r}")
+    cap_url = f"{base_url.rstrip('/')}/api/v1/capabilities/"
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": f"teaminfo-installer/{INSTALLER_VERSION}",
+    }
+    token = _resolve_optional_token(base_url)
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(cap_url, method="GET", headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+            if not isinstance(payload, dict):
+                raise InstallerError("CAPABILITIES_INVALID", "Server /api/v1/capabilities/ returned non-object JSON.")
+            return payload
+    except urllib.error.HTTPError as exc:
+        raise InstallerError(
+            "CAPABILITIES_FAILED",
+            f"Server /api/v1/capabilities/ returned HTTP {exc.code}.",
+        )
+    except (urllib.error.URLError, http.client.HTTPException, OSError, json.JSONDecodeError) as exc:
+        raise InstallerError(
+            "CAPABILITIES_FAILED",
+            f"Failed to query {cap_url}: {exc}",
+        )
+
+
+def _derive_sibling_sha_url(bundle_url: str) -> str:
+    parsed = urllib.parse.urlsplit(bundle_url)
+    path_parts = parsed.path.rsplit("/", 1)
+    prefix = path_parts[0] if len(path_parts) == 2 else ""
+    new_path = f"{prefix}/SHA256SUMS" if prefix else "/SHA256SUMS"
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, new_path, "", ""))
+
+
+def _cmd_install_or_update(args: argparse.Namespace) -> dict[str, Any]:
+    home_dir, home_overridden = _resolve_home_dir(args.home)
+    canonical_dir = _canonical_dir_for(home_dir)
+    canonical_dir.parent.mkdir(parents=True, exist_ok=True)
+    agent_targets = _resolve_agent_targets(args.agents, home_dir, home_overridden=home_overridden)
+
+    existing_receipt = _load_receipt(canonical_dir)
+    if canonical_dir.exists() and existing_receipt is None and not args.force and not args.update:
+        raise InstallerError(
+            "CANONICAL_EXISTS",
+            f"Directory already exists at {canonical_dir} without {RECEIPT_FILENAME}; pass --force or --update.",
+        )
+
+    stage_parent = canonical_dir.parent
+    with tempfile.TemporaryDirectory(prefix=".teaminfo-stage-", dir=str(stage_parent)) as tmp_str:
+        tmp_dir = Path(tmp_str)
+        stage_skill_dir = tmp_dir / SKILL_NAME
+        stage_skill_dir.mkdir(parents=True, exist_ok=True)
+
+        source_desc = ""
+        bundle_sha256 = None
+
+        if args.bundle_url:
+            url_name = PurePosixPath(urllib.parse.urlsplit(args.bundle_url).path).name or "bundle.tar.gz"
+            if not (url_name.endswith(".tar.gz") or url_name.endswith(".tgz") or url_name.endswith(".zip")):
+                url_name = "bundle.tar.gz"
+            bundle_path = tmp_dir / url_name
+            _download_to_path(args.bundle_url, bundle_path)
+            sha_text = None
+            if not args.no_verify_sha256 and not args.expected_sha256:
+                if args.sha256_file:
+                    sha_text = Path(args.sha256_file).expanduser().read_text(encoding="utf-8")
+                else:
+                    sha_url = args.sha256_url or _derive_sibling_sha_url(args.bundle_url)
+                    sha_dl = tmp_dir / "SHA256SUMS"
+                    _download_to_path(sha_url, sha_dl)
+                    sha_text = sha_dl.read_text(encoding="utf-8")
+            bundle_sha256 = _verify_bundle_sha256(
+                bundle_path,
+                expected_sha256=args.expected_sha256,
+                sha256_text=sha_text,
+                no_verify=args.no_verify_sha256,
+            )
+            if url_name.endswith(".zip"):
+                _extract_zip_safely(bundle_path, stage_skill_dir)
+            else:
+                _extract_tar_safely(bundle_path, stage_skill_dir)
+            source_desc = args.bundle_url
+        elif args.bundle:
+            bundle_path = Path(args.bundle).expanduser().resolve()
+            if not bundle_path.is_file():
+                raise InstallerError("BUNDLE_NOT_FOUND", f"Bundle archive not found: {bundle_path}")
+            sha_file = Path(args.sha256_file).expanduser().resolve() if args.sha256_file else None
+            bundle_sha256 = _verify_bundle_sha256(
+                bundle_path,
+                expected_sha256=args.expected_sha256,
+                sha256_file=sha_file,
+                no_verify=args.no_verify_sha256,
+            )
+            lower_name = bundle_path.name.lower()
+            if lower_name.endswith(".zip"):
+                _extract_zip_safely(bundle_path, stage_skill_dir)
+            elif lower_name.endswith(".tar.gz") or lower_name.endswith(".tgz"):
+                _extract_tar_safely(bundle_path, stage_skill_dir)
+            else:
+                raise InstallerError(
+                    "UNSUPPORTED_BUNDLE",
+                    f"Unsupported bundle extension for {bundle_path.name!r}; expected .tar.gz, .tgz, or .zip.",
+                )
+            source_desc = str(bundle_path)
+        else:
+            source_dir = (
+                Path(args.source).expanduser().resolve() if args.source else Path(__file__).resolve().parent.parent
+            )
+            _copy_source_safely(source_dir, stage_skill_dir)
+            source_desc = str(source_dir)
+
+        meta = _validate_skill_tree(stage_skill_dir)
+
+        # Install atomically into canonical_dir (avoid self-destruction when installing from canonical_dir itself)
+        backup_dir = tmp_dir / "previous-canonical"
+        if canonical_dir.exists() or canonical_dir.is_symlink():
+            if canonical_dir.is_symlink():
+                canonical_dir.unlink()
+            else:
+                shutil.move(str(canonical_dir), str(backup_dir))
+        try:
+            shutil.move(str(stage_skill_dir), str(canonical_dir))
+        except Exception:
+            if backup_dir.exists() and not canonical_dir.exists():
+                shutil.move(str(backup_dir), str(canonical_dir))
+            raise
+
+    allow_overwrite = bool(args.force or args.update or existing_receipt is not None)
+    recorded_targets: list[dict[str, str]] = []
+    for agent_name, target_path in agent_targets:
+        mode = _link_or_copy_agent_target(
+            canonical_dir,
+            target_path,
+            force_copy=bool(args.copy),
+            allow_overwrite=allow_overwrite,
+        )
+        recorded_targets.append({"agent": agent_name, "path": str(target_path), "mode": mode})
+
+    receipt = {
+        "installer_version": INSTALLER_VERSION,
+        "skill_name": SKILL_NAME,
+        "skill_version": meta["cli_version"],
+        "skill_md_words": meta["skill_md_words"],
+        "installed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "source": source_desc,
+        "bundle_sha256": bundle_sha256,
+        "canonical_dir": str(canonical_dir),
+        "files_sha256": meta["files_sha256"],
+        "agent_targets": recorded_targets,
+    }
+    (canonical_dir / RECEIPT_FILENAME).write_text(
+        json.dumps(receipt, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+    return {
+        "action": "update" if args.update else "install",
+        "skill_name": SKILL_NAME,
+        "skill_version": meta["cli_version"],
+        "canonical_dir": str(canonical_dir),
+        "file_count": len(meta["files_sha256"]),
+        "bundle_sha256": bundle_sha256,
+        "agent_targets": recorded_targets,
+    }
+
+
+def _cmd_uninstall(args: argparse.Namespace) -> dict[str, Any]:
+    home_dir, home_overridden = _resolve_home_dir(args.home)
+    canonical_dir = _canonical_dir_for(home_dir)
+    receipt = _load_receipt(canonical_dir)
+
+    candidate_targets: list[tuple[str, Path]] = []
+    seen_paths: set[str] = set()
+    if receipt and isinstance(receipt.get("agent_targets"), list):
+        for item in receipt["agent_targets"]:
+            if isinstance(item, dict) and item.get("path"):
+                p = Path(str(item["path"]))
+                seen_paths.add(str(p))
+                candidate_targets.append((str(item.get("agent") or "custom"), p))
+    for agent_name, target_path in _resolve_agent_targets(args.agents, home_dir, home_overridden=home_overridden):
+        if str(target_path) not in seen_paths:
+            seen_paths.add(str(target_path))
+            candidate_targets.append((agent_name, target_path))
+
+    removed_targets: list[dict[str, str]] = []
+    for agent_name, target_path in candidate_targets:
+        if target_path.is_symlink():
+            try:
+                points_here = target_path.resolve() == canonical_dir.resolve()
+            except OSError:
+                points_here = str(os.readlink(target_path)) == str(canonical_dir)
+            if points_here or args.force:
+                target_path.unlink()
+                removed_targets.append({"agent": agent_name, "path": str(target_path), "mode": "symlink"})
+        elif _is_windows_junction(target_path):
+            target_path.rmdir()
+            removed_targets.append({"agent": agent_name, "path": str(target_path), "mode": "junction"})
+        elif target_path.exists():
+            is_managed_copy = False
+            if receipt and isinstance(receipt.get("agent_targets"), list):
+                for item in receipt["agent_targets"]:
+                    if isinstance(item, dict) and item.get("path") == str(target_path) and item.get("mode") == "copy":
+                        is_managed_copy = True
+                        break
+            if is_managed_copy or args.force:
+                _remove_path_safely(target_path)
+                removed_targets.append({"agent": agent_name, "path": str(target_path), "mode": "copy"})
+
+    removed_canonical = False
+    if canonical_dir.exists() or canonical_dir.is_symlink():
+        _remove_path_safely(canonical_dir)
+        removed_canonical = True
+
+    return {
+        "action": "uninstall",
+        "skill_name": SKILL_NAME,
+        "canonical_dir": str(canonical_dir),
+        "removed_canonical": removed_canonical,
+        "removed_targets": removed_targets,
+    }
+
+
+def _cmd_check(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
+    home_dir, home_overridden = _resolve_home_dir(args.home)
+    canonical_dir = _canonical_dir_for(home_dir)
+    if not canonical_dir.is_dir():
+        raise InstallerError("NOT_INSTALLED", f"Skill is not installed at {canonical_dir}.")
+
+    meta = _validate_skill_tree(canonical_dir)
+    receipt = _load_receipt(canonical_dir)
+    integrity_errors: list[str] = []
+
+    if receipt and isinstance(receipt.get("files_sha256"), dict):
+        expected_files: dict[str, str] = receipt["files_sha256"]
+        for rel_posix, expected_hash in expected_files.items():
+            fpath = canonical_dir / rel_posix
+            if not fpath.is_file():
+                integrity_errors.append(f"missing:{rel_posix}")
+                continue
+            actual_hash = _sha256_file(fpath)
+            if actual_hash != expected_hash:
+                integrity_errors.append(f"modified:{rel_posix}")
+
+    local_sha_file = Path(args.sha256_file).expanduser().resolve() if args.sha256_file else None
+    if local_sha_file is not None and args.bundle:
+        _verify_bundle_sha256(Path(args.bundle).expanduser().resolve(), sha256_file=local_sha_file)
+    elif local_sha_file is not None:
+        parsed_sums = _parse_sha256sums(local_sha_file.read_text(encoding="utf-8"))
+        for rel_posix, expected_hash in parsed_sums.items():
+            candidate = canonical_dir / rel_posix
+            if candidate.is_file() and _sha256_file(candidate) != expected_hash:
+                integrity_errors.append(f"sha256sums_mismatch:{rel_posix}")
+
+    if integrity_errors:
+        raise InstallerError(
+            "INTEGRITY_FAILED",
+            f"Installed files failed integrity verification: {', '.join(integrity_errors)}",
+            details={"errors": integrity_errors},
+        )
+
+    target_checks: list[dict[str, Any]] = []
+    targets = _resolve_agent_targets(args.agents, home_dir, home_overridden=home_overridden)
+    for agent_name, target_path in targets:
+        if target_path.is_symlink():
+            try:
+                ok = target_path.resolve() == canonical_dir.resolve()
+            except OSError:
+                ok = False
+            target_checks.append({"agent": agent_name, "path": str(target_path), "mode": "symlink", "ok": ok})
+        elif _is_windows_junction(target_path):
+            target_checks.append({"agent": agent_name, "path": str(target_path), "mode": "junction", "ok": True})
+        elif target_path.is_dir():
+            ok = True
+            for rel_posix, expected_hash in meta["files_sha256"].items():
+                copied = target_path / rel_posix
+                if not copied.is_file() or _sha256_file(copied) != expected_hash:
+                    ok = False
+                    break
+            target_checks.append({"agent": agent_name, "path": str(target_path), "mode": "copy", "ok": ok})
+        else:
+            target_checks.append({"agent": agent_name, "path": str(target_path), "mode": "missing", "ok": False})
+
+    broken_targets = [t for t in target_checks if not t["ok"]]
+    if broken_targets:
+        raise InstallerError(
+            "AGENT_TARGETS_INVALID",
+            "One or more agent skill targets are missing or out of sync: "
+            + ", ".join(f"{t['agent']}({t['mode']})" for t in broken_targets),
+            details={"targets": target_checks},
+        )
+
+    warnings: list[str] = []
+    server_info: dict[str, Any] | None = None
+    version_drift = False
+    target_url = (args.url or os.environ.get("TEAMINFO_URL", "")).strip()
+    if target_url:
+        caps = _fetch_server_capabilities(target_url)
+        server_skill_version = str(caps.get("skill_version") or "0.0.0")
+        min_skill_version = str(caps.get("min_skill_version") or "0.0.0")
+        local_version = meta["cli_version"]
+        if _parse_semver(local_version) < _parse_semver(min_skill_version):
+            raise InstallerError(
+                "SKILL_VERSION_INCOMPATIBLE",
+                f"Installed skill version {local_version} is below server minimum compatible version {min_skill_version}.",
+                details={
+                    "installed_version": local_version,
+                    "skill_version": server_skill_version,
+                    "min_skill_version": min_skill_version,
+                },
+            )
+        if local_version != server_skill_version:
+            version_drift = True
+            warnings.append(
+                f"Installed skill version {local_version} differs from server skill_version {server_skill_version}."
+            )
+        server_info = {
+            "url": target_url.rstrip("/"),
+            "server_version": caps.get("server_version"),
+            "skill_version": server_skill_version,
+            "min_skill_version": min_skill_version,
+            "version_drift": version_drift,
+        }
+
+    exit_code = 2 if (version_drift and args.strict) else 0
+    report = {
+        "action": "check",
+        "ok": exit_code == 0,
+        "skill_name": SKILL_NAME,
+        "skill_version": meta["cli_version"],
+        "skill_md_words": meta["skill_md_words"],
+        "canonical_dir": str(canonical_dir),
+        "file_count": len(meta["files_sha256"]),
+        "agent_targets": target_checks,
+        "server": server_info,
+        "version_drift": version_drift,
+        "warnings": warnings,
+    }
+    return exit_code, report
+
+
+def _build_parser() -> _StrictArgumentParser:
+    parser = _StrictArgumentParser(
+        prog="python3 scripts/install.py",
+        description="Install, verify, update, or uninstall the TeamInfo Agent Skill across AI coding agents.",
+    )
+    parser.add_argument("--home", help="Override user home directory (defaults to Path.home()).")
+    parser.add_argument(
+        "--agents",
+        default="all",
+        help="Comma-separated agents (claude,codex,gemini,cursor,antigravity,opencode,all,none). Default: all.",
+    )
+    parser.add_argument("--source", help="Path to unpacked teaminfo-library/ skill directory.")
+    parser.add_argument("--bundle", help="Path to local bundle.tar.gz / .tgz / bundle.zip archive.")
+    parser.add_argument("--sha256-file", help="Path to SHA256SUMS file for bundle verification.")
+    parser.add_argument("--expected-sha256", help="Expected 64-char hex SHA-256 digest for bundle.")
+    parser.add_argument("--bundle-url", help="HTTP(S) URL of bundle.tar.gz or bundle.zip.")
+    parser.add_argument("--sha256-url", help="HTTP(S) URL of SHA256SUMS file.")
+    parser.add_argument("--no-verify-sha256", action="store_true", help="Skip SHA-256 verification for bundle.")
+    parser.add_argument("--url", help="TeamInfo base URL for /api/v1/capabilities/ drift check with --check.")
+    parser.add_argument("--copy", action="store_true", help="Copy files to agent directories instead of symlinking.")
+    parser.add_argument("--force", action="store_true", help="Overwrite existing unmanaged target directories.")
+    parser.add_argument("--update", action="store_true", help="Update existing installation and refresh agent links.")
+    parser.add_argument("--uninstall", action="store_true", help="Remove TeamInfo skill from canonical and agent dirs.")
+    parser.add_argument("--check", action="store_true", help="Verify installed files, checksums, and agent links.")
+    parser.add_argument("--strict", action="store_true", help="Treat server skill_version drift as failure on --check.")
+    parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON output.")
+    parser.add_argument("--version", action="store_true", help="Print installer version and exit.")
+    return parser
+
+
+def _emit_human(result: dict[str, Any]) -> None:
+    action = result.get("action")
+    if action in ("install", "update"):
+        sys.stdout.write(
+            f"{action.title()}ed {result['skill_name']} v{result['skill_version']} -> {result['canonical_dir']} "
+            f"({result['file_count']} files)\n"
+        )
+        for target in result.get("agent_targets") or []:
+            sys.stdout.write(f"  - {target['agent']}: {target['path']} ({target['mode']})\n")
+    elif action == "uninstall":
+        sys.stdout.write(
+            f"Uninstalled {result['skill_name']} (canonical removed={result['removed_canonical']}, "
+            f"targets removed={len(result.get('removed_targets') or [])})\n"
+        )
+    elif action == "check":
+        sys.stdout.write(
+            f"Check OK={result['ok']}: {result['skill_name']} v{result['skill_version']} "
+            f"({result['file_count']} files, SKILL.md {result['skill_md_words']} words)\n"
+        )
+        for warning in result.get("warnings") or []:
+            sys.stderr.write(f"WARNING: {warning}\n")
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    json_requested = "--json" in raw_argv
+    try:
+        _reject_secret_cli_flags(raw_argv)
+        parser = _build_parser()
+        args = parser.parse_args(raw_argv)
+        if args.version:
+            if args.json:
+                sys.stdout.write(json.dumps({"installer_version": INSTALLER_VERSION, "skill": SKILL_NAME}) + "\n")
+            else:
+                sys.stdout.write(f"teaminfo-installer {INSTALLER_VERSION}\n")
+            return 0
+
+        selected_modes = sum(bool(flag) for flag in (args.uninstall, args.check, args.update))
+        if selected_modes > 1:
+            raise InstallerError("CONFLICTING_MODES", "Specify only one of --update, --uninstall, or --check.")
+
+        if args.uninstall:
+            result = _cmd_uninstall(args)
+            exit_code = 0
+        elif args.check:
+            exit_code, result = _cmd_check(args)
+        else:
+            result = _cmd_install_or_update(args)
+            exit_code = 0
+
+        if args.json:
+            sys.stdout.write(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+        else:
+            _emit_human(result)
+        return exit_code
+    except InstallerError as exc:
+        if json_requested:
+            sys.stderr.write(
+                json.dumps(
+                    {"error": {"code": exc.code, "message": exc.message, "details": exc.details}},
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
+        else:
+            sys.stderr.write(f"ERROR [{exc.code}]: {exc.message}\n")
+        return exc.exit_code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
