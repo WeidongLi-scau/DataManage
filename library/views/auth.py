@@ -10,17 +10,19 @@ from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import PasswordChangeForm
 from django.db import transaction
 from django.db.models import Q
-from django.http import Http404
+from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
 
 import library.views as views_pkg
 
 from ..forms import LoginForm, PersonalAccessTokenCreateForm, PersonalProfileForm
 from ..models import AuditLog, PersonalAccessToken, UserAccountState
+from ..services.skill_bundle import get_skill_bundle_artifacts, skill_bundle_available
 from ..services.validation import MAX_DB_INT32, parse_ascii_int
 from ._helpers import _audit, _call_audit, _call_public_audit, _compat, audit, staff_view
 
@@ -293,6 +295,24 @@ def agent_skill(request):
         if pat_redirect is not None:
             return pat_redirect
     own_tokens = list(PersonalAccessToken.objects.filter(user=request.user).order_by("-created_at", "-pk"))
+    bundle_ctx = {
+        "bundle_available": False,
+        "bundle_tar_url": "",
+        "bundle_zip_url": "",
+        "bundle_sha_url": "",
+        "bundle_tar_sha256": "",
+        "bundle_zip_sha256": "",
+    }
+    if skill_bundle_available():
+        artifacts = get_skill_bundle_artifacts()
+        bundle_ctx = {
+            "bundle_available": True,
+            "bundle_tar_url": reverse("agent_skill_bundle_tar"),
+            "bundle_zip_url": reverse("agent_skill_bundle_zip"),
+            "bundle_sha_url": reverse("agent_skill_sha256sums"),
+            "bundle_tar_sha256": artifacts.tar_sha256,
+            "bundle_zip_sha256": artifacts.zip_sha256,
+        }
     response = render(
         request,
         "library/agent_skill.html",
@@ -304,11 +324,59 @@ def agent_skill(request):
             "server_origin": request.build_absolute_uri("/").rstrip("/"),
             "skill_version": getattr(settings, "TEAMINFO_SKILL_VERSION", "1.0.0"),
             "min_skill_version": getattr(settings, "TEAMINFO_MIN_SKILL_VERSION", "1.0.0"),
-            "bundle_available": False,
+            **bundle_ctx,
         },
     )
     if created_token is not None:
         response["Cache-Control"] = "private, no-store"
+    return response
+
+
+@login_required
+@require_GET
+@never_cache
+def agent_skill_bundle_tar(request):
+    if not skill_bundle_available():
+        raise Http404
+    artifacts = get_skill_bundle_artifacts()
+    response = HttpResponse(artifacts.tar_bytes, content_type="application/gzip")
+    response["Content-Disposition"] = 'attachment; filename="bundle.tar.gz"'
+    response["Content-Length"] = str(len(artifacts.tar_bytes))
+    response["ETag"] = f'"{artifacts.tar_sha256[:24]}"'
+    response["Cache-Control"] = "private, no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@login_required
+@require_GET
+@never_cache
+def agent_skill_bundle_zip(request):
+    if not skill_bundle_available():
+        raise Http404
+    artifacts = get_skill_bundle_artifacts()
+    response = HttpResponse(artifacts.zip_bytes, content_type="application/zip")
+    response["Content-Disposition"] = 'attachment; filename="bundle.zip"'
+    response["Content-Length"] = str(len(artifacts.zip_bytes))
+    response["ETag"] = f'"{artifacts.zip_sha256[:24]}"'
+    response["Cache-Control"] = "private, no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@login_required
+@require_GET
+@never_cache
+def agent_skill_sha256sums(request):
+    if not skill_bundle_available():
+        raise Http404
+    artifacts = get_skill_bundle_artifacts()
+    payload = artifacts.sha256sums_text.encode("utf-8")
+    response = HttpResponse(payload, content_type="text/plain; charset=utf-8")
+    response["Content-Disposition"] = 'inline; filename="SHA256SUMS"'
+    response["Content-Length"] = str(len(payload))
+    response["Cache-Control"] = "private, no-store"
+    response["X-Content-Type-Options"] = "nosniff"
     return response
 
 

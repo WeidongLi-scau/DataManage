@@ -1,0 +1,555 @@
+from __future__ import annotations
+
+import hashlib
+import http.server
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socketserver
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+from unittest.mock import patch
+import zipfile
+
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.test import TestCase, override_settings
+from django.urls import reverse
+
+from library.models import PersonalAccessToken, UserAccountState
+from library.services.skill_bundle import build_skill_bundle_artifacts, get_skill_source_dir
+
+User = get_user_model()
+REPO_ROOT = Path(settings.BASE_DIR)
+SKILL_DIR = REPO_ROOT / "skills" / "teaminfo-library"
+INSTALL_PY = SKILL_DIR / "scripts" / "install.py"
+INSTALL_SH = SKILL_DIR / "scripts" / "install.sh"
+INSTALL_PS1 = SKILL_DIR / "scripts" / "install.ps1"
+MARKETPLACE_JSON = REPO_ROOT / ".claude-plugin" / "marketplace.json"
+
+
+def _import_installer_module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("teaminfo_skill_install", INSTALL_PY)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _parse_sha256sums_text(text: str) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    for line in text.strip().splitlines():
+        digest, name = line.split("  ", 1)
+        parsed[name.strip()] = digest.strip()
+    return parsed
+
+
+class SkillBundleEndpointAuthAndHeadersTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username="bundle_member", password="BundleUserPass123!")
+        UserAccountState.objects.create(user=self.user, must_change_password=False)
+        self.pending_user = User.objects.create_user(username="bundle_pending", password="BundleUserPass123!")
+        UserAccountState.objects.create(user=self.pending_user, must_change_password=True)
+        self.routes = (
+            ("agent_skill_bundle_tar", "application/gzip", 'attachment; filename="bundle.tar.gz"'),
+            ("agent_skill_bundle_zip", "application/zip", 'attachment; filename="bundle.zip"'),
+            ("agent_skill_sha256sums", "text/plain; charset=utf-8", 'inline; filename="SHA256SUMS"'),
+        )
+
+    def test_anonymous_redirects_to_login(self):
+        for name, _, _ in self.routes:
+            resp = self.client.get(reverse(name))
+            self.assertEqual(resp.status_code, 302, name)
+            self.assertIn(reverse("login"), resp["Location"])
+
+    def test_must_change_password_user_redirected_before_bundle_access(self):
+        self.client.force_login(self.pending_user)
+        for name, _, _ in self.routes:
+            resp = self.client.get(reverse(name))
+            self.assertEqual(resp.status_code, 302, name)
+            self.assertIn(reverse("first_password_change"), resp["Location"])
+        skill_resp = self.client.get(reverse("agent_skill"))
+        self.assertEqual(skill_resp.status_code, 302)
+        self.assertIn(reverse("first_password_change"), skill_resp["Location"])
+
+    def test_post_rejected_and_get_returns_security_headers(self):
+        self.client.force_login(self.user)
+        for name, content_type, disposition in self.routes:
+            post_resp = self.client.post(reverse(name))
+            self.assertEqual(post_resp.status_code, 405, name)
+
+            get_resp = self.client.get(reverse(name))
+            self.assertEqual(get_resp.status_code, 200, name)
+            self.assertEqual(get_resp["Content-Type"], content_type)
+            self.assertEqual(get_resp["Content-Disposition"], disposition)
+            self.assertEqual(get_resp["X-Content-Type-Options"], "nosniff")
+            self.assertIn("private", get_resp["Cache-Control"])
+            self.assertIn("no-store", get_resp["Cache-Control"])
+            self.assertEqual(int(get_resp["Content-Length"]), len(get_resp.content))
+
+
+class SkillBundleDeterminismAndZeroSecretsTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username="det_member", password="DetUserPass123!")
+        UserAccountState.objects.create(user=self.user, must_change_password=False)
+        self.pat, self.raw_pat = PersonalAccessToken.create_token(
+            user=self.user,
+            name="Distribution Test Token",
+            scopes=["read", "write"],
+        )
+
+    def test_bundle_determinism_checksums_contents_and_zero_secrets(self):
+        self.client.force_login(self.user)
+
+        tar_1 = self.client.get(reverse("agent_skill_bundle_tar")).content
+        tar_2 = self.client.get(reverse("agent_skill_bundle_tar")).content
+        zip_1 = self.client.get(reverse("agent_skill_bundle_zip")).content
+        zip_2 = self.client.get(reverse("agent_skill_bundle_zip")).content
+        sums_text = self.client.get(reverse("agent_skill_sha256sums")).content.decode("utf-8")
+
+        self.assertEqual(tar_1, tar_2)
+        self.assertEqual(zip_1, zip_2)
+
+        sums = _parse_sha256sums_text(sums_text)
+        self.assertEqual(set(sums.keys()), {"bundle.tar.gz", "bundle.zip"})
+        self.assertEqual(sums["bundle.tar.gz"], hashlib.sha256(tar_1).hexdigest())
+        self.assertEqual(sums["bundle.zip"], hashlib.sha256(zip_1).hexdigest())
+
+        required_members = {
+            "teaminfo-library/SKILL.md",
+            "teaminfo-library/scripts/teaminfo_cli.py",
+            "teaminfo-library/scripts/install.py",
+            "teaminfo-library/scripts/install.sh",
+            "teaminfo-library/scripts/install.ps1",
+            "teaminfo-library/references/cli-reference.md",
+            "teaminfo-library/references/workflows.md",
+            "teaminfo-library/references/safety-and-conflicts.md",
+        }
+        pat_re = re.compile(rb"ti_pat_[0-9a-fA-F]{8}_[A-Za-z0-9_-]{8,}")
+        secret_bytes = settings.SECRET_KEY.encode("utf-8")
+        raw_pat_bytes = self.raw_pat.encode("utf-8")
+
+        self.assertNotIn(raw_pat_bytes, sums_text.encode("utf-8"))
+        self.assertNotIn(secret_bytes, sums_text.encode("utf-8"))
+
+        # Verify tar.gz members
+        tar_files: set[str] = set()
+        with tarfile.open(fileobj=io.BytesIO(tar_1), mode="r:gz") as tf:
+            for member in tf.getmembers():
+                self.assertTrue(member.name == "teaminfo-library" or member.name.startswith("teaminfo-library/"))
+                self.assertFalse(
+                    member.issym() or member.islnk() or member.isfifo() or member.ischr() or member.isblk()
+                )
+                self.assertNotIn("__pycache__", member.name)
+                self.assertFalse(member.name.endswith((".pyc", ".pyo", ".DS_Store", ".env", "config.json")))
+                if member.isfile():
+                    tar_files.add(member.name)
+                    fh = tf.extractfile(member)
+                    self.assertIsNotNone(fh)
+                    data = fh.read()
+                    self.assertIsNone(pat_re.search(data), member.name)
+                    self.assertNotIn(raw_pat_bytes, data, member.name)
+                    self.assertNotIn(secret_bytes, data, member.name)
+                    self.assertNotIn(b"DetUserPass123!", data, member.name)
+        self.assertTrue(required_members.issubset(tar_files))
+
+        # Verify zip members
+        zip_files: set[str] = set()
+        with zipfile.ZipFile(io.BytesIO(zip_1), mode="r") as zf:
+            for info in zf.infolist():
+                clean_name = info.filename.rstrip("/")
+                self.assertTrue(clean_name == "teaminfo-library" or clean_name.startswith("teaminfo-library/"))
+                self.assertNotIn("__pycache__", clean_name)
+                self.assertFalse(clean_name.endswith((".pyc", ".pyo", ".DS_Store", ".env", "config.json")))
+                if not info.is_dir():
+                    zip_files.add(info.filename)
+                    data = zf.read(info)
+                    self.assertIsNone(pat_re.search(data), info.filename)
+                    self.assertNotIn(raw_pat_bytes, data, info.filename)
+                    self.assertNotIn(secret_bytes, data, info.filename)
+                    self.assertNotIn(b"DetUserPass123!", data, info.filename)
+        self.assertEqual(tar_files, zip_files)
+
+    def test_builder_excludes_junk_files_and_blocks_embedded_secret(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copy_dir = Path(tmp) / "teaminfo-library"
+            shutil.copytree(get_skill_source_dir(), copy_dir)
+            (copy_dir / "__pycache__").mkdir(exist_ok=True)
+            (copy_dir / "__pycache__" / "teaminfo_cli.cpython-313.pyc").write_bytes(b"bytecode")
+            (copy_dir / ".DS_Store").write_bytes(b"junk")
+            (copy_dir / ".env.local").write_text("SECRET=1\n", encoding="utf-8")
+            (copy_dir / "config.json").write_text(json.dumps({"token": self.raw_pat}), encoding="utf-8")
+
+            artifacts = build_skill_bundle_artifacts(copy_dir)
+            with tarfile.open(fileobj=io.BytesIO(artifacts.tar_bytes), mode="r:gz") as tf:
+                names = [m.name for m in tf.getmembers()]
+            self.assertFalse(
+                any("__pycache__" in n or n.endswith(("config.json", ".DS_Store", ".env.local")) for n in names)
+            )
+
+            # If a normal file accidentally contains a real PAT token, refuse bundling
+            (copy_dir / "references" / "leaked.md").write_text(f"token={self.raw_pat}\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                build_skill_bundle_artifacts(copy_dir)
+
+
+class AgentSkillPageBundleAndCSPHygieneTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username="ui_member", password="UiUserPass123!")
+        UserAccountState.objects.create(user=self.user, must_change_password=False)
+        self.pat, self.raw_pat = PersonalAccessToken.create_token(user=self.user, name="UI Token", scopes=["read"])
+
+    @override_settings(TEAMINFO_SKILL_VERSION="1.2.3", TEAMINFO_MIN_SKILL_VERSION="1.1.0")
+    def test_agent_skill_page_renders_bundle_links_hashes_versions_and_strict_csp(self):
+        self.client.force_login(self.user)
+        resp = self.client.get(reverse("agent_skill"))
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode("utf-8")
+
+        self.assertIn(reverse("agent_skill_bundle_tar"), html)
+        self.assertIn(reverse("agent_skill_bundle_zip"), html)
+        self.assertIn(reverse("agent_skill_sha256sums"), html)
+        self.assertIn("1.2.3", html)
+        self.assertIn("1.1.0", html)
+        self.assertIn("npx skills add", html)
+        self.assertIn(".claude-plugin/marketplace.json", html)
+        self.assertNotIn(self.raw_pat, html)
+
+        sums = _parse_sha256sums_text(self.client.get(reverse("agent_skill_sha256sums")).content.decode("utf-8"))
+        self.assertIn(sums["bundle.tar.gz"], html)
+        self.assertIn(sums["bundle.zip"], html)
+
+        csp = resp["Content-Security-Policy"]
+        self.assertIn("default-src 'self'", csp)
+        self.assertIn("style-src 'self'", csp)
+        self.assertNotIn("'unsafe-inline'", csp)
+        self.assertIsNone(re.search(r"\son[a-z]+\s*=", html, re.IGNORECASE))
+        self.assertIsNone(re.search(r"\sstyle\s*=", html, re.IGNORECASE))
+        self.assertNotIn("javascript:", html.lower())
+        self.assertNotIn("<style", html.lower())
+
+
+class SkillInstallerBehaviorTests(TestCase):
+    def _run_installer(self, *args: str, env_extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        env = os.environ.copy()
+        if env_extra:
+            env.update(env_extra)
+        return subprocess.run(
+            [sys.executable, str(INSTALL_PY), *args],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+
+    def test_source_install_check_tamper_update_and_uninstall_preserves_siblings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            sibling_canonical = home / ".agents" / "skills" / "other-skill"
+            sibling_claude = home / ".claude" / "skills" / "other-skill"
+            sibling_canonical.mkdir(parents=True)
+            sibling_claude.mkdir(parents=True)
+            (sibling_canonical / "SKILL.md").write_text("sibling", encoding="utf-8")
+            (sibling_claude / "SKILL.md").write_text("sibling", encoding="utf-8")
+
+            res = self._run_installer("--home", str(home), "--source", str(SKILL_DIR), "--json")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            data = json.loads(res.stdout)
+            canonical = home / ".agents" / "skills" / "teaminfo-library"
+            self.assertEqual(Path(data["canonical_dir"]).resolve(), canonical.resolve())
+            self.assertTrue((canonical / "SKILL.md").is_file())
+            self.assertTrue((canonical / ".teaminfo-install.json").is_file())
+
+            for agent_dir in (".claude", ".codex", ".gemini", ".cursor"):
+                link = home / agent_dir / "skills" / "teaminfo-library"
+                self.assertTrue(link.is_symlink(), f"Expected symlink at {link}")
+                self.assertEqual(link.resolve(), canonical.resolve())
+
+            check_ok = self._run_installer("--home", str(home), "--check", "--json")
+            self.assertEqual(check_ok.returncode, 0, check_ok.stderr)
+            self.assertTrue(json.loads(check_ok.stdout)["ok"])
+
+            # Tamper a file -> --check fails
+            (canonical / "references" / "workflows.md").write_text("tampered\n", encoding="utf-8")
+            check_bad = self._run_installer("--home", str(home), "--check", "--json")
+            self.assertEqual(check_bad.returncode, 2)
+            self.assertIn("INTEGRITY_FAILED", check_bad.stderr)
+
+            # --update repairs tampered installation
+            upd = self._run_installer("--home", str(home), "--source", str(SKILL_DIR), "--update", "--json")
+            self.assertEqual(upd.returncode, 0, upd.stderr)
+            check_fixed = self._run_installer("--home", str(home), "--check", "--json")
+            self.assertEqual(check_fixed.returncode, 0, check_fixed.stderr)
+
+            # --uninstall cleans teaminfo-library and preserves sibling skills
+            uninst = self._run_installer("--home", str(home), "--uninstall", "--json")
+            self.assertEqual(uninst.returncode, 0, uninst.stderr)
+            self.assertFalse(canonical.exists())
+            for agent_dir in (".claude", ".codex", ".gemini", ".cursor"):
+                link = home / agent_dir / "skills" / "teaminfo-library"
+                self.assertFalse(link.exists() or link.is_symlink())
+            self.assertTrue((sibling_canonical / "SKILL.md").is_file())
+            self.assertTrue((sibling_claude / "SKILL.md").is_file())
+
+    def test_bundle_tar_zip_checksum_verification_and_copy_mode(self):
+        artifacts = build_skill_bundle_artifacts()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            tar_path = tmp_path / "bundle.tar.gz"
+            zip_path = tmp_path / "bundle.zip"
+            sha_path = tmp_path / "SHA256SUMS"
+            tar_path.write_bytes(artifacts.tar_bytes)
+            zip_path.write_bytes(artifacts.zip_bytes)
+            sha_path.write_text(artifacts.sha256sums_text, encoding="utf-8")
+
+            home_tar = tmp_path / "home_tar"
+            res_tar = self._run_installer(
+                "--home",
+                str(home_tar),
+                "--bundle",
+                str(tar_path),
+                "--sha256-file",
+                str(sha_path),
+                "--agents",
+                "claude,antigravity,opencode",
+                "--json",
+            )
+            self.assertEqual(res_tar.returncode, 0, res_tar.stderr)
+            self.assertTrue((home_tar / ".gemini" / "antigravity" / "skills" / "teaminfo-library").is_symlink())
+            self.assertTrue((home_tar / ".config" / "opencode" / "skills" / "teaminfo-library").is_symlink())
+
+            home_zip = tmp_path / "home_zip"
+            res_zip = self._run_installer(
+                "--home",
+                str(home_zip),
+                "--bundle",
+                str(zip_path),
+                "--sha256-file",
+                str(sha_path),
+                "--copy",
+                "--agents",
+                "claude,cursor",
+                "--json",
+            )
+            self.assertEqual(res_zip.returncode, 0, res_zip.stderr)
+            copied_claude = home_zip / ".claude" / "skills" / "teaminfo-library"
+            self.assertTrue(copied_claude.is_dir() and not copied_claude.is_symlink())
+            self.assertTrue((copied_claude / "SKILL.md").is_file())
+            self.assertEqual(
+                self._run_installer("--home", str(home_zip), "--check", "--agents", "claude,cursor").returncode, 0
+            )
+
+            # Tampered bundle fails SHA-256 check
+            bad_tar = tmp_path / "bundle.tar.gz"
+            bad_tar.write_bytes(artifacts.tar_bytes + b"tamper")
+            res_bad = self._run_installer(
+                "--home",
+                str(tmp_path / "home_bad"),
+                "--bundle",
+                str(bad_tar),
+                "--sha256-file",
+                str(sha_path),
+            )
+            self.assertEqual(res_bad.returncode, 2)
+            self.assertIn("SHA256_MISMATCH", res_bad.stderr)
+
+    def test_bundle_traversal_and_symlink_entries_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bad_tar = tmp_path / "evil.tar.gz"
+            with tarfile.open(bad_tar, "w:gz") as tf:
+                info = tarfile.TarInfo("../escape.txt")
+                data = b"pwn"
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+            res = self._run_installer(
+                "--home",
+                str(tmp_path / "home"),
+                "--bundle",
+                str(bad_tar),
+                "--no-verify-sha256",
+            )
+            self.assertEqual(res.returncode, 2)
+            self.assertIn("UNSAFE_ARCHIVE", res.stderr)
+
+            sym_tar = tmp_path / "sym.tar.gz"
+            with tarfile.open(sym_tar, "w:gz") as tf:
+                sinfo = tarfile.TarInfo("teaminfo-library/link")
+                sinfo.type = tarfile.SYMTYPE
+                sinfo.linkname = "/etc/passwd"
+                tf.addfile(sinfo)
+            res_sym = self._run_installer(
+                "--home",
+                str(tmp_path / "home2"),
+                "--bundle",
+                str(sym_tar),
+                "--no-verify-sha256",
+            )
+            self.assertEqual(res_sym.returncode, 2)
+            self.assertIn("UNSAFE_ARCHIVE", res_sym.stderr)
+
+    def test_bundle_url_and_capabilities_drift_check_against_local_http_server(self):
+        artifacts = build_skill_bundle_artifacts()
+        caps_payload = {
+            "server_version": "1.0.0",
+            "skill_version": "1.2.0",
+            "min_skill_version": "1.0.0",
+        }
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/bundle.tar.gz":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/gzip")
+                    self.end_headers()
+                    self.wfile.write(artifacts.tar_bytes)
+                elif self.path == "/SHA256SUMS":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain")
+                    self.end_headers()
+                    self.wfile.write(artifacts.sha256sums_text.encode("utf-8"))
+                elif self.path == "/api/v1/capabilities/":
+                    body = json.dumps(caps_payload).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def log_message(self, format, *args):
+                return
+
+        class ReusableTCPServer(socketserver.TCPServer):
+            allow_reuse_address = True
+
+        with ReusableTCPServer(("127.0.0.1", 0), Handler) as srv:
+            port = srv.server_address[1]
+            thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base_url = f"http://127.0.0.1:{port}"
+                with tempfile.TemporaryDirectory() as tmp:
+                    home = Path(tmp) / "home"
+                    res = self._run_installer(
+                        "--home",
+                        str(home),
+                        "--bundle-url",
+                        f"{base_url}/bundle.tar.gz",
+                        "--json",
+                    )
+                    self.assertEqual(res.returncode, 0, res.stderr)
+
+                    # Drift detected: exit 0 by default, exit 2 with --strict
+                    drift = self._run_installer("--home", str(home), "--check", "--url", base_url, "--json")
+                    self.assertEqual(drift.returncode, 0, drift.stderr)
+                    self.assertTrue(json.loads(drift.stdout)["version_drift"])
+
+                    strict_drift = self._run_installer(
+                        "--home", str(home), "--check", "--url", base_url, "--strict", "--json"
+                    )
+                    self.assertEqual(strict_drift.returncode, 2)
+
+                    # Incompatible min_skill_version -> always exit 2
+                    caps_payload["min_skill_version"] = "2.0.0"
+                    incompat = self._run_installer("--home", str(home), "--check", "--url", base_url, "--json")
+                    self.assertEqual(incompat.returncode, 2)
+                    self.assertIn("SKILL_VERSION_INCOMPATIBLE", incompat.stderr)
+            finally:
+                srv.shutdown()
+
+    def test_rejects_token_cli_flags_without_echoing_secret(self):
+        secret = "ti_pat_12345678_super_secret_should_not_echo"
+        for args in (["--token", secret], [f"--token={secret}"]):
+            res = self._run_installer(*args)
+            self.assertEqual(res.returncode, 2)
+            self.assertNotIn(secret, res.stdout)
+            self.assertNotIn(secret, res.stderr)
+            self.assertIn("FORBIDDEN_TOKEN_FLAG", res.stderr)
+
+    def test_windows_junction_and_copytree_fallback_logic(self):
+        mod = _import_installer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            canonical = tmp_path / "canonical"
+            canonical.mkdir()
+            (canonical / "SKILL.md").write_text("ok", encoding="utf-8")
+            (canonical / "__pycache__").mkdir()
+            (canonical / "__pycache__" / "x.pyc").write_bytes(b"pyc")
+            (canonical / ".teaminfo-install.json").write_text("{}", encoding="utf-8")
+
+            # Junction fallback when os.symlink raises OSError on Windows
+            junction_target = tmp_path / "win_junc" / "teaminfo-library"
+            with (
+                patch.object(mod.os, "name", "nt"),
+                patch.object(mod.os, "symlink", side_effect=OSError("no symlink priv")),
+                patch.object(mod.subprocess, "run") as mock_run,
+            ):
+                mode = mod._link_or_copy_agent_target(
+                    canonical, junction_target, force_copy=False, allow_overwrite=True
+                )
+            self.assertEqual(mode, "junction")
+            mock_run.assert_called_once()
+            cmd_args = mock_run.call_args[0][0]
+            self.assertEqual(cmd_args[:4], ["cmd", "/c", "mklink", "/J"])
+
+            # Copytree fallback when both os.symlink and mklink /J fail
+            copy_target = tmp_path / "win_copy" / "teaminfo-library"
+            with (
+                patch.object(mod.os, "name", "nt"),
+                patch.object(mod.os, "symlink", side_effect=OSError("no symlink priv")),
+                patch.object(mod.subprocess, "run", side_effect=OSError("mklink failed")),
+            ):
+                mode = mod._link_or_copy_agent_target(canonical, copy_target, force_copy=False, allow_overwrite=True)
+            self.assertEqual(mode, "copy")
+            self.assertTrue((copy_target / "SKILL.md").is_file())
+            self.assertFalse((copy_target / "__pycache__").exists())
+            self.assertFalse((copy_target / ".teaminfo-install.json").exists())
+
+    def test_shell_bootstrapper_syntax_and_ps1_presence(self):
+        self.assertTrue(INSTALL_SH.is_file())
+        self.assertTrue(INSTALL_PS1.is_file())
+        for shell_bin in ("sh", "bash"):
+            res = subprocess.run([shell_bin, "-n", str(INSTALL_SH)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, f"{shell_bin} -n failed: {res.stderr}")
+        ps1_text = INSTALL_PS1.read_text(encoding="utf-8")
+        self.assertIn("install.py", ps1_text)
+        self.assertNotIn("ti_pat_", ps1_text)
+
+
+class SkillSpecAndMarketplaceContractTests(TestCase):
+    def test_skill_md_word_count_and_frontmatter(self):
+        skill_md = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        self.assertLess(len(skill_md.split()), 500)
+        fm = re.match(r"^---\s*\n(.*?)\n---\s*\n", skill_md, re.DOTALL)
+        self.assertIsNotNone(fm)
+        body = fm.group(1)
+        name_m = re.search(r"^name:\s*(.+)$", body, re.MULTILINE)
+        desc_m = re.search(r"^description:\s*(.+)$", body, re.MULTILINE)
+        self.assertIsNotNone(name_m)
+        self.assertEqual(name_m.group(1).strip().strip("\"'"), "teaminfo-library")
+        self.assertIsNotNone(desc_m)
+        desc = desc_m.group(1).strip().strip("\"'")
+        self.assertTrue(desc.startswith("Use when"))
+        self.assertLessEqual(len(desc), 500)
+
+    def test_marketplace_manifest_contract_and_zero_secrets(self):
+        raw = MARKETPLACE_JSON.read_text(encoding="utf-8")
+        self.assertNotIn("ti_pat_", raw)
+        manifest = json.loads(raw)
+        self.assertEqual(manifest["name"], "teaminfo-marketplace")
+        self.assertTrue(manifest["metadata"]["pluginRoot"].startswith("./"))
+        self.assertTrue(manifest["plugins"])
+        for plugin in manifest["plugins"]:
+            self.assertTrue(plugin["source"].startswith("./"))
+            for skill_rel in plugin["skills"]:
+                self.assertTrue(skill_rel.startswith("./"))
+                self.assertTrue((REPO_ROOT / skill_rel / "SKILL.md").is_file())

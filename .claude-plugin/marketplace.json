@@ -1,0 +1,21 @@
+{
+  "name": "teaminfo-marketplace",
+  "owner": {
+    "name": "TeamInfo"
+  },
+  "metadata": {
+    "description": "Official TeamInfo research library agent skill marketplace",
+    "pluginRoot": "./"
+  },
+  "plugins": [
+    {
+      "name": "teaminfo-library",
+      "source": "./",
+      "description": "Operate TeamInfo literature, materials, publications, and BibTeX safely via teaminfo_cli.py and /api/v1/ Bearer PATs.",
+      "version": "1.0.0",
+      "skills": [
+        "./skills/teaminfo-library"
+      ]
+    }
+  ]
+}
