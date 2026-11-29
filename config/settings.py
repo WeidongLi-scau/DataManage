@@ -153,6 +153,17 @@ PREVIEW_CSV_MAX_ROWS = int(os.environ.get("PREVIEW_CSV_MAX_ROWS", 500))
 PREVIEW_CSV_MAX_COLS = int(os.environ.get("PREVIEW_CSV_MAX_COLS", 100))
 PREVIEW_RATE_LIMIT = int(os.environ.get("PREVIEW_RATE_LIMIT", 120))
 PREVIEW_RATE_WINDOW_SECONDS = int(os.environ.get("PREVIEW_RATE_WINDOW_SECONDS", 60))
+AGENT_API_ALLOWED_CIDRS = [
+    cidr.strip() for cidr in os.environ.get("AGENT_API_ALLOWED_CIDRS", "").split(",") if cidr.strip()
+]
+AGENT_API_RATE_LIMIT = int(os.environ.get("AGENT_API_RATE_LIMIT", PREVIEW_RATE_LIMIT))
+AGENT_API_RATE_WINDOW_SECONDS = max(
+    1, int(os.environ.get("AGENT_API_RATE_WINDOW_SECONDS", PREVIEW_RATE_WINDOW_SECONDS))
+)
+AGENT_API_MAX_TEXT_SLICE = max(1, int(os.environ.get("AGENT_API_MAX_TEXT_SLICE", 50000)))
+TEAMINFO_SERVER_VERSION = os.environ.get("TEAMINFO_SERVER_VERSION", "1.0.0").strip() or "1.0.0"
+TEAMINFO_SKILL_VERSION = os.environ.get("TEAMINFO_SKILL_VERSION", "1.0.0").strip() or "1.0.0"
+TEAMINFO_MIN_SKILL_VERSION = os.environ.get("TEAMINFO_MIN_SKILL_VERSION", "1.0.0").strip() or "1.0.0"
 MEILI_ENABLED = os.environ.get("MEILI_ENABLED", "1" if os.environ.get("DB_ENGINE") == "postgres" else "0") == "1"
 MEILI_URL = os.environ.get("MEILI_URL", "http://127.0.0.1:7700")
 MEILI_MASTER_KEY = os.environ.get("MEILI_MASTER_KEY", "")

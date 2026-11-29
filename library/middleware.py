@@ -50,7 +50,7 @@ class PasswordChangeRequiredMiddleware:
             )
         )
         request.must_change_password = must_change
-        if must_change and request.path not in self.allowed_paths:
+        if must_change and request.path not in self.allowed_paths and not request.path.startswith("/api/v1/"):
             from django.shortcuts import redirect
 
             return redirect("first_password_change")
