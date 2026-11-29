@@ -215,6 +215,7 @@ class StrictCSPMiddlewareAndHeadersTests(TestCase):
             reverse("workspace_starred"),
             reverse("workspace_recent"),
             reverse("personal_settings"),
+            reverse("agent_skill"),
             reverse("management_home"),
             reverse("manage_audit"),
             reverse("system_status"),

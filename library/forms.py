@@ -408,3 +408,41 @@ class ArchiveGroupForm(forms.ModelForm):
         if members is not None and managers is not None and managers.exclude(pk__in=members.values("pk")).exists():
             self.add_error("managers", "项目负责人或集合管理员必须是该组成员。")
         return cleaned
+
+
+class PersonalAccessTokenCreateForm(forms.Form):
+    name = forms.CharField(
+        label="令牌名称",
+        max_length=100,
+        widget=forms.TextInput(
+            attrs={
+                "autocomplete": "off",
+                "placeholder": "例如：Claude Code / 实验室 CLI",
+            }
+        ),
+    )
+    scopes = forms.MultipleChoiceField(
+        label="权限范围",
+        choices=[
+            ("read", "只读（read）：检索、浏览、下载与导出引用"),
+            ("write", "写入（write）：上传、替换版本、编辑元数据与整理"),
+            ("delete", "删除（delete）：移入回收站与恢复（不提供永久清理）"),
+        ],
+        initial=["read"],
+        widget=forms.CheckboxSelectMultiple,
+        error_messages={"required": "请至少选择一个权限范围。"},
+    )
+    expires_in_days = forms.IntegerField(
+        label="有效期（天，可选）",
+        required=False,
+        min_value=1,
+        max_value=3650,
+        help_text="留空表示长期有效；建议为 Agent 令牌设置 30–90 天。",
+        widget=forms.NumberInput(attrs={"min": 1, "max": 3650, "placeholder": "例如：90"}),
+    )
+
+    def clean_name(self):
+        name = (self.cleaned_data.get("name") or "").strip()
+        if not name:
+            raise forms.ValidationError("令牌名称不能为空。")
+        return name

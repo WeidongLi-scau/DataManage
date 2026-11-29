@@ -4,13 +4,14 @@ from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Count, Exists, OuterRef, Q
+from django.db.models import Count, Exists, OuterRef, Prefetch, Q
 from django.db.models.functions import Concat
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
-from django.utils.http import urlencode
+from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme, urlencode
 from django.views.decorators.cache import never_cache
-from django.views.decorators.http import require_http_methods
+from django.views.decorators.http import require_http_methods, require_POST
 
 from ..forms import (
     ArchiveGroupForm,
@@ -20,7 +21,15 @@ from ..forms import (
     MaterialCategoryForm,
     MaterialCollectionForm,
 )
-from ..models import ArchiveGroup, AuditLog, Journal, MaterialCategory, MaterialCollection, UserAccountState
+from ..models import (
+    ArchiveGroup,
+    AuditLog,
+    Journal,
+    MaterialCategory,
+    MaterialCollection,
+    PersonalAccessToken,
+    UserAccountState,
+)
 from ..permissions import can_manage_collection, manageable_groups
 from ..services.audit import (
     AUDIT_ACTION_GROUP_LABELS,
@@ -32,6 +41,7 @@ from ..services.audit import (
     filter_audit_logs,
     format_audit_details,
 )
+from ..services.validation import MAX_DB_INT32, parse_ascii_int
 from ._helpers import _audit, _call_audit, collection_manager_view, staff_view
 
 
@@ -98,7 +108,16 @@ def manage_users(request, user_id=None):
             else ManagedUserCreateForm(group_queryset=groups)
         )
     query = _clean_query(request)
-    users_qs = user_model.objects.prefetch_related("archive_groups").order_by("username", "pk")
+    now = timezone.now()
+    active_pat_qs = (
+        PersonalAccessToken.objects.filter(revoked_at__isnull=True)
+        .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now))
+        .order_by("-created_at", "-pk")
+    )
+    users_qs = user_model.objects.prefetch_related(
+        "archive_groups",
+        Prefetch("personal_access_tokens", queryset=active_pat_qs, to_attr="active_pat_list"),
+    ).order_by("username", "pk")
     if not request.user.is_superuser:
         users_qs = users_qs.filter(is_superuser=False)
     if query:
@@ -116,6 +135,7 @@ def manage_users(request, user_id=None):
         )
     page_obj = Paginator(users_qs, 50).get_page(request.GET.get("page"))
     filter_query = urlencode({"q": query}) if query else ""
+    editing_active_pats = list(active_pat_qs.filter(user=user)) if user is not None else []
     return render(
         request,
         "library/manage_users.html",
@@ -126,9 +146,83 @@ def manage_users(request, user_id=None):
             "query": query,
             "filter_query": filter_query,
             "editing": user,
+            "editing_active_pats": editing_active_pats,
             "credentials": credentials,
         },
     )
+
+
+@staff_view
+@never_cache
+@require_POST
+def revoke_member_tokens(request, user_id):
+    member = get_object_or_404(get_user_model(), pk=user_id)
+    if member.is_superuser and not request.user.is_superuser:
+        raise Http404
+    now = timezone.now()
+    raw_token_id = (request.POST.get("token_id") or "").strip()
+    if raw_token_id:
+        token_id = parse_ascii_int(raw_token_id, min_value=1, max_value=MAX_DB_INT32)
+        if token_id is None:
+            raise Http404
+        with transaction.atomic():
+            token = get_object_or_404(PersonalAccessToken.objects.select_for_update(), pk=token_id, user=member)
+            if token.revoke(now=now):
+                AuditLog.objects.create(
+                    actor=request.user,
+                    action="token.force_revoke",
+                    object_type="PersonalAccessToken",
+                    object_id=str(token.pk),
+                    details={
+                        "target_user_id": member.pk,
+                        "target_username": member.username,
+                        "token_prefixes": [token.prefix],
+                        "revoked_count": 1,
+                        "reason": "admin_force_revoke",
+                    },
+                )
+                messages.success(request, f"已强制吊销 {member.username} 的令牌 {token.prefix}。")
+            else:
+                messages.info(request, f"令牌 {token.prefix} 此前已吊销。")
+    else:
+        active_qs = (
+            PersonalAccessToken.objects.filter(user=member, revoked_at__isnull=True)
+            .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now))
+            .order_by("pk")
+        )
+        with transaction.atomic():
+            tokens = list(active_qs.select_for_update())
+            prefixes = [tok.prefix for tok in tokens]
+            revoked_count = (
+                PersonalAccessToken.objects.filter(pk__in=[tok.pk for tok in tokens]).update(revoked_at=now)
+                if tokens
+                else 0
+            )
+            if revoked_count:
+                AuditLog.objects.create(
+                    actor=request.user,
+                    action="token.force_revoke",
+                    object_type="User",
+                    object_id=str(member.pk),
+                    details={
+                        "target_user_id": member.pk,
+                        "target_username": member.username,
+                        "token_prefixes": prefixes,
+                        "revoked_count": revoked_count,
+                        "reason": "admin_force_revoke",
+                    },
+                )
+                messages.success(request, f"已强制吊销 {member.username} 的 {revoked_count} 个有效访问令牌。")
+            else:
+                messages.info(request, f"成员 {member.username} 当前没有有效访问令牌。")
+    next_url = (request.POST.get("next") or "").strip()
+    if (
+        next_url
+        and next_url.startswith("/manage/users/")
+        and url_has_allowed_host_and_scheme(next_url, {request.get_host()}, require_https=request.is_secure())
+    ):
+        return redirect(next_url)
+    return redirect("manage_users")
 
 
 @staff_view
