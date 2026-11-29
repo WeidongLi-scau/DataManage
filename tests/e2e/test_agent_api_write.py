@@ -1047,6 +1047,94 @@ print(json.dumps({"username": u.username, "group_id": g.pk, "token": raw_tok}))
             err_fields = _assert_error(self, r_many_fields, status=413, code="PAYLOAD_TOO_LARGE")
             self.assertEqual(err_fields["error"]["details"].get("reason"), "too_many_fields")
 
+        # 5) Empty multipart on star/ succeeds (200); non-empty multipart/form-data on JSON endpoints returns 400 VALIDATION_ERROR (never 500)
+        r_star_empty_mp = requests.post(
+            f"{base}/api/v1/materials/{self.mat1.pk}/star/",
+            headers={**h_alice, "Content-Type": "multipart/form-data; boundary=emptyboundary123"},
+            data=b"--emptyboundary123--\r\n",
+            timeout=10,
+        )
+        self.assertEqual(r_star_empty_mp.status_code, 200)
+        self.assertTrue(r_star_empty_mp.json()["starred"])
+
+        r_star_mp = requests.post(
+            f"{base}/api/v1/materials/{self.mat1.pk}/star/",
+            headers=h_alice,
+            data={"foo": "bar"},
+            files={"file": ("extra.txt", b"extra", "text/plain")},
+            timeout=10,
+        )
+        err_star_mp = _assert_error(self, r_star_mp, status=400, code="VALIDATION_ERROR")
+        self.assertEqual(err_star_mp["error"]["details"].get("reason"), "invalid_content_type")
+
+        r_delete_mp = requests.delete(
+            f"{base}/api/v1/materials/{self.mat1.pk}/",
+            headers=h_alice,
+            files={"file": ("extra.txt", b"extra", "text/plain")},
+            timeout=10,
+        )
+        err_delete_mp = _assert_error(self, r_delete_mp, status=400, code="VALIDATION_ERROR")
+        self.assertEqual(err_delete_mp["error"]["details"].get("reason"), "invalid_content_type")
+
+        r_check_mp = requests.post(
+            f"{base}/api/v1/materials/check-hash/",
+            headers=h_alice,
+            files={"file": ("extra.txt", b"extra", "text/plain")},
+            timeout=10,
+        )
+        err_check_mp = _assert_error(self, r_check_mp, status=400, code="VALIDATION_ERROR")
+        self.assertEqual(err_check_mp["error"]["details"].get("reason"), "invalid_content_type")
+
+        r_batch_mp = requests.post(
+            f"{base}/api/v1/materials/batch-organize/",
+            headers=h_alice,
+            files={"file": ("extra.txt", b"extra", "text/plain")},
+            timeout=10,
+        )
+        err_batch_mp = _assert_error(self, r_batch_mp, status=400, code="VALIDATION_ERROR")
+        self.assertEqual(err_batch_mp["error"]["details"].get("reason"), "invalid_content_type")
+
+        r_patch_mp = requests.patch(
+            f"{base}/api/v1/materials/{self.mat1.pk}/",
+            headers=h_alice,
+            files={"file": ("extra.txt", b"extra", "text/plain")},
+            timeout=10,
+        )
+        err_patch_mp = _assert_error(self, r_patch_mp, status=400, code="VALIDATION_ERROR")
+        self.assertEqual(err_patch_mp["error"]["details"].get("reason"), "invalid_content_type")
+
+        fld_mp = SeedFactory.create_folder(self.grp, "MP Restore Folder", created_by=self.alice)
+        self.assertEqual(
+            requests.delete(f"{base}/api/v1/folders/{fld_mp.pk}/", headers=h_alice, timeout=10).status_code,
+            200,
+        )
+        r_frestore_mp = requests.post(
+            f"{base}/api/v1/folders/{fld_mp.pk}/restore/",
+            headers=h_alice,
+            files={"file": ("extra.txt", b"extra", "text/plain")},
+            timeout=10,
+        )
+        err_frestore_mp = _assert_error(self, r_frestore_mp, status=400, code="VALIDATION_ERROR")
+        self.assertEqual(err_frestore_mp["error"]["details"].get("reason"), "invalid_content_type")
+
+        mat_mp, _ = SeedFactory.create_material_with_version(
+            title="MP Restore Mat",
+            uploaded_by=self.alice,
+            groups=[self.grp],
+            file_name="mp_restore.txt",
+        )
+        self.assertEqual(
+            requests.delete(f"{base}/api/v1/materials/{mat_mp.pk}/", headers=h_alice, timeout=10).status_code,
+            200,
+        )
+        r_mrestore_mp = requests.post(
+            f"{base}/api/v1/materials/{mat_mp.pk}/restore/",
+            headers=h_alice,
+            files={"file": ("extra.txt", b"extra", "text/plain")},
+            timeout=10,
+        )
+        self.assertEqual(r_mrestore_mp.status_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main()
