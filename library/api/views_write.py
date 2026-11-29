@@ -56,7 +56,7 @@ from ..services.folders import (
 from ..services.uploads import clean_upload_filename, rollback_blob_cleanup
 from ..services.validation import MAX_DB_INT32, parse_ascii_int, parse_safe_date
 from ..templatetags.library_extras import split_tags
-from ..views._helpers import _call_enqueue_index_versions, _call_enqueue_processing, _compat
+from ..views._helpers import _call_enqueue_index_versions, _call_enqueue_processing, _compat, _version_token
 from ..views.uploads import _ORIG_SAVE_PUBLICATION, _save_publication
 from ..views.workspace import sanitize_filter_query
 from .auth import (
@@ -784,15 +784,32 @@ def _materials_upload_view(request):
         if err is not None:
             return err
 
-    base_depth = len(ancestors(selected_folder)) if selected_folder is not None else 1
+    base_ancestors = ancestors(selected_folder) if selected_folder is not None else []
+    base_depth = len(base_ancestors) if selected_folder is not None else 1
+    base_path = "/".join(item.name for item in base_ancestors) if selected_folder is not None else "待整理资料"
     for idx, parts in enumerate(relative_paths):
-        sub_levels = max(0, len(parts) - 1)
+        sub_folders = parts[:-1]
+        sub_levels = len(sub_folders)
         if base_depth + sub_levels > _MAX_FOLDER_DEPTH:
             return api_error(
                 "VALIDATION_ERROR",
                 f"Folder nesting depth exceeds maximum {_MAX_FOLDER_DEPTH} levels.",
                 details={"field": "relative_paths", "index": idx, "max_depth": _MAX_FOLDER_DEPTH},
             )
+        if sub_folders:
+            sub_path = "/".join(sub_folders)
+            combined_path_len = (len(base_path) + 1 + len(sub_path)) if base_path else len(sub_path)
+            if combined_path_len > _MAX_FOLDER_PATH_LEN:
+                return api_error(
+                    "VALIDATION_ERROR",
+                    f"Folder path length exceeds maximum {_MAX_FOLDER_PATH_LEN} characters.",
+                    details={
+                        "field": "relative_paths",
+                        "index": idx,
+                        "max_path_length": _MAX_FOLDER_PATH_LEN,
+                        "path_length": combined_path_len,
+                    },
+                )
 
     file_hashes = [uploads_service.checksum(uploaded) for uploaded in files]
     accessible_qs = accessible_materials(user)
@@ -869,6 +886,13 @@ def _materials_upload_view(request):
             )
             if locked_folder is None:
                 return api_error("NOT_FOUND", "Target folder was deleted or is unavailable.", status=404)
+            if locked_folder.group_id != selected_folder.group_id:
+                return optimistic_lock_error(
+                    None,
+                    locked_folder.updated_at,
+                    latest_snapshot=serialize_folder(locked_folder, display_path=folder_path(locked_folder)),
+                    reason="target_folder_group_changed",
+                )
         else:
             primary = sorted(locked_groups, key=lambda g: (g.is_public, g.pk))[0]
             locked_folder, _ = get_or_create_folder(primary, None, "待整理资料", user)
@@ -1074,6 +1098,16 @@ def _material_update_view(request, material_id: int):
         found_groups = {g.pk: g for g in allowed_groups_qs.filter(pk__in=requested_group_ids)}
         if len(found_groups) != len(requested_group_ids):
             return api_error("NOT_FOUND", "One or more groups not found.", status=404)
+        if not is_admin:
+            preview_group_ids = {g.pk for g in preview.groups.all()}
+            for gid, grp in found_groups.items():
+                if gid not in preview_group_ids and not can_create(user, grp):
+                    return api_error(
+                        "SCOPE_INSUFFICIENT",
+                        f"You do not have permission to publish or add materials to group {grp.pk}.",
+                        status=403,
+                        details={"field": "group_ids", "group_id": grp.pk},
+                    )
 
     requested_collection_ids = None
     if "collection_ids" in payload:
@@ -1182,6 +1216,16 @@ def _material_update_view(request, material_id: int):
             return api_error("NOT_FOUND", "Material not found.", status=404)
         if not can_manage_material(user, locked):
             return api_error("SCOPE_INSUFFICIENT", "You do not have permission to update this material.", status=403)
+        if requested_group_ids is not None and not is_admin:
+            existing_group_ids = set(locked.groups.values_list("pk", flat=True))
+            for grp in allowed_groups_qs.filter(pk__in=requested_group_ids):
+                if grp.pk not in existing_group_ids and not can_create(user, grp):
+                    return api_error(
+                        "SCOPE_INSUFFICIENT",
+                        f"You do not have permission to publish or add materials to group {grp.pk}.",
+                        status=403,
+                        details={"field": "group_ids", "group_id": grp.pk},
+                    )
 
         matched, reason = matches_expected_updated_at(raw_expected, locked.updated_at)
         if not matched:
@@ -1375,6 +1419,7 @@ def _materials_batch_organize_view(request):
             details={"field": "operations", "unknown_keys": unknown_ops},
         )
 
+    is_admin, allowed_group_id_set, allowed_collection_id_set = _user_access_sets(user)
     target_folder = None
     has_folder_id = "folder_id" in operations and operations["folder_id"] is not None
     has_move_folder_id = "move_folder_id" in operations and operations["move_folder_id"] is not None
@@ -1392,6 +1437,13 @@ def _materials_batch_organize_view(request):
         target_folder = visible_folders(user).filter(pk=target_folder_pk).first()
         if target_folder is None:
             return api_error("NOT_FOUND", "Target folder not found.", status=404)
+        if not is_admin and not can_create(user, target_folder.group):
+            return api_error(
+                "SCOPE_INSUFFICIENT",
+                "You do not have permission to move materials into this folder.",
+                status=403,
+                details={"field": "operations.folder_id", "group_id": target_folder.group_id},
+            )
 
     new_category = _UNSET
     if "category_id" in operations:
@@ -1424,7 +1476,6 @@ def _materials_batch_organize_view(request):
             details={"field": "operations"},
         )
 
-    is_admin, allowed_group_id_set, allowed_collection_id_set = _user_access_sets(user)
     allowed_groups_qs = ArchiveGroup.objects.filter(is_active=True) if is_admin else accessible_groups(user)
     allowed_collections_qs = accessible_collections(user).filter(groups__in=allowed_groups_qs).distinct()
 
@@ -1514,6 +1565,20 @@ def _materials_batch_organize_view(request):
                 or not accessible_groups(user).filter(pk=locked_target.group_id).exists()
             ):
                 return api_error("NOT_FOUND", "Target folder not found.", status=404)
+            if locked_target.group_id != target_folder.group_id:
+                return optimistic_lock_error(
+                    None,
+                    locked_target.updated_at,
+                    latest_snapshot=serialize_folder(locked_target, display_path=folder_path(locked_target)),
+                    reason="target_folder_group_changed",
+                )
+            if not is_admin and not can_create(user, locked_target.group):
+                return api_error(
+                    "SCOPE_INSUFFICIENT",
+                    "You do not have permission to move materials into this folder.",
+                    status=403,
+                    details={"field": "operations.folder_id", "group_id": locked_target.group_id},
+                )
             target_folder = locked_target
 
         locked_items = list(
@@ -1551,7 +1616,7 @@ def _materials_batch_organize_view(request):
                         "reason": reason,
                         "expected_updated_at": raw_expected if raw_expected not in (None, "") else None,
                         "current_updated_at": iso_dt(item.updated_at),
-                        "current_version_token": str(int(item.updated_at.timestamp() * 1_000_000)),
+                        "current_version_token": _version_token(item.updated_at),
                         "latest": serialize_material_summary(
                             item,
                             allowed_group_id_set=allowed_group_id_set,
@@ -1571,7 +1636,10 @@ def _materials_batch_organize_view(request):
 
         if target_folder is not None:
             cross_items = [
-                item for item in locked_items if item.folder_id and item.folder.group_id != target_folder.group_id
+                item
+                for item in locked_items
+                if (item.folder_id is not None and item.folder.group_id != target_folder.group_id)
+                or (item.folder_id is None and target_folder.group_id not in {g.pk for g in item.groups.all()})
             ]
             if cross_items:
                 if not is_admin:
@@ -1592,6 +1660,7 @@ def _materials_batch_organize_view(request):
             item = locked_by_pk[mat_id]
             final_folder = target_folder if target_folder is not None else item.folder
 
+            existing_group_ids = {g.pk for g in item.groups.all()}
             current_groups = {g.pk: g for g in item.groups.all()}
             current_cols = {c.pk: c for c in item.collections.all()}
             if target_folder is not None:
@@ -1602,11 +1671,29 @@ def _materials_batch_organize_view(request):
                     current_groups[target_folder.group.pk] = target_folder.group
 
             if set_group_ids is not None:
+                if not is_admin:
+                    for pk in set_group_ids:
+                        if pk not in existing_group_ids and not can_create(user, op_groups_by_id[pk]):
+                            return api_error(
+                                "SCOPE_INSUFFICIENT",
+                                f"You do not have permission to publish or add materials to group {pk}.",
+                                status=403,
+                                details={"material_id": item.pk, "field": "operations.set_group_ids", "group_id": pk},
+                            )
                 preserved = {
                     pk: g for pk, g in current_groups.items() if not is_admin and pk not in allowed_group_id_set
                 }
                 final_groups = {**preserved, **{pk: op_groups_by_id[pk] for pk in set_group_ids}}
             else:
+                if not is_admin:
+                    for pk in add_group_ids:
+                        if pk not in existing_group_ids and not can_create(user, op_groups_by_id[pk]):
+                            return api_error(
+                                "SCOPE_INSUFFICIENT",
+                                f"You do not have permission to publish or add materials to group {pk}.",
+                                status=403,
+                                details={"material_id": item.pk, "field": "operations.add_group_ids", "group_id": pk},
+                            )
                 final_groups = dict(current_groups)
                 for pk in add_group_ids:
                     final_groups[pk] = op_groups_by_id[pk]
@@ -1891,6 +1978,13 @@ def _folder_update_view(request, folder_id: int):
             return api_error("NOT_FOUND", "Folder not found.", status=404)
         if not can_manage_folder(user, folder):
             return api_error("SCOPE_INSUFFICIENT", "You do not have permission to manage this folder.", status=403)
+        if folder.group_id != preview.group_id:
+            return optimistic_lock_error(
+                raw_expected,
+                folder.updated_at,
+                latest_snapshot=serialize_folder(folder, display_path=folder_path(folder)),
+                reason="folder_group_changed",
+            )
 
         locked_records = list(
             Material.objects.select_for_update(of=("self",))
@@ -1914,6 +2008,13 @@ def _folder_update_view(request, folder_id: int):
                     or not accessible_groups(user).filter(pk=new_parent.group_id).exists()
                 ):
                     return api_error("NOT_FOUND", "Target parent folder not found.", status=404)
+                if new_parent.group_id != target_parent_preview.group_id:
+                    return optimistic_lock_error(
+                        raw_expected,
+                        folder.updated_at,
+                        latest_snapshot=serialize_folder(folder, display_path=folder_path(folder)),
+                        reason="target_parent_group_changed",
+                    )
                 if new_parent.pk in affected_ids:
                     return api_error(
                         "VALIDATION_ERROR",
@@ -1980,7 +2081,7 @@ def _folder_update_view(request, folder_id: int):
             )
 
         if cross_group:
-            Folder.objects.filter(pk__in=affected_ids).update(group=target_group)
+            Folder.objects.filter(pk__in=affected_ids).update(group=target_group, updated_at=timezone.now())
             version_ids = []
             for item in locked_records:
                 item.groups.set([target_group])
@@ -2832,6 +2933,12 @@ def _publications_import_bib_view(request):
     raw_bibtex = payload.get("bibtex")
     if not isinstance(raw_bibtex, str) or not raw_bibtex.strip():
         return api_error("VALIDATION_ERROR", "Non-empty 'bibtex' text is required.", details={"field": "bibtex"})
+    if "\x00" in raw_bibtex:
+        return api_error(
+            "VALIDATION_ERROR",
+            "BibTeX input must not contain null bytes.",
+            details={"field": "bibtex", "reason": "null_byte"},
+        )
     bibtex_text = raw_bibtex.strip()
     if len(bibtex_text.encode("utf-8")) > _MAX_BIB_BYTES:
         return api_error(
