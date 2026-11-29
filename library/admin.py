@@ -10,6 +10,7 @@ from .models import (
     MaterialCategory,
     MaterialCollection,
     MaterialRelation,
+    PersonalAccessToken,
     PublicationMetadata,
     RecentMaterialAccess,
     SavedFilter,
@@ -218,3 +219,15 @@ class MaterialRelationAdmin(admin.ModelAdmin):
     search_fields = ("from_material__title", "to_material__title", "created_by__username")
     raw_id_fields = ("from_material", "to_material", "created_by")
     readonly_fields = ("created_at",)
+
+
+@admin.register(PersonalAccessToken)
+class PersonalAccessTokenAdmin(admin.ModelAdmin):
+    list_display = ("name", "prefix", "user", "scopes", "expires_at", "revoked_at", "last_used_at", "created_at")
+    list_filter = ("revoked_at", "created_at")
+    search_fields = ("name", "prefix", "user__username")
+    raw_id_fields = ("user",)
+    readonly_fields = ("prefix", "token_hash", "last_used_at", "last_used_ip", "revoked_at", "created_at")
+
+    def has_add_permission(self, request):
+        return False

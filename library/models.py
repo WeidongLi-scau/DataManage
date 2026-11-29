@@ -1,3 +1,7 @@
+import hashlib
+import hmac
+import re
+import secrets
 import uuid
 
 from django.conf import settings
@@ -568,3 +572,130 @@ class MaterialRelation(models.Model):
             seen_target_ids.add(target.pk)
             pairs.append((rel, target))
         return pairs
+
+
+PAT_TOKEN_PREFIX = "ti_pat_"
+PAT_VALID_SCOPES = ("read", "write", "delete")
+PAT_DEFAULT_SCOPES = ["read"]
+PAT_TOKEN_RE = re.compile(r"^ti_pat_([0-9a-f]{8})_[A-Za-z0-9_-]{32,}$")
+
+
+def hash_pat_token(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def parse_pat_prefix(raw_token: str) -> str | None:
+    if not isinstance(raw_token, str):
+        return None
+    match = PAT_TOKEN_RE.fullmatch(raw_token.strip())
+    if not match:
+        return None
+    return f"{PAT_TOKEN_PREFIX}{match.group(1)}"
+
+
+def generate_pat_secrets() -> tuple[str, str, str]:
+    prefix = f"{PAT_TOKEN_PREFIX}{secrets.token_hex(4)}"
+    raw_token = f"{prefix}_{secrets.token_urlsafe(32)}"
+    return raw_token, prefix, hash_pat_token(raw_token)
+
+
+def normalize_pat_scopes(scopes) -> list[str]:
+    if not isinstance(scopes, (list, tuple)):
+        raise ValidationError({"scopes": "权限范围必须是列表。"})
+    seen = set()
+    normalized = []
+    for scope in scopes:
+        if not isinstance(scope, str) or scope not in PAT_VALID_SCOPES:
+            raise ValidationError({"scopes": f"不支持的权限范围：{scope}"})
+        if scope not in seen:
+            seen.add(scope)
+            normalized.append(scope)
+    if not normalized:
+        raise ValidationError({"scopes": "请至少选择一个权限范围。"})
+    return normalized
+
+
+class PersonalAccessToken(models.Model):
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="personal_access_tokens",
+    )
+    name = models.CharField(max_length=100)
+    prefix = models.CharField(max_length=15, unique=True)
+    token_hash = models.CharField(max_length=64, unique=True)
+    scopes = models.JSONField(default=list)
+    expires_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    last_used_at = models.DateTimeField(null=True, blank=True)
+    last_used_ip = models.GenericIPAddressField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        indexes = [
+            models.Index(fields=["user", "revoked_at", "-created_at"], name="pat_user_revoked_idx"),
+            models.Index(fields=["expires_at"], name="pat_expires_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.name} ({self.prefix})"
+
+    def clean(self):
+        super().clean()
+        self.name = (self.name or "").strip()
+        if not self.name:
+            raise ValidationError({"name": "令牌名称不能为空。"})
+        self.scopes = normalize_pat_scopes(self.scopes)
+
+    @property
+    def is_revoked(self) -> bool:
+        return self.revoked_at is not None
+
+    def is_expired(self, *, now=None) -> bool:
+        if self.expires_at is None:
+            return False
+        current = now or timezone.now()
+        return self.expires_at <= current
+
+    def is_active(self, *, now=None) -> bool:
+        return not self.is_revoked and not self.is_expired(now=now)
+
+    def has_scope(self, scope: str) -> bool:
+        return isinstance(self.scopes, list) and scope in self.scopes
+
+    def verify_token(self, raw_token: str) -> bool:
+        if not isinstance(raw_token, str) or not self.token_hash:
+            return False
+        candidate_hash = hash_pat_token(raw_token.strip())
+        return hmac.compare_digest(self.token_hash, candidate_hash)
+
+    def revoke(self, *, now=None) -> bool:
+        if self.revoked_at is not None:
+            return False
+        self.revoked_at = now or timezone.now()
+        self.save(update_fields=["revoked_at"])
+        return True
+
+    @classmethod
+    def create_token(cls, *, user, name: str, scopes=None, expires_at=None) -> tuple["PersonalAccessToken", str]:
+        cleaned_name = (name or "").strip()
+        if not cleaned_name:
+            raise ValidationError({"name": "令牌名称不能为空。"})
+        normalized_scopes = normalize_pat_scopes(list(PAT_DEFAULT_SCOPES) if scopes is None else list(scopes))
+        for _ in range(5):
+            raw_token, prefix, token_hash = generate_pat_secrets()
+            try:
+                with transaction.atomic():
+                    token = cls.objects.create(
+                        user=user,
+                        name=cleaned_name[:100],
+                        prefix=prefix,
+                        token_hash=token_hash,
+                        scopes=normalized_scopes,
+                        expires_at=expires_at,
+                    )
+                return token, raw_token
+            except IntegrityError:
+                continue
+        raise IntegrityError("Could not generate unique PersonalAccessToken prefix.")

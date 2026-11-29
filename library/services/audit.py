@@ -23,6 +23,7 @@ AUDIT_ACTION_GROUP_LABELS = {
     "purge": "彻底清理",
     "permission": "权限、分组与目录",
     "password": "密码与账户安全",
+    "token": "访问令牌 (PAT)",
     "collab": "星标、批注与关联",
     "system": "系统运维与导出",
 }
@@ -77,6 +78,11 @@ AUDIT_ACTION_GROUPS = {
         "account.password.changed",
         "account.initial_password.changed",
         "account.profile.update",
+    ),
+    "token": (
+        "token.create",
+        "token.revoke",
+        "token.force_revoke",
     ),
     "collab": (
         "material.star",
@@ -144,6 +150,9 @@ AUDIT_ACTION_LABELS = {
     "account.password.changed": "修改登录密码",
     "account.initial_password.changed": "修改初始密码",
     "account.profile.update": "更新个人资料",
+    "token.create": "创建访问令牌",
+    "token.revoke": "吊销访问令牌",
+    "token.force_revoke": "管理员强制吊销令牌",
     "material.star": "收藏资料",
     "material.unstar": "取消收藏资料",
     "material.annotation.create": "发表批注",
@@ -283,3 +292,31 @@ def audit_csv_response(queryset) -> StreamingHttpResponse:
     response["Cache-Control"] = "no-store"
     response["X-Content-Type-Options"] = "nosniff"
     return response
+
+
+_SENSITIVE_AUDIT_KEYS = frozenset({"token", "raw_token", "token_hash", "password", "secret", "authorization", "bearer"})
+
+
+def audit_agent_api(request, action: str, obj=None, *, details=None) -> AuditLog:
+    merged: dict = {}
+    if isinstance(details, dict):
+        for key, value in details.items():
+            if str(key).casefold() in _SENSITIVE_AUDIT_KEYS:
+                continue
+            merged[key] = value
+    token = getattr(request, "agent_token", None)
+    merged["source"] = "agent_api"
+    merged["token_prefix"] = token.prefix if token is not None else ""
+    remote_ip = getattr(request, "agent_client_ip", "")
+    if remote_ip:
+        merged["remote_ip"] = remote_ip
+    actor = getattr(request, "agent_user", None)
+    if actor is None and getattr(request, "user", None) is not None and request.user.is_authenticated:
+        actor = request.user
+    return AuditLog.objects.create(
+        actor=actor,
+        action=action,
+        object_type=obj.__class__.__name__ if obj is not None else "",
+        object_id=str(obj.pk) if obj is not None and obj.pk is not None else "",
+        details=merged,
+    )
