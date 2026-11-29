@@ -13,6 +13,7 @@ DataManage (TeamInfo) 是面向课题组与科研团队的内部文档资料与�
 - **在线预览与中文全文检索**：支持 PDF、PNG 与 LibreOffice Writer 转换后的 DOCX 在线预览（带 `CSP` 与 `nosniff` 响应头）；支持 Meilisearch 中文正文检索与筛选下推，在 Meilisearch 不可用时自动回退至数据库检索。
 - **批量整理与管理中心**：提供 [`/manage/`](docs/architecture.md#权限与管理路由) 自有系统管理中心（成员、项目组、资料集合、分类、期刊目录）、[`/system/`](docs/architecture.md#可观测性与运维端点) 系统状态诊断与 [`/health/`](docs/architecture.md#可观测性与运维端点) 健康检查。
 - **明暗主题与无障碍设计**：原生遵循 `prefers-color-scheme` 浅色/深色主题、WCAG AA 对比度、容器查询响应式管理表格、原生 `<dialog>` 确认框与中文输入法（IME）安全提交。详见 [设计系统与前端规范](docs/design-system.md)。
+- **AI Agent 规范接口与跨平台 Skill**：采用 **L1（`/api/v1/` + 细粒度 PAT）→ L2（零外部依赖 CLI `teaminfo_cli.py`）→ L3（`agentskills.io` 标准 Skill 与三渠道分发）** 三层解耦架构，严禁 Agent 爬取 HTML 或绕过权限/乐观锁/回收站边界。详见 [Agent Skill 使用与部署指南](docs/agent-skill-guide.md)。
 
 ## 项目目录结构
 
@@ -20,20 +21,23 @@ DataManage (TeamInfo) 是面向课题组与科研团队的内部文档资料与�
 .
 ├── config/                  # Django 项目配置、根路由与 WSGI 入口
 ├── library/                 # 核心业务应用
-│   ├── views/               # 按领域拆分的视图包（auth/search/uploads/materials/files/directories/workflows/management/system）
-│   ├── services/            # 领域服务（uploads/folders/exports/bibliography/search/tasks/validation）
+│   ├── api/                 # L1 Agent REST API（/api/v1/、PAT 鉴权、限流、CIDR 与 OpenAPI 3.1）
+│   ├── views/               # 按领域拆分的视图包（auth/search/uploads/materials/files/directories/workspace/workflows/management/system）
+│   ├── services/            # 领域服务（uploads/folders/exports/bibliography/search/tasks/validation/audit/skill_bundle）
 │   ├── templatetags/        # 模板过滤器与标签（display_name、split_tags、can_preview 等）
-│   ├── management/commands/ # bootstrap_admin、configure_search、rebuild_search_index
-│   ├── migrations/          # 数据库迁移（0001..0008）
+│   ├── management/commands/ # bootstrap_admin、configure_search、rebuild_search_index、gc_storage、verify_storage
+│   ├── migrations/          # 数据库迁移（0001..0012）
 │   ├── static/library/      # 原生 CSS（css/*.css）与模块化 JS（js/*.js）
-│   ├── tests/               # 单元与回归测试套件（145 项测试）
+│   ├── tests/               # 单元与回归测试套件（311 项测试）
 │   ├── search.py            # 向后兼容导入垫片（转发至 library.services.search）
 │   └── tasks.py             # 向后兼容 RQ 任务垫片（转发至 library.services.tasks）
+├── skills/teaminfo-library/ # L3 单一事实源 Skill（SKILL.md、references/、L2 teaminfo_cli.py 与跨平台安装器）
+├── .claude-plugin/          # Channel 3 Claude Code 插件市场清单（marketplace.json）
 ├── templates/               # Django HTML 模板及自定义 403/404/500 页面
-├── tests/e2e/               # 独立黑盒 5 层端到端测试套件（107 项测试）
+├── tests/e2e/               # 独立黑盒 5 层端到端测试套件（311 项测试）
 ├── deploy/                  # Nginx 反向代理与限流配置
 ├── scripts/                 # 宿主机 CLI 备份（backup.sh）与恢复（restore.sh）脚本
-├── docs/                    # 架构、部署、设计系统与历史需求规格（docs/specs/）
+├── docs/                    # 架构、部署、Agent Skill 指南、设计系统与历史需求规格（docs/specs/）
 ├── Dockerfile               # 支持 APT_MIRROR / PIP_INDEX_URL 构建参数的生产镜像
 ├── compose.yaml             # PostgreSQL 18 + Redis 7.4 + Meilisearch v1.56.2 + Nginx 1.28 编排
 └── pyproject.toml           # Ruff 代码检查/格式化与 Coverage 配置
@@ -86,6 +90,19 @@ docker compose exec web python manage.py bootstrap_admin
 - 国内网络环境构建镜像可通过构建参数指定镜像源（`APT_MIRROR` 仅传镜像域名，不含 `/debian`）：`docker compose build --build-arg APT_MIRROR=mirrors.aliyun.com --build-arg PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple`。
 - 完整环境变量、TLS 反向代理（`ENABLE_HTTPS=1`）、搜索索引重建与升级说明见 [部署与运维指南](docs/deployment.md)。
 
+## Agent API 与跨平台 Skill 接入
+
+TeamInfo 为内网 AI Coding Agent（Claude Code、Codex、Gemini CLI、Cursor 等）提供规范化的三层集成能力：
+
+- **L1（`/api/v1/` + 细粒度 PAT）**：成员在 `/account/` 或 `/account/agent-skill/` 创建个人访问令牌（`ti_pat_<prefix>_<secret>`，入库仅存 SHA-256 哈希，默认仅勾选 `read`）。API 严格要求 `Authorization: Bearer` 请求头（拒绝 `?token=` 与 Session Cookie 回退），复用 `ArchiveGroup` 404 隐匿边界、内容寻址去重、`_version_token` HTTP 409 乐观锁、`AuditLog` 归因及仅软删除回收站策略。
+- **L2（零外部依赖 CLI）**：[`skills/teaminfo-library/scripts/teaminfo_cli.py`](skills/teaminfo-library/scripts/teaminfo_cli.py) 基于 Python 3.9+ 标准库实现（无需 `pip install` 或 Node.js），支持 `TEAMINFO_URL` / `TEAMINFO_TOKEN` 与 `~/.config/teaminfo/config.json`（`0600`），覆盖检索、切片全文读取、上传查重、批量整理 `--dry-run`、BibTeX 导入与版本漂移检查（`doctor`）。
+- **L3（跨平台分发三渠道）**：
+  1. **Channel 1（`npx skills`）**：`npx skills add <repo-or-path> --skill teaminfo-library --agent claude-code codex gemini-cli cursor`
+  2. **Channel 2（内网零 Git / 零 Node 离线包）**：登录 `/account/agent-skill/` 下载确定性构建的 `bundle.tar.gz` / `bundle.zip` 与 `SHA256SUMS`（零 Token 夹带），运行 `install.sh` / `install.ps1` / `install.py` 安装至 `~/.agents/skills/teaminfo-library/` 并自动链接各 Agent。
+  3. **Channel 3（`.claude-plugin/marketplace.json`）**：仓库根目录清单直接指向 `./skills/teaminfo-library`，无重复副本。
+
+完整安装、配置、排障与管理员清单见 [Agent Skill 使用与部署指南](docs/agent-skill-guide.md)。
+
 ## 测试与质量检查
 
 运行隔离的 Django 单元与回归测试（使用临时目录，不影响 `.local-data/`）：
@@ -112,6 +129,8 @@ SQLITE_PATH="$TMP_TEST/test.sqlite3" DATA_ROOT="$TMP_TEST/data" STATIC_ROOT="$TM
 # 需先安装 requirements-dev.txt
 .venv/bin/ruff check .
 .venv/bin/ruff format --check .
+.venv/bin/python -m compileall -q config library tests skills
+bash -n run-local.sh scripts/backup.sh scripts/restore.sh scripts/restore-check.sh scripts/verify_topology.sh skills/teaminfo-library/scripts/install.sh
 
 TMP_CHECK=$(mktemp -d) && trap 'rm -rf "$TMP_CHECK"' EXIT
 DJANGO_DEBUG=1 SQLITE_PATH="$TMP_CHECK/check.sqlite3" DATA_ROOT="$TMP_CHECK/data" \
@@ -130,6 +149,7 @@ test -f .env && docker compose config -q || (cp .env.example .env && trap 'rm -f
 ## 社区与相关文档
 
 - [架构说明 (`docs/architecture.md`)](docs/architecture.md)
+- [Agent Skill 使用与部署指南 (`docs/agent-skill-guide.md`)](docs/agent-skill-guide.md)
 - [部署与运维指南 (`docs/deployment.md`)](docs/deployment.md)
 - [设计系统与前端规范 (`docs/design-system.md`)](docs/design-system.md)
 - [贡献指南 (`CONTRIBUTING.md`)](CONTRIBUTING.md)

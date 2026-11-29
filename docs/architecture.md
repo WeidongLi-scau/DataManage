@@ -37,15 +37,22 @@ Defined in [`run-local.sh`](../run-local.sh) and [`.env.local.example`](../.env.
 ## 2. Codebase Organization
 
 - `config/`:
-  - `settings.py` — Environment-driven database (`SQLite` / `PostgreSQL`), storage, HTTPS/proxy security, upload/chunk limits, preview caps/rate limits, Meilisearch, RQ, and structured logging configuration.
-  - `urls.py` — Mounts Django Admin at `/admin/` and `library.urls` at `/`.
+  - `settings.py` — Environment-driven database (`SQLite` / `PostgreSQL`), storage, HTTPS/proxy security, upload/chunk limits, preview caps/rate limits, Agent API settings (`AGENT_API_ALLOWED_CIDRS`, `AGENT_API_RATE_LIMIT`, `AGENT_API_RATE_WINDOW_SECONDS`, `AGENT_API_MAX_TEXT_SLICE`, `TEAMINFO_SERVER_VERSION`, `TEAMINFO_SKILL_VERSION`, `TEAMINFO_MIN_SKILL_VERSION`), Meilisearch, RQ, and structured logging configuration.
+  - `urls.py` — Mounts Django Admin at `/admin/`, Agent REST API at `/api/v1/` (`library.api.urls`), and `library.urls` at `/`.
 - `library/`:
-  - `models.py` — 18 domain models (`ArchiveGroup`, `MaterialCategory`, `Journal`, `MaterialCollection`, `UploadBatch`, `StoredFile`, `Folder`, `Material`, `MaterialVersion`, `UploadBatchItem`, `PublicationMetadata`, `UserAccountState`, `AuditLog`, `StarredMaterial`, `RecentMaterialAccess`, `SavedFilter`, `MaterialAnnotation`, `MaterialRelation`) across migrations `0001`–`0011` (including `0009` optimistic concurrency timestamps, `0010` collaboration & composite audit indexes, and `0011` conditional PostgreSQL `pg_trgm` / `SearchVector` GIN indexes).
+  - `models.py` — 19 domain models (`ArchiveGroup`, `MaterialCategory`, `Journal`, `MaterialCollection`, `UploadBatch`, `StoredFile`, `Folder`, `Material`, `MaterialVersion`, `UploadBatchItem`, `PublicationMetadata`, `UserAccountState`, `AuditLog`, `StarredMaterial`, `RecentMaterialAccess`, `SavedFilter`, `MaterialAnnotation`, `MaterialRelation`, `PersonalAccessToken`) across migrations `0001`–`0012` (including `0009` optimistic concurrency timestamps, `0010` collaboration & composite audit indexes, `0011` conditional PostgreSQL `pg_trgm` / `SearchVector` GIN indexes, and `0012` `PersonalAccessToken`).
+  - `api/` — Versioned Agent REST API (`/api/v1/`):
+    - `auth.py` — Bearer PAT parser (`ti_pat_<8>_<secret>`), query-token & session-fallback rejection, `AGENT_API_ALLOWED_CIDRS` check via `_get_client_ip`, per-token sliding/bucket rate limiter (`429 + Retry-After`), `agent_method_dispatch`, unified JSON error envelope.
+    - `serializers.py` — JSON serializers for capabilities, user/token `/me/`, materials, folders, versions, annotations, relations, saved filters, and publications.
+    - `views_discovery.py` — `GET /api/v1/capabilities/`, `GET /api/v1/me/`, `GET /api/v1/openapi.json`.
+    - `views_read.py` — Read/search/slice/download/tree/workspace/saved-filters/publications endpoints.
+    - `views_write.py` — Hash pre-check, upload (`dry_run`), replace/update (optimistic lock `409`), `batch-organize` (`dry_run` + atomic per-item lock), folders write, star/saved-filters/annotations/relations/BibTeX import, and soft-delete + restore (zero hard-purge routes).
+    - `openapi.py` & `urls.py` — Lightweight OpenAPI 3.1 schema builder synchronized with all 26 `/api/v1/` URL patterns (32 HTTP operations).
   - `permissions.py` — `ArchiveGroup` access boundary predicates (`accessible_groups`, `accessible_materials`, `can_manage_material`, `manageable_groups`, `accessible_collections`) using `Exists(...)` subqueries on M2M through tables and deferring `current_version__extracted_text` by default.
-  - `forms.py` — Login, upload, metadata, profile, password, batch BibTeX import, and management forms with `BoundedModelChoiceField` / `BoundedModelMultipleChoiceField` PK validation.
-  - `middleware.py` & `context_processors.py` — `StrictCSPMiddleware` (per-request `request.csp_nonce`, `Content-Security-Policy` with `style-src 'self'` on normal responses and `'nonce-<nonce>'` on `500.html` only, `Referrer-Policy: same-origin`, `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`), `PasswordChangeRequiredMiddleware`, and `account_flags` (`must_change_password`, `undo_deleted_material`).
+  - `forms.py` — Login, upload, metadata, profile, password, `PersonalAccessTokenCreateForm`, batch BibTeX import, and management forms with `BoundedModelChoiceField` / `BoundedModelMultipleChoiceField` PK validation.
+  - `middleware.py` & `context_processors.py` — `StrictCSPMiddleware` (per-request `request.csp_nonce`, `Content-Security-Policy` with `style-src 'self'` on normal responses and `'nonce-<nonce>'` on `500.html` only, `Referrer-Policy: same-origin`, `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`), `AgentAPIMiddleware` (normalizes `/api/v1/` error/404 responses and enforces API security headers), `PasswordChangeRequiredMiddleware` (safely exempts `/api/v1/` so Bearer auth returns `401` JSON rather than HTML redirects), and `account_flags` (`must_change_password`, `undo_deleted_material`).
   - `views/` — Domain-split views:
-    - `auth.py` — Login throttling, trusted proxy IP extraction, forced password change, logout, personal settings, password reset.
+    - `auth.py` — Login throttling, trusted proxy IP extraction, forced password change, logout, personal settings + PAT self-service (`/account/`), Agent Skill onboarding & self-hosted bundle endpoints (`/account/agent-skill/`, `bundle.tar.gz`, `bundle.zip`, `SHA256SUMS`), password reset.
     - `search.py` — Main `/` search/filter/sort page (`home`) with XSS-safe snippet highlighting across Meilisearch & DB fallback, server-synced `SavedFilter` presets, and removable filter chips.
     - `workspace.py` — Personal & team knowledge workspace: star toggle (`POST /materials/<id>/star/`), `/workspace/starred/`, `/workspace/recent/`, and `SavedFilter` CRUD (`/filters/saved/`).
     - `uploads.py` — Unified file/folder batch upload (`upload`, with AJAX JSON queue & chunked submission support), batch detail with status filter & reupload entry, user upload history, and single/batch BibTeX parsing & import (`/publications/import-bib/`).
@@ -60,7 +67,8 @@ Defined in [`run-local.sh`](../run-local.sh) and [`.env.local.example`](../.env.
     - `uploads.py` — Content-addressed SHA-256 `StoredFile` creation and `rollback_blob_cleanup`.
     - `preview.py` — Image magic/Pillow `verify()`, zip-bomb-guarded Office conversion (`.docx`/`.pptx`/`.xlsx`), Markdown `nh3` whitelist HTML sanitization, bounded CSV/code/text rendering, and preview rate limiting.
     - `storage_governance.py` — Offline grace-period orphan `StoredFile` / blob / preview cache GC and SHA-256 disk integrity verification (`gc_storage`, `verify_storage`).
-    - `audit.py` — Structured `AuditLog` querying, filtering, and formula-safe CSV export.
+    - `audit.py` — Structured `AuditLog` querying, filtering, `agent_api` / `token_prefix` attribution, and formula-safe CSV export.
+    - `skill_bundle.py` — Deterministic, secret-free `.tar.gz`, `.zip`, and GNU `SHA256SUMS` packaging of `skills/teaminfo-library/` with mtime-fingerprint caching.
     - `folders.py` — Path normalization (`clean_name`, `upload_parts`, max 2048 chars / 20 levels), `ancestors`, `descendants`, `get_or_create_folder`.
     - `exports.py` — Streaming ZIP assembly, XLSX/CSV/BibTeX export with CSV formula neutralization, and GB/T 7714 & APA citation formatters.
     - `bibliography.py` — Enhanced BibTeX parser (LaTeX brace/escape cleanup, `entry_type`, `citation_key`, multi-entry parsing, DOI/title duplicate warnings), journal catalog matcher, partial date/year validation.
@@ -68,7 +76,9 @@ Defined in [`run-local.sh`](../run-local.sh) and [`.env.local.example`](../.env.
     - `validation.py` — `parse_ascii_int` (64-bit / 32-bit `MAX_DB_INT32` bounds) and `parse_safe_date`.
   - `management/commands/` — `bootstrap_admin`, `configure_search`, `rebuild_search_index`, `gc_storage`, `verify_storage`.
   - `search.py` & `tasks.py` — Thin backward-compatible shims preserving `library.tasks.*` RQ dotted job paths and test patch targets.
-  - `tests/` — Unit & regression suites (`test_core.py`, `test_workflows.py`, `test_directories.py`, `test_m1_regressions.py`, `test_m2_frontend.py`, `test_m3_shims.py`, `test_tier5_adversarial.py`, `test_phase2_upgrades.py`, `test_phase3_models.py`, `test_phase3_workflows.py`, `test_phase3_preview.py`, `test_phase3_governance.py`, `test_phase3_scale.py`, `test_phase3_csp.py`).
+  - `tests/` — Unit & regression suites (`test_core.py`, `test_workflows.py`, `test_directories.py`, `test_m1_regressions.py`, `test_m2_frontend.py`, `test_m3_shims.py`, `test_tier5_adversarial.py`, `test_phase2_upgrades.py`, `test_phase3_models.py`, `test_phase3_workflows.py`, `test_phase3_preview.py`, `test_phase3_governance.py`, `test_phase3_scale.py`, `test_phase3_csp.py`, `test_agent_pat_auth.py`, `test_agent_api_read.py`, `test_agent_api_write.py`, `test_agent_cli_integration.py`, `test_agent_skill_dist.py`).
+- `skills/teaminfo-library/` — `agentskills.io`-compliant Single Source of Truth (`SKILL.md` `< 500` words, `references/*.md`, L2 `scripts/teaminfo_cli.py`, and cross-platform `scripts/install.{py,sh,ps1}`).
+- `.claude-plugin/marketplace.json` — Channel 3 plugin marketplace manifest pointing to `./skills/teaminfo-library`.
 - `templates/` — `templates/403.html`, `404.html`, `500.html` (zero-dependency fallback) and `templates/library/*.html` (zero inline `on*=`/`style=`).
 - `scripts/` — `backup.sh`, `restore.sh`, `restore-check.sh`, `benchmark_scale.py`, `verify_topology.sh`.
 - `tests/e2e/` — Opaque-box 5-tier + Phase 2/Phase 3 Playwright E2E + self-hosted `axe-core` (`vendor/axe.min.js`, `a11y_axe.py`, `test_phase3_a11y_axe.py`) suite (`run_e2e.py`).
@@ -102,9 +112,10 @@ To prevent deadlocks across concurrent requests and workers, database transactio
 
 ### 权限与管理路由
 
-- **日常系统管理中心：** `/manage/`（包含 `/manage/users/`、`/manage/groups/`、`/manage/collections/`、`/manage/categories/`、`/manage/journals/`、`/manage/audit/`）
+- **日常系统管理中心：** `/manage/`（包含 `/manage/users/`、`/manage/users/<id>/revoke-tokens/`、`/manage/groups/`、`/manage/collections/`、`/manage/categories/`、`/manage/journals/`、`/manage/audit/`）
 - **底层 Django Admin：** `/admin/`（供管理员进行底层记录维护）
-- **日常业务路由：** `/`, `/workspace/starred/`, `/workspace/recent/`, `/filters/saved/`, `/login/`, `/logout/`, `/password/change/`, `/account/`, `/upload/`, `/batches/<id>/`, `/my/uploads/`, `/projects/`, `/projects/<id>/`, `/projects/<id>/files/`, `/publications/`, `/publications/import-bib/`, `/recycle-bin/`
+- **日常业务路由：** `/`, `/workspace/starred/`, `/workspace/recent/`, `/filters/saved/`, `/login/`, `/logout/`, `/password/change/`, `/account/`, `/account/agent-skill/`（及 `bundle.tar.gz`, `bundle.zip`, `SHA256SUMS`）, `/upload/`, `/batches/<id>/`, `/my/uploads/`, `/projects/`, `/projects/<id>/`, `/projects/<id>/files/`, `/publications/`, `/publications/import-bib/`, `/recycle-bin/`
+- **Agent REST API：** `/api/v1/*`（无状态 Bearer PAT 鉴权；详见第 6 节）
 
 ### 可观测性与运维端点
 
@@ -117,7 +128,91 @@ To prevent deadlocks across concurrent requests and workers, database transactio
 - **Measured Streaming/Export Capacity (`CAP-01`):** Streaming a 500-file (~500 MiB) folder ZIP completed in `2.47s–3.64s` at `~77–79 MiB` max RSS; exporting 2,000 publication rows completed in `1.62s–2.23s` (XLSX) and `0.57s–0.58s` (CSV).
 - **Upload, Preview & Bulk Limits:** Single file `100 MB` (`MAX_UPLOAD_SIZE`), batch upload `1 GB` (`MAX_BATCH_UPLOAD_SIZE`), max `500` files per batch (`MAX_UPLOAD_FILES`), chunked queue guidance `50` files / `200 MB` per chunk (`UPLOAD_CHUNK_MAX_FILES` / `UPLOAD_CHUNK_MAX_SIZE_MB`), text preview cap `2 MB` (`PREVIEW_TEXT_MAX_BYTES`), CSV cap `500` rows / `100` cols (`PREVIEW_CSV_MAX_ROWS` / `PREVIEW_CSV_MAX_COLS`), preview rate limit `120` requests / `60s` (`PREVIEW_RATE_LIMIT` / `PREVIEW_RATE_WINDOW_SECONDS`), Meilisearch `MEILI_MAX_TOTAL_HITS=50000`, Django request caps `DATA_UPLOAD_MAX_NUMBER_FILES=1000` / `FIELDS=10000`, Nginx `client_max_body_size 1050m`, relative upload path `<= 2048` chars and `<= 20` nested levels, bulk material ZIP `200` materials / `1 GB`, folder download ZIP `2000` materials / `1 GB`, batch folder selection `100` folders.
 
-## 6. Historical Specifications
+## 6. Agent Architecture (L1 / L2 / L3)
+
+TeamInfo isolates AI Agent integrations behind a strict three-layer architecture so agents never scrape HTML UI, touch session cookies, or bypass `ArchiveGroup` boundaries:
+
+```text
+L3: Cross-Platform Agent Skill (skills/teaminfo-library/)
+    ├── Channel 1: npx skills add ... -> ~/.agents/skills/teaminfo-library/
+    ├── Channel 2: /account/agent-skill/bundle.{tar.gz,zip} + SHA256SUMS + install.{py,sh,ps1}
+    └── Channel 3: .claude-plugin/marketplace.json (+ optional Thin MCP Stdio Adapter)
+          │ invokes explicitly via python3
+          ▼
+L2: Zero-Dependency Python 3.9+ CLI (skills/teaminfo-library/scripts/teaminfo_cli.py)
+    ├── Creds: TEAMINFO_URL / TEAMINFO_TOKEN > ~/.config/teaminfo/config.json (0600)
+    ├── Guardrails: no --token flag, SHA-256 precheck, dry-run preview, text slice <= 50k
+    └── Stable exit codes: 0 ok, 2 usage, 3 auth, 4 not_found, 5 conflict, 6 network/429
+          │ HTTPS / Authorization: Bearer ti_pat_<prefix>_<secret>
+          ▼
+L1: Server Agent REST API (/api/v1/* in library/api/)
+    ├── Auth: PersonalAccessToken SHA-256 hash, scopes (read/write/delete), must_change_password=False
+    ├── Security: no ?token= query, no Session fallback, AGENT_API_ALLOWED_CIDRS, per-token 429
+    ├── Domain: ArchiveGroup 404 concealment, _version_token 409 lock, soft-delete only
+    └── Audit: AuditLog (source="agent_api", token_prefix, remote_ip)
+```
+
+### 6.1 PAT Security Model & L1 Invariants
+
+- **Token format & storage (`PersonalAccessToken`)**: Tokens have shape `ti_pat_<8-hex-prefix>_<32+-char-urlsafe-secret>`. Only the short `prefix` (`ti_pat_<8>`) and `hashlib.sha256(raw_token)` digest are stored in the database; the plaintext is displayed once upon creation on `/account/` or `/account/agent-skill/` (`Cache-Control: private, no-store`).
+- **Scope hygiene**: Valid scopes are `read`, `write`, `delete`. Web forms default to `["read"]` only. Missing scopes fail with HTTP `403` (`SCOPE_INSUFFICIENT`).
+- **Strict Bearer boundary**: `library/api/auth.py` accepts **only** `Authorization: Bearer <token>`, explicitly rejects URL query tokens (`?token=`, `?access_token=`, `?api_key=`), never falls back to Django Session cookies, and verifies `user.is_active=True`, `UserAccountState.must_change_password=False`, `revoked_at IS NULL`, and `expires_at` not elapsed.
+- **CIDR & Trusted Proxy Enforcement**: Client IP is resolved through `_get_client_ip(request)` honoring `TRUSTED_PROXY_CIDRS`. When `AGENT_API_ALLOWED_CIDRS` is non-empty, requests outside those CIDRs receive `401 AUTH_INVALID` (`details={"reason": "cidr_not_allowed"}`).
+- **Per-Token Rate Limiting & Multi-Worker Gunicorn Caveat**: `_check_agent_rate_limit` (`library/api/auth.py`) enforces `AGENT_API_RATE_LIMIT` (default `120`) requests per `AGENT_API_RATE_WINDOW_SECONDS` (default `60s`) per token via `django.core.cache.cache` and returns `429 RATE_LIMITED` with `Retry-After`. Note that `config/settings.py` currently leaves `CACHES` unconfigured (defaulting to per-process `LocMemCache`), while `compose.yaml` runs Gunicorn with `--workers 3` alongside `redis:7.4-alpine` (`REDIS_URL`). For strict cross-worker rate limiting in multi-worker production deployments, configure `CACHES["default"]` in `config/settings.py` to use `django.core.cache.backends.redis.RedisCache` backed by `REDIS_URL`.
+- **Unified JSON Error Envelope**: All `/api/v1/` errors return `{"error": {"code": "<CODE>", "message": "...", "details": {...}}}` with `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`:
+  `AUTH_INVALID` (`401`), `SCOPE_INSUFFICIENT` (`403`), `NOT_FOUND` (`404`), `VALIDATION_ERROR` (`400`), `CONFLICT_OPTIMISTIC_LOCK` (`409` with `details.latest`), `HASH_DUPLICATE` (`409`), `PAYLOAD_TOO_LARGE` (`413`), `RATE_LIMITED` (`429`).
+- **Optimistic Concurrency & Soft-Delete Boundary**: `PATCH /api/v1/materials/<id>/`, `POST /api/v1/materials/<id>/replace/`, `PATCH /api/v1/folders/<id>/`, and every item in `POST /api/v1/materials/batch-organize/` require `expected_updated_at` (matching `_version_token(updated_at)` or exact ISO timestamp). Deletion endpoints move records to the recycle bin (`POST .../restore/` reverses them); **hard purge is never exposed** (`hard_purge_exposed: false`).
+
+### 6.2 `/api/v1/` Endpoint Inventory (26 Routes, 32 Operations)
+
+| Category | Route | Methods | Scope | Purpose |
+|---|---|---|---|---|
+| Discovery | `/api/v1/capabilities/` | `GET` | `read` | Server/skill versions, limits, formats, feature flags |
+| Discovery | `/api/v1/me/` | `GET` | `read` | Current user, token metadata, accessible groups/collections/categories/journals |
+| Discovery | `/api/v1/openapi.json` | `GET` | `read` | OpenAPI 3.1 contract synchronized with `library/api/urls.py` |
+| Materials Read | `/api/v1/materials/` | `GET` | `read` | Meilisearch/DB-fallback search, filters, `recursive`, `starred`, `fields` projection |
+| Materials Read | `/api/v1/materials/<id>/` | `GET` | `read` | Metadata, `version_token`, versions, citations, annotations, filtered relations |
+| Materials Read | `/api/v1/materials/<id>/text/` | `GET` | `read` | Extracted text slice (`offset >= 0`, `limit <= AGENT_API_MAX_TEXT_SLICE`) |
+| Materials Read | `/api/v1/materials/<id>/download/` | `GET` | `read` | Current version binary stream (`Range`, `ETag`, `X-Accel-Redirect`, audited) |
+| Materials Read | `/api/v1/materials/<id>/versions/<vid>/download/` | `GET` | `read` | Historical version binary stream (`Range`, `ETag`, `X-Accel-Redirect`, audited) |
+| Materials Write | `/api/v1/materials/check-hash/` | `POST` | `write` | SHA-256 duplicate pre-check across accessible versions |
+| Materials Write | `/api/v1/materials/upload/` | `POST` | `write` | Multipart single/batch upload with `dry_run` & duplicate detection |
+| Materials Write | `/api/v1/materials/<id>/` | `PATCH` | `write` | Metadata partial update with mandatory `expected_updated_at` (`409`) |
+| Materials Write | `/api/v1/materials/<id>/replace/` | `POST` | `write` | New version file upload with mandatory `expected_updated_at` (`409`) |
+| Materials Write | `/api/v1/materials/batch-organize/` | `POST` | `write` | Atomic batch move/tag/category/collection organize (`dry_run` + per-item lock) |
+| Collaboration | `/api/v1/materials/<id>/star/` | `POST`, `DELETE` | `write` | Star / toggle / unstar material |
+| Collaboration | `/api/v1/materials/<id>/annotations/` | `GET`, `POST` | `read` / `write` | List or create version-bound (`vN`) annotations |
+| Collaboration | `/api/v1/annotations/<id>/` | `PATCH`, `DELETE` | `write` | Edit or delete annotation (author or staff) |
+| Collaboration | `/api/v1/materials/<id>/relations/` | `GET`, `POST` | `read` / `write` | List or create bidirectional relations within `accessible_materials` |
+| Collaboration | `/api/v1/materials/<id>/relations/<rid>/` | `DELETE` | `write` | Remove bidirectional relation |
+| Folders | `/api/v1/projects/<group_id>/tree/` | `GET` | `read` | Folder hierarchy tree (optional `folder_id` subtree) |
+| Folders | `/api/v1/projects/<group_id>/folders/` | `POST` | `write` | Create folder inside authorized project group |
+| Folders | `/api/v1/folders/<id>/` | `PATCH` | `write` | Rename or move folder with mandatory `expected_updated_at` (`409`) |
+| Workspace | `/api/v1/workspace/starred/` | `GET` | `read` | Current user's starred materials |
+| Workspace | `/api/v1/workspace/recent/` | `GET` | `read` | Recent personal & team material activity |
+| Workspace | `/api/v1/filters/saved/` | `GET`, `POST` | `read` / `write` | List or create user's saved search filters |
+| Workspace | `/api/v1/filters/saved/<id>/` | `PATCH`, `DELETE` | `write` | Update or delete user's saved search filter |
+| Publications | `/api/v1/publications/` | `GET` | `read` | List publications or export `json` / `bibtex` / `gbt7714` / `apa` |
+| Publications | `/api/v1/publications/import-bib/` | `POST` | `write` | Parse & import BibTeX entries with duplicate warnings & `dry_run` |
+| Soft Delete | `/api/v1/materials/<id>/` | `DELETE` | `delete` | Soft-delete material to recycle bin |
+| Soft Delete | `/api/v1/materials/<id>/restore/` | `POST` | `delete` | Restore soft-deleted material from recycle bin |
+| Soft Delete | `/api/v1/folders/<id>/` | `DELETE` | `delete` | Soft-delete folder subtree & contained materials |
+| Soft Delete | `/api/v1/folders/<id>/restore/` | `POST` | `delete` | Restore soft-deleted folder batch |
+
+### 6.3 L2 CLI, L3 Distribution & Thin MCP Stdio Adapter Specification
+
+- **Deterministic L2 CLI (`skills/teaminfo-library/scripts/teaminfo_cli.py`)**: Pure Python 3.9+ stdlib (`allow_abbrev=False`, never accepts `--token <secret>` on argv). Resolves credentials as `TEAMINFO_URL`/`TEAMINFO_TOKEN` env > `~/.config/teaminfo/config.json` (`0600` POSIX mode). `doctor` verifies connectivity, HTTPS hygiene, `min_skill_version` compatibility, and `skill_version` drift.
+- **L3 Three-Channel Distribution**:
+  1. `npx skills` (`agentskills.io` universal layout `~/.agents/skills/teaminfo-library/`).
+  2. Self-hosted zero-Git / zero-Node bundles at `/account/agent-skill/bundle.tar.gz`, `bundle.zip`, and `SHA256SUMS` built deterministically by `library/services/skill_bundle.py` (sorted paths, `mtime=0`, zero `__pycache__`/`.pyc`/`.env`/`config.json`/symlinks/PATs) paired with `scripts/install.{py,sh,ps1}` (symlinks on POSIX; symlink → NTFS junction `mklink /J` → `copytree` fallback on Windows; `--check`, `--update`, `--uninstall`).
+  3. `.claude-plugin/marketplace.json` referencing `./skills/teaminfo-library` as the Single Source of Truth.
+- **Thin MCP Stdio Adapter Extension Specification** *(design contract; zero MCP runtime packages added to `requirements.txt`)*:
+  - **Transport & Process Boundary**: Future lightweight stdio server (`python3 scripts/teaminfo_mcp.py`) speaks newline-delimited JSON-RPC 2.0 over `stdin`/`stdout` and logs strictly to `stderr`.
+  - **Credential Isolation**: Reads `TEAMINFO_URL` / `TEAMINFO_TOKEN` from environment or `~/.config/teaminfo/config.json` (`0600`); **no MCP tool schema may define a `token` input parameter**.
+  - **L2 Delegation & Invariants**: Wraps `teaminfo_cli.py --json ...` (or shared L1 client) so every guard remains intact: `text` enforces `limit <= 50000`, `upload`/`organize`/`bib-import` expose explicit `dry_run` (defaulting `true` at the MCP layer), `update`/`replace`/`folder_manage` require `expected_updated_at`, `404` concealment is preserved, and **no `purge` tool is exposed**.
+  - **Tool Surface**: Read (`teaminfo_doctor`, `teaminfo_me`, `teaminfo_capabilities`, `teaminfo_search`, `teaminfo_get`, `teaminfo_text`, `teaminfo_tree`, `teaminfo_cite`), Write (`teaminfo_upload`, `teaminfo_update`, `teaminfo_replace`, `teaminfo_organize`, `teaminfo_bib_import`, `teaminfo_folder_manage`, `teaminfo_annotate`, `teaminfo_relate`), Soft-Delete/Restore (`teaminfo_delete`, `teaminfo_restore`, `teaminfo_folder_delete`, `teaminfo_folder_restore`). CLI exit codes `2/3/4/5/6` map to structured MCP tool errors preserving `{code, message, details, exit_code}`.
+
+## 7. Historical Specifications
 
 Original Chinese requirement and design specifications from earlier phases are archived and indexed in [`docs/specs/README.md`](specs/README.md):
 
