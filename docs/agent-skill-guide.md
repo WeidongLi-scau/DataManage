@@ -54,7 +54,8 @@ npx skills add /path/to/TeamInfo --skill teaminfo-library --agent claude-code co
 **macOS / Linux：**
 
 ```bash
-sha256sum -c SHA256SUMS
+# Linux 单包校验（macOS 若无 sha256sum 可改用 grep 'bundle\.tar\.gz' SHA256SUMS | shasum -a 256 -c -，或直接由 install.sh 内置校验）
+sha256sum -c --ignore-missing SHA256SUMS
 tar -xzf bundle.tar.gz
 sh teaminfo-library/scripts/install.sh --bundle bundle.tar.gz --sha256-file SHA256SUMS
 ```

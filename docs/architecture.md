@@ -47,7 +47,7 @@ Defined in [`run-local.sh`](../run-local.sh) and [`.env.local.example`](../.env.
     - `views_discovery.py` — `GET /api/v1/capabilities/`, `GET /api/v1/me/`, `GET /api/v1/openapi.json`.
     - `views_read.py` — Read/search/slice/download/tree/workspace/saved-filters/publications endpoints.
     - `views_write.py` — Hash pre-check, upload (`dry_run`), replace/update (optimistic lock `409`), `batch-organize` (`dry_run` + atomic per-item lock), folders write, star/saved-filters/annotations/relations/BibTeX import, and soft-delete + restore (zero hard-purge routes).
-    - `openapi.py` & `urls.py` — Lightweight OpenAPI 3.1 schema builder synchronized with all 26 `/api/v1/` URL patterns (32 HTTP operations).
+    - `openapi.py` & `urls.py` — Lightweight OpenAPI 3.1 schema builder synchronized with all 28 `/api/v1/` URL patterns (37 HTTP operations).
   - `permissions.py` — `ArchiveGroup` access boundary predicates (`accessible_groups`, `accessible_materials`, `can_manage_material`, `manageable_groups`, `accessible_collections`) using `Exists(...)` subqueries on M2M through tables and deferring `current_version__extracted_text` by default.
   - `forms.py` — Login, upload, metadata, profile, password, `PersonalAccessTokenCreateForm`, batch BibTeX import, and management forms with `BoundedModelChoiceField` / `BoundedModelMultipleChoiceField` PK validation.
   - `middleware.py` & `context_processors.py` — `StrictCSPMiddleware` (per-request `request.csp_nonce`, `Content-Security-Policy` with `style-src 'self'` on normal responses and `'nonce-<nonce>'` on `500.html` only, `Referrer-Policy: same-origin`, `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`), `AgentAPIMiddleware` (normalizes `/api/v1/` error/404 responses and enforces API security headers), `PasswordChangeRequiredMiddleware` (safely exempts `/api/v1/` so Bearer auth returns `401` JSON rather than HTML redirects), and `account_flags` (`must_change_password`, `undo_deleted_material`).
@@ -163,7 +163,7 @@ L1: Server Agent REST API (/api/v1/* in library/api/)
   `AUTH_INVALID` (`401`), `SCOPE_INSUFFICIENT` (`403`), `NOT_FOUND` (`404`), `VALIDATION_ERROR` (`400`), `CONFLICT_OPTIMISTIC_LOCK` (`409` with `details.latest`), `HASH_DUPLICATE` (`409`), `PAYLOAD_TOO_LARGE` (`413`), `RATE_LIMITED` (`429`).
 - **Optimistic Concurrency & Soft-Delete Boundary**: `PATCH /api/v1/materials/<id>/`, `POST /api/v1/materials/<id>/replace/`, `PATCH /api/v1/folders/<id>/`, and every item in `POST /api/v1/materials/batch-organize/` require `expected_updated_at` (matching `_version_token(updated_at)` or exact ISO timestamp). Deletion endpoints move records to the recycle bin (`POST .../restore/` reverses them); **hard purge is never exposed** (`hard_purge_exposed: false`).
 
-### 6.2 `/api/v1/` Endpoint Inventory (26 Routes, 32 Operations)
+### 6.2 `/api/v1/` Endpoint Inventory (28 Routes, 37 Operations)
 
 | Category | Route | Methods | Scope | Purpose |
 |---|---|---|---|---|

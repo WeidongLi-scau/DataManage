@@ -71,23 +71,49 @@ class InstallerError(Exception):
         self.details = details if details is not None else {}
 
 
+def _sanitize_argparse_message(message: str) -> str:
+    sanitized = re.sub(r"ti_pat_[A-Za-z0-9_-]+", "[REDACTED]", message)
+    sanitized = re.sub(r"(-{1,2}[A-Za-z0-9][A-Za-z0-9_-]*)=([^\s]+)", r"\1=[REDACTED]", sanitized)
+    sanitized = re.sub(
+        r"(ignored explicit argument\s+)(['\"]).*?\2",
+        r"\1'[REDACTED]'",
+        sanitized,
+    )
+    prefix = "unrecognized arguments:"
+    if prefix in sanitized:
+        head, tail = sanitized.split(prefix, 1)
+        redacted_tokens: list[str] = []
+        for tok in tail.split():
+            if tok.startswith("-"):
+                if "=" in tok:
+                    flag_part, _ = tok.split("=", 1)
+                    redacted_tokens.append(f"{flag_part}=[REDACTED]")
+                else:
+                    redacted_tokens.append(tok)
+            else:
+                redacted_tokens.append("[REDACTED]")
+        sanitized = f"{head}{prefix} {' '.join(redacted_tokens)}"
+    return sanitized
+
+
 class _StrictArgumentParser(argparse.ArgumentParser):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         kwargs["allow_abbrev"] = False
         super().__init__(*args, **kwargs)
 
     def error(self, message: str) -> None:  # type: ignore[override]
-        raise InstallerError("INVALID_ARGS", message, exit_code=2)
+        raise InstallerError("INVALID_ARGS", _sanitize_argparse_message(message), exit_code=2)
 
 
 def _reject_secret_cli_flags(argv: list[str]) -> None:
     for arg in argv:
         if arg == "--":
             break
-        if arg == "--token" or arg.startswith("--token="):
+        flag = arg.split("=", 1)[0].lower()
+        if flag == "--tok" or flag.startswith("--token"):
             raise InstallerError(
                 "FORBIDDEN_TOKEN_FLAG",
-                "Refusing --token on command line; tokens must never appear in argv/ps history. "
+                "Refusing --token / --tok on command line; tokens must never appear in argv/ps history. "
                 "Use TEAMINFO_TOKEN or ~/.config/teaminfo/config.json instead.",
                 exit_code=2,
             )
@@ -601,10 +627,37 @@ def _derive_sibling_sha_url(bundle_url: str) -> str:
     return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, new_path, "", ""))
 
 
+def _precheck_agent_targets(
+    canonical_dir: Path,
+    agent_targets: list[tuple[str, Path]],
+    *,
+    force_copy: bool,
+    allow_overwrite: bool,
+) -> None:
+    if allow_overwrite:
+        return
+    resolved_canonical = canonical_dir.resolve()
+    for _, target_dir in agent_targets:
+        if target_dir.is_symlink():
+            try:
+                if target_dir.resolve() == resolved_canonical and not force_copy:
+                    continue
+            except OSError:
+                pass
+            raise InstallerError(
+                "TARGET_EXISTS",
+                f"Existing symlink at {target_dir} points elsewhere; pass --force to replace.",
+            )
+        if target_dir.exists():
+            raise InstallerError(
+                "TARGET_EXISTS",
+                f"Existing path at {target_dir} would be overwritten; pass --force to replace.",
+            )
+
+
 def _cmd_install_or_update(args: argparse.Namespace) -> dict[str, Any]:
     home_dir, home_overridden = _resolve_home_dir(args.home)
     canonical_dir = _canonical_dir_for(home_dir)
-    canonical_dir.parent.mkdir(parents=True, exist_ok=True)
     agent_targets = _resolve_agent_targets(args.agents, home_dir, home_overridden=home_overridden)
 
     existing_receipt = _load_receipt(canonical_dir)
@@ -614,6 +667,15 @@ def _cmd_install_or_update(args: argparse.Namespace) -> dict[str, Any]:
             f"Directory already exists at {canonical_dir} without {RECEIPT_FILENAME}; pass --force or --update.",
         )
 
+    allow_overwrite = bool(args.force or args.update or existing_receipt is not None)
+    _precheck_agent_targets(
+        canonical_dir,
+        agent_targets,
+        force_copy=bool(args.copy),
+        allow_overwrite=allow_overwrite,
+    )
+
+    canonical_dir.parent.mkdir(parents=True, exist_ok=True)
     stage_parent = canonical_dir.parent
     with tempfile.TemporaryDirectory(prefix=".teaminfo-stage-", dir=str(stage_parent)) as tmp_str:
         tmp_dir = Path(tmp_str)

@@ -146,9 +146,9 @@ claude plugin install teaminfo-library@teaminfo-marketplace</pre>
         </ul>
         <div class="skill-install-grid">
           <div class="skill-subblock">
-            <p class="muted">macOS / Linux 校验并安装（自动安装至 <code>~/.agents/skills/teaminfo-library/</code> 并软链接）：</p>
+            <p class="muted">macOS / Linux 校验并安装（自动安装至 <code>~/.agents/skills/teaminfo-library/</code> 并软链接；macOS 若无 <code>sha256sum</code> 可改用 <code>shasum -a 256 -c</code> 校验已过滤条目，或直接依赖 <code>install.sh --bundle bundle.tar.gz --sha256-file SHA256SUMS</code> 内置校验）：</p>
             <div class="code-block-wrap">
-              <pre id="cmd-install-unix" class="code-snippet">sha256sum -c SHA256SUMS
+              <pre id="cmd-install-unix" class="code-snippet">sha256sum -c --ignore-missing SHA256SUMS
 tar -xzf bundle.tar.gz
 sh teaminfo-library/scripts/install.sh --bundle bundle.tar.gz --sha256-file SHA256SUMS
 python3 ~/.agents/skills/teaminfo-library/scripts/install.py --check --url {{ server_origin }}</pre>
