@@ -57,7 +57,7 @@ from .materials import (
     retry_processing,
 )
 from .search import home
-from .system import health, recover_stale_tasks, system_reindex_search, system_status
+from .system import csrf_failure, health, recover_stale_tasks, system_reindex_search, system_status
 from .uploads import (
     _save_publication,
     my_upload_batches,
@@ -145,6 +145,7 @@ __all__ = [
     "manage_collections",
     "manage_categories",
     "manage_journals",
+    "csrf_failure",
     "health",
     "system_status",
     "system_reindex_search",

@@ -9,7 +9,7 @@ from django.core.cache import cache
 from django.utils.safestring import mark_safe
 import markdown
 import nh3
-from PIL import Image
+from PIL import Image, ImageFile
 
 IMAGE_PREVIEW_FORMATS = {
     ".png": ("PNG", "image/png"),
@@ -140,6 +140,12 @@ def validate_image_stream(stream, extension: str) -> str:
             if image.format != expected_format:
                 raise ValueError("Image format mismatch")
             image.verify()
+        stream.seek(0)
+        ImageFile.LOAD_TRUNCATED_IMAGES = False
+        with Image.open(stream) as image_decoded:
+            if image_decoded.format != expected_format:
+                raise ValueError("Image format mismatch")
+            image_decoded.load()
     except (
         OSError,
         ValueError,

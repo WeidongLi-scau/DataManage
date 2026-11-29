@@ -192,7 +192,7 @@
               <th scope="row"><a class="table-action" href="{% url 'material_detail' version.material_id %}">{{ version.material.title }}（v{{ version.version_number }}）</a></th>
               <td data-label="原始文件">{{ version.original_name }}</td>
               <td data-label="时间"><time datetime="{{ version.created_at|date:'c' }}">{{ version.created_at|date:'Y-m-d H:i' }}</time></td>
-              <td data-label="错误说明">{{ version.error_message|default:'—' }}</td>
+              <td data-label="错误说明">{{ version.error_message|friendly_error|default:'—' }}</td>
               <td data-label="操作">
                 <div class="table-actions">
                   <form method="post" action="{% url 'retry_processing' version.material_id version.pk %}" class="inline-action-form">

@@ -4,8 +4,9 @@ import shutil
 
 from django.conf import settings
 from django.contrib import messages
-from django.contrib.auth import get_user_model
+from django.contrib.auth import get_user, get_user_model
 from django.contrib.auth.decorators import login_required
+from django.contrib.auth.models import AnonymousUser
 from django.db.models import Count, Q, Sum
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
@@ -40,6 +41,17 @@ def server_error(request):
     template = loader.get_template("500.html")
     body = template.render({"csp_nonce": getattr(request, "csp_nonce", "")})
     return HttpResponse(body, status=500, content_type="text/html; charset=utf-8")
+
+
+@never_cache
+def csrf_failure(request, reason=""):
+    """Render CSP-compliant 403 page without inline styles or internal reason leakage."""
+    if not hasattr(request, "user"):
+        try:
+            request.user = get_user(request)
+        except Exception:
+            request.user = AnonymousUser()
+    return render(request, "403.html", {"is_csrf_failure": True}, status=403)
 
 
 @login_required
