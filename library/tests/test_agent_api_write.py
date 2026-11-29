@@ -4,15 +4,20 @@ import json
 from pathlib import Path
 import tempfile
 from unittest.mock import patch
+import uuid
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import Client, TestCase, override_settings
+from django.http import RawPostDataException
+from django.test import Client, RequestFactory, TestCase, override_settings
+from django.test.client import BOUNDARY, MULTIPART_CONTENT, encode_multipart
 from django.utils import timezone
 
+from library.api.auth import parse_json_body
 from library.api.openapi import OPERATION_SPECS, build_openapi_schema
 from library.api.urls import urlpatterns as api_urlpatterns
+from library.middleware import AgentAPIMiddleware
 from library.models import (
     ArchiveGroup,
     AuditLog,
@@ -1738,3 +1743,113 @@ class RegressionHardeningTests(AgentAPIWriteTestBase):
             err_rep = self._assert_error(resp_replace, 400, "VALIDATION_ERROR")
             self.assertEqual(err_rep["error"]["details"]["reason"], "null_byte")
             self.assertEqual(err_rep["error"]["details"]["field"], "expected_updated_at")
+
+    def test_non_empty_multipart_on_json_endpoints_and_raw_post_data_exception_return_400(self):
+        with tempfile.TemporaryDirectory() as tmpdir, override_settings(MEDIA_ROOT=Path(tmpdir)):
+            mat, _ = _make_material(
+                title="Multipart JSON Target",
+                uploaded_by=self.alice,
+                groups=[self.group_a],
+                folder=self.folder_a,
+            )
+            sub_fld = Folder.objects.create(
+                group=self.group_a,
+                parent=self.folder_a,
+                name="DeletedSub",
+                created_by=self.alice,
+                deleted_at=timezone.now(),
+                deletion_batch=uuid.uuid4(),
+            )
+            deleted_mat, _ = _make_material(
+                title="Deleted Mat Restore Target",
+                uploaded_by=self.alice,
+                groups=[self.group_a],
+                folder=self.folder_a,
+            )
+            deleted_mat.deleted_at = timezone.now()
+            deleted_mat.save(update_fields=["deleted_at"])
+
+            for debug_mode in (False, True):
+                with self.subTest(debug=debug_mode), override_settings(DEBUG=debug_mode):
+                    # 1) required=False endpoints with empty multipart succeed (200), non-empty multipart -> 400 VALIDATION_ERROR (never 500)
+                    resp_star_empty_mp = self.client.post(
+                        f"/api/v1/materials/{mat.pk}/star/",
+                        data={},
+                        **self._auth(self.alice_full),
+                    )
+                    self.assertEqual(resp_star_empty_mp.status_code, 200)
+                    self.assertTrue(resp_star_empty_mp.json()["starred"])
+
+                    for label, endpoint, payload in (
+                        ("star_field", f"/api/v1/materials/{mat.pk}/star/", {"foo": "bar"}),
+                        (
+                            "star_file",
+                            f"/api/v1/materials/{mat.pk}/star/",
+                            {"file": SimpleUploadedFile("note.txt", b"hello")},
+                        ),
+                        ("folder_restore_field", f"/api/v1/folders/{sub_fld.pk}/restore/", {"foo": "bar"}),
+                    ):
+                        with self.subTest(endpoint=label):
+                            resp = self.client.post(endpoint, payload, **self._auth(self.alice_full))
+                            err = self._assert_error(resp, 400, "VALIDATION_ERROR")
+                            self.assertEqual(err["error"]["details"]["reason"], "invalid_content_type")
+
+                    resp_delete_mp = self.client.generic(
+                        "DELETE",
+                        f"/api/v1/materials/{mat.pk}/",
+                        encode_multipart(BOUNDARY, {"foo": "bar"}),
+                        content_type=MULTIPART_CONTENT,
+                        **self._auth(self.alice_full),
+                    )
+                    err_delete_mp = self._assert_error(resp_delete_mp, 400, "VALIDATION_ERROR")
+                    self.assertEqual(err_delete_mp["error"]["details"]["reason"], "invalid_content_type")
+
+                    # Material restore ignores body and succeeds cleanly without RawPostDataException
+                    resp_mat_restore = self.client.post(
+                        f"/api/v1/materials/{deleted_mat.pk}/restore/",
+                        {"foo": "bar"},
+                        **self._auth(self.alice_full),
+                    )
+                    self.assertEqual(resp_mat_restore.status_code, 200)
+                    deleted_mat.deleted_at = timezone.now()
+                    deleted_mat.save(update_fields=["deleted_at"])
+
+                    # 2) required=True endpoints with non-empty multipart -> 400 VALIDATION_ERROR (never 500)
+                    for method, endpoint, payload in (
+                        ("post", "/api/v1/materials/check-hash/", {"hashes": "abc"}),
+                        ("post", "/api/v1/materials/batch-organize/", {"items": "[]"}),
+                    ):
+                        with self.subTest(method=method, endpoint=endpoint):
+                            resp = getattr(self.client, method)(endpoint, payload, **self._auth(self.alice_write))
+                            err = self._assert_error(resp, 400, "VALIDATION_ERROR")
+                            self.assertEqual(err["error"]["details"]["reason"], "invalid_content_type")
+
+                    resp_patch_mp = self.client.patch(
+                        f"/api/v1/materials/{mat.pk}/",
+                        data=encode_multipart(BOUNDARY, {"title": "New"}),
+                        content_type=MULTIPART_CONTENT,
+                        **self._auth(self.alice_write),
+                    )
+                    err_patch_mp = self._assert_error(resp_patch_mp, 400, "VALIDATION_ERROR")
+                    self.assertEqual(err_patch_mp["error"]["details"]["reason"], "invalid_content_type")
+
+                    # 3) Direct RawPostDataException handling in parse_json_body and AgentAPIMiddleware
+                    rf = RequestFactory()
+                    consumed_req = rf.post(f"/api/v1/materials/{mat.pk}/star/", data={"foo": "bar"})
+                    _ = consumed_req.POST
+                    consumed_req.content_type = "application/json"
+                    parsed, parse_err = parse_json_body(consumed_req, required=True)
+                    self.assertIsNone(parsed)
+                    self.assertEqual(parse_err.status_code, 400)
+                    self.assertEqual(json.loads(parse_err.content)["error"]["code"], "VALIDATION_ERROR")
+                    self.assertEqual(json.loads(parse_err.content)["error"]["details"]["reason"], "invalid_body")
+
+                    def _raise_raw_post(_req):
+                        raise RawPostDataException("You cannot access body after reading from request's data stream")
+
+                    mw = AgentAPIMiddleware(_raise_raw_post)
+                    mw_resp = mw(rf.post(f"/api/v1/materials/{mat.pk}/star/", data={"foo": "bar"}))
+                    self.assertEqual(mw_resp.status_code, 400)
+                    mw_body = json.loads(mw_resp.content)
+                    self.assertEqual(mw_body["error"]["code"], "VALIDATION_ERROR")
+                    self.assertEqual(mw_body["error"]["details"]["reason"], "invalid_body")
