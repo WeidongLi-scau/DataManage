@@ -1,0 +1,744 @@
+import hashlib
+import json
+import os
+from pathlib import Path
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.core.cache import cache
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import LiveServerTestCase, override_settings
+
+from library.models import (
+    ArchiveGroup,
+    Folder,
+    Material,
+    MaterialCategory,
+    MaterialCollection,
+    MaterialVersion,
+    PersonalAccessToken,
+    PublicationMetadata,
+    UserAccountState,
+)
+
+User = get_user_model()
+CLI_PATH = Path(settings.BASE_DIR) / "skills" / "teaminfo-library" / "scripts" / "teaminfo_cli.py"
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _create_verified_user(username: str, *, is_staff: bool = False, is_superuser: bool = False):
+    user = User.objects.create_user(
+        username=username,
+        password="Password123!",
+        is_staff=is_staff,
+        is_superuser=is_superuser,
+    )
+    UserAccountState.objects.create(user=user, must_change_password=False)
+    return user
+
+
+def _make_material(
+    *,
+    title: str,
+    uploaded_by,
+    groups: list[ArchiveGroup],
+    folder: Folder | None = None,
+    category: MaterialCategory | None = None,
+    collections: list[MaterialCollection] | None = None,
+    tags: str = "",
+    record_type: str = Material.RecordType.MATERIAL,
+    filename: str = "sample.txt",
+    content: bytes = b"alpha beta gamma delta",
+    extension: str = ".txt",
+):
+    material = Material.objects.create(
+        title=title,
+        folder=folder,
+        category=category,
+        tags=tags,
+        record_type=record_type,
+        uploaded_by=uploaded_by,
+    )
+    material.groups.set(groups)
+    if collections:
+        material.collections.set(collections)
+    version = MaterialVersion.objects.create(
+        material=material,
+        version_number=1,
+        original_file=SimpleUploadedFile(filename, content),
+        original_name=filename,
+        extension=extension,
+        content_type="text/plain",
+        file_size=len(content),
+        sha256=_sha256(content),
+        extracted_text=content.decode("utf-8", errors="replace"),
+        status=MaterialVersion.Status.READY,
+        created_by=uploaded_by,
+    )
+    material.current_version = version
+    material.save(update_fields=["current_version"])
+    return material, version
+
+
+def _unused_local_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+@override_settings(MEILI_ENABLED=False, DEV_SYNC_FILE_PROCESSING=True, AGENT_API_RATE_LIMIT=1000)
+class AgentCLIIntegrationTests(LiveServerTestCase):
+    def setUp(self):
+        super().setUp()
+        cache.clear()
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp_dir.cleanup)
+        self.tmp_root = Path(self.tmp_dir.name)
+        self.media_root = self.tmp_root / "media"
+        self.media_root.mkdir(parents=True, exist_ok=True)
+        self.home_dir = self.tmp_root / "home"
+        self.home_dir.mkdir(parents=True, exist_ok=True)
+        self.xdg_dir = self.tmp_root / "xdg"
+        self.xdg_dir.mkdir(parents=True, exist_ok=True)
+        self.work_dir = self.tmp_root / "work"
+        self.work_dir.mkdir(parents=True, exist_ok=True)
+
+        media_override = override_settings(MEDIA_ROOT=self.media_root)
+        media_override.enable()
+        self.addCleanup(media_override.disable)
+
+        self.staff = _create_verified_user("cli_staff", is_staff=True)
+        self.alice = _create_verified_user("cli_alice")
+        self.outsider = _create_verified_user("cli_outsider")
+
+        self.group_a = ArchiveGroup.objects.create(name="Group Alpha", is_public=False)
+        self.group_a.managers.add(self.alice)
+        self.group_a.members.add(self.alice)
+
+        self.group_b = ArchiveGroup.objects.create(name="Group Beta", is_public=False)
+        self.group_b.managers.add(self.outsider)
+        self.group_b.members.add(self.outsider)
+
+        self.category = MaterialCategory.objects.create(name="Papers")
+        self.collection_a = MaterialCollection.objects.create(name="Core Reading", created_by=self.alice)
+        self.collection_a.groups.add(self.group_a)
+
+        self.folder_a = Folder.objects.create(
+            group=self.group_a,
+            name="Week1",
+            normalized_name="week1",
+            created_by=self.alice,
+        )
+        self.folder_b = Folder.objects.create(
+            group=self.group_b,
+            name="BetaInbox",
+            normalized_name="betainbox",
+            created_by=self.outsider,
+        )
+
+        self.mat1, self.ver1 = _make_material(
+            title="Alpha Transformer Study",
+            uploaded_by=self.alice,
+            groups=[self.group_a],
+            folder=self.folder_a,
+            category=self.category,
+            collections=[self.collection_a],
+            tags="transformer,ml",
+            filename="alpha.txt",
+            content=b"Transformer attention mechanism full text payload.",
+        )
+        self.mat2, _ = _make_material(
+            title="Alpha Dataset Notes",
+            uploaded_by=self.alice,
+            groups=[self.group_a],
+            folder=self.folder_a,
+            tags="dataset",
+            filename="notes.txt",
+            content=b"Dataset notes for experiment tracking.",
+        )
+        self.pub1, _ = _make_material(
+            title="Attention Is All You Need",
+            uploaded_by=self.alice,
+            groups=[self.group_a],
+            record_type=Material.RecordType.PUBLICATION,
+            filename="vaswani2017.txt",
+            content=b"Vaswani et al. 2017 paper text.",
+        )
+        PublicationMetadata.objects.create(
+            material=self.pub1,
+            authors="Ashish Vaswani, Noam Shazeer",
+            journal_name="NeurIPS",
+            publication_year=2017,
+            doi="10.5555/3295222.3295349",
+        )
+        self.secret_mat, _ = _make_material(
+            title="Outsider Confidential",
+            uploaded_by=self.outsider,
+            groups=[self.group_b],
+            filename="secret.txt",
+            content=b"Top secret outsider content.",
+        )
+
+        _, self.alice_rw_token = PersonalAccessToken.create_token(
+            user=self.alice,
+            name="alice-rw",
+            scopes=["read", "write", "delete"],
+        )
+        _, self.alice_ro_token = PersonalAccessToken.create_token(
+            user=self.alice,
+            name="alice-ro",
+            scopes=["read"],
+        )
+        _, self.staff_rw_token = PersonalAccessToken.create_token(
+            user=self.staff,
+            name="staff-rw",
+            scopes=["read", "write", "delete"],
+        )
+
+    def _run_cli(
+        self,
+        args: list[str],
+        *,
+        token: str | None = None,
+        url: str | None = None,
+        use_env_creds: bool = True,
+        stdin_text: str | None = None,
+        extra_env: dict[str, str] | None = None,
+        cwd: Path | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": str(self.home_dir),
+            "XDG_CONFIG_HOME": str(self.xdg_dir),
+            "PYTHONIOENCODING": "utf-8",
+        }
+        if use_env_creds:
+            env["TEAMINFO_URL"] = url or self.live_server_url
+            env["TEAMINFO_TOKEN"] = token or self.alice_rw_token
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(
+            [sys.executable, str(CLI_PATH), *args],
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=str(cwd or self.work_dir),
+            timeout=30,
+        )
+
+    def test_login_permissions_env_precedence_and_token_flag_rejected(self):
+        cfg_path = self.xdg_dir / "teaminfo" / "config.json"
+
+        # Passing --token on CLI must be rejected with exit 2
+        bad_flag = self._run_cli(
+            ["login", "--url", self.live_server_url, "--token", self.alice_rw_token], use_env_creds=False
+        )
+        self.assertEqual(bad_flag.returncode, 2)
+
+        # Invalid URL scheme rejected with exit 2
+        bad_scheme = self._run_cli(
+            ["login", "--url", "ftp://teaminfo.local", "--token-stdin"],
+            use_env_creds=False,
+            stdin_text=self.alice_rw_token,
+        )
+        self.assertEqual(bad_scheme.returncode, 2)
+
+        # Valid login via --token-stdin creates 0600 config and masks secret
+        res = self._run_cli(
+            ["login", "--url", self.live_server_url, "--token-stdin", "--json"],
+            use_env_creds=False,
+            stdin_text=f"{self.alice_rw_token}\n",
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn(self.alice_rw_token, res.stdout)
+        self.assertNotIn(self.alice_rw_token, res.stderr)
+        payload = json.loads(res.stdout)
+        self.assertEqual(payload["status"], "authenticated")
+        self.assertTrue(payload["token_masked"].endswith("_***"))
+        self.assertTrue(cfg_path.exists())
+        self.assertEqual(stat.S_IMODE(cfg_path.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(cfg_path.parent.stat().st_mode), 0o700)
+
+        # whoami reads config when env vars are absent
+        who_cfg = self._run_cli(["whoami", "--json"], use_env_creds=False)
+        self.assertEqual(who_cfg.returncode, 0, who_cfg.stderr)
+        who_data = json.loads(who_cfg.stdout)
+        self.assertEqual(who_data["username"], "cli_alice")
+        self.assertTrue(who_data["source"].startswith("config:"))
+
+        # Permissive 0644 config emits stderr warning and doctor reports config_permissions_insecure
+        os.chmod(cfg_path, 0o644)
+        doc_perm = self._run_cli(["doctor", "--json"], use_env_creds=False)
+        self.assertEqual(doc_perm.returncode, 0, doc_perm.stderr)
+        self.assertIn("insecure permissions", doc_perm.stderr)
+        doc_data = json.loads(doc_perm.stdout)
+        self.assertTrue(doc_data["config_permissions_insecure"])
+        self.assertIn("config_permissions_insecure", doc_data["warnings"])
+        os.chmod(cfg_path, 0o600)
+
+        # Multiple profiles & --profile flag
+        res_prof = self._run_cli(
+            ["login", "--url", self.live_server_url, "--profile", "staff", "--token-stdin", "--json"],
+            use_env_creds=False,
+            stdin_text=self.staff_rw_token,
+        )
+        self.assertEqual(res_prof.returncode, 0, res_prof.stderr)
+        who_default = self._run_cli(["whoami", "--profile", "default", "--json"], use_env_creds=False)
+        self.assertEqual(who_default.returncode, 0, who_default.stderr)
+        self.assertEqual(json.loads(who_default.stdout)["username"], "cli_alice")
+
+        # TEAMINFO_TOKEN / TEAMINFO_URL env overrides config.json
+        who_env = self._run_cli(
+            ["whoami", "--json"],
+            use_env_creds=False,
+            extra_env={"TEAMINFO_URL": self.live_server_url, "TEAMINFO_TOKEN": self.staff_rw_token},
+        )
+        self.assertEqual(who_env.returncode, 0, who_env.stderr)
+        self.assertEqual(json.loads(who_env.stdout)["username"], "cli_staff")
+        self.assertEqual(json.loads(who_env.stdout)["source"], "env")
+
+        # Missing creds (isolated empty HOME/XDG) -> exit 3
+        empty_cfg = self.tmp_root / "empty_cfg.json"
+        no_creds = self._run_cli(
+            ["whoami"],
+            use_env_creds=False,
+            extra_env={"TEAMINFO_CONFIG": str(empty_cfg)},
+        )
+        self.assertEqual(no_creds.returncode, 3)
+
+    def test_doctor_drift_http_warning_and_discovery_endpoints(self):
+        # Healthy doctor
+        doc_ok = self._run_cli(["doctor", "--json"])
+        self.assertEqual(doc_ok.returncode, 0, doc_ok.stderr)
+        doc_payload = json.loads(doc_ok.stdout)
+        self.assertTrue(doc_payload["healthy"])
+        self.assertFalse(doc_payload["version_drift"])
+
+        # Version drift warning (still exit 0 because >= min_skill_version)
+        with override_settings(TEAMINFO_SKILL_VERSION="1.2.0"):
+            doc_drift = self._run_cli(["doctor", "--json"])
+        self.assertEqual(doc_drift.returncode, 0, doc_drift.stderr)
+        self.assertIn("differs from server skill_version", doc_drift.stderr)
+        self.assertTrue(json.loads(doc_drift.stdout)["version_drift"])
+
+        # Incompatible min_skill_version -> exit 2
+        with override_settings(TEAMINFO_MIN_SKILL_VERSION="2.0.0", TEAMINFO_SKILL_VERSION="2.0.0"):
+            doc_incompat = self._run_cli(["doctor", "--json"])
+        self.assertEqual(doc_incompat.returncode, 2)
+        self.assertIn("SKILL_VERSION_INCOMPATIBLE", doc_incompat.stderr)
+
+        # Non-loopback http:// warning emitted on stderr
+        doc_http = self._run_cli(["doctor", "--url", "http://teaminfo.internal:8000"])
+        self.assertEqual(doc_http.returncode, 6)
+        self.assertIn("plain http://", doc_http.stderr)
+
+        # Invalid token -> exit 3
+        doc_bad = self._run_cli(["doctor"], token="ti_pat_00000000_invalid_secret_value")
+        self.assertEqual(doc_bad.returncode, 3)
+
+        # me & capabilities & tree
+        me_res = self._run_cli(["me", "--json"])
+        self.assertEqual(me_res.returncode, 0, me_res.stderr)
+        self.assertEqual(json.loads(me_res.stdout)["user"]["username"], "cli_alice")
+
+        caps_res = self._run_cli(["capabilities", "--json"])
+        self.assertEqual(caps_res.returncode, 0, caps_res.stderr)
+        self.assertEqual(json.loads(caps_res.stdout)["api_version"], "v1")
+
+        tree_res = self._run_cli(["tree", str(self.group_a.pk), "--table"])
+        self.assertEqual(tree_res.returncode, 0, tree_res.stderr)
+        self.assertIn("Week1", tree_res.stdout)
+
+    def test_search_get_text_and_download(self):
+        # Global --json BEFORE and AFTER subcommand
+        s_before = self._run_cli(["--json", "search", "--q", "Transformer"])
+        self.assertEqual(s_before.returncode, 0, s_before.stderr)
+        self.assertEqual(len(json.loads(s_before.stdout)["items"]), 1)
+
+        s_after = self._run_cli(["search", "--tag", "ml", "--group", str(self.group_a.pk), "--json"])
+        self.assertEqual(s_after.returncode, 0, s_after.stderr)
+        self.assertEqual(json.loads(s_after.stdout)["items"][0]["id"], self.mat1.pk)
+
+        s_table = self._run_cli(["search", "--table"])
+        self.assertEqual(s_table.returncode, 0, s_table.stderr)
+        self.assertIn("Alpha Transformer Study", s_table.stdout)
+
+        # get
+        g_res = self._run_cli(["get", str(self.mat1.pk), "--json"])
+        self.assertEqual(g_res.returncode, 0, g_res.stderr)
+        g_data = json.loads(g_res.stdout)
+        self.assertEqual(g_data["id"], self.mat1.pk)
+        self.assertTrue(g_data["version_token"])
+
+        # text slicing (JSON and plain text mode)
+        t_res = self._run_cli(["text", str(self.mat1.pk), "--offset", "12", "--limit", "9", "--json"])
+        self.assertEqual(t_res.returncode, 0, t_res.stderr)
+        t_data = json.loads(t_res.stdout)
+        self.assertEqual(t_data["text"], "attention")
+        self.assertTrue(t_data["has_more"])
+
+        t_plain = self._run_cli(["text", str(self.mat1.pk), "--offset", "0", "--limit", "11"])
+        self.assertEqual(t_plain.returncode, 0, t_plain.stderr)
+        self.assertEqual(t_plain.stdout.strip(), "Transformer")
+        self.assertIn("has_more=true", t_plain.stderr)
+
+        # download default filename in cwd + -o + --force refusal + overwrite + --range + --version-id
+        d_auto = self._run_cli(["download", str(self.mat1.pk)])
+        self.assertEqual(d_auto.returncode, 0, d_auto.stderr)
+        self.assertTrue((self.work_dir / "alpha.txt").exists())
+        out_file = self.work_dir / "downloaded.txt"
+        d1 = self._run_cli(["download", str(self.mat1.pk), "-o", str(out_file), "--json"])
+        self.assertEqual(d1.returncode, 0, d1.stderr)
+        self.assertEqual(out_file.read_bytes(), b"Transformer attention mechanism full text payload.")
+
+        # Overwrite refused without --force
+        out_file.write_bytes(b"keep-me")
+        d_refuse = self._run_cli(["download", str(self.mat1.pk), "-o", str(out_file)])
+        self.assertEqual(d_refuse.returncode, 2)
+        self.assertEqual(out_file.read_bytes(), b"keep-me")
+
+        # --force + --version-id + --range
+        d_range = self._run_cli(
+            [
+                "download",
+                str(self.mat1.pk),
+                "--version-id",
+                str(self.ver1.pk),
+                "--range",
+                "bytes=0-10",
+                "--force",
+                "-o",
+                str(out_file),
+            ]
+        )
+        self.assertEqual(d_range.returncode, 0, d_range.stderr)
+        self.assertEqual(out_file.read_bytes(), b"Transformer")
+
+    def test_upload_replace_and_update_optimistic_lock(self):
+        unique_bytes = b"brand new unique experiment report 2026"
+        src_dir = self.work_dir / "nested" / "sub"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        upload_file = src_dir / "report.txt"
+        upload_file.write_bytes(unique_bytes)
+
+        # dry-run
+        dry = self._run_cli(
+            [
+                "upload",
+                str(upload_file),
+                "--group",
+                str(self.group_a.pk),
+                "--dry-run",
+                "--json",
+            ]
+        )
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        dry_data = json.loads(dry.stdout)
+        self.assertTrue(dry_data["dry_run"])
+        self.assertFalse(dry_data["has_duplicates"])
+
+        # commit upload with preserve-tree from work_dir
+        up = self._run_cli(
+            [
+                "upload",
+                "nested/sub/report.txt",
+                "--group",
+                str(self.group_a.pk),
+                "--tags",
+                "lab,2026",
+                "--preserve-tree",
+                "--json",
+            ]
+        )
+        self.assertEqual(up.returncode, 0, up.stderr)
+        up_data = json.loads(up.stdout)
+        self.assertEqual(up_data["created_count"], 1)
+        new_id = up_data["items"][0]["id"]
+        token_v1 = up_data["items"][0]["version_token"]
+
+        # Duplicate SHA-256 preflight blocks with exit 5
+        dup = self._run_cli(["upload", str(upload_file), "--group", str(self.group_a.pk), "--json"])
+        self.assertEqual(dup.returncode, 5)
+        self.assertIn("HASH_DUPLICATE", dup.stderr)
+
+        # --allow-duplicate succeeds
+        dup_ok = self._run_cli(
+            ["upload", str(upload_file), "--group", str(self.group_a.pk), "--allow-duplicate", "--json"]
+        )
+        self.assertEqual(dup_ok.returncode, 0, dup_ok.stderr)
+
+        # update missing --expected-updated-at -> exit 2
+        upd_missing = self._run_cli(["update", str(new_id), "--title", "Should Fail"])
+        self.assertEqual(upd_missing.returncode, 2)
+
+        # update stale token -> exit 5
+        upd_stale = self._run_cli(["update", str(new_id), "--expected-updated-at", "123456789", "--title", "Stale"])
+        self.assertEqual(upd_stale.returncode, 5)
+
+        # update valid token -> exit 0
+        upd_ok = self._run_cli(
+            ["update", str(new_id), "--expected-updated-at", token_v1, "--title", "Renamed Report", "--json"]
+        )
+        self.assertEqual(upd_ok.returncode, 0, upd_ok.stderr)
+        token_v2 = json.loads(upd_ok.stdout)["version_token"]
+
+        # replace missing token -> exit 2, stale -> exit 5, valid -> exit 0
+        rep_file = self.work_dir / "report_v2.txt"
+        rep_file.write_bytes(b"updated version 2 content")
+        self.assertEqual(self._run_cli(["replace", str(new_id), str(rep_file)]).returncode, 2)
+        self.assertEqual(
+            self._run_cli(["replace", str(new_id), str(rep_file), "--expected-updated-at", token_v1]).returncode,
+            5,
+        )
+        rep_ok = self._run_cli(["replace", str(new_id), str(rep_file), "--expected-updated-at", token_v2, "--json"])
+        self.assertEqual(rep_ok.returncode, 0, rep_ok.stderr)
+        self.assertEqual(json.loads(rep_ok.stdout)["current_version"]["version_number"], 2)
+
+    def test_organize_dry_run_atomic_rollback_and_cross_group(self):
+        tok1 = json.loads(self._run_cli(["get", str(self.mat1.pk), "--json"]).stdout)["version_token"]
+        tok2 = json.loads(self._run_cli(["get", str(self.mat2.pk), "--json"]).stdout)["version_token"]
+
+        # dry-run
+        dry = self._run_cli(
+            [
+                "organize",
+                "--ids",
+                f"{self.mat1.pk},{self.mat2.pk}",
+                "--expected-updated-at",
+                json.dumps({str(self.mat1.pk): tok1, str(self.mat2.pk): tok2}),
+                "--add-tags",
+                "reviewed",
+                "--dry-run",
+                "--json",
+            ]
+        )
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertTrue(json.loads(dry.stdout)["dry_run"])
+
+        # Atomic rollback when one item has stale token -> exit 5, neither gets tag
+        rollback = self._run_cli(
+            [
+                "organize",
+                "--item",
+                f"{self.mat1.pk}:{tok1}",
+                "--item",
+                f"{self.mat2.pk}:999999",
+                "--add-tags",
+                "atomic_tag",
+            ]
+        )
+        self.assertEqual(rollback.returncode, 5)
+        self.mat1.refresh_from_db()
+        self.assertNotIn("atomic_tag", self.mat1.tags)
+
+        # Atomic apply succeeds
+        apply_ok = self._run_cli(
+            [
+                "organize",
+                "--item",
+                f"{self.mat1.pk}:{tok1}",
+                "--item",
+                f"{self.mat2.pk}:{tok2}",
+                "--add-tags",
+                "reviewed",
+                "--json",
+            ]
+        )
+        self.assertEqual(apply_ok.returncode, 0, apply_ok.stderr)
+        self.assertEqual(json.loads(apply_ok.stdout)["updated_count"], 2)
+
+        # Cross-group folder move requires --confirm-cross-group for staff
+        tok1_new = json.loads(self._run_cli(["get", str(self.mat1.pk), "--json"]).stdout)["version_token"]
+        cross_reject = self._run_cli(
+            [
+                "organize",
+                "--item",
+                f"{self.mat1.pk}:{tok1_new}",
+                "--folder",
+                str(self.folder_b.pk),
+            ],
+            token=self.staff_rw_token,
+        )
+        self.assertEqual(cross_reject.returncode, 2)
+
+        cross_ok = self._run_cli(
+            [
+                "organize",
+                "--item",
+                f"{self.mat1.pk}:{tok1_new}",
+                "--folder",
+                str(self.folder_b.pk),
+                "--confirm-cross-group",
+                "--json",
+            ],
+            token=self.staff_rw_token,
+        )
+        self.assertEqual(cross_ok.returncode, 0, cross_ok.stderr)
+        cross_data = json.loads(cross_ok.stdout)
+        self.assertEqual(cross_data["items"][0]["folder_id"], self.folder_b.pk)
+        self.assertEqual(cross_data["items"][0]["group_ids"], [self.group_b.pk])
+
+    def test_folder_lifecycle_and_workspace_collaboration_and_publications(self):
+        # folder create/rename/move/delete/restore
+        f_create = self._run_cli(["folder", "create", str(self.group_a.pk), "Archive2026", "--json"])
+        self.assertEqual(f_create.returncode, 0, f_create.stderr)
+        f_data = json.loads(f_create.stdout)
+        fid = f_data["id"]
+        f_tok = f_data["version_token"]
+
+        # rename & move missing lock -> exit 2
+        self.assertEqual(self._run_cli(["folder", "rename", str(fid), "Renamed"]).returncode, 2)
+        self.assertEqual(self._run_cli(["folder", "move", str(fid), "--to-root"]).returncode, 2)
+
+        f_ren = self._run_cli(["folder", "rename", str(fid), "Renamed2026", "--expected-updated-at", f_tok, "--json"])
+        self.assertEqual(f_ren.returncode, 0, f_ren.stderr)
+        f_tok2 = json.loads(f_ren.stdout)["version_token"]
+
+        f_mov = self._run_cli(
+            [
+                "folder",
+                "move",
+                str(fid),
+                "--parent-id",
+                str(self.folder_a.pk),
+                "--expected-updated-at",
+                f_tok2,
+                "--json",
+            ]
+        )
+        self.assertEqual(f_mov.returncode, 0, f_mov.stderr)
+
+        self.assertEqual(self._run_cli(["folder", "delete", str(fid), "--json"]).returncode, 0)
+        f_res = self._run_cli(["folder", "restore", str(fid), "--to-root", "--json"])
+        self.assertEqual(f_res.returncode, 0, f_res.stderr)
+        self.assertTrue(json.loads(f_res.stdout)["restored"])
+
+        # star / starred / unstar / recent
+        self.assertEqual(self._run_cli(["star", str(self.mat1.pk), "--json"]).returncode, 0)
+        starred = self._run_cli(["starred", "--json"])
+        self.assertEqual(starred.returncode, 0, starred.stderr)
+        self.assertEqual(json.loads(starred.stdout)["items"][0]["id"], self.mat1.pk)
+        self.assertEqual(self._run_cli(["unstar", str(self.mat1.pk), "--json"]).returncode, 0)
+        self.assertEqual(self._run_cli(["recent", "--tab", "all", "--json"]).returncode, 0)
+        self.assertEqual(self._run_cli(["recent", "--tab", "personal", "--table"]).returncode, 0)
+
+        # filter save/list/update/delete
+        fl_save = self._run_cli(["filter", "save", "Transformers", "--query-string", "q=Transformer", "--json"])
+        self.assertEqual(fl_save.returncode, 0, fl_save.stderr)
+        fl_id = json.loads(fl_save.stdout)["id"]
+        self.assertEqual(self._run_cli(["filter", "list", "--table"]).returncode, 0)
+        self.assertEqual(
+            self._run_cli(["filter", "update", str(fl_id), "--name", "TransformersV2", "--json"]).returncode, 0
+        )
+        self.assertEqual(self._run_cli(["filter", "delete", str(fl_id), "--json"]).returncode, 0)
+
+        # annotate add/list/edit/delete
+        an_add = self._run_cli(["annotate", "add", str(self.mat1.pk), "Check method section", "--json"])
+        self.assertEqual(an_add.returncode, 0, an_add.stderr)
+        an_id = json.loads(an_add.stdout)["id"]
+        self.assertEqual(self._run_cli(["annotate", "list", str(self.mat1.pk), "--json"]).returncode, 0)
+        self.assertEqual(
+            self._run_cli(["annotate", "edit", str(an_id), "--body", "Verified method", "--json"]).returncode, 0
+        )
+        self.assertEqual(self._run_cli(["annotate", "delete", str(an_id), "--json"]).returncode, 0)
+
+        # relate add/list/remove
+        rl_add = self._run_cli(
+            ["relate", "add", str(self.mat1.pk), str(self.mat2.pk), "--type", "paper_dataset", "--json"]
+        )
+        self.assertEqual(rl_add.returncode, 0, rl_add.stderr)
+        rl_id = json.loads(rl_add.stdout)["relation"]["id"]
+        self.assertEqual(self._run_cli(["relate", "list", str(self.mat1.pk), "--table"]).returncode, 0)
+        self.assertEqual(self._run_cli(["relate", "remove", str(self.mat1.pk), str(rl_id), "--json"]).returncode, 0)
+
+        # cite formats
+        for fmt in ("bibtex", "gbt7714", "apa"):
+            c_res = self._run_cli(["cite", str(self.pub1.pk), "--format", fmt])
+            self.assertEqual(c_res.returncode, 0, c_res.stderr)
+            self.assertIn("Attention", c_res.stdout)
+        c_json = self._run_cli(["cite", str(self.pub1.pk), "--format", "json", "--json"])
+        self.assertEqual(c_json.returncode, 0, c_json.stderr)
+        self.assertEqual(json.loads(c_json.stdout)["count"], 1)
+
+        # bib-import dry-run + selected import
+        bib_file = self.work_dir / "refs.bib"
+        bib_file.write_text(
+            "@article{vaswani2017attention,\n"
+            "  title={Attention Is All You Need},\n"
+            "  author={Vaswani, Ashish},\n"
+            "  journal={NeurIPS},\n"
+            "  year={2017},\n"
+            "  doi={10.5555/3295222.3295349}\n"
+            "}\n"
+            "@article{newpaper2026,\n"
+            "  title={Novel Agent Benchmark},\n"
+            "  author={Doe, Jane},\n"
+            "  journal={ICML},\n"
+            "  year={2026},\n"
+            "  doi={10.1000/agent2026}\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        bib_dry = self._run_cli(["bib-import", str(bib_file), "--group", str(self.group_a.pk), "--dry-run", "--json"])
+        self.assertEqual(bib_dry.returncode, 0, bib_dry.stderr)
+        bib_dry_data = json.loads(bib_dry.stdout)
+        self.assertEqual(bib_dry_data["total_count"], 2)
+        self.assertEqual(bib_dry_data["duplicate_count"], 1)
+
+        bib_imp = self._run_cli(
+            [
+                "bib-import",
+                str(bib_file),
+                "--group",
+                str(self.group_a.pk),
+                "--selected-indices",
+                "1",
+                "--json",
+            ]
+        )
+        self.assertEqual(bib_imp.returncode, 0, bib_imp.stderr)
+        self.assertEqual(json.loads(bib_imp.stdout)["imported_count"], 1)
+
+        # bib-import from stdin (-) dry-run detects both as duplicates now
+        bib_stdin = self._run_cli(
+            ["bib-import", "-", "--group", str(self.group_a.pk), "--dry-run", "--json"],
+            stdin_text=bib_file.read_text(encoding="utf-8"),
+        )
+        self.assertEqual(bib_stdin.returncode, 0, bib_stdin.stderr)
+        self.assertEqual(json.loads(bib_stdin.stdout)["duplicate_count"], 2)
+
+    def test_soft_delete_restore_and_error_exit_codes(self):
+        # Soft delete & restore
+        del_res = self._run_cli(["delete", str(self.mat2.pk), "--json"])
+        self.assertEqual(del_res.returncode, 0, del_res.stderr)
+        self.assertTrue(json.loads(del_res.stdout)["deleted"])
+        self.assertEqual(self._run_cli(["get", str(self.mat2.pk)]).returncode, 4)
+
+        res_res = self._run_cli(["restore", str(self.mat2.pk), "--json"])
+        self.assertEqual(res_res.returncode, 0, res_res.stderr)
+        self.assertEqual(json.loads(res_res.stdout)["id"], self.mat2.pk)
+
+        # 404 concealment for unauthorized outsider material -> exit 4
+        self.assertEqual(self._run_cli(["get", str(self.secret_mat.pk)]).returncode, 4)
+
+        # 403 missing scope (read-only token performing write) -> exit 3
+        self.assertEqual(self._run_cli(["star", str(self.mat1.pk)], token=self.alice_ro_token).returncode, 3)
+
+        # 429 rate limit -> exit 6
+        with override_settings(AGENT_API_RATE_LIMIT=1, AGENT_API_RATE_WINDOW_SECONDS=60):
+            cache.clear()
+            self.assertEqual(self._run_cli(["me"]).returncode, 0)
+            self.assertEqual(self._run_cli(["me"]).returncode, 6)
+
+        # Network connection failure -> exit 6
+        dead_url = f"http://127.0.0.1:{_unused_local_port()}"
+        self.assertEqual(self._run_cli(["me"], url=dead_url).returncode, 6)
