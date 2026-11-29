@@ -869,6 +869,131 @@ class SkillInstallerBehaviorTests(TestCase):
         self.assertIn("install.py", ps1_text)
         self.assertNotIn("ti_pat_", ps1_text)
 
+    def test_malformed_url_non_utf8_skill_and_non_dir_home_exit_2_without_traceback(self):
+        mod = _import_installer_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            # 1) Malformed IPv6 URLs in --bundle-url and --check --url -> exit 2 INVALID_URL JSON (no traceback)
+            bad_bundle_url = "http://[::1/bundle.tar.gz"
+            res_url = self._run_installer(
+                "--home",
+                str(tmp_dir / "ih_url"),
+                "--agents",
+                "none",
+                "--bundle-url",
+                bad_bundle_url,
+                "--json",
+            )
+            self.assertEqual(res_url.returncode, 2, res_url.stderr)
+            self.assertEqual(res_url.stdout, "")
+            self.assertNotIn("Traceback", res_url.stderr)
+            self.assertEqual(json.loads(res_url.stderr)["error"]["code"], "INVALID_URL")
+
+            with self.assertRaises(mod.InstallerError) as url_ctx:
+                mod._derive_sibling_sha_url(bad_bundle_url)
+            self.assertEqual(url_ctx.exception.code, "INVALID_URL")
+            self.assertEqual(url_ctx.exception.exit_code, 2)
+
+            home_installed = tmp_dir / "home_installed"
+            res_ok = self._run_installer(
+                "--home",
+                str(home_installed),
+                "--agents",
+                "none",
+                "--source",
+                str(SKILL_DIR),
+                "--json",
+            )
+            self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+
+            res_chk_url = self._run_installer(
+                "--home",
+                str(home_installed),
+                "--agents",
+                "none",
+                "--check",
+                "--url",
+                "http://[::1",
+                "--json",
+            )
+            self.assertEqual(res_chk_url.returncode, 2, res_chk_url.stderr)
+            self.assertEqual(res_chk_url.stdout, "")
+            self.assertNotIn("Traceback", res_chk_url.stderr)
+            self.assertEqual(json.loads(res_chk_url.stderr)["error"]["code"], "INVALID_URL")
+
+            # 2) Non-UTF-8 SKILL.md and non-UTF-8 teaminfo_cli.py in bundle -> exit 2 INVALID_SKILL_FILE
+            bad_skill_tar = tmp_dir / "bad_utf8_skill.tar.gz"
+            with tarfile.open(bad_skill_tar, mode="w:gz") as tf:
+                skill_bytes = b"\xff\xfe\x00\x01"
+                info_md = tarfile.TarInfo("teaminfo-library/SKILL.md")
+                info_md.size = len(skill_bytes)
+                tf.addfile(info_md, io.BytesIO(skill_bytes))
+
+                cli_bytes = b'CLI_VERSION = "1.0.0"\n'
+                info_cli = tarfile.TarInfo("teaminfo-library/scripts/teaminfo_cli.py")
+                info_cli.size = len(cli_bytes)
+                tf.addfile(info_cli, io.BytesIO(cli_bytes))
+
+            res_bad_md = self._run_installer(
+                "--home",
+                str(tmp_dir / "ih_bad_md"),
+                "--agents",
+                "none",
+                "--bundle",
+                str(bad_skill_tar),
+                "--no-verify-sha256",
+                "--json",
+            )
+            self.assertEqual(res_bad_md.returncode, 2, res_bad_md.stderr)
+            self.assertEqual(res_bad_md.stdout, "")
+            self.assertNotIn("Traceback", res_bad_md.stderr)
+            self.assertEqual(json.loads(res_bad_md.stderr)["error"]["code"], "INVALID_SKILL_FILE")
+
+            bad_cli_tar = tmp_dir / "bad_utf8_cli.tar.gz"
+            valid_md = (SKILL_DIR / "SKILL.md").read_bytes()
+            with tarfile.open(bad_cli_tar, mode="w:gz") as tf:
+                info_md = tarfile.TarInfo("teaminfo-library/SKILL.md")
+                info_md.size = len(valid_md)
+                tf.addfile(info_md, io.BytesIO(valid_md))
+
+                bad_cli_bytes = b"\xff\xfe\x00\x01"
+                info_cli = tarfile.TarInfo("teaminfo-library/scripts/teaminfo_cli.py")
+                info_cli.size = len(bad_cli_bytes)
+                tf.addfile(info_cli, io.BytesIO(bad_cli_bytes))
+
+            res_bad_cli = self._run_installer(
+                "--home",
+                str(tmp_dir / "ih_bad_cli"),
+                "--agents",
+                "none",
+                "--bundle",
+                str(bad_cli_tar),
+                "--no-verify-sha256",
+                "--json",
+            )
+            self.assertEqual(res_bad_cli.returncode, 2, res_bad_cli.stderr)
+            self.assertEqual(res_bad_cli.stdout, "")
+            self.assertNotIn("Traceback", res_bad_cli.stderr)
+            self.assertEqual(json.loads(res_bad_cli.stderr)["error"]["code"], "INVALID_SKILL_FILE")
+
+            # 3) --home pointing to an existing regular file -> exit 2 INSTALL_IO_ERROR (no traceback)
+            regular_home = tmp_dir / "regular_home_file"
+            regular_home.write_text("not a directory", encoding="utf-8")
+            res_home = self._run_installer(
+                "--home",
+                str(regular_home),
+                "--agents",
+                "none",
+                "--source",
+                str(SKILL_DIR),
+                "--json",
+            )
+            self.assertEqual(res_home.returncode, 2, res_home.stderr)
+            self.assertEqual(res_home.stdout, "")
+            self.assertNotIn("Traceback", res_home.stderr)
+            self.assertEqual(json.loads(res_home.stderr)["error"]["code"], "INSTALL_IO_ERROR")
+
 
 class SkillSpecAndMarketplaceContractTests(TestCase):
     def test_skill_md_word_count_and_frontmatter(self):
