@@ -133,49 +133,59 @@ def _apply_sqlite_wal(db_path: Path) -> None:
 def setup_isolated_env() -> Path:
     """Create isolated `/tmp/teaminfo-bench-*` workspace and initialize Django."""
     tmp_dir = Path(tempfile.mkdtemp(prefix="teaminfo-bench-"))
-    data_dir = tmp_dir / "data"
-    (data_dir / "files").mkdir(parents=True, exist_ok=True)
-    static_dir = tmp_dir / "staticfiles"
-    static_dir.mkdir(parents=True, exist_ok=True)
-    db_path = tmp_dir / "bench.sqlite3"
+    try:
+        data_dir = tmp_dir / "data"
+        (data_dir / "files").mkdir(parents=True, exist_ok=True)
+        static_dir = tmp_dir / "staticfiles"
+        static_dir.mkdir(parents=True, exist_ok=True)
+        db_path = tmp_dir / "bench.sqlite3"
 
-    os.environ["DJANGO_SETTINGS_MODULE"] = "config.settings"
-    os.environ["DB_ENGINE"] = "sqlite"
-    os.environ["SQLITE_PATH"] = str(db_path)
-    os.environ["DATA_ROOT"] = str(data_dir)
-    os.environ["STATIC_ROOT"] = str(static_dir)
-    os.environ["DJANGO_DEBUG"] = "0"
-    os.environ["DJANGO_SECRET_KEY"] = secrets.token_urlsafe(64)
-    os.environ["DJANGO_ALLOWED_HOSTS"] = "127.0.0.1,localhost,testserver"
-    os.environ["CSRF_TRUSTED_ORIGINS"] = ""
-    os.environ["ENABLE_HTTPS"] = "0"
-    os.environ["MEILI_ENABLED"] = "0"
-    os.environ["DEV_SYNC_FILE_PROCESSING"] = "1"
-    os.environ["REDIS_URL"] = "redis://127.0.0.1:0/0"
-    os.environ["DJANGO_LOG_LEVEL"] = "WARNING"
+        os.environ["DJANGO_SETTINGS_MODULE"] = "config.settings"
+        os.environ["DB_ENGINE"] = "sqlite"
+        os.environ["SQLITE_PATH"] = str(db_path)
+        os.environ["DATA_ROOT"] = str(data_dir)
+        os.environ["STATIC_ROOT"] = str(static_dir)
+        os.environ["DJANGO_DEBUG"] = "0"
+        os.environ["DJANGO_SECRET_KEY"] = secrets.token_urlsafe(64)
+        os.environ["DJANGO_ALLOWED_HOSTS"] = "127.0.0.1,localhost,testserver"
+        os.environ["CSRF_TRUSTED_ORIGINS"] = ""
+        os.environ["ENABLE_HTTPS"] = "0"
+        os.environ["MEILI_ENABLED"] = "0"
+        os.environ["DEV_SYNC_FILE_PROCESSING"] = "1"
+        os.environ["REDIS_URL"] = "redis://127.0.0.1:0/0"
+        os.environ["DJANGO_LOG_LEVEL"] = "WARNING"
 
-    import django
-    from django.conf import settings
-    from django.core.management import call_command
-    from django.db import connections
-    from django.db.backends.signals import connection_created
+        import django
+        from django.conf import settings
+        from django.core.management import call_command
+        from django.db import connections
+        from django.db.backends.signals import connection_created
 
-    connection_created.connect(_configure_sqlite_connection, dispatch_uid="teaminfo_bench_sqlite_pragma")
-    django.setup()
+        connection_created.connect(_configure_sqlite_connection, dispatch_uid="teaminfo_bench_sqlite_pragma")
+        django.setup()
 
-    default_db = settings.DATABASES["default"]
-    connections.close_all()
-    for cfg in (default_db, connections.settings["default"], connections["default"].settings_dict):
-        opts = dict(cfg.get("OPTIONS") or {})
-        opts["transaction_mode"] = "IMMEDIATE"
-        opts["timeout"] = 15
-        cfg["OPTIONS"] = opts
-        cfg["CONN_MAX_AGE"] = 0
+        default_db = settings.DATABASES["default"]
+        connections.close_all()
+        for cfg in (default_db, connections.settings["default"], connections["default"].settings_dict):
+            opts = dict(cfg.get("OPTIONS") or {})
+            opts["transaction_mode"] = "IMMEDIATE"
+            opts["timeout"] = 15
+            cfg["OPTIONS"] = opts
+            cfg["CONN_MAX_AGE"] = 0
 
-    call_command("migrate", "--noinput", verbosity=0)
-    _apply_sqlite_wal(db_path)
-    call_command("collectstatic", "--noinput", verbosity=0)
-    return tmp_dir
+        call_command("migrate", "--noinput", verbosity=0)
+        _apply_sqlite_wal(db_path)
+        call_command("collectstatic", "--noinput", verbosity=0)
+        return tmp_dir
+    except Exception:
+        try:
+            from django.db import connections
+
+            connections.close_all()
+        except Exception:
+            pass
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
 
 
 def _write_blob_files(media_root: Path, count: int = 20) -> list[dict[str, Any]]:
@@ -228,6 +238,8 @@ def seed_benchmark_data(scale: int = 5200) -> dict[str, Any]:
         MaterialCollection,
         MaterialVersion,
         PublicationMetadata,
+        RecentMaterialAccess,
+        StarredMaterial,
         StoredFile,
         UserAccountState,
     )
@@ -575,6 +587,26 @@ def seed_benchmark_data(scale: int = 5200) -> dict[str, Any]:
             batch_size=500,
         )
 
+        # 11. StarredMaterial (~40 rows) & RecentMaterialAccess (~50 rows) on active materials
+        active_materials = [m for m in materials if m.deleted_at is None]
+        StarredMaterial.objects.bulk_create(
+            [StarredMaterial(user=staff_user, material=mat) for mat in active_materials[:40]],
+            ignore_conflicts=True,
+            batch_size=100,
+        )
+        RecentMaterialAccess.objects.bulk_create(
+            [
+                RecentMaterialAccess(
+                    user=staff_user if idx % 2 == 0 else member_user,
+                    material=mat,
+                    accessed_at=now - timedelta(minutes=idx),
+                )
+                for idx, mat in enumerate(active_materials[:50])
+            ],
+            ignore_conflicts=True,
+            batch_size=100,
+        )
+
     seed_elapsed_s = time.perf_counter() - t0
     return {
         "staff_username": "bench_staff",
@@ -620,6 +652,9 @@ def measure_sql_queries(seed_info: dict[str, Any]) -> list[dict[str, Any]]:
         ("recycle_bin", "/recycle-bin/", staff_user),
         ("manage_users", "/manage/users/", staff_user),
         ("manage_journals", "/manage/journals/", staff_user),
+        ("manage_audit", "/manage/audit/", staff_user),
+        ("workspace_starred", "/workspace/starred/", staff_user),
+        ("workspace_recent", "/workspace/recent/", staff_user),
         ("system_status", "/system/", staff_user),
         ("publications", "/publications/", staff_user),
     ]
@@ -719,6 +754,9 @@ def measure_http_latencies(base_url: str, seed_info: dict[str, Any], runs: int) 
         ("recycle_bin", "/recycle-bin/", staff_sess),
         ("manage_users", "/manage/users/", staff_sess),
         ("manage_journals", "/manage/journals/", staff_sess),
+        ("manage_audit", "/manage/audit/", staff_sess),
+        ("workspace_starred", "/workspace/starred/", staff_sess),
+        ("workspace_recent", "/workspace/recent/", staff_sess),
         ("system_status", "/system/", staff_sess),
         ("publications", "/publications/", staff_sess),
     ]
@@ -923,6 +961,9 @@ def measure_playwright_cwv(base_url: str, seed_info: dict[str, Any]) -> dict[str
         "/recycle-bin/",
         "/manage/users/",
         "/manage/journals/",
+        "/manage/audit/",
+        "/workspace/starred/",
+        "/workspace/recent/",
         "/system/",
         "/publications/",
     ]

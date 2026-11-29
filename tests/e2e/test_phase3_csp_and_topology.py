@@ -1905,13 +1905,20 @@ print(json.dumps({"user": staff.username, "relpath": ver.stored_file.file.name})
             login_throttle_limit=3,
             max_batch_upload_size=64,
         ) as srv:
-            seed_in_subprocess_db(
-                srv,
-                """
+            seeded = json.loads(
+                seed_in_subprocess_db(
+                    srv,
+                    """
+import json
 SeedFactory.create_user("f16_throttle_user", password=DEFAULT_E2E_PASSWORD, is_staff=False, must_change_password=False)
+up_user = SeedFactory.create_user("f16_upload_user", password=DEFAULT_E2E_PASSWORD, is_staff=False, must_change_password=False)
+grp = SeedFactory.create_group("F16 Body Limit Group", members=[up_user], with_default_folder=True, created_by=up_user)
+print(json.dumps({"group_id": grp.pk}))
 """,
+                )
             )
             c = srv.make_client()
+            c_up = srv.make_client()
             try:
                 for _ in range(3):
                     bad = c.login("f16_throttle_user", "Wrong-Password-!999", expect_success=False)
@@ -1920,8 +1927,20 @@ SeedFactory.create_user("f16_throttle_user", password=DEFAULT_E2E_PASSWORD, is_s
                 self.assertEqual(throttled.status_code, 429)
                 self.assertIn("登录尝试过于频繁", throttled.text)
 
-                # Server remains healthy after 429
+                c_up.login("f16_upload_user", DEFAULT_E2E_PASSWORD, expect_success=True)
+                oversize = c_up.upload_files(
+                    files=[("files", ("over_limit_64b.txt", b"A" * 128, "text/plain"))],
+                    data={
+                        "groups": [str(seeded["group_id"])],
+                        "record_type": "material",
+                    },
+                )
+                self.assertEqual(oversize.status_code, 200)
+                self.assertIn("超过 1 GB 上限", oversize.text)
+
+                # Server remains healthy after 429 and upload rejection
                 health = c.get("/health/")
                 self.assertEqual(health.status_code, 200)
             finally:
                 c.close()
+                c_up.close()

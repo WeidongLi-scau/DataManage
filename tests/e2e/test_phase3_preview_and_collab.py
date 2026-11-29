@@ -612,6 +612,7 @@ return { ok: true };
                 self.assertIn("detail-failed-banner", detail.text)
                 self.assertIn("当前版本无法生成在线预览", detail.text)
                 self.assertNotIn("Traceback", detail.text)
+                self.assertNotIn("ValueError", detail.text)
 
                 self.assertEqual(client.get(f"/materials/{mat.pk}/preview/content/").status_code, 404)
                 dl = client.get(f"/materials/{mat.pk}/download/")
