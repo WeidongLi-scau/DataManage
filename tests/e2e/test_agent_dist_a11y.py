@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from urllib.parse import urljoin
 import zipfile
@@ -40,6 +41,16 @@ ensure_e2e_django()
 _PAT_SECRET_RE = re.compile(r"\b(ti_pat_[0-9a-fA-F]{8}_[A-Za-z0-9_-]{24,})\b")
 _PAT_LEAK_RE = re.compile(r"ti_pat_[0-9a-fA-F]{8}_[A-Za-z0-9_-]{16,}")
 _FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n(.*)$", re.DOTALL)
+
+
+def _align_rate_limit_window(window_seconds: int = 60, min_remaining_seconds: float = 15.0) -> None:
+    """Sleep past an imminent fixed-window rollover so a rate-limit burst stays in one bucket."""
+    while True:
+        now = time.time()
+        remaining = window_seconds - (now % window_seconds)
+        if remaining >= min_remaining_seconds:
+            return
+        time.sleep(remaining + 0.2)
 
 
 class _FormParser(HTMLParser):
@@ -675,8 +686,14 @@ print(json.dumps({
                 self.assertEqual(tree_404.returncode, 4)
 
                 # 4) Exceed rate limit -> CLI returns exit code 6
+                _align_rate_limit_window(window_seconds=60, min_remaining_seconds=15.0)
                 for _ in range(6):
-                    subprocess.run([sys.executable, str(cli_path), "me"], capture_output=True, env=env, timeout=30)
+                    prime = requests.get(
+                        f"{srv.base_url}/api/v1/me/",
+                        headers={"Authorization": f"Bearer {tok}"},
+                        timeout=10,
+                    )
+                    self.assertIn(prime.status_code, (200, 429))
                 rl_cli = subprocess.run(
                     [sys.executable, str(cli_path), "me"],
                     capture_output=True,
@@ -684,7 +701,7 @@ print(json.dumps({
                     env=env,
                     timeout=30,
                 )
-                self.assertEqual(rl_cli.returncode, 6)
+                self.assertEqual(rl_cli.returncode, 6, rl_cli.stderr)
 
                 # 5) Transition user to must_change_password=True -> CLI returns exit code 3
                 seed_in_subprocess_db(

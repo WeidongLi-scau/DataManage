@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -755,6 +756,8 @@ class AgentCLIIntegrationTests(LiveServerTestCase):
         # 429 rate limit -> exit 6
         with override_settings(AGENT_API_RATE_LIMIT=1, AGENT_API_RATE_WINDOW_SECONDS=60):
             cache.clear()
+            while 60 - (time.time() % 60) < 10.0:
+                time.sleep(60 - (time.time() % 60) + 0.2)
             self.assertEqual(self._run_cli(["me"]).returncode, 0)
             self.assertEqual(self._run_cli(["me"]).returncode, 6)
 

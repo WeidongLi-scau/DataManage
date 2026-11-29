@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from urllib.parse import urljoin
 
@@ -35,6 +36,16 @@ from tests.e2e.harness import (
 ensure_e2e_django()
 
 _PAT_SECRET_RE = re.compile(r"\b(ti_pat_[0-9a-fA-F]{8}_[A-Za-z0-9_-]{24,})\b")
+
+
+def _align_rate_limit_window(window_seconds: int = 60, min_remaining_seconds: float = 15.0) -> None:
+    """Sleep past an imminent fixed-window rollover so a rate-limit burst stays in one bucket."""
+    while True:
+        now = time.time()
+        remaining = window_seconds - (now % window_seconds)
+        if remaining >= min_remaining_seconds:
+            return
+        time.sleep(remaining + 0.2)
 
 
 def _cli_path() -> Path:
@@ -330,6 +341,7 @@ print(json.dumps({"username": u.username}))
             with tempfile.TemporaryDirectory() as tmp_home2:
                 h2 = Path(tmp_home2)
                 rl_env = {"TEAMINFO_URL": rl_srv.base_url, "TEAMINFO_TOKEN": rl_tok}
+                _align_rate_limit_window(window_seconds=60, min_remaining_seconds=15.0)
                 first = _run_cli(["me"], home_dir=h2, env_overrides=rl_env)
                 self.assertEqual(first.returncode, 0, first.stderr)
                 second = _run_cli(["me"], home_dir=h2, env_overrides=rl_env)

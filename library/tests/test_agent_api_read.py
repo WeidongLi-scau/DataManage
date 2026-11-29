@@ -1,6 +1,7 @@
 from datetime import date, timedelta
 import json
 import tempfile
+import time
 from unittest.mock import MagicMock, patch
 
 from django.contrib.auth import get_user_model
@@ -151,6 +152,8 @@ class AgentAPIErrorFallbackAndDispatchTests(TestCase):
         # Authenticated unknown route probing is still rate-limited
         cache.clear()
         with override_settings(AGENT_API_RATE_LIMIT=1, AGENT_API_RATE_WINDOW_SECONDS=60):
+            while 60 - (time.time() % 60) < 3.0:
+                time.sleep(60 - (time.time() % 60) + 0.2)
             first = self.client.get("/api/v1/unknown/", HTTP_AUTHORIZATION=f"Bearer {self.read_raw}")
             self._assert_json_envelope(first, 404, "NOT_FOUND")
             second = self.client.get("/api/v1/unknown/", HTTP_AUTHORIZATION=f"Bearer {self.read_raw}")

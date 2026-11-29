@@ -10,6 +10,7 @@ from html.parser import HTMLParser
 import json
 import os
 import re
+import time
 import unittest
 from urllib.parse import urljoin
 
@@ -28,6 +29,16 @@ from tests.e2e.harness import (
 ensure_e2e_django()
 
 _PAT_SECRET_RE = re.compile(r"\b(ti_pat_[0-9a-fA-F]{8}_[A-Za-z0-9_-]{24,})\b")
+
+
+def _align_rate_limit_window(window_seconds: int = 60, min_remaining_seconds: float = 15.0) -> None:
+    """Sleep past an imminent fixed-window rollover so a rate-limit burst stays in one bucket."""
+    while True:
+        now = time.time()
+        remaining = window_seconds - (now % window_seconds)
+        if remaining >= min_remaining_seconds:
+            return
+        time.sleep(remaining + 0.2)
 
 
 class _FormParser(HTMLParser):
@@ -460,6 +471,7 @@ print(json.dumps({"username": user.username}))
             tok_a = _create_pat_via_ui(srv, seeded["username"], name="RL Token A", scopes=("read",))
             tok_b = _create_pat_via_ui(srv, seeded["username"], name="RL Token B", scopes=("read",))
 
+            _align_rate_limit_window(window_seconds=60, min_remaining_seconds=15.0)
             for i in range(3):
                 ok = requests.get(
                     f"{srv.base_url}/api/v1/me/",
