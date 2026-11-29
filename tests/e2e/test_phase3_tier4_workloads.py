@@ -867,7 +867,7 @@ return { firstPubHref };
             self.assertIn("共 175 份（本页 50 份）", cs.get("/recycle-bin/").text)
 
             # Audit investigation: actor + action + date range + page 2 + formula-safe CSV export
-            today = now.date().isoformat()
+            today = timezone.localdate(now).isoformat()
             audit_p2 = cs.get(
                 "/manage/audit/",
                 params={
