@@ -551,6 +551,29 @@ def _compute_file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _read_stdin_utf8(label: str, *, encoding: str = "utf-8") -> str:
+    if sys.stdin is None:
+        raise CLIError(EXIT_USAGE, "FILE_READ_ERROR", f"Failed to read {label} from stdin: stdin is unavailable.")
+    try:
+        buffer = getattr(sys.stdin, "buffer", None)
+        if buffer is not None:
+            raw_bytes = buffer.read()
+            text = raw_bytes.decode(encoding)
+        else:
+            text = sys.stdin.read()
+            if encoding == "utf-8-sig" and text.startswith("\ufeff"):
+                text = text[1:]
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise CLIError(EXIT_USAGE, "FILE_READ_ERROR", f"Failed to read {label} from stdin: {exc}")
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in text):
+        raise CLIError(
+            EXIT_USAGE,
+            "FILE_READ_ERROR",
+            f"Failed to read {label} from stdin: input contains invalid UTF-8 surrogate characters.",
+        )
+    return text
+
+
 def _format_cell(val: Any, max_width: int = 48) -> str:
     if val is None:
         text = "-"
@@ -810,10 +833,7 @@ def _cmd_login(args: argparse.Namespace) -> int:
         )
 
     if getattr(args, "token_stdin", False):
-        try:
-            raw_token = sys.stdin.read().strip()
-        except (OSError, UnicodeDecodeError) as exc:
-            raise CLIError(EXIT_USAGE, "FILE_READ_ERROR", f"Failed to read token from stdin: {exc}")
+        raw_token = _read_stdin_utf8("token", encoding="utf-8").strip()
     else:
         if not sys.stdin.isatty():
             has_tty = False
@@ -2054,10 +2074,7 @@ def _cmd_bib_import(args: argparse.Namespace) -> int:
         raise CLIError(EXIT_USAGE, "MISSING_INPUT", "Provide a BibTeX file path, '-', or --bibtex-stdin.")
 
     if use_stdin:
-        try:
-            bibtex_text = sys.stdin.read()
-        except (OSError, UnicodeDecodeError) as exc:
-            raise CLIError(EXIT_USAGE, "FILE_READ_ERROR", f"Failed to read BibTeX from stdin: {exc}")
+        bibtex_text = _read_stdin_utf8("BibTeX", encoding="utf-8-sig")
     else:
         path = Path(str(source))
         if not path.exists() or not path.is_file():
