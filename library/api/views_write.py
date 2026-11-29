@@ -327,6 +327,8 @@ def _parse_publication_dict(raw_pub: dict, *, existing_pub: PublicationMetadata 
         jid = raw_pub["journal_id"]
         if jid is None or jid == "":
             values["journal"] = None
+            if "journal_name" not in raw_pub:
+                values["journal_name"] = ""
         else:
             parsed_jid, err = _parse_int_value(jid, field_name="publication.journal_id")
             if err is not None:
@@ -339,7 +341,7 @@ def _parse_publication_dict(raw_pub: dict, *, existing_pub: PublicationMetadata 
                     details={"field": "publication.journal_id"},
                 )
             values["journal"] = journal
-            if not values["journal_name"]:
+            if "journal_name" not in raw_pub or not values["journal_name"]:
                 values["journal_name"] = journal.name
     elif "journal_name" in raw_pub:
         values["journal"] = None
@@ -2571,8 +2573,16 @@ def _saved_filter_update_view(request, filter_id: int):
             details={"fields": ["name", "query_string", "query_params"]},
         )
 
-    sf.save(update_fields=update_fields)
-    audit_agent_api(request, "saved_filter.update", sf, details={"name": sf.name})
+    try:
+        with transaction.atomic():
+            sf.save(update_fields=update_fields)
+            audit_agent_api(request, "saved_filter.update", sf, details={"name": sf.name})
+    except IntegrityError:
+        return api_error(
+            "VALIDATION_ERROR",
+            "A saved filter with this name already exists.",
+            details={"field": "name"},
+        )
     return api_json_response(serialize_saved_filter(sf))
 
 
