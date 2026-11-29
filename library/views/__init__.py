@@ -34,6 +34,7 @@ from .directories import (
     subtree_records,
 )
 from .files import _preview_asset, download_material, preview_content, preview_material
+from .guide import user_guide
 from .management import (
     manage_audit,
     manage_categories,
@@ -107,6 +108,7 @@ __all__ = [
     "agent_skill_bundle_tar",
     "agent_skill_bundle_zip",
     "agent_skill_sha256sums",
+    "user_guide",
     "reset_member_password",
     "home",
     "upload",

@@ -487,6 +487,18 @@ return { ok: true };
             include_axe=True,
         )
 
+    def test_tier3_playwright_lab_guide_pages_strict_csp_and_a11y(self) -> None:
+        reports = audit_routes_matrix(
+            base_url=self.server.base_url,
+            routes=["/guide/", "/guide/agent-skills/"],
+            credentials=(self.member.username, DEFAULT_E2E_PASSWORD),
+            viewports=[(1440, 900), (1280, 800), (390, 844), (320, 640)],
+            schemes=["light", "dark", "forced-colors"],
+            bypass_csp=False,
+            test_case=self,
+        )
+        assert_no_a11y_violations(reports, check_overflow=True, test_case=self)
+
     def test_tier4_fresh_machine_zero_git_bundle_install_and_research_workflow(self) -> None:
         pat_token = _create_pat_via_ui(
             self.server, self.member.username, name="Fresh Machine Token", scopes=("read", "write")
