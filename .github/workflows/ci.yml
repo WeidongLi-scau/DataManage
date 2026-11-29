@@ -30,9 +30,67 @@ jobs:
       - name: Ruff format check
         run: ruff format --check .
       - name: Compile Python bytecode
-        run: python -m compileall -q config library tests
+        run: python -m compileall -q config library tests skills
       - name: Shell syntax check
-        run: bash -n run-local.sh scripts/backup.sh scripts/restore.sh scripts/restore-check.sh scripts/verify_topology.sh
+        run: bash -n run-local.sh scripts/backup.sh scripts/restore.sh scripts/restore-check.sh scripts/verify_topology.sh skills/teaminfo-library/scripts/install.sh
+      - name: Validate Agent Skill, CLI, and Plugin Manifest
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          import re
+          import subprocess
+          import sys
+          import tempfile
+
+          skill_md = Path("skills/teaminfo-library/SKILL.md").read_text(encoding="utf-8")
+          words = len(skill_md.split())
+          assert words < 500, f"SKILL.md too long: {words} words"
+          fm = re.match(r"^---\s*\n(.*?)\n---\s*\n", skill_md, re.DOTALL)
+          assert fm, "SKILL.md missing YAML frontmatter"
+          name_m = re.search(r"^name:\s*(.+)$", fm.group(1), re.MULTILINE)
+          desc_m = re.search(r"^description:\s*(.+)$", fm.group(1), re.MULTILINE)
+          assert name_m and name_m.group(1).strip().strip("\"'") == "teaminfo-library"
+          assert desc_m
+          desc = desc_m.group(1).strip().strip("\"'")
+          assert desc.startswith("Use when") and len(desc) <= 500, f"Invalid description: {desc!r}"
+
+          manifest_text = Path(".claude-plugin/marketplace.json").read_text(encoding="utf-8")
+          assert "ti_pat_" not in manifest_text
+          manifest = json.loads(manifest_text)
+          assert manifest["metadata"]["pluginRoot"].startswith("./")
+          assert manifest["plugins"]
+          for plugin in manifest["plugins"]:
+              assert plugin["source"].startswith("./")
+              for s_path in plugin["skills"]:
+                  assert s_path.startswith("./")
+                  assert (Path(s_path) / "SKILL.md").is_file()
+
+          for cmd in (
+              [sys.executable, "skills/teaminfo-library/scripts/teaminfo_cli.py", "--help"],
+              [sys.executable, "skills/teaminfo-library/scripts/teaminfo_cli.py", "--version"],
+              [sys.executable, "skills/teaminfo-library/scripts/install.py", "--help"],
+              [sys.executable, "skills/teaminfo-library/scripts/install.py", "--version"],
+          ):
+              subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
+
+          with tempfile.TemporaryDirectory() as tmp_home:
+              for sub in ("install", "check", "uninstall"):
+                  flag = [] if sub == "install" else [f"--{sub}"]
+                  subprocess.run(
+                      [
+                          sys.executable,
+                          "skills/teaminfo-library/scripts/install.py",
+                          "--home",
+                          tmp_home,
+                          "--json",
+                          *flag,
+                      ],
+                      check=True,
+                      stdout=subprocess.DEVNULL,
+                  )
+          print(f"Skill CI gate OK: SKILL.md={words} words")
+          PY
       - name: Django system check
         env:
           DJANGO_DEBUG: "1"
@@ -115,6 +173,8 @@ jobs:
           /tmp/teaminfo-ui-tools/node_modules/.bin/playwright install chromium --with-deps
       - name: Run self-hosted axe-core smoke check
         run: python tests/e2e/a11y_axe.py --smoke
+      - name: Verify npx skills discovery compatibility
+        run: npx --yes skills add . --list
       - name: Run 5-tier + Phase 3 Playwright and axe-core E2E suite
         run: python tests/e2e/run_e2e.py ${{ matrix.debug_flag }} -v
 
