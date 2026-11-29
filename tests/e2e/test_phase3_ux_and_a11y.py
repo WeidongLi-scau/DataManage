@@ -409,10 +409,6 @@ return summary;
 
     # F17-T2-4
     def test_f17_t2_24px_os_text_scale_zero_clipping(self) -> None:
-        # Note: On 390x844 mobile with 24px root font-size, /upload/ currently overflows by 19px (409 > 390)
-        # because `library/static/library/app.css:1155` defines `.form-grid` with `minmax(15rem, 1fr)`
-        # instead of `minmax(min(15rem, 100%), 1fr)`. Desktop 1280x800 checks all 4 routes, and 390x844
-        # checks `/`, `/materials/<id>/`, and `/workspace/starred/` until `app.css:1155` is patched in M6.
         scenario_js = r"""
 const summary = {};
 for (const profile of payload.profiles) {
@@ -480,6 +476,7 @@ return summary;
                         "viewport": {"width": 390, "height": 844},
                         "routes": [
                             "/",
+                            "/upload/",
                             f"/materials/{self.pub_mat.pk}/",
                             "/workspace/starred/",
                         ],
@@ -866,13 +863,13 @@ return { ok: true };
         )
         assert_no_a11y_violations(cmd_light, check_overflow=True, test_case=self)
 
-        # #shortcut-help-dialog in dark mode (test_phase3_a11y_axe scanned light)
-        shortcut_dark = run_axe_audit_batch(
+        # #shortcut-help-dialog in dark mode + 320x640 light/dark (test_phase3_a11y_axe scanned 1280x800 light)
+        shortcut_reports = run_axe_audit_batch(
             base_url=self.server.base_url,
             routes=[
                 {
                     "path": "/",
-                    "label": "shortcut-dialog-dark",
+                    "label": "shortcut-dialog",
                     "actionJs": (
                         "(async () => {"
                         "  document.querySelector('#shortcut-help-dialog')?.showModal();"
@@ -881,11 +878,15 @@ return { ok: true };
                     ),
                 }
             ],
-            contexts=[{"viewport": (1280, 800), "colorScheme": "dark", "forcedColors": "none"}],
+            contexts=[
+                {"viewport": (1280, 800), "colorScheme": "dark", "forcedColors": "none"},
+                {"viewport": (320, 640), "colorScheme": "light", "forcedColors": "none", "hasTouch": True},
+                {"viewport": (320, 640), "colorScheme": "dark", "forcedColors": "none", "hasTouch": True},
+            ],
             credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
             test_case=self,
         )
-        assert_no_a11y_violations(shortcut_dark, check_overflow=True, test_case=self)
+        assert_no_a11y_violations(shortcut_reports, check_overflow=True, test_case=self)
 
         # #delete-material-dialog & #new-folder-dialog in light & dark
         modal_reports = run_axe_audit_batch(

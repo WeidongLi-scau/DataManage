@@ -439,6 +439,21 @@ class Phase2UpgradesTestCase(TestCase):
             "文件解析失败：文件头签名与扩展名不匹配",
         )
 
+    def test_friendly_error_masks_bare_python_exception_names(self):
+        from library.templatetags.library_extras import friendly_error
+
+        self.assertEqual(friendly_error("文件解析失败：ValueError"), "文件解析失败")
+        self.assertEqual(friendly_error("文件解析失败：BadZipFile"), "文件解析失败")
+        self.assertEqual(friendly_error("文件解析失败：RuntimeError"), "文件解析失败")
+        self.assertEqual(
+            friendly_error("ValueError"),
+            "文件解析或转换未通过，请重试或下载原件检查。",
+        )
+        self.assertEqual(
+            friendly_error("文件解析失败：ValueError（文件头签名与扩展名不匹配）"),
+            "文件解析失败：文件头签名与扩展名不匹配",
+        )
+
     # ------------------------------------------------------------------
     # 6. Recycle Bin Filtering, Batch Restore, Shared-Blob-Safe Purge & Undo
     # ------------------------------------------------------------------

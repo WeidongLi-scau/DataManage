@@ -57,6 +57,12 @@ fi
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
+if [[ -x "$REPO_ROOT/.venv/bin/python" ]]; then
+  PYTHON_BIN="$REPO_ROOT/.venv/bin/python"
+else
+  PYTHON_BIN="python3"
+fi
+
 WORK_DIR="$(mktemp -d -- "${TMPDIR:-/tmp}/teaminfo-topology.XXXXXX")"
 chmod 700 "$WORK_DIR"
 
@@ -82,9 +88,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-SECRET_VAL="$(python3 -c 'import secrets; print(secrets.token_urlsafe(64))' 2>/dev/null || openssl rand -base64 48 | tr -d '\n')"
-DB_PASS="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))' 2>/dev/null || openssl rand -hex 24)"
-MEILI_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))' 2>/dev/null || openssl rand -hex 24)"
+SECRET_VAL="$("$PYTHON_BIN" -c 'import secrets; print(secrets.token_urlsafe(64))' 2>/dev/null || openssl rand -base64 48 | tr -d '\n')"
+DB_PASS="$("$PYTHON_BIN" -c 'import secrets; print(secrets.token_urlsafe(24))' 2>/dev/null || openssl rand -hex 24)"
+MEILI_KEY="$("$PYTHON_BIN" -c 'import secrets; print(secrets.token_urlsafe(24))' 2>/dev/null || openssl rand -hex 24)"
 
 cat > "$ENV_FILE" <<EOF
 DJANGO_SECRET_KEY=${SECRET_VAL}
@@ -151,7 +157,7 @@ TOPOLOGY_BASE_URL="http://127.0.0.1:${PORT}" \
 TOPOLOGY_USERNAME="${EDGE_USER}" \
 TOPOLOGY_PASSWORD="${EDGE_PASS}" \
 TOPOLOGY_GROUP_ID="${GROUP_ID}" \
-  python3 -m unittest tests.integration.test_topology.LiveNginxEdgeTopologyTests -v
+  "$PYTHON_BIN" -m unittest tests.integration.test_topology.LiveNginxEdgeTopologyTests -v
 
 echo "[5/6] Verifying Meilisearch disconnect fallback and recovery..."
 dc stop meilisearch
@@ -161,7 +167,7 @@ if [[ "$FALLBACK_STATUS" != "200" ]]; then
   exit 1
 fi
 COOKIE_JAR="$WORK_DIR/meili_check_cookies.json"
-TOPOLOGY_PORT="$PORT" TOPOLOGY_USER="$EDGE_USER" TOPOLOGY_PASS="$EDGE_PASS" COOKIE_JAR="$COOKIE_JAR" python3 - <<'PY'
+TOPOLOGY_PORT="$PORT" TOPOLOGY_USER="$EDGE_USER" TOPOLOGY_PASS="$EDGE_PASS" COOKIE_JAR="$COOKIE_JAR" "$PYTHON_BIN" - <<'PY'
 import json
 import os
 import re
@@ -206,7 +212,7 @@ with open(os.environ["COOKIE_JAR"], "w", encoding="utf-8") as fh:
     json.dump(requests.utils.dict_from_cookiejar(session.cookies), fh)
 PY
 dc start meilisearch
-TOPOLOGY_PORT="$PORT" COOKIE_JAR="$COOKIE_JAR" python3 - <<'PY'
+TOPOLOGY_PORT="$PORT" COOKIE_JAR="$COOKIE_JAR" "$PYTHON_BIN" - <<'PY'
 import json
 import os
 import re
