@@ -13,7 +13,7 @@ from django.core.exceptions import (
     TooManyFieldsSent,
     TooManyFilesSent,
 )
-from django.http import JsonResponse, UnreadablePostError
+from django.http import JsonResponse, RawPostDataException, UnreadablePostError
 from django.http.multipartparser import MultiPartParserError
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -488,12 +488,6 @@ def parse_multipart_request(request, *, check_null_bytes: bool = True):
 
 def parse_json_body(request, *, required: bool = True, max_bytes: int = 2 * 1024 * 1024):
     content_type = (request.content_type or "").split(";")[0].strip().lower()
-    if not required and content_type == "multipart/form-data":
-        post_data, files_data, mp_err = parse_multipart_request(request, check_null_bytes=False)
-        if mp_err is not None:
-            return None, mp_err
-        if not post_data and not files_data:
-            return {}, None
     raw_len = request.META.get("CONTENT_LENGTH")
     if raw_len:
         try:
@@ -506,6 +500,24 @@ def parse_json_body(request, *, required: bool = True, max_bytes: int = 2 * 1024
                 )
         except ValueError:
             pass
+    if content_type == "multipart/form-data":
+        if required:
+            return None, api_error(
+                "VALIDATION_ERROR",
+                "Multipart form data is not supported on JSON endpoints.",
+                details={"reason": "invalid_content_type"},
+            )
+        if (request.method or "").upper() == "POST":
+            post_data, files_data, mp_err = parse_multipart_request(request, check_null_bytes=False)
+            if mp_err is not None:
+                return None, mp_err
+            if not post_data and not files_data:
+                return {}, None
+            return None, api_error(
+                "VALIDATION_ERROR",
+                "JSON request body is required when payload is provided.",
+                details={"reason": "invalid_content_type"},
+            )
     try:
         raw_body = request.body
     except RequestDataTooBig:
@@ -514,6 +526,18 @@ def parse_json_body(request, *, required: bool = True, max_bytes: int = 2 * 1024
             f"Request body exceeds {max_bytes} bytes.",
             status=413,
             details={"max_bytes": max_bytes},
+        )
+    except RawPostDataException:
+        return None, api_error(
+            "VALIDATION_ERROR",
+            "Request body could not be read.",
+            details={"reason": "invalid_body"},
+        )
+    except (BadRequest, UnreadablePostError, SuspiciousOperation):
+        return None, api_error(
+            "VALIDATION_ERROR",
+            "Malformed request body.",
+            details={"reason": "bad_request"},
         )
     if len(raw_body) > max_bytes:
         return None, api_error(
@@ -530,6 +554,12 @@ def parse_json_body(request, *, required: bool = True, max_bytes: int = 2 * 1024
                 details={"reason": "empty_body"},
             )
         return {}, None
+    if content_type == "multipart/form-data":
+        return None, api_error(
+            "VALIDATION_ERROR",
+            "JSON request body is required when payload is provided.",
+            details={"reason": "invalid_content_type"},
+        )
     try:
         text = raw_body.decode("utf-8")
     except UnicodeDecodeError:
