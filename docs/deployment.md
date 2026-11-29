@@ -3,7 +3,7 @@
 ## 1. Prerequisites & Host Sizing
 
 - **Production (Docker Compose):** Linux host with Docker Engine + Docker Compose v2 plugin; recommended minimum **4 vCPU**, **8 GB RAM**, and **10 GB+ free disk** on the data volume.
-- **Included Image Packages:** [`Dockerfile`](../Dockerfile) builds on `python:3.13-slim-bookworm` with `libreoffice-writer` and `fonts-noto-cjk` for DOCX→PDF preview and CJK text rendering, running as non-root `appuser` (UID `10001`).
+- **Included Image Packages:** [`Dockerfile`](../Dockerfile) builds on `python:3.13-slim-bookworm` with `libreoffice-writer`, `libreoffice-impress`, `libreoffice-calc`, and `fonts-noto-cjk` for DOCX/PPTX/XLSX→PDF preview and CJK text rendering, running as non-root `appuser` (UID `10001`). Both `skills/teaminfo-library/` (for self-hosted Skill bundles) and `docs/guide/` (for `/guide/`) are packaged into the image.
 
 ### Optional Mirror Build Arguments
 
@@ -61,7 +61,14 @@ sudo chown -R 10001:10001 /srv/teaminfo/data/files
 | `DATA_UPLOAD_MAX_NUMBER_FILES` | `1000` | Django multipart file cap |
 | `DATA_UPLOAD_MAX_NUMBER_FIELDS` | `10000` | Django multipart field cap |
 | `LOGIN_THROTTLE_LIMIT` / `IP_LIMIT` / `WINDOW_SECONDS` | `5` / `20` / `300` | Login rate limits |
+| `AGENT_API_ALLOWED_CIDRS` | `""` | Optional comma-separated intranet CIDRs permitted to call `/api/v1/` (evaluated via `TRUSTED_PROXY_CIDRS`) |
+| `AGENT_API_RATE_LIMIT` / `WINDOW_SECONDS` | `120` / `60` | Per-PAT `/api/v1/` request cap per window (`<= 0` disables throttling) |
+| `AGENT_API_MAX_TEXT_SLICE` | `50000` | Max character slice per `/api/v1/materials/<id>/text/` call |
+| `TEAMINFO_SERVER_VERSION` | `1.0.0` | Server version reported by `GET /api/v1/capabilities/` |
+| `TEAMINFO_SKILL_VERSION` / `MIN_SKILL_VERSION` | `1.0.0` / `1.0.0` | Target and minimum compatible `teaminfo-library` Skill/CLI version |
 | `DJANGO_LOG_LEVEL` | `INFO` | Root Python logging level |
+
+> **Multi-Worker PAT Rate-Limiting Note:** `compose.yaml` launches Gunicorn with `--workers 3` while Django's default `CACHES` uses process-local `LocMemCache`. For strict cross-worker per-token rate limiting in production, configure `CACHES["default"]` in `config/settings.py` to use `django.core.cache.backends.redis.RedisCache` backed by `REDIS_URL`.
 
 ### Local Development (`.env.local` from [`.env.local.example`](../.env.local.example))
 
@@ -117,6 +124,13 @@ Nginx inside `compose.yaml` serves HTTP on port `80` (mapped to `${LAN_BIND_IP}:
   docker compose exec web python manage.py configure_search
   docker compose exec web python manage.py rebuild_search_index
   ```
+- **Storage garbage collection & integrity check:** After hard-purging items from the recycle bin, preview and reclaim unreferenced `StoredFile` objects and verify on-disk SHA-256 hashes:
+  ```bash
+  docker compose exec web python manage.py gc_storage --dry-run --grace-hours 24
+  docker compose exec web python manage.py gc_storage --grace-hours 24
+  docker compose exec web python manage.py verify_storage
+  ```
+- **Topology & restore verification scripts:** [`scripts/verify_topology.sh`](../scripts/verify_topology.sh) validates the full PostgreSQL + Redis + Meilisearch + Nginx edge stack, and [`scripts/restore-check.sh`](../scripts/restore-check.sh) performs non-destructive restore verification drills.
 
 ## 7. Backup & Restore
 

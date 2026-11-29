@@ -6,32 +6,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-Changes on `feat/audit-ux-reliability-oss` (audit, UX, reliability, refactoring, and OSS readiness):
+## [2026-11-30] — Agent API, Cross-Platform Skill, Lab Handbook & CI Fixes (`feat/agent-api-and-skills`)
 
-### Security & Authentication
-- Prevented `staff` accounts from editing/resetting `superuser` accounts, elevating users to `is_staff`, or self-deactivating (`BE-02`).
-- Hardened login throttling (`LOGIN_THROTTLE_LIMIT`, `LOGIN_THROTTLE_IP_LIMIT`, `LOGIN_THROTTLE_WINDOW_SECONDS`) with strict `TRUSTED_PROXY_CIDRS` IP parsing (`SEC-01`).
-- Enforced `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff` on download and preview responses (`SEC-02`), and enabled `DJANGO_DEBUG="0"` default plus LibreOffice headless temp-profile isolation (`SEC-03`).
-- Added optional `ENABLE_HTTPS=1` toggle in `config/settings.py` (enabling `SECURE_PROXY_SSL_HEADER`, `SECURE_SSL_REDIRECT`, secure cookies, and HSTS), Nginx rate limiting on `/login/`, `/password/change/`, `/account/`, and `/admin/`, and `ManifestStaticFilesStorage` + Nginx gzip (`FE-24`).
-- Added 64-bit / 32-bit `AutoField` bounds in `parse_ascii_int` and `BoundedModelChoiceField` / `BoundedModelMultipleChoiceField`, and rejected 5-digit BibTeX years (`bibliography.py`).
+### AI Agent REST API (`/api/v1/`) & Personal Access Tokens (L1)
+- Added `PersonalAccessToken` (`library/models.py`, migration `0012_personalaccesstoken`) storing only the short display prefix (`ti_pat_<8hex>`) and SHA-256 `token_hash`, with once-only plaintext display (`Cache-Control: private, no-store`) and fine-grained `read`/`write`/`delete` scopes (defaulting to `read`).
+- Enforced strict Bearer-only authentication on `/api/v1/*` (`library/api/auth.py`): rejects URL query tokens and Session Cookie fallback, enforces `user.is_active=True` and `must_change_password=False`, validates optional `AGENT_API_ALLOWED_CIDRS` before database lookup, applies per-token rate limiting (`429 RATE_LIMITED` + `Retry-After`), preserves `ArchiveGroup` `404` concealment, and logs all write/delete/download actions to `AuditLog` with `source="agent_api"` and `token_prefix`.
+- Delivered 28 `/api/v1/` routes (37 HTTP operations) covering discovery (`/capabilities/`, `/me/`, `/openapi.json`), search & `fields` projection, detail/citations, sliced full-text pagination (`offset`/`limit`), `Range`/`X-Accel-Redirect` downloads, project trees, workspace/saved filters, publications batch citations, SHA-256 hash pre-check, multipart uploads (`dry_run`), replace/PATCH with mandatory `expected_updated_at` (`409 CONFLICT_OPTIMISTIC_LOCK`), atomic `batch-organize`, folder management, stars/annotations/relations/`.bib` import, and soft-delete + restore (hard purge deliberately excluded).
+- Added Strict-CSP, WCAG 2.2 AA PAT management UI in `/account/`, `/account/agent-skill/`, and admin token revocation in `/manage/users/`.
 
-### Reliability, Data Integrity & Performance
-- Fixed collection group-removal validation by staff (`BE-01`), preserved deactivated categories/journals on existing records (`BE-03`), enforced per-file title/tags limits (`BE-05`), normalized Windows backslash upload paths (`BE-08`), and preserved filename fallback + `update_fields` (`F-11`).
-- Standardized `select_for_update` canonical lock ordering (`ArchiveGroup` → `Folder` → `Material`) across upload, edit, replace, restore, move, folder actions, and batch folder operations (`BE-04`), atomic `get_or_create_folder` (`F-03`), retry locking + stale job recovery (`BE-07`), and rolled-back `StoredFile` blob cleanup (`REL-02`).
-- Raised `DATA_UPLOAD_MAX_NUMBER_FILES=1000` / `DATA_UPLOAD_MAX_NUMBER_FIELDS=10000` with explicit validation errors instead of HTTP 400 crashes (`F-01`) and handled missing storage blobs gracefully in `download_material` (`REL-01`).
-- Eliminated N+1 queries on `home` (`~114` → `14` DB queries; `89` → `13` Meilisearch queries), `manage_users` (`6`), `manage_groups` (`7`), `batch_folders` (`4`), and `publications` export (`6`) (`PERF-01`/`F-02`), batched async Meilisearch indexing (`PERF-02`), pushed filters down (`limit=5000`, `PERF-03`), and fixed `nulls_last` + `record_type` gating (`BE-06`/`F-04`).
-- Added DB connectivity check in `/health/` (`503` on failure), Redis/RQ worker inspection in `/system/` (`F-05`/`OPS-01`), and filtered soft-deleted materials/folders from `/system/` `failed_count`.
+### Zero-Dependency CLI & Cross-Platform Agent Skill (L2 / L3)
+- Built pure Python 3.9+ standard-library CLI [`skills/teaminfo-library/scripts/teaminfo_cli.py`](skills/teaminfo-library/scripts/teaminfo_cli.py) with `TEAMINFO_URL`/`TEAMINFO_TOKEN` > `0600` config precedence, `--token` flag rejection, SHA-256 duplicate pre-check, `--dry-run` previews, `--json`/`--table` output, and stable exit codes (`0/2/3/4/5/6`).
+- Authored `agentskills.io`-compliant [`skills/teaminfo-library/SKILL.md`](skills/teaminfo-library/SKILL.md) (`< 500` words) and `references/` via RED → GREEN → REFACTOR TDD.
+- Added three-channel distribution from a single source of truth: `npx skills`, self-hosted intranet archive bundles (`/account/agent-skill/bundle.{tar.gz,zip}` + `SHA256SUMS` + `install.{py,sh,ps1}`), and `.claude-plugin/marketplace.json`, plus a thin MCP stdio adapter specification in `docs/architecture.md`.
 
-### Frontend, Accessibility & Design System
-- Implemented automatic light/dark theming (`color-scheme: light dark`, `@media (prefers-color-scheme: dark)` tokens, paired `theme-color` meta tags, `@media (forced-colors: active)`) and WCAG AA contrast compliance (`FE-01`, `FE-14`).
-- Converted typography to `rem` with OS `text-scale` support (`FE-05`), deduplicated `status.css` (`FE-04`), converted management/batch tables to `@container`-responsive stacked cards (`FE-02`), added scroll-fade hints and keyboard-accessible unwrapped folder names in the directory tree (`FE-03`), and enforced `>= 24px` desktop / `>= 44px` touch target sizes (`FE-16`).
-- Hardened accessibility, forms, and IME input (`FE-06`..`FE-25`): skip-link to `#main-content`, scoped `prefers-reduced-motion`, `autocomplete` + `aria-pressed` password visibility toggles, dynamic `aria-describedby`, IME composition `Enter` guards (`isComposing || keyCode === 229`), native `<dialog>` delete confirmation with non-JS `<details>` fallback, unified upload queue with XHR `<progress>` and 1 GB cap checks, plain-HTTP copy fallback with live region status, CJK `display_name`, `<time datetime>`, custom `403`/`404`/`500` pages, and `fitTitles()` rAF batching.
+### Lab-Member Handbook & In-App Tutorial Center
+- Added modular Chinese lab-member handbook under [`docs/guide/`](docs/guide/README.md) (`README.md` + 6 chapters covering onboarding, search/preview, upload/folders/versions, publications/collaboration, AI Agent/Skill setup, and admin/FAQ).
+- Added in-app `/guide/` and `/guide/<slug>/` portal (`library/services/guide.py`, `library/views/guide.py`, `templates/library/guide.html`, `library/static/library/css/guide.css`) rendering `docs/guide/*.md` directly via `Markdown` + `nh3` sanitization with keyboard-focusable tables/code blocks, Strict CSP, dark/forced-colors themes, and WCAG 2.2 AA compliance.
 
-### Testing, Refactoring & Open-Source Tooling
-- Added 33 M1 regression tests (`library/tests/test_m1_regressions.py`), 18 M2 frontend/system tests (`library/tests/test_m2_frontend.py`), 9 M3 shim compatibility tests (`library/tests/test_m3_shims.py`), 11 Tier 5 adversarial regression tests (`library/tests/test_tier5_adversarial.py`), and a 107-test 5-tier opaque-box E2E suite (`tests/e2e/run_e2e.py`).
-- Fixed Tier 5 adversarial findings: disabled hidden form controls in `updateRecordFields()` (`upload.js`), handled PNG `DecompressionBombError` and truncated/malformed images cleanly in `_preview_asset()`, filtered soft-deleted materials/folders from `/system/` `pending_count`, added case-insensitive `clean_username` validation to `ManagedUserEditForm`, aligned Meili list-path `sort=document_date` tie-breaking with ORM `-created_at`, and redirected non-staff uploaders to `home` when `restore_material` hits a soft-deleted folder.
-- Modularized `library/views.py`, `directory_views.py`, `workflow_views.py`, and `management_views.py` into `library/views/`, moved `search.py` and `tasks.py` into `library/services/` with backward-compatible shims, moved unit tests into `library/tests/`, and formatted single-line HTML templates.
-- Added `pyproject.toml` (Ruff + Coverage), `requirements-dev.txt`, GitHub Actions CI (`.github/workflows/ci.yml`), PR & YAML issue templates, `scripts/backup.sh` & `scripts/restore.sh`, parameterized `Dockerfile` (`APT_MIRROR`, `PIP_INDEX_URL`), synced `.env.local.example` & `run-local.sh`, and restructured documentation (`docs/architecture.md`, `docs/deployment.md`, `docs/design-system.md`, `docs/specs/README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`).
+### CI & Reliability Fixes
+- Made Meilisearch `ensure_index()` idempotent against Meilisearch v1.x async `index_already_exists` task errors and fixed `taskUid == 0` checks across `search.py`, `configure_search`, and `rebuild_search_index`.
+- Fixed unsatisfiable `Range` (`416`) handling in `library/views/files.py` to run before `X-Accel-Redirect` so `Cache-Control: private, no-store` is never dropped by Nginx error handling.
+- Fixed stale `UploadBatch` keyword arguments in `tests/integration/test_topology.py`, eliminated CSS transition sampling races in `tests/e2e/a11y_axe.py`, fixed `timezone.localdate()` midnight alignment in `tests/e2e/test_phase3_tier4_workloads.py`, and upgraded GitHub Actions workflow steps to Node 24-native `@v7` actions.
+
+## [2026-11-29] — Platform Evolution (Phases 2–3, `8427e91`)
+
+- **Collaboration & Scholarly Workspace (`0009`–`0011`)**: Added `StarredMaterial`, `RecentMaterialAccess`, `SavedFilter`, version-bound `MaterialAnnotation`, bidirectional `MaterialRelation`, optimistic concurrency (`expected_updated_at` HTTP `409`), batch `.bib` import with duplicate warnings, GB/T 7714 / APA / BibTeX citations, and conditional PostgreSQL `pg_trgm`/`SearchVector` GIN indexes.
+- **Multi-Format Safe Preview & Streaming**: Expanded inline preview to `.jpg`/`.jpeg`/`.webp`, `.pptx`/`.xlsx` (LibreOffice→PDF), `.md` (`nh3`-sanitized), `.csv`, and text/code files; added RFC 9110 `Range`, `ETag`/`304`, and Nginx `X-Accel-Redirect`.
+- **Governance, Scale & Strict CSP**: Added `/manage/audit/` audit log center, `gc_storage` / `verify_storage`, `scripts/restore-check.sh`, `scripts/verify_topology.sh`, `scripts/benchmark_scale.py`, server-side pagination across `/recycle-bin/` & `/manage/*`, chunked upload queue, per-request nonce `StrictCSPMiddleware`, unified `css/` & `js/` assets, self-hosted `axe-core` WCAG 2.2 AA gate, and PostgreSQL/Redis/Meilisearch/Nginx topology tests (`tests/integration/test_topology.py`).
+
+## [2026-11-27] — Audit, UX, Reliability & OSS Readiness
+
+- Hardened role boundaries (`staff` vs `superuser`), login throttling (`TRUSTED_PROXY_CIDRS` + Nginx `limit_req`), `ENABLE_HTTPS=1` deploy settings, canonical `select_for_update` lock ordering (`ArchiveGroup` → `Folder` → `Material`), N+1 query elimination, `/health/` & `/system/` observability, light/dark/forced-colors theming, IME-safe shortcuts, modularized `library/views/`, `library/services/`, and `library/tests/`, and added host backup/restore scripts (`scripts/backup.sh`, `scripts/restore.sh`).
 
 ## Historical Milestones (`main`)
 

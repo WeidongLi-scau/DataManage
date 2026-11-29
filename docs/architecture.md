@@ -62,6 +62,7 @@ Defined in [`run-local.sh`](../run-local.sh) and [`.env.local.example`](../.env.
     - `workflows.py` — Project spaces, version restore, bulk material operations/ZIP, publications catalog with overview strip, multi-select bulk copy, and XLSX/CSV/BibTeX exports.
     - `management.py` — Custom `/manage/` admin center (`management_home`, searchable/paginated users, groups, collections, categories, journals, and staff-only `/manage/audit/` audit log center with CSV formula-safe export).
     - `system.py` — `/health/`, `/system/` diagnostics (single-aggregate version counts, stale-processing detection, failed-version queue, Meilisearch index health & drift vs active versions, per-group storage share, orphan reclaimable estimate), `POST /system/recover-stale/`, and `POST /system/reindex/`.
+    - `guide.py` — Login-protected in-app user handbook (`/guide/`, `/guide/<slug>/`) rendering whitelisted chapters directly from `docs/guide/`.
     - `_helpers.py` — Shared audit helpers, decorators (`staff_view`, `collection_manager_view`), RQ enqueue dispatch with queue-depth backpressure (`RQ_MAX_QUEUE_DEPTH`) and job timeout (`RQ_PROCESS_TIMEOUT`).
   - `services/`:
     - `uploads.py` — Content-addressed SHA-256 `StoredFile` creation and `rollback_blob_cleanup`.
@@ -69,6 +70,7 @@ Defined in [`run-local.sh`](../run-local.sh) and [`.env.local.example`](../.env.
     - `storage_governance.py` — Offline grace-period orphan `StoredFile` / blob / preview cache GC and SHA-256 disk integrity verification (`gc_storage`, `verify_storage`).
     - `audit.py` — Structured `AuditLog` querying, filtering, `agent_api` / `token_prefix` attribution, and formula-safe CSV export.
     - `skill_bundle.py` — Deterministic, secret-free `.tar.gz`, `.zip`, and GNU `SHA256SUMS` packaging of `skills/teaminfo-library/` with mtime-fingerprint caching.
+    - `guide.py` — Static whitelist loader and `Markdown` + `nh3` sanitizer rendering `docs/guide/*.md` with chapter-link rewriting, sequential ASCII heading anchors, keyboard-focusable table/code wrappers, and `(path, mtime_ns, size)` caching.
     - `folders.py` — Path normalization (`clean_name`, `upload_parts`, max 2048 chars / 20 levels), `ancestors`, `descendants`, `get_or_create_folder`.
     - `exports.py` — Streaming ZIP assembly, XLSX/CSV/BibTeX export with CSV formula neutralization, and GB/T 7714 & APA citation formatters.
     - `bibliography.py` — Enhanced BibTeX parser (LaTeX brace/escape cleanup, `entry_type`, `citation_key`, multi-entry parsing, DOI/title duplicate warnings), journal catalog matcher, partial date/year validation.
@@ -76,9 +78,10 @@ Defined in [`run-local.sh`](../run-local.sh) and [`.env.local.example`](../.env.
     - `validation.py` — `parse_ascii_int` (64-bit / 32-bit `MAX_DB_INT32` bounds) and `parse_safe_date`.
   - `management/commands/` — `bootstrap_admin`, `configure_search`, `rebuild_search_index`, `gc_storage`, `verify_storage`.
   - `search.py` & `tasks.py` — Thin backward-compatible shims preserving `library.tasks.*` RQ dotted job paths and test patch targets.
-  - `tests/` — Unit & regression suites (`test_core.py`, `test_workflows.py`, `test_directories.py`, `test_m1_regressions.py`, `test_m2_frontend.py`, `test_m3_shims.py`, `test_tier5_adversarial.py`, `test_phase2_upgrades.py`, `test_phase3_models.py`, `test_phase3_workflows.py`, `test_phase3_preview.py`, `test_phase3_governance.py`, `test_phase3_scale.py`, `test_phase3_csp.py`, `test_agent_pat_auth.py`, `test_agent_api_read.py`, `test_agent_api_write.py`, `test_agent_cli_integration.py`, `test_agent_skill_dist.py`).
+  - `tests/` — Unit & regression suites (`test_core.py`, `test_workflows.py`, `test_directories.py`, `test_m1_regressions.py`, `test_m2_frontend.py`, `test_m3_shims.py`, `test_tier5_adversarial.py`, `test_phase2_upgrades.py`, `test_phase3_models.py`, `test_phase3_workflows.py`, `test_phase3_preview.py`, `test_phase3_governance.py`, `test_phase3_scale.py`, `test_phase3_csp.py`, `test_agent_pat_auth.py`, `test_agent_api_read.py`, `test_agent_api_write.py`, `test_agent_cli_integration.py`, `test_agent_skill_dist.py`, `test_guide.py`).
 - `skills/teaminfo-library/` — `agentskills.io`-compliant Single Source of Truth (`SKILL.md` `< 500` words, `references/*.md`, L2 `scripts/teaminfo_cli.py`, and cross-platform `scripts/install.{py,sh,ps1}`).
 - `.claude-plugin/marketplace.json` — Channel 3 plugin marketplace manifest pointing to `./skills/teaminfo-library`.
+- `docs/guide/` — Single Source of Truth for the 7-chapter Chinese lab-member handbook (shipped inside the Docker image via `.dockerignore` exception `!docs/guide` and rendered at `/guide/`).
 - `templates/` — `templates/403.html`, `404.html`, `500.html` (zero-dependency fallback) and `templates/library/*.html` (zero inline `on*=`/`style=`).
 - `scripts/` — `backup.sh`, `restore.sh`, `restore-check.sh`, `benchmark_scale.py`, `verify_topology.sh`.
 - `tests/e2e/` — Opaque-box 5-tier + Phase 2/Phase 3 Playwright E2E + self-hosted `axe-core` (`vendor/axe.min.js`, `a11y_axe.py`, `test_phase3_a11y_axe.py`) suite (`run_e2e.py`).
@@ -114,7 +117,7 @@ To prevent deadlocks across concurrent requests and workers, database transactio
 
 - **日常系统管理中心：** `/manage/`（包含 `/manage/users/`、`/manage/users/<id>/revoke-tokens/`、`/manage/groups/`、`/manage/collections/`、`/manage/categories/`、`/manage/journals/`、`/manage/audit/`）
 - **底层 Django Admin：** `/admin/`（供管理员进行底层记录维护）
-- **日常业务路由：** `/`, `/workspace/starred/`, `/workspace/recent/`, `/filters/saved/`, `/login/`, `/logout/`, `/password/change/`, `/account/`, `/account/agent-skill/`（及 `bundle.tar.gz`, `bundle.zip`, `SHA256SUMS`）, `/upload/`, `/batches/<id>/`, `/my/uploads/`, `/projects/`, `/projects/<id>/`, `/projects/<id>/files/`, `/publications/`, `/publications/import-bib/`, `/recycle-bin/`
+- **日常业务路由：** `/`, `/workspace/starred/`, `/workspace/recent/`, `/filters/saved/`, `/login/`, `/logout/`, `/password/change/`, `/account/`, `/account/agent-skill/`（及 `bundle.tar.gz`, `bundle.zip`, `SHA256SUMS`）, `/guide/`, `/guide/<slug>/`, `/upload/`, `/batches/<id>/`, `/my/uploads/`, `/projects/`, `/projects/<id>/`, `/projects/<id>/files/`, `/publications/`, `/publications/import-bib/`, `/recycle-bin/`
 - **Agent REST API：** `/api/v1/*`（无状态 Bearer PAT 鉴权；详见第 6 节）
 
 ### 可观测性与运维端点
