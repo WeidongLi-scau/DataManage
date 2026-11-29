@@ -20,64 +20,73 @@
       <label class="visually-hidden" for="search-query">搜索资料</label>
       <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.2 4.2"/></svg>
       <input id="search-query" type="search" name="q" value="{{ query }}" placeholder="搜索标题、文件名、说明、作者、期刊或正文…" autocomplete="off">
-      <kbd class="search-shortcut-hint" aria-hidden="true">/</kbd>
+      <kbd class="search-shortcut-hint" aria-hidden="true" data-js-only>/</kbd>
       <button class="button primary" type="submit">搜索</button>
     </div>
-    <fieldset class="filter-row">
-      <legend class="visually-hidden">常用筛选</legend>
-      <label>项目 / 课题
-        <select name="group" id="search-group"><option value="">全部可访问分组</option>{% for group in groups %}<option value="{{ group.id }}" {% if group_filter == group.id|stringformat:'s' %}selected{% endif %}>{{ group.name }}</option>{% endfor %}</select>
-      </label>
-      <label for="search-folder">归档文件夹
-        <select name="folder" id="search-folder" aria-describedby="folder-filter-help"><option value="">全部文件夹</option>{% regroup folder_options by group as folder_groups %}{% for folder_group in folder_groups %}<optgroup label="{{ folder_group.grouper.name }}" data-group="{{ folder_group.grouper.pk }}">{% for option in folder_group.list %}<option value="{{ option.pk }}" data-group="{{ option.group_id }}" {% if folder_filter == option.pk|stringformat:'s' %}selected{% endif %}>{{ option.display_path }}</option>{% endfor %}</optgroup>{% endfor %}</select>
-      </label>
-      <label>记录类型
-        <select name="record_type"><option value="">全部类型</option><option value="material" {% if record_type_filter == 'material' %}selected{% endif %}>一般资料</option><option value="publication" {% if record_type_filter == 'publication' %}selected{% endif %}>已发表成果</option></select>
-      </label>
-      <label>分类
-        <select name="category"><option value="">全部分类</option>{% for category in categories %}<option value="{{ category.id }}" {% if category_filter == category.id|stringformat:'s' %}selected{% endif %}>{{ category.name }}</option>{% endfor %}</select>
-      </label>
-      <label>文件类型
-        <select name="type"><option value="">所有类型</option>{% for ext in extensions %}<option value="{{ ext|slice:'1:' }}" {% if type_filter == ext|slice:'1:' %}selected{% endif %}>{{ ext|upper }}</option>{% endfor %}</select>
-      </label>
-      <label>排序
-        <select name="sort"><option value="-created_at" {% if sort_filter == '-created_at' %}selected{% endif %}>最新上传</option><option value="created_at" {% if sort_filter == 'created_at' %}selected{% endif %}>最早上传</option><option value="-document_date" {% if sort_filter == '-document_date' %}selected{% endif %}>资料日期较新</option><option value="document_date" {% if sort_filter == 'document_date' %}selected{% endif %}>资料日期较早</option></select>
-      </label>
-    </fieldset>
-    <div class="folder-filter-context">
-      <p id="folder-filter-help">选择文件夹后自动包含全部子目录。</p>
-      {% if selected_folder %}<a class="table-action" href="{% url 'folder_browse' selected_folder.group_id selected_folder.pk %}">打开此文件夹 <span aria-hidden="true">→</span></a>{% endif %}
-    </div>
-    <p id="folder-filter-status" class="muted" role="status" hidden></p>
-    {% if folder_error %}<p class="alert error" role="alert">{{ folder_error }}</p>{% endif %}
+    <details class="search-filters-disclosure" data-mobile-filters open{% if folder_error %} data-keep-open="1"{% endif %}>
+      <summary class="search-filters-summary">
+        <span>筛选与排序</span>
+        <span class="search-filters-summary-meta">
+          {% if has_filters %}<span class="filter-active">已应用</span>{% endif %}
+          <span class="search-filters-chevron" aria-hidden="true"></span>
+        </span>
+      </summary>
+      <fieldset class="filter-row">
+        <legend class="visually-hidden">常用筛选</legend>
+        <label>项目 / 课题
+          <select name="group" id="search-group"><option value="">全部可访问分组</option>{% for group in groups %}<option value="{{ group.id }}" {% if group_filter == group.id|stringformat:'s' %}selected{% endif %}>{{ group.name }}</option>{% endfor %}</select>
+        </label>
+        <label for="search-folder">归档文件夹
+          <select name="folder" id="search-folder" aria-describedby="folder-filter-help"><option value="">全部文件夹</option>{% regroup folder_options by group as folder_groups %}{% for folder_group in folder_groups %}<optgroup label="{{ folder_group.grouper.name }}" data-group="{{ folder_group.grouper.pk }}">{% for option in folder_group.list %}<option value="{{ option.pk }}" data-group="{{ option.group_id }}" {% if folder_filter == option.pk|stringformat:'s' %}selected{% endif %}>{{ option.display_path }}</option>{% endfor %}</optgroup>{% endfor %}</select>
+        </label>
+        <label>记录类型
+          <select name="record_type"><option value="">全部类型</option><option value="material" {% if record_type_filter == 'material' %}selected{% endif %}>一般资料</option><option value="publication" {% if record_type_filter == 'publication' %}selected{% endif %}>已发表成果</option></select>
+        </label>
+        <label>分类
+          <select name="category"><option value="">全部分类</option>{% for category in categories %}<option value="{{ category.id }}" {% if category_filter == category.id|stringformat:'s' %}selected{% endif %}>{{ category.name }}</option>{% endfor %}</select>
+        </label>
+        <label>文件类型
+          <select name="type"><option value="">所有类型</option>{% for ext in extensions %}<option value="{{ ext|slice:'1:' }}" {% if type_filter == ext|slice:'1:' %}selected{% endif %}>{{ ext|upper }}</option>{% endfor %}</select>
+        </label>
+        <label>排序
+          <select name="sort"><option value="-created_at" {% if sort_filter == '-created_at' %}selected{% endif %}>最新上传</option><option value="created_at" {% if sort_filter == 'created_at' %}selected{% endif %}>最早上传</option><option value="-document_date" {% if sort_filter == '-document_date' %}selected{% endif %}>资料日期较新</option><option value="document_date" {% if sort_filter == 'document_date' %}selected{% endif %}>资料日期较早</option></select>
+        </label>
+      </fieldset>
+      <div class="folder-filter-context">
+        <p id="folder-filter-help">选择文件夹后自动包含全部子目录。</p>
+        {% if selected_folder %}<a class="table-action" href="{% url 'folder_browse' selected_folder.group_id selected_folder.pk %}">打开此文件夹 <span aria-hidden="true">→</span></a>{% endif %}
+      </div>
+      <p id="folder-filter-status" class="muted" role="status" hidden></p>
+      {% if folder_error %}<p class="alert error" role="alert">{{ folder_error }}</p>{% endif %}
 
-    <div class="filter-footer">
-      <details class="advanced-filters" {% if collection_filter or uploader_filter or uploaded_after or uploaded_before or document_after or document_before or author_filter or journal_filter or year_filter or volume_filter or issue_filter or doi_filter %}open{% endif %}>
-        <summary>更多筛选{% if collection_filter or uploader_filter or uploaded_after or uploaded_before or document_after or document_before or author_filter or journal_filter or year_filter or volume_filter or issue_filter or doi_filter %}<span class="filter-active">已应用</span>{% endif %}</summary>
-        <div class="advanced-filter-fields">
-          <label for="legacy-collection">旧资料集合（兼容筛选）<select name="collection" id="legacy-collection" aria-describedby="legacy-collection-help"><option value="">不限制旧集合</option>{% for collection in collections %}<option value="{{ collection.id }}" {% if collection_filter == collection.id|stringformat:'s' %}selected{% endif %}>{{ collection.name }}</option>{% endfor %}</select><small id="legacy-collection-help">仅匹配旧集合关联；目录资料请用“归档文件夹”。</small></label>
-          <label>上传者<select name="uploader"><option value="">所有上传者</option>{% for uploader in uploaders %}<option value="{{ uploader.uploaded_by_id }}" {% if uploader_filter == uploader.uploaded_by_id|stringformat:'s' %}selected{% endif %}>{{ uploader|display_name }}</option>{% endfor %}</select></label>
-          <label>资料日期从<input type="date" name="document_after" value="{{ document_after }}"></label>
-          <label>资料日期至<input type="date" name="document_before" value="{{ document_before }}"></label>
-          <label>上传日期从<input type="date" name="after" value="{{ uploaded_after }}"></label>
-          <label>上传日期至<input type="date" name="before" value="{{ uploaded_before }}"></label>
-          <label>成果作者<input type="search" name="author" value="{{ author_filter }}"></label>
-          <label>期刊 / 来源<input type="search" name="journal" value="{{ journal_filter }}"></label>
-          <label>发表年份<input type="text" inputmode="numeric" name="year" value="{{ year_filter }}" maxlength="4"></label>
-          <label>卷<input type="search" name="volume" value="{{ volume_filter }}"></label>
-          <label>期<input type="search" name="issue" value="{{ issue_filter }}"></label>
-          <label>DOI<input type="search" name="doi" value="{{ doi_filter }}"></label>
-        </div>
-        <div class="advanced-filter-actions">
-          <button class="button sm secondary" type="submit">应用筛选</button>
-        </div>
-      </details>
-      {% if has_filters and not active_filter_chips %}
-        <div class="search-actions">
-          <a class="clear-filters" href="{% url 'home' %}">清除条件</a>
-        </div>
-      {% endif %}
-    </div>
+      <div class="filter-footer">
+        <details class="advanced-filters" {% if collection_filter or uploader_filter or uploaded_after or uploaded_before or document_after or document_before or author_filter or journal_filter or year_filter or volume_filter or issue_filter or doi_filter %}open{% endif %}>
+          <summary>更多筛选{% if collection_filter or uploader_filter or uploaded_after or uploaded_before or document_after or document_before or author_filter or journal_filter or year_filter or volume_filter or issue_filter or doi_filter %}<span class="filter-active">已应用</span>{% endif %}</summary>
+          <div class="advanced-filter-fields">
+            <label for="legacy-collection">旧资料集合（兼容筛选）<select name="collection" id="legacy-collection" aria-describedby="legacy-collection-help"><option value="">不限制旧集合</option>{% for collection in collections %}<option value="{{ collection.id }}" {% if collection_filter == collection.id|stringformat:'s' %}selected{% endif %}>{{ collection.name }}</option>{% endfor %}</select><small id="legacy-collection-help">仅匹配旧集合关联；目录资料请用“归档文件夹”。</small></label>
+            <label>上传者<select name="uploader"><option value="">所有上传者</option>{% for uploader in uploaders %}<option value="{{ uploader.uploaded_by_id }}" {% if uploader_filter == uploader.uploaded_by_id|stringformat:'s' %}selected{% endif %}>{{ uploader|display_name }}</option>{% endfor %}</select></label>
+            <label>资料日期从<input type="date" name="document_after" value="{{ document_after }}"></label>
+            <label>资料日期至<input type="date" name="document_before" value="{{ document_before }}"></label>
+            <label>上传日期从<input type="date" name="after" value="{{ uploaded_after }}"></label>
+            <label>上传日期至<input type="date" name="before" value="{{ uploaded_before }}"></label>
+            <label>成果作者<input type="search" name="author" value="{{ author_filter }}"></label>
+            <label>期刊 / 来源<input type="search" name="journal" value="{{ journal_filter }}"></label>
+            <label>发表年份<input type="text" inputmode="numeric" name="year" value="{{ year_filter }}" maxlength="4"></label>
+            <label>卷<input type="search" name="volume" value="{{ volume_filter }}"></label>
+            <label>期<input type="search" name="issue" value="{{ issue_filter }}"></label>
+            <label>DOI<input type="search" name="doi" value="{{ doi_filter }}"></label>
+          </div>
+          <div class="advanced-filter-actions">
+            <button class="button sm secondary" type="submit">应用筛选</button>
+          </div>
+        </details>
+        {% if has_filters and not active_filter_chips %}
+          <div class="search-actions">
+            <a class="clear-filters" href="{% url 'home' %}">清除条件</a>
+          </div>
+        {% endif %}
+      </div>
+    </details>
   </form>
 
   {% if active_filter_chips %}
@@ -134,7 +143,7 @@
         <div class="results-head-left">
           <h2 id="results-heading">资料列表</h2>
           <span class="result-count">{{ page_obj.paginator.count }} 项资料</span>
-          <label class="select-all-inline"><input type="checkbox" data-select-page> 全选本页</label>
+          <label class="select-all-inline" data-js-only><input type="checkbox" data-select-page> 全选本页</label>
         </div>
         <div class="results-controls">
           <span class="secure-label">仅显示授权资料</span>
@@ -156,7 +165,7 @@
         <div class="bulk-bar-actions">
           <button type="submit" class="button sm primary">批量操作 / 下载</button>
           <button type="submit" class="button sm secondary" formaction="{% url 'move_materials' %}">移动到目录</button>
-          <button type="button" class="button sm ghost" data-clear-selection>取消选择</button>
+          <button type="button" class="button sm ghost" data-clear-selection data-js-only>取消选择</button>
         </div>
       </div>
 

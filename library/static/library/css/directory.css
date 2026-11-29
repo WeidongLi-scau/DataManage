@@ -188,9 +188,18 @@
     gap: 0.75rem;
   }
 
+  .directory-main-head > div {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+
   .directory-main-head h2 {
     margin: 0;
     font-size: 1.0625rem;
+  }
+
+  .directory-main-head p {
+    overflow-wrap: anywhere;
   }
 
   .directory-toolbar {
@@ -335,6 +344,8 @@
     display: inline-flex;
     align-items: center;
     gap: 0.4375rem;
+    min-inline-size: 0;
+    max-inline-size: 100%;
     color: var(--text);
     font-weight: 580;
     text-decoration: none;
@@ -349,14 +360,21 @@
   .directory-folders a svg {
     inline-size: 1rem;
     block-size: 1rem;
+    flex-shrink: 0;
     stroke: var(--muted);
     stroke-width: 1.65;
     fill: none;
   }
 
+  .directory-folders a span {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+
   .directory-folders small {
     color: var(--muted);
     font-size: 0.78125rem;
+    overflow-wrap: anywhere;
   }
 
   .directory-files > li > div {
@@ -413,5 +431,26 @@
     font-size: 0.8125rem;
     font-weight: 600;
     margin-inline-end: auto;
+  }
+
+  @media (pointer: coarse) {
+    .directory-tree-root,
+    .directory-tree-link {
+      min-block-size: var(--target-size);
+    }
+
+    .directory-branch-toggle {
+      min-inline-size: var(--target-size);
+      min-block-size: var(--target-size);
+    }
+
+    .directory-folders > li > label,
+    .directory-files > li > label {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-inline-size: var(--target-size);
+      min-block-size: var(--target-size);
+    }
   }
 }

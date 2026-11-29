@@ -98,7 +98,7 @@
           </dl>
 
           <div class="citation-box" data-citation-box>
-            <div class="citation-tabs">
+            <div class="citation-tabs" data-js-only>
               <div class="citation-tab-list" role="tablist" aria-label="引用格式">
                 <button type="button" class="citation-tab" role="tab" aria-selected="true" aria-controls="cite-bibtex-{{ material.pk }}" data-cite-tab="bibtex">BibTeX</button>
                 <button type="button" class="citation-tab" role="tab" aria-selected="false" aria-controls="cite-gbt-{{ material.pk }}" data-cite-tab="gbt">GB/T 7714</button>
@@ -109,9 +109,12 @@
                 <span class="copy-status" role="status" aria-live="polite"></span>
               </div>
             </div>
+            <div class="citation-nojs-label" data-no-js-only>BibTeX</div>
             <pre id="cite-bibtex-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="bibtex">{{ material|citation_bibtex }}</pre>
-            <pre id="cite-gbt-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="gbt" hidden>{{ material|citation_gbt7714 }}</pre>
-            <pre id="cite-apa-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="apa" hidden>{{ material|citation_apa }}</pre>
+            <div class="citation-nojs-label" data-no-js-only>GB/T 7714</div>
+            <pre id="cite-gbt-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="gbt">{{ material|citation_gbt7714 }}</pre>
+            <div class="citation-nojs-label" data-no-js-only>APA</div>
+            <pre id="cite-apa-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="apa">{{ material|citation_apa }}</pre>
           </div>
 
           {% if material.publication.bibtex_raw %}
@@ -141,7 +144,7 @@
           </div>
           <div class="preview-toolbar-controls">
             {% if preview_kind == 'image' %}
-              <span class="preview-image-controls" data-preview-original-controls{% if active_preview_mode == 'text' %} hidden{% endif %}>
+              <span class="preview-image-controls" data-preview-original-controls data-js-only{% if active_preview_mode == 'text' %} hidden{% endif %}>
                 <button type="button" class="button sm ghost" data-preview-zoom-out data-js-only aria-label="缩小预览">−</button>
                 <span class="muted tabular preview-zoom-label" data-preview-zoom-label data-js-only>100%</span>
                 <button type="button" class="button sm ghost" data-preview-zoom-in data-js-only aria-label="放大预览">+</button>
@@ -344,8 +347,9 @@
             </div>
             <div class="field relation-search-field" data-js-only>
               <label for="rel-search-input">搜索要关联的资料</label>
-              <input id="rel-search-input" type="search" autocomplete="off" placeholder="输入关键词联想授权资料…" data-relation-search aria-autocomplete="list" aria-controls="rel-search-results" aria-expanded="false">
-              <ul id="rel-search-results" class="relation-suggest-list" role="listbox" aria-label="候选关联资料" data-relation-results hidden></ul>
+              <input id="rel-search-input" type="search" role="combobox" autocomplete="off" placeholder="输入关键词联想授权资料…" data-relation-search aria-autocomplete="list" aria-controls="rel-search-results" aria-expanded="false">
+              <div id="rel-search-results" class="relation-suggest-list" role="listbox" aria-label="候选关联资料" data-relation-results hidden></div>
+              <p id="rel-search-status" class="relation-suggest-empty muted" role="status" data-relation-empty hidden>未找到匹配的可关联资料</p>
             </div>
             <div class="field">
               <label for="rel-target-select">目标资料</label>

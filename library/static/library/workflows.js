@@ -3,8 +3,10 @@
   const SIDEBAR_KEY = "teaminfo:sidebar";
 
   const isTypingTarget = (el) => {
-    if (!(el instanceof HTMLElement)) return false;
-    if (el.isContentEditable) return true;
+    if (!(el instanceof Element)) return false;
+    if (el instanceof HTMLElement && el.isContentEditable) return true;
+    const ce = el.closest("[contenteditable]");
+    if (ce && ce.getAttribute("contenteditable") !== "false") return true;
     const tag = el.tagName;
     return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
   };
@@ -70,15 +72,26 @@
   // --- Light-dismiss fallback for <dialog closedby="any"> ---
   const bindDialogLightDismiss = (dialog) => {
     if (!dialog || "closedBy" in HTMLDialogElement.prototype) return;
-    let backdropDown = false;
+    const isBackdropEvent = (event) => {
+      if (event.target !== dialog) return false;
+      if (event.detail === 0 && event.clientX === 0 && event.clientY === 0) return false;
+      const rect = dialog.getBoundingClientRect();
+      return (
+        event.clientX < rect.left ||
+        event.clientX > rect.right ||
+        event.clientY < rect.top ||
+        event.clientY > rect.bottom
+      );
+    };
+    let startedInside = false;
     dialog.addEventListener("pointerdown", (event) => {
-      backdropDown = event.target === dialog;
+      startedInside = !isBackdropEvent(event);
     });
-    dialog.addEventListener("pointerup", (event) => {
-      if (backdropDown && event.target === dialog) {
+    dialog.addEventListener("click", (event) => {
+      if (!startedInside && isBackdropEvent(event)) {
         dialog.close();
       }
-      backdropDown = false;
+      startedInside = false;
     });
   };
 
@@ -344,6 +357,20 @@
           } else {
             openCommandPalette();
           }
+        }
+        return;
+      }
+
+      if (event.key === "?" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        if (isTypingTarget(event.target)) return;
+        const shortcutDialog = document.getElementById("shortcut-help-dialog");
+        if (!shortcutDialog || typeof shortcutDialog.showModal !== "function") return;
+        if (openDialog && openDialog !== shortcutDialog) return;
+        event.preventDefault();
+        if (shortcutDialog.open) {
+          shortcutDialog.close();
+        } else {
+          shortcutDialog.showModal();
         }
         return;
       }
@@ -616,6 +643,8 @@
           tabs[nextIdx].focus();
         });
       });
+      activate("bibtex");
+      box.dataset.citationReady = "1";
     });
 
     // 10b. Recycle Bin Batch Purge Confirmation Dialog (isolated form, zero inline onclick)
@@ -1061,6 +1090,7 @@
     document.querySelectorAll("[data-relation-add-form]").forEach((form) => {
       const searchInput = form.querySelector("[data-relation-search]");
       const resultsList = form.querySelector("[data-relation-results]");
+      const emptyStatus = form.querySelector("[data-relation-empty]");
       const targetSelect = form.querySelector("[data-relation-select]");
       const searchUrl = form.dataset.searchUrl;
       if (!searchInput || !resultsList || !targetSelect || !searchUrl) return;
@@ -1072,7 +1102,9 @@
       const closeResults = () => {
         resultsList.hidden = true;
         resultsList.replaceChildren();
+        if (emptyStatus) emptyStatus.hidden = true;
         searchInput.setAttribute("aria-expanded", "false");
+        searchInput.removeAttribute("aria-activedescendant");
         activeIdx = -1;
       };
 
@@ -1100,6 +1132,9 @@
         opts.forEach((opt, idx) => {
           opt.setAttribute("aria-selected", String(idx === activeIdx));
         });
+        if (opts[activeIdx]?.id) {
+          searchInput.setAttribute("aria-activedescendant", opts[activeIdx].id);
+        }
       };
 
       const runSearch = async (query) => {
@@ -1115,25 +1150,30 @@
             },
             signal: controller.signal,
           });
-          if (!response.ok) return;
+          if (!response.ok) {
+            closeResults();
+            return;
+          }
           const data = await response.json();
           const items = Array.isArray(data.results) ? data.results : [];
           resultsList.replaceChildren();
+          searchInput.removeAttribute("aria-activedescendant");
           activeIdx = -1;
           if (!items.length) {
-            const emptyLi = document.createElement("li");
-            emptyLi.className = "relation-suggest-empty muted";
-            emptyLi.textContent = "未找到匹配的可关联资料";
-            resultsList.append(emptyLi);
+            resultsList.hidden = true;
+            if (emptyStatus) emptyStatus.hidden = false;
+            searchInput.setAttribute("aria-expanded", "false");
           } else {
-            items.forEach((item) => {
-              const li = document.createElement("li");
-              li.setAttribute("role", "option");
-              li.setAttribute("aria-selected", "false");
-              li.tabIndex = -1;
+            if (emptyStatus) emptyStatus.hidden = true;
+            items.forEach((item, idx) => {
               const btn = document.createElement("button");
               btn.type = "button";
+              btn.id = `rel-option-${item.id ?? idx}`;
               btn.className = "relation-suggest-btn";
+              btn.setAttribute("role", "option");
+              btn.setAttribute("aria-selected", "false");
+              btn.dataset.relId = String(item.id ?? "");
+              btn.tabIndex = -1;
               const titleSpan = document.createElement("span");
               titleSpan.textContent = item.title;
               const metaSpan = document.createElement("small");
@@ -1142,12 +1182,11 @@
                 : item.record_type;
               btn.append(titleSpan, metaSpan);
               btn.addEventListener("click", () => selectCandidate(item));
-              li.append(btn);
-              resultsList.append(li);
+              resultsList.append(btn);
             });
+            resultsList.hidden = false;
+            searchInput.setAttribute("aria-expanded", "true");
           }
-          resultsList.hidden = false;
-          searchInput.setAttribute("aria-expanded", "true");
         } catch (err) {
           if (err?.name !== "AbortError") closeResults();
         }
@@ -1170,7 +1209,7 @@
           syncOptionFocus(activeIdx - 1);
         } else if (event.key === "Enter" && !resultsList.hidden && activeIdx >= 0 && opts[activeIdx]) {
           event.preventDefault();
-          opts[activeIdx].querySelector("button")?.click();
+          opts[activeIdx].click();
         } else if (event.key === "Escape") {
           closeResults();
         }

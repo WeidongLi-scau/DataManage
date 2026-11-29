@@ -142,7 +142,7 @@
       <form method="post" action="{% url 'bulk_materials' %}" class="bulk-select-form" id="directory-materials-form">
         {% csrf_token %}
         <div class="results-head">
-          <label class="select-all-inline"><input type="checkbox" data-select-page> 全选本页文件（{{ page_obj.paginator.count }}）</label>
+          <label class="select-all-inline" data-js-only><input type="checkbox" data-select-page> 全选本页文件（{{ page_obj.paginator.count }}）</label>
         </div>
         <div class="bulk-selection-toolbar" data-sticky-bar>
           <span class="bulk-bar-count" data-selection-count role="status">已选 0 项</span>
@@ -150,7 +150,7 @@
             <button type="submit" class="button sm primary">整理 / 下载</button>
             <button type="submit" class="button sm secondary" formaction="{% url 'move_materials' %}" data-fallback-move-materials>移动所选文件</button>
             <button type="button" class="button sm secondary" data-open-move-materials-dialog hidden>移动所选文件</button>
-            <button type="button" class="button sm ghost" data-clear-selection>取消选择</button>
+            <button type="button" class="button sm ghost" data-clear-selection data-js-only>取消选择</button>
           </div>
         </div>
         <ul class="directory-files">

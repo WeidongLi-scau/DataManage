@@ -105,15 +105,17 @@ jobs:
           node-version: "24"
       - name: Install Python dependencies
         run: pip install -r requirements-dev.txt
-      - name: Install LibreOffice and CJK fonts for DOCX preview E2E
+      - name: Install LibreOffice and CJK fonts for office preview E2E
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libreoffice-writer fonts-noto-cjk
+          sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-impress libreoffice-calc fonts-noto-cjk
       - name: Install Node Playwright and Chromium
         run: |
           npm --prefix /tmp/teaminfo-ui-tools install --no-save playwright
           /tmp/teaminfo-ui-tools/node_modules/.bin/playwright install chromium --with-deps
-      - name: Run 5-tier E2E test suite
+      - name: Run self-hosted axe-core smoke check
+        run: python tests/e2e/a11y_axe.py --smoke
+      - name: Run 5-tier + Phase 3 Playwright and axe-core E2E suite
         run: python tests/e2e/run_e2e.py ${{ matrix.debug_flag }} -v
 
   docker-validate:

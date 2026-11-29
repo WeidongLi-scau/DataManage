@@ -8,6 +8,9 @@
   <meta name="theme-color" content="#f7f7f8" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#0d0f12" media="(prefers-color-scheme: dark)">
   <meta name="text-scale" content="scale">
+  <title>{% block title %}组内资料库{% endblock %}</title>
+  <link rel="stylesheet" href="{% static 'library/app.css' %}">
+  {% block extra_css %}{% endblock %}
   <script nonce="{{ request.csp_nonce }}">
     (function () {
       try {
@@ -25,9 +28,6 @@
       } catch (e) {}
     })();
   </script>
-  <title>{% block title %}组内资料库{% endblock %}</title>
-  <link rel="stylesheet" href="{% static 'library/app.css' %}">
-  {% block extra_css %}{% endblock %}
   <script src="{% static 'library/workflows.js' %}" defer></script>
 </head>
 <body>
@@ -45,23 +45,24 @@
               <span class="brand-copy"><strong>组内资料库</strong><small>课题组知识库</small></span>
             </span>
           {% else %}
-            <a class="brand" href="{% url 'home' %}" aria-label="组内资料库首页">
+            <a class="brand" href="{% url 'home' %}">
               <span class="brand-mark" aria-hidden="true">
                 <svg viewBox="0 0 24 24"><rect x="4" y="4" width="11" height="14" rx="2"/><path d="M9 8h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9"/></svg>
               </span>
               <span class="brand-copy"><strong>组内资料库</strong><small>课题组知识库</small></span>
+              <span class="visually-hidden">（返回首页）</span>
             </a>
           {% endif %}
 
           {% if request.user.is_authenticated and not is_forced_pw and url_name != 'first_password_change' %}
-            <button type="button" class="icon-button rail-collapse-btn" data-sidebar-toggle aria-label="折叠或展开侧边栏" aria-pressed="false" title="折叠或展开侧边栏">
+            <button type="button" class="icon-button rail-collapse-btn" data-sidebar-toggle data-js-only aria-label="折叠或展开侧边栏" aria-pressed="false" title="折叠或展开侧边栏">
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
             </button>
             <div class="topbar-mobile-actions">
               <button type="button" class="icon-button" data-open-command-palette data-js-only aria-label="快速搜索与跳转" title="快速搜索与跳转">
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
               </button>
-              <button type="button" class="icon-button" data-mobile-drawer-toggle aria-expanded="false" aria-controls="workspace-nav-panel" aria-label="打开导航菜单">
+              <button type="button" class="icon-button" data-mobile-drawer-toggle data-js-only aria-expanded="false" aria-controls="workspace-nav-panel" aria-label="打开导航菜单">
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
               </button>
             </div>
@@ -240,7 +241,40 @@
       </div>
       <div class="cmd-footer">
         <span>回车：打开选中项或直接全文检索</span>
-        <span>快捷键：<kbd>⌘K</kbd> / <kbd>/</kbd></span>
+        <span>快捷键：<kbd>⌘K</kbd> / <kbd>/</kbd> / <kbd>?</kbd></span>
+      </div>
+    </dialog>
+
+    <dialog id="shortcut-help-dialog" class="modal-dialog shortcut-help-dialog" closedby="any" aria-labelledby="shortcut-help-title">
+      <div class="dialog-head">
+        <h1 id="shortcut-help-title">键盘快捷键</h1>
+        <form method="dialog">
+          <button type="submit" class="icon-button" value="close" aria-label="关闭快捷键说明">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </form>
+      </div>
+      <div class="dialog-body">
+        <p class="shortcut-help-intro">在非输入状态下可使用以下全局与局部快捷键（中文输入法候选期间自动豁免）：</p>
+        <table class="shortcut-table">
+          <caption class="visually-hidden">可用键盘快捷键列表</caption>
+          <thead>
+            <tr><th scope="col">按键</th><th scope="col">功能说明</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><kbd>?</kbd></td><td>打开或关闭此键盘快捷键说明</td></tr>
+            <tr><td><kbd>⌘K</kbd> / <kbd>Ctrl</kbd> + <kbd>K</kbd></td><td>打开或关闭快速搜索与命令面板</td></tr>
+            <tr><td><kbd>/</kbd></td><td>聚焦当前页搜索框（无搜索框时打开命令面板）</td></tr>
+            <tr><td><kbd>Esc</kbd></td><td>关闭当前弹窗，或清空已勾选的批量操作项</td></tr>
+            <tr><td><kbd>↑</kbd> / <kbd>↓</kbd> + <kbd>Enter</kbd></td><td>在命令面板或关联资料联想列表中选择并确认</td></tr>
+            <tr><td><kbd>←</kbd> / <kbd>→</kbd></td><td>切换引用格式、预览标签页或调整详情分栏宽度</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="dialog-actions">
+        <form method="dialog">
+          <button type="submit" class="button secondary" value="close" autofocus>关闭</button>
+        </form>
       </div>
     </dialog>
   {% endif %}

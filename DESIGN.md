@@ -177,13 +177,14 @@ A quiet neutral palette with one disciplined accent voice and strictly muted sem
 
 ## Layout
 
-- **Workspace Shell (`app.css` `@layer layout`):** On desktop (`>= 60rem`), a full-height collapsible sticky left rail (`14.75rem`, collapses to `4.125rem` icon rail) flanks the centered main workspace (`max-inline-size: 76rem`). Below `60rem`, the rail collapses into a clean `3.375rem` sticky topbar + slide-over navigation drawer.
-- **Navigation IA:** Split into two semantic groups—**工作区** (资料检索, 项目资料, 已发表成果, 上传资料) and **治理与维护** (旧资料集合, 回收站, 系统状态, 系统管理)—plus a bottom utility dock holding the tri-state Theme Switcher and Account/Logout controls.
+- **Workspace Shell (`app.css` `@layer layout`):** On desktop (`>= 64rem`), a full-height collapsible sticky left rail (`14.75rem`, collapses to `4.125rem` icon rail) flanks the centered main workspace (`max-inline-size: 76rem`). Below `64rem`, the rail collapses into a clean `3.375rem` sticky topbar + slide-over navigation drawer. Cross-document navigations opt into MPA `@view-transition { navigation: auto; }` (`150ms` fade) inside `@media (prefers-reduced-motion: no-preference)` with explicit `@media (prefers-reduced-motion: reduce) { @view-transition { navigation: none; } }`.
+- **Navigation IA:** Split into two semantic groups—**工作区** (资料检索, 我的星标, 最近动态, 项目资料, 已发表成果, 上传资料) and **治理与维护** (旧资料集合, 回收站, 系统状态, 系统管理 [含审计日志中心])—plus a bottom utility dock holding the tri-state Theme Switcher and Account/Logout controls.
 - **Page-Specific Layouts (`css/directory.css`, `css/detail.css`, `css/upload.css`, `css/manage.css`):**
+  - **Home Search (`<= 48rem` Mobile):** Secondary filter controls (`.filter-row`, `.folder-filter-context`, `.filter-footer`) collapse into `<details class="search-filters-disclosure" data-mobile-filters>` on mobile (`<= 48rem`, keeping active `.filter-chips-bar` and `.preset-bar` visible) so `#material-results-list` leads on the first viewport at `390×844` and `320×640`; desktop (`> 48rem`) and No-JS keep filters expanded.
   - **Directory:** Two-column tree sidebar (`17.5rem` desktop) + drag-and-drop main workspace.
-  - **Detail:** Collaborative two-column preview + metadata inspector (`minmax(0, 1fr) 21.5rem` at `>= 64rem`), flat hairline version timeline.
-  - **Upload:** Balanced 6-track desktop metadata grid (zero orphan gaps).
-  - **Manage Hub:** Compact single-row overview strip + symmetrical 3×2 desktop module grid; responsive `@container (inline-size < 600px)` stacked card tables.
+  - **Detail:** Collaborative two-column preview (`原始预览 / 已提取全文` tabs, Markdown/CSV/code/image/PDF stage) + keyboard/pointer draggable split resizer (`[data-detail-resizer]`) + metadata inspector (`minmax(0, 1fr) 21.5rem` at `>= 64rem`), flat hairline version timeline, version-bound annotations, and bidirectional related materials.
+  - **Upload & Publications:** Balanced 6-track desktop metadata grid, batch queue metadata bar + chunked serial progress/ETA, batch BibTeX import (`/publications/import-bib/`) with DOI/title duplicate warnings, and restrained publications year/journal overview strip + multi-select bulk citation copy bar.
+  - **Manage Hub, Audit Center & System:** Compact single-row overview strip, symmetrical 3×2 desktop module grid, searchable/paginated `/manage/audit/` compliance table & `/recycle-bin/`, `/system/` Meilisearch health/drift & per-group storage share bars, and responsive `@container (inline-size < 36rem)` stacked card tables.
 - **Spacing Rhythm:** Strict `4px` (`0.25rem`) base grid (`0.25 / 0.5 / 0.75 / 1 / 1.5rem`).
 
 ## Elevation & Depth
@@ -205,34 +206,34 @@ Surfaces are **flat by default**. Structural hierarchy comes from surface tonal 
 ## Components
 
 ### Buttons
-Refined, tactile controls with clear visual hierarchy (`min-block-size: 2.125rem` default, `1.75rem` compact `.sm`, `>= 2.75rem` on coarse touch targets).
+Refined, tactile controls with clear visual hierarchy (`min-block-size: 2.25rem` default, `1.875rem` compact `.sm`, `--target-size: 2.75rem` / `>= 44×44px` on `@media (pointer: coarse)` touch targets, minimum `24×24px` WCAG 2.5.8).
 - **Shape:** Tight corners (`0.375rem`).
 - **Primary:** Cobalt fill (`#2254d1` light / `#6c9eff` dark) with crisp high-contrast ink; shifts to muted subtle state (`.is-queue-empty`) when upload queue is empty while remaining clickable for accessible validation.
-- **Secondary / Ghost / Danger:** Surface fill with `--border-control` (`>= 3:1`) for secondary; borderless subtle hover for ghost; `--bad-bg`/`--bad-ink` default transitioning to solid crimson (`#b91c1c` / `#dc2626`) with white text on hover.
+- **Secondary / Ghost / Danger:** Surface fill with `--border-control` (`>= 3:1`) for secondary; borderless/hairline subtle hover for ghost; `--bad-bg`/`--bad-ink` default transitioning to solid crimson (`#b91c1c` / `#dc2626`) with white text on hover.
 
 ### Filter Chips & Segmented Controls
-- **Filter Chips:** Compact removable pills (`999px`) displaying `key: value ×` in `--surface-subtle` with 1px `--border`, paired with `重置全部` and `保存筛选组合` (shown only when results > 0).
+- **Filter Chips:** Compact removable pills (`999px`) displaying `key: value ×` in `--surface-subtle` with 1px `--border`, paired with `重置全部` and `保存筛选组合` (server-synced `SavedFilter` with `localStorage` offline fallback, shown only when results > 0).
 - **Segmented Controls (`.view-toggle`, `.theme-switch`, `.filter-tabs`):** Nested `0.1875rem` padded track in `--surface-subtle`, active item elevated on `--surface` with `--shadow-xs` and crisp `forced-colors` Highlight outline.
 
 ### Cards & Lists
 - **Compact List Default:** Single-border container (`.material-list`) with 1px row hairlines (never card-in-card), hover tint in `--surface-subtle`, switchable to a 2-column `.is-cards` grid on desktop.
-- **Sticky Contextual Bulk Bar:** `position: sticky` floating inverse pill bar (`--surface-inverse` / `--text-inverse` + `--shadow-float`) hidden at 0 selected (`display: none`), floating cleanly when `>= 1` item is checked with main-column bottom-padding compensation (`body:has([data-sticky-bar].is-visible)`).
+- **Sticky Contextual Bulk Bar:** `position: sticky` / `fixed` floating bar (`--surface` / `--border-strong` + `--shadow-float`) hidden at 0 selected (`display: none`), floating cleanly when `>= 1` item is checked with main-column bottom-padding compensation (`body:has(.bulk-selection-toolbar[data-sticky-bar][data-sticky-active])`).
 
 ### Inputs & Forms
-- **Style:** 1px `--border-control` stroke, `--surface` fill, `0.375rem` radius, `min-block-size: 2.25rem` (`font-size: max(1rem, 1em)` on mobile to prevent iOS Safari zoom).
+- **Style:** 1px `--border-control` stroke, `--surface` fill, `0.375rem` radius, `min-block-size: 2.25rem` (`>= 2.75rem` under `@media (pointer: coarse)` and `font-size: max(1rem, 1em)` under `@media (max-width: 48rem), (pointer: coarse)` to prevent iOS Safari zoom).
 - **Focus:** Dual ring (`border-color: var(--focus-ring)` + `outline: 2px solid var(--focus-ring)` on `:focus-visible`).
 
-### Modals, Command Palette & Toasts
-- **Native `<dialog>`:** Confirmations (`delete-material-dialog`, `purge-*`, `restore-version-*`), directory actions (`New Folder`, `Rename`, `Delete`, `Move`), and `⌘K` / `Ctrl+K` Command Palette use native `<dialog closedby="any">` with backdrop blur scrim, `autofocus` on safe cancel action, and JS light-dismiss fallback. Every modal workflow preserves a non-JS fallback route.
+### Modals, Command Palette, Shortcut Help & Toasts
+- **Native `<dialog>`:** Confirmations (`delete-material-dialog`, `purge-*`, `restore-version-*`), directory actions (`New Folder`, `Rename`, `Delete`, `Move`), `⌘K` / `Ctrl+K` Command Palette (`#command-palette`), and `?` Keyboard Shortcut Help (`#shortcut-help-dialog`) use native `<dialog closedby="any">` with `overscroll-behavior: contain` on `dialog:modal` + `dialog::backdrop`, `autofocus` on safe cancel/close action, and JS light-dismiss fallback. Every modal workflow preserves a non-JS fallback route.
 - **Toast Stack:** Top-layer `popover="manual"` dismissible notifications with optional one-click Undo action (e.g., undo soft-delete).
 
 ## Do's and Don'ts
 
 ### Do:
-- **Do** use CSS `@layer reset, tokens, base, layout, components, pages, utilities;` without `@import`, splitting page-specific styles into `css/{directory,detail,upload,manage}.css`.
-- **Do** mark JS-only progressive controls with `data-js-only` (revealed synchronously by the `<head>` `html.has-js` script before first paint) to maintain `CLS = 0`.
-- **Do** guard every keyboard shortcut (`Enter`, `/`, `⌘K`, `Esc`) against active IME composition (`event.isComposing || event.keyCode === 229`) and editable inputs.
-- **Do** preserve `scrollbar-width: auto`, explicit `@media (forced-colors: active)` borders, and `prefers-reduced-motion: reduce` overrides.
+- **Do** use CSS `@layer reset, tokens, base, layout, components, pages, utilities;` without `@import`, splitting page-specific styles into `css/{directory,detail,upload,manage}.css`, and placing MPA `@view-transition { navigation: auto; }` inside `@media (prefers-reduced-motion: no-preference)` with explicit `@media (prefers-reduced-motion: reduce) { @view-transition { navigation: none; } }`.
+- **Do** mark JS-only progressive controls with `data-js-only` (revealed synchronously by the `<head>` `html.has-js` script before first paint) and expose `#publication-fields` plus all 3 citation formats (`BibTeX`, `GB/T 7714`, `APA`) without JS to maintain `CLS = 0` and 100% No-JS parity.
+- **Do** guard every keyboard shortcut (`Enter`, `/`, `?`, `⌘K`, `Esc`) against active IME composition (`event.isComposing || event.keyCode === 229`) and editable inputs (`input`, `textarea`, `select`, `[contenteditable]`).
+- **Do** preserve `scrollbar-width: auto`, explicit `@media (forced-colors: active)` borders, `prefers-reduced-motion: reduce` overrides, and self-hosted `axe-core` WCAG 2.2 AA verification (`0` critical/serious violations, `0` horizontal overflow).
 - **Do** keep every numeric metric, date, version, and file size in `tabular-nums`, and wrap long unbroken identifiers with `overflow-wrap: anywhere`.
 
 ### Don't:

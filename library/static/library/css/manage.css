@@ -526,17 +526,21 @@
 
   @media (min-width: 48rem) {
     .audit-filter-form {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-columns: repeat(3, minmax(0, 1fr));
     }
 
     .audit-filter-query {
-      grid-column: 1 / -1;
+      grid-column: span 2;
+    }
+
+    .audit-filter-actions {
+      justify-content: flex-end;
     }
   }
 
-  @media (min-width: 68rem) {
+  @media (min-width: 82rem) {
     .audit-filter-form {
-      grid-template-columns: 12.5rem 13.5rem 9.75rem 9.75rem minmax(11rem, 1fr) auto;
+      grid-template-columns: minmax(0, 12rem) minmax(0, 13rem) minmax(0, 9.5rem) minmax(0, 9.5rem) minmax(10rem, 1fr) auto;
     }
 
     .audit-filter-query {
@@ -621,5 +625,19 @@
     color: var(--text-secondary);
     font-size: 0.78125rem;
     max-inline-size: 28rem;
+  }
+
+  @media (pointer: coarse) {
+    .table-filter-box input {
+      min-block-size: var(--target-size);
+    }
+  }
+
+  @media (max-width: 48rem), (pointer: coarse) {
+    .table-filter-box input,
+    .audit-filter-form input,
+    .audit-filter-form select {
+      font-size: max(1rem, 1em);
+    }
   }
 }
