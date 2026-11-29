@@ -41,9 +41,12 @@ def _trusted_proxy_networks():
 
 def _parse_ip(raw_value):
     try:
-        return ipaddress.ip_address((raw_value or "").strip())
+        addr = ipaddress.ip_address((raw_value or "").strip())
     except ValueError:
         return None
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+        return addr.ipv4_mapped
+    return addr
 
 
 def _get_client_ip(request):

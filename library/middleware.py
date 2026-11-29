@@ -1,8 +1,16 @@
 import logging
 import secrets
 
-from django.core.exceptions import PermissionDenied
-from django.http import Http404
+from django.core.exceptions import (
+    BadRequest,
+    PermissionDenied,
+    RequestDataTooBig,
+    SuspiciousOperation,
+    TooManyFieldsSent,
+    TooManyFilesSent,
+)
+from django.http import Http404, UnreadablePostError
+from django.http.multipartparser import MultiPartParserError
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +90,45 @@ class AgentAPIMiddleware:
             return api_error("NOT_FOUND", "Resource not found.", status=404)
         if isinstance(exception, PermissionDenied):
             return api_error("SCOPE_INSUFFICIENT", "Permission denied.", status=403)
+        if isinstance(exception, RequestDataTooBig):
+            request._mark_post_parse_error()
+            return api_error(
+                "PAYLOAD_TOO_LARGE",
+                "Request payload exceeds server limit.",
+                status=413,
+                details={"reason": "request_data_too_big"},
+            )
+        if isinstance(exception, TooManyFilesSent):
+            request._mark_post_parse_error()
+            return api_error(
+                "PAYLOAD_TOO_LARGE",
+                "Too many files in multipart request.",
+                status=413,
+                details={"reason": "too_many_files"},
+            )
+        if isinstance(exception, TooManyFieldsSent):
+            request._mark_post_parse_error()
+            return api_error(
+                "PAYLOAD_TOO_LARGE",
+                "Too many fields in multipart request.",
+                status=413,
+                details={"reason": "too_many_fields"},
+            )
+        if isinstance(exception, MultiPartParserError):
+            request._mark_post_parse_error()
+            return api_error(
+                "VALIDATION_ERROR",
+                "Malformed multipart/form-data request.",
+                status=400,
+                details={"reason": "invalid_multipart"},
+            )
+        if isinstance(exception, (BadRequest, UnreadablePostError, SuspiciousOperation)):
+            return api_error(
+                "VALIDATION_ERROR",
+                "Malformed request body.",
+                status=400,
+                details={"reason": "bad_request"},
+            )
         logger.exception("Unhandled exception in Agent API: %s %s", request.method, request.path)
         return api_error("INTERNAL_ERROR", "Internal server error.", status=500)
 
