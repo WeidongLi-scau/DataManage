@@ -91,11 +91,11 @@ class AgentAPIMiddleware:
 
         from .api.auth import _apply_api_security_headers, api_error, api_not_found
 
-        if request.path == "/api/v1":
-            return _apply_api_security_headers(api_not_found(request))
-
         try:
-            response = self.get_response(request)
+            if request.path == "/api/v1":
+                response = api_not_found(request)
+            else:
+                response = self.get_response(request)
         except Exception as exc:
             response = self.process_exception(request, exc)
             if response is None:

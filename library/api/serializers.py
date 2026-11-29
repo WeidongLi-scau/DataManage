@@ -1,4 +1,10 @@
-from ..models import Material
+from ..models import Material, MaterialRelation, StarredMaterial
+from ..permissions import (
+    accessible_collections,
+    accessible_groups,
+    accessible_materials,
+    can_manage_material,
+)
 from ..services.exports import (
     _split_authors,
     bibliography,
@@ -420,3 +426,57 @@ def serialize_material_detail(
             for rel, target in relation_pairs
         ],
     }
+
+
+def serialize_material_detail_for_user(
+    material,
+    *,
+    user,
+    allowed_group_id_set=None,
+    allowed_collection_id_set=None,
+) -> dict:
+    if allowed_group_id_set is None and not (user.is_staff or user.is_superuser):
+        allowed_group_ids = list(accessible_groups(user).values_list("pk", flat=True))
+        allowed_group_id_set = set(allowed_group_ids)
+        if allowed_collection_id_set is None:
+            allowed_collection_id_set = set(
+                accessible_collections(user, allowed_group_ids=allowed_group_ids).values_list("pk", flat=True)
+            )
+    elif allowed_collection_id_set is None and not (user.is_staff or user.is_superuser):
+        allowed_collection_id_set = set(
+            accessible_collections(user, allowed_group_ids=list(allowed_group_id_set)).values_list("pk", flat=True)
+        )
+
+    material = (
+        Material.objects.select_related(
+            "folder",
+            "folder__group",
+            "category",
+            "uploaded_by",
+            "current_version",
+            "current_version__created_by",
+            "publication",
+            "publication__journal",
+        )
+        .prefetch_related("groups", "collections")
+        .get(pk=material.pk)
+    )
+    versions = list(material.versions.select_related("created_by").order_by("-version_number", "-pk"))
+    is_starred = StarredMaterial.objects.filter(user=user, material=material).exists()
+    star_count = StarredMaterial.objects.filter(material=material).count()
+    annotations = list(
+        material.annotations.select_related("author", "edited_by", "version").order_by("created_at", "pk")
+    )
+    relation_pairs = MaterialRelation.relation_pairs_for(material, accessible_materials(user))
+    return serialize_material_detail(
+        material,
+        user=user,
+        allowed_group_id_set=allowed_group_id_set,
+        allowed_collection_id_set=allowed_collection_id_set,
+        versions=versions,
+        is_starred=is_starred,
+        star_count=star_count,
+        can_manage=can_manage_material(user, material),
+        annotations=annotations,
+        relation_pairs=relation_pairs,
+    )

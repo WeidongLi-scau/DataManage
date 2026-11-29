@@ -3,7 +3,10 @@ import re
 import unicodedata
 
 import bibtexparser
+from django.db.models import Q
 
+from ..models import Journal, Material, PublicationMetadata
+from ..permissions import accessible_materials
 from .validation import parse_ascii_int, parse_safe_date
 
 _LATEX_ESCAPES = {
@@ -185,3 +188,102 @@ def parse_bibtex_batch(text, *, max_entries=200):
         "entries": entries,
         "failed_count": len(getattr(library, "failed_blocks", [])),
     }
+
+
+def match_active_journal(journal_name: str):
+    cleaned = (journal_name or "").strip()
+    normalized = " ".join(cleaned.split()).casefold()
+    if not normalized:
+        return None
+    return Journal.objects.filter(
+        (Q(normalized_name=normalized) | Q(abbreviation__iexact=cleaned)) & Q(is_active=True)
+    ).first()
+
+
+def save_publication(material, values):
+    journal = values.get("journal")
+    journal_name = (values.get("journal_name") or "").strip()
+    if not journal and journal_name:
+        journal = match_active_journal(journal_name)
+    if journal and not journal_name:
+        journal_name = journal.name
+    publication_date = values.get("publication_date")
+    publication_year = values.get("publication_year") or (publication_date.year if publication_date else None)
+    publication_month = values.get("publication_month") or (publication_date.month if publication_date else None)
+    publication, _ = PublicationMetadata.objects.update_or_create(
+        material=material,
+        defaults={
+            "bibtex_raw": values.get("bibtex_raw", ""),
+            "authors": values.get("authors", ""),
+            "publication_date": publication_date,
+            "publication_year": publication_date.year if publication_date else publication_year,
+            "publication_month": publication_date.month if publication_date else publication_month,
+            "journal": journal,
+            "journal_name": journal_name,
+            "volume": values.get("volume", ""),
+            "issue": values.get("issue", ""),
+            "pages": values.get("pages", ""),
+            "doi": values.get("doi", ""),
+            "url": values.get("url", ""),
+        },
+    )
+    return publication
+
+
+def decode_bib_bytes(raw_bytes: bytes) -> str:
+    for encoding in ("utf-8-sig", "gb18030", "latin-1"):
+        try:
+            return raw_bytes.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw_bytes.decode("utf-8", errors="replace")
+
+
+def build_publication_duplicate_maps(user):
+    doi_map = {}
+    title_map = {}
+    existing_pubs = (
+        accessible_materials(user)
+        .filter(record_type=Material.RecordType.PUBLICATION)
+        .order_by("pk")
+        .values_list("pk", "title", "publication__doi")
+    )
+    for item_id, item_title, raw_doi in existing_pubs:
+        norm_doi = normalize_doi(raw_doi)
+        if norm_doi and norm_doi not in doi_map:
+            doi_map[norm_doi] = (item_id, item_title)
+        norm_title = normalize_title(item_title)
+        if norm_title and norm_title not in title_map:
+            title_map[norm_title] = (item_id, item_title)
+    return doi_map, title_map
+
+
+def annotate_bib_duplicates(entries, doi_map, title_map):
+    seen_dois = {}
+    seen_titles = {}
+    for entry in entries:
+        matches = []
+        norm_doi = normalize_doi(entry.get("doi", ""))
+        norm_title = normalize_title(entry.get("title", ""))
+        if norm_doi and norm_doi in doi_map:
+            mat_id, mat_title = doi_map[norm_doi]
+            matches.append({"reason": "DOI 与已有成果重复", "material_id": mat_id, "title": mat_title})
+        if norm_title and norm_title in title_map:
+            mat_id, mat_title = title_map[norm_title]
+            matches.append({"reason": "标题与已有成果重复", "material_id": mat_id, "title": mat_title})
+        if norm_doi and norm_doi in seen_dois:
+            matches.append(
+                {"reason": f"与本批次第 {seen_dois[norm_doi] + 1} 条 DOI 重复", "material_id": None, "title": ""}
+            )
+        if norm_title and norm_title in seen_titles:
+            matches.append(
+                {"reason": f"与本批次第 {seen_titles[norm_title] + 1} 条标题重复", "material_id": None, "title": ""}
+            )
+        if norm_doi and norm_doi not in seen_dois:
+            seen_dois[norm_doi] = entry["index"]
+        if norm_title and norm_title not in seen_titles:
+            seen_titles[norm_title] = entry["index"]
+        entry["duplicate_matches"] = matches
+        entry["has_duplicate"] = bool(matches)
+        entry["selected"] = bool(entry.get("title")) and not entry["has_duplicate"]
+    return entries

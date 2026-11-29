@@ -25,16 +25,18 @@ from ..models import (
     Material,
     MaterialCategory,
     MaterialVersion,
-    PublicationMetadata,
     UploadBatch,
     UploadBatchItem,
 )
-from ..permissions import accessible_collections, accessible_materials
+from ..permissions import accessible_collections
 from ..services import uploads as uploads_service
 from ..services.bibliography import (
-    normalize_doi,
-    normalize_title,
+    annotate_bib_duplicates,
+    build_publication_duplicate_maps,
+    decode_bib_bytes,
+    match_active_journal,
     parse_bibtex_batch,
+    save_publication,
 )
 from ..services.bibliography import (
     parse_bibtex as parse_entry,
@@ -56,36 +58,7 @@ logger = logging.getLogger(__name__)
 
 
 def _save_publication(material, values):
-    journal = values.get("journal")
-    journal_name = values.get("journal_name", "").strip()
-    if not journal and journal_name:
-        normalized_name = " ".join(journal_name.split()).casefold()
-        journal = Journal.objects.filter(
-            Q(normalized_name=normalized_name) | Q(abbreviation__iexact=journal_name), is_active=True
-        ).first()
-    if journal and not journal_name:
-        journal_name = journal.name
-    publication_date = values.get("publication_date")
-    publication_year = values.get("publication_year") or (publication_date.year if publication_date else None)
-    publication_month = values.get("publication_month") or (publication_date.month if publication_date else None)
-    publication, _ = PublicationMetadata.objects.update_or_create(
-        material=material,
-        defaults={
-            "bibtex_raw": values.get("bibtex_raw", ""),
-            "authors": values.get("authors", ""),
-            "publication_date": values.get("publication_date"),
-            "publication_year": publication_date.year if publication_date else publication_year,
-            "publication_month": publication_date.month if publication_date else publication_month,
-            "journal": journal,
-            "journal_name": journal_name,
-            "volume": values.get("volume", ""),
-            "issue": values.get("issue", ""),
-            "pages": values.get("pages", ""),
-            "doi": values.get("doi", ""),
-            "url": values.get("url", ""),
-        },
-    )
-    return publication
+    return save_publication(material, values)
 
 
 _ORIG_SAVE_PUBLICATION = _save_publication
@@ -449,14 +422,7 @@ def parse_bibtex(request):
     except Exception:
         return JsonResponse({"error": "无法识别这段 BibTeX；可保留原文并手动填写书目信息。"}, status=400)
     journal_name = values.get("journal_name", "")
-    normalized_journal = " ".join(journal_name.split()).casefold()
-    journal = (
-        Journal.objects.filter(
-            (Q(normalized_name=normalized_journal) | Q(abbreviation__iexact=journal_name)) & Q(is_active=True)
-        ).first()
-        if normalized_journal
-        else None
-    )
+    journal = match_active_journal(journal_name)
     values["journal_id"] = journal.pk if journal else None
     values["journal_name"] = journal.name if journal else journal_name
     values["journal_matched"] = bool(journal)
@@ -466,63 +432,9 @@ def parse_bibtex(request):
     return JsonResponse(values)
 
 
-def _decode_bib_bytes(raw_bytes):
-    for encoding in ("utf-8-sig", "gb18030", "latin-1"):
-        try:
-            return raw_bytes.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-    return raw_bytes.decode("utf-8", errors="replace")
-
-
-def _build_publication_duplicate_maps(user):
-    doi_map = {}
-    title_map = {}
-    existing_pubs = (
-        accessible_materials(user)
-        .filter(record_type=Material.RecordType.PUBLICATION)
-        .order_by("pk")
-        .values_list("pk", "title", "publication__doi")
-    )
-    for item_id, item_title, raw_doi in existing_pubs:
-        norm_doi = normalize_doi(raw_doi)
-        if norm_doi and norm_doi not in doi_map:
-            doi_map[norm_doi] = (item_id, item_title)
-        norm_title = normalize_title(item_title)
-        if norm_title and norm_title not in title_map:
-            title_map[norm_title] = (item_id, item_title)
-    return doi_map, title_map
-
-
-def _annotate_bib_duplicates(entries, doi_map, title_map):
-    seen_dois = {}
-    seen_titles = {}
-    for entry in entries:
-        matches = []
-        norm_doi = normalize_doi(entry.get("doi", ""))
-        norm_title = normalize_title(entry.get("title", ""))
-        if norm_doi and norm_doi in doi_map:
-            mat_id, mat_title = doi_map[norm_doi]
-            matches.append({"reason": "DOI 与已有成果重复", "material_id": mat_id, "title": mat_title})
-        if norm_title and norm_title in title_map:
-            mat_id, mat_title = title_map[norm_title]
-            matches.append({"reason": "标题与已有成果重复", "material_id": mat_id, "title": mat_title})
-        if norm_doi and norm_doi in seen_dois:
-            matches.append(
-                {"reason": f"与本批次第 {seen_dois[norm_doi] + 1} 条 DOI 重复", "material_id": None, "title": ""}
-            )
-        if norm_title and norm_title in seen_titles:
-            matches.append(
-                {"reason": f"与本批次第 {seen_titles[norm_title] + 1} 条标题重复", "material_id": None, "title": ""}
-            )
-        if norm_doi and norm_doi not in seen_dois:
-            seen_dois[norm_doi] = entry["index"]
-        if norm_title and norm_title not in seen_titles:
-            seen_titles[norm_title] = entry["index"]
-        entry["duplicate_matches"] = matches
-        entry["has_duplicate"] = bool(matches)
-        entry["selected"] = bool(entry.get("title")) and not entry["has_duplicate"]
-    return entries
+_decode_bib_bytes = decode_bib_bytes
+_build_publication_duplicate_maps = build_publication_duplicate_maps
+_annotate_bib_duplicates = annotate_bib_duplicates
 
 
 @login_required
