@@ -7,6 +7,7 @@ import argparse
 import getpass
 import hashlib
 import http.client
+import io
 import json
 import mimetypes
 import os
@@ -21,6 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import warnings
 
 CLI_VERSION = "1.0.0"
 
@@ -55,6 +57,10 @@ class CLIError(Exception):
 
 class _CLIArgumentParser(argparse.ArgumentParser):
     """ArgumentParser that formats usage errors to stderr via CLIError."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        kwargs["allow_abbrev"] = False
+        super().__init__(*args, **kwargs)
 
     def error(self, message: str) -> None:  # type: ignore[override]
         raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", message)
@@ -188,7 +194,8 @@ def _resolve_credentials(
 ) -> dict[str, Any]:
     config_path = _get_config_path()
     config_exists = config_path.exists()
-    config_data = _load_config(config_path, warn_insecure=warn_insecure)
+    json_mode = bool(getattr(args, "json", False))
+    config_data = _load_config(config_path, warn_insecure=warn_insecure and not json_mode)
     profiles = config_data.get("profiles", {})
 
     profile_name = (
@@ -728,7 +735,34 @@ def _cmd_login(args: argparse.Namespace) -> int:
     if getattr(args, "token_stdin", False):
         raw_token = sys.stdin.read().strip()
     else:
-        raw_token = getpass.getpass("TeamInfo Personal Access Token: ").strip()
+        if not sys.stdin.isatty():
+            has_tty = False
+            if os.name == "posix":
+                try:
+                    tty_fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
+                    os.close(tty_fd)
+                    has_tty = True
+                except OSError:
+                    has_tty = False
+            if not has_tty:
+                raise CLIError(
+                    EXIT_USAGE,
+                    "CLI_USAGE_ERROR",
+                    "Interactive token prompt failed (no TTY/stdin); use --token-stdin or TEAMINFO_TOKEN.",
+                )
+        try:
+            if bool(getattr(args, "json", False)):
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", getpass.GetPassWarning)
+                    raw_token = getpass.getpass("TeamInfo Personal Access Token: ", stream=io.StringIO()).strip()
+            else:
+                raw_token = getpass.getpass("TeamInfo Personal Access Token: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            raise CLIError(
+                EXIT_USAGE,
+                "CLI_USAGE_ERROR",
+                "Interactive token prompt failed (no TTY/stdin); use --token-stdin or TEAMINFO_TOKEN.",
+            )
 
     if not raw_token:
         raise CLIError(EXIT_USAGE, "MISSING_TOKEN", "Personal Access Token cannot be empty.")
@@ -802,6 +836,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     config_path = _get_config_path()
     config_exists = config_path.exists()
     insecure_perms, mode_str = _inspect_config_permissions(config_path)
+    json_mode = bool(getattr(args, "json", False))
     warnings: list[str] = []
     if insecure_perms:
         warnings.append("config_permissions_insecure")
@@ -809,9 +844,10 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     creds = _resolve_credentials(args, warn_insecure=True)
     if _is_non_loopback_http(creds["base_url"]):
         warnings.append("insecure_http_url")
-        sys.stderr.write(
-            f"WARNING: Server URL '{creds['base_url']}' uses plain http:// on a non-loopback host; prefer https://.\n"
-        )
+        if not json_mode:
+            sys.stderr.write(
+                f"WARNING: Server URL '{creds['base_url']}' uses plain http:// on a non-loopback host; prefer https://.\n"
+            )
 
     timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
     me_data = _api_request_json(
@@ -847,10 +883,11 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     version_drift = CLI_VERSION != server_skill_version
     if version_drift:
         warnings.append("skill_version_drift")
-        sys.stderr.write(
-            f"WARNING: CLI version {CLI_VERSION} differs from server skill_version {server_skill_version} "
-            f"(min_skill_version: {min_skill_version}).\n"
-        )
+        if not json_mode:
+            sys.stderr.write(
+                f"WARNING: CLI version {CLI_VERSION} differs from server skill_version {server_skill_version} "
+                f"(min_skill_version: {min_skill_version}).\n"
+            )
 
     user_info = me_data.get("user") or {}
     token_info = me_data.get("token") or {}
@@ -1194,7 +1231,9 @@ def _cmd_upload(args: argparse.Namespace) -> int:
             if p_obj.is_absolute():
                 relative_paths.append(p_obj.name)
             else:
-                cleaned = os.path.normpath(p_raw).replace("\\", "/").lstrip("./")
+                cleaned = os.path.normpath(p_raw).replace("\\", "/")
+                while cleaned.startswith("./"):
+                    cleaned = cleaned[2:]
                 relative_paths.append(cleaned if cleaned and not cleaned.startswith("..") else p_obj.name)
 
     creds = _resolve_credentials(args)
@@ -2507,11 +2546,24 @@ def _write_error(err: CLIError, *, json_mode: bool) -> None:
             sys.stderr.write(f"Details: {json.dumps(err.details, ensure_ascii=False)}\n")
 
 
+def _reject_cli_token_arg(raw_argv: list[str]) -> None:
+    scan_args = raw_argv[: raw_argv.index("--")] if "--" in raw_argv else raw_argv
+    for arg in scan_args:
+        if arg == "--token" or arg.startswith("--token="):
+            raise CLIError(
+                EXIT_USAGE,
+                "CLI_USAGE_ERROR",
+                "Passing --token on the CLI is forbidden for security; use TEAMINFO_TOKEN or login --token-stdin.",
+            )
+
+
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
-    json_hint = "--json" in raw_argv
+    scan_args = raw_argv[: raw_argv.index("--")] if "--" in raw_argv else raw_argv
+    json_hint = "--json" in scan_args
     parser = build_parser()
     try:
+        _reject_cli_token_arg(raw_argv)
         args = parser.parse_args(raw_argv)
         if getattr(args, "json", False) and getattr(args, "table", False):
             raise CLIError(EXIT_USAGE, "CONFLICTING_FLAGS", "Cannot specify both --json and --table.")

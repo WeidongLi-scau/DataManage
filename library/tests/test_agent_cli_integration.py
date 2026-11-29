@@ -211,6 +211,8 @@ class AgentCLIIntegrationTests(LiveServerTestCase):
         url: str | None = None,
         use_env_creds: bool = True,
         stdin_text: str | None = None,
+        stdin_devnull: bool = False,
+        start_new_session: bool = False,
         extra_env: dict[str, str] | None = None,
         cwd: Path | None = None,
     ) -> subprocess.CompletedProcess[str]:
@@ -225,15 +227,19 @@ class AgentCLIIntegrationTests(LiveServerTestCase):
             env["TEAMINFO_TOKEN"] = token or self.alice_rw_token
         if extra_env:
             env.update(extra_env)
-        return subprocess.run(
-            [sys.executable, str(CLI_PATH), *args],
-            input=stdin_text,
-            capture_output=True,
-            text=True,
-            env=env,
-            cwd=str(cwd or self.work_dir),
-            timeout=30,
-        )
+        run_kwargs: dict[str, object] = {
+            "capture_output": True,
+            "text": True,
+            "env": env,
+            "cwd": str(cwd or self.work_dir),
+            "timeout": 30,
+            "start_new_session": start_new_session,
+        }
+        if stdin_devnull:
+            run_kwargs["stdin"] = subprocess.DEVNULL
+        else:
+            run_kwargs["input"] = stdin_text
+        return subprocess.run([sys.executable, str(CLI_PATH), *args], **run_kwargs)
 
     def test_login_permissions_env_precedence_and_token_flag_rejected(self):
         cfg_path = self.xdg_dir / "teaminfo" / "config.json"
@@ -275,14 +281,19 @@ class AgentCLIIntegrationTests(LiveServerTestCase):
         self.assertEqual(who_data["username"], "cli_alice")
         self.assertTrue(who_data["source"].startswith("config:"))
 
-        # Permissive 0644 config emits stderr warning and doctor reports config_permissions_insecure
+        # Permissive 0644 config suppresses stderr WARNING in --json mode while reporting in JSON warnings;
+        # human/table mode keeps emitting WARNING on stderr.
         os.chmod(cfg_path, 0o644)
         doc_perm = self._run_cli(["doctor", "--json"], use_env_creds=False)
         self.assertEqual(doc_perm.returncode, 0, doc_perm.stderr)
-        self.assertIn("insecure permissions", doc_perm.stderr)
+        self.assertEqual(doc_perm.stderr, "")
         doc_data = json.loads(doc_perm.stdout)
         self.assertTrue(doc_data["config_permissions_insecure"])
         self.assertIn("config_permissions_insecure", doc_data["warnings"])
+
+        doc_perm_text = self._run_cli(["doctor"], use_env_creds=False)
+        self.assertEqual(doc_perm_text.returncode, 0, doc_perm_text.stderr)
+        self.assertIn("insecure permissions", doc_perm_text.stderr)
         os.chmod(cfg_path, 0o600)
 
         # Multiple profiles & --profile flag
@@ -326,9 +337,14 @@ class AgentCLIIntegrationTests(LiveServerTestCase):
         # Version drift warning (still exit 0 because >= min_skill_version)
         with override_settings(TEAMINFO_SKILL_VERSION="1.2.0"):
             doc_drift = self._run_cli(["doctor", "--json"])
+            doc_drift_text = self._run_cli(["doctor"])
         self.assertEqual(doc_drift.returncode, 0, doc_drift.stderr)
-        self.assertIn("differs from server skill_version", doc_drift.stderr)
-        self.assertTrue(json.loads(doc_drift.stdout)["version_drift"])
+        self.assertEqual(doc_drift.stderr, "")
+        doc_drift_data = json.loads(doc_drift.stdout)
+        self.assertTrue(doc_drift_data["version_drift"])
+        self.assertIn("skill_version_drift", doc_drift_data["warnings"])
+        self.assertEqual(doc_drift_text.returncode, 0, doc_drift_text.stderr)
+        self.assertIn("differs from server skill_version", doc_drift_text.stderr)
 
         # Incompatible min_skill_version -> exit 2
         with override_settings(TEAMINFO_MIN_SKILL_VERSION="2.0.0", TEAMINFO_SKILL_VERSION="2.0.0"):
@@ -742,3 +758,163 @@ class AgentCLIIntegrationTests(LiveServerTestCase):
         # Network connection failure -> exit 6
         dead_url = f"http://127.0.0.1:{_unused_local_port()}"
         self.assertEqual(self._run_cli(["me"], url=dead_url).returncode, 6)
+
+    def test_token_flag_rejected_sanitized_and_no_abbrev(self):
+        secret = "ti_pat_deadbeef_SUPER_SECRET_TOKEN_XYZ987"
+        plain_cases = [
+            ["--token", secret, "me"],
+            ["me", "--token", secret],
+            ["me", f"--token={secret}"],
+            ["login", "--url", self.live_server_url, "--token", secret],
+        ]
+        for argv in plain_cases:
+            res = self._run_cli(argv, use_env_creds=False)
+            self.assertEqual(res.returncode, 2, f"argv={argv} stderr={res.stderr}")
+            self.assertEqual(res.stdout, "")
+            self.assertNotIn(secret, res.stderr)
+            self.assertNotIn(secret, res.stdout)
+            self.assertIn("forbidden", res.stderr)
+
+        json_cases = [
+            ["--json", "--token", secret, "me"],
+            ["me", "--token", secret, "--json"],
+            ["me", f"--token={secret}", "--json"],
+            ["login", "--url", self.live_server_url, "--token", secret, "--json"],
+        ]
+        for argv in json_cases:
+            res = self._run_cli(argv, use_env_creds=False)
+            self.assertEqual(res.returncode, 2, f"argv={argv} stderr={res.stderr}")
+            self.assertEqual(res.stdout, "")
+            self.assertNotIn(secret, res.stderr)
+            self.assertNotIn(secret, res.stdout)
+            err_payload = json.loads(res.stderr)
+            self.assertEqual(err_payload["error"]["code"], "CLI_USAGE_ERROR")
+            self.assertEqual(err_payload["error"]["exit_code"], 2)
+
+        # --token must never abbreviate to --token-stdin even without a value arg
+        no_val_token = self._run_cli(
+            ["login", "--url", self.live_server_url, "--token", "--json"],
+            use_env_creds=False,
+            stdin_text=f"{self.alice_rw_token}\n",
+        )
+        self.assertEqual(no_val_token.returncode, 2)
+        self.assertEqual(no_val_token.stdout, "")
+        self.assertEqual(json.loads(no_val_token.stderr)["error"]["code"], "CLI_USAGE_ERROR")
+
+        # allow_abbrev=False must also reject other abbreviations like --tok
+        abbrev_tok = self._run_cli(
+            ["login", "--url", self.live_server_url, "--tok", "--json"],
+            use_env_creds=False,
+            stdin_text=f"{self.alice_rw_token}\n",
+        )
+        self.assertEqual(abbrev_tok.returncode, 2)
+        self.assertEqual(abbrev_tok.stdout, "")
+        self.assertEqual(json.loads(abbrev_tok.stderr)["error"]["code"], "CLI_USAGE_ERROR")
+
+    def test_json_stderr_clean_on_failures_with_warnings(self):
+        cfg_dir = self.xdg_dir / "teaminfo"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        cfg_path = cfg_dir / "config.json"
+        cfg_path.write_text(
+            json.dumps(
+                {
+                    "active_profile": "default",
+                    "profiles": {
+                        "default": {
+                            "url": self.live_server_url,
+                            "token": "ti_pat_00000000_invalid_secret_value",
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        os.chmod(cfg_path, 0o644)
+
+        # Failing --json command with 0644 config must emit pure JSON on stderr (no WARNING: prefix)
+        me_fail = self._run_cli(["me", "--json"], use_env_creds=False)
+        self.assertEqual(me_fail.returncode, 3)
+        self.assertEqual(me_fail.stdout, "")
+        self.assertNotIn("WARNING:", me_fail.stderr)
+        err_obj = json.loads(me_fail.stderr)
+        self.assertEqual(err_obj["error"]["code"], "AUTH_INVALID")
+
+        # Non-loopback http:// + failing doctor --json must emit pure JSON on stderr
+        doc_fail = self._run_cli(["doctor", "--url", "http://teaminfo.internal:8000", "--json"])
+        self.assertEqual(doc_fail.returncode, 6)
+        self.assertEqual(doc_fail.stdout, "")
+        self.assertNotIn("WARNING:", doc_fail.stderr)
+        doc_err = json.loads(doc_fail.stderr)
+        self.assertEqual(doc_err["error"]["code"], "NETWORK_ERROR")
+
+        # Non-loopback http:// without --json still emits WARNING on stderr
+        doc_plain_fail = self._run_cli(["doctor", "--url", "http://teaminfo.internal:8000"])
+        self.assertEqual(doc_plain_fail.returncode, 6)
+        self.assertIn("WARNING:", doc_plain_fail.stderr)
+        self.assertIn("plain http://", doc_plain_fail.stderr)
+
+    def test_upload_preserve_tree_keeps_dot_prefixed_paths(self):
+        dot_sub = self.work_dir / ".hidden" / "sub"
+        dot_sub.mkdir(parents=True, exist_ok=True)
+        dot_file = dot_sub / "file.txt"
+        dot_file.write_bytes(b"dot prefixed folder preserve tree payload 2026")
+
+        res = self._run_cli(
+            [
+                "upload",
+                ".hidden/sub/file.txt",
+                "--group",
+                str(self.group_a.pk),
+                "--preserve-tree",
+                "--json",
+            ]
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        payload = json.loads(res.stdout)
+        self.assertEqual(payload["created_count"], 1)
+        folder_id = payload["items"][0]["folder_id"]
+        leaf_folder = Folder.objects.get(pk=folder_id)
+        self.assertEqual(leaf_folder.name, "sub")
+        self.assertIsNotNone(leaf_folder.parent)
+        self.assertEqual(leaf_folder.parent.name, ".hidden")
+
+        # Also test leading ./ before dot-prefixed directory
+        dot_file2 = dot_sub / "file2.txt"
+        dot_file2.write_bytes(b"dot prefixed with leading dot slash payload 2026")
+        res2 = self._run_cli(
+            [
+                "upload",
+                "./.hidden/sub/file2.txt",
+                "--group",
+                str(self.group_a.pk),
+                "--preserve-tree",
+                "--json",
+            ]
+        )
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        payload2 = json.loads(res2.stdout)
+        self.assertEqual(payload2["items"][0]["folder_id"], folder_id)
+
+    def test_login_closed_stdin_exits_cleanly_without_traceback(self):
+        res_plain = self._run_cli(
+            ["login", "--url", self.live_server_url],
+            use_env_creds=False,
+            stdin_devnull=True,
+            start_new_session=True,
+        )
+        self.assertEqual(res_plain.returncode, 2)
+        self.assertEqual(res_plain.stdout, "")
+        self.assertNotIn("Traceback", res_plain.stderr)
+        self.assertIn("CLI_USAGE_ERROR", res_plain.stderr)
+
+        res_json = self._run_cli(
+            ["login", "--url", self.live_server_url, "--json"],
+            use_env_creds=False,
+            stdin_devnull=True,
+            start_new_session=True,
+        )
+        self.assertEqual(res_json.returncode, 2)
+        self.assertEqual(res_json.stdout, "")
+        self.assertNotIn("Traceback", res_json.stderr)
+        err_obj = json.loads(res_json.stderr)
+        self.assertEqual(err_obj["error"]["code"], "CLI_USAGE_ERROR")
