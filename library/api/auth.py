@@ -1,17 +1,20 @@
 from functools import wraps
 import ipaddress
+import json
 import logging
 import time
 
 from django.conf import settings
 from django.core.cache import cache
+from django.core.exceptions import RequestDataTooBig
 from django.http import JsonResponse
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from django.views.decorators.csrf import csrf_exempt
 
 from ..models import PAT_VALID_SCOPES, PersonalAccessToken, UserAccountState, parse_pat_prefix
 from ..views import auth as auth_views
-from ..views._helpers import _compat
+from ..views._helpers import _compat, _version_token
 
 logger = logging.getLogger(__name__)
 
@@ -362,3 +365,159 @@ def api_not_found(request, *args, **kwargs):
         return rate_err
 
     return api_error("NOT_FOUND", "API endpoint not found.", status=404)
+
+
+def _contains_null_byte(value) -> bool:
+    if isinstance(value, str):
+        return "\x00" in value
+    if isinstance(value, list):
+        return any(_contains_null_byte(item) for item in value)
+    if isinstance(value, dict):
+        return any(_contains_null_byte(k) or _contains_null_byte(v) for k, v in value.items())
+    return False
+
+
+def parse_json_body(request, *, required: bool = True, max_bytes: int = 2 * 1024 * 1024):
+    content_type = (request.content_type or "").split(";")[0].strip().lower()
+    if not required and content_type == "multipart/form-data" and not request.POST and not request.FILES:
+        return {}, None
+    raw_len = request.META.get("CONTENT_LENGTH")
+    if raw_len:
+        try:
+            if int(raw_len) > max_bytes:
+                return None, api_error(
+                    "PAYLOAD_TOO_LARGE",
+                    f"Request body exceeds {max_bytes} bytes.",
+                    status=413,
+                    details={"max_bytes": max_bytes},
+                )
+        except ValueError:
+            pass
+    try:
+        raw_body = request.body
+    except RequestDataTooBig:
+        return None, api_error(
+            "PAYLOAD_TOO_LARGE",
+            f"Request body exceeds {max_bytes} bytes.",
+            status=413,
+            details={"max_bytes": max_bytes},
+        )
+    if len(raw_body) > max_bytes:
+        return None, api_error(
+            "PAYLOAD_TOO_LARGE",
+            f"Request body exceeds {max_bytes} bytes.",
+            status=413,
+            details={"max_bytes": max_bytes},
+        )
+    if not raw_body or not raw_body.strip():
+        if required:
+            return None, api_error(
+                "VALIDATION_ERROR",
+                "JSON request body is required.",
+                details={"reason": "empty_body"},
+            )
+        return {}, None
+    try:
+        text = raw_body.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, api_error(
+            "VALIDATION_ERROR",
+            "Request body must be valid UTF-8 JSON.",
+            details={"reason": "invalid_utf8"},
+        )
+    if "\x00" in text:
+        return None, api_error(
+            "VALIDATION_ERROR",
+            "Request body must not contain null bytes.",
+            details={"reason": "null_byte"},
+        )
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return None, api_error(
+            "VALIDATION_ERROR",
+            "Invalid JSON request body.",
+            details={"reason": "invalid_json"},
+        )
+    if not isinstance(data, dict):
+        return None, api_error(
+            "VALIDATION_ERROR",
+            "JSON request body must be an object.",
+            details={"reason": "json_not_object"},
+        )
+    if _contains_null_byte(data):
+        return None, api_error(
+            "VALIDATION_ERROR",
+            "Request body must not contain null bytes.",
+            details={"reason": "null_byte"},
+        )
+    return data, None
+
+
+def parse_bool_value(raw_val, *, field_name: str, default=None):
+    if raw_val is None:
+        return default, None
+    if isinstance(raw_val, bool):
+        return raw_val, None
+    if isinstance(raw_val, str):
+        lowered = raw_val.strip().lower()
+        if not lowered:
+            return default, None
+        if lowered in {"1", "true", "yes", "on"}:
+            return True, None
+        if lowered in {"0", "false", "no", "off"}:
+            return False, None
+    return None, api_error(
+        "VALIDATION_ERROR",
+        f"Invalid boolean value for {field_name}.",
+        details={"field": field_name},
+    )
+
+
+def matches_expected_updated_at(raw_expected, current_dt) -> tuple[bool, str | None]:
+    if raw_expected is None:
+        return False, "missing_expected_updated_at"
+    if not isinstance(raw_expected, str):
+        return False, "invalid_expected_updated_at"
+    token = raw_expected.strip()
+    if not token:
+        return False, "missing_expected_updated_at"
+    if current_dt is None:
+        return False, "stale_expected_updated_at"
+    if token == _version_token(current_dt):
+        return True, None
+    parsed = parse_datetime(token)
+    if parsed is not None and timezone.is_aware(parsed):
+        if parsed == current_dt or _version_token(parsed) == _version_token(current_dt):
+            return True, None
+    return False, "stale_expected_updated_at"
+
+
+def optimistic_lock_error(
+    raw_expected,
+    current_dt,
+    *,
+    latest_snapshot: dict,
+    reason: str | None = None,
+    extra_details: dict | None = None,
+):
+    resolved_reason = reason or (
+        "missing_expected_updated_at"
+        if not (isinstance(raw_expected, str) and raw_expected.strip())
+        else "stale_expected_updated_at"
+    )
+    details = {
+        "reason": resolved_reason,
+        "expected_updated_at": raw_expected if raw_expected not in (None, "") else None,
+        "current_updated_at": current_dt.isoformat() if current_dt else None,
+        "current_version_token": _version_token(current_dt),
+        "latest": latest_snapshot,
+    }
+    if extra_details:
+        details.update(extra_details)
+    return api_error(
+        "CONFLICT_OPTIMISTIC_LOCK",
+        "Missing or stale expected_updated_at; refresh latest state and retry.",
+        status=409,
+        details=details,
+    )
