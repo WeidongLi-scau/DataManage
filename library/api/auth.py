@@ -135,6 +135,14 @@ def agent_api_endpoint(view_func=None, *, scope: str = "read"):
                     details={"reason": "query_token_forbidden"},
                 )
 
+            client_ip = _resolve_client_ip(request)
+            if not _is_ip_allowed(client_ip):
+                return api_error(
+                    "AUTH_INVALID",
+                    "Client IP address is not in AGENT_API_ALLOWED_CIDRS.",
+                    details={"reason": "cidr_not_allowed"},
+                )
+
             raw_token, header_reason = _extract_bearer_token(request)
             if header_reason is not None or raw_token is None:
                 return api_error(
@@ -186,14 +194,6 @@ def agent_api_endpoint(view_func=None, *, scope: str = "read"):
                     "AUTH_INVALID",
                     "Account must change initial password before using Agent API.",
                     details={"reason": "password_change_required"},
-                )
-
-            client_ip = _resolve_client_ip(request)
-            if not _is_ip_allowed(client_ip):
-                return api_error(
-                    "AUTH_INVALID",
-                    "Client IP address is not in AGENT_API_ALLOWED_CIDRS.",
-                    details={"reason": "cidr_not_allowed"},
                 )
 
             if not token.has_scope(scope):
