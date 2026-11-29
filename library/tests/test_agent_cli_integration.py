@@ -1,12 +1,15 @@
 import hashlib
+import http.server
 import json
 import os
 from pathlib import Path
 import socket
+import socketserver
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -1485,3 +1488,188 @@ class AgentCLIIntegrationTests(LiveServerTestCase):
                         self.assertEqual(err["error"]["exit_code"], 2)
                 finally:
                     os.chmod(locked_dir, 0o700)
+
+    def test_incomplete_read_network_errors_cleanup_temp_files_and_exit_6(self):
+        import importlib.util
+        from unittest.mock import patch
+
+        class TruncatedHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path.startswith("/api/v1/materials/1/download/"):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    # Send chunk header claiming 500 bytes, send only 5, then close socket
+                    self.wfile.write(b"1f4\r\nhello")
+                    self.wfile.flush()
+                    return
+                if self.path == "/api/v1/me/error500":
+                    self.send_response(500)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", "500")
+                    self.end_headers()
+                    self.wfile.write(b'{"error":')
+                    self.wfile.flush()
+                    return
+                # Truncated Content-Length for /api/v1/me/ and /api/v1/publications/
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json" if "/me/" in self.path else "text/plain")
+                self.send_header("Content-Length", "1000")
+                self.end_headers()
+                self.wfile.write(b"partial-body")
+                self.wfile.flush()
+
+            def log_message(self, format, *args):
+                return
+
+        class ReusableTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        with ReusableTCPServer(("127.0.0.1", 0), TruncatedHandler) as srv:
+            base_url = f"http://127.0.0.1:{srv.server_address[1]}"
+            thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            thread.start()
+            try:
+                # 1) _api_request_json IncompleteRead -> exit 6 NETWORK_ERROR
+                res_me = self._run_cli(["me", "--json"], url=base_url)
+                self.assertEqual(res_me.returncode, 6, res_me.stderr)
+                self.assertEqual(res_me.stdout, "")
+                self.assertNotIn("Traceback", res_me.stderr)
+                self.assertEqual(json.loads(res_me.stderr)["error"]["code"], "NETWORK_ERROR")
+
+                # 2) _api_request_text IncompleteRead -> exit 6 NETWORK_ERROR
+                res_cite = self._run_cli(["cite", "1", "--format", "bibtex", "--json"], url=base_url)
+                self.assertEqual(res_cite.returncode, 6, res_cite.stderr)
+                self.assertEqual(res_cite.stdout, "")
+                self.assertNotIn("Traceback", res_cite.stderr)
+                self.assertEqual(json.loads(res_cite.stderr)["error"]["code"], "NETWORK_ERROR")
+
+                # 3) download -o - IncompleteRead -> exit 6 NETWORK_ERROR
+                res_dl_stdout = self._run_cli(["download", "1", "-o", "-", "--json"], url=base_url)
+                self.assertEqual(res_dl_stdout.returncode, 6, res_dl_stdout.stderr)
+                self.assertNotIn("Traceback", res_dl_stdout.stderr)
+                self.assertEqual(json.loads(res_dl_stdout.stderr)["error"]["code"], "NETWORK_ERROR")
+
+                # 4) download -o <file> IncompleteRead -> exit 6 NETWORK_ERROR and zero orphaned .teaminfo-dl-*.tmp
+                with tempfile.TemporaryDirectory() as dl_tmp:
+                    dl_dir = Path(dl_tmp)
+                    out_file = dl_dir / "out.bin"
+                    res_dl_file = self._run_cli(["download", "1", "-o", str(out_file), "--json"], url=base_url)
+                    self.assertEqual(res_dl_file.returncode, 6, res_dl_file.stderr)
+                    self.assertEqual(res_dl_file.stdout, "")
+                    self.assertNotIn("Traceback", res_dl_file.stderr)
+                    self.assertEqual(json.loads(res_dl_file.stderr)["error"]["code"], "NETWORK_ERROR")
+                    self.assertFalse(out_file.exists())
+                    self.assertEqual(list(dl_dir.glob(".teaminfo-dl-*.tmp")), [])
+
+                # 5) _parse_http_error on truncated 500 response body -> exit 6 (no IncompleteRead crash)
+                spec = importlib.util.spec_from_file_location("teaminfo_cli_http_err_mod", CLI_PATH)
+                assert spec is not None and spec.loader is not None
+                cli_mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(cli_mod)
+                with self.assertRaises(cli_mod.CLIError) as err_ctx:
+                    cli_mod._api_request_json(
+                        base_url=base_url,
+                        token=self.alice_rw_token,
+                        method="GET",
+                        path="/api/v1/me/error500",
+                        timeout=5.0,
+                    )
+                self.assertEqual(err_ctx.exception.exit_code, 6)
+                self.assertEqual(err_ctx.exception.code, "HTTP_500")
+
+                # 6) Local write OSError in download -o <file> -> exit 2 WRITE_ERROR and zero orphaned temp files
+                with tempfile.TemporaryDirectory() as wr_tmp:
+                    wr_dir = Path(wr_tmp)
+                    target_dir_as_file = wr_dir / "existing_dir"
+                    target_dir_as_file.mkdir()
+                    fake_resp = type(
+                        "FakeResp",
+                        (),
+                        {
+                            "status": 200,
+                            "headers": {},
+                            "read": lambda _self, _n=-1: b"",
+                            "__enter__": lambda self: self,
+                            "__exit__": lambda *_a: False,
+                        },
+                    )()
+                    # Force os.replace failure after writing temp file
+                    args_dl = cli_mod.build_parser().parse_args(
+                        ["download", "1", "-o", str(target_dir_as_file), "--force", "--json"]
+                    )
+                    with (
+                        patch.object(
+                            cli_mod,
+                            "_resolve_credentials",
+                            return_value={"base_url": base_url, "token": self.alice_rw_token},
+                        ),
+                        patch.object(cli_mod, "_open_request", return_value=fake_resp),
+                    ):
+                        with self.assertRaises(cli_mod.CLIError) as wr_ctx:
+                            cli_mod._cmd_download(args_dl)
+                    self.assertEqual(wr_ctx.exception.exit_code, 2)
+                    self.assertEqual(wr_ctx.exception.code, "WRITE_ERROR")
+                    self.assertEqual(list(wr_dir.glob(".teaminfo-dl-*.tmp")), [])
+            finally:
+                srv.shutdown()
+
+    def test_unresolvable_tilde_user_and_surrogate_filename_exit_2_without_traceback(self):
+        # 1) Unresolvable ~user in TEAMINFO_CONFIG / XDG_CONFIG_HOME -> exit 2 INVALID_PATH (no traceback)
+        for env_key, env_val in (
+            ("TEAMINFO_CONFIG", "~no_such_user_xyz_999/cfg.json"),
+            ("XDG_CONFIG_HOME", "~no_such_user_xyz_999"),
+        ):
+            for extra_flags in ([], ["--json"]):
+                res_tilde = self._run_cli(
+                    ["me", *extra_flags],
+                    use_env_creds=False,
+                    extra_env={env_key: env_val},
+                )
+                self.assertEqual(res_tilde.returncode, 2, f"{env_key} stderr={res_tilde.stderr}")
+                self.assertEqual(res_tilde.stdout, "")
+                self.assertNotIn("Traceback", res_tilde.stderr)
+                if extra_flags:
+                    err_obj = json.loads(res_tilde.stderr)
+                    self.assertEqual(err_obj["error"]["code"], "INVALID_PATH")
+                    self.assertEqual(err_obj["error"]["exit_code"], 2)
+                else:
+                    self.assertIn("INVALID_PATH", res_tilde.stderr)
+
+        # 2) Surrogate-escaped non-UTF-8 POSIX filename in upload --dry-run -> exit 2 INVALID_ENCODING
+        if os.name == "posix":
+            with tempfile.TemporaryDirectory() as sur_tmp:
+                sur_path_bytes = os.fsencode(sur_tmp) + b"/paper_\xff_bad.txt"
+                with open(sur_path_bytes, "wb") as fh:
+                    fh.write(b"unique-surrogate-upload-probe-payload-2026")
+                sur_path_str = os.fsdecode(sur_path_bytes)
+
+                for extra_flags in ([], ["--json"]):
+                    res_up = self._run_cli(
+                        ["upload", sur_path_str, "--group", str(self.group_a.pk), "--dry-run", *extra_flags],
+                    )
+                    self.assertEqual(res_up.returncode, 2, res_up.stderr)
+                    self.assertEqual(res_up.stdout, "")
+                    self.assertNotIn("Traceback", res_up.stderr)
+                    if extra_flags:
+                        err_up = json.loads(res_up.stderr)
+                        self.assertEqual(err_up["error"]["code"], "INVALID_ENCODING")
+                        self.assertEqual(err_up["error"]["exit_code"], 2)
+                    else:
+                        self.assertIn("INVALID_ENCODING", res_up.stderr)
+
+                # Surrogate-escaped CLI arg in JSON body (update --title) and query (search --q) -> exit 2 INVALID_ENCODING
+                sur_str = os.fsdecode(b"bad_\xff_title")
+                res_upd = self._run_cli(
+                    ["update", str(self.mat1.pk), "--expected-updated-at", "123", "--title", sur_str, "--json"]
+                )
+                self.assertEqual(res_upd.returncode, 2, res_upd.stderr)
+                self.assertNotIn("Traceback", res_upd.stderr)
+                self.assertEqual(json.loads(res_upd.stderr)["error"]["code"], "INVALID_ENCODING")
+
+                res_search = self._run_cli(["search", "--q", sur_str, "--json"])
+                self.assertEqual(res_search.returncode, 2, res_search.stderr)
+                self.assertNotIn("Traceback", res_search.stderr)
+                self.assertEqual(json.loads(res_search.stderr)["error"]["code"], "INVALID_ENCODING")
