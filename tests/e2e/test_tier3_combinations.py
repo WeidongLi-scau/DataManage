@@ -634,13 +634,13 @@ class Tier3CombinationsTests(unittest.TestCase):
             file_name="subtree.pdf",
             file_bytes=pdf_bytes,
         )
-        mat_txt, _ = SeedFactory.create_material_with_version(
-            title="T3_05_Subtree_TXT",
+        mat_bin, _ = SeedFactory.create_material_with_version(
+            title="T3_05_Subtree_BIN",
             uploaded_by=member,
             groups=[group],
             folder=parent_folder,
-            file_name="rootnote.txt",
-            file_bytes=make_text_bytes("root note"),
+            file_name="rootblob.bin",
+            file_bytes=b"\x00\x01\x02\x03ROOT_BIN",
         )
         # Pre-deleted material inside parent_folder must remain deleted after folder restore
         mat_pre_del, _ = SeedFactory.create_material_with_version(
@@ -663,7 +663,7 @@ class Tier3CombinationsTests(unittest.TestCase):
         # Baseline before soft-delete
         home_before = _extract_home_titles(member_client.get("/", allow_redirects=False).text)
         self.assertIn(mat_pdf.title, home_before)
-        self.assertIn(mat_txt.title, home_before)
+        self.assertIn(mat_bin.title, home_before)
         self.assertNotIn(mat_pre_del.title, home_before)
         for suffix in ("", "download/", "preview/", "preview/content/"):
             self.assertEqual(
@@ -689,13 +689,13 @@ class Tier3CombinationsTests(unittest.TestCase):
         parent_folder.refresh_from_db()
         child_folder.refresh_from_db()
         mat_pdf.refresh_from_db()
-        mat_txt.refresh_from_db()
+        mat_bin.refresh_from_db()
         mat_pre_del.refresh_from_db()
         self.assertIsNotNone(parent_folder.deleted_at)
         self.assertIsNotNone(child_folder.deleted_at)
         self.assertEqual(parent_folder.deletion_batch, child_folder.deletion_batch)
         self.assertEqual(mat_pdf.folder_deletion_batch, parent_folder.deletion_batch)
-        self.assertEqual(mat_txt.folder_deletion_batch, parent_folder.deletion_batch)
+        self.assertEqual(mat_bin.folder_deletion_batch, parent_folder.deletion_batch)
         self.assertIsNone(mat_pre_del.folder_deletion_batch)
 
         blob_path = Path(self.server.media_root) / ver_pdf.stored_file.file.name
@@ -719,10 +719,10 @@ class Tier3CombinationsTests(unittest.TestCase):
             f"/materials/{mat_pdf.pk}/download/",
             f"/materials/{mat_pdf.pk}/preview/",
             f"/materials/{mat_pdf.pk}/preview/content/",
-            f"/materials/{mat_txt.pk}/",
-            f"/materials/{mat_txt.pk}/download/",
-            f"/materials/{mat_txt.pk}/preview/",
-            f"/materials/{mat_txt.pk}/preview/content/",
+            f"/materials/{mat_bin.pk}/",
+            f"/materials/{mat_bin.pk}/download/",
+            f"/materials/{mat_bin.pk}/preview/",
+            f"/materials/{mat_bin.pk}/preview/content/",
         ):
             self.assertEqual(
                 member_client.get(blocked_path, allow_redirects=False).status_code,
@@ -768,17 +768,17 @@ class Tier3CombinationsTests(unittest.TestCase):
         parent_folder.refresh_from_db()
         child_folder.refresh_from_db()
         mat_pdf.refresh_from_db()
-        mat_txt.refresh_from_db()
+        mat_bin.refresh_from_db()
         mat_pre_del.refresh_from_db()
         self.assertIsNone(parent_folder.deleted_at)
         self.assertIsNone(child_folder.deleted_at)
         self.assertIsNone(mat_pdf.deleted_at)
-        self.assertIsNone(mat_txt.deleted_at)
+        self.assertIsNone(mat_bin.deleted_at)
         self.assertIsNotNone(mat_pre_del.deleted_at)
 
         home_after = _extract_home_titles(member_client.get("/", allow_redirects=False).text)
         self.assertIn(mat_pdf.title, home_after)
-        self.assertIn(mat_txt.title, home_after)
+        self.assertIn(mat_bin.title, home_after)
         self.assertNotIn(mat_pre_del.title, home_after)
 
         self.assertEqual(
@@ -793,16 +793,16 @@ class Tier3CombinationsTests(unittest.TestCase):
         self.assertEqual(dl_after.status_code, 200)
         self.assertEqual(dl_after.content, pdf_bytes)
 
-        # TXT preview returns normal 302 redirect to detail (not 404)
-        txt_preview = member_client.get(f"/materials/{mat_txt.pk}/preview/", allow_redirects=False)
-        self.assertEqual(txt_preview.status_code, 302)
-        self.assertEqual(txt_preview.headers.get("Location"), f"/materials/{mat_txt.pk}/")
+        # Unpreviewable BIN preview returns normal 302 redirect to detail (not 404)
+        bin_preview = member_client.get(f"/materials/{mat_bin.pk}/preview/", allow_redirects=False)
+        self.assertEqual(bin_preview.status_code, 302)
+        self.assertEqual(bin_preview.headers.get("Location"), f"/materials/{mat_bin.pk}/")
 
         zip_after = member_client.get(f"/folders/{parent_folder.pk}/download/", allow_redirects=False)
         self.assertEqual(zip_after.status_code, 200)
         with zipfile.ZipFile(io.BytesIO(zip_after.content)) as zf:
             self.assertIn("T3_05_DelParent/T3_05_DelChild/subtree.pdf", zf.namelist())
-            self.assertIn("T3_05_DelParent/rootnote.txt", zf.namelist())
+            self.assertIn("T3_05_DelParent/rootblob.bin", zf.namelist())
             self.assertNotIn("T3_05_DelParent/pre_deleted.txt", zf.namelist())
 
     def test_t3_06_f4_x_f6_cross_project_material_and_folder_move_replaces_groups_clears_collections(
