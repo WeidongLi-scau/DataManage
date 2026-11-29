@@ -13,7 +13,7 @@ Thank you for your interest in contributing to DataManage (TeamInfo). All contri
   - `templatetags/` — Template tags and filters (`directory_tags.py`, `library_extras.py`).
   - `management/commands/` — `bootstrap_admin`, `configure_search`, `rebuild_search_index`.
   - `migrations/` — Schema and data migrations (`0001`–`0008`).
-  - `static/library/` — CSS design tokens (`app.css`) and vanilla JS modules.
+  - `static/library/` — CSS design tokens (`css/app.css` + page stylesheets in `css/`) and vanilla JS modules (`js/*.js`).
   - `tests/` — Unit and regression tests (`test_core.py`, `test_workflows.py`, `test_directories.py`, `test_m1_regressions.py`, `test_m2_frontend.py`, `test_m3_shims.py`, `test_tier5_adversarial.py`).
   - `search.py` & `tasks.py` — Thin backward-compatible shims preserving `library.tasks.*` RQ dotted job paths and test patch targets.
 - `templates/` — Django HTML templates (`templates/library/*.html` and `templates/{403,404,500}.html`).

@@ -705,7 +705,7 @@ class UploadQueueScaleAndResilienceTests(TestCase):
         static_root = Path(__file__).resolve().parent.parent / "static" / "library"
         queue_js = (static_root / "js" / "upload-queue.js").read_text(encoding="utf-8")
         upload_css = (static_root / "css" / "upload.css").read_text(encoding="utf-8")
-        workflows_js = (static_root / "workflows.js").read_text(encoding="utf-8")
+        workflows_js = (static_root / "js" / "workflows.js").read_text(encoding="utf-8")
 
         for token in (
             "planChunks",

@@ -233,5 +233,5 @@
 <script type="application/json" id="journal-catalog-data">[{% for journal in journals %}{"id":"{{ journal.id }}","name":"{{ journal.name|escapejs }}","abbreviation":"{{ journal.abbreviation|escapejs }}"}{% if not forloop.last %},{% endif %}{% endfor %}]</script>
 <script src="{% static 'library/js/bibtex.js' %}" defer></script>
 <script src="{% static 'library/js/upload-queue.js' %}" defer></script>
-<script src="{% static 'library/upload.js' %}" defer></script>
+<script src="{% static 'library/js/upload.js' %}" defer></script>
 {% endblock %}
