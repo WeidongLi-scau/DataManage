@@ -1,6 +1,8 @@
 # TeamInfo Agent Skill 与 CLI 使用及部署指南
 
-本指南面向课题组成员与系统管理员，说明如何在内网 AI Coding Agent（Claude Code、Codex、Gemini CLI、Cursor 等）与本地终端中安全安装、配置和排查 TeamInfo Skill（`teaminfo-library`）及零依赖 CLI（`teaminfo_cli.py`）。
+本指南面向课题组成员与系统管理员，说明如何在内网 AI Coding Agent（Claude Code、Codex、Gemini CLI、Cursor、Antigravity、OpenCode 等）与本地终端中安全安装、配置和排查 TeamInfo Skill（`teaminfo-library`）及零依赖 CLI（`teaminfo_cli.py`）。
+
+> **面向新成员的场景化教程：** 如果希望结合典型科研场景（文献检索、批量归档、目录整理、版本更新）分步骤上手，可参阅 [课题组资料库使用手册 · 第五章：AI Agent 与 Skill 接入教程](guide/05-agent-skills.md)（系统内登录后亦可直接访问 `/guide/agent-skills/`）。
 
 ---
 

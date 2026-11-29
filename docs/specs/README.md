@@ -2,9 +2,11 @@
 
 本目录保留 **DataManage (TeamInfo)** 早期 MVP 及 PR #1、PR #2 阶段的中文原始设计与需求文档，供设计溯源与上下文参考。
 
-> **重要提示：** 这些历史文档部分内容已被后续安全加固、前端无障碍重构、运维脚本与代码模块化所替代。日常开发、部署与架构规范请以当前权威文档为准：
+> **重要提示：** 这些历史文档部分内容已被后续安全加固、前端无障碍重构、Agent API 与 Skill 体系及代码模块化所替代。日常使用、开发、部署与架构规范请以当前权威文档为准：
+> - 课题组使用手册：[`../guide/README.md`](../guide/README.md)（系统内 `/guide/`）
 > - 项目总览：[`../../README.md`](../../README.md)
 > - 系统架构：[`../architecture.md`](../architecture.md)
+> - Agent Skill 指南：[`../agent-skill-guide.md`](../agent-skill-guide.md)
 > - 部署与运维：[`../deployment.md`](../deployment.md)
 > - 设计系统与前端规范：[`../design-system.md`](../design-system.md)
 
@@ -16,7 +18,7 @@
 | [`技术方案与部署说明.md`](技术方案与部署说明.md) | `59d6d25`（首次提交） | 2026-11-24 | 初始 Docker Compose 架构（Django 5.2、PostgreSQL 18、Meilisearch、Redis+RQ、Nginx）、`/srv/teaminfo/` 持久化布局与安全假设 | 指示在 `/admin/` 创建用户与分组（日常管理已迁至 **`/manage/`**）；`originals/`+`previews/` 布局已演进为 `StoredFile`（`objects/<2>/<sha256>`）去重对象与 `previews/`；无备份及硬编码镜像源已被 `scripts/backup.sh` 和 `Dockerfile` 构建参数替代。 |
 | [`功能优化需求说明书.md`](功能优化需求说明书.md) | `c0783a2`（PR #1 `codex/team-library-workflows`） | 2026-11-24（v1.1） | 多分组 `ArchiveGroup` 授权边界、`MaterialCollection`（仅组织维度）、`MaterialCategory`、`StoredFile` SHA-256 去重、`UploadBatch`、资料日期、`PublicationMetadata`/`Journal`/BibTeX、自有 `/manage/` 中心 | PR #2 引入 `Folder` 成为主要目录归档层级（`MaterialCollection` 保留为兼容组织维度）；桌面端窄窗假设已扩展为完整的明暗主题与移动触控无障碍适配。 |
 | [`功能优化技术方案.md`](功能优化技术方案.md) | `c0783a2`（PR #1 `codex/team-library-workflows`） | 2026-11-24（v1.0） | 数据模型（`ArchiveGroup.managers`、`MaterialCollection`、`UploadBatch`、`PublicationMetadata`、`Journal`、`StoredFile`）、本地 SQLite 与同步处理模式、Meilisearch 索引结构 | 文中规划的 `services/collections.py`、`services/processing.py`、`forms/`、`library/bibliography.py` 未按原名拆分，实际模块布局为 `library/views/`、`library/services/`、`library/forms.py`；Meilisearch 文档实际发送字符串型 `tags` 并包含 `folder_id`、`uploaded_by_id`；“无备份功能”描述已过时。 |
-| [`目录管理实施说明.md`](目录管理实施说明.md) | `0dde804`（PR #2 `codex/project-folder-library`） | 2026-11-26 | 项目空间与嵌套 `Folder` 目录树（迁移 `0007`/`0008`）、`待整理资料` 回退目录、同级大小写不敏感唯一性、跨项目移动、目录批量操作与 ZIP 下载（2,000 份/1 GB/100 目录）、2048 字符 / 20 层路径限制 | “鼠标悬停 `title` 查看完整路径”已被移除 `title` 并改为可换行、键盘友好的树形标签替代；测试规模已从 74 项扩展为 145 项 Django 单元/回归测试与 107 项 E2E 测试。 |
+| [`目录管理实施说明.md`](目录管理实施说明.md) | `0dde804`（PR #2 `codex/project-folder-library`） | 2026-11-26 | 项目空间与嵌套 `Folder` 目录树（迁移 `0007`/`0008`）、`待整理资料` 回退目录、同级大小写不敏感唯一性、跨项目移动、目录批量操作与 ZIP 下载（2,000 份/1 GB/100 目录）、2048 字符 / 20 层路径限制 | “鼠标悬停 `title` 查看完整路径”已被移除 `title` 并改为可换行、键盘友好的树形标签替代；当前完整测试覆盖规模请参阅 [`../../README.md`](../../README.md)。 |
 
 ## 常见过时描述速查映射
 
