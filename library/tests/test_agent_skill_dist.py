@@ -994,6 +994,136 @@ class SkillInstallerBehaviorTests(TestCase):
             self.assertNotIn("Traceback", res_home.stderr)
             self.assertEqual(json.loads(res_home.stderr)["error"]["code"], "INSTALL_IO_ERROR")
 
+    def test_non_ascii_url_non_latin1_token_chmod_000_and_enametoolong_exit_2_without_traceback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            # 1) Non-ASCII --bundle-url (path and hostname) -> exit 2 INVALID_URL JSON (no traceback)
+            for non_ascii_bundle_url in (
+                "http://127.0.0.1:8000/路径/bundle.tar.gz",
+                "http://例え.jp/bundle.tar.gz",
+            ):
+                res = self._run_installer(
+                    "--home",
+                    str(tmp_dir / "home_non_ascii"),
+                    "--agents",
+                    "none",
+                    "--bundle-url",
+                    non_ascii_bundle_url,
+                    "--json",
+                )
+                self.assertEqual(res.returncode, 2, res.stderr)
+                self.assertEqual(res.stdout, "")
+                self.assertNotIn("Traceback", res.stderr)
+                self.assertEqual(json.loads(res.stderr)["error"]["code"], "INVALID_URL")
+
+            # Prepare valid installed home for --check probes
+            home_installed = tmp_dir / "home_installed"
+            res_ok = self._run_installer(
+                "--home",
+                str(home_installed),
+                "--agents",
+                "none",
+                "--source",
+                str(SKILL_DIR),
+                "--json",
+            )
+            self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+
+            # 2) Non-ASCII --check --url and TEAMINFO_URL -> exit 2 INVALID_REQUEST JSON (no traceback)
+            res_chk_url = self._run_installer(
+                "--home",
+                str(home_installed),
+                "--agents",
+                "none",
+                "--check",
+                "--url",
+                "http://127.0.0.1:8000/路径",
+                "--json",
+            )
+            self.assertEqual(res_chk_url.returncode, 2, res_chk_url.stderr)
+            self.assertEqual(res_chk_url.stdout, "")
+            self.assertNotIn("Traceback", res_chk_url.stderr)
+            self.assertEqual(json.loads(res_chk_url.stderr)["error"]["code"], "INVALID_REQUEST")
+
+            res_chk_env_url = self._run_installer(
+                "--home",
+                str(home_installed),
+                "--agents",
+                "none",
+                "--check",
+                "--json",
+                env_extra={"TEAMINFO_URL": "http://127.0.0.1:8000/路径"},
+            )
+            self.assertEqual(res_chk_env_url.returncode, 2, res_chk_env_url.stderr)
+            self.assertEqual(res_chk_env_url.stdout, "")
+            self.assertNotIn("Traceback", res_chk_env_url.stderr)
+            self.assertEqual(json.loads(res_chk_env_url.stderr)["error"]["code"], "INVALID_REQUEST")
+
+            # 3) Non-latin-1 TEAMINFO_TOKEN -> exit 2 INVALID_REQUEST JSON, zero traceback, zero PAT leak
+            bad_pat = "ti_pat_01234567_中文token0000000000000000000000"
+            res_bad_tok = self._run_installer(
+                "--home",
+                str(home_installed),
+                "--agents",
+                "none",
+                "--check",
+                "--url",
+                "http://127.0.0.1:8000",
+                "--json",
+                env_extra={"TEAMINFO_TOKEN": bad_pat},
+            )
+            self.assertEqual(res_bad_tok.returncode, 2, res_bad_tok.stderr)
+            self.assertEqual(res_bad_tok.stdout, "")
+            self.assertNotIn("Traceback", res_bad_tok.stderr)
+            self.assertNotIn(bad_pat, res_bad_tok.stderr)
+            self.assertNotIn("ti_pat_01234567", res_bad_tok.stderr)
+            self.assertNotIn("中文token", res_bad_tok.stderr)
+            self.assertEqual(json.loads(res_bad_tok.stderr)["error"]["code"], "INVALID_REQUEST")
+
+            # Also verify _scrub_pat_literals redacts non-ASCII PAT literals completely
+            mod = _import_installer_module()
+            self.assertEqual(mod._scrub_pat_literals(f"header={bad_pat}"), "header=[REDACTED]")
+
+            # 4) ENAMETOOLONG on --bundle, --source, and --home -> exit 2 JSON (no traceback)
+            long_name = "a" * 5000
+            for flag, expected_code in (
+                (["--home", str(tmp_dir / "ih_long_b"), "--bundle", long_name], "INVALID_BUNDLE"),
+                (["--home", str(tmp_dir / "ih_long_s"), "--source", long_name], "INVALID_SOURCE"),
+                (["--home", long_name, "--source", str(SKILL_DIR)], "INSTALL_IO_ERROR"),
+            ):
+                res_long = self._run_installer("--agents", "none", *flag, "--json")
+                self.assertEqual(res_long.returncode, 2, f"flag={flag} stderr={res_long.stderr}")
+                self.assertEqual(res_long.stdout, "")
+                self.assertNotIn("Traceback", res_long.stderr)
+                self.assertEqual(json.loads(res_long.stderr)["error"]["code"], expected_code)
+
+            # 5) chmod 000 directory on --source, --bundle, --home (--check / --uninstall) -> exit 2 JSON
+            if os.name == "posix" and os.geteuid() != 0:
+                locked_dir = tmp_dir / "locked_000"
+                locked_dir.mkdir()
+                (locked_dir / "sub").mkdir()
+                (locked_dir / "bundle.tar.gz").write_bytes(b"x")
+                os.chmod(locked_dir, 0o000)
+                try:
+                    locked_cases = [
+                        (["--home", str(tmp_dir / "ih_lk_s"), "--source", str(locked_dir / "sub")], "INVALID_SOURCE"),
+                        (
+                            ["--home", str(tmp_dir / "ih_lk_b"), "--bundle", str(locked_dir / "bundle.tar.gz")],
+                            "INVALID_BUNDLE",
+                        ),
+                        (["--home", str(locked_dir / "home"), "--check"], "INSTALL_IO_ERROR"),
+                        (["--home", str(locked_dir / "home"), "--uninstall"], "INSTALL_IO_ERROR"),
+                    ]
+                    for flag, expected_code in locked_cases:
+                        res_lk = self._run_installer("--agents", "none", *flag, "--json")
+                        self.assertEqual(res_lk.returncode, 2, f"flag={flag} stderr={res_lk.stderr}")
+                        self.assertEqual(res_lk.stdout, "")
+                        self.assertNotIn("Traceback", res_lk.stderr)
+                        self.assertEqual(json.loads(res_lk.stderr)["error"]["code"], expected_code)
+                finally:
+                    os.chmod(locked_dir, 0o700)
+
 
 class SkillSpecAndMarketplaceContractTests(TestCase):
     def test_skill_md_word_count_and_frontmatter(self):

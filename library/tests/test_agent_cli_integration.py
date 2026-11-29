@@ -1359,3 +1359,129 @@ class AgentCLIIntegrationTests(LiveServerTestCase):
         self.assertEqual(payload["total_count"], 1)
         self.assertEqual(payload["entries"][0]["title"], "中文测试")
         self.assertEqual(payload["entries"][0]["authors"], "张三")
+
+    def test_config_parent_file_chmod_000_and_enametoolong_paths_exit_2_without_traceback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            # 1) Regular file as TEAMINFO_CONFIG parent -> login fails with exit 2 CONFIG_WRITE_ERROR
+            regular_parent = tmp_dir / "not_a_dir"
+            regular_parent.write_text("file", encoding="utf-8")
+            bad_cfg_path = regular_parent / "config.json"
+            for extra_flags in ([], ["--json"]):
+                res_login = self._run_cli(
+                    ["login", "--url", self.live_server_url, "--token-stdin", *extra_flags],
+                    use_env_creds=False,
+                    extra_env={"TEAMINFO_CONFIG": str(bad_cfg_path)},
+                    stdin_text=f"{self.alice_rw_token}\n",
+                )
+                self.assertEqual(res_login.returncode, 2, res_login.stderr)
+                self.assertEqual(res_login.stdout, "")
+                self.assertNotIn("Traceback", res_login.stderr)
+                if extra_flags:
+                    err = json.loads(res_login.stderr)
+                    self.assertEqual(err["error"]["code"], "CONFIG_WRITE_ERROR")
+                    self.assertEqual(err["error"]["exit_code"], 2)
+                else:
+                    self.assertIn("CONFIG_WRITE_ERROR", res_login.stderr)
+
+            # 2) ENAMETOOLONG paths across TEAMINFO_CONFIG, upload, download -o, replace, items-file, bib-import
+            long_name = "a" * 5000
+            long_cases = [
+                (["me", "--json"], False, {"TEAMINFO_CONFIG": long_name}, "INVALID_CONFIG"),
+                (["upload", long_name, "--group", str(self.group_a.pk), "--json"], True, None, "FILE_READ_ERROR"),
+                (["download", str(self.mat1.pk), "-o", long_name, "--json"], True, None, "INVALID_OUTPUT_PATH"),
+                (
+                    ["replace", str(self.mat1.pk), long_name, "--expected-updated-at", "123", "--json"],
+                    True,
+                    None,
+                    "FILE_READ_ERROR",
+                ),
+                (
+                    ["organize", "--items-file", long_name, "--add-tags", "x", "--json"],
+                    True,
+                    None,
+                    "FILE_READ_ERROR",
+                ),
+                (["bib-import", long_name, "--group", str(self.group_a.pk), "--json"], True, None, "FILE_READ_ERROR"),
+            ]
+            for argv, use_env, extra_env, expected_code in long_cases:
+                res = self._run_cli(argv, use_env_creds=use_env, extra_env=extra_env)
+                self.assertEqual(res.returncode, 2, f"argv={argv} stderr={res.stderr}")
+                self.assertEqual(res.stdout, "")
+                self.assertNotIn("Traceback", res.stderr)
+                err = json.loads(res.stderr)
+                self.assertEqual(err["error"]["code"], expected_code)
+                self.assertEqual(err["error"]["exit_code"], 2)
+
+            # 3) chmod 000 directory blocking stat/exists on config, upload, download -o, replace, bib-import
+            if os.name == "posix" and os.geteuid() != 0:
+                locked_dir = tmp_dir / "locked_000"
+                locked_dir.mkdir()
+                (locked_dir / "file.txt").write_text("payload", encoding="utf-8")
+                (locked_dir / "refs.bib").write_text("@article{k, title={T}}", encoding="utf-8")
+                (locked_dir / "items.json").write_text("[]", encoding="utf-8")
+                (locked_dir / "config.json").write_text("{}", encoding="utf-8")
+                os.chmod(locked_dir, 0o000)
+                try:
+                    locked_cases = [
+                        (
+                            ["me", "--json"],
+                            True,
+                            {"TEAMINFO_CONFIG": str(locked_dir / "config.json")},
+                            "INVALID_CONFIG",
+                        ),
+                        (
+                            ["doctor", "--json"],
+                            True,
+                            {"TEAMINFO_CONFIG": str(locked_dir / "config.json")},
+                            "INVALID_CONFIG",
+                        ),
+                        (
+                            ["upload", str(locked_dir / "file.txt"), "--group", str(self.group_a.pk), "--json"],
+                            True,
+                            None,
+                            "FILE_READ_ERROR",
+                        ),
+                        (
+                            ["download", str(self.mat1.pk), "-o", str(locked_dir / "sub" / "out.bin"), "--json"],
+                            True,
+                            None,
+                            "INVALID_OUTPUT_PATH",
+                        ),
+                        (
+                            [
+                                "replace",
+                                str(self.mat1.pk),
+                                str(locked_dir / "file.txt"),
+                                "--expected-updated-at",
+                                "123",
+                                "--json",
+                            ],
+                            True,
+                            None,
+                            "FILE_READ_ERROR",
+                        ),
+                        (
+                            ["organize", "--items-file", str(locked_dir / "items.json"), "--add-tags", "x", "--json"],
+                            True,
+                            None,
+                            "FILE_READ_ERROR",
+                        ),
+                        (
+                            ["bib-import", str(locked_dir / "refs.bib"), "--group", str(self.group_a.pk), "--json"],
+                            True,
+                            None,
+                            "FILE_READ_ERROR",
+                        ),
+                    ]
+                    for argv, use_env, extra_env, expected_code in locked_cases:
+                        res = self._run_cli(argv, use_env_creds=use_env, extra_env=extra_env)
+                        self.assertEqual(res.returncode, 2, f"argv={argv} stderr={res.stderr}")
+                        self.assertEqual(res.stdout, "")
+                        self.assertNotIn("Traceback", res.stderr)
+                        err = json.loads(res.stderr)
+                        self.assertEqual(err["error"]["code"], expected_code)
+                        self.assertEqual(err["error"]["exit_code"], 2)
+                finally:
+                    os.chmod(locked_dir, 0o700)
