@@ -9,7 +9,7 @@ from django.core.exceptions import (
     TooManyFieldsSent,
     TooManyFilesSent,
 )
-from django.http import Http404, UnreadablePostError
+from django.http import Http404, RawPostDataException, UnreadablePostError
 from django.http.multipartparser import MultiPartParserError
 
 logger = logging.getLogger(__name__)
@@ -121,6 +121,13 @@ class AgentAPIMiddleware:
                 "Malformed multipart/form-data request.",
                 status=400,
                 details={"reason": "invalid_multipart"},
+            )
+        if isinstance(exception, RawPostDataException):
+            return api_error(
+                "VALIDATION_ERROR",
+                "Request body could not be read.",
+                status=400,
+                details={"reason": "invalid_body"},
             )
         if isinstance(exception, (BadRequest, UnreadablePostError, SuspiciousOperation)):
             return api_error(
