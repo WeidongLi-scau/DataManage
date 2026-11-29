@@ -69,6 +69,17 @@ class _FormParser(HTMLParser):
             self._cur = None
 
 
+def _is_pat_create_form(form: dict) -> bool:
+    if form["method"] != "post":
+        return False
+    non_csrf_hidden = [
+        i["value"].lower() for i in form["inputs"] if i["type"] == "hidden" and i["name"] != "csrfmiddlewaretoken"
+    ]
+    if any("revoke" in val for val in non_csrf_hidden) or "revoke" in form["action"].lower():
+        return False
+    return any(i["name"] == "scopes" for i in form["inputs"]) or any("pat" in val for val in non_csrf_hidden)
+
+
 def _create_pat_via_ui(
     server: LiveE2EServer,
     username: str,
@@ -83,35 +94,13 @@ def _create_pat_via_ui(
         resp = client.get(page_path)
         parser = _FormParser()
         parser.feed(resp.text)
-        pat_form = next(
-            (
-                f
-                for f in parser.forms
-                if f["method"] == "post"
-                and (
-                    any(i["name"] == "scopes" for i in f["inputs"])
-                    or any("pat" in i["value"].lower() for i in f["inputs"] if i["type"] == "hidden")
-                )
-            ),
-            None,
-        )
+        pat_form = next((f for f in parser.forms if _is_pat_create_form(f)), None)
         if pat_form is None:
             page_path = "/account/agent-skill/"
             resp = client.get(page_path)
             parser = _FormParser()
             parser.feed(resp.text)
-            pat_form = next(
-                (
-                    f
-                    for f in parser.forms
-                    if f["method"] == "post"
-                    and (
-                        any(i["name"] == "scopes" for i in f["inputs"])
-                        or any("pat" in i["value"].lower() for i in f["inputs"] if i["type"] == "hidden")
-                    )
-                ),
-                None,
-            )
+            pat_form = next((f for f in parser.forms if _is_pat_create_form(f)), None)
         assert pat_form is not None, "PAT creation form not found on /account/ or /account/agent-skill/"
         data: dict[str, str | list[str]] = {}
         name_field = "name"

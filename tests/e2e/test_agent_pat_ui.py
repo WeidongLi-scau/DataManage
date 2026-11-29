@@ -122,7 +122,11 @@ def _find_pat_create_form(html: str) -> dict | None:
             continue
         names = {inp["name"] for inp in form["inputs"] if inp["name"]}
         has_scopes = any(inp["name"] == "scopes" or "scope" in inp["name"] for inp in form["inputs"])
-        hidden_vals = " ".join(inp["value"] for inp in form["inputs"] if inp["type"] == "hidden").lower()
+        hidden_vals = " ".join(
+            inp["value"] for inp in form["inputs"] if inp["type"] == "hidden" and inp["name"] != "csrfmiddlewaretoken"
+        ).lower()
+        if "revoke" in hidden_vals or "revoke" in form["action"].lower():
+            continue
         joined_text = " ".join(form["context_text"]).lower()
         if (
             has_scopes
@@ -137,13 +141,15 @@ def _find_pat_create_form(html: str) -> dict | None:
 def _find_pat_revoke_form(html: str, prefix: str, token_name: str = "") -> dict | None:
     parser = _HtmlFormParser()
     parser.feed(html)
-    # Prefer forms whose action or hidden inputs or local text match the target prefix/name.
+    # Prefer forms whose action or non-CSRF hidden inputs or local text match the target prefix/name.
     for form in parser.forms:
         if form["method"] != "post":
             continue
         action_l = form["action"].lower()
         joined_text = " ".join(form["context_text"])
-        hidden_vals = " ".join(inp["value"] for inp in form["inputs"])
+        hidden_vals = " ".join(
+            inp["value"] for inp in form["inputs"] if inp["type"] == "hidden" and inp["name"] != "csrfmiddlewaretoken"
+        )
         is_revoke = (
             "revoke" in action_l or "revoke" in hidden_vals.lower() or "吊销" in joined_text or "撤销" in joined_text
         )
@@ -163,8 +169,17 @@ def _find_pat_revoke_form(html: str, prefix: str, token_name: str = "") -> dict 
             if form["method"] == "post":
                 action_l = form["action"].lower()
                 joined_text = " ".join(form["context_text"])
-                hidden_vals = " ".join(inp["value"] for inp in form["inputs"])
-                if "revoke" in action_l or "revoke" in hidden_vals.lower() or "吊销" in joined_text:
+                hidden_vals = " ".join(
+                    inp["value"]
+                    for inp in form["inputs"]
+                    if inp["type"] == "hidden" and inp["name"] != "csrfmiddlewaretoken"
+                )
+                if (
+                    "revoke" in action_l
+                    or "revoke" in hidden_vals.lower()
+                    or "吊销" in joined_text
+                    or "撤销" in joined_text
+                ):
                     return form
     return None
 
