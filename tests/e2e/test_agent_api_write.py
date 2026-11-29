@@ -1135,6 +1135,71 @@ print(json.dumps({"username": u.username, "group_id": g.pk, "token": raw_tok}))
         )
         self.assertEqual(r_mrestore_mp.status_code, 200)
 
+    def test_tier5_patch_publication_journal_id_switch_and_clear_without_journal_name(self) -> None:
+        base = self.server.base_url
+        h_alice = {"Authorization": f"Bearer {self.alice_tok}"}
+
+        j1 = SeedFactory.create_journal("E2E Journal Alpha", abbreviation="EJA", is_active=True)
+        j2 = SeedFactory.create_journal("E2E Journal Beta", abbreviation="EJB", is_active=True)
+        pub_mat, _ = SeedFactory.create_material_with_version(
+            title="E2E Journal Switch Paper",
+            uploaded_by=self.alice,
+            groups=[self.grp],
+            folder=self.folder_root,
+            record_type="publication",
+            file_name="journal_switch.txt",
+            file_bytes=make_text_bytes("Journal switch content"),
+            extracted_text="Journal switch content",
+            pub_kwargs={
+                "authors": "Alice Researcher",
+                "publication_year": 2025,
+                "journal": j1,
+                "journal_name": j1.name,
+            },
+        )
+        detail = requests.get(f"{base}/api/v1/materials/{pub_mat.pk}/", headers=h_alice, timeout=10).json()
+
+        # 1) Switch journal_id J1 -> J2 without supplying journal_name
+        r_switch = requests.patch(
+            f"{base}/api/v1/materials/{pub_mat.pk}/",
+            headers=h_alice,
+            json={
+                "expected_updated_at": detail["version_token"],
+                "publication": {"journal_id": j2.pk},
+            },
+            timeout=10,
+        )
+        self.assertEqual(r_switch.status_code, 200, r_switch.text)
+        switched = r_switch.json()
+        self.assertEqual(switched["publication"]["journal_id"], j2.pk)
+        self.assertEqual(switched["publication"]["journal_name"], "E2E Journal Beta")
+        self.assertIn("E2E Journal Beta", switched["citations"]["bibtex"])
+        self.assertIn("E2E Journal Beta", switched["citations"]["gbt7714"])
+        self.assertIn("E2E Journal Beta", switched["citations"]["apa"])
+        self.assertNotIn("E2E Journal Alpha", switched["citations"]["bibtex"])
+
+        # 2) Clear journal_id to null without supplying journal_name
+        r_clear = requests.patch(
+            f"{base}/api/v1/materials/{pub_mat.pk}/",
+            headers=h_alice,
+            json={
+                "expected_updated_at": switched["version_token"],
+                "publication": {"journal_id": None},
+            },
+            timeout=10,
+        )
+        self.assertEqual(r_clear.status_code, 200, r_clear.text)
+        cleared = r_clear.json()
+        self.assertIsNone(cleared["publication"]["journal_id"])
+        self.assertEqual(cleared["publication"]["journal_name"], "")
+        self.assertNotIn("E2E Journal Beta", cleared["citations"]["bibtex"])
+        self.assertNotIn("journal = {", cleared["citations"]["bibtex"])
+
+        reloaded = requests.get(f"{base}/api/v1/materials/{pub_mat.pk}/", headers=h_alice, timeout=10).json()
+        self.assertIsNone(reloaded["publication"]["journal_id"])
+        self.assertEqual(reloaded["publication"]["journal_name"], "")
+        self.assertNotIn("E2E Journal Beta", reloaded["citations"]["bibtex"])
+
 
 if __name__ == "__main__":
     unittest.main()

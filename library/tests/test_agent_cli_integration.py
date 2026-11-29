@@ -1096,3 +1096,105 @@ class AgentCLIIntegrationTests(LiveServerTestCase):
         )
         self.assertEqual(res_empty_me.returncode, 2, res_empty_me.stderr)
         self.assertEqual(json.loads(res_empty_me.stderr)["error"]["code"], "INVALID_URL")
+
+    def test_invalid_timeout_non_utf8_config_items_and_unreadable_local_files(self):
+        # 1) Invalid --timeout values (-1, 0, nan, inf, -inf) exit 2 cleanly in plain and --json modes
+        timeout_cases = [
+            (["--timeout", "-1"], "INVALID_ARGUMENT"),
+            (["--timeout", "0"], "INVALID_ARGUMENT"),
+            (["--timeout", "nan"], "INVALID_ARGUMENT"),
+            (["--timeout", "inf"], "INVALID_ARGUMENT"),
+            (["--timeout=-inf"], "INVALID_ARGUMENT"),
+        ]
+        for timeout_args, expected_code in timeout_cases:
+            for json_mode in (False, True):
+                argv = [*timeout_args, "me"]
+                if json_mode:
+                    argv.append("--json")
+                res = self._run_cli(argv, use_env_creds=True)
+                self.assertEqual(res.returncode, 2, f"args={timeout_args} json={json_mode} stderr={res.stderr}")
+                self.assertEqual(res.stdout, "")
+                self.assertNotIn("Traceback", res.stderr)
+                if json_mode:
+                    err = json.loads(res.stderr)
+                    self.assertEqual(err["error"]["code"], expected_code)
+                    self.assertEqual(err["error"]["exit_code"], 2)
+                else:
+                    self.assertIn(expected_code, res.stderr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            # 2) Non-UTF-8 config.json -> exit 2 INVALID_CONFIG (no traceback)
+            bad_cfg = tmp_dir / "bad_config.json"
+            bad_cfg.write_bytes(b"\xff\xfe\x00\x01")
+            res_cfg = self._run_cli(
+                ["me", "--json"],
+                use_env_creds=False,
+                extra_env={"TEAMINFO_CONFIG": str(bad_cfg)},
+            )
+            self.assertEqual(res_cfg.returncode, 2, res_cfg.stderr)
+            self.assertNotIn("Traceback", res_cfg.stderr)
+            self.assertEqual(json.loads(res_cfg.stderr)["error"]["code"], "INVALID_CONFIG")
+
+            # 3) Non-UTF-8 --items-file -> exit 2 INVALID_JSON (no traceback)
+            bad_items = tmp_dir / "bad_items.json"
+            bad_items.write_bytes(b"\xff\xfe")
+            res_items = self._run_cli(
+                ["organize", "--items-file", str(bad_items), "--add-tags", "x", "--json"],
+                use_env_creds=True,
+            )
+            self.assertEqual(res_items.returncode, 2, res_items.stderr)
+            self.assertNotIn("Traceback", res_items.stderr)
+            self.assertEqual(json.loads(res_items.stderr)["error"]["code"], "INVALID_JSON")
+
+            # 4) Unreadable (chmod 000) local files in upload, replace, bib-import -> exit 2 FILE_READ_ERROR
+            if os.name == "posix" and os.geteuid() != 0:
+                unreadable_txt = tmp_dir / "unreadable.txt"
+                unreadable_txt.write_text("locked content", encoding="utf-8")
+                unreadable_bib = tmp_dir / "unreadable.bib"
+                unreadable_bib.write_text("@article{k, title={T}}", encoding="utf-8")
+                os.chmod(unreadable_txt, 0o000)
+                os.chmod(unreadable_bib, 0o000)
+                try:
+                    res_up_plain = self._run_cli(
+                        ["upload", str(unreadable_txt), "--group", str(self.group_a.pk)],
+                        use_env_creds=True,
+                    )
+                    self.assertEqual(res_up_plain.returncode, 2, res_up_plain.stderr)
+                    self.assertNotIn("Traceback", res_up_plain.stderr)
+                    self.assertIn("FILE_READ_ERROR", res_up_plain.stderr)
+
+                    res_up = self._run_cli(
+                        ["upload", str(unreadable_txt), "--group", str(self.group_a.pk), "--json"],
+                        use_env_creds=True,
+                    )
+                    self.assertEqual(res_up.returncode, 2, res_up.stderr)
+                    self.assertNotIn("Traceback", res_up.stderr)
+                    self.assertEqual(json.loads(res_up.stderr)["error"]["code"], "FILE_READ_ERROR")
+
+                    res_rep = self._run_cli(
+                        [
+                            "replace",
+                            str(self.mat1.pk),
+                            str(unreadable_txt),
+                            "--expected-updated-at",
+                            "123",
+                            "--json",
+                        ],
+                        use_env_creds=True,
+                    )
+                    self.assertEqual(res_rep.returncode, 2, res_rep.stderr)
+                    self.assertNotIn("Traceback", res_rep.stderr)
+                    self.assertEqual(json.loads(res_rep.stderr)["error"]["code"], "FILE_READ_ERROR")
+
+                    res_bib = self._run_cli(
+                        ["bib-import", str(unreadable_bib), "--group", str(self.group_a.pk), "--json"],
+                        use_env_creds=True,
+                    )
+                    self.assertEqual(res_bib.returncode, 2, res_bib.stderr)
+                    self.assertNotIn("Traceback", res_bib.stderr)
+                    self.assertEqual(json.loads(res_bib.stderr)["error"]["code"], "FILE_READ_ERROR")
+                finally:
+                    os.chmod(unreadable_txt, 0o600)
+                    os.chmod(unreadable_bib, 0o600)

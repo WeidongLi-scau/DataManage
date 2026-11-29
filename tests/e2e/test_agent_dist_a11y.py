@@ -776,6 +776,108 @@ UserAccountState.objects.update_or_create(user=u, defaults={"must_change_passwor
             finally:
                 srv.shutdown()
 
+    def test_tier5_install_py_uppercase_zip_against_canonical_lowercase_sha256sums_and_bad_sums(self) -> None:
+        import http.server
+        import socketserver
+        import threading
+
+        client = self.server.make_client()
+        try:
+            client.login(self.member.username, DEFAULT_E2E_PASSWORD, expect_success=True)
+            zip_resp = client.get("/account/agent-skill/bundle.zip")
+            sums_resp = client.get("/account/agent-skill/SHA256SUMS")
+            self.assertEqual(zip_resp.status_code, 200)
+            self.assertEqual(sums_resp.status_code, 200)
+        finally:
+            client.close()
+
+        zip_bytes = zip_resp.content
+        zip_sha = hashlib.sha256(zip_bytes).hexdigest()
+        # Canonical SHA256SUMS from server contains lowercase "bundle.zip"
+        canonical_sums_bytes = sums_resp.content
+        self.assertIn(b"bundle.zip", canonical_sums_bytes)
+
+        class CanonicalLowerSumsHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                if self.path == "/BUNDLE.ZIP":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/zip")
+                    self.end_headers()
+                    self.wfile.write(zip_bytes)
+                elif self.path == "/SHA256SUMS":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain")
+                    self.end_headers()
+                    self.wfile.write(canonical_sums_bytes)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        class ReusableTCPServer(socketserver.TCPServer):
+            allow_reuse_address = True
+
+        install_py = REPO_ROOT / "skills" / "teaminfo-library" / "scripts" / "install.py"
+        with ReusableTCPServer(("127.0.0.1", 0), CanonicalLowerSumsHandler) as srv:
+            port = srv.server_address[1]
+            thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with tempfile.TemporaryDirectory() as tmp_dir:
+                    root = Path(tmp_dir)
+                    home = root / "home"
+                    res = subprocess.run(
+                        [
+                            sys.executable,
+                            str(install_py),
+                            "--home",
+                            str(home),
+                            "--agents",
+                            "codex",
+                            "--bundle-url",
+                            f"http://127.0.0.1:{port}/BUNDLE.ZIP",
+                            "--json",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                    )
+                    self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+                    payload = json.loads(res.stdout)
+                    self.assertEqual(payload["bundle_sha256"], zip_sha)
+                    self.assertTrue((home / ".codex" / "skills" / "teaminfo-library" / "SKILL.md").exists())
+
+                    # Non-UTF-8 SHA256SUMS fails cleanly with exit 2 INVALID_SHA256SUMS
+                    local_zip = root / "bundle.zip"
+                    local_zip.write_bytes(zip_bytes)
+                    bad_sums = root / "SHA256SUMS.bad"
+                    bad_sums.write_bytes(b"\xff\xfe")
+                    res_bad = subprocess.run(
+                        [
+                            sys.executable,
+                            str(install_py),
+                            "--home",
+                            str(root / "home_bad"),
+                            "--agents",
+                            "codex",
+                            "--bundle",
+                            str(local_zip),
+                            "--sha256-file",
+                            str(bad_sums),
+                            "--json",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                    )
+                    self.assertEqual(res_bad.returncode, 2, res_bad.stderr)
+                    self.assertNotIn("Traceback", res_bad.stderr)
+                    self.assertEqual(json.loads(res_bad.stderr)["error"]["code"], "INVALID_SHA256SUMS")
+            finally:
+                srv.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

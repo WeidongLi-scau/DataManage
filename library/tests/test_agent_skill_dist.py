@@ -469,7 +469,7 @@ class SkillInstallerBehaviorTests(TestCase):
 
     def test_bundle_url_case_insensitive_zip_suffix(self):
         artifacts = build_skill_bundle_artifacts()
-        upper_sums = f"{artifacts.zip_sha256}  BUNDLE.ZIP\n"
+        canonical_sums = artifacts.sha256sums_text
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
@@ -482,7 +482,7 @@ class SkillInstallerBehaviorTests(TestCase):
                     self.send_response(200)
                     self.send_header("Content-Type", "text/plain")
                     self.end_headers()
-                    self.wfile.write(upper_sums.encode("utf-8"))
+                    self.wfile.write(canonical_sums.encode("utf-8"))
                 else:
                     self.send_response(404)
                     self.end_headers()
@@ -516,6 +516,111 @@ class SkillInstallerBehaviorTests(TestCase):
                     self.assertTrue((home / ".codex" / "skills" / "teaminfo-library" / "SKILL.md").exists())
             finally:
                 srv.shutdown()
+
+    def test_non_utf8_sha256sums_returns_exit_2_without_traceback(self):
+        artifacts = build_skill_bundle_artifacts()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            home = tmp_dir / "home"
+            bundle_path = tmp_dir / "bundle.tar.gz"
+            bundle_path.write_bytes(artifacts.tar_bytes)
+            bad_sums = tmp_dir / "BAD_SHA256SUMS"
+            bad_sums.write_bytes(b"\xff\xfe\x00\x01")
+
+            # 1) Local bundle + non-UTF-8 --sha256-file -> exit 2 INVALID_SHA256SUMS JSON
+            res_install = self._run_installer(
+                "--home",
+                str(home),
+                "--agents",
+                "none",
+                "--bundle",
+                str(bundle_path),
+                "--sha256-file",
+                str(bad_sums),
+                "--json",
+            )
+            self.assertEqual(res_install.returncode, 2, res_install.stderr)
+            self.assertNotIn("Traceback", res_install.stderr)
+            self.assertEqual(json.loads(res_install.stderr)["error"]["code"], "INVALID_SHA256SUMS")
+
+            # 2) Valid install then --check with non-UTF-8 --sha256-file -> exit 2 INVALID_SHA256SUMS
+            res_ok = self._run_installer(
+                "--home",
+                str(home),
+                "--agents",
+                "none",
+                "--bundle",
+                str(bundle_path),
+                "--expected-sha256",
+                artifacts.tar_sha256,
+                "--json",
+            )
+            self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+
+            res_check = self._run_installer(
+                "--home",
+                str(home),
+                "--agents",
+                "none",
+                "--check",
+                "--sha256-file",
+                str(bad_sums),
+                "--json",
+            )
+            self.assertEqual(res_check.returncode, 2, res_check.stderr)
+            self.assertNotIn("Traceback", res_check.stderr)
+            self.assertEqual(json.loads(res_check.stderr)["error"]["code"], "INVALID_SHA256SUMS")
+
+            # 3) _fetch_server_capabilities and --bundle-url downloaded SHA256SUMS handle non-UTF-8 cleanly
+            mod = _import_installer_module()
+
+            class BadCapsHandler(http.server.BaseHTTPRequestHandler):
+                def do_GET(self):
+                    if self.path == "/bundle.tar.gz":
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/gzip")
+                        self.end_headers()
+                        self.wfile.write(artifacts.tar_gz_bytes)
+                    elif self.path == "/SHA256SUMS":
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/plain")
+                        self.end_headers()
+                        self.wfile.write(b"\xff\xfe\x00\x01")
+                    else:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(b"\xff\xfe")
+
+                def log_message(self, format, *args):
+                    return
+
+            class ReusableTCPServer(socketserver.TCPServer):
+                allow_reuse_address = True
+
+            with ReusableTCPServer(("127.0.0.1", 0), BadCapsHandler) as srv:
+                port = srv.server_address[1]
+                thread = threading.Thread(target=srv.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    with self.assertRaises(mod.InstallerError) as ctx:
+                        mod._fetch_server_capabilities(f"http://127.0.0.1:{port}")
+                    self.assertEqual(ctx.exception.code, "CAPABILITIES_FAILED")
+
+                    res_url = self._run_installer(
+                        "--home",
+                        str(tmp_dir / "home_dl"),
+                        "--agents",
+                        "none",
+                        "--bundle-url",
+                        f"http://127.0.0.1:{port}/bundle.tar.gz",
+                        "--json",
+                    )
+                    self.assertEqual(res_url.returncode, 2, res_url.stderr)
+                    self.assertNotIn("Traceback", res_url.stderr)
+                    self.assertEqual(json.loads(res_url.stderr)["error"]["code"], "INVALID_SHA256SUMS")
+                finally:
+                    srv.shutdown()
 
     def test_rejects_token_cli_flags_without_echoing_secret(self):
         secret = "ti_pat_12345678_super_secret_should_not_echo"

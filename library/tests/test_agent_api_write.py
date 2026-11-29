@@ -9,6 +9,7 @@ import uuid
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import IntegrityError
 from django.http import RawPostDataException
 from django.test import Client, RequestFactory, TestCase, override_settings
 from django.test.client import BOUNDARY, MULTIPART_CONTENT, encode_multipart
@@ -1853,3 +1854,82 @@ class RegressionHardeningTests(AgentAPIWriteTestBase):
                     mw_body = json.loads(mw_resp.content)
                     self.assertEqual(mw_body["error"]["code"], "VALIDATION_ERROR")
                     self.assertEqual(mw_body["error"]["details"]["reason"], "invalid_body")
+
+    def test_patch_material_journal_id_update_and_clear_without_journal_name(self):
+        with tempfile.TemporaryDirectory() as tmpdir, override_settings(MEDIA_ROOT=Path(tmpdir)):
+            j1 = Journal.objects.create(name="Journal One", abbreviation="J1", is_active=True)
+            j2 = Journal.objects.create(name="Journal Two", abbreviation="J2", is_active=True)
+            mat, _ = _make_material(
+                title="Journal Sync Paper",
+                uploaded_by=self.alice,
+                groups=[self.group_a],
+                folder=self.folder_a,
+                record_type=Material.RecordType.PUBLICATION,
+            )
+            PublicationMetadata.objects.create(
+                material=mat,
+                authors="Alice",
+                publication_year=2025,
+                journal=j1,
+                journal_name=j1.name,
+            )
+
+            # Switch journal_id from J1 to J2 without supplying journal_name
+            resp_switch = self._json_req(
+                "PATCH",
+                f"/api/v1/materials/{mat.pk}/",
+                {
+                    "expected_updated_at": _version_token(mat.updated_at),
+                    "publication": {"journal_id": j2.pk},
+                },
+                token=self.alice_write,
+            )
+            self.assertEqual(resp_switch.status_code, 200)
+            body_switch = resp_switch.json()
+            self.assertEqual(body_switch["publication"]["journal_id"], j2.pk)
+            self.assertEqual(body_switch["publication"]["journal_name"], "Journal Two")
+            self.assertIn("Journal Two", body_switch["citations"]["bibtex"])
+            self.assertNotIn("Journal One", body_switch["citations"]["bibtex"])
+            self.assertIn("Journal Two", body_switch["citations"]["gbt7714"])
+            self.assertIn("Journal Two", body_switch["citations"]["apa"])
+            mat.publication.refresh_from_db()
+            self.assertEqual(mat.publication.journal_id, j2.pk)
+            self.assertEqual(mat.publication.journal_name, "Journal Two")
+
+            # Clear journal_id to null without supplying journal_name
+            resp_clear = self._json_req(
+                "PATCH",
+                f"/api/v1/materials/{mat.pk}/",
+                {
+                    "expected_updated_at": body_switch["version_token"],
+                    "publication": {"journal_id": None},
+                },
+                token=self.alice_write,
+            )
+            self.assertEqual(resp_clear.status_code, 200)
+            body_clear = resp_clear.json()
+            self.assertIsNone(body_clear["publication"]["journal_id"])
+            self.assertEqual(body_clear["publication"]["journal_name"], "")
+            self.assertNotIn("journal = {", body_clear["citations"]["bibtex"])
+            self.assertNotIn("Journal Two", body_clear["citations"]["gbt7714"])
+            self.assertNotIn("Journal Two", body_clear["citations"]["apa"])
+            mat.publication.refresh_from_db()
+            self.assertIsNone(mat.publication.journal_id)
+            self.assertEqual(mat.publication.journal_name, "")
+
+    def test_saved_filter_update_integrity_error_returns_400_validation_error(self):
+        sf = SavedFilter.objects.create(
+            user=self.alice,
+            name="Initial Filter",
+            query_string="q=test",
+            query_params={"q": "test"},
+        )
+        with patch.object(SavedFilter, "save", side_effect=IntegrityError("UNIQUE constraint failed")):
+            resp = self._json_req(
+                "PATCH",
+                f"/api/v1/filters/saved/{sf.pk}/",
+                {"name": "Colliding Filter"},
+                token=self.alice_write,
+            )
+        body = self._assert_error(resp, 400, "VALIDATION_ERROR")
+        self.assertEqual(body["error"]["details"]["field"], "name")
