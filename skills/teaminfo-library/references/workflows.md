@@ -1,0 +1,148 @@
+# TeamInfo Workflows
+
+## Contents
+
+- [1. Headless Authentication and Health Check](#1-headless-authentication-and-health-check)
+- [2. Search, Detail Inspection, Sliced Text, and Citations](#2-search-detail-inspection-sliced-text-and-citations)
+- [3. SHA-256 Preflight and Batch Upload](#3-sha-256-preflight-and-batch-upload)
+- [4. Atomic Batch Organize with Dry-Run Gate](#4-atomic-batch-organize-with-dry-run-gate)
+- [5. Two-Stage BibTeX Import](#5-two-stage-bibtex-import)
+- [6. Optimistic-Lock Updates, File Replace, Annotations, and Relations](#6-optimistic-lock-updates-file-replace-annotations-and-relations)
+- [7. Soft Delete and Recycle-Bin Restoration](#7-soft-delete-and-recycle-bin-restoration)
+
+## 1. Headless Authentication and Health Check
+
+In CI, containers, or headless agent shells (no TTY), never run bare `login` interactively and never pass secrets on CLI arguments or URLs.
+
+Option A — environment variables (recommended for ephemeral sessions):
+
+```bash
+export TEAMINFO_URL="https://teaminfo.example.edu"
+# Read TEAMINFO_TOKEN from secret store or environment without echoing it
+python3 scripts/teaminfo_cli.py doctor --json
+python3 scripts/teaminfo_cli.py me --json
+```
+
+Option B — store into `0600` `~/.config/teaminfo/config.json` via `stdin`:
+
+```bash
+printenv TEAMINFO_PAT | python3 scripts/teaminfo_cli.py login --url https://teaminfo.example.edu --token-stdin
+python3 scripts/teaminfo_cli.py doctor --json
+```
+
+Inspect `doctor --json` for:
+- `scopes`: ensure required scopes (`read`, `write`, `delete`) exist before attempting mutations.
+- `warnings`: fix `config_permissions_insecure` (`chmod 600 ~/.config/teaminfo/config.json`), heed `insecure_http_url` on non-loopback hosts, and upgrade if `version_drift` or `SKILL_VERSION_INCOMPATIBLE` appears.
+
+## 2. Search, Detail Inspection, Sliced Text, and Citations
+
+Always discover accessible group IDs and entity IDs with `me` and `tree` before querying:
+
+```bash
+python3 scripts/teaminfo_cli.py me --section groups --json
+python3 scripts/teaminfo_cli.py tree 3 --json
+python3 scripts/teaminfo_cli.py search --q "transformer" --group 3 --type pdf --fields id,title,updated_at,version_token --json
+python3 scripts/teaminfo_cli.py get 108 --json
+```
+
+### Bounded Text Extraction vs Binary Download
+
+`/api/v1/materials/<id>/text/` enforces `limit <= 50000` (`400 VALIDATION_ERROR` if higher) and caps extraction at `1,000,000` characters (`truncated_at_extraction`). Never request `limit > 50000` and never dump full extracted text into chat:
+
+```bash
+python3 scripts/teaminfo_cli.py text 108 --offset 0 --limit 20000 --json
+```
+
+Check `has_more` and `total_length` in the response. To inspect the next window, advance `--offset` incrementally (`--offset 20000 --limit 20000`). If the user needs the complete original document locally, download the binary instead of looping text into conversation:
+
+```bash
+python3 scripts/teaminfo_cli.py download 108 -o ./paper_108.pdf
+```
+
+### Citation Export
+
+```bash
+python3 scripts/teaminfo_cli.py cite 42 55 --format bibtex
+python3 scripts/teaminfo_cli.py cite --ids 42,55 --format gbt7714
+python3 scripts/teaminfo_cli.py cite --group 3 --year 2025 --format apa
+```
+
+## 3. SHA-256 Preflight and Batch Upload
+
+`upload` computes local SHA-256 digests and calls `/api/v1/materials/check-hash/` automatically. Because the upload API defaults `dry_run=False`, ALWAYS run `--dry-run` first, inspect duplicate matches and target folder/group placement, and wait for explicit user confirmation before uploading:
+
+```bash
+# Step 1: Dry-run preview (includes SHA-256 duplicate check)
+python3 scripts/teaminfo_cli.py upload ./papers/paper1.pdf ./papers/paper2.pdf --group 3 --folder 19 --tags "survey,llm" --dry-run --json
+
+# Step 2: Wait for user confirmation; then execute live upload
+python3 scripts/teaminfo_cli.py upload ./papers/paper1.pdf ./papers/paper2.pdf --group 3 --folder 19 --tags "survey,llm" --json
+```
+
+Use `--preserve-tree` to mirror relative subpaths under `--folder`, or `--relative-path` once per file. Only add `--allow-duplicate` if the user explicitly confirms creating a duplicate record after reviewing `check-hash` matches.
+
+## 4. Atomic Batch Organize with Dry-Run Gate
+
+`/api/v1/materials/batch-organize/` supports up to 200 items in an atomic transaction with per-item optimistic locks and defaults `dry_run=False`.
+
+```bash
+# Step 1: Collect id -> version_token mapping (e.g., from search --json / get --json) into items.json:
+# {"101": "1764412799123456", "102": "1764412800654321"}
+
+# Step 2: Mandatory dry-run preview
+python3 scripts/teaminfo_cli.py organize --items-file items.json --folder 19 --add-tags neurips-2026 --dry-run --json
+
+# Step 3: Present planned moves, tag diffs, and any cross-group warnings to user; wait for explicit confirmation
+
+# Step 4: Execute live batch organize
+python3 scripts/teaminfo_cli.py organize --items-file items.json --folder 19 --add-tags neurips-2026 --json
+```
+
+Alternative item selectors: repeatable `--item 101:1764412799123456 --item 102:1764412800654321`, or `--ids 101,102 --expected-updated-at '{"101":"...","102":"..."}'`. Cross-group moves require staff/superuser privileges AND explicit `--confirm-cross-group` after user approval.
+
+## 5. Two-Stage BibTeX Import
+
+`/api/v1/publications/import-bib/` defaults `dry_run=False` and `skip_duplicates=True`. Always run `--dry-run` first to inspect parsed entries and DOI/title duplicate flags (`has_duplicate`):
+
+```bash
+# Step 1: Preview parsed entries and duplicates
+python3 scripts/teaminfo_cli.py bib-import refs.bib --group 3 --dry-run --json
+
+# Step 2: Show entry count, titles, and duplicate matches to user; wait for confirmation
+
+# Step 3: Import approved entries (optionally filter with --selected-indices 0,2,5)
+python3 scripts/teaminfo_cli.py bib-import refs.bib --group 3 --json
+```
+
+## 6. Optimistic-Lock Updates, File Replace, Annotations, and Relations
+
+Fetch the latest `version_token` via `get <id> --json` immediately before editing metadata, replacing binaries, or renaming/moving folders:
+
+```bash
+python3 scripts/teaminfo_cli.py get 108 --json
+python3 scripts/teaminfo_cli.py update 108 --expected-updated-at 1764412799123456 --title "Revised Title" --tags "nlp,benchmark" --json
+python3 scripts/teaminfo_cli.py replace 108 ./revised_v2.pdf --expected-updated-at 1764412799999999 --json
+```
+
+Version-bound annotations and bidirectional relations:
+
+```bash
+python3 scripts/teaminfo_cli.py annotate add 108 "Verified Table 2 baseline numbers." --version-number 2 --json
+python3 scripts/teaminfo_cli.py relate add 108 205 --type paper_code --json
+```
+
+## 7. Soft Delete and Recycle-Bin Restoration
+
+Deletion via the Agent API moves records to the recycle bin and returns `restore_url`; permanent deletion is intentionally absent:
+
+```bash
+python3 scripts/teaminfo_cli.py delete 77 --expected-updated-at 1764412799123456 --json
+python3 scripts/teaminfo_cli.py restore 77 --json
+```
+
+Folder subtree soft-delete and restore:
+
+```bash
+python3 scripts/teaminfo_cli.py folder delete 19 --json
+python3 scripts/teaminfo_cli.py folder restore 19 --to-root --json
+```
