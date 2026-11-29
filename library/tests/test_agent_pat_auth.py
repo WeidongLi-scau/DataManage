@@ -1,5 +1,6 @@
 from datetime import timedelta
 import re
+import time
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
@@ -383,6 +384,8 @@ class AgentAPICidrAndRateLimitTests(TestCase):
     def test_per_token_rate_limit_and_cache_fail_open(self):
         me_url = reverse("agent_api:me")
         with override_settings(AGENT_API_RATE_LIMIT=2, AGENT_API_RATE_WINDOW_SECONDS=60):
+            while 60 - (time.time() % 60) < 3.0:
+                time.sleep(60 - (time.time() % 60) + 0.2)
             self.assertEqual(self.client.get(me_url, HTTP_AUTHORIZATION=f"Bearer {self.raw1}").status_code, 200)
             self.assertEqual(self.client.get(me_url, HTTP_AUTHORIZATION=f"Bearer {self.raw1}").status_code, 200)
             limited = self.client.get(me_url, HTTP_AUTHORIZATION=f"Bearer {self.raw1}")
