@@ -265,6 +265,14 @@ def _parse_sha256sums(text: str) -> dict[str, str]:
     return sums
 
 
+def _read_sha256sums_text(path: Path, *, label: str | None = None) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        desc = label or f"SHA256SUMS file '{path}'"
+        raise InstallerError("INVALID_SHA256SUMS", f"Failed to read {desc}: {exc}", exit_code=2)
+
+
 def _verify_bundle_sha256(
     bundle_path: Path,
     *,
@@ -292,15 +300,21 @@ def _verify_bundle_sha256(
     if sums_content is None and sha256_file is not None:
         if not sha256_file.is_file():
             raise InstallerError("SHA256_FILE_NOT_FOUND", f"SHA256SUMS file not found: {sha256_file}")
-        sums_content = sha256_file.read_text(encoding="utf-8")
+        sums_content = _read_sha256sums_text(sha256_file)
     elif sums_content is None:
         sibling = bundle_path.parent / "SHA256SUMS"
         if sibling.is_file():
-            sums_content = sibling.read_text(encoding="utf-8")
+            sums_content = _read_sha256sums_text(sibling)
 
     if sums_content is not None:
         parsed = _parse_sha256sums(sums_content)
         expected = parsed.get(bundle_path.name)
+        if not expected:
+            lower_target = bundle_path.name.lower()
+            expected = next(
+                (digest for fname, digest in parsed.items() if fname.lower() == lower_target),
+                None,
+            )
         if not expected:
             raise InstallerError(
                 "SHA256_ENTRY_MISSING",
@@ -615,7 +629,7 @@ def _load_receipt(canonical_dir: Path) -> dict[str, Any] | None:
     try:
         data = json.loads(receipt_path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else None
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
 
 
@@ -634,7 +648,7 @@ def _resolve_optional_token(base_url: str) -> str | None:
         return None
     try:
         cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     if not isinstance(cfg, dict):
         return None
@@ -674,7 +688,7 @@ def _fetch_server_capabilities(base_url: str, *, timeout: float = 15.0) -> dict[
             "CAPABILITIES_FAILED",
             f"Server /api/v1/capabilities/ returned HTTP {exc.code}.",
         )
-    except (urllib.error.URLError, http.client.HTTPException, OSError, json.JSONDecodeError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise InstallerError(
             "CAPABILITIES_FAILED",
             f"Failed to query {cap_url}: {exc}",
@@ -764,12 +778,12 @@ def _cmd_install_or_update(args: argparse.Namespace) -> dict[str, Any]:
             sha_text = None
             if not args.no_verify_sha256 and not args.expected_sha256:
                 if args.sha256_file:
-                    sha_text = Path(args.sha256_file).expanduser().read_text(encoding="utf-8")
+                    sha_text = _read_sha256sums_text(Path(args.sha256_file).expanduser())
                 else:
                     sha_url = args.sha256_url or _derive_sibling_sha_url(args.bundle_url)
                     sha_dl = tmp_dir / "SHA256SUMS"
                     _download_to_path(sha_url, sha_dl)
-                    sha_text = sha_dl.read_text(encoding="utf-8")
+                    sha_text = _read_sha256sums_text(sha_dl, label="downloaded SHA256SUMS")
             bundle_sha256 = _verify_bundle_sha256(
                 bundle_path,
                 expected_sha256=args.expected_sha256,
@@ -948,7 +962,7 @@ def _cmd_check(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     if local_sha_file is not None and args.bundle:
         _verify_bundle_sha256(Path(args.bundle).expanduser().resolve(), sha256_file=local_sha_file)
     elif local_sha_file is not None:
-        parsed_sums = _parse_sha256sums(local_sha_file.read_text(encoding="utf-8"))
+        parsed_sums = _parse_sha256sums(_read_sha256sums_text(local_sha_file))
         for rel_posix, expected_hash in parsed_sums.items():
             candidate = canonical_dir / rel_posix
             if candidate.is_file() and _sha256_file(candidate) != expected_hash:

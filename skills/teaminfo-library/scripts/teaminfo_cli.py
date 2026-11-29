@@ -9,6 +9,7 @@ import hashlib
 import http.client
 import io
 import json
+import math
 import mimetypes
 import os
 from pathlib import Path
@@ -188,7 +189,7 @@ def _load_config(config_path: Path, *, warn_insecure: bool = True) -> dict[str, 
     try:
         raw = config_path.read_text(encoding="utf-8")
         data = json.loads(raw)
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise CLIError(
             EXIT_USAGE,
             "INVALID_CONFIG",
@@ -425,12 +426,17 @@ def _open_request(
         for k, v in headers.items():
             req_headers[k] = v
 
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise CLIError(EXIT_USAGE, "INVALID_ARGUMENT", "--timeout must be a positive finite number.")
+
     req = urllib.request.Request(url, data=body, headers=req_headers, method=method)
     context = ssl.create_default_context() if url.lower().startswith("https://") else None
     try:
         return urllib.request.urlopen(req, timeout=timeout, context=context)
     except urllib.error.HTTPError as exc:
         raise _parse_http_error(exc)
+    except (ValueError, OverflowError) as exc:
+        raise CLIError(EXIT_USAGE, "INVALID_ARGUMENT", f"Invalid request parameter: {exc}")
     except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError, ssl.SSLError) as exc:
         raise CLIError(EXIT_NETWORK, "NETWORK_ERROR", f"Request failed: {exc}")
 
@@ -533,12 +539,15 @@ def _parse_json_object_arg(raw: str, *, flag_name: str) -> dict[str, Any]:
 
 def _compute_file_sha256(path: Path) -> str:
     digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        while True:
-            chunk = handle.read(_DOWNLOAD_CHUNK_SIZE)
-            if not chunk:
-                break
-            digest.update(chunk)
+    try:
+        with path.open("rb") as handle:
+            while True:
+                chunk = handle.read(_DOWNLOAD_CHUNK_SIZE)
+                if not chunk:
+                    break
+                digest.update(chunk)
+    except OSError as exc:
+        raise CLIError(EXIT_USAGE, "FILE_READ_ERROR", f"Failed to read file '{path}': {exc}")
     return digest.hexdigest()
 
 
@@ -801,7 +810,10 @@ def _cmd_login(args: argparse.Namespace) -> int:
         )
 
     if getattr(args, "token_stdin", False):
-        raw_token = sys.stdin.read().strip()
+        try:
+            raw_token = sys.stdin.read().strip()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise CLIError(EXIT_USAGE, "FILE_READ_ERROR", f"Failed to read token from stdin: {exc}")
     else:
         if not sys.stdin.isatty():
             has_tty = False
@@ -1407,7 +1419,11 @@ def _cmd_upload(args: argparse.Namespace) -> int:
     multipart_files: list[tuple[str, str, bytes, str]] = []
     for p in local_files:
         guessed_type, _ = mimetypes.guess_type(p.name)
-        multipart_files.append(("files", p.name, p.read_bytes(), guessed_type or "application/octet-stream"))
+        try:
+            file_bytes = p.read_bytes()
+        except OSError as exc:
+            raise CLIError(EXIT_USAGE, "FILE_READ_ERROR", f"Failed to read file '{p}': {exc}")
+        multipart_files.append(("files", p.name, file_bytes, guessed_type or "application/octet-stream"))
 
     data = _api_request_json(
         base_url=creds["base_url"],
@@ -1437,7 +1453,11 @@ def _cmd_replace(args: argparse.Namespace) -> int:
     timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
     guessed_type, _ = mimetypes.guess_type(file_path.name)
     fields = [("expected_updated_at", expected)]
-    files = [("file", file_path.name, file_path.read_bytes(), guessed_type or "application/octet-stream")]
+    try:
+        file_bytes = file_path.read_bytes()
+    except OSError as exc:
+        raise CLIError(EXIT_USAGE, "FILE_READ_ERROR", f"Failed to read file '{file_path}': {exc}")
+    files = [("file", file_path.name, file_bytes, guessed_type or "application/octet-stream")]
 
     data = _api_request_json(
         base_url=creds["base_url"],
@@ -1554,7 +1574,7 @@ def _parse_organize_items(args: argparse.Namespace) -> list[dict[str, Any]]:
             raise CLIError(EXIT_USAGE, "FILE_NOT_FOUND", f"Items file not found: '{items_file}'.")
         try:
             loaded = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise CLIError(EXIT_USAGE, "INVALID_JSON", f"Failed to parse --items-file '{items_file}': {exc}")
         if isinstance(loaded, dict):
             for k, v in loaded.items():
@@ -2034,12 +2054,18 @@ def _cmd_bib_import(args: argparse.Namespace) -> int:
         raise CLIError(EXIT_USAGE, "MISSING_INPUT", "Provide a BibTeX file path, '-', or --bibtex-stdin.")
 
     if use_stdin:
-        bibtex_text = sys.stdin.read()
+        try:
+            bibtex_text = sys.stdin.read()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise CLIError(EXIT_USAGE, "FILE_READ_ERROR", f"Failed to read BibTeX from stdin: {exc}")
     else:
         path = Path(str(source))
         if not path.exists() or not path.is_file():
             raise CLIError(EXIT_USAGE, "FILE_NOT_FOUND", f"BibTeX file not found: '{source}'.")
-        raw_bytes = path.read_bytes()
+        try:
+            raw_bytes = path.read_bytes()
+        except OSError as exc:
+            raise CLIError(EXIT_USAGE, "FILE_READ_ERROR", f"Failed to read BibTeX file '{source}': {exc}")
         try:
             bibtex_text = raw_bytes.decode("utf-8-sig")
         except UnicodeDecodeError:
@@ -2652,6 +2678,13 @@ def main(argv: list[str] | None = None) -> int:
         if getattr(args, "json", False) and getattr(args, "table", False):
             raise CLIError(EXIT_USAGE, "CONFLICTING_FLAGS", "Cannot specify both --json and --table.")
         json_hint = bool(getattr(args, "json", False))
+        raw_timeout = getattr(args, "timeout", _DEFAULT_TIMEOUT)
+        try:
+            timeout_val = float(raw_timeout)
+        except (TypeError, ValueError, OverflowError):
+            raise CLIError(EXIT_USAGE, "INVALID_ARGUMENT", "--timeout must be a positive finite number.")
+        if not math.isfinite(timeout_val) or timeout_val <= 0:
+            raise CLIError(EXIT_USAGE, "INVALID_ARGUMENT", "--timeout must be a positive finite number.")
         handler = getattr(args, "handler", None)
         if handler is None:
             raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", "No subcommand specified.")
