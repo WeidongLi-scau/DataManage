@@ -969,6 +969,55 @@ class AgentCliFullSubcommandAndWorkflowTests(unittest.TestCase):
             self.assertEqual(res_bulk.returncode, 0, res_bulk.stderr)
             self.assertEqual(json.loads(res_bulk.stdout)["created_count"], 205)
 
+            # 4) Invalid --timeout values, non-UTF-8 config/items, and unreadable local files -> exit 2 JSON errors
+            for bad_timeout in ("-1", "0", "nan", "inf"):
+                res_to = _run_cli(
+                    ["--timeout", bad_timeout, "me", "--json"],
+                    home_dir=home,
+                    env_overrides={"TEAMINFO_URL": self.server.base_url, "TEAMINFO_TOKEN": self.token},
+                )
+                self.assertEqual(res_to.returncode, 2, res_to.stderr)
+                self.assertNotIn("Traceback", res_to.stderr)
+                self.assertEqual(json.loads(res_to.stderr)["error"]["code"], "INVALID_ARGUMENT")
+
+            bad_cfg = root / "bad_config.json"
+            bad_cfg.write_bytes(b"\xff\xfe\x00\x01")
+            res_cfg = _run_cli(
+                ["me", "--json"],
+                home_dir=home,
+                env_overrides={"TEAMINFO_CONFIG": str(bad_cfg)},
+            )
+            self.assertEqual(res_cfg.returncode, 2, res_cfg.stderr)
+            self.assertNotIn("Traceback", res_cfg.stderr)
+            self.assertEqual(json.loads(res_cfg.stderr)["error"]["code"], "INVALID_CONFIG")
+
+            bad_items = root / "bad_items.json"
+            bad_items.write_bytes(b"\xff\xfe")
+            res_items = _run_cli(
+                ["organize", "--items-file", str(bad_items), "--add-tags", "x", "--json"],
+                home_dir=home,
+                env_overrides={"TEAMINFO_URL": self.server.base_url, "TEAMINFO_TOKEN": self.token},
+            )
+            self.assertEqual(res_items.returncode, 2, res_items.stderr)
+            self.assertNotIn("Traceback", res_items.stderr)
+            self.assertEqual(json.loads(res_items.stderr)["error"]["code"], "INVALID_JSON")
+
+            if os.geteuid() != 0:
+                unreadable_file = root / "unreadable.txt"
+                unreadable_file.write_text("locked", encoding="utf-8")
+                os.chmod(unreadable_file, 0)
+                try:
+                    res_up = _run_cli(
+                        ["upload", str(unreadable_file), "--group", str(self.grp.pk), "--json"],
+                        home_dir=home,
+                        env_overrides={"TEAMINFO_URL": self.server.base_url, "TEAMINFO_TOKEN": self.token},
+                    )
+                    self.assertEqual(res_up.returncode, 2, res_up.stderr)
+                    self.assertNotIn("Traceback", res_up.stderr)
+                    self.assertEqual(json.loads(res_up.stderr)["error"]["code"], "FILE_READ_ERROR")
+                finally:
+                    os.chmod(unreadable_file, 0o600)
+
 
 if __name__ == "__main__":
     unittest.main()
