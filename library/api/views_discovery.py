@@ -72,7 +72,7 @@ def _me_view(request):
     token = request.agent_token
     is_admin = bool(user.is_staff or user.is_superuser)
     groups = list(accessible_groups(user).order_by("name", "pk"))
-    allowed_group_id_set = None if is_admin else {g.pk for g in groups}
+    allowed_group_id_set = {g.pk for g in groups}
     allowed_group_ids = None if is_admin else [g.pk for g in groups]
 
     collections = list(

@@ -124,6 +124,38 @@ class AgentAPIErrorFallbackAndDispatchTests(TestCase):
                     self._assert_json_envelope(resp_get, 404, "NOT_FOUND")
                     resp_post = self.client.post(path, HTTP_AUTHORIZATION=f"Bearer {self.read_raw}")
                     self._assert_json_envelope(resp_post, 404, "NOT_FOUND")
+                    # Write-only token gets 404 (not 403) on nonexistent paths
+                    resp_write = self.client.get(path, HTTP_AUTHORIZATION=f"Bearer {self.write_raw}")
+                    self._assert_json_envelope(resp_write, 404, "NOT_FOUND")
+
+    def test_unauthenticated_unknown_routes_and_no_slash_root_never_leak_oracle_or_html(self):
+        for debug_flag in (False, True):
+            with self.subTest(debug=debug_flag), override_settings(DEBUG=debug_flag, ALLOWED_HOSTS=["testserver"]):
+                client = Client(raise_request_exception=False)
+                for path in ("/api/v1/does-not-exist/", "/api/v1/unknown/", "/api/v1/me", "/api/v1"):
+                    self._assert_json_envelope(client.get(path), 401, "AUTH_INVALID")
+                    self._assert_json_envelope(client.post(path), 401, "AUTH_INVALID")
+
+                # Authenticated GET/POST /api/v1 (no trailing slash) -> JSON 404 (never HTML 301/500)
+                self._assert_json_envelope(
+                    client.get("/api/v1", HTTP_AUTHORIZATION=f"Bearer {self.read_raw}"),
+                    404,
+                    "NOT_FOUND",
+                )
+                self._assert_json_envelope(
+                    client.post("/api/v1", HTTP_AUTHORIZATION=f"Bearer {self.read_raw}"),
+                    404,
+                    "NOT_FOUND",
+                )
+
+        # Authenticated unknown route probing is still rate-limited
+        cache.clear()
+        with override_settings(AGENT_API_RATE_LIMIT=1, AGENT_API_RATE_WINDOW_SECONDS=60):
+            first = self.client.get("/api/v1/unknown/", HTTP_AUTHORIZATION=f"Bearer {self.read_raw}")
+            self._assert_json_envelope(first, 404, "NOT_FOUND")
+            second = self.client.get("/api/v1/unknown/", HTTP_AUTHORIZATION=f"Bearer {self.read_raw}")
+            self._assert_json_envelope(second, 429, "RATE_LIMITED")
+            self.assertIn("Retry-After", second)
 
     def test_method_not_allowed_returns_json_405_with_allow_header_after_auth(self):
         me_url = reverse("agent_api:me")
@@ -267,6 +299,21 @@ class AgentAPIDiscoveryTests(TestCase):
         self.assertEqual([c["name"] for c in data["categories"]], ["Datasets"])
         self.assertEqual([j["name"] for j in data["journals"]], ["Nature"])
 
+    def test_me_admin_excludes_inactive_group_ids_from_collections(self):
+        admin = _create_verified_user("disc_admin", is_staff=True)
+        _, admin_raw = PersonalAccessToken.create_token(user=admin, name="AdminRead", scopes=["read"])
+        inactive_group = ArchiveGroup.objects.create(name="Retired Lab", is_public=False, is_active=False)
+        self.col_visible.groups.add(inactive_group)
+
+        resp = self.client.get(reverse("agent_api:me"), HTTP_AUTHORIZATION=f"Bearer {admin_raw}")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        group_ids = {g["id"] for g in data["accessible_groups"]}
+        self.assertNotIn(inactive_group.pk, group_ids)
+        shared_col = next(c for c in data["accessible_collections"] if c["id"] == self.col_visible.pk)
+        self.assertNotIn(inactive_group.pk, shared_col["group_ids"])
+        self.assertEqual(set(shared_col["group_ids"]), {self.member_group.pk, self.private_group.pk})
+
 
 class AgentAPIMaterialsSearchTests(TestCase):
     def setUp(self):
@@ -291,6 +338,10 @@ class AgentAPIMaterialsSearchTests(TestCase):
         self.col_pub.groups.add(self.group_pub)
         self.col_priv = MaterialCollection.objects.create(name="PrivCol", created_by=self.member, is_active=True)
         self.col_priv.groups.add(self.group_priv)
+        self.col_inactive = MaterialCollection.objects.create(
+            name="InactiveCol", created_by=self.member, is_active=False
+        )
+        self.col_inactive.groups.add(self.group_pub)
 
         self.folder_root = Folder.objects.create(group=self.group_pub, name="Root", created_by=self.member)
         self.folder_child = Folder.objects.create(
@@ -307,7 +358,7 @@ class AgentAPIMaterialsSearchTests(TestCase):
             groups=[self.group_pub],
             folder=self.folder_root,
             category=self.cat_code,
-            collections=[self.col_pub],
+            collections=[self.col_pub, self.col_inactive],
             tags="ml, notes",
             document_date=date(2024, 3, 1),
             filename="alpha.md",
@@ -434,6 +485,26 @@ class AgentAPIMaterialsSearchTests(TestCase):
         )
         self.assertEqual(mismatch.status_code, 404)
 
+        # Unauthorized private collection (even on cross-group shared material), inactive collection, or missing -> 404
+        self.assertEqual(self.client.get(f"{url}?collection={self.col_priv.pk}", **headers).status_code, 404)
+        self.assertEqual(self.client.get(f"{url}?collection={self.col_inactive.pk}", **headers).status_code, 404)
+        self.assertEqual(self.client.get(f"{url}?collection=999999", **headers).status_code, 404)
+
+        admin = _create_verified_user("search_admin", is_staff=True)
+        _, admin_raw = PersonalAccessToken.create_token(user=admin, name="SA", scopes=["read"])
+        self.assertEqual(
+            self.client.get(
+                f"{url}?collection={self.col_inactive.pk}",
+                HTTP_AUTHORIZATION=f"Bearer {admin_raw}",
+            ).status_code,
+            404,
+        )
+
+        # Accessible collection returns matching visible materials
+        ok_col = self.client.get(f"{url}?group={self.group_pub.pk}&collection={self.col_pub.pk}", **headers)
+        self.assertEqual(ok_col.status_code, 200)
+        self.assertEqual({i["id"] for i in ok_col.json()["items"]}, {self.m_root.pk, self.m_shared_cross.pk})
+
     def test_fields_projection_pagination_and_validation_errors(self):
         url = reverse("agent_api:materials_list")
         headers = {"HTTP_AUTHORIZATION": f"Bearer {self.outsider_raw}"}
@@ -464,6 +535,8 @@ class AgentAPIMaterialsSearchTests(TestCase):
             "recursive=maybe",
             "after=2024-99-99",
             "record_type=other",
+            "type=.",
+            "type=..",
         ):
             bad_resp = self.client.get(f"{url}?{bad_qs}", **headers)
             self.assertEqual(bad_resp.status_code, 400, bad_qs)

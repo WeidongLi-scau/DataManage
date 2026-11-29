@@ -239,8 +239,8 @@ def _authenticate_agent_request(request):
     return token, client_ip, now, None
 
 
-def _enforce_scope_and_rate_limit(request, token, client_ip: str, now, scope: str):
-    if not token.has_scope(scope):
+def _enforce_scope_and_rate_limit(request, token, client_ip: str, now, scope: str | None):
+    if scope is not None and not token.has_scope(scope):
         return api_error(
             "SCOPE_INSUFFICIENT",
             f"Token lacks required scope: {scope}.",
@@ -353,4 +353,12 @@ def agent_method_dispatch(handlers: dict, *, allow_head: bool = True):
 
 @csrf_exempt
 def api_not_found(request, *args, **kwargs):
+    token, client_ip, now, auth_err = _authenticate_agent_request(request)
+    if auth_err is not None:
+        return auth_err
+
+    rate_err = _enforce_scope_and_rate_limit(request, token, client_ip, now, scope=None)
+    if rate_err is not None:
+        return rate_err
+
     return api_error("NOT_FOUND", "API endpoint not found.", status=404)
