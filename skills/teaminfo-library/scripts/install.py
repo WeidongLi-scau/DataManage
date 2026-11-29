@@ -57,7 +57,7 @@ REQUIRED_SKILL_FILES = (
     "scripts/teaminfo_cli.py",
 )
 PAT_SECRET_RE = re.compile(rb"ti_pat_[0-9a-fA-F]{8}_[A-Za-z0-9_-]{8,}")
-PAT_LITERAL_RE = re.compile(r"ti_pat_[A-Za-z0-9_-]+")
+PAT_LITERAL_RE = re.compile(r"ti_pat_[A-Za-z0-9_\-\u0080-\uffff]+")
 CLI_VERSION_RE = re.compile(r'^CLI_VERSION\s*=\s*["\']([^"\']+)["\']', re.MULTILINE)
 
 
@@ -201,10 +201,53 @@ def _scan_bytes_for_secrets(rel_posix: str, data: bytes) -> None:
         )
 
 
+def _safe_exists(path: Path, *, code: str = "INSTALL_IO_ERROR", label: str = "path") -> bool:
+    try:
+        return path.exists()
+    except OSError as exc:
+        raise InstallerError(code, f"Failed to access {label} '{path}': {exc}", exit_code=2) from exc
+
+
+def _safe_is_file(path: Path, *, code: str = "INSTALL_IO_ERROR", label: str = "file") -> bool:
+    try:
+        return path.is_file()
+    except OSError as exc:
+        raise InstallerError(code, f"Failed to access {label} '{path}': {exc}", exit_code=2) from exc
+
+
+def _safe_is_dir(path: Path, *, code: str = "INSTALL_IO_ERROR", label: str = "directory") -> bool:
+    try:
+        return path.is_dir()
+    except OSError as exc:
+        raise InstallerError(code, f"Failed to access {label} '{path}': {exc}", exit_code=2) from exc
+
+
+def _safe_is_symlink(path: Path, *, code: str = "INSTALL_IO_ERROR", label: str = "path") -> bool:
+    try:
+        return path.is_symlink()
+    except OSError as exc:
+        raise InstallerError(code, f"Failed to access {label} '{path}': {exc}", exit_code=2) from exc
+
+
+def _safe_resolve(path: Path, *, code: str = "INSTALL_IO_ERROR", label: str = "path") -> Path:
+    try:
+        return path.resolve()
+    except OSError as exc:
+        raise InstallerError(code, f"Failed to resolve {label} '{path}': {exc}", exit_code=2) from exc
+
+
+def _raise_walk_error(exc: OSError) -> None:
+    raise InstallerError(
+        "INSTALL_IO_ERROR",
+        f"Failed to traverse directory '{exc.filename}': {exc}",
+        exit_code=2,
+    ) from exc
+
+
 def _resolve_home_dir(home_override: str | None) -> tuple[Path, bool]:
     if home_override:
-        return Path(home_override).expanduser().resolve(), True
-    return Path.home().resolve(), False
+        return _safe_resolve(Path(home_override).expanduser(), code="INSTALL_IO_ERROR", label="home directory"), True
+    return _safe_resolve(Path.home(), code="INSTALL_IO_ERROR", label="home directory"), False
 
 
 def _canonical_dir_for(home_dir: Path) -> Path:
@@ -236,7 +279,7 @@ def _resolve_agent_targets(agents_arg: str, home_dir: Path, *, home_overridden: 
     if not home_overridden and os.name == "posix":
         xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
         if xdg:
-            opencode_base = Path(xdg).expanduser().resolve()
+            opencode_base = _safe_resolve(Path(xdg).expanduser(), code="INSTALL_IO_ERROR", label="XDG_CONFIG_HOME")
 
     mapping: dict[str, Path] = {
         "claude": home_dir / ".claude" / "skills" / SKILL_NAME,
@@ -305,12 +348,12 @@ def _verify_bundle_sha256(
 
     sums_content = sha256_text
     if sums_content is None and sha256_file is not None:
-        if not sha256_file.is_file():
+        if not _safe_is_file(sha256_file, code="INVALID_SHA256SUMS", label="SHA256SUMS file"):
             raise InstallerError("SHA256_FILE_NOT_FOUND", f"SHA256SUMS file not found: {sha256_file}")
         sums_content = _read_sha256sums_text(sha256_file)
     elif sums_content is None:
         sibling = bundle_path.parent / "SHA256SUMS"
-        if sibling.is_file():
+        if _safe_is_file(sibling, code="INVALID_SHA256SUMS", label="SHA256SUMS file"):
             sums_content = _read_sha256sums_text(sibling)
 
     if sums_content is not None:
@@ -341,15 +384,19 @@ def _download_to_path(url: str, dest: Path, *, timeout: float = 30.0) -> None:
         hostname = parsed.hostname
         _ = parsed.port
     except ValueError as exc:
-        raise InstallerError("INVALID_URL", f"Invalid URL {url!r}: {exc}", exit_code=2) from exc
+        raise InstallerError("INVALID_URL", _scrub_pat_literals(f"Invalid URL {url!r}: {exc}"), exit_code=2) from exc
     if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc or not hostname:
-        raise InstallerError("INVALID_URL", f"Unsupported URL {url!r}; expected http:// or https://.", exit_code=2)
+        raise InstallerError(
+            "INVALID_URL",
+            _scrub_pat_literals(f"Unsupported URL {url!r}; expected http:// or https://."),
+            exit_code=2,
+        )
     try:
         req = urllib.request.Request(
             url, method="GET", headers={"User-Agent": f"teaminfo-installer/{INSTALLER_VERSION}"}
         )
     except ValueError as exc:
-        raise InstallerError("INVALID_URL", f"Invalid URL {url!r}: {exc}", exit_code=2) from exc
+        raise InstallerError("INVALID_URL", _scrub_pat_literals(f"Invalid URL {url!r}: {exc}"), exit_code=2) from exc
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             with dest.open("wb") as fh:
@@ -358,8 +405,10 @@ def _download_to_path(url: str, dest: Path, *, timeout: float = 30.0) -> None:
                     if not chunk:
                         break
                     fh.write(chunk)
+    except (UnicodeEncodeError, ValueError) as exc:
+        raise InstallerError("INVALID_URL", _scrub_pat_literals(f"Invalid URL {url!r}: {exc}"), exit_code=2) from exc
     except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
-        raise InstallerError("DOWNLOAD_FAILED", f"Failed to download {url}: {exc}")
+        raise InstallerError("DOWNLOAD_FAILED", _scrub_pat_literals(f"Failed to download {url}: {exc}"))
 
 
 def _extract_tar_safely(bundle_path: Path, stage_dir: Path) -> None:
@@ -432,17 +481,23 @@ def _extract_zip_safely(bundle_path: Path, stage_dir: Path) -> None:
 
 
 def _copy_source_safely(source_dir: Path, stage_dir: Path) -> None:
-    if not source_dir.is_dir():
+    if not _safe_is_dir(source_dir, code="INVALID_SOURCE", label="skill source directory"):
         raise InstallerError("SOURCE_NOT_FOUND", f"Skill source directory not found: {source_dir}")
-    resolved_source = source_dir.resolve()
-    for root, dirnames, filenames in os.walk(resolved_source, followlinks=False):
+    resolved_source = _safe_resolve(source_dir, code="INVALID_SOURCE", label="skill source directory")
+    for root, dirnames, filenames in os.walk(resolved_source, followlinks=False, onerror=_raise_walk_error):
         root_path = Path(root)
         dirnames[:] = sorted(
-            d for d in dirnames if d not in EXCLUDED_DIRS and not d.startswith(".") and not (root_path / d).is_symlink()
+            d
+            for d in dirnames
+            if d not in EXCLUDED_DIRS
+            and not d.startswith(".")
+            and not _safe_is_symlink(root_path / d, code="INVALID_SOURCE", label="skill directory")
         )
         for fname in sorted(filenames):
             src_file = root_path / fname
-            if src_file.is_symlink() or not src_file.is_file():
+            if _safe_is_symlink(src_file, code="INVALID_SOURCE", label="skill file") or not _safe_is_file(
+                src_file, code="INVALID_SOURCE", label="skill file"
+            ):
                 continue
             rel_posix = src_file.relative_to(resolved_source).as_posix()
             if _is_excluded_relpath(rel_posix):
@@ -465,7 +520,7 @@ def _copy_source_safely(source_dir: Path, stage_dir: Path) -> None:
 
 def _validate_skill_tree(skill_dir: Path) -> dict[str, Any]:
     for req_rel in REQUIRED_SKILL_FILES:
-        if not (skill_dir / req_rel).is_file():
+        if not _safe_is_file(skill_dir / req_rel, code="INVALID_SKILL_FILE", label="required skill file"):
             raise InstallerError("MISSING_SKILL_FILE", f"Required skill file missing: {req_rel}")
 
     try:
@@ -507,12 +562,14 @@ def _validate_skill_tree(skill_dir: Path) -> dict[str, Any]:
     cli_version = ver_match.group(1) if ver_match else INSTALLER_VERSION
 
     files_sha256: dict[str, str] = {}
-    for root, dirnames, filenames in os.walk(skill_dir, followlinks=False):
+    for root, dirnames, filenames in os.walk(skill_dir, followlinks=False, onerror=_raise_walk_error):
         root_path = Path(root)
         dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_DIRS and not d.startswith("."))
         for fname in sorted(filenames):
             fpath = root_path / fname
-            if fpath.is_symlink() or not fpath.is_file():
+            if _safe_is_symlink(fpath, code="INVALID_SKILL_FILE", label="skill file") or not _safe_is_file(
+                fpath, code="INVALID_SKILL_FILE", label="skill file"
+            ):
                 continue
             rel_posix = fpath.relative_to(skill_dir).as_posix()
             if _is_excluded_relpath(rel_posix):
@@ -534,9 +591,11 @@ def _validate_skill_tree(skill_dir: Path) -> dict[str, Any]:
 
 
 def _is_windows_junction(path: Path) -> bool:
-    if os.name != "nt" or not path.exists():
+    if os.name != "nt":
         return False
     try:
+        if not path.exists():
+            return False
         st = os.lstat(path)
     except OSError:
         return False
@@ -560,7 +619,7 @@ def _remove_path_safely(path: Path) -> None:
 
 
 def _is_symlink_to_canonical(target_dir: Path, resolved_canonical: Path) -> bool:
-    if not target_dir.is_symlink():
+    if not _safe_is_symlink(target_dir, code="INSTALL_IO_ERROR", label="target path"):
         return False
     try:
         return target_dir.resolve() == resolved_canonical
@@ -609,9 +668,9 @@ def _link_or_copy_agent_target(
             f"Failed to prepare target directory '{target_dir.parent}': {exc}",
             exit_code=2,
         ) from exc
-    resolved_canonical = canonical_dir.resolve()
-    if target_dir.is_symlink() or target_dir.exists():
-        if target_dir.is_symlink():
+    resolved_canonical = _safe_resolve(canonical_dir, code="INSTALL_IO_ERROR", label="canonical skill directory")
+    if _safe_is_symlink(target_dir) or _safe_exists(target_dir):
+        if _safe_is_symlink(target_dir):
             if _is_symlink_to_canonical(target_dir, resolved_canonical):
                 if not force_copy:
                     return "symlink"
@@ -646,7 +705,7 @@ def _link_or_copy_agent_target(
                 )
             _remove_path_safely(target_dir)
         else:
-            is_managed_copy = target_dir.is_dir() and _is_managed_receipt_target(
+            is_managed_copy = _safe_is_dir(target_dir) and _is_managed_receipt_target(
                 existing_receipt, agent_name, target_dir, "copy"
             )
             if not allow_overwrite and not is_managed_copy:
@@ -696,7 +755,7 @@ def _link_or_copy_agent_target(
 
 def _load_receipt(canonical_dir: Path) -> dict[str, Any] | None:
     receipt_path = canonical_dir / RECEIPT_FILENAME
-    if not receipt_path.is_file():
+    if not _safe_is_file(receipt_path, code="INSTALL_IO_ERROR", label="install receipt"):
         return None
     try:
         data = json.loads(receipt_path.read_text(encoding="utf-8"))
@@ -716,7 +775,7 @@ def _resolve_optional_token(base_url: str) -> str | None:
         cfg_path = Path(os.environ["XDG_CONFIG_HOME"].strip()).expanduser() / "teaminfo" / "config.json"
     else:
         cfg_path = Path.home() / ".config" / "teaminfo" / "config.json"
-    if not cfg_path.is_file():
+    if not _safe_is_file(cfg_path, code="INSTALL_IO_ERROR", label="config file"):
         return None
     try:
         cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
@@ -743,9 +802,17 @@ def _fetch_server_capabilities(base_url: str, *, timeout: float = 15.0) -> dict[
         hostname = parsed.hostname
         _ = parsed.port
     except ValueError as exc:
-        raise InstallerError("INVALID_URL", f"Invalid server URL {base_url!r}: {exc}", exit_code=2) from exc
+        raise InstallerError(
+            "INVALID_URL",
+            _scrub_pat_literals(f"Invalid server URL {base_url!r}: {exc}"),
+            exit_code=2,
+        ) from exc
     if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc or not hostname:
-        raise InstallerError("INVALID_URL", f"Invalid server URL: {base_url!r}", exit_code=2)
+        raise InstallerError(
+            "INVALID_URL",
+            _scrub_pat_literals(f"Invalid server URL: {base_url!r}"),
+            exit_code=2,
+        )
     cap_url = f"{cleaned.rstrip('/')}/api/v1/capabilities/"
     headers = {
         "Accept": "application/json",
@@ -757,23 +824,40 @@ def _fetch_server_capabilities(base_url: str, *, timeout: float = 15.0) -> dict[
     try:
         req = urllib.request.Request(cap_url, method="GET", headers=headers)
     except ValueError as exc:
-        raise InstallerError("INVALID_URL", f"Invalid server URL {base_url!r}: {exc}", exit_code=2) from exc
+        raise InstallerError(
+            "INVALID_URL",
+            _scrub_pat_literals(f"Invalid server URL {base_url!r}: {exc}"),
+            exit_code=2,
+        ) from exc
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-            if not isinstance(payload, dict):
-                raise InstallerError("CAPABILITIES_INVALID", "Server /api/v1/capabilities/ returned non-object JSON.")
-            return payload
+            raw_bytes = resp.read()
     except urllib.error.HTTPError as exc:
         raise InstallerError(
             "CAPABILITIES_FAILED",
-            f"Server /api/v1/capabilities/ returned HTTP {exc.code}.",
+            _scrub_pat_literals(f"Server /api/v1/capabilities/ returned HTTP {exc.code}."),
         )
-    except (urllib.error.URLError, http.client.HTTPException, OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (UnicodeEncodeError, ValueError) as exc:
+        raise InstallerError(
+            "INVALID_REQUEST",
+            _scrub_pat_literals(f"Invalid request for {cap_url}: {exc}"),
+            exit_code=2,
+        ) from exc
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
         raise InstallerError(
             "CAPABILITIES_FAILED",
-            f"Failed to query {cap_url}: {exc}",
+            _scrub_pat_literals(f"Failed to query {cap_url}: {exc}"),
         )
+    try:
+        payload = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise InstallerError(
+            "CAPABILITIES_FAILED",
+            _scrub_pat_literals(f"Failed to query {cap_url}: {exc}"),
+        )
+    if not isinstance(payload, dict):
+        raise InstallerError("CAPABILITIES_INVALID", "Server /api/v1/capabilities/ returned non-object JSON.")
+    return payload
 
 
 def _derive_sibling_sha_url(bundle_url: str) -> str:
@@ -798,9 +882,9 @@ def _precheck_agent_targets(
 ) -> None:
     if allow_overwrite:
         return
-    resolved_canonical = canonical_dir.resolve()
+    resolved_canonical = _safe_resolve(canonical_dir, code="INSTALL_IO_ERROR", label="canonical skill directory")
     for agent_name, target_dir in agent_targets:
-        if target_dir.is_symlink():
+        if _safe_is_symlink(target_dir, code="INSTALL_IO_ERROR", label="target path"):
             if _is_symlink_to_canonical(target_dir, resolved_canonical):
                 continue
             raise InstallerError(
@@ -814,8 +898,10 @@ def _precheck_agent_targets(
                 "TARGET_EXISTS",
                 f"Existing junction at {target_dir} would be overwritten; pass --force to replace.",
             )
-        if target_dir.exists():
-            if target_dir.is_dir() and _is_managed_receipt_target(existing_receipt, agent_name, target_dir, "copy"):
+        if _safe_exists(target_dir, code="INSTALL_IO_ERROR", label="target path"):
+            if _safe_is_dir(
+                target_dir, code="INSTALL_IO_ERROR", label="target directory"
+            ) and _is_managed_receipt_target(existing_receipt, agent_name, target_dir, "copy"):
                 continue
             raise InstallerError(
                 "TARGET_EXISTS",
@@ -829,7 +915,7 @@ def _cmd_install_or_update(args: argparse.Namespace) -> dict[str, Any]:
     agent_targets = _resolve_agent_targets(args.agents, home_dir, home_overridden=home_overridden)
 
     existing_receipt = _load_receipt(canonical_dir)
-    if canonical_dir.exists() and existing_receipt is None and not args.force and not args.update:
+    if _safe_exists(canonical_dir) and existing_receipt is None and not args.force and not args.update:
         raise InstallerError(
             "CANONICAL_EXISTS",
             f"Directory already exists at {canonical_dir} without {RECEIPT_FILENAME}; pass --force or --update.",
@@ -912,10 +998,14 @@ def _cmd_install_or_update(args: argparse.Namespace) -> dict[str, Any]:
                 _extract_tar_safely(bundle_path, stage_skill_dir)
             source_desc = args.bundle_url
         elif args.bundle:
-            bundle_path = Path(args.bundle).expanduser().resolve()
-            if not bundle_path.is_file():
+            bundle_path = _safe_resolve(Path(args.bundle).expanduser(), code="INVALID_BUNDLE", label="bundle archive")
+            if not _safe_is_file(bundle_path, code="INVALID_BUNDLE", label="bundle archive"):
                 raise InstallerError("BUNDLE_NOT_FOUND", f"Bundle archive not found: {bundle_path}")
-            sha_file = Path(args.sha256_file).expanduser().resolve() if args.sha256_file else None
+            sha_file = (
+                _safe_resolve(Path(args.sha256_file).expanduser(), code="INVALID_SHA256SUMS", label="SHA256SUMS file")
+                if args.sha256_file
+                else None
+            )
             bundle_sha256 = _verify_bundle_sha256(
                 bundle_path,
                 expected_sha256=args.expected_sha256,
@@ -935,7 +1025,9 @@ def _cmd_install_or_update(args: argparse.Namespace) -> dict[str, Any]:
             source_desc = str(bundle_path)
         else:
             source_dir = (
-                Path(args.source).expanduser().resolve() if args.source else Path(__file__).resolve().parent.parent
+                _safe_resolve(Path(args.source).expanduser(), code="INVALID_SOURCE", label="skill source directory")
+                if args.source
+                else _safe_resolve(Path(__file__), code="INVALID_SOURCE", label="installer script").parent.parent
             )
             _copy_source_safely(source_dir, stage_skill_dir)
             source_desc = str(source_dir)
@@ -1031,7 +1123,7 @@ def _cmd_uninstall(args: argparse.Namespace) -> dict[str, Any]:
 
     removed_targets: list[dict[str, str]] = []
     for agent_name, target_path in candidate_targets:
-        if target_path.is_symlink():
+        if _safe_is_symlink(target_path):
             try:
                 points_here = target_path.resolve() == canonical_dir.resolve()
             except OSError:
@@ -1059,7 +1151,7 @@ def _cmd_uninstall(args: argparse.Namespace) -> dict[str, Any]:
                     exit_code=2,
                 ) from exc
             removed_targets.append({"agent": agent_name, "path": str(target_path), "mode": "junction"})
-        elif target_path.exists():
+        elif _safe_exists(target_path):
             is_managed_copy = False
             if receipt and isinstance(receipt.get("agent_targets"), list):
                 for item in receipt["agent_targets"]:
@@ -1071,7 +1163,7 @@ def _cmd_uninstall(args: argparse.Namespace) -> dict[str, Any]:
                 removed_targets.append({"agent": agent_name, "path": str(target_path), "mode": "copy"})
 
     removed_canonical = False
-    if canonical_dir.exists() or canonical_dir.is_symlink():
+    if _safe_exists(canonical_dir) or _safe_is_symlink(canonical_dir):
         _remove_path_safely(canonical_dir)
         removed_canonical = True
 
@@ -1087,7 +1179,7 @@ def _cmd_uninstall(args: argparse.Namespace) -> dict[str, Any]:
 def _cmd_check(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     home_dir, home_overridden = _resolve_home_dir(args.home)
     canonical_dir = _canonical_dir_for(home_dir)
-    if not canonical_dir.is_dir():
+    if not _safe_is_dir(canonical_dir):
         raise InstallerError("NOT_INSTALLED", f"Skill is not installed at {canonical_dir}.")
 
     meta = _validate_skill_tree(canonical_dir)
@@ -1098,7 +1190,7 @@ def _cmd_check(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         expected_files: dict[str, str] = receipt["files_sha256"]
         for rel_posix, expected_hash in expected_files.items():
             fpath = canonical_dir / rel_posix
-            if not fpath.is_file():
+            if not _safe_is_file(fpath):
                 integrity_errors.append(f"missing:{rel_posix}")
                 continue
             try:
@@ -1108,14 +1200,21 @@ def _cmd_check(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             if actual_hash != expected_hash:
                 integrity_errors.append(f"modified:{rel_posix}")
 
-    local_sha_file = Path(args.sha256_file).expanduser().resolve() if args.sha256_file else None
+    local_sha_file = (
+        _safe_resolve(Path(args.sha256_file).expanduser(), code="INVALID_SHA256SUMS", label="SHA256SUMS file")
+        if args.sha256_file
+        else None
+    )
     if local_sha_file is not None and args.bundle:
-        _verify_bundle_sha256(Path(args.bundle).expanduser().resolve(), sha256_file=local_sha_file)
+        _verify_bundle_sha256(
+            _safe_resolve(Path(args.bundle).expanduser(), code="INVALID_BUNDLE", label="bundle archive"),
+            sha256_file=local_sha_file,
+        )
     elif local_sha_file is not None:
         parsed_sums = _parse_sha256sums(_read_sha256sums_text(local_sha_file))
         for rel_posix, expected_hash in parsed_sums.items():
             candidate = canonical_dir / rel_posix
-            if candidate.is_file():
+            if _safe_is_file(candidate):
                 try:
                     if _sha256_file(candidate) != expected_hash:
                         integrity_errors.append(f"sha256sums_mismatch:{rel_posix}")
@@ -1134,7 +1233,7 @@ def _cmd_check(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     target_checks: list[dict[str, Any]] = []
     targets = _resolve_agent_targets(args.agents, home_dir, home_overridden=home_overridden)
     for agent_name, target_path in targets:
-        if target_path.is_symlink():
+        if _safe_is_symlink(target_path):
             try:
                 ok = target_path.resolve() == canonical_dir.resolve()
             except OSError:
@@ -1142,7 +1241,7 @@ def _cmd_check(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             target_checks.append({"agent": agent_name, "path": str(target_path), "mode": "symlink", "ok": ok})
         elif _is_windows_junction(target_path):
             target_checks.append({"agent": agent_name, "path": str(target_path), "mode": "junction", "ok": True})
-        elif target_path.is_dir():
+        elif _safe_is_dir(target_path):
             ok = True
             for rel_posix, expected_hash in meta["files_sha256"].items():
                 copied = target_path / rel_posix

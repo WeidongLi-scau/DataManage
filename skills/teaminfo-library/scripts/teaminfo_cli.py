@@ -38,7 +38,7 @@ _DEFAULT_TIMEOUT = 30.0
 _DOWNLOAD_CHUNK_SIZE = 65536
 _CHECK_HASH_BATCH_SIZE = 200
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
-PAT_LITERAL_RE = re.compile(r"ti_pat_[A-Za-z0-9_-]+")
+PAT_LITERAL_RE = re.compile(r"ti_pat_[A-Za-z0-9_\-\u0080-\uffff]+")
 
 
 def _scrub_pat_literals(value: Any) -> Any:
@@ -183,16 +183,37 @@ def _get_config_path() -> Path:
     return Path.home() / ".config" / "teaminfo" / "config.json"
 
 
+def _safe_path_exists(path: Path, *, code: str = "FILE_READ_ERROR", label: str = "path") -> bool:
+    try:
+        return path.exists()
+    except OSError as exc:
+        raise CLIError(EXIT_USAGE, code, f"Failed to access {label} '{path}': {exc}") from exc
+
+
+def _safe_path_is_file(path: Path, *, code: str = "FILE_READ_ERROR", label: str = "file") -> bool:
+    try:
+        return path.is_file()
+    except OSError as exc:
+        raise CLIError(EXIT_USAGE, code, f"Failed to access {label} '{path}': {exc}") from exc
+
+
+def _safe_path_stat(path: Path, *, code: str = "FILE_READ_ERROR", label: str = "path") -> os.stat_result:
+    try:
+        return path.stat()
+    except OSError as exc:
+        raise CLIError(EXIT_USAGE, code, f"Failed to stat {label} '{path}': {exc}") from exc
+
+
 def _inspect_config_permissions(config_path: Path) -> tuple[bool, str | None]:
-    if os.name != "posix" or not config_path.exists():
+    if os.name != "posix" or not _safe_path_exists(config_path, code="INVALID_CONFIG", label="config file"):
         return False, None
-    mode = stat.S_IMODE(config_path.stat().st_mode)
+    mode = stat.S_IMODE(_safe_path_stat(config_path, code="INVALID_CONFIG", label="config file").st_mode)
     insecure = (mode & 0o077) != 0
     return insecure, oct(mode)
 
 
 def _load_config(config_path: Path, *, warn_insecure: bool = True) -> dict[str, Any]:
-    if not config_path.exists():
+    if not _safe_path_exists(config_path, code="INVALID_CONFIG", label="config file"):
         return {"active_profile": "default", "profiles": {}}
     insecure, mode_str = _inspect_config_permissions(config_path)
     if insecure and warn_insecure:
@@ -221,11 +242,11 @@ def _load_config(config_path: Path, *, warn_insecure: bool = True) -> dict[str, 
 
 def _save_config(config_path: Path, data: dict[str, Any]) -> None:
     parent = config_path.parent
-    parent.mkdir(parents=True, exist_ok=True)
-    if os.name == "posix":
-        os.chmod(parent, 0o700)
     tmp_path: str | None = None
     try:
+        parent.mkdir(parents=True, exist_ok=True)
+        if os.name == "posix":
+            os.chmod(parent, 0o700)
         with tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
@@ -255,7 +276,7 @@ def _resolve_credentials(
     warn_insecure: bool = True,
 ) -> dict[str, Any]:
     config_path = _get_config_path()
-    config_exists = config_path.exists()
+    config_exists = _safe_path_exists(config_path, code="INVALID_CONFIG", label="config file")
     json_mode = bool(getattr(args, "json", False))
     config_data = _load_config(config_path, warn_insecure=warn_insecure and not json_mode)
     profiles = config_data.get("profiles", {})
@@ -443,9 +464,9 @@ def _open_request(
     if not math.isfinite(timeout) or timeout <= 0:
         raise CLIError(EXIT_USAGE, "INVALID_ARGUMENT", "--timeout must be a positive finite number.")
 
-    req = urllib.request.Request(url, data=body, headers=req_headers, method=method)
     context = ssl.create_default_context() if url.lower().startswith("https://") else None
     try:
+        req = urllib.request.Request(url, data=body, headers=req_headers, method=method)
         return urllib.request.urlopen(req, timeout=timeout, context=context)
     except urllib.error.HTTPError as exc:
         raise _parse_http_error(exc)
@@ -948,7 +969,7 @@ def _cmd_whoami(args: argparse.Namespace) -> int:
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
     config_path = _get_config_path()
-    config_exists = config_path.exists()
+    config_exists = _safe_path_exists(config_path, code="INVALID_CONFIG", label="config file")
     insecure_perms, mode_str = _inspect_config_permissions(config_path)
     json_mode = bool(getattr(args, "json", False))
     warnings: list[str] = []
@@ -1194,14 +1215,14 @@ def _cmd_download(args: argparse.Namespace) -> int:
 
     if output_arg and output_arg != "-":
         out_path = Path(output_arg)
-        if out_path.exists() and not force:
+        if _safe_path_exists(out_path, code="INVALID_OUTPUT_PATH", label="output file") and not force:
             raise CLIError(
                 EXIT_USAGE,
                 "FILE_EXISTS",
                 f"Output file '{out_path}' already exists; pass --force to overwrite.",
                 details={"output": str(out_path)},
             )
-        if not out_path.parent.exists():
+        if not _safe_path_exists(out_path.parent, code="INVALID_OUTPUT_PATH", label="output directory"):
             raise CLIError(
                 EXIT_USAGE,
                 "INVALID_OUTPUT_PATH",
@@ -1249,9 +1270,16 @@ def _cmd_download(args: argparse.Namespace) -> int:
             target_path = Path(output_arg)
         else:
             fallback_name = cd_name or f"material_{args.material_id}.bin"
-            target_path = Path.cwd() / fallback_name
+            try:
+                target_path = Path.cwd() / fallback_name
+            except OSError as exc:
+                raise CLIError(
+                    EXIT_USAGE,
+                    "INVALID_OUTPUT_PATH",
+                    f"Failed to resolve current working directory: {exc}",
+                ) from exc
 
-        if target_path.exists() and not force:
+        if _safe_path_exists(target_path, code="INVALID_OUTPUT_PATH", label="output file") and not force:
             raise CLIError(
                 EXIT_USAGE,
                 "FILE_EXISTS",
@@ -1319,7 +1347,9 @@ def _cmd_upload(args: argparse.Namespace) -> int:
     local_files: list[Path] = []
     for raw_p in raw_paths:
         p = Path(raw_p)
-        if not p.exists() or not p.is_file():
+        if not _safe_path_exists(p, code="FILE_READ_ERROR", label="file") or not _safe_path_is_file(
+            p, code="FILE_READ_ERROR", label="file"
+        ):
             raise CLIError(EXIT_USAGE, "FILE_NOT_FOUND", f"Local file not found or not a regular file: '{raw_p}'.")
         local_files.append(p)
 
@@ -1480,7 +1510,9 @@ def _cmd_replace(args: argparse.Namespace) -> int:
             "--expected-updated-at is required for replace.",
         )
     file_path = Path(args.file)
-    if not file_path.exists() or not file_path.is_file():
+    if not _safe_path_exists(file_path, code="FILE_READ_ERROR", label="file") or not _safe_path_is_file(
+        file_path, code="FILE_READ_ERROR", label="file"
+    ):
         raise CLIError(EXIT_USAGE, "FILE_NOT_FOUND", f"File not found: '{args.file}'.")
 
     creds = _resolve_credentials(args)
@@ -1604,7 +1636,9 @@ def _parse_organize_items(args: argparse.Namespace) -> list[dict[str, Any]]:
     items_file = getattr(args, "items_file", None)
     if items_file:
         path = Path(items_file)
-        if not path.exists() or not path.is_file():
+        if not _safe_path_exists(path, code="FILE_READ_ERROR", label="items file") or not _safe_path_is_file(
+            path, code="FILE_READ_ERROR", label="items file"
+        ):
             raise CLIError(EXIT_USAGE, "FILE_NOT_FOUND", f"Items file not found: '{items_file}'.")
         try:
             loaded = json.loads(path.read_text(encoding="utf-8"))
@@ -2091,7 +2125,9 @@ def _cmd_bib_import(args: argparse.Namespace) -> int:
         bibtex_text = _read_stdin_utf8("BibTeX", encoding="utf-8-sig")
     else:
         path = Path(str(source))
-        if not path.exists() or not path.is_file():
+        if not _safe_path_exists(path, code="FILE_READ_ERROR", label="BibTeX file") or not _safe_path_is_file(
+            path, code="FILE_READ_ERROR", label="BibTeX file"
+        ):
             raise CLIError(EXIT_USAGE, "FILE_NOT_FOUND", f"BibTeX file not found: '{source}'.")
         try:
             raw_bytes = path.read_bytes()
