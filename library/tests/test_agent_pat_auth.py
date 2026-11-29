@@ -304,6 +304,43 @@ class AgentAPICidrAndRateLimitTests(TestCase):
             self.assertEqual(fail_closed.status_code, 401)
             self.assertEqual(fail_closed.json()["error"]["details"]["reason"], "cidr_not_allowed")
 
+    def test_disallowed_cidr_rejects_before_token_lookup_with_zero_queries(self):
+        me_url = reverse("agent_api:me")
+        revoked_token, revoked_raw = PersonalAccessToken.create_token(
+            user=self.user,
+            name="RevokedCidr",
+            scopes=["read"],
+        )
+        revoked_token.revoke()
+        _, expired_raw = PersonalAccessToken.create_token(
+            user=self.user,
+            name="ExpiredCidr",
+            scopes=["read"],
+            expires_at=timezone.now() - timedelta(minutes=5),
+        )
+        invalid_raw = f"{self.token1.prefix}_" + ("Z" * 40)
+
+        cases = [
+            ("valid", {"HTTP_AUTHORIZATION": f"Bearer {self.raw1}"}),
+            ("revoked", {"HTTP_AUTHORIZATION": f"Bearer {revoked_raw}"}),
+            ("expired", {"HTTP_AUTHORIZATION": f"Bearer {expired_raw}"}),
+            ("invalid_secret", {"HTTP_AUTHORIZATION": f"Bearer {invalid_raw}"}),
+            ("missing_header", {}),
+        ]
+        with override_settings(AGENT_API_ALLOWED_CIDRS=["10.20.0.0/16"], TRUSTED_PROXY_CIDRS=["127.0.0.1/32"]):
+            for label, extra_headers in cases:
+                with self.subTest(case=label):
+                    with self.assertNumQueries(0):
+                        resp = self.client.get(me_url, REMOTE_ADDR="198.51.100.42", **extra_headers)
+                    self.assertEqual(resp.status_code, 401)
+                    self.assertEqual(resp["Cache-Control"], "private, no-store")
+                    self.assertEqual(resp["X-Content-Type-Options"], "nosniff")
+                    self.assertEqual(resp.json()["error"]["code"], "AUTH_INVALID")
+                    self.assertEqual(resp.json()["error"]["details"], {"reason": "cidr_not_allowed"})
+
+        self.token1.refresh_from_db()
+        self.assertIsNone(self.token1.last_used_at)
+
     def test_per_token_rate_limit_and_cache_fail_open(self):
         me_url = reverse("agent_api:me")
         with override_settings(AGENT_API_RATE_LIMIT=2, AGENT_API_RATE_WINDOW_SECONDS=60):
@@ -384,6 +421,43 @@ class AgentAPIDiscoveryAndAuditTests(TestCase):
             grp_label, act_label = describe_audit_action(action)
             self.assertEqual(grp_label, "访问令牌 (PAT)")
             self.assertNotEqual(act_label, action)
+
+    def test_audit_agent_api_strips_sensitive_keys_recursively(self):
+        rf = RequestFactory()
+        req = rf.post("/api/v1/materials/", REMOTE_ADDR="192.0.2.15")
+        req.agent_user = self.user
+        req.agent_token = self.token
+        req.agent_client_ip = "192.0.2.15"
+
+        original_details = {
+            "title": "Nested Scrub Test",
+            "token": "top-secret",
+            "Authorization": "Bearer abc",
+            "nested": {
+                "raw_token": self.raw_token,
+                "token_hash": "deadbeef",
+                "safe_field": "kept",
+                "deeper": {
+                    "SECRET": "s3cr3t",
+                    "count": 3,
+                },
+            },
+            "items": [
+                {"id": 1, "password": "pw1", "bearer": "b1"},
+                [{"secret": "nested-in-list", "ok": True}],
+                "plain-string",
+            ],
+        }
+
+        log = audit_agent_api(req, "material.update", self.member_group, details=original_details)
+        self.assertNotIn("token", log.details)
+        self.assertNotIn("Authorization", log.details)
+        self.assertEqual(log.details["title"], "Nested Scrub Test")
+        self.assertEqual(log.details["nested"], {"safe_field": "kept", "deeper": {"count": 3}})
+        self.assertEqual(log.details["items"], [{"id": 1}, [{"ok": True}], "plain-string"])
+        # Original input dict is not mutated
+        self.assertIn("token", original_details)
+        self.assertIn("raw_token", original_details["nested"])
 
 
 class PatWebUITests(TestCase):

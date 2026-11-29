@@ -297,13 +297,20 @@ def audit_csv_response(queryset) -> StreamingHttpResponse:
 _SENSITIVE_AUDIT_KEYS = frozenset({"token", "raw_token", "token_hash", "password", "secret", "authorization", "bearer"})
 
 
+def _scrub_sensitive_audit_value(value):
+    if isinstance(value, dict):
+        return {
+            key: _scrub_sensitive_audit_value(item)
+            for key, item in value.items()
+            if str(key).casefold() not in _SENSITIVE_AUDIT_KEYS
+        }
+    if isinstance(value, (list, tuple)):
+        return [_scrub_sensitive_audit_value(item) for item in value]
+    return value
+
+
 def audit_agent_api(request, action: str, obj=None, *, details=None) -> AuditLog:
-    merged: dict = {}
-    if isinstance(details, dict):
-        for key, value in details.items():
-            if str(key).casefold() in _SENSITIVE_AUDIT_KEYS:
-                continue
-            merged[key] = value
+    merged: dict = _scrub_sensitive_audit_value(details) if isinstance(details, dict) else {}
     token = getattr(request, "agent_token", None)
     merged["source"] = "agent_api"
     merged["token_prefix"] = token.prefix if token is not None else ""
