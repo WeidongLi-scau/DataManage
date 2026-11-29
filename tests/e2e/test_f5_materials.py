@@ -408,12 +408,12 @@ class F5MaterialsTests(unittest.TestCase):
     # ------------------------------------------------------------------
 
     def test_tier2_unpreviewable_and_corrupt_signature_preview_paths(self) -> None:
-        txt_mat, _ = SeedFactory.create_material_with_version(
-            title="F5 Plain Text",
+        bin_mat, _ = SeedFactory.create_material_with_version(
+            title="F5 Binary Blob",
             uploaded_by=self.owner,
             groups=[self.group],
-            file_name="plain.txt",
-            file_bytes=make_text_bytes("not previewable"),
+            file_name="plain.bin",
+            file_bytes=b"\x00\x01\x02\x03BIN_NOT_PREVIEWABLE",
         )
         zip_mat, _ = SeedFactory.create_material_with_version(
             title="F5 Zip Archive",
@@ -449,13 +449,13 @@ class F5MaterialsTests(unittest.TestCase):
         try:
             client.login(self.owner.username, DEFAULT_E2E_PASSWORD, expect_success=True)
 
-            for mat in (txt_mat, zip_mat, docx_no_preview):
+            for mat in (bin_mat, zip_mat, docx_no_preview):
                 detail = client.get(f"/materials/{mat.pk}/")
                 self.assertEqual(detail.status_code, 200)
                 self.assertNotIn("在线预览<", detail.text)
                 self.assertIn("该格式暂不支持在线预览", detail.text)
 
-            for mat in (txt_mat, zip_mat, docx_no_preview, corrupt_png, corrupt_pdf):
+            for mat in (bin_mat, zip_mat, docx_no_preview, corrupt_png, corrupt_pdf):
                 prev_redirect = client.get(f"/materials/{mat.pk}/preview/", allow_redirects=False)
                 self.assertEqual(prev_redirect.status_code, 302)
                 self.assertEqual(prev_redirect.headers.get("Location"), f"/materials/{mat.pk}/")

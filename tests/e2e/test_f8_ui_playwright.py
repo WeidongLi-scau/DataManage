@@ -30,7 +30,6 @@ from tests.e2e.harness import (
     ensure_e2e_django,
     make_bibtex_str,
     make_pdf_bytes,
-    make_text_bytes,
 )
 
 ensure_e2e_django()
@@ -345,12 +344,12 @@ class F8SsrUiContractTests(unittest.TestCase):
             c_staff.close()
 
     def test_ssr_detail_dialog_markup_preview_hint_time_and_cjk_names(self) -> None:
-        txt_mat, _ = SeedFactory.create_material_with_version(
-            title="F8 SSR Text Doc",
+        bin_mat, _ = SeedFactory.create_material_with_version(
+            title="F8 SSR Binary Blob",
             uploaded_by=self.staff,
             groups=[self.group],
-            file_name="ssr.txt",
-            file_bytes=make_text_bytes("ssr text"),
+            file_name="ssr.bin",
+            file_bytes=b"\x00\x01\x02\x03SSR_BIN",
         )
         pdf_mat, _ = SeedFactory.create_material_with_version(
             title="F8 SSR PDF Doc",
@@ -370,9 +369,9 @@ class F8SsrUiContractTests(unittest.TestCase):
             self.assertIn("Ada Lovelace", home.text)
             self.assertRegex(home.text, r'<time datetime="\d{4}-\d{2}-\d{2}T')
 
-            txt_detail = client.get(f"/materials/{txt_mat.pk}/")
-            self.assertNotIn(">在线预览<", txt_detail.text)
-            self.assertIn("该格式暂不支持在线预览，请直接下载", txt_detail.text)
+            bin_detail = client.get(f"/materials/{bin_mat.pk}/")
+            self.assertNotIn(">在线预览<", bin_detail.text)
+            self.assertIn("该格式暂不支持在线预览，请直接下载", bin_detail.text)
 
             pdf_detail = client.get(f"/materials/{pdf_mat.pk}/")
             self.assertIn(">在线预览<", pdf_detail.text)
@@ -428,13 +427,13 @@ class F8ChromiumPlaywrightTests(unittest.TestCase):
             file_name="ui_pdf.pdf",
             file_bytes=make_pdf_bytes("UI PDF"),
         )
-        cls.txt_mat, _ = SeedFactory.create_material_with_version(
-            title="F8 Chromium TXT Material",
+        cls.bin_mat, _ = SeedFactory.create_material_with_version(
+            title="F8 Chromium BIN Material",
             uploaded_by=cls.latin_user,
             groups=[cls.group],
             folder=cls.folder,
-            file_name="ui_txt.txt",
-            file_bytes=make_text_bytes("UI TXT"),
+            file_name="ui_bin.bin",
+            file_bytes=b"\x00\x01\x02\x03UI_BIN",
         )
 
     @classmethod
@@ -1313,16 +1312,16 @@ await Promise.all([
   page.click('button[type="submit"]'),
 ]);
 
-// 1) TXT detail hides 在线预览 link
-await page.goto(`${payload.baseUrl}/materials/${payload.txtId}/`, { waitUntil: "networkidle" });
-const txtCheck = await page.evaluate(() => ({
+// 1) BIN detail hides 在线预览 link
+await page.goto(`${payload.baseUrl}/materials/${payload.binId}/`, { waitUntil: "networkidle" });
+const binCheck = await page.evaluate(() => ({
   previewLinks: Array.from(document.querySelectorAll(".detail-actions a")).filter((a) =>
     a.textContent.includes("在线预览")
   ).length,
   hintText: document.querySelector(".preview-hint")?.textContent?.trim() || "",
 }));
-if (txtCheck.previewLinks !== 0 || !txtCheck.hintText.includes("暂不支持在线预览")) {
-  throw new Error(`Unexpected preview state on .txt: ${JSON.stringify(txtCheck)}`);
+if (binCheck.previewLinks !== 0 || !binCheck.hintText.includes("暂不支持在线预览")) {
+  throw new Error(`Unexpected preview state on .bin: ${JSON.stringify(binCheck)}`);
 }
 
 // 2) PDF detail shows 在线预览 and native <dialog> delete open -> cancel -> confirm
@@ -1365,7 +1364,7 @@ return { finalPath };
                 "baseUrl": self.server.base_url,
                 "username": self.staff.username,
                 "password": DEFAULT_E2E_PASSWORD,
-                "txtId": self.txt_mat.pk,
+                "binId": self.bin_mat.pk,
                 "pdfId": disposable_pdf.pk,
             },
         )
