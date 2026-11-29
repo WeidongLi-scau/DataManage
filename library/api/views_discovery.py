@@ -10,6 +10,7 @@ from ..services.preview import (
 )
 from ..templatetags.library_extras import display_name
 from .auth import agent_method_dispatch, api_json_response
+from .openapi import build_openapi_schema
 from .serializers import (
     serialize_category_summary,
     serialize_collection_summary,
@@ -110,5 +111,10 @@ def _me_view(request):
     )
 
 
+def _openapi_spec_view(request):
+    return api_json_response(build_openapi_schema())
+
+
 capabilities = agent_method_dispatch({"GET": ("read", _capabilities_view)})
 me = agent_method_dispatch({"GET": ("read", _me_view)})
+openapi_spec = agent_method_dispatch({"GET": ("read", _openapi_spec_view)})
