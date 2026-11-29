@@ -60,7 +60,7 @@ def _has_surrogates(text: str) -> bool:
 def _sanitize_surrogates_for_output(value: Any) -> Any:
     if isinstance(value, str):
         if _has_surrogates(value):
-            return value.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="replace")
+            return "".join("\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in value)
         return value
     if isinstance(value, list):
         return [_sanitize_surrogates_for_output(item) for item in value]
@@ -269,8 +269,10 @@ def _load_config(config_path: Path, *, warn_insecure: bool = True) -> dict[str, 
     insecure, mode_str = _inspect_config_permissions(config_path)
     if insecure and warn_insecure:
         sys.stderr.write(
-            f"WARNING: Config file '{config_path}' has insecure permissions ({mode_str}); "
-            "expected 0600 (run: chmod 600).\n"
+            _sanitize_surrogates_for_output(
+                f"WARNING: Config file '{config_path}' has insecure permissions ({mode_str}); "
+                "expected 0600 (run: chmod 600).\n"
+            )
         )
     try:
         raw = config_path.read_text(encoding="utf-8")
@@ -292,6 +294,7 @@ def _load_config(config_path: Path, *, warn_insecure: bool = True) -> dict[str, 
 
 
 def _save_config(config_path: Path, data: dict[str, Any]) -> None:
+    _validate_no_surrogates(data, label="config data")
     parent = config_path.parent
     tmp_path: str | None = None
     try:
@@ -312,13 +315,15 @@ def _save_config(config_path: Path, data: dict[str, Any]) -> None:
         if os.name == "posix":
             os.chmod(tmp_path, 0o600)
         os.replace(tmp_path, config_path)
-    except OSError as exc:
-        if tmp_path and os.path.exists(tmp_path):
+        tmp_path = None
+    except (OSError, UnicodeEncodeError, ValueError) as exc:
+        raise CLIError(EXIT_USAGE, "CONFIG_WRITE_ERROR", f"Failed to write config '{config_path}': {exc}") from exc
+    finally:
+        if tmp_path:
             try:
-                os.unlink(tmp_path)
+                Path(tmp_path).unlink(missing_ok=True)
             except OSError:
                 pass
-        raise CLIError(EXIT_USAGE, "CONFIG_WRITE_ERROR", f"Failed to write config '{config_path}': {exc}")
 
 
 def _resolve_credentials(
@@ -343,6 +348,7 @@ def _resolve_credentials(
             or str(config_data.get("active_profile") or "default").strip()
             or "default"
         )
+    _validate_no_surrogates(profile_name, label="profile name")
     profile_entry = profiles.get(profile_name) if isinstance(profiles.get(profile_name), dict) else {}
 
     cli_url = getattr(args, "url", None)
@@ -954,6 +960,7 @@ def _cmd_login(args: argparse.Namespace) -> int:
             or str(config_data.get("active_profile") or "default").strip()
             or "default"
         )
+    _validate_no_surrogates(profile_name, label="profile name")
 
     if getattr(args, "token_stdin", False):
         raw_token = _read_stdin_utf8("token", encoding="utf-8").strip()
@@ -1069,7 +1076,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         warnings.append("insecure_http_url")
         if not json_mode:
             sys.stderr.write(
-                f"WARNING: Server URL '{creds['base_url']}' uses plain http:// on a non-loopback host; prefer https://.\n"
+                _sanitize_surrogates_for_output(
+                    f"WARNING: Server URL '{creds['base_url']}' uses plain http:// on a non-loopback host; prefer https://.\n"
+                )
             )
 
     timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
@@ -1108,8 +1117,10 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         warnings.append("skill_version_drift")
         if not json_mode:
             sys.stderr.write(
-                f"WARNING: CLI version {CLI_VERSION} differs from server skill_version {server_skill_version} "
-                f"(min_skill_version: {min_skill_version}).\n"
+                _sanitize_surrogates_for_output(
+                    f"WARNING: CLI version {CLI_VERSION} differs from server skill_version {server_skill_version} "
+                    f"(min_skill_version: {min_skill_version}).\n"
+                )
             )
 
     user_info = me_data.get("user") or {}
@@ -1274,13 +1285,29 @@ def _cmd_text(args: argparse.Namespace) -> int:
     if getattr(args, "json", False) or getattr(args, "table", False):
         _emit_output(args, "text", data)
     else:
-        sys.stdout.write(str(data.get("text") or ""))
-        if not str(data.get("text") or "").endswith("\n"):
+        raw_text = str(data.get("text") or "")
+        safe_text = _sanitize_surrogates_for_output(raw_text)
+        sys.stdout.write(safe_text)
+        if not safe_text.endswith("\n"):
             sys.stdout.write("\n")
         if data.get("has_more"):
-            next_off = int(data.get("offset", 0)) + len(str(data.get("text") or ""))
-            sys.stderr.write(f"[has_more=true; total_length={data.get('total_length')}; next --offset {next_off}]\n")
+            next_off = int(data.get("offset", 0)) + len(raw_text)
+            sys.stderr.write(
+                _sanitize_surrogates_for_output(
+                    f"[has_more=true; total_length={data.get('total_length')}; next --offset {next_off}]\n"
+                )
+            )
     return EXIT_OK
+
+
+def _sanitize_cd_filename(raw_name: str) -> str | None:
+    cleaned = raw_name.replace("\\", "/").strip().strip('"')
+    cleaned = os.path.basename(cleaned).strip()
+    if not cleaned or cleaned in (".", ".."):
+        return None
+    if any(ord(ch) < 32 or ord(ch) == 127 or (0xD800 <= ord(ch) <= 0xDFFF) for ch in cleaned):
+        return None
+    return cleaned
 
 
 def _parse_content_disposition_filename(header_val: str | None) -> str | None:
@@ -1288,12 +1315,13 @@ def _parse_content_disposition_filename(header_val: str | None) -> str | None:
         return None
     m_star = re.search(r"filename\*\s*=\s*UTF-8''([^;]+)", header_val, re.IGNORECASE)
     if m_star:
-        return os.path.basename(urllib.parse.unquote(m_star.group(1).strip().strip('"')))
+        decoded = urllib.parse.unquote(m_star.group(1).strip().strip('"'))
+        return _sanitize_cd_filename(decoded)
     m_plain = re.search(r'filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;]+)', header_val, re.IGNORECASE)
     if m_plain:
         raw_name = (m_plain.group(1) or m_plain.group(2) or "").strip()
         if raw_name:
-            return os.path.basename(raw_name)
+            return _sanitize_cd_filename(raw_name)
     return None
 
 
@@ -1302,6 +1330,12 @@ def _cmd_download(args: argparse.Namespace) -> int:
     force = bool(getattr(args, "force", False))
 
     if output_arg and output_arg != "-":
+        if "\x00" in output_arg:
+            raise CLIError(
+                EXIT_USAGE,
+                "INVALID_OUTPUT_PATH",
+                "Output path cannot contain embedded NUL characters.",
+            )
         out_path = Path(output_arg)
         if _safe_path_exists(out_path, code="INVALID_OUTPUT_PATH", label="output file") and not force:
             raise CLIError(
@@ -1392,6 +1426,13 @@ def _cmd_download(args: argparse.Namespace) -> int:
                     f"Failed to resolve current working directory: {exc}",
                 ) from exc
 
+        if "\x00" in str(target_path):
+            raise CLIError(
+                EXIT_USAGE,
+                "INVALID_OUTPUT_PATH",
+                "Resolved output path cannot contain embedded NUL characters.",
+            )
+
         if _safe_path_exists(target_path, code="INVALID_OUTPUT_PATH", label="output file") and not force:
             raise CLIError(
                 EXIT_USAGE,
@@ -1437,7 +1478,7 @@ def _cmd_download(args: argparse.Namespace) -> int:
                         bytes_written += len(chunk)
                 os.replace(tmp_path, target_path)
                 tmp_path = None
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 raise CLIError(
                     EXIT_USAGE, "WRITE_ERROR", f"Failed to write downloaded file '{target_path}': {exc}"
                 ) from exc
@@ -2244,8 +2285,9 @@ def _cmd_cite(args: argparse.Namespace) -> int:
         if getattr(args, "json", False):
             _emit_output(args, "cite", {"format": fmt, "ids": unique_ids, "content": text})
         else:
-            sys.stdout.write(text)
-            if text and not text.endswith("\n"):
+            safe_text = _sanitize_surrogates_for_output(text)
+            sys.stdout.write(safe_text)
+            if safe_text and not safe_text.endswith("\n"):
                 sys.stdout.write("\n")
     return EXIT_OK
 

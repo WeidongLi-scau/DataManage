@@ -87,6 +87,24 @@ def _scrub_pat_literals(value: Any) -> Any:
     return value
 
 
+def _has_surrogates(text: str) -> bool:
+    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
+
+
+def _sanitize_surrogates_for_output(value: Any) -> Any:
+    if isinstance(value, str):
+        if _has_surrogates(value):
+            return "".join("\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in value)
+        return value
+    if isinstance(value, list):
+        return [_sanitize_surrogates_for_output(item) for item in value]
+    if isinstance(value, tuple):
+        return [_sanitize_surrogates_for_output(item) for item in value]
+    if isinstance(value, dict):
+        return {_sanitize_surrogates_for_output(k): _sanitize_surrogates_for_output(v) for k, v in value.items()}
+    return value
+
+
 def _sanitize_argparse_message(message: str) -> str:
     sanitized = PAT_LITERAL_RE.sub("[REDACTED]", message)
     sanitized = re.sub(r"(-{1,2}[A-Za-z0-9][A-Za-z0-9_-]*)=([^\s]+)", r"\1=[REDACTED]", sanitized)
@@ -1417,6 +1435,7 @@ def _build_parser() -> _StrictArgumentParser:
 
 
 def _emit_human(result: dict[str, Any]) -> None:
+    result = _sanitize_surrogates_for_output(result)
     action = result.get("action")
     if action in ("install", "update"):
         verb = "Updated" if action == "update" else "Installed"
@@ -1467,14 +1486,15 @@ def main(argv: list[str] | None = None) -> int:
             result = _cmd_install_or_update(args)
             exit_code = 0
 
+        safe_result = _sanitize_surrogates_for_output(result)
         if args.json:
-            sys.stdout.write(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+            sys.stdout.write(json.dumps(safe_result, ensure_ascii=False, indent=2) + "\n")
         else:
-            _emit_human(result)
+            _emit_human(safe_result)
         return exit_code
     except InstallerError as exc:
-        safe_message = _scrub_pat_literals(exc.message)
-        safe_details = _scrub_pat_literals(exc.details)
+        safe_message = _sanitize_surrogates_for_output(_scrub_pat_literals(exc.message))
+        safe_details = _sanitize_surrogates_for_output(_scrub_pat_literals(exc.details))
         if json_requested:
             sys.stderr.write(
                 json.dumps(
