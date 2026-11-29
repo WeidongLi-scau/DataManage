@@ -12,8 +12,11 @@ staticfiles
 .codex
 .aws
 .ssh
-docs
+.impeccable
+docs/*
+!docs/guide
 tests/e2e
+tests/integration
 backups
 .ruff_cache
 .pytest_cache
