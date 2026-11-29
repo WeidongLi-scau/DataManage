@@ -84,7 +84,7 @@
             <small class="muted">{{ material.publication.authors|format_authors|default:'作者未填写' }}</small>
             <small class="muted tabular">{{ material.publication.publication_year|default:'年份未填写' }} · {{ material.publication.displayed_journal|default:'期刊未填写' }}{% if material.publication.volume %} · Vol. {{ material.publication.volume }}{% endif %}{% if material.publication.pages %} · pp. {{ material.publication.pages|format_pages }}{% endif %}{% if material.publication.doi %} · DOI {{ material.publication.doi }}{% endif %}</small>
           </div>
-          <label class="pub-select-label"><input type="checkbox" name="pub_select" value="{{ material.pk }}" data-pub-select><span class="visually-hidden">选择 {{ material.title }}</span></label>
+          <label class="pub-select-label" data-js-only><input type="checkbox" name="pub_select" value="{{ material.pk }}" data-pub-select><span class="visually-hidden">选择 {{ material.title }}</span></label>
           <div class="heading-actions pub-item-actions">
             <a class="button sm ghost" href="{% url 'material_detail' material.pk %}">详情</a>
             {% if material.current_version_id %}
@@ -96,20 +96,23 @@
           <details class="pub-cite-disclosure">
             <summary>引用格式（BibTeX / GB/T 7714 / APA）</summary>
             <div class="citation-box pub-citation-box" data-citation-box>
-              <div class="citation-tabs">
+              <div class="citation-tabs" data-js-only>
                 <div class="citation-tab-list" role="tablist" aria-label="成果 {{ material.pk }} 引用格式">
-                  <button type="button" class="citation-tab" role="tab" aria-selected="true" data-cite-tab="bibtex">BibTeX</button>
-                  <button type="button" class="citation-tab" role="tab" aria-selected="false" data-cite-tab="gbt">GB/T 7714</button>
-                  <button type="button" class="citation-tab" role="tab" aria-selected="false" data-cite-tab="apa">APA</button>
+                  <button type="button" class="citation-tab" role="tab" aria-selected="true" aria-controls="pub-cite-bibtex-{{ material.pk }}" data-cite-tab="bibtex">BibTeX</button>
+                  <button type="button" class="citation-tab" role="tab" aria-selected="false" aria-controls="pub-cite-gbt-{{ material.pk }}" data-cite-tab="gbt">GB/T 7714</button>
+                  <button type="button" class="citation-tab" role="tab" aria-selected="false" aria-controls="pub-cite-apa-{{ material.pk }}" data-cite-tab="apa">APA</button>
                 </div>
                 <div class="copy-control">
                   <button type="button" class="button sm secondary copy-button" command="--copy" commandfor="pub-cite-bibtex-{{ material.pk }}" data-copy-target="pub-cite-bibtex-{{ material.pk }}" data-copy-success="已复制引用" data-js-only>一键复制</button>
                   <span class="copy-status" role="status" aria-live="polite"></span>
                 </div>
               </div>
-              <pre id="pub-cite-bibtex-{{ material.pk }}" class="citation-panel" data-cite-panel="bibtex">{{ material|citation_bibtex }}</pre>
-              <pre id="pub-cite-gbt-{{ material.pk }}" class="citation-panel" data-cite-panel="gbt" hidden>{{ material|citation_gbt7714 }}</pre>
-              <pre id="pub-cite-apa-{{ material.pk }}" class="citation-panel" data-cite-panel="apa" hidden>{{ material|citation_apa }}</pre>
+              <div class="citation-nojs-label" data-no-js-only>BibTeX</div>
+              <pre id="pub-cite-bibtex-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="bibtex">{{ material|citation_bibtex }}</pre>
+              <div class="citation-nojs-label" data-no-js-only>GB/T 7714</div>
+              <pre id="pub-cite-gbt-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="gbt">{{ material|citation_gbt7714 }}</pre>
+              <div class="citation-nojs-label" data-no-js-only>APA</div>
+              <pre id="pub-cite-apa-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="apa">{{ material|citation_apa }}</pre>
             </div>
           </details>
         </li>

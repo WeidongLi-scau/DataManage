@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-28T21:00:00+08:00",
+  "generatedAt": "2026-11-29T05:02:00+08:00",
   "title": "Design System: TeamInfo Research Workspace",
   "extensions": {
     "colorMeta": {
@@ -55,7 +55,8 @@
     ],
     "motion": [
       { "name": "transition-fast", "value": "120ms ease", "purpose": "Button, nav item, border, and chevron hover/state transitions." },
-      { "name": "transition-dialog", "value": "150ms ease", "purpose": "Dialog modal entrance and exit (with transition-behavior: allow-discrete)." }
+      { "name": "transition-dialog", "value": "150ms ease", "purpose": "Dialog modal entrance and exit (with transition-behavior: allow-discrete)." },
+      { "name": "view-transition-mpa", "value": "150ms root cross-fade", "purpose": "MPA @view-transition { navigation: auto; } (150ms root cross-fade inside @media (prefers-reduced-motion: no-preference)) with @media (prefers-reduced-motion: reduce) { @view-transition { navigation: none; } }." }
     ],
     "breakpoints": [
       { "name": "xs", "value": "23.75rem (380px)" },
@@ -73,7 +74,7 @@
       "refersTo": "button-primary",
       "description": "Single high-emphasis action per toolbar or form.",
       "html": "<button class=\"ds-btn-primary\" type=\"button\">上传资料</button>",
-      "css": ".ds-btn-primary { display: inline-flex; align-items: center; gap: 0.375rem; min-block-size: 2.125rem; padding: 0.4375rem 0.875rem; border: 1px solid transparent; border-radius: var(--radius-sm, 0.375rem); background: var(--accent, #2254d1); color: var(--accent-on, #ffffff); font-size: 0.84375rem; font-weight: 560; transition: background-color 120ms ease; cursor: pointer; } .ds-btn-primary:hover { background: var(--accent-hover, #1a43ad); } .ds-btn-primary:focus-visible { outline: 2px solid var(--focus-ring, #2254d1); outline-offset: 2px; }"
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; gap: 0.375rem; min-block-size: 2.25rem; padding: 0.4375rem 0.875rem; border: 1px solid transparent; border-radius: var(--radius-sm, 0.375rem); background: var(--accent, #2254d1); color: var(--accent-on, #ffffff); font-size: 0.84375rem; font-weight: 560; transition: background-color 120ms ease; cursor: pointer; } .ds-btn-primary:hover { background: var(--accent-hover, #1a43ad); } .ds-btn-primary:focus-visible { outline: 2px solid var(--focus-ring, #2254d1); outline-offset: 2px; }"
     },
     {
       "name": "Secondary Button",
@@ -81,7 +82,7 @@
       "refersTo": "button-secondary",
       "description": "Default neutral action with WCAG 3:1 control border.",
       "html": "<button class=\"ds-btn-secondary\" type=\"button\">在线预览</button>",
-      "css": ".ds-btn-secondary { display: inline-flex; align-items: center; gap: 0.375rem; min-block-size: 2.125rem; padding: 0.4375rem 0.875rem; border: 1px solid var(--border-control, #858d9e); border-radius: var(--radius-sm, 0.375rem); background: var(--surface, #ffffff); color: var(--text, #111318); font-size: 0.84375rem; font-weight: 550; transition: background-color 120ms ease, border-color 120ms ease; cursor: pointer; } .ds-btn-secondary:hover { background: var(--surface-subtle, #f4f5f7); } .ds-btn-secondary:focus-visible { outline: 2px solid var(--focus-ring, #2254d1); outline-offset: 2px; }"
+      "css": ".ds-btn-secondary { display: inline-flex; align-items: center; gap: 0.375rem; min-block-size: 2.25rem; padding: 0.4375rem 0.875rem; border: 1px solid var(--border-control, #858d9e); border-radius: var(--radius-sm, 0.375rem); background: var(--surface, #ffffff); color: var(--text, #111318); font-size: 0.84375rem; font-weight: 550; transition: background-color 120ms ease, border-color 120ms ease; cursor: pointer; } .ds-btn-secondary:hover { background: var(--surface-subtle, #f4f5f7); } .ds-btn-secondary:focus-visible { outline: 2px solid var(--focus-ring, #2254d1); outline-offset: 2px; }"
     },
     {
       "name": "Removable Filter Chip",
@@ -153,10 +154,11 @@
       }
     ],
     "dos": [
-      "Do use CSS @layer reset, tokens, base, layout, components, pages, utilities; without @import, splitting page-specific styles into css/{directory,detail,upload,manage}.css.",
-      "Do mark JS-only progressive controls with data-js-only (revealed synchronously by the <head> html.has-js script before first paint) to maintain CLS = 0.",
-      "Do guard every keyboard shortcut (Enter, /, ⌘K, Esc) against active IME composition (event.isComposing || event.keyCode === 229) and editable inputs.",
-      "Do preserve scrollbar-width: auto, explicit @media (forced-colors: active) borders, and prefers-reduced-motion: reduce overrides.",
+      "Do use CSS @layer reset, tokens, base, layout, components, pages, utilities; without @import, splitting page-specific styles into css/{directory,detail,upload,manage}.css, and declaring @view-transition { navigation: auto; } inside @media (prefers-reduced-motion: no-preference) with @media (prefers-reduced-motion: reduce) { @view-transition { navigation: none; } }.",
+      "Do mark JS-only progressive controls with data-js-only (revealed synchronously by the <head> html.has-js script before first paint) and expose #publication-fields plus all 3 citation formats without JS to maintain CLS = 0 and No-JS parity.",
+      "Do guard every keyboard shortcut (Enter, /, ?, ⌘K, Esc) against active IME composition (event.isComposing || event.keyCode === 229) and editable inputs.",
+      "Do enforce --target-size: 2.75rem under @media (pointer: coarse) and font-size: max(1rem, 1em) on mobile/coarse form controls, while keeping mobile homepage filters collapsible via <details data-mobile-filters>.",
+      "Do preserve scrollbar-width: auto, explicit @media (forced-colors: active) borders, prefers-reduced-motion: reduce overrides, and self-hosted axe-core WCAG 2.2 AA verification.",
       "Do keep every numeric metric, date, version, and file size in tabular-nums, and wrap long unbroken identifiers with overflow-wrap: anywhere."
     ],
     "donts": [

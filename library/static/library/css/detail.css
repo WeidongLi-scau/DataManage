@@ -5,7 +5,14 @@
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;
+    min-inline-size: 0;
+    max-inline-size: 100%;
     margin-block-end: 0.75rem;
+  }
+
+  .detail-top > * {
+    min-inline-size: 0;
+    max-inline-size: 100%;
   }
 
   /* Two-Column Collaborative Preview + Metadata Inspector Workspace */
@@ -238,14 +245,21 @@
     margin-block-end: 0.875rem;
   }
 
+  .preview-heading-copy {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+
   .preview-heading h1 {
     font-size: 1.125rem;
     margin-block-start: 0.25rem;
+    overflow-wrap: anywhere;
   }
 
   .preview-heading p {
     color: var(--muted);
     font-size: 0.8125rem;
+    overflow-wrap: anywhere;
   }
 
   .preview-actions {
@@ -314,6 +328,7 @@
   }
 
   .detail-section {
+    min-inline-size: 0;
     padding-block-start: 0.875rem;
     margin-block-start: 0.875rem;
     border-block-start: 1px solid var(--border);
@@ -758,15 +773,33 @@
     font-size: 0.72rem;
   }
 
-  .relation-suggest-list [aria-selected="true"] .relation-suggest-btn,
+  .relation-suggest-btn[aria-selected="true"],
   .relation-suggest-btn:hover {
     background: var(--surface-accent);
     color: var(--accent-ink);
   }
 
   .relation-suggest-empty {
+    margin: 0;
     padding: 0.5rem 0.625rem;
     font-size: 0.78125rem;
+  }
+
+  .relation-search-field .relation-suggest-empty {
+    position: absolute;
+    inset-block-start: calc(100% + 0.25rem);
+    inset-inline: 0;
+    z-index: 40;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    box-shadow: var(--shadow-float);
+  }
+
+  @media (pointer: coarse) {
+    .relation-suggest-btn {
+      min-block-size: var(--target-size);
+    }
   }
 
   /* Multi-Format Safe Preview & View Switcher */

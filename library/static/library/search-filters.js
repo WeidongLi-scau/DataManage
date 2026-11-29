@@ -34,6 +34,31 @@
     update();
   }
 
+  // 1b. Responsive mobile secondary filter disclosure
+  const mobileFilters = document.querySelector("[data-mobile-filters]");
+  if (mobileFilters) {
+    if (typeof window.matchMedia === "function") {
+      const mobileMq = window.matchMedia("(max-width: 48rem)");
+      if (mobileMq.matches && !mobileFilters.dataset.keepOpen) {
+        mobileFilters.open = false;
+      }
+      mobileFilters.querySelector("summary")?.addEventListener("click", () => {
+        mobileFilters.dataset.userToggled = "1";
+      });
+      const syncMobileFilters = (mq) => {
+        if (!mq.matches) {
+          mobileFilters.open = true;
+        } else if (!mobileFilters.dataset.keepOpen && !mobileFilters.dataset.userToggled) {
+          mobileFilters.open = false;
+        }
+      };
+      if (typeof mobileMq.addEventListener === "function") {
+        mobileMq.addEventListener("change", syncMobileFilters);
+      }
+    }
+    mobileFilters.dataset.filtersReady = "1";
+  }
+
   // 2. Compact List vs Card View Switcher
   const viewToggle = document.querySelector("[data-view-toggle]");
   const materialList = document.getElementById("material-results-list");

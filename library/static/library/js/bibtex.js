@@ -59,6 +59,7 @@
         const isPublication = typeSelect?.value === "publication";
         if (publicationFields) {
           publicationFields.hidden = !isPublication;
+          publicationFields.dataset.recordReady = "1";
           publicationFields.querySelectorAll("input, select, textarea, button").forEach((el) => {
             el.disabled = !isPublication;
           });
@@ -107,9 +108,7 @@
           sm.textContent = label;
           const btn = document.createElement("button");
           btn.type = "button";
-          btn.className = "link-button";
-          btn.style.justifyContent = "flex-start";
-          btn.style.padding = "0";
+          btn.className = "link-button bibtex-preview-jump";
           btn.textContent = val || "未识别（点击补充）";
           btn.addEventListener("click", () => {
             const target = document.getElementById(targetId);

@@ -231,6 +231,15 @@
     font-size: 0.7rem;
   }
 
+  html.has-js #publication-fields:not([data-record-ready]):not([data-initial-publication]) {
+    display: none;
+  }
+
+  .bibtex-preview-jump {
+    justify-content: flex-start;
+    padding: 0;
+  }
+
   .bibtex-warnings {
     margin-block-start: 0.5rem;
     padding-inline-start: 1.125rem;
@@ -385,6 +394,19 @@
 
     .upload-progress progress {
       border: 1px solid ButtonText;
+    }
+  }
+
+  @media (pointer: coarse) {
+    [data-field="title"] textarea {
+      min-block-size: var(--target-size);
+      block-size: auto;
+    }
+
+    .queue-batch-field select,
+    .queue-batch-field input,
+    .queue-batch-action .button {
+      min-block-size: var(--target-size);
     }
   }
 

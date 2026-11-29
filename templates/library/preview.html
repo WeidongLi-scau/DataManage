@@ -16,7 +16,7 @@
 <section class="inline-preview-panel" data-preview-workspace aria-label="{{ material.title }} 文件预览">
   <div class="preview-toolbar">
     <span class="preview-toolbar-title">{{ preview_name }}</span>
-    <div class="preview-toolbar-controls">
+    <div class="preview-toolbar-controls" data-js-only>
       {% if preview_kind == 'image' %}
         <button type="button" class="button sm ghost" data-preview-zoom-out data-js-only aria-label="缩小">−</button>
         <span class="muted tabular preview-zoom-label" data-preview-zoom-label data-js-only>100%</span>

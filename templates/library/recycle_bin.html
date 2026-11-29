@@ -90,7 +90,7 @@
           <div class="results-head-left">
             <h2 id="deleted-materials-heading">已删除资料</h2>
             <span class="muted tabular recycle-count-hint">共 {{ filtered_material_count }} 份{% if page_obj.paginator.num_pages > 1 %}（本页 {{ materials|length }} 份）{% endif %}</span>
-            <label class="select-all-inline"><input type="checkbox" data-select-page> 全选本页资料</label>
+            <label class="select-all-inline" data-js-only><input type="checkbox" data-select-page> 全选本页资料</label>
           </div>
         </div>
         <div class="bulk-selection-toolbar" data-sticky-bar>

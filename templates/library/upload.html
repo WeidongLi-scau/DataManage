@@ -49,7 +49,7 @@
         <label for="id_directory_files" class="button sm secondary" data-directory-picker data-js-only>选择文件夹</label>
       </div>
     </div>
-    <div class="file-queue-toolbar">
+    <div class="file-queue-toolbar" data-js-only>
       <p id="selected-files" class="selected-files" role="status">尚未选择文件</p>
       <div class="heading-actions">
         <button type="button" class="button sm secondary" id="retry-failed-uploads" hidden>重试失败项</button>
@@ -131,7 +131,7 @@
     <div class="upload-collections-manage"><a class="table-action" href="{% url 'manage_collections' %}">管理旧资料集合</a></div>
   </section>
 
-  <section id="publication-fields" class="form-card publication-fields" aria-labelledby="publication-heading" hidden>
+  <section id="publication-fields" class="form-card publication-fields" aria-labelledby="publication-heading"{% if form.record_type.value == 'publication' %} data-initial-publication{% endif %}>
     <h2 id="publication-heading">已发表成果书目信息</h2>
     <p class="field-help upload-help-bottom">粘贴 BibTeX 自动解析回填并生成预览核对卡；目录中未收录的期刊也可手动填写。</p>
     <datalist id="journal-options">
@@ -143,8 +143,9 @@
       <label for="id_bibtex_raw">BibTeX</label>
       {{ form.bibtex_raw }}
       <div class="bibtex-actions">
-        <button class="button secondary" type="button" data-parse-bibtex>读取书目信息</button>
-        <p class="muted" data-bibtex-status aria-live="polite">原始 BibTeX 会保留；解析后请核对结构化字段。</p>
+        <button class="button secondary" type="button" data-parse-bibtex data-js-only>读取书目信息</button>
+        <p class="muted" data-bibtex-status data-js-only aria-live="polite">原始 BibTeX 会保留；解析后请核对结构化字段。</p>
+        <p class="muted" data-no-js-only>可粘贴 BibTeX 留存归档，并在下方手动填写或补充结构化字段。</p>
       </div>
       <div class="bibtex-preview" data-bibtex-preview hidden></div>
       {% for error in form.bibtex_raw.errors %}
