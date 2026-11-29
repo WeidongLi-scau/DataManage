@@ -347,7 +347,7 @@ class PostgresAndServicesTopologyTests(TransactionTestCase):
             )
             stale_mat.current_version = stale_ver
             stale_mat.save(update_fields=["current_version"])
-            batch = UploadBatch.objects.create(uploaded_by=self.staff, title="僵死批次", total_files=1)
+            batch = UploadBatch.objects.create(created_by=self.staff, title="僵死批次")
             batch_item = UploadBatchItem.objects.create(
                 batch=batch,
                 material=stale_mat,

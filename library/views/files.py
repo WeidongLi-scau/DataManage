@@ -174,6 +174,22 @@ def _build_file_response(
             response["Content-Security-Policy"] = csp
         return response
 
+    if_range = request.META.get("HTTP_IF_RANGE", "").strip()
+    range_allowed = True
+    if if_range:
+        range_allowed = (if_range == etag) or (last_modified is not None and if_range == last_modified)
+
+    parsed_range = _parse_byte_range(request.META.get("HTTP_RANGE", ""), file_size) if range_allowed else None
+    if parsed_range == "invalid":
+        response = HttpResponse(status=416)
+        response["Content-Range"] = f"bytes */{file_size}"
+        response["Accept-Ranges"] = "bytes"
+        response["X-Content-Type-Options"] = "nosniff"
+        response["Cache-Control"] = "private, no-store"
+        if csp:
+            response["Content-Security-Policy"] = csp
+        return response
+
     accel_uri = _safe_x_accel_uri(file_field)
     if accel_uri:
         try:
@@ -188,22 +204,6 @@ def _build_file_response(
         response["ETag"] = etag
         if last_modified:
             response["Last-Modified"] = last_modified
-        response["X-Content-Type-Options"] = "nosniff"
-        response["Cache-Control"] = "private, no-store"
-        if csp:
-            response["Content-Security-Policy"] = csp
-        return response
-
-    if_range = request.META.get("HTTP_IF_RANGE", "").strip()
-    range_allowed = True
-    if if_range:
-        range_allowed = (if_range == etag) or (last_modified is not None and if_range == last_modified)
-
-    parsed_range = _parse_byte_range(request.META.get("HTTP_RANGE", ""), file_size) if range_allowed else None
-    if parsed_range == "invalid":
-        response = HttpResponse(status=416)
-        response["Content-Range"] = f"bytes */{file_size}"
-        response["Accept-Ranges"] = "bytes"
         response["X-Content-Type-Options"] = "nosniff"
         response["Cache-Control"] = "private, no-store"
         if csp:

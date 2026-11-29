@@ -221,6 +221,32 @@ function splitAxeArgs(rawOpts) {
             if (typeof routeSpec === "object" && routeSpec.actionJs) {
               await page.evaluate(routeSpec.actionJs);
             }
+            // Wait for CSS transitions/animations (e.g. <dialog> open fade-in or theme
+            // toggles) to settle so axe-core never measures mid-transition contrast colors.
+            await page.evaluate(async () => {
+              const waitFrame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+              await waitFrame();
+              await waitFrame();
+              if (typeof document.getAnimations === "function") {
+                const running = document
+                  .getAnimations({ subtree: true })
+                  .filter((anim) => {
+                    if (anim.playState !== "running" && anim.playState !== "pending") return false;
+                    const timing =
+                      anim.effect && typeof anim.effect.getComputedTiming === "function"
+                        ? anim.effect.getComputedTiming()
+                        : null;
+                    return !timing || timing.iterations !== Infinity;
+                  });
+                if (running.length > 0) {
+                  await Promise.race([
+                    Promise.allSettled(running.map((anim) => anim.finished)),
+                    new Promise((resolve) => setTimeout(resolve, 1000)),
+                  ]);
+                  await waitFrame();
+                }
+              }
+            });
 
             finalUrl = page.url();
             const mergedOpts = Object.assign(
