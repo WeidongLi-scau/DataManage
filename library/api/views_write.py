@@ -60,6 +60,7 @@ from ..views._helpers import _call_enqueue_index_versions, _call_enqueue_process
 from ..views.uploads import _ORIG_SAVE_PUBLICATION, _save_publication
 from ..views.workspace import sanitize_filter_query
 from .auth import (
+    _contains_null_byte,
     agent_method_dispatch,
     api_error,
     api_json_response,
@@ -67,6 +68,7 @@ from .auth import (
     optimistic_lock_error,
     parse_bool_value,
     parse_json_body,
+    parse_multipart_request,
 )
 from .serializers import (
     iso_dt,
@@ -509,7 +511,10 @@ def _materials_check_hash_view(request):
 
 def _materials_upload_view(request):
     user = request.agent_user
-    files = request.FILES.getlist("files") + request.FILES.getlist("file")
+    post_data, files_data, err = parse_multipart_request(request)
+    if err is not None:
+        return err
+    files = files_data.getlist("files") + files_data.getlist("file")
     if not files:
         return api_error(
             "VALIDATION_ERROR",
@@ -547,7 +552,7 @@ def _materials_upload_view(request):
         )
 
     meta = {}
-    raw_meta = request.POST.get("metadata")
+    raw_meta = post_data.get("metadata")
     if raw_meta:
         try:
             loaded_meta = json.loads(raw_meta)
@@ -555,11 +560,17 @@ def _materials_upload_view(request):
             return api_error("VALIDATION_ERROR", "Invalid JSON in metadata field.", details={"field": "metadata"})
         if not isinstance(loaded_meta, dict):
             return api_error("VALIDATION_ERROR", "metadata must be a JSON object.", details={"field": "metadata"})
+        if _contains_null_byte(loaded_meta):
+            return api_error(
+                "VALIDATION_ERROR",
+                "Field 'metadata' must not contain null bytes.",
+                details={"field": "metadata", "reason": "null_byte"},
+            )
         meta = loaded_meta
 
     def _get_param(key, default=None):
-        if key in request.POST:
-            return request.POST.get(key)
+        if key in post_data:
+            return post_data.get(key)
         return meta.get(key, default)
 
     dry_run, err = parse_bool_value(_get_param("dry_run"), field_name="dry_run", default=False)
@@ -576,9 +587,7 @@ def _materials_upload_view(request):
         return err
     allow_duplicate = bool(allow_dup_1 or allow_dup_2)
 
-    raw_rel_paths = (
-        request.POST.get("relative_paths") if "relative_paths" in request.POST else meta.get("relative_paths")
-    )
+    raw_rel_paths = post_data.get("relative_paths") if "relative_paths" in post_data else meta.get("relative_paths")
     relative_paths = [[] for _ in files]
     if raw_rel_paths not in (None, ""):
         if isinstance(raw_rel_paths, str):
@@ -601,6 +610,12 @@ def _materials_upload_view(request):
                 "VALIDATION_ERROR",
                 "relative_paths must be a list of strings matching the number of uploaded files.",
                 details={"field": "relative_paths"},
+            )
+        if _contains_null_byte(parsed_paths):
+            return api_error(
+                "VALIDATION_ERROR",
+                "Field 'relative_paths' must not contain null bytes.",
+                details={"field": "relative_paths", "reason": "null_byte"},
             )
         try:
             relative_paths = [upload_parts(p) for p in parsed_paths] if parsed_paths else [[] for _ in files]
@@ -630,8 +645,8 @@ def _materials_upload_view(request):
                 status=403,
             )
 
-    if "group_ids" in request.POST:
-        parsed_group_ids, err = _parse_multipart_int_list(request.POST, "group_ids")
+    if "group_ids" in post_data:
+        parsed_group_ids, err = _parse_multipart_int_list(post_data, "group_ids")
     elif "group_ids" in meta:
         parsed_group_ids, err = _parse_int_list(meta.get("group_ids"), field_name="group_ids")
     else:
@@ -676,8 +691,8 @@ def _materials_upload_view(request):
     selected_group_ids = sorted(g.pk for g in selected_groups)
     selected_group_id_set = set(selected_group_ids)
 
-    if "collection_ids" in request.POST:
-        parsed_col_ids, err = _parse_multipart_int_list(request.POST, "collection_ids")
+    if "collection_ids" in post_data:
+        parsed_col_ids, err = _parse_multipart_int_list(post_data, "collection_ids")
     elif "collection_ids" in meta:
         parsed_col_ids, err = _parse_int_list(meta.get("collection_ids"), field_name="collection_ids")
     else:
@@ -739,7 +754,7 @@ def _materials_upload_view(request):
         return api_error("VALIDATION_ERROR", "description must be a string.", details={"field": "description"})
     shared_description = raw_desc.strip()
 
-    raw_tags = request.POST.get("tags") if "tags" in request.POST else meta.get("tags", "")
+    raw_tags = post_data.get("tags") if "tags" in post_data else meta.get("tags", "")
     shared_tags, err = _normalize_tags_input(raw_tags, field_name="tags")
     if err is not None:
         return err
@@ -776,8 +791,8 @@ def _materials_upload_view(request):
             "doi",
             "url",
         ):
-            if pub_key in request.POST:
-                raw_pub[pub_key] = request.POST.get(pub_key)
+            if pub_key in post_data:
+                raw_pub[pub_key] = post_data.get(pub_key)
             elif pub_key in meta and pub_key not in raw_pub:
                 raw_pub[pub_key] = meta[pub_key]
         pub_values, err = _parse_publication_dict(raw_pub)
@@ -983,7 +998,10 @@ def _materials_upload_view(request):
 
 def _material_replace_view(request, material_id: int):
     user = request.agent_user
-    uploaded = request.FILES.get("file")
+    post_data, files_data, err = parse_multipart_request(request)
+    if err is not None:
+        return err
+    uploaded = files_data.get("file")
     if uploaded is None:
         return api_error("VALIDATION_ERROR", "Uploaded 'file' is required.", details={"field": "file"})
 
@@ -1002,7 +1020,7 @@ def _material_replace_view(request, material_id: int):
     if not can_manage_material(user, preview):
         return api_error("SCOPE_INSUFFICIENT", "You do not have permission to replace this material.", status=403)
 
-    raw_expected = request.POST.get("expected_updated_at")
+    raw_expected = post_data.get("expected_updated_at")
     _, allowed_group_id_set, allowed_collection_id_set = _user_access_sets(user)
 
     with rollback_blob_cleanup(), transaction.atomic():
@@ -2899,8 +2917,11 @@ def _publications_import_bib_view(request):
     user = request.agent_user
     content_type = (request.content_type or "").split(";")[0].strip().lower()
     if content_type.startswith("multipart/"):
+        post_data, files_data, err = parse_multipart_request(request)
+        if err is not None:
+            return err
         payload = {}
-        bib_file = request.FILES.get("bib_file") or request.FILES.get("file")
+        bib_file = files_data.get("bib_file") or files_data.get("file")
         if bib_file is not None:
             if bib_file.size > _MAX_BIB_BYTES:
                 return api_error(
@@ -2911,17 +2932,17 @@ def _publications_import_bib_view(request):
                 )
             payload["bibtex"] = decode_bib_bytes(bib_file.read()).strip()
         else:
-            payload["bibtex"] = request.POST.get("bibtex", "")
+            payload["bibtex"] = post_data.get("bibtex", "")
         for key in ("dry_run", "skip_duplicates", "category_id"):
-            if key in request.POST:
-                payload[key] = request.POST.get(key)
-        if "group_ids" in request.POST:
-            group_ids_parsed, err = _parse_multipart_int_list(request.POST, "group_ids")
+            if key in post_data:
+                payload[key] = post_data.get(key)
+        if "group_ids" in post_data:
+            group_ids_parsed, err = _parse_multipart_int_list(post_data, "group_ids")
             if err is not None:
                 return err
             payload["group_ids"] = group_ids_parsed
-        if "collection_ids" in request.POST:
-            col_ids_parsed, err = _parse_multipart_int_list(request.POST, "collection_ids")
+        if "collection_ids" in post_data:
+            col_ids_parsed, err = _parse_multipart_int_list(post_data, "collection_ids")
             if err is not None:
                 return err
             payload["collection_ids"] = col_ids_parsed

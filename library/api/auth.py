@@ -6,8 +6,15 @@ import time
 
 from django.conf import settings
 from django.core.cache import cache
-from django.core.exceptions import RequestDataTooBig
-from django.http import JsonResponse
+from django.core.exceptions import (
+    BadRequest,
+    RequestDataTooBig,
+    SuspiciousOperation,
+    TooManyFieldsSent,
+    TooManyFilesSent,
+)
+from django.http import JsonResponse, UnreadablePostError
+from django.http.multipartparser import MultiPartParserError
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.views.decorators.csrf import csrf_exempt
@@ -377,10 +384,116 @@ def _contains_null_byte(value) -> bool:
     return False
 
 
+def parse_multipart_request(request, *, check_null_bytes: bool = True):
+    try:
+        files_data = request.FILES
+        post_data = request.POST
+    except RequestDataTooBig:
+        request._mark_post_parse_error()
+        return (
+            None,
+            None,
+            api_error(
+                "PAYLOAD_TOO_LARGE",
+                "Request payload exceeds server limit.",
+                status=413,
+                details={"reason": "request_data_too_big"},
+            ),
+        )
+    except TooManyFilesSent:
+        request._mark_post_parse_error()
+        return (
+            None,
+            None,
+            api_error(
+                "PAYLOAD_TOO_LARGE",
+                "Too many files in multipart request.",
+                status=413,
+                details={"reason": "too_many_files"},
+            ),
+        )
+    except TooManyFieldsSent:
+        request._mark_post_parse_error()
+        return (
+            None,
+            None,
+            api_error(
+                "PAYLOAD_TOO_LARGE",
+                "Too many fields in multipart request.",
+                status=413,
+                details={"reason": "too_many_fields"},
+            ),
+        )
+    except MultiPartParserError:
+        request._mark_post_parse_error()
+        return (
+            None,
+            None,
+            api_error(
+                "VALIDATION_ERROR",
+                "Malformed multipart/form-data request.",
+                status=400,
+                details={"reason": "invalid_multipart"},
+            ),
+        )
+    except (BadRequest, UnreadablePostError, SuspiciousOperation):
+        return (
+            None,
+            None,
+            api_error(
+                "VALIDATION_ERROR",
+                "Malformed request body.",
+                status=400,
+                details={"reason": "bad_request"},
+            ),
+        )
+
+    if check_null_bytes:
+        for key, values in post_data.lists():
+            if "\x00" in key:
+                return (
+                    None,
+                    None,
+                    api_error(
+                        "VALIDATION_ERROR",
+                        "Request field name must not contain null bytes.",
+                        details={"field": key.replace("\x00", ""), "reason": "null_byte"},
+                    ),
+                )
+            for val in values:
+                if "\x00" in val:
+                    return (
+                        None,
+                        None,
+                        api_error(
+                            "VALIDATION_ERROR",
+                            f"Field '{key}' must not contain null bytes.",
+                            details={"field": key, "reason": "null_byte"},
+                        ),
+                    )
+        for field_key, file_list in files_data.lists():
+            for uploaded in file_list:
+                if "\x00" in (getattr(uploaded, "name", "") or ""):
+                    return (
+                        None,
+                        None,
+                        api_error(
+                            "VALIDATION_ERROR",
+                            f"Filename for '{field_key}' must not contain null bytes.",
+                            details={"field": field_key, "reason": "null_byte"},
+                        ),
+                    )
+    return post_data, files_data, None
+
+
 def parse_json_body(request, *, required: bool = True, max_bytes: int = 2 * 1024 * 1024):
     content_type = (request.content_type or "").split(";")[0].strip().lower()
-    if not required and content_type == "multipart/form-data" and not request.POST and not request.FILES:
-        return {}, None
+    if not required and content_type == "multipart/form-data":
+        post_data, files_data, mp_err = parse_multipart_request(request, check_null_bytes=False)
+        if mp_err is not None:
+            return None, mp_err
+        if not post_data and not files_data:
+            return {}, None
     raw_len = request.META.get("CONTENT_LENGTH")
     if raw_len:
         try:

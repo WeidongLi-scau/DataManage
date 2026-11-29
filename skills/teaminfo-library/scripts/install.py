@@ -755,8 +755,10 @@ def _cmd_install_or_update(args: argparse.Namespace) -> dict[str, Any]:
 
         if args.bundle_url:
             url_name = PurePosixPath(urllib.parse.urlsplit(args.bundle_url).path).name or "bundle.tar.gz"
-            if not (url_name.endswith(".tar.gz") or url_name.endswith(".tgz") or url_name.endswith(".zip")):
+            url_lower = url_name.lower()
+            if not (url_lower.endswith(".tar.gz") or url_lower.endswith(".tgz") or url_lower.endswith(".zip")):
                 url_name = "bundle.tar.gz"
+                url_lower = "bundle.tar.gz"
             bundle_path = tmp_dir / url_name
             _download_to_path(args.bundle_url, bundle_path)
             sha_text = None
@@ -774,7 +776,7 @@ def _cmd_install_or_update(args: argparse.Namespace) -> dict[str, Any]:
                 sha256_text=sha_text,
                 no_verify=args.no_verify_sha256,
             )
-            if url_name.endswith(".zip"):
+            if url_lower.endswith(".zip"):
                 _extract_zip_safely(bundle_path, stage_skill_dir)
             else:
                 _extract_tar_safely(bundle_path, stage_skill_dir)

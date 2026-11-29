@@ -35,7 +35,54 @@ EXIT_NETWORK = 6
 
 _DEFAULT_TIMEOUT = 30.0
 _DOWNLOAD_CHUNK_SIZE = 65536
+_CHECK_HASH_BATCH_SIZE = 200
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+PAT_LITERAL_RE = re.compile(r"ti_pat_[A-Za-z0-9_-]+")
+
+
+def _scrub_pat_literals(value: Any) -> Any:
+    if isinstance(value, str):
+        return PAT_LITERAL_RE.sub("ti_pat_[REDACTED]", value)
+    if isinstance(value, list):
+        return [_scrub_pat_literals(item) for item in value]
+    if isinstance(value, tuple):
+        return [_scrub_pat_literals(item) for item in value]
+    if isinstance(value, dict):
+        return {_scrub_pat_literals(k): _scrub_pat_literals(v) for k, v in value.items()}
+    return value
+
+
+def _sanitize_argparse_message(message: str) -> str:
+    sanitized = PAT_LITERAL_RE.sub("ti_pat_[REDACTED]", message)
+    sanitized = re.sub(
+        r"(-{1,2}[A-Za-z0-9][A-Za-z0-9_-]*)=([^\s]+)",
+        lambda m: f"{m.group(1)}={'ti_pat_[REDACTED]' if 'ti_pat_[REDACTED]' in m.group(2) else '[REDACTED]'}",
+        sanitized,
+    )
+    sanitized = re.sub(
+        r"(ignored explicit argument\s+)(['\"]).*?\2",
+        r"\1'[REDACTED]'",
+        sanitized,
+    )
+    prefix = "unrecognized arguments:"
+    if prefix in sanitized:
+        head, tail = sanitized.split(prefix, 1)
+        redacted_tokens: list[str] = []
+        for tok in tail.split():
+            if tok.startswith("-"):
+                if re.match(r"^-[A-Za-z][^=].*$", tok):
+                    redacted_tokens.append(f"{tok[:2]}[REDACTED]")
+                elif "=" in tok:
+                    flag_part, val_part = tok.split("=", 1)
+                    redacted_tokens.append(
+                        f"{flag_part}={'ti_pat_[REDACTED]' if 'ti_pat_[REDACTED]' in val_part else '[REDACTED]'}"
+                    )
+                else:
+                    redacted_tokens.append(tok)
+            else:
+                redacted_tokens.append("ti_pat_[REDACTED]" if "ti_pat_[REDACTED]" in tok else "[REDACTED]")
+        sanitized = f"{head}{prefix} {' '.join(redacted_tokens)}"
+    return sanitized
 
 
 class CLIError(Exception):
@@ -63,7 +110,7 @@ class _CLIArgumentParser(argparse.ArgumentParser):
         super().__init__(*args, **kwargs)
 
     def error(self, message: str) -> None:  # type: ignore[override]
-        raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", message)
+        raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", _sanitize_argparse_message(message))
 
 
 def _mask_token(token: str) -> str:
@@ -198,18 +245,24 @@ def _resolve_credentials(
     config_data = _load_config(config_path, warn_insecure=warn_insecure and not json_mode)
     profiles = config_data.get("profiles", {})
 
-    profile_name = (
-        getattr(args, "profile", None)
-        or os.environ.get("TEAMINFO_PROFILE", "").strip()
-        or str(config_data.get("active_profile") or "default")
-    )
+    cli_profile = getattr(args, "profile", None)
+    if cli_profile is not None:
+        profile_name = cli_profile.strip()
+        if not profile_name:
+            raise CLIError(EXIT_USAGE, "INVALID_PROFILE", "Profile name cannot be empty.")
+    else:
+        profile_name = (
+            os.environ.get("TEAMINFO_PROFILE", "").strip()
+            or str(config_data.get("active_profile") or "default").strip()
+            or "default"
+        )
     profile_entry = profiles.get(profile_name) if isinstance(profiles.get(profile_name), dict) else {}
 
     cli_url = getattr(args, "url", None)
     env_url = os.environ.get("TEAMINFO_URL", "").strip()
     cfg_url = str(profile_entry.get("url") or "").strip() if profile_entry else ""
 
-    if cli_url:
+    if cli_url is not None:
         base_url = _validate_base_url(cli_url)
         url_source = "flag"
     elif env_url:
@@ -724,13 +777,28 @@ def _emit_output(args: argparse.Namespace, command: str, data: Any) -> None:
 
 
 def _cmd_login(args: argparse.Namespace) -> int:
-    raw_url = getattr(args, "url", None) or os.environ.get("TEAMINFO_URL", "").strip()
-    if not raw_url:
-        raise CLIError(EXIT_USAGE, "MISSING_URL", "--url is required for login (or set TEAMINFO_URL).")
-    base_url = _validate_base_url(raw_url)
-    profile_name = (getattr(args, "profile", None) or "default").strip()
-    if not profile_name:
-        raise CLIError(EXIT_USAGE, "INVALID_PROFILE", "Profile name cannot be empty.")
+    cli_url = getattr(args, "url", None)
+    if cli_url is not None:
+        base_url = _validate_base_url(cli_url)
+    else:
+        raw_url = os.environ.get("TEAMINFO_URL", "").strip()
+        if not raw_url:
+            raise CLIError(EXIT_USAGE, "MISSING_URL", "--url is required for login (or set TEAMINFO_URL).")
+        base_url = _validate_base_url(raw_url)
+
+    config_path = _get_config_path()
+    config_data = _load_config(config_path, warn_insecure=False)
+    cli_profile = getattr(args, "profile", None)
+    if cli_profile is not None:
+        profile_name = cli_profile.strip()
+        if not profile_name:
+            raise CLIError(EXIT_USAGE, "INVALID_PROFILE", "Profile name cannot be empty.")
+    else:
+        profile_name = (
+            os.environ.get("TEAMINFO_PROFILE", "").strip()
+            or str(config_data.get("active_profile") or "default").strip()
+            or "default"
+        )
 
     if getattr(args, "token_stdin", False):
         raw_token = sys.stdin.read().strip()
@@ -1240,22 +1308,32 @@ def _cmd_upload(args: argparse.Namespace) -> int:
     timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
 
     hashes = [_compute_file_sha256(p) for p in local_files]
-    check_res = _api_request_json(
-        base_url=creds["base_url"],
-        token=creds["token"],
-        method="POST",
-        path="/api/v1/materials/check-hash/",
-        timeout=timeout,
-        json_body={"hashes": hashes},
-    )
+    indexed_results: list[tuple[int, dict[str, Any]]] = []
+    has_duplicates = False
+    for start in range(0, len(hashes), _CHECK_HASH_BATCH_SIZE):
+        chunk = hashes[start : start + _CHECK_HASH_BATCH_SIZE]
+        chunk_res = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path="/api/v1/materials/check-hash/",
+            timeout=timeout,
+            json_body={"hashes": chunk},
+        )
+        if isinstance(chunk_res, dict):
+            if chunk_res.get("has_duplicates"):
+                has_duplicates = True
+            for offset, entry in enumerate(chunk_res.get("results") or []):
+                if isinstance(entry, dict):
+                    indexed_results.append((start + offset, entry))
+                    if entry.get("duplicate"):
+                        has_duplicates = True
 
     dry_run = bool(getattr(args, "dry_run", False))
     allow_duplicate = bool(getattr(args, "allow_duplicate", False))
-    if isinstance(check_res, dict) and check_res.get("has_duplicates") and not allow_duplicate and not dry_run:
+    if has_duplicates and not allow_duplicate and not dry_run:
         dup_items = []
-        results_list = check_res.get("results") or []
-        for idx in range(len(results_list)):
-            entry = results_list[idx]
+        for idx, entry in indexed_results:
             if entry.get("duplicate"):
                 dup_items.append(
                     {
@@ -2530,30 +2608,36 @@ def build_parser() -> _CLIArgumentParser:
 
 
 def _write_error(err: CLIError, *, json_mode: bool) -> None:
+    safe_message = _scrub_pat_literals(err.message)
+    safe_details = _scrub_pat_literals(err.details)
     if json_mode:
         payload = {
             "error": {
                 "code": err.code,
-                "message": err.message,
-                "details": err.details,
+                "message": safe_message,
+                "details": safe_details,
                 "exit_code": err.exit_code,
             }
         }
         sys.stderr.write(json.dumps(payload, ensure_ascii=False) + "\n")
     else:
-        sys.stderr.write(f"ERROR [{err.code}]: {err.message}\n")
-        if err.details:
-            sys.stderr.write(f"Details: {json.dumps(err.details, ensure_ascii=False)}\n")
+        sys.stderr.write(f"ERROR [{err.code}]: {safe_message}\n")
+        if safe_details:
+            sys.stderr.write(f"Details: {json.dumps(safe_details, ensure_ascii=False)}\n")
 
 
 def _reject_cli_token_arg(raw_argv: list[str]) -> None:
     scan_args = raw_argv[: raw_argv.index("--")] if "--" in raw_argv else raw_argv
     for arg in scan_args:
-        if arg == "--token" or arg.startswith("--token="):
+        if arg == "--token-stdin":
+            continue
+        flag = arg.split("=", 1)[0].lower()
+        if flag == "--tok" or flag.startswith("--token"):
             raise CLIError(
                 EXIT_USAGE,
                 "CLI_USAGE_ERROR",
-                "Passing --token on the CLI is forbidden for security; use TEAMINFO_TOKEN or login --token-stdin.",
+                "Passing --token / --tok on the CLI is forbidden for security; "
+                "use TEAMINFO_TOKEN or login --token-stdin.",
             )
 
 
