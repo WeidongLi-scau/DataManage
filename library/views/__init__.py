@@ -14,6 +14,7 @@ from ._helpers import (
 )
 from .auth import (
     _get_client_ip,
+    agent_skill,
     first_password_change,
     login_view,
     logout_view,
@@ -38,6 +39,7 @@ from .management import (
     manage_journals,
     manage_users,
     management_home,
+    revoke_member_tokens,
 )
 from .materials import (
     _can_retry_version,
@@ -98,6 +100,7 @@ __all__ = [
     "first_password_change",
     "logout_view",
     "personal_settings",
+    "agent_skill",
     "reset_member_password",
     "home",
     "upload",
@@ -141,6 +144,7 @@ __all__ = [
     "management_home",
     "manage_audit",
     "manage_users",
+    "revoke_member_tokens",
     "manage_groups",
     "manage_collections",
     "manage_categories",

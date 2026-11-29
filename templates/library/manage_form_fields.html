@@ -4,7 +4,7 @@
 {% endif %}
 {% for field in form %}
   {% with prepared=field|prepare_password_field %}
-    {% if prepared.name == 'groups' or prepared.name == 'members' or prepared.name == 'managers' or prepared.name == 'archive_groups' %}
+    {% if prepared.name == 'groups' or prepared.name == 'members' or prepared.name == 'managers' or prepared.name == 'archive_groups' or prepared.name == 'scopes' %}
       <fieldset class="manage-checks">
         <legend>{{ prepared.label }}</legend>
         <div>{{ prepared }}</div>

@@ -19,8 +19,9 @@ from django.views.decorators.http import require_POST
 
 import library.views as views_pkg
 
-from ..forms import LoginForm, PersonalProfileForm
-from ..models import AuditLog, UserAccountState
+from ..forms import LoginForm, PersonalAccessTokenCreateForm, PersonalProfileForm
+from ..models import AuditLog, PersonalAccessToken, UserAccountState
+from ..services.validation import MAX_DB_INT32, parse_ascii_int
 from ._helpers import _audit, _call_audit, _call_public_audit, _compat, audit, staff_view
 
 logger = logging.getLogger(__name__)
@@ -184,24 +185,74 @@ def logout_view(request):
     return redirect("login")
 
 
+def _handle_pat_post(request, *, redirect_name: str):
+    section = request.POST.get("section")
+    pat_form = PersonalAccessTokenCreateForm(request.POST if section == "pat_create" else None)
+    created_token = None
+    if section == "pat_create" and pat_form.is_valid():
+        expires_days = pat_form.cleaned_data["expires_in_days"]
+        expires_at = timezone.now() + timedelta(days=expires_days) if expires_days else None
+        with transaction.atomic():
+            token, raw_token = PersonalAccessToken.create_token(
+                user=request.user,
+                name=pat_form.cleaned_data["name"],
+                scopes=pat_form.cleaned_data["scopes"],
+                expires_at=expires_at,
+            )
+            _call_public_audit(
+                audit,
+                request.user,
+                "token.create",
+                token,
+                token_prefix=token.prefix,
+                scopes=token.scopes,
+                expires_at=expires_at.isoformat() if expires_at else None,
+            )
+        created_token = {
+            "id": token.pk,
+            "name": token.name,
+            "prefix": token.prefix,
+            "plaintext": raw_token,
+            "scopes": token.scopes,
+            "expires_at": token.expires_at,
+        }
+        pat_form = PersonalAccessTokenCreateForm()
+        return pat_form, created_token, None
+    if section == "pat_revoke":
+        token_id = parse_ascii_int(request.POST.get("token_id"), min_value=1, max_value=MAX_DB_INT32)
+        if token_id is None:
+            raise Http404
+        token = get_object_or_404(PersonalAccessToken, pk=token_id, user=request.user)
+        if token.revoke():
+            _call_public_audit(audit, request.user, "token.revoke", token, token_prefix=token.prefix)
+            messages.success(request, f"访问令牌“{token.name}”（{token.prefix}）已吊销。")
+        else:
+            messages.info(request, f"访问令牌“{token.name}”（{token.prefix}）此前已吊销。")
+        return pat_form, None, redirect(redirect_name)
+    return pat_form, created_token, None
+
+
 @login_required
 @never_cache
 def personal_settings(request):
+    section = request.POST.get("section") if request.method == "POST" else None
     profile_form = PersonalProfileForm(
-        request.POST if request.method == "POST" and request.POST.get("section") == "profile" else None,
+        request.POST if section == "profile" else None,
         instance=request.user,
     )
     password_form = PasswordChangeForm(
         request.user,
-        request.POST if request.method == "POST" and request.POST.get("section") == "password" else None,
+        request.POST if section == "password" else None,
     )
+    pat_form = PersonalAccessTokenCreateForm()
+    created_token = None
     if request.method == "POST":
-        if request.POST.get("section") == "profile" and profile_form.is_valid():
+        if section == "profile" and profile_form.is_valid():
             profile_form.save()
             _call_public_audit(audit, request.user, "account.profile.update", request.user)
             messages.success(request, "个人信息已保存。")
             return redirect("personal_settings")
-        if request.POST.get("section") == "password" and password_form.is_valid():
+        if section == "password" and password_form.is_valid():
             with transaction.atomic():
                 user = password_form.save()
                 UserAccountState.objects.update_or_create(user=user, defaults={"must_change_password": False})
@@ -210,11 +261,55 @@ def personal_settings(request):
             _call_public_audit(audit, user, "account.password.changed", user)
             messages.success(request, "密码已修改，当前登录保持有效。")
             return redirect("personal_settings")
-    return render(
+        if section in {"pat_create", "pat_revoke"}:
+            pat_form, created_token, pat_redirect = _handle_pat_post(request, redirect_name="personal_settings")
+            if pat_redirect is not None:
+                return pat_redirect
+    own_tokens = list(PersonalAccessToken.objects.filter(user=request.user).order_by("-created_at", "-pk"))
+    response = render(
         request,
         "library/personal_settings.html",
-        {"profile_form": profile_form, "password_form": password_form},
+        {
+            "profile_form": profile_form,
+            "password_form": password_form,
+            "pat_form": pat_form,
+            "own_tokens": own_tokens,
+            "created_token": created_token,
+            "now": timezone.now(),
+        },
     )
+    if created_token is not None:
+        response["Cache-Control"] = "private, no-store"
+    return response
+
+
+@login_required
+@never_cache
+def agent_skill(request):
+    pat_form = PersonalAccessTokenCreateForm()
+    created_token = None
+    if request.method == "POST":
+        pat_form, created_token, pat_redirect = _handle_pat_post(request, redirect_name="agent_skill")
+        if pat_redirect is not None:
+            return pat_redirect
+    own_tokens = list(PersonalAccessToken.objects.filter(user=request.user).order_by("-created_at", "-pk"))
+    response = render(
+        request,
+        "library/agent_skill.html",
+        {
+            "pat_form": pat_form,
+            "own_tokens": own_tokens,
+            "created_token": created_token,
+            "now": timezone.now(),
+            "server_origin": request.build_absolute_uri("/").rstrip("/"),
+            "skill_version": getattr(settings, "TEAMINFO_SKILL_VERSION", "1.0.0"),
+            "min_skill_version": getattr(settings, "TEAMINFO_MIN_SKILL_VERSION", "1.0.0"),
+            "bundle_available": False,
+        },
+    )
+    if created_token is not None:
+        response["Cache-Control"] = "private, no-store"
+    return response
 
 
 @staff_view
