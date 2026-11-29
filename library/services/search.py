@@ -303,6 +303,13 @@ def update_index_settings():
         raise
 
 
+class _MeilisearchTaskError(requests.HTTPError):
+    def __init__(self, error_payload):
+        self.error_payload = error_payload if isinstance(error_payload, dict) else {}
+        self.error_code = self.error_payload.get("code")
+        super().__init__(f"Meilisearch task failed: {error_payload}")
+
+
 def ensure_index():
     url = f"{settings.MEILI_URL}/indexes"
     try:
@@ -316,8 +323,13 @@ def ensure_index():
             return
         response.raise_for_status()
         task_uid = response.json().get("taskUid")
-        if task_uid:
-            _compat("_wait_for_task", _wait_for_task, _ORIG_WAIT_FOR_TASK)(task_uid)
+        if task_uid is not None:
+            try:
+                _compat("_wait_for_task", _wait_for_task, _ORIG_WAIT_FOR_TASK)(task_uid)
+            except _MeilisearchTaskError as exc:
+                if exc.error_code == "index_already_exists":
+                    return
+                raise
     except requests.RequestException:
         logger.exception("Could not initialize search index")
         raise
@@ -336,7 +348,7 @@ def _wait_for_task(task_uid, timeout=60):
         if task.get("status") == "succeeded":
             return
         if task.get("status") == "failed":
-            raise requests.HTTPError(f"Meilisearch task failed: {task.get('error')}")
+            raise _MeilisearchTaskError(task.get("error"))
         time.sleep(0.25)
     raise requests.Timeout("Timed out waiting for Meilisearch task")
 
@@ -505,7 +517,7 @@ def rebuild_search_index_all(chunk_size=50):
 
     _compat("ensure_index", ensure_index, _ORIG_ENSURE_INDEX)()
     settings_task = _compat("update_index_settings", update_index_settings, _ORIG_UPDATE_INDEX_SETTINGS)()
-    if settings_task:
+    if settings_task is not None:
         wait_fn(settings_task)
 
     del_resp = req_mod.delete(
@@ -515,7 +527,7 @@ def rebuild_search_index_all(chunk_size=50):
     )
     del_resp.raise_for_status()
     del_json = del_resp.json()
-    if isinstance(del_json, dict) and del_json.get("taskUid"):
+    if isinstance(del_json, dict) and del_json.get("taskUid") is not None:
         wait_fn(del_json["taskUid"])
 
     materials = (
@@ -535,7 +547,7 @@ def rebuild_search_index_all(chunk_size=50):
             put_resp = req_mod.put(put_url, json=batch, headers=headers_fn(), timeout=60)
             put_resp.raise_for_status()
             put_json = put_resp.json()
-            if isinstance(put_json, dict) and put_json.get("taskUid"):
+            if isinstance(put_json, dict) and put_json.get("taskUid") is not None:
                 wait_fn(put_json["taskUid"])
             count += len(batch)
             batch = []
@@ -543,7 +555,7 @@ def rebuild_search_index_all(chunk_size=50):
         put_resp = req_mod.put(put_url, json=batch, headers=headers_fn(), timeout=60)
         put_resp.raise_for_status()
         put_json = put_resp.json()
-        if isinstance(put_json, dict) and put_json.get("taskUid"):
+        if isinstance(put_json, dict) and put_json.get("taskUid") is not None:
             wait_fn(put_json["taskUid"])
         count += len(batch)
     return count

@@ -10,7 +10,7 @@ class Command(BaseCommand):
         try:
             ensure_index()
             task_uid = update_index_settings()
-            if task_uid:
+            if task_uid is not None:
                 _wait_for_task(task_uid)
         except Exception as exc:
             raise CommandError(f"无法配置搜索索引：{exc}") from exc

@@ -331,6 +331,41 @@ class Tier5AdversarialBackendTests(TestCase):
                 ):
                     ensure_index()
 
+                # Meilisearch assigns taskUid=0 to the very first task; ensure_index must still wait
+                zero_resp = MagicMock(status_code=202)
+                zero_resp.json.return_value = {"taskUid": 0}
+                with (
+                    patch("library.search.requests.post", return_value=zero_resp),
+                    patch("library.search.requests.get", return_value=task_ok) as get_zero,
+                ):
+                    ensure_index()
+                    get_zero.assert_called_once()
+
+                # Meilisearch v1.x returns 202 + async task failed(index_already_exists) when index exists
+                task_exists = MagicMock()
+                task_exists.json.return_value = {
+                    "status": "failed",
+                    "error": {"code": "index_already_exists", "message": "Index already exists."},
+                }
+                with (
+                    patch("library.search.requests.post", return_value=created_resp),
+                    patch("library.search.requests.get", return_value=task_exists),
+                ):
+                    ensure_index()
+
+                # Other async task failures must still propagate as HTTPError
+                task_other_fail = MagicMock()
+                task_other_fail.json.return_value = {
+                    "status": "failed",
+                    "error": {"code": "invalid_index_uid", "message": "Invalid uid."},
+                }
+                with (
+                    patch("library.search.requests.post", return_value=created_resp),
+                    patch("library.search.requests.get", return_value=task_other_fail),
+                ):
+                    with self.assertRaises(requests.HTTPError):
+                        ensure_index()
+
                 patch_resp = MagicMock()
                 patch_resp.json.return_value = {"taskUid": 8}
                 with patch("library.search.requests.patch", return_value=patch_resp):

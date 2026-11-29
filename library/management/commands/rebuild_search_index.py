@@ -13,7 +13,7 @@ class Command(BaseCommand):
         try:
             ensure_index()
             settings_task = update_index_settings()
-            if settings_task:
+            if settings_task is not None:
                 _wait_for_task(settings_task)
             response = requests.delete(
                 f"{settings.MEILI_URL}/indexes/{settings.MEILI_INDEX}/documents",
@@ -22,7 +22,7 @@ class Command(BaseCommand):
             )
             response.raise_for_status()
             delete_task = response.json().get("taskUid")
-            if delete_task:
+            if delete_task is not None:
                 _wait_for_task(delete_task)
             versions = (
                 Material.objects.select_related(
@@ -57,6 +57,6 @@ class Command(BaseCommand):
         )
         response.raise_for_status()
         task_uid = response.json().get("taskUid")
-        if task_uid:
+        if task_uid is not None:
             _wait_for_task(task_uid)
         return len(documents)

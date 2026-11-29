@@ -173,6 +173,30 @@ class Phase2UpgradesTestCase(TestCase):
                 self.assertIn("private", r_accel["Cache-Control"])
                 self.assertIn("no-store", r_accel["Cache-Control"])
 
+                # Unsatisfiable Range returns 416 directly with Cache-Control intact (not lost behind X-Accel-Redirect)
+                r_accel_416 = self.client.get(url, HTTP_RANGE="bytes=100-200")
+                self.assertEqual(r_accel_416.status_code, 416)
+                self.assertEqual(r_accel_416["Content-Range"], "bytes */20")
+                self.assertNotIn("X-Accel-Redirect", r_accel_416)
+                self.assertIn("private", r_accel_416["Cache-Control"])
+                self.assertIn("no-store", r_accel_416["Cache-Control"])
+
+                # Out-of-bounds Range returns 416 with Cache-Control directly instead of delegating to Nginx
+                r_accel_416 = self.client.get(url, HTTP_RANGE="bytes=100-200")
+                self.assertEqual(r_accel_416.status_code, 416)
+                self.assertEqual(r_accel_416["Content-Range"], "bytes */20")
+                self.assertNotIn("X-Accel-Redirect", r_accel_416)
+                self.assertIn("private", r_accel_416["Cache-Control"])
+                self.assertIn("no-store", r_accel_416["Cache-Control"])
+
+                # Unsatisfiable Range returns 416 directly with private/no-store before X-Accel-Redirect
+                r_accel_416 = self.client.get(url, HTTP_RANGE="bytes=100-200")
+                self.assertEqual(r_accel_416.status_code, 416)
+                self.assertNotIn("X-Accel-Redirect", r_accel_416)
+                self.assertEqual(r_accel_416["Content-Range"], "bytes */20")
+                self.assertIn("private", r_accel_416["Cache-Control"])
+                self.assertIn("no-store", r_accel_416["Cache-Control"])
+
     def test_safe_x_accel_uri_blocks_path_traversal(self):
         with override_settings(NGINX_X_ACCEL_REDIRECT_PREFIX="/internal-files"):
             self.assertIsNone(_safe_x_accel_uri(SimpleNamespace(name="../etc/passwd")))
