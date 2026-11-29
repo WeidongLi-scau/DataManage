@@ -1,0 +1,2529 @@
+#!/usr/bin/env python3
+"""Zero-dependency CLI for TeamInfo Agent API v1 (Python 3.9+ stdlib)."""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import hashlib
+import http.client
+import json
+import mimetypes
+import os
+from pathlib import Path
+import re
+import ssl
+import stat
+import sys
+import tempfile
+from typing import Any
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+CLI_VERSION = "1.0.0"
+
+EXIT_OK = 0
+EXIT_USAGE = 2
+EXIT_AUTH = 3
+EXIT_NOT_FOUND = 4
+EXIT_CONFLICT = 5
+EXIT_NETWORK = 6
+
+_DEFAULT_TIMEOUT = 30.0
+_DOWNLOAD_CHUNK_SIZE = 65536
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+class CLIError(Exception):
+    """Structured CLI error mapped to stable exit code."""
+
+    def __init__(
+        self,
+        exit_code: int,
+        code: str,
+        message: str,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.exit_code = exit_code
+        self.code = code
+        self.message = message
+        self.details = details if details is not None else {}
+
+
+class _CLIArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser that formats usage errors to stderr via CLIError."""
+
+    def error(self, message: str) -> None:  # type: ignore[override]
+        raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", message)
+
+
+def _mask_token(token: str) -> str:
+    cleaned = token.strip()
+    if not cleaned:
+        return "***"
+    if cleaned.startswith("ti_pat_") and len(cleaned) >= 15:
+        return f"{cleaned[:15]}_***"
+    if len(cleaned) > 6:
+        return f"{cleaned[:6]}_***"
+    return "***"
+
+
+def _parse_semver(raw: str) -> tuple[int, ...]:
+    parts: list[int] = []
+    for piece in str(raw or "").strip().lstrip("v").split("."):
+        m = re.match(r"^(\d+)", piece)
+        if not m:
+            break
+        parts.append(int(m.group(1)))
+    return tuple(parts) if parts else (0,)
+
+
+def _validate_base_url(raw_url: str) -> str:
+    cleaned = raw_url.strip()
+    if not cleaned:
+        raise CLIError(EXIT_USAGE, "INVALID_URL", "Server URL cannot be empty.")
+    parsed = urllib.parse.urlsplit(cleaned)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise CLIError(
+            EXIT_USAGE,
+            "INVALID_URL",
+            f"Unsupported server URL {raw_url!r}; expected http:// or https:// with a host.",
+            details={"url": raw_url},
+        )
+    return cleaned.rstrip("/")
+
+
+def _is_non_loopback_http(url: str) -> bool:
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme.lower() != "http":
+        return False
+    host = (parsed.hostname or "").lower()
+    return host not in _LOOPBACK_HOSTS
+
+
+def _get_config_path() -> Path:
+    override = os.environ.get("TEAMINFO_CONFIG", "").strip()
+    if override:
+        return Path(override).expanduser()
+    if os.name == "posix":
+        xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+        if xdg:
+            return Path(xdg).expanduser() / "teaminfo" / "config.json"
+    return Path.home() / ".config" / "teaminfo" / "config.json"
+
+
+def _inspect_config_permissions(config_path: Path) -> tuple[bool, str | None]:
+    if os.name != "posix" or not config_path.exists():
+        return False, None
+    mode = stat.S_IMODE(config_path.stat().st_mode)
+    insecure = (mode & 0o077) != 0
+    return insecure, oct(mode)
+
+
+def _load_config(config_path: Path, *, warn_insecure: bool = True) -> dict[str, Any]:
+    if not config_path.exists():
+        return {"active_profile": "default", "profiles": {}}
+    insecure, mode_str = _inspect_config_permissions(config_path)
+    if insecure and warn_insecure:
+        sys.stderr.write(
+            f"WARNING: Config file '{config_path}' has insecure permissions ({mode_str}); "
+            "expected 0600 (run: chmod 600).\n"
+        )
+    try:
+        raw = config_path.read_text(encoding="utf-8")
+        data = json.loads(raw)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise CLIError(
+            EXIT_USAGE,
+            "INVALID_CONFIG",
+            f"Failed to read config file '{config_path}': {exc}",
+        )
+    if not isinstance(data, dict):
+        raise CLIError(EXIT_USAGE, "INVALID_CONFIG", f"Config file '{config_path}' must contain a JSON object.")
+    profiles = data.get("profiles")
+    if profiles is None:
+        data["profiles"] = {}
+    elif not isinstance(profiles, dict):
+        raise CLIError(EXIT_USAGE, "INVALID_CONFIG", "Config 'profiles' must be a JSON object.")
+    return data
+
+
+def _save_config(config_path: Path, data: dict[str, Any]) -> None:
+    parent = config_path.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    if os.name == "posix":
+        os.chmod(parent, 0o700)
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=str(parent),
+            prefix=".teaminfo-config-",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = handle.name
+            json.dump(data, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+        if os.name == "posix":
+            os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, config_path)
+    except OSError as exc:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise CLIError(EXIT_USAGE, "CONFIG_WRITE_ERROR", f"Failed to write config '{config_path}': {exc}")
+
+
+def _resolve_credentials(
+    args: argparse.Namespace,
+    *,
+    warn_insecure: bool = True,
+) -> dict[str, Any]:
+    config_path = _get_config_path()
+    config_exists = config_path.exists()
+    config_data = _load_config(config_path, warn_insecure=warn_insecure)
+    profiles = config_data.get("profiles", {})
+
+    profile_name = (
+        getattr(args, "profile", None)
+        or os.environ.get("TEAMINFO_PROFILE", "").strip()
+        or str(config_data.get("active_profile") or "default")
+    )
+    profile_entry = profiles.get(profile_name) if isinstance(profiles.get(profile_name), dict) else {}
+
+    cli_url = getattr(args, "url", None)
+    env_url = os.environ.get("TEAMINFO_URL", "").strip()
+    cfg_url = str(profile_entry.get("url") or "").strip() if profile_entry else ""
+
+    if cli_url:
+        base_url = _validate_base_url(cli_url)
+        url_source = "flag"
+    elif env_url:
+        base_url = _validate_base_url(env_url)
+        url_source = "env"
+    elif cfg_url:
+        base_url = _validate_base_url(cfg_url)
+        url_source = "config"
+    else:
+        raise CLIError(
+            EXIT_AUTH,
+            "CREDENTIALS_MISSING",
+            "Missing TeamInfo server URL. Set TEAMINFO_URL, pass --url, or run 'login'.",
+        )
+
+    env_token = os.environ.get("TEAMINFO_TOKEN", "").strip()
+    cfg_token = str(profile_entry.get("token") or "").strip() if profile_entry else ""
+    if env_token:
+        token = env_token
+        token_source = "env"
+    elif cfg_token:
+        token = cfg_token
+        token_source = "config"
+    else:
+        raise CLIError(
+            EXIT_AUTH,
+            "CREDENTIALS_MISSING",
+            "Missing TeamInfo PAT token. Set TEAMINFO_TOKEN or run 'login'.",
+        )
+
+    if url_source == "env" and token_source == "env":
+        source = "env"
+    elif url_source == "config" and token_source == "config":
+        source = f"config:{config_path}"
+    else:
+        source = f"url:{url_source},token:{token_source}"
+
+    return {
+        "base_url": base_url,
+        "token": token,
+        "masked_token": _mask_token(token),
+        "profile": profile_name,
+        "source": source,
+        "url_source": url_source,
+        "token_source": token_source,
+        "config_path": config_path,
+        "config_exists": config_exists,
+    }
+
+
+def _map_http_status_to_exit(status: int, error_code: str = "") -> int:
+    if status in (400, 405, 413, 416):
+        return EXIT_USAGE
+    if status in (401, 403) or error_code in ("AUTH_INVALID", "SCOPE_INSUFFICIENT"):
+        return EXIT_AUTH
+    if status == 404 or error_code == "NOT_FOUND":
+        return EXIT_NOT_FOUND
+    if status == 409 or error_code in ("CONFLICT_OPTIMISTIC_LOCK", "HASH_DUPLICATE"):
+        return EXIT_CONFLICT
+    if status == 429 or status >= 500 or error_code in ("RATE_LIMITED", "INTERNAL_ERROR"):
+        return EXIT_NETWORK
+    if 400 <= status < 500:
+        return EXIT_USAGE
+    return EXIT_NETWORK
+
+
+def _parse_http_error(exc: urllib.error.HTTPError) -> CLIError:
+    status = exc.code
+    raw_body = b""
+    try:
+        raw_body = exc.read()
+    except OSError:
+        pass
+    text_body = raw_body.decode("utf-8", errors="replace").strip()
+    retry_after = exc.headers.get("Retry-After") if exc.headers else None
+
+    if text_body:
+        try:
+            parsed = json.loads(text_body)
+            if isinstance(parsed, dict) and isinstance(parsed.get("error"), dict):
+                err_obj = parsed["error"]
+                code = str(err_obj.get("code") or f"HTTP_{status}")
+                message = str(err_obj.get("message") or f"HTTP {status}")
+                details = err_obj.get("details")
+                if not isinstance(details, dict):
+                    details = {}
+                if retry_after and "retry_after" not in details:
+                    details["retry_after"] = retry_after
+                return CLIError(_map_http_status_to_exit(status, code), code, message, details=details)
+        except json.JSONDecodeError:
+            pass
+
+    code = f"HTTP_{status}"
+    msg = f"HTTP {status}: {text_body or exc.reason}"
+    details: dict[str, Any] = {"http_status": status}
+    if retry_after:
+        details["retry_after"] = retry_after
+    return CLIError(_map_http_status_to_exit(status), code, msg, details=details)
+
+
+def _encode_multipart(
+    fields: list[tuple[str, str]],
+    files: list[tuple[str, str, bytes, str]],
+) -> tuple[bytes, str]:
+    boundary = f"----TeamInfoBoundary{uuid.uuid4().hex}"
+    parts: list[bytes] = []
+
+    for idx in range(len(fields)):
+        name, value = fields[idx]
+        safe_name = name.replace('"', '\\"').replace("\r", "").replace("\n", "")
+        parts.append(
+            (f'--{boundary}\r\nContent-Disposition: form-data; name="{safe_name}"\r\n\r\n{value}\r\n').encode()
+        )
+
+    for idx in range(len(files)):
+        field_name, filename, content_bytes, content_type = files[idx]
+        safe_field = field_name.replace('"', '\\"').replace("\r", "").replace("\n", "")
+        safe_file = os.path.basename(filename).replace('"', '\\"').replace("\r", "").replace("\n", "")
+        parts.append(
+            (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="{safe_field}"; filename="{safe_file}"\r\n'
+                f"Content-Type: {content_type}\r\n"
+                f"\r\n"
+            ).encode()
+        )
+        parts.append(content_bytes)
+        parts.append(b"\r\n")
+
+    parts.append(f"--{boundary}--\r\n".encode("ascii"))
+    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
+
+
+def _build_api_url(
+    base_url: str,
+    path: str,
+    query_items: list[tuple[str, str]] | None = None,
+) -> str:
+    clean_path = path if path.startswith("/") else f"/{path}"
+    url = f"{base_url}{clean_path}"
+    if query_items:
+        url = f"{url}?{urllib.parse.urlencode(query_items)}"
+    return url
+
+
+def _open_request(
+    *,
+    method: str,
+    url: str,
+    token: str,
+    timeout: float,
+    body: bytes | None = None,
+    headers: dict[str, str] | None = None,
+) -> http.client.HTTPResponse:
+    req_headers: dict[str, str] = {
+        "Authorization": f"Bearer {token}",
+        "User-Agent": f"teaminfo-cli/{CLI_VERSION}",
+    }
+    if headers:
+        for k, v in headers.items():
+            req_headers[k] = v
+
+    req = urllib.request.Request(url, data=body, headers=req_headers, method=method)
+    context = ssl.create_default_context() if url.lower().startswith("https://") else None
+    try:
+        return urllib.request.urlopen(req, timeout=timeout, context=context)
+    except urllib.error.HTTPError as exc:
+        raise _parse_http_error(exc)
+    except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError, ssl.SSLError) as exc:
+        raise CLIError(EXIT_NETWORK, "NETWORK_ERROR", f"Request failed: {exc}")
+
+
+def _api_request_json(
+    *,
+    base_url: str,
+    token: str,
+    method: str,
+    path: str,
+    timeout: float,
+    query_items: list[tuple[str, str]] | None = None,
+    json_body: dict[str, Any] | None = None,
+    multipart: tuple[list[tuple[str, str]], list[tuple[str, str, bytes, str]]] | None = None,
+) -> Any:
+    url = _build_api_url(base_url, path, query_items=query_items)
+    body_bytes: bytes | None = None
+    headers: dict[str, str] = {"Accept": "application/json"}
+
+    if json_body is not None:
+        body_bytes = json.dumps(json_body, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json; charset=utf-8"
+    elif multipart is not None:
+        fields, files = multipart
+        body_bytes, content_type = _encode_multipart(fields, files)
+        headers["Content-Type"] = content_type
+
+    with _open_request(
+        method=method,
+        url=url,
+        token=token,
+        timeout=timeout,
+        body=body_bytes,
+        headers=headers,
+    ) as resp:
+        raw = resp.read()
+    text = raw.decode("utf-8", errors="replace")
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise CLIError(
+            EXIT_NETWORK,
+            "INVALID_RESPONSE",
+            f"Expected JSON response from {path}, got invalid JSON: {exc}",
+        )
+
+
+def _api_request_text(
+    *,
+    base_url: str,
+    token: str,
+    path: str,
+    timeout: float,
+    query_items: list[tuple[str, str]] | None = None,
+) -> tuple[str, str]:
+    url = _build_api_url(base_url, path, query_items=query_items)
+    with _open_request(method="GET", url=url, token=token, timeout=timeout) as resp:
+        content_type = resp.headers.get("Content-Type", "text/plain")
+        raw = resp.read()
+    return raw.decode("utf-8", errors="replace"), content_type
+
+
+def _parse_int_tokens(values: list[str] | None, *, flag_name: str) -> list[int]:
+    if not values:
+        return []
+    result: list[int] = []
+    for raw in values:
+        for piece in str(raw).split(","):
+            cleaned = piece.strip()
+            if not cleaned:
+                continue
+            try:
+                result.append(int(cleaned))
+            except ValueError:
+                raise CLIError(EXIT_USAGE, "INVALID_ARGUMENT", f"{flag_name} must be integer(s), got {cleaned!r}.")
+    return result
+
+
+def _parse_str_tokens(values: list[str] | None) -> list[str]:
+    if not values:
+        return []
+    result: list[str] = []
+    for raw in values:
+        for piece in str(raw).split(","):
+            cleaned = piece.strip()
+            if cleaned:
+                result.append(cleaned)
+    return result
+
+
+def _parse_json_object_arg(raw: str, *, flag_name: str) -> dict[str, Any]:
+    try:
+        loaded = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise CLIError(EXIT_USAGE, "INVALID_JSON", f"{flag_name} is not valid JSON: {exc}")
+    if not isinstance(loaded, dict):
+        raise CLIError(EXIT_USAGE, "INVALID_JSON", f"{flag_name} must be a JSON object.")
+    return loaded
+
+
+def _compute_file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(_DOWNLOAD_CHUNK_SIZE)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _format_cell(val: Any, max_width: int = 48) -> str:
+    if val is None:
+        text = "-"
+    elif isinstance(val, bool):
+        text = "true" if val else "false"
+    elif isinstance(val, list):
+        text = ", ".join(str(item) for item in val) if val else "-"
+    elif isinstance(val, dict):
+        if "name" in val:
+            text = str(val["name"])
+        elif "title" in val:
+            text = str(val["title"])
+        elif "username" in val:
+            text = str(val["username"])
+        else:
+            text = json.dumps(val, ensure_ascii=False)
+    else:
+        text = str(val)
+    text = " ".join(text.splitlines())
+    if len(text) > max_width:
+        return f"{text[: max_width - 3]}..."
+    return text
+
+
+def _render_table(headers: list[str], rows: list[list[Any]]) -> str:
+    str_rows: list[list[str]] = []
+    widths = [len(h) for h in headers]
+    for r_idx in range(len(rows)):
+        row = rows[r_idx]
+        formatted_row: list[str] = []
+        for c_idx in range(len(headers)):
+            cell = _format_cell(row[c_idx] if c_idx < len(row) else None)
+            if len(cell) > widths[c_idx]:
+                widths[c_idx] = len(cell)
+            formatted_row.append(cell)
+        str_rows.append(formatted_row)
+
+    def _fmt_line(cells: list[str]) -> str:
+        padded: list[str] = []
+        for idx in range(len(headers)):
+            padded.append(cells[idx].ljust(widths[idx]))
+        return " | ".join(padded)
+
+    sep = "-+-".join("-" * w for w in widths)
+    lines = [_fmt_line(headers), sep]
+    for row in str_rows:
+        lines.append(_fmt_line(row))
+    return "\n".join(lines)
+
+
+def _render_kv_table(data: dict[str, Any]) -> str:
+    rows = [[k, v] for k, v in data.items()]
+    return _render_table(["KEY", "VALUE"], rows)
+
+
+def _extract_table_from_payload(command: str, data: Any) -> tuple[list[str], list[list[Any]]] | None:
+    if not isinstance(data, dict):
+        return None
+    if command in ("search", "starred") and isinstance(data.get("items"), list):
+        headers = ["ID", "TYPE", "TITLE", "GROUPS", "UPDATED_AT", "VERSION_TOKEN"]
+        rows = [
+            [
+                item.get("id"),
+                item.get("record_type"),
+                item.get("title"),
+                item.get("groups"),
+                item.get("updated_at"),
+                item.get("version_token"),
+            ]
+            for item in data["items"]
+        ]
+        return headers, rows
+    if command == "cite" and isinstance(data.get("items"), list):
+        headers = ["ID", "TITLE", "AUTHORS", "YEAR", "DOI"]
+        rows = []
+        for item in data["items"]:
+            pub = item.get("publication") or {}
+            rows.append(
+                [
+                    item.get("id"),
+                    item.get("title"),
+                    pub.get("authors"),
+                    pub.get("publication_year"),
+                    pub.get("doi"),
+                ]
+            )
+        return headers, rows
+    if command == "recent":
+        rows = []
+        for entry in data.get("personal_items") or []:
+            mat = entry.get("material") or {}
+            rows.append(["personal", entry.get("accessed_at"), "-", mat.get("id"), mat.get("title")])
+        for entry in data.get("team_accesses") or []:
+            mat = entry.get("material") or {}
+            usr = (entry.get("user") or {}).get("username")
+            rows.append(["team_access", entry.get("accessed_at"), usr, mat.get("id"), mat.get("title")])
+        for mat in data.get("team_updates") or []:
+            rows.append(["team_update", mat.get("updated_at"), "-", mat.get("id"), mat.get("title")])
+        return ["SOURCE", "TIMESTAMP", "USER", "MATERIAL_ID", "TITLE"], rows
+    if command == "filter" and isinstance(data.get("items"), list):
+        headers = ["ID", "NAME", "QUERY_STRING", "UPDATED_AT", "VERSION_TOKEN"]
+        rows = [
+            [
+                item.get("id"),
+                item.get("name"),
+                item.get("query_string"),
+                item.get("updated_at"),
+                item.get("version_token"),
+            ]
+            for item in data["items"]
+        ]
+        return headers, rows
+    if command == "annotate" and isinstance(data.get("annotations"), list):
+        headers = ["ID", "VERSION", "AUTHOR", "BODY", "VERSION_TOKEN"]
+        rows = [
+            [
+                item.get("id"),
+                item.get("version_number"),
+                (item.get("author") or {}).get("username"),
+                item.get("body"),
+                item.get("version_token"),
+            ]
+            for item in data["annotations"]
+        ]
+        return headers, rows
+    if command == "relate" and isinstance(data.get("relations"), list):
+        headers = ["ID", "TYPE", "DIRECTION", "TARGET_ID", "TARGET_TITLE"]
+        rows = [
+            [
+                item.get("id"),
+                item.get("relation_type"),
+                item.get("direction"),
+                (item.get("target") or {}).get("id"),
+                (item.get("target") or {}).get("title"),
+            ]
+            for item in data["relations"]
+        ]
+        return headers, rows
+    if command == "tree" and isinstance(data.get("tree"), list):
+        rows: list[list[Any]] = []
+
+        def _walk(nodes: list[dict[str, Any]], depth: int) -> None:
+            for node in nodes:
+                indent = "  " * depth
+                rows.append(
+                    [
+                        node.get("id"),
+                        f"{indent}{node.get('name')}",
+                        node.get("material_count"),
+                        node.get("version_token"),
+                    ]
+                )
+                children = node.get("children") or []
+                if children:
+                    _walk(children, depth + 1)
+
+        _walk(data["tree"], 0)
+        return ["ID", "NAME", "MATERIALS", "VERSION_TOKEN"], rows
+    if command == "upload" and isinstance(data.get("files"), list):
+        headers = ["INDEX", "FILENAME", "SIZE", "DUPLICATE", "SHA256"]
+        rows = [
+            [item.get("index"), item.get("filename"), item.get("size"), item.get("duplicate"), item.get("sha256")]
+            for item in data["files"]
+        ]
+        return headers, rows
+    if command in ("upload", "organize") and isinstance(data.get("items"), list):
+        headers = ["ID", "TITLE", "FOLDER_ID", "TAGS", "VERSION_TOKEN"]
+        rows = [
+            [
+                item.get("id", item.get("material_id")),
+                item.get("title"),
+                item.get("folder_id"),
+                item.get("tags"),
+                item.get("version_token"),
+            ]
+            for item in data["items"]
+        ]
+        return headers, rows
+    if command == "bib-import" and isinstance(data.get("entries"), list):
+        headers = ["INDEX", "TITLE", "YEAR", "DOI", "DUPLICATE"]
+        rows = [
+            [
+                item.get("index"),
+                item.get("title"),
+                item.get("publication_year"),
+                item.get("doi"),
+                item.get("has_duplicate"),
+            ]
+            for item in data["entries"]
+        ]
+        return headers, rows
+    return None
+
+
+def _emit_output(args: argparse.Namespace, command: str, data: Any) -> None:
+    if getattr(args, "json", False):
+        sys.stdout.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        return
+
+    if getattr(args, "table", False):
+        table_spec = _extract_table_from_payload(command, data)
+        if table_spec is not None:
+            headers, rows = table_spec
+            sys.stdout.write(_render_table(headers, rows) + "\n")
+            return
+        if isinstance(data, dict):
+            sys.stdout.write(_render_kv_table(data) + "\n")
+            return
+        sys.stdout.write(str(data) + "\n")
+        return
+
+    table_spec = _extract_table_from_payload(command, data)
+    if table_spec is not None:
+        headers, rows = table_spec
+        if rows:
+            sys.stdout.write(_render_table(headers, rows) + "\n")
+        else:
+            sys.stdout.write("(no items)\n")
+        if isinstance(data, dict) and isinstance(data.get("pagination"), dict):
+            p = data["pagination"]
+            sys.stdout.write(f"Page {p.get('page')}/{p.get('total_pages')} (total: {p.get('total_items')})\n")
+        return
+
+    if isinstance(data, dict):
+        sys.stdout.write(_render_kv_table(data) + "\n")
+    else:
+        sys.stdout.write(str(data) + "\n")
+
+
+# ---------------------------------------------------------------------------
+# Subcommand Handlers
+# ---------------------------------------------------------------------------
+
+
+def _cmd_login(args: argparse.Namespace) -> int:
+    raw_url = getattr(args, "url", None) or os.environ.get("TEAMINFO_URL", "").strip()
+    if not raw_url:
+        raise CLIError(EXIT_USAGE, "MISSING_URL", "--url is required for login (or set TEAMINFO_URL).")
+    base_url = _validate_base_url(raw_url)
+    profile_name = (getattr(args, "profile", None) or "default").strip()
+    if not profile_name:
+        raise CLIError(EXIT_USAGE, "INVALID_PROFILE", "Profile name cannot be empty.")
+
+    if getattr(args, "token_stdin", False):
+        raw_token = sys.stdin.read().strip()
+    else:
+        raw_token = getpass.getpass("TeamInfo Personal Access Token: ").strip()
+
+    if not raw_token:
+        raise CLIError(EXIT_USAGE, "MISSING_TOKEN", "Personal Access Token cannot be empty.")
+
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    me_data = _api_request_json(
+        base_url=base_url,
+        token=raw_token,
+        method="GET",
+        path="/api/v1/me/",
+        timeout=timeout,
+    )
+
+    config_path = _get_config_path()
+    config_data = _load_config(config_path, warn_insecure=False)
+    profiles = config_data.setdefault("profiles", {})
+    profiles[profile_name] = {
+        "url": base_url,
+        "token": raw_token,
+    }
+    config_data["active_profile"] = profile_name
+    _save_config(config_path, config_data)
+
+    user_info = me_data.get("user") if isinstance(me_data, dict) else {}
+    token_info = me_data.get("token") if isinstance(me_data, dict) else {}
+    result = {
+        "status": "authenticated",
+        "profile": profile_name,
+        "url": base_url,
+        "config_path": str(config_path),
+        "token_masked": _mask_token(raw_token),
+        "user": (user_info or {}).get("username"),
+        "scopes": (token_info or {}).get("scopes", []),
+    }
+    _emit_output(args, "login", result)
+    return EXIT_OK
+
+
+def _cmd_whoami(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    me_data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="GET",
+        path="/api/v1/me/",
+        timeout=timeout,
+    )
+    user_info = me_data.get("user") or {}
+    token_info = me_data.get("token") or {}
+    groups = me_data.get("accessible_groups") or []
+    result = {
+        "profile": creds["profile"],
+        "source": creds["source"],
+        "url": creds["base_url"],
+        "token_masked": creds["masked_token"],
+        "user_id": user_info.get("id"),
+        "username": user_info.get("username"),
+        "display_name": user_info.get("display_name"),
+        "is_staff": user_info.get("is_staff"),
+        "is_superuser": user_info.get("is_superuser"),
+        "token_name": token_info.get("name"),
+        "scopes": token_info.get("scopes", []),
+        "accessible_groups_count": len(groups),
+    }
+    _emit_output(args, "whoami", result)
+    return EXIT_OK
+
+
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    config_path = _get_config_path()
+    config_exists = config_path.exists()
+    insecure_perms, mode_str = _inspect_config_permissions(config_path)
+    warnings: list[str] = []
+    if insecure_perms:
+        warnings.append("config_permissions_insecure")
+
+    creds = _resolve_credentials(args, warn_insecure=True)
+    if _is_non_loopback_http(creds["base_url"]):
+        warnings.append("insecure_http_url")
+        sys.stderr.write(
+            f"WARNING: Server URL '{creds['base_url']}' uses plain http:// on a non-loopback host; prefer https://.\n"
+        )
+
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    me_data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="GET",
+        path="/api/v1/me/",
+        timeout=timeout,
+    )
+    caps_data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="GET",
+        path="/api/v1/capabilities/",
+        timeout=timeout,
+    )
+
+    server_skill_version = str(caps_data.get("skill_version") or "0.0.0")
+    min_skill_version = str(caps_data.get("min_skill_version") or "0.0.0")
+
+    if _parse_semver(CLI_VERSION) < _parse_semver(min_skill_version):
+        raise CLIError(
+            EXIT_USAGE,
+            "SKILL_VERSION_INCOMPATIBLE",
+            f"CLI version {CLI_VERSION} is older than server minimum compatible version {min_skill_version}; please upgrade.",
+            details={
+                "cli_version": CLI_VERSION,
+                "skill_version": server_skill_version,
+                "min_skill_version": min_skill_version,
+            },
+        )
+
+    version_drift = CLI_VERSION != server_skill_version
+    if version_drift:
+        warnings.append("skill_version_drift")
+        sys.stderr.write(
+            f"WARNING: CLI version {CLI_VERSION} differs from server skill_version {server_skill_version} "
+            f"(min_skill_version: {min_skill_version}).\n"
+        )
+
+    user_info = me_data.get("user") or {}
+    token_info = me_data.get("token") or {}
+    report = {
+        "healthy": not warnings,
+        "cli_version": CLI_VERSION,
+        "server_version": caps_data.get("server_version"),
+        "skill_version": server_skill_version,
+        "min_skill_version": min_skill_version,
+        "version_drift": version_drift,
+        "profile": creds["profile"],
+        "source": creds["source"],
+        "url": creds["base_url"],
+        "token_masked": creds["masked_token"],
+        "config_path": str(config_path),
+        "config_exists": config_exists,
+        "config_mode": mode_str,
+        "config_permissions_insecure": insecure_perms,
+        "user": user_info.get("username"),
+        "scopes": token_info.get("scopes", []),
+        "meili_enabled": caps_data.get("meili_enabled"),
+        "warnings": warnings,
+    }
+    _emit_output(args, "doctor", report)
+    return EXIT_OK
+
+
+def _cmd_me(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="GET",
+        path="/api/v1/me/",
+        timeout=timeout,
+    )
+    section = getattr(args, "section", "all")
+    if section != "all" and isinstance(data, dict):
+        key_map = {
+            "user": "user",
+            "token": "token",
+            "groups": "accessible_groups",
+            "collections": "accessible_collections",
+            "categories": "categories",
+            "journals": "journals",
+        }
+        mapped = key_map[section]
+        data = {mapped: data.get(mapped)}
+    _emit_output(args, "me", data)
+    return EXIT_OK
+
+
+def _cmd_capabilities(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="GET",
+        path="/api/v1/capabilities/",
+        timeout=timeout,
+    )
+    _emit_output(args, "capabilities", data)
+    return EXIT_OK
+
+
+def _cmd_search(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    query_items: list[tuple[str, str]] = []
+
+    simple_map = [
+        ("q", "q"),
+        ("group", "group"),
+        ("folder", "folder"),
+        ("category", "category"),
+        ("collection", "collection"),
+        ("uploader", "uploader"),
+        ("record_type", "record_type"),
+        ("type", "type"),
+        ("year", "year"),
+        ("after", "after"),
+        ("before", "before"),
+        ("document_after", "document_after"),
+        ("document_before", "document_before"),
+        ("author", "author"),
+        ("journal", "journal"),
+        ("volume", "volume"),
+        ("issue", "issue"),
+        ("doi", "doi"),
+        ("sort", "sort"),
+        ("page", "page"),
+        ("page_size", "page_size"),
+        ("fields", "fields"),
+    ]
+    for idx in range(len(simple_map)):
+        attr_name, param_name = simple_map[idx]
+        val = getattr(args, attr_name, None)
+        if val is not None and val != "":
+            query_items.append((param_name, str(val)))
+
+    if getattr(args, "no_recursive", False):
+        query_items.append(("recursive", "false"))
+    if getattr(args, "starred", None) is True:
+        query_items.append(("starred", "true"))
+    elif getattr(args, "starred", None) is False:
+        query_items.append(("starred", "false"))
+
+    for tag in getattr(args, "tag", None) or []:
+        query_items.append(("tag", tag))
+
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="GET",
+        path="/api/v1/materials/",
+        timeout=timeout,
+        query_items=query_items,
+    )
+    _emit_output(args, "search", data)
+    return EXIT_OK
+
+
+def _cmd_get(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    query_items: list[tuple[str, str]] = []
+    if getattr(args, "ann_version", None) is not None:
+        query_items.append(("ann_version", str(args.ann_version)))
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="GET",
+        path=f"/api/v1/materials/{args.material_id}/",
+        timeout=timeout,
+        query_items=query_items,
+    )
+    _emit_output(args, "get", data)
+    return EXIT_OK
+
+
+def _cmd_text(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    query_items: list[tuple[str, str]] = []
+    if getattr(args, "offset", None) is not None:
+        query_items.append(("offset", str(args.offset)))
+    if getattr(args, "limit", None) is not None:
+        query_items.append(("limit", str(args.limit)))
+    if getattr(args, "version_id", None) is not None:
+        query_items.append(("version_id", str(args.version_id)))
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="GET",
+        path=f"/api/v1/materials/{args.material_id}/text/",
+        timeout=timeout,
+        query_items=query_items,
+    )
+    if getattr(args, "json", False) or getattr(args, "table", False):
+        _emit_output(args, "text", data)
+    else:
+        sys.stdout.write(str(data.get("text") or ""))
+        if not str(data.get("text") or "").endswith("\n"):
+            sys.stdout.write("\n")
+        if data.get("has_more"):
+            next_off = int(data.get("offset", 0)) + len(str(data.get("text") or ""))
+            sys.stderr.write(f"[has_more=true; total_length={data.get('total_length')}; next --offset {next_off}]\n")
+    return EXIT_OK
+
+
+def _parse_content_disposition_filename(header_val: str | None) -> str | None:
+    if not header_val:
+        return None
+    m_star = re.search(r"filename\*\s*=\s*UTF-8''([^;]+)", header_val, re.IGNORECASE)
+    if m_star:
+        return os.path.basename(urllib.parse.unquote(m_star.group(1).strip().strip('"')))
+    m_plain = re.search(r'filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;]+)', header_val, re.IGNORECASE)
+    if m_plain:
+        raw_name = (m_plain.group(1) or m_plain.group(2) or "").strip()
+        if raw_name:
+            return os.path.basename(raw_name)
+    return None
+
+
+def _cmd_download(args: argparse.Namespace) -> int:
+    output_arg: str | None = getattr(args, "output", None)
+    force = bool(getattr(args, "force", False))
+
+    if output_arg and output_arg != "-":
+        out_path = Path(output_arg)
+        if out_path.exists() and not force:
+            raise CLIError(
+                EXIT_USAGE,
+                "FILE_EXISTS",
+                f"Output file '{out_path}' already exists; pass --force to overwrite.",
+                details={"output": str(out_path)},
+            )
+        if not out_path.parent.exists():
+            raise CLIError(
+                EXIT_USAGE,
+                "INVALID_OUTPUT_PATH",
+                f"Parent directory '{out_path.parent}' does not exist.",
+                details={"output": str(out_path)},
+            )
+
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    if getattr(args, "version_id", None) is not None:
+        path = f"/api/v1/materials/{args.material_id}/versions/{args.version_id}/download/"
+    else:
+        path = f"/api/v1/materials/{args.material_id}/download/"
+
+    headers: dict[str, str] = {}
+    range_arg = getattr(args, "range", None)
+    if range_arg:
+        cleaned_range = range_arg.strip()
+        if "=" not in cleaned_range:
+            cleaned_range = f"bytes={cleaned_range}"
+        headers["Range"] = cleaned_range
+
+    url = _build_api_url(creds["base_url"], path)
+    with _open_request(
+        method="GET",
+        url=url,
+        token=creds["token"],
+        timeout=timeout,
+        headers=headers,
+    ) as resp:
+        status_code = resp.status
+        cd_name = _parse_content_disposition_filename(resp.headers.get("Content-Disposition"))
+        if output_arg == "-":
+            bytes_written = 0
+            while True:
+                chunk = resp.read(_DOWNLOAD_CHUNK_SIZE)
+                if not chunk:
+                    break
+                sys.stdout.buffer.write(chunk)
+                bytes_written += len(chunk)
+            sys.stdout.buffer.flush()
+            return EXIT_OK
+
+        if output_arg:
+            target_path = Path(output_arg)
+        else:
+            fallback_name = cd_name or f"material_{args.material_id}.bin"
+            target_path = Path.cwd() / fallback_name
+
+        if target_path.exists() and not force:
+            raise CLIError(
+                EXIT_USAGE,
+                "FILE_EXISTS",
+                f"Output file '{target_path}' already exists; pass --force to overwrite.",
+                details={"output": str(target_path)},
+            )
+
+        bytes_written = 0
+        tmp_path: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=str(target_path.parent),
+                prefix=".teaminfo-dl-",
+                suffix=".tmp",
+                delete=False,
+            ) as handle:
+                tmp_path = handle.name
+                while True:
+                    chunk = resp.read(_DOWNLOAD_CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    handle.write(chunk)
+                    bytes_written += len(chunk)
+            os.replace(tmp_path, target_path)
+        except OSError as exc:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+            raise CLIError(EXIT_USAGE, "WRITE_ERROR", f"Failed to write downloaded file '{target_path}': {exc}")
+
+    summary = {
+        "material_id": args.material_id,
+        "version_id": getattr(args, "version_id", None),
+        "status": status_code,
+        "output": str(target_path),
+        "bytes_written": bytes_written,
+    }
+    _emit_output(args, "download", summary)
+    return EXIT_OK
+
+
+def _cmd_tree(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    query_items: list[tuple[str, str]] = []
+    if getattr(args, "folder_id", None) is not None:
+        query_items.append(("folder_id", str(args.folder_id)))
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="GET",
+        path=f"/api/v1/projects/{args.group_id}/tree/",
+        timeout=timeout,
+        query_items=query_items,
+    )
+    _emit_output(args, "tree", data)
+    return EXIT_OK
+
+
+def _cmd_upload(args: argparse.Namespace) -> int:
+    raw_paths: list[str] = list(args.paths)
+    local_files: list[Path] = []
+    for raw_p in raw_paths:
+        p = Path(raw_p)
+        if not p.exists() or not p.is_file():
+            raise CLIError(EXIT_USAGE, "FILE_NOT_FOUND", f"Local file not found or not a regular file: '{raw_p}'.")
+        local_files.append(p)
+
+    rel_paths_arg: list[str] | None = getattr(args, "relative_path", None)
+    preserve_tree = bool(getattr(args, "preserve_tree", False))
+    if rel_paths_arg is not None and preserve_tree:
+        raise CLIError(EXIT_USAGE, "INVALID_ARGUMENT", "Cannot combine --preserve-tree and --relative-path.")
+
+    relative_paths: list[str] = []
+    if rel_paths_arg is not None:
+        if len(rel_paths_arg) != len(local_files):
+            raise CLIError(
+                EXIT_USAGE,
+                "INVALID_ARGUMENT",
+                f"--relative-path count ({len(rel_paths_arg)}) must match file count ({len(local_files)}).",
+            )
+        for idx in range(len(rel_paths_arg)):
+            relative_paths.append(rel_paths_arg[idx].replace("\\", "/"))
+    elif preserve_tree:
+        for idx in range(len(raw_paths)):
+            p_raw = raw_paths[idx]
+            p_obj = Path(p_raw)
+            if p_obj.is_absolute():
+                relative_paths.append(p_obj.name)
+            else:
+                cleaned = os.path.normpath(p_raw).replace("\\", "/").lstrip("./")
+                relative_paths.append(cleaned if cleaned and not cleaned.startswith("..") else p_obj.name)
+
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+
+    hashes = [_compute_file_sha256(p) for p in local_files]
+    check_res = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="POST",
+        path="/api/v1/materials/check-hash/",
+        timeout=timeout,
+        json_body={"hashes": hashes},
+    )
+
+    dry_run = bool(getattr(args, "dry_run", False))
+    allow_duplicate = bool(getattr(args, "allow_duplicate", False))
+    if isinstance(check_res, dict) and check_res.get("has_duplicates") and not allow_duplicate and not dry_run:
+        dup_items = []
+        results_list = check_res.get("results") or []
+        for idx in range(len(results_list)):
+            entry = results_list[idx]
+            if entry.get("duplicate"):
+                dup_items.append(
+                    {
+                        "file": str(local_files[idx]) if idx < len(local_files) else None,
+                        "sha256": entry.get("sha256"),
+                        "matches": entry.get("matches", []),
+                    }
+                )
+        raise CLIError(
+            EXIT_CONFLICT,
+            "HASH_DUPLICATE",
+            "Duplicate content detected by SHA-256 pre-flight check; pass --allow-duplicate to upload anyway.",
+            details={"duplicates": dup_items},
+        )
+
+    fields: list[tuple[str, str]] = []
+    if dry_run:
+        fields.append(("dry_run", "true"))
+    if allow_duplicate:
+        fields.append(("allow_duplicate", "true"))
+
+    folder_id = getattr(args, "folder_id", None)
+    if folder_id is not None:
+        fields.append(("folder_id", str(folder_id)))
+
+    group_ids = _parse_int_tokens(getattr(args, "group_id", None), flag_name="--group")
+    if group_ids:
+        fields.append(("group_ids", json.dumps(group_ids)))
+
+    collection_ids = _parse_int_tokens(getattr(args, "collection_id", None), flag_name="--collection")
+    if collection_ids:
+        fields.append(("collection_ids", json.dumps(collection_ids)))
+
+    category_id = getattr(args, "category_id", None)
+    if category_id is not None:
+        fields.append(("category_id", str(category_id)))
+
+    if getattr(args, "record_type", None):
+        fields.append(("record_type", str(args.record_type)))
+    if getattr(args, "title", None) is not None:
+        fields.append(("title", str(args.title)))
+    if getattr(args, "description", None) is not None:
+        fields.append(("description", str(args.description)))
+    if getattr(args, "tags", None) is not None:
+        fields.append(("tags", str(args.tags)))
+    if getattr(args, "document_date", None) is not None:
+        fields.append(("document_date", str(args.document_date)))
+    if relative_paths:
+        fields.append(("relative_paths", json.dumps(relative_paths)))
+
+    pub_field_map = [
+        ("authors", "authors"),
+        ("journal_id", "journal_id"),
+        ("journal_name", "journal_name"),
+        ("year", "publication_year"),
+        ("month", "publication_month"),
+        ("pub_date", "publication_date"),
+        ("volume", "volume"),
+        ("issue", "issue"),
+        ("pages", "pages"),
+        ("doi", "doi"),
+        ("pub_url", "url"),
+        ("bibtex_raw", "bibtex_raw"),
+    ]
+    for idx in range(len(pub_field_map)):
+        attr_name, api_key = pub_field_map[idx]
+        val = getattr(args, attr_name, None)
+        if val is not None:
+            fields.append((api_key, str(val)))
+
+    multipart_files: list[tuple[str, str, bytes, str]] = []
+    for p in local_files:
+        guessed_type, _ = mimetypes.guess_type(p.name)
+        multipart_files.append(("files", p.name, p.read_bytes(), guessed_type or "application/octet-stream"))
+
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="POST",
+        path="/api/v1/materials/upload/",
+        timeout=timeout,
+        multipart=(fields, multipart_files),
+    )
+    _emit_output(args, "upload", data)
+    return EXIT_OK
+
+
+def _cmd_replace(args: argparse.Namespace) -> int:
+    expected = (getattr(args, "expected_updated_at", None) or "").strip()
+    if not expected:
+        raise CLIError(
+            EXIT_USAGE,
+            "MISSING_EXPECTED_UPDATED_AT",
+            "--expected-updated-at is required for replace.",
+        )
+    file_path = Path(args.file)
+    if not file_path.exists() or not file_path.is_file():
+        raise CLIError(EXIT_USAGE, "FILE_NOT_FOUND", f"File not found: '{args.file}'.")
+
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    guessed_type, _ = mimetypes.guess_type(file_path.name)
+    fields = [("expected_updated_at", expected)]
+    files = [("file", file_path.name, file_path.read_bytes(), guessed_type or "application/octet-stream")]
+
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="POST",
+        path=f"/api/v1/materials/{args.material_id}/replace/",
+        timeout=timeout,
+        multipart=(fields, files),
+    )
+    _emit_output(args, "replace", data)
+    return EXIT_OK
+
+
+def _cmd_update(args: argparse.Namespace) -> int:
+    expected = (getattr(args, "expected_updated_at", None) or "").strip()
+    if not expected:
+        raise CLIError(
+            EXIT_USAGE,
+            "MISSING_EXPECTED_UPDATED_AT",
+            "--expected-updated-at is required for update.",
+        )
+
+    payload: dict[str, Any] = {"expected_updated_at": expected}
+    if getattr(args, "title", None) is not None:
+        payload["title"] = args.title
+    if getattr(args, "description", None) is not None:
+        payload["description"] = args.description
+    if getattr(args, "clear_category", False):
+        payload["category_id"] = None
+    elif getattr(args, "category_id", None) is not None:
+        payload["category_id"] = args.category_id
+    if getattr(args, "tags", None) is not None:
+        payload["tags"] = args.tags
+    if getattr(args, "record_type", None) is not None:
+        payload["record_type"] = args.record_type
+    if getattr(args, "clear_document_date", False):
+        payload["document_date"] = None
+    elif getattr(args, "document_date", None) is not None:
+        payload["document_date"] = args.document_date
+
+    group_ids = _parse_int_tokens(getattr(args, "group_id", None), flag_name="--group-id")
+    if group_ids:
+        payload["group_ids"] = group_ids
+
+    if getattr(args, "clear_collections", False):
+        payload["collection_ids"] = []
+    else:
+        collection_ids = _parse_int_tokens(getattr(args, "collection_id", None), flag_name="--collection-id")
+        if collection_ids:
+            payload["collection_ids"] = collection_ids
+
+    if getattr(args, "publication_json", None) is not None:
+        payload["publication"] = _parse_json_object_arg(args.publication_json, flag_name="--publication-json")
+
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="PATCH",
+        path=f"/api/v1/materials/{args.material_id}/",
+        timeout=timeout,
+        json_body=payload,
+    )
+    _emit_output(args, "update", data)
+    return EXIT_OK
+
+
+def _parse_organize_items(args: argparse.Namespace) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+
+    raw_ids = _parse_int_tokens(getattr(args, "ids", None), flag_name="--ids")
+    if raw_ids:
+        raw_expected = (getattr(args, "expected_updated_at", None) or "").strip()
+        if not raw_expected:
+            raise CLIError(
+                EXIT_USAGE,
+                "MISSING_EXPECTED_UPDATED_AT",
+                "--expected-updated-at is required when using --ids.",
+            )
+        if raw_expected.startswith("{"):
+            token_map = _parse_json_object_arg(raw_expected, flag_name="--expected-updated-at")
+            for mat_id in raw_ids:
+                tok = token_map.get(str(mat_id))
+                if not isinstance(tok, str) or not tok.strip():
+                    raise CLIError(
+                        EXIT_USAGE,
+                        "MISSING_EXPECTED_UPDATED_AT",
+                        f"Missing expected_updated_at token for material_id {mat_id} in JSON map.",
+                    )
+                items.append({"material_id": mat_id, "expected_updated_at": tok.strip()})
+        else:
+            for mat_id in raw_ids:
+                items.append({"material_id": mat_id, "expected_updated_at": raw_expected})
+
+    for raw_item in getattr(args, "item", None) or []:
+        id_part, sep, tok_part = str(raw_item).partition(":")
+        if not sep or not tok_part.strip():
+            raise CLIError(
+                EXIT_USAGE,
+                "INVALID_ARGUMENT",
+                f"--item must use format ID:TOKEN, got {raw_item!r}.",
+            )
+        try:
+            mat_id = int(id_part.strip())
+        except ValueError:
+            raise CLIError(EXIT_USAGE, "INVALID_ARGUMENT", f"Invalid material ID in --item: {raw_item!r}.")
+        items.append({"material_id": mat_id, "expected_updated_at": tok_part.strip()})
+
+    items_file = getattr(args, "items_file", None)
+    if items_file:
+        path = Path(items_file)
+        if not path.exists() or not path.is_file():
+            raise CLIError(EXIT_USAGE, "FILE_NOT_FOUND", f"Items file not found: '{items_file}'.")
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise CLIError(EXIT_USAGE, "INVALID_JSON", f"Failed to parse --items-file '{items_file}': {exc}")
+        if isinstance(loaded, dict):
+            for k, v in loaded.items():
+                try:
+                    mat_id = int(k)
+                except ValueError:
+                    raise CLIError(EXIT_USAGE, "INVALID_ARGUMENT", f"Invalid material ID {k!r} in --items-file.")
+                items.append({"material_id": mat_id, "expected_updated_at": str(v or "").strip()})
+        elif isinstance(loaded, list):
+            for entry in loaded:
+                if not isinstance(entry, dict):
+                    raise CLIError(EXIT_USAGE, "INVALID_ARGUMENT", "Each item in --items-file list must be an object.")
+                items.append(entry)
+        else:
+            raise CLIError(EXIT_USAGE, "INVALID_ARGUMENT", "--items-file must contain a JSON array or object.")
+
+    if not items:
+        raise CLIError(
+            EXIT_USAGE,
+            "MISSING_ITEMS",
+            "Specify target items via --item ID:TOKEN, --ids + --expected-updated-at, or --items-file.",
+        )
+    return items
+
+
+def _cmd_organize(args: argparse.Namespace) -> int:
+    items = _parse_organize_items(args)
+    operations: dict[str, Any] = {}
+
+    if getattr(args, "folder_id", None) is not None:
+        operations["folder_id"] = args.folder_id
+    if getattr(args, "clear_category", False):
+        operations["category_id"] = None
+    elif getattr(args, "category_id", None) is not None:
+        operations["category_id"] = args.category_id
+
+    add_groups = _parse_int_tokens(getattr(args, "add_groups", None), flag_name="--add-groups")
+    remove_groups = _parse_int_tokens(getattr(args, "remove_groups", None), flag_name="--remove-groups")
+    set_groups = _parse_int_tokens(getattr(args, "set_groups", None), flag_name="--set-groups")
+    if add_groups:
+        operations["add_group_ids"] = add_groups
+    if remove_groups:
+        operations["remove_group_ids"] = remove_groups
+    if set_groups:
+        operations["set_group_ids"] = set_groups
+
+    add_cols = _parse_int_tokens(getattr(args, "add_collections", None), flag_name="--add-collections")
+    remove_cols = _parse_int_tokens(getattr(args, "remove_collections", None), flag_name="--remove-collections")
+    if add_cols:
+        operations["add_collection_ids"] = add_cols
+    if remove_cols:
+        operations["remove_collection_ids"] = remove_cols
+
+    if getattr(args, "add_tags", None) is not None:
+        operations["add_tags"] = _parse_str_tokens(args.add_tags)
+    if getattr(args, "remove_tags", None) is not None:
+        operations["remove_tags"] = _parse_str_tokens(args.remove_tags)
+    if getattr(args, "set_tags", None) is not None:
+        operations["set_tags"] = _parse_str_tokens(args.set_tags)
+
+    if not operations:
+        raise CLIError(EXIT_USAGE, "MISSING_OPERATIONS", "Specify at least one organize operation.")
+
+    payload: dict[str, Any] = {
+        "items": items,
+        "operations": operations,
+        "dry_run": bool(getattr(args, "dry_run", False)),
+    }
+    if getattr(args, "authorization_confirmed", False):
+        payload["authorization_confirmed"] = True
+
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="POST",
+        path="/api/v1/materials/batch-organize/",
+        timeout=timeout,
+        json_body=payload,
+    )
+    _emit_output(args, "organize", data)
+    return EXIT_OK
+
+
+def _cmd_folder(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    sub = args.folder_action
+
+    if sub == "create":
+        payload: dict[str, Any] = {"name": args.name}
+        if getattr(args, "parent_id", None) is not None:
+            payload["parent_id"] = args.parent_id
+        if getattr(args, "description", None) is not None:
+            payload["description"] = args.description
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path=f"/api/v1/projects/{args.group_id}/folders/",
+            timeout=timeout,
+            json_body=payload,
+        )
+    elif sub == "rename":
+        expected = (getattr(args, "expected_updated_at", None) or "").strip()
+        if not expected:
+            raise CLIError(
+                EXIT_USAGE,
+                "MISSING_EXPECTED_UPDATED_AT",
+                "--expected-updated-at is required for folder rename.",
+            )
+        payload = {"expected_updated_at": expected, "name": args.name}
+        if getattr(args, "description", None) is not None:
+            payload["description"] = args.description
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="PATCH",
+            path=f"/api/v1/folders/{args.folder_id}/",
+            timeout=timeout,
+            json_body=payload,
+        )
+    elif sub == "move":
+        expected = (getattr(args, "expected_updated_at", None) or "").strip()
+        if not expected:
+            raise CLIError(
+                EXIT_USAGE,
+                "MISSING_EXPECTED_UPDATED_AT",
+                "--expected-updated-at is required for folder move.",
+            )
+        to_root = bool(getattr(args, "to_root", False))
+        parent_id = getattr(args, "parent_id", None)
+        if not to_root and parent_id is None:
+            raise CLIError(EXIT_USAGE, "MISSING_TARGET", "Specify --parent-id <id> or --to-root for folder move.")
+        payload = {
+            "expected_updated_at": expected,
+            "parent_id": None if to_root else parent_id,
+        }
+        if getattr(args, "authorization_confirmed", False):
+            payload["authorization_confirmed"] = True
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="PATCH",
+            path=f"/api/v1/folders/{args.folder_id}/",
+            timeout=timeout,
+            json_body=payload,
+        )
+    elif sub == "delete":
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="DELETE",
+            path=f"/api/v1/folders/{args.folder_id}/",
+            timeout=timeout,
+        )
+    elif sub == "restore":
+        payload = {}
+        if getattr(args, "to_root", False):
+            payload["parent_id"] = None
+        elif getattr(args, "parent_id", None) is not None:
+            payload["parent_id"] = args.parent_id
+        if getattr(args, "name", None) is not None:
+            payload["name"] = args.name
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path=f"/api/v1/folders/{args.folder_id}/restore/",
+            timeout=timeout,
+            json_body=payload,
+        )
+    else:
+        raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", f"Unknown folder action: {sub}")
+
+    _emit_output(args, "folder", data)
+    return EXIT_OK
+
+
+def _cmd_star(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="POST",
+        path=f"/api/v1/materials/{args.material_id}/star/",
+        timeout=timeout,
+        json_body={"starred": True},
+    )
+    _emit_output(args, "star", data)
+    return EXIT_OK
+
+
+def _cmd_unstar(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="DELETE",
+        path=f"/api/v1/materials/{args.material_id}/star/",
+        timeout=timeout,
+    )
+    _emit_output(args, "unstar", data)
+    return EXIT_OK
+
+
+def _cmd_starred(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    query_items: list[tuple[str, str]] = []
+    for key in ("q", "page", "page_size", "fields"):
+        val = getattr(args, key, None)
+        if val is not None and val != "":
+            query_items.append((key, str(val)))
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="GET",
+        path="/api/v1/workspace/starred/",
+        timeout=timeout,
+        query_items=query_items,
+    )
+    _emit_output(args, "starred", data)
+    return EXIT_OK
+
+
+def _cmd_recent(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    query_items: list[tuple[str, str]] = []
+    for key in ("tab", "limit", "page", "page_size", "fields"):
+        val = getattr(args, key, None)
+        if val is not None and val != "":
+            query_items.append((key, str(val)))
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="GET",
+        path="/api/v1/workspace/recent/",
+        timeout=timeout,
+        query_items=query_items,
+    )
+    _emit_output(args, "recent", data)
+    return EXIT_OK
+
+
+def _cmd_filter(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    sub = args.filter_action
+
+    if sub == "list":
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="GET",
+            path="/api/v1/filters/saved/",
+            timeout=timeout,
+        )
+    elif sub == "save":
+        payload: dict[str, Any] = {"name": args.name}
+        if getattr(args, "query_string", None) is not None:
+            payload["query_string"] = args.query_string
+        elif getattr(args, "query_params_json", None) is not None:
+            payload["query_params"] = _parse_json_object_arg(args.query_params_json, flag_name="--query-params-json")
+        else:
+            raise CLIError(
+                EXIT_USAGE,
+                "MISSING_QUERY",
+                "Provide --query-string or --query-params-json for filter save.",
+            )
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path="/api/v1/filters/saved/",
+            timeout=timeout,
+            json_body=payload,
+        )
+    elif sub == "update":
+        payload = {}
+        if getattr(args, "name", None) is not None:
+            payload["name"] = args.name
+        if getattr(args, "query_string", None) is not None:
+            payload["query_string"] = args.query_string
+        if getattr(args, "query_params_json", None) is not None:
+            payload["query_params"] = _parse_json_object_arg(args.query_params_json, flag_name="--query-params-json")
+        if getattr(args, "expected_updated_at", None) is not None:
+            payload["expected_updated_at"] = args.expected_updated_at
+        if not payload:
+            raise CLIError(EXIT_USAGE, "MISSING_FIELDS", "Specify --name, --query-string, or --query-params-json.")
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="PATCH",
+            path=f"/api/v1/filters/saved/{args.filter_id}/",
+            timeout=timeout,
+            json_body=payload,
+        )
+    elif sub == "delete":
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="DELETE",
+            path=f"/api/v1/filters/saved/{args.filter_id}/",
+            timeout=timeout,
+        )
+    else:
+        raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", f"Unknown filter action: {sub}")
+
+    _emit_output(args, "filter", data)
+    return EXIT_OK
+
+
+def _cmd_annotate(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    sub = args.annotate_action
+
+    if sub == "list":
+        query_items: list[tuple[str, str]] = []
+        if getattr(args, "version_number", None) is not None:
+            query_items.append(("version_number", str(args.version_number)))
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="GET",
+            path=f"/api/v1/materials/{args.material_id}/annotations/",
+            timeout=timeout,
+            query_items=query_items,
+        )
+    elif sub == "add":
+        payload: dict[str, Any] = {"body": args.body}
+        if getattr(args, "version_id", None) is not None:
+            payload["version_id"] = args.version_id
+        if getattr(args, "version_number", None) is not None:
+            payload["version_number"] = args.version_number
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path=f"/api/v1/materials/{args.material_id}/annotations/",
+            timeout=timeout,
+            json_body=payload,
+        )
+    elif sub == "edit":
+        payload = {}
+        if getattr(args, "body", None) is not None:
+            payload["body"] = args.body
+        if getattr(args, "version_id", None) is not None:
+            payload["version_id"] = args.version_id
+        if getattr(args, "version_number", None) is not None:
+            payload["version_number"] = args.version_number
+        if getattr(args, "expected_updated_at", None) is not None:
+            payload["expected_updated_at"] = args.expected_updated_at
+        if not payload:
+            raise CLIError(EXIT_USAGE, "MISSING_FIELDS", "Specify --body, --version-id, or --version-number.")
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="PATCH",
+            path=f"/api/v1/annotations/{args.annotation_id}/",
+            timeout=timeout,
+            json_body=payload,
+        )
+    elif sub == "delete":
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="DELETE",
+            path=f"/api/v1/annotations/{args.annotation_id}/",
+            timeout=timeout,
+        )
+    else:
+        raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", f"Unknown annotate action: {sub}")
+
+    _emit_output(args, "annotate", data)
+    return EXIT_OK
+
+
+def _cmd_relate(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    sub = args.relate_action
+
+    if sub == "list":
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="GET",
+            path=f"/api/v1/materials/{args.material_id}/relations/",
+            timeout=timeout,
+        )
+    elif sub == "add":
+        payload: dict[str, Any] = {
+            "target_material_id": args.target_material_id,
+            "relation_type": getattr(args, "relation_type", "related"),
+        }
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path=f"/api/v1/materials/{args.material_id}/relations/",
+            timeout=timeout,
+            json_body=payload,
+        )
+    elif sub == "remove":
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="DELETE",
+            path=f"/api/v1/materials/{args.material_id}/relations/{args.relation_id}/",
+            timeout=timeout,
+        )
+    else:
+        raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", f"Unknown relate action: {sub}")
+
+    _emit_output(args, "relate", data)
+    return EXIT_OK
+
+
+def _cmd_cite(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+
+    fmt = getattr(args, "format", None)
+    if not fmt:
+        fmt = "json" if getattr(args, "json", False) else "bibtex"
+
+    combined_ids: list[int] = list(getattr(args, "pos_ids", None) or [])
+    combined_ids.extend(_parse_int_tokens(getattr(args, "ids", None), flag_name="--ids"))
+    unique_ids = list(dict.fromkeys(combined_ids))
+
+    query_items: list[tuple[str, str]] = [("format", fmt)]
+    if unique_ids:
+        query_items.append(("ids", ",".join(str(i) for i in unique_ids)))
+    else:
+        for key in ("year", "author", "journal", "group", "q", "page", "page_size", "fields"):
+            val = getattr(args, key, None)
+            if val is not None and val != "":
+                query_items.append((key, str(val)))
+
+    if fmt == "json":
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="GET",
+            path="/api/v1/publications/",
+            timeout=timeout,
+            query_items=query_items,
+        )
+        _emit_output(args, "cite", data)
+    else:
+        text, _ = _api_request_text(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            path="/api/v1/publications/",
+            timeout=timeout,
+            query_items=query_items,
+        )
+        if getattr(args, "json", False):
+            _emit_output(args, "cite", {"format": fmt, "ids": unique_ids, "content": text})
+        else:
+            sys.stdout.write(text)
+            if text and not text.endswith("\n"):
+                sys.stdout.write("\n")
+    return EXIT_OK
+
+
+def _cmd_bib_import(args: argparse.Namespace) -> int:
+    source = getattr(args, "source", None)
+    use_stdin = bool(getattr(args, "bibtex_stdin", False)) or source == "-"
+    if not use_stdin and not source:
+        raise CLIError(EXIT_USAGE, "MISSING_INPUT", "Provide a BibTeX file path, '-', or --bibtex-stdin.")
+
+    if use_stdin:
+        bibtex_text = sys.stdin.read()
+    else:
+        path = Path(str(source))
+        if not path.exists() or not path.is_file():
+            raise CLIError(EXIT_USAGE, "FILE_NOT_FOUND", f"BibTeX file not found: '{source}'.")
+        raw_bytes = path.read_bytes()
+        try:
+            bibtex_text = raw_bytes.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            bibtex_text = raw_bytes.decode("latin-1", errors="replace")
+
+    if not bibtex_text.strip():
+        raise CLIError(EXIT_USAGE, "EMPTY_BIBTEX", "BibTeX input cannot be empty.")
+
+    payload: dict[str, Any] = {
+        "bibtex": bibtex_text,
+        "dry_run": bool(getattr(args, "dry_run", False)),
+        "skip_duplicates": not bool(getattr(args, "no_skip_duplicates", False)),
+    }
+    group_ids = _parse_int_tokens(getattr(args, "group_id", None), flag_name="--group")
+    if group_ids:
+        payload["group_ids"] = group_ids
+    if getattr(args, "category_id", None) is not None:
+        payload["category_id"] = args.category_id
+    collection_ids = _parse_int_tokens(getattr(args, "collection_id", None), flag_name="--collection")
+    if collection_ids:
+        payload["collection_ids"] = collection_ids
+    selected_indices = _parse_int_tokens(getattr(args, "selected_indices", None), flag_name="--selected-indices")
+    if selected_indices:
+        payload["selected_indices"] = selected_indices
+
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="POST",
+        path="/api/v1/publications/import-bib/",
+        timeout=timeout,
+        json_body=payload,
+    )
+    _emit_output(args, "bib-import", data)
+    return EXIT_OK
+
+
+def _cmd_delete(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    json_body: dict[str, Any] | None = None
+    if getattr(args, "expected_updated_at", None) is not None:
+        json_body = {"expected_updated_at": args.expected_updated_at}
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="DELETE",
+        path=f"/api/v1/materials/{args.material_id}/",
+        timeout=timeout,
+        json_body=json_body,
+    )
+    _emit_output(args, "delete", data)
+    return EXIT_OK
+
+
+def _cmd_restore(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="POST",
+        path=f"/api/v1/materials/{args.material_id}/restore/",
+        timeout=timeout,
+    )
+    _emit_output(args, "restore", data)
+    return EXIT_OK
+
+
+# ---------------------------------------------------------------------------
+# CLI Argument Parser
+# ---------------------------------------------------------------------------
+
+
+def _build_shared_parent(*, suppress_defaults: bool) -> _CLIArgumentParser:
+    parent = _CLIArgumentParser(add_help=False)
+    default_val: Any = argparse.SUPPRESS if suppress_defaults else None
+    bool_default: Any = argparse.SUPPRESS if suppress_defaults else False
+    timeout_default: Any = argparse.SUPPRESS if suppress_defaults else _DEFAULT_TIMEOUT
+
+    parent.add_argument("--url", dest="url", default=default_val, help="TeamInfo base URL (overrides TEAMINFO_URL)")
+    parent.add_argument(
+        "--profile",
+        dest="profile",
+        default=default_val,
+        help="Credential profile name in config.json (default: active_profile or 'default')",
+    )
+    parent.add_argument(
+        "--timeout",
+        dest="timeout",
+        type=float,
+        default=timeout_default,
+        help="HTTP request timeout in seconds (default: 30)",
+    )
+    parent.add_argument("--json", dest="json", action="store_true", default=bool_default, help="Output JSON to stdout")
+    parent.add_argument(
+        "--table",
+        dest="table",
+        action="store_true",
+        default=bool_default,
+        help="Output aligned ASCII/UTF-8 table to stdout",
+    )
+    return parent
+
+
+def build_parser() -> _CLIArgumentParser:
+    top_parent = _build_shared_parent(suppress_defaults=False)
+    sub_parent = _build_shared_parent(suppress_defaults=True)
+
+    parser = _CLIArgumentParser(
+        prog="python3 scripts/teaminfo_cli.py",
+        description="Zero-dependency TeamInfo Agent API v1 CLI (Python 3.9+ stdlib).",
+        parents=[top_parent],
+    )
+    parser.add_argument("--version", action="version", version=f"teaminfo_cli {CLI_VERSION}")
+
+    subparsers = parser.add_subparsers(dest="command", required=True, metavar="<command>")
+
+    # login
+    p_login = subparsers.add_parser(
+        "login",
+        parents=[sub_parent],
+        help="Validate and store a Personal Access Token into config.json (0600)",
+    )
+    p_login.add_argument(
+        "--token-stdin",
+        action="store_true",
+        help="Read PAT from stdin instead of interactive prompt (never pass --token on CLI)",
+    )
+    p_login.set_defaults(handler=_cmd_login)
+
+    # whoami
+    p_whoami = subparsers.add_parser("whoami", parents=[sub_parent], help="Show active profile, URL, and /me summary")
+    p_whoami.set_defaults(handler=_cmd_whoami)
+
+    # doctor
+    p_doctor = subparsers.add_parser(
+        "doctor",
+        parents=[sub_parent],
+        help="Check config permissions, TLS/HTTP, PAT validity, and server skill_version drift",
+    )
+    p_doctor.set_defaults(handler=_cmd_doctor)
+
+    # me
+    p_me = subparsers.add_parser(
+        "me", parents=[sub_parent], help="Fetch /api/v1/me/ user, scopes, and accessible entities"
+    )
+    p_me.add_argument(
+        "--section",
+        choices=("all", "user", "token", "groups", "collections", "categories", "journals"),
+        default="all",
+        help="Optional subset to print",
+    )
+    p_me.set_defaults(handler=_cmd_me)
+
+    # capabilities
+    p_caps = subparsers.add_parser("capabilities", parents=[sub_parent], help="Fetch /api/v1/capabilities/")
+    p_caps.set_defaults(handler=_cmd_capabilities)
+
+    # search
+    p_search = subparsers.add_parser("search", parents=[sub_parent], help="Search and filter accessible materials")
+    p_search.add_argument("--q", help="Search query string")
+    p_search.add_argument("--group", type=int, help="Filter by ArchiveGroup ID")
+    p_search.add_argument("--folder", type=int, help="Filter by Folder ID")
+    p_search.add_argument("--no-recursive", action="store_true", help="Restrict --folder to direct children only")
+    p_search.add_argument("--category", type=int, help="Filter by MaterialCategory ID")
+    p_search.add_argument("--collection", type=int, help="Filter by MaterialCollection ID")
+    p_search.add_argument("--uploader", type=int, help="Filter by uploader User ID")
+    p_search.add_argument("--tag", action="append", help="Filter by tag (repeatable, AND-matched)")
+    p_search.add_argument("--record-type", choices=("material", "publication"), help="Filter by record_type")
+    p_search.add_argument("--type", help="Filter by file extension (e.g. pdf)")
+    p_search.add_argument("--year", type=int, help="Filter by year")
+    p_search.add_argument("--after", help="Created after YYYY-MM-DD")
+    p_search.add_argument("--before", help="Created before YYYY-MM-DD")
+    p_search.add_argument("--document-after", help="Document date after YYYY-MM-DD")
+    p_search.add_argument("--document-before", help="Document date before YYYY-MM-DD")
+    p_search.add_argument("--author", help="Filter by publication author")
+    p_search.add_argument("--journal", help="Filter by publication journal")
+    p_search.add_argument("--volume", help="Filter by publication volume")
+    p_search.add_argument("--issue", help="Filter by publication issue")
+    p_search.add_argument("--doi", help="Filter by DOI")
+    star_group = p_search.add_mutually_exclusive_group()
+    star_group.add_argument(
+        "--starred", dest="starred", action="store_const", const=True, help="Only starred materials"
+    )
+    star_group.add_argument(
+        "--no-starred", dest="starred", action="store_const", const=False, help="Exclude starred materials"
+    )
+    p_search.add_argument(
+        "--sort",
+        choices=(
+            "-created_at",
+            "created_at",
+            "-updated_at",
+            "updated_at",
+            "-document_date",
+            "document_date",
+            "title",
+            "-title",
+        ),
+        help="Sort order",
+    )
+    p_search.add_argument("--page", type=int, help="Page number (default: 1)")
+    p_search.add_argument("--page-size", type=int, help="Items per page (1..100)")
+    p_search.add_argument("--fields", help="Comma-separated fields projection")
+    p_search.set_defaults(handler=_cmd_search)
+
+    # get
+    p_get = subparsers.add_parser("get", parents=[sub_parent], help="Get full material detail, citations, and tokens")
+    p_get.add_argument("material_id", type=int, help="Material ID")
+    p_get.add_argument("--ann-version", type=int, help="Filter annotations by version number")
+    p_get.set_defaults(handler=_cmd_get)
+
+    # text
+    p_text = subparsers.add_parser("text", parents=[sub_parent], help="Read sliced extracted full text")
+    p_text.add_argument("material_id", type=int, help="Material ID")
+    p_text.add_argument("--offset", type=int, help="Character offset (>= 0)")
+    p_text.add_argument("--limit", type=int, help="Character slice limit")
+    p_text.add_argument("--version-id", type=int, help="Specific version ID")
+    p_text.set_defaults(handler=_cmd_text)
+
+    # download
+    p_dl = subparsers.add_parser("download", parents=[sub_parent], help="Download material or specific version binary")
+    p_dl.add_argument("material_id", type=int, help="Material ID")
+    p_dl.add_argument("-o", "--output", help="Output file path (or '-' for raw stdout)")
+    p_dl.add_argument("--version-id", type=int, help="Specific version ID")
+    p_dl.add_argument("--force", action="store_true", help="Overwrite existing output file")
+    p_dl.add_argument("--range", help="Byte range header (e.g. bytes=0-1023)")
+    p_dl.set_defaults(handler=_cmd_download)
+
+    # tree
+    p_tree = subparsers.add_parser("tree", parents=[sub_parent], help="Get folder hierarchy for an ArchiveGroup")
+    p_tree.add_argument("group_id", type=int, help="ArchiveGroup ID")
+    p_tree.add_argument("--folder-id", type=int, help="Optional subtree root folder ID")
+    p_tree.set_defaults(handler=_cmd_tree)
+
+    # upload
+    p_up = subparsers.add_parser(
+        "upload",
+        parents=[sub_parent],
+        help="Upload file(s) with automatic SHA-256 duplicate pre-flight",
+    )
+    p_up.add_argument("paths", nargs="+", help="Local file path(s) to upload")
+    p_up.add_argument(
+        "--dry-run", action="store_true", help="Preview upload and duplicate check without creating records"
+    )
+    p_up.add_argument("--allow-duplicate", action="store_true", help="Upload even if matching SHA-256 already exists")
+    p_up.add_argument(
+        "--group", "--group-id", dest="group_id", action="append", help="Target group ID (repeatable/CSV)"
+    )
+    p_up.add_argument("--folder", "--folder-id", dest="folder_id", type=int, help="Target folder ID")
+    p_up.add_argument("--category", "--category-id", dest="category_id", type=int, help="Category ID")
+    p_up.add_argument(
+        "--collection", "--collection-id", dest="collection_id", action="append", help="Collection ID (repeatable/CSV)"
+    )
+    p_up.add_argument("--record-type", choices=("material", "publication"), help="Record type")
+    p_up.add_argument("--title", help="Shared title override")
+    p_up.add_argument("--description", help="Shared description")
+    p_up.add_argument("--tags", help="Comma-separated tags")
+    p_up.add_argument("--document-date", help="Document date YYYY-MM-DD")
+    p_up.add_argument("--preserve-tree", action="store_true", help="Preserve relative directory hierarchy on upload")
+    p_up.add_argument(
+        "--relative-path",
+        action="append",
+        help="Explicit relative path per uploaded file (repeatable, must match file count)",
+    )
+    p_up.add_argument("--authors", help="Publication authors")
+    p_up.add_argument("--journal-id", type=int, help="Publication journal ID")
+    p_up.add_argument("--journal-name", help="Publication journal name")
+    p_up.add_argument("--year", type=int, help="Publication year")
+    p_up.add_argument("--month", type=int, help="Publication month")
+    p_up.add_argument("--pub-date", help="Publication date YYYY-MM-DD")
+    p_up.add_argument("--volume", help="Publication volume")
+    p_up.add_argument("--issue", help="Publication issue")
+    p_up.add_argument("--pages", help="Publication pages")
+    p_up.add_argument("--doi", help="Publication DOI")
+    p_up.add_argument("--pub-url", help="Publication URL")
+    p_up.add_argument("--bibtex-raw", help="Raw BibTeX string")
+    p_up.set_defaults(handler=_cmd_upload)
+
+    # replace
+    p_rep = subparsers.add_parser("replace", parents=[sub_parent], help="Replace material file (creates new version)")
+    p_rep.add_argument("material_id", type=int, help="Material ID")
+    p_rep.add_argument("file", help="Replacement local file path")
+    p_rep.add_argument("--expected-updated-at", help="Optimistic lock version_token or ISO updated_at (required)")
+    p_rep.set_defaults(handler=_cmd_replace)
+
+    # update
+    p_upd = subparsers.add_parser("update", parents=[sub_parent], help="Update material metadata with optimistic lock")
+    p_upd.add_argument("material_id", type=int, help="Material ID")
+    p_upd.add_argument("--expected-updated-at", help="Optimistic lock version_token or ISO updated_at (required)")
+    p_upd.add_argument("--title", help="New title")
+    p_upd.add_argument("--description", help="New description")
+    cat_group = p_upd.add_mutually_exclusive_group()
+    cat_group.add_argument("--category", "--category-id", dest="category_id", type=int, help="Category ID")
+    cat_group.add_argument("--clear-category", action="store_true", help="Clear category")
+    p_upd.add_argument("--tags", help="Comma-separated tags (replaces existing tags)")
+    p_upd.add_argument("--record-type", choices=("material", "publication"), help="Record type")
+    date_group = p_upd.add_mutually_exclusive_group()
+    date_group.add_argument("--document-date", help="Document date YYYY-MM-DD")
+    date_group.add_argument("--clear-document-date", action="store_true", help="Clear document date")
+    p_upd.add_argument("--group", "--group-id", dest="group_id", action="append", help="Group IDs (repeatable/CSV)")
+    col_group = p_upd.add_mutually_exclusive_group()
+    col_group.add_argument(
+        "--collection", "--collection-id", dest="collection_id", action="append", help="Collection IDs (repeatable/CSV)"
+    )
+    col_group.add_argument("--clear-collections", action="store_true", help="Clear collections")
+    p_upd.add_argument("--publication-json", help="JSON object with publication metadata fields")
+    p_upd.set_defaults(handler=_cmd_update)
+
+    # organize
+    p_org = subparsers.add_parser(
+        "organize",
+        parents=[sub_parent],
+        help="Batch organize materials atomically with per-item optimistic locks",
+    )
+    p_org.add_argument("--ids", action="append", help="Material ID(s) (repeatable or comma-separated)")
+    p_org.add_argument(
+        "--expected-updated-at",
+        help="Single version_token/ISO timestamp or JSON map {id: token} when using --ids",
+    )
+    p_org.add_argument("--item", action="append", help="Material item in ID:TOKEN format (repeatable)")
+    p_org.add_argument("--items-file", help="JSON file with items list or {id: token} map")
+    p_org.add_argument("--folder", "--folder-id", dest="folder_id", type=int, help="Move into folder ID")
+    org_cat = p_org.add_mutually_exclusive_group()
+    org_cat.add_argument("--category", "--category-id", dest="category_id", type=int, help="Set category ID")
+    org_cat.add_argument("--clear-category", action="store_true", help="Clear category")
+    p_org.add_argument(
+        "--group", "--add-groups", "--add-group-id", dest="add_groups", action="append", help="Add group IDs"
+    )
+    p_org.add_argument(
+        "--remove-groups", "--remove-group-id", dest="remove_groups", action="append", help="Remove group IDs"
+    )
+    p_org.add_argument("--set-groups", "--set-group-id", dest="set_groups", action="append", help="Replace group IDs")
+    p_org.add_argument(
+        "--add-collections", "--add-collection-id", dest="add_collections", action="append", help="Add collection IDs"
+    )
+    p_org.add_argument(
+        "--remove-collections",
+        "--remove-collection-id",
+        dest="remove_collections",
+        action="append",
+        help="Remove collection IDs",
+    )
+    p_org.add_argument("--add-tags", action="append", help="Add tags (comma-separated or repeatable)")
+    p_org.add_argument("--remove-tags", action="append", help="Remove tags (comma-separated or repeatable)")
+    p_org.add_argument("--set-tags", action="append", help="Replace tags (comma-separated or repeatable)")
+    p_org.add_argument("--dry-run", action="store_true", help="Preview batch changes without committing")
+    p_org.add_argument(
+        "--confirm-cross-group",
+        "--authorization-confirmed",
+        dest="authorization_confirmed",
+        action="store_true",
+        help="Explicitly confirm cross-group authorization change (staff/superuser only)",
+    )
+    p_org.set_defaults(handler=_cmd_organize)
+
+    # folder
+    p_folder = subparsers.add_parser(
+        "folder", parents=[sub_parent], help="Create, rename, move, delete, restore folders"
+    )
+    folder_subs = p_folder.add_subparsers(dest="folder_action", required=True, metavar="<action>")
+
+    p_f_create = folder_subs.add_parser("create", parents=[sub_parent], help="Create a folder in a project group")
+    p_f_create.add_argument("group_id", type=int, help="ArchiveGroup ID")
+    p_f_create.add_argument("name", help="Folder name")
+    p_f_create.add_argument("--parent-id", type=int, help="Parent folder ID")
+    p_f_create.add_argument("--description", help="Folder description")
+    p_f_create.set_defaults(handler=_cmd_folder)
+
+    p_f_rename = folder_subs.add_parser(
+        "rename", parents=[sub_parent], help="Rename a folder (requires optimistic lock)"
+    )
+    p_f_rename.add_argument("folder_id", type=int, help="Folder ID")
+    p_f_rename.add_argument("name", help="New folder name")
+    p_f_rename.add_argument("--expected-updated-at", help="Optimistic lock version_token or ISO updated_at (required)")
+    p_f_rename.add_argument("--description", help="Updated description")
+    p_f_rename.set_defaults(handler=_cmd_folder)
+
+    p_f_move = folder_subs.add_parser("move", parents=[sub_parent], help="Move a folder (requires optimistic lock)")
+    p_f_move.add_argument("folder_id", type=int, help="Folder ID")
+    move_target = p_f_move.add_mutually_exclusive_group()
+    move_target.add_argument("--parent-id", type=int, help="Target parent folder ID")
+    move_target.add_argument("--to-root", action="store_true", help="Move folder to project root")
+    p_f_move.add_argument("--expected-updated-at", help="Optimistic lock version_token or ISO updated_at (required)")
+    p_f_move.add_argument(
+        "--confirm-cross-group",
+        "--authorization-confirmed",
+        dest="authorization_confirmed",
+        action="store_true",
+        help="Confirm cross-group folder move (staff/superuser only)",
+    )
+    p_f_move.set_defaults(handler=_cmd_folder)
+
+    p_f_del = folder_subs.add_parser("delete", parents=[sub_parent], help="Soft-delete folder subtree to recycle bin")
+    p_f_del.add_argument("folder_id", type=int, help="Folder ID")
+    p_f_del.set_defaults(handler=_cmd_folder)
+
+    p_f_res = folder_subs.add_parser("restore", parents=[sub_parent], help="Restore soft-deleted folder subtree")
+    p_f_res.add_argument("folder_id", type=int, help="Folder ID")
+    res_target = p_f_res.add_mutually_exclusive_group()
+    res_target.add_argument("--parent-id", type=int, help="Override target parent folder ID")
+    res_target.add_argument("--to-root", action="store_true", help="Restore to project root")
+    p_f_res.add_argument("--name", help="Override restored folder name")
+    p_f_res.set_defaults(handler=_cmd_folder)
+
+    # star / unstar / starred / recent
+    p_star = subparsers.add_parser("star", parents=[sub_parent], help="Star a material")
+    p_star.add_argument("material_id", type=int, help="Material ID")
+    p_star.set_defaults(handler=_cmd_star)
+
+    p_unstar = subparsers.add_parser("unstar", parents=[sub_parent], help="Unstar a material")
+    p_unstar.add_argument("material_id", type=int, help="Material ID")
+    p_unstar.set_defaults(handler=_cmd_unstar)
+
+    p_starred = subparsers.add_parser("starred", parents=[sub_parent], help="List starred materials")
+    p_starred.add_argument("--q", help="Filter query")
+    p_starred.add_argument("--page", type=int, help="Page number")
+    p_starred.add_argument("--page-size", type=int, help="Items per page")
+    p_starred.add_argument("--fields", help="Comma-separated fields")
+    p_starred.set_defaults(handler=_cmd_starred)
+
+    p_recent = subparsers.add_parser("recent", parents=[sub_parent], help="Show recent personal/team material activity")
+    p_recent.add_argument("--tab", choices=("all", "personal", "team"), help="Activity tab")
+    p_recent.add_argument("--limit", type=int, help="Limit per section for tab=all (1..50)")
+    p_recent.add_argument("--page", type=int, help="Page number for tab=personal|team")
+    p_recent.add_argument("--page-size", type=int, help="Page size for tab=personal|team")
+    p_recent.add_argument("--fields", help="Comma-separated fields")
+    p_recent.set_defaults(handler=_cmd_recent)
+
+    # filter
+    p_filter = subparsers.add_parser("filter", parents=[sub_parent], help="Manage saved search filters")
+    filter_subs = p_filter.add_subparsers(dest="filter_action", required=True, metavar="<action>")
+
+    p_fl_list = filter_subs.add_parser("list", parents=[sub_parent], help="List saved filters")
+    p_fl_list.set_defaults(handler=_cmd_filter)
+
+    p_fl_save = filter_subs.add_parser("save", parents=[sub_parent], help="Save a search filter")
+    p_fl_save.add_argument("name", help="Saved filter name")
+    fl_q = p_fl_save.add_mutually_exclusive_group()
+    fl_q.add_argument("--query-string", help="URL query string (e.g. 'q=bert&type=pdf')")
+    fl_q.add_argument("--query-params-json", help="JSON object of filter params")
+    p_fl_save.set_defaults(handler=_cmd_filter)
+
+    p_fl_upd = filter_subs.add_parser("update", parents=[sub_parent], help="Update a saved filter")
+    p_fl_upd.add_argument("filter_id", type=int, help="Saved filter ID")
+    p_fl_upd.add_argument("--name", help="Updated filter name")
+    fl_uq = p_fl_upd.add_mutually_exclusive_group()
+    fl_uq.add_argument("--query-string", help="Updated query string")
+    fl_uq.add_argument("--query-params-json", help="Updated JSON object of filter params")
+    p_fl_upd.add_argument("--expected-updated-at", help="Optional optimistic lock token")
+    p_fl_upd.set_defaults(handler=_cmd_filter)
+
+    p_fl_del = filter_subs.add_parser("delete", parents=[sub_parent], help="Delete a saved filter")
+    p_fl_del.add_argument("filter_id", type=int, help="Saved filter ID")
+    p_fl_del.set_defaults(handler=_cmd_filter)
+
+    # annotate
+    p_ann = subparsers.add_parser("annotate", parents=[sub_parent], help="Manage version-bound material annotations")
+    ann_subs = p_ann.add_subparsers(dest="annotate_action", required=True, metavar="<action>")
+
+    p_an_list = ann_subs.add_parser("list", parents=[sub_parent], help="List annotations on a material")
+    p_an_list.add_argument("material_id", type=int, help="Material ID")
+    p_an_list.add_argument("--version-number", type=int, help="Filter by version number")
+    p_an_list.set_defaults(handler=_cmd_annotate)
+
+    p_an_add = ann_subs.add_parser("add", parents=[sub_parent], help="Add an annotation to a material")
+    p_an_add.add_argument("material_id", type=int, help="Material ID")
+    p_an_add.add_argument("body", help="Annotation text")
+    p_an_add.add_argument("--version-id", type=int, help="Target version ID")
+    p_an_add.add_argument("--version-number", type=int, help="Target version number")
+    p_an_add.set_defaults(handler=_cmd_annotate)
+
+    p_an_edit = ann_subs.add_parser("edit", parents=[sub_parent], help="Edit an existing annotation")
+    p_an_edit.add_argument("annotation_id", type=int, help="Annotation ID")
+    p_an_edit.add_argument("--body", help="Updated annotation body")
+    p_an_edit.add_argument("--version-id", type=int, help="Updated version ID")
+    p_an_edit.add_argument("--version-number", type=int, help="Updated version number")
+    p_an_edit.add_argument("--expected-updated-at", help="Optional optimistic lock token")
+    p_an_edit.set_defaults(handler=_cmd_annotate)
+
+    p_an_del = ann_subs.add_parser("delete", parents=[sub_parent], help="Delete an annotation")
+    p_an_del.add_argument("annotation_id", type=int, help="Annotation ID")
+    p_an_del.set_defaults(handler=_cmd_annotate)
+
+    # relate
+    p_rel = subparsers.add_parser("relate", parents=[sub_parent], help="Manage bidirectional material relations")
+    rel_subs = p_rel.add_subparsers(dest="relate_action", required=True, metavar="<action>")
+
+    p_rl_list = rel_subs.add_parser("list", parents=[sub_parent], help="List relations for a material")
+    p_rl_list.add_argument("material_id", type=int, help="Material ID")
+    p_rl_list.set_defaults(handler=_cmd_relate)
+
+    p_rl_add = rel_subs.add_parser("add", parents=[sub_parent], help="Create a relation between two materials")
+    p_rl_add.add_argument("material_id", type=int, help="Source material ID")
+    p_rl_add.add_argument("target_material_id", type=int, help="Target material ID")
+    p_rl_add.add_argument(
+        "--type",
+        dest="relation_type",
+        choices=("paper_dataset", "paper_code", "paper_slides", "related"),
+        default="related",
+        help="Relation type (default: related)",
+    )
+    p_rl_add.set_defaults(handler=_cmd_relate)
+
+    p_rl_rem = rel_subs.add_parser("remove", parents=[sub_parent], help="Remove a relation from a material")
+    p_rl_rem.add_argument("material_id", type=int, help="Material ID")
+    p_rl_rem.add_argument("relation_id", type=int, help="Relation ID")
+    p_rl_rem.set_defaults(handler=_cmd_relate)
+
+    # cite
+    p_cite = subparsers.add_parser(
+        "cite", parents=[sub_parent], help="Export publication citations or query publications"
+    )
+    p_cite.add_argument("pos_ids", nargs="*", type=int, help="Publication material ID(s)")
+    p_cite.add_argument("--ids", action="append", help="Publication ID(s) (repeatable/CSV)")
+    p_cite.add_argument("--format", choices=("gbt7714", "apa", "bibtex", "json"), help="Citation export format")
+    p_cite.add_argument("--year", type=int, help="Filter by publication year")
+    p_cite.add_argument("--author", help="Filter by author")
+    p_cite.add_argument("--journal", help="Filter by journal")
+    p_cite.add_argument("--group", type=int, help="Filter by ArchiveGroup ID")
+    p_cite.add_argument("--q", help="Search query")
+    p_cite.add_argument("--page", type=int, help="Page number")
+    p_cite.add_argument("--page-size", type=int, help="Page size")
+    p_cite.add_argument("--fields", help="Comma-separated fields")
+    p_cite.set_defaults(handler=_cmd_cite)
+
+    # bib-import
+    p_bib = subparsers.add_parser(
+        "bib-import",
+        parents=[sub_parent],
+        help="Preview or import BibTeX entries into publications",
+    )
+    p_bib.add_argument("source", nargs="?", help="Path to .bib file, or '-' for stdin")
+    p_bib.add_argument("--bibtex-stdin", action="store_true", help="Read BibTeX from stdin")
+    p_bib.add_argument("--dry-run", action="store_true", help="Parse and detect duplicates without importing")
+    p_bib.add_argument(
+        "--group", "--group-id", dest="group_id", action="append", help="Target group ID (repeatable/CSV)"
+    )
+    p_bib.add_argument("--category", "--category-id", dest="category_id", type=int, help="Category ID")
+    p_bib.add_argument(
+        "--collection", "--collection-id", dest="collection_id", action="append", help="Collection ID (repeatable/CSV)"
+    )
+    p_bib.add_argument("--no-skip-duplicates", action="store_true", help="Import duplicate entries as well")
+    p_bib.add_argument(
+        "--selected-indices",
+        action="append",
+        help="0-based entry indices to import (repeatable or comma-separated)",
+    )
+    p_bib.set_defaults(handler=_cmd_bib_import)
+
+    # delete (soft-delete only)
+    p_del = subparsers.add_parser("delete", parents=[sub_parent], help="Soft-delete a material into recycle bin")
+    p_del.add_argument("material_id", type=int, help="Material ID")
+    p_del.add_argument("--expected-updated-at", help="Optional optimistic lock version_token or ISO updated_at")
+    p_del.set_defaults(handler=_cmd_delete)
+
+    # restore
+    p_res = subparsers.add_parser("restore", parents=[sub_parent], help="Restore a soft-deleted material")
+    p_res.add_argument("material_id", type=int, help="Material ID")
+    p_res.set_defaults(handler=_cmd_restore)
+
+    return parser
+
+
+def _write_error(err: CLIError, *, json_mode: bool) -> None:
+    if json_mode:
+        payload = {
+            "error": {
+                "code": err.code,
+                "message": err.message,
+                "details": err.details,
+                "exit_code": err.exit_code,
+            }
+        }
+        sys.stderr.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    else:
+        sys.stderr.write(f"ERROR [{err.code}]: {err.message}\n")
+        if err.details:
+            sys.stderr.write(f"Details: {json.dumps(err.details, ensure_ascii=False)}\n")
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    json_hint = "--json" in raw_argv
+    parser = build_parser()
+    try:
+        args = parser.parse_args(raw_argv)
+        if getattr(args, "json", False) and getattr(args, "table", False):
+            raise CLIError(EXIT_USAGE, "CONFLICTING_FLAGS", "Cannot specify both --json and --table.")
+        json_hint = bool(getattr(args, "json", False))
+        handler = getattr(args, "handler", None)
+        if handler is None:
+            raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", "No subcommand specified.")
+        return int(handler(args))
+    except CLIError as err:
+        _write_error(err, json_mode=json_hint)
+        return err.exit_code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
