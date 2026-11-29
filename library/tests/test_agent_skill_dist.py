@@ -220,6 +220,7 @@ class AgentSkillPageBundleAndCSPHygieneTests(TestCase):
         self.assertIn("1.2.3", html)
         self.assertIn("1.1.0", html)
         self.assertIn("npx skills add", html)
+        self.assertIn("sha256sum -c --ignore-missing SHA256SUMS", html)
         self.assertIn(".claude-plugin/marketplace.json", html)
         self.assertNotIn(self.raw_pat, html)
 
@@ -468,12 +469,75 @@ class SkillInstallerBehaviorTests(TestCase):
 
     def test_rejects_token_cli_flags_without_echoing_secret(self):
         secret = "ti_pat_12345678_super_secret_should_not_echo"
-        for args in (["--token", secret], [f"--token={secret}"]):
+        for args in (
+            ["--token", secret],
+            [f"--token={secret}"],
+            ["--tok", secret],
+            [f"--tok={secret}"],
+            [f"--token-extra={secret}"],
+            ["--tok", secret, "--json"],
+            [f"--tok={secret}", "--json"],
+        ):
             res = self._run_installer(*args)
-            self.assertEqual(res.returncode, 2)
+            self.assertEqual(res.returncode, 2, args)
             self.assertNotIn(secret, res.stdout)
             self.assertNotIn(secret, res.stderr)
             self.assertIn("FORBIDDEN_TOKEN_FLAG", res.stderr)
+
+    def test_unknown_flag_errors_redact_secret_values(self):
+        pat_secret = "ti_pat_deadbeef_SecretValue12345"
+        raw_secret = "RawSecretValue98765"
+        for args in (
+            [f"--toke={pat_secret}"],
+            ["--api-key", pat_secret],
+            [f"--unknown={raw_secret}"],
+            ["--unknown", raw_secret],
+            [f"--check={raw_secret}"],
+            ["--unknown", raw_secret, "--json"],
+        ):
+            res = self._run_installer(*args)
+            self.assertEqual(res.returncode, 2, args)
+            self.assertNotIn(pat_secret, res.stdout)
+            self.assertNotIn(pat_secret, res.stderr)
+            self.assertNotIn(raw_secret, res.stdout)
+            self.assertNotIn(raw_secret, res.stderr)
+            self.assertIn("INVALID_ARGS", res.stderr)
+            self.assertIn("[REDACTED]", res.stderr)
+
+    def test_target_exists_precheck_leaves_canonical_and_siblings_untouched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            canonical = home / ".agents" / "skills" / "teaminfo-library"
+            claude_target = home / ".claude" / "skills" / "teaminfo-library"
+            cursor_target = home / ".cursor" / "skills" / "teaminfo-library"
+            cursor_target.mkdir(parents=True)
+            keep_file = cursor_target / "keep.txt"
+            keep_file.write_text("do-not-clobber", encoding="utf-8")
+
+            res = self._run_installer("--home", str(home), "--source", str(SKILL_DIR))
+            self.assertEqual(res.returncode, 2)
+            self.assertIn("TARGET_EXISTS", res.stderr)
+            self.assertEqual(keep_file.read_text(encoding="utf-8"), "do-not-clobber")
+            self.assertFalse(canonical.exists() or canonical.is_symlink())
+            self.assertFalse(claude_target.exists() or claude_target.is_symlink())
+
+            # Pre-existing unmanaged .claude target also aborts atomically before touching canonical_dir
+            shutil.rmtree(home / ".cursor")
+            claude_target.mkdir(parents=True)
+            claude_keep = claude_target / "keep.txt"
+            claude_keep.write_text("keep-claude", encoding="utf-8")
+
+            res2 = self._run_installer("--home", str(home), "--source", str(SKILL_DIR))
+            self.assertEqual(res2.returncode, 2)
+            self.assertIn("TARGET_EXISTS", res2.stderr)
+            self.assertEqual(claude_keep.read_text(encoding="utf-8"), "keep-claude")
+            self.assertFalse(canonical.exists() or canonical.is_symlink())
+
+            # Retry with --force succeeds cleanly without CANONICAL_EXISTS failure
+            forced = self._run_installer("--home", str(home), "--source", str(SKILL_DIR), "--force", "--json")
+            self.assertEqual(forced.returncode, 0, forced.stderr)
+            self.assertTrue((canonical / ".teaminfo-install.json").is_file())
+            self.assertTrue(claude_target.is_symlink())
 
     def test_windows_junction_and_copytree_fallback_logic(self):
         mod = _import_installer_module()
