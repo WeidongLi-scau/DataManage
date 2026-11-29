@@ -25,7 +25,7 @@ DataManage (TeamInfo) 是面向课题组与科研团队的内部文档资料与�
 │   ├── templatetags/        # 模板过滤器与标签（display_name、split_tags、can_preview 等）
 │   ├── management/commands/ # bootstrap_admin、configure_search、rebuild_search_index
 │   ├── migrations/          # 数据库迁移（0001..0008）
-│   ├── static/library/      # 原生 CSS 与模块化 JS（app.css、upload.js、directory.js 等）
+│   ├── static/library/      # 原生 CSS（css/*.css）与模块化 JS（js/*.js）
 │   ├── tests/               # 单元与回归测试套件（145 项测试）
 │   ├── search.py            # 向后兼容导入垫片（转发至 library.services.search）
 │   └── tasks.py             # 向后兼容 RQ 任务垫片（转发至 library.services.tasks）

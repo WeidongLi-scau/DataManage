@@ -638,7 +638,7 @@ class LiveNginxEdgeTopologyTests(unittest.TestCase):
         self._assert_aligned_security_headers(home.headers)
         self.assertIn("script-src 'self' 'nonce-", home.headers.get("Content-Security-Policy", ""))
 
-        css_resp = self.session.get(urljoin(self.base_url, "static/library/app.css"), timeout=10)
+        css_resp = self.session.get(urljoin(self.base_url, "static/library/css/app.css"), timeout=10)
         self.assertEqual(css_resp.status_code, 200)
         self._assert_aligned_security_headers(css_resp.headers)
 

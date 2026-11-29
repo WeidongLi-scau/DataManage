@@ -9,7 +9,7 @@
   <meta name="theme-color" content="#0d0f12" media="(prefers-color-scheme: dark)">
   <meta name="text-scale" content="scale">
   <title>{% block title %}组内资料库{% endblock %}</title>
-  <link rel="stylesheet" href="{% static 'library/app.css' %}">
+  <link rel="stylesheet" href="{% static 'library/css/app.css' %}">
   {% block extra_css %}{% endblock %}
   <script nonce="{{ request.csp_nonce }}">
     (function () {
@@ -28,7 +28,7 @@
       } catch (e) {}
     })();
   </script>
-  <script src="{% static 'library/workflows.js' %}" defer></script>
+  <script src="{% static 'library/js/workflows.js' %}" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">跳转到主要内容</a>

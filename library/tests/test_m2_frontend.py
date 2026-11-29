@@ -422,7 +422,7 @@ class M2FrontendRegressionTests(TestCase):
         self.assertNotIn('id="failed-versions"', html)
 
     def test_app_css_hidden_cascade_button_contrast_and_overflow_rules(self):
-        css = Path(__file__).resolve().parent.parent.joinpath("static/library/app.css").read_text(encoding="utf-8")
+        css = Path(__file__).resolve().parent.parent.joinpath("static/library/css/app.css").read_text(encoding="utf-8")
         self.assertIn("[hidden] { display: none !important; }", css)
         self.assertIn(".button.secondary { border-color: var(--border-control);", css)
         self.assertIn(".button.ghost { border-color: var(--border-control);", css)
