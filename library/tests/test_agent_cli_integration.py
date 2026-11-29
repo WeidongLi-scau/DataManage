@@ -1260,3 +1260,102 @@ class AgentCLIIntegrationTests(LiveServerTestCase):
 
         with patch.object(cli_mod.sys, "stdin", io.StringIO("\ufeff@article{k, title={T}}")):
             self.assertEqual(cli_mod._read_stdin_utf8("BibTeX", encoding="utf-8-sig"), "@article{k, title={T}}")
+
+    def test_malformed_ipv6_url_returns_exit_2_json_without_traceback(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("teaminfo_cli_url_mod", CLI_PATH)
+        assert spec is not None and spec.loader is not None
+        cli_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli_mod)
+        self.assertFalse(cli_mod._is_non_loopback_http("http://[::1"))
+
+        bad_urls = ["http://[::1", "http://localhost:99999"]
+        for bad_url in bad_urls:
+            res_flag = self._run_cli(["--url", bad_url, "--json", "me"], use_env_creds=True)
+            self.assertEqual(res_flag.returncode, 2, res_flag.stderr)
+            self.assertEqual(res_flag.stdout, "")
+            self.assertNotIn("Traceback", res_flag.stderr)
+            err_flag = json.loads(res_flag.stderr)
+            self.assertEqual(err_flag["error"]["code"], "INVALID_URL")
+            self.assertEqual(err_flag["error"]["exit_code"], 2)
+
+            res_env = self._run_cli(
+                ["--json", "me"],
+                use_env_creds=False,
+                extra_env={"TEAMINFO_URL": bad_url, "TEAMINFO_TOKEN": self.alice_rw_token},
+            )
+            self.assertEqual(res_env.returncode, 2, res_env.stderr)
+            self.assertEqual(res_env.stdout, "")
+            self.assertNotIn("Traceback", res_env.stderr)
+            err_env = json.loads(res_env.stderr)
+            self.assertEqual(err_env["error"]["code"], "INVALID_URL")
+            self.assertEqual(err_env["error"]["exit_code"], 2)
+
+            res_login = self._run_cli(
+                ["login", "--url", bad_url, "--token-stdin", "--json"],
+                use_env_creds=False,
+                stdin_text=f"{self.alice_rw_token}\n",
+            )
+            self.assertEqual(res_login.returncode, 2, res_login.stderr)
+            self.assertEqual(res_login.stdout, "")
+            self.assertNotIn("Traceback", res_login.stderr)
+            err_login = json.loads(res_login.stderr)
+            self.assertEqual(err_login["error"]["code"], "INVALID_URL")
+            self.assertEqual(err_login["error"]["exit_code"], 2)
+
+            res_plain = self._run_cli(["--url", bad_url, "me"], use_env_creds=True)
+            self.assertEqual(res_plain.returncode, 2, res_plain.stderr)
+            self.assertEqual(res_plain.stdout, "")
+            self.assertNotIn("Traceback", res_plain.stderr)
+            self.assertIn("INVALID_URL", res_plain.stderr)
+
+    def test_bib_import_gb18030_file_decodes_cleanly_without_mojibake(self):
+        from contextlib import redirect_stdout
+        import importlib.util
+        import io
+        from unittest.mock import patch
+
+        bib_text = (
+            "@article{gb18030_2026,\n  title={中文测试},\n  author={张三},\n  journal={计算机学报},\n  year={2026}\n}\n"
+        )
+        gb_path = self.work_dir / "gb18030_refs.bib"
+        gb_path.write_bytes(bib_text.encode("gb18030"))
+
+        # Verify exact transmitted BibTeX string contains "中文测试" intact (no Latin-1 mojibake)
+        spec = importlib.util.spec_from_file_location("teaminfo_cli_bib_mod", CLI_PATH)
+        assert spec is not None and spec.loader is not None
+        cli_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli_mod)
+
+        captured_bodies: list[dict[str, object]] = []
+
+        def fake_api_request_json(*, json_body=None, **_kwargs):
+            captured_bodies.append(dict(json_body or {}))
+            return {"dry_run": True, "total_count": 1, "entries": [{"title": "中文测试"}]}
+
+        args = cli_mod.build_parser().parse_args(
+            ["bib-import", str(gb_path), "--group", str(self.group_a.pk), "--dry-run", "--json"]
+        )
+        with (
+            patch.object(
+                cli_mod,
+                "_resolve_credentials",
+                return_value={"base_url": self.live_server_url, "token": self.alice_rw_token},
+            ),
+            patch.object(cli_mod, "_api_request_json", side_effect=fake_api_request_json),
+            redirect_stdout(io.StringIO()),
+        ):
+            rc = cli_mod._cmd_bib_import(args)
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(captured_bodies), 1)
+        self.assertIn("中文测试", str(captured_bodies[0]["bibtex"]))
+        self.assertNotIn("ÖÐÎÄ", str(captured_bodies[0]["bibtex"]))
+
+        # Verify end-to-end live server dry-run parses Chinese title and authors cleanly
+        res = self._run_cli(["bib-import", str(gb_path), "--group", str(self.group_a.pk), "--dry-run", "--json"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        payload = json.loads(res.stdout)
+        self.assertEqual(payload["total_count"], 1)
+        self.assertEqual(payload["entries"][0]["title"], "中文测试")
+        self.assertEqual(payload["entries"][0]["authors"], "张三")
