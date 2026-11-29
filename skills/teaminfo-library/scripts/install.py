@@ -7,10 +7,12 @@ import argparse
 import hashlib
 import http.client
 import json
+import lzma
 import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
@@ -22,6 +24,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 
 INSTALLER_VERSION = "1.0.0"
 SKILL_NAME = "teaminfo-library"
@@ -244,10 +247,31 @@ def _raise_walk_error(exc: OSError) -> None:
     ) from exc
 
 
+def _safe_expanduser(raw_path: str | Path, *, code: str = "INVALID_PATH", label: str = "path") -> Path:
+    try:
+        return Path(raw_path).expanduser()
+    except (RuntimeError, OSError) as exc:
+        raise InstallerError(code, f"Failed to expand {label} '{raw_path}': {exc}", exit_code=2) from exc
+
+
+def _safe_home_dir() -> Path:
+    try:
+        return Path.home()
+    except (RuntimeError, OSError) as exc:
+        raise InstallerError("INVALID_PATH", f"Failed to determine user home directory: {exc}", exit_code=2) from exc
+
+
 def _resolve_home_dir(home_override: str | None) -> tuple[Path, bool]:
     if home_override:
-        return _safe_resolve(Path(home_override).expanduser(), code="INSTALL_IO_ERROR", label="home directory"), True
-    return _safe_resolve(Path.home(), code="INSTALL_IO_ERROR", label="home directory"), False
+        return (
+            _safe_resolve(
+                _safe_expanduser(home_override, label="home directory"),
+                code="INSTALL_IO_ERROR",
+                label="home directory",
+            ),
+            True,
+        )
+    return _safe_resolve(_safe_home_dir(), code="INSTALL_IO_ERROR", label="home directory"), False
 
 
 def _canonical_dir_for(home_dir: Path) -> Path:
@@ -279,7 +303,11 @@ def _resolve_agent_targets(agents_arg: str, home_dir: Path, *, home_overridden: 
     if not home_overridden and os.name == "posix":
         xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
         if xdg:
-            opencode_base = _safe_resolve(Path(xdg).expanduser(), code="INSTALL_IO_ERROR", label="XDG_CONFIG_HOME")
+            opencode_base = _safe_resolve(
+                _safe_expanduser(xdg, label="XDG_CONFIG_HOME"),
+                code="INSTALL_IO_ERROR",
+                label="XDG_CONFIG_HOME",
+            )
 
     mapping: dict[str, Path] = {
         "claude": home_dir / ".claude" / "skills" / SKILL_NAME,
@@ -403,11 +431,22 @@ def _download_to_path(url: str, dest: Path, *, timeout: float = 30.0) -> None:
                 while True:
                     chunk = resp.read(65536)
                     if not chunk:
+                        remaining = getattr(resp, "length", None)
+                        if isinstance(remaining, int) and remaining > 0:
+                            raise http.client.IncompleteRead(b"", remaining)
                         break
                     fh.write(chunk)
     except (UnicodeEncodeError, ValueError) as exc:
+        try:
+            dest.unlink(missing_ok=True)
+        except OSError:
+            pass
         raise InstallerError("INVALID_URL", _scrub_pat_literals(f"Invalid URL {url!r}: {exc}"), exit_code=2) from exc
-    except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError, ssl.SSLError) as exc:
+        try:
+            dest.unlink(missing_ok=True)
+        except OSError:
+            pass
         raise InstallerError("DOWNLOAD_FAILED", _scrub_pat_literals(f"Failed to download {url}: {exc}"))
 
 
@@ -443,10 +482,10 @@ def _extract_tar_safely(bundle_path: Path, stage_dir: Path) -> None:
                 dest.write_bytes(data)
                 if os.name == "posix" and (member.mode & 0o111 or dest.suffix in (".py", ".sh")):
                     dest.chmod(0o755)
-    except (tarfile.TarError, OSError) as exc:
-        if isinstance(exc, InstallerError):
-            raise
-        raise InstallerError("INVALID_ARCHIVE", f"Failed to read tar archive {bundle_path}: {exc}")
+    except InstallerError:
+        raise
+    except (tarfile.TarError, OSError, EOFError, zlib.error, lzma.LZMAError, UnicodeDecodeError) as exc:
+        raise InstallerError("INVALID_ARCHIVE", f"Failed to read tar archive {bundle_path}: {exc}") from exc
 
 
 def _extract_zip_safely(bundle_path: Path, stage_dir: Path) -> None:
@@ -474,10 +513,19 @@ def _extract_zip_safely(bundle_path: Path, stage_dir: Path) -> None:
                 dest.write_bytes(data)
                 if os.name == "posix" and (((info.external_attr >> 16) & 0o111) or dest.suffix in (".py", ".sh")):
                     dest.chmod(0o755)
-    except (zipfile.BadZipFile, OSError) as exc:
-        if isinstance(exc, InstallerError):
-            raise
-        raise InstallerError("INVALID_ARCHIVE", f"Failed to read zip archive {bundle_path}: {exc}")
+    except InstallerError:
+        raise
+    except (
+        zipfile.BadZipFile,
+        OSError,
+        EOFError,
+        zlib.error,
+        lzma.LZMAError,
+        RuntimeError,
+        NotImplementedError,
+        UnicodeDecodeError,
+    ) as exc:
+        raise InstallerError("INVALID_ARCHIVE", f"Failed to read zip archive {bundle_path}: {exc}") from exc
 
 
 def _copy_source_safely(source_dir: Path, stage_dir: Path) -> None:
@@ -770,11 +818,15 @@ def _resolve_optional_token(base_url: str) -> str | None:
         return env_tok
     override = os.environ.get("TEAMINFO_CONFIG", "").strip()
     if override:
-        cfg_path = Path(override).expanduser()
+        cfg_path = _safe_expanduser(override, label="TEAMINFO_CONFIG")
     elif os.name == "posix" and os.environ.get("XDG_CONFIG_HOME", "").strip():
-        cfg_path = Path(os.environ["XDG_CONFIG_HOME"].strip()).expanduser() / "teaminfo" / "config.json"
+        cfg_path = (
+            _safe_expanduser(os.environ["XDG_CONFIG_HOME"].strip(), label="XDG_CONFIG_HOME")
+            / "teaminfo"
+            / "config.json"
+        )
     else:
-        cfg_path = Path.home() / ".config" / "teaminfo" / "config.json"
+        cfg_path = _safe_home_dir() / ".config" / "teaminfo" / "config.json"
     if not _safe_is_file(cfg_path, code="INSTALL_IO_ERROR", label="config file"):
         return None
     try:
@@ -843,7 +895,7 @@ def _fetch_server_capabilities(base_url: str, *, timeout: float = 15.0) -> dict[
             _scrub_pat_literals(f"Invalid request for {cap_url}: {exc}"),
             exit_code=2,
         ) from exc
-    except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError, ssl.SSLError) as exc:
         raise InstallerError(
             "CAPABILITIES_FAILED",
             _scrub_pat_literals(f"Failed to query {cap_url}: {exc}"),
@@ -980,7 +1032,7 @@ def _cmd_install_or_update(args: argparse.Namespace) -> dict[str, Any]:
             sha_text = None
             if not args.no_verify_sha256 and not args.expected_sha256:
                 if args.sha256_file:
-                    sha_text = _read_sha256sums_text(Path(args.sha256_file).expanduser())
+                    sha_text = _read_sha256sums_text(_safe_expanduser(args.sha256_file, label="SHA256SUMS file"))
                 else:
                     sha_url = args.sha256_url or _derive_sibling_sha_url(args.bundle_url)
                     sha_dl = tmp_dir / "SHA256SUMS"
@@ -998,11 +1050,19 @@ def _cmd_install_or_update(args: argparse.Namespace) -> dict[str, Any]:
                 _extract_tar_safely(bundle_path, stage_skill_dir)
             source_desc = args.bundle_url
         elif args.bundle:
-            bundle_path = _safe_resolve(Path(args.bundle).expanduser(), code="INVALID_BUNDLE", label="bundle archive")
+            bundle_path = _safe_resolve(
+                _safe_expanduser(args.bundle, label="bundle archive"),
+                code="INVALID_BUNDLE",
+                label="bundle archive",
+            )
             if not _safe_is_file(bundle_path, code="INVALID_BUNDLE", label="bundle archive"):
                 raise InstallerError("BUNDLE_NOT_FOUND", f"Bundle archive not found: {bundle_path}")
             sha_file = (
-                _safe_resolve(Path(args.sha256_file).expanduser(), code="INVALID_SHA256SUMS", label="SHA256SUMS file")
+                _safe_resolve(
+                    _safe_expanduser(args.sha256_file, label="SHA256SUMS file"),
+                    code="INVALID_SHA256SUMS",
+                    label="SHA256SUMS file",
+                )
                 if args.sha256_file
                 else None
             )
@@ -1025,7 +1085,11 @@ def _cmd_install_or_update(args: argparse.Namespace) -> dict[str, Any]:
             source_desc = str(bundle_path)
         else:
             source_dir = (
-                _safe_resolve(Path(args.source).expanduser(), code="INVALID_SOURCE", label="skill source directory")
+                _safe_resolve(
+                    _safe_expanduser(args.source, label="skill source directory"),
+                    code="INVALID_SOURCE",
+                    label="skill source directory",
+                )
                 if args.source
                 else _safe_resolve(Path(__file__), code="INVALID_SOURCE", label="installer script").parent.parent
             )
@@ -1201,13 +1265,21 @@ def _cmd_check(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                 integrity_errors.append(f"modified:{rel_posix}")
 
     local_sha_file = (
-        _safe_resolve(Path(args.sha256_file).expanduser(), code="INVALID_SHA256SUMS", label="SHA256SUMS file")
+        _safe_resolve(
+            _safe_expanduser(args.sha256_file, label="SHA256SUMS file"),
+            code="INVALID_SHA256SUMS",
+            label="SHA256SUMS file",
+        )
         if args.sha256_file
         else None
     )
     if local_sha_file is not None and args.bundle:
         _verify_bundle_sha256(
-            _safe_resolve(Path(args.bundle).expanduser(), code="INVALID_BUNDLE", label="bundle archive"),
+            _safe_resolve(
+                _safe_expanduser(args.bundle, label="bundle archive"),
+                code="INVALID_BUNDLE",
+                label="bundle archive",
+            ),
             sha256_file=local_sha_file,
         )
     elif local_sha_file is not None:

@@ -53,6 +53,43 @@ def _scrub_pat_literals(value: Any) -> Any:
     return value
 
 
+def _has_surrogates(text: str) -> bool:
+    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
+
+
+def _sanitize_surrogates_for_output(value: Any) -> Any:
+    if isinstance(value, str):
+        if _has_surrogates(value):
+            return value.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="replace")
+        return value
+    if isinstance(value, list):
+        return [_sanitize_surrogates_for_output(item) for item in value]
+    if isinstance(value, tuple):
+        return [_sanitize_surrogates_for_output(item) for item in value]
+    if isinstance(value, dict):
+        return {_sanitize_surrogates_for_output(k): _sanitize_surrogates_for_output(v) for k, v in value.items()}
+    return value
+
+
+def _validate_no_surrogates(value: Any, *, label: str = "input") -> None:
+    if isinstance(value, str):
+        if _has_surrogates(value):
+            raise CLIError(
+                EXIT_USAGE,
+                "INVALID_ENCODING",
+                f"Invalid UTF-8 encoding in {label}: input contains lone surrogate characters.",
+            )
+        return
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            _validate_no_surrogates(item, label=label)
+        return
+    if isinstance(value, dict):
+        for k, v in value.items():
+            _validate_no_surrogates(k, label=f"{label} key")
+            _validate_no_surrogates(v, label=label)
+
+
 def _sanitize_argparse_message(message: str) -> str:
     sanitized = PAT_LITERAL_RE.sub("ti_pat_[REDACTED]", message)
     sanitized = re.sub(
@@ -172,15 +209,29 @@ def _is_non_loopback_http(url: str) -> bool:
     return host not in _LOOPBACK_HOSTS
 
 
+def _safe_expanduser(raw_path: str | Path, *, code: str = "INVALID_PATH", label: str = "path") -> Path:
+    try:
+        return Path(raw_path).expanduser()
+    except (RuntimeError, OSError) as exc:
+        raise CLIError(EXIT_USAGE, code, f"Failed to expand {label} '{raw_path}': {exc}") from exc
+
+
+def _safe_home_dir() -> Path:
+    try:
+        return Path.home()
+    except (RuntimeError, OSError) as exc:
+        raise CLIError(EXIT_USAGE, "INVALID_PATH", f"Failed to determine user home directory: {exc}") from exc
+
+
 def _get_config_path() -> Path:
     override = os.environ.get("TEAMINFO_CONFIG", "").strip()
     if override:
-        return Path(override).expanduser()
+        return _safe_expanduser(override, label="TEAMINFO_CONFIG")
     if os.name == "posix":
         xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
         if xdg:
-            return Path(xdg).expanduser() / "teaminfo" / "config.json"
-    return Path.home() / ".config" / "teaminfo" / "config.json"
+            return _safe_expanduser(xdg, label="XDG_CONFIG_HOME") / "teaminfo" / "config.json"
+    return _safe_home_dir() / ".config" / "teaminfo" / "config.json"
 
 
 def _safe_path_exists(path: Path, *, code: str = "FILE_READ_ERROR", label: str = "path") -> bool:
@@ -370,7 +421,7 @@ def _parse_http_error(exc: urllib.error.HTTPError) -> CLIError:
     raw_body = b""
     try:
         raw_body = exc.read()
-    except OSError:
+    except (OSError, http.client.HTTPException, ValueError):
         pass
     text_body = raw_body.decode("utf-8", errors="replace").strip()
     retry_after = exc.headers.get("Retry-After") if exc.headers else None
@@ -406,29 +457,41 @@ def _encode_multipart(
     boundary = f"----TeamInfoBoundary{uuid.uuid4().hex}"
     parts: list[bytes] = []
 
-    for idx in range(len(fields)):
-        name, value = fields[idx]
-        safe_name = name.replace('"', '\\"').replace("\r", "").replace("\n", "")
-        parts.append(
-            (f'--{boundary}\r\nContent-Disposition: form-data; name="{safe_name}"\r\n\r\n{value}\r\n').encode()
-        )
+    try:
+        for idx in range(len(fields)):
+            name, value = fields[idx]
+            _validate_no_surrogates(name, label="form field name")
+            _validate_no_surrogates(value, label="form field value")
+            safe_name = name.replace('"', '\\"').replace("\r", "").replace("\n", "")
+            parts.append(
+                (f'--{boundary}\r\nContent-Disposition: form-data; name="{safe_name}"\r\n\r\n{value}\r\n').encode()
+            )
 
-    for idx in range(len(files)):
-        field_name, filename, content_bytes, content_type = files[idx]
-        safe_field = field_name.replace('"', '\\"').replace("\r", "").replace("\n", "")
-        safe_file = os.path.basename(filename).replace('"', '\\"').replace("\r", "").replace("\n", "")
-        parts.append(
-            (
-                f"--{boundary}\r\n"
-                f'Content-Disposition: form-data; name="{safe_field}"; filename="{safe_file}"\r\n'
-                f"Content-Type: {content_type}\r\n"
-                f"\r\n"
-            ).encode()
-        )
-        parts.append(content_bytes)
-        parts.append(b"\r\n")
+        for idx in range(len(files)):
+            field_name, filename, content_bytes, content_type = files[idx]
+            _validate_no_surrogates(field_name, label="file field name")
+            _validate_no_surrogates(filename, label="filename")
+            _validate_no_surrogates(content_type, label="content type")
+            safe_field = field_name.replace('"', '\\"').replace("\r", "").replace("\n", "")
+            safe_file = os.path.basename(filename).replace('"', '\\"').replace("\r", "").replace("\n", "")
+            parts.append(
+                (
+                    f"--{boundary}\r\n"
+                    f'Content-Disposition: form-data; name="{safe_field}"; filename="{safe_file}"\r\n'
+                    f"Content-Type: {content_type}\r\n"
+                    f"\r\n"
+                ).encode()
+            )
+            parts.append(content_bytes)
+            parts.append(b"\r\n")
 
-    parts.append(f"--{boundary}--\r\n".encode("ascii"))
+        parts.append(f"--{boundary}--\r\n".encode("ascii"))
+    except UnicodeEncodeError as exc:
+        raise CLIError(
+            EXIT_USAGE,
+            "INVALID_ENCODING",
+            f"Invalid UTF-8 encoding in multipart payload: {exc}",
+        ) from exc
     return b"".join(parts), f"multipart/form-data; boundary={boundary}"
 
 
@@ -440,7 +503,15 @@ def _build_api_url(
     clean_path = path if path.startswith("/") else f"/{path}"
     url = f"{base_url}{clean_path}"
     if query_items:
-        url = f"{url}?{urllib.parse.urlencode(query_items)}"
+        _validate_no_surrogates(query_items, label="query parameters")
+        try:
+            url = f"{url}?{urllib.parse.urlencode(query_items)}"
+        except UnicodeEncodeError as exc:
+            raise CLIError(
+                EXIT_USAGE,
+                "INVALID_ENCODING",
+                f"Invalid UTF-8 encoding in query parameters: {exc}",
+            ) from exc
     return url
 
 
@@ -470,6 +541,8 @@ def _open_request(
         return urllib.request.urlopen(req, timeout=timeout, context=context)
     except urllib.error.HTTPError as exc:
         raise _parse_http_error(exc)
+    except UnicodeEncodeError as exc:
+        raise CLIError(EXIT_USAGE, "INVALID_ENCODING", f"Invalid character encoding in request: {exc}")
     except (ValueError, OverflowError) as exc:
         raise CLIError(EXIT_USAGE, "INVALID_ARGUMENT", f"Invalid request parameter: {exc}")
     except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError, ssl.SSLError) as exc:
@@ -492,22 +565,33 @@ def _api_request_json(
     headers: dict[str, str] = {"Accept": "application/json"}
 
     if json_body is not None:
-        body_bytes = json.dumps(json_body, ensure_ascii=False).encode("utf-8")
+        _validate_no_surrogates(json_body, label="JSON request body")
+        try:
+            body_bytes = json.dumps(json_body, ensure_ascii=False).encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise CLIError(
+                EXIT_USAGE,
+                "INVALID_ENCODING",
+                f"Invalid UTF-8 encoding in JSON request body: {exc}",
+            ) from exc
         headers["Content-Type"] = "application/json; charset=utf-8"
     elif multipart is not None:
         fields, files = multipart
         body_bytes, content_type = _encode_multipart(fields, files)
         headers["Content-Type"] = content_type
 
-    with _open_request(
-        method=method,
-        url=url,
-        token=token,
-        timeout=timeout,
-        body=body_bytes,
-        headers=headers,
-    ) as resp:
-        raw = resp.read()
+    try:
+        with _open_request(
+            method=method,
+            url=url,
+            token=token,
+            timeout=timeout,
+            body=body_bytes,
+            headers=headers,
+        ) as resp:
+            raw = resp.read()
+    except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError, ssl.SSLError) as exc:
+        raise CLIError(EXIT_NETWORK, "NETWORK_ERROR", f"Request failed: {exc}") from exc
     text = raw.decode("utf-8", errors="replace")
     try:
         return json.loads(text)
@@ -528,9 +612,12 @@ def _api_request_text(
     query_items: list[tuple[str, str]] | None = None,
 ) -> tuple[str, str]:
     url = _build_api_url(base_url, path, query_items=query_items)
-    with _open_request(method="GET", url=url, token=token, timeout=timeout) as resp:
-        content_type = resp.headers.get("Content-Type", "text/plain")
-        raw = resp.read()
+    try:
+        with _open_request(method="GET", url=url, token=token, timeout=timeout) as resp:
+            content_type = resp.headers.get("Content-Type", "text/plain")
+            raw = resp.read()
+    except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError, ssl.SSLError) as exc:
+        raise CLIError(EXIT_NETWORK, "NETWORK_ERROR", f"Request failed: {exc}") from exc
     return raw.decode("utf-8", errors="replace"), content_type
 
 
@@ -804,6 +891,7 @@ def _extract_table_from_payload(command: str, data: Any) -> tuple[list[str], lis
 
 
 def _emit_output(args: argparse.Namespace, command: str, data: Any) -> None:
+    data = _sanitize_surrogates_for_output(data)
     if getattr(args, "json", False):
         sys.stdout.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
         return
@@ -1258,12 +1346,37 @@ def _cmd_download(args: argparse.Namespace) -> int:
         if output_arg == "-":
             bytes_written = 0
             while True:
-                chunk = resp.read(_DOWNLOAD_CHUNK_SIZE)
+                try:
+                    chunk = resp.read(_DOWNLOAD_CHUNK_SIZE)
+                except (
+                    http.client.HTTPException,
+                    TimeoutError,
+                    ssl.SSLError,
+                    urllib.error.URLError,
+                    ConnectionError,
+                    OSError,
+                ) as exc:
+                    raise CLIError(EXIT_NETWORK, "NETWORK_ERROR", f"Download failed: {exc}") from exc
                 if not chunk:
+                    remaining = getattr(resp, "length", None)
+                    if isinstance(remaining, int) and remaining > 0:
+                        raise CLIError(
+                            EXIT_NETWORK,
+                            "NETWORK_ERROR",
+                            f"Download failed: truncated response ({remaining} bytes remaining).",
+                        )
                     break
-                sys.stdout.buffer.write(chunk)
+                try:
+                    sys.stdout.buffer.write(chunk)
+                except OSError as exc:
+                    raise CLIError(
+                        EXIT_USAGE, "WRITE_ERROR", f"Failed to write downloaded data to stdout: {exc}"
+                    ) from exc
                 bytes_written += len(chunk)
-            sys.stdout.buffer.flush()
+            try:
+                sys.stdout.buffer.flush()
+            except OSError as exc:
+                raise CLIError(EXIT_USAGE, "WRITE_ERROR", f"Failed to flush downloaded data to stdout: {exc}") from exc
             return EXIT_OK
 
         if output_arg:
@@ -1290,28 +1403,50 @@ def _cmd_download(args: argparse.Namespace) -> int:
         bytes_written = 0
         tmp_path: str | None = None
         try:
-            with tempfile.NamedTemporaryFile(
-                mode="wb",
-                dir=str(target_path.parent),
-                prefix=".teaminfo-dl-",
-                suffix=".tmp",
-                delete=False,
-            ) as handle:
-                tmp_path = handle.name
-                while True:
-                    chunk = resp.read(_DOWNLOAD_CHUNK_SIZE)
-                    if not chunk:
-                        break
-                    handle.write(chunk)
-                    bytes_written += len(chunk)
-            os.replace(tmp_path, target_path)
-        except OSError as exc:
-            if tmp_path and os.path.exists(tmp_path):
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="wb",
+                    dir=str(target_path.parent),
+                    prefix=".teaminfo-dl-",
+                    suffix=".tmp",
+                    delete=False,
+                ) as handle:
+                    tmp_path = handle.name
+                    while True:
+                        try:
+                            chunk = resp.read(_DOWNLOAD_CHUNK_SIZE)
+                        except (
+                            http.client.HTTPException,
+                            TimeoutError,
+                            ssl.SSLError,
+                            urllib.error.URLError,
+                            ConnectionError,
+                            OSError,
+                        ) as exc:
+                            raise CLIError(EXIT_NETWORK, "NETWORK_ERROR", f"Download failed: {exc}") from exc
+                        if not chunk:
+                            remaining = getattr(resp, "length", None)
+                            if isinstance(remaining, int) and remaining > 0:
+                                raise CLIError(
+                                    EXIT_NETWORK,
+                                    "NETWORK_ERROR",
+                                    f"Download failed: truncated response ({remaining} bytes remaining).",
+                                )
+                            break
+                        handle.write(chunk)
+                        bytes_written += len(chunk)
+                os.replace(tmp_path, target_path)
+                tmp_path = None
+            except OSError as exc:
+                raise CLIError(
+                    EXIT_USAGE, "WRITE_ERROR", f"Failed to write downloaded file '{target_path}': {exc}"
+                ) from exc
+        finally:
+            if tmp_path:
                 try:
-                    os.unlink(tmp_path)
+                    Path(tmp_path).unlink(missing_ok=True)
                 except OSError:
                     pass
-            raise CLIError(EXIT_USAGE, "WRITE_ERROR", f"Failed to write downloaded file '{target_path}': {exc}")
 
     summary = {
         "material_id": args.material_id,
@@ -2705,8 +2840,8 @@ def build_parser() -> _CLIArgumentParser:
 
 
 def _write_error(err: CLIError, *, json_mode: bool) -> None:
-    safe_message = _scrub_pat_literals(err.message)
-    safe_details = _scrub_pat_literals(err.details)
+    safe_message = _sanitize_surrogates_for_output(_scrub_pat_literals(err.message))
+    safe_details = _sanitize_surrogates_for_output(_scrub_pat_literals(err.details))
     if json_mode:
         payload = {
             "error": {
