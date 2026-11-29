@@ -1309,6 +1309,64 @@ class SkillInstallerBehaviorTests(TestCase):
                 finally:
                     srv.shutdown()
 
+    def test_installer_surrogate_home_dir_json_and_human_output_succeeds(self):
+        if os.name != "posix":
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            sur_home_bytes = os.fsencode(tmp) + b"/h_\xff"
+            os.mkdir(sur_home_bytes)
+            sur_home = os.fsdecode(sur_home_bytes)
+
+            # Error path (NOT_INSTALLED) with surrogate --home in both --json and human modes
+            for extra_flags in ([], ["--json"]):
+                res_err = self._run_installer("--home", sur_home, "--agents", "none", "--check", *extra_flags)
+                self.assertEqual(res_err.returncode, 2, res_err.stderr)
+                self.assertEqual(res_err.stdout, "")
+                self.assertNotIn("Traceback", res_err.stderr)
+                self.assertNotIn("UnicodeEncodeError", res_err.stderr)
+                if extra_flags:
+                    err_obj = json.loads(res_err.stderr)
+                    self.assertEqual(err_obj["error"]["code"], "NOT_INSTALLED")
+                    self.assertIn("\ufffd", err_obj["error"]["message"])
+                else:
+                    self.assertIn("NOT_INSTALLED", res_err.stderr)
+                    self.assertIn("\ufffd", res_err.stderr)
+
+            # Success lifecycle (install -> check -> uninstall) in --json mode
+            res_inst_json = self._run_installer(
+                "--home", sur_home, "--agents", "claude", "--source", str(SKILL_DIR), "--json"
+            )
+            self.assertEqual(res_inst_json.returncode, 0, res_inst_json.stderr)
+            self.assertNotIn("Traceback", res_inst_json.stderr)
+            inst_payload = json.loads(res_inst_json.stdout)
+            self.assertEqual(inst_payload["action"], "install")
+            self.assertIn("\ufffd", inst_payload["canonical_dir"])
+
+            res_chk_json = self._run_installer("--home", sur_home, "--agents", "claude", "--check", "--json")
+            self.assertEqual(res_chk_json.returncode, 0, res_chk_json.stderr)
+            chk_payload = json.loads(res_chk_json.stdout)
+            self.assertTrue(chk_payload["ok"])
+            self.assertIn("\ufffd", chk_payload["canonical_dir"])
+
+            res_un_json = self._run_installer("--home", sur_home, "--agents", "claude", "--uninstall", "--json")
+            self.assertEqual(res_un_json.returncode, 0, res_un_json.stderr)
+            un_payload = json.loads(res_un_json.stdout)
+            self.assertTrue(un_payload["removed_canonical"])
+
+            # Success lifecycle (install -> check -> uninstall) in human stdout mode
+            res_inst_human = self._run_installer("--home", sur_home, "--agents", "claude", "--source", str(SKILL_DIR))
+            self.assertEqual(res_inst_human.returncode, 0, res_inst_human.stderr)
+            self.assertNotIn("Traceback", res_inst_human.stderr)
+            self.assertIn("\ufffd", res_inst_human.stdout)
+
+            res_chk_human = self._run_installer("--home", sur_home, "--agents", "claude", "--check")
+            self.assertEqual(res_chk_human.returncode, 0, res_chk_human.stderr)
+            self.assertIn("Check OK=True", res_chk_human.stdout)
+
+            res_un_human = self._run_installer("--home", sur_home, "--agents", "claude", "--uninstall")
+            self.assertEqual(res_un_human.returncode, 0, res_un_human.stderr)
+            self.assertIn("Uninstalled", res_un_human.stdout)
+
 
 class SkillSpecAndMarketplaceContractTests(TestCase):
     def test_skill_md_word_count_and_frontmatter(self):

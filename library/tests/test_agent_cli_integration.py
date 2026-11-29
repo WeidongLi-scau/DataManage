@@ -1676,3 +1676,169 @@ class AgentCLIIntegrationTests(LiveServerTestCase):
                 self.assertEqual(res_search.returncode, 2, res_search.stderr)
                 self.assertNotIn("Traceback", res_search.stderr)
                 self.assertEqual(json.loads(res_search.stderr)["error"]["code"], "INVALID_ENCODING")
+
+    def test_login_and_credentials_surrogate_profile_exits_2_without_temp_leak(self):
+        import importlib.util
+        from unittest.mock import patch
+
+        if os.name != "posix":
+            return
+
+        sur_profile = os.fsdecode(b"prof_\xff")
+        with tempfile.TemporaryDirectory() as xdg_tmp:
+            xdg_root = Path(xdg_tmp)
+            cfg_dir = xdg_root / "teaminfo"
+            for extra_flags in ([], ["--json"]):
+                res_login = self._run_cli(
+                    ["login", "--url", self.live_server_url, "--token-stdin", "--profile", sur_profile, *extra_flags],
+                    use_env_creds=False,
+                    stdin_text=self.alice_rw_token + "\n",
+                    extra_env={"XDG_CONFIG_HOME": str(xdg_root)},
+                )
+                self.assertEqual(res_login.returncode, 2, res_login.stderr)
+                self.assertEqual(res_login.stdout, "")
+                self.assertNotIn("Traceback", res_login.stderr)
+                if extra_flags:
+                    self.assertEqual(json.loads(res_login.stderr)["error"]["code"], "INVALID_ENCODING")
+                else:
+                    self.assertIn("INVALID_ENCODING", res_login.stderr)
+                if cfg_dir.exists():
+                    self.assertEqual(list(cfg_dir.glob(".teaminfo-config-*.tmp")), [])
+                    self.assertFalse((cfg_dir / "config.json").exists())
+
+            res_me_flag = self._run_cli(
+                ["me", "--profile", sur_profile, "--json"],
+                extra_env={"XDG_CONFIG_HOME": str(xdg_root)},
+            )
+            self.assertEqual(res_me_flag.returncode, 2, res_me_flag.stderr)
+            self.assertNotIn("Traceback", res_me_flag.stderr)
+            self.assertEqual(json.loads(res_me_flag.stderr)["error"]["code"], "INVALID_ENCODING")
+
+            res_me_env = self._run_cli(
+                ["me", "--json"],
+                extra_env={"XDG_CONFIG_HOME": str(xdg_root), "TEAMINFO_PROFILE": sur_profile},
+            )
+            self.assertEqual(res_me_env.returncode, 2, res_me_env.stderr)
+            self.assertNotIn("Traceback", res_me_env.stderr)
+            self.assertEqual(json.loads(res_me_env.stderr)["error"]["code"], "INVALID_ENCODING")
+
+            # Also verify _save_config cleans up temp file if json.dump raises UnicodeEncodeError
+            spec = importlib.util.spec_from_file_location("teaminfo_cli_save_cfg_mod", CLI_PATH)
+            assert spec is not None and spec.loader is not None
+            cli_mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(cli_mod)
+            cfg_file = cfg_dir / "config.json"
+            with self.assertRaises(cli_mod.CLIError) as direct_ctx:
+                cli_mod._save_config(cfg_file, {"active_profile": sur_profile, "profiles": {}})
+            self.assertEqual(direct_ctx.exception.exit_code, 2)
+            self.assertEqual(direct_ctx.exception.code, "INVALID_ENCODING")
+            if cfg_dir.exists():
+                self.assertEqual(list(cfg_dir.glob(".teaminfo-config-*.tmp")), [])
+
+            with patch.object(
+                cli_mod.json, "dump", side_effect=UnicodeEncodeError("utf-8", "\udcff", 0, 1, "surrogate")
+            ):
+                with self.assertRaises(cli_mod.CLIError) as dump_ctx:
+                    cli_mod._save_config(cfg_file, {"active_profile": "default", "profiles": {}})
+            self.assertEqual(dump_ctx.exception.exit_code, 2)
+            self.assertEqual(dump_ctx.exception.code, "CONFIG_WRITE_ERROR")
+            self.assertEqual(list(cfg_dir.glob(".teaminfo-config-*.tmp")), [])
+
+    def test_download_nul_and_traversal_content_disposition_falls_back_cleanly(self):
+        import importlib.util
+
+        class MockDownloadHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/api/v1/materials/42/download/":
+                    cd_val = "attachment; filename*=UTF-8''bad%00name.pdf"
+                elif self.path == "/api/v1/materials/43/download/":
+                    cd_val = "attachment; filename*=UTF-8''.."
+                elif self.path == "/api/v1/materials/44/download/":
+                    cd_val = "attachment; filename*=UTF-8''ctrl%7Fname.pdf"
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                payload = b"pdf-payload-bytes"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/pdf")
+                self.send_header("Content-Disposition", cd_val)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, format, *args):
+                return
+
+        class ReusableTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        with ReusableTCPServer(("127.0.0.1", 0), MockDownloadHandler) as srv:
+            base_url = f"http://127.0.0.1:{srv.server_address[1]}"
+            thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            thread.start()
+            try:
+                for mat_id in (42, 43, 44):
+                    with tempfile.TemporaryDirectory() as dl_tmp:
+                        dl_dir = Path(dl_tmp)
+                        res = self._run_cli(["download", str(mat_id), "--json"], url=base_url, cwd=dl_dir)
+                        self.assertEqual(res.returncode, 0, f"mat_id={mat_id} stderr={res.stderr}")
+                        self.assertNotIn("Traceback", res.stderr)
+                        payload = json.loads(res.stdout)
+                        expected_path = dl_dir / f"material_{mat_id}.bin"
+                        self.assertEqual(payload["output"], str(expected_path))
+                        self.assertEqual(expected_path.read_bytes(), b"pdf-payload-bytes")
+                        self.assertEqual(list(dl_dir.glob(".teaminfo-dl-*.tmp")), [])
+            finally:
+                srv.shutdown()
+
+        # Also verify explicit -o path with embedded NUL fails cleanly via main() with INVALID_OUTPUT_PATH
+        import contextlib
+        import io
+
+        spec = importlib.util.spec_from_file_location("teaminfo_cli_nul_out_mod", CLI_PATH)
+        assert spec is not None and spec.loader is not None
+        cli_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli_mod)
+        err_buf = io.StringIO()
+        with contextlib.redirect_stderr(err_buf):
+            rc = cli_mod.main(["download", "42", "-o", "bad\x00out.bin", "--json"])
+        self.assertEqual(rc, 2)
+        self.assertEqual(json.loads(err_buf.getvalue())["error"]["code"], "INVALID_OUTPUT_PATH")
+
+    def test_text_plain_mode_sanitizes_lone_surrogates(self):
+        class MockSurrogateTextHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = b'{"text": "hello\\ud800world", "has_more": true, "offset": 0, "total_length": 15}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format, *args):
+                return
+
+        class ReusableTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        with ReusableTCPServer(("127.0.0.1", 0), MockSurrogateTextHandler) as srv:
+            base_url = f"http://127.0.0.1:{srv.server_address[1]}"
+            thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            thread.start()
+            try:
+                res = self._run_cli(["text", "1"], url=base_url)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertNotIn("Traceback", res.stderr)
+                self.assertNotIn("UnicodeEncodeError", res.stderr)
+                self.assertEqual(res.stdout, "hello\ufffdworld\n")
+                self.assertIn("[has_more=true; total_length=15; next --offset 11]", res.stderr)
+
+                res_json = self._run_cli(["text", "1", "--json"], url=base_url)
+                self.assertEqual(res_json.returncode, 0, res_json.stderr)
+                self.assertNotIn("Traceback", res_json.stderr)
+                self.assertEqual(json.loads(res_json.stdout)["text"], "hello\ufffdworld")
+            finally:
+                srv.shutdown()
