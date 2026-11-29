@@ -895,6 +895,80 @@ class AgentCliFullSubcommandAndWorkflowTests(unittest.TestCase):
             for fragment in ("materials", "folders", "annotations", "relations", "restore", "import-bib"):
                 self.assertTrue(any(fragment in p for p in paths), f"OpenAPI missing {fragment!r}")
 
+    def test_tier5_cli_pat_redaction_login_precedence_and_chunked_upload(self) -> None:
+        secret = "ti_pat_cafebabe_TIER5_CLI_SECRET_999"
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            home = root / "home"
+            home.mkdir()
+
+            # 1) Case variants, typos, and unknown flags must never leak PATs in text or --json stderr
+            leak_cases = [
+                ([f"--TOKEN={secret}", "me"], False),
+                ([f"--tok={secret}", "me"], False),
+                ([f"--TOKEN={secret}", "me", "--json"], True),
+                ([f"--tok={secret}", "me", "--json"], True),
+                (["me", "--unknown", secret], False),
+                (["--json", "me", f"--unknown={secret}"], True),
+                (["--json", "me", "--unknown", secret], True),
+            ]
+            for argv, expect_json in leak_cases:
+                res = _run_cli(argv, home_dir=home)
+                self.assertEqual(res.returncode, 2, f"argv={argv} stderr={res.stderr}")
+                self.assertEqual(res.stdout, "")
+                self.assertNotIn(secret, res.stderr)
+                self.assertNotIn(secret, res.stdout)
+                if expect_json:
+                    err = json.loads(res.stderr)
+                    self.assertEqual(err["error"]["code"], "CLI_USAGE_ERROR")
+                    self.assertNotIn(secret, json.dumps(err))
+                if "--unknown" in " ".join(argv):
+                    self.assertIn("ti_pat_[REDACTED]", res.stderr)
+
+            # 2) login profile precedence: TEAMINFO_PROFILE > active_profile > default, and --url "" fails exit 2
+            res_env_login = _run_cli(
+                ["login", "--url", self.server.base_url, "--token-stdin", "--json"],
+                home_dir=home,
+                env_overrides={"TEAMINFO_PROFILE": "lab_e2e"},
+                stdin_text=f"{self.token}\n",
+            )
+            self.assertEqual(res_env_login.returncode, 0, res_env_login.stderr)
+            self.assertEqual(json.loads(res_env_login.stdout)["profile"], "lab_e2e")
+
+            res_reuse_active = _run_cli(
+                ["login", "--url", self.server.base_url, "--token-stdin", "--json"],
+                home_dir=home,
+                stdin_text=f"{self.token}\n",
+            )
+            self.assertEqual(res_reuse_active.returncode, 0, res_reuse_active.stderr)
+            self.assertEqual(json.loads(res_reuse_active.stdout)["profile"], "lab_e2e")
+
+            res_empty_url = _run_cli(
+                ["--url", "", "login", "--token-stdin", "--json"],
+                home_dir=home,
+                env_overrides={"TEAMINFO_URL": self.server.base_url},
+                stdin_text=f"{self.token}\n",
+            )
+            self.assertEqual(res_empty_url.returncode, 2, res_empty_url.stderr)
+            self.assertEqual(json.loads(res_empty_url.stderr)["error"]["code"], "INVALID_URL")
+
+            # 3) Bulk upload >200 files chunks check-hash against live server cap (200)
+            bulk_dir = root / "bulk_205"
+            bulk_dir.mkdir()
+            bulk_paths = []
+            for idx in range(205):
+                fp = bulk_dir / f"f_{idx:03d}.txt"
+                fp.write_text(f"e2e-tier5-chunk-upload-{idx:03d}", encoding="utf-8")
+                bulk_paths.append(str(fp))
+
+            res_bulk = _run_cli(
+                ["upload", *bulk_paths, "--group", str(self.grp.pk), "--json"],
+                home_dir=home,
+                env_overrides={"TEAMINFO_URL": self.server.base_url, "TEAMINFO_TOKEN": self.token},
+            )
+            self.assertEqual(res_bulk.returncode, 0, res_bulk.stderr)
+            self.assertEqual(json.loads(res_bulk.stdout)["created_count"], 205)
+
 
 if __name__ == "__main__":
     unittest.main()

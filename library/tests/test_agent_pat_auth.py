@@ -304,6 +304,45 @@ class AgentAPICidrAndRateLimitTests(TestCase):
             self.assertEqual(fail_closed.status_code, 401)
             self.assertEqual(fail_closed.json()["error"]["details"]["reason"], "cidr_not_allowed")
 
+    def test_ipv4_mapped_ipv6_cidr_and_trusted_proxy_matching(self):
+        me_url = reverse("agent_api:me")
+        with override_settings(AGENT_API_ALLOWED_CIDRS=["10.20.0.0/16"], TRUSTED_PROXY_CIDRS=["127.0.0.1/32"]):
+            ok_direct = self.client.get(
+                me_url,
+                HTTP_AUTHORIZATION=f"Bearer {self.raw1}",
+                REMOTE_ADDR="::ffff:10.20.1.5",
+            )
+            self.assertEqual(ok_direct.status_code, 200)
+            self.token1.refresh_from_db()
+            self.assertEqual(self.token1.last_used_ip, "10.20.1.5")
+
+            denied_direct = self.client.get(
+                me_url,
+                HTTP_AUTHORIZATION=f"Bearer {self.raw1}",
+                REMOTE_ADDR="::ffff:192.0.2.50",
+            )
+            self.assertEqual(denied_direct.status_code, 401)
+            self.assertEqual(denied_direct.json()["error"]["details"]["reason"], "cidr_not_allowed")
+
+            ok_proxied = self.client.get(
+                me_url,
+                HTTP_AUTHORIZATION=f"Bearer {self.raw1}",
+                REMOTE_ADDR="::ffff:127.0.0.1",
+                HTTP_X_FORWARDED_FOR="::ffff:10.20.3.4, ::ffff:127.0.0.1",
+            )
+            self.assertEqual(ok_proxied.status_code, 200)
+            self.token1.refresh_from_db()
+            self.assertEqual(self.token1.last_used_ip, "10.20.3.4")
+
+            denied_proxied = self.client.get(
+                me_url,
+                HTTP_AUTHORIZATION=f"Bearer {self.raw1}",
+                REMOTE_ADDR="::ffff:127.0.0.1",
+                HTTP_X_FORWARDED_FOR="::ffff:198.51.100.8",
+            )
+            self.assertEqual(denied_proxied.status_code, 401)
+            self.assertEqual(denied_proxied.json()["error"]["details"]["reason"], "cidr_not_allowed")
+
     def test_disallowed_cidr_rejects_before_token_lookup_with_zero_queries(self):
         me_url = reverse("agent_api:me")
         revoked_token, revoked_raw = PersonalAccessToken.create_token(

@@ -1565,3 +1565,176 @@ class RegressionHardeningTests(AgentAPIWriteTestBase):
                 )
             err = self._assert_error(resp, 409, "CONFLICT_OPTIMISTIC_LOCK")
             self.assertEqual(err["error"]["details"]["reason"], "target_folder_group_changed")
+
+    def test_multipart_parser_limits_and_malformed_body_return_json_errors(self):
+        with tempfile.TemporaryDirectory() as tmpdir, override_settings(MEDIA_ROOT=Path(tmpdir)):
+            mat, _ = _make_material(
+                title="Parser Limit Target",
+                uploaded_by=self.alice,
+                groups=[self.group_a],
+                folder=self.folder_a,
+            )
+            expected_tok = _version_token(mat.updated_at)
+
+            for debug_mode in (False, True):
+                with self.subTest(debug=debug_mode), override_settings(DEBUG=debug_mode):
+                    with override_settings(DATA_UPLOAD_MAX_NUMBER_FILES=2):
+                        resp_files = self.client.post(
+                            "/api/v1/materials/upload/",
+                            {
+                                "group_ids": str(self.group_a.pk),
+                                "files": [
+                                    SimpleUploadedFile("a.txt", b"a"),
+                                    SimpleUploadedFile("b.txt", b"b"),
+                                    SimpleUploadedFile("c.txt", b"c"),
+                                ],
+                            },
+                            **self._auth(self.alice_write),
+                        )
+                        err_files = self._assert_error(resp_files, 413, "PAYLOAD_TOO_LARGE")
+                        self.assertEqual(err_files["error"]["details"]["reason"], "too_many_files")
+
+                    with override_settings(DATA_UPLOAD_MAX_NUMBER_FIELDS=2):
+                        resp_fields = self.client.post(
+                            "/api/v1/materials/upload/",
+                            {
+                                "group_ids": str(self.group_a.pk),
+                                "title": "Field1",
+                                "description": "Field2",
+                                "tags": "Field3",
+                                "files": SimpleUploadedFile("f.txt", b"f"),
+                            },
+                            **self._auth(self.alice_write),
+                        )
+                        err_fields = self._assert_error(resp_fields, 413, "PAYLOAD_TOO_LARGE")
+                        self.assertEqual(err_fields["error"]["details"]["reason"], "too_many_fields")
+
+                    with override_settings(DATA_UPLOAD_MAX_MEMORY_SIZE=50):
+                        resp_big_upload = self.client.post(
+                            "/api/v1/materials/upload/",
+                            {
+                                "group_ids": str(self.group_a.pk),
+                                "title": "T" * 300,
+                                "files": SimpleUploadedFile("small.txt", b"ok"),
+                            },
+                            **self._auth(self.alice_write),
+                        )
+                        err_big = self._assert_error(resp_big_upload, 413, "PAYLOAD_TOO_LARGE")
+                        self.assertEqual(err_big["error"]["details"]["reason"], "request_data_too_big")
+
+                        resp_big_replace = self.client.post(
+                            f"/api/v1/materials/{mat.pk}/replace/",
+                            {
+                                "expected_updated_at": expected_tok,
+                                "extra_pad": "P" * 300,
+                                "file": SimpleUploadedFile("rep.txt", b"rep"),
+                            },
+                            **self._auth(self.alice_write),
+                        )
+                        self._assert_error(resp_big_replace, 413, "PAYLOAD_TOO_LARGE")
+
+                        resp_big_bib = self.client.post(
+                            "/api/v1/publications/import-bib/",
+                            {
+                                "group_ids": str(self.group_a.pk),
+                                "bibtex": "@article{k, title={" + ("X" * 300) + "}}",
+                            },
+                            **self._auth(self.alice_write),
+                        )
+                        self._assert_error(resp_big_bib, 413, "PAYLOAD_TOO_LARGE")
+
+                    for endpoint in (
+                        "/api/v1/materials/upload/",
+                        f"/api/v1/materials/{mat.pk}/replace/",
+                        "/api/v1/publications/import-bib/",
+                    ):
+                        resp_bad_mp = self.client.post(
+                            endpoint,
+                            data=b"--not-a-valid-boundary-body",
+                            content_type="multipart/form-data; boundary=",
+                            **self._auth(self.alice_write),
+                        )
+                        err_mp = self._assert_error(resp_bad_mp, 400, "VALIDATION_ERROR")
+                        self.assertEqual(err_mp["error"]["details"]["reason"], "invalid_multipart")
+
+    def test_multipart_upload_and_replace_reject_null_bytes(self):
+        with tempfile.TemporaryDirectory() as tmpdir, override_settings(MEDIA_ROOT=Path(tmpdir)):
+            mat, _ = _make_material(
+                title="Null Guard Target",
+                uploaded_by=self.alice,
+                groups=[self.group_a],
+                folder=self.folder_a,
+            )
+            before_count = Material.objects.count()
+
+            cases = [
+                (
+                    "title_literal",
+                    {
+                        "group_ids": str(self.group_a.pk),
+                        "title": "Bad\x00Title",
+                        "files": SimpleUploadedFile("ok.txt", b"ok-payload"),
+                    },
+                    "title",
+                ),
+                (
+                    "description_literal",
+                    {
+                        "group_ids": str(self.group_a.pk),
+                        "description": "Bad\x00Desc",
+                        "files": SimpleUploadedFile("ok.txt", b"ok-payload"),
+                    },
+                    "description",
+                ),
+                (
+                    "tags_literal",
+                    {
+                        "group_ids": str(self.group_a.pk),
+                        "tags": "good,bad\x00tag",
+                        "files": SimpleUploadedFile("ok.txt", b"ok-payload"),
+                    },
+                    "tags",
+                ),
+                (
+                    "metadata_nested_unicode_escape",
+                    {
+                        "group_ids": str(self.group_a.pk),
+                        "metadata": json.dumps({"nested": {"list": ["ok", "bad\x00nested"]}}),
+                        "files": SimpleUploadedFile("ok.txt", b"ok-payload"),
+                    },
+                    "metadata",
+                ),
+                (
+                    "relative_paths_unicode_escape",
+                    {
+                        "group_ids": str(self.group_a.pk),
+                        "relative_paths": json.dumps(["sub\x00dir/ok.txt"]),
+                        "files": SimpleUploadedFile("ok.txt", b"ok-payload"),
+                    },
+                    "relative_paths",
+                ),
+            ]
+            for label, form_data, expected_field in cases:
+                with self.subTest(case=label):
+                    resp = self.client.post(
+                        "/api/v1/materials/upload/",
+                        form_data,
+                        **self._auth(self.alice_write),
+                    )
+                    err = self._assert_error(resp, 400, "VALIDATION_ERROR")
+                    self.assertEqual(err["error"]["details"]["reason"], "null_byte")
+                    self.assertEqual(err["error"]["details"]["field"], expected_field)
+
+            self.assertEqual(Material.objects.count(), before_count)
+
+            resp_replace = self.client.post(
+                f"/api/v1/materials/{mat.pk}/replace/",
+                {
+                    "expected_updated_at": f"{_version_token(mat.updated_at)}\x00",
+                    "file": SimpleUploadedFile("rep.txt", b"rep-payload"),
+                },
+                **self._auth(self.alice_write),
+            )
+            err_rep = self._assert_error(resp_replace, 400, "VALIDATION_ERROR")
+            self.assertEqual(err_rep["error"]["details"]["reason"], "null_byte")
+            self.assertEqual(err_rep["error"]["details"]["field"], "expected_updated_at")

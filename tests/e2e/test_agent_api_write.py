@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import hashlib
 from html.parser import HTMLParser
+import json
+import os
 import re
 import unittest
 from urllib.parse import urljoin
@@ -15,12 +17,14 @@ import requests
 
 from tests.e2e.harness import (
     DEFAULT_E2E_PASSWORD,
+    IsolatedSubprocessServer,
     LiveE2EServer,
     SeedFactory,
     ensure_e2e_django,
     make_bibtex_str,
     make_pdf_bytes,
     make_text_bytes,
+    seed_in_subprocess_db,
 )
 
 ensure_e2e_django()
@@ -944,6 +948,104 @@ class AgentApiFoldersWorkspaceCollabAndSoftDeleteTests(unittest.TestCase):
         # Audit attribution confirms both Alice and Curator actions recorded with agent_api source
         self.assertTrue(AuditLog.objects.filter(actor=self.alice, details__source="agent_api").exists())
         self.assertTrue(AuditLog.objects.filter(actor=curator, details__source="agent_api").exists())
+
+    def test_tier5_multipart_parser_limits_malformed_and_null_byte_rejection(self) -> None:
+        base = self.server.base_url
+        h_alice = {"Authorization": f"Bearer {self.alice_tok}"}
+
+        # 1) NUL bytes rejected across multipart upload fields and metadata JSON
+        nul_cases = [
+            ("title", {"group_ids": str(self.grp.pk), "title": "Bad\x00Title"}),
+            ("description", {"group_ids": str(self.grp.pk), "description": "Bad\x00Desc"}),
+            ("tags", {"group_ids": str(self.grp.pk), "tags": "alpha,bad\x00tag"}),
+            ("metadata", {"group_ids": str(self.grp.pk), "metadata": json.dumps({"nested": ["bad\x00val"]})}),
+        ]
+        for expected_field, form_data in nul_cases:
+            r_nul = requests.post(
+                f"{base}/api/v1/materials/upload/",
+                headers=h_alice,
+                data=form_data,
+                files={"files": ("ok.txt", b"clean content", "text/plain")},
+                timeout=10,
+            )
+            err = _assert_error(self, r_nul, status=400, code="VALIDATION_ERROR")
+            self.assertEqual(err["error"]["details"].get("reason"), "null_byte")
+            self.assertEqual(err["error"]["details"].get("field"), expected_field)
+
+        # 2) Malformed multipart body returns 400 VALIDATION_ERROR JSON (never 500)
+        for endpoint in ("/api/v1/materials/upload/", "/api/v1/publications/import-bib/"):
+            r_bad_mp = requests.post(
+                f"{base}{endpoint}",
+                headers={**h_alice, "Content-Type": "multipart/form-data; boundary="},
+                data=b"--broken-multipart",
+                timeout=10,
+            )
+            err_mp = _assert_error(self, r_bad_mp, status=400, code="VALIDATION_ERROR")
+            self.assertEqual(err_mp["error"]["details"].get("reason"), "invalid_multipart")
+
+        # 3) Non-file multipart field exceeding Django DATA_UPLOAD_MAX_MEMORY_SIZE returns 413 PAYLOAD_TOO_LARGE
+        r_big_field = requests.post(
+            f"{base}/api/v1/materials/upload/",
+            headers=h_alice,
+            data={"group_ids": str(self.grp.pk), "title": "A" * (3 * 1024 * 1024)},
+            files={"files": ("small.txt", b"small", "text/plain")},
+            timeout=15,
+        )
+        err_big = _assert_error(self, r_big_field, status=413, code="PAYLOAD_TOO_LARGE")
+        self.assertEqual(err_big["error"]["details"].get("reason"), "request_data_too_big")
+
+        # 4) DATA_UPLOAD_MAX_NUMBER_FILES and DATA_UPLOAD_MAX_NUMBER_FIELDS return 413 JSON (never 500)
+        debug_flag = os.environ.get("DJANGO_DEBUG", "0") == "1"
+        with IsolatedSubprocessServer(
+            debug=debug_flag,
+            extra_env={
+                "DATA_UPLOAD_MAX_NUMBER_FILES": "2",
+                "DATA_UPLOAD_MAX_NUMBER_FIELDS": "2",
+            },
+        ) as limit_srv:
+            seeded = json.loads(
+                seed_in_subprocess_db(
+                    limit_srv,
+                    """
+import json
+from library.models import PersonalAccessToken
+u = SeedFactory.create_user("mp_limit_user", password=DEFAULT_E2E_PASSWORD, must_change_password=False)
+g = SeedFactory.create_group("MP Limit Group", members=[u], created_by=u)
+_, raw_tok = PersonalAccessToken.create_token(user=u, name="MP Limit Token", scopes=["read", "write"])
+print(json.dumps({"username": u.username, "group_id": g.pk, "token": raw_tok}))
+""",
+                )
+            )
+            h_lim = {"Authorization": f"Bearer {seeded['token']}"}
+
+            r_many_files = requests.post(
+                f"{limit_srv.base_url}/api/v1/materials/upload/",
+                headers=h_lim,
+                data={"group_ids": str(seeded["group_id"])},
+                files=[
+                    ("files", ("a.txt", b"a", "text/plain")),
+                    ("files", ("b.txt", b"b", "text/plain")),
+                    ("files", ("c.txt", b"c", "text/plain")),
+                ],
+                timeout=10,
+            )
+            err_files = _assert_error(self, r_many_files, status=413, code="PAYLOAD_TOO_LARGE")
+            self.assertEqual(err_files["error"]["details"].get("reason"), "too_many_files")
+
+            r_many_fields = requests.post(
+                f"{limit_srv.base_url}/api/v1/materials/upload/",
+                headers=h_lim,
+                data={
+                    "group_ids": str(seeded["group_id"]),
+                    "title": "F1",
+                    "description": "F2",
+                    "tags": "F3",
+                },
+                files={"files": ("a.txt", b"a", "text/plain")},
+                timeout=10,
+            )
+            err_fields = _assert_error(self, r_many_fields, status=413, code="PAYLOAD_TOO_LARGE")
+            self.assertEqual(err_fields["error"]["details"].get("reason"), "too_many_fields")
 
 
 if __name__ == "__main__":

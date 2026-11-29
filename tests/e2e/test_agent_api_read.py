@@ -397,6 +397,21 @@ print(json.dumps({"username": user.username}))
             )
             self.assertEqual(r_ok_xff.status_code, 200)
 
+            # IPv4-mapped IPv6 hops in X-Forwarded-For must unwrap cleanly against IPv4 CIDRs
+            r_ok_v4mapped = requests.get(
+                f"{srv.base_url}/api/v1/me/",
+                headers={"Authorization": f"Bearer {token}", "X-Forwarded-For": "::ffff:10.99.4.21, ::ffff:127.0.0.1"},
+                timeout=10,
+            )
+            self.assertEqual(r_ok_v4mapped.status_code, 200)
+
+            r_bad_v4mapped = requests.get(
+                f"{srv.base_url}/api/v1/me/",
+                headers={"Authorization": f"Bearer {token}", "X-Forwarded-For": "::ffff:192.168.10.5"},
+                timeout=10,
+            )
+            _assert_error_envelope(self, r_bad_v4mapped, expected_status=401, expected_code="AUTH_INVALID")
+
         # Verify untrusted proxy cannot spoof X-Forwarded-For when TRUSTED_PROXY_CIDRS is empty
         with IsolatedSubprocessServer(
             debug=debug_flag,
