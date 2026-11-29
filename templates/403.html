@@ -1,9 +1,14 @@
 {% extends 'library/base.html' %}
-{% block title %}无权访问 · 组内资料库{% endblock %}
+{% block title %}{% if is_csrf_failure %}请求校验失败 · 组内资料库{% else %}无权访问 · 组内资料库{% endif %}{% endblock %}
 {% block content %}
 <section class="manage-panel error-state-panel" aria-labelledby="error-403-title">
-  <h1 id="error-403-title">无权访问此页面</h1>
-  <p class="muted">当前账户缺少执行该操作或查看该内容的权限。如需开通对应项目组或管理权限，请联系管理员。</p>
+  {% if is_csrf_failure %}
+    <h1 id="error-403-title">安全校验未通过（403）</h1>
+    <p class="muted">当前表单或请求的安全令牌缺失、已过期或校验失败，请刷新原页面后重新提交。</p>
+  {% else %}
+    <h1 id="error-403-title">无权访问此页面</h1>
+    <p class="muted">当前账户缺少执行该操作或查看该内容的权限。如需开通对应项目组或管理权限，请联系管理员。</p>
+  {% endif %}
   <div class="form-actions">
     {% if request.user.is_authenticated %}
       <a class="button primary" href="{% url 'home' %}">返回资料检索</a>

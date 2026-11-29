@@ -5,12 +5,14 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 
 from django.conf import settings
 from django.core.files import File
@@ -61,15 +63,120 @@ _PPTX_NOTES_RE = re.compile(r"^ppt/notesSlides/notesSlide(\d+)\.xml$")
 _XLSX_SHEET_RE = re.compile(r"^xl/worksheets/sheet(\d+)\.xml$")
 
 
-def _is_docx(path):
+_OFFICE_ZIP_MAX_ENTRIES = 5000
+_OFFICE_ZIP_MAX_UNCOMPRESSED = 250_000_000
+_OFFICE_ZIP_RATIO_MIN_BYTES = 50_000_000
+_OFFICE_ZIP_MAX_RATIO = 100
+_OFFICE_ZIP_CHUNK_SIZE = 65536
+
+
+def _is_safe_office_zip(path, marker):
     try:
+        archive_file_size = os.path.getsize(path) if isinstance(path, (str, os.PathLike)) else 0
         with zipfile.ZipFile(path) as archive:
             entries = archive.infolist()
-            if len(entries) > 5000 or sum(item.file_size for item in entries) > 250_000_000:
+            if len(entries) > _OFFICE_ZIP_MAX_ENTRIES:
                 return False
-            return any(item.filename == "word/document.xml" for item in entries)
-    except (OSError, zipfile.BadZipFile):
+            declared_uncompressed = sum(item.file_size for item in entries if isinstance(item.file_size, int))
+            total_compressed = sum(item.compress_size for item in entries if isinstance(item.compress_size, int))
+            if declared_uncompressed > _OFFICE_ZIP_MAX_UNCOMPRESSED:
+                return False
+            effective_compressed = (
+                min(total_compressed, archive_file_size) if archive_file_size > 0 else total_compressed
+            )
+            if (
+                declared_uncompressed > _OFFICE_ZIP_RATIO_MIN_BYTES
+                and effective_compressed > 0
+                and (declared_uncompressed / effective_compressed) > _OFFICE_ZIP_MAX_RATIO
+            ):
+                return False
+            if not any(item.filename == marker for item in entries):
+                return False
+
+            raw_fp = archive.fp
+            if raw_fp is None:
+                return False
+            actual_uncompressed = 0
+            for item in entries:
+                if getattr(item, "flag_bits", 0) & 0x01:
+                    return False
+                if item.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                    return False
+                declared_size = item.file_size if isinstance(item.file_size, int) and item.file_size >= 0 else None
+                entry_bytes = 0
+                running_crc = 0
+
+                raw_fp.seek(item.header_offset)
+                local_header = raw_fp.read(30)
+                if len(local_header) != 30:
+                    return False
+                sig, _, _, _, _, _, _, _, _, fname_len, extra_len = struct.unpack("<IHHHHHIIIHH", local_header)
+                if sig != 0x04034B50:
+                    return False
+                raw_fp.seek(item.header_offset + 30 + fname_len + extra_len)
+
+                if item.compress_type == zipfile.ZIP_STORED:
+                    if item.compress_size != item.file_size:
+                        return False
+                    remaining = item.compress_size
+                    while remaining > 0:
+                        chunk = raw_fp.read(min(_OFFICE_ZIP_CHUNK_SIZE, remaining))
+                        if not chunk:
+                            return False
+                        chunk_len = len(chunk)
+                        remaining -= chunk_len
+                        entry_bytes += chunk_len
+                        actual_uncompressed += chunk_len
+                        running_crc = zlib.crc32(chunk, running_crc)
+                        if declared_size is not None and entry_bytes > declared_size:
+                            return False
+                        if actual_uncompressed > _OFFICE_ZIP_MAX_UNCOMPRESSED:
+                            return False
+                        if (
+                            actual_uncompressed > _OFFICE_ZIP_RATIO_MIN_BYTES
+                            and effective_compressed > 0
+                            and (actual_uncompressed / effective_compressed) > _OFFICE_ZIP_MAX_RATIO
+                        ):
+                            return False
+                else:
+                    decomp = zlib.decompressobj(-zlib.MAX_WBITS)
+                    while not decomp.eof:
+                        if decomp.unconsumed_tail:
+                            out = decomp.decompress(decomp.unconsumed_tail, _OFFICE_ZIP_CHUNK_SIZE)
+                        else:
+                            compressed_chunk = raw_fp.read(_OFFICE_ZIP_CHUNK_SIZE)
+                            if not compressed_chunk:
+                                return False
+                            out = decomp.decompress(compressed_chunk, _OFFICE_ZIP_CHUNK_SIZE)
+                        if out:
+                            out_len = len(out)
+                            entry_bytes += out_len
+                            actual_uncompressed += out_len
+                            running_crc = zlib.crc32(out, running_crc)
+                            if declared_size is not None and entry_bytes > declared_size:
+                                return False
+                            if actual_uncompressed > _OFFICE_ZIP_MAX_UNCOMPRESSED:
+                                return False
+                            if (
+                                actual_uncompressed > _OFFICE_ZIP_RATIO_MIN_BYTES
+                                and effective_compressed > 0
+                                and (actual_uncompressed / effective_compressed) > _OFFICE_ZIP_MAX_RATIO
+                            ):
+                                return False
+                if (running_crc & 0xFFFFFFFF) != item.CRC:
+                    return False
+
+                if declared_size is not None and entry_bytes != declared_size:
+                    return False
+            if actual_uncompressed > 0 and effective_compressed <= 0:
+                return False
+            return True
+    except (OSError, zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, EOFError, RuntimeError, struct.error):
         return False
+
+
+def _is_docx(path):
+    return _is_safe_office_zip(path, "word/document.xml")
 
 
 def _is_office_archive(path, extension):
@@ -79,24 +186,7 @@ def _is_office_archive(path, extension):
     marker = _OFFICE_MARKERS.get(ext)
     if not marker:
         return False
-    try:
-        with zipfile.ZipFile(path) as archive:
-            entries = archive.infolist()
-            if len(entries) > 5000:
-                return False
-            total_uncompressed = sum(item.file_size for item in entries if isinstance(item.file_size, int))
-            total_compressed = sum(item.compress_size for item in entries if isinstance(item.compress_size, int))
-            if total_uncompressed > 250_000_000:
-                return False
-            if (
-                total_uncompressed > 50_000_000
-                and total_compressed > 0
-                and (total_uncompressed / total_compressed) > 100
-            ):
-                return False
-            return any(item.filename == marker for item in entries)
-    except (OSError, zipfile.BadZipFile):
-        return False
+    return _is_safe_office_zip(path, marker)
 
 
 def _decode_xml_for_guard(raw: bytes) -> str:

@@ -102,7 +102,7 @@ def format_pages(value):
 
 
 _PY_EXC_RE = re.compile(
-    r"(?:[A-Za-z_][A-Za-z0-9_]*(?:Error|Exception|Warning))\s*(?:[:：]\s*|\(([^()]*)\)|（([^（）]*)）)"
+    r"(?<![A-Za-z0-9_.])(?:(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:[A-Za-z_][A-Za-z0-9_]*(?:Error|Exception|Warning)|BadZipFile|TimeoutExpired|LargeZipFile)|zlib\.error)(?![A-Za-z0-9_])\s*(?:[:：]\s*|\(([^()]*)\)|（([^（）]*)）)?"
 )
 
 

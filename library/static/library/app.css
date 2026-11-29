@@ -1152,7 +1152,7 @@
 
   .form-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr));
     gap: 0.875rem 1rem;
   }
 
@@ -1745,7 +1745,7 @@
 
   .advanced-filter-fields {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
     gap: 0.5rem 0.625rem;
     margin-block-start: 0.625rem;
   }
@@ -2120,7 +2120,7 @@
   /* Card View Mode */
   .material-list.is-cards {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(21rem, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(21rem, 100%), 1fr));
     gap: 0.75rem;
     border: 0;
     background: transparent;
@@ -2313,6 +2313,10 @@
     color: var(--text-secondary);
     font-size: 0.875rem;
     line-height: 1.55;
+  }
+
+  .dialog-body:focus-visible {
+    outline-offset: -2px;
   }
 
   .confirm-dialog > .dialog-body {
@@ -2867,7 +2871,7 @@
   /* Publications filter & citation cards */
   .publication-filters {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(10.5rem, 100%), 1fr));
     gap: 0.625rem;
     align-items: end;
   }
@@ -3132,7 +3136,7 @@
 
   .bib-import-meta-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
     gap: 0.75rem 1rem;
   }
 
@@ -3214,7 +3218,7 @@
   /* Bulk materials action grid */
   .bulk-action-list {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr));
     gap: 0.75rem;
     margin-block-start: 0.875rem;
   }
@@ -3236,7 +3240,7 @@
 
   .settings-columns {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
     gap: 1rem;
   }
 
