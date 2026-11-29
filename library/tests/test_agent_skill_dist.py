@@ -494,6 +494,8 @@ class SkillInstallerBehaviorTests(TestCase):
             ["--unknown", raw_secret],
             [f"--check={raw_secret}"],
             ["--unknown", raw_secret, "--json"],
+            [f"-t{raw_secret}"],
+            [f"-t{raw_secret}", "--json"],
         ):
             res = self._run_installer(*args)
             self.assertEqual(res.returncode, 2, args)
@@ -503,6 +505,130 @@ class SkillInstallerBehaviorTests(TestCase):
             self.assertNotIn(raw_secret, res.stderr)
             self.assertIn("INVALID_ARGS", res.stderr)
             self.assertIn("[REDACTED]", res.stderr)
+
+    def test_non_argparse_errors_scrub_pat_literals(self):
+        pat_secret = "ti_pat_deadbeef_SecretValue12345"
+        for args in (
+            [f"--bundle={pat_secret}"],
+            [f"--bundle={pat_secret}", "--json"],
+            [f"--source={pat_secret}"],
+            [f"--source={pat_secret}", "--json"],
+        ):
+            res = self._run_installer(*args)
+            self.assertEqual(res.returncode, 2, args)
+            self.assertNotIn(pat_secret, res.stdout)
+            self.assertNotIn(pat_secret, res.stderr)
+            self.assertIn("[REDACTED]", res.stderr)
+            if "--json" in args:
+                payload = json.loads(res.stderr)
+                self.assertIn("[REDACTED]", payload["error"]["message"])
+
+    def test_update_and_receipted_reinstall_guard_unmanaged_target_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            home = tmp_path / "home"
+            canonical = home / ".agents" / "skills" / "teaminfo-library"
+            claude_target = home / ".claude" / "skills" / "teaminfo-library"
+            cursor_target = home / ".cursor" / "skills" / "teaminfo-library"
+
+            res = self._run_installer("--home", str(home), "--source", str(SKILL_DIR), "--json")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            receipt_before = (canonical / ".teaminfo-install.json").read_text(encoding="utf-8")
+            self.assertTrue(claude_target.is_symlink())
+
+            # Replace .cursor symlink with an unmanaged directory containing user data
+            cursor_target.unlink()
+            cursor_target.mkdir(parents=True)
+            keep_file = cursor_target / "keep.txt"
+            keep_file.write_text("USER_CUSTOM_DATA", encoding="utf-8")
+
+            # --update without --force must abort before mutating canonical/receipt/siblings
+            upd = self._run_installer("--home", str(home), "--source", str(SKILL_DIR), "--update")
+            self.assertEqual(upd.returncode, 2)
+            self.assertIn("TARGET_EXISTS", upd.stderr)
+            self.assertEqual(keep_file.read_text(encoding="utf-8"), "USER_CUSTOM_DATA")
+            self.assertTrue(claude_target.is_symlink())
+            self.assertEqual(claude_target.resolve(), canonical.resolve())
+            self.assertEqual((canonical / ".teaminfo-install.json").read_text(encoding="utf-8"), receipt_before)
+
+            # Plain receipted re-install without --update or --force must also abort safely
+            reinstall = self._run_installer("--home", str(home), "--source", str(SKILL_DIR))
+            self.assertEqual(reinstall.returncode, 2)
+            self.assertIn("TARGET_EXISTS", reinstall.stderr)
+            self.assertEqual(keep_file.read_text(encoding="utf-8"), "USER_CUSTOM_DATA")
+            self.assertEqual((canonical / ".teaminfo-install.json").read_text(encoding="utf-8"), receipt_before)
+
+            # Retry with --update --force succeeds and prints "Updated" (not "Updateed")
+            forced = self._run_installer("--home", str(home), "--source", str(SKILL_DIR), "--update", "--force")
+            self.assertEqual(forced.returncode, 0, forced.stderr)
+            self.assertIn("Updated ", forced.stdout)
+            self.assertNotIn("Updateed", forced.stdout)
+            self.assertTrue(cursor_target.is_symlink())
+            self.assertEqual(cursor_target.resolve(), canonical.resolve())
+
+            # Partial-agent receipted re-install (--agents claude first, then all agents) also protects unmanaged .cursor
+            home2 = tmp_path / "home2"
+            res2 = self._run_installer("--home", str(home2), "--source", str(SKILL_DIR), "--agents", "claude", "--json")
+            self.assertEqual(res2.returncode, 0, res2.stderr)
+            cursor2 = home2 / ".cursor" / "skills" / "teaminfo-library"
+            cursor2.mkdir(parents=True)
+            keep2 = cursor2 / "keep.txt"
+            keep2.write_text("USER_CUSTOM_DATA_2", encoding="utf-8")
+            reinstall2 = self._run_installer("--home", str(home2), "--source", str(SKILL_DIR))
+            self.assertEqual(reinstall2.returncode, 2)
+            self.assertIn("TARGET_EXISTS", reinstall2.stderr)
+            self.assertEqual(keep2.read_text(encoding="utf-8"), "USER_CUSTOM_DATA_2")
+
+            # Managed --copy targets can still be updated cleanly without --force
+            home_copy = tmp_path / "home_copy"
+            res_copy = self._run_installer(
+                "--home", str(home_copy), "--source", str(SKILL_DIR), "--copy", "--agents", "claude,cursor", "--json"
+            )
+            self.assertEqual(res_copy.returncode, 0, res_copy.stderr)
+            upd_copy = self._run_installer(
+                "--home",
+                str(home_copy),
+                "--source",
+                str(SKILL_DIR),
+                "--update",
+                "--copy",
+                "--agents",
+                "claude,cursor",
+                "--json",
+            )
+            self.assertEqual(upd_copy.returncode, 0, upd_copy.stderr)
+
+    def test_update_guards_externally_repointed_symlink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            home = tmp_path / "home"
+            canonical = home / ".agents" / "skills" / "teaminfo-library"
+            claude_target = home / ".claude" / "skills" / "teaminfo-library"
+
+            res = self._run_installer("--home", str(home), "--source", str(SKILL_DIR), "--json")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            receipt_before = (canonical / ".teaminfo-install.json").read_text(encoding="utf-8")
+
+            other_dir = tmp_path / "other_skill"
+            other_dir.mkdir(parents=True)
+            other_keep = other_dir / "keep.txt"
+            other_keep.write_text("OTHER_SKILL_DATA", encoding="utf-8")
+
+            claude_target.unlink()
+            claude_target.symlink_to(other_dir)
+
+            upd = self._run_installer("--home", str(home), "--source", str(SKILL_DIR), "--update")
+            self.assertEqual(upd.returncode, 2)
+            self.assertIn("TARGET_EXISTS", upd.stderr)
+            self.assertEqual(other_keep.read_text(encoding="utf-8"), "OTHER_SKILL_DATA")
+            self.assertTrue(claude_target.is_symlink())
+            self.assertEqual(claude_target.resolve(), other_dir.resolve())
+            self.assertEqual((canonical / ".teaminfo-install.json").read_text(encoding="utf-8"), receipt_before)
+
+            forced = self._run_installer("--home", str(home), "--source", str(SKILL_DIR), "--update", "--force")
+            self.assertEqual(forced.returncode, 0, forced.stderr)
+            self.assertEqual(claude_target.resolve(), canonical.resolve())
+            self.assertEqual(other_keep.read_text(encoding="utf-8"), "OTHER_SKILL_DATA")
 
     def test_target_exists_precheck_leaves_canonical_and_siblings_untouched(self):
         with tempfile.TemporaryDirectory() as tmp:

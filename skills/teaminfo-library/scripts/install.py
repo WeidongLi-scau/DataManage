@@ -57,6 +57,7 @@ REQUIRED_SKILL_FILES = (
     "scripts/teaminfo_cli.py",
 )
 PAT_SECRET_RE = re.compile(rb"ti_pat_[0-9a-fA-F]{8}_[A-Za-z0-9_-]{8,}")
+PAT_LITERAL_RE = re.compile(r"ti_pat_[A-Za-z0-9_-]+")
 CLI_VERSION_RE = re.compile(r'^CLI_VERSION\s*=\s*["\']([^"\']+)["\']', re.MULTILINE)
 
 
@@ -71,8 +72,20 @@ class InstallerError(Exception):
         self.details = details if details is not None else {}
 
 
+def _scrub_pat_literals(value: Any) -> Any:
+    if isinstance(value, str):
+        return PAT_LITERAL_RE.sub("[REDACTED]", value)
+    if isinstance(value, list):
+        return [_scrub_pat_literals(item) for item in value]
+    if isinstance(value, tuple):
+        return [_scrub_pat_literals(item) for item in value]
+    if isinstance(value, dict):
+        return {_scrub_pat_literals(k): _scrub_pat_literals(v) for k, v in value.items()}
+    return value
+
+
 def _sanitize_argparse_message(message: str) -> str:
-    sanitized = re.sub(r"ti_pat_[A-Za-z0-9_-]+", "[REDACTED]", message)
+    sanitized = PAT_LITERAL_RE.sub("[REDACTED]", message)
     sanitized = re.sub(r"(-{1,2}[A-Za-z0-9][A-Za-z0-9_-]*)=([^\s]+)", r"\1=[REDACTED]", sanitized)
     sanitized = re.sub(
         r"(ignored explicit argument\s+)(['\"]).*?\2",
@@ -85,7 +98,9 @@ def _sanitize_argparse_message(message: str) -> str:
         redacted_tokens: list[str] = []
         for tok in tail.split():
             if tok.startswith("-"):
-                if "=" in tok:
+                if re.match(r"^-[A-Za-z][^=].*$", tok):
+                    redacted_tokens.append(f"{tok[:2]}[REDACTED]")
+                elif "=" in tok:
                     flag_part, _ = tok.split("=", 1)
                     redacted_tokens.append(f"{flag_part}=[REDACTED]")
                 else:
@@ -486,29 +501,76 @@ def _remove_path_safely(path: Path) -> None:
         path.unlink()
 
 
+def _is_symlink_to_canonical(target_dir: Path, resolved_canonical: Path) -> bool:
+    if not target_dir.is_symlink():
+        return False
+    try:
+        return target_dir.resolve() == resolved_canonical
+    except OSError:
+        try:
+            return Path(os.readlink(target_dir)) == resolved_canonical
+        except OSError:
+            return False
+
+
+def _is_managed_receipt_target(
+    receipt: dict[str, Any] | None,
+    agent_name: str | None,
+    target_dir: Path,
+    expected_mode: str,
+) -> bool:
+    if not receipt or not isinstance(receipt.get("agent_targets"), list):
+        return False
+    target_str = str(target_dir)
+    for item in receipt["agent_targets"]:
+        if not isinstance(item, dict):
+            continue
+        if item.get("mode") != expected_mode:
+            continue
+        if agent_name is not None and item.get("agent") not in (None, agent_name):
+            continue
+        if item.get("path") == target_str:
+            return True
+    return False
+
+
 def _link_or_copy_agent_target(
     canonical_dir: Path,
     target_dir: Path,
     *,
     force_copy: bool,
     allow_overwrite: bool,
+    existing_receipt: dict[str, Any] | None = None,
+    agent_name: str | None = None,
 ) -> str:
     target_dir.parent.mkdir(parents=True, exist_ok=True)
+    resolved_canonical = canonical_dir.resolve()
     if target_dir.is_symlink() or target_dir.exists():
         if target_dir.is_symlink():
-            try:
-                if target_dir.resolve() == canonical_dir.resolve() and not force_copy:
+            if _is_symlink_to_canonical(target_dir, resolved_canonical):
+                if not force_copy:
                     return "symlink"
-            except OSError:
-                pass
-            if not allow_overwrite:
+                target_dir.unlink()
+            else:
+                if not allow_overwrite:
+                    raise InstallerError(
+                        "TARGET_EXISTS",
+                        f"Existing symlink at {target_dir} points elsewhere; pass --force to replace.",
+                    )
+                target_dir.unlink()
+        elif _is_windows_junction(target_dir):
+            is_managed_junction = _is_managed_receipt_target(existing_receipt, agent_name, target_dir, "junction")
+            if not allow_overwrite and not is_managed_junction:
                 raise InstallerError(
                     "TARGET_EXISTS",
-                    f"Existing symlink at {target_dir} points elsewhere; pass --force to replace.",
+                    f"Existing junction at {target_dir} would be overwritten; pass --force to replace.",
                 )
-            target_dir.unlink()
+            _remove_path_safely(target_dir)
         else:
-            if not allow_overwrite:
+            is_managed_copy = target_dir.is_dir() and _is_managed_receipt_target(
+                existing_receipt, agent_name, target_dir, "copy"
+            )
+            if not allow_overwrite and not is_managed_copy:
                 raise InstallerError(
                     "TARGET_EXISTS",
                     f"Existing path at {target_dir} would be overwritten; pass --force to replace.",
@@ -631,24 +693,30 @@ def _precheck_agent_targets(
     canonical_dir: Path,
     agent_targets: list[tuple[str, Path]],
     *,
-    force_copy: bool,
     allow_overwrite: bool,
+    existing_receipt: dict[str, Any] | None = None,
 ) -> None:
     if allow_overwrite:
         return
     resolved_canonical = canonical_dir.resolve()
-    for _, target_dir in agent_targets:
+    for agent_name, target_dir in agent_targets:
         if target_dir.is_symlink():
-            try:
-                if target_dir.resolve() == resolved_canonical and not force_copy:
-                    continue
-            except OSError:
-                pass
+            if _is_symlink_to_canonical(target_dir, resolved_canonical):
+                continue
             raise InstallerError(
                 "TARGET_EXISTS",
                 f"Existing symlink at {target_dir} points elsewhere; pass --force to replace.",
             )
+        if _is_windows_junction(target_dir):
+            if _is_managed_receipt_target(existing_receipt, agent_name, target_dir, "junction"):
+                continue
+            raise InstallerError(
+                "TARGET_EXISTS",
+                f"Existing junction at {target_dir} would be overwritten; pass --force to replace.",
+            )
         if target_dir.exists():
+            if target_dir.is_dir() and _is_managed_receipt_target(existing_receipt, agent_name, target_dir, "copy"):
+                continue
             raise InstallerError(
                 "TARGET_EXISTS",
                 f"Existing path at {target_dir} would be overwritten; pass --force to replace.",
@@ -667,12 +735,12 @@ def _cmd_install_or_update(args: argparse.Namespace) -> dict[str, Any]:
             f"Directory already exists at {canonical_dir} without {RECEIPT_FILENAME}; pass --force or --update.",
         )
 
-    allow_overwrite = bool(args.force or args.update or existing_receipt is not None)
+    allow_overwrite = bool(args.force)
     _precheck_agent_targets(
         canonical_dir,
         agent_targets,
-        force_copy=bool(args.copy),
         allow_overwrite=allow_overwrite,
+        existing_receipt=existing_receipt,
     )
 
     canonical_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -756,7 +824,7 @@ def _cmd_install_or_update(args: argparse.Namespace) -> dict[str, Any]:
                 shutil.move(str(backup_dir), str(canonical_dir))
             raise
 
-    allow_overwrite = bool(args.force or args.update or existing_receipt is not None)
+    allow_overwrite = bool(args.force)
     recorded_targets: list[dict[str, str]] = []
     for agent_name, target_path in agent_targets:
         mode = _link_or_copy_agent_target(
@@ -764,6 +832,8 @@ def _cmd_install_or_update(args: argparse.Namespace) -> dict[str, Any]:
             target_path,
             force_copy=bool(args.copy),
             allow_overwrite=allow_overwrite,
+            existing_receipt=existing_receipt,
+            agent_name=agent_name,
         )
         recorded_targets.append({"agent": agent_name, "path": str(target_path), "mode": mode})
 
@@ -1002,8 +1072,9 @@ def _build_parser() -> _StrictArgumentParser:
 def _emit_human(result: dict[str, Any]) -> None:
     action = result.get("action")
     if action in ("install", "update"):
+        verb = "Updated" if action == "update" else "Installed"
         sys.stdout.write(
-            f"{action.title()}ed {result['skill_name']} v{result['skill_version']} -> {result['canonical_dir']} "
+            f"{verb} {result['skill_name']} v{result['skill_version']} -> {result['canonical_dir']} "
             f"({result['file_count']} files)\n"
         )
         for target in result.get("agent_targets") or []:
@@ -1055,16 +1126,18 @@ def main(argv: list[str] | None = None) -> int:
             _emit_human(result)
         return exit_code
     except InstallerError as exc:
+        safe_message = _scrub_pat_literals(exc.message)
+        safe_details = _scrub_pat_literals(exc.details)
         if json_requested:
             sys.stderr.write(
                 json.dumps(
-                    {"error": {"code": exc.code, "message": exc.message, "details": exc.details}},
+                    {"error": {"code": exc.code, "message": safe_message, "details": safe_details}},
                     ensure_ascii=False,
                 )
                 + "\n"
             )
         else:
-            sys.stderr.write(f"ERROR [{exc.code}]: {exc.message}\n")
+            sys.stderr.write(f"ERROR [{exc.code}]: {safe_message}\n")
         return exc.exit_code
 
 
