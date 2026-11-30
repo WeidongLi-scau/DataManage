@@ -7,6 +7,13 @@
     if (el instanceof HTMLElement && el.isContentEditable) return true;
     const ce = el.closest("[contenteditable]");
     if (ce && ce.getAttribute("contenteditable") !== "false") return true;
+    if (
+      el.closest(
+        '.ui-select-trigger, .ui-select-popover, .ui-select-search, .ui-select-search-input, [role="combobox"], [role="listbox"]'
+      )
+    ) {
+      return true;
+    }
     const tag = el.tagName;
     return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
   };
@@ -389,7 +396,12 @@
         return;
       }
 
-      if (event.key === "Escape" && !openDialog && !isTypingTarget(event.target)) {
+      if (
+        event.key === "Escape" &&
+        !openDialog &&
+        !isTypingTarget(event.target) &&
+        !document.querySelector('.ui-select-trigger[aria-expanded="true"]')
+      ) {
         const checkedBoxes = document.querySelectorAll(
           '.bulk-select-form input[name="materials"]:checked, .folder-select-form input[name="folders"]:checked'
         );
@@ -509,15 +521,75 @@
       closeTrigger.closest("dialog")?.close();
     });
 
-    // 8. Accessible password visibility toggle
+    // 8. Accessible password visibility toggle (monochrome eye/eye-off SVG)
     document.querySelectorAll("[data-password-toggle]").forEach((button) => {
       const input = document.getElementById(button.dataset.passwordToggle);
       if (!input) return;
+      const baseLabel =
+        button.dataset.passwordLabel ||
+        button.querySelector(".visually-hidden")?.textContent?.trim() ||
+        "密码";
+
+      const svgNs = "http://www.w3.org/2000/svg";
+      const makeEyeSvg = (hiddenByDefault, pathDs, hasCircle) => {
+        const svg = document.createElementNS(svgNs, "svg");
+        svg.setAttribute("class", "icon");
+        svg.setAttribute("viewBox", "0 0 24 24");
+        svg.setAttribute("aria-hidden", "true");
+        if (hiddenByDefault) svg.hidden = true;
+        pathDs.forEach((d) => {
+          const p = document.createElementNS(svgNs, "path");
+          p.setAttribute("d", d);
+          svg.append(p);
+        });
+        if (hasCircle) {
+          const c = document.createElementNS(svgNs, "circle");
+          c.setAttribute("cx", "12");
+          c.setAttribute("cy", "12");
+          c.setAttribute("r", "3");
+          svg.append(c);
+        }
+        return svg;
+      };
+
+      let eyeSvg = button.querySelector("[data-password-eye]");
+      let eyeOffSvg = button.querySelector("[data-password-eye-off]");
+      let srSpan = button.querySelector(".visually-hidden");
+      if (!eyeSvg || !eyeOffSvg) {
+        eyeSvg = makeEyeSvg(false, ["M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"], true);
+        eyeSvg.dataset.passwordEye = "1";
+        eyeOffSvg = makeEyeSvg(
+          true,
+          [
+            "M3 3l18 18",
+            "M10.6 10.6a2 2 0 0 0 2.8 2.8",
+            "M9.9 4.2A10.4 10.4 0 0 1 12 4c6.4 0 10 8 10 8a17.6 17.6 0 0 1-3.3 4.5",
+            "M6.6 6.6A17.4 17.4 0 0 0 2 12s3.6 8 10 8a10 10 0 0 0 4-.8",
+          ],
+          false
+        );
+        eyeOffSvg.dataset.passwordEyeOff = "1";
+        srSpan = document.createElement("span");
+        srSpan.className = "visually-hidden";
+        button.replaceChildren(eyeSvg, eyeOffSvg, srSpan);
+      }
+
+      const syncToggleUi = (visible) => {
+        const text = visible ? `隐藏${baseLabel}` : `显示${baseLabel}`;
+        button.setAttribute("aria-pressed", String(visible));
+        button.setAttribute("aria-label", text);
+        button.setAttribute("title", text);
+        if (srSpan) srSpan.textContent = text;
+        if (eyeSvg) eyeSvg.hidden = visible;
+        if (eyeOffSvg) eyeOffSvg.hidden = !visible;
+      };
+
+      syncToggleUi(input.type !== "password");
       button.hidden = false;
       button.addEventListener("click", () => {
         const nextVisible = input.type === "password";
         input.type = nextVisible ? "text" : "password";
-        button.setAttribute("aria-pressed", String(nextVisible));
+        syncToggleUi(nextVisible);
       });
     });
 
@@ -984,6 +1056,57 @@
       });
     });
 
+    // 13b. Non-nested-form Quick Star Toggle ([data-star-url], e.g. home cards inside bulk-select-form)
+    const getCsrfToken = () => {
+      const input = document.querySelector('input[name="csrfmiddlewaretoken"]');
+      if (input instanceof HTMLInputElement && input.value) return input.value;
+      const match = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
+      return match ? decodeURIComponent(match[1]) : "";
+    };
+
+    document.addEventListener("click", async (event) => {
+      const btn = event.target.closest("[data-star-url]");
+      if (!btn) return;
+      const starUrl = btn.dataset.starUrl;
+      if (!starUrl || btn.dataset.starBusy === "1") return;
+      event.preventDefault();
+      btn.dataset.starBusy = "1";
+      btn.setAttribute("aria-busy", "true");
+      try {
+        const csrf = getCsrfToken();
+        const response = await fetch(starUrl, {
+          method: "POST",
+          headers: {
+            "Accept": "application/json",
+            "X-Requested-With": "XMLHttpRequest",
+            ...(csrf ? { "X-CSRFToken": csrf } : {}),
+          },
+          credentials: "same-origin",
+        });
+        if (!response.ok) throw new Error("star toggle failed");
+        const data = await response.json();
+        const starred = Boolean(data.starred);
+        btn.setAttribute("aria-pressed", String(starred));
+        btn.classList.toggle("is-starred", starred);
+        const labelText = starred ? "取消星标" : "加入星标";
+        const itemTitle = btn.dataset.starTitle ? `：${btn.dataset.starTitle}` : "";
+        btn.setAttribute("aria-label", `${labelText}${itemTitle}`);
+        btn.setAttribute("title", labelText);
+        const labelEl = btn.querySelector("[data-star-label]");
+        if (labelEl) labelEl.textContent = starred ? "已星标" : "星标";
+        const countEl = btn.querySelector("[data-star-count]");
+        if (countEl && typeof data.count === "number") countEl.textContent = String(data.count);
+        const msg = starred ? "已加入我的星标" : "已取消星标";
+        announce(msg);
+        showToast(msg, { level: "success" });
+      } catch {
+        showToast("星标操作失败，请稍后重试", { level: "error" });
+      } finally {
+        delete btn.dataset.starBusy;
+        btn.removeAttribute("aria-busy");
+      }
+    });
+
     // 14. Publications Multi-Select Bulk Citation Copy ([data-pub-bulk-bar])
     const pubBulkBar = document.querySelector("[data-pub-bulk-bar]");
     if (pubBulkBar) {
@@ -1120,6 +1243,7 @@
           targetSelect.append(option);
         }
         targetSelect.value = val;
+        window.TeamInfoUIControls?.refreshSelect(targetSelect);
         searchInput.value = item.title;
         closeResults();
         announce(`已选择关联资料：${item.title}`);

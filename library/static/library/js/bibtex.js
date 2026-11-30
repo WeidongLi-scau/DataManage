@@ -62,6 +62,9 @@
           publicationFields.dataset.recordReady = "1";
           publicationFields.querySelectorAll("input, select, textarea, button").forEach((el) => {
             el.disabled = !isPublication;
+            if (el instanceof HTMLSelectElement) {
+              window.TeamInfoUIControls?.refreshSelect(el);
+            }
           });
         }
         const documentDate = document.querySelector('[data-field="document_date"]');
@@ -69,6 +72,9 @@
           documentDate.hidden = isPublication;
           documentDate.querySelectorAll("input, select, textarea, button").forEach((el) => {
             el.disabled = isPublication;
+            if (el instanceof HTMLSelectElement) {
+              window.TeamInfoUIControls?.refreshSelect(el);
+            }
           });
         }
       };
@@ -174,6 +180,9 @@
             const input = document.querySelector(`#id_${target}`);
             if (input && values[source] !== null && values[source] !== undefined && values[source] !== "") {
               input.value = values[source];
+              if (input instanceof HTMLSelectElement) {
+                window.TeamInfoUIControls?.refreshSelect(input);
+              }
             }
           });
           if (journalNameInput && values.journal_name) journalNameInput.value = values.journal_name;
