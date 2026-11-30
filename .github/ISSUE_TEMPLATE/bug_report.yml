@@ -1,58 +1,53 @@
-name: Bug Report
-description: Report a reproducible defect or unexpected behavior in DataManage (TeamInfo)
+name: 缺陷反馈（Bug Report）
+description: 反馈 DataManage（TeamInfo）中可复现的缺陷或异常行为
 title: "[Bug]: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thank you for reporting an issue.
-        **Privacy reminder:** Never paste `.env` / `.env.local` secrets, private keys, or confidential research files.
+        感谢反馈问题。
+        **安全提醒：** 切勿在 Issue 中粘贴 `.env` / `.env.local` 密钥、PAT 令牌、初始密码或课题组内部涉密文件。
   - type: dropdown
     id: deployment_mode
     attributes:
-      label: Deployment Mode
+      label: 部署模式
       options:
-        - Docker Compose (PostgreSQL + Meilisearch + Redis + Nginx)
-        - Local SQLite (run-local.sh)
-        - Test / CI Environment
+        - Docker Compose（PostgreSQL + Meilisearch + Redis + Nginx）
+        - 本地 SQLite 开发模式（run-local.sh）
+        - 测试 / CI 环境
     validations:
       required: true
   - type: input
     id: version_or_commit
     attributes:
-      label: Commit / Branch
-      placeholder: e.g. main or feat/audit-ux-reliability-oss (<short-sha>)
+      label: 分支 / 提交哈希
+      placeholder: 例如 main 或 feat/<name>（<short-sha>）
   - type: input
     id: browser_viewport
     attributes:
-      label: Browser & Viewport (if UI / Accessibility issue)
-      placeholder: e.g. Chrome 131 / 1440x900 Light or 390x844 Dark
+      label: 浏览器与视口（若涉及界面或无障碍问题）
+      placeholder: 例如 Chrome 131 / 1440x900 浅色 或 390x844 深色
   - type: textarea
     id: steps
     attributes:
-      label: Steps to Reproduce
-      description: Clear numbered steps to reproduce the issue.
+      label: 复现步骤
+      description: 请按顺序列出清晰的可复现步骤。
       placeholder: |
-        1. Log in as ...
-        2. Navigate to ...
-        3. Submit ...
+        1. 使用 …… 角色登录
+        2. 访问 …… 页面或执行 …… 命令
+        3. 提交 ……
     validations:
       required: true
   - type: textarea
     id: expected
     attributes:
-      label: Expected Behavior
+      label: 预期结果
     validations:
       required: true
   - type: textarea
     id: actual
     attributes:
-      label: Actual Behavior
+      label: 实际结果与报错日志
     validations:
       required: true
-  - type: textarea
-    id: logs
-    attributes:
-      label: Logs / Traceback (Sanitized)
-      render: text

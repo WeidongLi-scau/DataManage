@@ -1,63 +1,63 @@
-# Security Policy
+# 安全策略
 
-## Scope & Threat Model
+## 1. 适用范围与威胁模型
 
-DataManage (TeamInfo) is designed for internal research-group deployments on trusted LANs or behind an authenticated HTTPS reverse proxy. Network isolation (`LAN_BIND_IP`, `AGENT_API_ALLOWED_CIDRS`, internal Docker `backend` network) complements—but never replaces—application-level authentication, `ArchiveGroup` authorization, and input validation.
+DataManage（TeamInfo）面向受信任的课题组内网，或运行于已启用认证的 HTTPS 反向代理之后。网络层隔离（`LAN_BIND_IP`、`AGENT_API_ALLOWED_CIDRS`、Docker 内部 `backend` 网络）是纵深防御的一环，但绝不替代应用层身份认证、`ArchiveGroup` 授权校验与输入验证。
 
-## Supported Branches
+## 2. 受支持分支
 
-| Branch / Release | Status | Notes |
-|---|---|---|
-| `main` | Supported | Production baseline |
-| Active development (`feat/*`) | In development | Pending review before merge to `main` |
+| 分支 | 状态 | 说明 |
+| :--- | :--- | :--- |
+| `main` | 持续维护 | 生产基线分支 |
+| `feat/*` 开发分支 | 开发中 | 合并至 `main` 前须完成评审与全量门禁校验 |
 
-## Reporting a Vulnerability
+## 3. 报告安全漏洞
 
-Please **do not** report security vulnerabilities through public GitHub issues or pull requests.
+**切勿**在公开的 GitHub Issue 或 Pull Request 中披露安全漏洞。
 
-Instead, report vulnerabilities privately via GitHub Security Advisories at:
+请通过 GitHub Security Advisories 私密通道提交报告：
 <https://github.com/WeidongLi-scau/DataManage/security/advisories/new>
 
-When reporting, please include:
+报告时请尽量提供：
 
-1. Affected endpoint, view, CLI command, or deployment component.
-2. User role / privilege level or PAT scope required (unauthenticated, group member, group manager, `staff`, `superuser`, `read`/`write`/`delete` PAT).
-3. Step-by-step reproduction instructions or proof of concept (without including real secrets, tokens, or confidential documents).
-4. Impact assessment (data exposure, privilege escalation, DoS, integrity).
+1. 受影响的路由、视图、API 端点、CLI 子命令或部署组件。
+2. 触发所需的账户角色或 PAT 权限域（未登录、普通成员、项目组管理员、`staff`、`superuser` 或 `read`/`write`/`delete` PAT）。
+3. 可复现的步骤或概念验证（请勿附带真实密钥、令牌或涉密文档）。
+4. 影响面评估（越权读取、权限提升、拒绝服务或数据完整性破坏）。
 
-## Built-in Security Controls
+## 4. 内置安全控制
 
-- **Web Authentication & Password Lifecycle:**
-  - Initial and admin-reset passwords are generated with `secrets.token_urlsafe(18)`, displayed once on a `Cache-Control: private, no-store` response, and never recorded in `AuditLog`.
-  - `PasswordChangeRequiredMiddleware` restricts users with `UserAccountState.must_change_password=True` to `/password/change/`, `/logout/`, and `/health/`.
-  - `staff` accounts cannot modify or reset `superuser` accounts, promote users to `is_staff`, or deactivate themselves.
-  - Login throttling defaults to `LOGIN_THROTTLE_LIMIT=5` per username+client IP and `LOGIN_THROTTLE_IP_LIMIT=20` per client IP within `LOGIN_THROTTLE_WINDOW_SECONDS=300`, honoring only configured `TRUSTED_PROXY_CIDRS`, paired with Nginx rate limiting (`10r/m`) on `/login/`, `/password/change/`, `/account/`, and `/admin/`.
-- **Agent REST API (`/api/v1/`) & Personal Access Tokens (PAT):**
-  - Tokens follow `ti_pat_<8-hex-prefix>_<secret>`. The database stores only `prefix` and SHA-256 `token_hash` (verified with constant-time comparison); plaintext is displayed once on creation (`Cache-Control: private, no-store`).
-  - `/api/v1/` accepts **only** `Authorization: Bearer <token>` headers, rejects query-string tokens (`?token=`, `?access_token=`, `?api_key=`), never falls back to Django Session cookies, and requires `user.is_active=True` and `must_change_password=False`.
-  - Fine-grained scopes (`read`, `write`, `delete`; Web forms default to `read` only) are enforced on every route; missing scopes fail with `403 SCOPE_INSUFFICIENT`.
-  - Optional `AGENT_API_ALLOWED_CIDRS` restricts client IPs (resolved via `TRUSTED_PROXY_CIDRS`) before token lookup, and per-token rate limiting enforces `AGENT_API_RATE_LIMIT` / `AGENT_API_RATE_WINDOW_SECONDS` (`429 RATE_LIMITED` + `Retry-After`).
-  - Mutations require `expected_updated_at` optimistic concurrency (`409 CONFLICT_OPTIMISTIC_LOCK`), delete endpoints only soft-delete to the recycle bin (hard purge is never exposed on `/api/v1/`), and all write/delete/download actions are written to `AuditLog` with `source="agent_api"` and `token_prefix`.
-  - Self-hosted Skill archives (`/account/agent-skill/bundle.{tar.gz,zip}`, `SHA256SUMS`) are deterministically packaged strictly from `skills/teaminfo-library/` and never contain user tokens or local config files. The CLI (`teaminfo_cli.py`) forbids passing secrets via CLI flags and writes POSIX credential files with mode `0600`.
-- **Authorization & Concealment:**
-  - `ArchiveGroup` (`is_active=True` with membership, manager status, or `is_public=True`) is the sole access boundary; `MaterialCollection` never grants access beyond `Material.groups`.
-  - Unauthorized material, folder, batch, `/manage/`, `/system/`, and `/api/v1/` resources return `404` to prevent cross-group existence leakage; bidirectional relations are filtered through `accessible_materials(user)`.
-- **Strict CSP, Markdown Sanitization & File Validation:**
-  - `StrictCSPMiddleware` emits per-request nonces (`script-src 'self' 'nonce-...'`, `style-src 'self'`, `object-src 'none'`, `base-uri 'self'`) alongside `Referrer-Policy: same-origin`, `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin`, `X-Content-Type-Options: nosniff`, and `X-Frame-Options: SAMEORIGIN`. Templates contain zero inline `on*=` handlers or `style="..."` attributes.
-  - Uploaded blobs are stored outside the static web root under `MEDIA_ROOT/objects/<2>/<sha256>` and validated by magic bytes/structure (PDF, PNG/JPEG/WebP, DOCX/PPTX/XLSX zip-bomb guards).
-  - Markdown previews (`.md`) and the in-app `/guide/` renderer sanitize HTML through `nh3` strict tag/attribute/URL-scheme allowlists.
-  - Downloads and previews enforce `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`; `preview_content` enforces sandbox CSP `default-src 'none'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'`.
-  - LibreOffice Office→PDF conversion runs in an isolated temporary profile inside the non-root container (`appuser`, UID `10001`).
-- **Production Configuration Guards:**
-  - `DJANGO_DEBUG` defaults to `0`; production startup enforces a unique `DJANGO_SECRET_KEY` of at least 50 characters (`ImproperlyConfigured` otherwise).
-  - Setting `ENABLE_HTTPS=1` activates `SECURE_PROXY_SSL_HEADER`, `SECURE_SSL_REDIRECT`, `SESSION_COOKIE_SECURE`, `CSRF_COOKIE_SECURE`, and `SECURE_HSTS_SECONDS`.
-  - CSV exports neutralize formula-injection prefixes (`=`, `+`, `-`, `@`, tab, CR).
+- **Web 认证与密码生命周期**
+  - 新建成员与管理员重置密码均采用 `secrets.token_urlsafe(18)` 生成，在 `Cache-Control: private, no-store` 响应中仅展示一次，不写入 `AuditLog`。
+  - `PasswordChangeRequiredMiddleware` 强制 `UserAccountState.must_change_password=True` 的账号只能访问 `/password/change/`、`/logout/` 与 `/health/`。
+  - `staff` 管理员不能修改或重置 `superuser` 账号、不能提权为 `is_staff`，也不能停用自身账号。
+  - 登录限流默认限制单账号+IP `5` 次 / `300s`、单 IP `20` 次 / `300s`，仅采信 `TRUSTED_PROXY_CIDRS` 内的 `X-Forwarded-For`，并与 Nginx 认证路由限流（`10r/m`）协同防护。
+- **Agent REST API（`/api/v1/`）与个人访问令牌（PAT）**
+  - 令牌格式为 `ti_pat_<8位十六进制前缀>_<随机密钥>`；数据库仅存 `prefix` 与 SHA-256 `token_hash`（常量时间比对），明文仅在创建时返回一次（`Cache-Control: private, no-store`）。
+  - `/api/v1/` 仅接受 `Authorization: Bearer <token>` 请求头，显式拒绝 `?token=` / `?access_token=` / `?api_key=` 查询参数，不回退 Session Cookie，并强制校验 `user.is_active=True` 与 `must_change_password=False`。
+  - 所有端点逐一校验细粒度权限域（`read`、`write`、`delete`，Web 表单默认仅勾选 `read`），权限不足返回 `403 SCOPE_INSUFFICIENT`。
+  - 支持在查库前按 `AGENT_API_ALLOWED_CIDRS` 校验来源网段，并对每个令牌施加独立速率限制（`429 RATE_LIMITED` + `Retry-After`）。
+  - 写操作强制要求 `expected_updated_at` 乐观锁（冲突返 `409 CONFLICT_OPTIMISTIC_LOCK`）；删除端点仅移入回收站，`/api/v1/` 永不暴露永久清理接口；所有写/删/下载动作记入 `AuditLog`（附 `source="agent_api"` 与 `token_prefix`）。
+  - 站内 Skill 离线包（`/account/agent-skill/bundle.{tar.gz,zip}`、`SHA256SUMS`）仅由 `skills/teaminfo-library/` 确定性打包，严禁夹带任何用户令牌或配置文件；CLI（`teaminfo_cli.py`）禁止命令行传 `--token`，并以 `0600` 权限写入 POSIX 凭证文件。
+- **权限边界与 404 隐匿**
+  - `ArchiveGroup`（`is_active=True` 且用户为成员/管理员或组为公开组）是唯一授权边界；`MaterialCollection` 不扩展访问权限。
+  - 未授权的资料、目录、批次、`/manage/`、`/system/` 与 `/api/v1/` 请求均返回 `404` 隐匿存在性；双向关联展示经 `accessible_materials(user)` 过滤。
+- **Strict CSP、Markdown 清洗与文件校验**
+  - `StrictCSPMiddleware` 每请求生成随机 nonce（`script-src 'self' 'nonce-...'`、`style-src 'self'`、`object-src 'none'`、`base-uri 'self'`），并设置 `Referrer-Policy: same-origin`、`Permissions-Policy`、`COOP: same-origin`、`X-Content-Type-Options: nosniff`、`X-Frame-Options: SAMEORIGIN`。所有模板零内联 `on*=` 与 `style=` 属性。
+  - 上传文件保存在 Web 静态根目录之外的 `MEDIA_ROOT/objects/<2>/<sha256>`，校验文件魔数与结构（含 Office 压缩炸弹防护）。
+  - Markdown 预览与站内 `/guide/` 均通过 `nh3` 白名单清洗 HTML，过滤脚本与非法协议链接。
+  - 下载与预览强制 `Cache-Control: private, no-store` 与 `X-Content-Type-Options: nosniff`，并在 `X-Accel-Redirect` 分流前处理无效 `Range`（`416`）；`preview_content` 附加沙箱 CSP `default-src 'none'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'`。
+  - LibreOffice 转换运行于非 root 容器（`appuser` UID `10001`）的隔离临时配置目录。
+- **生产配置守卫**
+  - `DJANGO_DEBUG` 默认 `0`；生产模式要求 `DJANGO_SECRET_KEY` 至少 50 字符且不含占位符。
+  - `ENABLE_HTTPS=1` 自动启用 `SECURE_PROXY_SSL_HEADER`、`SECURE_SSL_REDIRECT`、`SESSION_COOKIE_SECURE`、`CSRF_COOKIE_SECURE` 与 `SECURE_HSTS_SECONDS`。
+  - CSV 导出自动中和电子表格公式注入前缀（`=`、`+`、`-`、`@`、制表符、回车）。
 
-## Operator Security Checklist
+## 5. 运维安全核对清单
 
-- Restrict `.env` permissions (`chmod 600 .env`) and never commit `.env` or `.env.local`.
-- Keep `LAN_BIND_IP` bound to `127.0.0.1` or an internal LAN interface; do not expose PostgreSQL, Redis, or Meilisearch ports to hosts.
-- When serving over untrusted networks, terminate TLS in front of Nginx, set `ENABLE_HTTPS=1`, and configure `CSRF_TRUSTED_ORIGINS` and `TRUSTED_PROXY_CIDRS`.
-- Optionally restrict `/api/v1/` to lab subnets via `AGENT_API_ALLOWED_CIDRS` and configure Redis-backed `CACHES` in multi-worker deployments for shared cross-worker rate limiting.
-- Revoke PATs immediately in `/manage/users/` when a member leaves or a workstation is lost.
-- Periodically verify backups using `scripts/restore.sh --dry-run` or `scripts/restore-check.sh`.
+- 限制 `.env` 权限（`chmod 600 .env`），禁止将 `.env` 或 `.env.local` 提交进版本库。
+- 保持 `LAN_BIND_IP` 绑定在 `127.0.0.1` 或课题组内网网卡，禁止向宿主机暴露 PostgreSQL、Redis 或 Meilisearch 端口。
+- 经由非信任网络访问时，在 Nginx 前置 TLS 终结代理并配置 `ENABLE_HTTPS=1`、`CSRF_TRUSTED_ORIGINS` 与 `TRUSTED_PROXY_CIDRS`。
+- 按需配置 `AGENT_API_ALLOWED_CIDRS` 限定可调用 `/api/v1/` 的课题组网段；多 Worker 生产部署建议启用共享 Redis 缓存以统一限流计数。
+- 成员离组或工作站遗失时，立即在 `/manage/users/` 停用账号并强制吊销全部 PAT。
+- 定期使用 `scripts/restore.sh --dry-run` 或 `scripts/restore-check.sh` 演练备份恢复。

@@ -1,5 +1,5 @@
 blank_issues_enabled: true
 contact_links:
-  - name: Security Vulnerability Report
+  - name: 安全漏洞私密报告
     url: https://github.com/WeidongLi-scau/DataManage/security/advisories/new
-    about: Please do NOT report security vulnerabilities in public issues. Follow SECURITY.md.
+    about: 切勿在公开 Issue 中披露安全漏洞，请遵循 SECURITY.md 通过私密通道上报。

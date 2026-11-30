@@ -1,27 +1,27 @@
-name: Feature Request
-description: Propose an improvement or new capability for DataManage (TeamInfo)
+name: 功能建议（Feature Request）
+description: 为 DataManage（TeamInfo）提出改进方案或新能力建议
 title: "[Feature]: "
 labels: ["enhancement"]
 body:
   - type: textarea
     id: problem
     attributes:
-      label: Problem Statement
-      description: Describe the user or operational workflow that is currently missing or difficult.
+      label: 场景与痛点
+      description: 描述当前使用、科研协作或运维流程中缺失或不便的环节。
     validations:
       required: true
   - type: textarea
     id: proposal
     attributes:
-      label: Proposed Design
-      description: Outline the desired UX, API/URL routes, or configuration behavior.
+      label: 建议方案
+      description: 说明期望的交互方式、接口/路由设计或配置行为。
     validations:
       required: true
   - type: textarea
     id: boundaries
     attributes:
-      label: Authorization, Data Boundary & Accessibility Considerations
+      label: 权限、数据边界与无障碍考量
       description: |
-        Please consider:
-        - Does this affect ArchiveGroup access boundaries, Folder permissions, StoredFile deduplication, or AuditLog?
-        - How should non-JS, mobile, dark-mode, screen-reader, and IME users interact with it?
+        请一并评估：
+        - 是否影响 ArchiveGroup 权限边界、Folder 目录规则、StoredFile 去重或 AuditLog 审计？
+        - 无 JS、移动端、深浅色主题、读屏及中文输入法场景下如何兼容？

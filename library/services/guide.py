@@ -198,10 +198,6 @@ def _rewrite_links(html_text: str) -> str:
                 target_url = f"{target_url}#{fragment}"
             return f'<a href="{escape(target_url, quote=True)}"{attrs}>{inner}</a>'
 
-        if normalized == "../agent-skill-guide.md":
-            target_url = reverse("agent_skill")
-            return f'<a href="{escape(target_url, quote=True)}"{attrs}>{inner}</a>'
-
         if normalized.startswith("../") and normalized.endswith(".md"):
             repo_rel = f"docs/{normalized.removeprefix('../')}"
             return f"<span>{inner}（<code>{escape(repo_rel)}</code>）</span>"

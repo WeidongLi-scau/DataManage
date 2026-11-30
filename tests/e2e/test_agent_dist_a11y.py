@@ -196,8 +196,8 @@ class AgentSkillContractAndDocsParityTests(unittest.TestCase):
 
         # Docs & CI parity (F30)
         readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-        arch_doc = (REPO_ROOT / "docs" / "architecture.md").read_text(encoding="utf-8")
-        skill_guide = (REPO_ROOT / "docs" / "agent-skill-guide.md").read_text(encoding="utf-8")
+        arch_doc = (REPO_ROOT / "docs" / "technical" / "architecture.md").read_text(encoding="utf-8")
+        skill_guide = (REPO_ROOT / "docs" / "guide" / "05-agent-skills.md").read_text(encoding="utf-8")
         ci_yml = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 
         all_docs = readme + "\n" + arch_doc + "\n" + skill_guide
