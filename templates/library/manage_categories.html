@@ -11,6 +11,7 @@
     <a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a>
   </div>
 </div>
+<div class="manage-columns-shell">
 <div class="manage-columns">
   <section class="manage-panel">
     <h2>{% if editing %}编辑分类{% else %}新增分类{% endif %}</h2>
@@ -64,5 +65,6 @@
     </div>
     {% include 'library/simple_pagination.html' %}
   </section>
+</div>
 </div>
 {% endblock %}

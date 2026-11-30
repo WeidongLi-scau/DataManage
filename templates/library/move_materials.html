@@ -9,11 +9,11 @@
 </div>
 <section class="manage-panel account-credentials">
   {% if error %}
-    <p class="alert error" role="alert">{{ error }}</p>
+    <div class="alert error" role="alert"><span>{{ error }}</span></div>
   {% endif %}
   <form method="post" action="{% url 'move_materials' %}" class="manage-form">
     {% csrf_token %}
-    <ul>
+    <ul class="selected-materials">
       {% for material in materials %}
         <li>
           {{ material.title }}
@@ -22,17 +22,19 @@
       {% endfor %}
     </ul>
     <input type="hidden" name="confirmed" value="yes">
-    <label for="move-target">目标文件夹</label>
-    <select id="move-target" name="folder" required>
-      <option value="">请选择文件夹</option>
-      {% for target in targets %}
-        <option value="{{ target.pk }}">{{ target.group.name }} / {{ target.display_path }}</option>
-      {% endfor %}
-    </select>
+    <div class="field">
+      <label for="move-target">目标文件夹</label>
+      <select id="move-target" name="folder" required data-searchable="true">
+        <option value="">请选择文件夹</option>
+        {% for target in targets %}
+          <option value="{{ target.pk }}">{{ target.group.name }} / {{ target.display_path }}</option>
+        {% endfor %}
+      </select>
+    </div>
     {% if request.user.is_staff or request.user.is_superuser %}
-      <label><input type="checkbox" name="authorization_confirmed" value="yes"> 如跨项目移动，我确认将原项目授权替换为目标项目，并清除旧集合关联。</label>
+      <label class="checkbox-field"><input type="checkbox" name="authorization_confirmed" value="yes"> <span>如跨项目移动，我确认将原项目授权替换为目标项目，并清除旧集合关联。</span></label>
     {% else %}
-      <p>仅支持同项目移动，跨项目移动请联系管理员。</p>
+      <p class="muted">仅支持同项目移动，跨项目移动请联系管理员。</p>
     {% endif %}
     <div class="form-actions">
       <a class="button ghost" href="{% url 'home' %}">取消</a>

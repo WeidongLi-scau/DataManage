@@ -24,14 +24,16 @@
 
   <section class="form-card">
     <h2>归档位置</h2>
-    <label for="upload-folder">所属项目 / 文件夹</label>
-    <select id="upload-folder" name="folder">
-      <option value="">按所选项目放入“待整理资料”</option>
-      {% for id,path,group_id in folder_choices %}
-        <option value="{{ id }}" data-group="{{ group_id }}" {% if selected_folder.pk == id %}selected{% endif %}>{{ path }}</option>
-      {% endfor %}
-    </select>
-    <p class="field-help upload-help-top">选择文件夹后资料自动沿用该文件夹所属项目授权；整文件夹上传会保留原有子目录结构，重名文件保存为独立记录。</p>
+    <div class="field">
+      <label for="upload-folder">所属项目 / 文件夹</label>
+      <select id="upload-folder" name="folder" data-searchable="true" aria-describedby="upload-folder-help">
+        <option value="">按所选项目放入“待整理资料”</option>
+        {% for id,path,group_id in folder_choices %}
+          <option value="{{ id }}" data-group="{{ group_id }}" {% if selected_folder.pk == id %}selected{% endif %}>{{ path }}</option>
+        {% endfor %}
+      </select>
+      <p id="upload-folder-help" class="field-help upload-help-top">选择文件夹后资料自动沿用该文件夹所属项目授权；整文件夹上传会保留原有子目录结构，重名文件保存为独立记录。</p>
+    </div>
     <input type="hidden" name="relative_paths" id="relative-paths" value="[]">
   </section>
 

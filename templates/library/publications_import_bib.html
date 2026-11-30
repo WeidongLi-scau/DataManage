@@ -28,7 +28,7 @@
   <section class="manage-panel" aria-labelledby="bib-preview-heading">
     <h2 id="bib-preview-heading">核对解析结果与重复预警 · 共 <span class="tabular">{{ entries|length }}</span> 条</h2>
     {% if failed_count %}
-      <p class="alert warning" role="status">另有 <span class="tabular">{{ failed_count }}</span> 段原始文本未能识别为标准 BibTeX 条目，请核对后决定是否补充。</p>
+      <div class="alert warning" role="status"><span>另有 <span class="tabular">{{ failed_count }}</span> 段原始文本未能识别为标准 BibTeX 条目，请核对后决定是否补充。</span></div>
     {% endif %}
     <form method="post" action="{% url 'publications_import_bib' %}" class="manage-form">
       {% csrf_token %}
@@ -171,7 +171,12 @@
 
       <div class="field">
         <label for="bib-file-input">选择 .bib 文件（最大 2 MB，单次最多 200 条）</label>
-        <input id="bib-file-input" type="file" name="bib_file" accept=".bib,text/plain">
+        <div class="ui-file-picker" data-file-picker>
+          <input id="bib-file-input" type="file" name="bib_file" accept=".bib,text/plain">
+          <span class="ui-file-picker-title" data-js-only aria-hidden="true">选择或拖放 .bib 文件</span>
+          <span class="ui-file-picker-meta" data-file-picker-status data-empty-text="支持 .bib 或纯文本文件，最大 2 MB" data-js-only>支持 .bib 或纯文本文件，最大 2 MB</span>
+          <button type="button" data-file-picker-clear data-js-only hidden>清除文件</button>
+        </div>
       </div>
 
       <div class="field">

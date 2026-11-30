@@ -17,7 +17,7 @@
   <h2 id="skill-pat-heading">1. 创建或管理访问令牌（PAT）</h2>
   <p class="muted pat-panel-lead">默认仅勾选 <code>read</code> 只读权限；需要写入或移入回收站时请按需勾选 <code>write</code> / <code>delete</code>。Agent API 严禁永久清理回收站。</p>
   {% if created_token %}
-    <div class="manage-panel account-credentials" role="region" aria-labelledby="skill-created-pat-heading">
+    <div class="pat-created-banner account-credentials" role="region" aria-labelledby="skill-created-pat-heading">
       <h3 id="skill-created-pat-heading" class="pat-subhead">令牌已创建（仅本次展示明文）</h3>
       <p>请立即复制并妥善保存以下访问令牌；离开或刷新页面后无法再次查看。</p>
       <div class="pat-meta-row">
@@ -113,7 +113,7 @@
       <h3>渠道 1：npx skills（跨平台 Agent）</h3>
       <p class="muted">适用于已安装 Node.js 的本地工作站，遵循 <code>agentskills.io</code> 规范，自动写入 <code>~/.agents/skills/</code> 并链接至常用 Agent。</p>
       <div class="code-block-wrap">
-        <pre id="cmd-npx-skills" class="code-snippet">npx skills add &lt;teaminfo-repo-or-local-path&gt; --skill teaminfo-library --agent claude-code codex gemini-cli cursor</pre>
+        <pre id="cmd-npx-skills" class="code-snippet" tabindex="0">npx skills add &lt;teaminfo-repo-or-local-path&gt; --skill teaminfo-library --agent claude-code codex gemini-cli cursor</pre>
         <div class="copy-control">
           <button type="button" class="button secondary copy-button" command="--copy" commandfor="cmd-npx-skills" data-copy-target="cmd-npx-skills" data-copy-success="已复制 npx 命令" hidden>复制命令</button>
           <span class="copy-status muted" role="status" aria-live="polite"></span>
@@ -124,7 +124,7 @@
       <h3>渠道 3：Claude Code 插件市场（.claude-plugin）</h3>
       <p class="muted">仓库根目录的 <code>.claude-plugin/marketplace.json</code> 直接引用同一份 <code>./skills/teaminfo-library</code> 源，零重复副本、零密钥。</p>
       <div class="code-block-wrap">
-        <pre id="cmd-marketplace" class="code-snippet">claude plugin marketplace add &lt;teaminfo-repo-or-local-path&gt;
+        <pre id="cmd-marketplace" class="code-snippet" tabindex="0">claude plugin marketplace add &lt;teaminfo-repo-or-local-path&gt;
 claude plugin install teaminfo-library@teaminfo-marketplace</pre>
         <div class="copy-control">
           <button type="button" class="button secondary copy-button" command="--copy" commandfor="cmd-marketplace" data-copy-target="cmd-marketplace" data-copy-success="已复制插件市场命令" hidden>复制命令</button>
@@ -149,7 +149,7 @@ claude plugin install teaminfo-library@teaminfo-marketplace</pre>
           <div class="skill-subblock">
             <p class="muted">macOS / Linux 校验并安装（自动安装至 <code>~/.agents/skills/teaminfo-library/</code> 并软链接；macOS 若无 <code>sha256sum</code> 可改用 <code>shasum -a 256 -c</code> 校验已过滤条目，或直接依赖 <code>install.sh --bundle bundle.tar.gz --sha256-file SHA256SUMS</code> 内置校验）：</p>
             <div class="code-block-wrap">
-              <pre id="cmd-install-unix" class="code-snippet">sha256sum -c --ignore-missing SHA256SUMS
+              <pre id="cmd-install-unix" class="code-snippet" tabindex="0">sha256sum -c --ignore-missing SHA256SUMS
 tar -xzf bundle.tar.gz
 sh teaminfo-library/scripts/install.sh --bundle bundle.tar.gz --sha256-file SHA256SUMS
 python3 ~/.agents/skills/teaminfo-library/scripts/install.py --check --url {{ server_origin }}</pre>
@@ -162,7 +162,7 @@ python3 ~/.agents/skills/teaminfo-library/scripts/install.py --check --url {{ se
           <div class="skill-subblock">
             <p class="muted">Windows PowerShell 校验并安装（支持软链接、NTFS Junction 与安全复制回退）：</p>
             <div class="code-block-wrap">
-              <pre id="cmd-install-win" class="code-snippet">Expand-Archive -Path bundle.zip -DestinationPath . -Force
+              <pre id="cmd-install-win" class="code-snippet" tabindex="0">Expand-Archive -Path bundle.zip -DestinationPath . -Force
 powershell -ExecutionPolicy Bypass -File .\teaminfo-library\scripts\install.ps1 --bundle bundle.zip --sha256-file SHA256SUMS
 python "$env:USERPROFILE\.agents\skills\teaminfo-library\scripts\install.py" --check --url {{ server_origin }}</pre>
               <div class="copy-control">
@@ -185,7 +185,7 @@ python "$env:USERPROFILE\.agents\skills\teaminfo-library\scripts\install.py" --c
     <div class="skill-subblock">
       <h3>交互式登录与自检</h3>
       <div class="code-block-wrap">
-        <pre id="cmd-cli-login" class="code-snippet">python3 scripts/teaminfo_cli.py login --url {{ server_origin }}
+        <pre id="cmd-cli-login" class="code-snippet" tabindex="0">python3 scripts/teaminfo_cli.py login --url {{ server_origin }}
 python3 scripts/teaminfo_cli.py doctor
 python3 scripts/teaminfo_cli.py me --json</pre>
         <div class="copy-control">

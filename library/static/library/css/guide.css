@@ -76,6 +76,11 @@
     color: var(--text);
     cursor: pointer;
     list-style: none;
+    transition: background-color 120ms ease;
+  }
+
+  .guide-disclosure > summary:hover {
+    background: var(--surface-subtle);
   }
 
   .guide-disclosure > summary::-webkit-details-marker {
@@ -83,12 +88,19 @@
   }
 
   .guide-disclosure > summary::after {
-    content: "▾" / "";
+    content: "";
+    inline-size: 0.9375rem;
+    block-size: 0.9375rem;
+    flex-shrink: 0;
+    background-color: currentColor;
     color: var(--muted);
+    -webkit-mask: var(--icon-chevron-down) no-repeat center / contain;
+    mask: var(--icon-chevron-down) no-repeat center / contain;
     transition: transform 140ms ease;
   }
 
   .guide-disclosure[open] > summary {
+    background: var(--surface-subtle);
     border-block-end: 1px solid var(--border);
   }
 
@@ -102,11 +114,20 @@
   }
 
   /* 3-zone documentation shell */
+  .guide-layout-shell {
+    container: guide-layout-shell / inline-size;
+    min-inline-size: 0;
+  }
+
   .guide-shell {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 1.25rem;
     align-items: start;
+  }
+
+  .guide-shell > * {
+    min-inline-size: 0;
   }
 
   .guide-sidebar-col,
@@ -215,7 +236,6 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     padding: clamp(1.125rem, 2.5vw, 2rem);
-    box-shadow: var(--shadow-xs);
   }
 
   .guide-prose {
@@ -334,6 +354,8 @@
     overflow-x: auto;
     max-inline-size: 100%;
     line-height: 1.55;
+    scrollbar-color: var(--border-strong) transparent;
+    scrollbar-width: auto;
   }
 
   .guide-prose pre > code {
@@ -358,6 +380,8 @@
     border-radius: var(--radius-md);
     overflow-x: auto;
     max-inline-size: 100%;
+    scrollbar-color: var(--border-strong) transparent;
+    scrollbar-width: auto;
   }
 
   .guide-table-wrap table {
@@ -392,7 +416,7 @@
     padding-block-start: 1.25rem;
     border-block-start: 1px solid var(--border);
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
     gap: 0.75rem;
   }
 
@@ -434,7 +458,7 @@
   }
 
   /* Desktop responsive breakpoints */
-  @media (min-width: 64rem) {
+  @container guide-layout-shell (min-width: 46em) {
     .guide-mobile-controls {
       display: none;
     }
@@ -452,7 +476,7 @@
     }
   }
 
-  @media (min-width: 82rem) {
+  @container guide-layout-shell (min-width: 62em) {
     .guide-shell:not(.guide-shell--no-toc) {
       grid-template-columns: 14.5rem minmax(0, 1fr) 13.5rem;
     }
@@ -489,6 +513,11 @@
     .guide-prose pre,
     .guide-prose blockquote {
       border: 1px solid CanvasText;
+    }
+
+    .guide-disclosure > summary::after {
+      forced-color-adjust: none;
+      background-color: CanvasText;
     }
   }
 

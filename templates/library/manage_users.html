@@ -27,6 +27,7 @@
     <a class="button primary" href="{% url 'manage_users' %}">已保存，返回成员管理</a>
   </section>
 {% else %}
+  <div class="manage-columns-shell">
   <div class="manage-columns">
     <section class="manage-panel">
       <h2>{% if editing %}编辑成员账户{% else %}创建成员{% endif %}</h2>
@@ -143,6 +144,7 @@
         <a class="table-action" href="/admin/auth/user/">打开高级账户管理</a>
       </div>
     </section>
+  </div>
   </div>
 {% endif %}
 {% endblock %}

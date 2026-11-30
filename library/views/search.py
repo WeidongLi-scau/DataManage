@@ -9,12 +9,13 @@ from django.shortcuts import render
 from django.urls import reverse
 from django.utils import timezone
 
-from ..models import Material, MaterialCategory, MaterialVersion, SavedFilter
+from ..models import Material, MaterialCategory, MaterialVersion, SavedFilter, StarredMaterial
 from ..permissions import accessible_collections, accessible_materials
 from ..services.folders import folder_choices
 from ..services.search import build_search_snippet, highlight_text
 from ..services.validation import MAX_DB_INT32, parse_safe_date
 from ..services.validation import parse_ascii_int as _parse_ascii_int
+from ..templatetags.library_extras import can_preview_version
 from ..templatetags.library_extras import display_name as format_display_name
 from ._helpers import _call_group_queryset, _call_search_materials, _group_queryset
 from .workspace import sanitize_filter_query
@@ -309,6 +310,22 @@ def home(request):
     paginator = Paginator(results, 20)
     page_obj = paginator.get_page(request.GET.get("page"))
     page_items = list(page_obj.object_list)
+    if page_items and request.user.is_authenticated:
+        starred_ids = set(
+            StarredMaterial.objects.filter(
+                user=request.user,
+                material_id__in=[item.pk for item in page_items],
+            ).values_list("material_id", flat=True)
+        )
+    else:
+        starred_ids = set()
+    for item in page_items:
+        item.is_starred = item.pk in starred_ids
+        item.is_previewable = bool(
+            item.current_version_id
+            and item.current_version.status != MaterialVersion.Status.FAILED
+            and can_preview_version(item.current_version)
+        )
     if query and page_items:
         version_ids = [item.current_version_id for item in page_items if item.current_version_id]
         extracted_map = (
@@ -520,6 +537,7 @@ def home(request):
         "extensions": extensions,
         "uploaders": uploaders,
         "saved_filters": user_saved_filters,
+        "starred_ids": starred_ids,
         "current_filter_query": clean_filter_qs,
     }
     return render(request, "library/home.html", context)

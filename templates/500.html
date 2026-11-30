@@ -13,27 +13,37 @@
       color-scheme: light dark;
       --canvas: #f7f7f8;
       --surface: #ffffff;
+      --surface-subtle: #f4f5f7;
       --text: #111318;
       --muted: #525968;
       --border: #e2e5eb;
       --border-strong: #cdd2dc;
+      --border-control: #858d9e;
       --accent: #2254d1;
       --accent-hover: #1a43ad;
       --accent-on: #ffffff;
       --focus-ring: #2254d1;
+      --bad-ink: #991b1b;
+      --bad-bg: #fef2f2;
+      --bad-border: #f5c2c2;
     }
     @media (prefers-color-scheme: dark) {
       :root {
         --canvas: #0d0f12;
         --surface: #15181e;
+        --surface-subtle: #1b1f27;
         --text: #eef0f4;
         --muted: #98a1b3;
         --border: #252b36;
         --border-strong: #353d4d;
+        --border-control: #6c7589;
         --accent: #6c9eff;
         --accent-hover: #89b2ff;
         --accent-on: #091326;
         --focus-ring: #8cb4ff;
+        --bad-ink: #fca5a5;
+        --bad-bg: #2a1416;
+        --bad-border: #552328;
       }
     }
     * { box-sizing: border-box; }
@@ -89,27 +99,45 @@
       padding-block: 3rem 4rem;
     }
     .panel {
-      padding: 1.5rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+      padding: 1.75rem;
       border: 1px solid var(--border);
       border-radius: 0.75rem;
       background: var(--surface);
     }
+    .error-code-badge {
+      align-self: flex-start;
+      padding: 0.125rem 0.5rem;
+      border: 1px solid var(--border-strong);
+      border-radius: 0.25rem;
+      background: var(--surface-subtle);
+      color: var(--muted);
+      font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+      font-size: 0.75rem;
+      font-weight: 620;
+      font-variant-numeric: tabular-nums;
+    }
     h1 {
-      margin: 0 0 0.5rem;
+      margin: 0;
       font-size: 1.25rem;
       line-height: 1.3;
     }
     p {
-      margin: 0 0 1.25rem;
+      margin: 0;
       color: var(--muted);
     }
     .button {
       display: inline-flex;
+      align-self: flex-start;
       min-block-size: 2.25rem;
       align-items: center;
       justify-content: center;
       padding: 0.4375rem 1rem;
-      border-radius: 0.5rem;
+      margin-block-start: 0.375rem;
+      border: 1px solid transparent;
+      border-radius: 0.375rem;
       background: var(--accent);
       color: var(--accent-on);
       font-size: 0.84375rem;
@@ -117,6 +145,13 @@
       text-decoration: none;
     }
     .button:hover { background: var(--accent-hover); }
+    @media (pointer: coarse) {
+      .button { min-block-size: 2.75rem; }
+    }
+    @media (forced-colors: active) {
+      .panel, .button, .error-code-badge { border: 1px solid CanvasText; }
+      .error-code-badge { color: CanvasText; }
+    }
   </style>
 </head>
 <body>
@@ -132,6 +167,7 @@
   </header>
   <main id="main-content" class="page-shell" tabindex="-1">
     <section class="panel" aria-labelledby="error-500-title">
+      <span class="error-code-badge" aria-hidden="true">500</span>
       <h1 id="error-500-title">服务暂时遇到问题</h1>
       <p>系统处理当前请求时发生内部错误，已记录相关故障信息。请稍后返回首页重试，或联系管理员查看服务状态与日志。</p>
       <a class="button" href="/">返回资料检索</a>

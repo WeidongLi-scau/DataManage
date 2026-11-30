@@ -14,7 +14,7 @@
 <section class="manage-panel">
   <h2>项目归档与负责人</h2>
   <p class="muted project-managers-line">负责人：{% for manager in group.managers.all %}{{ manager|display_name }}{% if not forloop.last %}、{% endif %}{% empty %}未指定{% endfor %}</p>
-  <details>
+  <details class="project-legacy-disclosure">
     <summary class="table-action project-legacy-summary">旧资料集合（兼容入口）</summary>
     <div class="tag-row project-legacy-tags">
       {% for collection in collections %}
