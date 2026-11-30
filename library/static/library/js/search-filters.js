@@ -23,6 +23,7 @@
       folder.replaceChildren(...options.map((option) => option.cloneNode(true)));
       const retained = Array.from(folder.options).some((option) => option.value === previous);
       folder.value = retained ? previous : "";
+      window.TeamInfoUIControls?.refreshSelect(folder);
       if (announce && previous && !retained && status) {
         status.textContent = "已切换项目，文件夹条件已重置。请选择文件夹后应用筛选。";
         status.hidden = false;

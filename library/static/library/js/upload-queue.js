@@ -266,7 +266,10 @@
         targets.forEach((entry) => {
           if (catVal) {
             const catEl = entry.row.querySelector('[data-file-field="category"]');
-            if (catEl) catEl.value = catVal === "__clear__" ? "" : catVal;
+            if (catEl) {
+              catEl.value = catVal === "__clear__" ? "" : catVal;
+              window.TeamInfoUIControls?.refreshSelect(catEl);
+            }
           }
           if (tagsVal) {
             const tagsEl = entry.row.querySelector('[data-file-field="tags"]');
@@ -413,6 +416,7 @@
         }
 
         fileMetadata.append(fragment);
+        window.TeamInfoUIControls?.enhanceAll(fileMetadata);
         if (newTitleInputs.length) requestAnimationFrame(() => fitTitles(newTitleInputs));
 
         if (selectionError) {
