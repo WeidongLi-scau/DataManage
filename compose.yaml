@@ -61,7 +61,7 @@ services:
       MEILI_URL: http://meilisearch:7700
       DATA_ROOT: /app/data
       NGINX_X_ACCEL_REDIRECT_PREFIX: ${NGINX_X_ACCEL_REDIRECT_PREFIX:-/internal-files}
-      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-127.0.0.1/32,172.16.0.0/12}
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-127.0.0.1/32,172.16.0.0/12,10.250.10.0/24}
     command: >
       sh -c "python manage.py migrate --noinput &&
       (python manage.py configure_search || echo 'WARNING: configure_search failed; continuing with DB search fallback' >&2) &&
@@ -142,8 +142,14 @@ networks:
   backend:
     driver: bridge
     internal: true
+    ipam:
+      config:
+        - subnet: ${DOCKER_BACKEND_SUBNET:-10.250.10.0/24}
   edge:
     driver: bridge
+    ipam:
+      config:
+        - subnet: ${DOCKER_EDGE_SUBNET:-10.250.11.0/24}
 
 volumes:
   redis_data:

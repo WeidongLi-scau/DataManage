@@ -58,6 +58,7 @@ sudo chown -R 10001:10001 /srv/teaminfo/data/files
 | `MEILI_MASTER_KEY` | *（必填）* | Meilisearch 主密钥 |
 | `MEILI_INDEX` / `MEILI_MAX_TOTAL_HITS` | `teaminfo_documents` / `50000` | Meilisearch 索引名称与单次最大命中上限 |
 | `HOST_DATA_ROOT` | `/srv/teaminfo/data` | 宿主机数据挂载根目录 |
+| `DOCKER_BACKEND_SUBNET` / `DOCKER_EDGE_SUBNET` | `10.250.10.0/24` / `10.250.11.0/24` | Compose 内部与边缘网桥子网，避开常见校园网 `172.16.0.0/12` 路由冲突 |
 | `NGINX_X_ACCEL_REDIRECT_PREFIX` | `""`（Compose 内设 `/internal-files`） | 非空时下载与预览通过 Nginx `X-Accel-Redirect` 内部转流 |
 | `MAX_UPLOAD_SIZE` / `MAX_BATCH_UPLOAD_SIZE` | `104857600` / `1073741824` | 单文件上限（100 MB）与单批次上限（1 GB） |
 | `MAX_UPLOAD_FILES` | `500` | 单批次最多文件数 |
