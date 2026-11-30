@@ -13,6 +13,7 @@ from typing import Any
 import unittest
 
 from tests.e2e.a11y_axe import (
+    WAIT_FOR_SETTLED_ANIMATIONS_JS,
     assert_no_a11y_violations,
     audit_routes_matrix,
     run_axe_audit_batch,
@@ -814,6 +815,8 @@ await Promise.all([
 await page.goto(`${payload.baseUrl}/`, { waitUntil: "networkidle" });
 await page.evaluate(helpers.axeSrc);
 const res = await page.evaluate(async () => {
+  const settleAnimations = __WAIT_FOR_SETTLED_ANIMATIONS_JS__;
+  await settleAnimations();
   const report = await window.axe.run(document, {
     runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] },
     iframes: false,
@@ -828,7 +831,7 @@ if (res.blocking.length || res.cspViolations.length) {
   throw new Error(`Strict-CSP axe scan failed: ${JSON.stringify(res)}`);
 }
 return { ok: true };
-"""
+""".replace("__WAIT_FOR_SETTLED_ANIMATIONS_JS__", WAIT_FOR_SETTLED_ANIMATIONS_JS)
         run_node_playwright(
             self,
             scenario_js,
@@ -962,6 +965,8 @@ return { ok: true };
 const runAxeOnCurrent = async (page, label, expectedStatus) => {
   await page.evaluate(helpers.axeSrc);
   const report = await page.evaluate(async () => {
+    const settleAnimations = __WAIT_FOR_SETTLED_ANIMATIONS_JS__;
+    await settleAnimations();
     const r = await window.axe.run(document, {
       runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] },
       iframes: false,
@@ -1055,7 +1060,7 @@ for (const scheme of ["light", "dark"]) {
   await ctx.close();
 }
 return { reports };
-"""
+""".replace("__WAIT_FOR_SETTLED_ANIMATIONS_JS__", WAIT_FOR_SETTLED_ANIMATIONS_JS)
         data = run_node_playwright(
             self,
             scenario_js,

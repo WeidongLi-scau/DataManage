@@ -19,7 +19,7 @@ from typing import Any
 import unittest
 from urllib.parse import urlparse
 
-from tests.e2e.a11y_axe import assert_no_a11y_violations, run_axe_audit_batch
+from tests.e2e.a11y_axe import WAIT_FOR_SETTLED_ANIMATIONS_JS, assert_no_a11y_violations, run_axe_audit_batch
 from tests.e2e.harness import (
     DEFAULT_E2E_PASSWORD,
     REPO_ROOT,
@@ -1962,6 +1962,8 @@ for (const route of ["/upload/", `/materials/${payload.pubId}/`, "/publications/
   await axePage.evaluate(helpers.axeSrc);
   const res = await axePage.evaluate(async () => {
     document.documentElement.classList.remove("has-js");
+    const settleAnimations = __WAIT_FOR_SETTLED_ANIMATIONS_JS__;
+    await settleAnimations();
     const overflow = document.documentElement.scrollWidth > window.innerWidth;
     const report = await window.axe.run(document, {
       runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] },
@@ -1976,7 +1978,7 @@ for (const route of ["/upload/", `/materials/${payload.pubId}/`, "/publications/
 }
 await axeCtx.close();
 return { ok: true };
-"""
+""".replace("__WAIT_FOR_SETTLED_ANIMATIONS_JS__", WAIT_FOR_SETTLED_ANIMATIONS_JS)
         run_node_playwright(
             self,
             scenario_js,

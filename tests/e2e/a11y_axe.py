@@ -69,6 +69,36 @@ _SCHEME_MAP: dict[str, tuple[str, str]] = {
     "forced_colors": ("light", "active"),
 }
 
+WAIT_FOR_SETTLED_ANIMATIONS_JS = r"""async () => {
+  const waitFrame = () =>
+    new Promise((resolve) =>
+      typeof requestAnimationFrame === "function"
+        ? requestAnimationFrame(() => resolve())
+        : setTimeout(resolve, 16)
+    );
+  await waitFrame();
+  await waitFrame();
+  if (typeof document.getAnimations === "function") {
+    const running = document
+      .getAnimations({ subtree: true })
+      .filter((anim) => {
+        if (anim.playState !== "running" && anim.playState !== "pending") return false;
+        const timing =
+          anim.effect && typeof anim.effect.getComputedTiming === "function"
+            ? anim.effect.getComputedTiming()
+            : null;
+        return !timing || timing.iterations !== Infinity;
+      });
+    if (running.length > 0) {
+      await Promise.race([
+        Promise.allSettled(running.map((anim) => anim.finished)),
+        new Promise((resolve) => setTimeout(resolve, 1000)),
+      ]);
+      await waitFrame();
+    }
+  }
+}"""
+
 _NODE_AXE_RUNNER_JS = r"""
 const fs = require("fs");
 const payload = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -223,30 +253,7 @@ function splitAxeArgs(rawOpts) {
             }
             // Wait for CSS transitions/animations (e.g. <dialog> open fade-in or theme
             // toggles) to settle so axe-core never measures mid-transition contrast colors.
-            await page.evaluate(async () => {
-              const waitFrame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
-              await waitFrame();
-              await waitFrame();
-              if (typeof document.getAnimations === "function") {
-                const running = document
-                  .getAnimations({ subtree: true })
-                  .filter((anim) => {
-                    if (anim.playState !== "running" && anim.playState !== "pending") return false;
-                    const timing =
-                      anim.effect && typeof anim.effect.getComputedTiming === "function"
-                        ? anim.effect.getComputedTiming()
-                        : null;
-                    return !timing || timing.iterations !== Infinity;
-                  });
-                if (running.length > 0) {
-                  await Promise.race([
-                    Promise.allSettled(running.map((anim) => anim.finished)),
-                    new Promise((resolve) => setTimeout(resolve, 1000)),
-                  ]);
-                  await waitFrame();
-                }
-              }
-            });
+            await page.evaluate(__WAIT_FOR_SETTLED_ANIMATIONS_JS__);
 
             finalUrl = page.url();
             const mergedOpts = Object.assign(
@@ -324,7 +331,7 @@ function splitAxeArgs(rawOpts) {
     await browser.close().catch(() => {});
   }
 })();
-"""
+""".replace("__WAIT_FOR_SETTLED_ANIMATIONS_JS__", WAIT_FOR_SETTLED_ANIMATIONS_JS)
 
 
 def get_axe_script_path() -> Path:
@@ -705,6 +712,11 @@ def audit_routes_matrix(
     )
 
 
+def wait_for_animations_sync(page: Any) -> None:
+    """Wait for finite CSS transitions/animations to settle on a Python Playwright `Page`."""
+    page.evaluate(WAIT_FOR_SETTLED_ANIMATIONS_JS)
+
+
 def inject_axe_sync(page: Any, *, axe_path: Path | None = None) -> None:
     """Inject vendored `axe.min.js` into a Python Playwright `Page` via `page.evaluate`."""
     resolved = axe_path or get_axe_script_path()
@@ -744,6 +756,8 @@ def run_axe_sync(
 
     report = page.evaluate(
         """async ({ ctxArg, optsArg }) => {
+            const settleAnimations = __WAIT_FOR_SETTLED_ANIMATIONS_JS__;
+            await settleAnimations();
             const target = ctxArg || document;
             const r = await window.axe.run(target, optsArg);
             return {
@@ -752,7 +766,7 @@ def run_axe_sync(
                 passesCount: (r.passes || []).length,
                 incompleteCount: (r.incomplete || []).length,
             };
-        }""",
+        }""".replace("__WAIT_FOR_SETTLED_ANIMATIONS_JS__", WAIT_FOR_SETTLED_ANIMATIONS_JS),
         {"ctxArg": ctx_arg, "optsArg": raw_opts},
     )
     report["url"] = page.url

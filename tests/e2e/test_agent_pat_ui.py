@@ -13,7 +13,7 @@ from urllib.parse import urljoin
 
 import requests
 
-from tests.e2e.a11y_axe import assert_no_a11y_violations, audit_routes_matrix
+from tests.e2e.a11y_axe import WAIT_FOR_SETTLED_ANIMATIONS_JS, assert_no_a11y_violations, audit_routes_matrix
 from tests.e2e.harness import (
     DEFAULT_E2E_PASSWORD,
     LiveE2EServer,
@@ -726,6 +726,8 @@ await collectCsp();
 await page.goto(`${payload.baseUrl}/account/agent-skill/`, { waitUntil: "networkidle" });
 await page.evaluate(helpers.axeSrc);
 const axeRes = await page.evaluate(async () => {
+  const settleAnimations = __WAIT_FOR_SETTLED_ANIMATIONS_JS__;
+  await settleAnimations();
   const report = await window.axe.run(document, {
     runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] },
     iframes: false,
@@ -786,7 +788,7 @@ if (
   );
 }
 return { createdPrefix: secretMatch[1].split("_").slice(0, 3).join("_"), noJsPrefix: noJsMatch[1].split("_").slice(0, 3).join("_") };
-"""
+""".replace("__WAIT_FOR_SETTLED_ANIMATIONS_JS__", WAIT_FOR_SETTLED_ANIMATIONS_JS)
         result = run_node_playwright(
             self,
             scenario_js,
