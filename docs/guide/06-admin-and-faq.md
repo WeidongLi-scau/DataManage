@@ -42,7 +42,7 @@
 
 - 创建备份：`bash scripts/backup.sh --mode postgres --env-file .env --output-dir ./backups`
 - 离线校验备份归档：`bash scripts/restore.sh --mode postgres --archive <归档路径> --env-file .env --dry-run`
-- 定期恢复演练与完整运维参数详见仓库文档 [部署与运维指南](../deployment.md)。
+- 定期恢复演练与完整运维参数详见仓库文档 [部署与运维指南](../technical/deployment.md)。
 
 ## 5. 常见问题与报错速查
 

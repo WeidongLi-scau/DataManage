@@ -1,122 +1,50 @@
-# Contributor Covenant Code of Conduct
+# 贡献者行为准则
 
-## Our Pledge
+## 我们的承诺
 
-We as members, contributors, and leaders pledge to make participation in our
-community a harassment-free experience for everyone, regardless of age, body
-size, visible or invisible disability, ethnicity, sex characteristics, gender
-identity and expression, level of experience, education, socio-economic status,
-nationality, personal appearance, race, caste, color, religion, or sexual
-identity and orientation.
+作为项目成员、贡献者与维护者，我们承诺为所有参与者营造无骚扰、平等尊重的协作环境，不受年龄、体型、可见或不可见的残障、族裔、性别特征、性别认同与表达、经验水平、教育背景、社会经济地位、国籍、外貌、种族、种姓、肤色、宗教或性取向等因素影响。
 
-We pledge to act and interact in ways that contribute to an open, welcoming,
-diverse, inclusive, and healthy community.
+我们承诺以开放、友善、包容和健康的方式开展沟通与协作。
 
-## Our Standards
+## 行为标准
 
-Examples of behavior that contributes to a positive environment for our
-community include:
+有助于营造积极协作氛围的行为包括：
 
-* Demonstrating empathy and kindness toward other people
-* Being respectful of differing opinions, viewpoints, and experiences
-* Giving and gracefully accepting constructive feedback
-* Accepting responsibility and apologizing to those affected by our mistakes,
-  and learning from the experience
-* Focusing on what is best not just for us as individuals, but for the overall
-  community
+- 对他人展现同理心与善意；
+- 尊重不同观点、背景与实践经验；
+- 以建设性方式提出并理性接受反馈；
+- 对自身失误承担责任、向受影响方致歉并持续改进；
+- 兼顾个人需求与课题组及社区的整体利益。
 
-Examples of unacceptable behavior include:
+不可接受的行为包括：
 
-* The use of sexualized language or imagery, and sexual attention or advances of
-  any kind
-* Trolling, insulting or derogatory comments, and personal or political attacks
-* Public or private harassment
-* Publishing others' private information, such as a physical or email address,
-  without their explicit permission
-* Other conduct which could reasonably be considered inappropriate in a
-  professional setting
+- 使用色情化语言或图像，或进行任何形式的性挑逗与骚扰；
+- 恶意引战、侮辱贬损、人身或政治攻击；
+- 公开或私下骚扰他人；
+- 未经明确同意公布他人的隐私信息（如住址、个人邮箱或内部密钥）；
+- 其他在专业科研与工程协作场景中明显不当的行为。
 
-## Enforcement Responsibilities
+## 执行职责
 
-Community leaders are responsible for clarifying and enforcing our standards of
-acceptable behavior and will take appropriate and fair corrective action in
-response to any behavior that they deem inappropriate, threatening, offensive,
-or harmful.
+项目维护者负责明确并执行本行为准则，并对任何不当、威胁性、冒犯性或有害行为采取恰当且公正的纠正措施。
 
-Community leaders have the right and responsibility to remove, edit, or reject
-comments, commits, code, wiki edits, issues, and other contributions that are
-not aligned to this Code of Conduct, and will communicate reasons for moderation
-decisions when appropriate.
+对于不符合本准则的评论、提交、代码、文档修改、Issue 或其他贡献，维护者有权移除、编辑或拒绝，并在适当情况下说明处理原因。
 
-## Scope
+## 适用范围
 
-This Code of Conduct applies within all community spaces, and also applies when
-an individual is officially representing the community in public spaces.
-Examples of representing our community include using an official e-mail address,
-posting via an official social media account, or acting as an appointed
-representative at an online or offline event.
+本准则适用于所有项目协作空间，也适用于个人在公开场合正式代表本项目或课题组时的言行（例如使用官方邮箱、官方账号发声或代表项目出席活动）。
 
-## Enforcement
+## 举报与处理
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the community leaders responsible for enforcement via the repository
-maintainers (GitHub Issues / repository contact channel). All complaints will be
-reviewed and investigated promptly and fairly.
+如遇到辱骂、骚扰或其他违反本准则的行为，请通过项目维护者联系渠道私下反馈。所有反馈都将得到及时、公正的核查与处理，维护者有义务保护举报人的隐私与安全。
 
-All community leaders are obligated to respect the privacy and security of the
-reporter of any individual incident.
+处理措施将按影响程度分级执行：
 
-## Enforcement Guidelines
+1. **纠正**：针对不当言辞或轻度违规，由维护者私下发出书面提醒并说明原因，必要时要求公开致歉。
+2. **警告**：针对单次较重违规或持续不当行为发出正式警告，并在指定期限内限制相关互动；再次违规将导致临时或永久禁入。
+3. **临时禁入**：针对严重或持续违反社区标准的行为，在指定期限内暂停其在项目空间内的全部公开与私下互动权限。
+4. **永久禁入**：针对持续违规、骚扰个人或贬损特定群体的行为，永久取消其参与本项目的资格。
 
-Community leaders will follow these Community Impact Guidelines in determining
-the consequences for any action they deem in violation of this Code of Conduct:
+## 声明
 
-### 1. Correction
-
-**Community Impact**: Use of inappropriate language or other behavior deemed
-unprofessional or unwelcome in the community.
-
-**Consequence**: A private, written warning from community leaders, providing
-clarity around the nature of the violation and an explanation of why the
-behavior was inappropriate. A public apology may be requested.
-
-### 2. Warning
-
-**Community Impact**: A violation through a single incident or series of
-actions.
-
-**Consequence**: A warning with consequences for continued behavior. No
-interaction with the people involved, including unsolicited interaction with
-those enforcing the Code of Conduct, for a specified period of time. This
-includes avoiding interactions in community spaces as well as external channels
-like social media. Violating these terms may lead to a temporary or permanent
-ban.
-
-### 3. Temporary Ban
-
-**Community Impact**: A serious violation of community standards, including
-sustained inappropriate behavior.
-
-**Consequence**: A temporary ban from any sort of interaction or public
-communication with the community for a specified period of time. No public or
-private interaction with the people involved, including unsolicited interaction
-with those enforcing the Code of Conduct, is allowed during this period.
-Violating these terms may lead to a permanent ban.
-
-### 4. Permanent Ban
-
-**Community Impact**: Demonstrating a pattern of violation of community
-standards, including sustained inappropriate behavior, harassment of an
-individual, or aggression toward or disparagement of classes of individuals.
-
-**Consequence**: A permanent ban from any sort of public interaction within the
-community.
-
-## Attribution
-
-This Code of Conduct is adapted from the [Contributor Covenant][homepage],
-version 2.1, available at
-[https://www.contributor-covenant.org/version/2/1/code_of_conduct.html][v2.1].
-
-[homepage]: https://www.contributor-covenant.org
-[v2.1]: https://www.contributor-covenant.org/version/2/1/code_of_conduct.html
+本行为准则改写自 [Contributor Covenant](https://www.contributor-covenant.org) 2.1 版（<https://www.contributor-covenant.org/version/2/1/code_of_conduct.html>）。

@@ -66,7 +66,7 @@ Expand-Archive -Path .\bundle.zip -DestinationPath . -Force
 powershell -ExecutionPolicy Bypass -File .\teaminfo-library\scripts\install.ps1 --bundle .\bundle.zip --sha256-file .\SHA256SUMS
 ```
 
-> **提示**：如需一并链接 Antigravity 或 OpenCode，可在命令末尾附加 `--agents claude-code,codex,cursor,gemini-cli,antigravity,opencode`；在 Windows 无管理员权限创建符号链接时，安装脚本会自动降级使用 NTFS Junction 或安全目录复制，无需手动干预。
+> **提示**：如需一并链接 Antigravity 或 OpenCode，可在命令末尾附加 `--agents claude-code,codex,cursor,gemini-cli,antigravity,opencode`；在 Windows 无管理员权限创建符号链接时，安装脚本会自动降级使用 NTFS Junction 或安全目录复制，如需强制复制可传入 `--copy`。
 
 ### 方式 B：使用 `npx skills`（适合已安装 Node.js 18+ 的工作站）
 
@@ -115,10 +115,11 @@ python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py login --url ht
 printf '%s\n' "$TEAMINFO_TOKEN" | python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py login --url http://<内网地址>:8080 --token-stdin
 ```
 
-登录完成后运行自检与身份确认：
+登录完成后运行自检与身份确认（非本机回环地址建议优先使用 `https://`）：
 
 ```bash
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py doctor
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py whoami
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py me
 ```
 
@@ -130,7 +131,7 @@ python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py me
 
 ### 场景一：文献检索、分片精读与综述引用整理
 
-> **对话示例**：“帮我在课题组资料库里查一下最近三年关于钙钛矿电池稳定性的论文，读取相关度最高的两篇的核心结论，然后按 GB/T 7714 和 BibTeX 两种格式整理参考文献。”
+> **对话示例**：“帮我在课题组资料库里查一下 2024–2026 年关于钙钛矿电池稳定性的论文，读取相关度最高的两篇的核心结论，然后按 GB/T 7714 和 BibTeX 两种格式整理参考文献。”
 
 - Agent 会先调用 `search` 定位匹配条目，再用 `get` 获取元数据与引用信息。
 - 读取长论文正文时，Agent 会通过 `text <id> --offset 0 --limit 20000` 按切片分批阅读（单次上限 50,000 字符），避免大文档撑爆上下文窗口。
@@ -170,7 +171,7 @@ python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py me
 2. **遇到退出码 `5`（HTTP 409 乐观锁冲突）**：说明在你和 Agent 读取资料之后，其他成员修改了该条目。让 Agent 重新 `get` 并对比差异、经你确认后再提交，不要盲目覆盖。
 3. **遇到退出码 `4`（HTTP 404）**：可能是 ID 写错、资料已被软删除，或你未加入对应项目组。运行 `me` 核对当前有权限的项目组列表即可定位。
 4. **误删如何挽回**：Agent 执行 `delete` 只会将资料或目录移入回收站，并会返回恢复命令；直接执行 `restore` 或通知管理员在 Web 回收站恢复即可。
-5. **需要查阅全部 CLI 子命令、JSON 返回结构或排障细节**：详见仓库内的 [Agent Skill 使用与部署指南](../agent-skill-guide.md) 与 `skills/teaminfo-library/references/` 目录下的速查文档。
+5. **令牌管理、错误码与底层契约**：签发或吊销 PAT 及下载离线安装包请前往站内 [Agent 与 Skill 接入页](/account/agent-skill/)；完整错误码与 CLI 退出码排查见 [六、管理员维护与常见问题排查](06-admin-and-faq.md)；如需查看全部 CLI 子命令与 JSON 字段，可查阅 `skills/teaminfo-library/references/` 目录下的速查文档或架构文档 [系统架构说明](../technical/architecture.md)。
 
 ---
 

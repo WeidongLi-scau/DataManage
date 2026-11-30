@@ -1,40 +1,20 @@
-# Contributing to DataManage (TeamInfo)
+# 贡献指南
 
-Thank you for your interest in contributing to DataManage (TeamInfo). All contributors are expected to follow our [Code of Conduct](CODE_OF_CONDUCT.md).
+感谢参与 DataManage（TeamInfo）的研发与维护。所有参与者均需遵守 [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)。
 
-> **License Notice:** `License: Pending maintainer selection.` This repository does not currently include a `LICENSE` file; a formal open-source license awaits maintainer selection. Please check with the maintainers before submitting substantial contributions if explicit licensing terms are required for your organization.
+> **开源协议提示**：`License: Pending maintainer selection.` 本仓库尚未确定正式开源许可证；如所在机构对贡献授权有明确要求，请在提交大规模改动前先与维护者确认。
 
-## Repository Layout
+## 1. 仓库结构与文档约定
 
-- `config/` — Django settings, root URL routing (`config/urls.py`), and WSGI entrypoint.
-- `library/` — Core Django application:
-  - `api/` — Versioned Agent REST API (`/api/v1/`): PAT Bearer auth, CIDR/rate limiting (`auth.py`), serializers, discovery/read/write views, and OpenAPI 3.1 schema (`openapi.py`).
-  - `views/` — Domain-split view modules (`auth.py`, `search.py`, `uploads.py`, `materials.py`, `files.py`, `directories.py`, `workspace.py`, `workflows.py`, `management.py`, `system.py`, `guide.py`, `_helpers.py`), re-exported via `library/views/__init__.py`.
-  - `services/` — Domain logic (`uploads.py`, `folders.py`, `exports.py`, `bibliography.py`, `search.py`, `tasks.py`, `validation.py`, `preview.py`, `storage_governance.py`, `audit.py`, `skill_bundle.py`, `guide.py`).
-  - `templatetags/` — Template tags and filters (`directory_tags.py`, `library_extras.py`).
-  - `management/commands/` — `bootstrap_admin`, `configure_search`, `rebuild_search_index`, `gc_storage`, `verify_storage`.
-  - `migrations/` — Schema and data migrations (`0001`–`0012`).
-  - `static/library/` — CSS design tokens (`css/app.css` + page stylesheets in `css/`) and vanilla JS modules (`js/*.js`).
-  - `tests/` — Django unit and integration suites covering core workflows, directories, Phase 2/3 governance/preview/CSP/scale, Agent PAT/API/CLI/Skill distribution, and `/guide/`.
-  - `search.py` & `tasks.py` — Thin backward-compatible shims preserving `library.tasks.*` RQ dotted job paths and test patch targets.
-- `skills/teaminfo-library/` — Single source of truth for the `agentskills.io`-compliant Skill (`SKILL.md`, `references/*.md`), zero-dependency CLI (`scripts/teaminfo_cli.py`), and cross-platform installer (`scripts/install.{py,sh,ps1}`).
-- `.claude-plugin/` — Claude Code plugin marketplace manifest (`marketplace.json`) referencing `./skills/teaminfo-library`.
-- `templates/` — Django HTML templates (`templates/library/*.html` and `templates/{403,404,500}.html`).
-- `tests/`:
-  - `tests/e2e/` — Opaque-box 5-tier Playwright + self-hosted `axe-core` E2E test suite (`run_e2e.py`).
-  - `tests/integration/` — PostgreSQL 18 + Redis + Meilisearch + Nginx edge topology tests (`test_topology.py`).
-- `scripts/` — Operational CLI scripts (`backup.sh`, `restore.sh`, `restore-check.sh`, `verify_topology.sh`, `benchmark_scale.py`).
-- `deploy/` — Nginx configuration (`nginx.conf`).
-- `docs/` — Lab-member handbook (`docs/guide/`), architecture, deployment, Agent Skill guide, design system, and historical specifications (`docs/specs/`).
+完整模块分层与领域不变量见 [`docs/technical/architecture.md`](docs/technical/architecture.md)，文档总导航见 [`docs/README.md`](docs/README.md)。开发过程中应遵循以下兼容性红线：
 
-### Compatibility Invariants
+- **路由与模板稳定**：不要随意重命名 `library/urls.py` 中既有的 URL 名称，或移动 `templates/library/` 下已有模板路径。
+- **向后兼容垫片**：保留 `library/tasks.py` 与 `library/search.py` 的兼容导出，除非同步迁移所有 RQ Worker 队列任务路径与测试补丁。
+- **零外部依赖 CLI 与安装器**：`skills/teaminfo-library/scripts/teaminfo_cli.py` 与 `install.py` 必须仅使用 Python 3.9+ 标准库，绝不接受命令行明文 `--token` 参数。
+- **黑盒 E2E 隔离**：`tests/e2e/` 仅允许通过 HTTP、Playwright、CLI 子进程以及 `library.models` 准备与断言数据，禁止直接导入 `library.views`、`library.services`、`library.forms` 或 `library.permissions`。
+- **文档单一事实源**：新增或修改功能时，按受众同步更新对应权威文档（成员操作改 `docs/guide/`、架构与接口改 `docs/technical/architecture.md`、环境变量与运维改 `docs/technical/deployment.md`、前端样式改 `DESIGN.md`），避免在不同文档中复制同一份说明。
 
-- Do **not** rename existing URL names in `library/urls.py` or template paths under `templates/library/`.
-- Preserve `library/tasks.py` and `library/search.py` backward-compatible re-exports unless all RQ worker queues and tests are migrated together.
-- Keep `skills/teaminfo-library/scripts/teaminfo_cli.py` and `install.py` strictly Python 3.9+ standard-library only (zero third-party imports) and never accept raw tokens via CLI flags.
-- Keep `tests/e2e/` strictly opaque-box (interact only via HTTP, Playwright, CLI subprocesses, and `library.models` test setup/assertions; do not import `library.views`, `library.services`, `library.forms`, or `library.permissions`).
-
-## Development Setup
+## 2. 开发环境搭建
 
 ```bash
 python3 -m venv .venv
@@ -43,47 +23,48 @@ cp .env.local.example .env.local
 bash run-local.sh
 ```
 
-Never commit `.env`, `.env.local`, `.local-data/`, `data/`, `backups/`, database files, PAT tokens, or private test files.
+严禁将 `.env`、`.env.local`、`.local-data/`、`data/`、`backups/`、数据库文件、PAT 明文令牌或私有测试文件提交进 Git。
 
-## Coding, UI & Security Standards
+## 3. 编码、前端与安全规范
 
-- **Python / Django:** Follow `pyproject.toml` Ruff rules (`E`, `F`, `W`, `I`, `UP`, `B`, `DJ`, line length 120). Ensure `python manage.py makemigrations --check --dry-run` passes with no pending migrations.
-- **Security & Isolation:** Always enforce `ArchiveGroup` permissions server-side (return `404` for unauthorized records), keep `Cache-Control: private, no-store` on sensitive/API responses, maintain Bearer-only auth without Hard Purge on `/api/v1/`, and preserve `select_for_update` lock ordering (`ArchiveGroup` → `Folder` → `Material`).
-- **Frontend & Accessibility:** Follow [docs/design-system.md](docs/design-system.md) — zero inline `on*=`/`style=` attributes (Strict CSP), semantic CSS tokens supporting light/dark/forced-colors, WCAG 2.2 AA contrast, keyboard-accessible scrollable regions, non-JS fallbacks, and IME composition `Enter` guards.
-- **Shell Scripts:** Validate changes to `run-local.sh`, `scripts/*.sh`, and `skills/teaminfo-library/scripts/install.sh` with `bash -n` (and `sh -n` for POSIX scripts).
+- **Python / Django**：遵守 `pyproject.toml` 中的 Ruff 规则（`E`、`F`、`W`、`I`、`UP`、`B`、`DJ`，行宽 `120`）。改动模型后必须确保 `manage.py makemigrations --check --dry-run` 通过且无遗漏迁移。
+- **权限与数据边界**：始终在服务端校验 `ArchiveGroup` 权限并对未授权资源返回 `404`；敏感响应与 `/api/v1/` 保持 `Cache-Control: private, no-store`；`/api/v1/` 严禁暴露回收站永久清理接口；事务加锁遵循 `ArchiveGroup` → `Folder` → `Material` → `MaterialVersion` 顺序。
+- **前端与无障碍**：遵循 [`DESIGN.md`](DESIGN.md) —— 零内联 `on*=` 与 `style=` 属性（Strict CSP）、语义化 CSS Token 支持浅色/深色/高对比度模式、WCAG 2.2 AA 对比度、可键盘滚动的表格与代码块、无 JS 降级路径以及中文输入法（IME）组合输入保护。
+- **Shell 脚本**：修改 `run-local.sh`、`scripts/*.sh` 或 `skills/teaminfo-library/scripts/install.sh` 后，使用 `bash -n`（POSIX 脚本另加 `sh -n`）检查语法。
 
-## Verification Before Opening a PR
+## 4. 提交前完整验证命令
 
-Run all checks in an isolated temporary directory so `.local-data/` and any running local server on `127.0.0.1:8000` remain untouched:
+请在独立临时目录中执行以下全部验证，避免污染 `.local-data/` 或影响正在运行的本地服务：
 
 ```bash
 TMP_TEST=$(mktemp -d) && trap 'rm -rf "$TMP_TEST"' EXIT
 export SQLITE_PATH="$TMP_TEST/test.sqlite3" DATA_ROOT="$TMP_TEST/data" STATIC_ROOT="$TMP_TEST/static"
 
-# Static, syntax, and Skill gates (requires requirements-dev.txt)
+# 1. 代码风格、字节码编译与脚本语法检查
 .venv/bin/ruff check .
 .venv/bin/ruff format --check .
 .venv/bin/python -m compileall -q config library tests skills
 bash -n run-local.sh scripts/backup.sh scripts/restore.sh scripts/restore-check.sh scripts/verify_topology.sh skills/teaminfo-library/scripts/install.sh
 sh -n skills/teaminfo-library/scripts/install.sh
 
-# Django system, deploy, migration, and static checks
+# 2. Django 系统检查、HTTPS 部署检查、迁移一致性与静态资源收集
 DJANGO_DEBUG=1 .venv/bin/python manage.py check
 DJANGO_DEBUG=0 ENABLE_HTTPS=1 DJANGO_SECRET_KEY="$(.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(64))')" \
   .venv/bin/python manage.py check --deploy --fail-level WARNING
 DJANGO_DEBUG=1 .venv/bin/python manage.py makemigrations --check --dry-run
 DJANGO_DEBUG=0 DJANGO_SECRET_KEY="$(.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(64))')" \
   .venv/bin/python manage.py collectstatic --noinput --clear
+test -f .env && docker compose config -q || (cp .env.example .env && trap 'rm -f .env' EXIT && docker compose config -q)
 
-# Unit, E2E (both modes), and Skill discovery checks
+# 3. 单元测试（347 项）、双模式 Playwright E2E（各 354 项）与 Skill 发现校验
 .venv/bin/python manage.py test -v 2
 .venv/bin/python tests/e2e/run_e2e.py -v
 .venv/bin/python tests/e2e/run_e2e.py --debug -v
 npx --yes skills add . --list
 ```
 
-## Commit & Pull Request Guidelines
+## 5. 提交与 Pull Request 规范
 
-- Use English **Conventional Commits** (`feat(scope): ...`, `fix(scope): ...`, `refactor(scope): ...`, `docs: ...`, `test(scope): ...`, `ci(scope): ...`, `chore(scope): ...`).
-- Keep commits focused and verifiable; fill out [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md) when submitting a PR.
-- Use [`.github/ISSUE_TEMPLATE/`](.github/ISSUE_TEMPLATE/config.yml) for bug reports and feature requests (never post security issues publicly).
+- 提交信息采用 **Conventional Commits** 前缀（`feat(scope): ...`、`fix(scope): ...`、`refactor(scope): ...`、`docs: ...`、`test(scope): ...`、`ci(scope): ...`、`chore(scope): ...`）。
+- 保持单次提交职责单一、可独立验证，提交 PR 时按 [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md) 完成核对。
+- 缺陷反馈与需求建议请使用 [`.github/ISSUE_TEMPLATE/`](.github/ISSUE_TEMPLATE/config.yml)；安全漏洞严禁在公开 Issue 中披露，请遵循 [`SECURITY.md`](SECURITY.md)。
