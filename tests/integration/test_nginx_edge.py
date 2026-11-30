@@ -115,9 +115,9 @@ class LiveNginxEdgeTopologyTests(unittest.TestCase):
         while time.monotonic() < deadline:
             resp = cls.session.get(detail_url, timeout=10)
             resp.raise_for_status()
-            if "已就绪" in resp.text:
+            if 'class="processing-pill ready"' in resp.text or "已完成" in resp.text:
                 return
-            if "处理失败" in resp.text:
+            if 'class="processing-pill failed"' in resp.text or "解析失败" in resp.text:
                 raise AssertionError(f"Worker marked material {material_id} as FAILED")
             time.sleep(0.5)
         raise TimeoutError(f"Timed out waiting for worker to process material {material_id}")
