@@ -4,6 +4,19 @@
 
 ## [未发布]
 
+## [2026-11-30] — 全站前端界面与控件重构、CI 修复及回归验收
+
+### 前端设计系统与控件重构
+- **原生 `<select>` 渐进增强**：新增 [`library/static/library/js/ui-controls.js`](library/static/library/js/ui-controls.js) 与 `@supports (appearance: base-select)` 静态样式层，将全站 `<select>` 渐进封装为 ARIA `combobox`/`listbox` + `popover="auto"` 顶层浮层，采用 CSS Anchor Positioning（模块级 `CSSStyleSheet` + `document.adoptedStyleSheets`）及 `getBoundingClientRect()` 视口碰撞翻转回退；优雅渲染 `<optgroup>` 与 `" / "` 目录路径层级及单色勾选 SVG，为 `>= 8` 项与 8 个目录选择器内嵌实时搜索框（含 IME 与 `Escape` 防误关守卫），提供完整键盘导航及 `MutationObserver` 联动（`#search-group` ↔ `#search-folder`、`#rel-target-select`、上传队列）。
+- **折叠交互、错误横幅与输入控件重塑**：统一全站 `<details>/<summary>` 幽灵胶囊与「更多筛选 · N」动态计数徽章；将 `.alert` 改为 CSS Grid + 单色状态 SVG 掩码并清除 `.alert ul.errorlist` 默认圆点与左缩进，修正 `.field:has(.field-error:not([hidden]))` / `.manage-checks:has(.field-error:not([hidden]))` 校验边框触发时机；实现 `appearance: none` 自定义矢量复选框（含 `:indeterminate` 与 `forced-colors` 兼容）；定制 `input[type="date"]` 外观、深色 `color-scheme` 对齐及本地日历 `[data-date-preset-group]` 快捷时间段（近 7 天 / 近 30 天 / 本年）；在 `detail.html` 与 `publications_import_bib.html` 引入 `.ui-file-picker` 拖拽选择框（展示文件名/大小及无 JS 回退，与 `/upload/` 队列解耦）。
+- **全站页面视觉层次与微交互打磨**：登录/改密页将密码显隐按钮升级为预渲染单色眼睛 SVG（`[data-password-toggle]`）并优化卡片比例；首页 `/` 统一 6 列筛选器高度与间距、精简提示干扰、新增 7 类低饱和 `[data-ext]` 文件类型微着色、清晰目录路径面包屑与 `.card-actions` 快捷预览/星标操作（基于非嵌套表单 `[data-star-url]` + `library/views/search.py` 单次批量查询 `starred_ids`）并弱化重复「详情」文字；`directory.css` / `guide.css` / `manage.css` 补全 `@container` 响应式布局；`.preview-stage` 设置 `tabindex="0" role="region"`、`.image-preview img` 采用 `transform-origin: top left` 防左缘裁切；错误页 `403/404/500.html` 统一 `.error-code-badge`。
+
+### CI 稳定性与测试基线
+- 拆分零 Django 依赖的 [`tests/integration/test_nginx_edge.py`](tests/integration/test_nginx_edge.py) 并延迟 [`tests/integration/test_topology.py`](tests/integration/test_topology.py) 的 ORM/配置导入（同步更新 `.github/workflows/ci.yml` 与 `scripts/verify_topology.sh`），根治 `postgres-topology-integration` 独立 `unittest` 执行时的 `ImproperlyConfigured` 报错。
+- 在 [`tests/e2e/a11y_axe.py`](tests/e2e/a11y_axe.py) 及 7 处内联 `window.axe.run()` 调用前统一等待有限时长 CSS 动画/过渡收敛（`WAIT_FOR_SETTLED_ANIMATIONS_JS`），并新增 `--border-control-hover` 令牌修正 `.button.primary.is-queue-empty:hover` 对比度，消除 `[upload-error-light]` 竞态失败。
+- 新增 [`library/tests/test_ui_controls.py`](library/tests/test_ui_controls.py)（7 项单测）与 [`tests/e2e/test_ui_controls.py`](tests/e2e/test_ui_controls.py)（6 项 Playwright 回归），通过 `354` 项 Django 单测、双模式 `360` 项 Playwright E2E 及 `1440×900` 浅/深色与 `390×844` 深色改前/改后视觉走查。
+- 固定 `compose.yaml` Docker Compose 子网避开 `172.16/12` 校园网段（`01f1191`）。
+
 ## [2026-11-30] — Agent API、跨平台 Skill、课题组手册、文档体系统一与 CI 修复
 
 ### AI Agent REST API（`/api/v1/`）与细粒度 PAT（L1）
