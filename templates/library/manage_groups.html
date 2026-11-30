@@ -11,11 +11,12 @@
     <a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a>
   </div>
 </div>
+<div class="manage-columns-shell">
 <div class="manage-columns">
   <section class="manage-panel">
     <h2>{% if editing %}编辑分组{% else %}新建分组{% endif %}</h2>
     {% if editing.is_public %}
-      <div class="alert warning">公共资料组由系统维护，不能在此修改。</div>
+      <div class="alert warning"><span>公共资料组由系统维护，不能在此修改。</span></div>
     {% else %}
       <form method="post" action="{% if editing %}{% url 'edit_managed_group' editing.pk %}{% else %}{% url 'manage_groups' %}{% endif %}" class="manage-form" aria-labelledby="group-form-title">
         {% csrf_token %}
@@ -80,5 +81,6 @@
     </div>
     {% include 'library/simple_pagination.html' %}
   </section>
+</div>
 </div>
 {% endblock %}

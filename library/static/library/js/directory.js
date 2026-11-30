@@ -32,7 +32,29 @@
     sync();
   }
 
-  // 2. Progressive reveal of folder batch toolbar only when >= 1 folder is checked
+  // 2. Light-dismiss for toolbar-disclosure dropdown menu
+  const toolbarDisclosures = Array.from(document.querySelectorAll("details.toolbar-disclosure"));
+  if (toolbarDisclosures.length) {
+    document.addEventListener("click", (event) => {
+      toolbarDisclosures.forEach((details) => {
+        if (details.open && !details.contains(event.target)) {
+          details.open = false;
+        }
+      });
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key !== "Escape") return;
+      toolbarDisclosures.forEach((details) => {
+        if (details.open) {
+          details.open = false;
+          details.querySelector("summary")?.focus();
+        }
+      });
+    });
+  }
+
+  // 3. Progressive reveal of folder batch toolbar only when >= 1 folder is checked
   const folderForm = document.querySelector(".folder-select-form");
   const folderToolbar = folderForm?.querySelector("[data-folder-batch-toolbar]");
   const folderCount = folderForm?.querySelector("[data-folder-selection-count]");
@@ -41,6 +63,7 @@
     const syncFolderBatch = () => {
       const selected = folderBoxes.filter((box) => box.checked).length;
       folderToolbar.hidden = selected === 0;
+      folderToolbar.toggleAttribute("data-folder-batch-open", selected > 0);
       if (folderCount) folderCount.textContent = `已选 ${selected} 个文件夹`;
     };
     folderBoxes.forEach((box) => box.addEventListener("change", syncFolderBatch));

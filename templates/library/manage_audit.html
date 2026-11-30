@@ -73,6 +73,14 @@
         <a class="button ghost" href="{% url 'manage_audit' %}">重置</a>
       {% endif %}
     </div>
+
+    <div class="date-presets audit-date-presets" role="group" aria-label="快捷时间范围" data-date-preset-group data-date-from="#audit-date-from" data-date-to="#audit-date-to" data-js-only>
+      <span class="date-presets-label">快捷范围：</span>
+      <button type="button" class="date-preset-chip" data-date-preset="7d" aria-pressed="false">近 7 天</button>
+      <button type="button" class="date-preset-chip" data-date-preset="30d" aria-pressed="false">近 30 天</button>
+      <button type="button" class="date-preset-chip" data-date-preset="year" aria-pressed="false">本年</button>
+      <button type="button" class="date-preset-chip" data-date-preset="clear" aria-pressed="false">清空</button>
+    </div>
   </form>
 </search>
 

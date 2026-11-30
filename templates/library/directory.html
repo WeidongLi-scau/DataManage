@@ -16,6 +16,7 @@
     <a href="{% url 'folder_browse' group.pk crumb.pk %}" {% if forloop.last %}aria-current="page"{% endif %}>{{ crumb.name }}</a>
   {% endfor %}
 </nav>
+<div class="directory-layout-shell">
 <div class="directory-layout">
   <aside class="manage-panel directory-sidebar">
     <div class="directory-sidebar-heading">
@@ -79,8 +80,8 @@
               <button type="button" class="button ghost" command="show-modal" commandfor="rename-folder-dialog" data-modal-open="rename-folder-dialog" data-modal-replaces="[data-fallback-rename-folder]" hidden>重命名 / 说明</button>
               <a class="button ghost" href="{% url 'folder_move' group.pk folder.pk %}" data-fallback-move-folder>移动文件夹</a>
               <button type="button" class="button ghost" command="show-modal" commandfor="move-folder-dialog" data-modal-open="move-folder-dialog" data-modal-replaces="[data-fallback-move-folder]" hidden>移动文件夹</button>
-              <a class="button ghost" href="{% url 'folder_delete' group.pk folder.pk %}" data-fallback-delete-folder>删除文件夹</a>
-              <button type="button" class="button ghost" command="show-modal" commandfor="delete-folder-dialog" data-modal-open="delete-folder-dialog" data-modal-replaces="[data-fallback-delete-folder]" hidden>删除文件夹</button>
+              <a class="button ghost danger" href="{% url 'folder_delete' group.pk folder.pk %}" data-fallback-delete-folder>删除文件夹</a>
+              <button type="button" class="button ghost danger" command="show-modal" commandfor="delete-folder-dialog" data-modal-open="delete-folder-dialog" data-modal-replaces="[data-fallback-delete-folder]" hidden>删除文件夹</button>
             </div>
           </details>
         {% endif %}
@@ -156,7 +157,8 @@
         <ul class="directory-files">
           {% for material in page_obj %}
             <li>
-              <label><input type="checkbox" name="materials" value="{{ material.pk }}"><span class="visually-hidden">选择 {{ material.title }}</span></label>
+              <label class="material-select"><input type="checkbox" name="materials" value="{{ material.pk }}"><span class="visually-hidden">选择 {{ material.title }}</span></label>
+              <span class="file-badge" data-ext="{{ material.extension|slice:'1:'|lower|default:'file' }}" aria-hidden="true">{% if material.extension == '.pdf' %}PDF{% elif material.extension == '.docx' %}DOC{% elif material.extension == '.png' %}PNG{% else %}{{ material.extension|slice:'1:'|upper|default:'FILE' }}{% endif %}</span>
               <div>
                 <a href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
                 <small>{{ material.original_name }} · <span class="tabular">{{ material.current_version.file_size|filesizeformat }}</span> · <time datetime="{{ material.updated_at|date:'c' }}">{{ material.updated_at|date:'Y-m-d H:i' }}</time></small>
@@ -185,6 +187,7 @@
       </ul>
     {% endif %}
   </section>
+</div>
 </div>
 
 {% if can_create %}
@@ -252,7 +255,7 @@
       <div class="dialog-body manage-form">
         <div class="field">
           <label for="modal-move-folder-parent">移动到（当前项目内）</label>
-          <select id="modal-move-folder-parent" name="parent">
+          <select id="modal-move-folder-parent" name="parent" data-searchable="true">
             <option value="">项目根目录（{{ group.name }}）</option>
             {% for target in folder_move_targets %}
               <option value="{{ target.pk }}">{{ target.display_path }}</option>
@@ -297,7 +300,7 @@
         <p class="muted" data-move-materials-summary>将移动所选资料到目标文件夹，版本历史保留。</p>
         <div class="field">
           <label for="modal-move-materials-target">目标文件夹（{{ group.name }}）</label>
-          <select id="modal-move-materials-target" name="folder" required>
+          <select id="modal-move-materials-target" name="folder" required data-searchable="true">
             <option value="">请选择目标文件夹</option>
             {% for target in folder_targets %}
               <option value="{{ target.pk }}">{{ target.display_path }}</option>

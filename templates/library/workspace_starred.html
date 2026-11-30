@@ -32,7 +32,7 @@
     <div class="material-list">
       {% for material in page_obj.object_list %}
         <article class="material-card workspace-material-card">
-          <div class="file-badge" aria-hidden="true">{% if material.extension == '.pdf' %}PDF{% elif material.extension == '.docx' %}DOC{% elif material.extension == '.png' %}PNG{% else %}{{ material.extension|slice:'1:'|upper|default:'FILE' }}{% endif %}</div>
+          <div class="file-badge" data-ext="{{ material.extension|slice:'1:'|lower|default:'file' }}" aria-hidden="true">{% if material.extension == '.pdf' %}PDF{% elif material.extension == '.docx' %}DOC{% elif material.extension == '.png' %}PNG{% else %}{{ material.extension|slice:'1:'|upper|default:'FILE' }}{% endif %}</div>
           <div class="material-main">
             <div class="material-title-row">
               <a class="material-title" href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
@@ -40,7 +40,8 @@
             </div>
             <p class="material-description">{{ material.description|default:material.original_name|truncatechars:140 }}</p>
             <div class="meta-line">
-              {% archive_location material as location %}{% if location %}<span class="archive-path"><a href="{% url 'folder_browse' location.folder.group_id location.folder.pk %}">{{ location.path }}</a></span>{% endif %}
+              <span class="mobile-ext-badge" data-ext="{{ material.extension|slice:'1:'|lower|default:'file' }}" aria-hidden="true">{% if material.extension == '.pdf' %}PDF{% elif material.extension == '.docx' %}DOC{% elif material.extension == '.png' %}PNG{% else %}{{ material.extension|slice:'1:'|upper|default:'FILE' }}{% endif %}</span>
+              {% archive_location material as location %}{% if location %}<span class="archive-path"><a href="{% url 'folder_browse' location.folder.group_id location.folder.pk %}"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z"/></svg><span>{{ location.path }}</span></a></span>{% endif %}
               <span>{{ material.uploaded_by|display_name }}</span>
               <span>星标于 <time datetime="{{ material.starred_at|date:'c' }}">{{ material.starred_at|date:'Y-m-d H:i' }}</time></span>
               {% if material.current_version_id %}<span class="tabular">{{ material.current_version.file_size|filesizeformat }}</span>{% endif %}

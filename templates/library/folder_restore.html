@@ -9,20 +9,24 @@
 </div>
 <section class="manage-panel account-credentials">
   {% if error %}
-    <p class="alert error" role="alert">{{ error }}</p>
+    <div class="alert error" role="alert"><span>{{ error }}</span></div>
   {% endif %}
   <form method="post" class="manage-form">
     {% csrf_token %}
-    <label for="restore-name">恢复名称</label>
-    <input id="restore-name" name="name" required maxlength="160" value="{{ folder.name }}">
-    <label for="restore-parent">恢复到</label>
-    <select id="restore-parent" name="parent">
-      <option value="">项目根目录</option>
-      {% for target in targets %}
-        <option value="{{ target.pk }}" {% if target.pk == folder.parent_id %}selected{% endif %}>{{ target.display_path }}</option>
-      {% endfor %}
-    </select>
-    <p>恢复原有层级和本批次一起删除的文件；此前已删除的文件继续留在回收站。</p>
+    <div class="field">
+      <label for="restore-name">恢复名称</label>
+      <input id="restore-name" name="name" required maxlength="160" value="{{ folder.name }}">
+    </div>
+    <div class="field">
+      <label for="restore-parent">恢复到</label>
+      <select id="restore-parent" name="parent" data-searchable="true">
+        <option value="">项目根目录</option>
+        {% for target in targets %}
+          <option value="{{ target.pk }}" {% if target.pk == folder.parent_id %}selected{% endif %}>{{ target.display_path }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <p class="muted">恢复原有层级和本批次一起删除的文件；此前已删除的文件继续留在回收站。</p>
     <div class="form-actions">
       <a href="{% url 'recycle_bin' %}" class="button ghost">取消</a>
       <button class="button primary" type="submit">确认恢复文件夹</button>

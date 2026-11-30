@@ -131,7 +131,7 @@
       <section class="inline-preview-panel" data-preview-workspace aria-label="{{ material.title }} 协同预览工作区">
         <div class="preview-toolbar">
           <span class="preview-toolbar-title">
-            <span class="file-badge" aria-hidden="true">{{ material.extension|slice:'1:'|upper }}</span>
+            <span class="file-badge" data-ext="{{ material.extension|slice:'1:'|lower|default:'file' }}" aria-hidden="true">{{ material.extension|slice:'1:'|upper }}</span>
             <span>{{ material.original_name }} · v{{ material.current_version.version_number }}</span>
           </span>
           <div class="preview-mode-tabs" role="tablist" aria-label="预览视图" data-js-only>
@@ -156,7 +156,7 @@
           </div>
         </div>
         <div id="panel-preview-original" role="tabpanel" aria-labelledby="tab-preview-original" data-preview-panel="original"{% if active_preview_mode == 'text' %} hidden{% endif %}>
-          <div class="preview-stage" data-preview-stage>
+          <div class="preview-stage" data-preview-stage tabindex="0" role="region" aria-label="{{ material.title }} 预览画布">
             {% include 'library/partials/preview_stage.html' %}
           </div>
           {% if preview_kind == 'pdf' %}
@@ -190,7 +190,7 @@
       <section class="inline-preview-panel" aria-label="预览不可用说明">
         <div class="preview-toolbar">
           <span class="preview-toolbar-title">
-            <span class="file-badge" aria-hidden="true">{{ material.extension|slice:'1:'|upper|default:'FILE' }}</span>
+            <span class="file-badge" data-ext="{{ material.extension|slice:'1:'|lower|default:'file' }}" aria-hidden="true">{{ material.extension|slice:'1:'|upper|default:'FILE' }}</span>
             <span>{{ material.original_name }}</span>
           </span>
         </div>
@@ -423,7 +423,15 @@
             <summary>替换文件（上传新版本）</summary>
             <form method="post" enctype="multipart/form-data" action="{% url 'replace_material' material.id %}">
               {% csrf_token %}
-              <label>选择新版本文件（最大 100 MB）<input type="file" name="file" required></label>
+              <div class="field">
+                <label for="replace-file-input">选择新版本文件（最大 100 MB）</label>
+                <div class="ui-file-picker" data-file-picker>
+                  <input id="replace-file-input" type="file" name="file" required>
+                  <span class="ui-file-picker-title" data-js-only>选择或拖放新版本文件</span>
+                  <span class="ui-file-picker-meta" data-file-picker-status data-empty-text="最大 100 MB，将作为新版本保存" data-js-only>最大 100 MB，将作为新版本保存</span>
+                  <button type="button" data-file-picker-clear data-js-only hidden>清除文件</button>
+                </div>
+              </div>
               <button class="button sm primary" type="submit">上传新版本</button>
             </form>
           </details>

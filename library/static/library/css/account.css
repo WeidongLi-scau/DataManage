@@ -4,6 +4,20 @@
     margin-block-start: 1rem;
   }
 
+  .pat-created-banner {
+    padding: 1rem 1.125rem;
+    margin-block-end: 1rem;
+    border: 1px solid var(--ok-border);
+    border-radius: var(--radius-md);
+    background: var(--surface-subtle);
+    max-inline-size: 44rem;
+  }
+
+  .pat-panel .manage-checks > div > div[id] {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.5rem;
+  }
+
   .pat-layout {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -63,7 +77,9 @@
     display: flex;
     flex-wrap: wrap;
     gap: 0.5rem 1rem;
+    padding-block-end: 0.5rem;
     margin-block-end: 0.5rem;
+    border-block-end: 1px solid var(--border);
     font-size: 0.8125rem;
     color: var(--text-secondary);
   }
@@ -81,6 +97,8 @@
 
     .skill-subblock--wide {
       grid-column: 1 / -1;
+      border-block-start: 1px solid var(--border);
+      padding-block-start: 1rem;
     }
   }
 
@@ -104,7 +122,7 @@
 
   .skill-subblock h3,
   .pat-subhead {
-    margin: 0;
+    margin: 0 0 0.625rem;
     font-size: 0.9375rem;
     font-weight: 640;
   }
@@ -129,6 +147,14 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     max-inline-size: 100%;
+    overflow-x: auto;
+    scrollbar-color: var(--border-strong) transparent;
+    scrollbar-width: auto;
+  }
+
+  .code-snippet:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
   }
 
   .skill-rules-list {
@@ -159,6 +185,7 @@
   }
 
   @media (forced-colors: active) {
+    .pat-created-banner,
     .pat-prefix,
     .code-snippet,
     .pat-secret-box {
@@ -167,9 +194,9 @@
   }
 
   @media (max-width: 48rem), (pointer: coarse) {
-    .pat-panel input,
+    .pat-panel input:not([type="checkbox"], [type="radio"], [type="hidden"]),
     .pat-panel textarea,
-    .skill-panel input,
+    .skill-panel input:not([type="checkbox"], [type="radio"], [type="hidden"]),
     .skill-panel textarea {
       font-size: max(1rem, 1em);
     }
