@@ -14,6 +14,7 @@ from django.utils import timezone
 
 from tests.e2e.a11y_axe import (
     AXE_MIN_JS_PATH,
+    WAIT_FOR_SETTLED_ANIMATIONS_JS,
     assert_no_a11y_violations,
     audit_routes_matrix,
 )
@@ -740,6 +741,8 @@ if (!opened.open || !opened.activeInDialog) {
 // Run axe-core while #shortcut-help-dialog is open
 await page.evaluate(payload.axeSrc);
 const dialogAxe = await page.evaluate(async () => {
+  const settleAnimations = __WAIT_FOR_SETTLED_ANIMATIONS_JS__;
+  await settleAnimations();
   const report = await window.axe.run(document, {
     runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] },
     iframes: false,
@@ -828,7 +831,7 @@ if (!cmdOpenRes.cmdOpen || cmdOpenRes.shortcutOpen) {
 await ctx.close();
 if (errors.length) throw new Error(`Errors: ${errors.join("; ")}`);
 return { opened, afterEsc, guardRes, cmdOpenRes };
-"""
+""".replace("__WAIT_FOR_SETTLED_ANIMATIONS_JS__", WAIT_FOR_SETTLED_ANIMATIONS_JS)
         _run_node_playwright(
             self,
             scenario_js,
@@ -884,6 +887,8 @@ if (darkCheck.theme !== "dark" || darkCheck.bg !== "rgb(13, 15, 18)") {
 }
 await page.evaluate(payload.axeSrc);
 const darkAxe = await page.evaluate(async () => {
+  const settleAnimations = __WAIT_FOR_SETTLED_ANIMATIONS_JS__;
+  await settleAnimations();
   const report = await window.axe.run(document, {
     runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] },
     iframes: false,
@@ -895,7 +900,7 @@ if (darkAxe.length) {
   throw new Error(`Axe violations in explicit dark theme: ${JSON.stringify(darkAxe)}`);
 }
 return { cssRes, darkCheck };
-"""
+""".replace("__WAIT_FOR_SETTLED_ANIMATIONS_JS__", WAIT_FOR_SETTLED_ANIMATIONS_JS)
         _run_node_playwright(
             self,
             scenario_js,
@@ -911,6 +916,8 @@ return { cssRes, darkCheck };
 const runAxe = async (page, label) => {
   await page.evaluate(payload.axeSrc);
   const violations = await page.evaluate(async () => {
+    const settleAnimations = __WAIT_FOR_SETTLED_ANIMATIONS_JS__;
+    await settleAnimations();
     const report = await window.axe.run(document, {
       runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] },
       iframes: false,
@@ -1088,7 +1095,7 @@ if (!stayedOpenOnPadding || !closedOnBackdrop) {
   throw new Error(`Dialog light-dismiss fallback failed: padding=${stayedOpenOnPadding}, backdrop=${closedOnBackdrop}`);
 }
 return { ok: true };
-"""
+""".replace("__WAIT_FOR_SETTLED_ANIMATIONS_JS__", WAIT_FOR_SETTLED_ANIMATIONS_JS)
         _run_node_playwright(
             self,
             scenario_js,

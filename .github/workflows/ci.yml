@@ -341,4 +341,4 @@ jobs:
           TOPOLOGY_USERNAME=topo_edge_user \
           TOPOLOGY_PASSWORD=TopologyEdgePass123! \
           TOPOLOGY_GROUP_ID="$GROUP_ID" \
-            python -m unittest tests.integration.test_topology.LiveNginxEdgeTopologyTests -v
+            python -m unittest tests.integration.test_nginx_edge.LiveNginxEdgeTopologyTests -v

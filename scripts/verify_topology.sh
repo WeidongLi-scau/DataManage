@@ -157,7 +157,7 @@ TOPOLOGY_BASE_URL="http://127.0.0.1:${PORT}" \
 TOPOLOGY_USERNAME="${EDGE_USER}" \
 TOPOLOGY_PASSWORD="${EDGE_PASS}" \
 TOPOLOGY_GROUP_ID="${GROUP_ID}" \
-  "$PYTHON_BIN" -m unittest tests.integration.test_topology.LiveNginxEdgeTopologyTests -v
+  "$PYTHON_BIN" -m unittest tests.integration.test_nginx_edge.LiveNginxEdgeTopologyTests -v
 
 echo "[5/6] Verifying Meilisearch disconnect fallback and recovery..."
 dc stop meilisearch
