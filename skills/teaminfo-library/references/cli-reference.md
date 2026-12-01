@@ -86,7 +86,7 @@ Fetch `/api/v1/capabilities/`: `server_version`, `skill_version`, `min_skill_ver
 Query `GET /api/v1/materials/` (Meilisearch with DB fallback).
 
 - Query & scope: `--q Q`, `--group GROUP`, `--folder FOLDER`, `--no-recursive`, `--category CATEGORY`, `--collection COLLECTION`, `--uploader UPLOADER`, `--tag TAG` (repeatable, AND-matched).
-- Type & dates: `--record-type {material,publication}`, `--type TYPE` (file extension), `--year YEAR`, `--after YYYY-MM-DD`, `--before YYYY-MM-DD`, `--document-after YYYY-MM-DD`, `--document-before YYYY-MM-DD`.
+- Type & dates: `--record-type {material,publication,patent,project,thesis,code_data,teaching}`, `--type TYPE` (file extension), `--year YEAR`, `--after YYYY-MM-DD`, `--before YYYY-MM-DD`, `--document-after YYYY-MM-DD`, `--document-before YYYY-MM-DD`.
 - Publication filters: `--author AUTHOR`, `--journal JOURNAL`, `--volume VOLUME`, `--issue ISSUE`, `--doi DOI`.
 - Star & output: `--starred` / `--no-starred`, `--sort {-created_at,created_at,-updated_at,updated_at,-document_date,document_date,title,-title}`, `--page PAGE`, `--page-size PAGE_SIZE` (`1..100`), `--fields FIELDS`.
 
@@ -134,7 +134,7 @@ Exports publication citations (`bibtex` default, or `json` when `--json` is pass
 Automatically computes local SHA-256 hashes and calls `/api/v1/materials/check-hash/` before uploading. Without `--dry-run` or `--allow-duplicate`, exits `5` (`HASH_DUPLICATE`) if any hash already exists.
 
 - Safety & tree: `--dry-run`, `--allow-duplicate`, `--preserve-tree`, `--relative-path RELATIVE_PATH` (repeatable, must match file count; mutually exclusive with `--preserve-tree`).
-- Material metadata: `--group/--group-id GROUP_ID` (repeatable/CSV), `--folder/--folder-id FOLDER_ID`, `--category/--category-id CATEGORY_ID`, `--collection/--collection-id COLLECTION_ID` (repeatable/CSV), `--record-type {material,publication}`, `--title TITLE`, `--description DESCRIPTION`, `--tags TAGS`, `--document-date YYYY-MM-DD`.
+- Material metadata: `--group/--group-id GROUP_ID` (repeatable/CSV), `--folder/--folder-id FOLDER_ID`, `--category/--category-id CATEGORY_ID`, `--collection/--collection-id COLLECTION_ID` (repeatable/CSV), `--record-type {material,publication,patent,project,thesis,code_data,teaching}`, `--title TITLE`, `--description DESCRIPTION`, `--tags TAGS`, `--document-date YYYY-MM-DD`, `--extra-metadata-json JSON_OBJ`.
 - Publication metadata: `--authors AUTHORS`, `--journal-id ID`, `--journal-name NAME`, `--year YEAR`, `--month MONTH`, `--pub-date YYYY-MM-DD`, `--volume VOLUME`, `--issue ISSUE`, `--pages PAGES`, `--doi DOI`, `--pub-url URL`, `--bibtex-raw BIBTEX`.
 
 ### `replace`
@@ -149,7 +149,7 @@ Uploads a replacement file creating a new material version. `--expected-updated-
 
 Updates metadata (`PATCH /api/v1/materials/<id>/`). `--expected-updated-at` is required.
 
-- Fields: `--title TITLE`, `--description DESCRIPTION`, `--category/--category-id ID | --clear-category`, `--tags TAGS` (replaces existing tags), `--record-type {material,publication}`, `--document-date YYYY-MM-DD | --clear-document-date`, `--group/--group-id ID` (repeatable/CSV), `--collection/--collection-id ID | --clear-collections`, `--publication-json JSON_OBJ`.
+- Fields: `--title TITLE`, `--description DESCRIPTION`, `--category/--category-id ID | --clear-category`, `--tags TAGS` (replaces existing tags), `--record-type {material,publication,patent,project,thesis,code_data,teaching}`, `--document-date YYYY-MM-DD | --clear-document-date`, `--group/--group-id ID` (repeatable/CSV), `--collection/--collection-id ID | --clear-collections`, `--publication-json JSON_OBJ`, `--extra-metadata-json JSON_OBJ`.
 
 ### `organize`
 
@@ -184,7 +184,7 @@ Calls `POST /api/v1/publications/import-bib/`.
 - `star <material_id>` / `unstar <material_id>`
 - `filter list` / `filter save <name> (--query-string STR | --query-params-json JSON)` / `filter update <filter_id> [--name NAME] [--query-string STR | --query-params-json JSON] [--expected-updated-at TOKEN]` / `filter delete <filter_id>`
 - `annotate list <material_id> [--version-number N]` / `annotate add <material_id> <body> [--version-id ID] [--version-number N]` / `annotate edit <annotation_id> [--body TEXT] [--version-id ID] [--version-number N] [--expected-updated-at TOKEN]` / `annotate delete <annotation_id>`
-- `relate list <material_id>` / `relate add <material_id> <target_material_id> [--type {paper_dataset,paper_code,paper_slides,related}]` / `relate remove <material_id> <relation_id>`
+- `relate list <material_id>` / `relate add <material_id> <target_material_id> [--type {paper_dataset,paper_code,paper_slides,thesis_code,thesis_slides,project_doc,patent_paper,patent_transfer,course_material,related}]` / `relate remove <material_id> <relation_id>`
 
 ## Soft Delete and Restore Commands
 

@@ -13,9 +13,9 @@
 
 ### 多格式安全预览与检索增强（M3 / M4 / M5 / M6）
 - **安全只读 `.zip` 目录树预览与索引（M3）**：基于 Central Directory 只读元数据探查（零字节解压免疫 Zip Bomb），自动解码 Windows GBK/CP936 中文路径，纯 HTML 展示统计汇总、前 5 扩展名与最多 500 项清单表；后台任务安全提取路径清单与根目录有界 `ARCHIVE_README.md`/`README.md`（`<= 128 KiB`、压缩比 `<= 100`）进入 `extracted_text`；`preview_content` 严禁 inline 流式返回原始 `.zip` 二进制流。
-- **MATLAB / BibTeX 与旧版/宏 Office 适配（M4）**：将 `.m`、`.bib` 纳入在线代码预览与全文索引；扩展 `.doc`/`.xls`/`.ppt`（OLE2 魔数校验）与 `.docm`（安全 OOXML ZIP 校验）的 LibreOffice 无头 PDF 转换、文本抽取与温和降级，补齐 `[data-ext]` 对 `m`/`docm`/`eps` 的微着色及 `/api/v1/capabilities/` 格式声明。
-- **检索、跨类型年份筛选与后台 ACL 可视化（M5 / M6）**：Meilisearch 与 DB 回退检索纳入 `extra_metadata_text` 与 `effective_year`，Web 与 API `?year=` 统一支持跨类型年份筛选（严格守住不读取非论文记录残留 `PublicationMetadata` 的回归不变量）；`/manage/groups/` 升级为「公开 / 受限私有」ACL 状态徽章并展示活跃资料数；全站界面文案将「旧资料集合」升级为「专题合集」（路由与数据表 100% 向后兼容）。
-- 新增 [`library/tests/test_system_adaptation.py`](library/tests/test_system_adaptation.py) 与 [`tests/e2e/test_system_adaptation_e2e.py`](tests/e2e/test_system_adaptation_e2e.py) 覆盖 M1–M6 单元、API、Playwright 浅/深色、无 JS 与 `axe-core` WCAG 2.2 AA 回归。
+- **MATLAB / BibTeX 与旧版/宏 Office 适配（M4）**：将 `.m`、`.bib` 纳入在线代码预览与全文索引（文本预览与抽取统一支持 UTF-8 / GB18030 回退解码，兼容 Windows GBK MATLAB 源码）；扩展 `.doc`/`.xls`/`.ppt`（OLE2 魔数校验）与 `.docm`（安全 OOXML ZIP 校验 + `word/document.xml` 直接 XML 抽取，规避 `python-docx` 拒绝宏文档主类型问题）的 LibreOffice 无头 PDF 转换与温和降级，补齐 `[data-ext]` 对 `m`/`docm`/`eps` 的微着色及 `/api/v1/capabilities/` 格式声明。
+- **检索、跨类型年份筛选、Agent CLI 与后台 ACL 可视化（M5 / M6）**：Meilisearch 与 DB 回退检索按当前 `record_type` 严格作用域隔离扩展属性并纳入 `extra_metadata_text` 与多值数组 `effective_years`，消除切换 `record_type` 后的旧字段展示/检索/年份残留与双年份文档 Meilisearch/ORM 漏筛；同步升级 `skills/teaminfo-library/scripts/teaminfo_cli.py` 支持全部 7 类 `record_type`、10 类 `relation_type` 与 `--extra-metadata-json`；`/manage/groups/` 升级为「公开 / 受限私有」ACL 状态徽章并展示活跃资料数；全站界面与站内 `/guide/` 文案将「旧资料集合」统一升级为「专题合集」（路由与数据表 100% 向后兼容）。
+- 新增 [`library/tests/test_system_adaptation.py`](library/tests/test_system_adaptation.py) 与 [`tests/e2e/test_system_adaptation_e2e.py`](tests/e2e/test_system_adaptation_e2e.py) 覆盖 M1–M6 单元、API、CLI、真实 `.docm`/GB18030、Playwright 浅/深色、移动端 390px、无 JS 与 `axe-core` WCAG 2.2 AA 回归（364 项 Django 单测、双模式 361 项 Playwright E2E）。
 
 ## [2026-11-30] — 全站前端界面与控件重构、CI 修复及回归验收
 
