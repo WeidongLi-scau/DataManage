@@ -16,6 +16,8 @@ from django.views.decorators.cache import never_cache
 from ..models import RecentMaterialAccess
 from ..permissions import accessible_materials
 from ..services.preview import (
+    ARCHIVE_PREVIEW_EXTENSIONS,
+    ARCHIVE_PREVIEW_MIME_TYPES,
     IMAGE_PREVIEW_FORMATS,
     OFFICE_PREVIEW_EXTENSIONS,
     TEXT_PREVIEW_EXTENSIONS,
@@ -23,6 +25,7 @@ from ..services.preview import (
     PreviewRateLimitError,
     build_preview_context,
     check_preview_rate_limit,
+    inspect_zip_archive,
     read_bounded_text,
     validate_image_stream,
 )
@@ -326,13 +329,23 @@ def preview_material(request, material_id, version_id=None):
         check_preview_rate_limit(request.user.pk)
     except PreviewRateLimitError:
         return _rate_limit_response()
-    try:
-        file_field, filename, content_type = _compat(
-            "_preview_asset", _preview_asset, _ORIG_PREVIEW_ASSET, "library.views"
-        )(version)
-    except (Http404, OSError, ValueError):
-        messages.info(request, "该文件类型暂不支持在线预览，请下载查看。")
-        return redirect("material_detail", material_id=material.pk)
+    extension = (version.extension or "").lower() if version else ""
+    if version and version.original_file and extension in ARCHIVE_PREVIEW_EXTENSIONS:
+        try:
+            inspect_zip_archive(version.original_file)
+        except (OSError, ValueError):
+            messages.info(request, "该文件类型暂不支持在线预览，请下载查看。")
+            return redirect("material_detail", material_id=material.pk)
+        filename = version.original_name
+        content_type = ARCHIVE_PREVIEW_MIME_TYPES[extension]
+    else:
+        try:
+            _, filename, content_type = _compat("_preview_asset", _preview_asset, _ORIG_PREVIEW_ASSET, "library.views")(
+                version
+            )
+        except (Http404, OSError, ValueError):
+            messages.info(request, "该文件类型暂不支持在线预览，请下载查看。")
+            return redirect("material_detail", material_id=material.pk)
     RecentMaterialAccess.record(request.user, material)
     _call_audit(_audit, request, "material.preview", material, version=version.version_number)
     preview_url = (

@@ -56,7 +56,8 @@
       if (journalNameInput?.value) matchJournal(journalNameInput.value);
 
       const updateRecordFields = () => {
-        const isPublication = typeSelect?.value === "publication";
+        const currentType = typeSelect?.value || "material";
+        const isPublication = currentType === "publication";
         if (publicationFields) {
           publicationFields.hidden = !isPublication;
           publicationFields.dataset.recordReady = "1";
@@ -77,6 +78,21 @@
             }
           });
         }
+        document.querySelectorAll("[data-extra-record-type]").forEach((section) => {
+          const isMatch = section.dataset.extraRecordType === currentType;
+          section.hidden = !isMatch;
+          section.dataset.extraReady = "1";
+          const disclosure = section.querySelector("details");
+          if (disclosure && isMatch) {
+            disclosure.open = true;
+          }
+          section.querySelectorAll("input, select, textarea, button").forEach((el) => {
+            el.disabled = !isMatch;
+            if (el instanceof HTMLSelectElement) {
+              window.TeamInfoUIControls?.refreshSelect(el);
+            }
+          });
+        });
       };
       typeSelect?.addEventListener("change", updateRecordFields);
       updateRecordFields();

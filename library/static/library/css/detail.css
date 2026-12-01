@@ -381,6 +381,31 @@
     overflow-wrap: anywhere;
   }
 
+  .extra-metadata-details > div.extra-meta-wide {
+    grid-column: 1 / -1;
+  }
+
+  .extra-meta-copy-row {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem 0.5rem;
+    max-inline-size: 100%;
+  }
+
+  .extra-meta-code {
+    display: inline-block;
+    padding: 0.125rem 0.4375rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xs);
+    background: var(--surface-subtle);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 0.78125rem;
+    overflow-wrap: anywhere;
+    word-break: break-all;
+  }
+
   .bibtex-details summary,
   .replace-details summary {
     display: inline-flex;
@@ -1139,6 +1164,42 @@
 
   .csv-preview-table tbody tr:hover td {
     background: var(--surface-subtle);
+  }
+
+  .zip-preview-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1rem;
+    padding: 0.625rem 0.875rem;
+    border-block-end: 1px solid var(--border);
+    background: var(--surface-subtle);
+    color: var(--text-secondary);
+    font-size: 0.8125rem;
+  }
+
+  .zip-preview-summary strong {
+    color: var(--text);
+    font-weight: 650;
+  }
+
+  .zip-preview-exts {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.3125rem;
+  }
+
+  .zip-preview-table {
+    inline-size: 100%;
+  }
+
+  .zip-entry-path {
+    font-family: var(--font-mono);
+    font-size: 0.78125rem;
+    max-inline-size: none;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   .preview-frame .markdown-preview,

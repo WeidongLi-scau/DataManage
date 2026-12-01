@@ -36,7 +36,7 @@
           <div class="material-main">
             <div class="material-title-row">
               <a class="material-title" href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
-              {% if material.record_type == 'publication' %}<span class="record-type-label publication">已发表成果</span>{% endif %}
+              {% if material.record_type != 'material' %}<span class="record-type-label {{ material.record_type }}">{{ material.get_record_type_display }}</span>{% endif %}
             </div>
             <p class="material-description">{{ material.description|default:material.original_name|truncatechars:140 }}</p>
             <div class="meta-line">

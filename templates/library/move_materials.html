@@ -32,7 +32,7 @@
       </select>
     </div>
     {% if request.user.is_staff or request.user.is_superuser %}
-      <label class="checkbox-field"><input type="checkbox" name="authorization_confirmed" value="yes"> <span>如跨项目移动，我确认将原项目授权替换为目标项目，并清除旧集合关联。</span></label>
+      <label class="checkbox-field"><input type="checkbox" name="authorization_confirmed" value="yes"> <span>如跨项目移动，我确认将原项目授权替换为目标项目，并清除不兼容的专题合集关联。</span></label>
     {% else %}
       <p class="muted">仅支持同项目移动，跨项目移动请联系管理员。</p>
     {% endif %}

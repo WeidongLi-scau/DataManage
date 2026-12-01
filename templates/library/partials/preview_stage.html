@@ -49,6 +49,48 @@
     <div class="preview-truncation-banner" role="note">文件超过在线预览大小限制，仅展示前 {{ preview_payload.max_bytes_mb|default:2 }} MB 内容；完整内容请下载原件查看。</div>
   {% endif %}
   <pre class="code-preview" tabindex="0"><code>{{ preview_payload.text }}</code></pre>
+{% elif preview_kind == 'zip' %}
+  <div class="zip-preview-summary" role="status">
+    <span>共 <strong class="tabular">{{ preview_payload.total_files }}</strong> 个文件{% if preview_payload.dir_count %}（含 <span class="tabular">{{ preview_payload.dir_count }}</span> 个目录项）{% endif %}</span>
+    <span>未压缩总计 <strong class="tabular">{{ preview_payload.total_uncompressed_size|filesizeformat }}</strong></span>
+    {% if preview_payload.top_extensions %}
+      <span class="zip-preview-exts">
+        {% for item in preview_payload.top_extensions %}
+          <span class="tag">{{ item.ext }} × {{ item.count }}</span>
+        {% endfor %}
+      </span>
+    {% endif %}
+  </div>
+  {% if preview_payload.truncated %}
+    <div class="preview-truncation-banner" role="note">压缩包共包含 {{ preview_payload.total_files }} 个文件，仅展示前 {{ preview_payload.max_entries }} 项目录清单；完整内容请下载原件查看。</div>
+  {% endif %}
+  {% if preview_payload.entries %}
+    <div class="csv-preview-wrap zip-preview-wrap" tabindex="0" role="region" aria-label="{{ material.title }} 压缩包目录清单">
+      <table class="csv-preview-table zip-preview-table">
+        <thead>
+          <tr>
+            <th scope="col">包内路径</th>
+            <th scope="col">原始大小</th>
+            <th scope="col">压缩大小</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for entry in preview_payload.entries %}
+            <tr>
+              <td class="zip-entry-path">{{ entry.path }}</td>
+              <td class="tabular">{{ entry.size|filesizeformat }}</td>
+              <td class="tabular">{{ entry.compress_size|filesizeformat }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div class="empty-state preview-empty-flat">
+      <h3>压缩包内暂无文件</h3>
+      <p>该归档包不包含文件条目，可下载原件检查。</p>
+    </div>
+  {% endif %}
 {% elif preview_kind == 'rate_limited' %}
   <div class="empty-state preview-empty-flat">
     <h3>预览请求过于频繁</h3>

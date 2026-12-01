@@ -246,9 +246,17 @@ def manage_groups(request, group_id=None):
         return redirect("manage_groups")
     query = _clean_query(request)
     groups_qs = (
-        ArchiveGroup.objects.annotate(member_count=Count("members", distinct=True))
+        ArchiveGroup.objects.annotate(
+            member_count=Count("members", distinct=True),
+            material_count=Count(
+                "materials",
+                filter=Q(materials__deleted_at__isnull=True)
+                & (Q(materials__folder__isnull=True) | Q(materials__folder__deleted_at__isnull=True)),
+                distinct=True,
+            ),
+        )
         .prefetch_related("managers")
-        .order_by("name", "pk")
+        .order_by("-is_public", "name", "pk")
     )
     if query:
         manager_match = ArchiveGroup.managers.through.objects.annotate(
@@ -388,9 +396,9 @@ def manage_categories(request, category_id=None):
         messages.success(request, "资料分类已保存。")
         return redirect("manage_categories")
     query = _clean_query(request)
-    categories_qs = MaterialCategory.objects.order_by("name", "pk")
+    categories_qs = MaterialCategory.objects.order_by("sort_order", "name", "pk")
     if query:
-        categories_qs = categories_qs.filter(name__icontains=query)
+        categories_qs = categories_qs.filter(Q(name__icontains=query) | Q(description__icontains=query))
     page_obj = Paginator(categories_qs, 50).get_page(request.GET.get("page"))
     filter_query = urlencode({"q": query}) if query else ""
     return render(

@@ -1,8 +1,9 @@
 from django.conf import settings
 
-from ..models import PAT_VALID_SCOPES, Journal, MaterialCategory
+from ..models import PAT_VALID_SCOPES, Journal, Material, MaterialCategory, MaterialRelation
 from ..permissions import accessible_collections, accessible_groups
 from ..services.preview import (
+    ARCHIVE_PREVIEW_EXTENSIONS,
     IMAGE_PREVIEW_FORMATS,
     OFFICE_PREVIEW_EXTENSIONS,
     PREVIEWABLE_EXTENSIONS,
@@ -48,11 +49,16 @@ def _capabilities_view(request):
             "supported_formats": {
                 "upload_any_extension": True,
                 "previewable_extensions": sorted(PREVIEWABLE_EXTENSIONS),
-                "text_extraction_extensions": sorted({".pdf"} | OFFICE_PREVIEW_EXTENSIONS | TEXT_PREVIEW_EXTENSIONS),
+                "text_extraction_extensions": sorted(
+                    {".pdf"} | OFFICE_PREVIEW_EXTENSIONS | TEXT_PREVIEW_EXTENSIONS | ARCHIVE_PREVIEW_EXTENSIONS
+                ),
                 "office_extensions": sorted(OFFICE_PREVIEW_EXTENSIONS),
                 "image_extensions": sorted(IMAGE_PREVIEW_FORMATS),
                 "text_extensions": sorted(TEXT_PREVIEW_EXTENSIONS),
+                "archive_preview_extensions": sorted(ARCHIVE_PREVIEW_EXTENSIONS),
             },
+            "record_types": [{"value": val, "label": label} for val, label in Material.RecordType.choices],
+            "relation_types": [{"value": val, "label": label} for val, label in MaterialRelation.RelationType.choices],
             "features": {
                 "meilisearch_enabled": meili_enabled,
                 "sync_file_processing": bool(getattr(settings, "DEV_SYNC_FILE_PROCESSING", False)),
@@ -81,7 +87,7 @@ def _me_view(request):
         .prefetch_related("groups")
         .order_by("name", "pk")
     )
-    categories = list(MaterialCategory.objects.filter(is_active=True).order_by("name", "pk"))
+    categories = list(MaterialCategory.objects.filter(is_active=True).order_by("sort_order", "name", "pk"))
     journals = list(Journal.objects.filter(is_active=True).order_by("name", "pk"))
 
     return api_json_response(

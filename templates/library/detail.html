@@ -25,7 +25,7 @@
         <div class="detail-title-main">
           <h1>{{ material.title }}</h1>
           <div class="detail-title-sub">
-            <span class="record-type-label {% if material.record_type == 'publication' %}publication{% endif %}">{% if material.record_type == 'publication' %}已发表成果{% else %}一般资料{% endif %}</span>
+            <span class="record-type-label {{ material.record_type }}">{{ material.get_record_type_display }}</span>
             {% if material.current_version_id %}
               <span class="muted tabular detail-version-meta">v{{ material.current_version.version_number }} · {{ material.current_version.file_size|filesizeformat }}</span>
             {% else %}
@@ -123,6 +123,34 @@
               <pre>{{ material.publication.bibtex_raw }}</pre>
             </details>
           {% endif %}
+        </section>
+      {% endif %}
+
+      {% if extra_metadata_rows %}
+        <section class="detail-section" aria-labelledby="extra-metadata-heading">
+          <h2 id="extra-metadata-heading">扩展结构化属性</h2>
+          <dl class="publication-details extra-metadata-details">
+            {% for row in extra_metadata_rows %}
+              <div{% if row.wide %} class="extra-meta-wide"{% endif %}>
+                <dt>{{ row.label }}</dt>
+                <dd>
+                  {% if row.copyable %}
+                    <span class="extra-meta-copy-row">
+                      <code id="extra-meta-{{ row.key }}-{{ material.pk }}" class="extra-meta-code">{{ row.value }}</code>
+                      <span class="copy-control">
+                        <button type="button" class="button sm ghost copy-button" command="--copy" commandfor="extra-meta-{{ row.key }}-{{ material.pk }}" data-copy-target="extra-meta-{{ row.key }}-{{ material.pk }}" data-copy-success="已复制{{ row.label }}" data-js-only>复制</button>
+                        <span class="copy-status" role="status" aria-live="polite"></span>
+                      </span>
+                    </span>
+                  {% elif row.mono %}
+                    <code class="extra-meta-code">{{ row.value }}</code>
+                  {% else %}
+                    {{ row.value }}
+                  {% endif %}
+                </dd>
+              </div>
+            {% endfor %}
+          </dl>
         </section>
       {% endif %}
     </section>

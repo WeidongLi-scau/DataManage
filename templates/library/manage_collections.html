@@ -1,11 +1,11 @@
 {% extends 'library/base.html' %}{% load static %}
-{% block title %}资料集合 · 组内资料库{% endblock %}
+{% block title %}专题合集 · 组内资料库{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>
-    <h1>旧资料集合</h1>
-    <p>维护兼容集合关联；日常资料归档请使用“项目资料”的多级目录。</p>
+    <h1>专题合集</h1>
+    <p>按研究专题跨目录横向聚合资料；严格遵循项目组权限边界，不扩展访问权限。</p>
   </div>
   {% if request.user.is_staff or request.user.is_superuser %}
     <div class="heading-actions">

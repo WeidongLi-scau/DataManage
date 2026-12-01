@@ -40,11 +40,13 @@ class ArchiveGroup(models.Model):
 
 class MaterialCategory(models.Model):
     name = models.CharField(max_length=120, unique=True)
+    sort_order = models.PositiveIntegerField(default=0)
+    description = models.CharField(max_length=300, blank=True)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        ordering = ["name"]
+        ordering = ["sort_order", "name"]
         verbose_name_plural = "资料分类"
 
     def __str__(self):
@@ -150,6 +152,11 @@ class Material(models.Model):
     class RecordType(models.TextChoices):
         MATERIAL = "material", "一般资料"
         PUBLICATION = "publication", "已发表成果"
+        PATENT = "patent", "专利与软著"
+        PROJECT = "project", "科研项目"
+        THESIS = "thesis", "学位论文"
+        CODE_DATA = "code_data", "代码与数据"
+        TEACHING = "teaching", "教学材料"
 
     title = models.CharField(max_length=255)
     folder = models.ForeignKey(Folder, null=True, blank=True, on_delete=models.PROTECT, related_name="materials")
@@ -166,6 +173,7 @@ class Material(models.Model):
     )
     record_type = models.CharField(max_length=20, choices=RecordType.choices, default=RecordType.MATERIAL)
     document_date = models.DateField(null=True, blank=True)
+    extra_metadata = models.JSONField(default=dict, blank=True)
     uploaded_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="uploaded_materials"
     )
@@ -452,6 +460,12 @@ class MaterialRelation(models.Model):
         PAPER_DATASET = "paper_dataset", "论文 ↔ 数据集"
         PAPER_CODE = "paper_code", "论文 ↔ 代码/脚本"
         PAPER_SLIDES = "paper_slides", "论文 ↔ 汇报/幻灯片"
+        THESIS_CODE = "thesis_code", "学位论文 ↔ 代码/数据"
+        THESIS_SLIDES = "thesis_slides", "学位论文 ↔ 答辩汇报"
+        PROJECT_DOC = "project_doc", "项目 ↔ 申报/合同/结项"
+        PATENT_PAPER = "patent_paper", "专利 ↔ 论文/交底书"
+        PATENT_TRANSFER = "patent_transfer", "专利 ↔ 转让/代理合同"
+        COURSE_MATERIAL = "course_material", "课程 ↔ 考核/归档材料"
         RELATED = "related", "相关资料"
 
     from_material = models.ForeignKey(Material, on_delete=models.CASCADE, related_name="outgoing_relations")

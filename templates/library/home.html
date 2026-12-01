@@ -40,7 +40,7 @@
           <select name="folder" id="search-folder" data-searchable="true" aria-describedby="folder-filter-help"><option value="">全部文件夹</option>{% regroup folder_options by group as folder_groups %}{% for folder_group in folder_groups %}<optgroup label="{{ folder_group.grouper.name }}" data-group="{{ folder_group.grouper.pk }}">{% for option in folder_group.list %}<option value="{{ option.pk }}" data-group="{{ option.group_id }}" {% if folder_filter == option.pk|stringformat:'s' %}selected{% endif %}>{{ option.display_path }}</option>{% endfor %}</optgroup>{% endfor %}</select>
         </label>
         <label>记录类型
-          <select name="record_type"><option value="">全部类型</option><option value="material" {% if record_type_filter == 'material' %}selected{% endif %}>一般资料</option><option value="publication" {% if record_type_filter == 'publication' %}selected{% endif %}>已发表成果</option></select>
+          <select name="record_type" data-searchable="false"><option value="">全部类型</option>{% for val, label in record_type_choices %}<option value="{{ val }}" {% if record_type_filter == val %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
         </label>
         <label>分类
           <select name="category"><option value="">全部分类</option>{% for category in categories %}<option value="{{ category.id }}" {% if category_filter == category.id|stringformat:'s' %}selected{% endif %}>{{ category.name }}</option>{% endfor %}</select>
@@ -65,7 +65,7 @@
         <details class="advanced-filters" {% if collection_filter or uploader_filter or uploaded_after or uploaded_before or document_after or document_before or author_filter or journal_filter or year_filter or volume_filter or issue_filter or doi_filter %}open{% endif %}>
           <summary>更多筛选{% if collection_filter or uploader_filter or uploaded_after or uploaded_before or document_after or document_before or author_filter or journal_filter or year_filter or volume_filter or issue_filter or doi_filter %}<span class="filter-active">已应用</span>{% endif %}</summary>
           <div class="advanced-filter-fields">
-            <label for="legacy-collection">旧资料集合（兼容筛选）<select name="collection" id="legacy-collection" aria-describedby="legacy-collection-help"><option value="">不限制旧集合</option>{% for collection in collections %}<option value="{{ collection.id }}" {% if collection_filter == collection.id|stringformat:'s' %}selected{% endif %}>{{ collection.name }}</option>{% endfor %}</select><small id="legacy-collection-help" class="visually-hidden">仅匹配旧集合关联；目录资料请用“归档文件夹”。</small></label>
+            <label for="legacy-collection">专题合集<select name="collection" id="legacy-collection" aria-describedby="legacy-collection-help"><option value="">全部专题合集</option>{% for collection in collections %}<option value="{{ collection.id }}" {% if collection_filter == collection.id|stringformat:'s' %}selected{% endif %}>{{ collection.name }}</option>{% endfor %}</select><small id="legacy-collection-help" class="visually-hidden">按跨目录专题合集筛选；目录归档请使用“归档文件夹”。</small></label>
             <label>上传者<select name="uploader"><option value="">所有上传者</option>{% for uploader in uploaders %}<option value="{{ uploader.uploaded_by_id }}" {% if uploader_filter == uploader.uploaded_by_id|stringformat:'s' %}selected{% endif %}>{{ uploader|display_name }}</option>{% endfor %}</select></label>
             <label for="search-doc-after">资料日期从<input id="search-doc-after" type="date" name="document_after" value="{{ document_after }}"></label>
             <label for="search-doc-before">资料日期至<input id="search-doc-before" type="date" name="document_before" value="{{ document_before }}"></label>
@@ -73,7 +73,7 @@
             <label for="search-upload-before">上传日期至<input id="search-upload-before" type="date" name="before" value="{{ uploaded_before }}"></label>
             <label>成果作者<input type="search" name="author" value="{{ author_filter }}"></label>
             <label>期刊 / 来源<input type="search" name="journal" value="{{ journal_filter }}"></label>
-            <label>发表年份<input type="text" inputmode="numeric" name="year" value="{{ year_filter }}" maxlength="4"></label>
+            <label>年份<input type="text" inputmode="numeric" name="year" value="{{ year_filter }}" maxlength="4"></label>
             <label>卷<input type="search" name="volume" value="{{ volume_filter }}"></label>
             <label>期<input type="search" name="issue" value="{{ issue_filter }}"></label>
             <label>DOI<input type="search" name="doi" value="{{ doi_filter }}"></label>
@@ -185,7 +185,7 @@
             <div class="material-main">
               <div class="material-title-row">
                 <a class="material-title" href="{% url 'material_detail' material.id %}">{{ material.title }}</a>
-                {% if material.record_type == 'publication' %}<span class="record-type-label publication">已发表成果</span>{% endif %}
+                {% if material.record_type != 'material' %}<span class="record-type-label {{ material.record_type }}">{{ material.get_record_type_display }}</span>{% endif %}
                 {% if material.current_version_id and material.processing_status != 'ready' %}<span class="processing-pill {{ material.processing_status }}">{{ material.current_version.get_status_display|default:'处理中' }}</span>{% endif %}
               </div>
               {% if material.search_snippet %}

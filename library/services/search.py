@@ -10,6 +10,7 @@ import requests
 
 from ..models import Material, MaterialVersion
 from ..permissions import accessible_groups, accessible_materials
+from .metadata_schemas import ALLOWED_EXTRA_METADATA_KEYS, extra_metadata_search_text, extract_effective_year
 from .validation import parse_ascii_int
 
 logger = logging.getLogger(__name__)
@@ -67,8 +68,10 @@ def build_search_snippet(material, query, *, extracted_text="", max_len=180):
         return "", ""
 
     pub = getattr(material, "publication", None) if material.record_type == Material.RecordType.PUBLICATION else None
+    extra_text = extra_metadata_search_text(material)
     candidates = [
         ("摘要", material.description or ""),
+        ("扩展属性", extra_text),
         ("正文", extracted_text or ""),
         ("文件名", material.original_name or ""),
         ("标签", material.tags or ""),
@@ -208,6 +211,7 @@ def search_document(version):
         "title": material.title,
         "description": material.description,
         "tags": material.tags,
+        "extra_metadata_text": extra_metadata_search_text(material),
         "category_id": material.category_id,
         "category": material.category.name if material.category_id else "",
         "folder_id": material.folder_id,
@@ -218,6 +222,7 @@ def search_document(version):
         "collection_ids": [collection.pk for collection in material.collections.all()],
         "record_type": material.record_type,
         "document_date": effective_date,
+        "effective_year": extract_effective_year(material),
         "is_deleted": material.deleted_at is not None,
         "uploaded_at": int(material.created_at.timestamp()),
         "extension": version.extension,
@@ -251,6 +256,7 @@ def update_index_settings():
                     "title",
                     "original_name",
                     "description",
+                    "extra_metadata_text",
                     "tags",
                     "category",
                     "extracted_text",
@@ -271,6 +277,7 @@ def update_index_settings():
                     "category_id",
                     "record_type",
                     "document_date",
+                    "effective_year",
                     "publication_year",
                     "folder_id",
                     "uploaded_by_id",
@@ -283,6 +290,7 @@ def update_index_settings():
                         "attributePatterns": [
                             "title",
                             "description",
+                            "extra_metadata_text",
                             "tags",
                             "category",
                             "extracted_text",
@@ -407,6 +415,9 @@ def search_materials(user, query, limit=None, *, meili_filters=None, meili_sort=
             logger.warning("Search engine unavailable; using database fallback", exc_info=True)
 
     year_query = parse_ascii_int(query, max_value=32767)
+    extra_q = Q()
+    for extra_key in sorted(ALLOWED_EXTRA_METADATA_KEYS):
+        extra_q |= Q(**{f"extra_metadata__{extra_key}__icontains": query})
     pub_q = (
         Q(publication__authors__icontains=query)
         | Q(publication__journal__name__icontains=query)
@@ -425,6 +436,7 @@ def search_materials(user, query, limit=None, *, meili_filters=None, meili_sort=
         | Q(category__name__icontains=query)
         | Q(current_version__original_name__icontains=query)
         | Q(current_version__extracted_text__icontains=query)
+        | extra_q
         | (Q(record_type=Material.RecordType.PUBLICATION) & pub_q)
     )
 

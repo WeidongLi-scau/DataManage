@@ -246,8 +246,73 @@
     font-size: 0.7rem;
   }
 
-  html.has-js #publication-fields:not([data-record-ready]):not([data-initial-publication]) {
+  html.has-js #publication-fields:not([data-record-ready]):not([data-initial-publication]),
+  html.has-js .extra-metadata-section:not([data-extra-ready]):not([data-initial-extra-active]) {
     display: none;
+  }
+
+  .extra-metadata-disclosure {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .extra-metadata-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.25rem 0.75rem;
+    cursor: pointer;
+    list-style: none;
+  }
+
+  .extra-metadata-summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .extra-metadata-summary-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    font-size: 0.9375rem;
+    font-weight: 650;
+    color: var(--text);
+  }
+
+  .extra-metadata-summary-title::before {
+    content: "";
+    inline-size: 0.875rem;
+    block-size: 0.875rem;
+    flex-shrink: 0;
+    background-color: var(--muted);
+    -webkit-mask: var(--icon-chevron-down) no-repeat center / contain;
+    mask: var(--icon-chevron-down) no-repeat center / contain;
+    transform: rotate(-90deg);
+    transition: transform 140ms ease;
+  }
+
+  .extra-metadata-disclosure[open] .extra-metadata-summary-title::before {
+    transform: rotate(0deg);
+  }
+
+  .extra-metadata-summary-hint {
+    color: var(--muted);
+    font-size: 0.75rem;
+  }
+
+  .extra-metadata-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr));
+    gap: 0.75rem;
+    margin-block-start: 0.875rem;
+  }
+
+  .material-fields-form .form-grid.extra-metadata-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr));
+  }
+
+  .material-fields-form .form-grid.extra-metadata-grid > .field.wide {
+    grid-column: 1 / -1;
   }
 
   .bibtex-preview-jump {

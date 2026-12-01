@@ -47,8 +47,8 @@
   </section>
 
   <section class="form-card">
-    <h2>项目与资料集合</h2>
-    <p class="field-help upload-help-bottom">只调整你可选的项目与集合；未在此处列出的已有归属会保留。</p>
+    <h2>项目与专题合集</h2>
+    <p class="field-help upload-help-bottom">只调整你可选的项目与专题合集；未在此处列出的已有归属会保留。</p>
     {% for field in form %}
       {% if field.name == 'groups' or field.name == 'collections' %}
         <fieldset class="manage-checks{% if field.name == 'collections' %} upload-checks-spaced{% endif %}">
@@ -61,6 +61,8 @@
       {% endif %}
     {% endfor %}
   </section>
+
+  {% include 'library/partials/extra_metadata_fields.html' %}
 
   <section id="publication-fields" class="form-card publication-fields" aria-labelledby="publication-heading"{% if form.record_type.value == 'publication' or material.record_type == 'publication' %} data-initial-publication{% endif %}>
     <h2 id="publication-heading">已发表成果书目信息</h2>
