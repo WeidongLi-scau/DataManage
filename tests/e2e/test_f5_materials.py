@@ -430,6 +430,13 @@ class F5MaterialsTests(unittest.TestCase):
             file_bytes=make_docx_bytes(("No preview PDF",)),
             preview_pdf_bytes=None,
         )
+        corrupt_zip, _ = SeedFactory.create_material_with_version(
+            title="F5 Corrupt ZIP",
+            uploaded_by=self.owner,
+            groups=[self.group],
+            file_name="bad.zip",
+            file_bytes=b"NOT_A_VALID_ZIP_FILE",
+        )
         corrupt_png, _ = SeedFactory.create_material_with_version(
             title="F5 Corrupt PNG",
             uploaded_by=self.owner,
@@ -449,13 +456,23 @@ class F5MaterialsTests(unittest.TestCase):
         try:
             client.login(self.owner.username, DEFAULT_E2E_PASSWORD, expect_success=True)
 
-            for mat in (bin_mat, zip_mat, docx_no_preview):
+            # Valid .zip renders safe read-only directory tree on detail/preview, but NEVER streams inline on preview/content
+            zip_detail = client.get(f"/materials/{zip_mat.pk}/")
+            self.assertEqual(zip_detail.status_code, 200)
+            self.assertIn("a.txt", zip_detail.text)
+            zip_preview = client.get(f"/materials/{zip_mat.pk}/preview/")
+            self.assertEqual(zip_preview.status_code, 200)
+            self.assertIn("a.txt", zip_preview.text)
+            zip_content = client.get(f"/materials/{zip_mat.pk}/preview/content/")
+            self.assertEqual(zip_content.status_code, 404)
+
+            for mat in (bin_mat, docx_no_preview):
                 detail = client.get(f"/materials/{mat.pk}/")
                 self.assertEqual(detail.status_code, 200)
                 self.assertNotIn("在线预览<", detail.text)
                 self.assertIn("该格式暂不支持在线预览", detail.text)
 
-            for mat in (bin_mat, zip_mat, docx_no_preview, corrupt_png, corrupt_pdf):
+            for mat in (bin_mat, docx_no_preview, corrupt_zip, corrupt_png, corrupt_pdf):
                 prev_redirect = client.get(f"/materials/{mat.pk}/preview/", allow_redirects=False)
                 self.assertEqual(prev_redirect.status_code, 302)
                 self.assertEqual(prev_redirect.headers.get("Location"), f"/materials/{mat.pk}/")

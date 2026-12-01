@@ -267,7 +267,7 @@ class F8SsrUiContractTests(unittest.TestCase):
                 "/projects/": ("/projects/", "项目资料"),
                 "/publications/": ("/publications/", "已发表成果"),
                 "/upload/": ("/upload/", "上传资料"),
-                "/manage/collections/": ("/manage/collections/", "旧资料集合"),
+                "/manage/collections/": ("/manage/collections/", "专题合集"),
                 "/recycle-bin/": ("/recycle-bin/", "回收站"),
                 "/system/": ("/system/", "系统状态"),
                 "/manage/": ("/manage/", "系统管理"),
@@ -1256,7 +1256,7 @@ for (const route of payload.routes) {
   results[route] = active[0];
 }
 await ctx.close();
-if (results["/manage/collections/"].text !== "旧资料集合") {
+if (results["/manage/collections/"].text !== "专题合集") {
   throw new Error(`Wrong aria-current on /manage/collections/: ${JSON.stringify(results["/manage/collections/"])}`);
 }
 if (results["/manage/users/"].text !== "系统管理") {
@@ -1284,7 +1284,7 @@ return results;
                 ],
             },
         )
-        self.assertEqual(data["/manage/collections/"]["text"], "旧资料集合")
+        self.assertEqual(data["/manage/collections/"]["text"], "专题合集")
 
     def test_tier2_native_dialog_delete_flow_and_preview_button_visibility(self) -> None:
 

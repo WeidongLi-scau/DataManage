@@ -170,7 +170,7 @@ class DirectoryTests(TestCase):
         ids = {item.pk for item in response.context["page_obj"]}
         self.assertEqual(ids, {direct.pk, deep.pk})
         self.assertContains(response, "归档文件夹")
-        self.assertContains(response, "旧资料集合（兼容筛选）")
+        self.assertContains(response, "专题合集")
         self.assertContains(response, "打开此文件夹")
         with patch("library.views.search_materials", return_value=[direct, deep, outside]):
             response = self.client.get(reverse("home"), {"q": "文件", "folder": self.child.pk})

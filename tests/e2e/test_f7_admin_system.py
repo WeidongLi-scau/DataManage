@@ -83,7 +83,7 @@ class F7AdminSystemTests(unittest.TestCase):
         expected = {
             "启用成员": user_model.objects.filter(is_active=True).count(),
             "项目/课题组": ArchiveGroup.objects.filter(is_active=True).count(),
-            "资料集合": MaterialCollection.objects.filter(is_active=True).count(),
+            "专题合集": MaterialCollection.objects.filter(is_active=True).count(),
             "分类": MaterialCategory.objects.filter(is_active=True).count(),
             "期刊目录": Journal.objects.filter(is_active=True).count(),
         }
