@@ -31,6 +31,7 @@ from .preview import (
     OFFICE_PREVIEW_EXTENSIONS,
     TEXT_PREVIEW_EXTENSIONS,
     TEXT_PREVIEW_MIME_TYPES,
+    decode_text_bytes,
     decode_zip_entry_name,
     validate_image_stream,
 )
@@ -229,11 +230,11 @@ def _extract_zip_index_text(
     with zipfile.ZipFile(path, "r") as archive:
         infos = archive.infolist()
         for info in infos:
-            decoded = decode_zip_entry_name(info)
+            decoded = decode_zip_entry_name(info).replace("\\", "/")
             if not decoded or info.is_dir() or decoded.endswith("/"):
                 continue
             entry_paths.append(decoded)
-            parts = [p for p in decoded.replace("\\", "/").split("/") if p]
+            parts = [p for p in decoded.split("/") if p]
             if parts and len(parts) <= 2 and parts[-1].casefold() in _ZIP_README_NAMES:
                 priority = (0 if len(parts) == 1 else 1, 0 if parts[-1].casefold() == "archive_readme.md" else 1)
                 readme_candidates.append((priority, decoded, info))
@@ -241,8 +242,9 @@ def _extract_zip_index_text(
         readme_text = ""
         if readme_candidates:
             readme_candidates.sort(key=lambda item: item[0])
-            _, _, best_info = readme_candidates[0]
-            if not (getattr(best_info, "flag_bits", 0) & 0x01):
+            for _, _, best_info in readme_candidates:
+                if getattr(best_info, "flag_bits", 0) & 0x01:
+                    continue
                 declared_size = max(0, int(best_info.file_size or 0))
                 comp_size = max(0, int(best_info.compress_size or 0))
                 ratio_ok = (
@@ -250,30 +252,30 @@ def _extract_zip_index_text(
                     or declared_size <= 4096
                     or (comp_size > 0 and (declared_size / comp_size) <= max_ratio)
                 )
-                if declared_size <= readme_max_bytes and ratio_ok:
-                    try:
-                        chunks = []
-                        total_read = 0
-                        with archive.open(best_info, "r") as member:
-                            while total_read <= readme_max_bytes:
-                                chunk = member.read(min(16384, readme_max_bytes - total_read + 1))
-                                if not chunk:
-                                    break
-                                chunks.append(chunk)
-                                total_read += len(chunk)
-                        if total_read <= readme_max_bytes:
-                            raw_readme = b"".join(chunks)
-                            for enc in ("utf-8-sig", "gb18030"):
-                                try:
-                                    readme_text = raw_readme.decode(enc)
-                                    break
-                                except UnicodeDecodeError:
-                                    continue
-                            else:
-                                readme_text = raw_readme.decode("utf-8", errors="replace")
-                            readme_text = readme_text.replace("\x00", "").strip()
-                    except (OSError, zipfile.BadZipFile, zlib.error, RuntimeError, NotImplementedError):
-                        readme_text = ""
+                if declared_size > readme_max_bytes or not ratio_ok:
+                    continue
+                try:
+                    chunks = []
+                    total_read = 0
+                    with archive.open(best_info, "r") as member:
+                        while total_read <= readme_max_bytes:
+                            chunk = member.read(min(16384, readme_max_bytes - total_read + 1))
+                            if not chunk:
+                                break
+                            chunks.append(chunk)
+                            total_read += len(chunk)
+                    actual_ratio_ok = (
+                        best_info.compress_type == zipfile.ZIP_STORED
+                        or total_read <= 4096
+                        or (comp_size > 0 and (total_read / comp_size) <= max_ratio)
+                    )
+                    if total_read <= readme_max_bytes and actual_ratio_ok:
+                        candidate_text = decode_text_bytes(b"".join(chunks)).strip()
+                        if candidate_text:
+                            readme_text = candidate_text
+                            break
+                except (OSError, zipfile.BadZipFile, zlib.error, RuntimeError, NotImplementedError):
+                    continue
 
     entry_paths.sort(key=str.casefold)
     listed = entry_paths[:max_entries]
@@ -316,6 +318,52 @@ def _read_zip_xml_root(archive, filename, remaining_budget):
     if "<!entity" in decoded_lower or "<!doctype" in decoded_lower:
         raise ValueError("XML DOCTYPE/ENTITY declarations are not allowed")
     return ET.fromstring(raw), remaining_budget - len(raw)
+
+
+def _extract_word_xml_text(path, *, max_xml_bytes=20 * 1024 * 1024, max_chars=1_000_000):
+    """Extract paragraph and table text directly from word/document.xml (supports real .docm packages)."""
+    lines = []
+    total_chars = 0
+    budget = max_xml_bytes
+
+    def _collect_paragraph_text(node, acc):
+        for child in node:
+            ctag = child.tag
+            if ctag.endswith("}p") or ctag == "p":
+                continue
+            if (ctag.endswith("}t") or ctag == "t") and child.text:
+                acc.append(child.text)
+            elif ctag.endswith("}tab") or ctag == "tab":
+                acc.append("\t")
+            elif ctag.endswith("}br") or ctag == "br":
+                acc.append("\n")
+            else:
+                _collect_paragraph_text(child, acc)
+
+    with zipfile.ZipFile(path) as archive:
+        if "word/document.xml" not in archive.namelist():
+            return ""
+        root, _ = _read_zip_xml_root(archive, "word/document.xml", budget)
+        for elem in root.iter():
+            tag = elem.tag
+            if tag.endswith("}p") or tag == "p":
+                parts = []
+                _collect_paragraph_text(elem, parts)
+                cleaned = "".join(parts).replace("\x00", "").strip()
+                if not cleaned:
+                    continue
+                sep = 1 if lines else 0
+                remaining = max_chars - total_chars - sep
+                if remaining <= 0:
+                    break
+                if len(cleaned) > remaining:
+                    cleaned = cleaned[:remaining]
+                lines.append(cleaned)
+                total_chars += sep + len(cleaned)
+                if total_chars >= max_chars:
+                    break
+        root.clear()
+    return "\n".join(lines)[:max_chars]
 
 
 def _extract_pptx_text(path, *, max_xml_bytes=20 * 1024 * 1024, max_chars=1_000_000):
@@ -615,10 +663,7 @@ def process_version(version_id, *, force=False):
                 elif ext == ".xlsx":
                     version.extracted_text = _extract_xlsx_text(path)
                 else:
-                    document = DocxDocument(str(path))
-                    paragraphs = [paragraph.text for paragraph in document.paragraphs]
-                    table_cells = [cell.text for table in document.tables for row in table.rows for cell in row.cells]
-                    version.extracted_text = "\n".join(paragraphs + table_cells).replace("\x00", "")[:1_000_000]
+                    version.extracted_text = _extract_word_xml_text(path)
             except Exception as exc:
                 logger.warning(
                     "task.process_version.office_extract_failed version_id=%s ext=%s err=%s",
@@ -681,8 +726,11 @@ def process_version(version_id, *, force=False):
         elif ext in TEXT_PREVIEW_EXTENSIONS:
             max_bytes = max(1, int(getattr(settings, "PREVIEW_TEXT_MAX_BYTES", 2 * 1024 * 1024)))
             with path.open("rb") as text_stream:
-                raw_text = text_stream.read(max_bytes)
-            version.extracted_text = raw_text.decode("utf-8", errors="replace").replace("\x00", "")[:1_000_000]
+                raw_text = text_stream.read(max_bytes + 1)
+            truncated = len(raw_text) > max_bytes
+            if truncated:
+                raw_text = raw_text[:max_bytes]
+            version.extracted_text = decode_text_bytes(raw_text, truncated=truncated)[:1_000_000]
             version.content_type = TEXT_PREVIEW_MIME_TYPES[ext]
         else:
             if ext in {".pdf"} | OFFICE_PREVIEW_EXTENSIONS | set(IMAGE_PREVIEW_FORMATS):

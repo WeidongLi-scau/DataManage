@@ -19,7 +19,7 @@
     <h2>{% if editing %}编辑集合{% else %}新建集合{% endif %}</h2>
     <form method="post" action="{% if editing %}{% url 'edit_collection' editing.pk %}{% else %}{% url 'manage_collections' %}{% endif %}" class="manage-form" aria-labelledby="collection-form-title">
       {% csrf_token %}
-      <span id="collection-form-title" class="visually-hidden">资料集合表单</span>
+      <span id="collection-form-title" class="visually-hidden">专题合集表单</span>
       {% include 'library/manage_form_fields.html' %}
       <div class="form-actions">
         {% if editing %}<a class="button ghost" href="{% url 'manage_collections' %}">取消编辑</a>{% endif %}
@@ -43,9 +43,9 @@
         {% if query %}<a class="button sm ghost" href="{% url 'manage_collections' %}">重置</a>{% endif %}
       </form>
     </div>
-    <div class="table-wrap" tabindex="0" role="region" aria-label="资料集合列表">
+    <div class="table-wrap" tabindex="0" role="region" aria-label="专题合集列表">
       <table class="manage-table" id="manage-collections-table">
-        <caption>资料集合及其关联授权组</caption>
+        <caption>专题合集及其关联授权组</caption>
         <thead>
           <tr>
             <th scope="col">集合</th>

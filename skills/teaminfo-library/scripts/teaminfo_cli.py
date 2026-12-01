@@ -38,6 +38,19 @@ _DEFAULT_TIMEOUT = 30.0
 _DOWNLOAD_CHUNK_SIZE = 65536
 _CHECK_HASH_BATCH_SIZE = 200
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_RECORD_TYPE_CHOICES = ("material", "publication", "patent", "project", "thesis", "code_data", "teaching")
+_RELATION_TYPE_CHOICES = (
+    "paper_dataset",
+    "paper_code",
+    "paper_slides",
+    "thesis_code",
+    "thesis_slides",
+    "project_doc",
+    "patent_paper",
+    "patent_transfer",
+    "course_material",
+    "related",
+)
 PAT_LITERAL_RE = re.compile(r"ti_pat_[A-Za-z0-9_\-\u0080-\uffff]+")
 
 
@@ -1633,6 +1646,9 @@ def _cmd_upload(args: argparse.Namespace) -> int:
         fields.append(("tags", str(args.tags)))
     if getattr(args, "document_date", None) is not None:
         fields.append(("document_date", str(args.document_date)))
+    if getattr(args, "extra_metadata_json", None) is not None:
+        extra_obj = _parse_json_object_arg(args.extra_metadata_json, flag_name="--extra-metadata-json")
+        fields.append(("extra_metadata", json.dumps(extra_obj, ensure_ascii=False)))
     if relative_paths:
         fields.append(("relative_paths", json.dumps(relative_paths)))
 
@@ -1753,6 +1769,8 @@ def _cmd_update(args: argparse.Namespace) -> int:
 
     if getattr(args, "publication_json", None) is not None:
         payload["publication"] = _parse_json_object_arg(args.publication_json, flag_name="--publication-json")
+    if getattr(args, "extra_metadata_json", None) is not None:
+        payload["extra_metadata"] = _parse_json_object_arg(args.extra_metadata_json, flag_name="--extra-metadata-json")
 
     creds = _resolve_credentials(args)
     timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
@@ -2485,7 +2503,7 @@ def build_parser() -> _CLIArgumentParser:
     p_search.add_argument("--collection", type=int, help="Filter by MaterialCollection ID")
     p_search.add_argument("--uploader", type=int, help="Filter by uploader User ID")
     p_search.add_argument("--tag", action="append", help="Filter by tag (repeatable, AND-matched)")
-    p_search.add_argument("--record-type", choices=("material", "publication"), help="Filter by record_type")
+    p_search.add_argument("--record-type", choices=_RECORD_TYPE_CHOICES, help="Filter by record_type")
     p_search.add_argument("--type", help="Filter by file extension (e.g. pdf)")
     p_search.add_argument("--year", type=int, help="Filter by year")
     p_search.add_argument("--after", help="Created after YYYY-MM-DD")
@@ -2571,11 +2589,12 @@ def build_parser() -> _CLIArgumentParser:
     p_up.add_argument(
         "--collection", "--collection-id", dest="collection_id", action="append", help="Collection ID (repeatable/CSV)"
     )
-    p_up.add_argument("--record-type", choices=("material", "publication"), help="Record type")
+    p_up.add_argument("--record-type", choices=_RECORD_TYPE_CHOICES, help="Record type")
     p_up.add_argument("--title", help="Shared title override")
     p_up.add_argument("--description", help="Shared description")
     p_up.add_argument("--tags", help="Comma-separated tags")
     p_up.add_argument("--document-date", help="Document date YYYY-MM-DD")
+    p_up.add_argument("--extra-metadata-json", help="JSON object with structured extra_metadata fields")
     p_up.add_argument("--preserve-tree", action="store_true", help="Preserve relative directory hierarchy on upload")
     p_up.add_argument(
         "--relative-path",
@@ -2613,7 +2632,7 @@ def build_parser() -> _CLIArgumentParser:
     cat_group.add_argument("--category", "--category-id", dest="category_id", type=int, help="Category ID")
     cat_group.add_argument("--clear-category", action="store_true", help="Clear category")
     p_upd.add_argument("--tags", help="Comma-separated tags (replaces existing tags)")
-    p_upd.add_argument("--record-type", choices=("material", "publication"), help="Record type")
+    p_upd.add_argument("--record-type", choices=_RECORD_TYPE_CHOICES, help="Record type")
     date_group = p_upd.add_mutually_exclusive_group()
     date_group.add_argument("--document-date", help="Document date YYYY-MM-DD")
     date_group.add_argument("--clear-document-date", action="store_true", help="Clear document date")
@@ -2624,6 +2643,7 @@ def build_parser() -> _CLIArgumentParser:
     )
     col_group.add_argument("--clear-collections", action="store_true", help="Clear collections")
     p_upd.add_argument("--publication-json", help="JSON object with publication metadata fields")
+    p_upd.add_argument("--extra-metadata-json", help="JSON object with structured extra_metadata fields")
     p_upd.set_defaults(handler=_cmd_update)
 
     # organize
@@ -2815,7 +2835,7 @@ def build_parser() -> _CLIArgumentParser:
     p_rl_add.add_argument(
         "--type",
         dest="relation_type",
-        choices=("paper_dataset", "paper_code", "paper_slides", "related"),
+        choices=_RELATION_TYPE_CHOICES,
         default="related",
         help="Relation type (default: related)",
     )

@@ -181,32 +181,43 @@ def normalize_extra_metadata(raw_data, *, strict: bool = False) -> tuple[dict[st
     return cleaned, errors
 
 
+def active_field_specs(record_type: str) -> tuple[MetadataFieldSpec, ...]:
+    """Return ordered metadata field specs active for a given record_type (type-specific + common)."""
+    ordered: list[MetadataFieldSpec] = []
+    seen: set[str] = set()
+    for spec in (*RECORD_TYPE_FIELD_SPECS.get(record_type, ()), *COMMON_FIELD_SPECS):
+        if spec.key not in seen:
+            ordered.append(spec)
+            seen.add(spec.key)
+    return tuple(ordered)
+
+
 def extract_extra_metadata_from_post(
     post_data, *, record_type: str, existing: dict | None = None
 ) -> tuple[dict[str, str], dict[str, str]]:
-    """Extract and validate extra_<key> fields submitted by upload/edit forms."""
-    result: dict[str, str] = {}
-    if isinstance(existing, dict):
-        for key, val in existing.items():
-            if key in ALL_FIELD_SPECS and isinstance(val, str) and val.strip():
-                result[key] = val.strip()
+    """Extract and validate extra_<key> fields submitted by upload/edit forms.
+
+    Preserves existing inactive record-type keys (like PublicationMetadata on type switch),
+    only reads/validates fields active for ``record_type`` (plus common fields), and retains
+    raw submitted values for invalid fields so re-rendered forms show user input next to errors.
+    """
+    result, _ = normalize_extra_metadata(existing, strict=False)
 
     errors: dict[str, str] = {}
-    active_keys = {spec.key for spec in RECORD_TYPE_FIELD_SPECS.get(record_type, ())} | {
-        spec.key for spec in COMMON_FIELD_SPECS
-    }
-    for key, spec in ALL_FIELD_SPECS.items():
+    active_specs = active_field_specs(record_type)
+    for spec in active_specs:
+        key = spec.key
         field_name = f"extra_{key}"
         if field_name not in post_data:
             continue
         raw_val = post_data.get(field_name, "")
         if not raw_val.strip():
-            if key in active_keys:
-                result.pop(key, None)
+            result.pop(key, None)
             continue
         val, err = _clean_single_value(spec, raw_val, strict=False)
         if err:
             errors[key] = err
+            result[key] = raw_val.replace("\x00", "").strip()
         elif val is not None:
             result[key] = val
     return result, errors
@@ -266,23 +277,8 @@ def build_extra_metadata_display(material) -> list[dict]:
     extra = getattr(material, "extra_metadata", None)
     if not isinstance(extra, dict) or not extra:
         return []
-    ordered_specs: list[MetadataFieldSpec] = []
-    seen: set[str] = set()
-    for spec in RECORD_TYPE_FIELD_SPECS.get(material.record_type, ()):
-        if spec.key not in seen:
-            ordered_specs.append(spec)
-            seen.add(spec.key)
-    for spec in COMMON_FIELD_SPECS:
-        if spec.key not in seen:
-            ordered_specs.append(spec)
-            seen.add(spec.key)
-    for spec in ALL_FIELD_SPECS.values():
-        if spec.key not in seen:
-            ordered_specs.append(spec)
-            seen.add(spec.key)
-
     rows = []
-    for spec in ordered_specs:
+    for spec in active_field_specs(material.record_type):
         raw_val = extra.get(spec.key)
         if raw_val is None:
             continue
@@ -307,13 +303,43 @@ def extra_metadata_search_text(material) -> str:
     if not isinstance(extra, dict) or not extra:
         return ""
     parts = []
-    for key, value in extra.items():
-        if key not in ALL_FIELD_SPECS or value is None:
+    for spec in active_field_specs(material.record_type):
+        value = extra.get(spec.key)
+        if value is None:
             continue
         text = str(value).strip()
         if text:
             parts.append(text)
     return " ".join(parts)
+
+
+def extract_effective_years(material) -> list[int]:
+    """Return sorted unique years that match this material for ?year= filtering."""
+    years: set[int] = set()
+    if material.record_type == Material.RecordType.PUBLICATION:
+        pub = getattr(material, "publication", None)
+        if pub is None:
+            return []
+        if pub.publication_year:
+            years.add(int(pub.publication_year))
+        if pub.publication_date:
+            years.add(pub.publication_date.year)
+        return sorted(years)
+
+    if material.document_date:
+        years.add(material.document_date.year)
+
+    extra = getattr(material, "extra_metadata", None)
+    extra_dict = extra if isinstance(extra, dict) else {}
+    if material.record_type == Material.RecordType.PROJECT:
+        proj_year = parse_ascii_int(extra_dict.get("project_year"), min_value=1500, max_value=2200)
+        if proj_year is not None:
+            years.add(proj_year)
+    elif material.record_type == Material.RecordType.THESIS:
+        grad_year = parse_ascii_int(extra_dict.get("graduation_year"), min_value=1500, max_value=2200)
+        if grad_year is not None:
+            years.add(grad_year)
+    return sorted(years)
 
 
 def extract_effective_year(material) -> int | None:
@@ -340,28 +366,8 @@ def extract_effective_year(material) -> int | None:
 
     if material.document_date:
         return material.document_date.year
-
-    for fallback_key in ("project_year", "graduation_year"):
-        parsed = parse_ascii_int(extra_dict.get(fallback_key), min_value=1500, max_value=2200)
-        if parsed is not None:
-            return parsed
     return None
 
 
 def material_matches_year(material, year_int: int) -> bool:
-    if material.record_type == Material.RecordType.PUBLICATION:
-        pub = getattr(material, "publication", None)
-        if pub is None:
-            return False
-        return pub.publication_year == year_int or (
-            pub.publication_date is not None and pub.publication_date.year == year_int
-        )
-    if material.document_date is not None and material.document_date.year == year_int:
-        return True
-    extra = getattr(material, "extra_metadata", None)
-    if isinstance(extra, dict):
-        for key in ("project_year", "graduation_year"):
-            parsed = parse_ascii_int(extra.get(key), min_value=1500, max_value=2200)
-            if parsed == year_int:
-                return True
-    return False
+    return year_int in extract_effective_years(material)

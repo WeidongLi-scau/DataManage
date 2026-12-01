@@ -337,7 +337,7 @@ def _materials_list_view(request):
     if document_before:
         meili_filters.append(f'document_date <= "{document_before.isoformat()}"')
     if year_int is not None:
-        meili_filters.append(f"effective_year = {year_int}")
+        meili_filters.append(f"effective_years = {year_int}")
 
     meili_sort = None
     if effective_sort == "-created_at":
@@ -497,14 +497,9 @@ def _materials_list_view(request):
                     Q(record_type=Material.RecordType.PUBLICATION)
                     & (Q(publication__publication_year=year_int) | Q(publication__publication_date__year=year_int))
                 )
-                | (
-                    ~Q(record_type=Material.RecordType.PUBLICATION)
-                    & (
-                        Q(document_date__year=year_int)
-                        | Q(extra_metadata__project_year=str(year_int))
-                        | Q(extra_metadata__graduation_year=str(year_int))
-                    )
-                )
+                | (~Q(record_type=Material.RecordType.PUBLICATION) & Q(document_date__year=year_int))
+                | (Q(record_type=Material.RecordType.PROJECT) & Q(extra_metadata__project_year=str(year_int)))
+                | (Q(record_type=Material.RecordType.THESIS) & Q(extra_metadata__graduation_year=str(year_int)))
             )
         if volume_filter:
             results = results.filter(
