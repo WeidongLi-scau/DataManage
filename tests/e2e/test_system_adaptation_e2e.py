@@ -115,6 +115,24 @@ class SystemAdaptationPlaywrightE2ETests(unittest.TestCase):
             created_by=cls.staff,
         )
 
+        cls.switch_mat, _ = SeedFactory.create_material_with_version(
+            title="类型切换验证材料",
+            description="用于验证从科研项目切换为专利后不泄漏旧字段",
+            uploaded_by=cls.staff,
+            groups=[cls.private_group],
+            folder=cls.folder,
+            category=cls.cat_proj,
+            file_name="switch_demo.txt",
+            file_bytes=make_text_bytes("switch demo content\n"),
+            record_type=Material.RecordType.PROJECT,
+        )
+        cls.switch_mat.extra_metadata = {
+            "project_code": "OLD-PROJ-999",
+            "project_year": "2026",
+            "cold_storage_path": "/data/Data/团队冷存储归档/switch_keep.7z",
+        }
+        cls.switch_mat.save(update_fields=["extra_metadata"])
+
     @classmethod
     def tearDownClass(cls) -> None:
         cls.server.stop()
@@ -174,13 +192,44 @@ if (homeCheck.recordOptions.length !== 8) {
 }
 await runAxe(page, "home-light");
 
-// Project detail: extra metadata card + .m code preview + new relation badge
+// Project detail: extra metadata card + .m code preview + new relation badge + copy button
 await page.goto(`${payload.baseUrl}/materials/${payload.projectId}/`, { waitUntil: "networkidle" });
 const projDetail = await page.evaluate(() => document.body.innerText);
 if (!projDetail.includes("2026NSFC-DEMO") || !projDetail.includes("冷存储归档路径") || !projDetail.includes("uav") && !projDetail.includes("MATLAB")) {
   throw new Error("Project detail missing extra metadata or .m preview");
 }
+const copyBtn = page.locator(`button[data-copy-target="extra-meta-cold_storage_path-${payload.projectId}"]`);
+await copyBtn.click();
+await page.waitForFunction(
+  (id) => {
+    const btn = document.querySelector(`button[data-copy-target="extra-meta-cold_storage_path-${id}"]`);
+    return btn && (btn.hasAttribute("data-copied") || btn.hasAttribute("data-failed"));
+  },
+  payload.projectId
+);
 await runAxe(page, "project-detail-light");
+
+// Interactive Edit flow: switch PROJECT -> PATENT using custom .ui-select controls, verify no stale ghost fields on detail
+await page.goto(`${payload.baseUrl}/materials/${payload.switchId}/edit/`, { waitUntil: "networkidle" });
+const rtTrigger = page.locator('[data-field="record_type"] .ui-select-trigger');
+await rtTrigger.click();
+await page.locator('[data-field="record_type"] [role="option"]', { hasText: "专利与软著" }).click();
+await page.fill("#id_extra_patent_number", "CN20268888888.8");
+const legalTrigger = page.locator('[data-extra-record-type="patent"] [data-extra-field="legal_status"] .ui-select-trigger');
+await legalTrigger.click();
+await page.locator('[data-extra-record-type="patent"] [data-extra-field="legal_status"] [role="option"]', { hasText: "已授权" }).click();
+await Promise.all([
+  page.waitForNavigation({ waitUntil: "networkidle" }),
+  page.click('.material-fields-form button[type="submit"]'),
+]);
+const switchedText = await page.evaluate(() => document.body.innerText);
+if (!switchedText.includes("CN20268888888.8") || !switchedText.includes("已授权") || !switchedText.includes("switch_keep.7z")) {
+  throw new Error(`Switched patent detail missing expected fields at ${page.url()}`);
+}
+if (switchedText.includes("OLD-PROJ-999")) {
+  throw new Error("Switched patent detail leaked stale project_code ghost field");
+}
+await runAxe(page, "switched-patent-detail-light");
 
 // ZIP detail: read-only Central Directory preview with decoded GBK Chinese entry
 await page.goto(`${payload.baseUrl}/materials/${payload.zipId}/`, { waitUntil: "networkidle" });
@@ -220,6 +269,15 @@ await runAxe(page, "manage-groups-dark");
 
 await page.goto(`${payload.baseUrl}/manage/categories/`, { waitUntil: "networkidle" });
 await runAxe(page, "manage-categories-dark");
+
+// Mobile 390x844 responsive + zero horizontal overflow + axe check
+await page.setViewportSize({ width: 390, height: 844 });
+await page.goto(`${payload.baseUrl}/materials/${payload.zipId}/`, { waitUntil: "networkidle" });
+await runAxe(page, "zip-detail-mobile-dark");
+await page.goto(`${payload.baseUrl}/materials/${payload.projectId}/`, { waitUntil: "networkidle" });
+await runAxe(page, "project-detail-mobile-dark");
+await page.goto(`${payload.baseUrl}/manage/groups/`, { waitUntil: "networkidle" });
+await runAxe(page, "manage-groups-mobile-dark");
 await ctx.close();
 
 // 2. No-JS progressive enhancement check: ZIP preview + extra_metadata fillable without JS
@@ -256,6 +314,7 @@ return { ok: true };
                 "password": DEFAULT_E2E_PASSWORD,
                 "projectId": self.project_mat.pk,
                 "zipId": self.zip_mat.pk,
+                "switchId": self.switch_mat.pk,
                 "axePath": str(AXE_MIN_JS_PATH),
             },
         )
