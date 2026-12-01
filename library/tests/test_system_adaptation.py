@@ -29,7 +29,10 @@ from library.models import (
 )
 from library.services.metadata_schemas import (
     build_extra_metadata_display,
+    extra_metadata_search_text,
     extract_effective_year,
+    extract_effective_years,
+    material_matches_year,
     normalize_extra_metadata,
 )
 from library.services.preview import (
@@ -37,10 +40,12 @@ from library.services.preview import (
     CODE_TEXT_PREVIEW_EXTENSIONS,
     OFFICE_PREVIEW_EXTENSIONS,
     can_preview_version,
+    decode_text_bytes,
     inspect_zip_archive,
+    read_bounded_text,
 )
 from library.services.search import build_search_snippet, search_document, search_materials
-from library.services.tasks import _extract_zip_index_text, _is_office_archive, process_version
+from library.services.tasks import _extract_word_xml_text, _extract_zip_index_text, _is_office_archive, process_version
 from library.services.uploads import create_version
 
 
@@ -71,13 +76,29 @@ def _make_zip_bytes(entries: dict[str, bytes], *, gbk_names: dict[str, bytes] | 
 
 
 def _make_docm_bytes() -> bytes:
+    """Build a realistic macro-enabled .docm package with real .docm main content type."""
     from docx import Document as DocxDocument
 
-    buf = io.BytesIO()
+    src_buf = io.BytesIO()
     doc = DocxDocument()
     doc.add_paragraph("专利交底书测试正文")
-    doc.save(buf)
-    return buf.getvalue()
+    table = doc.add_table(rows=1, cols=2)
+    table.cell(0, 0).text = "发明名称"
+    table.cell(0, 1).text = "无人机集群路径规划方法"
+    doc.save(src_buf)
+    src_buf.seek(0)
+
+    out_buf = io.BytesIO()
+    with zipfile.ZipFile(src_buf, "r") as zin, zipfile.ZipFile(out_buf, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+        for info in zin.infolist():
+            data = zin.read(info.filename)
+            if info.filename == "[Content_Types].xml":
+                data = data.replace(
+                    b"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+                    b"application/vnd.ms-word.document.macroEnabled.main+xml",
+                )
+            zout.writestr(info, data)
+    return out_buf.getvalue()
 
 
 class SystemAdaptationM1ToM6Tests(TestCase):
@@ -211,7 +232,7 @@ class SystemAdaptationM1ToM6Tests(TestCase):
         self.assertEqual(mat.extra_metadata["project_code"], "2026A1515012270")
         self.assertEqual(mat.extra_metadata["project_year"], "2026")
 
-        # Invalid year rejected cleanly
+        # Invalid year rejected cleanly AND preserves user's submitted raw value in re-rendered input
         bad_resp = self.client.post(
             reverse("edit_material", args=[mat.pk]),
             {
@@ -223,6 +244,7 @@ class SystemAdaptationM1ToM6Tests(TestCase):
         )
         self.assertEqual(bad_resp.status_code, 200)
         self.assertContains(bad_resp, "1500–2200")
+        self.assertContains(bad_resp, 'name="extra_project_year" value="9999"')
 
         # Custom imported choice value is preserved in edit <select> options
         mat.extra_metadata = {**mat.extra_metadata, "project_stage": "中期检查（自定义）"}
@@ -532,15 +554,23 @@ class SystemAdaptationM1ToM6Tests(TestCase):
         self.assertTrue(bool(doc_ver.preview_file))
         self.assertTrue(can_preview_version(doc_ver))
 
-        # Valid .docm extracts text and converts
+        # Valid real .docm extracts paragraph + table text directly from word/document.xml even if LibreOffice fails
         docm_mat, docm_ver = self._make_material(
             title="专利技术交底书", filename="disclosure.docm", content=_make_docm_bytes()
         )
+        with patch("library.services.tasks._create_office_preview", side_effect=RuntimeError("libreoffice down")):
+            self.assertEqual(process_version(docm_ver.pk, force=True), MaterialVersion.Status.READY)
+        docm_ver.refresh_from_db()
+        self.assertIn("专利交底书测试正文", docm_ver.extracted_text)
+        self.assertIn("无人机集群路径规划方法", docm_ver.extracted_text)
+        self.assertIn("在线转换预览暂不可用", docm_ver.error_message)
         with patch("library.services.tasks._create_office_preview", side_effect=fake_office_preview):
             self.assertEqual(process_version(docm_ver.pk, force=True), MaterialVersion.Status.READY)
         docm_ver.refresh_from_db()
         self.assertIn("专利交底书测试正文", docm_ver.extracted_text)
+        self.assertIn("无人机集群路径规划方法", docm_ver.extracted_text)
         self.assertTrue(bool(docm_ver.preview_file))
+        self.assertIn("无人机集群路径规划方法", _extract_word_xml_text(docm_ver.original_file.path))
 
         # Valid OLE2 .doc gracefully degrades if LibreOffice conversion fails (remains READY & downloadable)
         degrade_mat, degrade_ver = self._make_material(
@@ -591,3 +621,165 @@ class SystemAdaptationM1ToM6Tests(TestCase):
             self.assertEqual(resp.status_code, 200)
             self.assertContains(resp, "专题合集")
             self.assertNotContains(resp, "旧资料集合")
+
+    def test_type_switch_no_stale_extra_metadata_leak_and_multi_year_meili_parity(self):
+        # Project with distinct document_date (2025) and project_year (2026) + common cold_storage_path
+        mat, ver = self._make_material(
+            title="2026国自然草稿",
+            record_type=Material.RecordType.PROJECT,
+            document_date=date(2025, 12, 15),
+            extra_metadata={
+                "project_code": "NSFC-STALE-CODE",
+                "project_year": "2026",
+                "funding_agency": "国自然专用字段",
+                "cold_storage_path": "/data/Data/团队冷存储归档/nsfc_drafts.7z",
+            },
+        )
+        self.assertEqual(extract_effective_year(mat), 2026)
+        self.assertEqual(extract_effective_years(mat), [2025, 2026])
+        self.assertTrue(material_matches_year(mat, 2025))
+        self.assertTrue(material_matches_year(mat, 2026))
+        doc = search_document(ver)
+        self.assertEqual(doc["effective_year"], 2026)
+        self.assertEqual(doc["effective_years"], [2025, 2026])
+
+        # Switch to PATENT (without document_date) via Web Edit while preserving stale project keys in DB
+        self.client.force_login(self.admin)
+        edit_resp = self.client.post(
+            reverse("edit_material", args=[mat.pk]),
+            {
+                "title": mat.title,
+                "record_type": Material.RecordType.PATENT,
+                "document_date": "",
+                "groups": [str(self.private_group.pk)],
+                "extra_patent_number": "CN20269999999.1",
+                "extra_cold_storage_path": "/data/Data/团队冷存储归档/nsfc_drafts.7z",
+                # Inactive section garbage in no-JS POST must be ignored, not reject form
+                "extra_graduation_year": "not-a-year",
+            },
+        )
+        self.assertRedirects(edit_resp, reverse("material_detail", args=[mat.pk]))
+        mat.refresh_from_db()
+        self.assertEqual(mat.record_type, Material.RecordType.PATENT)
+        # Stale project keys are preserved non-destructively in DB, but NEVER leak to display/search/year
+        self.assertEqual(mat.extra_metadata["project_year"], "2026")
+        display_keys = [r["key"] for r in build_extra_metadata_display(mat)]
+        self.assertIn("patent_number", display_keys)
+        self.assertIn("cold_storage_path", display_keys)
+        self.assertNotIn("project_code", display_keys)
+        self.assertNotIn("project_year", display_keys)
+        self.assertNotIn("funding_agency", display_keys)
+
+        detail_resp = self.client.get(reverse("material_detail", args=[mat.pk]))
+        self.assertContains(detail_resp, "CN20269999999.1")
+        self.assertContains(detail_resp, "/data/Data/团队冷存储归档/nsfc_drafts.7z")
+        self.assertNotContains(detail_resp, "NSFC-STALE-CODE")
+        self.assertNotContains(detail_resp, "国自然专用字段")
+
+        self.assertNotIn("NSFC-STALE-CODE", extra_metadata_search_text(mat))
+        self.assertIn("CN20269999999.1", extra_metadata_search_text(mat))
+        self.assertIn("nsfc_drafts.7z", extra_metadata_search_text(mat))
+        self.assertEqual(list(search_materials(self.admin, "NSFC-STALE-CODE")), [])
+        self.assertEqual([m.pk for m in search_materials(self.admin, "CN20269999999.1")], [mat.pk])
+        self.assertEqual([m.pk for m in search_materials(self.admin, "nsfc_drafts.7z")], [mat.pk])
+
+        # Year filter must NOT leak stale project_year=2026 after switching to PATENT
+        self.assertIsNone(extract_effective_year(mat))
+        self.assertEqual(extract_effective_years(mat), [])
+        self.assertFalse(material_matches_year(mat, 2026))
+        self.assertEqual(self.client.get(reverse("home"), {"year": "2026"}).context["page_obj"].paginator.count, 0)
+        api_y = self.client.get("/api/v1/materials/?year=2026", **self._auth_headers())
+        self.assertEqual(api_y.json()["items"], [])
+
+        # Existing int year stored directly in JSONField is normalized and preserved on Web Edit
+        mat_int, _ = self._make_material(
+            title="整型年份记录",
+            record_type=Material.RecordType.PROJECT,
+            extra_metadata={"project_year": 2025, "project_code": "INT-2025"},
+        )
+        r_keep = self.client.post(
+            reverse("edit_material", args=[mat_int.pk]),
+            {
+                "title": mat_int.title,
+                "record_type": Material.RecordType.PROJECT,
+                "groups": [str(self.private_group.pk)],
+                "extra_project_code": "INT-2025",
+            },
+        )
+        self.assertRedirects(r_keep, reverse("material_detail", args=[mat_int.pk]))
+        mat_int.refresh_from_db()
+        self.assertEqual(mat_int.extra_metadata["project_year"], "2025")
+
+    def test_gb18030_matlab_decoding_and_zip_edge_cases(self):
+        # 1. GB18030-encoded .m file decodes cleanly in both preview and background indexing
+        gbk_matlab = "% 产生均匀分布的权重向量\nfunction w = generateWeight(n)\nw = ones(n, 1);\nend\n".encode(
+            "gb18030"
+        )
+        m_mat, m_ver = self._make_material(title="GBK MATLAB脚本", filename="generateWeight.m", content=gbk_matlab)
+        self.assertEqual(process_version(m_ver.pk, force=True), MaterialVersion.Status.READY)
+        m_ver.refresh_from_db()
+        self.assertIn("产生均匀分布的权重向量", m_ver.extracted_text)
+        self.assertNotIn("\ufffd", m_ver.extracted_text)
+        preview_text, _, _ = read_bounded_text(m_ver.original_file)
+        self.assertIn("产生均匀分布的权重向量", preview_text)
+        self.assertNotIn("\ufffd", preview_text)
+
+        # Truncated UTF-8 multi-byte character at boundary does not fall back to GB18030 mojibake
+        utf8_bytes = "中文路径规划测试".encode()
+        decoded_trunc = decode_text_bytes(utf8_bytes[:7], truncated=True)
+        self.assertEqual(decoded_trunc, "中文")
+
+        # 2. Windows backslash ZIP entries normalize cleanly + README fallback when first README is oversized
+        win_buf = io.BytesIO()
+        with zipfile.ZipFile(win_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("v1.0\\dir\\", b"")
+            zf.writestr("v1.0\\README", b"no ext readme")
+            zf.writestr("ARCHIVE_README.md", b"X" * (200 * 1024))
+            zf.writestr("README.md", "备用说明文档：多目标进化算法\n".encode("gb18030"))
+        win_mat, win_ver = self._make_material(title="Win路径ZIP", filename="win_paths.zip", content=win_buf.getvalue())
+        zip_info = inspect_zip_archive(win_ver.original_file)
+        self.assertEqual(zip_info["dir_count"], 1)
+        self.assertEqual(zip_info["total_files"], 3)
+        ext_map = {item["ext"]: item["count"] for item in zip_info["top_extensions"]}
+        self.assertIn("(无扩展名)", ext_map)
+        self.assertNotIn(".0\\readme", ext_map)
+
+        idx_text = _extract_zip_index_text(win_ver.original_file.path)
+        self.assertIn("备用说明文档：多目标进化算法", idx_text)
+        self.assertIn("v1.0/README", idx_text)
+
+        # preview_material parses ZIP Central Directory only once
+        self.client.force_login(self.admin)
+        with patch("library.views.files.inspect_zip_archive", wraps=inspect_zip_archive) as mock_inspect:
+            with patch("library.services.preview.inspect_zip_archive", wraps=inspect_zip_archive) as mock_srv_inspect:
+                resp = self.client.get(reverse("preview_material", args=[win_mat.pk]))
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(mock_inspect.call_count, 1)
+                self.assertEqual(mock_srv_inspect.call_count, 0)
+
+    def test_agent_cli_supports_all_record_types_relation_types_and_extra_metadata(self):
+        import importlib.util
+
+        cli_path = Path(__file__).resolve().parents[2] / "skills" / "teaminfo-library" / "scripts" / "teaminfo_cli.py"
+        spec = importlib.util.spec_from_file_location("teaminfo_cli_adapt_test", cli_path)
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+        parser = cli.build_parser()
+
+        for rt in Material.RecordType.values:
+            ns_search = parser.parse_args(["search", "--record-type", rt])
+            self.assertEqual(ns_search.record_type, rt)
+            ns_up = parser.parse_args(
+                ["upload", "a.pdf", "--record-type", rt, "--extra-metadata-json", '{"source_note":"ok"}']
+            )
+            self.assertEqual(ns_up.record_type, rt)
+            self.assertEqual(ns_up.extra_metadata_json, '{"source_note":"ok"}')
+            ns_upd = parser.parse_args(
+                ["update", "1", "--expected-updated-at", "tok", "--record-type", rt, "--extra-metadata-json", "{}"]
+            )
+            self.assertEqual(ns_upd.record_type, rt)
+            self.assertEqual(ns_upd.extra_metadata_json, "{}")
+
+        for rel in MaterialRelation.RelationType.values:
+            ns_rel = parser.parse_args(["relate", "add", "1", "2", "--type", rel])
+            self.assertEqual(ns_rel.relation_type, rel)
