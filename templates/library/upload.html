@@ -112,7 +112,7 @@
     <p class="field-help upload-help-bottom" id="group-help">必须选择至少一个所属项目/课题组；选择公共资料组将对全体成员可见。</p>
     {% for field in form %}
       {% if field.name == 'groups' %}
-        <fieldset class="manage-checks" id="upload-groups" aria-describedby="group-help{% if field.errors %} group-error{% endif %}">
+        <fieldset class="manage-checks" data-public-group-ids="{{ public_group_ids|join:',' }}" data-has-private-groups="{% if has_private_groups %}1{% else %}0{% endif %}" id="upload-groups" aria-describedby="group-help{% if field.errors %} group-error{% endif %}">
           <legend>{{ field.label }} <span class="required-label">必选 · 至少一项</span></legend>
           {{ field }}
           {% if not field.field.queryset.exists %}
@@ -130,6 +130,18 @@
         </fieldset>
       {% endif %}
     {% endfor %}
+    {% if public_group_ids and has_private_groups %}
+      <div id="public-confirm-box" class="alert warning" role="alert" {% if not public_confirm_required %}hidden{% endif %}>
+        <div>
+          <strong>公开访问确认</strong>
+          <p>所选分组包含公共资料组{% if public_group_names %}（{{ public_group_names|join:"、" }}）{% endif %}，上传后将对全站所有启用成员公开。</p>
+          <label class="checkbox-field" for="id_confirm_public">
+            <input id="id_confirm_public" type="checkbox" name="confirm_public" value="yes">
+            <span>我确认将此资料上传至公共资料组（全体成员可见）</span>
+          </label>
+        </div>
+      </div>
+    {% endif %}
     <div class="upload-collections-manage"><a class="table-action" href="{% url 'manage_collections' %}">管理专题合集</a></div>
   </section>
 

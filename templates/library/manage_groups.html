@@ -16,18 +16,17 @@
   <section class="manage-panel">
     <h2>{% if editing %}编辑分组{% else %}新建分组{% endif %}</h2>
     {% if editing.is_public %}
-      <div class="alert warning"><span>公共资料组由系统维护，不能在此修改。</span></div>
-    {% else %}
-      <form method="post" action="{% if editing %}{% url 'edit_managed_group' editing.pk %}{% else %}{% url 'manage_groups' %}{% endif %}" class="manage-form" aria-labelledby="group-form-title">
-        {% csrf_token %}
-        <span id="group-form-title" class="visually-hidden">项目/课题组表单</span>
-        {% include 'library/manage_form_fields.html' %}
-        <div class="form-actions">
-          {% if editing %}<a class="button ghost" href="{% url 'manage_groups' %}">取消编辑</a>{% endif %}
-          <button class="button primary" type="submit">保存分组</button>
-        </div>
-      </form>
+      <div class="alert info"><span>公共资料组对所有启用成员默认开放，成员关系与启用状态由系统维护；仅可修改分组名称与说明。</span></div>
     {% endif %}
+    <form method="post" action="{% if editing %}{% url 'edit_managed_group' editing.pk %}{% else %}{% url 'manage_groups' %}{% endif %}" class="manage-form" aria-labelledby="group-form-title">
+      {% csrf_token %}
+      <span id="group-form-title" class="visually-hidden">项目/课题组表单</span>
+      {% include 'library/manage_form_fields.html' %}
+      <div class="form-actions">
+        {% if editing %}<a class="button ghost" href="{% url 'manage_groups' %}">取消编辑</a>{% endif %}
+        <button class="button primary" type="submit">保存分组</button>
+      </div>
+    </form>
   </section>
   <section class="manage-panel">
     <div class="table-toolbar">
@@ -66,11 +65,7 @@
               <td data-label="负责人">{% for manager in group.managers.all %}{{ manager|display_name }}{% if not forloop.last %}、{% endif %}{% empty %}未指定{% endfor %}</td>
               <td data-label="状态"><span class="status-dot-label {% if group.is_active %}is-active{% else %}is-inactive{% endif %}">{% if group.is_active %}启用{% else %}停用{% endif %}</span></td>
               <td data-label="操作">
-                {% if not group.is_public %}
-                  <a class="table-action" href="{% url 'edit_managed_group' group.pk %}">编辑</a>
-                {% else %}
-                  <span class="muted">系统组</span>
-                {% endif %}
+                <a class="table-action" href="{% url 'edit_managed_group' group.pk %}">编辑</a>
               </td>
             </tr>
           {% empty %}

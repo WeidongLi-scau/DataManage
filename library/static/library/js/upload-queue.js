@@ -549,6 +549,32 @@
 
       // Group validation sync
       let syncGroupError = () => true;
+      const publicConfirmBox = document.querySelector("#public-confirm-box");
+      const publicConfirmInput = document.querySelector("#id_confirm_public");
+      const publicGroupIds = new Set(
+        (groupSet?.dataset.publicGroupIds || "")
+          .split(",")
+          .map((item) => item.trim())
+          .filter(Boolean)
+      );
+      const hasPrivateGroups = groupSet?.dataset.hasPrivateGroups === "1";
+      const syncPublicConfirm = () => {
+        if (!groupSet || !publicConfirmBox || !publicConfirmInput) return false;
+        const choices = Array.from(groupSet.querySelectorAll('input[type="checkbox"]'));
+        const needsConfirm =
+          hasPrivateGroups && choices.some((choice) => choice.checked && publicGroupIds.has(choice.value));
+        publicConfirmBox.hidden = !needsConfirm;
+        if (!needsConfirm) {
+          publicConfirmInput.checked = false;
+          publicConfirmBox.querySelectorAll("[data-server-field-error]").forEach((el) => el.remove());
+        }
+        return needsConfirm;
+      };
+      publicConfirmInput?.addEventListener("change", () => {
+        if (publicConfirmInput.checked) {
+          publicConfirmBox?.querySelectorAll("[data-server-field-error]").forEach((el) => el.remove());
+        }
+      });
       if (groupSet) {
         const choices = Array.from(groupSet.querySelectorAll('input[type="checkbox"]'));
         const groupError = document.querySelector("#group-error");
@@ -576,10 +602,12 @@
           choice.addEventListener("change", () => {
             const valid = choices.some((item) => item.checked);
             syncGroupError(!valid, valid ? "" : "请至少选择一个所属项目/课题组。");
+            syncPublicConfirm();
           });
         });
       }
       syncFolderGroup();
+      syncPublicConfirm();
 
       const clearServerErrors = () => {
         form.querySelectorAll(".alert.error").forEach((el) => el.remove());
@@ -956,8 +984,11 @@
               Object.keys(payload.field_errors).length
             ) {
               Object.entries(payload.field_errors).forEach(([fieldName, msgs]) => {
+                if (fieldName === "confirm_public" && publicConfirmBox) {
+                  publicConfirmBox.hidden = false;
+                }
                 const target = form.querySelector(`[name="${fieldName}"]`);
-                const container = target?.closest("fieldset, .field, .form-card") || form;
+                const container = target?.closest("#public-confirm-box, fieldset, .field, .form-card") || form;
                 (Array.isArray(msgs) ? msgs : [msgs]).forEach((msg) => {
                   const err = document.createElement("small");
                   err.className = "field-error";
@@ -1071,6 +1102,21 @@
               groupSet.tabIndex = -1;
               groupSet.focus();
             }
+            return;
+          }
+          if (syncPublicConfirm() && publicConfirmInput && !publicConfirmInput.checked) {
+            event.preventDefault();
+            clearServerErrors();
+            const container = publicConfirmBox;
+            if (container) {
+              const err = document.createElement("small");
+              err.className = "field-error";
+              err.setAttribute("data-server-field-error", "1");
+              err.setAttribute("role", "alert");
+              err.textContent = "请勾选确认框后再上传至公共资料组。";
+              container.append(err);
+            }
+            publicConfirmInput.focus();
             return;
           }
         }

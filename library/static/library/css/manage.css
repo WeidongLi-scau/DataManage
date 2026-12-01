@@ -277,6 +277,34 @@
     border-color: var(--warn-border);
   }
 
+  .acl-badge.is-manager {
+    color: var(--accent-ink);
+    background: var(--surface-accent);
+    border-color: var(--border-strong);
+  }
+
+  .manage-access-summary {
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+    padding: 0.75rem 0.875rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--surface-subtle);
+    font-size: 0.8125rem;
+    overflow-wrap: anywhere;
+  }
+
+  .manage-access-summary h3 {
+    margin: 0;
+    font-size: 0.875rem;
+    font-weight: 630;
+  }
+
+  .manage-access-summary p {
+    margin: 0;
+  }
+
   /* System Status Balanced 4-Metric Strip + Service Health Panel */
   .status-grid {
     display: grid;

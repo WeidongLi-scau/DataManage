@@ -38,6 +38,25 @@
         {% csrf_token %}
         <span id="user-form-title" class="visually-hidden">成员账户表单</span>
         {% include 'library/manage_form_fields.html' %}
+        {% if editing %}
+          <div class="manage-access-summary" aria-labelledby="edit-access-summary-heading">
+            <h3 id="edit-access-summary-heading">生效权限与负责分组说明</h3>
+            {% if public_groups %}
+              <p class="muted"><strong>公开分组（启用成员默认可见）：</strong>{% for g in public_groups %}{{ g.name }}{% if not forloop.last %}、{% endif %}{% endfor %}</p>
+            {% endif %}
+            {% if editing_managed_groups %}
+              <p class="muted">
+                <strong>当前负责分组（隐式拥有访问与管理权）：</strong>
+                {% for g in editing_managed_groups %}
+                  <a class="table-action" href="{% url 'edit_managed_group' g.pk %}">{{ g.name }}</a>{% if not forloop.last %}、{% endif %}
+                {% endfor %}
+              </p>
+              <p class="muted">取消上方“项目/课题组”成员勾选不会撤销负责人权限；如需调整负责人，请前往<a class="table-action" href="{% url 'manage_groups' %}">项目与课题组</a>修改。</p>
+            {% else %}
+              <p class="muted">当前未担任任何分组负责人；可在<a class="table-action" href="{% url 'manage_groups' %}">项目与课题组</a>指定。</p>
+            {% endif %}
+          </div>
+        {% endif %}
         <div class="form-actions">
           {% if editing %}<a class="button ghost" href="{% url 'manage_users' %}">取消编辑</a>{% endif %}
           <button class="button primary" type="submit">{% if editing %}保存账户{% else %}创建账户并生成密码{% endif %}</button>
@@ -97,9 +116,21 @@
               <tr>
                 <th scope="row">{{ user.username }}</th>
                 <td data-label="姓名">{% if user.first_name or user.last_name %}{{ user|display_name }}{% else %}—{% endif %}</td>
-                <td data-label="角色">{% if user.is_superuser %}超级管理员{% elif user.is_staff %}管理员{% else %}成员{% endif %}</td>
+                <td data-label="角色">{% if user.is_superuser %}超级管理员{% elif user.is_staff %}管理员{% else %}成员{% endif %}{% if user.active_managed_groups %} <span class="acl-badge is-manager">负责人</span>{% endif %}</td>
                 <td data-label="状态"><span class="status-dot-label {% if user.is_active %}is-active{% else %}is-inactive{% endif %}">{% if user.is_active %}启用{% else %}停用{% endif %}</span></td>
-                <td data-label="可访问分组">{% for group in user.archive_groups.all %}{{ group.name }}{% if not forloop.last %}、{% endif %}{% empty %}未分配{% endfor %}</td>
+                <td data-label="可访问分组">
+                  {% if user.effective_access_status == 'inactive' %}
+                    <span class="muted">已停用（无访问权）</span>
+                  {% elif user.effective_access_status == 'staff' %}
+                    <span>全部启用分组（管理员权限）</span>{% if user.effective_group_entries %} <span class="muted">· 兼任负责人：{% for entry in user.effective_group_entries %}{{ entry.name }}{% if not forloop.last %}、{% endif %}{% endfor %}</span>{% endif %}
+                  {% else %}
+                    {% for entry in user.effective_group_entries %}
+                      <span>{{ entry.name }}{% if entry.is_manager and entry.is_public %}（公开·负责人）{% elif entry.is_manager %}（负责人）{% elif entry.is_public %}（公开）{% endif %}</span>{% if not forloop.last %}、{% endif %}
+                    {% empty %}
+                      <span class="muted">未分配</span>
+                    {% endfor %}
+                  {% endif %}
+                </td>
                 <td data-label="Agent 令牌">
                   {% if user.active_pat_list %}
                     <div class="pat-admin-cell">
@@ -113,21 +144,25 @@
                   {% endif %}
                 </td>
                 <td data-label="操作">
-                  <div class="table-actions">
-                    <a class="table-action" href="{% url 'edit_managed_user' user.pk %}">编辑</a>
-                    {% if user.pk != request.user.pk %}
-                      <a class="table-action" href="{% url 'reset_member_password' user.pk %}">重置密码</a>
-                    {% endif %}
-                    {% if user.active_pat_list %}
-                      <form method="post" action="{% url 'revoke_member_tokens' user.pk %}" class="inline-action-form">
-                        {% csrf_token %}
-                        {% if filter_query %}
-                          <input type="hidden" name="next" value="{% url 'manage_users' %}?{{ filter_query }}">
-                        {% endif %}
-                        <button type="submit" class="link-button danger">吊销令牌<span class="visually-hidden"> {{ user.username }}</span></button>
-                      </form>
-                    {% endif %}
-                  </div>
+                  {% if request.user.is_superuser or not user.is_staff or user.pk == request.user.pk %}
+                    <div class="table-actions">
+                      <a class="table-action" href="{% url 'edit_managed_user' user.pk %}">编辑</a>
+                      {% if user.pk != request.user.pk %}
+                        <a class="table-action" href="{% url 'reset_member_password' user.pk %}">重置密码</a>
+                      {% endif %}
+                      {% if user.active_pat_list %}
+                        <form method="post" action="{% url 'revoke_member_tokens' user.pk %}" class="inline-action-form">
+                          {% csrf_token %}
+                          {% if filter_query %}
+                            <input type="hidden" name="next" value="{% url 'manage_users' %}?{{ filter_query }}">
+                          {% endif %}
+                          <button type="submit" class="link-button danger">吊销令牌<span class="visually-hidden"> {{ user.username }}</span></button>
+                        </form>
+                      {% endif %}
+                    </div>
+                  {% else %}
+                    <span class="muted">同级管理员（仅超管可改）</span>
+                  {% endif %}
                 </td>
               </tr>
             {% empty %}

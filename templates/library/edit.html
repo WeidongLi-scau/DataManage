@@ -60,6 +60,18 @@
         </fieldset>
       {% endif %}
     {% endfor %}
+    {% if public_confirm_required %}
+      <div id="public-confirm-box" class="alert warning" role="alert">
+        <div>
+          <strong>公开访问确认</strong>
+          <p>该资料当前仅对私有项目组成员可见，加入公共分组（{{ public_group_names|join:"、" }}）后将对全站所有成员公开。</p>
+          <label class="checkbox-field" for="id_confirm_public">
+            <input id="id_confirm_public" type="checkbox" name="confirm_public" value="yes">
+            <span>我确认将此私有资料公开至公共资料组（全体成员可见）</span>
+          </label>
+        </div>
+      </div>
+    {% endif %}
   </section>
 
   {% include 'library/partials/extra_metadata_fields.html' %}

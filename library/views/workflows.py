@@ -15,7 +15,13 @@ from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from ..models import ArchiveGroup, Folder, Material, MaterialCategory, MaterialVersion
-from ..permissions import accessible_collections, accessible_groups, accessible_materials, can_manage_material
+from ..permissions import (
+    accessible_collections,
+    accessible_groups,
+    accessible_materials,
+    can_manage_material,
+    managed_group_id_set,
+)
 from ..services.exports import export_response
 from ..services.validation import parse_ascii_int as _parse_ascii_int
 from ._helpers import (
@@ -129,7 +135,8 @@ def bulk_materials(request):
         messages.error(request, "请先选择 1–200 份资料。")
         return redirect("home")
     action = request.POST.get("action", "")
-    editable = all(can_manage_material(request.user, item) for item in materials)
+    managed_ids = managed_group_id_set(request.user)
+    editable = all(can_manage_material(request.user, item, managed_group_ids=managed_ids) for item in materials)
     context = {
         "materials": materials,
         "editable": editable,
@@ -219,83 +226,145 @@ def bulk_materials(request):
                             context["error"] = "移除后会有资料失去全部项目归属，或集合与项目不再匹配，请先逐项调整。"
                             break
             if "error" not in context:
-                context.update(confirm=True, action_label=actions[action], target=target)
+                exposing_private_to_public = bool(
+                    action == "add_group"
+                    and target is not None
+                    and target.is_public
+                    and any(not any(g.is_public for g in item.groups.all()) for item in materials)
+                )
+                context.update(
+                    confirm=True,
+                    action_label=actions[action],
+                    target=target,
+                    exposing_private_to_public=exposing_private_to_public,
+                )
                 if request.POST.get("confirmed") == "yes":
-                    with transaction.atomic():
-                        material_pks = sorted(item.pk for item in materials)
-                        group_ids_to_lock = sorted(
-                            ({target.pk} if action.endswith("group") and target else set())
-                            | set(ArchiveGroup.objects.filter(materials__in=material_pks).values_list("pk", flat=True))
-                        )
-                        if group_ids_to_lock:
-                            list(
-                                ArchiveGroup.objects.select_for_update().filter(pk__in=group_ids_to_lock).order_by("pk")
+                    if exposing_private_to_public and request.POST.get("confirm_public") != "yes":
+                        context["error"] = "请先勾选下方的公开访问确认复选框，再执行公开操作。"
+                    else:
+                        needs_public_confirm_after_lock = False
+                        with transaction.atomic():
+                            material_pks = sorted(item.pk for item in materials)
+                            group_ids_to_lock = sorted(
+                                ({target.pk} if action.endswith("group") and target else set())
+                                | set(
+                                    ArchiveGroup.objects.filter(materials__in=material_pks).values_list("pk", flat=True)
+                                )
                             )
-                        folder_ids_to_lock = sorted({item.folder_id for item in materials if item.folder_id})
-                        if folder_ids_to_lock:
-                            list(Folder.objects.select_for_update().filter(pk__in=folder_ids_to_lock).order_by("pk"))
-                        locked = list(
-                            Material.objects.select_for_update(of=("self",))
-                            .select_related("folder")
-                            .filter(pk__in=material_pks, deleted_at__isnull=True)
-                            .order_by("pk")
-                        )
-                        visible_ids = set(
-                            accessible_materials(request.user).filter(pk__in=material_pks).values_list("pk", flat=True)
-                        )
-                        if (
-                            len(locked) != len(materials)
-                            or len(visible_ids) != len(materials)
-                            or any(not can_manage_material(request.user, item) for item in locked)
-                        ):
-                            raise Http404
-                        version_ids = []
-                        for item in locked:
+                            if group_ids_to_lock:
+                                list(
+                                    ArchiveGroup.objects.select_for_update()
+                                    .filter(pk__in=group_ids_to_lock)
+                                    .order_by("pk")
+                                )
+                            if action.endswith("group") and target is not None:
+                                target.refresh_from_db()
+                            folder_ids_to_lock = sorted({item.folder_id for item in materials if item.folder_id})
+                            if folder_ids_to_lock:
+                                list(
+                                    Folder.objects.select_for_update().filter(pk__in=folder_ids_to_lock).order_by("pk")
+                                )
+                            locked = list(
+                                Material.objects.select_for_update(of=("self",))
+                                .select_related("folder")
+                                .prefetch_related("groups", "collections")
+                                .filter(pk__in=material_pks, deleted_at__isnull=True)
+                                .order_by("pk")
+                            )
+                            visible_ids = set(
+                                accessible_materials(request.user)
+                                .filter(pk__in=material_pks)
+                                .values_list("pk", flat=True)
+                            )
                             if (
-                                action == "add_collection"
-                                and not item.groups.filter(pk__in=target.groups.values("pk")).exists()
+                                len(locked) != len(materials)
+                                or len(visible_ids) != len(materials)
+                                or any(
+                                    not can_manage_material(request.user, item, managed_group_ids=managed_ids)
+                                    for item in locked
+                                )
                             ):
                                 raise Http404
-                            if action == "remove_group":
-                                remaining = item.groups.exclude(pk=target.pk)
-                                if (
-                                    (item.folder_id and item.folder.group_id == target.pk)
-                                    or not remaining.exists()
-                                    or item.collections.exclude(groups__in=remaining).exists()
-                                ):
-                                    raise Http404
-                            if action == "category":
-                                item.category = target
-                            elif action == "add_collection":
-                                item.collections.add(target)
-                            elif action == "remove_collection":
-                                item.collections.remove(target)
-                            elif action == "add_group":
-                                item.groups.add(target)
-                            elif action == "remove_group":
-                                item.groups.remove(target)
-                            elif action == "delete":
-                                item.deleted_at = timezone.now()
-                                item.deleted_by = request.user
-                            changed_fields = ["updated_at"]
-                            if action == "category":
-                                changed_fields.append("category")
-                            elif action == "delete":
-                                changed_fields.extend(["deleted_at", "deleted_by"])
-                            item.save(update_fields=changed_fields)
-                            _call_public_audit(
-                                audit,
-                                request.user,
-                                f"material.bulk.{action}",
-                                item,
-                                target_id=target.pk if target else None,
-                            )
-                            if item.current_version_id:
-                                version_ids.append(item.current_version_id)
-                        if version_ids:
-                            transaction.on_commit(lambda ids=version_ids: _call_enqueue_index_versions(ids))
-                    messages.success(request, f"已完成：{actions[action]}，共 {len(materials)} 份资料。")
-                    return redirect("home")
+                            if (
+                                action == "add_group"
+                                and target is not None
+                                and target.is_public
+                                and any(not any(g.is_public for g in item.groups.all()) for item in locked)
+                                and request.POST.get("confirm_public") != "yes"
+                            ):
+                                needs_public_confirm_after_lock = True
+                            else:
+                                version_ids = []
+                                for item in locked:
+                                    if (
+                                        action == "add_collection"
+                                        and not item.groups.filter(pk__in=target.groups.values("pk")).exists()
+                                    ):
+                                        raise Http404
+                                    if action == "remove_group":
+                                        remaining = item.groups.exclude(pk=target.pk)
+                                        if (
+                                            (item.folder_id and item.folder.group_id == target.pk)
+                                            or not remaining.exists()
+                                            or item.collections.exclude(groups__in=remaining).exists()
+                                        ):
+                                            raise Http404
+                                    before_bulk = {}
+                                    after_bulk = {}
+                                    if action == "category":
+                                        before_bulk = {"category_id": item.category_id}
+                                        item.category = target
+                                        after_bulk = {"category_id": target.pk if target else None}
+                                    elif action == "add_collection":
+                                        before_bulk = {"collection_ids": sorted(c.pk for c in item.collections.all())}
+                                        item.collections.add(target)
+                                        after_bulk = {
+                                            "collection_ids": sorted(set(before_bulk["collection_ids"]) | {target.pk})
+                                        }
+                                    elif action == "remove_collection":
+                                        before_bulk = {"collection_ids": sorted(c.pk for c in item.collections.all())}
+                                        item.collections.remove(target)
+                                        after_bulk = {
+                                            "collection_ids": sorted(set(before_bulk["collection_ids"]) - {target.pk})
+                                        }
+                                    elif action == "add_group":
+                                        before_bulk = {"group_ids": sorted(g.pk for g in item.groups.all())}
+                                        item.groups.add(target)
+                                        after_bulk = {"group_ids": sorted(set(before_bulk["group_ids"]) | {target.pk})}
+                                    elif action == "remove_group":
+                                        before_bulk = {"group_ids": sorted(g.pk for g in item.groups.all())}
+                                        item.groups.remove(target)
+                                        after_bulk = {"group_ids": sorted(set(before_bulk["group_ids"]) - {target.pk})}
+                                    elif action == "delete":
+                                        before_bulk = {"deleted_at": None}
+                                        item.deleted_at = timezone.now()
+                                        item.deleted_by = request.user
+                                        after_bulk = {"deleted_at": item.deleted_at.isoformat()}
+                                    changed_fields = ["updated_at"]
+                                    if action == "category":
+                                        changed_fields.append("category")
+                                    elif action == "delete":
+                                        changed_fields.extend(["deleted_at", "deleted_by"])
+                                    item.save(update_fields=changed_fields)
+                                    _call_public_audit(
+                                        audit,
+                                        request.user,
+                                        f"material.bulk.{action}",
+                                        item,
+                                        target_id=target.pk if target else None,
+                                        before=before_bulk,
+                                        after=after_bulk,
+                                    )
+                                    if item.current_version_id:
+                                        version_ids.append(item.current_version_id)
+                                if version_ids:
+                                    transaction.on_commit(lambda ids=version_ids: _call_enqueue_index_versions(ids))
+                        if needs_public_confirm_after_lock:
+                            context["exposing_private_to_public"] = True
+                            context["error"] = "请先勾选下方的公开访问确认复选框，再执行公开操作。"
+                        else:
+                            messages.success(request, f"已完成：{actions[action]}，共 {len(materials)} 份资料。")
+                            return redirect("home")
     return render(request, "library/bulk_materials.html", context)
 
 

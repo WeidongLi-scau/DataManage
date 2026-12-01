@@ -30,7 +30,8 @@ DataManage（TeamInfo）面向受信任的课题组内网，或运行于已启�
 - **Web 认证与密码生命周期**
   - 新建成员与管理员重置密码均采用 `secrets.token_urlsafe(18)` 生成，在 `Cache-Control: private, no-store` 响应中仅展示一次，不写入 `AuditLog`。
   - `PasswordChangeRequiredMiddleware` 强制 `UserAccountState.must_change_password=True` 的账号只能访问 `/password/change/`、`/logout/` 与 `/health/`。
-  - `staff` 管理员不能修改或重置 `superuser` 账号、不能提权为 `is_staff`，也不能停用自身账号。
+  - `staff` 管理员不能修改、停用、重置密码或强制吊销 `superuser` 及其他同级 `is_staff` 账号的 PAT（仅 `superuser` 可管理其他管理员；`staff` 仍可编辑自身基础信息），不能提权为 `is_staff`，也不能停用自身账号。
+  - 将私有资料加入公共资料组，或拥有私有组权限的成员上传/导入至公共资料组时，Web 与 `/api/v1/` 均强制要求显式二次确认（`confirm_public`），防止误公开内部资料。
   - 登录限流默认限制单账号+IP `5` 次 / `300s`、单 IP `20` 次 / `300s`，仅采信 `TRUSTED_PROXY_CIDRS` 内的 `X-Forwarded-For`，并与 Nginx 认证路由限流（`10r/m`）协同防护。
 - **Agent REST API（`/api/v1/`）与个人访问令牌（PAT）**
   - 令牌格式为 `ti_pat_<8位十六进制前缀>_<随机密钥>`；数据库仅存 `prefix` 与 SHA-256 `token_hash`（常量时间比对），明文仅在创建时返回一次（`Cache-Control: private, no-store`）。
@@ -40,9 +41,11 @@ DataManage（TeamInfo）面向受信任的课题组内网，或运行于已启�
   - 写操作强制要求 `expected_updated_at` 乐观锁（冲突返 `409 CONFLICT_OPTIMISTIC_LOCK`）；删除端点仅移入回收站，`/api/v1/` 永不暴露永久清理接口；所有写/删/下载动作记入 `AuditLog`（附 `source="agent_api"` 与 `token_prefix`）。
   - 站内 Skill 离线包（`/account/agent-skill/bundle.{tar.gz,zip}`、`SHA256SUMS`）仅由 `skills/teaminfo-library/` 确定性打包，严禁夹带任何用户令牌或配置文件；CLI（`teaminfo_cli.py`）禁止命令行传 `--token`，并以 `0600` 权限写入 POSIX 凭证文件。
 - **权限边界与 404 隐匿**
-  - `ArchiveGroup`（`is_active=True` 且用户为成员/管理员或组为公开组）是唯一授权边界；`MaterialCollection` 不扩展访问权限。
+  - `ArchiveGroup`（`is_active=True`、`user.is_active=True` 且用户为成员/负责人或组为公开组）是唯一授权边界；`MaterialCollection` 不扩展访问权限。
+  - 项目负责人在其负责组内可管理及在回收站恢复非跨未负责分组的资料与目录，涉及跨未负责分组的资料须转由系统管理员处理；永久彻底清理仅限 `staff` / `superuser`。
   - 多组共享资料与跨组专题合集在所有 Web 页面（检索列表、详情、星标、最近动态、批量确认、`/manage/collections/` 表格与 `?q=` 分组检索）、首页 `?group=`/`?collection=` 参数校验及 CSV/XLSX 导出中，统一按 `accessible_groups(user)` / `accessible_collections(user)` / `manageable_groups(user)` 过滤可见分组与合集标签，不泄露私有或停用分组名称与存在性。
   - 未授权的资料、目录、批次、`/manage/`、`/system/` 与 `/api/v1/` 请求均返回 `404` 隐匿存在性；双向关联展示经 `accessible_materials(user)` 过滤。
+  - 管理写操作（成员、分组及成员/负责人变更、合集、分类、期刊、资料与目录）均记录结构化 `before`/`after` 审计差异，并自动清洗 `password`、`password_hash`、`initial_password`、`token`、`raw_token`、`token_hash`、`secret` 等敏感键。
 - **Strict CSP、Markdown 清洗与文件校验**
   - `StrictCSPMiddleware` 每请求生成随机 nonce（`script-src 'self' 'nonce-...'`、`style-src 'self'`、`object-src 'none'`、`base-uri 'self'`），并设置 `Referrer-Policy: same-origin`、`Permissions-Policy`、`COOP: same-origin`、`X-Content-Type-Options: nosniff`、`X-Frame-Options: SAMEORIGIN`。所有模板零内联 `on*=` 与 `style=` 属性。
   - 上传文件保存在 Web 静态根目录之外的 `MEDIA_ROOT/objects/<2>/<sha256>`，校验文件魔数与结构（含 Office 压缩炸弹防护）。

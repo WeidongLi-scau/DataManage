@@ -7,7 +7,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -28,8 +28,16 @@ from ..models import (
     StarredMaterial,
     UploadBatchItem,
 )
-from ..permissions import accessible_collections, accessible_materials, can_manage_material
+from ..permissions import (
+    accessible_collections,
+    accessible_materials,
+    can_access_recycle_bin,
+    can_manage_material,
+    managed_group_id_set,
+    requires_public_exposure_confirmation,
+)
 from ..services import uploads as uploads_service
+from ..services.audit import build_audit_diff
 from ..services.metadata_schemas import (
     build_extra_metadata_display,
     build_extra_metadata_form_groups,
@@ -62,6 +70,42 @@ class _ConcurrencyConflict(Exception):
     def __init__(self, latest):
         super().__init__("concurrency_conflict")
         self.latest = latest
+
+
+def _material_audit_snapshot(mat) -> dict:
+    groups = list(mat.groups.order_by("pk").values_list("pk", "name"))
+    cols = list(mat.collections.order_by("pk").values_list("pk", "name"))
+    pub = getattr(mat, "publication", None)
+    snapshot = {
+        "title": mat.title,
+        "description": mat.description,
+        "category_id": mat.category_id,
+        "tags": mat.tags,
+        "record_type": mat.record_type,
+        "document_date": mat.document_date.isoformat() if mat.document_date else None,
+        "extra_metadata": dict(mat.extra_metadata or {}),
+        "group_ids": [pk for pk, _ in groups],
+        "group_names": [name for _, name in groups],
+        "collection_ids": [pk for pk, _ in cols],
+        "collection_names": [name for _, name in cols],
+    }
+    if mat.record_type == Material.RecordType.PUBLICATION and pub is not None:
+        snapshot["publication"] = {
+            "authors": pub.authors,
+            "publication_date": pub.publication_date.isoformat() if pub.publication_date else None,
+            "publication_year": pub.publication_year,
+            "publication_month": pub.publication_month,
+            "journal_id": pub.journal_id,
+            "journal_name": pub.journal_name,
+            "volume": pub.volume,
+            "issue": pub.issue,
+            "pages": pub.pages,
+            "doi": pub.doi,
+            "url": pub.url,
+        }
+    else:
+        snapshot["publication"] = None
+    return snapshot
 
 
 def _can_retry_version(user, material, version, *, now=None):
@@ -300,6 +344,8 @@ def edit_material(request, material_id):
     ) or _version_token(material.updated_at)
     concurrency_conflict = False
     latest_material = None
+    public_confirm_required = False
+    public_group_names = []
     extra_metadata_values = dict(material.extra_metadata or {})
     extra_metadata_errors = {}
     if request.method == "POST":
@@ -325,7 +371,8 @@ def edit_material(request, material_id):
                     Folder.objects.select_for_update().filter(pk=material.folder_id, deleted_at__isnull=True).first()
                 locked = (
                     Material.objects.select_for_update(of=("self",))
-                    .select_related("folder")
+                    .select_related("folder", "publication")
+                    .prefetch_related("groups", "collections")
                     .filter(pk=material.pk, deleted_at__isnull=True)
                     .first()
                 )
@@ -343,7 +390,8 @@ def edit_material(request, material_id):
                     and submitted_token != _version_token(locked.updated_at)
                 ):
                     raise _ConcurrencyConflict(locked)
-                preserved_groups = list(locked.groups.exclude(pk__in=allowed_groups))
+                existing_groups = list(locked.groups.all())
+                preserved_groups = [g for g in existing_groups if not allowed_groups.filter(pk=g.pk).exists()]
                 preserved_collections = list(locked.collections.exclude(pk__in=allowed_collections))
                 selected_groups = list(form.cleaned_data["groups"]) + preserved_groups
                 selected_collections = list(form.cleaned_data["collections"]) + preserved_collections
@@ -361,7 +409,19 @@ def edit_material(request, material_id):
                 if invalid_collection:
                     form.add_error("collections", "所选专题合集不属于资料的任一授权分组。")
                     raise ValidationError("collections")
+                if (
+                    requires_public_exposure_confirmation(existing_groups, selected_groups)
+                    and request.POST.get("confirm_public") != "yes"
+                ):
+                    public_confirm_required = True
+                    public_group_names = [group.name for group in selected_groups if group.is_public]
+                    form.add_error(
+                        None,
+                        "该资料将从私有状态加入公共资料组并向全站成员公开，请勾选下方确认框后再保存。",
+                    )
+                    raise ValidationError("confirm_public")
 
+                before_material_map = _material_audit_snapshot(locked)
                 locked.title = form.cleaned_data["title"]
                 locked.description = form.cleaned_data["description"]
                 locked.category = form.cleaned_data["category"]
@@ -395,7 +455,20 @@ def edit_material(request, material_id):
                         "library.views",
                         "library.views.uploads",
                     )(locked, form.cleaned_data)
-                _call_audit(_audit, request, "material.update", locked)
+                locked_for_audit = (
+                    Material.objects.select_related("publication")
+                    .prefetch_related("groups", "collections")
+                    .get(pk=locked.pk)
+                )
+                after_material_map = _material_audit_snapshot(locked_for_audit)
+                _call_audit(
+                    _audit,
+                    request,
+                    "material.update",
+                    locked,
+                    title=locked.title[:120],
+                    **build_audit_diff(before_material_map, after_material_map),
+                )
                 if locked.current_version_id:
                     transaction.on_commit(lambda vid=locked.current_version_id: _call_enqueue_index_versions([vid]))
             messages.success(request, "资料信息已更新。")
@@ -425,6 +498,8 @@ def edit_material(request, material_id):
             "expected_updated_at": expected_updated_at,
             "concurrency_conflict": concurrency_conflict,
             "latest_material": latest_material,
+            "public_confirm_required": public_confirm_required,
+            "public_group_names": public_group_names,
             "extra_metadata_form": build_extra_metadata_form_groups(
                 active_record_type, extra_metadata_values, extra_metadata_errors
             ),
@@ -492,6 +567,7 @@ def delete_material(request, material_id):
         locked = (
             Material.objects.select_for_update(of=("self",))
             .select_related("folder")
+            .prefetch_related("groups")
             .filter(pk=material.pk, deleted_at__isnull=True)
             .first()
         )
@@ -504,10 +580,21 @@ def delete_material(request, material_id):
         if not can_manage_material(request.user, locked):
             messages.error(request, "只有上传者或管理员可以移入回收站。")
             return redirect("home")
+        group_ids = sorted(g.pk for g in locked.groups.all())
         locked.deleted_at = timezone.now()
         locked.deleted_by = request.user
         locked.save(update_fields=["deleted_at", "deleted_by", "updated_at"])
-        _call_audit(_audit, request, "material.delete", locked)
+        _call_audit(
+            _audit,
+            request,
+            "material.delete",
+            locked,
+            title=locked.title[:120],
+            folder_id=locked.folder_id,
+            group_ids=group_ids,
+            before={"deleted_at": None},
+            after={"deleted_at": locked.deleted_at.isoformat()},
+        )
         if locked.current_version_id:
             transaction.on_commit(lambda vid=locked.current_version_id: _call_enqueue_index_versions([vid]))
     request.session["undo_deleted_material"] = {"id": locked.pk, "title": locked.title[:120]}
@@ -535,22 +622,48 @@ def _cleanup_previews(preview_names):
 @login_required
 @never_cache
 def recycle_bin(request):
-    if not (request.user.is_staff or request.user.is_superuser):
+    is_admin = request.user.is_staff or request.user.is_superuser
+    managed_ids = set() if is_admin else managed_group_id_set(request.user)
+    if not is_admin and not managed_ids:
         raise Http404
     active_type = request.GET.get("type", "all").strip().lower()
     if active_type not in {"all", "materials", "folders"}:
         active_type = "all"
     query = request.GET.get("q", "").replace("\x00", "").strip()[:120]
 
-    materials_qs = (
-        accessible_materials(request.user, include_deleted=True)
-        .filter(deleted_at__isnull=False)
-        .select_related("deleted_by", "folder", "folder__group")
-        .order_by("-deleted_at", "-pk")
-    )
-    all_folders = list(
-        Folder.objects.filter(deleted_at__isnull=False).select_related("group", "parent").order_by("-deleted_at", "-pk")
-    )
+    if is_admin:
+        materials_qs = (
+            accessible_materials(request.user, include_deleted=True)
+            .filter(deleted_at__isnull=False)
+            .select_related("deleted_by", "folder", "folder__group")
+            .order_by("-deleted_at", "-pk")
+        )
+        all_folders = list(
+            Folder.objects.filter(deleted_at__isnull=False)
+            .select_related("group", "parent")
+            .order_by("-deleted_at", "-pk")
+        )
+    else:
+        materials_qs = (
+            accessible_materials(request.user, include_deleted=True, allowed_group_ids=managed_ids)
+            .filter(deleted_at__isnull=False)
+            .filter(Q(folder__isnull=True) | Q(folder__group_id__in=managed_ids))
+            .exclude(
+                Exists(
+                    Material.groups.through.objects.filter(
+                        material_id=OuterRef("pk"),
+                        archivegroup__is_active=True,
+                    ).exclude(archivegroup_id__in=managed_ids)
+                )
+            )
+            .select_related("deleted_by", "folder", "folder__group")
+            .order_by("-deleted_at", "-pk")
+        )
+        all_folders = list(
+            Folder.objects.filter(deleted_at__isnull=False, group_id__in=managed_ids)
+            .select_related("group", "parent")
+            .order_by("-deleted_at", "-pk")
+        )
     root_folders = [
         folder for folder in all_folders if not folder.parent or folder.parent.deletion_batch != folder.deletion_batch
     ]
@@ -622,6 +735,7 @@ def recycle_bin(request):
             "filter_query": filter_query,
             "extra_folders_count": extra_folders_count,
             "show_folders_section": show_folders_section,
+            "can_purge": is_admin,
         },
     )
 
@@ -629,7 +743,9 @@ def recycle_bin(request):
 @login_required
 @require_POST
 def recycle_bin_batch(request):
-    if not (request.user.is_staff or request.user.is_superuser):
+    is_admin = request.user.is_staff or request.user.is_superuser
+    managed_ids = set() if is_admin else managed_group_id_set(request.user)
+    if not is_admin and not managed_ids:
         raise Http404
     operation = request.POST.get("operation", "").strip()
     if operation == "restore_materials":
@@ -663,9 +779,23 @@ def recycle_bin_batch(request):
             locked_items = list(
                 Material.objects.select_for_update(of=("self",))
                 .select_related("folder")
+                .prefetch_related("groups")
                 .filter(pk__in=unique_ids, deleted_at__isnull=False)
                 .order_by("pk")
             )
+            if not is_admin:
+                visible_ids = set(
+                    accessible_materials(request.user, include_deleted=True, allowed_group_ids=managed_ids)
+                    .filter(pk__in=unique_ids)
+                    .values_list("pk", flat=True)
+                )
+                if len(locked_items) != len(unique_ids) or len(visible_ids) != len(unique_ids):
+                    raise Http404
+                for item in locked_items:
+                    if not can_manage_material(request.user, item, managed_group_ids=managed_ids):
+                        raise Http404
+                    if item.folder_id and item.folder.group_id not in managed_ids:
+                        raise Http404
             for item in locked_items:
                 locked_folder = locked_folders.get(item.folder_id) if item.folder_id else None
                 if locked_folder is None and item.folder_id:
@@ -673,11 +803,24 @@ def recycle_bin_batch(request):
                 if locked_folder and locked_folder.deleted_at is not None:
                     skipped_folder += 1
                     continue
+                before_deleted_at = item.deleted_at.isoformat() if item.deleted_at else None
+                group_ids = sorted(g.pk for g in item.groups.all())
                 item.deleted_at = None
                 item.deleted_by = None
                 item.folder_deletion_batch = None
                 item.save(update_fields=["deleted_at", "deleted_by", "folder_deletion_batch", "updated_at"])
-                _call_audit(_audit, request, "material.restore", item, batch=True)
+                _call_audit(
+                    _audit,
+                    request,
+                    "material.restore",
+                    item,
+                    batch=True,
+                    title=item.title[:120],
+                    folder_id=item.folder_id,
+                    group_ids=group_ids,
+                    before={"deleted_at": before_deleted_at},
+                    after={"deleted_at": None},
+                )
                 if item.current_version_id:
                     version_ids.append(item.current_version_id)
                 restored += 1
@@ -692,6 +835,8 @@ def recycle_bin_batch(request):
         return redirect("recycle_bin")
 
     if operation == "purge_materials":
+        if not is_admin:
+            raise Http404
         if request.POST.get("confirmed") != "yes":
             messages.error(request, "请先二次确认彻底清理操作。")
             return redirect("recycle_bin")
@@ -723,6 +868,8 @@ def recycle_bin_batch(request):
         return redirect("recycle_bin")
 
     if operation == "purge_folder":
+        if not is_admin:
+            raise Http404
         if request.POST.get("confirmed") != "yes":
             messages.error(request, "请先二次确认彻底清理文件夹操作。")
             return redirect("recycle_bin")
@@ -802,7 +949,8 @@ def restore_material(request, material_id):
     material = get_object_or_404(
         accessible_materials(request.user, include_deleted=True), pk=material_id, deleted_at__isnull=False
     )
-    if not (request.user.is_staff or request.user.is_superuser or material.uploaded_by_id == request.user.id):
+    managed_ids = managed_group_id_set(request.user)
+    if not can_manage_material(request.user, material, managed_group_ids=managed_ids):
         raise Http404
     with transaction.atomic():
         if material.folder_id:
@@ -810,24 +958,37 @@ def restore_material(request, material_id):
         locked = (
             Material.objects.select_for_update(of=("self",))
             .select_related("folder")
+            .prefetch_related("groups")
             .filter(pk=material.pk, deleted_at__isnull=False)
             .first()
         )
         if not locked or not accessible_materials(request.user, include_deleted=True).filter(pk=locked.pk).exists():
             raise Http404
-        if not (request.user.is_staff or request.user.is_superuser or locked.uploaded_by_id == request.user.id):
+        if not can_manage_material(request.user, locked, managed_group_ids=managed_ids):
             raise Http404
         if locked.folder and locked.folder.deleted_at:
             messages.error(request, "请先从回收站恢复所属文件夹。")
-            return redirect("recycle_bin" if request.user.is_staff or request.user.is_superuser else "home")
+            return redirect("recycle_bin" if can_access_recycle_bin(request.user) else "home")
+        before_deleted_at = locked.deleted_at.isoformat() if locked.deleted_at else None
+        group_ids = sorted(g.pk for g in locked.groups.all())
         locked.deleted_at = None
         locked.deleted_by = None
         locked.save(update_fields=["deleted_at", "deleted_by", "updated_at"])
-        _call_audit(_audit, request, "material.restore", locked)
+        _call_audit(
+            _audit,
+            request,
+            "material.restore",
+            locked,
+            title=locked.title[:120],
+            folder_id=locked.folder_id,
+            group_ids=group_ids,
+            before={"deleted_at": before_deleted_at},
+            after={"deleted_at": None},
+        )
         if locked.current_version_id:
             transaction.on_commit(lambda vid=locked.current_version_id: _call_enqueue_index_versions([vid]))
     messages.success(request, "资料已恢复。")
-    return redirect("recycle_bin" if request.user.is_staff or request.user.is_superuser else "home")
+    return redirect("recycle_bin" if can_access_recycle_bin(request.user) else "home")
 
 
 def _is_json_request(request):

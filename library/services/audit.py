@@ -63,6 +63,7 @@ AUDIT_ACTION_GROUPS = {
         "group.create",
         "group.update",
         "group.members.update",
+        "group.managers.update",
         "collection.create",
         "collection.update",
         "category.create",
@@ -141,6 +142,7 @@ AUDIT_ACTION_LABELS = {
     "group.create": "创建项目分组",
     "group.update": "更新项目分组",
     "group.members.update": "变更分组成员",
+    "group.managers.update": "变更分组负责人",
     "collection.create": "创建资料集合",
     "collection.update": "更新资料集合",
     "category.create": "创建资料分类",
@@ -191,7 +193,7 @@ def format_audit_details(details) -> str:
         return str(details)
     parts = []
     for key, value in details.items():
-        if value is None or value == "" or value == []:
+        if value is None or value == "" or value == [] or value == {}:
             continue
         if isinstance(value, (list, tuple)):
             rendered = ", ".join(str(item) for item in value)
@@ -302,23 +304,60 @@ def audit_csv_response(queryset) -> StreamingHttpResponse:
     return response
 
 
-_SENSITIVE_AUDIT_KEYS = frozenset({"token", "raw_token", "token_hash", "password", "secret", "authorization", "bearer"})
+_SENSITIVE_AUDIT_KEYS = frozenset(
+    {
+        "token",
+        "raw_token",
+        "token_hash",
+        "password",
+        "password_hash",
+        "initial_password",
+        "secret",
+        "raw_secret",
+        "plaintext",
+        "authorization",
+        "bearer",
+    }
+)
 
 
-def _scrub_sensitive_audit_value(value):
+def scrub_sensitive_audit_value(value):
     if isinstance(value, dict):
         return {
-            key: _scrub_sensitive_audit_value(item)
+            key: scrub_sensitive_audit_value(item)
             for key, item in value.items()
             if str(key).casefold() not in _SENSITIVE_AUDIT_KEYS
         }
     if isinstance(value, (list, tuple)):
-        return [_scrub_sensitive_audit_value(item) for item in value]
+        return [scrub_sensitive_audit_value(item) for item in value]
     return value
 
 
+_scrub_sensitive_audit_value = scrub_sensitive_audit_value
+
+
+def build_audit_diff(before_map: dict, after_map: dict) -> dict:
+    changed_fields = []
+    before_diff = {}
+    after_diff = {}
+    for key in dict.fromkeys([*before_map.keys(), *after_map.keys()]):
+        before_val = before_map.get(key)
+        after_val = after_map.get(key)
+        if before_val != after_val:
+            changed_fields.append(key)
+            before_diff[key] = before_val
+            after_diff[key] = after_val
+    return scrub_sensitive_audit_value(
+        {
+            "changed_fields": changed_fields,
+            "before": before_diff,
+            "after": after_diff,
+        }
+    )
+
+
 def audit_agent_api(request, action: str, obj=None, *, details=None) -> AuditLog:
-    merged: dict = _scrub_sensitive_audit_value(details) if isinstance(details, dict) else {}
+    merged: dict = scrub_sensitive_audit_value(details) if isinstance(details, dict) else {}
     token = getattr(request, "agent_token", None)
     merged["source"] = "agent_api"
     merged["token_prefix"] = token.prefix if token is not None else ""

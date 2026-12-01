@@ -353,8 +353,24 @@ class ManagedUserEditForm(forms.ModelForm):
         self._preserved_groups = (
             list(self.instance.archive_groups.exclude(pk__in=groups.values("pk"))) if self.instance.pk else []
         )
+        self.managed_groups = (
+            list(self.instance.managed_archive_groups.filter(is_active=True).order_by("name", "pk"))
+            if self.instance.pk
+            else []
+        )
         if self.actor and not self.actor.is_superuser:
             self.fields["is_staff"].disabled = True
+
+    def clean(self):
+        cleaned = super().clean()
+        if (
+            self.actor
+            and not self.actor.is_superuser
+            and self.instance.pk
+            and (self.instance.is_superuser or (self.instance.is_staff and self.instance.pk != self.actor.pk))
+        ):
+            raise forms.ValidationError("只有超级管理员可以修改其他管理员账户。")
+        return cleaned
 
     def clean_username(self):
         username = self.cleaned_data["username"]
@@ -419,13 +435,27 @@ class ArchiveGroupForm(forms.ModelForm):
         widgets = {"members": forms.CheckboxSelectMultiple, "managers": forms.CheckboxSelectMultiple}
         field_classes = {"members": BoundedModelMultipleChoiceField, "managers": BoundedModelMultipleChoiceField}
 
-    def clean(self):
-        cleaned = super().clean()
-        members = cleaned.get("members")
-        managers = cleaned.get("managers")
-        if members is not None and managers is not None and managers.exclude(pk__in=members.values("pk")).exists():
-            self.add_error("managers", "项目负责人或集合管理员必须是该组成员。")
-        return cleaned
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.instance.pk and self.instance.is_public:
+            for field_name in ("members", "managers", "is_active"):
+                self.fields.pop(field_name, None)
+            return
+        user_model = get_user_model()
+        base_q = Q(is_active=True, is_superuser=False)
+        if self.instance.pk:
+            existing_member_ids = list(self.instance.members.values_list("pk", flat=True))
+            existing_manager_ids = list(self.instance.managers.values_list("pk", flat=True))
+            self.fields["members"].queryset = (
+                user_model.objects.filter(base_q | Q(pk__in=existing_member_ids)).distinct().order_by("username", "pk")
+            )
+            self.fields["managers"].queryset = (
+                user_model.objects.filter(base_q | Q(pk__in=existing_manager_ids)).distinct().order_by("username", "pk")
+            )
+        else:
+            candidate_qs = user_model.objects.filter(base_q).order_by("username", "pk")
+            self.fields["members"].queryset = candidate_qs
+            self.fields["managers"].queryset = candidate_qs
 
 
 class PersonalAccessTokenCreateForm(forms.Form):

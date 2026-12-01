@@ -73,6 +73,19 @@
         </div>
       </div>
 
+      {% if public_confirm_required %}
+        <div class="alert warning" role="alert">
+          <div>
+            <strong>公开访问确认</strong>
+            <p>所选分组包含公共资料组（{{ public_group_names|join:"、" }}），导入后将对全站所有启用成员公开。</p>
+            <label class="checkbox-field" for="id_confirm_public">
+              <input id="id_confirm_public" type="checkbox" name="confirm_public" value="yes">
+              <span>我确认将所选文献导入至公共资料组（全体成员可见）</span>
+            </label>
+          </div>
+        </div>
+      {% endif %}
+
       <div class="table-wrap">
         <table class="manage-table bib-preview-table">
           <caption>BibTeX 批量导入核对表</caption>

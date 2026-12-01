@@ -5,7 +5,13 @@ from .models import ArchiveGroup, Material, MaterialCollection
 _UNSET = object()
 
 
+def _is_active_user(user) -> bool:
+    return bool(user is not None and getattr(user, "is_authenticated", False) and getattr(user, "is_active", False))
+
+
 def accessible_groups(user):
+    if not _is_active_user(user):
+        return ArchiveGroup.objects.none()
     groups = ArchiveGroup.objects.filter(is_active=True)
     if user.is_superuser or user.is_staff:
         return groups
@@ -20,6 +26,8 @@ def accessible_materials(user, include_deleted=False, *, allowed_group_ids=None,
         queryset = queryset.filter(deleted_at__isnull=True).filter(
             Q(folder__isnull=True) | Q(folder__deleted_at__isnull=True)
         )
+    if not _is_active_user(user):
+        return queryset.none()
     if user.is_superuser or user.is_staff:
         return queryset
     group_membership = Material.groups.through.objects.filter(material_id=OuterRef("pk"))
@@ -30,15 +38,36 @@ def accessible_materials(user, include_deleted=False, *, allowed_group_ids=None,
     return queryset.filter(Exists(group_membership.filter(archivegroup_id__in=accessible_groups(user).values("pk"))))
 
 
-def can_manage_material(user, material):
-    return user.is_superuser or user.is_staff or material.uploaded_by_id == user.id
+def can_manage_material(user, material, *, managed_group_ids=_UNSET):
+    if not _is_active_user(user):
+        return False
+    if user.is_superuser or user.is_staff:
+        return True
+    if material.uploaded_by_id == user.pk:
+        return True
+    if managed_group_ids is _UNSET:
+        managed_group_ids = managed_group_id_set(user)
+    if not managed_group_ids:
+        return False
+    active_group_ids = {group.pk for group in material.groups.all() if group.is_active}
+    return bool(active_group_ids) and active_group_ids.issubset(managed_group_ids)
 
 
 def manageable_groups(user):
+    if not _is_active_user(user):
+        return ArchiveGroup.objects.none()
     groups = ArchiveGroup.objects.filter(is_active=True)
     if user.is_superuser or user.is_staff:
         return groups
     return groups.filter(managers=user).distinct()
+
+
+def can_access_recycle_bin(user) -> bool:
+    if not _is_active_user(user):
+        return False
+    if user.is_superuser or user.is_staff:
+        return True
+    return manageable_groups(user).exists()
 
 
 def accessible_collections(user, *, allowed_group_ids=None):
@@ -48,16 +77,20 @@ def accessible_collections(user, *, allowed_group_ids=None):
         if not allowed_group_ids:
             return qs.none()
         return qs.filter(Exists(through.filter(archivegroup_id__in=allowed_group_ids)))
+    if not _is_active_user(user):
+        return qs.none()
     return qs.filter(Exists(through.filter(archivegroup_id__in=accessible_groups(user).values("pk"))))
 
 
 def can_manage_collection(user, collection):
-    return user.is_superuser or user.is_staff or collection.groups.filter(managers=user).exists()
+    if not _is_active_user(user):
+        return False
+    return user.is_superuser or user.is_staff or collection.groups.filter(is_active=True, managers=user).exists()
 
 
 def visible_group_id_set(user):
     """Return allowed ArchiveGroup IDs for UI/export display, or None if unrestricted (staff/superuser)."""
-    if user is None or not user.is_authenticated:
+    if not _is_active_user(user):
         return set()
     if user.is_superuser or user.is_staff:
         return None
@@ -66,7 +99,7 @@ def visible_group_id_set(user):
 
 def visible_collection_id_set(user, *, allowed_group_ids=_UNSET):
     """Return allowed MaterialCollection IDs for UI display, or None if unrestricted (staff/superuser)."""
-    if user is None or not user.is_authenticated:
+    if not _is_active_user(user):
         return set()
     if user.is_superuser or user.is_staff:
         return None
@@ -81,11 +114,27 @@ def visible_collection_id_set(user, *, allowed_group_ids=_UNSET):
 
 def managed_group_id_set(user):
     """Return manageable ArchiveGroup IDs for collection management UI, or None if unrestricted."""
-    if user is None or not user.is_authenticated:
+    if not _is_active_user(user):
         return set()
     if user.is_superuser or user.is_staff:
         return None
     return set(manageable_groups(user).values_list("pk", flat=True))
+
+
+def requires_public_upload_confirmation(allowed_groups, selected_groups) -> bool:
+    """Require explicit confirmation when uploading/importing to a public group while also having private groups."""
+    if not any(getattr(group, "is_public", False) for group in selected_groups):
+        return False
+    if hasattr(allowed_groups, "filter"):
+        return allowed_groups.filter(is_public=False).exists()
+    return any(not getattr(group, "is_public", False) for group in allowed_groups)
+
+
+def requires_public_exposure_confirmation(existing_groups, selected_groups) -> bool:
+    """Require explicit confirmation when transitioning an existing material from private-only to public."""
+    was_public = any(getattr(group, "is_public", False) for group in existing_groups)
+    will_be_public = any(getattr(group, "is_public", False) for group in selected_groups)
+    return (not was_public) and will_be_public
 
 
 def visible_material_groups(user, material, *, allowed_group_ids=_UNSET):

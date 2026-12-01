@@ -37,9 +37,11 @@ from ..services.audit import (
     AUDIT_ACTION_LABELS,
     AUDIT_EXPORT_MAX_ROWS,
     audit_csv_response,
+    build_audit_diff,
     describe_audit_action,
     filter_audit_logs,
     format_audit_details,
+    scrub_sensitive_audit_value,
 )
 from ..services.validation import MAX_DB_INT32, parse_ascii_int
 from ._helpers import _audit, _call_audit, collection_manager_view, staff_view
@@ -47,6 +49,62 @@ from ._helpers import _audit, _call_audit, collection_manager_view, staff_view
 
 def _clean_query(request):
     return (request.GET.get("q") or "").replace("\x00", "").strip()[:120]
+
+
+def _user_audit_snapshot(target_user) -> dict:
+    groups = list(target_user.archive_groups.order_by("pk").values_list("pk", "name"))
+    return {
+        "username": target_user.username,
+        "first_name": target_user.first_name,
+        "last_name": target_user.last_name,
+        "email": target_user.email,
+        "is_active": bool(target_user.is_active),
+        "is_staff": bool(target_user.is_staff),
+        "archive_group_ids": [pk for pk, _ in groups],
+        "archive_group_names": [name for _, name in groups],
+    }
+
+
+def _group_meta_snapshot(group_obj) -> dict:
+    return {
+        "name": group_obj.name,
+        "description": group_obj.description,
+        "is_public": bool(group_obj.is_public),
+        "is_active": bool(group_obj.is_active),
+    }
+
+
+def _group_role_snapshot(relation_manager) -> tuple[list[int], list[str]]:
+    rows = list(relation_manager.order_by("pk").values_list("pk", "username"))
+    return [pk for pk, _ in rows], [username for _, username in rows]
+
+
+def _collection_audit_snapshot(col_obj) -> dict:
+    groups = list(col_obj.groups.order_by("pk").values_list("pk", "name"))
+    return {
+        "name": col_obj.name,
+        "description": col_obj.description,
+        "is_active": bool(col_obj.is_active),
+        "group_ids": [pk for pk, _ in groups],
+        "group_names": [name for _, name in groups],
+    }
+
+
+def _category_audit_snapshot(cat_obj) -> dict:
+    return {
+        "name": cat_obj.name,
+        "sort_order": cat_obj.sort_order,
+        "description": cat_obj.description,
+        "is_active": bool(cat_obj.is_active),
+    }
+
+
+def _journal_audit_snapshot(journal_obj) -> dict:
+    return {
+        "name": journal_obj.name,
+        "abbreviation": journal_obj.abbreviation,
+        "is_active": bool(journal_obj.is_active),
+    }
 
 
 @staff_view
@@ -68,20 +126,36 @@ def management_home(request):
 def manage_users(request, user_id=None):
     user_model = get_user_model()
     user = get_object_or_404(user_model, pk=user_id) if user_id else None
-    if user and user.is_superuser and not request.user.is_superuser:
+    if user and not request.user.is_superuser and (user.is_superuser or (user.is_staff and user.pk != request.user.pk)):
         raise Http404
     groups = ArchiveGroup.objects.filter(is_active=True, is_public=False).order_by("name")
+    public_groups = list(ArchiveGroup.objects.filter(is_active=True, is_public=True).order_by("name", "pk"))
     credentials = None
     if request.method == "POST":
+        before_user_map = _user_audit_snapshot(user) if user is not None else {}
+        old_member_group_ids = (
+            set(user.archive_groups.filter(is_active=True, is_public=False).values_list("pk", flat=True))
+            if user is not None
+            else set()
+        )
+        managed_group_objs = (
+            list(user.managed_archive_groups.filter(is_active=True).order_by("name", "pk")) if user is not None else []
+        )
         form = (
             ManagedUserEditForm(request.POST, instance=user, group_queryset=groups, actor=request.user)
             if user
             else ManagedUserCreateForm(request.POST, group_queryset=groups)
         )
         if form.is_valid():
+            retained_managed_names = []
             with transaction.atomic():
                 if user_id:
                     user = form.save()
+                    after_user_map = _user_audit_snapshot(user)
+                    audit_details = {"username": user.username, **build_audit_diff(before_user_map, after_user_map)}
+                    new_member_group_ids = {g.pk for g in form.cleaned_data["archive_groups"]}
+                    removed_member_ids = old_member_group_ids - new_member_group_ids
+                    retained_managed_names = [g.name for g in managed_group_objs if g.pk in removed_member_ids]
                 else:
                     user = form.save(commit=False)
                     initial_password = secrets.token_urlsafe(18)
@@ -90,14 +164,22 @@ def manage_users(request, user_id=None):
                     user.archive_groups.set(form.cleaned_data["archive_groups"])
                     UserAccountState.objects.create(user=user)
                     credentials = {"username": user.username, "password": initial_password}
+                    audit_details = scrub_sensitive_audit_value({"before": {}, "after": _user_audit_snapshot(user)})
                 AuditLog.objects.create(
                     actor=request.user,
                     action="account.update" if user_id else "account.create",
                     object_type="User",
                     object_id=str(user.pk),
+                    details=audit_details,
                 )
             if user_id:
                 messages.success(request, f"成员账户“{user.username}”已保存。")
+                if retained_managed_names:
+                    names_text = "、".join(retained_managed_names)
+                    messages.warning(
+                        request,
+                        f"已取消“{user.username}”在 {names_text} 的成员身份，但该用户仍为上述分组的负责人，仍保有对应分组访问与管理权；如需彻底移除请前往“项目与课题组”调整负责人。",
+                    )
                 return redirect("manage_users")
             user = None
             form = ManagedUserCreateForm(group_queryset=groups)
@@ -114,15 +196,23 @@ def manage_users(request, user_id=None):
         .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now))
         .order_by("-created_at", "-pk")
     )
+    active_group_qs = ArchiveGroup.objects.filter(is_active=True).order_by("name", "pk")
     users_qs = user_model.objects.prefetch_related(
-        "archive_groups",
+        Prefetch("archive_groups", queryset=active_group_qs, to_attr="active_member_groups"),
+        Prefetch("managed_archive_groups", queryset=active_group_qs, to_attr="active_managed_groups"),
         Prefetch("personal_access_tokens", queryset=active_pat_qs, to_attr="active_pat_list"),
     ).order_by("username", "pk")
     if not request.user.is_superuser:
         users_qs = users_qs.filter(is_superuser=False)
     if query:
-        group_match = ArchiveGroup.members.through.objects.filter(
+        member_group_match = ArchiveGroup.members.through.objects.filter(
             user_id=OuterRef("pk"),
+            archivegroup__is_active=True,
+            archivegroup__name__icontains=query,
+        )
+        manager_group_match = ArchiveGroup.managers.through.objects.filter(
+            user_id=OuterRef("pk"),
+            archivegroup__is_active=True,
             archivegroup__name__icontains=query,
         )
         users_qs = users_qs.annotate(full_name_zh=Concat("last_name", "first_name")).filter(
@@ -131,11 +221,38 @@ def manage_users(request, user_id=None):
             | Q(last_name__icontains=query)
             | Q(email__icontains=query)
             | Q(full_name_zh__icontains=query)
-            | Exists(group_match)
+            | Exists(member_group_match)
+            | Exists(manager_group_match)
         )
     page_obj = Paginator(users_qs, 50).get_page(request.GET.get("page"))
+    for listed_user in page_obj.object_list:
+        managed_map = {g.pk: g for g in listed_user.active_managed_groups}
+        member_map = {g.pk: g for g in listed_user.active_member_groups}
+        if not listed_user.is_active:
+            listed_user.effective_access_status = "inactive"
+            listed_user.effective_group_entries = []
+        elif listed_user.is_superuser or listed_user.is_staff:
+            listed_user.effective_access_status = "staff"
+            listed_user.effective_group_entries = [
+                {"name": g.name, "is_manager": True, "is_public": g.is_public}
+                for g in sorted(managed_map.values(), key=lambda g: (not g.is_public, g.name.casefold(), g.pk))
+            ]
+        else:
+            listed_user.effective_access_status = "regular"
+            combined = {g.pk: g for g in public_groups}
+            combined.update(member_map)
+            combined.update(managed_map)
+            listed_user.effective_group_entries = [
+                {
+                    "name": g.name,
+                    "is_manager": g.pk in managed_map,
+                    "is_public": g.is_public,
+                }
+                for g in sorted(combined.values(), key=lambda g: (not g.is_public, g.name.casefold(), g.pk))
+            ]
     filter_query = urlencode({"q": query}) if query else ""
     editing_active_pats = list(active_pat_qs.filter(user=user)) if user is not None else []
+    editing_managed_groups = getattr(form, "managed_groups", []) if user is not None else []
     return render(
         request,
         "library/manage_users.html",
@@ -147,6 +264,8 @@ def manage_users(request, user_id=None):
             "filter_query": filter_query,
             "editing": user,
             "editing_active_pats": editing_active_pats,
+            "editing_managed_groups": editing_managed_groups,
+            "public_groups": public_groups,
             "credentials": credentials,
         },
     )
@@ -157,7 +276,7 @@ def manage_users(request, user_id=None):
 @require_POST
 def revoke_member_tokens(request, user_id):
     member = get_object_or_404(get_user_model(), pk=user_id)
-    if member.is_superuser and not request.user.is_superuser:
+    if not request.user.is_superuser and (member.is_superuser or (member.is_staff and member.pk != request.user.pk)):
         raise Http404
     now = timezone.now()
     raw_token_id = (request.POST.get("token_id") or "").strip()
@@ -230,18 +349,86 @@ def revoke_member_tokens(request, user_id):
 @require_http_methods(["GET", "POST"])
 def manage_groups(request, group_id=None):
     group = get_object_or_404(ArchiveGroup, pk=group_id) if group_id else None
-    if group and group.is_public and request.method == "POST":
-        messages.error(request, "公共资料分组的成员关系由系统维护。")
-        return redirect("manage_groups")
+    before_meta = _group_meta_snapshot(group) if (request.method == "POST" and group) else {}
+    before_member_ids, before_member_names = (
+        _group_role_snapshot(group.members) if (request.method == "POST" and group) else ([], [])
+    )
+    before_manager_ids, before_manager_names = (
+        _group_role_snapshot(group.managers) if (request.method == "POST" and group) else ([], [])
+    )
     form = ArchiveGroupForm(request.POST or None, instance=group)
     if request.method == "POST" and form.is_valid():
-        item = form.save()
-        AuditLog.objects.create(
-            actor=request.user,
-            action="group.update" if group else "group.create",
-            object_type="ArchiveGroup",
-            object_id=str(item.pk),
-        )
+        with transaction.atomic():
+            item = form.save(commit=False)
+            if group and group.is_public:
+                item.is_public = True
+                item.is_active = True
+            item.save()
+            if not (group and group.is_public):
+                form.save_m2m()
+            after_meta = _group_meta_snapshot(item)
+            after_member_ids, after_member_names = _group_role_snapshot(item.members)
+            after_manager_ids, after_manager_names = _group_role_snapshot(item.managers)
+            if group:
+                AuditLog.objects.create(
+                    actor=request.user,
+                    action="group.update",
+                    object_type="ArchiveGroup",
+                    object_id=str(item.pk),
+                    details=scrub_sensitive_audit_value(
+                        {"name": item.name, **build_audit_diff(before_meta, after_meta)}
+                    ),
+                )
+            else:
+                AuditLog.objects.create(
+                    actor=request.user,
+                    action="group.create",
+                    object_type="ArchiveGroup",
+                    object_id=str(item.pk),
+                    details=scrub_sensitive_audit_value(
+                        {
+                            "before": {},
+                            "after": {
+                                **after_meta,
+                                "member_ids": after_member_ids,
+                                "manager_ids": after_manager_ids,
+                            },
+                        }
+                    ),
+                )
+            if not (group and group.is_public):
+                if before_member_ids != after_member_ids:
+                    before_set = set(before_member_names)
+                    after_set = set(after_member_names)
+                    AuditLog.objects.create(
+                        actor=request.user,
+                        action="group.members.update",
+                        object_type="ArchiveGroup",
+                        object_id=str(item.pk),
+                        details={
+                            "group_name": item.name,
+                            "before": {"ids": before_member_ids, "usernames": before_member_names},
+                            "after": {"ids": after_member_ids, "usernames": after_member_names},
+                            "added": sorted(after_set - before_set),
+                            "removed": sorted(before_set - after_set),
+                        },
+                    )
+                if before_manager_ids != after_manager_ids:
+                    before_set = set(before_manager_names)
+                    after_set = set(after_manager_names)
+                    AuditLog.objects.create(
+                        actor=request.user,
+                        action="group.managers.update",
+                        object_type="ArchiveGroup",
+                        object_id=str(item.pk),
+                        details={
+                            "group_name": item.name,
+                            "before": {"ids": before_manager_ids, "usernames": before_manager_names},
+                            "after": {"ids": after_manager_ids, "usernames": after_manager_names},
+                            "added": sorted(after_set - before_set),
+                            "removed": sorted(before_set - after_set),
+                        },
+                    )
         messages.success(request, "项目/课题分组已保存。")
         return redirect("manage_groups")
     query = _clean_query(request)
@@ -331,20 +518,29 @@ def manage_collections(request, collection_id=None):
             with transaction.atomic():
                 if collection:
                     item = MaterialCollection.objects.select_for_update().get(pk=collection.pk)
+                    before_col = _collection_audit_snapshot(item)
                     if not is_admin:
                         unmanaged_groups = list(item.groups.exclude(pk__in=form_groups.values("pk")))
                         final_groups = selected_groups + unmanaged_groups
                 else:
                     item = MaterialCollection(created_by=request.user)
+                    before_col = {}
                 item.name = form.cleaned_data["name"]
                 item.description = form.cleaned_data["description"]
                 item.save()
                 item.groups.set(final_groups)
+                after_col = _collection_audit_snapshot(item)
+                col_details = (
+                    {"name": item.name, **build_audit_diff(before_col, after_col)}
+                    if collection
+                    else {"before": {}, "after": after_col}
+                )
                 AuditLog.objects.create(
                     actor=request.user,
                     action="collection.update" if collection else "collection.create",
                     object_type="MaterialCollection",
                     object_id=str(item.pk),
+                    details=scrub_sensitive_audit_value(col_details),
                 )
             messages.success(request, "资料集合已保存。")
             return redirect("manage_collections")
@@ -386,14 +582,22 @@ def manage_collections(request, collection_id=None):
 @require_http_methods(["GET", "POST"])
 def manage_categories(request, category_id=None):
     category = get_object_or_404(MaterialCategory, pk=category_id) if category_id else None
+    before_cat = _category_audit_snapshot(category) if (request.method == "POST" and category) else {}
     form = MaterialCategoryForm(request.POST or None, instance=category)
     if request.method == "POST" and form.is_valid():
         item = form.save()
+        after_cat = _category_audit_snapshot(item)
+        cat_details = (
+            {"name": item.name, **build_audit_diff(before_cat, after_cat)}
+            if category
+            else {"before": {}, "after": after_cat}
+        )
         AuditLog.objects.create(
             actor=request.user,
             action="category.update" if category else "category.create",
             object_type="MaterialCategory",
             object_id=str(item.pk),
+            details=scrub_sensitive_audit_value(cat_details),
         )
         messages.success(request, "资料分类已保存。")
         return redirect("manage_categories")
@@ -422,14 +626,22 @@ def manage_categories(request, category_id=None):
 @require_http_methods(["GET", "POST"])
 def manage_journals(request, journal_id=None):
     journal = get_object_or_404(Journal, pk=journal_id) if journal_id else None
+    before_journal = _journal_audit_snapshot(journal) if (request.method == "POST" and journal) else {}
     form = JournalForm(request.POST or None, instance=journal)
     if request.method == "POST" and form.is_valid():
         item = form.save()
+        after_journal = _journal_audit_snapshot(item)
+        journal_details = (
+            {"name": item.name, **build_audit_diff(before_journal, after_journal)}
+            if journal
+            else {"before": {}, "after": after_journal}
+        )
         AuditLog.objects.create(
             actor=request.user,
             action="journal.update" if journal else "journal.create",
             object_type="Journal",
             object_id=str(item.pk),
+            details=scrub_sensitive_audit_value(journal_details),
         )
         messages.success(request, "期刊目录已保存。")
         return redirect("manage_journals")

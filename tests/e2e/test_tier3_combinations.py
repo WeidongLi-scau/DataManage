@@ -1264,11 +1264,11 @@ class Tier3CombinationsTests(unittest.TestCase):
         clean_member.refresh_from_db()
         self.assertTrue(clean_member.is_staff)
 
-        # Group manager-must-be-member & public group rules
-        bad_grp = staff_client.post(
+        # Group Option 1 (managers independent of members) & public group metadata-only edit rules
+        opt1_grp = staff_client.post(
             "/manage/groups/",
             data={
-                "name": "T3_08 Bad Manager Group",
+                "name": "T3_08 Option1 Manager Group",
                 "members": [str(mgr_a.pk)],
                 "managers": [str(staff.pk)],
                 "is_active": "on",
@@ -1276,26 +1276,38 @@ class Tier3CombinationsTests(unittest.TestCase):
             allow_redirects=False,
             csrf_from="/manage/groups/",
         )
-        self.assertEqual(bad_grp.status_code, 200)
-        self.assertIn("项目负责人或集合管理员必须是该组成员。", bad_grp.text)
-        self.assertFalse(ArchiveGroup.objects.filter(name="T3_08 Bad Manager Group").exists())
+        self.assertEqual(opt1_grp.status_code, 302)
+        created_opt1 = ArchiveGroup.objects.get(name="T3_08 Option1 Manager Group")
+        self.assertFalse(created_opt1.members.filter(pk=staff.pk).exists())
+        self.assertTrue(created_opt1.managers.filter(pk=staff.pk).exists())
 
         pub_edit_get = staff_client.get(f"/manage/groups/{pub_group.pk}/", allow_redirects=False)
         self.assertEqual(pub_edit_get.status_code, 200)
-        self.assertIn("公共资料组由系统维护，不能在此修改。", pub_edit_get.text)
-        self.assertNotIn('class="manage-form"', pub_edit_get.text)
+        self.assertIn(
+            "公共资料组对所有启用成员默认开放，成员关系与启用状态由系统维护；仅可修改分组名称与说明。",
+            pub_edit_get.text,
+        )
+        self.assertIn('class="manage-form"', pub_edit_get.text)
 
-        original_pub_name = pub_group.name
         pub_edit_post = staff_client.post(
             f"/manage/groups/{pub_group.pk}/",
-            data={"name": "Hijacked Public", "is_active": "on"},
+            data={
+                "name": "T3_08 Updated Public",
+                "description": "公开区说明",
+                "members": [str(mgr_a.pk)],
+                "is_active": "",
+            },
             allow_redirects=False,
-            csrf_from="/manage/groups/",
+            csrf_from=f"/manage/groups/{pub_group.pk}/",
         )
         self.assertEqual(pub_edit_post.status_code, 302)
         self.assertEqual(pub_edit_post.headers.get("Location"), "/manage/groups/")
         pub_group.refresh_from_db()
-        self.assertEqual(pub_group.name, original_pub_name)
+        self.assertEqual(pub_group.name, "T3_08 Updated Public")
+        self.assertEqual(pub_group.description, "公开区说明")
+        self.assertTrue(pub_group.is_public)
+        self.assertTrue(pub_group.is_active)
+        self.assertEqual(pub_group.members.count(), 0)
 
         # Collection rules & BE-01 (check before clean_member was promoted, or use another regular user)
         non_mgr_user = SeedFactory.create_user("t3_08_non_mgr_member", must_change_password=False)
@@ -1698,9 +1710,50 @@ class Tier3CombinationsTests(unittest.TestCase):
         self.assertIsNotNone(folder_peer_empty.deleted_at)
         self.assertEqual(folder_peer_empty.parent_id, dst_parent.pk)
 
-        # 3) Manager is BLOCKED from moving/deleting folder containing another member's material
+        # 3) Manager CAN manage/move/delete/restore same-group member material and its folder,
+        #    AND IS BLOCKED when a material spans an unmanaged private group (group_b)
+        group_b = SeedFactory.create_group("T3_11 Group B", members=[member_a])
+        mat_member.refresh_from_db()
+        self.assertEqual(
+            mgr_client.get(f"/materials/{mat_member.pk}/edit/", allow_redirects=False).status_code,
+            200,
+        )
+        self.assertEqual(
+            mgr_client.post(
+                f"/projects/{group_a.pk}/folders/{folder_with_mat.pk}/move/",
+                data={"name": folder_with_mat.name, "parent": str(dst_parent.pk)},
+                allow_redirects=False,
+                csrf_from=f"/projects/{group_a.pk}/files/{folder_with_mat.pk}/",
+            ).status_code,
+            302,
+        )
+        self.assertEqual(
+            mgr_client.post(
+                f"/projects/{group_a.pk}/folders/{folder_with_mat.pk}/delete/",
+                data={},
+                allow_redirects=False,
+                csrf_from=f"/projects/{group_a.pk}/files/{folder_with_mat.pk}/",
+            ).status_code,
+            302,
+        )
+        folder_with_mat.refresh_from_db()
+        self.assertIsNotNone(folder_with_mat.deleted_at)
+        self.assertEqual(
+            mgr_client.post(
+                f"/folders/{folder_with_mat.pk}/restore/",
+                data={},
+                allow_redirects=False,
+                csrf_from="/recycle-bin/",
+            ).status_code,
+            302,
+        )
+        folder_with_mat.refresh_from_db()
+        self.assertIsNone(folder_with_mat.deleted_at)
+
+        # Now attach group_b (unmanaged by manager_a) to mat_member -> blocked across all ops
+        mat_member.groups.add(group_b)
         for op, payload in (
-            ("move", {"name": folder_with_mat.name, "parent": str(dst_parent.pk)}),
+            ("move", {"name": folder_with_mat.name, "parent": ""}),
             ("delete", {}),
         ):
             blocked_get = mgr_client.get(
@@ -1713,7 +1766,7 @@ class Tier3CombinationsTests(unittest.TestCase):
                 f"/projects/{group_a.pk}/files/{folder_with_mat.pk}/",
             )
             browse_page = mgr_client.get(blocked_get.headers["Location"])
-            self.assertIn("此目录包含你无权管理的资料，请联系项目负责人或管理员处理。", browse_page.text)
+            self.assertIn("此目录包含跨其他分组共享或你无权管理的资料，请联系系统管理员处理。", browse_page.text)
 
             blocked_post = mgr_client.post(
                 f"/projects/{group_a.pk}/folders/{folder_with_mat.pk}/{op}/",
@@ -1735,7 +1788,7 @@ class Tier3CombinationsTests(unittest.TestCase):
         folder_with_mat.refresh_from_db()
         self.assertIsNone(folder_with_mat.deleted_at)
 
-        # 4) Manager (non-uploader) is BLOCKED from editing/replacing/deleting member's material
+        # 4) Manager (non-uploader) is BLOCKED from editing/replacing/deleting cross-unmanaged-group member's material
         edit_blocked = mgr_client.get(f"/materials/{mat_member.pk}/edit/", allow_redirects=False)
         self.assertEqual(edit_blocked.status_code, 302)
         self.assertEqual(edit_blocked.headers.get("Location"), f"/materials/{mat_member.pk}/")

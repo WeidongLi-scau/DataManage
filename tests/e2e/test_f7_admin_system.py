@@ -370,7 +370,7 @@ class F7AdminSystemTests(unittest.TestCase):
             staff_client.close()
             su_client.close()
 
-    def test_tier2_group_manager_not_member_rejected_and_public_group_edit_blocked(self) -> None:
+    def test_tier2_group_manager_option1_allowed_and_public_group_metadata_editable(self) -> None:
         from library.models import ArchiveGroup
 
         pub_group = SeedFactory.seed_public_group("F7 公共资料")
@@ -378,41 +378,54 @@ class F7AdminSystemTests(unittest.TestCase):
         try:
             client.login(self.staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
 
-            bad_group = client.post(
+            # Option 1: manager does not need to be duplicated in members
+            mgr_only_group = client.post(
                 "/manage/groups/",
                 data={
-                    "name": "F7 Invalid Manager Group",
+                    "name": "F7 Option1 Manager Group",
                     "members": [],
                     "managers": [str(self.member.pk)],
-                    "is_active": "on",
-                },
-                csrf_from="/manage/groups/",
-            )
-            self.assertEqual(bad_group.status_code, 200)
-            self.assertIn("项目负责人或集合管理员必须是该组成员。", bad_group.text)
-            self.assertFalse(ArchiveGroup.objects.filter(name="F7 Invalid Manager Group").exists())
-
-            # Public group edit protection
-            pub_get = client.get(f"/manage/groups/{pub_group.pk}/")
-            self.assertEqual(pub_get.status_code, 200)
-            self.assertIn("公共资料组由系统维护，不能在此修改。", pub_get.text)
-            self.assertNotIn('class="manage-form"', pub_get.text)
-
-            pub_post = client.post(
-                f"/manage/groups/{pub_group.pk}/",
-                data={
-                    "name": "Renamed Public",
-                    "members": [str(self.member.pk)],
                     "is_active": "on",
                 },
                 allow_redirects=False,
                 csrf_from="/manage/groups/",
             )
+            self.assertEqual(mgr_only_group.status_code, 302)
+            created_group = ArchiveGroup.objects.get(name="F7 Option1 Manager Group")
+            self.assertFalse(created_group.members.filter(pk=self.member.pk).exists())
+            self.assertTrue(created_group.managers.filter(pk=self.member.pk).exists())
+
+            # Public group allows editing name/description while keeping members/managers/is_active/is_public protected
+            pub_get = client.get(f"/manage/groups/{pub_group.pk}/")
+            self.assertEqual(pub_get.status_code, 200)
+            self.assertIn(
+                "公共资料组对所有启用成员默认开放，成员关系与启用状态由系统维护；仅可修改分组名称与说明。",
+                pub_get.text,
+            )
+            self.assertIn('class="manage-form"', pub_get.text)
+
+            pub_post = client.post(
+                f"/manage/groups/{pub_group.pk}/",
+                data={
+                    "name": "Renamed Public",
+                    "description": "Updated public desc",
+                    "members": [str(self.member.pk)],
+                    "managers": [str(self.member.pk)],
+                    "is_active": "",
+                },
+                allow_redirects=False,
+                csrf_from=f"/manage/groups/{pub_group.pk}/",
+            )
             self.assertEqual(pub_post.status_code, 302)
             self.assertEqual(pub_post.headers.get("Location"), "/manage/groups/")
             pub_group.refresh_from_db()
-            self.assertNotEqual(pub_group.name, "Renamed Public")
-            self.assertIn("公共资料分组的成员关系由系统维护。", client.get("/manage/groups/").text)
+            self.assertEqual(pub_group.name, "Renamed Public")
+            self.assertEqual(pub_group.description, "Updated public desc")
+            self.assertTrue(pub_group.is_public)
+            self.assertTrue(pub_group.is_active)
+            self.assertEqual(pub_group.members.count(), 0)
+            self.assertEqual(pub_group.managers.count(), 0)
+            self.assertIn("项目/课题分组已保存。", client.get("/manage/groups/").text)
         finally:
             client.close()
 

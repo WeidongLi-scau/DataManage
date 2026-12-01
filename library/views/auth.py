@@ -22,6 +22,7 @@ import library.views as views_pkg
 
 from ..forms import LoginForm, PersonalAccessTokenCreateForm, PersonalProfileForm
 from ..models import AuditLog, PersonalAccessToken, UserAccountState
+from ..services.audit import build_audit_diff
 from ..services.skill_bundle import get_skill_bundle_artifacts, skill_bundle_available
 from ..services.validation import MAX_DB_INT32, parse_ascii_int
 from ._helpers import _audit, _call_audit, _call_public_audit, _compat, audit, staff_view
@@ -171,12 +172,21 @@ def first_password_change(request):
         return redirect("home")
     form = PasswordChangeForm(request.user, request.POST or None)
     if request.method == "POST" and form.is_valid():
+        state_before = UserAccountState.objects.filter(user=request.user).first()
+        before_must_change = bool(state_before.must_change_password) if state_before else True
         with transaction.atomic():
             user = form.save()
             UserAccountState.objects.update_or_create(user=user, defaults={"must_change_password": False})
         update_session_auth_hash(request, user)
         request.session.pop("must_change_password", None)
-        _call_audit(_audit, request, "account.initial_password.changed")
+        _call_audit(
+            _audit,
+            request,
+            "account.initial_password.changed",
+            user,
+            before={"must_change_password": before_must_change},
+            after={"must_change_password": False},
+        )
         messages.success(request, "密码已更新。")
         return redirect("home")
     return render(request, "library/password_change.html", {"form": form, "must_change_password": True})
@@ -253,17 +263,42 @@ def personal_settings(request):
     created_token = None
     if request.method == "POST":
         if section == "profile" and profile_form.is_valid():
-            profile_form.save()
-            _call_public_audit(audit, request.user, "account.profile.update", request.user)
+            before_profile = {
+                "first_name": request.user.first_name,
+                "last_name": request.user.last_name,
+                "email": request.user.email,
+            }
+            updated_user = profile_form.save()
+            after_profile = {
+                "first_name": updated_user.first_name,
+                "last_name": updated_user.last_name,
+                "email": updated_user.email,
+            }
+            _call_public_audit(
+                audit,
+                request.user,
+                "account.profile.update",
+                request.user,
+                **build_audit_diff(before_profile, after_profile),
+            )
             messages.success(request, "个人信息已保存。")
             return redirect("personal_settings")
         if section == "password" and password_form.is_valid():
+            state_before = UserAccountState.objects.filter(user=request.user).first()
+            before_must_change = bool(state_before.must_change_password) if state_before else False
             with transaction.atomic():
                 user = password_form.save()
                 UserAccountState.objects.update_or_create(user=user, defaults={"must_change_password": False})
             update_session_auth_hash(request, user)
             request.session.pop("must_change_password", None)
-            _call_public_audit(audit, user, "account.password.changed", user)
+            _call_public_audit(
+                audit,
+                user,
+                "account.password.changed",
+                user,
+                before={"must_change_password": before_must_change},
+                after={"must_change_password": False},
+            )
             messages.success(request, "密码已修改，当前登录保持有效。")
             return redirect("personal_settings")
         if section in {"pat_create", "pat_revoke"}:
@@ -389,16 +424,26 @@ def reset_member_password(request, user_id):
     member = get_object_or_404(get_user_model(), pk=user_id)
     if member.pk == request.user.pk:
         return redirect("personal_settings")
-    if member.is_superuser and not request.user.is_superuser:
+    if not request.user.is_superuser and (member.is_superuser or member.is_staff):
         raise Http404
     credentials = None
     if request.method == "POST":
         with transaction.atomic():
             member = get_user_model().objects.select_for_update().get(pk=member.pk)
+            state_before = UserAccountState.objects.filter(user=member).first()
+            before_must_change = bool(state_before.must_change_password) if state_before else False
             password = secrets.token_urlsafe(18)
             member.set_password(password)
             member.save(update_fields=["password"])
             UserAccountState.objects.update_or_create(user=member, defaults={"must_change_password": True})
-            _call_public_audit(audit, request.user, "account.password.reset", member)
+            _call_public_audit(
+                audit,
+                request.user,
+                "account.password.reset",
+                member,
+                target_username=member.username,
+                before={"must_change_password": before_must_change},
+                after={"must_change_password": True},
+            )
         credentials = {"username": member.username, "password": password}
     return render(request, "library/reset_password.html", {"member": member, "credentials": credentials})

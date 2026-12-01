@@ -123,11 +123,13 @@
                       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v17H6.5A2.5 2.5 0 0 0 4 21z"/><path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12v17h5.5a2.5 2.5 0 0 1 2.5 1z"/></svg>
                       <span>使用教程</span>
                     </a>
-                    {% if request.user.is_staff or request.user.is_superuser %}
-                      <a href="{% url 'recycle_bin' %}" {% if url_name == 'recycle_bin' %}aria-current="page"{% endif %} title="回收站">
+                    {% if can_access_recycle_bin %}
+                      <a href="{% url 'recycle_bin' %}" {% if url_name == 'recycle_bin' or url_name == 'folder_restore' %}aria-current="page"{% endif %} title="回收站">
                         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>
                         <span>回收站</span>
                       </a>
+                    {% endif %}
+                    {% if request.user.is_staff or request.user.is_superuser %}
                       <a href="{% url 'system_status' %}" {% if url_name == 'system_status' %}aria-current="page"{% endif %} title="系统状态">
                         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>
                         <span>系统状态</span>
@@ -239,8 +241,10 @@
         <a class="cmd-item" role="option" href="{% url 'personal_settings' %}" data-cmd-keywords="个人 设置 密码 主题 account settings"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>个人设置</span><small>账户与偏好</small></a>
         <a class="cmd-item" role="option" href="{% url 'agent_skill' %}" data-cmd-keywords="agent skill pat token api 令牌 cli"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>Agent API 与 Skill</span><small>令牌与 CLI 接入</small></a>
         <a class="cmd-item" role="option" href="{% url 'user_guide' %}" data-cmd-keywords="教程 手册 指南 帮助 wiki guide docs skill"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v17H6.5A2.5 2.5 0 0 0 4 21z"/><path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12v17h5.5a2.5 2.5 0 0 1 2.5 1z"/></svg>使用教程</span><small>课题组手册与 Skill 指南</small></a>
+        {% if can_access_recycle_bin %}
+          <a class="cmd-item" role="option" href="{% url 'recycle_bin' %}" data-cmd-keywords="回收站 删除 恢复 recycle"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>回收站</span><small>{% if can_purge or request.user.is_staff or request.user.is_superuser %}恢复与清理{% else %}负责组恢复{% endif %}</small></a>
+        {% endif %}
         {% if request.user.is_staff or request.user.is_superuser %}
-          <a class="cmd-item" role="option" href="{% url 'recycle_bin' %}" data-cmd-keywords="回收站 删除 恢复 recycle"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>回收站</span><small>恢复与清理</small></a>
           <a class="cmd-item" role="option" href="{% url 'system_status' %}" data-cmd-keywords="状态 队列 磁盘 system status"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>系统状态</span><small>运行观测</small></a>
           <a class="cmd-item" role="option" href="{% url 'manage_audit' %}" data-cmd-keywords="审计 日志 安全 导出 audit log"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 12h6M9 16h6M7 4h10a2 2 0 0 1 2 2v14l-3-2-3 2-3-2-3 2V6a2 2 0 0 1 2-2z"/></svg>审计日志中心</span><small>合规检索</small></a>
           <a class="cmd-item" role="option" href="{% url 'management_home' %}" data-cmd-keywords="系统管理 用户 分组 分类 期刊 manage"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>系统管理</span><small>后台维护</small></a>
