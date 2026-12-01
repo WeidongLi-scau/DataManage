@@ -64,11 +64,11 @@ worker（manage.py rqworker default，非 root 用户 appuser UID 10001）
     - `system.py`：`/health/` 健康检查、`/system/` 运行诊断、`POST /system/recover-stale/` 与 `POST /system/reindex/`。
     - `guide.py`：登录受保护的站内使用手册视图（`/guide/`、`/guide/<slug>/`），直接渲染 `docs/guide/` 白名单章节。
     - `_helpers.py`：公共审计辅助函数、权限装饰器及带队列深度背压（`RQ_MAX_QUEUE_DEPTH`）与超时控制（`RQ_PROCESS_TIMEOUT`）的任务入队封装。
-  - `services/`：领域服务模块（`uploads.py`、`preview.py`、`metadata_schemas.py`、`storage_governance.py`、`audit.py`、`skill_bundle.py`、`guide.py`、`folders.py`、`exports.py`、`bibliography.py`、`search.py`、`tasks.py`、`validation.py`）。其中 `metadata_schemas.py` 维护 7 类科研档案扩展属性的白名单校验、详情展示与有效年份提取；`preview.py` 与 `tasks.py` 支持 `.m`/`.bib` 代码预览、`.doc`/`.xls`/`.ppt`/`.docm` 安全校验与 LibreOffice 无头转换及只读 Central Directory `.zip` 目录树预览与有界 `ARCHIVE_README.md` 索引（`preview_content` 严禁 inline 流式输出原始 `.zip` 二进制字节）。
+  - `services/`：领域服务模块（`uploads.py`、`preview.py`、`metadata_schemas.py`、`storage_governance.py`、`audit.py`、`skill_bundle.py`、`guide.py`、`folders.py`、`exports.py`、`bibliography.py`、`search.py`、`tasks.py`、`validation.py`）。其中 `metadata_schemas.py` 维护 7 类科研档案扩展属性的白名单校验、按当前 `record_type` 隔离的详情展示/检索文本与有效年份集合提取（`effective_years`）；`preview.py` 与 `tasks.py` 支持 `.m`/`.bib` 代码预览（含 UTF-8 / GB18030 自适应解码）、`.doc`/`.xls`/`.ppt`（OLE2 校验）与 `.docm`（安全 `word/document.xml` 直抽与 LibreOffice 无头转换）及只读 Central Directory `.zip` 目录树预览与有界 `ARCHIVE_README.md` 索引（`preview_content` 严禁 inline 流式输出原始 `.zip` 二进制字节）。
   - `management/commands/`：`bootstrap_admin`、`configure_search`、`rebuild_search_index`、`gc_storage`、`verify_storage`。
   - `search.py` 与 `tasks.py`：向后兼容的薄导入垫片，保留既有的 RQ `library.tasks.*` 任务路径与测试补丁目标。
   - `static/library/` 与 `templates/`：原生 CSS（`@layer` 与分页面样式表）、零依赖模块化 JS 与无内联事件/样式的 Django 模板（详见 [`DESIGN.md`](../../DESIGN.md)）。
-  - `tests/`：Django 单元与回归测试套件（361 项测试）。
+  - `tests/`：Django 单元与回归测试套件（364 项测试）。
 - `skills/teaminfo-library/`：跨平台 Skill 单一事实源（`SKILL.md`、`references/*.md`、L2 `scripts/teaminfo_cli.py` 与跨平台安装器 `scripts/install.{py,sh,ps1}`）。
 - `.claude-plugin/marketplace.json`：Channel 3 Claude Code 插件市场清单，直接指向 `./skills/teaminfo-library`。
 - `docs/guide/`：7 篇中文课题组使用手册（经 `.dockerignore` 中的 `!docs/guide` 例外规则随镜像发布，驱动站内 `/guide/`）。

@@ -106,7 +106,7 @@ docker compose exec web python manage.py bootstrap_admin
 ```
 
 - 浏览器访问 `http://<LAN_BIND_IP>:8080`，首次登录后按提示修改初始密码。
-- 日常账号、项目组、旧资料集合、分类、期刊与审计管理统一在 **`/manage/`** 完成；`/admin/` 仅作底层 Django Admin 维护入口。
+- 日常账号、项目组、专题合集、分类、期刊与审计管理统一在 **`/manage/`** 完成；`/admin/` 仅作底层 Django Admin 维护入口。
 
 ## 5. 配置 HTTPS 反向代理（`ENABLE_HTTPS=1`）
 
