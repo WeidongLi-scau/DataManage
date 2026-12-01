@@ -28,7 +28,7 @@ from ..models import (
     UploadBatch,
     UploadBatchItem,
 )
-from ..permissions import accessible_collections
+from ..permissions import accessible_collections, requires_public_upload_confirmation
 from ..services import uploads as uploads_service
 from ..services.bibliography import (
     annotate_bib_duplicates,
@@ -75,6 +75,9 @@ def upload(request):
     if selected_folder and not can_create(request.user, selected_folder.group):
         raise Http404
     allowed_groups = _call_group_queryset(_group_queryset, request.user)
+    allowed_group_list = list(allowed_groups)
+    public_group_ids = [group.pk for group in allowed_group_list if group.is_public]
+    has_private_groups = any(not group.is_public for group in allowed_group_list)
     allowed_collections = accessible_collections(request.user).filter(groups__in=allowed_groups).distinct()
     form = UploadMetadataForm(
         request.POST if request.method == "POST" else None,
@@ -82,13 +85,15 @@ def upload(request):
         collection_queryset=allowed_collections,
     )
     if request.method == "GET":
-        private_groups = list(allowed_groups.filter(is_public=False)[:2])
+        private_groups = [group for group in allowed_group_list if not group.is_public][:2]
         if selected_folder:
             form.initial["groups"] = [selected_folder.group_id]
         elif len(private_groups) == 1:
             form.initial["groups"] = [private_groups[0].pk]
     extra_metadata_values = {}
     extra_metadata_errors = {}
+    public_confirm_required = False
+    public_group_names = []
     if request.method == "POST":
         is_ajax = request.headers.get("X-Requested-With") == "XMLHttpRequest" or "application/json" in (
             request.headers.get("Accept", "")
@@ -156,6 +161,18 @@ def upload(request):
             max_batch_size = getattr(settings, "MAX_BATCH_UPLOAD_SIZE", 1024 * 1024 * 1024)
             if sum(item.size for item in files) > max_batch_size:
                 form.add_error(None, "本次批量上传总量超过 1 GB 上限，请分批上传。")
+        if form.is_valid() and files and not form.errors:
+            selected_group_objs = list(form.cleaned_data["groups"])
+            if (
+                requires_public_upload_confirmation(allowed_group_list, selected_group_objs)
+                and request.POST.get("confirm_public") != "yes"
+            ):
+                public_confirm_required = True
+                public_group_names = [group.name for group in selected_group_objs if group.is_public]
+                form.add_error(
+                    None,
+                    "所选分组包含公共资料组，上传后将对全站成员可见；请勾选下方确认框后再提交。",
+                )
         if form.is_valid() and files and not form.errors:
             if selected_folder and set(form.cleaned_data["groups"].values_list("pk", flat=True)) != {
                 selected_folder.group_id
@@ -316,14 +333,15 @@ def upload(request):
         if is_ajax:
             error_messages = [msg for msgs in form.errors.values() for msg in msgs]
             field_errors = {field: list(msgs) for field, msgs in form.errors.items() if field != "__all__"}
-            return JsonResponse(
-                {
-                    "ok": False,
-                    "errors": error_messages or ["上传校验未通过，请检查表单。"],
-                    "field_errors": field_errors,
-                },
-                status=400,
-            )
+            payload = {
+                "ok": False,
+                "errors": error_messages or ["上传校验未通过，请检查表单。"],
+                "field_errors": field_errors,
+            }
+            if public_confirm_required:
+                payload["confirm_public_required"] = True
+                payload["field_errors"]["confirm_public"] = ["请勾选确认框后再上传至公共资料组。"]
+            return JsonResponse(payload, status=400)
     max_files_cap = max(1, int(getattr(settings, "MAX_UPLOAD_FILES", 500)))
     max_batch_mb_cap = max(1, int(getattr(settings, "MAX_BATCH_UPLOAD_SIZE", 1024 * 1024 * 1024)) // (1024 * 1024))
     chunk_max_files = max(1, min(int(getattr(settings, "UPLOAD_CHUNK_MAX_FILES", 50)), max_files_cap))
@@ -345,6 +363,10 @@ def upload(request):
             "chunk_max_size_mb": chunk_max_size_mb,
             "selected_folder": selected_folder,
             "folder_choices": [(f.pk, folder_path(f), f.group_id) for f in visible_folders(request.user)],
+            "public_group_ids": public_group_ids,
+            "has_private_groups": has_private_groups,
+            "public_confirm_required": public_confirm_required,
+            "public_group_names": public_group_names,
             "extra_metadata_form": build_extra_metadata_form_groups(
                 active_record_type, extra_metadata_values, extra_metadata_errors
             ),
@@ -480,6 +502,8 @@ def publications_import_bib(request):
         "entries": [],
         "failed_count": 0,
         "errors": [],
+        "public_confirm_required": False,
+        "public_group_names": [],
     }
 
     if request.method != "POST":
@@ -615,6 +639,15 @@ def publications_import_bib(request):
                     }
                 )
 
+        if not context["errors"] and rows_to_create:
+            selected_group_objs = [allowed_group_map[gid] for gid in selected_group_ids]
+            if (
+                requires_public_upload_confirmation(allowed_groups, selected_group_objs)
+                and request.POST.get("confirm_public") != "yes"
+            ):
+                context["public_confirm_required"] = True
+                context["public_group_names"] = [group.name for group in selected_group_objs if group.is_public]
+                context["errors"].append("所选分组包含公共资料组，导入后将对全站成员可见；请勾选下方确认框后再提交。")
         if not context["errors"] and rows_to_create:
             created_materials = []
             with transaction.atomic():

@@ -8,6 +8,7 @@ from django.shortcuts import redirect
 
 from ..models import AuditLog, Material, MaterialVersion, UploadBatchItem
 from ..permissions import accessible_groups, accessible_materials
+from ..services.audit import scrub_sensitive_audit_value
 from ..services.validation import parse_ascii_int as _parse_ascii_int
 
 logger = logging.getLogger(__name__)
@@ -19,7 +20,7 @@ def _audit(request, action, obj=None, **details):
         action=action,
         object_type=obj.__class__.__name__ if obj else "",
         object_id=str(obj.pk) if obj else "",
-        details=details,
+        details=scrub_sensitive_audit_value(details),
     )
 
 
@@ -29,7 +30,7 @@ def audit(user, action, obj, **details):
         action=action,
         object_type=obj.__class__.__name__,
         object_id=str(obj.pk),
-        details=details,
+        details=scrub_sensitive_audit_value(details),
     )
 
 
@@ -183,7 +184,7 @@ def selected_materials(request):
         accessible_materials(request.user)
         .filter(pk__in=ids)
         .select_related("category", "publication")
-        .prefetch_related("collections")
+        .prefetch_related("collections", "groups")
     )
     if len(materials) != len(ids):
         raise Http404

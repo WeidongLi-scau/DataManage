@@ -127,7 +127,7 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
         "Upload one or more materials with optional dry_run and duplicate detection",
         "Materials Write",
         request_body=_multipart_body(
-            "Multipart upload payload (files/file, folder_id/group_ids, dry_run, allow_duplicate)"
+            "Multipart upload payload (files/file, folder_id/group_ids, dry_run, allow_duplicate, confirm_public)"
         ),
         success_status="201",
         success_desc="Created (or 200 on dry_run)",
@@ -154,6 +154,7 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
                     "operations": {"type": "object"},
                     "dry_run": {"type": "boolean"},
                     "authorization_confirmed": {"type": "boolean"},
+                    "confirm_public": {"type": "boolean"},
                 },
             }
         ),
@@ -182,6 +183,7 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
                     "collection_ids": {"type": "array", "items": {"type": "integer"}},
                     "extra_metadata": {"type": "object"},
                     "publication": {"type": "object"},
+                    "confirm_public": {"type": "boolean"},
                 },
             }
         ),
@@ -430,6 +432,7 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
                     "dry_run": {"type": "boolean"},
                     "skip_duplicates": {"type": "boolean"},
                     "selected_indices": {"type": "array", "items": {"type": "integer"}},
+                    "confirm_public": {"type": "boolean"},
                 },
             }
         ),

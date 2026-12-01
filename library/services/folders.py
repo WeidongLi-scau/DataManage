@@ -47,6 +47,10 @@ def folder_choices(user, group=None, *, allowed_group_ids=None, group_verified=F
 
 
 def can_create(user, group):
+    if user is None or not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", False):
+        return False
+    if group is None or not group.is_active:
+        return False
     return (
         user.is_staff
         or user.is_superuser
@@ -56,6 +60,10 @@ def can_create(user, group):
 
 
 def can_manage_folder(user, folder):
+    if user is None or not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", False):
+        return False
+    if folder is None or not folder.group.is_active:
+        return False
     return (
         user.is_staff
         or user.is_superuser

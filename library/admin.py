@@ -28,7 +28,7 @@ class ArchiveGroupAdmin(admin.ModelAdmin):
     filter_horizontal = ("members", "managers")
 
     def get_fields(self, request, obj=None):
-        fields = ["name", "description", "members", "is_active"]
+        fields = ["name", "description", "members", "managers", "is_active"]
         if obj and obj.is_public:
             fields.append("is_public")
         return fields
@@ -56,7 +56,10 @@ class ArchiveGroupAdmin(admin.ModelAdmin):
             action="group.members.update",
             object_type="ArchiveGroup",
             object_id=str(form.instance.pk),
-            details={"member_ids": list(form.instance.members.values_list("id", flat=True))},
+            details={
+                "member_ids": list(form.instance.members.order_by("id").values_list("id", flat=True)),
+                "manager_ids": list(form.instance.managers.order_by("id").values_list("id", flat=True)),
+            },
         )
 
     @admin.display(description="成员数")

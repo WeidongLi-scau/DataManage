@@ -491,10 +491,25 @@ class Tier5AdversarialBackendTests(TestCase):
         self.client.force_login(self.alice)
         self.assertEqual(self.client.get(reverse("edit_collection", args=[coll_g2.pk])).status_code, 404)
 
-        # manage_groups create/edit & is_public POST guard, manage_journals, manage_categories, empty collection groups
+        # manage_groups create/edit & is_public metadata-only edit guard, manage_journals, manage_categories, empty collection groups
         self.client.force_login(self.staff)
-        pub_guard = self.client.post(reverse("edit_managed_group", args=[pub_group.pk]), {"name": "改公共"})
+        orig_pub_name = pub_group.name
+        pub_guard = self.client.post(
+            reverse("edit_managed_group", args=[pub_group.pk]),
+            {"name": "改公共", "description": "允许改名与简介", "members": [self.alice.pk], "is_active": ""},
+        )
         self.assertRedirects(pub_guard, reverse("manage_groups"), fetch_redirect_response=False)
+        pub_group.refresh_from_db()
+        self.assertEqual(pub_group.name, "改公共")
+        self.assertEqual(pub_group.description, "允许改名与简介")
+        self.assertTrue(pub_group.is_public)
+        self.assertTrue(pub_group.is_active)
+        self.assertEqual(pub_group.members.count(), 0)
+        # Restore original public group name
+        self.client.post(
+            reverse("edit_managed_group", args=[pub_group.pk]),
+            {"name": orig_pub_name, "description": ""},
+        )
         self.assertRedirects(
             self.client.post(
                 reverse("manage_groups"),

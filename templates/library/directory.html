@@ -275,7 +275,7 @@
 
   <dialog id="delete-folder-dialog" class="confirm-dialog" closedby="any" aria-labelledby="delete-folder-title">
     <h1 id="delete-folder-title">确认将文件夹移入回收站？</h1>
-    <p class="dialog-body">将把“<strong>{{ folder.name }}</strong>”及其子目录和有效资料一起移入回收站。原文件与版本历史仍保留，管理员可在回收站按目录恢复。</p>
+    <p class="dialog-body">将把“<strong>{{ folder.name }}</strong>”及其子目录和有效资料一起移入回收站。原文件与版本历史仍保留，项目负责人或管理员可在回收站按目录恢复。</p>
     <div class="dialog-actions">
       <form method="dialog"><button class="button ghost" type="submit" autofocus>取消</button></form>
       <form method="post" action="{% url 'folder_delete' group.pk folder.pk %}">

@@ -9,7 +9,7 @@ from django.shortcuts import render
 from django.urls import reverse
 from django.utils import timezone
 
-from ..models import Material, MaterialCategory, MaterialVersion, SavedFilter, StarredMaterial
+from ..models import ArchiveGroup, Material, MaterialCategory, MaterialVersion, SavedFilter, StarredMaterial
 from ..permissions import accessible_collections, accessible_materials
 from ..services.folders import folder_choices
 from ..services.metadata_schemas import material_matches_year
@@ -36,7 +36,29 @@ def _remove_filter_url(request, keys_to_remove):
 
 @login_required
 def home(request):
-    allowed_groups = list(_call_group_queryset(_group_queryset, request.user))
+    groups_qs = _call_group_queryset(_group_queryset, request.user)
+    annotated_mgr = False
+    if (
+        not (request.user.is_staff or request.user.is_superuser)
+        and hasattr(groups_qs, "model")
+        and groups_qs.model is ArchiveGroup
+    ):
+        groups_qs = groups_qs.annotate(
+            _is_group_manager=Exists(
+                ArchiveGroup.managers.through.objects.filter(
+                    archivegroup_id=OuterRef("pk"),
+                    user_id=request.user.pk,
+                )
+            )
+        )
+        annotated_mgr = True
+    allowed_groups = list(groups_qs)
+    if request.user.is_staff or request.user.is_superuser:
+        request._cached_can_access_recycle_bin = True
+    elif annotated_mgr:
+        request._cached_can_access_recycle_bin = any(
+            getattr(group, "_is_group_manager", False) for group in allowed_groups
+        )
     allowed_group_ids = [group.pk for group in allowed_groups]
     allowed_group_id_set = set(allowed_group_ids)
     collections = list(accessible_collections(request.user, allowed_group_ids=allowed_group_ids))

@@ -68,22 +68,23 @@ worker（manage.py rqworker default，非 root 用户 appuser UID 10001）
   - `management/commands/`：`bootstrap_admin`、`configure_search`、`rebuild_search_index`、`gc_storage`、`verify_storage`。
   - `search.py` 与 `tasks.py`：向后兼容的薄导入垫片，保留既有的 RQ `library.tasks.*` 任务路径与测试补丁目标。
   - `static/library/` 与 `templates/`：原生 CSS（`@layer` 与分页面样式表）、零依赖模块化 JS 与无内联事件/样式的 Django 模板（详见 [`DESIGN.md`](../../DESIGN.md)）。
-  - `tests/`：Django 单元与回归测试套件（369 项测试）。
+  - `tests/`：Django 单元与回归测试套件（381 项测试）。
 - `skills/teaminfo-library/`：跨平台 Skill 单一事实源（`SKILL.md`、`references/*.md`、L2 `scripts/teaminfo_cli.py` 与跨平台安装器 `scripts/install.{py,sh,ps1}`）。
 - `.claude-plugin/marketplace.json`：Channel 3 Claude Code 插件市场清单，直接指向 `./skills/teaminfo-library`。
 - `docs/guide/`：7 篇中文课题组使用手册（经 `.dockerignore` 中的 `!docs/guide` 例外规则随镜像发布，驱动站内 `/guide/`）。
 - `scripts/`：宿主机运维脚本（`backup.sh`、`restore.sh`、`restore-check.sh`、`verify_topology.sh`、`benchmark_scale.py`）。
-- `tests/`：独立 5 层黑盒 Playwright + 自托管 `axe-core` E2E 测试套件（`tests/e2e/`，363 项测试）与容器拓扑集成测试（`tests/integration/test_topology.py`）。
+- `tests/`：独立 5 层黑盒 Playwright + 自托管 `axe-core` E2E 测试套件（`tests/e2e/`，365 项测试）与容器拓扑集成测试（`tests/integration/test_topology.py`）。
 
 ## 3. 核心领域与存储不变量
 
 ### 权限边界与 404 隐匿
 
-- **`ArchiveGroup` 是唯一授权边界**：成员可见资料的条件为所属项目组 `is_active=True`，且用户位于 `members` / `managers` 或该组 `is_public=True`。
+- **`ArchiveGroup` 是唯一授权边界**：成员可见资料的条件为所属项目组 `is_active=True`、用户 `is_active=True`，且用户位于 `members` / `managers` 或该组 `is_public=True`；`managers` 独立拥有管理权限且默认有权查看/上传/管理该组（无需重复加入 `members`）。公共分组（`is_public=True`）支持编辑名称与简介，成员范围与启用状态仍受保护。
 - **`MaterialCollection` 不扩展访问权限**：专题合集仅用于跨目录/跨组横向聚合，所有查询始终与 `accessible_materials(user)` 取交集。
 - **跨组标签与导出过滤一致**：多组共享资料与跨组专题合集在全部 Web 视图（检索卡片、详情页、我的星标、最近动态、批量确认页、`/manage/collections/` 列表及 `?q=` 分组名检索）、首页 `?group=`/`?collection=` 筛选以及 CSV/XLSX 成果导出中，均按当前用户的 `accessible_groups(user)` / `accessible_collections(user)` / `manageable_groups(user)` 过滤可见标签并拒绝未授权分组/合集推断。
-- **统一 404 隐匿**：无权访问的资料、目录、上传批次、`/manage/`、`/system/` 与 `/api/v1/` 资源均返回 `404`，不暴露存在性；双向关联仅展示当前用户有权访问的目标。
-- **管理角色边界**：`staff` 可管理普通成员与项目组，但不能编辑或重置 `superuser`、不能提权为 `is_staff`，也不能停用自身账号。
+- **管理边界与回收站恢复**：非上传者负责人仅在资料所属全部启用分组均由其负责（且非空）时方可管理；文件夹移动/删除/恢复及回收站恢复均遵循同组边界，跨未负责分组的资料与文件夹需交由系统管理员处理；彻底粉碎（`purge`）仅限 `staff` / `superuser`。
+- **统一 404 隐匿与同级保护**：无权访问的资料、目录、上传批次、`/manage/`、`/system/` 与 `/api/v1/` 资源均返回 `404`，不暴露存在性；双向关联仅展示当前用户有权访问的目标。非超管 `is_staff` 可管理普通成员与项目组，但不能编辑、停用、重置密码或撤销其他 `is_staff` 与 `superuser` 账号（仅超管可改；允许自助维护自身账号）。
+- **结构化审计与公开暴露二次确认**：管理与写入操作记录脱敏后的 `before` / `after` / `changed_fields` 结构化变更；将私有资料暴露至公共组或存在私有组的用户新建上传/BibTeX 导入至公共组时，Web 与 `/api/v1/` 均强制要求显式二次确认（`confirm_public`）。
 
 ### 内容寻址去重与存储治理
 

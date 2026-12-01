@@ -1097,15 +1097,27 @@ class SoftDeleteRestoreAndNoPurgeTests(AgentAPIWriteTestBase):
                 ).exists()
             )
 
-            # Non-staff cannot delete folder containing another member's material -> 403
-            bob_mat, _ = _make_material(
-                title="BobOwned",
+            # Group manager (alice) CANNOT delete folder containing cross-unmanaged-group material -> 403
+            bob_cross_mat, _ = _make_material(
+                title="BobCrossGroup",
                 uploaded_by=self.bob,
-                groups=[self.group_a],
+                groups=[self.group_a, self.group_b],
                 folder=sub,
             )
             resp = self._json_req("DELETE", f"/api/v1/folders/{sub.pk}/", token=self.alice_full)
             self._assert_error(resp, 403, "SCOPE_INSUFFICIENT")
+
+            # Remove unmanaged group_b so bob_mat stays solely inside alice's managed group_a:
+            # group manager (alice) CAN delete folder containing member's same-group material and restore it!
+            bob_cross_mat.groups.remove(self.group_b)
+            resp = self._json_req("DELETE", f"/api/v1/folders/{sub.pk}/", token=self.alice_full)
+            self.assertEqual(resp.status_code, 200)
+            sub.refresh_from_db()
+            self.assertIsNotNone(sub.deleted_at)
+            resp = self._json_req("POST", f"/api/v1/folders/{sub.pk}/restore/", token=self.alice_full)
+            self.assertEqual(resp.status_code, 200)
+            sub.refresh_from_db()
+            self.assertIsNone(sub.deleted_at)
 
             # Now restore individually deleted material
             resp = self._json_req("POST", f"/api/v1/materials/{mat.pk}/restore/", token=self.alice_full)

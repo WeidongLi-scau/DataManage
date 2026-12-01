@@ -235,7 +235,16 @@ class WorkflowTests(TestCase):
         self.assertContains(
             self.bulk([item], action="remove_group", target=self.group.pk, confirmed="yes"), "失去全部项目归属"
         )
-        self.assertEqual(self.bulk([item], action="add_group", target=self.public.pk, confirmed="yes").status_code, 302)
+        blocked_public = self.bulk([item], action="add_group", target=self.public.pk, confirmed="yes")
+        self.assertEqual(blocked_public.status_code, 200)
+        self.assertIn('id="id_confirm_public"', blocked_public.content.decode())
+        self.assertNotIn(self.public, item.groups.all())
+        self.assertEqual(
+            self.bulk(
+                [item], action="add_group", target=self.public.pk, confirmed="yes", confirm_public="yes"
+            ).status_code,
+            302,
+        )
         item.collections.add(self.collection)
         self.assertContains(
             self.bulk([item], action="remove_group", target=self.group.pk, confirmed="yes"), "集合与项目不再匹配"

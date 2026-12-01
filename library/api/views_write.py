@@ -30,9 +30,12 @@ from ..permissions import (
     accessible_groups,
     accessible_materials,
     can_manage_material,
+    managed_group_id_set,
+    requires_public_exposure_confirmation,
+    requires_public_upload_confirmation,
 )
 from ..services import uploads as uploads_service
-from ..services.audit import audit_agent_api
+from ..services.audit import audit_agent_api, build_audit_diff
 from ..services.bibliography import (
     annotate_bib_duplicates,
     build_publication_duplicate_maps,
@@ -590,6 +593,10 @@ def _materials_upload_view(request):
         return err
     allow_duplicate = bool(allow_dup_1 or allow_dup_2)
 
+    confirm_public, err = parse_bool_value(_get_param("confirm_public"), field_name="confirm_public", default=False)
+    if err is not None:
+        return err
+
     raw_rel_paths = post_data.get("relative_paths") if "relative_paths" in post_data else meta.get("relative_paths")
     relative_paths = [[] for _ in files]
     if raw_rel_paths not in (None, ""):
@@ -890,6 +897,7 @@ def _materials_upload_view(request):
             }
         )
 
+    needs_public_confirm = requires_public_upload_confirmation(accessible_groups(user), selected_groups)
     if dry_run:
         return api_json_response(
             {
@@ -898,8 +906,20 @@ def _materials_upload_view(request):
                 "target_group_ids": selected_group_ids,
                 "target_folder_id": selected_folder.pk if selected_folder else None,
                 "has_duplicates": bool(duplicate_entries),
+                "public_exposure_confirmation_required": needs_public_confirm,
                 "files": preview_items,
             }
+        )
+
+    if needs_public_confirm and not confirm_public:
+        return api_error(
+            "VALIDATION_ERROR",
+            "Uploading into a public group exposes materials to all active users; set confirm_public=true.",
+            details={
+                "field": "confirm_public",
+                "reason": "public_exposure_confirmation_required",
+                "public_group_ids": [g.pk for g in selected_groups if g.is_public],
+            },
         )
 
     if duplicate_entries and not allow_duplicate:
@@ -1053,6 +1073,7 @@ def _material_replace_view(request, material_id: int):
         locked = (
             Material.objects.select_for_update(of=("self",))
             .select_related("folder")
+            .prefetch_related("groups")
             .filter(pk=material_id, deleted_at__isnull=True)
             .first()
         )
@@ -1254,6 +1275,10 @@ def _material_update_view(request, material_id: int):
                 )
             raw_extra_patch = raw_extra
 
+    confirm_public, err = parse_bool_value(payload.get("confirm_public"), field_name="confirm_public", default=False)
+    if err is not None:
+        return err
+
     raw_expected = payload.get("expected_updated_at")
     with transaction.atomic():
         group_ids_to_lock = sorted(
@@ -1268,6 +1293,7 @@ def _material_update_view(request, material_id: int):
         locked = (
             Material.objects.select_for_update(of=("self",))
             .select_related("folder", "publication")
+            .prefetch_related("groups", "collections")
             .filter(pk=material_id, deleted_at__isnull=True)
             .first()
         )
@@ -1300,11 +1326,12 @@ def _material_update_view(request, material_id: int):
             )
             return optimistic_lock_error(raw_expected, locked.updated_at, latest_snapshot=latest, reason=reason)
 
+        existing_groups = list(locked.groups.all())
         if requested_group_ids is not None:
-            preserved_groups = list(locked.groups.exclude(pk__in=allowed_groups_qs))
+            preserved_groups = [g for g in existing_groups if not allowed_groups_qs.filter(pk=g.pk).exists()]
             selected_groups = list(allowed_groups_qs.filter(pk__in=requested_group_ids)) + preserved_groups
         else:
-            selected_groups = list(locked.groups.all())
+            selected_groups = existing_groups
 
         if requested_collection_ids is not None:
             preserved_collections = list(locked.collections.exclude(pk__in=allowed_collections_qs))
@@ -1332,6 +1359,16 @@ def _material_update_view(request, material_id: int):
                     f"Collection {col.pk} does not belong to any selected group.",
                     details={"field": "collection_ids", "collection_id": col.pk},
                 )
+        if requires_public_exposure_confirmation(existing_groups, selected_groups) and not confirm_public:
+            return api_error(
+                "VALIDATION_ERROR",
+                "Adding a private material to a public group exposes it to all active users; set confirm_public=true.",
+                details={
+                    "field": "confirm_public",
+                    "reason": "public_exposure_confirmation_required",
+                    "public_group_ids": [g.pk for g in selected_groups if g.is_public],
+                },
+            )
 
         pub_values = None
         final_record_type = new_record_type if new_record_type is not _UNSET else locked.record_type
@@ -1347,6 +1384,17 @@ def _material_update_view(request, material_id: int):
             if err is not None:
                 return err
 
+        before_snapshot = {
+            "title": locked.title,
+            "description": locked.description,
+            "category_id": locked.category_id,
+            "tags": locked.tags,
+            "record_type": locked.record_type,
+            "document_date": locked.document_date.isoformat() if locked.document_date else None,
+            "extra_metadata": dict(locked.extra_metadata or {}),
+            "group_ids": sorted(g.pk for g in existing_groups),
+            "collection_ids": sorted(c.pk for c in locked.collections.all()),
+        }
         update_fields = ["updated_at"]
         changed_names = set()
         if new_title is not _UNSET:
@@ -1405,7 +1453,23 @@ def _material_update_view(request, material_id: int):
             )(locked, pub_values)
             changed_names.add("publication")
 
-        audit_agent_api(request, "material.update", locked, details={"fields": sorted(changed_names)})
+        after_snapshot = {
+            "title": locked.title,
+            "description": locked.description,
+            "category_id": locked.category_id,
+            "tags": locked.tags,
+            "record_type": locked.record_type,
+            "document_date": locked.document_date.isoformat() if locked.document_date else None,
+            "extra_metadata": dict(locked.extra_metadata or {}),
+            "group_ids": sorted(g.pk for g in selected_groups),
+            "collection_ids": sorted(c.pk for c in selected_collections),
+        }
+        audit_agent_api(
+            request,
+            "material.update",
+            locked,
+            details={"fields": sorted(changed_names), **build_audit_diff(before_snapshot, after_snapshot)},
+        )
         if locked.current_version_id:
             transaction.on_commit(lambda vid=locked.current_version_id: _call_enqueue_index_versions([vid]))
 
@@ -1470,6 +1534,11 @@ def _materials_batch_organize_view(request):
     if err is not None:
         return err
 
+    raw_pub_conf = payload.get("confirm_public", operations.get("confirm_public"))
+    confirm_public, err = parse_bool_value(raw_pub_conf, field_name="confirm_public", default=False)
+    if err is not None:
+        return err
+
     allowed_op_keys = {
         "folder_id",
         "move_folder_id",
@@ -1483,6 +1552,7 @@ def _materials_batch_organize_view(request):
         "remove_tags",
         "set_tags",
         "authorization_confirmed",
+        "confirm_public",
     }
     unknown_ops = sorted(set(operations.keys()) - allowed_op_keys)
     if unknown_ops:
@@ -1657,6 +1727,7 @@ def _materials_batch_organize_view(request):
         locked_items = list(
             Material.objects.select_for_update(of=("self",))
             .select_related("folder", "folder__group", "category", "uploaded_by", "current_version", "publication")
+            .prefetch_related("groups", "collections")
             .filter(pk__in=item_pks, deleted_at__isnull=True)
             .order_by("pk")
         )
@@ -1668,8 +1739,9 @@ def _materials_batch_organize_view(request):
         ):
             return api_error("NOT_FOUND", "One or more materials not found.", status=404)
 
+        managed_ids = managed_group_id_set(user)
         for item in locked_items:
-            if not can_manage_material(user, item):
+            if not can_manage_material(user, item, managed_group_ids=managed_ids):
                 return api_error(
                     "SCOPE_INSUFFICIENT",
                     f"You do not have permission to manage material {item.pk}.",
@@ -1813,22 +1885,44 @@ def _materials_batch_organize_view(request):
                     return err
 
             final_category = new_category if new_category is not _UNSET else item.category
+            final_group_list = list(final_groups.values())
+            final_col_list = list(final_cols.values())
+            before_plan = {
+                "folder_id": item.folder_id,
+                "category_id": item.category_id,
+                "group_ids": sorted(existing_group_ids),
+                "collection_ids": sorted(c.pk for c in item.collections.all()),
+                "tags": item.tags,
+            }
+            after_plan = {
+                "folder_id": final_folder.pk if final_folder else None,
+                "category_id": final_category.pk if final_category else None,
+                "group_ids": sorted(g.pk for g in final_group_list),
+                "collection_ids": sorted(c.pk for c in final_col_list),
+                "tags": final_tags,
+            }
             planned.append(
                 {
                     "item": item,
                     "final_folder": final_folder,
                     "final_category": final_category,
                     "final_tags": final_tags,
-                    "final_groups": list(final_groups.values()),
-                    "final_cols": list(final_cols.values()),
+                    "final_groups": final_group_list,
+                    "final_cols": final_col_list,
+                    "exposes_public": requires_public_exposure_confirmation(list(item.groups.all()), final_group_list),
+                    "before": before_plan,
+                    "after": after_plan,
                 }
             )
 
+        exposed_material_ids = [plan["item"].pk for plan in planned if plan["exposes_public"]]
         if dry_run:
             return api_json_response(
                 {
                     "dry_run": True,
                     "item_count": len(planned),
+                    "public_exposure_confirmation_required": bool(exposed_material_ids),
+                    "exposed_material_ids": exposed_material_ids,
                     "items": [
                         {
                             "material_id": plan["item"].pk,
@@ -1842,6 +1936,17 @@ def _materials_batch_organize_view(request):
                         for plan in planned
                     ],
                 }
+            )
+
+        if exposed_material_ids and not confirm_public:
+            return api_error(
+                "VALIDATION_ERROR",
+                "Adding private materials to a public group exposes them to all active users; set confirm_public=true.",
+                details={
+                    "field": "confirm_public",
+                    "reason": "public_exposure_confirmation_required",
+                    "exposed_material_ids": exposed_material_ids,
+                },
             )
 
         version_ids = []
@@ -1863,6 +1968,7 @@ def _materials_batch_organize_view(request):
                     "category_id": item.category_id,
                     "group_ids": sorted(g.pk for g in plan["final_groups"]),
                     "collection_ids": sorted(c.pk for c in plan["final_cols"]),
+                    **build_audit_diff(plan["before"], plan["after"]),
                 },
             )
             if item.current_version_id:
@@ -2061,6 +2167,7 @@ def _folder_update_view(request, folder_id: int):
 
         locked_records = list(
             Material.objects.select_for_update(of=("self",))
+            .prefetch_related("groups")
             .filter(folder_id__in=affected_ids, deleted_at__isnull=True)
             .order_by("pk")
         )
@@ -2070,6 +2177,12 @@ def _folder_update_view(request, folder_id: int):
             latest = serialize_folder(folder, display_path=folder_path(folder))
             return optimistic_lock_error(raw_expected, folder.updated_at, latest_snapshot=latest, reason=reason)
 
+        before_folder = {
+            "name": folder.name,
+            "description": folder.description,
+            "parent_id": folder.parent_id,
+            "group_id": folder.group_id,
+        }
         new_name = raw_name if raw_name is not _UNSET else folder.name
         new_parent = folder.parent
         if has_parent_change:
@@ -2098,7 +2211,8 @@ def _folder_update_view(request, folder_id: int):
                 new_parent = None
 
         moved = has_parent_change and (new_parent.pk if new_parent else None) != folder.parent_id
-        if moved and any(not can_manage_material(user, item) for item in locked_records):
+        managed_ids = managed_group_id_set(user)
+        if moved and any(not can_manage_material(user, item, managed_group_ids=managed_ids) for item in locked_records):
             return api_error(
                 "SCOPE_INSUFFICIENT",
                 "Subtree contains materials you do not have permission to move.",
@@ -2178,11 +2292,22 @@ def _folder_update_view(request, folder_id: int):
                 "An active folder with the same name already exists at the target location.",
                 details={"field": "name"},
             )
+        after_folder = {
+            "name": folder.name,
+            "description": folder.description,
+            "parent_id": folder.parent_id,
+            "group_id": folder.group_id,
+        }
         audit_agent_api(
             request,
             "folder.move" if moved else "folder.rename",
             folder,
-            details={"group_id": folder.group_id, "parent_id": folder.parent_id},
+            details={
+                "group_id": folder.group_id,
+                "parent_id": folder.parent_id,
+                "cross_project": bool(cross_group),
+                **build_audit_diff(before_folder, after_folder),
+            },
         )
 
     folder.refresh_from_db()
@@ -2215,10 +2340,12 @@ def _folder_delete_view(request, folder_id: int):
 
         locked_records = list(
             Material.objects.select_for_update(of=("self",))
+            .prefetch_related("groups")
             .filter(folder_id__in=affected_ids, deleted_at__isnull=True)
             .order_by("pk")
         )
-        if any(not can_manage_material(user, item) for item in locked_records):
+        managed_ids = managed_group_id_set(user)
+        if any(not can_manage_material(user, item, managed_group_ids=managed_ids) for item in locked_records):
             return api_error(
                 "SCOPE_INSUFFICIENT",
                 "Folder contains materials you do not have permission to delete.",
@@ -2243,9 +2370,13 @@ def _folder_delete_view(request, folder_id: int):
             "folder.delete",
             folder,
             details={
+                "name": folder.name,
+                "group_id": folder.group_id,
                 "folders": len(affected_ids),
                 "materials": len(locked_records),
                 "deletion_batch": str(token),
+                "before": {"deleted_at": None},
+                "after": {"deleted_at": now.isoformat()},
             },
         )
 
@@ -2288,7 +2419,8 @@ def _folder_restore_view(request, folder_id: int):
         return err
 
     is_admin = bool(user.is_staff or user.is_superuser)
-    if not (is_admin or can_manage_folder(user, preview)):
+    managed_ids = None if is_admin else managed_group_id_set(user)
+    if not is_admin and (not managed_ids or preview.group_id not in managed_ids):
         return api_error("SCOPE_INSUFFICIENT", "You do not have permission to restore this folder.", status=403)
 
     parent_override = _UNSET
@@ -2326,13 +2458,19 @@ def _folder_restore_view(request, folder_id: int):
         folder = locked_folders.get(preview.pk)
         if folder is None or folder.deleted_at is None:
             return api_error("NOT_FOUND", "Deleted folder not found.", status=404)
-        if not (is_admin or can_manage_folder(user, folder)):
+        managed_ids = None if is_admin else managed_group_id_set(user)
+        if not is_admin and (not managed_ids or folder.group_id not in managed_ids):
             return api_error("SCOPE_INSUFFICIENT", "You do not have permission to restore this folder.", status=403)
 
         locked_materials = list(
-            Material.objects.select_for_update(of=("self",)).filter(folder_deletion_batch=token).order_by("pk")
+            Material.objects.select_for_update(of=("self",))
+            .prefetch_related("groups")
+            .filter(folder_deletion_batch=token)
+            .order_by("pk")
         )
-        if not is_admin and any(not can_manage_material(user, item) for item in locked_materials):
+        if not is_admin and any(
+            not can_manage_material(user, item, managed_group_ids=managed_ids) for item in locked_materials
+        ):
             return api_error(
                 "SCOPE_INSUFFICIENT",
                 "Deletion batch contains materials you do not have permission to restore.",
@@ -2379,6 +2517,11 @@ def _folder_restore_view(request, folder_id: int):
                 details={"field": "name"},
             )
 
+        before_restore = {
+            "name": folder.name,
+            "parent_id": folder.parent_id,
+            "deleted_at": folder.deleted_at.isoformat() if folder.deleted_at else None,
+        }
         folder.name = final_name
         folder.parent = target_parent
         folder.save()
@@ -2397,7 +2540,15 @@ def _folder_restore_view(request, folder_id: int):
             request,
             "folder.restore",
             folder,
-            details={"folders": len(batch_folder_ids), "materials": len(locked_materials)},
+            details={
+                "name": folder.name,
+                "group_id": folder.group_id,
+                "deletion_batch": str(token),
+                "folders": len(batch_folder_ids),
+                "materials": len(locked_materials),
+                "before": before_restore,
+                "after": {"name": folder.name, "parent_id": folder.parent_id, "deleted_at": None},
+            },
         )
 
     folder.refresh_from_db()
@@ -2996,7 +3147,7 @@ def _publications_import_bib_view(request):
             payload["bibtex"] = decode_bib_bytes(bib_file.read()).strip()
         else:
             payload["bibtex"] = post_data.get("bibtex", "")
-        for key in ("dry_run", "skip_duplicates", "category_id"):
+        for key in ("dry_run", "skip_duplicates", "category_id", "confirm_public"):
             if key in post_data:
                 payload[key] = post_data.get(key)
         if "group_ids" in post_data:
@@ -3036,6 +3187,9 @@ def _publications_import_bib_view(request):
     if err is not None:
         return err
     skip_duplicates, err = parse_bool_value(payload.get("skip_duplicates"), field_name="skip_duplicates", default=True)
+    if err is not None:
+        return err
+    confirm_public, err = parse_bool_value(payload.get("confirm_public"), field_name="confirm_public", default=False)
     if err is not None:
         return err
 
@@ -3166,6 +3320,7 @@ def _publications_import_bib_view(request):
         for e in entries
     ]
 
+    needs_public_confirm = requires_public_upload_confirmation(accessible_groups(user), selected_groups)
     if dry_run:
         return api_json_response(
             {
@@ -3173,6 +3328,7 @@ def _publications_import_bib_view(request):
                 "total_count": len(formatted_entries),
                 "duplicate_count": sum(1 for e in formatted_entries if e["has_duplicate"]),
                 "failed_count": parsed_batch["failed_count"],
+                "public_exposure_confirmation_required": needs_public_confirm,
                 "entries": formatted_entries,
             }
         )
@@ -3239,6 +3395,16 @@ def _publications_import_bib_view(request):
 
     created_materials = []
     if rows_to_create:
+        if needs_public_confirm and not confirm_public:
+            return api_error(
+                "VALIDATION_ERROR",
+                "Importing into a public group exposes materials to all active users; set confirm_public=true.",
+                details={
+                    "field": "confirm_public",
+                    "reason": "public_exposure_confirmation_required",
+                    "public_group_ids": [g.pk for g in selected_groups if g.is_public],
+                },
+            )
         with transaction.atomic():
             locked_groups = list(
                 ArchiveGroup.objects.select_for_update()
@@ -3327,6 +3493,7 @@ def _material_delete_view(request, material_id: int):
         locked = (
             Material.objects.select_for_update(of=("self",))
             .select_related("folder")
+            .prefetch_related("groups")
             .filter(pk=material_id, deleted_at__isnull=True)
             .first()
         )
@@ -3355,10 +3522,22 @@ def _material_delete_view(request, material_id: int):
                     reason=reason,
                 )
 
+        group_ids = sorted(g.pk for g in locked.groups.all())
         locked.deleted_at = timezone.now()
         locked.deleted_by = user
         locked.save(update_fields=["deleted_at", "deleted_by", "updated_at"])
-        audit_agent_api(request, "material.delete", locked)
+        audit_agent_api(
+            request,
+            "material.delete",
+            locked,
+            details={
+                "title": locked.title[:120],
+                "folder_id": locked.folder_id,
+                "group_ids": group_ids,
+                "before": {"deleted_at": None},
+                "after": {"deleted_at": locked.deleted_at.isoformat()},
+            },
+        )
         if locked.current_version_id:
             transaction.on_commit(lambda vid=locked.current_version_id: _call_enqueue_index_versions([vid]))
 
@@ -3392,6 +3571,7 @@ def _material_restore_view(request, material_id: int):
         locked = (
             Material.objects.select_for_update(of=("self",))
             .select_related("folder")
+            .prefetch_related("groups")
             .filter(pk=material_id, deleted_at__isnull=False)
             .first()
         )
@@ -3411,11 +3591,24 @@ def _material_restore_view(request, material_id: int):
                 },
             )
 
+        before_deleted_at = iso_dt(locked.deleted_at)
+        group_ids = sorted(g.pk for g in locked.groups.all())
         locked.deleted_at = None
         locked.deleted_by = None
         locked.folder_deletion_batch = None
         locked.save(update_fields=["deleted_at", "deleted_by", "folder_deletion_batch", "updated_at"])
-        audit_agent_api(request, "material.restore", locked)
+        audit_agent_api(
+            request,
+            "material.restore",
+            locked,
+            details={
+                "title": locked.title[:120],
+                "folder_id": locked.folder_id,
+                "group_ids": group_ids,
+                "before": {"deleted_at": before_deleted_at},
+                "after": {"deleted_at": None},
+            },
+        )
         if locked.current_version_id:
             transaction.on_commit(lambda vid=locked.current_version_id: _call_enqueue_index_versions([vid]))
 

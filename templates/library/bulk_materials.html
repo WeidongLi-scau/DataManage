@@ -33,7 +33,19 @@
       <input type="hidden" name="confirmed" value="yes">
       <p>将对以上资料执行：<strong>{{ action_label }}</strong>{% if target %} → {{ target }}{% elif action == 'category' %} → 未分类{% endif %}。</p>
       {% if action == 'add_group' %}
-        <div class="alert warning" role="status"><span>此操作会扩大资料可见范围。{% if target.is_public %}公共资料组对所有成员开放。{% endif %}请核对授权对象。</span></div>
+        <div class="alert warning" role="{% if exposing_private_to_public %}alert{% else %}status{% endif %}">
+          {% if exposing_private_to_public %}
+            <div>
+              <p>公开访问确认：所选记录中包含仅限私有项目组可见的资料，加入公共资料组“{{ target.name }}”后将对全站所有启用成员开放。请再次核对后点击确认执行。</p>
+              <label class="checkbox-field" for="id_confirm_public">
+                <input id="id_confirm_public" type="checkbox" name="confirm_public" value="yes">
+                <span>我确认将所选私有资料公开至公共资料组（全体成员可见）</span>
+              </label>
+            </div>
+          {% else %}
+            <span>此操作会扩大资料可见范围。{% if target.is_public %}公共资料组对所有成员开放。{% endif %}请核对授权对象。</span>
+          {% endif %}
+        </div>
       {% endif %}
       {% if action == 'delete' %}
         <p class="muted">资料会移入回收站，关联的所有项目将暂时无法访问；文件仍保留，可由管理员恢复。</p>

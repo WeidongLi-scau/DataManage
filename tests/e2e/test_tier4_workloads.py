@@ -372,28 +372,29 @@ class Tier4WorkloadsTests(unittest.TestCase):
                 self.assertEqual(zf.read("T4_S2_Workspace/RawData/batch1_final/sub/thumb.png"), png_bytes)
                 self.assertEqual(zf.read("T4_S2_Workspace/RawData/batch1_final/notes.txt"), txt_bytes)
 
-            # 5) Soft-delete RawData (note: manager owns folder, wait: batch2 has collaborator's materials!
-            #    Manager is blocked from deleting RawData while collaborator's materials are inside,
-            #    so staff performs the folder soft-delete and later restore!)
-            mgr_del_blocked = mgr_client.post(
-                f"/projects/{group.pk}/folders/{raw_dir.pk}/delete/",
-                data={},
-                allow_redirects=False,
-                csrf_from=f"/projects/{group.pk}/files/{raw_dir.pk}/",
-            )
-            self.assertEqual(mgr_del_blocked.status_code, 302)
+            # 5) Collaborator (non-manager) is blocked from deleting RawData (404),
+            #    while group manager CAN soft-delete RawData containing same-group collaborator materials
             self.assertEqual(
-                mgr_del_blocked.headers.get("Location"),
-                f"/projects/{group.pk}/files/{raw_dir.pk}/",
+                collab_client.post(
+                    f"/projects/{group.pk}/folders/{raw_dir.pk}/delete/",
+                    data={},
+                    allow_redirects=False,
+                    csrf_from=f"/projects/{group.pk}/files/{raw_dir.pk}/",
+                ).status_code,
+                404,
             )
 
-            staff_del = staff_client.post(
+            mgr_del = mgr_client.post(
                 f"/projects/{group.pk}/folders/{raw_dir.pk}/delete/",
                 data={},
                 allow_redirects=False,
                 csrf_from=f"/projects/{group.pk}/files/{raw_dir.pk}/",
             )
-            self.assertEqual(staff_del.status_code, 302)
+            self.assertEqual(mgr_del.status_code, 302)
+            self.assertEqual(
+                mgr_del.headers.get("Location"),
+                f"/projects/{group.pk}/files/",
+            )
             self.assertTrue(blob_path.is_file())
             self.assertEqual(_extract_home_titles(collab_client.get("/").text), [])
 
@@ -403,10 +404,11 @@ class Tier4WorkloadsTests(unittest.TestCase):
                 404,
             )
 
-            # Staff restores RawData from recycle bin -> collaborator regains full access
+            # Group manager (and staff) sees RawData in recycle bin and manager can restore it -> collaborator regains full access
+            self.assertIn("RawData", mgr_client.get("/recycle-bin/").text)
             self.assertIn("RawData", staff_client.get("/recycle-bin/").text)
             self.assertEqual(
-                staff_client.post(
+                mgr_client.post(
                     f"/folders/{raw_dir.pk}/restore/",
                     data={"name": "RawData", "parent": str(root.pk)},
                     allow_redirects=False,
