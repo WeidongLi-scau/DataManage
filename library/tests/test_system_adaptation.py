@@ -783,3 +783,29 @@ class SystemAdaptationM1ToM6Tests(TestCase):
         for rel in MaterialRelation.RelationType.values:
             ns_rel = parser.parse_args(["relate", "add", "1", "2", "--type", rel])
             self.assertEqual(ns_rel.relation_type, rel)
+
+    def test_process_version_sanitizes_pdf_utf16_surrogates(self):
+        """pypdf can emit lone/paired UTF-16 surrogates for math glyphs; ensure UTF-8 safe persistence."""
+        from types import SimpleNamespace
+
+        from library.services.tasks import _sanitize_extracted_text, process_version
+
+        raw_math = "模型 \ud835fire 与变量 \ud835\udc5b\ud835\udc61\x00测试"
+        sanitized = _sanitize_extracted_text(raw_math)
+        self.assertEqual(sanitized, "模型 fire 与变量 𝑛𝑡测试")
+        sanitized.encode("utf-8")
+
+        _, version = self._make_material(
+            title="含数学符号PDF",
+            filename="math_surrogates.pdf",
+            content=b"%PDF-1.4\n%%EOF\n",
+        )
+        fake_reader = SimpleNamespace(pages=[SimpleNamespace(extract_text=lambda: raw_math)])
+        with patch("library.services.tasks.PdfReader", return_value=fake_reader):
+            status = process_version(version.pk, force=True)
+
+        version.refresh_from_db()
+        self.assertEqual(status, MaterialVersion.Status.READY)
+        self.assertEqual(version.status, MaterialVersion.Status.READY)
+        self.assertEqual(version.extracted_text, "模型 fire 与变量 𝑛𝑡测试")
+        version.extracted_text.encode("utf-8")
