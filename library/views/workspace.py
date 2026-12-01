@@ -13,7 +13,7 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
-from ..models import RecentMaterialAccess, SavedFilter, StarredMaterial
+from ..models import Material, RecentMaterialAccess, SavedFilter, StarredMaterial
 from ..permissions import accessible_materials
 from ._helpers import _audit, _call_audit
 
@@ -87,10 +87,9 @@ def _default_filter_name(clean_params):
     parts = []
     if clean_params.get("q"):
         parts.append(clean_params["q"])
-    if clean_params.get("record_type") == "publication":
-        parts.append("已发表成果")
-    elif clean_params.get("record_type") == "material":
-        parts.append("一般资料")
+    record_type_label = dict(Material.RecordType.choices).get(clean_params.get("record_type"))
+    if record_type_label:
+        parts.append(record_type_label)
     if clean_params.get("type"):
         parts.append(clean_params["type"].upper())
     if clean_params.get("year"):

@@ -49,6 +49,7 @@
           <tr>
             <th scope="col">分组</th>
             <th scope="col">类型</th>
+            <th scope="col">资料数</th>
             <th scope="col">成员</th>
             <th scope="col">负责人</th>
             <th scope="col">状态</th>
@@ -59,7 +60,8 @@
           {% for group in groups %}
             <tr>
               <th scope="row">{{ group.name }}</th>
-              <td data-label="类型">{% if group.is_public %}公共{% else %}项目/课题{% endif %}</td>
+              <td data-label="类型">{% if group.is_public %}<span class="acl-badge is-public">公开</span>{% else %}<span class="acl-badge is-private">受限私有</span>{% endif %}</td>
+              <td data-label="资料数" class="tabular">{{ group.material_count }}</td>
               <td data-label="成员" class="tabular">{{ group.member_count }}</td>
               <td data-label="负责人">{% for manager in group.managers.all %}{{ manager|display_name }}{% if not forloop.last %}、{% endif %}{% empty %}未指定{% endfor %}</td>
               <td data-label="状态"><span class="status-dot-label {% if group.is_active %}is-active{% else %}is-inactive{% endif %}">{% if group.is_active %}启用{% else %}停用{% endif %}</span></td>
@@ -73,7 +75,7 @@
             </tr>
           {% empty %}
             <tr data-empty-row="1">
-              <td colspan="6" class="muted">{% if query %}未找到匹配“{{ query }}”的分组。{% else %}暂无分组。{% endif %}</td>
+              <td colspan="7" class="muted">{% if query %}未找到匹配“{{ query }}”的分组。{% else %}暂无分组。{% endif %}</td>
             </tr>
           {% endfor %}
         </tbody>

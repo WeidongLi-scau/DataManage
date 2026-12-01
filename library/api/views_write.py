@@ -53,6 +53,7 @@ from ..services.folders import (
     upload_parts,
     visible_folders,
 )
+from ..services.metadata_schemas import normalize_extra_metadata
 from ..services.uploads import clean_upload_filename, rollback_blob_cleanup
 from ..services.validation import MAX_DB_INT32, parse_ascii_int, parse_safe_date
 from ..templatetags.library_extras import split_tags
@@ -774,6 +775,26 @@ def _materials_upload_view(request):
                 "VALIDATION_ERROR", "document_date must be YYYY-MM-DD.", details={"field": "document_date"}
             )
 
+    raw_extra = post_data.get("extra_metadata") if "extra_metadata" in post_data else meta.get("extra_metadata")
+    shared_extra_metadata = {}
+    if raw_extra not in (None, ""):
+        if isinstance(raw_extra, str):
+            try:
+                raw_extra = json.loads(raw_extra)
+            except json.JSONDecodeError:
+                return api_error(
+                    "VALIDATION_ERROR",
+                    "Invalid JSON in extra_metadata.",
+                    details={"field": "extra_metadata"},
+                )
+        shared_extra_metadata, extra_errs = normalize_extra_metadata(raw_extra, strict=True)
+        if extra_errs:
+            return api_error(
+                "VALIDATION_ERROR",
+                "Invalid extra_metadata.",
+                details={"field": "extra_metadata", "errors": extra_errs},
+            )
+
     pub_values = None
     if record_type == Material.RecordType.PUBLICATION:
         raw_pub = {}
@@ -928,7 +949,8 @@ def _materials_upload_view(request):
                 category=selected_category,
                 tags=shared_tags,
                 record_type=record_type,
-                document_date=shared_doc_date if record_type == Material.RecordType.MATERIAL else None,
+                document_date=shared_doc_date if record_type != Material.RecordType.PUBLICATION else None,
+                extra_metadata=dict(shared_extra_metadata),
                 uploaded_by=user,
                 upload_batch=batch,
                 folder=target_folder,
@@ -1211,6 +1233,27 @@ def _material_update_view(request, material_id: int):
                 )
             new_doc_date = parsed_dd
 
+    raw_extra_patch = _UNSET
+    if "extra_metadata" in payload:
+        raw_extra = payload["extra_metadata"]
+        if raw_extra is None:
+            raw_extra_patch = {}
+        elif not isinstance(raw_extra, dict):
+            return api_error(
+                "VALIDATION_ERROR",
+                "extra_metadata must be an object.",
+                details={"field": "extra_metadata"},
+            )
+        else:
+            _, extra_errs = normalize_extra_metadata(raw_extra, strict=True)
+            if extra_errs:
+                return api_error(
+                    "VALIDATION_ERROR",
+                    "Invalid extra_metadata.",
+                    details={"field": "extra_metadata", "errors": extra_errs},
+                )
+            raw_extra_patch = raw_extra
+
     raw_expected = payload.get("expected_updated_at")
     with transaction.atomic():
         group_ids_to_lock = sorted(
@@ -1334,6 +1377,16 @@ def _material_update_view(request, material_id: int):
             locked.document_date = new_doc_date
             update_fields.append("document_date")
             changed_names.add("document_date")
+        if raw_extra_patch is not _UNSET:
+            if not raw_extra_patch:
+                merged_extra = {}
+            else:
+                merged_raw = dict(locked.extra_metadata or {})
+                merged_raw.update(raw_extra_patch)
+                merged_extra, _ = normalize_extra_metadata(merged_raw, strict=False)
+            locked.extra_metadata = merged_extra
+            update_fields.append("extra_metadata")
+            changed_names.add("extra_metadata")
 
         locked.save(update_fields=update_fields)
         if requested_group_ids is not None:

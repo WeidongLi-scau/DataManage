@@ -23,11 +23,15 @@ from pypdf import PdfReader
 
 from ..models import MaterialVersion, UploadBatchItem
 from .preview import (
+    ARCHIVE_PREVIEW_EXTENSIONS,
+    ARCHIVE_PREVIEW_MIME_TYPES,
     IMAGE_PREVIEW_FORMATS,
+    LEGACY_OFFICE_PREVIEW_EXTENSIONS,
     OFFICE_MIME_TYPES,
     OFFICE_PREVIEW_EXTENSIONS,
     TEXT_PREVIEW_EXTENSIONS,
     TEXT_PREVIEW_MIME_TYPES,
+    decode_zip_entry_name,
     validate_image_stream,
 )
 from .search import index_version, index_versions, rebuild_search_index_all
@@ -53,11 +57,18 @@ def _compat(name, local_obj, orig_obj, extra_modules=()):
     return local_obj
 
 
+_OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
 _OFFICE_MARKERS = {
     ".docx": "word/document.xml",
+    ".docm": "word/document.xml",
     ".pptx": "ppt/presentation.xml",
     ".xlsx": "xl/workbook.xml",
 }
+_ZIP_INDEX_MAX_ENTRIES = 500
+_ZIP_README_MAX_BYTES = 128 * 1024
+_ZIP_README_MAX_RATIO = 100
+_ZIP_README_NAMES = {"archive_readme.md", "readme.md"}
 _PPTX_SLIDE_RE = re.compile(r"^ppt/slides/slide(\d+)\.xml$")
 _PPTX_NOTES_RE = re.compile(r"^ppt/notesSlides/notesSlide(\d+)\.xml$")
 _XLSX_SHEET_RE = re.compile(r"^xl/worksheets/sheet(\d+)\.xml$")
@@ -179,14 +190,103 @@ def _is_docx(path):
     return _is_safe_office_zip(path, "word/document.xml")
 
 
+def _is_legacy_ole2_office(path):
+    try:
+        with open(path, "rb") as source:
+            return source.read(8) == _OLE2_MAGIC
+    except OSError:
+        return False
+
+
 def _is_office_archive(path, extension):
     ext = (extension or "").lower()
     if ext == ".docx":
         return _compat("_is_docx", _is_docx, _ORIG_IS_DOCX)(path)
+    if ext in LEGACY_OFFICE_PREVIEW_EXTENSIONS:
+        return _is_legacy_ole2_office(path)
     marker = _OFFICE_MARKERS.get(ext)
     if not marker:
         return False
     return _is_safe_office_zip(path, marker)
+
+
+def _extract_zip_index_text(
+    path,
+    *,
+    max_entries=_ZIP_INDEX_MAX_ENTRIES,
+    readme_max_bytes=_ZIP_README_MAX_BYTES,
+    max_ratio=_ZIP_README_MAX_RATIO,
+    max_chars=1_000_000,
+):
+    """Extract safe bounded directory listing + root ARCHIVE_README.md/README.md for ZIP indexing."""
+    with open(path, "rb") as source:
+        sig = source.read(4)
+        if sig not in {b"PK\x03\x04", b"PK\x05\x06"}:
+            raise ValueError("File signature does not match ZIP")
+
+    entry_paths = []
+    readme_candidates = []
+    with zipfile.ZipFile(path, "r") as archive:
+        infos = archive.infolist()
+        for info in infos:
+            decoded = decode_zip_entry_name(info)
+            if not decoded or info.is_dir() or decoded.endswith("/"):
+                continue
+            entry_paths.append(decoded)
+            parts = [p for p in decoded.replace("\\", "/").split("/") if p]
+            if parts and len(parts) <= 2 and parts[-1].casefold() in _ZIP_README_NAMES:
+                priority = (0 if len(parts) == 1 else 1, 0 if parts[-1].casefold() == "archive_readme.md" else 1)
+                readme_candidates.append((priority, decoded, info))
+
+        readme_text = ""
+        if readme_candidates:
+            readme_candidates.sort(key=lambda item: item[0])
+            _, _, best_info = readme_candidates[0]
+            if not (getattr(best_info, "flag_bits", 0) & 0x01):
+                declared_size = max(0, int(best_info.file_size or 0))
+                comp_size = max(0, int(best_info.compress_size or 0))
+                ratio_ok = (
+                    best_info.compress_type == zipfile.ZIP_STORED
+                    or declared_size <= 4096
+                    or (comp_size > 0 and (declared_size / comp_size) <= max_ratio)
+                )
+                if declared_size <= readme_max_bytes and ratio_ok:
+                    try:
+                        chunks = []
+                        total_read = 0
+                        with archive.open(best_info, "r") as member:
+                            while total_read <= readme_max_bytes:
+                                chunk = member.read(min(16384, readme_max_bytes - total_read + 1))
+                                if not chunk:
+                                    break
+                                chunks.append(chunk)
+                                total_read += len(chunk)
+                        if total_read <= readme_max_bytes:
+                            raw_readme = b"".join(chunks)
+                            for enc in ("utf-8-sig", "gb18030"):
+                                try:
+                                    readme_text = raw_readme.decode(enc)
+                                    break
+                                except UnicodeDecodeError:
+                                    continue
+                            else:
+                                readme_text = raw_readme.decode("utf-8", errors="replace")
+                            readme_text = readme_text.replace("\x00", "").strip()
+                    except (OSError, zipfile.BadZipFile, zlib.error, RuntimeError, NotImplementedError):
+                        readme_text = ""
+
+    entry_paths.sort(key=str.casefold)
+    listed = entry_paths[:max_entries]
+    sections = []
+    if readme_text:
+        sections.append(readme_text)
+    if listed:
+        header = f"压缩包文件清单（共 {len(entry_paths)} 个文件"
+        if len(entry_paths) > max_entries:
+            header += f"，展示前 {max_entries} 项"
+        header += "）："
+        sections.append(header + "\n" + "\n".join(listed))
+    return "\n\n".join(sections)[:max_chars]
 
 
 def _decode_xml_for_guard(raw: bytes) -> str:
@@ -505,12 +605,20 @@ def process_version(version_id, *, force=False):
                     _sanitize_log(type(exc).__name__),
                 )
                 version.error_message = "DOCX 原件已保存；在线转换预览暂不可用，可下载原件查看。"
-        elif ext in {".pptx", ".xlsx"} and _compat("_is_office_archive", _is_office_archive, _ORIG_IS_OFFICE_ARCHIVE)(
-            path, ext
-        ):
+        elif ext in {".pptx", ".xlsx", ".docm"} and _compat(
+            "_is_office_archive", _is_office_archive, _ORIG_IS_OFFICE_ARCHIVE
+        )(path, ext):
             version.content_type = OFFICE_MIME_TYPES[ext]
             try:
-                version.extracted_text = _extract_pptx_text(path) if ext == ".pptx" else _extract_xlsx_text(path)
+                if ext == ".pptx":
+                    version.extracted_text = _extract_pptx_text(path)
+                elif ext == ".xlsx":
+                    version.extracted_text = _extract_xlsx_text(path)
+                else:
+                    document = DocxDocument(str(path))
+                    paragraphs = [paragraph.text for paragraph in document.paragraphs]
+                    table_cells = [cell.text for table in document.tables for row in table.rows for cell in row.cells]
+                    version.extracted_text = "\n".join(paragraphs + table_cells).replace("\x00", "")[:1_000_000]
             except Exception as exc:
                 logger.warning(
                     "task.process_version.office_extract_failed version_id=%s ext=%s err=%s",
@@ -539,6 +647,34 @@ def process_version(version_id, *, force=False):
                     )[:1_000_000]
                 except Exception:
                     pass
+        elif ext in LEGACY_OFFICE_PREVIEW_EXTENSIONS and _compat(
+            "_is_office_archive", _is_office_archive, _ORIG_IS_OFFICE_ARCHIVE
+        )(path, ext):
+            version.content_type = OFFICE_MIME_TYPES[ext]
+            version.extracted_text = ""
+            try:
+                _compat("_create_office_preview", _create_office_preview, _ORIG_CREATE_OFFICE_PREVIEW)(
+                    version, path, ext
+                )
+            except Exception as exc:
+                logger.warning(
+                    "task.process_version.legacy_office_preview_failed version_id=%s ext=%s err=%s",
+                    version_id,
+                    _sanitize_log(ext),
+                    _sanitize_log(type(exc).__name__),
+                )
+                version.error_message = f"{ext.lstrip('.').upper()} 原件已保存；在线转换预览暂不可用，可下载原件查看。"
+            if version.preview_file:
+                try:
+                    reader = PdfReader(str(version.preview_file.path), strict=False)
+                    version.extracted_text = "\n".join(page.extract_text() or "" for page in reader.pages).replace(
+                        "\x00", ""
+                    )[:1_000_000]
+                except Exception:
+                    pass
+        elif ext in ARCHIVE_PREVIEW_EXTENSIONS:
+            version.extracted_text = _extract_zip_index_text(path)
+            version.content_type = ARCHIVE_PREVIEW_MIME_TYPES[ext]
         elif ext in IMAGE_PREVIEW_FORMATS:
             with path.open("rb") as img_stream:
                 version.content_type = validate_image_stream(img_stream, ext)

@@ -49,6 +49,7 @@ from ..services.folders import (
     upload_parts,
     visible_folders,
 )
+from ..services.metadata_schemas import build_extra_metadata_form_groups, extract_extra_metadata_from_post
 from ..services.uploads import clean_upload_filename, rollback_blob_cleanup
 from ..services.validation import parse_ascii_int as _parse_ascii_int
 from ..services.validation import parse_safe_date
@@ -86,6 +87,8 @@ def upload(request):
             form.initial["groups"] = [selected_folder.group_id]
         elif len(private_groups) == 1:
             form.initial["groups"] = [private_groups[0].pk]
+    extra_metadata_values = {}
+    extra_metadata_errors = {}
     if request.method == "POST":
         is_ajax = request.headers.get("X-Requested-With") == "XMLHttpRequest" or "application/json" in (
             request.headers.get("Accept", "")
@@ -93,6 +96,12 @@ def upload(request):
         files = request.FILES.getlist("files") + request.FILES.getlist("directory_files")
         relative_paths = []
         form.is_valid()
+        submitted_rt = (request.POST.get("record_type") or Material.RecordType.MATERIAL).strip()
+        extra_metadata_values, extra_metadata_errors = extract_extra_metadata_from_post(
+            request.POST, record_type=submitted_rt
+        )
+        for err_msg in extra_metadata_errors.values():
+            form.add_error(None, err_msg)
         try:
             raw_paths = json.loads(request.POST.get("relative_paths", "[]"))
             if (
@@ -221,9 +230,10 @@ def upload(request):
                             record_type=item_values["record_type"],
                             document_date=(
                                 item_values["document_date"]
-                                if item_values["record_type"] == Material.RecordType.MATERIAL
+                                if item_values["record_type"] != Material.RecordType.PUBLICATION
                                 else None
                             ),
+                            extra_metadata=dict(extra_metadata_values),
                             uploaded_by=request.user,
                             upload_batch=batch,
                             folder=target_folder,
@@ -318,6 +328,11 @@ def upload(request):
     max_batch_mb_cap = max(1, int(getattr(settings, "MAX_BATCH_UPLOAD_SIZE", 1024 * 1024 * 1024)) // (1024 * 1024))
     chunk_max_files = max(1, min(int(getattr(settings, "UPLOAD_CHUNK_MAX_FILES", 50)), max_files_cap))
     chunk_max_size_mb = max(1, min(int(getattr(settings, "UPLOAD_CHUNK_MAX_SIZE_MB", 200)), max_batch_mb_cap))
+    active_record_type = (
+        request.POST.get("record_type", Material.RecordType.MATERIAL)
+        if request.method == "POST"
+        else Material.RecordType.MATERIAL
+    )
     return render(
         request,
         "library/upload.html",
@@ -330,6 +345,9 @@ def upload(request):
             "chunk_max_size_mb": chunk_max_size_mb,
             "selected_folder": selected_folder,
             "folder_choices": [(f.pk, folder_path(f), f.group_id) for f in visible_folders(request.user)],
+            "extra_metadata_form": build_extra_metadata_form_groups(
+                active_record_type, extra_metadata_values, extra_metadata_errors
+            ),
         },
     )
 

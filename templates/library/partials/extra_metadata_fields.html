@@ -1,0 +1,58 @@
+{% if extra_metadata_form %}
+  {% for section in extra_metadata_form.type_sections %}
+    <section
+      class="form-card extra-metadata-section"
+      data-extra-record-type="{{ section.record_type }}"
+      aria-label="{{ section.title }}"
+      {% if section.is_active %} data-initial-extra-active{% endif %}
+    >
+      <details class="extra-metadata-disclosure"{% if section.is_active or section.has_values %} open{% endif %}>
+        <summary class="extra-metadata-summary">
+          <span class="extra-metadata-summary-title">{{ section.title }}</span>
+          <span class="extra-metadata-summary-hint">选填 · 将展示于详情页并参与检索</span>
+        </summary>
+        <div class="form-grid extra-metadata-grid">
+          {% for f in section.fields %}
+            <div class="field{% if f.wide %} wide{% endif %}" data-extra-field="{{ f.key }}">
+              <label for="{{ f.input_id }}">{{ f.label }}</label>
+              {% if f.kind == 'choice' %}
+                <select id="{{ f.input_id }}" name="{{ f.input_name }}" data-searchable="false">
+                  <option value="">未填写</option>
+                  {% for opt in f.choices %}
+                    <option value="{{ opt }}" {% if f.value == opt %}selected{% endif %}>{{ opt }}</option>
+                  {% endfor %}
+                  {% if f.value and f.value not in f.choices %}
+                    <option value="{{ f.value }}" selected>{{ f.value }}</option>
+                  {% endif %}
+                </select>
+              {% elif f.kind == 'year' %}
+                <input id="{{ f.input_id }}" type="text" inputmode="numeric" name="{{ f.input_name }}" value="{{ f.value }}" maxlength="4" placeholder="{{ f.placeholder }}">
+              {% else %}
+                <input id="{{ f.input_id }}" type="text" name="{{ f.input_name }}" value="{{ f.value }}" maxlength="{{ f.max_length }}" placeholder="{{ f.placeholder }}">
+              {% endif %}
+              {% if f.error %}<small class="field-error">{{ f.error }}</small>{% endif %}
+            </div>
+          {% endfor %}
+        </div>
+      </details>
+    </section>
+  {% endfor %}
+
+  <section class="form-card extra-metadata-common" data-extra-common aria-label="冷存储与归档备注">
+    <details class="extra-metadata-disclosure"{% if extra_metadata_form.common_has_values %} open{% endif %}>
+      <summary class="extra-metadata-summary">
+        <span class="extra-metadata-summary-title">冷存储与归档备注</span>
+        <span class="extra-metadata-summary-hint">选填 · 记录大实验数据冷存储路径、SHA-256 与来源说明</span>
+      </summary>
+      <div class="form-grid extra-metadata-grid">
+        {% for f in extra_metadata_form.common_fields %}
+          <div class="field{% if f.wide %} wide{% endif %}" data-extra-field="{{ f.key }}">
+            <label for="{{ f.input_id }}">{{ f.label }}</label>
+            <input id="{{ f.input_id }}" type="text" name="{{ f.input_name }}" value="{{ f.value }}" maxlength="{{ f.max_length }}" placeholder="{{ f.placeholder }}">
+            {% if f.error %}<small class="field-error">{{ f.error }}</small>{% endif %}
+          </div>
+        {% endfor %}
+      </div>
+    </details>
+  </section>
+{% endif %}

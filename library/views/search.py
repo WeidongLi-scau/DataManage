@@ -12,6 +12,7 @@ from django.utils import timezone
 from ..models import Material, MaterialCategory, MaterialVersion, SavedFilter, StarredMaterial
 from ..permissions import accessible_collections, accessible_materials
 from ..services.folders import folder_choices
+from ..services.metadata_schemas import material_matches_year
 from ..services.search import build_search_snippet, highlight_text
 from ..services.validation import MAX_DB_INT32, parse_safe_date
 from ..services.validation import parse_ascii_int as _parse_ascii_int
@@ -116,7 +117,7 @@ def home(request):
     if document_before:
         meili_filters.append(f'document_date <= "{document_before.isoformat()}"')
     if year_int is not None:
-        meili_filters.append(f'record_type = "{Material.RecordType.PUBLICATION}" AND publication_year = {year_int}')
+        meili_filters.append(f"effective_year = {year_int}")
 
     meili_sort = None
     if sort in filters:
@@ -187,16 +188,7 @@ def home(request):
                 and journal_filter.casefold() in item.publication.displayed_journal.casefold()
             ]
         if year_int is not None:
-            results = [
-                item
-                for item in results
-                if item.record_type == Material.RecordType.PUBLICATION
-                and hasattr(item, "publication")
-                and (
-                    item.publication.publication_year == year_int
-                    or (item.publication.publication_date and item.publication.publication_date.year == year_int)
-                )
-            ]
+            results = [item for item in results if material_matches_year(item, year_int)]
         if volume_filter:
             results = [
                 item
@@ -254,12 +246,12 @@ def home(request):
             results = results.filter(record_type=record_type)
         if document_after:
             results = results.filter(
-                Q(record_type=Material.RecordType.MATERIAL, document_date__gte=document_after)
+                (~Q(record_type=Material.RecordType.PUBLICATION) & Q(document_date__gte=document_after))
                 | Q(record_type=Material.RecordType.PUBLICATION, publication__publication_date__gte=document_after)
             )
         if document_before:
             results = results.filter(
-                Q(record_type=Material.RecordType.MATERIAL, document_date__lte=document_before)
+                (~Q(record_type=Material.RecordType.PUBLICATION) & Q(document_date__lte=document_before))
                 | Q(record_type=Material.RecordType.PUBLICATION, publication__publication_date__lte=document_before)
             )
         if author_filter:
@@ -276,8 +268,18 @@ def home(request):
             )
         if year_int is not None:
             results = results.filter(
-                Q(record_type=Material.RecordType.PUBLICATION)
-                & (Q(publication__publication_year=year_int) | Q(publication__publication_date__year=year_int))
+                (
+                    Q(record_type=Material.RecordType.PUBLICATION)
+                    & (Q(publication__publication_year=year_int) | Q(publication__publication_date__year=year_int))
+                )
+                | (
+                    ~Q(record_type=Material.RecordType.PUBLICATION)
+                    & (
+                        Q(document_date__year=year_int)
+                        | Q(extra_metadata__project_year=str(year_int))
+                        | Q(extra_metadata__graduation_year=str(year_int))
+                    )
+                )
             )
         if volume_filter:
             results = results.filter(
@@ -430,7 +432,7 @@ def home(request):
         active_filter_chips.append(
             {
                 "key": "collection",
-                "label": "旧集合",
+                "label": "专题合集",
                 "value": collection_name_map[collection_pk],
                 "remove_url": _remove_filter_url(request, ["collection"]),
             }
@@ -523,6 +525,7 @@ def home(request):
         "document_before": request.GET.get("document_before", ""),
         "collection_filter": collection_id,
         "record_type_filter": record_type,
+        "record_type_choices": Material.RecordType.choices,
         "sort_filter": sort,
         "author_filter": author_filter,
         "journal_filter": journal_filter,

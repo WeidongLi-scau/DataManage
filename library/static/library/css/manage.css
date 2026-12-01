@@ -254,6 +254,29 @@
     color: var(--muted);
   }
 
+  .acl-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.125rem 0.5rem;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 580;
+    white-space: nowrap;
+  }
+
+  .acl-badge.is-public {
+    color: var(--ok-ink);
+    background: var(--ok-bg);
+    border-color: var(--ok-border);
+  }
+
+  .acl-badge.is-private {
+    color: var(--warn-ink);
+    background: var(--warn-bg);
+    border-color: var(--warn-border);
+  }
+
   /* System Status Balanced 4-Metric Strip + Service Health Panel */
   .status-grid {
     display: grid;
@@ -756,6 +779,7 @@
     .status-card,
     .service-health-card,
     .audit-cat-pill,
+    .acl-badge,
     .pat-prefix,
     .manage-edit-token-item {
       border-color: CanvasText;

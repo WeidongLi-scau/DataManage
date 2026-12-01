@@ -23,6 +23,7 @@ from ..permissions import (
 from ..services.audit import audit_agent_api
 from ..services.exports import bibliography, format_citation_apa, format_citation_gbt7714
 from ..services.folders import can_create, folder_choices
+from ..services.metadata_schemas import material_matches_year
 from ..services.preview import _extract_version_text
 from ..services.search import build_search_snippet, search_materials
 from ..services.validation import MAX_DB_INT32, parse_ascii_int, parse_safe_date
@@ -336,7 +337,7 @@ def _materials_list_view(request):
     if document_before:
         meili_filters.append(f'document_date <= "{document_before.isoformat()}"')
     if year_int is not None:
-        meili_filters.append(f'record_type = "{Material.RecordType.PUBLICATION}" AND publication_year = {year_int}')
+        meili_filters.append(f"effective_year = {year_int}")
 
     meili_sort = None
     if effective_sort == "-created_at":
@@ -406,16 +407,7 @@ def _materials_list_view(request):
                 and journal_filter.casefold() in item.publication.displayed_journal.casefold()
             ]
         if year_int is not None:
-            results = [
-                item
-                for item in results
-                if item.record_type == Material.RecordType.PUBLICATION
-                and hasattr(item, "publication")
-                and (
-                    item.publication.publication_year == year_int
-                    or (item.publication.publication_date and item.publication.publication_date.year == year_int)
-                )
-            ]
+            results = [item for item in results if material_matches_year(item, year_int)]
         if volume_filter:
             results = [
                 item
@@ -479,12 +471,12 @@ def _materials_list_view(request):
             results = results.filter(record_type=raw_record_type)
         if document_after:
             results = results.filter(
-                Q(record_type=Material.RecordType.MATERIAL, document_date__gte=document_after)
+                (~Q(record_type=Material.RecordType.PUBLICATION) & Q(document_date__gte=document_after))
                 | Q(record_type=Material.RecordType.PUBLICATION, publication__publication_date__gte=document_after)
             )
         if document_before:
             results = results.filter(
-                Q(record_type=Material.RecordType.MATERIAL, document_date__lte=document_before)
+                (~Q(record_type=Material.RecordType.PUBLICATION) & Q(document_date__lte=document_before))
                 | Q(record_type=Material.RecordType.PUBLICATION, publication__publication_date__lte=document_before)
             )
         if author_filter:
@@ -501,8 +493,18 @@ def _materials_list_view(request):
             )
         if year_int is not None:
             results = results.filter(
-                Q(record_type=Material.RecordType.PUBLICATION)
-                & (Q(publication__publication_year=year_int) | Q(publication__publication_date__year=year_int))
+                (
+                    Q(record_type=Material.RecordType.PUBLICATION)
+                    & (Q(publication__publication_year=year_int) | Q(publication__publication_date__year=year_int))
+                )
+                | (
+                    ~Q(record_type=Material.RecordType.PUBLICATION)
+                    & (
+                        Q(document_date__year=year_int)
+                        | Q(extra_metadata__project_year=str(year_int))
+                        | Q(extra_metadata__graduation_year=str(year_int))
+                    )
+                )
             )
         if volume_filter:
             results = results.filter(

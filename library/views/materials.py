@@ -30,7 +30,13 @@ from ..models import (
 )
 from ..permissions import accessible_collections, accessible_materials, can_manage_material
 from ..services import uploads as uploads_service
+from ..services.metadata_schemas import (
+    build_extra_metadata_display,
+    build_extra_metadata_form_groups,
+    extract_extra_metadata_from_post,
+)
 from ..services.preview import (
+    ARCHIVE_PREVIEW_EXTENSIONS,
     TEXT_PREVIEW_EXTENSIONS,
     PreviewRateLimitError,
     build_detail_preview_context,
@@ -183,7 +189,11 @@ def material_detail(request, material_id):
     if current_version and current_version.original_file:
         ext = (current_version.extension or "").lower()
         rate_limited = False
-        if can_preview and material.processing_status != "failed" and ext in TEXT_PREVIEW_EXTENSIONS:
+        if (
+            can_preview
+            and material.processing_status != "failed"
+            and ext in (TEXT_PREVIEW_EXTENSIONS | ARCHIVE_PREVIEW_EXTENSIONS)
+        ):
             try:
                 check_preview_rate_limit(request.user.pk)
             except PreviewRateLimitError:
@@ -231,6 +241,7 @@ def material_detail(request, material_id):
             "relation_candidates": relation_candidates,
             "rel_q": rel_q,
             "relation_types": MaterialRelation.RelationType.choices,
+            "extra_metadata_rows": build_extra_metadata_display(material),
             "download_url": reverse("download_material", args=[material.pk]) if current_version else "",
             **preview_ctx,
         },
@@ -289,7 +300,17 @@ def edit_material(request, material_id):
     ) or _version_token(material.updated_at)
     concurrency_conflict = False
     latest_material = None
-    if request.method == "POST" and form.is_valid():
+    extra_metadata_values = dict(material.extra_metadata or {})
+    extra_metadata_errors = {}
+    if request.method == "POST":
+        form.is_valid()
+        submitted_rt = (request.POST.get("record_type") or material.record_type).strip()
+        extra_metadata_values, extra_metadata_errors = extract_extra_metadata_from_post(
+            request.POST, record_type=submitted_rt, existing=material.extra_metadata
+        )
+        for err_msg in extra_metadata_errors.values():
+            form.add_error(None, err_msg)
+    if request.method == "POST" and form.is_valid() and not extra_metadata_errors:
         try:
             with transaction.atomic():
                 post_group_ids = {group.pk for group in form.cleaned_data["groups"]}
@@ -338,7 +359,7 @@ def edit_material(request, material_id):
                     form.add_error("groups", "所属目录的项目授权不可在此移除；请使用跨项目移动调整归档与授权。")
                     raise ValidationError("groups")
                 if invalid_collection:
-                    form.add_error("collections", "所选资料集合不属于资料的任一授权分组。")
+                    form.add_error("collections", "所选专题合集不属于资料的任一授权分组。")
                     raise ValidationError("collections")
 
                 locked.title = form.cleaned_data["title"]
@@ -347,8 +368,11 @@ def edit_material(request, material_id):
                 locked.tags = form.cleaned_data["tags"]
                 locked.record_type = form.cleaned_data["record_type"]
                 locked.document_date = (
-                    form.cleaned_data["document_date"] if locked.record_type == Material.RecordType.MATERIAL else None
+                    form.cleaned_data["document_date"]
+                    if locked.record_type != Material.RecordType.PUBLICATION
+                    else None
                 )
+                locked.extra_metadata = extra_metadata_values
                 locked.save(
                     update_fields=[
                         "title",
@@ -357,6 +381,7 @@ def edit_material(request, material_id):
                         "tags",
                         "record_type",
                         "document_date",
+                        "extra_metadata",
                         "updated_at",
                     ]
                 )
@@ -386,6 +411,9 @@ def edit_material(request, material_id):
         if current_journal_id
         else Journal.objects.filter(is_active=True)
     )
+    active_record_type = (
+        request.POST.get("record_type", material.record_type) if request.method == "POST" else material.record_type
+    )
     return render(
         request,
         "library/edit.html",
@@ -397,6 +425,9 @@ def edit_material(request, material_id):
             "expected_updated_at": expected_updated_at,
             "concurrency_conflict": concurrency_conflict,
             "latest_material": latest_material,
+            "extra_metadata_form": build_extra_metadata_form_groups(
+                active_record_type, extra_metadata_values, extra_metadata_errors
+            ),
         },
         status=409 if concurrency_conflict else 200,
     )

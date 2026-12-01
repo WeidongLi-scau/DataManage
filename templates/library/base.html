@@ -111,9 +111,9 @@
                   </div>
                   <div class="nav-group">
                     <div class="nav-section-label">治理与维护</div>
-                    <a href="{% url 'manage_collections' %}" {% if url_name == 'manage_collections' or url_name == 'edit_collection' %}aria-current="page"{% endif %} title="旧资料集合">
+                    <a href="{% url 'manage_collections' %}" {% if url_name == 'manage_collections' or url_name == 'edit_collection' %}aria-current="page"{% endif %} title="专题合集">
                       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 4.5-9 4.5-9-4.5z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/></svg>
-                      <span>旧资料集合</span>
+                      <span>专题合集</span>
                     </a>
                     <a href="{% url 'agent_skill' %}" {% if url_name == 'agent_skill' %}aria-current="page"{% endif %} title="Agent 与 Skill">
                       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>
@@ -235,7 +235,7 @@
         <a class="cmd-item" role="option" href="{% url 'upload' %}" data-cmd-keywords="上传 新增 文件 upload"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0-4 4m4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>上传资料</span><small>批量上传</small></a>
         <a class="cmd-item" role="option" href="{% url 'my_upload_batches' %}" data-cmd-keywords="我的上传 批次 batches"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>我的上传批次</span><small>上传记录</small></a>
         <div class="cmd-group-title">治理与设置</div>
-        <a class="cmd-item" role="option" href="{% url 'manage_collections' %}" data-cmd-keywords="集合 collections"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 4.5-9 4.5-9-4.5z"/><path d="m3 12 9 4.5 9-4.5"/></svg>旧资料集合</span><small>兼容集合</small></a>
+        <a class="cmd-item" role="option" href="{% url 'manage_collections' %}" data-cmd-keywords="专题 合集 集合 collections"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 4.5-9 4.5-9-4.5z"/><path d="m3 12 9 4.5 9-4.5"/></svg>专题合集</span><small>跨目录专题</small></a>
         <a class="cmd-item" role="option" href="{% url 'personal_settings' %}" data-cmd-keywords="个人 设置 密码 主题 account settings"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>个人设置</span><small>账户与偏好</small></a>
         <a class="cmd-item" role="option" href="{% url 'agent_skill' %}" data-cmd-keywords="agent skill pat token api 令牌 cli"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>Agent API 与 Skill</span><small>令牌与 CLI 接入</small></a>
         <a class="cmd-item" role="option" href="{% url 'user_guide' %}" data-cmd-keywords="教程 手册 指南 帮助 wiki guide docs skill"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v17H6.5A2.5 2.5 0 0 0 4 21z"/><path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12v17h5.5a2.5 2.5 0 0 1 2.5 1z"/></svg>使用教程</span><small>课题组手册与 Skill 指南</small></a>

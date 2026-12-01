@@ -1,7 +1,10 @@
+from collections import Counter
 import csv
 import io
+from pathlib import PurePosixPath
 import struct
 import time
+import zipfile
 import zlib
 
 from django.conf import settings
@@ -18,16 +21,21 @@ IMAGE_PREVIEW_FORMATS = {
     ".webp": ("WEBP", "image/webp"),
 }
 
-OFFICE_PREVIEW_EXTENSIONS = {".docx", ".pptx", ".xlsx"}
+LEGACY_OFFICE_PREVIEW_EXTENSIONS = {".doc", ".xls", ".ppt"}
+OFFICE_PREVIEW_EXTENSIONS = {".docx", ".pptx", ".xlsx", ".docm"} | LEGACY_OFFICE_PREVIEW_EXTENSIONS
 OFFICE_MIME_TYPES = {
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".docm": "application/vnd.ms-word.document.macroEnabled.12",
     ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".doc": "application/msword",
+    ".xls": "application/vnd.ms-excel",
+    ".ppt": "application/vnd.ms-powerpoint",
 }
 
 MARKDOWN_PREVIEW_EXTENSIONS = {".md"}
 CSV_PREVIEW_EXTENSIONS = {".csv"}
-CODE_TEXT_PREVIEW_EXTENSIONS = {".txt", ".json", ".yaml", ".yml", ".py", ".tex"}
+CODE_TEXT_PREVIEW_EXTENSIONS = {".txt", ".json", ".yaml", ".yml", ".py", ".tex", ".m", ".bib"}
 TEXT_PREVIEW_EXTENSIONS = MARKDOWN_PREVIEW_EXTENSIONS | CSV_PREVIEW_EXTENSIONS | CODE_TEXT_PREVIEW_EXTENSIONS
 
 TEXT_PREVIEW_MIME_TYPES = {
@@ -39,9 +47,22 @@ TEXT_PREVIEW_MIME_TYPES = {
     ".yml": "application/yaml",
     ".py": "text/x-python",
     ".tex": "application/x-tex",
+    ".m": "text/x-matlab",
+    ".bib": "application/x-bibtex",
 }
 
-PREVIEWABLE_EXTENSIONS = {".pdf"} | set(IMAGE_PREVIEW_FORMATS) | OFFICE_PREVIEW_EXTENSIONS | TEXT_PREVIEW_EXTENSIONS
+ARCHIVE_PREVIEW_EXTENSIONS = {".zip"}
+ARCHIVE_PREVIEW_MIME_TYPES = {
+    ".zip": "application/zip",
+}
+
+PREVIEWABLE_EXTENSIONS = (
+    {".pdf"}
+    | set(IMAGE_PREVIEW_FORMATS)
+    | OFFICE_PREVIEW_EXTENSIONS
+    | TEXT_PREVIEW_EXTENSIONS
+    | ARCHIVE_PREVIEW_EXTENSIONS
+)
 
 _SAFE_MD_TAGS = {
     "h1",
@@ -109,9 +130,90 @@ def can_preview_version(version) -> bool:
         return True
     if extension in TEXT_PREVIEW_EXTENSIONS:
         return True
+    if extension in ARCHIVE_PREVIEW_EXTENSIONS:
+        return True
     if extension in OFFICE_PREVIEW_EXTENSIONS:
         return bool(version.preview_file)
     return False
+
+
+def decode_zip_entry_name(info: zipfile.ZipInfo) -> str:
+    """Decode ZIP entry names safely, recovering Windows GBK/CP936 names when UTF-8 flag is unset."""
+    name = info.filename or ""
+    if not (getattr(info, "flag_bits", 0) & 0x800):
+        try:
+            raw = name.encode("cp437")
+        except UnicodeEncodeError:
+            raw = None
+        if raw is not None:
+            for enc in ("utf-8", "gb18030"):
+                try:
+                    name = raw.decode(enc)
+                    break
+                except UnicodeDecodeError:
+                    continue
+    return name.replace("\x00", "")
+
+
+def inspect_zip_archive(file_field, max_entries: int | None = None) -> dict:
+    """Inspect a ZIP archive's Central Directory only (zero bytes decompressed, Zip-Bomb safe)."""
+    limit = max(1, int(max_entries if max_entries is not None else getattr(settings, "PREVIEW_ZIP_MAX_ENTRIES", 500)))
+    try:
+        with file_field.open("rb") as source:
+            sig = source.read(4)
+            if sig not in {b"PK\x03\x04", b"PK\x05\x06"}:
+                raise ValueError("File signature does not match ZIP")
+            source.seek(0)
+            with zipfile.ZipFile(source, "r") as archive:
+                infos = archive.infolist()
+    except (OSError, zipfile.BadZipFile, zipfile.LargeZipFile, ValueError, RuntimeError) as exc:
+        raise ValueError("Invalid ZIP archive") from exc
+
+    file_rows = []
+    dir_count = 0
+    total_uncompressed = 0
+    total_compressed = 0
+    ext_counter: Counter[str] = Counter()
+
+    for info in infos:
+        decoded_path = decode_zip_entry_name(info)
+        if not decoded_path:
+            continue
+        is_dir = info.is_dir() or decoded_path.endswith("/")
+        size = max(0, int(info.file_size or 0))
+        comp_size = max(0, int(info.compress_size or 0))
+        if is_dir:
+            dir_count += 1
+            continue
+        total_uncompressed += size
+        total_compressed += comp_size
+        ext = PurePosixPath(decoded_path).suffix.lower()
+        ext_label = ext if ext else "(无扩展名)"
+        ext_counter[ext_label] += 1
+        file_rows.append(
+            {
+                "path": decoded_path,
+                "size": size,
+                "compress_size": comp_size,
+                "ext": ext.lstrip(".") or "file",
+            }
+        )
+
+    file_rows.sort(key=lambda item: item["path"].casefold())
+    total_files = len(file_rows)
+    truncated = total_files > limit
+    top_extensions = [{"ext": ext, "count": count} for ext, count in ext_counter.most_common(5)]
+
+    return {
+        "total_files": total_files,
+        "dir_count": dir_count,
+        "total_uncompressed_size": total_uncompressed,
+        "total_compressed_size": total_compressed,
+        "truncated": truncated,
+        "max_entries": limit,
+        "top_extensions": top_extensions,
+        "entries": file_rows[:limit],
+    }
 
 
 def validate_image_stream(stream, extension: str) -> str:
@@ -373,6 +475,14 @@ def build_preview_context(version, *, content_type: str | None = None, preview_u
         except (OSError, ValueError):
             preview_kind = "unavailable"
             preview_payload = {"error": "原文件暂时无法读取，请联系管理员检查存储或直接下载。"}
+    elif extension in ARCHIVE_PREVIEW_EXTENSIONS:
+        try:
+            zip_data = inspect_zip_archive(version.original_file)
+            preview_kind = "zip"
+            preview_payload = zip_data
+        except (OSError, ValueError):
+            preview_kind = "unavailable"
+            preview_payload = {"error": "压缩包无法解析或已损坏，请直接下载原件检查。"}
     else:
         preview_kind = "unavailable"
         preview_payload = {}

@@ -22,6 +22,7 @@ MATERIAL_SUMMARY_FIELDS = frozenset(
         "title",
         "description",
         "record_type",
+        "extra_metadata",
         "tags",
         "tags_raw",
         "document_date",
@@ -121,6 +122,8 @@ def serialize_category_summary(category) -> dict | None:
     return {
         "id": category.pk,
         "name": category.name,
+        "sort_order": category.sort_order,
+        "description": category.description,
     }
 
 
@@ -331,6 +334,7 @@ def serialize_material_summary(
         "title": material.title,
         "description": material.description,
         "record_type": material.record_type,
+        "extra_metadata": dict(material.extra_metadata or {}),
         "tags": split_tags(material.tags),
         "tags_raw": material.tags,
         "document_date": material.document_date.isoformat() if material.document_date else None,
@@ -389,6 +393,7 @@ def serialize_material_detail(
         "title": material.title,
         "description": material.description,
         "record_type": material.record_type,
+        "extra_metadata": dict(material.extra_metadata or {}),
         "tags": split_tags(material.tags),
         "tags_raw": material.tags,
         "document_date": material.document_date.isoformat() if material.document_date else None,

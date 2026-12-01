@@ -3,7 +3,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.forms import UsernameField
 from django.db.models import Q
 
-from .models import ArchiveGroup, Journal, MaterialCategory, MaterialCollection
+from .models import ArchiveGroup, Journal, Material, MaterialCategory, MaterialCollection
 from .services.validation import MAX_DB_INT16, MAX_DB_INT32, MAX_DB_INT64, parse_ascii_int
 
 
@@ -119,7 +119,7 @@ class MaterialFieldsMixin:
 
 
 class UploadMetadataForm(MaterialFieldsMixin, forms.Form):
-    record_type = forms.ChoiceField(label="资料类型", choices=(("material", "一般资料"), ("publication", "已发表成果")))
+    record_type = forms.ChoiceField(label="资料类型", choices=Material.RecordType.choices)
     title = forms.CharField(
         label="标题（选择文件后可逐个编辑）", max_length=255, required=False, widget=forms.Textarea(attrs={"rows": 2})
     )
@@ -136,7 +136,7 @@ class UploadMetadataForm(MaterialFieldsMixin, forms.Form):
         error_messages={"required": "请至少选择一个所属项目/课题组。"},
     )
     collections = BoundedModelMultipleChoiceField(
-        label="资料集合",
+        label="专题合集",
         queryset=MaterialCollection.objects.none(),
         required=False,
         widget=forms.CheckboxSelectMultiple,
@@ -175,7 +175,7 @@ class UploadMetadataForm(MaterialFieldsMixin, forms.Form):
 
 
 class MaterialMetadataForm(MaterialFieldsMixin, forms.Form):
-    record_type = forms.ChoiceField(label="资料类型", choices=(("material", "一般资料"), ("publication", "已发表成果")))
+    record_type = forms.ChoiceField(label="资料类型", choices=Material.RecordType.choices)
     title = forms.CharField(label="标题", max_length=255)
     description = forms.CharField(label="资料说明", required=False, widget=forms.Textarea(attrs={"rows": 4}))
     category = BoundedModelChoiceField(
@@ -190,7 +190,7 @@ class MaterialMetadataForm(MaterialFieldsMixin, forms.Form):
         required=False,
     )
     collections = BoundedModelMultipleChoiceField(
-        label="资料集合",
+        label="专题合集",
         queryset=MaterialCollection.objects.none(),
         required=False,
         widget=forms.CheckboxSelectMultiple,
@@ -243,9 +243,9 @@ class MaterialMetadataForm(MaterialFieldsMixin, forms.Form):
 
 
 class MaterialCollectionForm(forms.Form):
-    name = forms.CharField(label="集合名称", max_length=160)
+    name = forms.CharField(label="合集名称", max_length=160)
     description = forms.CharField(
-        label="集合说明", max_length=500, required=False, widget=forms.Textarea(attrs={"rows": 3})
+        label="合集说明", max_length=500, required=False, widget=forms.Textarea(attrs={"rows": 3})
     )
     groups = BoundedModelMultipleChoiceField(
         label="所属项目/课题组",
@@ -260,10 +260,28 @@ class MaterialCollectionForm(forms.Form):
 
 
 class MaterialCategoryForm(forms.ModelForm):
+    sort_order = forms.IntegerField(
+        label="排序权重",
+        required=False,
+        min_value=0,
+        max_value=MAX_DB_INT32,
+        initial=0,
+        help_text="数值越小越靠前显示（相同权重按名称排序）。",
+    )
+
     class Meta:
         model = MaterialCategory
-        fields = ["name", "is_active"]
-        labels = {"name": "分类名称", "is_active": "启用"}
+        fields = ["name", "sort_order", "description", "is_active"]
+        labels = {
+            "name": "分类名称",
+            "sort_order": "排序权重",
+            "description": "分类说明",
+            "is_active": "启用",
+        }
+
+    def clean_sort_order(self):
+        value = self.cleaned_data.get("sort_order")
+        return 0 if value is None else value
 
 
 class JournalForm(forms.ModelForm):

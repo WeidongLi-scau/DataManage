@@ -108,7 +108,7 @@
   </section>
 
   <section class="form-card">
-    <h2>项目与资料集合</h2>
+    <h2>项目与专题合集</h2>
     <p class="field-help upload-help-bottom" id="group-help">必须选择至少一个所属项目/课题组；选择公共资料组将对全体成员可见。</p>
     {% for field in form %}
       {% if field.name == 'groups' %}
@@ -130,8 +130,10 @@
         </fieldset>
       {% endif %}
     {% endfor %}
-    <div class="upload-collections-manage"><a class="table-action" href="{% url 'manage_collections' %}">管理旧资料集合</a></div>
+    <div class="upload-collections-manage"><a class="table-action" href="{% url 'manage_collections' %}">管理专题合集</a></div>
   </section>
+
+  {% include 'library/partials/extra_metadata_fields.html' %}
 
   <section id="publication-fields" class="form-card publication-fields" aria-labelledby="publication-heading"{% if form.record_type.value == 'publication' %} data-initial-publication{% endif %}>
     <h2 id="publication-heading">已发表成果书目信息</h2>

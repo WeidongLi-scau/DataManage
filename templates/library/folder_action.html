@@ -50,7 +50,7 @@
         </div>
         <p class="muted">目录和内部资料一起移动；同项目授权保持不变。</p>
         {% if request.user.is_staff or request.user.is_superuser %}
-          <label class="checkbox-field"><input type="checkbox" name="authorization_confirmed" value="yes" {% if authorization_confirmed %}checked{% endif %}> <span>如跨项目移动，我确认将内部全部资料的授权替换为目标项目，并清除旧集合关联。</span></label>
+          <label class="checkbox-field"><input type="checkbox" name="authorization_confirmed" value="yes" {% if authorization_confirmed %}checked{% endif %}> <span>如跨项目移动，我确认将内部全部资料的授权替换为目标项目，并清除不兼容的专题合集关联。</span></label>
         {% endif %}
       {% else %}
         <div class="field">

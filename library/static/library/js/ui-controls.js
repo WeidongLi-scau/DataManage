@@ -101,8 +101,10 @@
   const isFolderSelect = (select) =>
     FOLDER_SELECT_IDS.has(select.id) || select.dataset.folderPath === "true";
 
-  const isSearchableSelect = (select) =>
-    select.dataset.searchable === "true" || isFolderSelect(select) || select.options.length >= 8;
+  const isSearchableSelect = (select) => {
+    if (select.dataset.searchable === "false") return false;
+    return select.dataset.searchable === "true" || isFolderSelect(select) || select.options.length >= 8;
+  };
 
   const enhanceSelect = (select) => {
     if (!(select instanceof HTMLSelectElement)) return null;

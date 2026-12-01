@@ -66,9 +66,9 @@ class ArchiveGroupAdmin(admin.ModelAdmin):
 
 @admin.register(MaterialCategory)
 class MaterialCategoryAdmin(admin.ModelAdmin):
-    list_display = ("name", "is_active", "created_at")
+    list_display = ("name", "sort_order", "description", "is_active", "created_at")
     list_filter = ("is_active",)
-    search_fields = ("name",)
+    search_fields = ("name", "description")
 
     def has_delete_permission(self, request, obj=None):
         return False

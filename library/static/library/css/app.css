@@ -2377,6 +2377,36 @@
     color: var(--accent-ink);
   }
 
+  .record-type-label.patent {
+    border-color: var(--badge-ppt-bd);
+    background: var(--badge-ppt-bg);
+    color: var(--badge-ppt-fg);
+  }
+
+  .record-type-label.project {
+    border-color: var(--badge-doc-bd);
+    background: var(--badge-doc-bg);
+    color: var(--badge-doc-fg);
+  }
+
+  .record-type-label.thesis {
+    border-color: var(--badge-img-bd);
+    background: var(--badge-img-bg);
+    color: var(--badge-img-fg);
+  }
+
+  .record-type-label.code_data {
+    border-color: var(--badge-code-bd);
+    background: var(--badge-code-bg);
+    color: var(--badge-code-fg);
+  }
+
+  .record-type-label.teaching {
+    border-color: var(--badge-xls-bd);
+    background: var(--badge-xls-bg);
+    color: var(--badge-xls-fg);
+  }
+
   .tag-row {
     display: flex;
     flex-wrap: wrap;
@@ -2438,8 +2468,8 @@
     border-color: var(--badge-pdf-bd);
   }
 
-  .file-badge:is([data-ext="doc" i], [data-ext="docx" i], [data-ext="rtf" i], [data-ext="odt" i]),
-  .mobile-ext-badge:is([data-ext="doc" i], [data-ext="docx" i], [data-ext="rtf" i], [data-ext="odt" i]) {
+  .file-badge:is([data-ext="doc" i], [data-ext="docx" i], [data-ext="docm" i], [data-ext="rtf" i], [data-ext="odt" i]),
+  .mobile-ext-badge:is([data-ext="doc" i], [data-ext="docx" i], [data-ext="docm" i], [data-ext="rtf" i], [data-ext="odt" i]) {
     background: var(--badge-doc-bg);
     color: var(--badge-doc-fg);
     border-color: var(--badge-doc-bd);
@@ -2459,15 +2489,15 @@
     border-color: var(--badge-ppt-bd);
   }
 
-  .file-badge:is([data-ext="img" i], [data-ext="png" i], [data-ext="jpg" i], [data-ext="jpeg" i], [data-ext="webp" i], [data-ext="gif" i], [data-ext="svg" i], [data-ext="bmp" i], [data-ext="tif" i], [data-ext="tiff" i]),
-  .mobile-ext-badge:is([data-ext="img" i], [data-ext="png" i], [data-ext="jpg" i], [data-ext="jpeg" i], [data-ext="webp" i], [data-ext="gif" i], [data-ext="svg" i], [data-ext="bmp" i], [data-ext="tif" i], [data-ext="tiff" i]) {
+  .file-badge:is([data-ext="img" i], [data-ext="png" i], [data-ext="jpg" i], [data-ext="jpeg" i], [data-ext="webp" i], [data-ext="gif" i], [data-ext="svg" i], [data-ext="bmp" i], [data-ext="tif" i], [data-ext="tiff" i], [data-ext="eps" i]),
+  .mobile-ext-badge:is([data-ext="img" i], [data-ext="png" i], [data-ext="jpg" i], [data-ext="jpeg" i], [data-ext="webp" i], [data-ext="gif" i], [data-ext="svg" i], [data-ext="bmp" i], [data-ext="tif" i], [data-ext="tiff" i], [data-ext="eps" i]) {
     background: var(--badge-img-bg);
     color: var(--badge-img-fg);
     border-color: var(--badge-img-bd);
   }
 
-  .file-badge:is([data-ext="md" i], [data-ext="txt" i], [data-ext="tex" i], [data-ext="bib" i], [data-ext="py" i], [data-ext="js" i], [data-ext="ts" i], [data-ext="json" i], [data-ext="yaml" i], [data-ext="yml" i], [data-ext="toml" i], [data-ext="xml" i], [data-ext="html" i], [data-ext="css" i], [data-ext="sh" i], [data-ext="c" i], [data-ext="cpp" i], [data-ext="h" i], [data-ext="rs" i], [data-ext="go" i]),
-  .mobile-ext-badge:is([data-ext="md" i], [data-ext="txt" i], [data-ext="tex" i], [data-ext="bib" i], [data-ext="py" i], [data-ext="js" i], [data-ext="ts" i], [data-ext="json" i], [data-ext="yaml" i], [data-ext="yml" i], [data-ext="toml" i], [data-ext="xml" i], [data-ext="html" i], [data-ext="css" i], [data-ext="sh" i], [data-ext="c" i], [data-ext="cpp" i], [data-ext="h" i], [data-ext="rs" i], [data-ext="go" i]) {
+  .file-badge:is([data-ext="md" i], [data-ext="txt" i], [data-ext="tex" i], [data-ext="bib" i], [data-ext="m" i], [data-ext="py" i], [data-ext="js" i], [data-ext="ts" i], [data-ext="json" i], [data-ext="yaml" i], [data-ext="yml" i], [data-ext="toml" i], [data-ext="xml" i], [data-ext="html" i], [data-ext="css" i], [data-ext="sh" i], [data-ext="c" i], [data-ext="cpp" i], [data-ext="h" i], [data-ext="rs" i], [data-ext="go" i]),
+  .mobile-ext-badge:is([data-ext="md" i], [data-ext="txt" i], [data-ext="tex" i], [data-ext="bib" i], [data-ext="m" i], [data-ext="py" i], [data-ext="js" i], [data-ext="ts" i], [data-ext="json" i], [data-ext="yaml" i], [data-ext="yml" i], [data-ext="toml" i], [data-ext="xml" i], [data-ext="html" i], [data-ext="css" i], [data-ext="sh" i], [data-ext="c" i], [data-ext="cpp" i], [data-ext="h" i], [data-ext="rs" i], [data-ext="go" i]) {
     background: var(--badge-code-bg);
     color: var(--badge-code-fg);
     border-color: var(--badge-code-bd);

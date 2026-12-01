@@ -15,12 +15,12 @@
   <h2>项目归档与负责人</h2>
   <p class="muted project-managers-line">负责人：{% for manager in group.managers.all %}{{ manager|display_name }}{% if not forloop.last %}、{% endif %}{% empty %}未指定{% endfor %}</p>
   <details class="project-legacy-disclosure">
-    <summary class="table-action project-legacy-summary">旧资料集合（兼容入口）</summary>
+    <summary class="table-action project-legacy-summary">专题合集</summary>
     <div class="tag-row project-legacy-tags">
       {% for collection in collections %}
         <a class="button sm secondary" href="{% url 'home' %}?group={{ group.pk }}&amp;collection={{ collection.pk }}">{{ collection.name }}</a>
       {% empty %}
-        <p class="muted">暂无旧集合。</p>
+        <p class="muted">暂无专题合集。</p>
       {% endfor %}
     </div>
   </details>
