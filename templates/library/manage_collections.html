@@ -1,4 +1,4 @@
-{% extends 'library/base.html' %}{% load static %}
+{% extends 'library/base.html' %}{% load static library_extras %}
 {% block title %}专题合集 · 组内资料库{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
 {% block content %}
@@ -60,7 +60,8 @@
             <tr>
               <th scope="row">{{ collection.name }}</th>
               <td data-label="说明">{{ collection.description|default:'—' }}</td>
-              <td data-label="所属项目组">{% for group in collection.groups.all %}{{ group.name }}{% if not forloop.last %}、{% endif %}{% endfor %}</td>
+              {% visible_collection_groups collection as collection_groups %}
+              <td data-label="所属项目组">{% for group in collection_groups %}{{ group.name }}{% if not forloop.last %}、{% endif %}{% endfor %}</td>
               <td data-label="状态"><span class="status-dot-label {% if collection.is_active %}is-active{% else %}is-inactive{% endif %}">{% if collection.is_active %}启用{% else %}停用{% endif %}</span></td>
               <td data-label="操作"><a class="table-action" href="{% url 'edit_collection' collection.pk %}">编辑</a></td>
             </tr>

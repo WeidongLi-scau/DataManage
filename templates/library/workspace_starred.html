@@ -46,9 +46,10 @@
               <span>星标于 <time datetime="{{ material.starred_at|date:'c' }}">{{ material.starred_at|date:'Y-m-d H:i' }}</time></span>
               {% if material.current_version_id %}<span class="tabular">{{ material.current_version.file_size|filesizeformat }}</span>{% endif %}
             </div>
-            {% if material.groups.all or material.category or material.tags %}
+            {% visible_groups material as material_groups %}
+            {% if material_groups or material.category or material.tags %}
               <div class="tag-row">
-                {% for group in material.groups.all %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
+                {% for group in material_groups %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
                 {% if material.category %}<span class="tag">{{ material.category.name }}</span>{% endif %}
                 {% for tag in material.tags|split_tags|slice:":4" %}<span class="tag">{{ tag }}</span>{% endfor %}
               </div>

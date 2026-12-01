@@ -28,11 +28,12 @@ docker compose build \
 └── files/         # StoredFile objects/<2>/<sha256> 与 previews/（属主 UID 10001）
 ```
 
-首次部署前先初始化目录并赋予容器文件属主权限：
+首次部署前先初始化目录并赋予容器文件属主权限；在多用户共享宿主机上，还应收紧 `files/` 的 POSIX ACL（移除 `other` 全部权限，仅向 `web`/`worker` UID `10001` 授予 `rwX`、向 Nginx UID `101` 授予 `rX` 以保障 `X-Accel-Redirect` 转流），防止普通本地 Linux 账户绕过应用层 ACL 直接读取存储对象：
 
 ```bash
 sudo mkdir -p /srv/teaminfo/data/{postgres,meilisearch,files}
 sudo chown -R 10001:10001 /srv/teaminfo/data/files
+sudo setfacl -R -m o::---,u:101:rX,u:10001:rwX,d:o::---,d:u:101:rX,d:u:10001:rwX /srv/teaminfo/data/files
 ```
 
 > **注意**：版本升级或重建容器时，切勿删除 `HOST_DATA_ROOT` 下的数据目录。
@@ -52,7 +53,7 @@ sudo chown -R 10001:10001 /srv/teaminfo/data/files
 | `SECURE_HSTS_SECONDS` | `31536000` | `ENABLE_HTTPS=1` 时的 HSTS 有效期（秒） |
 | `SECURE_HSTS_INCLUDE_SUBDOMAINS` | `0` | 设为 `1` 以在 HSTS 中包含子域 |
 | `SECURE_HSTS_PRELOAD` | `0` | 设为 `1` 以启用 HSTS 预加载标记 |
-| `TRUSTED_PROXY_CIDRS` | `127.0.0.1/32,172.16.0.0/12` | 允许从 `X-Forwarded-For` 提取客户端真实 IP 的可信代理网段（`compose.yaml` 已默认注入） |
+| `TRUSTED_PROXY_CIDRS` | `127.0.0.1/32,172.16.0.0/12` | 允许从 `X-Forwarded-For` 提取客户端真实 IP 的可信代理网段（`compose.yaml` 已默认注入；启用 `AGENT_API_ALLOWED_CIDRS` 时建议收窄为实际反代/Compose 边缘网段如 `127.0.0.1/32,10.250.10.0/24`） |
 | `DATABASE_NAME` / `DATABASE_USER` | `teaminfo` | PostgreSQL 数据库名与用户名 |
 | `DATABASE_PASSWORD` | *（必填）* | PostgreSQL 数据库密码 |
 | `MEILI_MASTER_KEY` | *（必填）* | Meilisearch 主密钥 |
@@ -70,7 +71,7 @@ sudo chown -R 10001:10001 /srv/teaminfo/data/files
 | `LOGIN_THROTTLE_LIMIT` / `IP_LIMIT` / `WINDOW_SECONDS` | `5` / `20` / `300` | 登录防暴力破解阈值（单账号+IP / 单 IP / 窗口秒数） |
 | `RQ_PROCESS_TIMEOUT` / `MAX_QUEUE_DEPTH` | `600` / `500` | 后台文件处理任务超时（秒）与队列背压深度上限 |
 | `STALE_PROCESSING_MINUTES` | `15` | 判定“处理中”任务僵死的时间阈值（分钟） |
-| `AGENT_API_ALLOWED_CIDRS` | `""` | 可选，逗号分隔的允许调用 `/api/v1/` 的内网网段（经 `TRUSTED_PROXY_CIDRS` 解析源 IP）；留空跟随网络边界 |
+| `AGENT_API_ALLOWED_CIDRS` | `""` | 可选，逗号分隔的允许调用 `/api/v1/` 的内网网段（经 `TRUSTED_PROXY_CIDRS` 解析源 IP；配置时应同步收窄 `TRUSTED_PROXY_CIDRS` 避免来自内网 `172.16.0.0/12` 的 `X-Forwarded-For` 伪造）；留空跟随网络边界 |
 | `AGENT_API_RATE_LIMIT` / `WINDOW_SECONDS` | `120` / `60` | 单个 PAT 的 `/api/v1/` 限流阈值（`<= 0` 关闭限流） |
 | `AGENT_API_MAX_TEXT_SLICE` | `50000` | `/api/v1/materials/<id>/text/` 单次允许的最大字符切片长度 |
 | `TEAMINFO_SERVER_VERSION` | `1.0.0` | `GET /api/v1/capabilities/` 返回的服务端版本 |

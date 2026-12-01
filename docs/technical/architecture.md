@@ -48,7 +48,7 @@ worker（manage.py rqworker default，非 root 用户 appuser UID 10001）
     - `views_read.py`：检索、详情、全文字符切片、流式下载、目录树、工作台、已存筛选与成果引文导出端点。
     - `views_write.py`：哈希查重、上传（`dry_run`）、版本替换与更新（强制 `expected_updated_at` 409 乐观锁）、原子批量整理（`batch-organize`）、目录管理、星标/已存筛选/批注/关联/BibTeX 导入，以及软删除与恢复（零永久清理端点）。
     - `openapi.py` 与 `urls.py`：轻量 OpenAPI 3.1 契约生成器，与全部 28 条路由（37 个 HTTP 操作）保持测试同步。
-  - `permissions.py`：`ArchiveGroup` 权限谓词（`accessible_groups`、`accessible_materials`、`can_manage_material`、`manageable_groups`、`accessible_collections`），在 M2M 中间表上使用 `Exists(...)` 子查询并默认延迟加载 `current_version__extracted_text`。
+  - `permissions.py`：`ArchiveGroup` 权限谓词（`accessible_groups`、`accessible_materials`、`can_manage_material`、`manageable_groups`、`accessible_collections`）及 Web/导出/合集展示过滤辅助（`visible_group_id_set`、`visible_collection_id_set`、`managed_group_id_set`、`visible_material_groups`、`visible_material_collections`、`visible_collection_groups`，与 `library_extras` `render_context` 缓存模板标签协同实现零 N+1 过滤），在 M2M 中间表上使用 `Exists(...)` 子查询并默认延迟加载 `current_version__extracted_text`。
   - `forms.py`：登录、上传、元数据、个人资料、改密、`PersonalAccessTokenCreateForm`、批量 BibTeX 导入与管理中心表单，内置 `BoundedModelChoiceField` / `BoundedModelMultipleChoiceField` 主键边界校验。
   - `middleware.py` 与 `context_processors.py`：`StrictCSPMiddleware`（每请求生成 `request.csp_nonce`，常规响应 `style-src 'self'`，仅 `500.html` 允许 `'nonce-<nonce>'`，附加 `Referrer-Policy`、`Permissions-Policy`、`COOP`、`nosniff`、`X-Frame-Options`）、`AgentAPIMiddleware`（规范化 `/api/v1/` 错误与安全头）、`PasswordChangeRequiredMiddleware`（豁免 `/api/v1/` 以避免把 Bearer 请求重定向至 HTML）、`account_flags` 上下文处理器。
   - `views/`：按领域拆分的 Web 视图包（经 `library/views/__init__.py` 统一导出）：
@@ -68,12 +68,12 @@ worker（manage.py rqworker default，非 root 用户 appuser UID 10001）
   - `management/commands/`：`bootstrap_admin`、`configure_search`、`rebuild_search_index`、`gc_storage`、`verify_storage`。
   - `search.py` 与 `tasks.py`：向后兼容的薄导入垫片，保留既有的 RQ `library.tasks.*` 任务路径与测试补丁目标。
   - `static/library/` 与 `templates/`：原生 CSS（`@layer` 与分页面样式表）、零依赖模块化 JS 与无内联事件/样式的 Django 模板（详见 [`DESIGN.md`](../../DESIGN.md)）。
-  - `tests/`：Django 单元与回归测试套件（364 项测试）。
+  - `tests/`：Django 单元与回归测试套件（369 项测试）。
 - `skills/teaminfo-library/`：跨平台 Skill 单一事实源（`SKILL.md`、`references/*.md`、L2 `scripts/teaminfo_cli.py` 与跨平台安装器 `scripts/install.{py,sh,ps1}`）。
 - `.claude-plugin/marketplace.json`：Channel 3 Claude Code 插件市场清单，直接指向 `./skills/teaminfo-library`。
 - `docs/guide/`：7 篇中文课题组使用手册（经 `.dockerignore` 中的 `!docs/guide` 例外规则随镜像发布，驱动站内 `/guide/`）。
 - `scripts/`：宿主机运维脚本（`backup.sh`、`restore.sh`、`restore-check.sh`、`verify_topology.sh`、`benchmark_scale.py`）。
-- `tests/`：独立 5 层黑盒 Playwright + 自托管 `axe-core` E2E 测试套件（`tests/e2e/`，361 项测试）与容器拓扑集成测试（`tests/integration/test_topology.py`）。
+- `tests/`：独立 5 层黑盒 Playwright + 自托管 `axe-core` E2E 测试套件（`tests/e2e/`，363 项测试）与容器拓扑集成测试（`tests/integration/test_topology.py`）。
 
 ## 3. 核心领域与存储不变量
 
@@ -81,6 +81,7 @@ worker（manage.py rqworker default，非 root 用户 appuser UID 10001）
 
 - **`ArchiveGroup` 是唯一授权边界**：成员可见资料的条件为所属项目组 `is_active=True`，且用户位于 `members` / `managers` 或该组 `is_public=True`。
 - **`MaterialCollection` 不扩展访问权限**：专题合集仅用于跨目录/跨组横向聚合，所有查询始终与 `accessible_materials(user)` 取交集。
+- **跨组标签与导出过滤一致**：多组共享资料与跨组专题合集在全部 Web 视图（检索卡片、详情页、我的星标、最近动态、批量确认页、`/manage/collections/` 列表及 `?q=` 分组名检索）、首页 `?group=`/`?collection=` 筛选以及 CSV/XLSX 成果导出中，均按当前用户的 `accessible_groups(user)` / `accessible_collections(user)` / `manageable_groups(user)` 过滤可见标签并拒绝未授权分组/合集推断。
 - **统一 404 隐匿**：无权访问的资料、目录、上传批次、`/manage/`、`/system/` 与 `/api/v1/` 资源均返回 `404`，不暴露存在性；双向关联仅展示当前用户有权访问的目标。
 - **管理角色边界**：`staff` 可管理普通成员与项目组，但不能编辑或重置 `superuser`、不能提权为 `is_staff`，也不能停用自身账号。
 

@@ -201,9 +201,10 @@
                 {% if material.record_type == 'publication' and material.publication.publication_date %}<span>发表 {{ material.publication.publication_date|date:'Y-m-d' }}</span>{% elif material.record_type == 'publication' and material.publication.publication_year %}<span>发表 {{ material.publication.publication_year }}</span>{% elif material.document_date %}<span>日期 {{ material.document_date|date:'Y-m-d' }}</span>{% endif %}
                 {% if material.current_version_id %}<span class="tabular">{{ material.current_version.file_size|filesizeformat }}</span>{% endif %}
               </div>
-              {% if material.groups.all or material.category or material.tags or material.record_type == 'publication' and material.publication.displayed_journal %}
+              {% visible_groups material as material_groups %}
+              {% if material_groups or material.category or material.tags or material.record_type == 'publication' and material.publication.displayed_journal %}
                 <div class="tag-row">
-                  {% for group in material.groups.all %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
+                  {% for group in material_groups %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
                   {% if material.category %}<span class="tag">{{ material.category.name }}</span>{% endif %}
                   {% if material.record_type == 'publication' and material.publication.displayed_journal %}<span class="tag journal-tag">{{ material.publication.displayed_journal }}</span>{% endif %}
                   {% for tag in material.tags|split_tags|slice:":4" %}<span class="tag">{{ tag }}</span>{% endfor %}

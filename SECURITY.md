@@ -41,6 +41,7 @@ DataManage（TeamInfo）面向受信任的课题组内网，或运行于已启�
   - 站内 Skill 离线包（`/account/agent-skill/bundle.{tar.gz,zip}`、`SHA256SUMS`）仅由 `skills/teaminfo-library/` 确定性打包，严禁夹带任何用户令牌或配置文件；CLI（`teaminfo_cli.py`）禁止命令行传 `--token`，并以 `0600` 权限写入 POSIX 凭证文件。
 - **权限边界与 404 隐匿**
   - `ArchiveGroup`（`is_active=True` 且用户为成员/管理员或组为公开组）是唯一授权边界；`MaterialCollection` 不扩展访问权限。
+  - 多组共享资料与跨组专题合集在所有 Web 页面（检索列表、详情、星标、最近动态、批量确认、`/manage/collections/` 表格与 `?q=` 分组检索）、首页 `?group=`/`?collection=` 参数校验及 CSV/XLSX 导出中，统一按 `accessible_groups(user)` / `accessible_collections(user)` / `manageable_groups(user)` 过滤可见分组与合集标签，不泄露私有或停用分组名称与存在性。
   - 未授权的资料、目录、批次、`/manage/`、`/system/` 与 `/api/v1/` 请求均返回 `404` 隐匿存在性；双向关联展示经 `accessible_materials(user)` 过滤。
 - **Strict CSP、Markdown 清洗与文件校验**
   - `StrictCSPMiddleware` 每请求生成随机 nonce（`script-src 'self' 'nonce-...'`、`style-src 'self'`、`object-src 'none'`、`base-uri 'self'`），并设置 `Referrer-Policy: same-origin`、`Permissions-Policy`、`COOP: same-origin`、`X-Content-Type-Options: nosniff`、`X-Frame-Options: SAMEORIGIN`。所有模板零内联 `on*=` 与 `style=` 属性。
@@ -55,9 +56,9 @@ DataManage（TeamInfo）面向受信任的课题组内网，或运行于已启�
 
 ## 5. 运维安全核对清单
 
-- 限制 `.env` 权限（`chmod 600 .env`），禁止将 `.env` 或 `.env.local` 提交进版本库。
+- 限制 `.env` 权限（`chmod 600 .env`），禁止将 `.env` 或 `.env.local` 提交进版本库；多用户共享宿主机上收紧 `HOST_DATA_ROOT/files` POSIX ACL（`o::---`，仅保留 `u:10001:rwX` 与 Nginx `u:101:rX`）与 `.local-data/`（`go-rwx`），防止本地操作系统用户绕过应用隔离。
 - 保持 `LAN_BIND_IP` 绑定在 `127.0.0.1` 或课题组内网网卡，禁止向宿主机暴露 PostgreSQL、Redis 或 Meilisearch 端口。
 - 经由非信任网络访问时，在 Nginx 前置 TLS 终结代理并配置 `ENABLE_HTTPS=1`、`CSRF_TRUSTED_ORIGINS` 与 `TRUSTED_PROXY_CIDRS`。
-- 按需配置 `AGENT_API_ALLOWED_CIDRS` 限定可调用 `/api/v1/` 的课题组网段；多 Worker 生产部署建议启用共享 Redis 缓存以统一限流计数。
+- 建议为自动化 Agent 分配独立的非 `staff` 最小权限专用账号与带有效期的 PAT，按需配置 `AGENT_API_ALLOWED_CIDRS` 限定调用网段（同时将 `TRUSTED_PROXY_CIDRS` 收窄至实际反代网段以防 `X-Forwarded-For` 伪造）；多 Worker 生产部署建议启用共享 Redis 缓存以统一限流计数。
 - 成员离组或工作站遗失时，立即在 `/manage/users/` 停用账号并强制吊销全部 PAT。
 - 定期使用 `scripts/restore.sh --dry-run` 或 `scripts/restore-check.sh` 演练备份恢复。

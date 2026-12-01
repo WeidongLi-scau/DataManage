@@ -4,6 +4,11 @@
 
 ## [未发布]
 
+### 安全加固与跨组权限展示隔离（Batch 1）
+- **集中式可见标签与导出 ACL 过滤**：在 [`library/permissions.py`](library/permissions.py) 新增 `visible_group_id_set`、`visible_collection_id_set`、`managed_group_id_set`、`visible_material_groups`、`visible_material_collections` 与 `visible_collection_groups`，并在 [`library/templatetags/library_extras.py`](library/templatetags/library_extras.py) 提供基于 `render_context` 缓存的 `visible_groups`、`visible_collections`、`visible_collection_groups` 模板标签（零 N+1 查询，复用至 `library/api/serializers.py`）。
+- **全面封堵 9 处跨组名称与参数推断泄露**：统一过滤首页检索卡片（`home.html`）、资料详情页（`detail.html` 项目组与合集标签）、我的星标（`workspace_starred.html`）、最近动态（`workspace_recent.html` 团队访问与团队更新）、批量整理确认页（`bulk_materials.html`）、成果 CSV/XLSX 导出（[`library/services/exports.py`](library/services/exports.py) 与 `workflows.py`）、专题合集管理表（`manage_collections.html`）、`/manage/collections/?q=` 跨组名称检索推断（[`library/views/management.py`](library/views/management.py)）以及首页 `/?group=` / `/?collection=` 未授权筛选推断（[`library/views/search.py`](library/views/search.py)）。
+- **回归测试与安全运维文档**：新增 [`library/tests/test_acl_leak_prevention.py`](library/tests/test_acl_leak_prevention.py)（含零 N+1 查询断言）与 [`tests/e2e/test_acl_leak_e2e.py`](tests/e2e/test_acl_leak_e2e.py)（HTTP + Playwright + `axe-core` 无障碍/Strict CSP 回归，总计 369 项 Django 单测、双模式 363 项 E2E）；同步更新 [`docs/technical/deployment.md`](docs/technical/deployment.md)、[`SECURITY.md`](SECURITY.md)、[`docs/technical/architecture.md`](docs/technical/architecture.md) 与站内 [`docs/guide/`](docs/guide/README.md) 中的宿主机 POSIX ACL、`TRUSTED_PROXY_CIDRS`/`AGENT_API_ALLOWED_CIDRS` 与最小权限 Agent 账号指南。
+
 ## [2026-12-01] — 多类型科研档案体系、安全 ZIP 目录树预览与旧版 Office / 代码适配（M1–M6）
 
 ### 领域模型与元数据体系（M1 / M2）

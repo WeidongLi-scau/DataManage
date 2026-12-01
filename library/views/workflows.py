@@ -351,7 +351,7 @@ def publications(request):
         _call_public_audit(
             audit, request.user, "publication.export", request.user, format=export_format, count=len(export_items)
         )
-        return export_response(export_items, export_format)
+        return export_response(export_items, export_format, user=request.user)
     year_summary = list(
         items.exclude(publication__publication_year__isnull=True)
         .values("publication__publication_year")

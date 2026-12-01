@@ -1,4 +1,4 @@
-{% extends 'library/base.html' %}
+{% extends 'library/base.html' %}{% load library_extras %}
 {% block title %}批量整理 · 组内资料库{% endblock %}
 {% block content %}
 <div class="page-heading">
@@ -17,7 +17,8 @@
     {% for material in materials %}
       <li>
         <a href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
-        <small>项目：{% for group in material.groups.all %}{{ group.name }}{% if not forloop.last %}、{% endif %}{% endfor %}</small>
+        {% visible_groups material as material_groups %}
+        <small>项目：{% for group in material_groups %}{{ group.name }}{% if not forloop.last %}、{% endif %}{% endfor %}</small>
       </li>
     {% endfor %}
   </ul>

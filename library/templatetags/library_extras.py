@@ -5,6 +5,15 @@ from django import template
 from django.db.models import Q
 
 from library.models import MaterialVersion
+from library.permissions import (
+    _UNSET,
+    managed_group_id_set,
+    visible_collection_id_set,
+    visible_group_id_set,
+    visible_material_collections,
+    visible_material_groups,
+)
+from library.permissions import visible_collection_groups as _visible_collection_groups
 from library.services.exports import bibliography, format_citation_apa, format_citation_gbt7714
 from library.services.preview import can_preview_version as _can_preview_version
 
@@ -127,3 +136,42 @@ def recent_failed_versions(limit=10):
         .select_related("material")
         .order_by("-created_at")[:limit]
     )
+
+
+@register.simple_tag(takes_context=True)
+def visible_groups(context, material):
+    cache_key = "_visible_group_id_set"
+    if cache_key not in context.render_context:
+        ctx_allowed = context.get("allowed_group_ids")
+        if isinstance(ctx_allowed, (set, frozenset)):
+            context.render_context[cache_key] = ctx_allowed
+        else:
+            request = context.get("request")
+            user = getattr(request, "user", None)
+            context.render_context[cache_key] = visible_group_id_set(user)
+    return visible_material_groups(None, material, allowed_group_ids=context.render_context[cache_key])
+
+
+@register.simple_tag(takes_context=True)
+def visible_collections(context, material):
+    cache_key = "_visible_collection_id_set"
+    if cache_key not in context.render_context:
+        request = context.get("request")
+        user = getattr(request, "user", None)
+        group_ids = context.render_context.get("_visible_group_id_set", _UNSET)
+        if group_ids is _UNSET:
+            ctx_allowed = context.get("allowed_group_ids")
+            if isinstance(ctx_allowed, (set, frozenset)):
+                group_ids = ctx_allowed
+        context.render_context[cache_key] = visible_collection_id_set(user, allowed_group_ids=group_ids)
+    return visible_material_collections(None, material, allowed_collection_ids=context.render_context[cache_key])
+
+
+@register.simple_tag(takes_context=True)
+def visible_collection_groups(context, collection):
+    cache_key = "_managed_group_id_set"
+    if cache_key not in context.render_context:
+        request = context.get("request")
+        user = getattr(request, "user", None)
+        context.render_context[cache_key] = managed_group_id_set(user)
+    return _visible_collection_groups(None, collection, allowed_group_ids=context.render_context[cache_key])
