@@ -40,7 +40,7 @@ worker（manage.py rqworker default，非 root 用户 appuser UID 10001）
   - `settings.py`：环境变量驱动的数据库（SQLite / PostgreSQL）、文件存储、HTTPS/代理安全、上传与分片上限、预览上限/限流、Agent API 配置、Meilisearch、RQ 与结构化日志配置。
   - `urls.py`：挂载 Django Admin（`/admin/`）、Agent REST API（`/api/v1/` → `library.api.urls`）及主应用路由（`/` → `library.urls`）。
 - `library/`
-  - `models.py`：19 个领域模型（`ArchiveGroup`、`MaterialCategory`、`Journal`、`MaterialCollection`、`UploadBatch`、`StoredFile`、`Folder`、`Material`、`MaterialVersion`、`UploadBatchItem`、`PublicationMetadata`、`UserAccountState`、`AuditLog`、`StarredMaterial`、`RecentMaterialAccess`、`SavedFilter`、`MaterialAnnotation`、`MaterialRelation`、`PersonalAccessToken`），对应迁移 `0001`–`0012`（含 `0009` 乐观锁时间戳、`0010` 协同与复合审计索引、`0011` PostgreSQL `pg_trgm`/`SearchVector` GIN 索引、`0012` `PersonalAccessToken`）。
+  - `models.py`：19 个领域模型（`ArchiveGroup`、`MaterialCategory`、`Journal`、`MaterialCollection`、`UploadBatch`、`StoredFile`、`Folder`、`Material`、`MaterialVersion`、`UploadBatchItem`、`PublicationMetadata`、`UserAccountState`、`AuditLog`、`StarredMaterial`、`RecentMaterialAccess`、`SavedFilter`、`MaterialAnnotation`、`MaterialRelation`、`PersonalAccessToken`），对应迁移 `0001`–`0013`（含 `0009` 乐观锁时间戳、`0010` 协同与复合审计索引、`0011` PostgreSQL `pg_trgm`/`SearchVector` GIN 索引、`0012` `PersonalAccessToken`、`0013` 7 类科研档案 `RecordType`、轻量 `Material.extra_metadata` JSONField、`MaterialCategory` 排序与说明字段及 10 类 `MaterialRelation.RelationType`）。
   - `api/`：版本化 Agent REST API（`/api/v1/`）
     - `auth.py`：Bearer PAT 解析（`ti_pat_<8hex>_<secret>`）、URL 令牌与 Session 回退拦截、`AGENT_API_ALLOWED_CIDRS` 校验、单令牌限流（`429 + Retry-After`）、`agent_method_dispatch` 与统一 JSON 错误信封。
     - `serializers.py`：能力探测、`/me/`、资料、目录、版本、批注、关联、已存筛选与成果序列化器。
@@ -60,27 +60,27 @@ worker（manage.py rqworker default，非 root 用户 appuser UID 10001）
     - `files.py`：授权下载与多格式在线预览（支持 RFC 9110 `Range`、`ETag`/`304`、`X-Accel-Redirect`，并在分流前前置校验无效 `Range` 416 以保留 `Cache-Control: private, no-store`）。
     - `directories.py`：项目目录树、新建/重命名/移动/删除目录（含乐观锁）、跨项目移动、目录 ZIP 下载、批量目录操作与按批次恢复。
     - `workflows.py`：项目空间列表、历史版本恢复、批量资料操作/ZIP、成果目录及 XLSX/CSV/BibTeX 导出。
-    - `management.py`：自有 `/manage/` 管理中心（成员及强制吊销 PAT、项目组、旧资料集合、分类、期刊目录与 `/manage/audit/` 审计日志中心）。
+    - `management.py`：自有 `/manage/` 管理中心（成员及强制吊销 PAT、项目组含公开/受限私有 ACL 徽章与活跃资料数统计、专题合集、带排序权重与说明的资料分类、期刊目录与 `/manage/audit/` 审计日志中心）。
     - `system.py`：`/health/` 健康检查、`/system/` 运行诊断、`POST /system/recover-stale/` 与 `POST /system/reindex/`。
     - `guide.py`：登录受保护的站内使用手册视图（`/guide/`、`/guide/<slug>/`），直接渲染 `docs/guide/` 白名单章节。
     - `_helpers.py`：公共审计辅助函数、权限装饰器及带队列深度背压（`RQ_MAX_QUEUE_DEPTH`）与超时控制（`RQ_PROCESS_TIMEOUT`）的任务入队封装。
-  - `services/`：领域服务模块（`uploads.py`、`preview.py`、`storage_governance.py`、`audit.py`、`skill_bundle.py`、`guide.py`、`folders.py`、`exports.py`、`bibliography.py`、`search.py`、`tasks.py`、`validation.py`）。
+  - `services/`：领域服务模块（`uploads.py`、`preview.py`、`metadata_schemas.py`、`storage_governance.py`、`audit.py`、`skill_bundle.py`、`guide.py`、`folders.py`、`exports.py`、`bibliography.py`、`search.py`、`tasks.py`、`validation.py`）。其中 `metadata_schemas.py` 维护 7 类科研档案扩展属性的白名单校验、详情展示与有效年份提取；`preview.py` 与 `tasks.py` 支持 `.m`/`.bib` 代码预览、`.doc`/`.xls`/`.ppt`/`.docm` 安全校验与 LibreOffice 无头转换及只读 Central Directory `.zip` 目录树预览与有界 `ARCHIVE_README.md` 索引（`preview_content` 严禁 inline 流式输出原始 `.zip` 二进制字节）。
   - `management/commands/`：`bootstrap_admin`、`configure_search`、`rebuild_search_index`、`gc_storage`、`verify_storage`。
   - `search.py` 与 `tasks.py`：向后兼容的薄导入垫片，保留既有的 RQ `library.tasks.*` 任务路径与测试补丁目标。
   - `static/library/` 与 `templates/`：原生 CSS（`@layer` 与分页面样式表）、零依赖模块化 JS 与无内联事件/样式的 Django 模板（详见 [`DESIGN.md`](../../DESIGN.md)）。
-  - `tests/`：Django 单元与回归测试套件（347 项测试）。
+  - `tests/`：Django 单元与回归测试套件（361 项测试）。
 - `skills/teaminfo-library/`：跨平台 Skill 单一事实源（`SKILL.md`、`references/*.md`、L2 `scripts/teaminfo_cli.py` 与跨平台安装器 `scripts/install.{py,sh,ps1}`）。
 - `.claude-plugin/marketplace.json`：Channel 3 Claude Code 插件市场清单，直接指向 `./skills/teaminfo-library`。
 - `docs/guide/`：7 篇中文课题组使用手册（经 `.dockerignore` 中的 `!docs/guide` 例外规则随镜像发布，驱动站内 `/guide/`）。
 - `scripts/`：宿主机运维脚本（`backup.sh`、`restore.sh`、`restore-check.sh`、`verify_topology.sh`、`benchmark_scale.py`）。
-- `tests/`：独立 5 层黑盒 Playwright + 自托管 `axe-core` E2E 测试套件（`tests/e2e/`，354 项测试）与容器拓扑集成测试（`tests/integration/test_topology.py`）。
+- `tests/`：独立 5 层黑盒 Playwright + 自托管 `axe-core` E2E 测试套件（`tests/e2e/`，361 项测试）与容器拓扑集成测试（`tests/integration/test_topology.py`）。
 
 ## 3. 核心领域与存储不变量
 
 ### 权限边界与 404 隐匿
 
 - **`ArchiveGroup` 是唯一授权边界**：成员可见资料的条件为所属项目组 `is_active=True`，且用户位于 `members` / `managers` 或该组 `is_public=True`。
-- **`MaterialCollection` 不扩展访问权限**：旧资料集合仅用于跨组横向聚合，所有查询始终与 `accessible_materials(user)` 取交集。
+- **`MaterialCollection` 不扩展访问权限**：专题合集仅用于跨目录/跨组横向聚合，所有查询始终与 `accessible_materials(user)` 取交集。
 - **统一 404 隐匿**：无权访问的资料、目录、上传批次、`/manage/`、`/system/` 与 `/api/v1/` 资源均返回 `404`，不暴露存在性；双向关联仅展示当前用户有权访问的目标。
 - **管理角色边界**：`staff` 可管理普通成员与项目组，但不能编辑或重置 `superuser`、不能提权为 `is_staff`，也不能停用自身账号。
 
@@ -117,7 +117,7 @@ worker（manage.py rqworker default，非 root 用户 appuser UID 10001）
 
 - **SQL 查询预算**：首页 `home` 在数据库回退路径执行 `14` 次查询（管理员 `13` 次），Meilisearch 命中路径 `13` 次（管理员 `12` 次）；`manage_users` `6` 次；`manage_groups` `7` 次；5 层目录批量操作预览 `4` 次；成果导出 `6` 次。`/recycle-bin/`、`/manage/*` 与 `/manage/audit/` 全部实施服务端检索分页（`scripts/benchmark_scale.py` 验证 5,200+ 记录规模）。
 - **流式打包与导出实测**：500 文件（约 500 MiB）目录流式 ZIP 耗时 `2.47s–3.64s`，峰值 RSS `~77–79 MiB`；2,000 条成果导出耗时 `1.62s–2.23s`（XLSX）与 `0.57s–0.58s`（CSV）。
-- **关键上限**：单文件 `100 MB`、单批次 `1 GB` / `500` 文件、前端分片阈值 `50` 文件 / `200 MB`、文本预览 `2 MB`、CSV 预览 `500` 行 / `100` 列、预览限流 `120` 次 / `60s`、Meilisearch 最大命中 `50,000`、上传相对路径最长 `2048` 字符且最多嵌套 `20` 层、批量资料 ZIP 上限 `200` 条 / `1 GB`、目录下载 ZIP 上限 `2,000` 条 / `1 GB`、批量目录选择上限 `100` 个、Nginx `client_max_body_size 1050m`。
+- **关键上限**：单文件 `100 MB`、单批次 `1 GB` / `500` 文件、前端分片阈值 `50` 文件 / `200 MB`、文本预览 `2 MB`、CSV 预览 `500` 行 / `100` 列、ZIP 目录树预览 `500` 条目（零解压 Central Directory 探查，后台 `ARCHIVE_README.md` 索引上限 `128 KiB` / 压缩比 `<= 100`）、预览限流 `120` 次 / `60s`、Meilisearch 最大命中 `50,000`、上传相对路径最长 `2048` 字符且最多嵌套 `20` 层、批量资料 ZIP 上限 `200` 条 / `1 GB`、目录下载 ZIP 上限 `2,000` 条 / `1 GB`、批量目录选择上限 `100` 个、Nginx `client_max_body_size 1050m`。
 
 ## 6. AI Agent 三层架构（L1 / L2 / L3）
 
