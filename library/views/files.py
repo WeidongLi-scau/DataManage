@@ -330,9 +330,10 @@ def preview_material(request, material_id, version_id=None):
     except PreviewRateLimitError:
         return _rate_limit_response()
     extension = (version.extension or "").lower() if version else ""
+    precomputed_zip = None
     if version and version.original_file and extension in ARCHIVE_PREVIEW_EXTENSIONS:
         try:
-            inspect_zip_archive(version.original_file)
+            precomputed_zip = inspect_zip_archive(version.original_file)
         except (OSError, ValueError):
             messages.info(request, "该文件类型暂不支持在线预览，请下载查看。")
             return redirect("material_detail", material_id=material.pk)
@@ -358,7 +359,9 @@ def preview_material(request, material_id, version_id=None):
         if version_id
         else reverse("download_material", args=[material.pk])
     )
-    preview_ctx = build_preview_context(version, content_type=content_type, preview_url=preview_url)
+    preview_ctx = build_preview_context(
+        version, content_type=content_type, preview_url=preview_url, precomputed_zip=precomputed_zip
+    )
     return render(
         request,
         "library/preview.html",

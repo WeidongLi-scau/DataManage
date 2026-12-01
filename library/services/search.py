@@ -10,7 +10,13 @@ import requests
 
 from ..models import Material, MaterialVersion
 from ..permissions import accessible_groups, accessible_materials
-from .metadata_schemas import ALLOWED_EXTRA_METADATA_KEYS, extra_metadata_search_text, extract_effective_year
+from .metadata_schemas import (
+    COMMON_FIELD_SPECS,
+    RECORD_TYPE_FIELD_SPECS,
+    extra_metadata_search_text,
+    extract_effective_year,
+    extract_effective_years,
+)
 from .validation import parse_ascii_int
 
 logger = logging.getLogger(__name__)
@@ -223,6 +229,7 @@ def search_document(version):
         "record_type": material.record_type,
         "document_date": effective_date,
         "effective_year": extract_effective_year(material),
+        "effective_years": extract_effective_years(material),
         "is_deleted": material.deleted_at is not None,
         "uploaded_at": int(material.created_at.timestamp()),
         "extension": version.extension,
@@ -278,6 +285,7 @@ def update_index_settings():
                     "record_type",
                     "document_date",
                     "effective_year",
+                    "effective_years",
                     "publication_year",
                     "folder_id",
                     "uploaded_by_id",
@@ -416,8 +424,13 @@ def search_materials(user, query, limit=None, *, meili_filters=None, meili_sort=
 
     year_query = parse_ascii_int(query, max_value=32767)
     extra_q = Q()
-    for extra_key in sorted(ALLOWED_EXTRA_METADATA_KEYS):
-        extra_q |= Q(**{f"extra_metadata__{extra_key}__icontains": query})
+    for common_spec in COMMON_FIELD_SPECS:
+        extra_q |= Q(**{f"extra_metadata__{common_spec.key}__icontains": query})
+    for rt, specs in RECORD_TYPE_FIELD_SPECS.items():
+        rt_q = Q()
+        for spec in specs:
+            rt_q |= Q(**{f"extra_metadata__{spec.key}__icontains": query})
+        extra_q |= Q(record_type=rt) & rt_q
     pub_q = (
         Q(publication__authors__icontains=query)
         | Q(publication__journal__name__icontains=query)

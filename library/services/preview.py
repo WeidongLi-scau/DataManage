@@ -176,7 +176,7 @@ def inspect_zip_archive(file_field, max_entries: int | None = None) -> dict:
     ext_counter: Counter[str] = Counter()
 
     for info in infos:
-        decoded_path = decode_zip_entry_name(info)
+        decoded_path = decode_zip_entry_name(info).replace("\\", "/")
         if not decoded_path:
             continue
         is_dir = info.is_dir() or decoded_path.endswith("/")
@@ -286,6 +286,22 @@ def check_preview_rate_limit(user_id) -> None:
         raise PreviewRateLimitError("预览请求过于频繁，请稍后再试。")
 
 
+def decode_text_bytes(raw: bytes, *, truncated: bool = False) -> str:
+    """Decode text bytes preferring UTF-8 (with optional BOM) and falling back to GB18030 for legacy CJK files."""
+    if not raw:
+        return ""
+    for encoding in ("utf-8-sig", "gb18030"):
+        try:
+            return raw.decode(encoding).replace("\x00", "")
+        except UnicodeDecodeError as exc:
+            if truncated and exc.start >= max(0, len(raw) - 3) and exc.end == len(raw):
+                try:
+                    return raw[: exc.start].decode(encoding).replace("\x00", "")
+                except UnicodeDecodeError:
+                    continue
+    return raw.decode("utf-8", errors="replace").replace("\x00", "")
+
+
 def read_bounded_text(file_field, max_bytes: int | None = None) -> tuple[str, bool, int]:
     limit = max(
         1, int(max_bytes if max_bytes is not None else getattr(settings, "PREVIEW_TEXT_MAX_BYTES", 2 * 1024 * 1024))
@@ -302,7 +318,7 @@ def read_bounded_text(file_field, max_bytes: int | None = None) -> tuple[str, bo
     truncated = len(raw) > limit
     if truncated:
         raw = raw[:limit]
-    text = raw.decode("utf-8", errors="replace").replace("\x00", "")
+    text = decode_text_bytes(raw, truncated=truncated)
     if total_size is None:
         total_size = len(raw)
     return text, truncated, total_size
@@ -400,7 +416,9 @@ def _extract_version_text(version, extension: str) -> tuple[str, bool]:
     return "", False
 
 
-def build_preview_context(version, *, content_type: str | None = None, preview_url: str = "") -> dict:
+def build_preview_context(
+    version, *, content_type: str | None = None, preview_url: str = "", precomputed_zip: dict | None = None
+) -> dict:
     if not version or not version.original_file:
         return {
             "preview_kind": "unavailable",
@@ -477,7 +495,7 @@ def build_preview_context(version, *, content_type: str | None = None, preview_u
             preview_payload = {"error": "原文件暂时无法读取，请联系管理员检查存储或直接下载。"}
     elif extension in ARCHIVE_PREVIEW_EXTENSIONS:
         try:
-            zip_data = inspect_zip_archive(version.original_file)
+            zip_data = precomputed_zip if precomputed_zip is not None else inspect_zip_archive(version.original_file)
             preview_kind = "zip"
             preview_payload = zip_data
         except (OSError, ValueError):
