@@ -8,13 +8,15 @@ import zipfile
 
 from django.http import HttpResponse
 
+from ..permissions import _UNSET, visible_group_id_set, visible_material_groups
+
 HEADERS = ["标题", "作者", "发表年份", "发表月份", "发表日期", "期刊/来源", "卷", "期", "页码", "DOI", "链接", "项目组"]
 
 
-def publication_row(material):
+def _publication_bib_fields(material):
     publication = getattr(material, "publication", None)
     if not publication:
-        return [material.title] + [""] * 10 + ["、".join(group.name for group in material.groups.all())]
+        return [material.title] + [""] * 10
     return [
         material.title,
         publication.authors,
@@ -27,16 +29,23 @@ def publication_row(material):
         publication.pages,
         publication.doi,
         publication.url,
-        "、".join(group.name for group in material.groups.all()),
     ]
 
 
+def publication_row(material, *, user=None, allowed_group_ids=_UNSET):
+    if user is None and allowed_group_ids is _UNSET:
+        groups = sorted(material.groups.all(), key=lambda item: (item.name.casefold(), item.pk))
+    else:
+        groups = visible_material_groups(user, material, allowed_group_ids=allowed_group_ids)
+    return _publication_bib_fields(material) + ["、".join(group.name for group in groups)]
+
+
 def bibliography(material):
-    row = publication_row(material)
+    bib_fields = _publication_bib_fields(material)
     values = dict(
         zip(
             ["title", "author", "year", "month", "date", "journal", "volume", "number", "pages", "doi", "url"],
-            row[:11],
+            bib_fields,
             strict=True,
         )
     )
@@ -197,19 +206,28 @@ def sanitize_csv_cell(value):
     return value
 
 
-def export_response(items, format):
+def export_response(items, format, *, user=None, allowed_group_ids=_UNSET):
+    if allowed_group_ids is _UNSET and user is not None:
+        allowed_group_ids = visible_group_id_set(user)
     if format == "bib":
         content = "\n".join(bibliography(item) for item in items)
         content_type = "application/x-bibtex; charset=utf-8"
     elif format == "xlsx":
-        content = spreadsheet([HEADERS] + [publication_row(item) for item in items])
+        content = spreadsheet(
+            [HEADERS] + [publication_row(item, user=user, allowed_group_ids=allowed_group_ids) for item in items]
+        )
         content_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     else:
         output = io.StringIO(newline="")
         writer = csv.writer(output)
         writer.writerow(HEADERS)
         for item in items:
-            writer.writerow([sanitize_csv_cell(value) for value in publication_row(item)])
+            writer.writerow(
+                [
+                    sanitize_csv_cell(value)
+                    for value in publication_row(item, user=user, allowed_group_ids=allowed_group_ids)
+                ]
+            )
         content = "\ufeff" + output.getvalue()
         content_type = "text/csv; charset=utf-8"
     response = HttpResponse(content, content_type=content_type)

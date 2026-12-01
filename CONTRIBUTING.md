@@ -56,7 +56,7 @@ DJANGO_DEBUG=0 DJANGO_SECRET_KEY="$(.venv/bin/python -c 'import secrets; print(s
   .venv/bin/python manage.py collectstatic --noinput --clear
 test -f .env && docker compose config -q || (cp .env.example .env && trap 'rm -f .env' EXIT && docker compose config -q)
 
-# 3. 单元测试（347 项）、双模式 Playwright E2E（各 354 项）与 Skill 发现校验
+# 3. 单元测试（369 项）、双模式 Playwright E2E（各 363 项）与 Skill 发现校验
 .venv/bin/python manage.py test -v 2
 .venv/bin/python tests/e2e/run_e2e.py -v
 .venv/bin/python tests/e2e/run_e2e.py --debug -v

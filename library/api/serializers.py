@@ -4,6 +4,8 @@ from ..permissions import (
     accessible_groups,
     accessible_materials,
     can_manage_material,
+    visible_material_collections,
+    visible_material_groups,
 )
 from ..services.exports import (
     _split_authors,
@@ -266,13 +268,11 @@ def _visible_material_taxonomy(
 ):
     groups = [
         serialize_group_summary(g)
-        for g in sorted(material.groups.all(), key=lambda item: (item.name.casefold(), item.pk))
-        if allowed_group_id_set is None or g.pk in allowed_group_id_set
+        for g in visible_material_groups(None, material, allowed_group_ids=allowed_group_id_set)
     ]
     collections = [
         serialize_collection_summary(c)
-        for c in sorted(material.collections.all(), key=lambda item: (item.name.casefold(), item.pk))
-        if c.is_active and (allowed_collection_id_set is None or c.pk in allowed_collection_id_set)
+        for c in visible_material_collections(None, material, allowed_collection_ids=allowed_collection_id_set)
     ]
 
     if (

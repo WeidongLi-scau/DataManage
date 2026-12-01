@@ -359,6 +359,8 @@ def manage_collections(request, collection_id=None):
             materialcollection_id=OuterRef("pk"),
             archivegroup__name__icontains=query,
         )
+        if not is_admin:
+            col_group_match = col_group_match.filter(archivegroup_id__in=groups.values("pk"))
         collections_qs = collections_qs.filter(
             Q(name__icontains=query) | Q(description__icontains=query) | Exists(col_group_match)
         )

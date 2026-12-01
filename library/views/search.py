@@ -38,6 +38,9 @@ def _remove_filter_url(request, keys_to_remove):
 def home(request):
     allowed_groups = list(_call_group_queryset(_group_queryset, request.user))
     allowed_group_ids = [group.pk for group in allowed_groups]
+    allowed_group_id_set = set(allowed_group_ids)
+    collections = list(accessible_collections(request.user, allowed_group_ids=allowed_group_ids))
+    allowed_collection_id_set = {item.pk for item in collections}
     folder_options = folder_choices(request.user, allowed_group_ids=allowed_group_ids)
     folder_map = {folder.pk: folder for folder in folder_options}
     folder_path_map = {folder.pk: f"{folder.group.name} / {folder.display_path}" for folder in folder_options}
@@ -92,13 +95,15 @@ def home(request):
     filters = ("-created_at", "created_at", "-document_date", "document_date")
 
     meili_filters = []
+    unauthorized_group = group_pk is not None and group_pk not in allowed_group_id_set
+    unauthorized_collection = collection_pk is not None and collection_pk not in allowed_collection_id_set
     if folder_id and selected_folder:
         meili_filters.append(f"folder_id IN [{','.join(str(fid) for fid in sorted(folder_ids))}]")
     if extension and _SAFE_EXTENSION_RE.fullmatch(extension):
         meili_filters.append(f'extension = ".{extension}"')
     if category_pk is not None:
         meili_filters.append(f"category_id = {category_pk}")
-    if group_pk is not None:
+    if group_pk is not None and not unauthorized_group:
         meili_filters.append(f"group_ids = {group_pk}")
     if uploader_pk is not None:
         meili_filters.append(f"uploaded_by_id = {uploader_pk}")
@@ -108,7 +113,7 @@ def home(request):
     if uploaded_before:
         end_ts = int(timezone.make_aware(datetime.combine(uploaded_before, time.max)).timestamp())
         meili_filters.append(f"uploaded_at <= {end_ts}")
-    if collection_pk is not None:
+    if collection_pk is not None and not unauthorized_collection:
         meili_filters.append(f"collection_ids = {collection_pk}")
     if record_type in dict(Material.RecordType.choices):
         meili_filters.append(f'record_type = "{record_type}"')
@@ -130,7 +135,7 @@ def home(request):
         elif sort == "document_date":
             meili_sort = ["document_date:asc", "uploaded_at:desc"]
 
-    if folder_id and not selected_folder:
+    if (folder_id and not selected_folder) or unauthorized_group or unauthorized_collection:
         results = accessible_materials(request.user, allowed_group_ids=allowed_group_ids).none()
     elif query:
         results = _call_search_materials(request.user, query, meili_filters=meili_filters, meili_sort=meili_sort)
@@ -343,7 +348,6 @@ def home(request):
     pagination_params.pop("page", None)
     base_materials = accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
     categories = list(MaterialCategory.objects.filter(is_active=True))
-    collections = list(accessible_collections(request.user, allowed_group_ids=allowed_group_ids))
     uploader_rows = list(
         get_user_model()
         .objects.filter(Exists(base_materials.filter(uploaded_by_id=OuterRef("pk"))))

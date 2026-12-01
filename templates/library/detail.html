@@ -431,10 +431,12 @@
 
       <section class="detail-section">
         <h2>分类、项目组与标签</h2>
+        {% visible_groups material as material_groups %}
+        {% visible_collections material as material_collections %}
         <div class="tag-row">
           {% if material.category %}<span class="tag">{{ material.category.name }}</span>{% endif %}
-          {% for group in material.groups.all %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
-          {% for collection in material.collections.all %}<span class="tag">{{ collection.name }}</span>{% endfor %}
+          {% for group in material_groups %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
+          {% for collection in material_collections %}<span class="tag">{{ collection.name }}</span>{% endfor %}
           {% for tag in material.tags|split_tags %}<span class="tag">{{ tag }}</span>{% endfor %}
         </div>
       </section>

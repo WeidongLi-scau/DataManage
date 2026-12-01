@@ -89,7 +89,7 @@ docker compose exec web python manage.py bootstrap_admin
 | [系统架构说明（`docs/technical/architecture.md`）](docs/technical/architecture.md) | 开发者 | 运行拓扑、模块与 19 个数据模型、路由、性能基线、`/api/v1/` 清单与薄 MCP 契约 |
 | [部署与运维指南（`docs/technical/deployment.md`）](docs/technical/deployment.md) | 系统运维人员 | 宿主机准备、镜像源构建、完整环境变量表、HTTPS 反代、存储 GC 与备份恢复 |
 | [设计系统与前端规范（`DESIGN.md`）](DESIGN.md) | 前端/UI 维护者 | 配色与排版 Token、页面布局、组件规则、模块化 JS、Strict CSP 与 WCAG 2.2 AA 门禁 |
-| [贡献指南（`CONTRIBUTING.md`）](CONTRIBUTING.md) | 贡献者 | 兼容性红线、代码规范、347 项单测与 354 项双模式 E2E 完整提交前验证命令 |
+| [贡献指南（`CONTRIBUTING.md`）](CONTRIBUTING.md) | 贡献者 | 兼容性红线、代码规范、369 项单测与 363 项双模式 E2E 完整提交前验证命令 |
 | [安全策略（`SECURITY.md`）](SECURITY.md) | 运维与安全审阅者 | 威胁模型、私密漏洞上报通道、内置安全机制与运维安全清单 |
 | [变更日志（`CHANGELOG.md`）](CHANGELOG.md) | 全体维护者 | 按时间倒序记录的版本功能与修复里程碑 |
 | [行为准则（`CODE_OF_CONDUCT.md`）](CODE_OF_CONDUCT.md) | 社区参与者 | 协作行为规范 |
