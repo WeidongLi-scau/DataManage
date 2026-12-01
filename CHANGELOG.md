@@ -4,6 +4,19 @@
 
 ## [未发布]
 
+## [2026-12-01] — 多类型科研档案体系、安全 ZIP 目录树预览与旧版 Office / 代码适配（M1–M6）
+
+### 领域模型与元数据体系（M1 / M2）
+- 扩展 `Material.RecordType` 至 7 类（保留 `material`/`publication`，新增 `patent`/`project`/`thesis`/`code_data`/`teaching`）并新增轻量 `Material.extra_metadata`（`JSONField`，迁移 `0013_record_types_extra_metadata_category_sort_relations`），配套声明式白名单模块 [`library/services/metadata_schemas.py`](library/services/metadata_schemas.py) 驱动详情页结构化属性卡片（冷存储路径与 SHA-256 等宽展示及一键复制）、上传/编辑动态联动表单（无 JS 下经语义化 `<details>` 全部可填提交）与 `/api/v1/` 读写及 OpenAPI 增量契约。
+- 同步消除全站 6 处二分支 `RecordType` 硬编码（表单、日期落库与筛选、已存筛选默认命名、API 与模板），确保所有非论文类型均正确保存并筛选 `document_date`。
+- 为 `MaterialCategory` 新增 `sort_order` 与 `description` 并按 `(sort_order, name)` 排序呈现；扩展 `MaterialRelation.RelationType` 至 10 类（新增学位论文↔代码/答辩、项目↔申报/合同/结项、专利↔论文/转让合同、课程↔考核材料）。
+
+### 多格式安全预览与检索增强（M3 / M4 / M5 / M6）
+- **安全只读 `.zip` 目录树预览与索引（M3）**：基于 Central Directory 只读元数据探查（零字节解压免疫 Zip Bomb），自动解码 Windows GBK/CP936 中文路径，纯 HTML 展示统计汇总、前 5 扩展名与最多 500 项清单表；后台任务安全提取路径清单与根目录有界 `ARCHIVE_README.md`/`README.md`（`<= 128 KiB`、压缩比 `<= 100`）进入 `extracted_text`；`preview_content` 严禁 inline 流式返回原始 `.zip` 二进制流。
+- **MATLAB / BibTeX 与旧版/宏 Office 适配（M4）**：将 `.m`、`.bib` 纳入在线代码预览与全文索引；扩展 `.doc`/`.xls`/`.ppt`（OLE2 魔数校验）与 `.docm`（安全 OOXML ZIP 校验）的 LibreOffice 无头 PDF 转换、文本抽取与温和降级，补齐 `[data-ext]` 对 `m`/`docm`/`eps` 的微着色及 `/api/v1/capabilities/` 格式声明。
+- **检索、跨类型年份筛选与后台 ACL 可视化（M5 / M6）**：Meilisearch 与 DB 回退检索纳入 `extra_metadata_text` 与 `effective_year`，Web 与 API `?year=` 统一支持跨类型年份筛选（严格守住不读取非论文记录残留 `PublicationMetadata` 的回归不变量）；`/manage/groups/` 升级为「公开 / 受限私有」ACL 状态徽章并展示活跃资料数；全站界面文案将「旧资料集合」升级为「专题合集」（路由与数据表 100% 向后兼容）。
+- 新增 [`library/tests/test_system_adaptation.py`](library/tests/test_system_adaptation.py) 与 [`tests/e2e/test_system_adaptation_e2e.py`](tests/e2e/test_system_adaptation_e2e.py) 覆盖 M1–M6 单元、API、Playwright 浅/深色、无 JS 与 `axe-core` WCAG 2.2 AA 回归。
+
 ## [2026-11-30] — 全站前端界面与控件重构、CI 修复及回归验收
 
 ### 前端设计系统与控件重构
