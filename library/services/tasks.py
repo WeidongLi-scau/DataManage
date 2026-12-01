@@ -46,6 +46,17 @@ def _sanitize_log(value, max_len=64):
     return cleaned[:max_len]
 
 
+def _sanitize_extracted_text(text, *, max_chars=1_000_000):
+    """Strip NUL bytes and repair/drop UTF-16 surrogates so PostgreSQL UTF-8 saves never fail."""
+    if not text:
+        return ""
+    cleaned = str(text).replace("\x00", "")
+    # Recombine valid UTF-16 surrogate pairs (e.g. pypdf math glyphs) and drop unpaired lone surrogates.
+    cleaned = cleaned.encode("utf-16", errors="surrogatepass").decode("utf-16", errors="ignore")
+    cleaned = cleaned.encode("utf-8", errors="ignore").decode("utf-8")
+    return cleaned[:max_chars]
+
+
 def _compat(name, local_obj, orig_obj, extra_modules=()):
     if local_obj is not orig_obj:
         return local_obj
@@ -746,6 +757,8 @@ def process_version(version_id, *, force=False):
         )
         version.status = MaterialVersion.Status.FAILED
         version.error_message = f"文件解析失败：{type(exc).__name__}"[:500]
+    version.extracted_text = _sanitize_extracted_text(version.extracted_text)
+    version.error_message = _sanitize_extracted_text(version.error_message, max_chars=500)
     version.save(
         update_fields=[
             "sha256",
