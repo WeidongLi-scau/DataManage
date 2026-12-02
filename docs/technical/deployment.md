@@ -33,7 +33,9 @@ docker compose build \
 ```bash
 sudo mkdir -p /srv/teaminfo/data/{postgres,meilisearch,files}
 sudo chown -R 10001:10001 /srv/teaminfo/data/files
-sudo setfacl -R -m o::---,u:101:rX,u:10001:rwX,d:o::---,d:u:101:rX,d:u:10001:rwX /srv/teaminfo/data/files
+sudo setfacl -R -m u:10001:rwX,u:101:rX,o::--- /srv/teaminfo/data/files
+sudo find /srv/teaminfo/data/files -type d -exec setfacl -m d:u:10001:rwX,d:u:101:rX,d:o::--- {} +
+sudo chmod -R o-rwx /srv/teaminfo/data/files
 ```
 
 > **注意**：版本升级或重建容器时，切勿删除 `HOST_DATA_ROOT` 下的数据目录。

@@ -1,112 +1,217 @@
 {% extends 'library/base.html' %}{% load static %}
-{% block title %}{{ page_title }} · 使用教程 · 组内资料库{% endblock %}
+{% block title %}{% if search_query %}搜索“{{ search_query }}” · 使用手册{% else %}{{ page_title }} · 使用手册{% endif %} · 组内资料库{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/guide.css' %}">{% endblock %}
+{% block extra_js %}<script src="{% static 'library/js/guide.js' %}" defer></script>{% endblock %}
 {% block content %}
-<nav class="guide-breadcrumb" aria-label="使用教程路径">
-  <ol>
-    <li><a href="{% url 'user_guide' %}"{% if is_guide_home %} aria-current="page"{% endif %}>使用教程</a></li>
-    {% if not is_guide_home %}
-      <li><a href="{% url 'user_guide_chapter' current_chapter.slug %}" aria-current="page">{{ current_chapter.short_title }}</a></li>
-    {% endif %}
-  </ol>
-</nav>
+<div class="guide-portal" id="guide-top">
+  <nav class="guide-breadcrumb" aria-label="使用手册路径">
+    <ol>
+      <li><a href="{% url 'user_guide' %}"{% if is_guide_home and not search_query %} aria-current="page"{% endif %}>使用手册</a></li>
+      {% if search_query %}
+        <li><span class="guide-breadcrumb-current" aria-current="page">检索结果</span></li>
+      {% elif not is_guide_home %}
+        <li><a href="{% url 'user_guide_chapter' current_chapter.slug %}" aria-current="page">{{ current_chapter.short_title }}</a></li>
+      {% endif %}
+    </ol>
+  </nav>
 
-<div class="page-heading guide-page-heading">
-  <div>
-    <h1>{{ page_title }}</h1>
-    <p>{{ current_chapter.summary }}</p>
-  </div>
-  <div class="heading-actions">
-    <a class="button secondary" href="{% url 'agent_skill' %}">Agent 与 Skill 接入</a>
-    <a class="button ghost" href="{% url 'home' %}">返回资料检索</a>
-  </div>
-</div>
-
-<div class="guide-layout-shell">
-<div class="guide-mobile-controls">
-  <details class="guide-disclosure">
-    <summary>切换教程章节（{{ current_chapter.short_title }}）</summary>
-    <nav class="guide-mobile-nav" aria-label="移动端教程章节">
-      <ol>
-        {% for item in chapters %}
-          <li>
-            <a href="{% if item.slug == 'overview' %}{% url 'user_guide' %}{% else %}{% url 'user_guide_chapter' item.slug %}{% endif %}"{% if item.slug == current_chapter.slug %} aria-current="page"{% endif %}>
-              <span class="guide-nav-title">{{ item.short_title }}</span>
-              <span class="guide-nav-audience">{{ item.audience }}</span>
-            </a>
-          </li>
-        {% endfor %}
-      </ol>
-    </nav>
-  </details>
-  {% if toc_items %}
-    <details class="guide-disclosure">
-      <summary>本页小节目录（{{ toc_items|length }} 节）</summary>
-      <nav class="guide-mobile-toc" aria-label="移动端本页目录">
-        <ol>
-          {% for heading in toc_items %}
-            <li class="toc-level-{{ heading.level }}"><a href="#{{ heading.anchor }}">{{ heading.text }}</a></li>
-          {% endfor %}
-        </ol>
-      </nav>
-    </details>
-  {% endif %}
-</div>
-
-<div class="guide-shell{% if not toc_items %} guide-shell--no-toc{% endif %}">
-  <div class="guide-sidebar-col">
-    <nav class="guide-sidebar" aria-label="教程章节">
-      <div class="guide-side-heading">章节目录</div>
-      <ol>
-        {% for item in chapters %}
-          <li>
-            <a href="{% if item.slug == 'overview' %}{% url 'user_guide' %}{% else %}{% url 'user_guide_chapter' item.slug %}{% endif %}"{% if item.slug == current_chapter.slug %} aria-current="page"{% endif %}>
-              <span class="guide-nav-title">{{ item.short_title }}</span>
-              <span class="guide-nav-audience">{{ item.audience }}</span>
-            </a>
-          </li>
-        {% endfor %}
-      </ol>
-    </nav>
-  </div>
-
-  <article class="guide-article">
-    <div class="guide-prose">
-      {{ rendered_html }}
-    </div>
-
-    {% if prev_chapter or next_chapter %}
-      <nav class="guide-pager" aria-label="章节翻页">
-        {% if prev_chapter %}
-          <a class="guide-pager-link guide-pager-link--prev" href="{% if prev_chapter.slug == 'overview' %}{% url 'user_guide' %}{% else %}{% url 'user_guide_chapter' prev_chapter.slug %}{% endif %}">
-            <span class="guide-pager-meta">上一章</span>
-            <span class="guide-pager-title">{{ prev_chapter.short_title }}</span>
-          </a>
+  <header class="guide-hero{% if is_guide_home %} guide-hero--home{% endif %}">
+    <div class="guide-hero-main">
+      <h1>{% if search_query %}手册检索：{{ search_query }}{% else %}{{ page_title }}{% endif %}</h1>
+      <p class="guide-hero-summary">
+        {% if search_query %}
+          共在全部章节中检索到 {{ search_hits|length }} 处相关小节，点击条目即可直达对应段落。
         {% else %}
-          <span class="guide-pager-spacer" aria-hidden="true"></span>
+          {{ current_chapter.summary }}
         {% endif %}
-        {% if next_chapter %}
-          <a class="guide-pager-link guide-pager-link--next" href="{% if next_chapter.slug == 'overview' %}{% url 'user_guide' %}{% else %}{% url 'user_guide_chapter' next_chapter.slug %}{% endif %}">
-            <span class="guide-pager-meta">下一章</span>
-            <span class="guide-pager-title">{{ next_chapter.short_title }}</span>
-          </a>
-        {% endif %}
-      </nav>
-    {% endif %}
-  </article>
+      </p>
+      {% if not is_guide_home %}
+        <div class="guide-meta-strip">
+          <span class="guide-meta-pill">适用：{{ current_chapter.audience }}</span>
+          <span class="guide-meta-item">预计阅读约 {{ reading_minutes }} 分钟</span>
+          {% if toc_items %}
+            <span class="guide-meta-item">共 {{ toc_items|length }} 个小节</span>
+          {% endif %}
+        </div>
+      {% endif %}
+    </div>
 
-  {% if toc_items %}
-    <div class="guide-toc-col">
-      <nav class="guide-toc" aria-label="本页目录">
-        <div class="guide-side-heading">本页内容</div>
-        <ol>
-          {% for heading in toc_items %}
-            <li class="toc-level-{{ heading.level }}"><a href="#{{ heading.anchor }}">{{ heading.text }}</a></li>
+    <div class="guide-hero-side">
+      <form method="get" action="{% url 'user_guide' %}" class="guide-search-form" role="search" aria-label="搜索使用手册">
+        <label for="guide-search-input" class="visually-hidden">搜索使用手册内容</label>
+        <div class="guide-search-field">
+          <svg class="icon guide-search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="guide-search-input" type="search" name="q" value="{{ search_query }}" placeholder="搜索手册：检索、上传、BibTeX、令牌…" autocomplete="off">
+          <button type="submit" class="button sm primary">搜索</button>
+          {% if search_query %}
+            <a class="button sm ghost" href="{% url 'user_guide' %}">清除</a>
+          {% endif %}
+        </div>
+      </form>
+      {% if action_url and not search_query %}
+        <div class="guide-hero-actions">
+          <a class="button sm secondary" href="{{ action_url }}">{{ action_label }}</a>
+          {% if is_guide_home %}
+            <a class="button sm ghost" href="{% url 'user_guide_chapter' 'quick-start' %}">从第一章开始阅读</a>
+          {% endif %}
+        </div>
+      {% endif %}
+    </div>
+  </header>
+
+  {% if is_guide_home and search_query %}
+    <section class="guide-search-results" aria-label="手册搜索结果">
+      {% if search_hits %}
+        <ol class="guide-hit-list">
+          {% for hit in search_hits %}
+            <li class="guide-hit-card">
+              <a class="guide-hit-link" href="{{ hit.url }}">
+                <div class="guide-hit-meta">
+                  <span class="guide-hit-step">{{ hit.chapter.step_label }}</span>
+                  <span class="guide-hit-chapter">{{ hit.chapter.short_title }}</span>
+                  <span class="guide-hit-audience">{{ hit.chapter.audience }}</span>
+                </div>
+                <h2 class="guide-hit-title">{{ hit.section_title }}</h2>
+                <p class="guide-hit-snippet">{{ hit.snippet_html }}</p>
+              </a>
+            </li>
           {% endfor %}
         </ol>
-      </nav>
+      {% else %}
+        <div class="guide-empty-state">
+          <h2>未找到与“{{ search_query }}”匹配的手册内容</h2>
+          <p>可以尝试更简短的关键词（例如“上传”、“预览”、“引用”、“令牌”、“权限”或“回收站”），或返回总览按章节浏览。</p>
+          <div class="guide-empty-actions">
+            <a class="button secondary" href="{% url 'user_guide' %}">返回手册总览</a>
+            <a class="button ghost" href="{% url 'user_guide_chapter' 'admin-and-faq' %}">查看常见问题排查</a>
+          </div>
+        </div>
+      {% endif %}
+    </section>
+  {% else %}
+    {% if is_guide_home and chapter_cards %}
+      <section class="guide-hub" aria-labelledby="guide-hub-heading">
+        <div class="guide-hub-header">
+          <h2 id="guide-hub-heading">按章节浏览</h2>
+          <span class="guide-hub-hint">建议首次使用按 01 → 02 顺序阅读，其余章节按需速查</span>
+        </div>
+        <ol class="guide-hub-grid">
+          {% for card in chapter_cards %}
+            <li>
+              <a class="guide-hub-card" href="{{ card.url }}">
+                <div class="guide-hub-card-top">
+                  <span class="guide-step-badge">{{ card.chapter.step_label }}</span>
+                  <span class="guide-hub-meta">{{ card.chapter.audience }} · 约 {{ card.reading_minutes }} 分钟</span>
+                </div>
+                <strong class="guide-hub-title">{{ card.chapter.short_title }}</strong>
+                <p class="guide-hub-summary">{{ card.chapter.summary }}</p>
+              </a>
+            </li>
+          {% endfor %}
+        </ol>
+      </section>
+    {% endif %}
+
+    <div class="guide-layout-shell">
+      <div class="guide-mobile-controls">
+        <details class="guide-disclosure">
+          <summary>切换手册章节（{{ current_chapter.short_title }}）</summary>
+          <nav class="guide-mobile-nav" aria-label="移动端手册章节">
+            <ol>
+              {% for item in chapters %}
+                <li>
+                  <a href="{% if item.slug == 'overview' %}{% url 'user_guide' %}{% else %}{% url 'user_guide_chapter' item.slug %}{% endif %}"{% if item.slug == current_chapter.slug %} aria-current="page"{% endif %}>
+                    <span class="guide-nav-row">
+                      <span class="guide-nav-step">{{ item.step_label }}</span>
+                      <span class="guide-nav-title">{{ item.short_title }}</span>
+                    </span>
+                    <span class="guide-nav-audience">{{ item.audience }}</span>
+                  </a>
+                </li>
+              {% endfor %}
+            </ol>
+          </nav>
+        </details>
+        {% if toc_items and not is_guide_home %}
+          <details class="guide-disclosure">
+            <summary>本页小节目录（{{ toc_items|length }} 节）</summary>
+            <nav class="guide-mobile-toc" aria-label="移动端本页目录">
+              <ol>
+                {% for heading in toc_items %}
+                  <li class="toc-level-{{ heading.level }}"><a href="#{{ heading.anchor }}">{{ heading.text }}</a></li>
+                {% endfor %}
+              </ol>
+            </nav>
+          </details>
+        {% endif %}
+      </div>
+
+      <div class="guide-shell{% if is_guide_home or not toc_items %} guide-shell--no-toc{% endif %}{% if is_guide_home %} guide-shell--home{% endif %}">
+        {% if not is_guide_home %}
+          <div class="guide-sidebar-col">
+            <nav class="guide-sidebar" aria-label="手册章节">
+              <div class="guide-side-heading">章节目录</div>
+              <ol>
+                {% for item in chapters %}
+                  <li>
+                    <a href="{% if item.slug == 'overview' %}{% url 'user_guide' %}{% else %}{% url 'user_guide_chapter' item.slug %}{% endif %}"{% if item.slug == current_chapter.slug %} aria-current="page"{% endif %}>
+                      <span class="guide-nav-row">
+                        <span class="guide-nav-step">{{ item.step_label }}</span>
+                        <span class="guide-nav-title">{{ item.short_title }}</span>
+                      </span>
+                      <span class="guide-nav-audience">{{ item.audience }}</span>
+                    </a>
+                  </li>
+                {% endfor %}
+              </ol>
+            </nav>
+          </div>
+        {% endif %}
+
+        <article class="guide-article">
+          <div class="guide-prose">
+            {{ rendered_html }}
+          </div>
+          {% if prev_chapter or next_chapter %}
+            <nav class="guide-pager" aria-label="章节翻页">
+              {% if prev_chapter %}
+                <a class="guide-pager-link guide-pager-link--prev" href="{% if prev_chapter.slug == 'overview' %}{% url 'user_guide' %}{% else %}{% url 'user_guide_chapter' prev_chapter.slug %}{% endif %}">
+                  <span class="guide-pager-meta">上一章</span>
+                  <span class="guide-pager-title">{{ prev_chapter.short_title }}</span>
+                  <span class="guide-pager-desc">{{ prev_chapter.summary }}</span>
+                </a>
+              {% else %}
+                <span class="guide-pager-spacer" aria-hidden="true"></span>
+              {% endif %}
+              {% if next_chapter %}
+                <a class="guide-pager-link guide-pager-link--next" href="{% if next_chapter.slug == 'overview' %}{% url 'user_guide' %}{% else %}{% url 'user_guide_chapter' next_chapter.slug %}{% endif %}">
+                  <span class="guide-pager-meta">下一章</span>
+                  <span class="guide-pager-title">{{ next_chapter.short_title }}</span>
+                  <span class="guide-pager-desc">{{ next_chapter.summary }}</span>
+                </a>
+              {% endif %}
+            </nav>
+          {% endif %}
+          <div class="guide-article-foot">
+            <a class="guide-back-top" href="#guide-top">回到本页顶部</a>
+            <a class="guide-back-top" href="{% url 'user_guide' %}">返回手册总览</a>
+          </div>
+        </article>
+
+        {% if toc_items and not is_guide_home %}
+          <div class="guide-toc-col">
+            <nav class="guide-toc" aria-label="本页目录" data-guide-toc>
+              <div class="guide-side-heading">本页内容</div>
+              <ol>
+                {% for heading in toc_items %}
+                  <li class="toc-level-{{ heading.level }}"><a href="#{{ heading.anchor }}">{{ heading.text }}</a></li>
+                {% endfor %}
+              </ol>
+            </nav>
+          </div>
+        {% endif %}
+      </div>
     </div>
   {% endif %}
-</div>
 </div>
 {% endblock %}

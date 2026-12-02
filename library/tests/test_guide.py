@@ -13,6 +13,7 @@ from library.services.guide import (
     GuideChapter,
     get_chapter_or_404,
     render_guide_chapter,
+    search_guide,
 )
 
 User = get_user_model()
@@ -23,6 +24,8 @@ class LabGuideTests(TestCase):
         super().setUp()
         self.member = User.objects.create_user(username="guide_member", password="Password123!")
         UserAccountState.objects.update_or_create(user=self.member, defaults={"must_change_password": False})
+        self.staff = User.objects.create_user(username="guide_staff", password="Password123!", is_staff=True)
+        UserAccountState.objects.update_or_create(user=self.staff, defaults={"must_change_password": False})
 
     def test_guide_requires_login_and_password_change(self):
         for url in (reverse("user_guide"), reverse("user_guide_chapter", args=["agent-skills"])):
@@ -77,6 +80,8 @@ class LabGuideTests(TestCase):
                 self.assertIn('<th scope="col"', prose_html)
             if "<pre" in prose_html:
                 self.assertIn('<pre tabindex="0"', prose_html)
+                self.assertIn('command="--guide-copy"', prose_html)
+                self.assertIn("guide-copy-status", prose_html)
 
     def test_guide_unknown_slug_returns_404(self):
         self.client.force_login(self.member)
@@ -89,14 +94,53 @@ class LabGuideTests(TestCase):
         overview_html = self.client.get(reverse("user_guide")).content.decode("utf-8")
         self.assertIn('href="/guide/quick-start/"', overview_html)
         self.assertIn('href="/guide/agent-skills/"', overview_html)
+        self.assertIn('class="guide-hub-grid"', overview_html)
+        self.assertIn('name="q"', overview_html)
 
         agent_guide_html = self.client.get(reverse("user_guide_chapter", args=["agent-skills"])).content.decode("utf-8")
         self.assertIn('href="/account/agent-skill/"', agent_guide_html)
         self.assertIn("teaminfo_cli.py", agent_guide_html)
         self.assertIn("bundle.tar.gz", agent_guide_html)
+        self.assertIn("guide-callout--danger", agent_guide_html)
+        self.assertIn("guide-callout--example", agent_guide_html)
+        self.assertIn("guide-heading-anchor", agent_guide_html)
 
         agent_page_html = self.client.get(reverse("agent_skill")).content.decode("utf-8")
         self.assertIn('href="/guide/agent-skills/"', agent_page_html)
+
+    def test_guide_contextual_entry_points_and_footer(self):
+        self.client.force_login(self.member)
+        for route, expected_href in (
+            (reverse("home"), "/guide/"),
+            (reverse("upload"), "/guide/upload-and-folders/"),
+            (reverse("publications"), "/guide/publications-and-collab/"),
+        ):
+            resp = self.client.get(route)
+            self.assertEqual(resp.status_code, 200)
+            self.assertIn(f'href="{expected_href}"', resp.content.decode("utf-8"))
+
+        self.client.force_login(self.staff)
+        manage_resp = self.client.get(reverse("management_home"))
+        self.assertEqual(manage_resp.status_code, 200)
+        self.assertIn('href="/guide/admin-and-faq/"', manage_resp.content.decode("utf-8"))
+
+    def test_guide_search_finds_sections_and_escapes_html(self):
+        self.client.force_login(self.member)
+        hits = search_guide("BibTeX")
+        self.assertTrue(hits)
+        self.assertTrue(any(hit.chapter.slug == "publications-and-collab" for hit in hits))
+
+        resp = self.client.get(reverse("user_guide"), {"q": "BibTeX"})
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode("utf-8")
+        self.assertIn('<mark class="guide-hl">', html)
+        self.assertIn("/guide/publications-and-collab/#sec-", html)
+
+        xss_resp = self.client.get(reverse("user_guide"), {"q": "<script>alert(1)</script>"})
+        self.assertEqual(xss_resp.status_code, 200)
+        xss_html = xss_resp.content.decode("utf-8")
+        self.assertNotIn("<script>alert(1)</script>", xss_html)
+        self.assertIn("未找到", xss_html)
 
     def test_guide_renderer_sanitizes_untrusted_html(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -106,7 +150,7 @@ class LabGuideTests(TestCase):
             sample.write_text(
                 "# 安全测试\n\n## 第一节\n\n<script>alert(1)</script>\n\n"
                 "[恶意链接](javascript:alert(1))\n\n[站内链接](01-quick-start.md)\n\n"
-                "<img src=x onerror=alert(2)>\n",
+                "<img src=x onerror=alert(2)>\n\n> **提示**：安全提示内容。\n",
                 encoding="utf-8",
             )
             fake_chapter = GuideChapter(
@@ -125,9 +169,12 @@ class LabGuideTests(TestCase):
                 self.assertNotIn("javascript:", html)
                 self.assertNotIn("onerror", html)
                 self.assertIn('id="sec-1"', html)
+                self.assertIn('tabindex="-1"', html)
                 self.assertIn('href="/guide/quick-start/"', html)
+                self.assertIn("guide-callout--info", html)
                 self.assertEqual(len(rendered.toc), 1)
                 self.assertEqual(rendered.toc[0].anchor, "sec-1")
+                self.assertGreaterEqual(rendered.reading_minutes, 1)
 
     def test_get_chapter_or_404_resolves_default_overview(self):
         self.assertEqual(get_chapter_or_404(None).slug, "overview")

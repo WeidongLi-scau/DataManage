@@ -13,9 +13,9 @@
 
 TeamInfo enforces strict separation across three layers:
 
-- **L1 (Server Agent API)**: Stateless `/api/v1/` JSON endpoints authenticated exclusively by `Authorization: Bearer <ti_pat_...>`. All `/api/v1/` views are `@csrf_exempt` and reject Django session cookies even if supplied.
-- **L2 (Deterministic CLI)**: `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py` handles credential resolution, `0600` config storage, SHA-256 preflight, optimistic-lock flags, and stable exit codes (`0/2/3/4/5/6`).
-- **L3 (Agent Skill)**: Guidance and safe operational boundaries.
+- **Server Agent API**: Stateless `/api/v1/` JSON endpoints authenticated exclusively by `Authorization: Bearer <ti_pat_...>`. All `/api/v1/` views are `@csrf_exempt` and reject Django session cookies even if supplied.
+- **Deterministic CLI**: `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py` handles credential resolution, `0600` config storage, SHA-256 preflight, optimistic-lock flags, and stable exit codes (`0/2/3/4/5/6`).
+- **Agent Skill**: Guidance and safe operational boundaries.
 
 **Strictly prohibited bypasses**:
 - Never log into `/login/` with a user's web username or password.

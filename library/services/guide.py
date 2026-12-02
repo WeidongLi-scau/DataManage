@@ -1,5 +1,6 @@
 from dataclasses import dataclass
-from html import escape
+from html import escape, unescape
+import math
 from pathlib import Path
 import re
 from threading import Lock
@@ -20,6 +21,10 @@ class GuideChapter:
     short_title: str
     summary: str
     audience: str
+    step_label: str = ""
+    action_url_name: str = ""
+    action_label: str = ""
+    staff_only_action: bool = False
 
 
 @dataclass(frozen=True)
@@ -30,11 +35,30 @@ class GuideTocItem:
 
 
 @dataclass(frozen=True)
+class GuideSearchSection:
+    anchor: str
+    title: str
+    plain_text: str
+
+
+@dataclass(frozen=True)
+class GuideSearchHit:
+    chapter: GuideChapter
+    anchor: str
+    section_title: str
+    url: str
+    snippet_html: str
+    score: int
+
+
+@dataclass(frozen=True)
 class RenderedGuideChapter:
     chapter: GuideChapter
     title: str
     html: str
     toc: tuple[GuideTocItem, ...]
+    reading_minutes: int
+    sections: tuple[GuideSearchSection, ...]
 
 
 GUIDE_CHAPTERS: tuple[GuideChapter, ...] = (
@@ -43,56 +67,78 @@ GUIDE_CHAPTERS: tuple[GuideChapter, ...] = (
         filename="README.md",
         title="课题组资料库使用手册",
         short_title="使用手册总览",
-        summary="按角色快速定位阅读路径，并了解项目组权限、目录树、版本历史与 PAT 令牌四个核心概念。",
+        summary="按使用场景选择阅读起点，快速理解项目组权限、多级目录、版本控制与访问令牌四个核心概念。",
         audience="全体成员",
+        step_label="总览",
+        action_url_name="home",
+        action_label="返回资料检索",
     ),
     GuideChapter(
         slug="quick-start",
         filename="01-quick-start.md",
         title="一、新成员快速上手",
-        short_title="一、新成员快速上手",
-        summary="完成首次登录改密，熟悉工作区导航、主题切换、快捷键以及项目组 404 隐匿规则。",
+        short_title="新成员快速上手",
+        summary="完成首次登录与密码修改，熟悉工作区导航分区、外观主题、常用快捷键以及项目组权限规则。",
         audience="全体成员",
+        step_label="01",
+        action_url_name="personal_settings",
+        action_label="打开个人设置",
     ),
     GuideChapter(
         slug="search-and-browse",
         filename="02-search-and-browse.md",
-        title="二、资料检索、预览与个人工作台",
-        short_title="二、检索与在线预览",
-        summary="使用中文全文检索、多维组合筛选、已存筛选、多格式在线预览、星标与最近动态。",
+        title="二、资料检索、在线预览与个人工作台",
+        short_title="检索与在线预览",
+        summary="掌握关键词与正文高亮检索、多维组合筛选、已存筛选、多格式在线阅读，以及星标与最近动态。",
         audience="全体成员",
+        step_label="02",
+        action_url_name="home",
+        action_label="前往资料检索",
     ),
     GuideChapter(
         slug="upload-and-folders",
         filename="03-upload-and-folders.md",
-        title="三、资料上传、目录管理与版本控制",
-        short_title="三、上传、目录与版本",
-        summary="规范上传单文件与整文件夹、理解 SHA-256 去重、整理目录树、更新历史版本与回收站恢复。",
+        title="三、资料上传、目录整理与版本控制",
+        short_title="上传、目录与版本",
+        summary="选择七类科研档案与扩展属性，批量上传单文件与整文件夹，整理目录树，规范更新版本与恢复误删。",
         audience="全体成员",
+        step_label="03",
+        action_url_name="upload",
+        action_label="前往上传资料",
     ),
     GuideChapter(
         slug="publications-and-collab",
         filename="04-publications-and-collab.md",
         title="四、学术成果、引用导出与团队协作",
-        short_title="四、成果、引用与协作",
-        summary="维护课题组论文、批量导入 BibTeX、复制 GB/T 7714 / APA / BibTeX 引用，并使用批注与双向关联。",
+        short_title="成果、引用与协作",
+        summary="维护课题组论文、批量导入 BibTeX、一键复制国标/APA/BibTeX 引用，并使用版本批注与双向关联。",
         audience="全体成员",
+        step_label="04",
+        action_url_name="publications",
+        action_label="前往已发表成果",
     ),
     GuideChapter(
         slug="agent-skills",
         filename="05-agent-skills.md",
-        title="五、AI Agent 与 Skill 接入教程",
-        short_title="五、AI Agent 与 Skill",
-        summary="创建最小权限 PAT、通过内网离线包或 npx skills 安装 teaminfo-library、完成 CLI 自检并安全开展科研协作。",
-        audience="AI Agent 用户",
+        title="五、AI 助手与 Skill 接入指南",
+        short_title="AI 助手与 Skill",
+        summary="按三步完成最小权限令牌申请、内网离线或在线安装与连通性自检，安全开展科研协作。",
+        audience="AI 助手用户",
+        step_label="05",
+        action_url_name="agent_skill",
+        action_label="打开 Agent 与 Skill",
     ),
     GuideChapter(
         slug="admin-and-faq",
         filename="06-admin-and-faq.md",
-        title="六、管理员维护与常见问题排查",
-        short_title="六、管理员与问题排查",
-        summary="使用 /manage/ 维护成员与项目组、强制吊销令牌、审阅审计日志、巡检系统状态与排查常见报错。",
-        audience="管理员 / 全体成员",
+        title="六、负责人与管理员指南及常见问题",
+        short_title="管理指南与排障",
+        summary="区分项目负责人与系统管理员日常职责，掌握成员与项目组维护、回收站恢复、系统巡检与报错排查。",
+        audience="负责人 / 管理员",
+        step_label="06",
+        action_url_name="management_home",
+        action_label="打开系统管理",
+        staff_only_action=True,
     ),
 )
 
@@ -128,20 +174,24 @@ _GUIDE_ALLOWED_TAGS: set[str] = {
     "kbd",
     "span",
     "div",
+    "button",
 }
 _GUIDE_CLEAN_CONTENT_TAGS: set[str] = {"script", "style", "iframe", "object", "embed", "svg", "math"}
 _GUIDE_ALLOWED_ATTRIBUTES: dict[str, set[str]] = {
-    "h2": {"id"},
-    "h3": {"id"},
+    "h2": {"id", "tabindex"},
+    "h3": {"id", "tabindex"},
     "h4": {"id"},
     "h5": {"id"},
     "h6": {"id"},
-    "a": {"href", "title"},
+    "a": {"href", "title", "class", "aria-label"},
     "pre": {"tabindex"},
+    "code": {"id", "class"},
     "th": {"scope", "align", "colspan", "rowspan"},
     "td": {"align", "colspan", "rowspan"},
     "ol": {"start"},
     "div": {"class", "tabindex", "role", "aria-label"},
+    "span": {"class", "role", "data-js-only", "aria-hidden"},
+    "button": {"type", "class", "command", "commandfor", "aria-label"},
 }
 _GUIDE_URL_SCHEMES: set[str] = {"http", "https", "mailto"}
 
@@ -149,9 +199,41 @@ _LINK_RE = re.compile(r'<a\s+href="([^"]+)"([^>]*)>(.*?)</a>', re.DOTALL)
 _TABLE_RE = re.compile(r"<table>(.*?)</table>", re.DOTALL)
 _THEAD_RE = re.compile(r"<thead>(.*?)</thead>", re.DOTALL)
 _TH_OPEN_RE = re.compile(r"<th(\s[^>]*)?>")
-_PRE_OPEN_RE = re.compile(r"<pre(\s[^>]*)?>")
+_PRE_CODE_RE = re.compile(r'<pre><code(?:\s+class="([^"]*)")?>(.*?)</code></pre>', re.DOTALL)
+_HEADING_RE = re.compile(r'<(h[23])\s+id="([^"]+)">(.*?)</\1>', re.DOTALL)
+_CALLOUT_RE = re.compile(
+    r"<blockquote>\s*<p><strong>(提示|注意|安全提示|安全红线|对话示例)</strong>(?:：|:)\s*(.*?)</p>(.*?)</blockquote>",
+    re.DOTALL,
+)
 _FIRST_H1_RE = re.compile(r"^\s*#\s+(.+?)\s*(?:\r?\n|$)")
 _TRAILING_PAGER_RE = re.compile(r"\n+---\s*\n+(?:下一步建议阅读|返回目录)：[^\n]*\s*\Z")
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_SECTION_SPLIT_RE = re.compile(r'<h[23]\s+id="([^"]+)"[^>]*>(.*?)</h[23]>', re.DOTALL)
+_ANCHOR_SPAN_RE = re.compile(r'<a\s+class="guide-heading-anchor"[^>]*>.*?</a>', re.DOTALL)
+_CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
+_LATIN_WORD_RE = re.compile(r"[A-Za-z0-9_]+")
+_WHITESPACE_RE = re.compile(r"\s+")
+
+_CALLOUT_VARIANTS: dict[str, str] = {
+    "提示": "info",
+    "注意": "warn",
+    "安全提示": "warn",
+    "安全红线": "danger",
+    "对话示例": "example",
+}
+
+_CODE_LANG_LABELS: dict[str, str] = {
+    "bash": "Shell",
+    "sh": "Shell",
+    "shell": "Shell",
+    "powershell": "PowerShell",
+    "ps1": "PowerShell",
+    "python": "Python",
+    "json": "JSON",
+    "yaml": "YAML",
+    "text": "文本",
+    "dotenv": "配置",
+}
 
 _CACHE_LOCK = Lock()
 _CHAPTER_CACHE: dict[tuple[str, int, int], RenderedGuideChapter] = {}
@@ -159,6 +241,12 @@ _CHAPTER_CACHE: dict[tuple[str, int, int], RenderedGuideChapter] = {}
 
 def guide_dir() -> Path:
     return Path(settings.BASE_DIR) / "docs" / "guide"
+
+
+def chapter_url(slug: str) -> str:
+    if slug == "overview":
+        return reverse("user_guide")
+    return reverse("user_guide_chapter", args=[slug])
 
 
 def get_chapter_or_404(slug: str | None) -> GuideChapter:
@@ -178,6 +266,19 @@ def get_adjacent_chapters(slug: str) -> tuple[GuideChapter | None, GuideChapter 
     return None, None
 
 
+def _strip_tags(html_text: str) -> str:
+    without_anchor = _ANCHOR_SPAN_RE.sub("", html_text)
+    plain = unescape(_HTML_TAG_RE.sub(" ", without_anchor))
+    return _WHITESPACE_RE.sub(" ", plain).strip()
+
+
+def _estimate_reading_minutes(plain_text: str) -> int:
+    cjk_count = len(_CJK_CHAR_RE.findall(plain_text))
+    latin_count = len(_LATIN_WORD_RE.findall(plain_text))
+    total_units = cjk_count + int(latin_count * 1.4)
+    return max(1, math.ceil(total_units / 360))
+
+
 def _rewrite_links(html_text: str) -> str:
     def _replace(match: re.Match[str]) -> str:
         href, attrs, inner = match.group(1), match.group(2), match.group(3)
@@ -189,11 +290,7 @@ def _rewrite_links(html_text: str) -> str:
 
         if normalized in _FILENAME_TO_SLUG:
             target_slug = _FILENAME_TO_SLUG[normalized]
-            target_url = (
-                reverse("user_guide")
-                if target_slug == "overview"
-                else reverse("user_guide_chapter", args=[target_slug])
-            )
+            target_url = chapter_url(target_slug)
             if fragment:
                 target_url = f"{target_url}#{fragment}"
             return f'<a href="{escape(target_url, quote=True)}"{attrs}>{inner}</a>'
@@ -226,11 +323,92 @@ def _enhance_tables(html_text: str) -> str:
     return _TABLE_RE.sub(_wrap_table, html_text)
 
 
+def _enhance_headings(html_text: str) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        tag, anchor, inner = match.group(1), match.group(2), match.group(3)
+        plain_title = _strip_tags(inner)
+        aria = escape(f"定位到小节：{plain_title}", quote=True)
+        return (
+            f'<{tag} id="{anchor}" tabindex="-1">{inner}'
+            f'<a class="guide-heading-anchor" href="#{anchor}" aria-label="{aria}">#</a>'
+            f"</{tag}>"
+        )
+
+    return _HEADING_RE.sub(_replace, html_text)
+
+
+def _enhance_callouts(html_text: str) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        label, first_body, rest_body = match.group(1), match.group(2).strip(), match.group(3).strip()
+        variant = _CALLOUT_VARIANTS.get(label, "info")
+        return (
+            f'<div class="guide-callout guide-callout--{variant}" role="note">'
+            f'<div class="guide-callout-title">'
+            f'<span class="guide-callout-icon" aria-hidden="true"></span>'
+            f"<span>{escape(label)}</span>"
+            f"</div>"
+            f'<div class="guide-callout-body"><p>{first_body}</p>{rest_body}</div>'
+            f"</div>"
+        )
+
+    return _CALLOUT_RE.sub(_replace, html_text)
+
+
 def _enhance_code_blocks(html_text: str) -> str:
-    return _PRE_OPEN_RE.sub(
-        lambda m: m.group(0) if (m.group(1) and "tabindex=" in m.group(1)) else f'<pre tabindex="0"{m.group(1) or ""}>',
-        html_text,
-    )
+    counter = [0]
+
+    def _replace(match: re.Match[str]) -> str:
+        counter[0] += 1
+        code_id = f"guide-code-{counter[0]}"
+        raw_class = (match.group(1) or "").strip()
+        code_inner = match.group(2)
+        lang_key = ""
+        for part in raw_class.split():
+            if part.startswith("language-"):
+                lang_key = part.removeprefix("language-").lower()
+                break
+        lang_label = _CODE_LANG_LABELS.get(lang_key, "命令 / 代码")
+        code_class_attr = f' class="{escape(raw_class, quote=True)}"' if raw_class else ""
+        aria = escape(f"复制{lang_label}片段 {counter[0]}", quote=True)
+        return (
+            '<div class="guide-code-block">'
+            '<div class="guide-code-bar">'
+            f'<span class="guide-code-lang">{escape(lang_label)}</span>'
+            '<span class="guide-copy-wrap" data-js-only>'
+            f'<button type="button" class="guide-copy-btn" command="--guide-copy" commandfor="{code_id}" aria-label="{aria}">'
+            "复制</button>"
+            '<span class="guide-copy-status" role="status"></span>'
+            "</span>"
+            "</div>"
+            f'<pre tabindex="0"><code id="{code_id}"{code_class_attr}>{code_inner}</code></pre>'
+            "</div>"
+        )
+
+    return _PRE_CODE_RE.sub(_replace, html_text)
+
+
+def _extract_search_sections(title: str, cleaned_html: str) -> tuple[GuideSearchSection, ...]:
+    matches = list(_SECTION_SPLIT_RE.finditer(cleaned_html))
+    sections: list[GuideSearchSection] = []
+    if not matches:
+        intro_text = _strip_tags(cleaned_html)
+        if intro_text:
+            sections.append(GuideSearchSection(anchor="", title=title, plain_text=intro_text))
+        return tuple(sections)
+
+    intro_html = cleaned_html[: matches[0].start()]
+    intro_text = _strip_tags(intro_html)
+    if intro_text:
+        sections.append(GuideSearchSection(anchor="", title=title, plain_text=intro_text))
+
+    for idx, match in enumerate(matches):
+        anchor = match.group(1)
+        sec_title = _strip_tags(match.group(2))
+        body_start = match.end()
+        body_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(cleaned_html)
+        sec_text = _strip_tags(cleaned_html[body_start:body_end])
+        sections.append(GuideSearchSection(anchor=anchor, title=sec_title or title, plain_text=sec_text))
+    return tuple(sections)
 
 
 def _flatten_toc(tokens: list[dict]) -> list[GuideTocItem]:
@@ -287,6 +465,8 @@ def render_guide_chapter(chapter: GuideChapter) -> RenderedGuideChapter:
     )
     rendered = md.convert(body_md)
     rendered = _rewrite_links(rendered)
+    rendered = _enhance_headings(rendered)
+    rendered = _enhance_callouts(rendered)
     rendered = _enhance_tables(rendered)
     rendered = _enhance_code_blocks(rendered)
     cleaned = nh3.clean(
@@ -298,11 +478,17 @@ def render_guide_chapter(chapter: GuideChapter) -> RenderedGuideChapter:
         link_rel="noopener noreferrer",
     )
     toc_items = tuple(_flatten_toc(getattr(md, "toc_tokens", [])))
+    plain_all = _strip_tags(cleaned)
+    reading_minutes = _estimate_reading_minutes(plain_all)
+    sections = _extract_search_sections(title, cleaned)
+
     result = RenderedGuideChapter(
         chapter=chapter,
         title=title,
         html=mark_safe(cleaned),
         toc=toc_items,
+        reading_minutes=reading_minutes,
+        sections=sections,
     )
 
     with _CACHE_LOCK:
@@ -311,3 +497,86 @@ def render_guide_chapter(chapter: GuideChapter) -> RenderedGuideChapter:
             _CHAPTER_CACHE.pop(stale, None)
         _CHAPTER_CACHE[cache_key] = result
     return result
+
+
+def _build_guide_snippet(text: str, terms: list[str], window: int = 120) -> str:
+    if not text:
+        return ""
+    lowered = text.lower()
+    first_pos = -1
+    for term in terms:
+        pos = lowered.find(term)
+        if pos != -1 and (first_pos == -1 or pos < first_pos):
+            first_pos = pos
+    if first_pos == -1:
+        snippet = text[:window].strip()
+        suffix = "…" if len(text) > window else ""
+        return escape(f"{snippet}{suffix}")
+
+    start = max(0, first_pos - 36)
+    end = min(len(text), start + window)
+    raw_window = text[start:end].strip()
+    prefix = "…" if start > 0 else ""
+    suffix = "…" if end < len(text) else ""
+    pattern = re.compile("|".join(re.escape(t) for t in sorted(terms, key=len, reverse=True)), re.IGNORECASE)
+
+    parts: list[str] = [escape(prefix)]
+    cursor = 0
+    for match in pattern.finditer(raw_window):
+        if match.start() > cursor:
+            parts.append(escape(raw_window[cursor : match.start()]))
+        parts.append(f'<mark class="guide-hl">{escape(match.group(0))}</mark>')
+        cursor = match.end()
+    if cursor < len(raw_window):
+        parts.append(escape(raw_window[cursor:]))
+    parts.append(escape(suffix))
+    return mark_safe("".join(parts))
+
+
+def search_guide(query: str, *, limit: int = 24) -> list[GuideSearchHit]:
+    terms = [t.lower() for t in _WHITESPACE_RE.split(query.strip()) if t]
+    if not terms:
+        return []
+
+    hits: list[GuideSearchHit] = []
+    for chapter in GUIDE_CHAPTERS:
+        try:
+            rendered = render_guide_chapter(chapter)
+        except OSError:
+            continue
+
+        chapter_haystack = f"{chapter.title} {chapter.summary}".lower()
+        base_url = chapter_url(chapter.slug)
+        for sec in rendered.sections:
+            sec_title_lower = sec.title.lower()
+            sec_body_lower = sec.plain_text.lower()
+            combined = f"{chapter_haystack} {sec_title_lower} {sec_body_lower}"
+            if not all(term in combined for term in terms):
+                continue
+
+            score = 0
+            for term in terms:
+                if term in sec_title_lower:
+                    score += 8
+                if term in chapter_haystack:
+                    score += 4
+                if term in sec_body_lower:
+                    score += 2
+            if chapter.slug == "overview":
+                score = max(1, score - 1)
+
+            target_url = f"{base_url}#{sec.anchor}" if sec.anchor else base_url
+            snippet_source = sec.plain_text or chapter.summary
+            hits.append(
+                GuideSearchHit(
+                    chapter=chapter,
+                    anchor=sec.anchor,
+                    section_title=sec.title,
+                    url=target_url,
+                    snippet_html=_build_guide_snippet(snippet_source, terms),
+                    score=score,
+                )
+            )
+
+    hits.sort(key=lambda item: (-item.score, item.chapter.step_label, item.anchor))
+    return hits[:limit]
