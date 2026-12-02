@@ -398,6 +398,21 @@ class Phase3A11yAndUxPlaywrightTests(unittest.TestCase):
         )
         assert_no_a11y_violations(auth_reports, check_overflow=True, test_case=self)
 
+        # Member with 0 SavedFilters: guard empty-presets state & sort-only .clear-filters on desktop & mobile
+        member_empty_reports = audit_routes_matrix(
+            base_url=self.server.base_url,
+            routes=[
+                {"path": "/", "label": "home-empty-presets"},
+                {"path": "/?sort=created_at", "label": "home-sort-only"},
+            ],
+            credentials=(self.member.username, DEFAULT_E2E_PASSWORD),
+            viewports=[(1440, 900), (390, 844), (320, 640)],
+            schemes=["light", "dark"],
+            timeout=180.0,
+            test_case=self,
+        )
+        assert_no_a11y_violations(member_empty_reports, check_overflow=True, test_case=self)
+
         # 3) Forced-colors coverage on key workspace, detail, admin & form routes
         fc_routes = [
             {"path": "/", "label": "home-fc"},

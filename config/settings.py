@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import sys
+from urllib.parse import urlsplit
 
 from django.core.exceptions import ImproperlyConfigured
 
@@ -187,6 +188,35 @@ RQ_QUEUES = {
         "DEFAULT_TIMEOUT": RQ_PROCESS_TIMEOUT,
     }
 }
+_CACHE_BACKEND = os.environ.get("CACHE_BACKEND", "").strip().lower()
+_REDIS_CACHE_URL = os.environ.get("REDIS_URL", "").strip()
+_HAS_VALID_REDIS_URL = False
+if _REDIS_CACHE_URL:
+    try:
+        _HAS_VALID_REDIS_URL = urlsplit(_REDIS_CACHE_URL).port != 0
+    except ValueError:
+        _HAS_VALID_REDIS_URL = False
+
+if (
+    not TESTING
+    and _HAS_VALID_REDIS_URL
+    and _CACHE_BACKEND != "locmem"
+    and (_CACHE_BACKEND == "redis" or not DEV_SYNC_FILE_PROCESSING)
+):
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": _REDIS_CACHE_URL,
+            "KEY_PREFIX": "teaminfo",
+        }
+    }
+else:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "teaminfo-local",
+        }
+    }
 
 LOGGING = {
     "version": 1,

@@ -37,10 +37,10 @@ worker（manage.py rqworker default，非 root 用户 appuser UID 10001）
 ## 2. 代码目录与模块职责
 
 - `config/`
-  - `settings.py`：环境变量驱动的数据库（SQLite / PostgreSQL）、文件存储、HTTPS/代理安全、上传与分片上限、预览上限/限流、Agent API 配置、Meilisearch、RQ 与结构化日志配置。
+  - `settings.py`：环境变量驱动的数据库（SQLite / PostgreSQL）、缓存（非测试态、配置有效非 0 端口 `REDIS_URL`、`CACHE_BACKEND != "locmem"` 且 `CACHE_BACKEND == "redis"` 或关闭 `DEV_SYNC_FILE_PROCESSING` 时启用 `RedisCache`，否则回退 `LocMemCache`）、文件存储、HTTPS/代理安全、上传与分片上限、预览上限/限流、Agent API 配置、Meilisearch、RQ 与结构化日志配置。
   - `urls.py`：挂载 Django Admin（`/admin/`）、Agent REST API（`/api/v1/` → `library.api.urls`）及主应用路由（`/` → `library.urls`）。
 - `library/`
-  - `models.py`：19 个领域模型（`ArchiveGroup`、`MaterialCategory`、`Journal`、`MaterialCollection`、`UploadBatch`、`StoredFile`、`Folder`、`Material`、`MaterialVersion`、`UploadBatchItem`、`PublicationMetadata`、`UserAccountState`、`AuditLog`、`StarredMaterial`、`RecentMaterialAccess`、`SavedFilter`、`MaterialAnnotation`、`MaterialRelation`、`PersonalAccessToken`），对应迁移 `0001`–`0014`（含 `0009` 乐观锁时间戳、`0010` 协同与复合审计索引、`0011` PostgreSQL `pg_trgm`/`SearchVector` GIN 索引、`0012` `PersonalAccessToken`、`0013` 7 类科研档案 `RecordType`、轻量 `Material.extra_metadata` JSONField、`MaterialCategory` 排序与说明字段及 10 类 `MaterialRelation.RelationType`，以及 `0014` `PersonalAccessToken.allowed_groups` 分组收窄 M2M 字段）。
+  - `models.py`：20 个领域模型（`ArchiveGroup`、`MaterialCategory`、`Journal`、`MaterialCollection`、`UploadBatch`、`StoredFile`、`Folder`、`Material`、`MaterialVersion`、`MaterialTextChunk`、`UploadBatchItem`、`PublicationMetadata`、`UserAccountState`、`AuditLog`、`StarredMaterial`、`RecentMaterialAccess`、`SavedFilter`、`MaterialAnnotation`、`MaterialRelation`、`PersonalAccessToken`），对应迁移 `0001`–`0015`（含 `0009` 乐观锁时间戳、`0010` 协同与复合审计索引、`0011` PostgreSQL `pg_trgm`/`SearchVector` GIN 索引、`0012` `PersonalAccessToken`、`0013` 7 类科研档案 `RecordType`、轻量 `Material.extra_metadata` JSONField、`MaterialCategory` 排序与说明字段及 10 类 `MaterialRelation.RelationType`、`0014` `PersonalAccessToken.allowed_groups` 分组收窄 M2M 字段，以及 `0015` `MaterialTextChunk` 1600 字符重叠正文分块表、无损回填与 PostgreSQL `to_tsvector('simple', search_tokens)` GIN 索引）。
   - `api/`：版本化 Agent REST API（`/api/v1/`）
     - `auth.py`：Bearer PAT 解析（`ti_pat_<8hex>_<secret>`）、URL 令牌与 Session 回退拦截、`AGENT_API_ALLOWED_CIDRS` 校验、单令牌限流（`429 + Retry-After`）、`agent_method_dispatch` 与统一 JSON 错误信封。
     - `serializers.py`：能力探测、`/me/`、资料、目录、版本、批注、关联、已存筛选与成果序列化器。
@@ -53,7 +53,7 @@ worker（manage.py rqworker default，非 root 用户 appuser UID 10001）
   - `middleware.py` 与 `context_processors.py`：`StrictCSPMiddleware`（每请求生成 `request.csp_nonce`，常规响应 `style-src 'self'`，仅 `500.html` 允许 `'nonce-<nonce>'`，附加 `Referrer-Policy`、`Permissions-Policy`、`COOP`、`nosniff`、`X-Frame-Options`）、`AgentAPIMiddleware`（规范化 `/api/v1/` 错误与安全头）、`PasswordChangeRequiredMiddleware`（豁免 `/api/v1/` 以避免把 Bearer 请求重定向至 HTML）、`account_flags` 上下文处理器。
   - `views/`：按领域拆分的 Web 视图包（经 `library/views/__init__.py` 统一导出）：
     - `auth.py`：登录限流、可信代理 IP 解析、强制改密、登出、个人设置与 PAT 自助管理（`/account/`）、Agent Skill 引导与离线包下载（`/account/agent-skill/` 及 `bundle.tar.gz`、`bundle.zip`、`SHA256SUMS`）。
-    - `search.py`：首页 `/` 检索/筛选/排序（在无仅限 DB 的精细书目条件时将分页 `page`/`hitsPerPage=20`、裁剪与哨兵安全高亮下推至 Meilisearch 仅水合当页 20 条，DB 回退路径通过 `StrIndex`+`Substr` 窗口截取正文摘要并精简侧栏筛选查询）、XSS 安全高亮摘要、服务端同步 `SavedFilter` 预设与筛选标签。
+    - `search.py`：首页 `/` 检索/筛选/排序——使用两步轻量分页水合（先以零多表连接查出当页 `(pk, record_type)`，再按需仅对当页 `<= 20` 条水合 `current_version`/`uploaded_by`/`category` 与条件性 `publication__journal`，并复用已加载 `folder_map`/`group_map` 消除 `library_folder`/`library_archivegroup` 连接）、单次合并查询与模型信号同步失效的 `uploaders`/`extensions` 缓存（30s TTL，测试态自动旁路）、Python 预计算卡片展示字段/URL 与分组下拉选项以减少模板开销；在无仅限 DB 的精细书目条件时将分页 `page`/`hitsPerPage=20`、ACL 过滤与排序下推至 Meilisearch（仅请求 `attributesToRetrieve: ["id"]`，配合 `_MEILI_SESSION` 连接池、字节预算 `MEILI_MAX_BATCH_BYTES=20MB` 分批索引及 `mode == "list"` 回退 `collections` 预取）；扩展 `needs_extracted_text_for_snippet` 在任一可见元数据已命中时跳过正文窗口查询，PostgreSQL 下经 `MaterialTextChunk` 表达式 GIN 索引（CJK 二元组 + ASCII 词元）亚毫秒定位命中分块（SQLite 与纯单字保持 `StrIndex`+`Substr` 回退），统一由 `build_search_snippet` 生成 XSS 安全 `<mark class="search-hl">` 摘要；以及服务端同步 `SavedFilter` 预设与筛选标签。
     - `workspace.py`：星标切换（支持同源 `POST`/`GET` `next` 回跳以兼容 HTML5 `formaction`）、`/workspace/starred/`、`/workspace/recent/`（使用 `Exists` 半连接与裁剪 `select_related` 并批量查询 `starred_ids`）与 `/filters/saved/`。
     - `uploads.py`：统一文件/整文件夹分片上传（`/upload/`，使用 `folder_choices` 单查询构建目录路径消除 N+1）、批次详情与失败重试（`/batches/<id>/`）、个人上传历史（`/my/uploads/`）及批量 BibTeX 导入（`/publications/import-bib/`）。
     - `materials.py`：资料详情（原始预览/已提取全文切换、可拖拽分隔条、三种引文格式、版本批注、双向关联及 JS 模式下按需加载 `relation_candidates`）、带乐观锁的编辑/版本替换、重试处理、软删除与会话撤销，以及服务端搜索分页回收站（`/recycle-bin/`）和二次确认彻底清理。
@@ -68,7 +68,7 @@ worker（manage.py rqworker default，非 root 用户 appuser UID 10001）
   - `management/commands/`：`bootstrap_admin`、`configure_search`、`rebuild_search_index`、`gc_storage`、`verify_storage`。
   - `search.py` 与 `tasks.py`：向后兼容的薄导入垫片，保留既有的 RQ `library.tasks.*` 任务路径与测试补丁目标。
   - `static/library/` 与 `templates/`：原生 CSS（`@layer` 与分页面样式表）、零依赖模块化 JS 与无内联事件/样式的 Django 模板（详见 [`DESIGN.md`](../../DESIGN.md)）。
-  - `tests/`：Django 单元与回归测试套件（404 项测试）。
+  - `tests/`：Django 单元与回归测试套件（411 项测试）。
 - `skills/teaminfo-library/`：跨平台 Skill 单一事实源（`SKILL.md`、`references/*.md`、L2 `scripts/teaminfo_cli.py` 与跨平台安装器 `scripts/install.{py,sh,ps1}`）。
 - `.claude-plugin/marketplace.json`：Channel 3 Claude Code 插件市场清单，直接指向 `./skills/teaminfo-library`。
 - `docs/guide/`：7 篇中文课题组使用手册（经 `.dockerignore` 中的 `!docs/guide` 例外规则随镜像发布，驱动站内 `/guide/`）。
@@ -117,7 +117,7 @@ worker（manage.py rqworker default，非 root 用户 appuser UID 10001）
 
 ## 5. 性能与容量基线
 
-- **SQL 查询预算**：首页 `home` 在数据库回退路径执行 `14` 次查询（管理员 `13` 次），Meilisearch 命中路径 `13` 次（管理员 `12` 次）；`manage_users` `6` 次；`manage_groups` `7` 次；5 层目录批量操作预览 `4` 次；成果导出 `6` 次。`/recycle-bin/`、`/manage/*` 与 `/manage/audit/` 全部实施服务端检索分页（`scripts/benchmark_scale.py` 验证 5,200+ 记录规模）。
+- **SQL 查询预算与索引批量上限**：首页 `home` 在两步轻量水合与合并分面查询下，冷分面空查询及 DB 摘要命中路径执行 `13`–`14` 次查询（热缓存 `12` 次，含正文分块窗口 `14`–`15` 次），Meilisearch 命中路径执行 `13` 次查询（含正文分块窗口 `14` 次，仅在无 `totalHits` 的 `mode == "list"` 回退时预取 `collections`）；`manage_users` `6` 次；`manage_groups` `7` 次；5 层目录批量操作预览 `4` 次；成果导出 `6` 次。`/recycle-bin/`、`/manage/*` 与 `/manage/audit/` 全部实施服务端检索分页（`scripts/benchmark_scale.py` 验证 5,200+ 记录规模）。Meilisearch 写入批次同时受条目数（`50`）与序列化字节预算（`MEILI_MAX_BATCH_BYTES = 20 MiB`）约束以规避超大 CJK 文档触发 `413 Payload Too Large`。
 - **流式打包与导出实测**：500 文件（约 500 MiB）目录流式 ZIP 耗时 `2.47s–3.64s`，峰值 RSS `~77–79 MiB`；2,000 条成果导出耗时 `1.62s–2.23s`（XLSX）与 `0.57s–0.58s`（CSV）。
 - **关键上限**：单文件 `100 MB`、单批次 `1 GB` / `500` 文件、前端分片阈值 `50` 文件 / `200 MB`、文本预览 `2 MB`、CSV 预览 `500` 行 / `100` 列、ZIP 目录树预览 `500` 条目（零解压 Central Directory 探查，后台 `ARCHIVE_README.md` 索引上限 `128 KiB` / 压缩比 `<= 100`）、预览限流 `120` 次 / `60s`、Meilisearch 最大命中 `50,000`、上传相对路径最长 `2048` 字符且最多嵌套 `20` 层、批量资料 ZIP 上限 `200` 条 / `1 GB`、目录下载 ZIP 上限 `2,000` 条 / `1 GB`、批量目录选择上限 `100` 个、Nginx `client_max_body_size 1050m`。
 
@@ -150,7 +150,7 @@ L1：服务端 Agent REST API（/api/v1/*，library/api/）
 - **令牌格式与存储**：采用 `ti_pat_<8位十六进制前缀>_<32+位随机密钥>`；数据库仅存 `prefix` 与 SHA-256 `token_hash`（常量时间比对），创建时在 `Cache-Control: private, no-store` 响应中仅展示一次明文。
 - **权限域卫生与分组收窄**：支持 `read`、`write`、`delete`，Web 创建表单默认仅勾选 `read`；支持通过 `PersonalAccessToken.allowed_groups` 将令牌访问范围收窄至指定项目组（留空向后兼容继承用户全部分组，非空则对所有端点及 `staff`/`superuser` 强制按有效交集收敛，分组停用或被移出时 fail-closed）。缺少令牌权限域返回 `403 SCOPE_INSUFFICIENT`，缺少对象/分组角色或超出 `allowed_groups` 边界返回 `403 PERMISSION_DENIED`。
 - **严格 Bearer 鉴权与改密/重置吊销**：仅接受 `Authorization: Bearer <token>` 请求头，显式拒绝 `?token=` / `?access_token=` / `?api_key=`，不回退 Session Cookie，并校验 `user.is_active=True`、`must_change_password=False`、未吊销且未过期。管理员重置成员密码时强制吊销名下全部有效 PAT；成员自行修改密码默认勾选同时吊销现有 PAT（仅在表单显式取消勾选时保留），并写入结构化审计日志。
-- **网段与限流**：经 `TRUSTED_PROXY_CIDRS` 解析客户端真实 IP，若配置了 `AGENT_API_ALLOWED_CIDRS` 则在查库前先行拦截非法来源；单令牌默认每 `60s` 限流 `120` 次（超限返回 `429 RATE_LIMITED` + `Retry-After`）。多 Worker 生产部署建议改用共享 Redis 缓存（详见 [`deployment.md`](deployment.md)）。
+- **网段与限流**：经 `TRUSTED_PROXY_CIDRS` 解析客户端真实 IP，若配置了 `AGENT_API_ALLOWED_CIDRS` 则在查库前先行拦截非法来源；单令牌默认每 `60s` 限流 `120` 次（超限返回 `429 RATE_LIMITED` + `Retry-After`）。生产 Compose 默认启用基于 `REDIS_URL` 的跨 Worker 共享 `RedisCache`（本地 `DEV_SYNC_FILE_PROCESSING=1` 与测试态回退 `LocMemCache`，详见 [`deployment.md`](deployment.md)）。
 - **统一 JSON 错误信封**：所有错误统一返回 `{"error": {"code", "message", "details"}}` 并附带 `Cache-Control: private, no-store` 与 `X-Content-Type-Options: nosniff`，核心错误码包括 `AUTH_INVALID`（401）、`SCOPE_INSUFFICIENT`（403）、`PERMISSION_DENIED`（403）、`NOT_FOUND`（404）、`VALIDATION_ERROR`（400）、`CONFLICT_OPTIMISTIC_LOCK`（409，附 `details.latest`）、`HASH_DUPLICATE`（409）、`PAYLOAD_TOO_LARGE`（413）与 `RATE_LIMITED`（429）。
 - **乐观锁与软删除红线**：资料更新、版本替换、目录编辑及 `batch-organize` 逐条均强制要求 `expected_updated_at`；删除端点仅移入回收站并配套 `/restore/` 撤回，`/api/v1/` 永不暴露永久彻底清理接口（`hard_purge_exposed: false`）。
 

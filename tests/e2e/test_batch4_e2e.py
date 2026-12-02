@@ -108,7 +108,8 @@ async function checkPage(page, label) {
   });
   const bad = (results.violations || []).filter((v) => v.impact === "serious" || v.impact === "critical");
   if (bad.length) {
-    throw new Error(`axe violations on ${label}: ${JSON.stringify(bad.map((v) => v.id))}`);
+    const details = bad.map((v) => ({ id: v.id, nodes: (v.nodes || []).map((n) => n.target) }));
+    throw new Error(`axe violations on ${label}: ${JSON.stringify(details)}`);
   }
 }
 
@@ -126,13 +127,14 @@ for (const theme of ["light", "dark"]) {
 
   // 1. Op 1: empty saved-presets visible + zero-result watchlist save with Esc restore & Enter custom name
   await page.goto(`${payload.baseUrl}/`, { waitUntil: "networkidle" });
-  if (theme === "light") {
-    const emptyGuidance = await page.locator("[data-preset-empty]").textContent();
-    if (!emptyGuidance.includes("设置筛选条件后可保存为常用视图")) {
-      throw new Error(`Missing empty guidance in preset bar: ${emptyGuidance}`);
-    }
+  const emptyGuidance = await page.locator("[data-preset-empty]").textContent();
+  if (!emptyGuidance || !emptyGuidance.includes("设置筛选条件后可保存为常用视图")) {
+    throw new Error(`Missing empty guidance in preset bar (${theme}): ${emptyGuidance}`);
   }
   await checkPage(page, `home-${theme}`);
+
+  await page.goto(`${payload.baseUrl}/?sort=created_at`, { waitUntil: "networkidle" });
+  await checkPage(page, `home-sort-${theme}`);
 
   await page.goto(`${payload.baseUrl}/?q=ZeroResultWatch_${theme}`, { waitUntil: "networkidle" });
   await page.click("[data-save-preset]");
@@ -151,6 +153,12 @@ for (const theme of ["light", "dark"]) {
   if (renameBtnText.trim() !== "重命名") {
     throw new Error(`Expected 重命名 button text, got ${renameBtnText}`);
   }
+
+  // Delete temporary Watch_${theme} so next theme iteration also starts with empty saved_filters
+  await Promise.all([
+    page.waitForResponse((r) => r.url().includes("/filters/saved/") && r.url().includes("/delete/") && r.status() === 200),
+    page.click(`.preset-chip button[aria-label="删除已存筛选 Watch_${theme}"]`),
+  ]);
 
   // 2. Op 3 & Op 7: directory quick preview + star, publications direct preview
   await page.goto(`${payload.baseUrl}/projects/${payload.privGroupId}/files/${payload.folderId}/`, { waitUntil: "networkidle" });
@@ -204,6 +212,69 @@ for (const theme of ["light", "dark"]) {
 
   if (cspErrors.length) throw new Error(`CSP violations (${theme}): ${cspErrors.join(",")}`);
   await ctx.close();
+
+  // 6. JS-enabled mobile 390x844 (hasTouch: false) WCAG 2.2 AA audit (empty saved_filters + active filters + workspace + manage)
+  const mobJsCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: false });
+  const mobJsPage = await mobJsCtx.newPage();
+  const mobCspErrors = [];
+  mobJsPage.on("securitypolicyviolation", (e) => mobCspErrors.push(e.violatedDirective));
+  await mobJsPage.addInitScript((t) => { localStorage.setItem("teaminfo:theme", t); }, theme);
+
+  await mobJsPage.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
+  await mobJsPage.fill('input[name="username"]', payload.memberUsername);
+  await mobJsPage.fill('input[name="password"]', payload.password);
+  await Promise.all([mobJsPage.waitForURL((u) => !u.pathname.includes("/login/")), mobJsPage.click('button[type="submit"]')]);
+
+  await mobJsPage.goto(`${payload.baseUrl}/`, { waitUntil: "networkidle" });
+  const emptyPresetVisible = await mobJsPage.locator("[data-preset-empty]").isVisible();
+  if (!emptyPresetVisible) {
+    throw new Error(`Expected [data-preset-empty] visible at 390x844 (${theme})`);
+  }
+  const clearFilterBoxes = await mobJsPage.evaluate(() =>
+    Array.from(document.querySelectorAll("a.clear-filters")).map((el) => {
+      const r = el.getBoundingClientRect();
+      return { text: el.textContent.trim(), width: r.width, height: r.height };
+    })
+  );
+  if (!clearFilterBoxes.length || clearFilterBoxes.some((b) => b.width < 24 || b.height < 24)) {
+    throw new Error(`Mobile 390x844 a.clear-filters < 24x24 (${theme}): ${JSON.stringify(clearFilterBoxes)}`);
+  }
+  await checkPage(mobJsPage, `mobile-390-home-empty-${theme}`);
+
+  for (const [label, path] of [
+    ["home-q", "/?q=Optical"],
+    ["home-sort", "/?sort=created_at"],
+    ["directory", `/projects/${payload.privGroupId}/files/${payload.folderId}/`],
+    ["recent", "/workspace/recent/"],
+    ["publications", "/publications/"],
+  ]) {
+    await mobJsPage.goto(`${payload.baseUrl}${path}`, { waitUntil: "networkidle" });
+    await checkPage(mobJsPage, `mobile-390-${label}-${theme}`);
+  }
+  if (mobCspErrors.length) throw new Error(`Mobile CSP violations (${theme}): ${mobCspErrors.join(",")}`);
+  await mobJsCtx.close();
+
+  // Also verify staff admin tables at 390x844 (hasTouch: false)
+  const mobStaffCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: false });
+  const mobStaffPage = await mobStaffCtx.newPage();
+  const mobStaffCspErrors = [];
+  mobStaffPage.on("securitypolicyviolation", (e) => mobStaffCspErrors.push(e.violatedDirective));
+  await mobStaffPage.addInitScript((t) => { localStorage.setItem("teaminfo:theme", t); }, theme);
+
+  await mobStaffPage.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
+  await mobStaffPage.fill('input[name="username"]', payload.staffUsername);
+  await mobStaffPage.fill('input[name="password"]', payload.password);
+  await Promise.all([mobStaffPage.waitForURL((u) => !u.pathname.includes("/login/")), mobStaffPage.click('button[type="submit"]')]);
+
+  for (const [label, path] of [
+    ["manage-users", "/manage/users/?role=member&status=has_pat"],
+    ["manage-groups", `/manage/groups/${payload.privGroupId}/`],
+  ]) {
+    await mobStaffPage.goto(`${payload.baseUrl}${path}`, { waitUntil: "networkidle" });
+    await checkPage(mobStaffPage, `mobile-390-${label}-${theme}`);
+  }
+  if (mobStaffCspErrors.length) throw new Error(`Mobile staff CSP violations (${theme}): ${mobStaffCspErrors.join(",")}`);
+  await mobStaffCtx.close();
 }
 
 // Mobile 390x844 overflow + No-JS end-to-end check

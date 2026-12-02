@@ -1,11 +1,21 @@
 import hashlib
+import importlib
+import io
+import os
 from pathlib import Path
 import re
+import runpy
+import sys
 import tempfile
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from django.apps import apps as django_apps
+from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import call_command
 from django.db import connection
 from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
@@ -14,7 +24,11 @@ from django.urls import reverse
 from ..models import (
     ArchiveGroup,
     Folder,
+    Journal,
     Material,
+    MaterialCategory,
+    MaterialCollection,
+    MaterialTextChunk,
     MaterialVersion,
     PersonalAccessToken,
     PublicationMetadata,
@@ -25,10 +39,15 @@ from ..models import (
     UserAccountState,
 )
 from ..services.search import (
-    _HL_END,
-    _HL_START,
+    MEILI_MAX_BATCH_BYTES,
+    _build_chunk_tsquery,
+    build_search_snippet,
+    chunk_search_tokens,
     fetch_extracted_text_windows,
+    index_versions,
+    iter_text_chunks,
     needs_extracted_text_for_snippet,
+    rebuild_search_index_all,
     search_materials,
     search_materials_page,
 )
@@ -150,19 +169,7 @@ class Batch4Op1SearchAndSavedFilterTests(TestCase):
 
         last_page_resp = MagicMock()
         last_page_resp.json.return_value = {
-            "hits": [
-                {
-                    "id": mat_pub.pk,
-                    "_formatted": {
-                        "title": f"{_HL_START}<b>Unsafe</b>{_HL_END} Title",
-                        "description": f"<script>alert(1)</script> {_HL_START}optical{_HL_END} {_HL_START}unclosed sensor data",
-                    },
-                },
-                {
-                    "id": mat_priv.pk,
-                    "_formatted": {"title": "Private Secret Doc", "description": "secret leak"},
-                },
-            ],
+            "hits": [{"id": mat_pub.pk}, {"id": mat_priv.pk}],
             "totalHits": 25,
         }
         last_page_resp.raise_for_status.return_value = None
@@ -176,57 +183,97 @@ class Batch4Op1SearchAndSavedFilterTests(TestCase):
         self.assertEqual(res["mode"], "paged")
         self.assertEqual(res["page"], 2)
         self.assertEqual(res["total_hits"], 25)
+        self.assertEqual(res["snippets"], {})
         self.assertEqual([item.pk for item in res["items"]], [mat_pub.pk])
         self.assertEqual(post_mock.call_count, 2)
         first_payload = post_mock.call_args_list[0].kwargs["json"]
         self.assertEqual(first_payload["attributesToRetrieve"], ["id"])
         self.assertEqual(first_payload["hitsPerPage"], 20)
-        self.assertIn("attributesToCrop", first_payload)
-        self.assertIn("attributesToHighlight", first_payload)
+        self.assertNotIn("attributesToCrop", first_payload)
+        self.assertNotIn("attributesToHighlight", first_payload)
+        self.assertNotIn("highlightPreTag", first_payload)
+        self.assertNotIn("highlightPostTag", first_payload)
 
-        highlighted_title, snippet, source = res["snippets"][mat_pub.pk]
-        self.assertEqual(source, "摘要")
-        self.assertNotIn("<script>", str(snippet))
-        self.assertNotIn("<b>", str(highlighted_title))
-        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", str(snippet))
-        self.assertIn('<mark class="search-hl">optical</mark>', str(snippet))
-        self.assertNotIn(_HL_START, str(snippet))
+        home_resp = MagicMock()
+        home_resp.json.return_value = {"hits": [{"id": mat_pub.pk}, {"id": mat_priv.pk}], "totalHits": 1}
+        home_resp.raise_for_status.return_value = None
+        with (
+            override_settings(MEILI_ENABLED=True),
+            patch("library.search.requests.post", return_value=home_resp),
+        ):
+            resp = self.client.get(reverse("home"), {"q": "optical"})
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode()
+        self.assertNotIn("<script>alert(1)</script>", html)
+        self.assertNotIn("<b>Unsafe Title</b>", html)
+        self.assertNotIn("Private Secret Doc", html)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
+        self.assertIn("&lt;b&gt;Unsafe Title&lt;/b&gt;", html)
+        self.assertIn('<mark class="search-hl">optical</mark>', html)
 
     def test_home_paged_meili_skips_postgres_extracted_text_query(self):
-        mat, _ = _create_material(
+        mat_desc, _ = _create_material(
+            title="Desc Optics Paper",
+            uploaded_by=self.staff,
+            groups=[self.public_group],
+            folder=self.folder_pub,
+            description="Matched quantum_token in summary",
+            extracted_text="A" * 5000 + " body_unused " + "B" * 5000,
+        )
+        mat_body, _ = _create_material(
             title="Quantum Paper",
             uploaded_by=self.staff,
             groups=[self.public_group],
             folder=self.folder_pub,
+            description="Unrelated summary",
             extracted_text="A" * 5000 + " quantum_token " + "B" * 5000,
         )
-        mock_resp = MagicMock()
-        mock_resp.json.return_value = {
-            "hits": [
-                {
-                    "id": mat.pk,
-                    "_formatted": {
-                        "title": "Quantum Paper",
-                        "extracted_text": f"…{_HL_START}quantum_token{_HL_END}…",
-                    },
-                }
-            ],
-            "totalHits": 1,
-        }
-        mock_resp.raise_for_status.return_value = None
+
+        desc_resp = MagicMock()
+        desc_resp.json.return_value = {"hits": [{"id": mat_desc.pk}], "totalHits": 1}
+        desc_resp.raise_for_status.return_value = None
+
+        body_resp = MagicMock()
+        body_resp.json.return_value = {"hits": [{"id": mat_body.pk}], "totalHits": 1}
+        body_resp.raise_for_status.return_value = None
 
         self.client.force_login(self.member)
         with (
             override_settings(MEILI_ENABLED=True),
-            patch("library.search.requests.post", return_value=mock_resp),
-            CaptureQueriesContext(connection) as ctx,
+            patch("library.search.requests.post", return_value=desc_resp) as post_desc,
+            CaptureQueriesContext(connection) as ctx_desc,
         ):
-            resp = self.client.get(reverse("home"), {"q": "quantum_token"})
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.context["page_obj"].paginator.count, 1)
-        sql_blob = "\n".join(q["sql"] for q in ctx.captured_queries)
-        self.assertNotIn("SUBSTR(", sql_blob.upper())
-        self.assertIn('<mark class="search-hl">quantum_token</mark>', resp.content.decode())
+            resp_desc = self.client.get(reverse("home"), {"q": "quantum_token"})
+        self.assertEqual(resp_desc.status_code, 200)
+        self.assertEqual(resp_desc.context["page_obj"].paginator.count, 1)
+        desc_payload = post_desc.call_args.kwargs["json"]
+        self.assertEqual(desc_payload["attributesToRetrieve"], ["id"])
+        self.assertNotIn("attributesToHighlight", desc_payload)
+        self.assertNotIn("attributesToCrop", desc_payload)
+        desc_sql = "\n".join(q["sql"] for q in ctx_desc.captured_queries)
+        self.assertNotIn("SUBSTR(", desc_sql.upper())
+        self.assertLessEqual(len(ctx_desc.captured_queries), 13)
+        self.assertIn('<mark class="search-hl">quantum_token</mark>', resp_desc.content.decode())
+
+        with (
+            override_settings(MEILI_ENABLED=True),
+            patch("library.search.requests.post", return_value=body_resp) as post_body,
+            CaptureQueriesContext(connection) as ctx_body,
+        ):
+            resp_body = self.client.get(reverse("home"), {"q": "quantum_token"})
+        self.assertEqual(resp_body.status_code, 200)
+        self.assertEqual(resp_body.context["page_obj"].paginator.count, 1)
+        body_payload = post_body.call_args.kwargs["json"]
+        self.assertEqual(body_payload["attributesToRetrieve"], ["id"])
+        self.assertNotIn("attributesToHighlight", body_payload)
+        self.assertNotIn("attributesToCrop", body_payload)
+        body_sql_list = [q["sql"] for q in ctx_body.captured_queries]
+        self.assertTrue(any("SUBSTR(" in sql.upper() for sql in body_sql_list))
+        for sql in body_sql_list:
+            if "extracted_text" in sql:
+                self.assertIn("SUBSTR(", sql.upper())
+        self.assertLessEqual(len(ctx_body.captured_queries), 14)
+        self.assertIn('<mark class="search-hl">quantum_token</mark>', resp_body.content.decode())
 
     def test_db_snippet_window_and_skip_when_description_matches(self):
         mat_desc, ver_desc = _create_material(
@@ -490,3 +537,416 @@ class Batch4Op2Op3Op5Op6Op7Op8Tests(TestCase):
         self.assertIn("协作与工具", mem_nav)
         self.assertNotIn("系统治理", mem_nav)
         self.assertNotIn("回收站", mem_nav)
+
+
+class Batch4RemediationR2Tests(TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self._media = override_settings(MEDIA_ROOT=Path(self._tmp.name))
+        self._media.enable()
+        self.addCleanup(self._media.disable)
+        self.staff = _create_user("r2_staff", is_staff=True)
+        self.pub_group = ArchiveGroup.objects.create(name="R2 公开组", is_public=True, is_active=True)
+        self.category = MaterialCategory.objects.create(name="R2_Category_Alpha", sort_order=1)
+        self.journal = Journal.objects.create(name="R2_Journal_Beta")
+
+    def test_needs_extracted_text_for_snippet_skips_visible_metadata(self):
+        mat = Material.objects.create(
+            title="R2_Title_Token 论文研究",
+            description="Summary field only",
+            tags="TagDelta, TagEpsilon",
+            record_type=Material.RecordType.PUBLICATION,
+            category=self.category,
+            uploaded_by=self.staff,
+        )
+        mat.groups.add(self.pub_group)
+        PublicationMetadata.objects.create(
+            material=mat,
+            authors="Zhang San, Li Si",
+            journal=self.journal,
+            doi="10.1234/r2-doi-999",
+        )
+        ver = MaterialVersion.objects.create(
+            material=mat,
+            version_number=1,
+            original_file=SimpleUploadedFile("FileNameGamma.txt", b"body content"),
+            original_name="FileNameGamma.txt",
+            extension=".txt",
+            file_size=12,
+            sha256="a" * 64,
+            extracted_text="Deep body BodyOnlySigmaToken here",
+            status=MaterialVersion.Status.READY,
+            created_by=self.staff,
+        )
+        mat.current_version = ver
+        mat.save(update_fields=["current_version"])
+
+        for q in (
+            "R2_Title_Token",
+            "TagDelta",
+            "FileNameGamma",
+            "R2_Category_Alpha",
+            "Zhang San",
+            "R2_Journal_Beta",
+            "10.1234/r2-doi-999",
+        ):
+            self.assertFalse(needs_extracted_text_for_snippet(mat, q), msg=f"Expected skip for {q}")
+
+        self.assertTrue(needs_extracted_text_for_snippet(mat, "BodyOnlySigmaToken"))
+        snippet, source = build_search_snippet(mat, "R2_Title_Token", extracted_text="R2_Title_Token in body")
+        self.assertEqual(source, "正文")
+        self.assertIn('<mark class="search-hl">R2_Title_Token</mark>', snippet)
+
+    def test_material_text_chunk_sync_backfill_process_and_restore(self):
+        long_text = ("A" * 1350) + "学术论文边界" + ("B" * 400) + " quantum方法 " + ("C" * 300)
+        chunks = list(iter_text_chunks(long_text))
+        self.assertGreaterEqual(len(chunks), 2)
+        self.assertEqual(chunks[0][0], 0)
+        self.assertEqual(len(chunks[0][1]), 1600)
+        self.assertEqual(chunks[1][1][:200], chunks[0][1][1400:1600])
+
+        tokens = chunk_search_tokens("学术论文 Quantum_Token 学术论文")
+        token_list = tokens.split()
+        self.assertEqual(token_list.count("学术"), 1)
+        self.assertIn("术论", token_list)
+        self.assertIn("论文", token_list)
+        self.assertIn("quantum", token_list)
+        self.assertIn("token", token_list)
+
+        mat, ver1 = _create_material(
+            title="Chunk Sync Doc",
+            uploaded_by=self.staff,
+            groups=[self.pub_group],
+            extracted_text=long_text,
+        )
+        self.assertEqual(MaterialTextChunk.objects.filter(version=ver1).count(), len(chunks))
+
+        # Non-extracted_text update_fields must NOT re-chunk or delete chunks
+        with patch("library.services.search.sync_version_text_chunks") as sync_mock:
+            ver1.error_message = "minor note"
+            ver1.save(update_fields=["error_message"])
+            sync_mock.assert_not_called()
+
+        # Updating extracted_text without update_fields syncs once
+        ver1.extracted_text = "Short updated 正文内容"
+        ver1.save()
+        self.assertEqual(MaterialTextChunk.objects.filter(version=ver1).count(), 1)
+        self.assertEqual(MaterialTextChunk.objects.get(version=ver1).content, "Short updated 正文内容")
+
+        # process_version syncs chunks exactly once
+        from ..services.tasks import process_version
+
+        mat2, ver2 = _create_material(
+            title="Process Sync Doc",
+            uploaded_by=self.staff,
+            groups=[self.pub_group],
+            file_name="proc.txt",
+            content=b"Processed text payload for chunk sync",
+            extracted_text="",
+        )
+        ver2.status = MaterialVersion.Status.PENDING
+        ver2.save(update_fields=["status"])
+        with patch("library.services.tasks.sync_version_text_chunks", wraps=lambda v: None) as task_sync:
+            process_version(ver2.pk)
+            self.assertEqual(task_sync.call_count, 1)
+
+        # restore_version copies extracted_text and creates chunks for restored version
+        self.client.force_login(self.staff)
+        resp_restore = self.client.post(reverse("restore_version", args=[mat.pk, ver1.pk]))
+        self.assertEqual(resp_restore.status_code, 302)
+        mat.refresh_from_db()
+        self.assertNotEqual(mat.current_version_id, ver1.pk)
+        self.assertEqual(MaterialTextChunk.objects.filter(version_id=mat.current_version_id).count(), 1)
+
+        # Migration 0015 backfill helper repopulates deleted chunks idempotently
+        MaterialTextChunk.objects.filter(version=ver1).delete()
+        mig_mod = importlib.import_module("library.migrations.0015_materialtextchunk")
+        mig_mod.backfill_material_text_chunks(django_apps, SimpleNamespace(connection=connection))
+        self.assertEqual(MaterialTextChunk.objects.filter(version=ver1).count(), 1)
+
+    def test_fetch_extracted_text_windows_postgresql_branch_and_tsquery_builder(self):
+        self.assertEqual(_build_chunk_tsquery(["论文"]), "'论文'")
+        self.assertEqual(_build_chunk_tsquery(["学术论文"]), "('学术' & '术论' & '论文')")
+        self.assertEqual(_build_chunk_tsquery(["quantum方法"]), "('quantum':* & '方法')")
+        self.assertIsNone(_build_chunk_tsquery(["光"]))
+        self.assertIsNone(_build_chunk_tsquery(["a"]))
+
+        mat_chunked, ver_chunked = _create_material(
+            title="PG Chunked",
+            uploaded_by=self.staff,
+            groups=[self.pub_group],
+            extracted_text="prefix " + ("x" * 500) + " 论文关键词 suffix",
+        )
+        mat_unchunked, ver_unchunked = _create_material(
+            title="PG Unchunked",
+            uploaded_by=self.staff,
+            groups=[self.pub_group],
+            extracted_text="prefix " + ("y" * 500) + " 论文关键词 fallback",
+        )
+        MaterialTextChunk.objects.filter(version=ver_unchunked).delete()
+
+        real_cursor_factory = connection.cursor
+        executed_pg_sql = []
+
+        class _ProxyCursor:
+            def __init__(self, real_cur):
+                self._real = real_cur
+                self._pg_rows = None
+
+            def __enter__(self):
+                self._real.__enter__()
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return self._real.__exit__(exc_type, exc, tb)
+
+            def execute(self, sql, params=None):
+                if "to_tsvector('simple', search_tokens)" in sql:
+                    executed_pg_sql.append((sql, params))
+                    self._pg_rows = [(ver_chunked.pk, "chunk hit 论文关键词")]
+                    return None
+                self._pg_rows = None
+                return self._real.execute(sql, params)
+
+            def fetchall(self):
+                if self._pg_rows is not None:
+                    return self._pg_rows
+                return self._real.fetchall()
+
+            def __getattr__(self, name):
+                return getattr(self._real, name)
+
+        with (
+            patch.object(connection, "vendor", "postgresql"),
+            patch.object(connection, "cursor", side_effect=lambda: _ProxyCursor(real_cursor_factory())),
+            patch(
+                "library.services.search._fetch_extracted_text_windows_substr",
+                return_value={ver_unchunked.pk: "unchunked fallback 论文关键词"},
+            ) as substr_fallback_mock,
+        ):
+            windows = fetch_extracted_text_windows([ver_chunked.pk, ver_unchunked.pk], "论文")
+        self.assertEqual(windows[ver_chunked.pk], "chunk hit 论文关键词")
+        self.assertEqual(windows[ver_unchunked.pk], "unchunked fallback 论文关键词")
+        substr_fallback_mock.assert_called_once()
+        self.assertEqual(substr_fallback_mock.call_args.args[0], [ver_unchunked.pk])
+        self.assertEqual(len(executed_pg_sql), 1)
+        self.assertIn("library_materialtextchunk", executed_pg_sql[0][0])
+        self.assertEqual(executed_pg_sql[0][1][2], "'论文'")
+
+        # Real SQLite Substr fallback still extracts window for unchunked or 1-char query
+        sqlite_windows = fetch_extracted_text_windows([ver_unchunked.pk], "论文")
+        self.assertIn("论文关键词", sqlite_windows[ver_unchunked.pk])
+
+    def test_meili_batch_byte_budget_splits_large_documents(self):
+        self.assertEqual(MEILI_MAX_BATCH_BYTES, 20 * 1024 * 1024)
+        ver_ids = []
+        for idx in range(3):
+            _, ver = _create_material(
+                title=f"LargeDoc-{idx}",
+                uploaded_by=self.staff,
+                groups=[self.pub_group],
+                extracted_text="论文" * 500,
+            )
+            ver_ids.append(ver.pk)
+
+        with (
+            override_settings(MEILI_ENABLED=True),
+            patch("library.services.search.MEILI_MAX_BATCH_BYTES", 2500),
+            patch("library.services.search.ensure_index"),
+            patch("library.services.search.update_index_settings", return_value=None),
+            patch("library.services.search._wait_for_task"),
+            patch("library.services.search.requests.delete") as del_mock,
+            patch("library.services.search.requests.put") as put_mock,
+        ):
+            del_mock.return_value.json.return_value = {}
+            put_mock.return_value.json.return_value = {}
+            index_versions(ver_ids, chunk_size=50)
+            self.assertEqual(put_mock.call_count, 3)
+
+            put_mock.reset_mock()
+            count = rebuild_search_index_all(chunk_size=50)
+            self.assertEqual(count, 3)
+            self.assertEqual(put_mock.call_count, 3)
+
+        with (
+            patch("library.management.commands.rebuild_search_index.MEILI_MAX_BATCH_BYTES", 2500),
+            patch("library.management.commands.rebuild_search_index.ensure_index"),
+            patch("library.management.commands.rebuild_search_index.update_index_settings", return_value=None),
+            patch("library.management.commands.rebuild_search_index._wait_for_task"),
+            patch("library.management.commands.rebuild_search_index.requests.delete") as cmd_del,
+            patch("library.management.commands.rebuild_search_index.requests.put") as cmd_put,
+        ):
+            cmd_del.return_value.json.return_value = {}
+            cmd_put.return_value.json.return_value = {}
+            out = io.StringIO()
+            call_command("rebuild_search_index", stdout=out)
+            self.assertEqual(cmd_put.call_count, 3)
+            self.assertIn("已将 3 条资料提交至搜索索引", out.getvalue())
+
+    def test_search_materials_page_mode_list_prefetches_collections_only_on_fallback(self):
+        col = MaterialCollection.objects.create(name="R2 合集", created_by=self.staff)
+        col.groups.add(self.pub_group)
+        mats = []
+        for idx in range(5):
+            mat, _ = _create_material(
+                title=f"ListMode-{idx}",
+                uploaded_by=self.staff,
+                groups=[self.pub_group],
+            )
+            mat.collections.add(col)
+            mats.append(mat)
+
+        list_resp = MagicMock()
+        list_resp.json.return_value = {"hits": [{"id": m.pk} for m in mats]}
+        list_resp.raise_for_status.return_value = None
+
+        paged_resp = MagicMock()
+        paged_resp.json.return_value = {"hits": [{"id": m.pk} for m in mats], "totalHits": len(mats)}
+        paged_resp.raise_for_status.return_value = None
+
+        with override_settings(MEILI_ENABLED=True), patch("library.search.requests.post", return_value=list_resp):
+            res_list = search_materials_page(self.staff, "ListMode")
+        self.assertEqual(res_list["mode"], "list")
+        with self.assertNumQueries(0):
+            for item in res_list["items"]:
+                self.assertEqual(list(item.collections.all()), [col])
+
+        with override_settings(MEILI_ENABLED=True), patch("library.search.requests.post", return_value=paged_resp):
+            res_paged = search_materials_page(self.staff, "ListMode")
+        self.assertEqual(res_paged["mode"], "paged")
+        self.assertFalse(
+            hasattr(res_paged["items"][0], "_prefetched_objects_cache")
+            and "collections" in res_paged["items"][0]._prefetched_objects_cache
+        )
+
+    def test_home_facet_cache_invalidation_signals(self):
+        cache.clear()
+        _create_material(
+            title="Cache Doc 1", uploaded_by=self.staff, groups=[self.pub_group], file_name="a.pdf", content=b"pdf1"
+        )
+        self.client.force_login(self.staff)
+
+        with override_settings(TESTING=False):
+            r1 = self.client.get(reverse("home"))
+            self.assertEqual(r1.status_code, 200)
+            self.assertEqual(r1.context["extensions"], [".pdf"])
+
+            # Warm hit uses cache (1 fewer query than cold)
+            with CaptureQueriesContext(connection) as warm_ctx:
+                r2 = self.client.get(reverse("home"))
+            self.assertEqual(r2.status_code, 200)
+            self.assertFalse(any("DISTINCT" in q["sql"].upper() for q in warm_ctx.captured_queries))
+
+            # Creating a new material with .docx invalidates via Material/MaterialVersion signals
+            _create_material(
+                title="Cache Doc 2",
+                uploaded_by=self.staff,
+                groups=[self.pub_group],
+                file_name="b.docx",
+                content=b"docx2",
+            )
+            r3 = self.client.get(reverse("home"))
+            self.assertEqual(r3.context["extensions"], [".docx", ".pdf"])
+
+    def test_settings_cache_backend_selection(self):
+        settings_path = str(settings.BASE_DIR / "config" / "settings.py")
+        prod_secret = "s" * 64
+
+        def _eval_settings(env_overrides: dict[str, str], argv: list[str]) -> dict:
+            with (
+                patch.dict(os.environ, env_overrides, clear=True),
+                patch.object(sys, "argv", argv),
+            ):
+                saved_pytest = sys.modules.pop("pytest", None)
+                try:
+                    return runpy.run_path(settings_path)
+                finally:
+                    if saved_pytest is not None:
+                        sys.modules["pytest"] = saved_pytest
+
+        # 1. Production Postgres + Redis -> RedisCache
+        ns = _eval_settings(
+            {
+                "DB_ENGINE": "postgres",
+                "DEV_SYNC_FILE_PROCESSING": "0",
+                "REDIS_URL": "redis://redis:6379/0",
+                "DJANGO_SECRET_KEY": prod_secret,
+            },
+            ["gunicorn"],
+        )
+        self.assertEqual(ns["CACHES"]["default"]["BACKEND"], "django.core.cache.backends.redis.RedisCache")
+        self.assertEqual(ns["CACHES"]["default"]["LOCATION"], "redis://redis:6379/0")
+        self.assertEqual(ns["CACHES"]["default"]["KEY_PREFIX"], "teaminfo")
+
+        # 2. manage.py test -> LocMemCache even when Postgres + Redis env is set
+        ns = _eval_settings(
+            {
+                "DB_ENGINE": "postgres",
+                "DEV_SYNC_FILE_PROCESSING": "0",
+                "REDIS_URL": "redis://redis:6379/0",
+                "DJANGO_SECRET_KEY": prod_secret,
+            },
+            ["manage.py", "test"],
+        )
+        self.assertEqual(ns["CACHES"]["default"]["BACKEND"], "django.core.cache.backends.locmem.LocMemCache")
+
+        # 3. Local sync dev -> LocMemCache
+        ns = _eval_settings(
+            {
+                "DJANGO_DEBUG": "1",
+                "DEV_SYNC_FILE_PROCESSING": "1",
+                "REDIS_URL": "redis://127.0.0.1:6379/0",
+            },
+            ["manage.py", "runserver"],
+        )
+        self.assertEqual(ns["CACHES"]["default"]["BACKEND"], "django.core.cache.backends.locmem.LocMemCache")
+
+        # 4. Port-0 placeholder REDIS_URL -> LocMemCache
+        ns = _eval_settings(
+            {
+                "DB_ENGINE": "postgres",
+                "DEV_SYNC_FILE_PROCESSING": "0",
+                "REDIS_URL": "redis://127.0.0.1:0/0",
+                "DJANGO_SECRET_KEY": prod_secret,
+            },
+            ["gunicorn"],
+        )
+        self.assertEqual(ns["CACHES"]["default"]["BACKEND"], "django.core.cache.backends.locmem.LocMemCache")
+
+        # 5. Explicit CACHE_BACKEND=locmem -> LocMemCache even with prod Postgres + Redis
+        ns = _eval_settings(
+            {
+                "DB_ENGINE": "postgres",
+                "DEV_SYNC_FILE_PROCESSING": "0",
+                "REDIS_URL": "redis://127.0.0.1:6379/0",
+                "CACHE_BACKEND": "locmem",
+                "DJANGO_SECRET_KEY": prod_secret,
+            },
+            ["gunicorn"],
+        )
+        self.assertEqual(ns["CACHES"]["default"]["BACKEND"], "django.core.cache.backends.locmem.LocMemCache")
+
+        # 6. Explicit CACHE_BACKEND=redis with valid REDIS_URL + DEV_SYNC_FILE_PROCESSING=1 -> RedisCache
+        ns = _eval_settings(
+            {
+                "DJANGO_DEBUG": "1",
+                "DEV_SYNC_FILE_PROCESSING": "1",
+                "REDIS_URL": "redis://127.0.0.1:6379/0",
+                "CACHE_BACKEND": "redis",
+            },
+            ["manage.py", "runserver"],
+        )
+        self.assertEqual(ns["CACHES"]["default"]["BACKEND"], "django.core.cache.backends.redis.RedisCache")
+
+        # 7. Explicit CACHE_BACKEND=redis with empty REDIS_URL -> LocMemCache
+        ns = _eval_settings(
+            {
+                "DJANGO_DEBUG": "1",
+                "DEV_SYNC_FILE_PROCESSING": "1",
+                "REDIS_URL": "",
+                "CACHE_BACKEND": "redis",
+            },
+            ["manage.py", "runserver"],
+        )
+        self.assertEqual(ns["CACHES"]["default"]["BACKEND"], "django.core.cache.backends.locmem.LocMemCache")

@@ -61,6 +61,7 @@ def _manage_env(
             "MEILI_ENABLED": "0",
             "DEV_SYNC_FILE_PROCESSING": "1",
             "REDIS_URL": "redis://127.0.0.1:0/0",
+            "CACHE_BACKEND": "locmem",
         }
     )
     return env

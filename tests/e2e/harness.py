@@ -207,6 +207,7 @@ def ensure_e2e_django(*, debug: bool | None = None) -> Path:
         os.environ["MEILI_ENABLED"] = "0"
         os.environ["DEV_SYNC_FILE_PROCESSING"] = "1"
         os.environ["REDIS_URL"] = "redis://127.0.0.1:0/0"
+        os.environ["CACHE_BACKEND"] = "locmem"
 
         django.setup()
         configure_sqlite_database_options()
@@ -625,6 +626,7 @@ class LiveE2EServer:
                 "DJANGO_ALLOWED_HOSTS": "127.0.0.1,localhost,testserver",
                 "ENABLE_HTTPS": "0",
                 "REDIS_URL": "redis://127.0.0.1:0/0",
+                "CACHE_BACKEND": "locmem",
                 "PYTHONUNBUFFERED": "1",
             }
         )
@@ -1928,6 +1930,7 @@ def seed_in_subprocess_db(
             "ENABLE_HTTPS": "0",
             "MEILI_ENABLED": "0",
             "DEV_SYNC_FILE_PROCESSING": "1",
+            "CACHE_BACKEND": "locmem",
         }
     )
     env.update(server.extra_env)

@@ -39,12 +39,18 @@
   }
 
   .tree-expand-all {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-inline-size: 1.5rem;
+    min-block-size: 1.5rem;
     padding: 0.125rem 0.4375rem;
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     background: var(--surface-subtle);
     color: var(--muted);
     font-size: 0.72rem;
+    white-space: nowrap;
   }
 
   .tree-expand-all:hover {
@@ -144,7 +150,7 @@
 
   .directory-tree-children {
     padding-inline-start: 0.75rem;
-    margin-inline-start: 0.6875rem;
+    margin-inline-start: 0.75rem;
     border-inline-start: 1px solid var(--border);
   }
 
@@ -157,8 +163,8 @@
   .directory-branch-toggle {
     display: inline-grid;
     place-items: center;
-    inline-size: 1.375rem;
-    block-size: 1.375rem;
+    inline-size: 1.5rem;
+    block-size: 1.5rem;
     padding: 0;
     border: 0;
     border-radius: var(--radius-sm);
@@ -187,7 +193,7 @@
 
   .directory-tree-spacer {
     display: inline-block;
-    inline-size: 1.375rem;
+    inline-size: 1.5rem;
     flex-shrink: 0;
   }
 

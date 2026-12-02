@@ -401,13 +401,17 @@ class Phase2UpgradesTestCase(TestCase):
             self.client.force_login(self.staff)
             resp = self.client.get(reverse("home"), {"q": "tactile", "category": str(self.category.pk)})
             self.assertEqual(resp.status_code, 200)
-            self.assertContains(resp, '<mark class="search-hl">tactile</mark>')
+            self.assertContains(resp, '<mark class="search-hl">Tactile</mark>')
             chips = resp.context["active_filter_chips"]
             self.assertEqual(len(chips), 2)
             # Removing q chip preserves category filter
             q_chip = next(c for c in chips if c["key"] == "q")
             self.assertIn(f"category={self.category.pk}", q_chip["remove_url"])
             self.assertNotIn("q=tactile", q_chip["remove_url"])
+
+            resp_body = self.client.get(reverse("home"), {"q": "simulation", "category": str(self.category.pk)})
+            self.assertEqual(resp_body.status_code, 200)
+            self.assertContains(resp_body, '<mark class="search-hl">simulation</mark>')
 
     # ------------------------------------------------------------------
     # 5. Enhanced BibTeX, GB/T 7714, APA Citations & Friendly Error Filter

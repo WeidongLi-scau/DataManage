@@ -127,6 +127,7 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["MEILI_ENABLED"] = "0"
         os.environ["DEV_SYNC_FILE_PROCESSING"] = "1"
         os.environ["REDIS_URL"] = "redis://127.0.0.1:0/0"
+        os.environ["CACHE_BACKEND"] = "locmem"
 
         import django
         from django.conf import settings
