@@ -28,7 +28,7 @@ DataManage（TeamInfo）面向受信任的课题组内网，或运行于已启�
 ## 4. 内置安全控制
 
 - **Web 认证与密码生命周期**
-  - 新建成员与管理员重置密码均采用 `secrets.token_urlsafe(18)` 生成，在 `Cache-Control: private, no-store` 响应中仅展示一次，不写入 `AuditLog`。
+  - 新建成员与管理员重置密码均采用 `secrets.token_urlsafe(18)` 生成，在 `Cache-Control: private, no-store` 响应中仅展示一次，不写入 `AuditLog`；管理员重置密码时同时强制吊销目标账号全部有效 PAT（记录 `token.force_revoke` 与脱敏 `revoked_token_count`/`revoked_token_ids`/`revoked_token_prefixes`），用户自行修改密码时默认勾选同时吊销现有 PAT。
   - `PasswordChangeRequiredMiddleware` 强制 `UserAccountState.must_change_password=True` 的账号只能访问 `/password/change/`、`/logout/` 与 `/health/`。
   - `staff` 管理员不能修改、停用、重置密码或强制吊销 `superuser` 及其他同级 `is_staff` 账号的 PAT（仅 `superuser` 可管理其他管理员；`staff` 仍可编辑自身基础信息），不能提权为 `is_staff`，也不能停用自身账号。
   - 将私有资料加入公共资料组，或拥有私有组权限的成员上传/导入至公共资料组时，Web 与 `/api/v1/` 均强制要求显式二次确认（`confirm_public`），防止误公开内部资料。
@@ -36,10 +36,10 @@ DataManage（TeamInfo）面向受信任的课题组内网，或运行于已启�
 - **Agent REST API（`/api/v1/`）与个人访问令牌（PAT）**
   - 令牌格式为 `ti_pat_<8位十六进制前缀>_<随机密钥>`；数据库仅存 `prefix` 与 SHA-256 `token_hash`（常量时间比对），明文仅在创建时返回一次（`Cache-Control: private, no-store`）。
   - `/api/v1/` 仅接受 `Authorization: Bearer <token>` 请求头，显式拒绝 `?token=` / `?access_token=` / `?api_key=` 查询参数，不回退 Session Cookie，并强制校验 `user.is_active=True` 与 `must_change_password=False`。
-  - 所有端点逐一校验细粒度权限域（`read`、`write`、`delete`，Web 表单默认仅勾选 `read`），权限不足返回 `403 SCOPE_INSUFFICIENT`。
+  - 所有端点逐一校验细粒度权限域（`read`、`write`、`delete`，Web 表单默认仅勾选 `read`）及可选 `allowed_groups` 分组收窄边界（空集兼容账号全部可访问分组，非空则对含 `staff`/`superuser` 在内的全部端点严格取有效交集且停用时 fail-closed）：缺少令牌权限域返回 `403 SCOPE_INSUFFICIENT`，缺少对象/分组角色权限或超出 `allowed_groups` 返回 `403 PERMISSION_DENIED`。
   - 支持在查库前按 `AGENT_API_ALLOWED_CIDRS` 校验来源网段，并对每个令牌施加独立速率限制（`429 RATE_LIMITED` + `Retry-After`）。
   - 写操作强制要求 `expected_updated_at` 乐观锁（冲突返 `409 CONFLICT_OPTIMISTIC_LOCK`）；删除端点仅移入回收站，`/api/v1/` 永不暴露永久清理接口；所有写/删/下载动作记入 `AuditLog`（附 `source="agent_api"` 与 `token_prefix`）。
-  - 站内 Skill 离线包（`/account/agent-skill/bundle.{tar.gz,zip}`、`SHA256SUMS`）仅由 `skills/teaminfo-library/` 确定性打包，严禁夹带任何用户令牌或配置文件；CLI（`teaminfo_cli.py`）禁止命令行传 `--token`，并以 `0600` 权限写入 POSIX 凭证文件。
+  - 站内 Skill 离线包（`/account/agent-skill/bundle.{tar.gz,zip}`、`SHA256SUMS`）仅由 `skills/teaminfo-library/` 确定性打包，严禁夹带任何用户令牌或配置文件；CLI（`teaminfo_cli.py`）禁止命令行传 `--token`，支持独立 `check-hash` 预检与 `--confirm-public` 显式公开确认，并以 `0600` 权限写入 POSIX 凭证文件。
 - **权限边界与 404 隐匿**
   - `ArchiveGroup`（`is_active=True`、`user.is_active=True` 且用户为成员/负责人或组为公开组）是唯一授权边界；`MaterialCollection` 不扩展访问权限。
   - 项目负责人在其负责组内可管理及在回收站恢复非跨未负责分组的资料与目录，涉及跨未负责分组的资料须转由系统管理员处理；永久彻底清理仅限 `staff` / `superuser`。

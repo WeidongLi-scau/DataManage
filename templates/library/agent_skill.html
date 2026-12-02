@@ -15,7 +15,7 @@
 
 <section class="manage-panel pat-panel" aria-labelledby="skill-pat-heading">
   <h2 id="skill-pat-heading">1. 创建或管理访问令牌（PAT）</h2>
-  <p class="muted pat-panel-lead">默认仅勾选 <code>read</code> 只读权限；需要写入或移入回收站时请按需勾选 <code>write</code> / <code>delete</code>。Agent API 严禁永久清理回收站。</p>
+  <p class="muted pat-panel-lead">默认仅勾选 <code>read</code> 只读权限；需要写入或移入回收站时请按需勾选 <code>write</code> / <code>delete</code>，并可按需将访问范围收窄至指定项目组。Agent API 严禁永久清理回收站。</p>
   {% if created_token %}
     <div class="pat-created-banner account-credentials" role="region" aria-labelledby="skill-created-pat-heading">
       <h3 id="skill-created-pat-heading" class="pat-subhead">令牌已创建（仅本次展示明文）</h3>
@@ -24,6 +24,7 @@
         <span>名称：<strong>{{ created_token.name }}</strong></span>
         <span>前缀：<code class="pat-prefix">{{ created_token.prefix }}</code></span>
         <span>权限：{{ created_token.scopes|join:", " }}</span>
+        <span>授权分组：{% if created_token.allowed_group_names %}{{ created_token.allowed_group_names|join:"、" }}{% else %}全部已授权分组{% endif %}</span>
       </div>
       <label for="skill-created-pat-token">完整访问令牌（Bearer Token）</label>
       <textarea id="skill-created-pat-token" class="pat-secret-box" readonly rows="2" spellcheck="false" autocomplete="off">{{ created_token.plaintext }}</textarea>
@@ -54,6 +55,7 @@
                 <th scope="col">名称</th>
                 <th scope="col">前缀</th>
                 <th scope="col">权限范围</th>
+                <th scope="col">授权分组</th>
                 <th scope="col">状态</th>
                 <th scope="col">最近使用</th>
                 <th scope="col">操作</th>
@@ -67,6 +69,19 @@
                   <td data-label="权限范围">
                     <div class="pat-scope-list">
                       {% for sc in tok.scopes %}<span class="tag">{{ sc }}</span>{% endfor %}
+                    </div>
+                  </td>
+                  <td data-label="授权分组">
+                    <div class="pat-scope-list">
+                      {% if tok.is_group_scoped %}
+                        {% for grp in tok.effective_allowed_groups %}
+                          <span class="tag group-tag">{{ grp.name }}</span>
+                        {% empty %}
+                          <span class="processing-pill failed">授权分组已失效</span>
+                        {% endfor %}
+                      {% else %}
+                        <span class="muted">全部已授权分组</span>
+                      {% endif %}
                     </div>
                   </td>
                   <td data-label="状态">
@@ -185,14 +200,15 @@ python "$env:USERPROFILE\.agents\skills\teaminfo-library\scripts\install.py" --c
     <div class="skill-subblock">
       <h3>交互式登录与自检</h3>
       <div class="code-block-wrap">
-        <pre id="cmd-cli-login" class="code-snippet" tabindex="0">python3 scripts/teaminfo_cli.py login --url {{ server_origin }}
-python3 scripts/teaminfo_cli.py doctor
-python3 scripts/teaminfo_cli.py me --json</pre>
+        <pre id="cmd-cli-login" class="code-snippet" tabindex="0">python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py login --url {{ server_origin }}
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py doctor
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py me --json</pre>
         <div class="copy-control">
           <button type="button" class="button secondary copy-button" command="--copy" commandfor="cmd-cli-login" data-copy-target="cmd-cli-login" data-copy-success="已复制自检命令" hidden>复制自检命令</button>
           <span class="copy-status muted" role="status" aria-live="polite"></span>
         </div>
       </div>
+      <p class="muted">Windows PowerShell 请将脚本路径替换为 <code>%USERPROFILE%\.agents\skills\teaminfo-library\scripts\teaminfo_cli.py</code>；无状态/CI 环境可直接设置 <code>TEAMINFO_URL</code> 与 <code>TEAMINFO_TOKEN</code>。</p>
     </div>
     <div class="skill-subblock">
       <h3>内网安全使用红线</h3>

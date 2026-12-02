@@ -93,13 +93,14 @@ _MAX_BIB_BYTES = 2 * 1024 * 1024
 _UNSET = object()
 
 
-def _user_access_sets(user):
-    if user.is_staff or user.is_superuser:
+def _user_access_sets(user, *, token=None):
+    is_unrestricted = bool((user.is_staff or user.is_superuser) and not (token is not None and token.is_group_scoped))
+    if is_unrestricted:
         return True, None, None
-    allowed_group_ids = list(accessible_groups(user).values_list("pk", flat=True))
+    allowed_group_ids = list(accessible_groups(user, token=token).values_list("pk", flat=True))
     allowed_group_id_set = set(allowed_group_ids)
     allowed_collection_id_set = set(
-        accessible_collections(user, allowed_group_ids=allowed_group_ids).values_list("pk", flat=True)
+        accessible_collections(user, allowed_group_ids=allowed_group_ids, token=token).values_list("pk", flat=True)
     )
     return False, allowed_group_id_set, allowed_collection_id_set
 
@@ -423,6 +424,7 @@ def _parse_publication_dict(raw_pub: dict, *, existing_pub: PublicationMetadata 
 
 def _materials_check_hash_view(request):
     user = request.agent_user
+    token = request.agent_token
     payload, err = parse_json_body(request, required=True)
     if err is not None:
         return err
@@ -471,7 +473,7 @@ def _materials_check_hash_view(request):
         normalized_hashes.append(cleaned)
 
     unique_hashes = list(dict.fromkeys(normalized_hashes))
-    accessible_qs = accessible_materials(user)
+    accessible_qs = accessible_materials(user, token=token)
     matched_versions = (
         MaterialVersion.objects.filter(material__in=accessible_qs, sha256__in=unique_hashes)
         .select_related("material")
@@ -517,6 +519,7 @@ def _materials_check_hash_view(request):
 
 def _materials_upload_view(request):
     user = request.agent_user
+    token = request.agent_token
     post_data, files_data, err = parse_multipart_request(request)
     if err is not None:
         return err
@@ -645,12 +648,12 @@ def _materials_upload_view(request):
         folder_pk, err = _parse_int_value(raw_folder_id, field_name="folder_id")
         if err is not None:
             return err
-        selected_folder = visible_folders(user).filter(pk=folder_pk).first()
+        selected_folder = visible_folders(user, token=token).filter(pk=folder_pk).first()
         if selected_folder is None:
             return api_error("NOT_FOUND", "Target folder not found.", status=404)
-        if not can_create(user, selected_folder.group):
+        if not can_create(user, selected_folder.group, token=token):
             return api_error(
-                "SCOPE_INSUFFICIENT",
+                "PERMISSION_DENIED",
                 "You do not have permission to upload into this folder.",
                 status=403,
             )
@@ -674,20 +677,22 @@ def _materials_upload_view(request):
         selected_groups = [selected_folder.group]
     else:
         if parsed_group_ids:
-            groups_by_id = {g.pk: g for g in accessible_groups(user).filter(pk__in=parsed_group_ids)}
+            groups_by_id = {g.pk: g for g in accessible_groups(user, token=token).filter(pk__in=parsed_group_ids)}
             if len(groups_by_id) != len(parsed_group_ids):
                 return api_error("NOT_FOUND", "One or more target groups not found.", status=404)
             selected_groups = [groups_by_id[pk] for pk in parsed_group_ids]
             for grp in selected_groups:
-                if not can_create(user, grp):
+                if not can_create(user, grp, token=token):
                     return api_error(
-                        "SCOPE_INSUFFICIENT",
+                        "PERMISSION_DENIED",
                         f"You do not have permission to create materials in group {grp.pk}.",
                         status=403,
                     )
         else:
             private_creatable = [
-                g for g in accessible_groups(user).filter(is_public=False).order_by("pk") if can_create(user, g)
+                g
+                for g in accessible_groups(user, token=token).filter(is_public=False).order_by("pk")
+                if can_create(user, g, token=token)
             ]
             if len(private_creatable) == 1:
                 selected_groups = [private_creatable[0]]
@@ -713,7 +718,8 @@ def _materials_upload_view(request):
     selected_collections = []
     if parsed_col_ids:
         cols_by_id = {
-            c.pk: c for c in accessible_collections(user).filter(pk__in=parsed_col_ids).prefetch_related("groups")
+            c.pk: c
+            for c in accessible_collections(user, token=token).filter(pk__in=parsed_col_ids).prefetch_related("groups")
         }
         if len(cols_by_id) != len(parsed_col_ids):
             return api_error("NOT_FOUND", "One or more collections not found.", status=404)
@@ -857,7 +863,7 @@ def _materials_upload_view(request):
                 )
 
     file_hashes = [uploads_service.checksum(uploaded) for uploaded in files]
-    accessible_qs = accessible_materials(user)
+    accessible_qs = accessible_materials(user, token=token)
     existing_versions = (
         MaterialVersion.objects.filter(material__in=accessible_qs, sha256__in=set(file_hashes))
         .select_related("material")
@@ -897,7 +903,7 @@ def _materials_upload_view(request):
             }
         )
 
-    needs_public_confirm = requires_public_upload_confirmation(accessible_groups(user), selected_groups)
+    needs_public_confirm = requires_public_upload_confirmation(accessible_groups(user, token=token), selected_groups)
     if dry_run:
         return api_json_response(
             {
@@ -1005,7 +1011,7 @@ def _materials_upload_view(request):
             transaction.on_commit(lambda version_id=version.pk: _call_enqueue_processing(version_id))
             created_materials.append(material)
 
-    _, allowed_group_id_set, allowed_collection_id_set = _user_access_sets(user)
+    _, allowed_group_id_set, allowed_collection_id_set = _user_access_sets(user, token=token)
     refreshed = list(
         Material.objects.filter(pk__in=[m.pk for m in created_materials])
         .select_related(
@@ -1042,6 +1048,7 @@ def _materials_upload_view(request):
 
 def _material_replace_view(request, material_id: int):
     user = request.agent_user
+    token = request.agent_token
     post_data, files_data, err = parse_multipart_request(request)
     if err is not None:
         return err
@@ -1058,14 +1065,14 @@ def _material_replace_view(request, material_id: int):
             details={"max_upload_size": max_upload_size, "file_size": uploaded.size},
         )
 
-    preview = accessible_materials(user).select_related("folder").filter(pk=material_id).first()
+    preview = accessible_materials(user, token=token).select_related("folder").filter(pk=material_id).first()
     if preview is None:
         return api_error("NOT_FOUND", "Material not found.", status=404)
-    if not can_manage_material(user, preview):
-        return api_error("SCOPE_INSUFFICIENT", "You do not have permission to replace this material.", status=403)
+    if not can_manage_material(user, preview, token=token):
+        return api_error("PERMISSION_DENIED", "You do not have permission to replace this material.", status=403)
 
     raw_expected = post_data.get("expected_updated_at")
-    _, allowed_group_id_set, allowed_collection_id_set = _user_access_sets(user)
+    _, allowed_group_id_set, allowed_collection_id_set = _user_access_sets(user, token=token)
 
     with rollback_blob_cleanup(), transaction.atomic():
         if preview.folder_id:
@@ -1080,11 +1087,11 @@ def _material_replace_view(request, material_id: int):
         if (
             locked is None
             or (locked.folder_id and locked.folder.deleted_at is not None)
-            or not accessible_materials(user).filter(pk=locked.pk).exists()
+            or not accessible_materials(user, token=token).filter(pk=locked.pk).exists()
         ):
             return api_error("NOT_FOUND", "Material not found.", status=404)
-        if not can_manage_material(user, locked):
-            return api_error("SCOPE_INSUFFICIENT", "You do not have permission to replace this material.", status=403)
+        if not can_manage_material(user, locked, token=token):
+            return api_error("PERMISSION_DENIED", "You do not have permission to replace this material.", status=403)
 
         matched, reason = matches_expected_updated_at(raw_expected, locked.updated_at)
         if not matched:
@@ -1093,6 +1100,7 @@ def _material_replace_view(request, material_id: int):
                 user=user,
                 allowed_group_id_set=allowed_group_id_set,
                 allowed_collection_id_set=allowed_collection_id_set,
+                token=token,
             )
             return optimistic_lock_error(raw_expected, locked.updated_at, latest_snapshot=latest, reason=reason)
 
@@ -1121,18 +1129,20 @@ def _material_replace_view(request, material_id: int):
             user=user,
             allowed_group_id_set=allowed_group_id_set,
             allowed_collection_id_set=allowed_collection_id_set,
+            token=token,
         )
     )
 
 
 def _material_update_view(request, material_id: int):
     user = request.agent_user
+    token = request.agent_token
     payload, err = parse_json_body(request, required=True)
     if err is not None:
         return err
 
     preview = (
-        accessible_materials(user)
+        accessible_materials(user, token=token)
         .select_related("folder", "publication")
         .prefetch_related("groups", "collections")
         .filter(pk=material_id)
@@ -1140,12 +1150,14 @@ def _material_update_view(request, material_id: int):
     )
     if preview is None:
         return api_error("NOT_FOUND", "Material not found.", status=404)
-    if not can_manage_material(user, preview):
-        return api_error("SCOPE_INSUFFICIENT", "You do not have permission to update this material.", status=403)
+    if not can_manage_material(user, preview, token=token):
+        return api_error("PERMISSION_DENIED", "You do not have permission to update this material.", status=403)
 
-    is_admin, allowed_group_id_set, allowed_collection_id_set = _user_access_sets(user)
-    allowed_groups_qs = ArchiveGroup.objects.filter(is_active=True) if is_admin else accessible_groups(user)
-    allowed_collections_qs = accessible_collections(user).filter(groups__in=allowed_groups_qs).distinct()
+    is_admin, allowed_group_id_set, allowed_collection_id_set = _user_access_sets(user, token=token)
+    allowed_groups_qs = (
+        ArchiveGroup.objects.filter(is_active=True) if is_admin else accessible_groups(user, token=token)
+    )
+    allowed_collections_qs = accessible_collections(user, token=token).filter(groups__in=allowed_groups_qs).distinct()
 
     requested_group_ids = None
     if "group_ids" in payload:
@@ -1164,9 +1176,9 @@ def _material_update_view(request, material_id: int):
         if not is_admin:
             preview_group_ids = {g.pk for g in preview.groups.all()}
             for gid, grp in found_groups.items():
-                if gid not in preview_group_ids and not can_create(user, grp):
+                if gid not in preview_group_ids and not can_create(user, grp, token=token):
                     return api_error(
-                        "SCOPE_INSUFFICIENT",
+                        "PERMISSION_DENIED",
                         f"You do not have permission to publish or add materials to group {grp.pk}.",
                         status=403,
                         details={"field": "group_ids", "group_id": grp.pk},
@@ -1300,17 +1312,17 @@ def _material_update_view(request, material_id: int):
         if (
             locked is None
             or (locked.folder_id and locked.folder.deleted_at is not None)
-            or not accessible_materials(user).filter(pk=locked.pk).exists()
+            or not accessible_materials(user, token=token).filter(pk=locked.pk).exists()
         ):
             return api_error("NOT_FOUND", "Material not found.", status=404)
-        if not can_manage_material(user, locked):
-            return api_error("SCOPE_INSUFFICIENT", "You do not have permission to update this material.", status=403)
+        if not can_manage_material(user, locked, token=token):
+            return api_error("PERMISSION_DENIED", "You do not have permission to update this material.", status=403)
         if requested_group_ids is not None and not is_admin:
             existing_group_ids = set(locked.groups.values_list("pk", flat=True))
             for grp in allowed_groups_qs.filter(pk__in=requested_group_ids):
-                if grp.pk not in existing_group_ids and not can_create(user, grp):
+                if grp.pk not in existing_group_ids and not can_create(user, grp, token=token):
                     return api_error(
-                        "SCOPE_INSUFFICIENT",
+                        "PERMISSION_DENIED",
                         f"You do not have permission to publish or add materials to group {grp.pk}.",
                         status=403,
                         details={"field": "group_ids", "group_id": grp.pk},
@@ -1323,6 +1335,7 @@ def _material_update_view(request, material_id: int):
                 user=user,
                 allowed_group_id_set=allowed_group_id_set,
                 allowed_collection_id_set=allowed_collection_id_set,
+                token=token,
             )
             return optimistic_lock_error(raw_expected, locked.updated_at, latest_snapshot=latest, reason=reason)
 
@@ -1479,12 +1492,14 @@ def _material_update_view(request, material_id: int):
             user=user,
             allowed_group_id_set=allowed_group_id_set,
             allowed_collection_id_set=allowed_collection_id_set,
+            token=token,
         )
     )
 
 
 def _materials_batch_organize_view(request):
     user = request.agent_user
+    token = request.agent_token
     payload, err = parse_json_body(request, required=True)
     if err is not None:
         return err
@@ -1562,7 +1577,7 @@ def _materials_batch_organize_view(request):
             details={"field": "operations", "unknown_keys": unknown_ops},
         )
 
-    is_admin, allowed_group_id_set, allowed_collection_id_set = _user_access_sets(user)
+    is_admin, allowed_group_id_set, allowed_collection_id_set = _user_access_sets(user, token=token)
     target_folder = None
     has_folder_id = "folder_id" in operations and operations["folder_id"] is not None
     has_move_folder_id = "move_folder_id" in operations and operations["move_folder_id"] is not None
@@ -1577,12 +1592,12 @@ def _materials_batch_organize_view(request):
         target_folder_pk, err = _parse_int_value(raw_target_folder, field_name="operations.folder_id")
         if err is not None:
             return err
-        target_folder = visible_folders(user).filter(pk=target_folder_pk).first()
+        target_folder = visible_folders(user, token=token).filter(pk=target_folder_pk).first()
         if target_folder is None:
             return api_error("NOT_FOUND", "Target folder not found.", status=404)
-        if not is_admin and not can_create(user, target_folder.group):
+        if not is_admin and not can_create(user, target_folder.group, token=token):
             return api_error(
-                "SCOPE_INSUFFICIENT",
+                "PERMISSION_DENIED",
                 "You do not have permission to move materials into this folder.",
                 status=403,
                 details={"field": "operations.folder_id", "group_id": target_folder.group_id},
@@ -1619,8 +1634,10 @@ def _materials_batch_organize_view(request):
             details={"field": "operations"},
         )
 
-    allowed_groups_qs = ArchiveGroup.objects.filter(is_active=True) if is_admin else accessible_groups(user)
-    allowed_collections_qs = accessible_collections(user).filter(groups__in=allowed_groups_qs).distinct()
+    allowed_groups_qs = (
+        ArchiveGroup.objects.filter(is_active=True) if is_admin else accessible_groups(user, token=token)
+    )
+    allowed_collections_qs = accessible_collections(user, token=token).filter(groups__in=allowed_groups_qs).distinct()
 
     add_group_ids, err = _parse_int_list(operations.get("add_group_ids"), field_name="operations.add_group_ids")
     if err is not None:
@@ -1705,7 +1722,7 @@ def _materials_batch_organize_view(request):
             if (
                 locked_target is None
                 or locked_target.deleted_at is not None
-                or not accessible_groups(user).filter(pk=locked_target.group_id).exists()
+                or not accessible_groups(user, token=token).filter(pk=locked_target.group_id).exists()
             ):
                 return api_error("NOT_FOUND", "Target folder not found.", status=404)
             if locked_target.group_id != target_folder.group_id:
@@ -1715,9 +1732,9 @@ def _materials_batch_organize_view(request):
                     latest_snapshot=serialize_folder(locked_target, display_path=folder_path(locked_target)),
                     reason="target_folder_group_changed",
                 )
-            if not is_admin and not can_create(user, locked_target.group):
+            if not is_admin and not can_create(user, locked_target.group, token=token):
                 return api_error(
-                    "SCOPE_INSUFFICIENT",
+                    "PERMISSION_DENIED",
                     "You do not have permission to move materials into this folder.",
                     status=403,
                     details={"field": "operations.folder_id", "group_id": locked_target.group_id},
@@ -1731,7 +1748,7 @@ def _materials_batch_organize_view(request):
             .filter(pk__in=item_pks, deleted_at__isnull=True)
             .order_by("pk")
         )
-        visible_ids = set(accessible_materials(user).filter(pk__in=item_pks).values_list("pk", flat=True))
+        visible_ids = set(accessible_materials(user, token=token).filter(pk__in=item_pks).values_list("pk", flat=True))
         if (
             len(locked_items) != len(item_pks)
             or len(visible_ids) != len(item_pks)
@@ -1739,11 +1756,11 @@ def _materials_batch_organize_view(request):
         ):
             return api_error("NOT_FOUND", "One or more materials not found.", status=404)
 
-        managed_ids = managed_group_id_set(user)
+        managed_ids = managed_group_id_set(user, token=token)
         for item in locked_items:
-            if not can_manage_material(user, item, managed_group_ids=managed_ids):
+            if not can_manage_material(user, item, managed_group_ids=managed_ids, token=token):
                 return api_error(
-                    "SCOPE_INSUFFICIENT",
+                    "PERMISSION_DENIED",
                     f"You do not have permission to manage material {item.pk}.",
                     status=403,
                     details={"material_id": item.pk},
@@ -1787,9 +1804,9 @@ def _materials_batch_organize_view(request):
                 or (item.folder_id is None and target_folder.group_id not in {g.pk for g in item.groups.all()})
             ]
             if cross_items:
-                if not is_admin:
+                if not (user.is_staff or user.is_superuser):
                     return api_error(
-                        "SCOPE_INSUFFICIENT",
+                        "PERMISSION_DENIED",
                         "Cross-project folder moves require staff or superuser privileges.",
                         status=403,
                     )
@@ -1818,9 +1835,9 @@ def _materials_batch_organize_view(request):
             if set_group_ids is not None:
                 if not is_admin:
                     for pk in set_group_ids:
-                        if pk not in existing_group_ids and not can_create(user, op_groups_by_id[pk]):
+                        if pk not in existing_group_ids and not can_create(user, op_groups_by_id[pk], token=token):
                             return api_error(
-                                "SCOPE_INSUFFICIENT",
+                                "PERMISSION_DENIED",
                                 f"You do not have permission to publish or add materials to group {pk}.",
                                 status=403,
                                 details={"material_id": item.pk, "field": "operations.set_group_ids", "group_id": pk},
@@ -1832,9 +1849,9 @@ def _materials_batch_organize_view(request):
             else:
                 if not is_admin:
                     for pk in add_group_ids:
-                        if pk not in existing_group_ids and not can_create(user, op_groups_by_id[pk]):
+                        if pk not in existing_group_ids and not can_create(user, op_groups_by_id[pk], token=token):
                             return api_error(
-                                "SCOPE_INSUFFICIENT",
+                                "PERMISSION_DENIED",
                                 f"You do not have permission to publish or add materials to group {pk}.",
                                 status=403,
                                 details={"material_id": item.pk, "field": "operations.add_group_ids", "group_id": pk},
@@ -2016,12 +2033,13 @@ def _materials_batch_organize_view(request):
 
 def _project_folders_create_view(request, group_id: int):
     user = request.agent_user
-    group = accessible_groups(user).filter(pk=group_id).first()
+    token = request.agent_token
+    group = accessible_groups(user, token=token).filter(pk=group_id).first()
     if group is None:
         return api_error("NOT_FOUND", "Project group not found.", status=404)
-    if not can_create(user, group):
+    if not can_create(user, group, token=token):
         return api_error(
-            "SCOPE_INSUFFICIENT",
+            "PERMISSION_DENIED",
             "You do not have permission to create folders in this project group.",
             status=403,
         )
@@ -2057,7 +2075,7 @@ def _project_folders_create_view(request, group_id: int):
         parent_pk, err = _parse_int_value(raw_parent_id, field_name="parent_id")
         if err is not None:
             return err
-        parent = visible_folders(user).filter(pk=parent_pk, group=group).first()
+        parent = visible_folders(user, token=token).filter(pk=parent_pk, group=group).first()
         if parent is None:
             return api_error("NOT_FOUND", "Parent folder not found in this project group.", status=404)
 
@@ -2085,15 +2103,16 @@ def _project_folders_create_view(request, group_id: int):
 
 def _folder_update_view(request, folder_id: int):
     user = request.agent_user
+    token = request.agent_token
     payload, err = parse_json_body(request, required=True)
     if err is not None:
         return err
 
-    preview = visible_folders(user).filter(pk=folder_id).first()
+    preview = visible_folders(user, token=token).filter(pk=folder_id).first()
     if preview is None:
         return api_error("NOT_FOUND", "Folder not found.", status=404)
-    if not can_manage_folder(user, preview):
-        return api_error("SCOPE_INSUFFICIENT", "You do not have permission to manage this folder.", status=403)
+    if not can_manage_folder(user, preview, token=token):
+        return api_error("PERMISSION_DENIED", "You do not have permission to manage this folder.", status=403)
 
     is_admin = bool(user.is_staff or user.is_superuser)
     has_parent_change = "parent_id" in payload
@@ -2102,7 +2121,7 @@ def _folder_update_view(request, folder_id: int):
         parent_pk, err = _parse_int_value(payload["parent_id"], field_name="parent_id")
         if err is not None:
             return err
-        target_parent_preview = visible_folders(user).filter(pk=parent_pk).first()
+        target_parent_preview = visible_folders(user, token=token).filter(pk=parent_pk).first()
         if target_parent_preview is None:
             return api_error("NOT_FOUND", "Target parent folder not found.", status=404)
 
@@ -2152,11 +2171,11 @@ def _folder_update_view(request, folder_id: int):
         if (
             folder is None
             or folder.deleted_at is not None
-            or not accessible_groups(user).filter(pk=folder.group_id).exists()
+            or not accessible_groups(user, token=token).filter(pk=folder.group_id).exists()
         ):
             return api_error("NOT_FOUND", "Folder not found.", status=404)
-        if not can_manage_folder(user, folder):
-            return api_error("SCOPE_INSUFFICIENT", "You do not have permission to manage this folder.", status=403)
+        if not can_manage_folder(user, folder, token=token):
+            return api_error("PERMISSION_DENIED", "You do not have permission to manage this folder.", status=403)
         if folder.group_id != preview.group_id:
             return optimistic_lock_error(
                 raw_expected,
@@ -2191,7 +2210,7 @@ def _folder_update_view(request, folder_id: int):
                 if (
                     new_parent is None
                     or new_parent.deleted_at is not None
-                    or not accessible_groups(user).filter(pk=new_parent.group_id).exists()
+                    or not accessible_groups(user, token=token).filter(pk=new_parent.group_id).exists()
                 ):
                     return api_error("NOT_FOUND", "Target parent folder not found.", status=404)
                 if new_parent.group_id != target_parent_preview.group_id:
@@ -2211,10 +2230,12 @@ def _folder_update_view(request, folder_id: int):
                 new_parent = None
 
         moved = has_parent_change and (new_parent.pk if new_parent else None) != folder.parent_id
-        managed_ids = managed_group_id_set(user)
-        if moved and any(not can_manage_material(user, item, managed_group_ids=managed_ids) for item in locked_records):
+        managed_ids = managed_group_id_set(user, token=token)
+        if moved and any(
+            not can_manage_material(user, item, managed_group_ids=managed_ids, token=token) for item in locked_records
+        ):
             return api_error(
-                "SCOPE_INSUFFICIENT",
+                "PERMISSION_DENIED",
                 "Subtree contains materials you do not have permission to move.",
                 status=403,
             )
@@ -2224,7 +2245,7 @@ def _folder_update_view(request, folder_id: int):
         if cross_group:
             if not is_admin:
                 return api_error(
-                    "SCOPE_INSUFFICIENT",
+                    "PERMISSION_DENIED",
                     "Cross-project folder moves require staff or superuser privileges.",
                     status=403,
                 )
@@ -2316,11 +2337,12 @@ def _folder_update_view(request, folder_id: int):
 
 def _folder_delete_view(request, folder_id: int):
     user = request.agent_user
-    preview = visible_folders(user).filter(pk=folder_id).first()
+    token = request.agent_token
+    preview = visible_folders(user, token=token).filter(pk=folder_id).first()
     if preview is None:
         return api_error("NOT_FOUND", "Folder not found.", status=404)
-    if not can_manage_folder(user, preview):
-        return api_error("SCOPE_INSUFFICIENT", "You do not have permission to delete this folder.", status=403)
+    if not can_manage_folder(user, preview, token=token):
+        return api_error("PERMISSION_DENIED", "You do not have permission to delete this folder.", status=403)
 
     with transaction.atomic():
         ArchiveGroup.objects.select_for_update().get(pk=preview.group_id)
@@ -2332,11 +2354,11 @@ def _folder_delete_view(request, folder_id: int):
         if (
             folder is None
             or folder.deleted_at is not None
-            or not accessible_groups(user).filter(pk=folder.group_id).exists()
+            or not accessible_groups(user, token=token).filter(pk=folder.group_id).exists()
         ):
             return api_error("NOT_FOUND", "Folder not found.", status=404)
-        if not can_manage_folder(user, folder):
-            return api_error("SCOPE_INSUFFICIENT", "You do not have permission to delete this folder.", status=403)
+        if not can_manage_folder(user, folder, token=token):
+            return api_error("PERMISSION_DENIED", "You do not have permission to delete this folder.", status=403)
 
         locked_records = list(
             Material.objects.select_for_update(of=("self",))
@@ -2344,10 +2366,12 @@ def _folder_delete_view(request, folder_id: int):
             .filter(folder_id__in=affected_ids, deleted_at__isnull=True)
             .order_by("pk")
         )
-        managed_ids = managed_group_id_set(user)
-        if any(not can_manage_material(user, item, managed_group_ids=managed_ids) for item in locked_records):
+        managed_ids = managed_group_id_set(user, token=token)
+        if any(
+            not can_manage_material(user, item, managed_group_ids=managed_ids, token=token) for item in locked_records
+        ):
             return api_error(
-                "SCOPE_INSUFFICIENT",
+                "PERMISSION_DENIED",
                 "Folder contains materials you do not have permission to delete.",
                 status=403,
             )
@@ -2394,9 +2418,10 @@ def _folder_delete_view(request, folder_id: int):
 
 def _folder_restore_view(request, folder_id: int):
     user = request.agent_user
+    agent_token = request.agent_token
     preview = (
         Folder.objects.select_related("group", "parent")
-        .filter(pk=folder_id, deleted_at__isnull=False, group__in=accessible_groups(user))
+        .filter(pk=folder_id, deleted_at__isnull=False, group__in=accessible_groups(user, token=agent_token))
         .first()
     )
     if preview is None:
@@ -2418,10 +2443,12 @@ def _folder_restore_view(request, folder_id: int):
     if err is not None:
         return err
 
-    is_admin = bool(user.is_staff or user.is_superuser)
-    managed_ids = None if is_admin else managed_group_id_set(user)
-    if not is_admin and (not managed_ids or preview.group_id not in managed_ids):
-        return api_error("SCOPE_INSUFFICIENT", "You do not have permission to restore this folder.", status=403)
+    is_unrestricted = bool(
+        (user.is_staff or user.is_superuser) and not (agent_token is not None and agent_token.is_group_scoped)
+    )
+    managed_ids = None if is_unrestricted else managed_group_id_set(user, token=agent_token)
+    if not is_unrestricted and (not managed_ids or preview.group_id not in managed_ids):
+        return api_error("PERMISSION_DENIED", "You do not have permission to restore this folder.", status=403)
 
     parent_override = _UNSET
     if "parent_id" in payload:
@@ -2458,9 +2485,9 @@ def _folder_restore_view(request, folder_id: int):
         folder = locked_folders.get(preview.pk)
         if folder is None or folder.deleted_at is None:
             return api_error("NOT_FOUND", "Deleted folder not found.", status=404)
-        managed_ids = None if is_admin else managed_group_id_set(user)
-        if not is_admin and (not managed_ids or folder.group_id not in managed_ids):
-            return api_error("SCOPE_INSUFFICIENT", "You do not have permission to restore this folder.", status=403)
+        managed_ids = None if is_unrestricted else managed_group_id_set(user, token=agent_token)
+        if not is_unrestricted and (not managed_ids or folder.group_id not in managed_ids):
+            return api_error("PERMISSION_DENIED", "You do not have permission to restore this folder.", status=403)
 
         locked_materials = list(
             Material.objects.select_for_update(of=("self",))
@@ -2468,11 +2495,12 @@ def _folder_restore_view(request, folder_id: int):
             .filter(folder_deletion_batch=token)
             .order_by("pk")
         )
-        if not is_admin and any(
-            not can_manage_material(user, item, managed_group_ids=managed_ids) for item in locked_materials
+        if not is_unrestricted and any(
+            not can_manage_material(user, item, managed_group_ids=managed_ids, token=agent_token)
+            for item in locked_materials
         ):
             return api_error(
-                "SCOPE_INSUFFICIENT",
+                "PERMISSION_DENIED",
                 "Deletion batch contains materials you do not have permission to restore.",
                 status=403,
             )
@@ -2569,7 +2597,8 @@ def _folder_restore_view(request, folder_id: int):
 
 def _material_star_view(request, material_id: int):
     user = request.agent_user
-    material = accessible_materials(user).filter(pk=material_id).first()
+    token = request.agent_token
+    material = accessible_materials(user, token=token).filter(pk=material_id).first()
     if material is None:
         return api_error("NOT_FOUND", "Material not found.", status=404)
 
@@ -2603,7 +2632,8 @@ def _material_star_view(request, material_id: int):
 
 def _material_unstar_view(request, material_id: int):
     user = request.agent_user
-    material = accessible_materials(user).filter(pk=material_id).first()
+    token = request.agent_token
+    material = accessible_materials(user, token=token).filter(pk=material_id).first()
     if material is None:
         return api_error("NOT_FOUND", "Material not found.", status=404)
 
@@ -2839,7 +2869,8 @@ def _resolve_annotation_version(material, payload: dict):
 
 def _material_annotations_list_view(request, material_id: int):
     user = request.agent_user
-    material = accessible_materials(user).filter(pk=material_id).first()
+    token = request.agent_token
+    material = accessible_materials(user, token=token).filter(pk=material_id).first()
     if material is None:
         return api_error("NOT_FOUND", "Material not found.", status=404)
 
@@ -2861,7 +2892,8 @@ def _material_annotations_list_view(request, material_id: int):
 
 def _material_annotation_create_view(request, material_id: int):
     user = request.agent_user
-    material = accessible_materials(user).select_related("current_version").filter(pk=material_id).first()
+    token = request.agent_token
+    material = accessible_materials(user, token=token).select_related("current_version").filter(pk=material_id).first()
     if material is None:
         return api_error("NOT_FOUND", "Material not found.", status=404)
 
@@ -2904,16 +2936,17 @@ def _material_annotation_create_view(request, material_id: int):
 
 def _annotation_update_view(request, annotation_id: int):
     user = request.agent_user
+    token = request.agent_token
     ann = (
         MaterialAnnotation.objects.select_related("material", "version", "author", "edited_by")
         .filter(pk=annotation_id)
         .first()
     )
-    if ann is None or not accessible_materials(user).filter(pk=ann.material_id).exists():
+    if ann is None or not accessible_materials(user, token=token).filter(pk=ann.material_id).exists():
         return api_error("NOT_FOUND", "Annotation not found.", status=404)
     if not (user.is_staff or user.is_superuser or ann.author_id == user.pk):
         return api_error(
-            "SCOPE_INSUFFICIENT",
+            "PERMISSION_DENIED",
             "Only the annotation author or an administrator may edit this annotation.",
             status=403,
         )
@@ -2977,12 +3010,13 @@ def _annotation_update_view(request, annotation_id: int):
 
 def _annotation_delete_view(request, annotation_id: int):
     user = request.agent_user
+    token = request.agent_token
     ann = MaterialAnnotation.objects.select_related("material").filter(pk=annotation_id).first()
-    if ann is None or not accessible_materials(user).filter(pk=ann.material_id).exists():
+    if ann is None or not accessible_materials(user, token=token).filter(pk=ann.material_id).exists():
         return api_error("NOT_FOUND", "Annotation not found.", status=404)
     if not (user.is_staff or user.is_superuser or ann.author_id == user.pk):
         return api_error(
-            "SCOPE_INSUFFICIENT",
+            "PERMISSION_DENIED",
             "Only the annotation author or an administrator may delete this annotation.",
             status=403,
         )
@@ -3003,12 +3037,13 @@ def _annotation_delete_view(request, annotation_id: int):
 
 def _material_relations_list_view(request, material_id: int):
     user = request.agent_user
-    accessible_qs = accessible_materials(user)
+    token = request.agent_token
+    accessible_qs = accessible_materials(user, token=token)
     material = accessible_qs.filter(pk=material_id).first()
     if material is None:
         return api_error("NOT_FOUND", "Material not found.", status=404)
 
-    can_manage = can_manage_material(user, material)
+    can_manage = can_manage_material(user, material, token=token)
     pairs = MaterialRelation.relation_pairs_for(material, accessible_qs)
     return api_json_response(
         {
@@ -3023,7 +3058,8 @@ def _material_relations_list_view(request, material_id: int):
 
 def _material_relation_create_view(request, material_id: int):
     user = request.agent_user
-    accessible_qs = accessible_materials(user)
+    token = request.agent_token
+    accessible_qs = accessible_materials(user, token=token)
     material = accessible_qs.filter(pk=material_id).first()
     if material is None:
         return api_error("NOT_FOUND", "Material not found.", status=404)
@@ -3084,7 +3120,7 @@ def _material_relation_create_view(request, material_id: int):
                 target,
                 material_id=material.pk,
                 user=user,
-                can_manage_source=can_manage_material(user, material),
+                can_manage_source=can_manage_material(user, material, token=token),
             ),
         },
         status=201 if created else 200,
@@ -3093,7 +3129,8 @@ def _material_relation_create_view(request, material_id: int):
 
 def _material_relation_delete_view(request, material_id: int, relation_id: int):
     user = request.agent_user
-    accessible_qs = accessible_materials(user)
+    token = request.agent_token
+    accessible_qs = accessible_materials(user, token=token)
     material = accessible_qs.filter(pk=material_id).first()
     if material is None:
         return api_error("NOT_FOUND", "Material not found.", status=404)
@@ -3106,11 +3143,9 @@ def _material_relation_delete_view(request, material_id: int, relation_id: int):
     if not accessible_qs.filter(pk=other_id).exists():
         return api_error("NOT_FOUND", "Material relation not found.", status=404)
 
-    if not (
-        user.is_staff or user.is_superuser or relation.created_by_id == user.pk or can_manage_material(user, material)
-    ):
+    if not (relation.created_by_id == user.pk or can_manage_material(user, material, token=token)):
         return api_error(
-            "SCOPE_INSUFFICIENT",
+            "PERMISSION_DENIED",
             "You do not have permission to delete this relation.",
             status=403,
         )
@@ -3129,6 +3164,7 @@ def _material_relation_delete_view(request, material_id: int, relation_id: int):
 
 def _publications_import_bib_view(request):
     user = request.agent_user
+    token = request.agent_token
     content_type = (request.content_type or "").split(";")[0].strip().lower()
     if content_type.startswith("multipart/"):
         post_data, files_data, err = parse_multipart_request(request)
@@ -3201,20 +3237,22 @@ def _publications_import_bib_view(request):
         parsed_group_ids = []
 
     if parsed_group_ids:
-        groups_by_id = {g.pk: g for g in accessible_groups(user).filter(pk__in=parsed_group_ids)}
+        groups_by_id = {g.pk: g for g in accessible_groups(user, token=token).filter(pk__in=parsed_group_ids)}
         if len(groups_by_id) != len(parsed_group_ids):
             return api_error("NOT_FOUND", "One or more target groups not found.", status=404)
         selected_groups = [groups_by_id[pk] for pk in parsed_group_ids]
         for grp in selected_groups:
-            if not can_create(user, grp):
+            if not can_create(user, grp, token=token):
                 return api_error(
-                    "SCOPE_INSUFFICIENT",
+                    "PERMISSION_DENIED",
                     f"You do not have permission to import into group {grp.pk}.",
                     status=403,
                 )
     else:
         private_creatable = [
-            g for g in accessible_groups(user).filter(is_public=False).order_by("pk") if can_create(user, g)
+            g
+            for g in accessible_groups(user, token=token).filter(is_public=False).order_by("pk")
+            if can_create(user, g, token=token)
         ]
         if len(private_creatable) == 1:
             selected_groups = [private_creatable[0]]
@@ -3247,7 +3285,8 @@ def _publications_import_bib_view(request):
         if err is not None:
             return err
         cols_by_id = {
-            c.pk: c for c in accessible_collections(user).filter(pk__in=parsed_col_ids).prefetch_related("groups")
+            c.pk: c
+            for c in accessible_collections(user, token=token).filter(pk__in=parsed_col_ids).prefetch_related("groups")
         }
         if len(cols_by_id) != len(parsed_col_ids):
             return api_error("NOT_FOUND", "One or more collections not found.", status=404)
@@ -3280,7 +3319,7 @@ def _publications_import_bib_view(request):
         entry["publication_date_obj"] = entry.get("publication_date")
         entry["publication_date"] = entry["publication_date_obj"].isoformat() if entry["publication_date_obj"] else None
 
-    doi_map, title_map = build_publication_duplicate_maps(user)
+    doi_map, title_map = build_publication_duplicate_maps(user, token=token)
     annotate_bib_duplicates(entries, doi_map, title_map)
 
     selected_indices = None
@@ -3320,7 +3359,7 @@ def _publications_import_bib_view(request):
         for e in entries
     ]
 
-    needs_public_confirm = requires_public_upload_confirmation(accessible_groups(user), selected_groups)
+    needs_public_confirm = requires_public_upload_confirmation(accessible_groups(user, token=token), selected_groups)
     if dry_run:
         return api_json_response(
             {
@@ -3433,7 +3472,7 @@ def _publications_import_bib_view(request):
                 )
                 created_materials.append(material)
 
-    _, allowed_group_id_set, allowed_collection_id_set = _user_access_sets(user)
+    _, allowed_group_id_set, allowed_collection_id_set = _user_access_sets(user, token=token)
     refreshed = {
         m.pk: m
         for m in Material.objects.filter(pk__in=[m.pk for m in created_materials])
@@ -3476,17 +3515,18 @@ def _publications_import_bib_view(request):
 
 def _material_delete_view(request, material_id: int):
     user = request.agent_user
-    preview = accessible_materials(user).select_related("folder").filter(pk=material_id).first()
+    token = request.agent_token
+    preview = accessible_materials(user, token=token).select_related("folder").filter(pk=material_id).first()
     if preview is None:
         return api_error("NOT_FOUND", "Material not found.", status=404)
-    if not can_manage_material(user, preview):
-        return api_error("SCOPE_INSUFFICIENT", "You do not have permission to delete this material.", status=403)
+    if not can_manage_material(user, preview, token=token):
+        return api_error("PERMISSION_DENIED", "You do not have permission to delete this material.", status=403)
 
     payload, err = parse_json_body(request, required=False)
     if err is not None:
         return err
 
-    _, allowed_group_id_set, allowed_collection_id_set = _user_access_sets(user)
+    _, allowed_group_id_set, allowed_collection_id_set = _user_access_sets(user, token=token)
     with transaction.atomic():
         if preview.folder_id:
             Folder.objects.select_for_update().filter(pk=preview.folder_id, deleted_at__isnull=True).first()
@@ -3500,11 +3540,11 @@ def _material_delete_view(request, material_id: int):
         if (
             locked is None
             or (locked.folder_id and locked.folder.deleted_at is not None)
-            or not accessible_materials(user).filter(pk=locked.pk).exists()
+            or not accessible_materials(user, token=token).filter(pk=locked.pk).exists()
         ):
             return api_error("NOT_FOUND", "Material not found.", status=404)
-        if not can_manage_material(user, locked):
-            return api_error("SCOPE_INSUFFICIENT", "You do not have permission to delete this material.", status=403)
+        if not can_manage_material(user, locked, token=token):
+            return api_error("PERMISSION_DENIED", "You do not have permission to delete this material.", status=403)
 
         if "expected_updated_at" in payload:
             matched, reason = matches_expected_updated_at(payload.get("expected_updated_at"), locked.updated_at)
@@ -3514,6 +3554,7 @@ def _material_delete_view(request, material_id: int):
                     user=user,
                     allowed_group_id_set=allowed_group_id_set,
                     allowed_collection_id_set=allowed_collection_id_set,
+                    token=token,
                 )
                 return optimistic_lock_error(
                     payload.get("expected_updated_at"),
@@ -3553,18 +3594,19 @@ def _material_delete_view(request, material_id: int):
 
 def _material_restore_view(request, material_id: int):
     user = request.agent_user
+    token = request.agent_token
     preview = (
-        accessible_materials(user, include_deleted=True)
+        accessible_materials(user, include_deleted=True, token=token)
         .select_related("folder")
         .filter(pk=material_id, deleted_at__isnull=False)
         .first()
     )
     if preview is None:
         return api_error("NOT_FOUND", "Deleted material not found.", status=404)
-    if not can_manage_material(user, preview):
-        return api_error("SCOPE_INSUFFICIENT", "You do not have permission to restore this material.", status=403)
+    if not can_manage_material(user, preview, token=token):
+        return api_error("PERMISSION_DENIED", "You do not have permission to restore this material.", status=403)
 
-    _, allowed_group_id_set, allowed_collection_id_set = _user_access_sets(user)
+    _, allowed_group_id_set, allowed_collection_id_set = _user_access_sets(user, token=token)
     with transaction.atomic():
         if preview.folder_id:
             Folder.objects.select_for_update().filter(pk=preview.folder_id).first()
@@ -3575,10 +3617,13 @@ def _material_restore_view(request, material_id: int):
             .filter(pk=material_id, deleted_at__isnull=False)
             .first()
         )
-        if locked is None or not accessible_materials(user, include_deleted=True).filter(pk=locked.pk).exists():
+        if (
+            locked is None
+            or not accessible_materials(user, include_deleted=True, token=token).filter(pk=locked.pk).exists()
+        ):
             return api_error("NOT_FOUND", "Deleted material not found.", status=404)
-        if not can_manage_material(user, locked):
-            return api_error("SCOPE_INSUFFICIENT", "You do not have permission to restore this material.", status=403)
+        if not can_manage_material(user, locked, token=token):
+            return api_error("PERMISSION_DENIED", "You do not have permission to restore this material.", status=403)
 
         if locked.folder and locked.folder.deleted_at is not None:
             return api_error(
@@ -3618,6 +3663,7 @@ def _material_restore_view(request, material_id: int):
             user=user,
             allowed_group_id_set=allowed_group_id_set,
             allowed_collection_id_set=allowed_collection_id_set,
+            token=token,
         )
     )
 

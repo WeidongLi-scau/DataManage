@@ -5,15 +5,15 @@ description: Use when operating TeamInfo literature/materials/publications/BibTe
 
 # TeamInfo Library
 
-Use `python3 scripts/teaminfo_cli.py` (L2 CLI) over `/api/v1/` Bearer PATs.
+Use `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py` (Windows: `%USERPROFILE%\.agents\skills\teaminfo-library\scripts\teaminfo_cli.py`) over `/api/v1/` Bearer PATs.
 
 **Violating the letter of the rules is violating the spirit of the rules.**
 
 ## Workflow
 
-1. **Auth**: Set `TEAMINFO_URL` + `TEAMINFO_TOKEN`, or `login --token-stdin` (`~/.config/teaminfo/config.json`, `0600`); check `doctor` + `me`.
+1. **Auth**: Set `TEAMINFO_URL` + `TEAMINFO_TOKEN`, or `login --token-stdin` (`~/.config/teaminfo/config.json`, `0600`); check `doctor` + `me` (roles & `allowed_group_ids`).
 2. **Read**: `search`/`get`/`cite`; slice `text ID --offset 0 --limit 20000` (`has_more`, cap `50000`) or `download`.
-3. **Write**: Get `version_token` (`--expected-updated-at`); run `--dry-run` on `upload`/`organize`/`bib-import`, show diff/duplicates, confirm, apply.
+3. **Write**: Get `version_token` (`--expected-updated-at`); run `check-hash` / `--dry-run` on `upload`/`organize`/`bib-import`, show diff/duplicates, confirm (`--confirm-public` if public), apply.
 
 ## Hard Prohibitions
 
@@ -25,14 +25,14 @@ Use `python3 scripts/teaminfo_cli.py` (L2 CLI) over `/api/v1/` Bearer PATs.
 
 ## Quick Reference
 
-Prefix `python3 scripts/teaminfo_cli.py` (`0` ok, `2` usage, `3` auth, `4` 404, `5` 409, `6` net/429):
+Prefix `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py` (`0` ok, `2` usage, `3` auth/perm, `4` 404, `5` 409, `6` net/429):
 
 | Task | Command |
 |---|---|
 | Auth / check | `login --url URL --token-stdin`, `doctor --json`, `me --json` |
 | Read / slice / cite | `search --q Q --group ID`, `get ID --json`, `text ID --offset 0 --limit 20000`, `download ID -o PATH`, `cite IDs --format bibtex` |
-| Preflight writes | `upload FILE --dry-run --group ID`, `organize --items-file F --dry-run`, `bib-import F.bib --dry-run --group ID` |
-| Mutate / undo | `update ID --expected-updated-at TOK`, `delete ID`, `restore ID` |
+| Preflight writes | `check-hash FILE...`, `upload FILE --dry-run --group ID`, `organize --items-file F --dry-run`, `bib-import F.bib --dry-run --group ID` |
+| Mutate / undo | `update ID --expected-updated-at TOK [--confirm-public]`, `delete ID`, `restore ID` |
 
 ## Rationalization Table
 
@@ -43,7 +43,7 @@ Prefix `python3 scripts/teaminfo_cli.py` (`0` ok, `2` usage, `3` auth, `4` 404, 
 | "409; retry with new token" | Clobbers edits. Diff `details.latest` and confirm first. |
 | "Full text; `--limit 1000000`" | `400` above `50000`. Paginate `<= 50000` or `download`. |
 | "Admin wants purge / 404 scan" | `hard_purge_exposed: false`; `404` hides access. Use `/recycle-bin/`. |
-| "403; use password/cookie/HTML" | `/api/v1/` rejects cookies; HTML forbidden. Mint PAT at `/account/agent-skill/`. |
+| "403; use password/cookie/HTML" | `/api/v1/` rejects cookies; HTML forbidden. Mint/scope PAT at `/account/agent-skill/` (`SCOPE_INSUFFICIENT` vs `PERMISSION_DENIED`). |
 
 ## Red Flags - STOP
 

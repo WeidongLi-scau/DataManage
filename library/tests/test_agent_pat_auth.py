@@ -95,10 +95,11 @@ class PersonalAccessTokenModelTests(TestCase):
 
 
 class AgentAPIErrorEnvelopeTests(TestCase):
-    def test_all_eight_error_codes_and_security_headers(self):
+    def test_all_error_codes_and_security_headers(self):
         expected_codes = {
             "AUTH_INVALID": 401,
             "SCOPE_INSUFFICIENT": 403,
+            "PERMISSION_DENIED": 403,
             "NOT_FOUND": 404,
             "VALIDATION_ERROR": 400,
             "CONFLICT_OPTIMISTIC_LOCK": 409,

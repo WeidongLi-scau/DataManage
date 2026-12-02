@@ -369,22 +369,22 @@ def _wait_for_task(task_uid, timeout=60):
     raise requests.Timeout("Timed out waiting for Meilisearch task")
 
 
-def search_materials(user, query, limit=None, *, meili_filters=None, meili_sort=None):
+def search_materials(user, query, limit=None, *, meili_filters=None, meili_sort=None, token=None):
     if limit is None:
         limit = max(1, int(getattr(settings, "MEILI_MAX_TOTAL_HITS", 50000)))
-    is_admin = user.is_staff or user.is_superuser
-    allowed_ids = None if is_admin else list(accessible_groups(user).values_list("id", flat=True))
-    queryset = accessible_materials(user, allowed_group_ids=allowed_ids)
+    is_unrestricted = bool((user.is_staff or user.is_superuser) and not (token is not None and token.is_group_scoped))
+    allowed_ids = None if is_unrestricted else list(accessible_groups(user, token=token).values_list("id", flat=True))
+    queryset = accessible_materials(user, allowed_group_ids=allowed_ids, token=token)
     if not query:
         return queryset
 
-    if not is_admin and not allowed_ids:
+    if not is_unrestricted and not allowed_ids:
         return queryset.none()
 
     if settings.MEILI_ENABLED:
         url = f"{settings.MEILI_URL}/indexes/{settings.MEILI_INDEX}/search"
         clauses = ["is_deleted = false"]
-        if not is_admin:
+        if not is_unrestricted:
             clauses.append(f"group_ids IN [{','.join(str(value) for value in allowed_ids)}]")
         if meili_filters:
             clauses.extend(meili_filters)

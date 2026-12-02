@@ -547,6 +547,7 @@ def build_openapi_schema() -> dict:
                                     "enum": [
                                         "AUTH_INVALID",
                                         "SCOPE_INSUFFICIENT",
+                                        "PERMISSION_DENIED",
                                         "NOT_FOUND",
                                         "VALIDATION_ERROR",
                                         "CONFLICT_OPTIMISTIC_LOCK",

@@ -488,7 +488,7 @@ class Batch2ManagerBoundariesAndRecycleBinTests(TestCase):
             HTTP_AUTHORIZATION=f"Bearer {member_tok}",
         )
         self.assertEqual(api_member_resp.status_code, 403)
-        self.assertEqual(api_member_resp.json()["error"]["code"], "SCOPE_INSUFFICIENT")
+        self.assertEqual(api_member_resp.json()["error"]["code"], "PERMISSION_DENIED")
         member_folder.refresh_from_db()
         self.assertIsNotNone(member_folder.deleted_at)
 

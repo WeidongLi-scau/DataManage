@@ -144,14 +144,14 @@ def _parse_fields_or_error(request, *, allowed_fields=MATERIAL_SUMMARY_FIELDS):
         )
 
 
-def _user_access_context(user):
-    is_admin = bool(user.is_staff or user.is_superuser)
-    if is_admin:
+def _user_access_context(user, *, token=None):
+    is_unrestricted = bool((user.is_staff or user.is_superuser) and not (token is not None and token.is_group_scoped))
+    if is_unrestricted:
         return True, None, None, None
-    allowed_group_ids = list(accessible_groups(user).values_list("pk", flat=True))
+    allowed_group_ids = list(accessible_groups(user, token=token).values_list("pk", flat=True))
     allowed_group_id_set = set(allowed_group_ids)
     allowed_collection_id_set = set(
-        accessible_collections(user, allowed_group_ids=allowed_group_ids).values_list("pk", flat=True)
+        accessible_collections(user, allowed_group_ids=allowed_group_ids, token=token).values_list("pk", flat=True)
     )
     return False, allowed_group_ids, allowed_group_id_set, allowed_collection_id_set
 
@@ -196,7 +196,10 @@ def _apply_list_sort(results: list, sort_key: str) -> list:
 
 def _materials_list_view(request):
     user = request.agent_user
-    is_admin, allowed_group_ids, allowed_group_id_set, allowed_collection_id_set = _user_access_context(user)
+    token = request.agent_token
+    is_admin, allowed_group_ids, allowed_group_id_set, allowed_collection_id_set = _user_access_context(
+        user, token=token
+    )
 
     pagination_params, err = _parse_pagination(request)
     if err is not None:
@@ -274,12 +277,14 @@ def _materials_list_view(request):
 
     if group_pk is not None:
         group_ok = (
-            accessible_groups(user).filter(pk=group_pk).exists() if is_admin else (group_pk in allowed_group_id_set)
+            accessible_groups(user, token=token).filter(pk=group_pk).exists()
+            if is_admin
+            else (group_pk in allowed_group_id_set)
         )
         if not group_ok:
             return api_error("NOT_FOUND", "Project group not found.", status=404)
 
-    folder_options = folder_choices(user, allowed_group_ids=allowed_group_ids)
+    folder_options = folder_choices(user, allowed_group_ids=allowed_group_ids, token=token)
     folder_map = {f.pk: f for f in folder_options}
     folder_path_map = {f.pk: f"{f.group.name} / {f.display_path}" for f in folder_options}
 
@@ -304,7 +309,7 @@ def _materials_list_view(request):
 
     if collection_pk is not None:
         collection_ok = (
-            accessible_collections(user).filter(pk=collection_pk).exists()
+            accessible_collections(user, token=token).filter(pk=collection_pk).exists()
             if is_admin
             else (collection_pk in allowed_collection_id_set)
         )
@@ -354,9 +359,9 @@ def _materials_list_view(request):
         meili_sort = ["title:desc"]
 
     if query:
-        results = search_materials(user, query, meili_filters=meili_filters, meili_sort=meili_sort)
+        results = search_materials(user, query, meili_filters=meili_filters, meili_sort=meili_sort, token=token)
     else:
-        results = search_materials(user, "")
+        results = search_materials(user, "", token=token)
 
     if isinstance(results, list):
         if folder_pk is not None:
@@ -601,10 +606,11 @@ def _materials_list_view(request):
 
 def _material_detail_view(request, material_id: int):
     user = request.agent_user
-    _, _, allowed_group_id_set, allowed_collection_id_set = _user_access_context(user)
+    token = request.agent_token
+    _, _, allowed_group_id_set, allowed_collection_id_set = _user_access_context(user, token=token)
 
     material = (
-        accessible_materials(user)
+        accessible_materials(user, token=token)
         .select_related(
             "folder",
             "folder__group",
@@ -628,7 +634,7 @@ def _material_detail_view(request, material_id: int):
         return err
 
     RecentMaterialAccess.record(user, material)
-    can_manage = can_manage_material(user, material)
+    can_manage = can_manage_material(user, material, token=token)
     versions = list(material.versions.select_related("created_by").order_by("-version_number", "-pk"))
     is_starred = StarredMaterial.objects.filter(user=user, material=material).exists()
     star_count = StarredMaterial.objects.filter(material=material).count()
@@ -638,7 +644,7 @@ def _material_detail_view(request, material_id: int):
         annotations_qs = annotations_qs.filter(version_number=ann_version)
     annotations = list(annotations_qs)
 
-    relation_pairs = MaterialRelation.relation_pairs_for(material, accessible_materials(user))
+    relation_pairs = MaterialRelation.relation_pairs_for(material, accessible_materials(user, token=token))
 
     return api_json_response(
         serialize_material_detail(
@@ -658,8 +664,9 @@ def _material_detail_view(request, material_id: int):
 
 def _material_text_view(request, material_id: int):
     user = request.agent_user
+    token = request.agent_token
     material = (
-        accessible_materials(user, include_extracted_text=True)
+        accessible_materials(user, include_extracted_text=True, token=token)
         .select_related("current_version")
         .filter(pk=material_id)
         .first()
@@ -713,7 +720,8 @@ def _material_text_view(request, material_id: int):
 
 def _material_download_view(request, material_id: int, version_id: int | None = None):
     user = request.agent_user
-    material = accessible_materials(user).select_related("current_version").filter(pk=material_id).first()
+    token = request.agent_token
+    material = accessible_materials(user, token=token).select_related("current_version").filter(pk=material_id).first()
     if material is None:
         return api_error("NOT_FOUND", "Material not found.", status=404)
 
@@ -750,7 +758,8 @@ def _material_download_view(request, material_id: int, version_id: int | None = 
 
 def _project_tree_view(request, group_id: int):
     user = request.agent_user
-    group = accessible_groups(user).filter(pk=group_id).first()
+    token = request.agent_token
+    group = accessible_groups(user, token=token).filter(pk=group_id).first()
     if group is None:
         return api_error("NOT_FOUND", "Project group not found.", status=404)
 
@@ -758,13 +767,13 @@ def _project_tree_view(request, group_id: int):
     if err is not None:
         return err
 
-    all_folders = folder_choices(user, group, group_verified=True)
+    all_folders = folder_choices(user, group, group_verified=True, token=token)
     by_id = {folder.pk: folder for folder in all_folders}
     if root_folder_pk is not None and root_folder_pk not in by_id:
         return api_error("NOT_FOUND", "Folder not found.", status=404)
 
     counts_by_folder = dict(
-        accessible_materials(user)
+        accessible_materials(user, token=token)
         .filter(folder__group=group, folder__deleted_at__isnull=True)
         .values("folder_id")
         .annotate(c=Count("pk"))
@@ -799,7 +808,7 @@ def _project_tree_view(request, group_id: int):
     return api_json_response(
         {
             "group": serialize_group_summary(group),
-            "can_create_folder": can_create(user, group),
+            "can_create_folder": can_create(user, group, token=token),
             "root_folder_id": root_folder_pk,
             "total_folders": len(all_folders),
             "tree": tree,
@@ -809,7 +818,8 @@ def _project_tree_view(request, group_id: int):
 
 def _workspace_starred_view(request):
     user = request.agent_user
-    _, allowed_group_ids, allowed_group_id_set, allowed_collection_id_set = _user_access_context(user)
+    token = request.agent_token
+    _, allowed_group_ids, allowed_group_id_set, allowed_collection_id_set = _user_access_context(user, token=token)
 
     pagination_params, err = _parse_pagination(request)
     if err is not None:
@@ -822,7 +832,7 @@ def _workspace_starred_view(request):
 
     query = request.GET.get("q", "").strip()[:120]
     qs = (
-        accessible_materials(user)
+        accessible_materials(user, token=token)
         .filter(starred_by__user=user)
         .select_related(
             "folder",
@@ -846,7 +856,7 @@ def _workspace_starred_view(request):
             | Q(publication__authors__icontains=query)
         )
 
-    folder_options = folder_choices(user, allowed_group_ids=allowed_group_ids)
+    folder_options = folder_choices(user, allowed_group_ids=allowed_group_ids, token=token)
     folder_path_map = {f.pk: f"{f.group.name} / {f.display_path}" for f in folder_options}
 
     page_items, pagination = _paginate_sequence(qs, page, page_size)
@@ -868,7 +878,8 @@ def _workspace_starred_view(request):
 
 def _workspace_recent_view(request):
     user = request.agent_user
-    _, allowed_group_ids, allowed_group_id_set, allowed_collection_id_set = _user_access_context(user)
+    token = request.agent_token
+    _, allowed_group_ids, allowed_group_id_set, allowed_collection_id_set = _user_access_context(user, token=token)
 
     tab = request.GET.get("tab", "all").strip().lower()
     if tab not in _RECENT_TABS:
@@ -893,7 +904,7 @@ def _workspace_recent_view(request):
     if err is not None:
         return err
 
-    accessible_qs = accessible_materials(user)
+    accessible_qs = accessible_materials(user, token=token)
     personal_qs = (
         RecentMaterialAccess.objects.filter(user=user, material__in=accessible_qs)
         .select_related(
@@ -969,7 +980,7 @@ def _workspace_recent_view(request):
         else set()
     )
 
-    folder_options = folder_choices(user, allowed_group_ids=allowed_group_ids)
+    folder_options = folder_choices(user, allowed_group_ids=allowed_group_ids, token=token)
     folder_path_map = {f.pk: f"{f.group.name} / {f.display_path}" for f in folder_options}
 
     def _serialize_material(mat):
@@ -1074,7 +1085,10 @@ def _parse_publication_ids(request) -> tuple[list[int] | None, HttpResponse | No
 
 def _publications_list_view(request):
     user = request.agent_user
-    is_admin, allowed_group_ids, allowed_group_id_set, allowed_collection_id_set = _user_access_context(user)
+    token = request.agent_token
+    is_admin, allowed_group_ids, allowed_group_id_set, allowed_collection_id_set = _user_access_context(
+        user, token=token
+    )
 
     fmt = (request.GET.get("format") or "json").strip().lower()
     if fmt not in _PUBLICATION_EXPORT_FORMATS:
@@ -1089,7 +1103,7 @@ def _publications_list_view(request):
         return err
 
     base_qs = (
-        accessible_materials(user)
+        accessible_materials(user, token=token)
         .filter(record_type=Material.RecordType.PUBLICATION)
         .select_related(
             "publication",
@@ -1104,7 +1118,7 @@ def _publications_list_view(request):
         .prefetch_related("groups", "collections")
     )
 
-    folder_options = folder_choices(user, allowed_group_ids=allowed_group_ids)
+    folder_options = folder_choices(user, allowed_group_ids=allowed_group_ids, token=token)
     folder_path_map = {f.pk: f"{f.group.name} / {f.display_path}" for f in folder_options}
 
     if "ids" in request.GET:
@@ -1151,7 +1165,9 @@ def _publications_list_view(request):
 
     if group_pk is not None:
         group_ok = (
-            accessible_groups(user).filter(pk=group_pk).exists() if is_admin else (group_pk in allowed_group_id_set)
+            accessible_groups(user, token=token).filter(pk=group_pk).exists()
+            if is_admin
+            else (group_pk in allowed_group_id_set)
         )
         if not group_ok:
             return api_error("NOT_FOUND", "Project group not found.", status=404)
@@ -1166,7 +1182,7 @@ def _publications_list_view(request):
             meili_filters.append(f"group_ids = {group_pk}")
         if year_int is not None:
             meili_filters.append(f"publication_year = {year_int}")
-        results = search_materials(user, query, meili_filters=meili_filters)
+        results = search_materials(user, query, meili_filters=meili_filters, token=token)
     else:
         results = base_qs.order_by("-publication__publication_year", "-created_at", "-pk")
 

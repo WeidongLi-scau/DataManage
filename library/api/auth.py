@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 ERROR_STATUS_MAP = {
     "AUTH_INVALID": 401,
     "SCOPE_INSUFFICIENT": 403,
+    "PERMISSION_DENIED": 403,
     "NOT_FOUND": 404,
     "VALIDATION_ERROR": 400,
     "CONFLICT_OPTIMISTIC_LOCK": 409,
@@ -184,7 +185,12 @@ def _authenticate_agent_request(request):
             ),
         )
 
-    token = PersonalAccessToken.objects.select_related("user").filter(prefix=prefix).first()
+    token = (
+        PersonalAccessToken.objects.select_related("user")
+        .prefetch_related("allowed_groups")
+        .filter(prefix=prefix)
+        .first()
+    )
     if token is None or not token.verify_token(raw_token):
         return (
             None,

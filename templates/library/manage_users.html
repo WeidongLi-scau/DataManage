@@ -71,6 +71,17 @@
                 <div class="manage-edit-token-meta">
                   <strong>{{ tok.name }}</strong>
                   <span><code class="pat-prefix">{{ tok.prefix }}</code> · {{ tok.scopes|join:", " }}</span>
+                  <div class="tag-row">
+                    {% if tok.is_group_scoped %}
+                      {% for grp in tok.effective_allowed_groups %}
+                        <span class="tag group-tag">{{ grp.name }}</span>
+                      {% empty %}
+                        <span class="processing-pill failed">授权分组已失效</span>
+                      {% endfor %}
+                    {% else %}
+                      <span class="muted">全部已授权分组</span>
+                    {% endif %}
+                  </div>
                 </div>
                 <form method="post" action="{% url 'revoke_member_tokens' editing.pk %}" class="inline-action-form">
                   {% csrf_token %}
@@ -136,7 +147,16 @@
                     <div class="pat-admin-cell">
                       <span class="tabular">{{ user.active_pat_list|length }} 个有效</span>
                       <div class="pat-admin-prefixes">
-                        {% for tok in user.active_pat_list %}<code class="pat-prefix">{{ tok.prefix }}</code>{% endfor %}
+                        {% for tok in user.active_pat_list %}
+                          <code class="pat-prefix">{{ tok.prefix }}</code>
+                          {% if tok.is_group_scoped %}
+                            {% for grp in tok.effective_allowed_groups %}
+                              <span class="tag group-tag">{{ grp.name }}</span>
+                            {% empty %}
+                              <span class="processing-pill failed">授权分组已失效</span>
+                            {% endfor %}
+                          {% endif %}
+                        {% endfor %}
                       </div>
                     </div>
                   {% else %}

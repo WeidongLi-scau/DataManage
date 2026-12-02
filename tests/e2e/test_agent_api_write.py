@@ -882,14 +882,14 @@ class AgentApiFoldersWorkspaceCollabAndSoftDeleteTests(unittest.TestCase):
         )
         self.assertEqual(alice_edit.status_code, 200)
 
-        # Non-owner non-staff Bob cannot modify Alice's material -> 403 SCOPE_INSUFFICIENT
+        # Non-owner non-staff Bob cannot modify Alice's material -> 403 PERMISSION_DENIED
         bob_forbidden = requests.patch(
             f"{base}/api/v1/materials/{target.pk}/",
             headers=h_bob,
             json={"expected_updated_at": alice_edit.json()["version_token"], "tags": "bob-tag"},
             timeout=10,
         )
-        _assert_error(self, bob_forbidden, status=403, code="SCOPE_INSUFFICIENT")
+        _assert_error(self, bob_forbidden, status=403, code="PERMISSION_DENIED")
 
         # Authorized staff curator attempts stale PATCH -> 409 CONFLICT_OPTIMISTIC_LOCK with latest snapshot
         curator_stale = requests.patch(

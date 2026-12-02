@@ -191,7 +191,7 @@ class AgentAPIErrorFallbackAndDispatchTests(TestCase):
 
                 with patch("library.api.views_discovery.getattr", side_effect=PermissionDenied("nope")):
                     resp_403 = client.get(cap_url, **headers)
-                self._assert_json_envelope(resp_403, 403, "SCOPE_INSUFFICIENT")
+                self._assert_json_envelope(resp_403, 403, "PERMISSION_DENIED")
 
                 with patch("library.api.views_discovery.getattr", side_effect=RuntimeError("boom")):
                     resp_500 = client.get(cap_url, **headers)

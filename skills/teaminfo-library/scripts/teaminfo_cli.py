@@ -51,6 +51,7 @@ _RELATION_TYPE_CHOICES = (
     "course_material",
     "related",
 )
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 PAT_LITERAL_RE = re.compile(r"ti_pat_[A-Za-z0-9_\-\u0080-\uffff]+")
 
 
@@ -422,7 +423,7 @@ def _resolve_credentials(
 def _map_http_status_to_exit(status: int, error_code: str = "") -> int:
     if status in (400, 405, 413, 416):
         return EXIT_USAGE
-    if status in (401, 403) or error_code in ("AUTH_INVALID", "SCOPE_INSUFFICIENT"):
+    if status in (401, 403) or error_code in ("AUTH_INVALID", "SCOPE_INSUFFICIENT", "PERMISSION_DENIED"):
         return EXIT_AUTH
     if status == 404 or error_code == "NOT_FOUND":
         return EXIT_NOT_FOUND
@@ -873,6 +874,18 @@ def _extract_table_from_payload(command: str, data: Any) -> tuple[list[str], lis
 
         _walk(data["tree"], 0)
         return ["ID", "NAME", "MATERIALS", "VERSION_TOKEN"], rows
+    if command == "check-hash" and isinstance(data.get("results"), list):
+        headers = ["SHA256", "DUPLICATE", "MATCH_COUNT", "MATCH_IDS"]
+        rows = [
+            [
+                item.get("sha256"),
+                item.get("duplicate"),
+                len(item.get("matches") or []),
+                ", ".join(str(m.get("material_id")) for m in (item.get("matches") or [])) or "-",
+            ]
+            for item in data["results"]
+        ]
+        return headers, rows
     if command == "upload" and isinstance(data.get("files"), list):
         headers = ["INDEX", "FILENAME", "SIZE", "DUPLICATE", "SHA256"]
         rows = [
@@ -1069,6 +1082,8 @@ def _cmd_whoami(args: argparse.Namespace) -> int:
         "is_superuser": user_info.get("is_superuser"),
         "token_name": token_info.get("name"),
         "scopes": token_info.get("scopes", []),
+        "is_group_scoped": bool(token_info.get("is_group_scoped", False)),
+        "allowed_group_ids": token_info.get("allowed_group_ids", []),
         "accessible_groups_count": len(groups),
     }
     _emit_output(args, "whoami", result)
@@ -1531,6 +1546,64 @@ def _cmd_tree(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_check_hash(args: argparse.Namespace) -> int:
+    raw_paths: list[str] = list(getattr(args, "paths", None) or [])
+    raw_hashes = _parse_str_tokens(getattr(args, "sha256", None))
+
+    hashes: list[str] = []
+    for raw_p in raw_paths:
+        p = Path(raw_p)
+        if not _safe_path_exists(p, code="FILE_READ_ERROR", label="file") or not _safe_path_is_file(
+            p, code="FILE_READ_ERROR", label="file"
+        ):
+            raise CLIError(EXIT_USAGE, "FILE_NOT_FOUND", f"Local file not found or not a regular file: '{raw_p}'.")
+        hashes.append(_compute_file_sha256(p))
+
+    for raw_h in raw_hashes:
+        cleaned = raw_h.strip().lower()
+        if not _SHA256_HEX_RE.match(cleaned):
+            raise CLIError(
+                EXIT_USAGE,
+                "INVALID_ARGUMENT",
+                f"Invalid SHA-256 hex digest: '{raw_h}' (expected 64 hex characters).",
+            )
+        hashes.append(cleaned)
+
+    if not hashes:
+        raise CLIError(
+            EXIT_USAGE,
+            "MISSING_INPUT",
+            "Provide at least one local file path or --sha256 digest.",
+        )
+
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    all_results: list[dict[str, Any]] = []
+    for start in range(0, len(hashes), _CHECK_HASH_BATCH_SIZE):
+        chunk = hashes[start : start + _CHECK_HASH_BATCH_SIZE]
+        chunk_res = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path="/api/v1/materials/check-hash/",
+            timeout=timeout,
+            json_body={"hashes": chunk},
+        )
+        if isinstance(chunk_res, dict):
+            for entry in chunk_res.get("results") or []:
+                if isinstance(entry, dict):
+                    all_results.append(entry)
+
+    duplicate_count = sum(1 for item in all_results if item.get("duplicate"))
+    payload = {
+        "results": all_results,
+        "has_duplicates": duplicate_count > 0,
+        "duplicate_count": duplicate_count,
+    }
+    _emit_output(args, "check-hash", payload)
+    return EXIT_OK
+
+
 def _cmd_upload(args: argparse.Namespace) -> int:
     raw_paths: list[str] = list(args.paths)
     local_files: list[Path] = []
@@ -1619,6 +1692,8 @@ def _cmd_upload(args: argparse.Namespace) -> int:
         fields.append(("dry_run", "true"))
     if allow_duplicate:
         fields.append(("allow_duplicate", "true"))
+    if getattr(args, "confirm_public", False):
+        fields.append(("confirm_public", "true"))
 
     folder_id = getattr(args, "folder_id", None)
     if folder_id is not None:
@@ -1771,6 +1846,8 @@ def _cmd_update(args: argparse.Namespace) -> int:
         payload["publication"] = _parse_json_object_arg(args.publication_json, flag_name="--publication-json")
     if getattr(args, "extra_metadata_json", None) is not None:
         payload["extra_metadata"] = _parse_json_object_arg(args.extra_metadata_json, flag_name="--extra-metadata-json")
+    if getattr(args, "confirm_public", False):
+        payload["confirm_public"] = True
 
     creds = _resolve_credentials(args)
     timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
@@ -1907,6 +1984,8 @@ def _cmd_organize(args: argparse.Namespace) -> int:
     }
     if getattr(args, "authorization_confirmed", False):
         payload["authorization_confirmed"] = True
+    if getattr(args, "confirm_public", False):
+        payload["confirm_public"] = True
 
     creds = _resolve_credentials(args)
     timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
@@ -2356,6 +2435,8 @@ def _cmd_bib_import(args: argparse.Namespace) -> int:
     selected_indices = _parse_int_tokens(getattr(args, "selected_indices", None), flag_name="--selected-indices")
     if selected_indices:
         payload["selected_indices"] = selected_indices
+    if getattr(args, "confirm_public", False):
+        payload["confirm_public"] = True
 
     creds = _resolve_credentials(args)
     timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
@@ -2444,7 +2525,7 @@ def build_parser() -> _CLIArgumentParser:
     sub_parent = _build_shared_parent(suppress_defaults=True)
 
     parser = _CLIArgumentParser(
-        prog="python3 scripts/teaminfo_cli.py",
+        prog="python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py",
         description="Zero-dependency TeamInfo Agent API v1 CLI (Python 3.9+ stdlib).",
         parents=[top_parent],
     )
@@ -2570,6 +2651,20 @@ def build_parser() -> _CLIArgumentParser:
     p_tree.add_argument("--folder-id", type=int, help="Optional subtree root folder ID")
     p_tree.set_defaults(handler=_cmd_tree)
 
+    # check-hash
+    p_chk = subparsers.add_parser(
+        "check-hash",
+        parents=[sub_parent],
+        help="Check SHA-256 hashes of local files or hex digests against accessible materials",
+    )
+    p_chk.add_argument("paths", nargs="*", help="Local file path(s) to hash and check")
+    p_chk.add_argument(
+        "--sha256",
+        action="append",
+        help="Explicit 64-char SHA-256 hex digest (repeatable or comma-separated)",
+    )
+    p_chk.set_defaults(handler=_cmd_check_hash)
+
     # upload
     p_up = subparsers.add_parser(
         "upload",
@@ -2581,6 +2676,11 @@ def build_parser() -> _CLIArgumentParser:
         "--dry-run", action="store_true", help="Preview upload and duplicate check without creating records"
     )
     p_up.add_argument("--allow-duplicate", action="store_true", help="Upload even if matching SHA-256 already exists")
+    p_up.add_argument(
+        "--confirm-public",
+        action="store_true",
+        help="Explicitly confirm exposing materials into a public ArchiveGroup",
+    )
     p_up.add_argument(
         "--group", "--group-id", dest="group_id", action="append", help="Target group ID (repeatable/CSV)"
     )
@@ -2644,6 +2744,11 @@ def build_parser() -> _CLIArgumentParser:
     col_group.add_argument("--clear-collections", action="store_true", help="Clear collections")
     p_upd.add_argument("--publication-json", help="JSON object with publication metadata fields")
     p_upd.add_argument("--extra-metadata-json", help="JSON object with structured extra_metadata fields")
+    p_upd.add_argument(
+        "--confirm-public",
+        action="store_true",
+        help="Explicitly confirm exposing a private material into a public ArchiveGroup",
+    )
     p_upd.set_defaults(handler=_cmd_update)
 
     # organize
@@ -2690,6 +2795,11 @@ def build_parser() -> _CLIArgumentParser:
         dest="authorization_confirmed",
         action="store_true",
         help="Explicitly confirm cross-group authorization change (staff/superuser only)",
+    )
+    p_org.add_argument(
+        "--confirm-public",
+        action="store_true",
+        help="Explicitly confirm exposing private materials into a public ArchiveGroup",
     )
     p_org.set_defaults(handler=_cmd_organize)
 
@@ -2885,6 +2995,11 @@ def build_parser() -> _CLIArgumentParser:
         action="append",
         help="0-based entry indices to import (repeatable or comma-separated)",
     )
+    p_bib.add_argument(
+        "--confirm-public",
+        action="store_true",
+        help="Explicitly confirm importing entries into a public ArchiveGroup",
+    )
     p_bib.set_defaults(handler=_cmd_bib_import)
 
     # delete (soft-delete only)
@@ -2918,6 +3033,23 @@ def _write_error(err: CLIError, *, json_mode: bool) -> None:
         sys.stderr.write(f"ERROR [{err.code}]: {safe_message}\n")
         if safe_details:
             sys.stderr.write(f"Details: {json.dumps(safe_details, ensure_ascii=False)}\n")
+        if err.code == "SCOPE_INSUFFICIENT":
+            req_scope = safe_details.get("required_scope") if isinstance(safe_details, dict) else None
+            scope_note = f" '{req_scope}'" if req_scope else ""
+            sys.stderr.write(
+                f"Hint: Your PAT lacks required token scope{scope_note}. Mint a token with that scope at /account/agent-skill/.\n"
+            )
+        elif err.code == "PERMISSION_DENIED":
+            sys.stderr.write(
+                "Hint: Token scope is valid, but your user role or PAT allowed_groups lacks permission for this group/object. "
+                "Run 'me --section groups --json' or check token group scoping at /account/agent-skill/.\n"
+            )
+        elif (
+            err.code == "VALIDATION_ERROR"
+            and isinstance(safe_details, dict)
+            and safe_details.get("reason") == "public_exposure_confirmation_required"
+        ):
+            sys.stderr.write("Hint: Confirm public group exposure with the user, then re-run with --confirm-public.\n")
 
 
 def _reject_cli_token_arg(raw_argv: list[str]) -> None:
