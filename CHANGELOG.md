@@ -4,6 +4,14 @@
 
 ## [未发布]
 
+### Agent 令牌分组收窄、改密吊销、`PERMISSION_DENIED` 与 CLI 完善（Batch 3）
+- **PAT 按组收窄（`PersonalAccessToken.allowed_groups`，迁移 `0014`）**：新增可空多对多字段 `allowed_groups`（空集向后兼容继承账号全部已授权分组；非空则在所有 `/api/v1/` 读/写/检索/查重/目录/合集/关联/批注/BibTeX 端点严格取有效交集，并在管理员短路前优先校验，含排除未勾选的 `is_public` 分组及分组停用后 fail-closed）；在 `/account/` 与 `/account/agent-skill/` 提供 100% 无 JS 复选框、创建回显、`token.create` `allowed_group_ids` 审计与 `/manage/users/` 令牌分组徽章展示。
+- **改密与重置密码吊销 PAT**：管理员重置成员密码（`reset_member_password`）在事务锁内自动强制吊销目标账号全部有效 PAT 并写入 `token.force_revoke` 与结构化 `account.password.reset` 审计日志；`TeamInfoPasswordChangeForm` 在 `/account/` 与 `/password/change/` 新增默认勾选的无 JS 复选框「同时吊销所有现有 Agent 访问令牌（推荐）」（取消勾选或旧式缺省字段均正确区分），记录结构化审计差异。
+- **`403 PERMISSION_DENIED` 与 `SCOPE_INSUFFICIENT` 语义分离**：在 `ERROR_STATUS_MAP` 与 OpenAPI `ErrorEnvelope` 新增 `PERMISSION_DENIED`（403），将 `library/api/views_write.py`（33 处）与 `library/middleware.py` 的对象/分组/角色拒绝统一为 `PERMISSION_DENIED`，保留 `SCOPE_INSUFFICIENT` 专用于缺失 PAT 权限域。
+- **`/api/v1/me/` 分组角色与能力自省**：每个 `accessible_groups` 条目新增 `role`（`staff` > `manager` > `member` > `public`）、`can_create` 与 `can_manage_folders`，`token` 块新增 `is_group_scoped` 与 `allowed_group_ids`。
+- **Skill、CLI 与文档同步**：修复 `agent_skill.html`、`SKILL.md`（保持 `< 500` 词）、`references/*.md` 与 `docs/guide/` 中的 CLI 路径为已安装路径 `~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py`（附 Windows `%USERPROFILE%` 说明）；`teaminfo_cli.py` 新增独立 `check-hash` 子命令、`--confirm-public` 参数（`upload`/`update`/`organize`/`bib-import`）以及 `PERMISSION_DENIED` 与 `SCOPE_INSUFFICIENT` 人性化提示。
+- **回归测试补强**：新增 [`library/tests/test_batch3_agent_hardening.py`](library/tests/test_batch3_agent_hardening.py)（13 项单元与 CLI 集成测试）与 [`tests/e2e/test_batch3_e2e.py`](tests/e2e/test_batch3_e2e.py)（2 项全链路 E2E，覆盖无 JS、Strict CSP、`axe-core` 浅/深色 WCAG 2.2 AA 无障碍与 390px/320px 移动端零溢出，总计 `394` 项 Django 单测、双模式 `367` 项 E2E）。
+
 ### 权限语义统一、负责人管理边界、二次公开确认与结构化审计（Batch 2）
 - **负责人语义统一（方案一）与管理后台对齐**：统一 `accessible_groups = members ∪ managers ∪ public` 并补全 `library/permissions.py` 与 `library/services/folders.py` 的 `user.is_active` / `group.is_active` 守卫；移除 `ArchiveGroupForm.clean()` 对 `managers ⊆ members` 的冲突限制；`ArchiveGroupForm` 候选人过滤 `is_active=True, is_superuser=False`（保留已有历史关联）；开放公共组名称/说明编辑并锁定 `is_public`/`is_active`/成员关系；`/manage/users/` 展示 `负责人` 徽章与完整生效访问权限（成员 + 负责人 + 公开）、`?q=` 纳入负责组检索、编辑页展示只读负责组面板并在取消仍负责组别成员身份时给出警告；`ArchiveGroupAdmin` 暴露 `managers` 并记录 `manager_ids`。
 - **负责人组内管理边界与回收站对齐**：更新 `can_manage_material` 使非上传者负责人可在 `active_group_ids ⊆ managed_group_ids` 边界内编辑/移动/软删除组内资料与非空目录，严格拦截跨未负责分组资料；修正 `batch_folders` 原始 `.exclude(uploaded_by=...)` 检查并统一预取 `"groups"` 消除 N+1；向负责组负责人开放 `/recycle-bin/`、`recycle_bin_batch`（仅 `restore_materials`）、`restore_material` 与 `folder_restore`（严格过滤本负责组且排除跨未负责分组条目），永久彻底清理（`purge_materials`、`purge_folder`）保持 `is_staff`/`is_superuser` 专属。

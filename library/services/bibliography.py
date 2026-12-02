@@ -239,11 +239,11 @@ def decode_bib_bytes(raw_bytes: bytes) -> str:
     return raw_bytes.decode("utf-8", errors="replace")
 
 
-def build_publication_duplicate_maps(user):
+def build_publication_duplicate_maps(user, *, token=None):
     doi_map = {}
     title_map = {}
     existing_pubs = (
-        accessible_materials(user)
+        accessible_materials(user, token=token)
         .filter(record_type=Material.RecordType.PUBLICATION)
         .order_by("pk")
         .values_list("pk", "title", "publication__doi")

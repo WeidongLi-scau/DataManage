@@ -25,6 +25,17 @@
     align-items: start;
   }
 
+  .pat-layout > *,
+  .pat-panel .manage-checks {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+
+  .pat-panel code,
+  .skill-panel code {
+    overflow-wrap: anywhere;
+  }
+
   @media (min-width: 60rem) {
     .pat-layout {
       grid-template-columns: minmax(18rem, 23rem) minmax(0, 1fr);

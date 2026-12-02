@@ -95,13 +95,20 @@ def serialize_user_summary(user) -> dict | None:
     }
 
 
-def serialize_group_summary(group) -> dict:
-    return {
+def serialize_group_summary(group, *, role=None, can_create=None, can_manage_folders=None) -> dict:
+    data = {
         "id": group.pk,
         "name": group.name,
         "is_public": bool(group.is_public),
         "description": group.description,
     }
+    if role is not None:
+        data["role"] = role
+    if can_create is not None:
+        data["can_create"] = bool(can_create)
+    if can_manage_folders is not None:
+        data["can_manage_folders"] = bool(can_manage_folders)
+    return data
 
 
 def serialize_collection_summary(collection, *, allowed_group_id_set=None) -> dict:
@@ -227,7 +234,7 @@ def serialize_annotation(ann, *, user) -> dict:
 
 def serialize_relation(rel, target, *, material_id: int, user, can_manage_source: bool) -> dict:
     direction = "outgoing" if rel.from_material_id == material_id else "incoming"
-    can_delete = bool(user.is_staff or user.is_superuser or rel.created_by_id == user.pk or can_manage_source)
+    can_delete = bool(rel.created_by_id == user.pk or can_manage_source)
     return {
         "id": rel.pk,
         "relation_type": rel.relation_type,
@@ -439,17 +446,23 @@ def serialize_material_detail_for_user(
     user,
     allowed_group_id_set=None,
     allowed_collection_id_set=None,
+    token=None,
 ) -> dict:
-    if allowed_group_id_set is None and not (user.is_staff or user.is_superuser):
-        allowed_group_ids = list(accessible_groups(user).values_list("pk", flat=True))
+    is_unrestricted = bool((user.is_staff or user.is_superuser) and not (token is not None and token.is_group_scoped))
+    if allowed_group_id_set is None and not is_unrestricted:
+        allowed_group_ids = list(accessible_groups(user, token=token).values_list("pk", flat=True))
         allowed_group_id_set = set(allowed_group_ids)
         if allowed_collection_id_set is None:
             allowed_collection_id_set = set(
-                accessible_collections(user, allowed_group_ids=allowed_group_ids).values_list("pk", flat=True)
+                accessible_collections(user, allowed_group_ids=allowed_group_ids, token=token).values_list(
+                    "pk", flat=True
+                )
             )
-    elif allowed_collection_id_set is None and not (user.is_staff or user.is_superuser):
+    elif allowed_collection_id_set is None and not is_unrestricted:
         allowed_collection_id_set = set(
-            accessible_collections(user, allowed_group_ids=list(allowed_group_id_set)).values_list("pk", flat=True)
+            accessible_collections(user, allowed_group_ids=list(allowed_group_id_set), token=token).values_list(
+                "pk", flat=True
+            )
         )
 
     material = (
@@ -472,7 +485,7 @@ def serialize_material_detail_for_user(
     annotations = list(
         material.annotations.select_related("author", "edited_by", "version").order_by("created_at", "pk")
     )
-    relation_pairs = MaterialRelation.relation_pairs_for(material, accessible_materials(user))
+    relation_pairs = MaterialRelation.relation_pairs_for(material, accessible_materials(user, token=token))
     return serialize_material_detail(
         material,
         user=user,
@@ -481,7 +494,7 @@ def serialize_material_detail_for_user(
         versions=versions,
         is_starred=is_starred,
         star_count=star_count,
-        can_manage=can_manage_material(user, material),
+        can_manage=can_manage_material(user, material, token=token),
         annotations=annotations,
         relation_pairs=relation_pairs,
     )

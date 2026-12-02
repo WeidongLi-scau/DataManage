@@ -28,6 +28,7 @@
     <form method="post" action="{% url 'personal_settings' %}" class="manage-form" aria-labelledby="change-heading">
       {% csrf_token %}
       <input type="hidden" name="section" value="password">
+      <input type="hidden" name="revoke_existing_tokens_present" value="1">
       {% include 'library/manage_form_fields.html' with form=password_form %}
       <button class="button primary" type="submit">保存新密码</button>
     </form>
@@ -63,6 +64,7 @@
         <span>名称：<strong>{{ created_token.name }}</strong></span>
         <span>前缀：<code class="pat-prefix">{{ created_token.prefix }}</code></span>
         <span>权限：{{ created_token.scopes|join:", " }}</span>
+        <span>授权分组：{% if created_token.allowed_group_names %}{{ created_token.allowed_group_names|join:"、" }}{% else %}全部已授权分组{% endif %}</span>
       </div>
       <label for="created-pat-token">完整访问令牌（Bearer Token）</label>
       <textarea id="created-pat-token" class="pat-secret-box" readonly rows="2" spellcheck="false" autocomplete="off">{{ created_token.plaintext }}</textarea>
@@ -93,6 +95,7 @@
                 <th scope="col">名称</th>
                 <th scope="col">前缀</th>
                 <th scope="col">权限范围</th>
+                <th scope="col">授权分组</th>
                 <th scope="col">状态</th>
                 <th scope="col">时间信息</th>
                 <th scope="col">操作</th>
@@ -106,6 +109,19 @@
                   <td data-label="权限范围">
                     <div class="pat-scope-list">
                       {% for sc in tok.scopes %}<span class="tag">{{ sc }}</span>{% endfor %}
+                    </div>
+                  </td>
+                  <td data-label="授权分组">
+                    <div class="pat-scope-list">
+                      {% if tok.is_group_scoped %}
+                        {% for grp in tok.effective_allowed_groups %}
+                          <span class="tag group-tag">{{ grp.name }}</span>
+                        {% empty %}
+                          <span class="processing-pill failed">授权分组已失效</span>
+                        {% endfor %}
+                      {% else %}
+                        <span class="muted">全部已授权分组</span>
+                      {% endif %}
                     </div>
                   </td>
                   <td data-label="状态">

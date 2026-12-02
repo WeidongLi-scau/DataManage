@@ -639,6 +639,12 @@ class PersonalAccessToken(models.Model):
     prefix = models.CharField(max_length=15, unique=True)
     token_hash = models.CharField(max_length=64, unique=True)
     scopes = models.JSONField(default=list)
+    allowed_groups = models.ManyToManyField(
+        ArchiveGroup,
+        blank=True,
+        related_name="scoped_tokens",
+        verbose_name="授权项目组",
+    )
     expires_at = models.DateTimeField(null=True, blank=True)
     revoked_at = models.DateTimeField(null=True, blank=True)
     last_used_at = models.DateTimeField(null=True, blank=True)
@@ -678,6 +684,13 @@ class PersonalAccessToken(models.Model):
     def has_scope(self, scope: str) -> bool:
         return isinstance(self.scopes, list) and scope in self.scopes
 
+    def configured_allowed_group_ids(self) -> set[int]:
+        return {group.pk for group in self.allowed_groups.all()}
+
+    @property
+    def is_group_scoped(self) -> bool:
+        return bool(self.configured_allowed_group_ids())
+
     def verify_token(self, raw_token: str) -> bool:
         if not isinstance(raw_token, str) or not self.token_hash:
             return False
@@ -692,11 +705,20 @@ class PersonalAccessToken(models.Model):
         return True
 
     @classmethod
-    def create_token(cls, *, user, name: str, scopes=None, expires_at=None) -> tuple["PersonalAccessToken", str]:
+    def create_token(
+        cls,
+        *,
+        user,
+        name: str,
+        scopes=None,
+        expires_at=None,
+        allowed_groups=None,
+    ) -> tuple["PersonalAccessToken", str]:
         cleaned_name = (name or "").strip()
         if not cleaned_name:
             raise ValidationError({"name": "令牌名称不能为空。"})
         normalized_scopes = normalize_pat_scopes(list(PAT_DEFAULT_SCOPES) if scopes is None else list(scopes))
+        groups_list = list(allowed_groups) if allowed_groups is not None else []
         for _ in range(5):
             raw_token, prefix, token_hash = generate_pat_secrets()
             try:
@@ -709,6 +731,8 @@ class PersonalAccessToken(models.Model):
                         scopes=normalized_scopes,
                         expires_at=expires_at,
                     )
+                    if groups_list:
+                        token.allowed_groups.set(groups_list)
                 return token, raw_token
             except IntegrityError:
                 continue

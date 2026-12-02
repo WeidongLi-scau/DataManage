@@ -383,7 +383,7 @@ class HashCheckAndUploadTests(AgentAPIWriteTestBase):
             )
             self.assertFalse(resp.json()["starred"])
 
-            # Public group upload by non-member -> 403 SCOPE_INSUFFICIENT
+            # Public group upload by non-member -> 403 PERMISSION_DENIED
             resp = self.client.post(
                 "/api/v1/materials/upload/",
                 {
@@ -392,7 +392,7 @@ class HashCheckAndUploadTests(AgentAPIWriteTestBase):
                 },
                 **self._auth(self.outsider_full),
             )
-            self._assert_error(resp, 403, "SCOPE_INSUFFICIENT")
+            self._assert_error(resp, 403, "PERMISSION_DENIED")
 
             # Inaccessible folder -> 404 NOT_FOUND
             resp = self.client.post(
@@ -449,7 +449,7 @@ class ReplaceUpdateAndBatchOrganizeTests(AgentAPIWriteTestBase):
                 },
                 **self._auth(self.bob_full),
             )
-            self._assert_error(resp, 403, "SCOPE_INSUFFICIENT")
+            self._assert_error(resp, 403, "PERMISSION_DENIED")
 
             # Valid replace using exact ISO updated_at
             with self.captureOnCommitCallbacks(execute=True):
@@ -672,7 +672,7 @@ class ReplaceUpdateAndBatchOrganizeTests(AgentAPIWriteTestBase):
                 },
                 token=self.alice_write,
             )
-            self._assert_error(resp, 403, "SCOPE_INSUFFICIENT")
+            self._assert_error(resp, 403, "PERMISSION_DENIED")
 
             resp = self._json_req(
                 "POST",
@@ -916,7 +916,7 @@ class CollaborationAndBibImportTests(AgentAPIWriteTestBase):
             self._assert_error(
                 self._json_req("PATCH", f"/api/v1/annotations/{ann['id']}/", {"body": "Hack"}, token=self.bob_full),
                 403,
-                "SCOPE_INSUFFICIENT",
+                "PERMISSION_DENIED",
             )
             # Alice edits & deletes
             resp = self._json_req(
@@ -1105,7 +1105,7 @@ class SoftDeleteRestoreAndNoPurgeTests(AgentAPIWriteTestBase):
                 folder=sub,
             )
             resp = self._json_req("DELETE", f"/api/v1/folders/{sub.pk}/", token=self.alice_full)
-            self._assert_error(resp, 403, "SCOPE_INSUFFICIENT")
+            self._assert_error(resp, 403, "PERMISSION_DENIED")
 
             # Remove unmanaged group_b so bob_mat stays solely inside alice's managed group_a:
             # group manager (alice) CAN delete folder containing member's same-group material and restore it!
@@ -1270,7 +1270,7 @@ class RegressionHardeningTests(AgentAPIWriteTestBase):
                 },
                 token=self.bob_full,
             )
-            self._assert_error(resp, 403, "SCOPE_INSUFFICIENT")
+            self._assert_error(resp, 403, "PERMISSION_DENIED")
             bob_unfoldered.refresh_from_db()
             self.assertEqual(list(bob_unfoldered.groups.values_list("pk", flat=True)), [self.group_b.pk])
 
@@ -1290,7 +1290,7 @@ class RegressionHardeningTests(AgentAPIWriteTestBase):
                 },
                 token=self.bob_full,
             )
-            self._assert_error(resp, 403, "SCOPE_INSUFFICIENT")
+            self._assert_error(resp, 403, "PERMISSION_DENIED")
 
             # 3. batch-organize add_group_ids / set_group_ids adding public_group -> 403 (both dry_run and live)
             for op in (
@@ -1313,7 +1313,7 @@ class RegressionHardeningTests(AgentAPIWriteTestBase):
                         },
                         token=self.bob_full,
                     )
-                    self._assert_error(resp, 403, "SCOPE_INSUFFICIENT")
+                    self._assert_error(resp, 403, "PERMISSION_DENIED")
 
             # 4. Inaccessible private group in add_group_ids still returns 404
             private_c = ArchiveGroup.objects.create(name="Secret Charlie", is_public=False)
@@ -1380,7 +1380,7 @@ class RegressionHardeningTests(AgentAPIWriteTestBase):
                 },
                 token=self.bob_full,
             )
-            self._assert_error(resp, 403, "SCOPE_INSUFFICIENT")
+            self._assert_error(resp, 403, "PERMISSION_DENIED")
 
             # Staff WITHOUT authorization_confirmed -> 400 VALIDATION_ERROR
             resp = self._json_req(

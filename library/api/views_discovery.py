@@ -78,12 +78,48 @@ def _me_view(request):
     user = request.agent_user
     token = request.agent_token
     is_admin = bool(user.is_staff or user.is_superuser)
-    groups = list(accessible_groups(user).order_by("name", "pk"))
+    is_group_scoped = bool(token.is_group_scoped)
+    is_unrestricted = is_admin and not is_group_scoped
+    groups = list(accessible_groups(user, token=token).order_by("name", "pk"))
     allowed_group_id_set = {g.pk for g in groups}
-    allowed_group_ids = None if is_admin else [g.pk for g in groups]
+    allowed_group_ids = None if is_unrestricted else [g.pk for g in groups]
+
+    managed_group_ids = (
+        set(user.managed_archive_groups.filter(is_active=True).values_list("pk", flat=True)) if not is_admin else set()
+    )
+    member_group_ids = (
+        set(user.archive_groups.filter(is_active=True).values_list("pk", flat=True)) if not is_admin else set()
+    )
+
+    serialized_groups = []
+    for group in groups:
+        if is_admin:
+            role = "staff"
+            group_can_create = True
+            group_can_manage_folders = True
+        elif group.pk in managed_group_ids:
+            role = "manager"
+            group_can_create = True
+            group_can_manage_folders = True
+        elif group.pk in member_group_ids:
+            role = "member"
+            group_can_create = True
+            group_can_manage_folders = False
+        else:
+            role = "public"
+            group_can_create = False
+            group_can_manage_folders = False
+        serialized_groups.append(
+            serialize_group_summary(
+                group,
+                role=role,
+                can_create=group_can_create,
+                can_manage_folders=group_can_manage_folders,
+            )
+        )
 
     collections = list(
-        accessible_collections(user, allowed_group_ids=allowed_group_ids)
+        accessible_collections(user, allowed_group_ids=allowed_group_ids, token=token)
         .prefetch_related("groups")
         .order_by("name", "pk")
     )
@@ -104,10 +140,12 @@ def _me_view(request):
                 "name": token.name,
                 "prefix": token.prefix,
                 "scopes": list(token.scopes),
+                "is_group_scoped": is_group_scoped,
+                "allowed_group_ids": sorted(allowed_group_id_set) if is_group_scoped else [],
                 "expires_at": token.expires_at.isoformat() if token.expires_at else None,
                 "last_used_at": token.last_used_at.isoformat() if token.last_used_at else None,
             },
-            "accessible_groups": [serialize_group_summary(group) for group in groups],
+            "accessible_groups": serialized_groups,
             "accessible_collections": [
                 serialize_collection_summary(col, allowed_group_id_set=allowed_group_id_set) for col in collections
             ],

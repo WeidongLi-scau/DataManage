@@ -4,7 +4,7 @@ from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 
 from library.models import ArchiveGroup, Folder
-from library.permissions import accessible_groups
+from library.permissions import accessible_groups, token_allowed_group_id_set
 
 
 def clean_name(value):
@@ -20,8 +20,15 @@ def clean_name(value):
     return value
 
 
-def visible_folders(user, *, allowed_group_ids=None):
+def visible_folders(user, *, allowed_group_ids=None, token=None):
     qs = Folder.objects.filter(deleted_at__isnull=True).select_related("group", "parent")
+    if token is not None and token.is_group_scoped:
+        effective_ids = token_allowed_group_id_set(user, token)
+        if allowed_group_ids is not None:
+            effective_ids &= set(allowed_group_ids)
+        if not effective_ids:
+            return qs.none()
+        return qs.filter(group_id__in=effective_ids)
     if allowed_group_ids is not None:
         if not allowed_group_ids:
             return qs.none()
@@ -29,11 +36,16 @@ def visible_folders(user, *, allowed_group_ids=None):
     return qs.filter(group__in=accessible_groups(user))
 
 
-def folder_choices(user, group=None, *, allowed_group_ids=None, group_verified=False):
+def folder_choices(user, group=None, *, allowed_group_ids=None, group_verified=False, token=None):
     if group is not None and group_verified:
-        folders = list(Folder.objects.filter(group=group, deleted_at__isnull=True).select_related("group", "parent"))
+        if token is not None and token.is_group_scoped and group.pk not in token.configured_allowed_group_ids():
+            folders = []
+        else:
+            folders = list(
+                Folder.objects.filter(group=group, deleted_at__isnull=True).select_related("group", "parent")
+            )
     else:
-        qs = visible_folders(user, allowed_group_ids=allowed_group_ids)
+        qs = visible_folders(user, allowed_group_ids=allowed_group_ids, token=token)
         folders = list(qs.filter(group=group) if group else qs)
     by_id = {folder.pk: folder for folder in folders}
     for folder in folders:
@@ -46,11 +58,14 @@ def folder_choices(user, group=None, *, allowed_group_ids=None, group_verified=F
     return sorted(folders, key=lambda folder: (folder.group_id, folder.display_path.casefold()))
 
 
-def can_create(user, group):
+def can_create(user, group, *, token=None):
     if user is None or not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", False):
         return False
     if group is None or not group.is_active:
         return False
+    if token is not None and token.is_group_scoped:
+        if group.pk not in token.configured_allowed_group_ids():
+            return False
     return (
         user.is_staff
         or user.is_superuser
@@ -59,11 +74,14 @@ def can_create(user, group):
     )
 
 
-def can_manage_folder(user, folder):
+def can_manage_folder(user, folder, *, token=None):
     if user is None or not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", False):
         return False
     if folder is None or not folder.group.is_active:
         return False
+    if token is not None and token.is_group_scoped:
+        if folder.group_id not in token.configured_allowed_group_ids():
+            return False
     return (
         user.is_staff
         or user.is_superuser

@@ -172,7 +172,7 @@ class AgentSkillContractAndDocsParityTests(unittest.TestCase):
         word_count = len(re.findall(r"\S+", raw))
         self.assertLess(word_count, 500, f"SKILL.md too long ({word_count} words >= 500)")
 
-        self.assertIn("python3 scripts/teaminfo_cli.py", body)
+        self.assertIn("python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py", body)
         self.assertIsNone(_PAT_LEAK_RE.search(raw), "SKILL.md must not contain a real PAT secret")
 
         for rel_path in (

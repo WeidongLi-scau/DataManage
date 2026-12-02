@@ -89,7 +89,7 @@ class AgentAPIMiddleware:
         if isinstance(exception, Http404):
             return api_error("NOT_FOUND", "Resource not found.", status=404)
         if isinstance(exception, PermissionDenied):
-            return api_error("SCOPE_INSUFFICIENT", "Permission denied.", status=403)
+            return api_error("PERMISSION_DENIED", "Permission denied.", status=403)
         if isinstance(exception, RequestDataTooBig):
             request._mark_post_parse_error()
             return api_error(

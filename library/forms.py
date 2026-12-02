@@ -1,9 +1,11 @@
 from django import forms
 from django.contrib.auth import get_user_model
-from django.contrib.auth.forms import UsernameField
+from django.contrib.auth.forms import PasswordChangeForm, UsernameField
 from django.db.models import Q
+from django.forms.models import ModelChoiceIteratorValue
 
 from .models import ArchiveGroup, Journal, Material, MaterialCategory, MaterialCollection
+from .permissions import accessible_groups
 from .services.validation import MAX_DB_INT16, MAX_DB_INT32, MAX_DB_INT64, parse_ascii_int
 
 
@@ -319,11 +321,15 @@ class ManagedUserCreateForm(forms.ModelForm):
             raise forms.ValidationError("该用户名已存在，请使用其他用户名。")
         return username
 
-    def __init__(self, *args, group_queryset=None, **kwargs):
+    def __init__(self, *args, group_queryset=None, group_choices=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["archive_groups"].queryset = (
             group_queryset if group_queryset is not None else ArchiveGroup.objects.none()
         )
+        if group_choices is not None:
+            self.fields["archive_groups"].choices = [
+                (ModelChoiceIteratorValue(group.pk, group), str(group)) for group in group_choices
+            ]
 
 
 class ManagedUserEditForm(forms.ModelForm):
@@ -344,11 +350,15 @@ class ManagedUserEditForm(forms.ModelForm):
         }
         help_texts = {"username": "支持字母、数字及 @ . + - _"}
 
-    def __init__(self, *args, group_queryset=None, actor=None, **kwargs):
+    def __init__(self, *args, group_queryset=None, group_choices=None, actor=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.actor = actor
         groups = group_queryset if group_queryset is not None else ArchiveGroup.objects.none()
         self.fields["archive_groups"].queryset = groups
+        if group_choices is not None:
+            self.fields["archive_groups"].choices = [
+                (ModelChoiceIteratorValue(group.pk, group), str(group)) for group in group_choices
+            ]
         self.fields["archive_groups"].initial = self.instance.archive_groups.filter(pk__in=groups.values("pk"))
         self._preserved_groups = (
             list(self.instance.archive_groups.exclude(pk__in=groups.values("pk"))) if self.instance.pk else []
@@ -480,6 +490,13 @@ class PersonalAccessTokenCreateForm(forms.Form):
         widget=forms.CheckboxSelectMultiple,
         error_messages={"required": "请至少选择一个权限范围。"},
     )
+    allowed_groups = BoundedModelMultipleChoiceField(
+        label="授权项目组（可选）",
+        queryset=ArchiveGroup.objects.none(),
+        required=False,
+        widget=forms.CheckboxSelectMultiple,
+        help_text="留空表示继承账号全部已授权分组；勾选后该令牌仅可访问所选分组。",
+    )
     expires_in_days = forms.IntegerField(
         label="有效期（天，可选）",
         required=False,
@@ -489,8 +506,22 @@ class PersonalAccessTokenCreateForm(forms.Form):
         widget=forms.NumberInput(attrs={"min": 1, "max": 3650, "placeholder": "例如：90"}),
     )
 
+    def __init__(self, *args, user=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        if user is not None:
+            self.fields["allowed_groups"].queryset = accessible_groups(user).order_by("name", "pk")
+
     def clean_name(self):
         name = (self.cleaned_data.get("name") or "").strip()
         if not name:
             raise forms.ValidationError("令牌名称不能为空。")
         return name
+
+
+class TeamInfoPasswordChangeForm(PasswordChangeForm):
+    revoke_existing_tokens = forms.BooleanField(
+        label="同时吊销所有现有 Agent 访问令牌（推荐）",
+        required=False,
+        initial=True,
+        help_text="修改密码后立即吊销名下所有有效 PAT；如确认当前客户端可信且需继续使用，可取消勾选。",
+    )

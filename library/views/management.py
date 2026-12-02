@@ -128,8 +128,10 @@ def manage_users(request, user_id=None):
     user = get_object_or_404(user_model, pk=user_id) if user_id else None
     if user and not request.user.is_superuser and (user.is_superuser or (user.is_staff and user.pk != request.user.pk)):
         raise Http404
+    all_active_groups = list(ArchiveGroup.objects.filter(is_active=True).order_by("name", "pk"))
+    public_groups = [g for g in all_active_groups if g.is_public]
+    private_groups = [g for g in all_active_groups if not g.is_public]
     groups = ArchiveGroup.objects.filter(is_active=True, is_public=False).order_by("name")
-    public_groups = list(ArchiveGroup.objects.filter(is_active=True, is_public=True).order_by("name", "pk"))
     credentials = None
     if request.method == "POST":
         before_user_map = _user_audit_snapshot(user) if user is not None else {}
@@ -142,9 +144,11 @@ def manage_users(request, user_id=None):
             list(user.managed_archive_groups.filter(is_active=True).order_by("name", "pk")) if user is not None else []
         )
         form = (
-            ManagedUserEditForm(request.POST, instance=user, group_queryset=groups, actor=request.user)
+            ManagedUserEditForm(
+                request.POST, instance=user, group_queryset=groups, group_choices=private_groups, actor=request.user
+            )
             if user
-            else ManagedUserCreateForm(request.POST, group_queryset=groups)
+            else ManagedUserCreateForm(request.POST, group_queryset=groups, group_choices=private_groups)
         )
         if form.is_valid():
             retained_managed_names = []
@@ -182,18 +186,19 @@ def manage_users(request, user_id=None):
                     )
                 return redirect("manage_users")
             user = None
-            form = ManagedUserCreateForm(group_queryset=groups)
+            form = ManagedUserCreateForm(group_queryset=groups, group_choices=private_groups)
     else:
         form = (
-            ManagedUserEditForm(instance=user, group_queryset=groups, actor=request.user)
+            ManagedUserEditForm(instance=user, group_queryset=groups, group_choices=private_groups, actor=request.user)
             if user
-            else ManagedUserCreateForm(group_queryset=groups)
+            else ManagedUserCreateForm(group_queryset=groups, group_choices=private_groups)
         )
     query = _clean_query(request)
     now = timezone.now()
     active_pat_qs = (
         PersonalAccessToken.objects.filter(revoked_at__isnull=True)
         .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now))
+        .prefetch_related(Prefetch("allowed_groups", queryset=ArchiveGroup.objects.order_by("name", "pk")))
         .order_by("-created_at", "-pk")
     )
     active_group_qs = ArchiveGroup.objects.filter(is_active=True).order_by("name", "pk")
@@ -225,18 +230,23 @@ def manage_users(request, user_id=None):
             | Exists(manager_group_match)
         )
     page_obj = Paginator(users_qs, 50).get_page(request.GET.get("page"))
+    all_active_group_ids = {g.pk for g in all_active_groups}
+    listed_by_pk = {}
     for listed_user in page_obj.object_list:
+        listed_by_pk[listed_user.pk] = listed_user
         managed_map = {g.pk: g for g in listed_user.active_managed_groups}
         member_map = {g.pk: g for g in listed_user.active_member_groups}
         if not listed_user.is_active:
             listed_user.effective_access_status = "inactive"
             listed_user.effective_group_entries = []
+            user_accessible_ids = set()
         elif listed_user.is_superuser or listed_user.is_staff:
             listed_user.effective_access_status = "staff"
             listed_user.effective_group_entries = [
                 {"name": g.name, "is_manager": True, "is_public": g.is_public}
                 for g in sorted(managed_map.values(), key=lambda g: (not g.is_public, g.name.casefold(), g.pk))
             ]
+            user_accessible_ids = all_active_group_ids
         else:
             listed_user.effective_access_status = "regular"
             combined = {g.pk: g for g in public_groups}
@@ -250,8 +260,36 @@ def manage_users(request, user_id=None):
                 }
                 for g in sorted(combined.values(), key=lambda g: (not g.is_public, g.name.casefold(), g.pk))
             ]
+            user_accessible_ids = set(combined.keys())
+        for tok in listed_user.active_pat_list:
+            tok.effective_allowed_groups = [
+                g for g in tok.allowed_groups.all() if g.is_active and g.pk in user_accessible_ids
+            ]
     filter_query = urlencode({"q": query}) if query else ""
-    editing_active_pats = list(active_pat_qs.filter(user=user)) if user is not None else []
+    if user is None:
+        editing_active_pats = []
+    elif user.pk in listed_by_pk:
+        editing_active_pats = listed_by_pk[user.pk].active_pat_list
+    else:
+        editing_active_pats = list(active_pat_qs.filter(user=user))
+        if editing_active_pats:
+            editing_accessible_ids = (
+                set()
+                if not user.is_active
+                else (
+                    all_active_group_ids
+                    if (user.is_staff or user.is_superuser)
+                    else (
+                        {g.pk for g in public_groups}
+                        | set(user.archive_groups.filter(is_active=True).values_list("pk", flat=True))
+                        | set(user.managed_archive_groups.filter(is_active=True).values_list("pk", flat=True))
+                    )
+                )
+            )
+            for tok in editing_active_pats:
+                tok.effective_allowed_groups = [
+                    g for g in tok.allowed_groups.all() if g.is_active and g.pk in editing_accessible_ids
+                ]
     editing_managed_groups = getattr(form, "managed_groups", []) if user is not None else []
     return render(
         request,

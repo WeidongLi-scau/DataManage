@@ -7,9 +7,8 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import get_user_model, login, logout, update_session_auth_hash
 from django.contrib.auth.decorators import login_required
-from django.contrib.auth.forms import PasswordChangeForm
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Prefetch, Q
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -20,8 +19,9 @@ from django.views.decorators.http import require_GET, require_POST
 
 import library.views as views_pkg
 
-from ..forms import LoginForm, PersonalAccessTokenCreateForm, PersonalProfileForm
-from ..models import AuditLog, PersonalAccessToken, UserAccountState
+from ..forms import LoginForm, PersonalAccessTokenCreateForm, PersonalProfileForm, TeamInfoPasswordChangeForm
+from ..models import ArchiveGroup, AuditLog, PersonalAccessToken, UserAccountState
+from ..permissions import accessible_groups
 from ..services.audit import build_audit_diff
 from ..services.skill_bundle import get_skill_bundle_artifacts, skill_bundle_available
 from ..services.validation import MAX_DB_INT32, parse_ascii_int
@@ -162,6 +162,34 @@ def login_view(request):
     return render(request, "library/login.html", {"form": form})
 
 
+def _revoke_active_pats_for_user(user, *, now=None) -> tuple[list[int], list[str]]:
+    current = now or timezone.now()
+    active_pats = list(
+        PersonalAccessToken.objects.select_for_update()
+        .filter(user=user, revoked_at__isnull=True)
+        .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=current))
+        .order_by("pk")
+    )
+    token_ids = [tok.pk for tok in active_pats]
+    token_prefixes = [tok.prefix for tok in active_pats]
+    if token_ids:
+        PersonalAccessToken.objects.filter(pk__in=token_ids).update(revoked_at=current)
+    return token_ids, token_prefixes
+
+
+def _load_own_tokens(user) -> list[PersonalAccessToken]:
+    allowed_ids = set(accessible_groups(user).values_list("pk", flat=True))
+    tokens = list(
+        PersonalAccessToken.objects.filter(user=user)
+        .prefetch_related(Prefetch("allowed_groups", queryset=ArchiveGroup.objects.order_by("name", "pk")))
+        .order_by("-created_at", "-pk")
+    )
+    for tok in tokens:
+        raw_groups = list(tok.allowed_groups.all())
+        tok.effective_allowed_groups = [g for g in raw_groups if g.is_active and g.pk in allowed_ids]
+    return tokens
+
+
 @login_required
 @never_cache
 def first_password_change(request):
@@ -170,24 +198,52 @@ def first_password_change(request):
         and not UserAccountState.objects.filter(user=request.user, must_change_password=True).exists()
     ):
         return redirect("home")
-    form = PasswordChangeForm(request.user, request.POST or None)
+    form = TeamInfoPasswordChangeForm(request.user, request.POST or None)
     if request.method == "POST" and form.is_valid():
         state_before = UserAccountState.objects.filter(user=request.user).first()
         before_must_change = bool(state_before.must_change_password) if state_before else True
+        should_revoke = (
+            bool(form.cleaned_data.get("revoke_existing_tokens", False))
+            if "revoke_existing_tokens_present" in request.POST
+            else True
+        )
+        now = timezone.now()
+        revoked_token_ids: list[int] = []
+        revoked_token_prefixes: list[str] = []
         with transaction.atomic():
             user = form.save()
             UserAccountState.objects.update_or_create(user=user, defaults={"must_change_password": False})
+            if should_revoke:
+                revoked_token_ids, revoked_token_prefixes = _revoke_active_pats_for_user(user, now=now)
         update_session_auth_hash(request, user)
         request.session.pop("must_change_password", None)
+        if revoked_token_ids:
+            _call_public_audit(
+                audit,
+                user,
+                "token.revoke",
+                user,
+                token_prefixes=revoked_token_prefixes,
+                revoked_token_ids=revoked_token_ids,
+                revoked_count=len(revoked_token_ids),
+                reason="initial_password_change",
+            )
         _call_audit(
             _audit,
             request,
             "account.initial_password.changed",
             user,
+            revoke_existing_tokens=should_revoke,
+            revoked_token_count=len(revoked_token_ids),
+            revoked_token_ids=revoked_token_ids,
+            revoked_token_prefixes=revoked_token_prefixes,
             before={"must_change_password": before_must_change},
             after={"must_change_password": False},
         )
-        messages.success(request, "密码已更新。")
+        if revoked_token_ids:
+            messages.success(request, f"密码已更新，并已吊销 {len(revoked_token_ids)} 个现有访问令牌。")
+        else:
+            messages.success(request, "密码已更新。")
         return redirect("home")
     return render(request, "library/password_change.html", {"form": form, "must_change_password": True})
 
@@ -202,17 +258,27 @@ def logout_view(request):
 
 def _handle_pat_post(request, *, redirect_name: str):
     section = request.POST.get("section")
-    pat_form = PersonalAccessTokenCreateForm(request.POST if section == "pat_create" else None)
+    pat_form = PersonalAccessTokenCreateForm(
+        request.POST if section == "pat_create" else None,
+        user=request.user,
+    )
     created_token = None
     if section == "pat_create" and pat_form.is_valid():
         expires_days = pat_form.cleaned_data["expires_in_days"]
         expires_at = timezone.now() + timedelta(days=expires_days) if expires_days else None
+        selected_groups = sorted(
+            pat_form.cleaned_data.get("allowed_groups") or [],
+            key=lambda g: (g.name.casefold(), g.pk),
+        )
+        allowed_group_ids = sorted(g.pk for g in selected_groups)
+        allowed_group_names = [g.name for g in selected_groups]
         with transaction.atomic():
             token, raw_token = PersonalAccessToken.create_token(
                 user=request.user,
                 name=pat_form.cleaned_data["name"],
                 scopes=pat_form.cleaned_data["scopes"],
                 expires_at=expires_at,
+                allowed_groups=selected_groups,
             )
             _call_public_audit(
                 audit,
@@ -221,6 +287,7 @@ def _handle_pat_post(request, *, redirect_name: str):
                 token,
                 token_prefix=token.prefix,
                 scopes=token.scopes,
+                allowed_group_ids=allowed_group_ids,
                 expires_at=expires_at.isoformat() if expires_at else None,
             )
         created_token = {
@@ -229,9 +296,10 @@ def _handle_pat_post(request, *, redirect_name: str):
             "prefix": token.prefix,
             "plaintext": raw_token,
             "scopes": token.scopes,
+            "allowed_group_names": allowed_group_names,
             "expires_at": token.expires_at,
         }
-        pat_form = PersonalAccessTokenCreateForm()
+        pat_form = PersonalAccessTokenCreateForm(user=request.user)
         return pat_form, created_token, None
     if section == "pat_revoke":
         token_id = parse_ascii_int(request.POST.get("token_id"), min_value=1, max_value=MAX_DB_INT32)
@@ -255,11 +323,11 @@ def personal_settings(request):
         request.POST if section == "profile" else None,
         instance=request.user,
     )
-    password_form = PasswordChangeForm(
+    password_form = TeamInfoPasswordChangeForm(
         request.user,
         request.POST if section == "password" else None,
     )
-    pat_form = PersonalAccessTokenCreateForm()
+    pat_form = PersonalAccessTokenCreateForm(user=request.user)
     created_token = None
     if request.method == "POST":
         if section == "profile" and profile_form.is_valid():
@@ -286,26 +354,56 @@ def personal_settings(request):
         if section == "password" and password_form.is_valid():
             state_before = UserAccountState.objects.filter(user=request.user).first()
             before_must_change = bool(state_before.must_change_password) if state_before else False
+            should_revoke = (
+                bool(password_form.cleaned_data.get("revoke_existing_tokens", False))
+                if "revoke_existing_tokens_present" in request.POST
+                else True
+            )
+            now = timezone.now()
+            revoked_token_ids: list[int] = []
+            revoked_token_prefixes: list[str] = []
             with transaction.atomic():
                 user = password_form.save()
                 UserAccountState.objects.update_or_create(user=user, defaults={"must_change_password": False})
+                if should_revoke:
+                    revoked_token_ids, revoked_token_prefixes = _revoke_active_pats_for_user(user, now=now)
             update_session_auth_hash(request, user)
             request.session.pop("must_change_password", None)
+            if revoked_token_ids:
+                _call_public_audit(
+                    audit,
+                    user,
+                    "token.revoke",
+                    user,
+                    token_prefixes=revoked_token_prefixes,
+                    revoked_token_ids=revoked_token_ids,
+                    revoked_count=len(revoked_token_ids),
+                    reason="password_change",
+                )
             _call_public_audit(
                 audit,
                 user,
                 "account.password.changed",
                 user,
+                revoke_existing_tokens=should_revoke,
+                revoked_token_count=len(revoked_token_ids),
+                revoked_token_ids=revoked_token_ids,
+                revoked_token_prefixes=revoked_token_prefixes,
                 before={"must_change_password": before_must_change},
                 after={"must_change_password": False},
             )
-            messages.success(request, "密码已修改，当前登录保持有效。")
+            if revoked_token_ids:
+                messages.success(
+                    request, f"密码已修改，当前登录保持有效，并已吊销 {len(revoked_token_ids)} 个现有访问令牌。"
+                )
+            else:
+                messages.success(request, "密码已修改，当前登录保持有效。")
             return redirect("personal_settings")
         if section in {"pat_create", "pat_revoke"}:
             pat_form, created_token, pat_redirect = _handle_pat_post(request, redirect_name="personal_settings")
             if pat_redirect is not None:
                 return pat_redirect
-    own_tokens = list(PersonalAccessToken.objects.filter(user=request.user).order_by("-created_at", "-pk"))
+    own_tokens = _load_own_tokens(request.user)
     response = render(
         request,
         "library/personal_settings.html",
@@ -326,13 +424,13 @@ def personal_settings(request):
 @login_required
 @never_cache
 def agent_skill(request):
-    pat_form = PersonalAccessTokenCreateForm()
+    pat_form = PersonalAccessTokenCreateForm(user=request.user)
     created_token = None
     if request.method == "POST":
         pat_form, created_token, pat_redirect = _handle_pat_post(request, redirect_name="agent_skill")
         if pat_redirect is not None:
             return pat_redirect
-    own_tokens = list(PersonalAccessToken.objects.filter(user=request.user).order_by("-created_at", "-pk"))
+    own_tokens = _load_own_tokens(request.user)
     bundle_ctx = {
         "bundle_available": False,
         "bundle_tar_url": "",
@@ -428,6 +526,7 @@ def reset_member_password(request, user_id):
         raise Http404
     credentials = None
     if request.method == "POST":
+        now = timezone.now()
         with transaction.atomic():
             member = get_user_model().objects.select_for_update().get(pk=member.pk)
             state_before = UserAccountState.objects.filter(user=member).first()
@@ -436,14 +535,35 @@ def reset_member_password(request, user_id):
             member.set_password(password)
             member.save(update_fields=["password"])
             UserAccountState.objects.update_or_create(user=member, defaults={"must_change_password": True})
+            revoked_token_ids, revoked_token_prefixes = _revoke_active_pats_for_user(member, now=now)
+            if revoked_token_ids:
+                _call_public_audit(
+                    audit,
+                    request.user,
+                    "token.force_revoke",
+                    member,
+                    target_user_id=member.pk,
+                    target_username=member.username,
+                    token_prefixes=revoked_token_prefixes,
+                    revoked_token_ids=revoked_token_ids,
+                    revoked_count=len(revoked_token_ids),
+                    reason="password_reset",
+                )
             _call_public_audit(
                 audit,
                 request.user,
                 "account.password.reset",
                 member,
                 target_username=member.username,
+                revoked_token_count=len(revoked_token_ids),
+                revoked_token_ids=revoked_token_ids,
+                revoked_token_prefixes=revoked_token_prefixes,
                 before={"must_change_password": before_must_change},
                 after={"must_change_password": True},
             )
-        credentials = {"username": member.username, "password": password}
+        credentials = {
+            "username": member.username,
+            "password": password,
+            "revoked_token_count": len(revoked_token_ids),
+        }
     return render(request, "library/reset_password.html", {"member": member, "credentials": credentials})

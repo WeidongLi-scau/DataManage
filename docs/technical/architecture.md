@@ -40,7 +40,7 @@ worker（manage.py rqworker default，非 root 用户 appuser UID 10001）
   - `settings.py`：环境变量驱动的数据库（SQLite / PostgreSQL）、文件存储、HTTPS/代理安全、上传与分片上限、预览上限/限流、Agent API 配置、Meilisearch、RQ 与结构化日志配置。
   - `urls.py`：挂载 Django Admin（`/admin/`）、Agent REST API（`/api/v1/` → `library.api.urls`）及主应用路由（`/` → `library.urls`）。
 - `library/`
-  - `models.py`：19 个领域模型（`ArchiveGroup`、`MaterialCategory`、`Journal`、`MaterialCollection`、`UploadBatch`、`StoredFile`、`Folder`、`Material`、`MaterialVersion`、`UploadBatchItem`、`PublicationMetadata`、`UserAccountState`、`AuditLog`、`StarredMaterial`、`RecentMaterialAccess`、`SavedFilter`、`MaterialAnnotation`、`MaterialRelation`、`PersonalAccessToken`），对应迁移 `0001`–`0013`（含 `0009` 乐观锁时间戳、`0010` 协同与复合审计索引、`0011` PostgreSQL `pg_trgm`/`SearchVector` GIN 索引、`0012` `PersonalAccessToken`、`0013` 7 类科研档案 `RecordType`、轻量 `Material.extra_metadata` JSONField、`MaterialCategory` 排序与说明字段及 10 类 `MaterialRelation.RelationType`）。
+  - `models.py`：19 个领域模型（`ArchiveGroup`、`MaterialCategory`、`Journal`、`MaterialCollection`、`UploadBatch`、`StoredFile`、`Folder`、`Material`、`MaterialVersion`、`UploadBatchItem`、`PublicationMetadata`、`UserAccountState`、`AuditLog`、`StarredMaterial`、`RecentMaterialAccess`、`SavedFilter`、`MaterialAnnotation`、`MaterialRelation`、`PersonalAccessToken`），对应迁移 `0001`–`0014`（含 `0009` 乐观锁时间戳、`0010` 协同与复合审计索引、`0011` PostgreSQL `pg_trgm`/`SearchVector` GIN 索引、`0012` `PersonalAccessToken`、`0013` 7 类科研档案 `RecordType`、轻量 `Material.extra_metadata` JSONField、`MaterialCategory` 排序与说明字段及 10 类 `MaterialRelation.RelationType`，以及 `0014` `PersonalAccessToken.allowed_groups` 分组收窄 M2M 字段）。
   - `api/`：版本化 Agent REST API（`/api/v1/`）
     - `auth.py`：Bearer PAT 解析（`ti_pat_<8hex>_<secret>`）、URL 令牌与 Session 回退拦截、`AGENT_API_ALLOWED_CIDRS` 校验、单令牌限流（`429 + Retry-After`）、`agent_method_dispatch` 与统一 JSON 错误信封。
     - `serializers.py`：能力探测、`/me/`、资料、目录、版本、批注、关联、已存筛选与成果序列化器。
@@ -48,8 +48,8 @@ worker（manage.py rqworker default，非 root 用户 appuser UID 10001）
     - `views_read.py`：检索、详情、全文字符切片、流式下载、目录树、工作台、已存筛选与成果引文导出端点。
     - `views_write.py`：哈希查重、上传（`dry_run`）、版本替换与更新（强制 `expected_updated_at` 409 乐观锁）、原子批量整理（`batch-organize`）、目录管理、星标/已存筛选/批注/关联/BibTeX 导入，以及软删除与恢复（零永久清理端点）。
     - `openapi.py` 与 `urls.py`：轻量 OpenAPI 3.1 契约生成器，与全部 28 条路由（37 个 HTTP 操作）保持测试同步。
-  - `permissions.py`：`ArchiveGroup` 权限谓词（`accessible_groups`、`accessible_materials`、`can_manage_material`、`manageable_groups`、`accessible_collections`）及 Web/导出/合集展示过滤辅助（`visible_group_id_set`、`visible_collection_id_set`、`managed_group_id_set`、`visible_material_groups`、`visible_material_collections`、`visible_collection_groups`，与 `library_extras` `render_context` 缓存模板标签协同实现零 N+1 过滤），在 M2M 中间表上使用 `Exists(...)` 子查询并默认延迟加载 `current_version__extracted_text`。
-  - `forms.py`：登录、上传、元数据、个人资料、改密、`PersonalAccessTokenCreateForm`、批量 BibTeX 导入与管理中心表单，内置 `BoundedModelChoiceField` / `BoundedModelMultipleChoiceField` 主键边界校验。
+  - `permissions.py`：`ArchiveGroup` 权限谓词（`accessible_groups`、`accessible_materials`、`can_manage_material`、`manageable_groups`、`accessible_collections`、`token_allowed_group_id_set`）及 Web/导出/合集展示过滤辅助（`visible_group_id_set`、`visible_collection_id_set`、`managed_group_id_set`、`visible_material_groups`、`visible_material_collections`、`visible_collection_groups`，与 `library_extras` `render_context` 缓存模板标签协同实现零 N+1 过滤），在 M2M 中间表上使用 `Exists(...)` 子查询并默认延迟加载 `current_version__extracted_text`，同时对携带 `allowed_groups` 的 PAT（含 `is_staff`/`is_superuser`）在管理员短路前优先实施分组交集收敛。
+  - `forms.py`：登录、上传、元数据、个人资料、`TeamInfoPasswordChangeForm`（含默认勾选的现有 PAT 吊销选项）、`PersonalAccessTokenCreateForm`（支持可选 `allowed_groups` 分组收窄）、批量 BibTeX 导入与管理中心表单，内置 `BoundedModelChoiceField` / `BoundedModelMultipleChoiceField` 主键边界校验。
   - `middleware.py` 与 `context_processors.py`：`StrictCSPMiddleware`（每请求生成 `request.csp_nonce`，常规响应 `style-src 'self'`，仅 `500.html` 允许 `'nonce-<nonce>'`，附加 `Referrer-Policy`、`Permissions-Policy`、`COOP`、`nosniff`、`X-Frame-Options`）、`AgentAPIMiddleware`（规范化 `/api/v1/` 错误与安全头）、`PasswordChangeRequiredMiddleware`（豁免 `/api/v1/` 以避免把 Bearer 请求重定向至 HTML）、`account_flags` 上下文处理器。
   - `views/`：按领域拆分的 Web 视图包（经 `library/views/__init__.py` 统一导出）：
     - `auth.py`：登录限流、可信代理 IP 解析、强制改密、登出、个人设置与 PAT 自助管理（`/account/`）、Agent Skill 引导与离线包下载（`/account/agent-skill/` 及 `bundle.tar.gz`、`bundle.zip`、`SHA256SUMS`）。
@@ -68,12 +68,12 @@ worker（manage.py rqworker default，非 root 用户 appuser UID 10001）
   - `management/commands/`：`bootstrap_admin`、`configure_search`、`rebuild_search_index`、`gc_storage`、`verify_storage`。
   - `search.py` 与 `tasks.py`：向后兼容的薄导入垫片，保留既有的 RQ `library.tasks.*` 任务路径与测试补丁目标。
   - `static/library/` 与 `templates/`：原生 CSS（`@layer` 与分页面样式表）、零依赖模块化 JS 与无内联事件/样式的 Django 模板（详见 [`DESIGN.md`](../../DESIGN.md)）。
-  - `tests/`：Django 单元与回归测试套件（381 项测试）。
+  - `tests/`：Django 单元与回归测试套件（394 项测试）。
 - `skills/teaminfo-library/`：跨平台 Skill 单一事实源（`SKILL.md`、`references/*.md`、L2 `scripts/teaminfo_cli.py` 与跨平台安装器 `scripts/install.{py,sh,ps1}`）。
 - `.claude-plugin/marketplace.json`：Channel 3 Claude Code 插件市场清单，直接指向 `./skills/teaminfo-library`。
 - `docs/guide/`：7 篇中文课题组使用手册（经 `.dockerignore` 中的 `!docs/guide` 例外规则随镜像发布，驱动站内 `/guide/`）。
 - `scripts/`：宿主机运维脚本（`backup.sh`、`restore.sh`、`restore-check.sh`、`verify_topology.sh`、`benchmark_scale.py`）。
-- `tests/`：独立 5 层黑盒 Playwright + 自托管 `axe-core` E2E 测试套件（`tests/e2e/`，365 项测试）与容器拓扑集成测试（`tests/integration/test_topology.py`）。
+- `tests/`：独立 5 层黑盒 Playwright + 自托管 `axe-core` E2E 测试套件（`tests/e2e/`，367 项测试）与容器拓扑集成测试（`tests/integration/test_topology.py`）。
 
 ## 3. 核心领域与存储不变量
 
@@ -148,10 +148,10 @@ L1：服务端 Agent REST API（/api/v1/*，library/api/）
 ### 6.1 PAT 安全模型与 L1 不变量
 
 - **令牌格式与存储**：采用 `ti_pat_<8位十六进制前缀>_<32+位随机密钥>`；数据库仅存 `prefix` 与 SHA-256 `token_hash`（常量时间比对），创建时在 `Cache-Control: private, no-store` 响应中仅展示一次明文。
-- **权限域卫生**：支持 `read`、`write`、`delete`，Web 创建表单默认仅勾选 `read`；越权调用返回 `403 SCOPE_INSUFFICIENT`。
-- **严格 Bearer 鉴权**：仅接受 `Authorization: Bearer <token>` 请求头，显式拒绝 `?token=` / `?access_token=` / `?api_key=`，不回退 Session Cookie，并校验 `user.is_active=True`、`must_change_password=False`、未吊销且未过期。
+- **权限域卫生与分组收窄**：支持 `read`、`write`、`delete`，Web 创建表单默认仅勾选 `read`；支持通过 `PersonalAccessToken.allowed_groups` 将令牌访问范围收窄至指定项目组（留空向后兼容继承用户全部分组，非空则对所有端点及 `staff`/`superuser` 强制按有效交集收敛，分组停用或被移出时 fail-closed）。缺少令牌权限域返回 `403 SCOPE_INSUFFICIENT`，缺少对象/分组角色或超出 `allowed_groups` 边界返回 `403 PERMISSION_DENIED`。
+- **严格 Bearer 鉴权与改密/重置吊销**：仅接受 `Authorization: Bearer <token>` 请求头，显式拒绝 `?token=` / `?access_token=` / `?api_key=`，不回退 Session Cookie，并校验 `user.is_active=True`、`must_change_password=False`、未吊销且未过期。管理员重置成员密码时强制吊销名下全部有效 PAT；成员自行修改密码默认勾选同时吊销现有 PAT（仅在表单显式取消勾选时保留），并写入结构化审计日志。
 - **网段与限流**：经 `TRUSTED_PROXY_CIDRS` 解析客户端真实 IP，若配置了 `AGENT_API_ALLOWED_CIDRS` 则在查库前先行拦截非法来源；单令牌默认每 `60s` 限流 `120` 次（超限返回 `429 RATE_LIMITED` + `Retry-After`）。多 Worker 生产部署建议改用共享 Redis 缓存（详见 [`deployment.md`](deployment.md)）。
-- **统一 JSON 错误信封**：所有错误统一返回 `{"error": {"code", "message", "details"}}` 并附带 `Cache-Control: private, no-store` 与 `X-Content-Type-Options: nosniff`，核心错误码包括 `AUTH_INVALID`（401）、`SCOPE_INSUFFICIENT`（403）、`NOT_FOUND`（404）、`VALIDATION_ERROR`（400）、`CONFLICT_OPTIMISTIC_LOCK`（409，附 `details.latest`）、`HASH_DUPLICATE`（409）、`PAYLOAD_TOO_LARGE`（413）与 `RATE_LIMITED`（429）。
+- **统一 JSON 错误信封**：所有错误统一返回 `{"error": {"code", "message", "details"}}` 并附带 `Cache-Control: private, no-store` 与 `X-Content-Type-Options: nosniff`，核心错误码包括 `AUTH_INVALID`（401）、`SCOPE_INSUFFICIENT`（403）、`PERMISSION_DENIED`（403）、`NOT_FOUND`（404）、`VALIDATION_ERROR`（400）、`CONFLICT_OPTIMISTIC_LOCK`（409，附 `details.latest`）、`HASH_DUPLICATE`（409）、`PAYLOAD_TOO_LARGE`（413）与 `RATE_LIMITED`（429）。
 - **乐观锁与软删除红线**：资料更新、版本替换、目录编辑及 `batch-organize` 逐条均强制要求 `expected_updated_at`；删除端点仅移入回收站并配套 `/restore/` 撤回，`/api/v1/` 永不暴露永久彻底清理接口（`hard_purge_exposed: false`）。
 
 ### 6.2 `/api/v1/` 端点清单（28 条路由，37 个操作）
@@ -159,7 +159,7 @@ L1：服务端 Agent REST API（/api/v1/*，library/api/）
 | 分类 | 路由 | 方法 | 权限域 | 用途 |
 | :--- | :--- | :--- | :--- | :--- |
 | 自发现 | `/api/v1/capabilities/` | `GET` | `read` | 服务端与 Skill 版本、上限、支持格式与特性开关 |
-| 自发现 | `/api/v1/me/` | `GET` | `read` | 当前用户、令牌状态、可见项目组/合集/分类/期刊摘要 |
+| 自发现 | `/api/v1/me/` | `GET` | `read` | 当前用户、令牌状态（含 `is_group_scoped` / `allowed_group_ids`）、可见项目组（含 `role` / `can_create` / `can_manage_folders`）/合集/分类/期刊摘要 |
 | 自发现 | `/api/v1/openapi.json` | `GET` | `read` | 与 `library/api/urls.py` 同步的 OpenAPI 3.1 契约 |
 | 资料读取 | `/api/v1/materials/` | `GET` | `read` | Meilisearch/DB 回退检索、多维筛选、`recursive`、`starred` 与 `fields` 裁剪 |
 | 资料读取 | `/api/v1/materials/<id>/` | `GET` | `read` | 元数据、`version_token`、版本列表、三种引用、批注与权限过滤后的关联 |
@@ -192,7 +192,7 @@ L1：服务端 Agent REST API（/api/v1/*，library/api/）
 
 ### 6.3 L2 CLI、L3 分发与薄 MCP Stdio 适配层契约
 
-- **L2 确定性 CLI（`skills/teaminfo-library/scripts/teaminfo_cli.py`）**：仅依赖 Python 3.9+ 标准库（`allow_abbrev=False`，严禁命令行传明文 `--token`），凭证优先级为环境变量 > `0600` 本地配置文件，`doctor` 负责连通性、HTTPS 提示与版本漂移检查。
+- **L2 确定性 CLI（`skills/teaminfo-library/scripts/teaminfo_cli.py`）**：仅依赖 Python 3.9+ 标准库（`allow_abbrev=False`，严禁命令行传明文 `--token`），凭证优先级为环境变量 > `0600` 本地配置文件，提供独立 `check-hash` 预检与 `--confirm-public` 公开暴露确认，`doctor` 负责连通性、HTTPS 提示与版本漂移检查。
 - **L3 三渠道分发**：
   1. `npx skills`（`agentskills.io` 标准目录 `~/.agents/skills/teaminfo-library/`）；
   2. 站内自托管离线包（`/account/agent-skill/bundle.{tar.gz,zip}` 与 `SHA256SUMS`），由 `library/services/skill_bundle.py` 确定性打包（排序路径、`mtime=0`、不含缓存/配置文件/符号链接/令牌），配套 `scripts/install.{py,sh,ps1}` 完成跨平台安装、检查、升级与卸载；

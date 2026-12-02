@@ -14,7 +14,7 @@
 TeamInfo enforces strict separation across three layers:
 
 - **L1 (Server Agent API)**: Stateless `/api/v1/` JSON endpoints authenticated exclusively by `Authorization: Bearer <ti_pat_...>`. All `/api/v1/` views are `@csrf_exempt` and reject Django session cookies even if supplied.
-- **L2 (Deterministic CLI)**: `python3 scripts/teaminfo_cli.py` handles credential resolution, `0600` config storage, SHA-256 preflight, optimistic-lock flags, and stable exit codes (`0/2/3/4/5/6`).
+- **L2 (Deterministic CLI)**: `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py` handles credential resolution, `0600` config storage, SHA-256 preflight, optimistic-lock flags, and stable exit codes (`0/2/3/4/5/6`).
 - **L3 (Agent Skill)**: Guidance and safe operational boundaries.
 
 **Strictly prohibited bypasses**:
@@ -23,7 +23,7 @@ TeamInfo enforces strict separation across three layers:
 - Never scrape or `POST` human HTML endpoints (`/materials/*/edit/`, `/upload/`, `/materials/bulk/`, `/recycle-bin/`, `/recycle-bin/batch/`, `/account/agent-skill/`).
 - Never attempt to auto-mint a higher-scope PAT by scripting `/account/agent-skill/` HTML forms.
 
-If a task is blocked by `403 SCOPE_INSUFFICIENT`, stop and instruct the human user to mint or replace their PAT with the required scope (`write` or `delete`) in the web UI at `/account/agent-skill/`, then load it via `TEAMINFO_TOKEN` or `login --token-stdin`.
+If a task is blocked by `403 SCOPE_INSUFFICIENT`, stop and instruct the human user to mint or replace their PAT with the required scope (`write` or `delete`) in the web UI at `/account/agent-skill/`, then load it via `TEAMINFO_TOKEN` or `login --token-stdin`. If blocked by `403 PERMISSION_DENIED`, the PAT scope is valid but the user's group role or PAT `allowed_groups` does not permit that object/group action.
 
 ## 2. PAT Hygiene, Auth Errors, and Scope Boundaries
 
@@ -44,9 +44,12 @@ Check `error.details.reason`:
 - `token_revoked` / `token_expired`: User or admin revoked/expired the PAT; mint a new PAT at `/account/agent-skill/`.
 - `user_inactive` / `password_change_required`: Account disabled or `must_change_password=True`; resolve in web UI first.
 
-### `403 SCOPE_INSUFFICIENT` (`exit 3`)
+### `403 SCOPE_INSUFFICIENT` vs `403 PERMISSION_DENIED` (`exit 3`)
 
-Token scopes are `read` (default on creation), `write`, and `delete`. Every write/delete/download action is recorded in `AuditLog` with `actor`, `agent_api`, and `token_prefix`. When `403` occurs, inspect `error.details.required_scope` and request a properly scoped PAT from the user—never bypass via web session.
+Token scopes are `read` (default on creation), `write`, and `delete`, and PATs may optionally be narrowed to specific `allowed_groups`. Every write/delete/download action is recorded in `AuditLog` with `actor`, `agent_api`, and `token_prefix`.
+
+- `403 SCOPE_INSUFFICIENT`: The PAT lacks the endpoint's required token scope (`details.required_scope`). Request a properly scoped PAT from `/account/agent-skill/`.
+- `403 PERMISSION_DENIED`: The PAT has the token scope, but the user's group role (e.g. `public`/member vs `manager`/`staff`) or the PAT's `allowed_groups` boundary forbids the requested object/group action (such as modifying a multi-group material spanning outside `allowed_groups`). Check `me --section groups --json` and `me --section token --json` — never bypass via web session.
 
 ## 3. HTTP 404 Concealment and Anti-Enumeration
 

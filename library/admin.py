@@ -230,6 +230,7 @@ class PersonalAccessTokenAdmin(admin.ModelAdmin):
     list_filter = ("revoked_at", "created_at")
     search_fields = ("name", "prefix", "user__username")
     raw_id_fields = ("user",)
+    filter_horizontal = ("allowed_groups",)
     readonly_fields = ("prefix", "token_hash", "last_used_at", "last_used_ip", "revoked_at", "created_at")
 
     def has_add_permission(self, request):

@@ -13,10 +13,10 @@
 
 ## Invocation and Global Options
 
-Always invoke the zero-dependency Python 3.9+ stdlib CLI through `python3`:
+Always invoke the zero-dependency Python 3.9+ stdlib CLI through `python3` using the installed Skill path (`~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py`, or `%USERPROFILE%\.agents\skills\teaminfo-library\scripts\teaminfo_cli.py` on Windows):
 
 ```bash
-python3 scripts/teaminfo_cli.py [GLOBAL_OPTIONS] <command> [ARGS]
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py [GLOBAL_OPTIONS] <command> [ARGS]
 ```
 
 Global options (accepted before or after `<command>`):
@@ -43,7 +43,7 @@ Global options (accepted before or after `<command>`):
 |---|---|---|
 | `0` | `EXIT_OK` | Command succeeded |
 | `2` | `EXIT_USAGE` | CLI usage/flag error, missing local file, `400`/`405`/`413`/`416`, `SKILL_VERSION_INCOMPATIBLE` |
-| `3` | `EXIT_AUTH` | Missing credentials, `401 AUTH_INVALID`, `403 SCOPE_INSUFFICIENT` |
+| `3` | `EXIT_AUTH` | Missing credentials, `401 AUTH_INVALID`, `403 SCOPE_INSUFFICIENT`, `403 PERMISSION_DENIED` |
 | `4` | `EXIT_NOT_FOUND` | `404 NOT_FOUND` |
 | `5` | `EXIT_CONFLICT` | `409 CONFLICT_OPTIMISTIC_LOCK` or `409 HASH_DUPLICATE` |
 | `6` | `EXIT_NETWORK` | `429 RATE_LIMITED`, `5xx`, TLS/network/JSON response errors |
@@ -63,7 +63,7 @@ Validate a PAT against `/api/v1/me/` and store it in `config.json` (`0600`). Req
 
 ### `whoami`
 
-Show resolved credential source, active profile, masked token (`ti_pat_xxxxxxxx_***`), user summary, and token scopes.
+Show resolved credential source, active profile, masked token (`ti_pat_xxxxxxxx_***`), user summary, token scopes, and token group-scoping (`is_group_scoped`, `allowed_group_ids`).
 
 ### `doctor`
 
@@ -71,7 +71,7 @@ Check `config.json` permissions (`0600`), warn on non-loopback `http://` URLs (`
 
 ### `me`
 
-Fetch `/api/v1/me/` user info, token metadata, accessible groups, collections, categories, and journals.
+Fetch `/api/v1/me/` user info, token metadata (`scopes`, `is_group_scoped`, `allowed_group_ids`), accessible groups (including per-group `role`, `can_create`, `can_manage_folders`), collections, categories, and journals.
 
 - `--section {all,user,token,groups,collections,categories,journals}`: Print a single subset (default `all`).
 
@@ -92,25 +92,25 @@ Query `GET /api/v1/materials/` (Meilisearch with DB fallback).
 
 ### `get`
 
-`python3 scripts/teaminfo_cli.py get <material_id> [--ann-version ANN_VERSION]`
+`python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py get <material_id> [--ann-version ANN_VERSION]`
 
 Returns full material metadata, `updated_at`, `version_token`, version history, citations, annotations, and accessible bidirectional relations.
 
 ### `text`
 
-`python3 scripts/teaminfo_cli.py text <material_id> [--offset OFFSET] [--limit LIMIT] [--version-id VERSION_ID]`
+`python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py text <material_id> [--offset OFFSET] [--limit LIMIT] [--version-id VERSION_ID]`
 
 Reads sliced extracted full text (`offset >= 0`; server caps `limit <= 50000`, `400 VALIDATION_ERROR` if exceeded). Plain mode prints `text` to stdout and `[has_more=true; total_length=...; next --offset ...]` to stderr; `--json` returns full JSON metadata including `has_more`, `total_length`, and `truncated_at_extraction`.
 
 ### `download`
 
-`python3 scripts/teaminfo_cli.py download <material_id> [-o/--output OUTPUT] [--version-id VERSION_ID] [--force] [--range RANGE]`
+`python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py download <material_id> [-o/--output OUTPUT] [--version-id VERSION_ID] [--force] [--range RANGE]`
 
 Downloads binary content atomically via temp file + `os.replace`. Pass `-o -` for raw stdout or `--range bytes=0-1023` for partial reads; refuses to overwrite existing files unless `--force` is passed.
 
 ### `tree`
 
-`python3 scripts/teaminfo_cli.py tree <group_id> [--folder-id FOLDER_ID]`
+`python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py tree <group_id> [--folder-id FOLDER_ID]`
 
 Fetches the folder hierarchy (with `version_token` and `material_count`) for an `ArchiveGroup`.
 
@@ -121,39 +121,45 @@ Fetches the folder hierarchy (with `version_token` and `material_count`) for an 
 
 ### `cite`
 
-`python3 scripts/teaminfo_cli.py cite [pos_ids ...] [--ids IDS] [--format {gbt7714,apa,bibtex,json}] [--year YEAR] [--author AUTHOR] [--journal JOURNAL] [--group GROUP] [--q Q] [--page PAGE] [--page-size PAGE_SIZE] [--fields FIELDS]`
+`python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py cite [pos_ids ...] [--ids IDS] [--format {gbt7714,apa,bibtex,json}] [--year YEAR] [--author AUTHOR] [--journal JOURNAL] [--group GROUP] [--q Q] [--page PAGE] [--page-size PAGE_SIZE] [--fields FIELDS]`
 
 Exports publication citations (`bibtex` default, or `json` when `--json` is passed without `--format`).
 
 ## Upload, Update, and Batch Commands
 
+### `check-hash`
+
+`python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py check-hash [paths...] [--sha256 DIGEST]`
+
+Computes local SHA-256 digests and/or checks explicit 64-char hex digests (chunked at 200 per request) against `POST /api/v1/materials/check-hash/` (`write` scope). Returns accessible duplicate matches only.
+
 ### `upload`
 
-`python3 scripts/teaminfo_cli.py upload <paths...> [OPTIONS]`
+`python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py upload <paths...> [OPTIONS]`
 
 Automatically computes local SHA-256 hashes and calls `/api/v1/materials/check-hash/` before uploading. Without `--dry-run` or `--allow-duplicate`, exits `5` (`HASH_DUPLICATE`) if any hash already exists.
 
-- Safety & tree: `--dry-run`, `--allow-duplicate`, `--preserve-tree`, `--relative-path RELATIVE_PATH` (repeatable, must match file count; mutually exclusive with `--preserve-tree`).
+- Safety & tree: `--dry-run`, `--allow-duplicate`, `--confirm-public`, `--preserve-tree`, `--relative-path RELATIVE_PATH` (repeatable, must match file count; mutually exclusive with `--preserve-tree`).
 - Material metadata: `--group/--group-id GROUP_ID` (repeatable/CSV), `--folder/--folder-id FOLDER_ID`, `--category/--category-id CATEGORY_ID`, `--collection/--collection-id COLLECTION_ID` (repeatable/CSV), `--record-type {material,publication,patent,project,thesis,code_data,teaching}`, `--title TITLE`, `--description DESCRIPTION`, `--tags TAGS`, `--document-date YYYY-MM-DD`, `--extra-metadata-json JSON_OBJ`.
 - Publication metadata: `--authors AUTHORS`, `--journal-id ID`, `--journal-name NAME`, `--year YEAR`, `--month MONTH`, `--pub-date YYYY-MM-DD`, `--volume VOLUME`, `--issue ISSUE`, `--pages PAGES`, `--doi DOI`, `--pub-url URL`, `--bibtex-raw BIBTEX`.
 
 ### `replace`
 
-`python3 scripts/teaminfo_cli.py replace <material_id> <file> --expected-updated-at TOKEN`
+`python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py replace <material_id> <file> --expected-updated-at TOKEN`
 
 Uploads a replacement file creating a new material version. `--expected-updated-at` is required.
 
 ### `update`
 
-`python3 scripts/teaminfo_cli.py update <material_id> --expected-updated-at TOKEN [OPTIONS]`
+`python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py update <material_id> --expected-updated-at TOKEN [OPTIONS]`
 
 Updates metadata (`PATCH /api/v1/materials/<id>/`). `--expected-updated-at` is required.
 
-- Fields: `--title TITLE`, `--description DESCRIPTION`, `--category/--category-id ID | --clear-category`, `--tags TAGS` (replaces existing tags), `--record-type {material,publication,patent,project,thesis,code_data,teaching}`, `--document-date YYYY-MM-DD | --clear-document-date`, `--group/--group-id ID` (repeatable/CSV), `--collection/--collection-id ID | --clear-collections`, `--publication-json JSON_OBJ`, `--extra-metadata-json JSON_OBJ`.
+- Fields: `--title TITLE`, `--description DESCRIPTION`, `--category/--category-id ID | --clear-category`, `--tags TAGS` (replaces existing tags), `--record-type {material,publication,patent,project,thesis,code_data,teaching}`, `--document-date YYYY-MM-DD | --clear-document-date`, `--group/--group-id ID` (repeatable/CSV), `--collection/--collection-id ID | --clear-collections`, `--publication-json JSON_OBJ`, `--extra-metadata-json JSON_OBJ`, `--confirm-public`.
 
 ### `organize`
 
-`python3 scripts/teaminfo_cli.py organize [TARGET_SELECTOR] [OPERATIONS] [--dry-run] [--confirm-cross-group]`
+`python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py organize [TARGET_SELECTOR] [OPERATIONS] [--dry-run] [--confirm-cross-group] [--confirm-public]`
 
 Executes `POST /api/v1/materials/batch-organize/` atomically (max 200 items, per-item optimistic lock).
 
@@ -162,17 +168,17 @@ Executes `POST /api/v1/materials/batch-organize/` atomically (max 200 items, per
   - `--items-file PATH` (JSON list `[{"material_id": 1, "expected_updated_at": "..."}]` or JSON object `{"1": "token"}`)
   - `--ids IDS` + `--expected-updated-at TOKEN_OR_JSON_MAP`
 - Operations: `--folder/--folder-id ID`, `--category/--category-id ID | --clear-category`, `--group/--add-groups/--add-group-id IDS`, `--remove-groups/--remove-group-id IDS`, `--set-groups/--set-group-id IDS`, `--add-collections/--add-collection-id IDS`, `--remove-collections/--remove-collection-id IDS`, `--add-tags TAGS`, `--remove-tags TAGS`, `--set-tags TAGS`.
-- Safety: `--dry-run`, `--confirm-cross-group` (alias `--authorization-confirmed`, staff/superuser only when changing group authorization).
+- Safety: `--dry-run`, `--confirm-cross-group` (alias `--authorization-confirmed`, staff/superuser only when changing group authorization), `--confirm-public`.
 
 ### `bib-import`
 
-`python3 scripts/teaminfo_cli.py bib-import [source | -] [--bibtex-stdin] [OPTIONS]`
+`python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py bib-import [source | -] [--bibtex-stdin] [OPTIONS]`
 
 Calls `POST /api/v1/publications/import-bib/`.
 
 - `--dry-run`: Parse BibTeX and annotate `has_duplicate` / `index` without writing.
 - Target metadata: `--group/--group-id ID`, `--category/--category-id ID`, `--collection/--collection-id ID`.
-- Selection: `--selected-indices INDICES` (0-based repeatable/CSV), `--no-skip-duplicates`.
+- Selection & safety: `--selected-indices INDICES` (0-based repeatable/CSV), `--no-skip-duplicates`, `--confirm-public`.
 
 ## Folders, Stars, Filters, Annotations, and Relations
 
