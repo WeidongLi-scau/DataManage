@@ -101,11 +101,25 @@
           <h2>账户列表</h2>
           <span class="muted tabular table-count" data-table-count="manage-users-table" data-total-count="{{ page_obj.paginator.count }}">共 {{ page_obj.paginator.count }} 项{% if page_obj.paginator.num_pages > 1 %}（本页 {{ users|length }} 项）{% endif %}</span>
         </div>
-        <form method="get" action="{% url 'manage_users' %}" class="table-filter-box" role="search">
+        <form method="get" action="{% url 'manage_users' %}" class="table-filter-box table-filter-box-wide" role="search">
           <label class="visually-hidden" for="filter-users">搜索成员账户</label>
           <input id="filter-users" name="q" type="search" value="{{ query }}" placeholder="筛选用户名、姓名或分组…" data-table-filter="manage-users-table" data-server-query="{{ query }}">
+          <label class="visually-hidden" for="filter-users-role">按角色筛选</label>
+          <select id="filter-users-role" name="role" data-searchable="false">
+            <option value="">全部角色</option>
+            <option value="staff" {% if role_filter == 'staff' %}selected{% endif %}>管理员</option>
+            <option value="manager" {% if role_filter == 'manager' %}selected{% endif %}>负责人</option>
+            <option value="member" {% if role_filter == 'member' %}selected{% endif %}>普通成员</option>
+          </select>
+          <label class="visually-hidden" for="filter-users-status">按状态筛选</label>
+          <select id="filter-users-status" name="status" data-searchable="false">
+            <option value="">全部状态</option>
+            <option value="active" {% if status_filter == 'active' %}selected{% endif %}>已启用</option>
+            <option value="inactive" {% if status_filter == 'inactive' %}selected{% endif %}>已停用</option>
+            <option value="has_pat" {% if status_filter == 'has_pat' %}selected{% endif %}>持有有效 PAT</option>
+          </select>
           <button type="submit" class="button sm secondary">筛选</button>
-          {% if query %}<a class="button sm ghost" href="{% url 'manage_users' %}">重置</a>{% endif %}
+          {% if has_user_filters %}<a class="button sm ghost" href="{% url 'manage_users' %}">重置</a>{% endif %}
         </form>
       </div>
       <div class="table-wrap" tabindex="0" role="region" aria-label="成员账户列表">
@@ -187,7 +201,7 @@
               </tr>
             {% empty %}
               <tr data-empty-row="1">
-                <td colspan="7" class="muted">{% if query %}未找到匹配“{{ query }}”的账户。{% else %}暂无账户。{% endif %}</td>
+                <td colspan="7" class="muted">{% if has_user_filters %}未找到符合当前筛选条件的账户。{% else %}暂无账户。{% endif %}</td>
               </tr>
             {% endfor %}
           </tbody>

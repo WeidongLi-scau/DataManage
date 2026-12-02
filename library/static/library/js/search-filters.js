@@ -89,7 +89,11 @@
   }
 
   // 3. Saved Filter Presets (SSR server-synced + localStorage fallback)
-  const saveBtn = document.querySelector("[data-save-preset]");
+  const saveDisclosure = document.querySelector("[data-save-filter-disclosure]");
+  const saveSummary = saveDisclosure?.querySelector("[data-save-preset]");
+  const saveForm = saveDisclosure?.querySelector("[data-save-filter-form]");
+  const saveNameInput = saveForm?.querySelector("#save-filter-name");
+  const saveCancelBtn = saveForm?.querySelector("[data-save-filter-cancel]");
   const presetBar = document.querySelector("[data-saved-presets]");
   const presetList = document.querySelector("[data-preset-list]");
   if (presetBar && presetList) {
@@ -203,14 +207,24 @@
           const data = await response.json();
           if (data?.error) message = data.error;
         } catch {}
-        throw new Error(message);
+        const err = new Error(message);
+        err.status = response.status;
+        throw err;
       }
       return response.json();
     };
 
     const renderPresets = () => {
       presetList.replaceChildren();
-      presetBar.hidden = currentPresets.length === 0;
+      presetBar.hidden = false;
+      if (currentPresets.length === 0) {
+        const emptyHint = document.createElement("span");
+        emptyHint.className = "preset-empty-hint muted";
+        emptyHint.dataset.presetEmpty = "";
+        emptyHint.textContent = "设置筛选条件后可保存为常用视图";
+        presetList.append(emptyHint);
+        return;
+      }
       currentPresets.forEach((preset, idx) => {
         const chip = document.createElement("span");
         chip.className = "preset-chip";
@@ -338,29 +352,103 @@
       }
     };
 
-    if (saveBtn) {
-      saveBtn.hidden = false;
-      saveBtn.addEventListener("click", () => {
-        const queryStr = normalizeFilterQuery(window.location.search);
+    const computeSuggestedLabel = () => {
+      const initialDefault = (saveNameInput?.defaultValue || "").trim();
+      if (initialDefault && initialDefault !== "常用筛选") return initialDefault;
+      const chips = Array.from(document.querySelectorAll(".filter-chip"))
+        .map((el) => el.textContent.replace(/×\s*$/, "").trim())
+        .slice(0, 2);
+      return chips.join(" · ").slice(0, 32) || "常用筛选";
+    };
+
+    if (saveDisclosure && saveForm && saveNameInput) {
+      saveDisclosure.addEventListener("toggle", () => {
+        if (!saveDisclosure.open) return;
+        const currentVal = saveNameInput.value.trim();
+        if (!currentVal || currentVal === saveNameInput.defaultValue) {
+          saveNameInput.value = computeSuggestedLabel();
+        }
+        requestAnimationFrame(() => {
+          saveNameInput.focus({ preventScroll: true });
+          saveNameInput.select();
+        });
+      });
+
+      saveDisclosure.addEventListener("keydown", (event) => {
+        if (event.isComposing || event.keyCode === 229) return;
+        if (event.key === "Escape" && saveDisclosure.open) {
+          event.preventDefault();
+          saveDisclosure.open = false;
+          saveSummary?.focus({ preventScroll: true });
+        }
+      });
+
+      saveCancelBtn?.addEventListener("click", () => {
+        saveDisclosure.open = false;
+        saveSummary?.focus({ preventScroll: true });
+      });
+
+      let saving = false;
+      saveForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (saving) return;
+        const rawQuery = saveForm.querySelector('input[name="query_string"]')?.value || window.location.search;
+        const queryStr = normalizeFilterQuery(rawQuery);
         if (!queryStr) return;
-        const chips = Array.from(document.querySelectorAll(".filter-chip"))
-          .map((el) => el.textContent.replace(/×\s*$/, "").trim())
-          .slice(0, 2);
-        const defaultLabel = chips.join(" · ").slice(0, 32) || "常用筛选";
-        currentPresets = currentPresets.filter((item) => item.query !== queryStr);
-        const newPreset = {
-          id: null,
-          label: defaultLabel,
-          query: queryStr,
-          editUrl: "",
-          deleteUrl: "",
-          synced: false,
-        };
-        currentPresets.unshift(newPreset);
-        saveLocalPresets(currentPresets);
-        renderPresets();
-        window.TeamInfoUI?.showToast(`已保存筛选组合“${defaultLabel}”`, { level: "success" });
-        syncUnsyncedToServer(newPreset);
+        const customName = saveNameInput.value.trim().slice(0, 80);
+        if (!customName) {
+          saveNameInput.focus();
+          return;
+        }
+        saving = true;
+        try {
+          const data = await postServerFilter(saveUrl, {
+            name: customName,
+            query_string: queryStr,
+          });
+          if (data?.filter?.id) {
+            const savedPreset = {
+              id: data.filter.id,
+              label: data.filter.name || customName,
+              query: data.filter.query_string || queryStr,
+              editUrl: `/filters/saved/${data.filter.id}/edit/`,
+              deleteUrl: `/filters/saved/${data.filter.id}/delete/`,
+              synced: true,
+            };
+            currentPresets = currentPresets.filter(
+              (item) => item.id !== savedPreset.id && item.query !== savedPreset.query
+            );
+            currentPresets.unshift(savedPreset);
+            saveLocalPresets(currentPresets);
+            renderPresets();
+            saveDisclosure.open = false;
+            window.TeamInfoUI?.showToast(`已保存筛选组合“${savedPreset.label}”`, { level: "success" });
+            saveSummary?.focus({ preventScroll: true });
+          }
+        } catch (err) {
+          if (err && typeof err.status === "number" && err.status >= 400 && err.status < 500) {
+            window.TeamInfoUI?.showToast(err.message || "保存失败", { level: "error" });
+            saveNameInput.focus();
+            saveNameInput.select();
+          } else {
+            currentPresets = currentPresets.filter((item) => item.query !== queryStr);
+            const fallbackPreset = {
+              id: null,
+              label: customName,
+              query: queryStr,
+              editUrl: "",
+              deleteUrl: "",
+              synced: false,
+            };
+            currentPresets.unshift(fallbackPreset);
+            saveLocalPresets(currentPresets);
+            renderPresets();
+            saveDisclosure.open = false;
+            window.TeamInfoUI?.showToast(`已保存筛选组合“${customName}”`, { level: "success" });
+          }
+        } finally {
+          saving = false;
+        }
       });
     }
 

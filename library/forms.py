@@ -3,6 +3,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.forms import PasswordChangeForm, UsernameField
 from django.db.models import Q
 from django.forms.models import ModelChoiceIteratorValue
+from django.utils.html import format_html
 
 from .models import ArchiveGroup, Journal, Material, MaterialCategory, MaterialCollection
 from .permissions import accessible_groups
@@ -118,6 +119,13 @@ class MaterialFieldsMixin:
         self.fields["journal"].queryset = Journal.objects.filter(journal_q)
         if not include_groups:
             self.fields.pop("groups")
+        else:
+            self.fields["groups"].label_from_instance = lambda grp: format_html(
+                '<span>{}</span> <span class="acl-badge {}">{}</span>',
+                grp.name,
+                "is-public" if grp.is_public else "is-private",
+                "公开" if grp.is_public else "受限私有",
+            )
 
 
 class UploadMetadataForm(MaterialFieldsMixin, forms.Form):

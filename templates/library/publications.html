@@ -87,8 +87,11 @@
           <label class="pub-select-label" data-js-only><input type="checkbox" name="pub_select" value="{{ material.pk }}" data-pub-select><span class="visually-hidden">选择 {{ material.title }}</span></label>
           <div class="heading-actions pub-item-actions">
             <a class="button sm ghost" href="{% url 'material_detail' material.pk %}">详情</a>
+            {% if material.is_previewable %}
+              <a class="button sm secondary" href="{% url 'preview_material' material.pk %}">预览<span class="visually-hidden"> {{ material.title }}</span></a>
+            {% endif %}
             {% if material.current_version_id %}
-              <a class="button sm secondary" href="{% url 'download_material' material.pk %}">下载</a>
+              <a class="button sm secondary" href="{% url 'download_material' material.pk %}">下载<span class="visually-hidden"> {{ material.title }}</span></a>
             {% else %}
               <span class="record-type-label">仅书目记录</span>
             {% endif %}

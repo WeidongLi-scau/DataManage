@@ -129,6 +129,7 @@ docker compose exec web python manage.py bootstrap_admin
 ## 6. 日常运维、索引与存储治理
 
 - **健康探针**：`curl -fsS http://${LAN_BIND_IP:-127.0.0.1}:8080/health/` 与 `/nginx-health`。
+- **Nginx 网关限流与耗时日志（`deploy/nginx.conf`）**：`/login/`、`/password/change/`、`/account/` 与 `/admin/` 通过 `map $request_method $limit_post_key` 仅对 `POST` 提交实施 `limit_req` 防暴力破解，完全放行 `GET`/`HEAD` 页面浏览与重定向；触发限流时经 `error_page 429 @rate_limited` 返回带 `Retry-After: 60`、Strict CSP（`style-src 'self'; script-src 'none'`）及无障碍中文提示的 `429` 页面；访问日志采用 `teaminfo_timing` 格式记录 `rt=$request_time` 与 `urt="$upstream_response_time"`，且请求行仅记录 `$request_method $uri $server_protocol`，不记录查询字符串、Cookie 与 `Authorization` 请求头。
 - **系统状态页**：管理员登录访问 `/system/`，查看存储占用、后台处理队列、Meilisearch 索引漂移及 RQ Worker 状态，并可直接触发超时任务恢复或全量重建索引。
 - **命令行重建搜索索引**：`web` 容器启动时会自动执行 `configure_search`；升级或灾难恢复后可手动全量重建：
   ```bash

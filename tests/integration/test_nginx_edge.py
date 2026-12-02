@@ -187,3 +187,62 @@ class LiveNginxEdgeTopologyTests(unittest.TestCase):
         self._assert_aligned_security_headers(prev_resp.headers)
         self.assertEqual(prev_resp.headers.get("Cache-Control"), "private, no-store")
         self.assertIn("default-src 'none'", prev_resp.headers.get("Content-Security-Policy", ""))
+
+    def test_nginx_z_post_only_rate_limit_and_accessible_429(self):
+        account_url = urljoin(self.base_url, "account/")
+        for idx in range(15):
+            resp = self.session.get(account_url, timeout=10)
+            self.assertEqual(
+                resp.status_code, 200, f"GET /account/ #{idx + 1} unexpectedly returned {resp.status_code}"
+            )
+
+        anon = requests.Session()
+        try:
+            login_url = urljoin(self.base_url, "login/")
+            csrf_token = ""
+            for idx in range(15):
+                resp = anon.get(login_url, timeout=10)
+                self.assertEqual(
+                    resp.status_code, 200, f"GET /login/ #{idx + 1} unexpectedly returned {resp.status_code}"
+                )
+                if not csrf_token:
+                    csrf_token = anon.cookies.get("csrftoken") or re.search(
+                        r'name="csrfmiddlewaretoken"\s+value="([^"]+)"', resp.text
+                    ).group(1)
+
+            rate_limited_resp = None
+            for _ in range(12):
+                post_resp = anon.post(
+                    login_url,
+                    data={
+                        "username": "rate_limit_probe_user",
+                        "password": "invalid-password",
+                        "csrfmiddlewaretoken": csrf_token,
+                    },
+                    headers={"Referer": login_url},
+                    allow_redirects=False,
+                    timeout=10,
+                )
+                if post_resp.status_code == 429:
+                    rate_limited_resp = post_resp
+                    break
+
+            self.assertIsNotNone(rate_limited_resp, "Expected rapid POST /login/ to trigger Nginx 429")
+            self.assertEqual(rate_limited_resp.headers.get("Retry-After"), "60")
+            self.assertEqual(rate_limited_resp.headers.get("Cache-Control"), "no-store")
+            ctype = (rate_limited_resp.headers.get("Content-Type") or "").lower()
+            self.assertIn("text/html", ctype)
+            self.assertIn("charset=utf-8", ctype)
+            self._assert_aligned_security_headers(rate_limited_resp.headers)
+            csp = rate_limited_resp.headers.get("Content-Security-Policy", "")
+            self.assertIn("style-src 'self'", csp)
+            self.assertIn("script-src 'none'", csp)
+            body = rate_limited_resp.text
+            self.assertIn('<html lang="zh-CN">', body)
+            self.assertIn("<title>", body)
+            self.assertIn('<main id="main-content"', body)
+            self.assertIn('<h1 id="error-429-title">', body)
+            self.assertIn("/static/library/css/app.css", body)
+            self.assertNotRegex(body, r"\sstyle\s*=|\son[a-z]+\s*=")
+        finally:
+            anon.close()

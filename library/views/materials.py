@@ -209,14 +209,26 @@ def material_detail(request, material_id):
         relation_pairs.append({"relation": rel, "target": target, "can_delete": can_delete_rel})
 
     rel_q = (request.GET.get("rel_q") or "").strip()[:120]
-    candidates_qs = accessible_qs.exclude(pk=material.pk)
-    if related_ids:
-        candidates_qs = candidates_qs.exclude(pk__in=related_ids)
-    if rel_q:
-        candidates_qs = candidates_qs.filter(
-            Q(title__icontains=rel_q) | Q(current_version__original_name__icontains=rel_q) | Q(tags__icontains=rel_q)
+    is_js_client = request.COOKIES.get("teaminfo_has_js") == "1"
+    if is_js_client and not rel_q:
+        relation_candidates = []
+    else:
+        candidates_qs = accessible_qs.exclude(pk=material.pk)
+        if related_ids:
+            candidates_qs = candidates_qs.exclude(pk__in=related_ids)
+        if rel_q:
+            candidates_qs = candidates_qs.filter(
+                Q(title__icontains=rel_q)
+                | Q(current_version__original_name__icontains=rel_q)
+                | Q(tags__icontains=rel_q)
+            )
+        relation_candidates = list(
+            candidates_qs.select_related(None)
+            .select_related("current_version")
+            .prefetch_related(None)
+            .only("id", "title", "current_version__extension")
+            .order_by("-updated_at", "-pk")[:30]
         )
-    relation_candidates = list(candidates_qs.order_by("-updated_at", "-pk")[:30])
 
     view_mode = "text" if request.GET.get("view", "").strip().lower() == "text" else "original"
     current_version = material.current_version

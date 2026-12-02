@@ -53,14 +53,14 @@ worker（manage.py rqworker default，非 root 用户 appuser UID 10001）
   - `middleware.py` 与 `context_processors.py`：`StrictCSPMiddleware`（每请求生成 `request.csp_nonce`，常规响应 `style-src 'self'`，仅 `500.html` 允许 `'nonce-<nonce>'`，附加 `Referrer-Policy`、`Permissions-Policy`、`COOP`、`nosniff`、`X-Frame-Options`）、`AgentAPIMiddleware`（规范化 `/api/v1/` 错误与安全头）、`PasswordChangeRequiredMiddleware`（豁免 `/api/v1/` 以避免把 Bearer 请求重定向至 HTML）、`account_flags` 上下文处理器。
   - `views/`：按领域拆分的 Web 视图包（经 `library/views/__init__.py` 统一导出）：
     - `auth.py`：登录限流、可信代理 IP 解析、强制改密、登出、个人设置与 PAT 自助管理（`/account/`）、Agent Skill 引导与离线包下载（`/account/agent-skill/` 及 `bundle.tar.gz`、`bundle.zip`、`SHA256SUMS`）。
-    - `search.py`：首页 `/` 检索/筛选/排序、XSS 安全高亮摘要、服务端同步 `SavedFilter` 预设与筛选标签。
-    - `workspace.py`：星标切换、`/workspace/starred/`、`/workspace/recent/` 与 `/filters/saved/`。
-    - `uploads.py`：统一文件/整文件夹分片上传（`/upload/`）、批次详情与失败重试（`/batches/<id>/`）、个人上传历史（`/my/uploads/`）及批量 BibTeX 导入（`/publications/import-bib/`）。
-    - `materials.py`：资料详情（原始预览/已提取全文切换、可拖拽分隔条、三种引文格式、版本批注、双向关联）、带乐观锁的编辑/版本替换、重试处理、软删除与会话撤销，以及服务端搜索分页回收站（`/recycle-bin/`）和二次确认彻底清理。
+    - `search.py`：首页 `/` 检索/筛选/排序（在无仅限 DB 的精细书目条件时将分页 `page`/`hitsPerPage=20`、裁剪与哨兵安全高亮下推至 Meilisearch 仅水合当页 20 条，DB 回退路径通过 `StrIndex`+`Substr` 窗口截取正文摘要并精简侧栏筛选查询）、XSS 安全高亮摘要、服务端同步 `SavedFilter` 预设与筛选标签。
+    - `workspace.py`：星标切换（支持同源 `POST`/`GET` `next` 回跳以兼容 HTML5 `formaction`）、`/workspace/starred/`、`/workspace/recent/`（使用 `Exists` 半连接与裁剪 `select_related` 并批量查询 `starred_ids`）与 `/filters/saved/`。
+    - `uploads.py`：统一文件/整文件夹分片上传（`/upload/`，使用 `folder_choices` 单查询构建目录路径消除 N+1）、批次详情与失败重试（`/batches/<id>/`）、个人上传历史（`/my/uploads/`）及批量 BibTeX 导入（`/publications/import-bib/`）。
+    - `materials.py`：资料详情（原始预览/已提取全文切换、可拖拽分隔条、三种引文格式、版本批注、双向关联及 JS 模式下按需加载 `relation_candidates`）、带乐观锁的编辑/版本替换、重试处理、软删除与会话撤销，以及服务端搜索分页回收站（`/recycle-bin/`）和二次确认彻底清理。
     - `files.py`：授权下载与多格式在线预览（支持 RFC 9110 `Range`、`ETag`/`304`、`X-Accel-Redirect`，并在分流前前置校验无效 `Range` 416 以保留 `Cache-Control: private, no-store`）。
-    - `directories.py`：项目目录树、新建/重命名/移动/删除目录（含乐观锁）、跨项目移动、目录 ZIP 下载、批量目录操作与按批次恢复。
-    - `workflows.py`：项目空间列表、历史版本恢复、批量资料操作/ZIP、成果目录及 XLSX/CSV/BibTeX 导出。
-    - `management.py`：自有 `/manage/` 管理中心（成员及强制吊销 PAT、项目组含公开/受限私有 ACL 徽章与活跃资料数统计、专题合集、带排序权重与说明的资料分类、期刊目录与 `/manage/audit/` 审计日志中心）。
+    - `directories.py`：项目目录树（批量附带 `is_starred` / `is_previewable`）、新建/重命名/移动/删除目录（含乐观锁）、跨项目移动、目录 ZIP 下载、批量目录操作与按批次恢复。
+    - `workflows.py`：项目空间列表、历史版本恢复、批量资料操作/ZIP、成果目录（附带 `is_previewable` 直达预览）及 XLSX/CSV/BibTeX 导出。
+    - `management.py`：自有 `/manage/` 管理中心（成员按 `?role=`/`?status=` 筛选及强制吊销 PAT、项目组含公开/受限私有 ACL 徽章与活跃资料数统计、专题合集、带排序权重与说明的资料分类、期刊目录与 `/manage/audit/` 审计日志中心）。
     - `system.py`：`/health/` 健康检查、`/system/` 运行诊断、`POST /system/recover-stale/` 与 `POST /system/reindex/`。
     - `guide.py`：登录受保护的站内使用手册视图（`/guide/`、`/guide/<slug>/`），直接渲染 `docs/guide/` 白名单章节。
     - `_helpers.py`：公共审计辅助函数、权限装饰器及带队列深度背压（`RQ_MAX_QUEUE_DEPTH`）与超时控制（`RQ_PROCESS_TIMEOUT`）的任务入队封装。
@@ -68,12 +68,12 @@ worker（manage.py rqworker default，非 root 用户 appuser UID 10001）
   - `management/commands/`：`bootstrap_admin`、`configure_search`、`rebuild_search_index`、`gc_storage`、`verify_storage`。
   - `search.py` 与 `tasks.py`：向后兼容的薄导入垫片，保留既有的 RQ `library.tasks.*` 任务路径与测试补丁目标。
   - `static/library/` 与 `templates/`：原生 CSS（`@layer` 与分页面样式表）、零依赖模块化 JS 与无内联事件/样式的 Django 模板（详见 [`DESIGN.md`](../../DESIGN.md)）。
-  - `tests/`：Django 单元与回归测试套件（394 项测试）。
+  - `tests/`：Django 单元与回归测试套件（404 项测试）。
 - `skills/teaminfo-library/`：跨平台 Skill 单一事实源（`SKILL.md`、`references/*.md`、L2 `scripts/teaminfo_cli.py` 与跨平台安装器 `scripts/install.{py,sh,ps1}`）。
 - `.claude-plugin/marketplace.json`：Channel 3 Claude Code 插件市场清单，直接指向 `./skills/teaminfo-library`。
 - `docs/guide/`：7 篇中文课题组使用手册（经 `.dockerignore` 中的 `!docs/guide` 例外规则随镜像发布，驱动站内 `/guide/`）。
 - `scripts/`：宿主机运维脚本（`backup.sh`、`restore.sh`、`restore-check.sh`、`verify_topology.sh`、`benchmark_scale.py`）。
-- `tests/`：独立 5 层黑盒 Playwright + 自托管 `axe-core` E2E 测试套件（`tests/e2e/`，367 项测试）与容器拓扑集成测试（`tests/integration/test_topology.py`）。
+- `tests/`：独立 5 层黑盒 Playwright + 自托管 `axe-core` E2E 测试套件（`tests/e2e/`，368 项测试）与容器拓扑集成测试（`tests/integration/test_topology.py`）。
 
 ## 3. 核心领域与存储不变量
 

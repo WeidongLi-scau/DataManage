@@ -43,7 +43,7 @@ from ..services.bibliography import (
 )
 from ..services.folders import (
     can_create,
-    folder_path,
+    folder_choices,
     get_or_create_folder,
     resolve_upload_folder,
     upload_parts,
@@ -362,7 +362,9 @@ def upload(request):
             "chunk_max_files": chunk_max_files,
             "chunk_max_size_mb": chunk_max_size_mb,
             "selected_folder": selected_folder,
-            "folder_choices": [(f.pk, folder_path(f), f.group_id) for f in visible_folders(request.user)],
+            "folder_choices": [
+                (f.pk, f"{f.group.name} / {f.display_path}", f.group_id) for f in folder_choices(request.user)
+            ],
             "public_group_ids": public_group_ids,
             "has_private_groups": has_private_groups,
             "public_confirm_required": public_confirm_required,

@@ -3,7 +3,8 @@ import re
 import sys
 
 from django.conf import settings
-from django.db.models import F, Q
+from django.db.models import Case, F, IntegerField, Q, Value, When
+from django.db.models.functions import Greatest, Lower, StrIndex, Substr
 from django.utils.html import escape
 from django.utils.safestring import mark_safe
 import requests
@@ -20,6 +21,10 @@ from .metadata_schemas import (
 from .validation import parse_ascii_int
 
 logger = logging.getLogger(__name__)
+
+_HL_START = "\ue000TI_HL_S\ue001"
+_HL_END = "\ue000TI_HL_E\ue001"
+_MEILI_HL_PAIR_RE = re.compile(re.escape(_HL_START) + r"(.*?)" + re.escape(_HL_END), re.DOTALL)
 
 
 def _query_terms(query):
@@ -108,6 +113,120 @@ def build_search_snippet(material, query, *, extracted_text="", max_len=180):
         suffix = "…" if end_idx < len(compact) else ""
         return mark_safe(f"{prefix}{highlight_text(window, query)}{suffix}"), source_label
     return "", ""
+
+
+def needs_extracted_text_for_snippet(material, query):
+    pattern = _highlight_pattern(query)
+    if pattern is None:
+        return False
+    for raw_value in (material.description or "", extra_metadata_search_text(material)):
+        compact = re.sub(r"\s+", " ", raw_value).strip()
+        if compact and pattern.search(compact):
+            return False
+    return bool(material.current_version_id)
+
+
+def fetch_extracted_text_windows(version_ids, query, *, window_len=800, lead=180):
+    terms = _query_terms(query)[:4]
+    if not version_ids or not terms:
+        return {}
+    annotations = {}
+    whens = []
+    for idx, term in enumerate(terms):
+        ann_name = f"_pos_{idx}"
+        annotations[ann_name] = StrIndex(Lower("extracted_text"), Value(term.lower()))
+        whens.append(When(**{f"{ann_name}__gt": 0}, then=F(ann_name)))
+    first_pos = Case(*whens, default=Value(1), output_field=IntegerField())
+    rows = (
+        MaterialVersion.objects.filter(pk__in=version_ids)
+        .annotate(**annotations)
+        .annotate(_win=Substr("extracted_text", Greatest(Value(1), first_pos - lead), window_len))
+        .values_list("pk", "_win")
+    )
+    return {pk: (win or "") for pk, win in rows}
+
+
+def _render_meili_formatted(raw_formatted):
+    if not raw_formatted:
+        return ""
+    text = str(raw_formatted)
+    pieces = []
+    cursor = 0
+    for match in _MEILI_HL_PAIR_RE.finditer(text):
+        start, end = match.span()
+        if start > cursor:
+            pieces.append(escape(text[cursor:start].replace(_HL_START, "").replace(_HL_END, "")))
+        inner = match.group(1).replace(_HL_START, "").replace(_HL_END, "")
+        pieces.append(f'<mark class="search-hl">{escape(inner)}</mark>')
+        cursor = end
+    if cursor == 0:
+        return escape(text.replace(_HL_START, "").replace(_HL_END, ""))
+    if cursor < len(text):
+        pieces.append(escape(text[cursor:].replace(_HL_START, "").replace(_HL_END, "")))
+    return mark_safe("".join(pieces))
+
+
+def _trim_sentinel_window(compact, max_len=200):
+    if len(compact) <= max_len + 40:
+        return compact
+    first_start = compact.find(_HL_START)
+    if first_start < 0:
+        return compact[:max_len] + "…"
+    start_idx = max(0, first_start - max_len // 3)
+    if start_idx > 0:
+        prev_start = compact.rfind(_HL_START, 0, start_idx + 1)
+        prev_end = compact.rfind(_HL_END, 0, start_idx + 1)
+        if prev_start > prev_end:
+            start_idx = prev_start
+    end_idx = min(len(compact), start_idx + max_len)
+    open_after = compact.rfind(_HL_START, start_idx, end_idx)
+    close_after = compact.rfind(_HL_END, start_idx, end_idx)
+    if open_after > close_after:
+        next_close = compact.find(_HL_END, end_idx)
+        if next_close != -1:
+            end_idx = next_close + len(_HL_END)
+    prefix = "…" if start_idx > 0 else ""
+    suffix = "…" if end_idx < len(compact) else ""
+    return f"{prefix}{compact[start_idx:end_idx]}{suffix}"
+
+
+def _extract_meili_hit_formatting(material, formatted, query):
+    if not isinstance(formatted, dict):
+        return highlight_text(material.title, query), None, None
+    raw_title = formatted.get("title")
+    if isinstance(raw_title, str) and _HL_START in raw_title and _HL_END in raw_title:
+        highlighted_title = _render_meili_formatted(raw_title)
+    else:
+        highlighted_title = highlight_text(material.title, query)
+
+    candidates = [
+        ("摘要", "description", False),
+        ("扩展属性", "extra_metadata_text", False),
+        ("正文", "extracted_text", False),
+        ("文件名", "original_name", True),
+        ("标签", "tags", True),
+    ]
+    if material.record_type == Material.RecordType.PUBLICATION:
+        candidates.extend(
+            [
+                ("作者", "authors", True),
+                ("期刊", "journal_name", True),
+                ("DOI", "doi", True),
+            ]
+        )
+    candidates.append(("标题", "title", True))
+
+    for source_label, field_name, trim_long in candidates:
+        raw_val = formatted.get(field_name)
+        if not isinstance(raw_val, str) or _HL_START not in raw_val or _HL_END not in raw_val:
+            continue
+        compact = re.sub(r"\s+", " ", raw_val).strip()
+        if not compact:
+            continue
+        if trim_long:
+            compact = _trim_sentinel_window(compact)
+        return highlighted_title, _render_meili_formatted(compact), source_label
+    return highlighted_title, None, None
 
 
 def _compat(name, local_obj, orig_obj):
@@ -392,6 +511,7 @@ def search_materials(user, query, limit=None, *, meili_filters=None, meili_sort=
             "q": query,
             "limit": limit,
             "filter": " AND ".join(clauses),
+            "attributesToRetrieve": ["id"],
         }
         if meili_sort:
             payload["sort"] = meili_sort
@@ -452,6 +572,119 @@ def search_materials(user, query, limit=None, *, meili_filters=None, meili_sort=
         | extra_q
         | (Q(record_type=Material.RecordType.PUBLICATION) & pub_q)
     )
+
+
+def search_materials_page(
+    user,
+    query,
+    *,
+    page=1,
+    page_size=20,
+    meili_filters=None,
+    meili_sort=None,
+    token=None,
+):
+    if not query or not settings.MEILI_ENABLED:
+        return None
+    page = max(1, int(page or 1))
+    page_size = max(1, int(page_size or 20))
+    is_unrestricted = bool((user.is_staff or user.is_superuser) and not (token is not None and token.is_group_scoped))
+    allowed_ids = None if is_unrestricted else list(accessible_groups(user, token=token).values_list("id", flat=True))
+    queryset = accessible_materials(user, allowed_group_ids=allowed_ids, token=token)
+    if not is_unrestricted and not allowed_ids:
+        return {"mode": "paged", "items": [], "total_hits": 0, "page": 1, "snippets": {}}
+
+    url = f"{settings.MEILI_URL}/indexes/{settings.MEILI_INDEX}/search"
+    clauses = ["is_deleted = false"]
+    if not is_unrestricted:
+        clauses.append(f"group_ids IN [{','.join(str(value) for value in allowed_ids)}]")
+    if meili_filters:
+        clauses.extend(meili_filters)
+
+    payload = {
+        "q": query,
+        "page": page,
+        "hitsPerPage": page_size,
+        "filter": " AND ".join(clauses),
+        "attributesToRetrieve": ["id"],
+        "attributesToCrop": ["description:80", "extra_metadata_text:80", "extracted_text:80"],
+        "cropMarker": "…",
+        "attributesToHighlight": [
+            "title",
+            "description",
+            "extra_metadata_text",
+            "extracted_text",
+            "original_name",
+            "tags",
+            "authors",
+            "journal_name",
+            "doi",
+        ],
+        "highlightPreTag": _HL_START,
+        "highlightPostTag": _HL_END,
+    }
+    if meili_sort:
+        payload["sort"] = meili_sort
+
+    req_mod = _compat("requests", requests, _ORIG_REQUESTS)
+    headers_fn = _compat("_headers", _headers, _ORIG_HEADERS)
+    try:
+        response = req_mod.post(url, json=payload, headers=headers_fn(), timeout=3)
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, dict):
+            return None
+
+        raw_total = data.get("totalHits")
+        has_paged_total = isinstance(raw_total, int) and not isinstance(raw_total, bool)
+        hits = data.get("hits", [])
+
+        if has_paged_total and raw_total > 0 and not hits and page > 1:
+            last_page = max(1, (raw_total + page_size - 1) // page_size)
+            if page > last_page:
+                page = last_page
+                payload["page"] = page
+                response = req_mod.post(url, json=payload, headers=headers_fn(), timeout=3)
+                response.raise_for_status()
+                data = response.json()
+                raw_total = data.get("totalHits", raw_total)
+                hits = data.get("hits", [])
+
+        ids = []
+        formatted_by_id = {}
+        for hit in hits:
+            if not isinstance(hit, dict):
+                continue
+            parsed_id = parse_ascii_int(hit.get("id"))
+            if parsed_id is not None:
+                ids.append(parsed_id)
+                if isinstance(hit.get("_formatted"), dict):
+                    formatted_by_id[parsed_id] = hit["_formatted"]
+
+        base_qs = queryset.select_related(
+            "folder", "folder__group", "category", "publication", "publication__journal"
+        ).prefetch_related("collections")
+        permitted = {}
+        for idx in range(0, len(ids), 900):
+            batch_ids = ids[idx : idx + 900]
+            for item in base_qs.filter(pk__in=batch_ids):
+                permitted[item.pk] = item
+        items = [permitted[item_id] for item_id in ids if item_id in permitted]
+
+        if not has_paged_total:
+            return {"mode": "list", "items": items}
+
+        snippets = {item.pk: _extract_meili_hit_formatting(item, formatted_by_id.get(item.pk), query) for item in items}
+        return {
+            "mode": "paged",
+            "items": items,
+            "total_hits": max(0, raw_total),
+            "page": page,
+            "snippets": snippets,
+        }
+    except requests.RequestException:
+        logger.warning("Search engine unavailable; using database fallback", exc_info=True)
+        return None
 
 
 def get_index_stats():

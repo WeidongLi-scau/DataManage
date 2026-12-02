@@ -194,6 +194,12 @@ def manage_users(request, user_id=None):
             else ManagedUserCreateForm(group_queryset=groups, group_choices=private_groups)
         )
     query = _clean_query(request)
+    role_filter = (request.GET.get("role") or "").strip().lower()
+    if role_filter not in {"", "staff", "manager", "member"}:
+        role_filter = ""
+    status_filter = (request.GET.get("status") or "").strip().lower()
+    if status_filter not in {"", "active", "inactive", "has_pat"}:
+        status_filter = ""
     now = timezone.now()
     active_pat_qs = (
         PersonalAccessToken.objects.filter(revoked_at__isnull=True)
@@ -209,6 +215,31 @@ def manage_users(request, user_id=None):
     ).order_by("username", "pk")
     if not request.user.is_superuser:
         users_qs = users_qs.filter(is_superuser=False)
+    if role_filter == "staff":
+        users_qs = users_qs.filter(Q(is_staff=True) | Q(is_superuser=True))
+    elif role_filter == "manager":
+        users_qs = users_qs.filter(
+            Exists(
+                ArchiveGroup.managers.through.objects.filter(
+                    user_id=OuterRef("pk"),
+                    archivegroup__is_active=True,
+                )
+            )
+        )
+    elif role_filter == "member":
+        users_qs = users_qs.filter(is_staff=False, is_superuser=False)
+    if status_filter == "active":
+        users_qs = users_qs.filter(is_active=True)
+    elif status_filter == "inactive":
+        users_qs = users_qs.filter(is_active=False)
+    elif status_filter == "has_pat":
+        users_qs = users_qs.filter(
+            Exists(
+                PersonalAccessToken.objects.filter(user_id=OuterRef("pk"), revoked_at__isnull=True).filter(
+                    Q(expires_at__isnull=True) | Q(expires_at__gt=now)
+                )
+            )
+        )
     if query:
         member_group_match = ArchiveGroup.members.through.objects.filter(
             user_id=OuterRef("pk"),
@@ -265,7 +296,14 @@ def manage_users(request, user_id=None):
             tok.effective_allowed_groups = [
                 g for g in tok.allowed_groups.all() if g.is_active and g.pk in user_accessible_ids
             ]
-    filter_query = urlencode({"q": query}) if query else ""
+    filter_params = {}
+    if query:
+        filter_params["q"] = query
+    if role_filter:
+        filter_params["role"] = role_filter
+    if status_filter:
+        filter_params["status"] = status_filter
+    filter_query = urlencode(filter_params)
     if user is None:
         editing_active_pats = []
     elif user.pk in listed_by_pk:
@@ -299,6 +337,9 @@ def manage_users(request, user_id=None):
             "users": page_obj,
             "page_obj": page_obj,
             "query": query,
+            "role_filter": role_filter,
+            "status_filter": status_filter,
+            "has_user_filters": bool(filter_params),
             "filter_query": filter_query,
             "editing": user,
             "editing_active_pats": editing_active_pats,

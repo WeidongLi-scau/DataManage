@@ -5,7 +5,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
-from django.db.models import F, Q
+from django.db.models import Exists, F, OuterRef, Prefetch, Q
 from django.http import JsonResponse, QueryDict
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -13,8 +13,8 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
-from ..models import Material, RecentMaterialAccess, SavedFilter, StarredMaterial
-from ..permissions import accessible_materials
+from ..models import ArchiveGroup, Material, RecentMaterialAccess, SavedFilter, StarredMaterial
+from ..permissions import accessible_materials, visible_group_id_set
 from ._helpers import _audit, _call_audit
 
 SAVED_FILTER_KEYS = (
@@ -125,7 +125,8 @@ def material_star_toggle(request, material_id):
         return JsonResponse({"ok": True, "starred": starred, "count": count})
     messages.success(request, "已加入我的星标。" if starred else "已取消星标。")
     fallback = reverse("material_detail", args=[material.pk])
-    return redirect(_safe_redirect_url(request, request.POST.get("next"), fallback))
+    raw_next = request.POST.get("next") or request.GET.get("next")
+    return redirect(_safe_redirect_url(request, raw_next, fallback))
 
 
 @login_required
@@ -167,40 +168,40 @@ def workspace_recent(request):
     if active_tab not in {"all", "personal", "team"}:
         active_tab = "all"
 
-    accessible_qs = accessible_materials(request.user)
-    personal_qs = (
-        RecentMaterialAccess.objects.filter(user=request.user, material__in=accessible_qs)
-        .select_related(
-            "material",
-            "material__current_version",
-            "material__uploaded_by",
-            "material__folder",
-            "material__folder__group",
-            "material__category",
-            "material__publication",
-            "material__publication__journal",
+    allowed_group_ids = visible_group_id_set(request.user)
+    if allowed_group_ids is not None and not allowed_group_ids:
+        personal_qs = RecentMaterialAccess.objects.none()
+        team_accesses_qs = RecentMaterialAccess.objects.none()
+        team_updates_qs = Material.objects.none()
+    else:
+        recent_base = RecentMaterialAccess.objects.filter(
+            material__deleted_at__isnull=True,
+        ).filter(Q(material__folder__isnull=True) | Q(material__folder__deleted_at__isnull=True))
+        if allowed_group_ids is not None:
+            recent_base = recent_base.filter(
+                Exists(
+                    Material.groups.through.objects.filter(
+                        material_id=OuterRef("material_id"),
+                        archivegroup_id__in=allowed_group_ids,
+                    )
+                )
+            )
+        personal_qs = (
+            recent_base.filter(user=request.user)
+            .select_related("material", "material__current_version", "material__uploaded_by")
+            .defer("material__current_version__extracted_text")
+            .order_by("-accessed_at", "-pk")
         )
-        .prefetch_related("material__groups")
-        .order_by("-accessed_at", "-pk")
-    )
-    team_accesses_qs = (
-        RecentMaterialAccess.objects.filter(material__in=accessible_qs)
-        .select_related(
-            "user",
-            "material",
-            "material__current_version",
-            "material__uploaded_by",
-            "material__folder",
-            "material__folder__group",
-            "material__category",
-            "material__publication",
+        team_accesses_qs = (
+            recent_base.select_related("user", "material")
+            .prefetch_related(
+                Prefetch("material__groups", queryset=ArchiveGroup.objects.filter(is_active=True)),
+            )
+            .order_by("-accessed_at", "-pk")
         )
-        .prefetch_related("material__groups")
-        .order_by("-accessed_at", "-pk")
-    )
-    team_updates_qs = accessible_qs.select_related(
-        "folder", "folder__group", "category", "publication", "publication__journal"
-    ).order_by("-updated_at", "-pk")
+        team_updates_qs = accessible_materials(request.user, allowed_group_ids=allowed_group_ids).order_by(
+            "-updated_at", "-pk"
+        )
 
     page_obj = None
     if active_tab == "personal":
@@ -218,6 +219,28 @@ def workspace_recent(request):
         team_accesses = list(team_accesses_qs[:20])
         team_updates = list(team_updates_qs[:15])
 
+    displayed_material_ids = {
+        *(entry.material_id for entry in personal_items),
+        *(entry.material_id for entry in team_accesses),
+        *(mat.pk for mat in team_updates),
+    }
+    starred_ids = (
+        set(
+            StarredMaterial.objects.filter(
+                user=request.user,
+                material_id__in=displayed_material_ids,
+            ).values_list("material_id", flat=True)
+        )
+        if displayed_material_ids
+        else set()
+    )
+    for entry in personal_items:
+        entry.material.is_starred = entry.material_id in starred_ids
+    for entry in team_accesses:
+        entry.material.is_starred = entry.material_id in starred_ids
+    for mat in team_updates:
+        mat.is_starred = mat.pk in starred_ids
+
     return render(
         request,
         "library/workspace_recent.html",
@@ -227,6 +250,7 @@ def workspace_recent(request):
             "team_accesses": team_accesses,
             "team_updates": team_updates,
             "page_obj": page_obj,
+            "allowed_group_ids": allowed_group_ids,
             "filter_query": urlencode({"tab": active_tab}) if active_tab != "all" else "",
         },
     )

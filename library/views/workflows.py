@@ -24,6 +24,7 @@ from ..permissions import (
 )
 from ..services.exports import export_response
 from ..services.validation import parse_ascii_int as _parse_ascii_int
+from ..templatetags.library_extras import can_preview_version
 from ._helpers import (
     _call_enqueue_index_versions,
     _call_enqueue_processing,
@@ -440,11 +441,18 @@ def publications(request):
         .annotate(total=Count("pk", distinct=True))
         .order_by("-total", "resolved_journal")[:5]
     )
+    page_obj = Paginator(items, 20).get_page(request.GET.get("page"))
+    for item in page_obj.object_list:
+        item.is_previewable = bool(
+            item.current_version_id
+            and item.current_version.status != MaterialVersion.Status.FAILED
+            and can_preview_version(item.current_version)
+        )
     return render(
         request,
         "library/publications.html",
         {
-            "page_obj": Paginator(items, 20).get_page(request.GET.get("page")),
+            "page_obj": page_obj,
             "filters": params,
             "filter_query": urlencode(params),
             "groups": accessible_groups(request.user),

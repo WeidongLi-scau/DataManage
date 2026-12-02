@@ -271,6 +271,11 @@ const searchInfo = await page.evaluate(() => ({
 
 // Save filter preset & verify persistence
 await page.click("[data-save-preset]");
+await page.waitForSelector("#save-filter-name");
+await Promise.all([
+  page.waitForResponse((r) => r.url().includes("/filters/saved/") && r.request().method() === "POST"),
+  page.click('.save-filter-form button[type="submit"]'),
+]);
 const presetAfterSave = await page.evaluate(() => ({
   barVisible: !document.querySelector("[data-saved-presets]").hidden,
   count: document.querySelectorAll(".preset-chip").length,
