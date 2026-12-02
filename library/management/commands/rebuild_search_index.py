@@ -1,9 +1,18 @@
+import json
+
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 import requests
 
 from library.models import Material
-from library.services.search import _headers, _wait_for_task, ensure_index, search_document, update_index_settings
+from library.services.search import (
+    MEILI_MAX_BATCH_BYTES,
+    _headers,
+    _wait_for_task,
+    ensure_index,
+    search_document,
+    update_index_settings,
+)
 
 
 class Command(BaseCommand):
@@ -36,12 +45,17 @@ class Command(BaseCommand):
                 .order_by("id")
             )
             batch = []
+            batch_bytes = 2
             count = 0
             for material in versions.iterator(chunk_size=50):
-                batch.append(search_document(material.current_version))
-                if len(batch) == 50:
+                doc = search_document(material.current_version)
+                doc_bytes = len(json.dumps(doc))
+                if batch and (len(batch) >= 50 or batch_bytes + doc_bytes + 2 > MEILI_MAX_BATCH_BYTES):
                     count += self._send_batch(batch)
                     batch = []
+                    batch_bytes = 2
+                batch.append(doc)
+                batch_bytes += doc_bytes + 2
             if batch:
                 count += self._send_batch(batch)
         except requests.RequestException as exc:

@@ -1,16 +1,18 @@
+import json
 import logging
 import re
 import sys
 
 from django.conf import settings
-from django.db.models import Case, F, IntegerField, Q, Value, When
+from django.db import connection, transaction
+from django.db.models import Case, F, IntegerField, Q, Value, When, prefetch_related_objects
 from django.db.models.functions import Greatest, Lower, StrIndex, Substr
 from django.utils.html import escape
 from django.utils.safestring import mark_safe
 import requests
 
-from ..models import Material, MaterialVersion
-from ..permissions import accessible_groups, accessible_materials
+from ..models import Material, MaterialTextChunk, MaterialVersion
+from ..permissions import _UNSET, accessible_groups, accessible_materials
 from .metadata_schemas import (
     COMMON_FIELD_SPECS,
     RECORD_TYPE_FIELD_SPECS,
@@ -21,10 +23,90 @@ from .metadata_schemas import (
 from .validation import parse_ascii_int
 
 logger = logging.getLogger(__name__)
+_MEILI_SESSION = requests.Session()
+MEILI_MAX_BATCH_BYTES = 20 * 1024 * 1024
+TEXT_CHUNK_SIZE = 1600
+TEXT_CHUNK_STEP = 1400
+_ASCII_WORD_RE = re.compile(r"[a-z0-9]{2,}")
+_CJK_RUN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+")
 
-_HL_START = "\ue000TI_HL_S\ue001"
-_HL_END = "\ue000TI_HL_E\ue001"
-_MEILI_HL_PAIR_RE = re.compile(re.escape(_HL_START) + r"(.*?)" + re.escape(_HL_END), re.DOTALL)
+
+def iter_text_chunks(text, *, chunk_size=TEXT_CHUNK_SIZE, step=TEXT_CHUNK_STEP):
+    raw = text or ""
+    if not raw.strip():
+        return
+    total = len(raw)
+    if total <= chunk_size:
+        yield 0, raw
+        return
+    pos = 0
+    seq = 0
+    while pos < total:
+        yield seq, raw[pos : pos + chunk_size]
+        if pos + chunk_size >= total:
+            break
+        pos += step
+        seq += 1
+
+
+def chunk_search_tokens(text):
+    lowered = (text or "").lower()
+    if not lowered:
+        return ""
+    tokens = []
+    for word in _ASCII_WORD_RE.findall(lowered):
+        tokens.append(word)
+    for run in _CJK_RUN_RE.findall(lowered):
+        if len(run) == 1:
+            tokens.append(run)
+        else:
+            for idx in range(len(run) - 1):
+                tokens.append(run[idx : idx + 2])
+    return " ".join(dict.fromkeys(tokens))
+
+
+def sync_version_text_chunks(version):
+    if version is None or not version.pk:
+        return
+    text = version.extracted_text or ""
+    rows = []
+    if text.strip():
+        rows = [
+            MaterialTextChunk(
+                version_id=version.pk,
+                seq=seq,
+                content=piece,
+                search_tokens=chunk_search_tokens(piece),
+            )
+            for seq, piece in iter_text_chunks(text)
+        ]
+    with transaction.atomic():
+        MaterialTextChunk.objects.filter(version_id=version.pk).delete()
+        if rows:
+            MaterialTextChunk.objects.bulk_create(rows, batch_size=500)
+
+
+def _build_chunk_tsquery(terms):
+    term_exprs = []
+    for term in terms:
+        lowered = (term or "").lower()
+        tokens = []
+        for word in _ASCII_WORD_RE.findall(lowered):
+            tokens.append(f"'{word}':*" if len(word) >= 3 else f"'{word}'")
+        for run in _CJK_RUN_RE.findall(lowered):
+            if len(run) >= 2:
+                for idx in range(len(run) - 1):
+                    tokens.append(f"'{run[idx : idx + 2]}'")
+        unique_tokens = list(dict.fromkeys(tokens))
+        if not unique_tokens:
+            return None
+        expr = " & ".join(unique_tokens)
+        if len(unique_tokens) > 1:
+            expr = f"({expr})"
+        term_exprs.append(expr)
+    if not term_exprs:
+        return None
+    return " | ".join(term_exprs)
 
 
 def _query_terms(query):
@@ -116,117 +198,87 @@ def build_search_snippet(material, query, *, extracted_text="", max_len=180):
 
 
 def needs_extracted_text_for_snippet(material, query):
+    if not material.current_version_id:
+        return False
     pattern = _highlight_pattern(query)
     if pattern is None:
         return False
-    for raw_value in (material.description or "", extra_metadata_search_text(material)):
+    pub = getattr(material, "publication", None) if material.record_type == Material.RecordType.PUBLICATION else None
+    metadata_values = [
+        material.description or "",
+        extra_metadata_search_text(material),
+        material.title or "",
+        material.tags or "",
+        material.original_name or "",
+        material.category.name if material.category_id and material.category else "",
+    ]
+    if pub is not None:
+        metadata_values.extend([pub.authors or "", pub.displayed_journal or "", pub.doi or ""])
+    for raw_value in metadata_values:
         compact = re.sub(r"\s+", " ", raw_value).strip()
         if compact and pattern.search(compact):
             return False
-    return bool(material.current_version_id)
+    return True
+
+
+def _fetch_extracted_text_windows_substr(version_ids, terms, *, window_len=800, lead=180):
+    term_q = Q()
+    for term in terms:
+        term_q |= Q(extracted_text__icontains=term)
+    qs = MaterialVersion.objects.filter(pk__in=version_ids).exclude(extracted_text="").filter(term_q)
+    if len(terms) == 1:
+        first_pos = StrIndex(Lower("extracted_text"), Value(terms[0].lower()))
+        rows = qs.annotate(_win=Substr("extracted_text", Greatest(Value(1), first_pos - lead), window_len)).values_list(
+            "pk", "_win"
+        )
+    else:
+        annotations = {}
+        whens = []
+        for idx, term in enumerate(terms):
+            ann_name = f"_pos_{idx}"
+            annotations[ann_name] = StrIndex(Lower("extracted_text"), Value(term.lower()))
+            whens.append(When(**{f"{ann_name}__gt": 0}, then=F(ann_name)))
+        first_pos = Case(*whens, default=Value(1), output_field=IntegerField())
+        rows = (
+            qs.annotate(**annotations)
+            .annotate(_win=Substr("extracted_text", Greatest(Value(1), first_pos - lead), window_len))
+            .values_list("pk", "_win")
+        )
+    return {pk: (win or "") for pk, win in rows}
 
 
 def fetch_extracted_text_windows(version_ids, query, *, window_len=800, lead=180):
     terms = _query_terms(query)[:4]
     if not version_ids or not terms:
         return {}
-    annotations = {}
-    whens = []
-    for idx, term in enumerate(terms):
-        ann_name = f"_pos_{idx}"
-        annotations[ann_name] = StrIndex(Lower("extracted_text"), Value(term.lower()))
-        whens.append(When(**{f"{ann_name}__gt": 0}, then=F(ann_name)))
-    first_pos = Case(*whens, default=Value(1), output_field=IntegerField())
-    rows = (
-        MaterialVersion.objects.filter(pk__in=version_ids)
-        .annotate(**annotations)
-        .annotate(_win=Substr("extracted_text", Greatest(Value(1), first_pos - lead), window_len))
-        .values_list("pk", "_win")
-    )
-    return {pk: (win or "") for pk, win in rows}
-
-
-def _render_meili_formatted(raw_formatted):
-    if not raw_formatted:
-        return ""
-    text = str(raw_formatted)
-    pieces = []
-    cursor = 0
-    for match in _MEILI_HL_PAIR_RE.finditer(text):
-        start, end = match.span()
-        if start > cursor:
-            pieces.append(escape(text[cursor:start].replace(_HL_START, "").replace(_HL_END, "")))
-        inner = match.group(1).replace(_HL_START, "").replace(_HL_END, "")
-        pieces.append(f'<mark class="search-hl">{escape(inner)}</mark>')
-        cursor = end
-    if cursor == 0:
-        return escape(text.replace(_HL_START, "").replace(_HL_END, ""))
-    if cursor < len(text):
-        pieces.append(escape(text[cursor:].replace(_HL_START, "").replace(_HL_END, "")))
-    return mark_safe("".join(pieces))
-
-
-def _trim_sentinel_window(compact, max_len=200):
-    if len(compact) <= max_len + 40:
-        return compact
-    first_start = compact.find(_HL_START)
-    if first_start < 0:
-        return compact[:max_len] + "…"
-    start_idx = max(0, first_start - max_len // 3)
-    if start_idx > 0:
-        prev_start = compact.rfind(_HL_START, 0, start_idx + 1)
-        prev_end = compact.rfind(_HL_END, 0, start_idx + 1)
-        if prev_start > prev_end:
-            start_idx = prev_start
-    end_idx = min(len(compact), start_idx + max_len)
-    open_after = compact.rfind(_HL_START, start_idx, end_idx)
-    close_after = compact.rfind(_HL_END, start_idx, end_idx)
-    if open_after > close_after:
-        next_close = compact.find(_HL_END, end_idx)
-        if next_close != -1:
-            end_idx = next_close + len(_HL_END)
-    prefix = "…" if start_idx > 0 else ""
-    suffix = "…" if end_idx < len(compact) else ""
-    return f"{prefix}{compact[start_idx:end_idx]}{suffix}"
-
-
-def _extract_meili_hit_formatting(material, formatted, query):
-    if not isinstance(formatted, dict):
-        return highlight_text(material.title, query), None, None
-    raw_title = formatted.get("title")
-    if isinstance(raw_title, str) and _HL_START in raw_title and _HL_END in raw_title:
-        highlighted_title = _render_meili_formatted(raw_title)
-    else:
-        highlighted_title = highlight_text(material.title, query)
-
-    candidates = [
-        ("摘要", "description", False),
-        ("扩展属性", "extra_metadata_text", False),
-        ("正文", "extracted_text", False),
-        ("文件名", "original_name", True),
-        ("标签", "tags", True),
-    ]
-    if material.record_type == Material.RecordType.PUBLICATION:
-        candidates.extend(
-            [
-                ("作者", "authors", True),
-                ("期刊", "journal_name", True),
-                ("DOI", "doi", True),
-            ]
-        )
-    candidates.append(("标题", "title", True))
-
-    for source_label, field_name, trim_long in candidates:
-        raw_val = formatted.get(field_name)
-        if not isinstance(raw_val, str) or _HL_START not in raw_val or _HL_END not in raw_val:
-            continue
-        compact = re.sub(r"\s+", " ", raw_val).strip()
-        if not compact:
-            continue
-        if trim_long:
-            compact = _trim_sentinel_window(compact)
-        return highlighted_title, _render_meili_formatted(compact), source_label
-    return highlighted_title, None, None
+    if connection.vendor == "postgresql":
+        tsquery_expr = _build_chunk_tsquery(terms)
+        if tsquery_expr is not None:
+            sql = (
+                "SELECT DISTINCT ON (version_id) version_id, SUBSTRING(content, 1, %s) "
+                "FROM library_materialtextchunk "
+                "WHERE version_id = ANY(%s) "
+                "AND to_tsvector('simple', search_tokens) @@ to_tsquery('simple', %s) "
+                "ORDER BY version_id, seq"
+            )
+            with connection.cursor() as cursor:
+                cursor.execute(sql, [TEXT_CHUNK_SIZE, list(version_ids), tsquery_expr])
+                rows = cursor.fetchall()
+            result = {pk: (chunk or "") for pk, chunk in rows}
+            missing_ids = [vid for vid in version_ids if vid not in result]
+            if missing_ids:
+                chunked_ids = set(
+                    MaterialTextChunk.objects.filter(version_id__in=missing_ids)
+                    .values_list("version_id", flat=True)
+                    .distinct()
+                )
+                unchunked_ids = [vid for vid in missing_ids if vid not in chunked_ids]
+                if unchunked_ids:
+                    result.update(
+                        _fetch_extracted_text_windows_substr(unchunked_ids, terms, window_len=window_len, lead=lead)
+                    )
+            return result
+    return _fetch_extracted_text_windows_substr(version_ids, terms, window_len=window_len, lead=lead)
 
 
 def _compat(name, local_obj, orig_obj):
@@ -265,6 +317,24 @@ def index_version(version):
         logger.exception("Could not update search index for material %s", material.pk)
 
 
+def _iter_json_batches(items, doc_fn, *, max_count=50, max_bytes=None):
+    if max_bytes is None:
+        max_bytes = MEILI_MAX_BATCH_BYTES
+    batch = []
+    batch_bytes = 2
+    for item in items:
+        doc = doc_fn(item)
+        doc_bytes = len(json.dumps(doc))
+        if batch and (len(batch) >= max_count or batch_bytes + doc_bytes + 2 > max_bytes):
+            yield batch
+            batch = []
+            batch_bytes = 2
+        batch.append(doc)
+        batch_bytes += doc_bytes + 2
+    if batch:
+        yield batch
+
+
 def index_versions(versions_or_ids, chunk_size=50):
     if not settings.MEILI_ENABLED:
         return
@@ -291,9 +361,7 @@ def index_versions(versions_or_ids, chunk_size=50):
         return
     doc_fn = _compat("search_document", search_document, _ORIG_SEARCH_DOCUMENT)
     req_mod = _compat("requests", requests, _ORIG_REQUESTS)
-    for i in range(0, len(versions), chunk_size):
-        chunk = versions[i : i + chunk_size]
-        documents = [doc_fn(version) for version in chunk]
+    for documents in _iter_json_batches(versions, doc_fn, max_count=chunk_size):
         try:
             response = req_mod.put(
                 url, json=documents, headers=_compat("_headers", _headers, _ORIG_HEADERS)(), timeout=30
@@ -488,11 +556,37 @@ def _wait_for_task(task_uid, timeout=60):
     raise requests.Timeout("Timed out waiting for Meilisearch task")
 
 
-def search_materials(user, query, limit=None, *, meili_filters=None, meili_sort=None, token=None):
+def _meili_post(req_mod, url, *, json, headers, timeout):
+    post_fn = (
+        _MEILI_SESSION.post if (req_mod is _ORIG_REQUESTS and req_mod.post is _ORIG_REQUESTS_POST) else req_mod.post
+    )
+    return post_fn(url, json=json, headers=headers, timeout=timeout)
+
+
+def _resolve_allowed_group_ids(user, *, token=None, allowed_group_ids=_UNSET):
+    is_unrestricted = bool((user.is_staff or user.is_superuser) and not (token is not None and token.is_group_scoped))
+    if is_unrestricted:
+        return True, None
+    if token is not None and token.is_group_scoped:
+        return False, list(accessible_groups(user, token=token).values_list("id", flat=True))
+    if allowed_group_ids is not _UNSET:
+        return False, list(allowed_group_ids or [])
+    return False, list(accessible_groups(user, token=token).values_list("id", flat=True))
+
+
+def search_materials(
+    user,
+    query,
+    limit=None,
+    *,
+    meili_filters=None,
+    meili_sort=None,
+    token=None,
+    allowed_group_ids=_UNSET,
+):
     if limit is None:
         limit = max(1, int(getattr(settings, "MEILI_MAX_TOTAL_HITS", 50000)))
-    is_unrestricted = bool((user.is_staff or user.is_superuser) and not (token is not None and token.is_group_scoped))
-    allowed_ids = None if is_unrestricted else list(accessible_groups(user, token=token).values_list("id", flat=True))
+    is_unrestricted, allowed_ids = _resolve_allowed_group_ids(user, token=token, allowed_group_ids=allowed_group_ids)
     queryset = accessible_materials(user, allowed_group_ids=allowed_ids, token=token)
     if not query:
         return queryset
@@ -516,7 +610,9 @@ def search_materials(user, query, limit=None, *, meili_filters=None, meili_sort=
         if meili_sort:
             payload["sort"] = meili_sort
         try:
-            response = _compat("requests", requests, _ORIG_REQUESTS).post(
+            req_mod = _compat("requests", requests, _ORIG_REQUESTS)
+            response = _meili_post(
+                req_mod,
                 url,
                 json=payload,
                 headers=_compat("_headers", _headers, _ORIG_HEADERS)(),
@@ -583,13 +679,14 @@ def search_materials_page(
     meili_filters=None,
     meili_sort=None,
     token=None,
+    allowed_group_ids=_UNSET,
+    folder_map=None,
 ):
     if not query or not settings.MEILI_ENABLED:
         return None
     page = max(1, int(page or 1))
     page_size = max(1, int(page_size or 20))
-    is_unrestricted = bool((user.is_staff or user.is_superuser) and not (token is not None and token.is_group_scoped))
-    allowed_ids = None if is_unrestricted else list(accessible_groups(user, token=token).values_list("id", flat=True))
+    is_unrestricted, allowed_ids = _resolve_allowed_group_ids(user, token=token, allowed_group_ids=allowed_group_ids)
     queryset = accessible_materials(user, allowed_group_ids=allowed_ids, token=token)
     if not is_unrestricted and not allowed_ids:
         return {"mode": "paged", "items": [], "total_hits": 0, "page": 1, "snippets": {}}
@@ -607,21 +704,6 @@ def search_materials_page(
         "hitsPerPage": page_size,
         "filter": " AND ".join(clauses),
         "attributesToRetrieve": ["id"],
-        "attributesToCrop": ["description:80", "extra_metadata_text:80", "extracted_text:80"],
-        "cropMarker": "…",
-        "attributesToHighlight": [
-            "title",
-            "description",
-            "extra_metadata_text",
-            "extracted_text",
-            "original_name",
-            "tags",
-            "authors",
-            "journal_name",
-            "doi",
-        ],
-        "highlightPreTag": _HL_START,
-        "highlightPostTag": _HL_END,
     }
     if meili_sort:
         payload["sort"] = meili_sort
@@ -629,7 +711,7 @@ def search_materials_page(
     req_mod = _compat("requests", requests, _ORIG_REQUESTS)
     headers_fn = _compat("_headers", _headers, _ORIG_HEADERS)
     try:
-        response = req_mod.post(url, json=payload, headers=headers_fn(), timeout=3)
+        response = _meili_post(req_mod, url, json=payload, headers=headers_fn(), timeout=3)
         response.raise_for_status()
         data = response.json()
         if not isinstance(data, dict):
@@ -644,43 +726,62 @@ def search_materials_page(
             if page > last_page:
                 page = last_page
                 payload["page"] = page
-                response = req_mod.post(url, json=payload, headers=headers_fn(), timeout=3)
+                response = _meili_post(req_mod, url, json=payload, headers=headers_fn(), timeout=3)
                 response.raise_for_status()
                 data = response.json()
                 raw_total = data.get("totalHits", raw_total)
                 hits = data.get("hits", [])
 
         ids = []
-        formatted_by_id = {}
         for hit in hits:
             if not isinstance(hit, dict):
                 continue
             parsed_id = parse_ascii_int(hit.get("id"))
             if parsed_id is not None:
                 ids.append(parsed_id)
-                if isinstance(hit.get("_formatted"), dict):
-                    formatted_by_id[parsed_id] = hit["_formatted"]
 
-        base_qs = queryset.select_related(
-            "folder", "folder__group", "category", "publication", "publication__journal"
-        ).prefetch_related("collections")
-        permitted = {}
+        permitted_types = {}
+        acl_qs = queryset.select_related(None).defer(None)
         for idx in range(0, len(ids), 900):
             batch_ids = ids[idx : idx + 900]
-            for item in base_qs.filter(pk__in=batch_ids):
-                permitted[item.pk] = item
-        items = [permitted[item_id] for item_id in ids if item_id in permitted]
+            for pk, rtype in acl_qs.filter(pk__in=batch_ids).values_list("pk", "record_type"):
+                permitted_types[pk] = rtype
+        permitted_ids = [item_id for item_id in ids if item_id in permitted_types]
+
+        items = []
+        if permitted_ids:
+            sr_fields = ["current_version", "uploaded_by", "category"]
+            if folder_map is None:
+                sr_fields.extend(["folder", "folder__group"])
+            if any(permitted_types[pk] == Material.RecordType.PUBLICATION for pk in permitted_ids):
+                sr_fields.extend(["publication", "publication__journal"])
+            permitted = {}
+            for idx in range(0, len(permitted_ids), 900):
+                batch_ids = permitted_ids[idx : idx + 900]
+                hyd_qs = (
+                    Material.objects.filter(pk__in=batch_ids)
+                    .select_related(*sr_fields)
+                    .defer("current_version__extracted_text")
+                    .prefetch_related("groups")
+                )
+                for item in hyd_qs:
+                    if folder_map is not None and item.folder_id and item.folder_id in folder_map:
+                        Material.folder.field.set_cached_value(item, folder_map[item.folder_id])
+                    permitted[item.pk] = item
+            items = [permitted[item_id] for item_id in permitted_ids if item_id in permitted]
 
         if not has_paged_total:
+            if items:
+                for idx in range(0, len(items), 900):
+                    prefetch_related_objects(items[idx : idx + 900], "collections")
             return {"mode": "list", "items": items}
 
-        snippets = {item.pk: _extract_meili_hit_formatting(item, formatted_by_id.get(item.pk), query) for item in items}
         return {
             "mode": "paged",
             "items": items,
             "total_hits": max(0, raw_total),
             "page": page,
-            "snippets": snippets,
+            "snippets": {},
         }
     except requests.RequestException:
         logger.warning("Search engine unavailable; using database fallback", exc_info=True)
@@ -797,19 +898,12 @@ def rebuild_search_index_all(chunk_size=50):
         .order_by("id")
     )
     put_url = f"{settings.MEILI_URL}/indexes/{settings.MEILI_INDEX}/documents?primaryKey=id"
-    batch = []
     count = 0
-    for material in materials.iterator(chunk_size=chunk_size):
-        batch.append(doc_fn(material.current_version))
-        if len(batch) >= chunk_size:
-            put_resp = req_mod.put(put_url, json=batch, headers=headers_fn(), timeout=60)
-            put_resp.raise_for_status()
-            put_json = put_resp.json()
-            if isinstance(put_json, dict) and put_json.get("taskUid") is not None:
-                wait_fn(put_json["taskUid"])
-            count += len(batch)
-            batch = []
-    if batch:
+    for batch in _iter_json_batches(
+        (material.current_version for material in materials.iterator(chunk_size=chunk_size)),
+        doc_fn,
+        max_count=chunk_size,
+    ):
         put_resp = req_mod.put(put_url, json=batch, headers=headers_fn(), timeout=60)
         put_resp.raise_for_status()
         put_json = put_resp.json()
@@ -820,6 +914,7 @@ def rebuild_search_index_all(chunk_size=50):
 
 
 _ORIG_REQUESTS = requests
+_ORIG_REQUESTS_POST = requests.post
 _ORIG_HEADERS = _headers
 _ORIG_ENSURE_INDEX = ensure_index
 _ORIG_UPDATE_INDEX_SETTINGS = update_index_settings

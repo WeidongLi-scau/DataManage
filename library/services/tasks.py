@@ -35,7 +35,7 @@ from .preview import (
     decode_zip_entry_name,
     validate_image_stream,
 )
-from .search import index_version, index_versions, rebuild_search_index_all
+from .search import index_version, index_versions, rebuild_search_index_all, sync_version_text_chunks
 
 logger = logging.getLogger(__name__)
 _LOG_CTRL_RE = re.compile(r"[\r\n\t\x00-\x1f\x7f]")
@@ -759,17 +759,22 @@ def process_version(version_id, *, force=False):
         version.error_message = f"文件解析失败：{type(exc).__name__}"[:500]
     version.extracted_text = _sanitize_extracted_text(version.extracted_text)
     version.error_message = _sanitize_extracted_text(version.error_message, max_chars=500)
-    version.save(
-        update_fields=[
-            "sha256",
-            "extracted_text",
-            "content_type",
-            "status",
-            "error_message",
-            "preview_file",
-            "updated_at",
-        ]
-    )
+    version._skip_text_chunk_sync = True
+    try:
+        version.save(
+            update_fields=[
+                "sha256",
+                "extracted_text",
+                "content_type",
+                "status",
+                "error_message",
+                "preview_file",
+                "updated_at",
+            ]
+        )
+    finally:
+        version._skip_text_chunk_sync = False
+    sync_version_text_chunks(version)
     UploadBatchItem.objects.filter(
         material_id=version.material_id,
         material__current_version_id=version.pk,

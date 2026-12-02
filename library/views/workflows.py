@@ -23,6 +23,7 @@ from ..permissions import (
     managed_group_id_set,
 )
 from ..services.exports import export_response
+from ..services.search import sync_version_text_chunks
 from ..services.validation import parse_ascii_int as _parse_ascii_int
 from ..templatetags.library_extras import can_preview_version
 from ._helpers import (
@@ -96,7 +97,7 @@ def restore_version(request, material_id, version_id):
             number = (
                 locked.versions.order_by("-version_number").values_list("version_number", flat=True).first() or 0
             ) + 1
-            version = MaterialVersion.objects.create(
+            version = MaterialVersion(
                 material=locked,
                 version_number=number,
                 original_file=source.original_file.name,
@@ -112,6 +113,12 @@ def restore_version(request, material_id, version_id):
                 error_message=source.error_message,
                 created_by=request.user,
             )
+            version._skip_text_chunk_sync = True
+            try:
+                version.save()
+            finally:
+                version._skip_text_chunk_sync = False
+            sync_version_text_chunks(version)
             locked.current_version = version
             locked.save(update_fields=["current_version", "updated_at"])
             _call_public_audit(

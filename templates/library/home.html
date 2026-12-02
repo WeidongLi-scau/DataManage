@@ -1,4 +1,4 @@
-{% extends 'library/base.html' %}{% load static directory_tags library_extras %}
+{% extends 'library/base.html' %}{% load static %}
 {% block title %}资料检索 · 组内资料库{% endblock %}
 {% block content %}
 <section class="page-heading library-heading">
@@ -34,19 +34,19 @@
       <fieldset class="filter-row">
         <legend class="visually-hidden">常用筛选</legend>
         <label>项目 / 课题
-          <select name="group" id="search-group"><option value="">全部可访问分组</option>{% for group in groups %}<option value="{{ group.id }}" {% if group_filter == group.id|stringformat:'s' %}selected{% endif %}>{{ group.name }}</option>{% endfor %}</select>
+          <select name="group" id="search-group"><option value="">全部可访问分组</option>{% for group in groups %}<option value="{{ group.id }}" {% if group_pk == group.id %}selected{% endif %}>{{ group.name }}</option>{% endfor %}</select>
         </label>
         <label for="search-folder">归档文件夹
-          <select name="folder" id="search-folder" data-searchable="true" aria-describedby="folder-filter-help"><option value="">全部文件夹</option>{% regroup folder_options by group as folder_groups %}{% for folder_group in folder_groups %}<optgroup label="{{ folder_group.grouper.name }}" data-group="{{ folder_group.grouper.pk }}">{% for option in folder_group.list %}<option value="{{ option.pk }}" data-group="{{ option.group_id }}" {% if folder_filter == option.pk|stringformat:'s' %}selected{% endif %}>{{ option.display_path }}</option>{% endfor %}</optgroup>{% endfor %}</select>
+          <select name="folder" id="search-folder" data-searchable="true" aria-describedby="folder-filter-help"><option value="">全部文件夹</option>{% for folder_group in folder_groups %}<optgroup label="{{ folder_group.grouper.name }}" data-group="{{ folder_group.grouper.pk }}">{% for option in folder_group.list %}<option value="{{ option.pk }}" data-group="{{ option.group_id }}" {% if folder_pk == option.pk %}selected{% endif %}>{{ option.display_path }}</option>{% endfor %}</optgroup>{% endfor %}</select>
         </label>
         <label>记录类型
           <select name="record_type" data-searchable="false"><option value="">全部类型</option>{% for val, label in record_type_choices %}<option value="{{ val }}" {% if record_type_filter == val %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
         </label>
         <label>分类
-          <select name="category"><option value="">全部分类</option>{% for category in categories %}<option value="{{ category.id }}" {% if category_filter == category.id|stringformat:'s' %}selected{% endif %}>{{ category.name }}</option>{% endfor %}</select>
+          <select name="category"><option value="">全部分类</option>{% for category in categories %}<option value="{{ category.id }}" {% if category_pk == category.id %}selected{% endif %}>{{ category.name }}</option>{% endfor %}</select>
         </label>
         <label>文件类型
-          <select name="type"><option value="">所有类型</option>{% for ext in extensions %}<option value="{{ ext|slice:'1:' }}" {% if type_filter == ext|slice:'1:' %}selected{% endif %}>{{ ext|upper }}</option>{% endfor %}</select>
+          <select name="type"><option value="">所有类型</option>{% for ext_opt in extension_options %}<option value="{{ ext_opt.value }}" {% if ext_opt.selected %}selected{% endif %}>{{ ext_opt.label }}</option>{% endfor %}</select>
         </label>
         <label>排序
           <select name="sort"><option value="-created_at" {% if sort_filter == '-created_at' %}selected{% endif %}>最新上传</option><option value="created_at" {% if sort_filter == 'created_at' %}selected{% endif %}>最早上传</option><option value="-document_date" {% if sort_filter == '-document_date' %}selected{% endif %}>资料日期较新</option><option value="document_date" {% if sort_filter == 'document_date' %}selected{% endif %}>资料日期较早</option></select>
@@ -65,8 +65,8 @@
         <details class="advanced-filters" {% if collection_filter or uploader_filter or uploaded_after or uploaded_before or document_after or document_before or author_filter or journal_filter or year_filter or volume_filter or issue_filter or doi_filter %}open{% endif %}>
           <summary>更多筛选{% if collection_filter or uploader_filter or uploaded_after or uploaded_before or document_after or document_before or author_filter or journal_filter or year_filter or volume_filter or issue_filter or doi_filter %}<span class="filter-active">已应用</span>{% endif %}</summary>
           <div class="advanced-filter-fields">
-            <label for="legacy-collection">专题合集<select name="collection" id="legacy-collection" aria-describedby="legacy-collection-help"><option value="">全部专题合集</option>{% for collection in collections %}<option value="{{ collection.id }}" {% if collection_filter == collection.id|stringformat:'s' %}selected{% endif %}>{{ collection.name }}</option>{% endfor %}</select><small id="legacy-collection-help" class="visually-hidden">按跨目录专题合集筛选；目录归档请使用“归档文件夹”。</small></label>
-            <label>上传者<select name="uploader"><option value="">所有上传者</option>{% for uploader in uploaders %}<option value="{{ uploader.uploaded_by_id }}" {% if uploader_filter == uploader.uploaded_by_id|stringformat:'s' %}selected{% endif %}>{{ uploader|display_name }}</option>{% endfor %}</select></label>
+            <label for="legacy-collection">专题合集<select name="collection" id="legacy-collection" aria-describedby="legacy-collection-help"><option value="">全部专题合集</option>{% for collection in collections %}<option value="{{ collection.id }}" {% if collection_pk == collection.id %}selected{% endif %}>{{ collection.name }}</option>{% endfor %}</select><small id="legacy-collection-help" class="visually-hidden">按跨目录专题合集筛选；目录归档请使用“归档文件夹”。</small></label>
+            <label>上传者<select name="uploader"><option value="">所有上传者</option>{% for uploader_opt in uploader_options %}<option value="{{ uploader_opt.id }}" {% if uploader_opt.selected %}selected{% endif %}>{{ uploader_opt.name }}</option>{% endfor %}</select></label>
             <label for="search-doc-after">资料日期从<input id="search-doc-after" type="date" name="document_after" value="{{ document_after }}"></label>
             <label for="search-doc-before">资料日期至<input id="search-doc-before" type="date" name="document_before" value="{{ document_before }}"></label>
             <label for="search-upload-after">上传日期从<input id="search-upload-after" type="date" name="after" value="{{ uploaded_after }}"></label>
@@ -129,10 +129,10 @@
     <span>已存筛选：</span>
     <div class="tag-row" data-preset-list>
       {% for sf in saved_filters %}
-        <span class="preset-chip" data-preset-chip data-filter-id="{{ sf.pk }}" data-query="{{ sf.query_string }}" data-label="{{ sf.name }}" data-edit-url="{% url 'saved_filter_edit' sf.pk %}" data-delete-url="{% url 'saved_filter_delete' sf.pk %}">
-          <a href="{% url 'home' %}?{{ sf.query_string }}">{{ sf.name }}</a>
+        <span class="preset-chip" data-preset-chip data-filter-id="{{ sf.pk }}" data-query="{{ sf.query_string }}" data-label="{{ sf.name }}" data-edit-url="{{ sf.edit_url }}" data-delete-url="{{ sf.delete_url }}">
+          <a href="{{ home_url }}?{{ sf.query_string }}">{{ sf.name }}</a>
           <button type="button" class="preset-chip-action" data-preset-rename data-js-only aria-label="重命名筛选组合 {{ sf.name }}">重命名</button>
-          <form method="post" action="{% url 'saved_filter_delete' sf.pk %}" class="preset-delete-form" data-preset-delete-form>
+          <form method="post" action="{{ sf.delete_url }}" class="preset-delete-form" data-preset-delete-form>
             {% csrf_token %}
             <input type="hidden" name="next" value="{{ request.get_full_path }}">
             <button type="submit" aria-label="删除已存筛选 {{ sf.name }}">×</button>
@@ -183,12 +183,12 @@
         {% for material in page_obj.object_list %}
           <article class="material-card">
             <label class="material-select"><input type="checkbox" name="materials" value="{{ material.pk }}"><span class="visually-hidden">选择 {{ material.title }}</span></label>
-            <div class="file-badge" data-ext="{{ material.extension|slice:'1:'|lower|default:'file' }}" aria-hidden="true">{% if material.extension == '.pdf' %}PDF{% elif material.extension == '.docx' %}DOC{% elif material.extension == '.png' %}PNG{% else %}{{ material.extension|slice:'1:'|upper|default:'FILE' }}{% endif %}</div>
+            <div class="file-badge" data-ext="{{ material.ext_data }}" aria-hidden="true">{{ material.ext_badge }}</div>
             <div class="material-main">
               <div class="material-title-row">
-                <a class="material-title" href="{% url 'material_detail' material.id %}">{{ material.title }}</a>
+                <a class="material-title" href="{{ material.detail_url }}">{{ material.title }}</a>
                 {% if material.record_type != 'material' %}<span class="record-type-label {{ material.record_type }}">{{ material.get_record_type_display }}</span>{% endif %}
-                {% if material.current_version_id and material.processing_status != 'ready' %}<span class="processing-pill {{ material.processing_status }}">{{ material.current_version.get_status_display|default:'处理中' }}</span>{% endif %}
+                {% if material.current_version_id and material.processing_status != 'ready' %}<span class="processing-pill {{ material.processing_status }}">{{ material.processing_status_label }}</span>{% endif %}
               </div>
               {% if material.search_snippet %}
                 <p class="material-description">{% if material.search_snippet_source %}<span class="snippet-source">{{ material.search_snippet_source }}</span>{% endif %}{{ material.search_snippet }}</p>
@@ -196,36 +196,35 @@
                 <p class="material-description">{{ material.description|default:material.original_name|truncatechars:150 }}</p>
               {% endif %}
               <div class="meta-line">
-                <span class="mobile-ext-badge" data-ext="{{ material.extension|slice:'1:'|lower|default:'file' }}" aria-hidden="true">{% if material.extension == '.pdf' %}PDF{% elif material.extension == '.docx' %}DOC{% elif material.extension == '.png' %}PNG{% else %}{{ material.extension|slice:'1:'|upper|default:'FILE' }}{% endif %}</span>
-                {% archive_location material as location %}{% if location %}<span class="archive-path"><a href="{% url 'folder_browse' location.folder.group_id location.folder.pk %}"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z"/></svg><span>{{ location.path }}</span></a></span>{% endif %}
-                <span>{{ material.uploaded_by|display_name }}</span>
-                <span><time datetime="{{ material.created_at|date:'c' }}">{{ material.created_at|date:'Y-m-d' }}</time></span>
-                {% if material.record_type == 'publication' and material.publication.publication_date %}<span>发表 {{ material.publication.publication_date|date:'Y-m-d' }}</span>{% elif material.record_type == 'publication' and material.publication.publication_year %}<span>发表 {{ material.publication.publication_year }}</span>{% elif material.document_date %}<span>日期 {{ material.document_date|date:'Y-m-d' }}</span>{% endif %}
-                {% if material.current_version_id %}<span class="tabular">{{ material.current_version.file_size|filesizeformat }}</span>{% endif %}
+                <span class="mobile-ext-badge" data-ext="{{ material.ext_data }}" aria-hidden="true">{{ material.ext_badge }}</span>
+                {% if material.location_path %}<span class="archive-path"><a href="{{ material.location_url }}"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z"/></svg><span>{{ material.location_path }}</span></a></span>{% endif %}
+                <span>{{ material.uploader_display }}</span>
+                <span><time datetime="{{ material.created_iso }}">{{ material.created_ymd }}</time></span>
+                {% if material.doc_date_display %}<span>{{ material.doc_date_display }}</span>{% endif %}
+                {% if material.current_version_id %}<span class="tabular">{{ material.file_size_display }}</span>{% endif %}
               </div>
-              {% visible_groups material as material_groups %}
-              {% if material_groups or material.category or material.tags or material.record_type == 'publication' and material.publication.displayed_journal %}
+              {% if material.has_tag_row %}
                 <div class="tag-row">
-                  {% for group in material_groups %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
+                  {% for group in material.visible_group_list %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
                   {% if material.category %}<span class="tag">{{ material.category.name }}</span>{% endif %}
-                  {% if material.record_type == 'publication' and material.publication.displayed_journal %}<span class="tag journal-tag">{{ material.publication.displayed_journal }}</span>{% endif %}
-                  {% for tag in material.tags|split_tags|slice:":4" %}<span class="tag">{{ tag }}</span>{% endfor %}
+                  {% if material.pub_journal_display %}<span class="tag journal-tag">{{ material.pub_journal_display }}</span>{% endif %}
+                  {% for tag in material.tag_list %}<span class="tag">{{ tag }}</span>{% endfor %}
                 </div>
               {% endif %}
             </div>
             <div class="card-actions">
               {% if material.is_previewable %}
-                <a class="icon-button card-quick-btn" href="{% url 'preview_material' material.id %}" aria-label="在线预览：{{ material.title }}" title="在线预览">
+                <a class="icon-button card-quick-btn" href="{{ material.preview_url }}" aria-label="在线预览：{{ material.title }}" title="在线预览">
                   <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
                 </a>
               {% endif %}
-              <button type="button" class="icon-button card-quick-btn card-star-btn{% if material.is_starred %} is-starred{% endif %}" data-star-url="{% url 'material_star_toggle' material.pk %}" data-star-title="{{ material.title }}" aria-pressed="{{ material.is_starred|yesno:'true,false' }}" aria-label="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}：{{ material.title }}" title="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}" data-js-only>
+              <button type="button" class="icon-button card-quick-btn card-star-btn{% if material.is_starred %} is-starred{% endif %}" data-star-url="{{ material.star_url }}" data-star-title="{{ material.title }}" aria-pressed="{{ material.is_starred|yesno:'true,false' }}" aria-label="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}：{{ material.title }}" title="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}" data-js-only>
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>
               </button>
-              <button type="submit" formaction="{% url 'material_star_toggle' material.pk %}?next={{ request.get_full_path|urlencode }}" formmethod="post" formnovalidate class="icon-button card-quick-btn card-star-btn{% if material.is_starred %} is-starred{% endif %}" aria-pressed="{{ material.is_starred|yesno:'true,false' }}" aria-label="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}：{{ material.title }}" title="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}" data-no-js-only>
+              <button type="submit" formaction="{{ material.star_url }}?next={{ next_encoded }}" formmethod="post" formnovalidate class="icon-button card-quick-btn card-star-btn{% if material.is_starred %} is-starred{% endif %}" aria-pressed="{{ material.is_starred|yesno:'true,false' }}" aria-label="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}：{{ material.title }}" title="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}" data-no-js-only>
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>
               </button>
-              <a class="card-action" href="{% url 'material_detail' material.id %}" aria-label="查看详情：{{ material.title }}">
+              <a class="card-action" href="{{ material.detail_url }}" aria-label="查看详情：{{ material.title }}">
                 <span>查看</span>
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
               </a>

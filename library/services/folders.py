@@ -36,16 +36,26 @@ def visible_folders(user, *, allowed_group_ids=None, token=None):
     return qs.filter(group__in=accessible_groups(user))
 
 
-def folder_choices(user, group=None, *, allowed_group_ids=None, group_verified=False, token=None):
+def folder_choices(user, group=None, *, allowed_group_ids=None, group_verified=False, token=None, group_map=None):
     if group is not None and group_verified:
         if token is not None and token.is_group_scoped and group.pk not in token.configured_allowed_group_ids():
             folders = []
         else:
-            folders = list(
-                Folder.objects.filter(group=group, deleted_at__isnull=True).select_related("group", "parent")
-            )
+            folders = list(Folder.objects.filter(group=group, deleted_at__isnull=True).select_related("group"))
+    elif group_map is not None and group is None and token is None and allowed_group_ids is not None:
+        if not allowed_group_ids:
+            folders = []
+        else:
+            folders = list(Folder.objects.filter(deleted_at__isnull=True, group_id__in=allowed_group_ids))
+            for folder in folders:
+                if folder.group_id in group_map:
+                    Folder.group.field.set_cached_value(folder, group_map[folder.group_id])
     else:
-        qs = visible_folders(user, allowed_group_ids=allowed_group_ids, token=token)
+        qs = (
+            visible_folders(user, allowed_group_ids=allowed_group_ids, token=token)
+            .select_related(None)
+            .select_related("group")
+        )
         folders = list(qs.filter(group=group) if group else qs)
     by_id = {folder.pk: folder for folder in folders}
     for folder in folders:

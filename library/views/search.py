@@ -1,10 +1,17 @@
 from datetime import datetime, time
+import hashlib
 import re
+import time as time_mod
 
+from django.conf import settings
 from django.contrib.auth.decorators import login_required
+from django.core.cache import cache
 from django.core.paginator import Paginator
 from django.db.models import Case, Exists, F, OrderBy, OuterRef, Q, When
 from django.shortcuts import render
+from django.template.defaultfilters import date as django_date
+from django.template.defaultfilters import filesizeformat as django_filesizeformat
+from django.template.defaultfilters import urlencode as django_urlencode
 from django.urls import reverse
 from django.utils import timezone
 
@@ -21,12 +28,112 @@ from ..services.search import (
 )
 from ..services.validation import MAX_DB_INT32, parse_safe_date
 from ..services.validation import parse_ascii_int as _parse_ascii_int
-from ..templatetags.library_extras import can_preview_version
+from ..templatetags.library_extras import can_preview_version, split_tags
 from ..templatetags.library_extras import display_name as format_display_name
 from ._helpers import _call_group_queryset, _call_search_materials, _group_queryset, _is_search_materials_patched
 from .workspace import _default_filter_name, sanitize_filter_query
 
 _SAFE_EXTENSION_RE = re.compile(r"[a-z0-9][a-z0-9._+-]{0,19}")
+_FACET_VERSION_KEY = "teaminfo:home_facet_catalog_version"
+
+
+def get_facet_catalog_version() -> int:
+    try:
+        val = cache.get(_FACET_VERSION_KEY)
+        if val is None:
+            cache.add(_FACET_VERSION_KEY, 1, timeout=None)
+            val = cache.get(_FACET_VERSION_KEY) or 1
+        return int(val)
+    except Exception:
+        return 0
+
+
+def bump_facet_catalog_version() -> None:
+    if getattr(settings, "TESTING", False):
+        return
+    try:
+        if not cache.add(_FACET_VERSION_KEY, 2, timeout=None):
+            cache.incr(_FACET_VERSION_KEY)
+    except Exception:
+        try:
+            cache.set(_FACET_VERSION_KEY, int(time_mod.monotonic_ns()), timeout=None)
+        except Exception:
+            pass
+
+
+def _home_facets(request, allowed_group_ids):
+    use_cache = not getattr(settings, "TESTING", False)
+    cache_key = None
+    if use_cache:
+        db_name = str(settings.DATABASES["default"].get("NAME", ""))
+        version = get_facet_catalog_version()
+        group_sig = ",".join(str(gid) for gid in sorted(allowed_group_ids))
+        digest = hashlib.sha256(f"{db_name}:{group_sig}".encode()).hexdigest()[:16]
+        cache_key = f"teaminfo:home_facets:v{version}:{digest}"
+        try:
+            cached = cache.get(cache_key)
+            if cached is not None:
+                return cached
+        except Exception:
+            pass
+
+    base_materials = accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
+    facet_rows = list(
+        base_materials.select_related(None)
+        .defer(None)
+        .values_list(
+            "uploaded_by_id",
+            "uploaded_by__username",
+            "uploaded_by__first_name",
+            "uploaded_by__last_name",
+            "current_version__extension",
+        )
+        .distinct()
+    )
+    uploader_map = {}
+    ext_set = set()
+    for uid, uname, fname, lname, ext in facet_rows:
+        if uid is not None and uid not in uploader_map:
+            uploader_map[uid] = {
+                "uploaded_by_id": uid,
+                "uploaded_by__username": uname or "",
+                "uploaded_by__first_name": fname or "",
+                "uploaded_by__last_name": lname or "",
+            }
+        if ext:
+            ext_set.add(ext)
+    uploaders = sorted(uploader_map.values(), key=lambda row: row["uploaded_by__username"])
+    extensions = sorted(ext_set)
+    result = (uploaders, extensions)
+    if use_cache and cache_key:
+        try:
+            cache.set(cache_key, result, timeout=30)
+        except Exception:
+            pass
+    return result
+
+
+def _hydrate_material_rows(page_rows, *, folder_map=None):
+    if not page_rows:
+        return []
+    page_ids = [pk for pk, _ in page_rows]
+    sr_fields = ["current_version", "uploaded_by", "category"]
+    if folder_map is None:
+        sr_fields.extend(["folder", "folder__group"])
+    if any(rt == Material.RecordType.PUBLICATION for _, rt in page_rows):
+        sr_fields.extend(["publication", "publication__journal"])
+    hyd_qs = (
+        Material.objects.filter(pk__in=page_ids)
+        .select_related(*sr_fields)
+        .defer("current_version__extracted_text")
+        .prefetch_related("groups")
+    )
+    by_pk = {}
+    for item in hyd_qs:
+        if folder_map is not None and item.folder_id and item.folder_id in folder_map:
+            Material.folder.field.set_cached_value(item, folder_map[item.folder_id])
+        by_pk[item.pk] = item
+    return [by_pk[pk] for pk in page_ids if pk in by_pk]
 
 
 class _PagedSearchPaginator:
@@ -104,9 +211,14 @@ def home(request):
         )
     allowed_group_ids = [group.pk for group in allowed_groups]
     allowed_group_id_set = set(allowed_group_ids)
+    group_obj_map = (
+        {group.pk: group for group in allowed_groups}
+        if all(isinstance(group, ArchiveGroup) for group in allowed_groups)
+        else None
+    )
     collections = list(accessible_collections(request.user, allowed_group_ids=allowed_group_ids))
     allowed_collection_id_set = {item.pk for item in collections}
-    folder_options = folder_choices(request.user, allowed_group_ids=allowed_group_ids)
+    folder_options = folder_choices(request.user, allowed_group_ids=allowed_group_ids, group_map=group_obj_map)
     folder_map = {folder.pk: folder for folder in folder_options}
     folder_path_map = {folder.pk: f"{folder.group.name} / {folder.display_path}" for folder in folder_options}
 
@@ -207,9 +319,10 @@ def home(request):
     page_obj = None
     meili_snippets = {}
 
+    is_patched = _is_search_materials_patched()
     if (folder_id and not selected_folder) or unauthorized_group or unauthorized_collection:
         results = accessible_materials(request.user, allowed_group_ids=allowed_group_ids).none()
-    elif query and not has_db_only_filters and not _is_search_materials_patched():
+    elif query and not has_db_only_filters and not is_patched:
         paged_res = search_materials_page(
             request.user,
             query,
@@ -217,6 +330,8 @@ def home(request):
             page_size=20,
             meili_filters=meili_filters,
             meili_sort=meili_sort,
+            allowed_group_ids=allowed_group_ids,
+            folder_map=folder_map,
         )
         if paged_res is not None and paged_res["mode"] == "paged":
             page_obj = _PagedSearchPage(
@@ -229,11 +344,23 @@ def home(request):
         elif paged_res is not None:
             results = paged_res["items"]
         else:
-            results = _call_search_materials(request.user, query, meili_filters=meili_filters, meili_sort=meili_sort)
+            results = _call_search_materials(
+                request.user,
+                query,
+                meili_filters=meili_filters,
+                meili_sort=meili_sort,
+                allowed_group_ids=allowed_group_ids,
+            )
     elif query:
-        results = _call_search_materials(request.user, query, meili_filters=meili_filters, meili_sort=meili_sort)
+        search_kwargs = {"meili_filters": meili_filters, "meili_sort": meili_sort}
+        if not is_patched:
+            search_kwargs["allowed_group_ids"] = allowed_group_ids
+        results = _call_search_materials(request.user, query, **search_kwargs)
     else:
-        results = _call_search_materials(request.user, query)
+        search_kwargs = {}
+        if not is_patched:
+            search_kwargs["allowed_group_ids"] = allowed_group_ids
+        results = _call_search_materials(request.user, query, **search_kwargs)
 
     def item_document_date(item):
         if item.record_type == Material.RecordType.PUBLICATION:
@@ -312,17 +439,17 @@ def home(request):
                 and doi_filter.casefold() in item.publication.doi.casefold()
             ]
         if sort in filters:
-            reverse = sort.startswith("-")
+            sort_descending = sort.startswith("-")
             sort_field = sort.lstrip("-")
             if sort_field == "document_date":
                 dated = [item for item in results if item_document_date(item) is not None]
                 undated = [item for item in results if item_document_date(item) is None]
                 dated.sort(key=lambda item: item.created_at, reverse=True)
-                dated.sort(key=item_document_date, reverse=reverse)
+                dated.sort(key=item_document_date, reverse=sort_descending)
                 undated.sort(key=lambda item: item.created_at, reverse=True)
                 results = dated + undated
             else:
-                results.sort(key=lambda item: getattr(item, sort_field), reverse=reverse)
+                results.sort(key=lambda item: getattr(item, sort_field), reverse=sort_descending)
     elif page_obj is None:
         if folder_id:
             results = results.filter(folder_id__in=folder_ids)
@@ -398,13 +525,40 @@ def home(request):
                 )
             else:
                 results = results.order_by(sort)
-        results = results.select_related(
-            "folder", "folder__group", "category", "publication", "publication__journal"
-        ).prefetch_related("collections")
 
     if page_obj is None:
-        paginator = Paginator(results, 20)
-        page_obj = paginator.get_page(request.GET.get("page"))
+        if isinstance(results, list):
+            paginator = Paginator(results, 20)
+            page_obj = paginator.get_page(request.GET.get("page"))
+        else:
+            raw_page = (request.GET.get("page") or "").strip()
+            if raw_page in ("", "1"):
+                probe_rows = list(results.select_related(None).defer(None).values_list("pk", "record_type")[:21])
+                if len(probe_rows) <= 20:
+                    page_rows = probe_rows
+                    paginator = _PagedSearchPaginator(len(probe_rows), 20)
+                else:
+                    page_rows = probe_rows[:20]
+                    paginator = _PagedSearchPaginator(results.count(), 20)
+                page_num = 1
+            else:
+                total_count = results.count()
+                paginator = _PagedSearchPaginator(total_count, 20)
+                parsed_page = _parse_ascii_int(raw_page, min_value=1)
+                if parsed_page is None:
+                    try:
+                        int_page = int(raw_page)
+                        page_num = paginator.num_pages if int_page < 1 else 1
+                    except (TypeError, ValueError):
+                        page_num = 1
+                else:
+                    page_num = min(parsed_page, paginator.num_pages)
+                offset = (page_num - 1) * 20
+                page_rows = list(
+                    results.select_related(None).defer(None).values_list("pk", "record_type")[offset : offset + 20]
+                )
+            hydrated = _hydrate_material_rows(page_rows, folder_map=folder_map)
+            page_obj = _PagedSearchPage(hydrated, page_num, paginator)
     page_items = list(page_obj.object_list)
     if page_items and request.user.is_authenticated:
         starred_ids = set(
@@ -446,28 +600,83 @@ def home(request):
                 )
                 item.search_snippet = snippet
                 item.search_snippet_source = source_label
+
+    home_url = reverse("home")
+    for item in page_items:
+        ext = item.extension or ""
+        item.ext_data = ext[1:].lower() or "file"
+        if ext == ".pdf":
+            item.ext_badge = "PDF"
+        elif ext == ".docx":
+            item.ext_badge = "DOC"
+        elif ext == ".png":
+            item.ext_badge = "PNG"
+        else:
+            item.ext_badge = ext[1:].upper() or "FILE"
+        item.detail_url = reverse("material_detail", args=[item.pk])
+        item.preview_url = reverse("preview_material", args=[item.pk]) if item.is_previewable else ""
+        item.star_url = reverse("material_star_toggle", args=[item.pk])
+        item.processing_status_label = (
+            (item.current_version.get_status_display() or "处理中") if item.current_version_id else ""
+        )
+        folder_obj = folder_map.get(item.folder_id) if item.folder_id else None
+        if folder_obj is not None:
+            item.location_path = folder_path_map.get(folder_obj.pk, "")
+            item.location_url = reverse("folder_browse", args=[folder_obj.group_id, folder_obj.pk])
+        else:
+            item.location_path = ""
+            item.location_url = ""
+        item.uploader_display = format_display_name(item.uploaded_by)
+        item.created_iso = django_date(item.created_at, "c")
+        item.created_ymd = django_date(item.created_at, "Y-m-d")
+        pub = getattr(item, "publication", None) if item.record_type == Material.RecordType.PUBLICATION else None
+        if pub is not None and pub.publication_date:
+            item.doc_date_display = f"发表 {django_date(pub.publication_date, 'Y-m-d')}"
+        elif pub is not None and pub.publication_year:
+            item.doc_date_display = f"发表 {pub.publication_year}"
+        elif item.document_date:
+            item.doc_date_display = f"日期 {django_date(item.document_date, 'Y-m-d')}"
+        else:
+            item.doc_date_display = ""
+        item.file_size_display = (
+            django_filesizeformat(item.current_version.file_size) if item.current_version_id else ""
+        )
+        item.visible_group_list = sorted(
+            (g for g in item.groups.all() if g.is_active and g.pk in allowed_group_id_set),
+            key=lambda g: (g.name.casefold(), g.pk),
+        )
+        item.pub_journal_display = pub.displayed_journal if pub is not None else ""
+        item.tag_list = split_tags(item.tags)[:4]
+        item.has_tag_row = bool(
+            item.visible_group_list or item.category_id or item.tag_list or item.pub_journal_display
+        )
+
     pagination_params = request.GET.copy()
     pagination_params.pop("page", None)
-    base_materials = accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
     categories = list(MaterialCategory.objects.filter(is_active=True))
-    uploaders = list(
-        base_materials.exclude(uploaded_by_id__isnull=True)
-        .values(
-            "uploaded_by_id",
-            "uploaded_by__username",
-            "uploaded_by__first_name",
-            "uploaded_by__last_name",
-        )
-        .distinct()
-        .order_by("uploaded_by__username")
-    )
-    extensions = list(
-        base_materials.exclude(current_version__isnull=True)
-        .exclude(current_version__extension="")
-        .values_list("current_version__extension", flat=True)
-        .distinct()
-        .order_by("current_version__extension")
-    )
+    uploaders, extensions = _home_facets(request, allowed_group_ids)
+
+    folder_groups = []
+    current_group_id = object()
+    current_bucket = None
+    for folder in folder_options:
+        if folder.group_id != current_group_id:
+            current_group_id = folder.group_id
+            current_bucket = {"grouper": folder.group, "list": []}
+            folder_groups.append(current_bucket)
+        current_bucket["list"].append(folder)
+
+    extension_options = [
+        {"value": ext[1:], "label": ext.upper(), "selected": extension == ext[1:]} for ext in extensions
+    ]
+    uploader_options = [
+        {
+            "id": item["uploaded_by_id"],
+            "name": format_display_name(item),
+            "selected": uploader_pk == item["uploaded_by_id"],
+        }
+        for item in uploaders
+    ]
 
     group_name_map = {group.pk: group.name for group in allowed_groups}
     category_name_map = {item.pk: item.name for item in categories}
@@ -578,9 +787,14 @@ def home(request):
 
     clean_filter_qs, clean_filter_params = sanitize_filter_query(request.GET.urlencode())
     user_saved_filters = list(SavedFilter.objects.filter(user=request.user).order_by("-updated_at", "-pk"))
+    for sf in user_saved_filters:
+        sf.edit_url = reverse("saved_filter_edit", args=[sf.pk])
+        sf.delete_url = reverse("saved_filter_delete", args=[sf.pk])
 
     context = {
         "page_obj": page_obj,
+        "home_url": home_url,
+        "next_encoded": django_urlencode(request.get_full_path()),
         "has_filters": any(
             request.GET.get(key)
             for key in (
@@ -608,19 +822,25 @@ def home(request):
         "query": query,
         "type_filter": extension,
         "category_filter": category,
+        "category_pk": category_pk,
         "group_filter": group_id,
+        "group_pk": group_pk,
         "folder_filter": folder_id,
+        "folder_pk": folder_pk,
         "folder_error": folder_error,
         "selected_folder": selected_folder,
         "folder_options": folder_options,
+        "folder_groups": folder_groups,
         "folder_path_map": folder_path_map,
         "allowed_group_ids": set(allowed_group_ids),
         "uploader_filter": uploader_id,
+        "uploader_pk": uploader_pk,
         "uploaded_after": request.GET.get("after", ""),
         "uploaded_before": request.GET.get("before", ""),
         "document_after": request.GET.get("document_after", ""),
         "document_before": request.GET.get("document_before", ""),
         "collection_filter": collection_id,
+        "collection_pk": collection_pk,
         "record_type_filter": record_type,
         "record_type_choices": Material.RecordType.choices,
         "sort_filter": sort,
@@ -635,7 +855,9 @@ def home(request):
         "collections": collections,
         "categories": categories,
         "extensions": extensions,
+        "extension_options": extension_options,
         "uploaders": uploaders,
+        "uploader_options": uploader_options,
         "saved_filters": user_saved_filters,
         "starred_ids": starred_ids,
         "current_filter_query": clean_filter_qs,

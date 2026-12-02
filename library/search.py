@@ -1,9 +1,11 @@
 import requests
 
 from .services.search import (
+    MEILI_MAX_BATCH_BYTES,
     _headers,
     _wait_for_task,
     build_search_snippet,
+    chunk_search_tokens,
     enqueue_index_versions,
     ensure_index,
     fetch_extracted_text_windows,
@@ -11,19 +13,23 @@ from .services.search import (
     highlight_text,
     index_version,
     index_versions,
+    iter_text_chunks,
     needs_extracted_text_for_snippet,
     rebuild_search_index_all,
     search_document,
     search_materials,
     search_materials_page,
+    sync_version_text_chunks,
     update_index_settings,
 )
 
 __all__ = [
+    "MEILI_MAX_BATCH_BYTES",
     "requests",
     "_headers",
     "_wait_for_task",
     "build_search_snippet",
+    "chunk_search_tokens",
     "enqueue_index_versions",
     "ensure_index",
     "fetch_extracted_text_windows",
@@ -31,10 +37,12 @@ __all__ = [
     "highlight_text",
     "index_version",
     "index_versions",
+    "iter_text_chunks",
     "needs_extracted_text_for_snippet",
     "rebuild_search_index_all",
     "search_document",
     "search_materials",
     "search_materials_page",
+    "sync_version_text_chunks",
     "update_index_settings",
 ]

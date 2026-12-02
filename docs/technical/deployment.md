@@ -77,8 +77,9 @@ sudo setfacl -R -m o::---,u:101:rX,u:10001:rwX,d:o::---,d:u:101:rX,d:u:10001:rwX
 | `TEAMINFO_SERVER_VERSION` | `1.0.0` | `GET /api/v1/capabilities/` 返回的服务端版本 |
 | `TEAMINFO_SKILL_VERSION` / `MIN_SKILL_VERSION` | `1.0.0` / `1.0.0` | 推荐及最低兼容的 `teaminfo-library` Skill/CLI 版本（用于 `doctor` 漂移与兼容性检查） |
 | `DJANGO_LOG_LEVEL` | `INFO` | 应用日志级别 |
+| `CACHE_BACKEND` | `""`（自动判断） | 可选缓存覆盖：`locmem` 强制使用进程内 `LocMemCache`；`redis` 在非测试态且 `REDIS_URL` 有效（非 0 端口）时启用 `RedisCache`；留空时仅在非测试态、`DEV_SYNC_FILE_PROCESSING=0` 且 `REDIS_URL` 有效时自动启用 `RedisCache` |
 
-> **多 Worker 限流提示**：`compose.yaml` 默认启动 3 个 Gunicorn Worker，而 Django 默认缓存为进程内 `LocMemCache`。若生产环境需要对单 PAT 与登录实施严格跨 Worker 共享限流，建议在 `config/settings.py` 将 `CACHES["default"]` 配置为基于 `REDIS_URL` 的 `django.core.cache.backends.redis.RedisCache`。
+> **多 Worker 共享缓存**：`compose.yaml` 默认启动 3 个 Gunicorn Worker（`DB_ENGINE=postgres`，默认 `DEV_SYNC_FILE_PROCESSING=0`）并注入 `REDIS_URL=redis://redis:6379/0`，非测试态下 `CACHES["default"]` 自动启用跨 Worker 共享的 `RedisCache`（保障单 PAT 限流与首页分面版本缓存一致；登录限流直接基于 `AuditLog` 数据库查询）。本地 `DEV_SYNC_FILE_PROCESSING=1`、端口为 `0` 的占位 `REDIS_URL` 或测试态自动回退 `LocMemCache`，亦可通过 `CACHE_BACKEND=locmem|redis` 显式覆盖。
 
 ### 本地开发（`.env.local`，模板见 [`.env.local.example`](../../.env.local.example)）
 

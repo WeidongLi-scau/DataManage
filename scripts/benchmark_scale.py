@@ -153,6 +153,7 @@ def setup_isolated_env() -> Path:
         os.environ["MEILI_ENABLED"] = "0"
         os.environ["DEV_SYNC_FILE_PROCESSING"] = "1"
         os.environ["REDIS_URL"] = "redis://127.0.0.1:0/0"
+        os.environ["CACHE_BACKEND"] = "locmem"
         os.environ["DJANGO_LOG_LEVEL"] = "WARNING"
 
         import django

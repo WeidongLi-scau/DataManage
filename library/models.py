@@ -262,6 +262,40 @@ class MaterialVersion(models.Model):
     def __str__(self):
         return f"{self.material.title} v{self.version_number}"
 
+    def save(self, *args, **kwargs):
+        is_new = self._state.adding
+        update_fields = kwargs.get("update_fields")
+        skip_sync = getattr(self, "_skip_text_chunk_sync", False)
+        super().save(*args, **kwargs)
+        if skip_sync:
+            return
+        if is_new:
+            should_sync = bool((self.extracted_text or "").strip())
+        elif update_fields is not None:
+            should_sync = "extracted_text" in update_fields
+        else:
+            should_sync = "extracted_text" not in self.get_deferred_fields()
+        if should_sync:
+            from .services.search import sync_version_text_chunks
+
+            sync_version_text_chunks(self)
+
+
+class MaterialTextChunk(models.Model):
+    version = models.ForeignKey(MaterialVersion, on_delete=models.CASCADE, related_name="text_chunks")
+    seq = models.PositiveIntegerField()
+    content = models.TextField()
+    search_tokens = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["version_id", "seq"]
+        indexes = [
+            models.Index(fields=["version", "seq"], name="mtc_ver_seq_idx"),
+        ]
+
+    def __str__(self):
+        return f"TextChunk({self.version_id}#{self.seq})"
+
 
 class UploadBatchItem(models.Model):
     batch = models.ForeignKey(UploadBatch, on_delete=models.CASCADE, related_name="items")
