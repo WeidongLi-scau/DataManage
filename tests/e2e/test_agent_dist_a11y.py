@@ -490,7 +490,7 @@ return { ok: true };
     def test_tier3_playwright_lab_guide_pages_strict_csp_and_a11y(self) -> None:
         reports = audit_routes_matrix(
             base_url=self.server.base_url,
-            routes=["/guide/", "/guide/agent-skills/"],
+            routes=["/guide/", "/guide/?q=BibTeX", "/guide/quick-start/", "/guide/agent-skills/"],
             credentials=(self.member.username, DEFAULT_E2E_PASSWORD),
             viewports=[(1440, 900), (1280, 800), (390, 844), (320, 640)],
             schemes=["light", "dark", "forced-colors"],

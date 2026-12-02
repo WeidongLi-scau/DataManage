@@ -908,6 +908,21 @@
     text-align: center;
   }
 
+  .footer a {
+    display: inline-flex;
+    align-items: center;
+    min-block-size: 1.5rem;
+    padding-inline: 0.25rem;
+    border-radius: var(--radius-xs);
+    color: var(--text-secondary);
+    text-decoration: underline;
+    text-underline-offset: 0.18em;
+  }
+
+  .footer a:hover {
+    color: var(--accent-ink);
+  }
+
   /* Focused Auth Chrome (Login / First Password Change) */
   .workspace-frame.is-auth-shell .topbar {
     background: var(--surface);

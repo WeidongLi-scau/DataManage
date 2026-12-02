@@ -31,6 +31,7 @@
   </script>
   <script src="{% static 'library/js/ui-controls.js' %}" defer></script>
   <script src="{% static 'library/js/workflows.js' %}" defer></script>
+  {% block extra_js %}{% endblock %}
 </head>
 <body>
   <a class="skip-link" href="#main-content">跳转到主要内容</a>
@@ -120,9 +121,9 @@
                       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>
                       <span>Agent 与 Skill</span>
                     </a>
-                    <a href="{% url 'user_guide' %}" {% if url_name == 'user_guide' or url_name == 'user_guide_chapter' %}aria-current="page"{% endif %} title="使用教程">
+                    <a href="{% url 'user_guide' %}" {% if url_name == 'user_guide' or url_name == 'user_guide_chapter' %}aria-current="page"{% endif %} title="使用手册">
                       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v17H6.5A2.5 2.5 0 0 0 4 21z"/><path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12v17h5.5a2.5 2.5 0 0 1 2.5 1z"/></svg>
-                      <span>使用教程</span>
+                      <span>使用手册</span>
                     </a>
                   </div>
                   {% if can_access_recycle_bin or request.user.is_staff or request.user.is_superuser %}
@@ -216,7 +217,13 @@
         {% endif %}
         {% block content %}{% endblock %}
       </main>
-      <footer class="footer">课题组内部资料库 <span aria-hidden="true">·</span> 仅供授权成员使用</footer>
+      <footer class="footer">
+        课题组内部资料库 <span aria-hidden="true">·</span> 仅供授权成员使用
+        {% if request.user.is_authenticated and not is_forced_pw and url_name != 'first_password_change' %}
+          <span aria-hidden="true">·</span>
+          <a href="{% url 'user_guide' %}">使用手册</a>
+        {% endif %}
+      </footer>
     </div>
   </div>
 
@@ -246,7 +253,7 @@
         <a class="cmd-item" role="option" href="{% url 'manage_collections' %}" data-cmd-keywords="专题 合集 集合 collections"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 4.5-9 4.5-9-4.5z"/><path d="m3 12 9 4.5 9-4.5"/></svg>专题合集</span><small>跨目录专题</small></a>
         <a class="cmd-item" role="option" href="{% url 'personal_settings' %}" data-cmd-keywords="个人 设置 密码 主题 account settings"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>个人设置</span><small>账户与偏好</small></a>
         <a class="cmd-item" role="option" href="{% url 'agent_skill' %}" data-cmd-keywords="agent skill pat token api 令牌 cli"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>Agent API 与 Skill</span><small>令牌与 CLI 接入</small></a>
-        <a class="cmd-item" role="option" href="{% url 'user_guide' %}" data-cmd-keywords="教程 手册 指南 帮助 wiki guide docs skill"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v17H6.5A2.5 2.5 0 0 0 4 21z"/><path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12v17h5.5a2.5 2.5 0 0 1 2.5 1z"/></svg>使用教程</span><small>课题组手册与 Skill 指南</small></a>
+        <a class="cmd-item" role="option" href="{% url 'user_guide' %}" data-cmd-keywords="教程 手册 指南 帮助 wiki guide docs skill"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v17H6.5A2.5 2.5 0 0 0 4 21z"/><path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12v17h5.5a2.5 2.5 0 0 1 2.5 1z"/></svg>使用手册</span><small>课题组指南、检索与 AI 接入</small></a>
         {% if can_access_recycle_bin or request.user.is_staff or request.user.is_superuser %}
           <div class="cmd-group-title">系统治理</div>
           {% if can_access_recycle_bin %}
@@ -296,6 +303,7 @@
         </table>
       </div>
       <div class="dialog-actions">
+        <a class="button ghost" href="{% url 'user_guide' %}">打开使用手册</a>
         <form method="dialog">
           <button type="submit" class="button secondary" value="close" autofocus>关闭</button>
         </form>
