@@ -37,7 +37,16 @@
                 {% if entry.material.current_version_id %}· <span class="tabular">{{ entry.material.current_version.file_size|filesizeformat }}</span>{% endif %}
               </small>
             </div>
-            <a class="table-action" href="{% url 'material_detail' entry.material.pk %}">查看<span class="visually-hidden"> {{ entry.material.title }}</span></a>
+            <div class="workflow-item-actions">
+              <form method="post" action="{% url 'material_star_toggle' entry.material.pk %}" class="inline-action-form" data-star-form>
+                {% csrf_token %}
+                <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                <button type="submit" class="icon-button card-quick-btn card-star-btn{% if entry.material.is_starred %} is-starred{% endif %}" data-star-toggle data-star-title="{{ entry.material.title }}" aria-pressed="{{ entry.material.is_starred|yesno:'true,false' }}" aria-label="{% if entry.material.is_starred %}取消星标{% else %}加入星标{% endif %}：{{ entry.material.title }}" title="{% if entry.material.is_starred %}取消星标{% else %}加入星标{% endif %}">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>
+                </button>
+              </form>
+              <a class="table-action" href="{% url 'material_detail' entry.material.pk %}">查看<span class="visually-hidden"> {{ entry.material.title }}</span></a>
+            </div>
           </li>
         {% endfor %}
       </ul>
@@ -69,7 +78,16 @@
                 {% visible_groups entry.material as entry_groups %}{% for group in entry_groups %}· {{ group.name }}{% endfor %}
               </small>
             </div>
-            <a class="table-action" href="{% url 'material_detail' entry.material.pk %}">查看<span class="visually-hidden"> {{ entry.material.title }}</span></a>
+            <div class="workflow-item-actions">
+              <form method="post" action="{% url 'material_star_toggle' entry.material.pk %}" class="inline-action-form" data-star-form>
+                {% csrf_token %}
+                <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                <button type="submit" class="icon-button card-quick-btn card-star-btn{% if entry.material.is_starred %} is-starred{% endif %}" data-star-toggle data-star-title="{{ entry.material.title }}" aria-pressed="{{ entry.material.is_starred|yesno:'true,false' }}" aria-label="{% if entry.material.is_starred %}取消星标{% else %}加入星标{% endif %}：{{ entry.material.title }}" title="{% if entry.material.is_starred %}取消星标{% else %}加入星标{% endif %}">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>
+                </button>
+              </form>
+              <a class="table-action" href="{% url 'material_detail' entry.material.pk %}">查看<span class="visually-hidden"> {{ entry.material.title }}</span></a>
+            </div>
           </li>
         {% endfor %}
       </ul>
@@ -99,7 +117,16 @@
                 {% visible_groups material as material_groups %}{% for group in material_groups %}· {{ group.name }}{% endfor %}
               </small>
             </div>
-            <a class="table-action" href="{% url 'material_detail' material.pk %}">查看<span class="visually-hidden"> {{ material.title }}</span></a>
+            <div class="workflow-item-actions">
+              <form method="post" action="{% url 'material_star_toggle' material.pk %}" class="inline-action-form" data-star-form>
+                {% csrf_token %}
+                <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                <button type="submit" class="icon-button card-quick-btn card-star-btn{% if material.is_starred %} is-starred{% endif %}" data-star-toggle data-star-title="{{ material.title }}" aria-pressed="{{ material.is_starred|yesno:'true,false' }}" aria-label="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}：{{ material.title }}" title="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>
+                </button>
+              </form>
+              <a class="table-action" href="{% url 'material_detail' material.pk %}">查看<span class="visually-hidden"> {{ material.title }}</span></a>
+            </div>
           </li>
         {% endfor %}
       </ul>

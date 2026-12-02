@@ -108,36 +108,38 @@
         </a>
       {% endfor %}
       <a class="clear-filters" href="{% url 'home' %}">重置全部</a>
-      {% if page_obj.paginator.count %}<button type="button" class="button sm ghost" data-save-preset data-js-only>保存筛选组合</button>{% endif %}
       {% if current_filter_query %}
-        <details class="save-filter-disclosure" data-no-js-only>
-          <summary class="button sm ghost">保存筛选组合</summary>
-          <form method="post" action="{% url 'saved_filters' %}" class="save-filter-form">
+        <details class="save-filter-disclosure" data-save-filter-disclosure>
+          <summary class="button sm ghost" data-save-preset>保存筛选组合</summary>
+          <form method="post" action="{% url 'saved_filters' %}" class="save-filter-form" data-save-filter-form>
             {% csrf_token %}
             <input type="hidden" name="query_string" value="{{ current_filter_query }}">
             <input type="hidden" name="next" value="{{ request.get_full_path }}">
             <label for="save-filter-name">筛选名称</label>
-            <input id="save-filter-name" type="text" name="name" maxlength="80" required placeholder="例如：近半年红外论文">
+            <input id="save-filter-name" type="text" name="name" maxlength="80" required value="{{ default_filter_name }}" placeholder="例如：近半年红外论文">
             <button type="submit" class="button sm primary">确认保存</button>
+            <button type="button" class="button sm ghost" data-save-filter-cancel data-js-only>取消</button>
           </form>
         </details>
       {% endif %}
     </div>
   {% endif %}
 
-  <div class="preset-bar" data-saved-presets data-server-synced="1" data-save-url="{% url 'saved_filters' %}" {% if not saved_filters %}hidden{% endif %}>
+  <div class="preset-bar" data-saved-presets data-server-synced="1" data-save-url="{% url 'saved_filters' %}">
     <span>已存筛选：</span>
     <div class="tag-row" data-preset-list>
       {% for sf in saved_filters %}
         <span class="preset-chip" data-preset-chip data-filter-id="{{ sf.pk }}" data-query="{{ sf.query_string }}" data-label="{{ sf.name }}" data-edit-url="{% url 'saved_filter_edit' sf.pk %}" data-delete-url="{% url 'saved_filter_delete' sf.pk %}">
           <a href="{% url 'home' %}?{{ sf.query_string }}">{{ sf.name }}</a>
-          <button type="button" class="preset-chip-action" data-preset-rename data-js-only aria-label="重命名筛选组合 {{ sf.name }}">编辑</button>
+          <button type="button" class="preset-chip-action" data-preset-rename data-js-only aria-label="重命名筛选组合 {{ sf.name }}">重命名</button>
           <form method="post" action="{% url 'saved_filter_delete' sf.pk %}" class="preset-delete-form" data-preset-delete-form>
             {% csrf_token %}
             <input type="hidden" name="next" value="{{ request.get_full_path }}">
             <button type="submit" aria-label="删除已存筛选 {{ sf.name }}">×</button>
           </form>
         </span>
+      {% empty %}
+        <span class="preset-empty-hint muted" data-preset-empty>设置筛选条件后可保存为常用视图</span>
       {% endfor %}
     </div>
     <a class="clear-filters" href="{% url 'saved_filters' %}">管理</a>
@@ -218,6 +220,9 @@
                 </a>
               {% endif %}
               <button type="button" class="icon-button card-quick-btn card-star-btn{% if material.is_starred %} is-starred{% endif %}" data-star-url="{% url 'material_star_toggle' material.pk %}" data-star-title="{{ material.title }}" aria-pressed="{{ material.is_starred|yesno:'true,false' }}" aria-label="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}：{{ material.title }}" title="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}" data-js-only>
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>
+              </button>
+              <button type="submit" formaction="{% url 'material_star_toggle' material.pk %}?next={{ request.get_full_path|urlencode }}" formmethod="post" formnovalidate class="icon-button card-quick-btn card-star-btn{% if material.is_starred %} is-starred{% endif %}" aria-pressed="{{ material.is_starred|yesno:'true,false' }}" aria-label="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}：{{ material.title }}" title="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}" data-no-js-only>
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>
               </button>
               <a class="card-action" href="{% url 'material_detail' material.id %}" aria-label="查看详情：{{ material.title }}">

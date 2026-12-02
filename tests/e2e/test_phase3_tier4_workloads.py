@@ -268,9 +268,11 @@ await pageA.fill('input[name="password"]', payload.password);
 await Promise.all([pageA.waitForNavigation({ waitUntil: "networkidle" }), pageA.click('button[type="submit"]')]);
 
 await pageA.goto(`${payload.baseUrl}/?q=W1Wave`, { waitUntil: "networkidle" });
+await pageA.click("[data-save-preset]");
+await pageA.waitForSelector("#save-filter-name");
 await Promise.all([
   pageA.waitForResponse((r) => r.url().includes("/filters/saved/") && r.request().method() === "POST"),
-  pageA.click("[data-save-preset]"),
+  pageA.click('.save-filter-form button[type="submit"]'),
 ]);
 
 for (const matId of [payload.p1Id, payload.p2Id]) {

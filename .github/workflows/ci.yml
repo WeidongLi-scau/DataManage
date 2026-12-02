@@ -312,6 +312,7 @@ jobs:
           conf = conf.replace("http://web:8000", "http://127.0.0.1:18000")
           conf = conf.replace("/srv/static/", os.environ["STATIC_ROOT"].rstrip("/") + "/")
           conf = conf.replace("/app/data/files/", os.environ["DATA_ROOT"].rstrip("/") + "/files/")
+          conf = conf.replace("/var/log/nginx/access.log", "/tmp/ci-nginx/logs/access.log")
           wrapper = (
               "pid /tmp/ci-nginx/nginx.pid;\n"
               "error_log /tmp/ci-nginx/logs/error.log;\n"

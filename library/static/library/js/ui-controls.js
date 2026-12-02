@@ -990,6 +990,82 @@
     });
   };
 
+  const initChecklistFilters = (root) => {
+    if (!(root instanceof Document || root instanceof Element)) return;
+    const fieldsets = [];
+    if (root instanceof Element && root.matches("fieldset[data-checklist-filter]")) fieldsets.push(root);
+    root.querySelectorAll("fieldset[data-checklist-filter]").forEach((el) => fieldsets.push(el));
+
+    fieldsets.forEach((fieldset, idx) => {
+      if (fieldset.dataset.uiChecklistFilterReady === "1") return;
+      const checkboxes = Array.from(fieldset.querySelectorAll('input[type="checkbox"]'));
+      if (!checkboxes.length) return;
+      fieldset.dataset.uiChecklistFilterReady = "1";
+
+      const items = checkboxes.map((box) => {
+        const label = box.closest("label");
+        const row = label?.parentElement && label.parentElement !== fieldset ? label.parentElement : label;
+        return {
+          row: row || box,
+          text: (label?.textContent || box.value || "").trim().toLocaleLowerCase(),
+        };
+      });
+
+      const bar = document.createElement("div");
+      bar.className = "checklist-filter-bar";
+      bar.dataset.jsOnly = "";
+      const inputId = `checklist-filter-${fieldset.id || idx}-${Math.random().toString(36).slice(2, 7)}`;
+      const labelText = fieldset.dataset.checklistLabel || "候选项";
+
+      const srLabel = document.createElement("label");
+      srLabel.className = "visually-hidden";
+      srLabel.htmlFor = inputId;
+      srLabel.textContent = `筛选${labelText}`;
+
+      const searchInput = document.createElement("input");
+      searchInput.id = inputId;
+      searchInput.type = "search";
+      searchInput.className = "checklist-filter-input";
+      searchInput.placeholder = `搜索${labelText}…`;
+      searchInput.autocomplete = "off";
+
+      const countEl = document.createElement("span");
+      countEl.className = "checklist-filter-count muted";
+      countEl.setAttribute("role", "status");
+      countEl.setAttribute("aria-live", "polite");
+
+      bar.append(srLabel, searchInput, countEl);
+      const legend = fieldset.querySelector(":scope > legend");
+      if (legend) {
+        legend.after(bar);
+      } else {
+        fieldset.prepend(bar);
+      }
+
+      const update = () => {
+        const q = searchInput.value.trim().toLocaleLowerCase();
+        let visibleCount = 0;
+        items.forEach(({ row, text }) => {
+          const matched = !q || text.includes(q);
+          row.hidden = !matched;
+          if (matched) visibleCount += 1;
+        });
+        countEl.textContent = q ? `匹配 ${visibleCount} / ${items.length} 项` : `共 ${items.length} 项`;
+      };
+
+      searchInput.addEventListener("input", update);
+      searchInput.addEventListener("keydown", (event) => {
+        if (event.isComposing || event.keyCode === 229) return;
+        if (event.key === "Escape" && searchInput.value) {
+          event.preventDefault();
+          searchInput.value = "";
+          update();
+        }
+      });
+      update();
+    });
+  };
+
   const enhanceAll = (root = document) => {
     if (!(root instanceof Document || root instanceof Element)) return;
     if (root instanceof HTMLSelectElement) {
@@ -1004,6 +1080,7 @@
     initAdvancedFilterBadges(root);
     initDatePresets(root);
     initFilePickers(root);
+    initChecklistFilters(root);
   };
 
   const init = (root = document) => {

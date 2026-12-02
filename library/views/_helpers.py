@@ -257,6 +257,20 @@ def _call_search_materials(*args, **kwargs):
     )(*args, **kwargs)
 
 
+def _is_search_materials_patched():
+    from ..services import search as search_service
+
+    resolved = _compat(
+        "search_materials",
+        search_service._ORIG_SEARCH_MATERIALS,
+        search_service._ORIG_SEARCH_MATERIALS,
+        "library.views",
+        "library.search",
+        "library.services.search",
+    )
+    return resolved is not search_service._ORIG_SEARCH_MATERIALS
+
+
 __all__ = [
     "Material",
     "_audit",

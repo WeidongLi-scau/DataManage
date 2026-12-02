@@ -145,9 +145,22 @@
     max-inline-size: 100%;
   }
 
+  .table-filter-box.table-filter-box-wide {
+    flex: 1 1 28rem;
+  }
+
   .table-filter-box input {
     flex: 1 1 11rem;
     min-inline-size: 0;
+    min-block-size: 2rem;
+    font-size: 0.8125rem;
+  }
+
+  .table-filter-box select {
+    flex: 0 1 auto;
+    inline-size: auto;
+    min-inline-size: 7.25rem;
+    max-inline-size: 100%;
     min-block-size: 2rem;
     font-size: 0.8125rem;
   }
@@ -718,13 +731,15 @@
   }
 
   @media (pointer: coarse) {
-    .table-filter-box input {
+    .table-filter-box input,
+    .table-filter-box select {
       min-block-size: var(--target-size);
     }
   }
 
   @media (max-width: 48rem), (pointer: coarse) {
     .table-filter-box input,
+    .table-filter-box select,
     .audit-filter-form input,
     .audit-filter-form select {
       font-size: max(1rem, 1em);

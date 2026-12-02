@@ -71,7 +71,7 @@
     <div class="empty-state">
       <div class="empty-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg></div>
       <h3>{% if query %}没有匹配的星标资料{% else %}暂无星标资料{% endif %}</h3>
-      <p>{% if query %}尝试调整关键词或查看全部星标。{% else %}打开任意资料详情页并点击“星标”，即可将常用文献或数据集收入此处。{% endif %}</p>
+      <p>{% if query %}尝试调整关键词或查看全部星标。{% else %}在资料检索列表、项目目录、最近动态或详情页点击星标按钮，即可将常用文献或数据集收入此处。{% endif %}</p>
       {% if query %}
         <a class="button secondary" href="{% url 'workspace_starred' %}">查看全部星标</a>
       {% else %}

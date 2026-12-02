@@ -1644,9 +1644,11 @@ await Promise.all([
 ]);
 
 await pageA.goto(`${payload.baseUrl}/?q=Optical&record_type=publication`, { waitUntil: "networkidle" });
+await pageA.click("[data-save-preset]");
+await pageA.waitForSelector("#save-filter-name");
 await Promise.all([
   pageA.waitForResponse((r) => r.url().includes("/filters/saved/") && r.request().method() === "POST" && r.status() === 201),
-  pageA.click("[data-save-preset]"),
+  pageA.click('.save-filter-form button[type="submit"]'),
 ]);
 await pageA.waitForSelector('[data-preset-chip][data-filter-id]');
 await ctxA.close();
@@ -2014,6 +2016,8 @@ await page.route("**/filters/saved/**", (route) => route.abort());
 
 await page.goto(`${payload.baseUrl}/?q=Optical`, { waitUntil: "networkidle" });
 await page.click("[data-save-preset]");
+await page.waitForSelector("#save-filter-name");
+await page.click('.save-filter-form button[type="submit"]');
 await page.waitForSelector('[data-preset-chip][data-query*="q=Optical"]');
 
 const lsRaw = await page.evaluate(() => localStorage.getItem("teaminfo:saved-filters"));

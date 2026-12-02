@@ -14,7 +14,7 @@ from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 
-from ..models import ArchiveGroup, Folder, Material
+from ..models import ArchiveGroup, Folder, Material, MaterialVersion, StarredMaterial
 from ..permissions import (
     accessible_groups,
     accessible_materials,
@@ -35,6 +35,7 @@ from ..services.folders import (
     folder_choices as choices,
 )
 from ..services.validation import parse_ascii_int as _parse_ascii_int
+from ..templatetags.library_extras import can_preview_version
 from ._helpers import (
     _call_enqueue_index_versions,
     _call_public_audit,
@@ -212,7 +213,17 @@ def browse(request, group_id, folder_id=None):
 
     managed_ids = managed_group_id_set(request.user)
     folder_path_map = {item.pk: f"{item.group.name} / {item.display_path}" for item in all_folders}
-    for item in page:
+    page_items = list(page.object_list)
+    if page_items and request.user.is_authenticated:
+        starred_ids = set(
+            StarredMaterial.objects.filter(
+                user=request.user,
+                material_id__in=[item.pk for item in page_items],
+            ).values_list("material_id", flat=True)
+        )
+    else:
+        starred_ids = set()
+    for item in page_items:
         item.can_open_folder = bool(
             item.folder and item.folder.group_id in allowed_group_id_set and item.folder.deleted_at is None
         )
@@ -221,6 +232,12 @@ def browse(request, group_id, folder_id=None):
         else:
             item.visible_path = "原归档项目不可访问，可按现有资料授权查看"
         item.can_manage = can_manage_material(request.user, item, managed_group_ids=managed_ids)
+        item.is_starred = item.pk in starred_ids
+        item.is_previewable = bool(
+            item.current_version_id
+            and item.current_version.status != MaterialVersion.Status.FAILED
+            and can_preview_version(item.current_version)
+        )
 
     if is_admin:
         user_can_create = True

@@ -1041,7 +1041,22 @@
           if (!response.ok) throw new Error("star toggle failed");
           const data = await response.json();
           const starred = Boolean(data.starred);
-          btn.setAttribute("aria-pressed", String(starred));
+          const syncButton = (targetBtn) => {
+            targetBtn.setAttribute("aria-pressed", String(starred));
+            targetBtn.classList.toggle("is-starred", starred);
+            if (targetBtn.dataset.starTitle) {
+              const labelText = starred ? "取消星标" : "加入星标";
+              targetBtn.setAttribute("aria-label", `${labelText}：${targetBtn.dataset.starTitle}`);
+              targetBtn.setAttribute("title", labelText);
+            }
+          };
+          syncButton(btn);
+          document.querySelectorAll("[data-star-form]").forEach((otherForm) => {
+            if (otherForm !== form && otherForm.action === form.action) {
+              const otherBtn = otherForm.querySelector("[data-star-toggle]");
+              if (otherBtn) syncButton(otherBtn);
+            }
+          });
           if (labelEl) labelEl.textContent = starred ? "已星标" : "星标";
           if (countEl && typeof data.count === "number") countEl.textContent = String(data.count);
           const msg = starred ? "已加入我的星标" : "已取消星标";
@@ -1221,6 +1236,46 @@
       let debounceId = null;
       let controller = null;
       let activeIdx = -1;
+      let lazyCandidatesLoaded = targetSelect.options.length > 1;
+      let lazyLoading = false;
+
+      const ensureSelectCandidatesLoaded = async () => {
+        if (lazyCandidatesLoaded || lazyLoading || targetSelect.options.length > 1) return;
+        lazyLoading = true;
+        try {
+          const url = new URL(searchUrl, window.location.origin);
+          url.searchParams.set("q", "");
+          const response = await fetch(url.toString(), {
+            headers: {
+              "Accept": "application/json",
+              "X-Requested-With": "XMLHttpRequest",
+            },
+          });
+          if (!response.ok) return;
+          const data = await response.json();
+          const items = Array.isArray(data.results) ? data.results : [];
+          items.forEach((item) => {
+            const val = String(item.id);
+            if (Array.from(targetSelect.options).some((opt) => opt.value === val)) return;
+            const option = document.createElement("option");
+            option.value = val;
+            option.textContent = item.extension
+              ? `${item.title} (${item.extension.toUpperCase()})`
+              : item.title;
+            targetSelect.append(option);
+          });
+          lazyCandidatesLoaded = true;
+          window.TeamInfoUIControls?.refreshSelect(targetSelect);
+        } catch {
+          // Ignore transient fetch failures
+        } finally {
+          lazyLoading = false;
+        }
+      };
+
+      const selectHost = targetSelect.closest(".ui-select-wrap") || targetSelect;
+      selectHost.addEventListener("pointerdown", ensureSelectCandidatesLoaded, { capture: true });
+      selectHost.addEventListener("focusin", ensureSelectCandidatesLoaded);
 
       const closeResults = () => {
         resultsList.hidden = true;

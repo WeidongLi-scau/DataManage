@@ -1,7 +1,6 @@
 from datetime import datetime, time
 import re
 
-from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db.models import Case, Exists, F, OrderBy, OuterRef, Q, When
@@ -13,15 +12,59 @@ from ..models import ArchiveGroup, Material, MaterialCategory, MaterialVersion, 
 from ..permissions import accessible_collections, accessible_materials
 from ..services.folders import folder_choices
 from ..services.metadata_schemas import material_matches_year
-from ..services.search import build_search_snippet, highlight_text
+from ..services.search import (
+    build_search_snippet,
+    fetch_extracted_text_windows,
+    highlight_text,
+    needs_extracted_text_for_snippet,
+    search_materials_page,
+)
 from ..services.validation import MAX_DB_INT32, parse_safe_date
 from ..services.validation import parse_ascii_int as _parse_ascii_int
 from ..templatetags.library_extras import can_preview_version
 from ..templatetags.library_extras import display_name as format_display_name
-from ._helpers import _call_group_queryset, _call_search_materials, _group_queryset
-from .workspace import sanitize_filter_query
+from ._helpers import _call_group_queryset, _call_search_materials, _group_queryset, _is_search_materials_patched
+from .workspace import _default_filter_name, sanitize_filter_query
 
 _SAFE_EXTENSION_RE = re.compile(r"[a-z0-9][a-z0-9._+-]{0,19}")
+
+
+class _PagedSearchPaginator:
+    def __init__(self, count: int, per_page: int = 20):
+        self.count = max(0, int(count))
+        self.per_page = max(1, int(per_page))
+        self.num_pages = max(1, (self.count + self.per_page - 1) // self.per_page)
+
+
+class _PagedSearchPage:
+    def __init__(self, object_list, number: int, paginator: _PagedSearchPaginator):
+        self.object_list = list(object_list)
+        self.number = number
+        self.paginator = paginator
+
+    def __iter__(self):
+        return iter(self.object_list)
+
+    def __len__(self):
+        return len(self.object_list)
+
+    def __getitem__(self, index):
+        return self.object_list[index]
+
+    def has_previous(self):
+        return self.number > 1
+
+    def has_next(self):
+        return self.number < self.paginator.num_pages
+
+    def previous_page_number(self):
+        return max(1, self.number - 1)
+
+    def next_page_number(self):
+        return min(self.paginator.num_pages, self.number + 1)
+
+    def has_other_pages(self):
+        return self.paginator.num_pages > 1
 
 
 def _remove_filter_url(request, keys_to_remove):
@@ -157,8 +200,36 @@ def home(request):
         elif sort == "document_date":
             meili_sort = ["document_date:asc", "uploaded_at:desc"]
 
+    has_db_only_filters = any((author_filter, journal_filter, volume_filter, issue_filter, doi_filter)) or (
+        bool(extension) and not _SAFE_EXTENSION_RE.fullmatch(extension)
+    )
+    requested_page = _parse_ascii_int(request.GET.get("page"), min_value=1) or 1
+    page_obj = None
+    meili_snippets = {}
+
     if (folder_id and not selected_folder) or unauthorized_group or unauthorized_collection:
         results = accessible_materials(request.user, allowed_group_ids=allowed_group_ids).none()
+    elif query and not has_db_only_filters and not _is_search_materials_patched():
+        paged_res = search_materials_page(
+            request.user,
+            query,
+            page=requested_page,
+            page_size=20,
+            meili_filters=meili_filters,
+            meili_sort=meili_sort,
+        )
+        if paged_res is not None and paged_res["mode"] == "paged":
+            page_obj = _PagedSearchPage(
+                paged_res["items"],
+                paged_res["page"],
+                _PagedSearchPaginator(paged_res["total_hits"], 20),
+            )
+            meili_snippets = paged_res["snippets"]
+            results = None
+        elif paged_res is not None:
+            results = paged_res["items"]
+        else:
+            results = _call_search_materials(request.user, query, meili_filters=meili_filters, meili_sort=meili_sort)
     elif query:
         results = _call_search_materials(request.user, query, meili_filters=meili_filters, meili_sort=meili_sort)
     else:
@@ -171,7 +242,7 @@ def home(request):
             return None
         return item.document_date
 
-    if isinstance(results, list):
+    if page_obj is None and isinstance(results, list):
         if folder_id:
             results = [item for item in results if item.folder_id in folder_ids]
         if extension:
@@ -252,7 +323,7 @@ def home(request):
                 results = dated + undated
             else:
                 results.sort(key=lambda item: getattr(item, sort_field), reverse=reverse)
-    else:
+    elif page_obj is None:
         if folder_id:
             results = results.filter(folder_id__in=folder_ids)
         if extension:
@@ -331,8 +402,9 @@ def home(request):
             "folder", "folder__group", "category", "publication", "publication__journal"
         ).prefetch_related("collections")
 
-    paginator = Paginator(results, 20)
-    page_obj = paginator.get_page(request.GET.get("page"))
+    if page_obj is None:
+        paginator = Paginator(results, 20)
+        page_obj = paginator.get_page(request.GET.get("page"))
     page_items = list(page_obj.object_list)
     if page_items and request.user.is_authenticated:
         starred_ids = set(
@@ -351,46 +423,50 @@ def home(request):
             and can_preview_version(item.current_version)
         )
     if query and page_items:
-        version_ids = [item.current_version_id for item in page_items if item.current_version_id]
-        extracted_map = (
-            dict(MaterialVersion.objects.filter(pk__in=version_ids).values_list("pk", "extracted_text"))
-            if version_ids
-            else {}
-        )
+        fallback_items = []
         for item in page_items:
-            item.highlighted_title = highlight_text(item.title, query)
-            snippet, source_label = build_search_snippet(
-                item,
-                query,
-                extracted_text=extracted_map.get(item.current_version_id, ""),
-            )
-            item.search_snippet = snippet
-            item.search_snippet_source = source_label
+            meili_entry = meili_snippets.get(item.pk)
+            if meili_entry and meili_entry[1] is not None:
+                item.highlighted_title = meili_entry[0]
+                item.search_snippet = meili_entry[1]
+                item.search_snippet_source = meili_entry[2]
+            else:
+                fallback_items.append((item, meili_entry[0] if meili_entry else None))
+        if fallback_items:
+            version_ids = [
+                item.current_version_id for item, _ in fallback_items if needs_extracted_text_for_snippet(item, query)
+            ]
+            extracted_map = fetch_extracted_text_windows(version_ids, query) if version_ids else {}
+            for item, pre_title in fallback_items:
+                item.highlighted_title = pre_title if pre_title is not None else highlight_text(item.title, query)
+                snippet, source_label = build_search_snippet(
+                    item,
+                    query,
+                    extracted_text=extracted_map.get(item.current_version_id, ""),
+                )
+                item.search_snippet = snippet
+                item.search_snippet_source = source_label
     pagination_params = request.GET.copy()
     pagination_params.pop("page", None)
     base_materials = accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
     categories = list(MaterialCategory.objects.filter(is_active=True))
-    uploader_rows = list(
-        get_user_model()
-        .objects.filter(Exists(base_materials.filter(uploaded_by_id=OuterRef("pk"))))
-        .order_by("username")
-        .values("id", "username", "first_name", "last_name")
-    )
-    uploaders = [
-        {
-            "uploaded_by_id": row["id"],
-            "uploaded_by__username": row["username"],
-            "uploaded_by__first_name": row["first_name"],
-            "uploaded_by__last_name": row["last_name"],
-        }
-        for row in uploader_rows
-    ]
-    extensions = list(
-        MaterialVersion.objects.filter(Exists(base_materials.filter(current_version_id=OuterRef("pk"))))
-        .exclude(extension="")
-        .order_by("extension")
-        .values_list("extension", flat=True)
+    uploaders = list(
+        base_materials.exclude(uploaded_by_id__isnull=True)
+        .values(
+            "uploaded_by_id",
+            "uploaded_by__username",
+            "uploaded_by__first_name",
+            "uploaded_by__last_name",
+        )
         .distinct()
+        .order_by("uploaded_by__username")
+    )
+    extensions = list(
+        base_materials.exclude(current_version__isnull=True)
+        .exclude(current_version__extension="")
+        .values_list("current_version__extension", flat=True)
+        .distinct()
+        .order_by("current_version__extension")
     )
 
     group_name_map = {group.pk: group.name for group in allowed_groups}
@@ -500,7 +576,7 @@ def home(request):
                 {"key": key, "label": label, "value": value, "remove_url": _remove_filter_url(request, [key])}
             )
 
-    clean_filter_qs, _ = sanitize_filter_query(request.GET.urlencode())
+    clean_filter_qs, clean_filter_params = sanitize_filter_query(request.GET.urlencode())
     user_saved_filters = list(SavedFilter.objects.filter(user=request.user).order_by("-updated_at", "-pk"))
 
     context = {
@@ -563,5 +639,6 @@ def home(request):
         "saved_filters": user_saved_filters,
         "starred_ids": starred_ids,
         "current_filter_query": clean_filter_qs,
+        "default_filter_name": _default_filter_name(clean_filter_params) if clean_filter_qs else "",
     }
     return render(request, "library/home.html", context)
