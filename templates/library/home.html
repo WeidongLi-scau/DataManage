@@ -15,17 +15,17 @@
 </section>
 
 <search class="search-surface">
-  <form class="search-form" aria-label="资料检索与筛选" method="get" action="{% url 'home' %}">
+  <form id="home-search-form" class="search-form" aria-label="资料检索与筛选" method="get" action="{% url 'home' %}">
     <div class="search-box">
       <label class="visually-hidden" for="search-query">搜索资料</label>
       <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.2 4.2"/></svg>
-      <input id="search-query" type="search" name="q" value="{{ query }}" placeholder="搜索标题、文件名、说明、作者、期刊或正文…" autocomplete="off">
+      <input id="search-query" type="search" name="q" value="{{ query }}" placeholder="搜索标题、文件名或正文…" autocomplete="off">
       <kbd class="search-shortcut-hint" aria-hidden="true" data-js-only>/</kbd>
-      <button class="button primary" type="submit">搜索</button>
+      <button class="button secondary" type="submit">搜索</button>
     </div>
     <details class="search-filters-disclosure" data-mobile-filters open{% if folder_error %} data-keep-open="1"{% endif %}>
       <summary class="search-filters-summary">
-        <span>筛选与排序</span>
+        <span>筛选条件</span>
         <span class="search-filters-summary-meta">
           {% if has_filters %}<span class="filter-active">已应用</span>{% endif %}
           <span class="search-filters-chevron" aria-hidden="true"></span>
@@ -47,9 +47,6 @@
         </label>
         <label>文件类型
           <select name="type"><option value="">所有类型</option>{% for ext_opt in extension_options %}<option value="{{ ext_opt.value }}" {% if ext_opt.selected %}selected{% endif %}>{{ ext_opt.label }}</option>{% endfor %}</select>
-        </label>
-        <label>排序
-          <select name="sort"><option value="-created_at" {% if sort_filter == '-created_at' %}selected{% endif %}>最新上传</option><option value="created_at" {% if sort_filter == 'created_at' %}selected{% endif %}>最早上传</option><option value="-document_date" {% if sort_filter == '-document_date' %}selected{% endif %}>资料日期较新</option><option value="document_date" {% if sort_filter == 'document_date' %}selected{% endif %}>资料日期较早</option></select>
         </label>
       </fieldset>
       <p id="folder-filter-help" class="visually-hidden">选择文件夹后自动包含全部子目录。</p>
@@ -98,6 +95,26 @@
     </details>
   </form>
 
+  <div class="preset-bar" data-saved-presets data-server-synced="1" data-save-url="{% url 'saved_filters' %}">
+    <span class="preset-bar-label">已存：</span>
+    <div class="tag-row" data-preset-list>
+      {% for sf in saved_filters %}
+        <span class="preset-chip" data-preset-chip data-filter-id="{{ sf.pk }}" data-query="{{ sf.query_string }}" data-label="{{ sf.name }}" data-edit-url="{{ sf.edit_url }}" data-delete-url="{{ sf.delete_url }}">
+          <a href="{{ home_url }}?{{ sf.query_string }}">{{ sf.name }}</a>
+          <button type="button" class="preset-chip-action" data-preset-rename data-js-only aria-label="重命名筛选组合 {{ sf.name }}">重命名</button>
+          <form method="post" action="{{ sf.delete_url }}" class="preset-delete-form" data-preset-delete-form>
+            {% csrf_token %}
+            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+            <button type="submit" aria-label="删除已存筛选 {{ sf.name }}">×</button>
+          </form>
+        </span>
+      {% empty %}
+        <span class="preset-empty-hint muted" data-preset-empty>设置筛选条件后可保存为常用视图</span>
+      {% endfor %}
+    </div>
+    <a class="clear-filters" href="{% url 'saved_filters' %}">管理</a>
+  </div>
+
   {% if active_filter_chips %}
     <div class="filter-chips-bar" aria-label="已应用筛选条件">
       {% for chip in active_filter_chips %}
@@ -124,26 +141,6 @@
       {% endif %}
     </div>
   {% endif %}
-
-  <div class="preset-bar" data-saved-presets data-server-synced="1" data-save-url="{% url 'saved_filters' %}">
-    <span>已存筛选：</span>
-    <div class="tag-row" data-preset-list>
-      {% for sf in saved_filters %}
-        <span class="preset-chip" data-preset-chip data-filter-id="{{ sf.pk }}" data-query="{{ sf.query_string }}" data-label="{{ sf.name }}" data-edit-url="{{ sf.edit_url }}" data-delete-url="{{ sf.delete_url }}">
-          <a href="{{ home_url }}?{{ sf.query_string }}">{{ sf.name }}</a>
-          <button type="button" class="preset-chip-action" data-preset-rename data-js-only aria-label="重命名筛选组合 {{ sf.name }}">重命名</button>
-          <form method="post" action="{{ sf.delete_url }}" class="preset-delete-form" data-preset-delete-form>
-            {% csrf_token %}
-            <input type="hidden" name="next" value="{{ request.get_full_path }}">
-            <button type="submit" aria-label="删除已存筛选 {{ sf.name }}">×</button>
-          </form>
-        </span>
-      {% empty %}
-        <span class="preset-empty-hint muted" data-preset-empty>设置筛选条件后可保存为常用视图</span>
-      {% endfor %}
-    </div>
-    <a class="clear-filters" href="{% url 'saved_filters' %}">管理</a>
-  </div>
 </search>
 
 <section class="results-section" aria-labelledby="results-heading">
@@ -157,6 +154,17 @@
           <label class="select-all-inline" data-js-only><input type="checkbox" data-select-page> 全选本页</label>
         </div>
         <div class="results-controls">
+          <label class="results-sort-control">
+            <span class="visually-hidden">排序方式</span>
+            <select name="sort" form="home-search-form" data-searchable="false" data-sort-autosubmit aria-label="排序方式">
+              <option value="-created_at" {% if sort_filter == '-created_at' %}selected{% endif %}>最新上传</option>
+              <option value="created_at" {% if sort_filter == 'created_at' %}selected{% endif %}>最早上传</option>
+              <option value="-document_date" {% if sort_filter == '-document_date' %}selected{% endif %}>资料日期较新</option>
+              <option value="document_date" {% if sort_filter == 'document_date' %}selected{% endif %}>资料日期较早</option>
+            </select>
+          </label>
+          <button type="button" class="button sm secondary results-sort-apply" data-sort-apply hidden>应用排序</button>
+          <input type="submit" form="home-search-form" class="button sm secondary" value="排序" data-no-js-only>
           <div class="view-toggle" role="group" aria-label="列表视图切换" data-view-toggle data-js-only>
             <button type="button" data-view-mode="list" aria-pressed="true" title="紧凑列表视图">
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
@@ -179,7 +187,7 @@
         </div>
       </div>
 
-      <div class="material-list" id="material-results-list">
+      <div class="material-list" id="material-results-list" data-kbd-list data-quick-preview-scope>
         {% for material in page_obj.object_list %}
           <article class="material-card">
             <label class="material-select"><input type="checkbox" name="materials" value="{{ material.pk }}"><span class="visually-hidden">选择 {{ material.title }}</span></label>
@@ -198,6 +206,7 @@
               <div class="meta-line">
                 <span class="mobile-ext-badge" data-ext="{{ material.ext_data }}" aria-hidden="true">{{ material.ext_badge }}</span>
                 {% if material.location_path %}<span class="archive-path"><a href="{{ material.location_url }}"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z"/></svg><span>{{ material.location_path }}</span></a></span>{% endif %}
+                {% if material.category %}<span>{{ material.category.name }}</span>{% endif %}
                 <span>{{ material.uploader_display }}</span>
                 <span><time datetime="{{ material.created_iso }}">{{ material.created_ymd }}</time></span>
                 {% if material.doc_date_display %}<span>{{ material.doc_date_display }}</span>{% endif %}
@@ -205,20 +214,20 @@
               </div>
               {% if material.has_tag_row %}
                 <div class="tag-row">
-                  {% for group in material.visible_group_list %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
-                  {% if material.category %}<span class="tag">{{ material.category.name }}</span>{% endif %}
+                  {% for group in material.primary_group_list %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
                   {% if material.pub_journal_display %}<span class="tag journal-tag">{{ material.pub_journal_display }}</span>{% endif %}
                   {% for tag in material.tag_list %}<span class="tag">{{ tag }}</span>{% endfor %}
+                  {% if material.overflow_tag_count %}<span class="tag tag-overflow" title="还有 {{ material.overflow_tag_count }} 个标签或分组">+{{ material.overflow_tag_count }}</span>{% endif %}
                 </div>
               {% endif %}
             </div>
             <div class="card-actions">
               {% if material.is_previewable %}
-                <a class="icon-button card-quick-btn" href="{{ material.preview_url }}" aria-label="在线预览：{{ material.title }}" title="在线预览">
+                <a class="icon-button card-quick-btn card-preview-btn" href="{{ material.preview_url }}" data-quick-preview data-preview-title="{{ material.title }}" data-detail-url="{{ material.detail_url }}" data-download-url="{{ material.download_url }}" aria-label="在线预览：{{ material.title }}" title="快速预览 (p)">
                   <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
                 </a>
               {% endif %}
-              <button type="button" class="icon-button card-quick-btn card-star-btn{% if material.is_starred %} is-starred{% endif %}" data-star-url="{{ material.star_url }}" data-star-title="{{ material.title }}" aria-pressed="{{ material.is_starred|yesno:'true,false' }}" aria-label="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}：{{ material.title }}" title="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}" data-js-only>
+              <button type="button" class="icon-button card-quick-btn card-star-btn{% if material.is_starred %} is-starred{% endif %}" data-star-url="{{ material.star_url }}" data-star-title="{{ material.title }}" aria-pressed="{{ material.is_starred|yesno:'true,false' }}" aria-label="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}：{{ material.title }}" title="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %} (s)" data-js-only>
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>
               </button>
               <button type="submit" formaction="{{ material.star_url }}?next={{ next_encoded }}" formmethod="post" formnovalidate class="icon-button card-quick-btn card-star-btn{% if material.is_starred %} is-starred{% endif %}" aria-pressed="{{ material.is_starred|yesno:'true,false' }}" aria-label="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}：{{ material.title }}" title="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}" data-no-js-only>

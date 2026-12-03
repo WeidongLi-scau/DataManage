@@ -4,7 +4,7 @@ import re
 from django import template
 from django.db.models import Q
 
-from library.models import MaterialVersion
+from library.models import Material, MaterialVersion
 from library.permissions import (
     _UNSET,
     managed_group_id_set,
@@ -56,6 +56,24 @@ def split_tags(value):
     if not value:
         return []
     return [part.strip() for part in re.split(r"[,，]+", str(value)) if part.strip()]
+
+
+@register.filter(name="ext_badge_key")
+def ext_badge_key(material):
+    if material is None:
+        return "file"
+    version = getattr(material, "current_version", None)
+    if version is not None:
+        raw = (getattr(version, "extension", "") or "").lstrip(".").strip().lower()
+        return raw or "file"
+    if getattr(material, "record_type", "") == Material.RecordType.PUBLICATION:
+        return "bib"
+    return "file"
+
+
+@register.filter(name="ext_badge_label")
+def ext_badge_label(material):
+    return ext_badge_key(material).upper()
 
 
 @register.filter(name="prepare_password_field")

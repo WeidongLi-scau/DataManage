@@ -25,19 +25,27 @@
       <span class="result-count tabular">{% if page_obj %}{{ page_obj.paginator.count }}{% else %}{{ personal_items|length }}{% endif %} 项</span>
     </div>
     {% if personal_items %}
-      <ul class="workflow-material-list">
+      <ul class="workflow-material-list" data-quick-preview-scope>
         {% for entry in personal_items %}
           <li>
-            <div>
-              <a href="{% url 'material_detail' entry.material.pk %}">{{ entry.material.title }}</a>
+            <span class="file-badge" data-ext="{{ entry.material|ext_badge_key }}" aria-hidden="true">{{ entry.material|ext_badge_label }}</span>
+            <div class="workflow-item-main">
+              <div class="workflow-item-title-row">
+                <a href="{% url 'material_detail' entry.material.pk %}">{{ entry.material.title }}</a>
+                {% if entry.material.record_type != 'material' %}<span class="record-type-label {{ entry.material.record_type }}">{{ entry.material.get_record_type_display }}</span>{% endif %}
+              </div>
               <small>
-                {{ entry.material.get_record_type_display }}
-                · 访问于 <time datetime="{{ entry.accessed_at|date:'c' }}">{{ entry.accessed_at|date:'Y-m-d H:i' }}</time>
+                访问于 <time datetime="{{ entry.accessed_at|date:'c' }}">{{ entry.accessed_at|date:'Y-m-d H:i' }}</time>
                 · {{ entry.material.uploaded_by|display_name }}
                 {% if entry.material.current_version_id %}· <span class="tabular">{{ entry.material.current_version.file_size|filesizeformat }}</span>{% endif %}
               </small>
             </div>
             <div class="workflow-item-actions">
+              {% if entry.material.is_previewable %}
+                <a class="icon-button card-quick-btn" href="{% url 'preview_material' entry.material.pk %}" data-quick-preview data-preview-title="{{ entry.material.title }}" data-detail-url="{% url 'material_detail' entry.material.pk %}" data-download-url="{% url 'download_material' entry.material.pk %}" aria-label="在线预览：{{ entry.material.title }}" title="在线预览">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+                </a>
+              {% endif %}
               <form method="post" action="{% url 'material_star_toggle' entry.material.pk %}" class="inline-action-form" data-star-form>
                 {% csrf_token %}
                 <input type="hidden" name="next" value="{{ request.get_full_path }}">
@@ -45,7 +53,10 @@
                   <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>
                 </button>
               </form>
-              <a class="table-action" href="{% url 'material_detail' entry.material.pk %}">查看<span class="visually-hidden"> {{ entry.material.title }}</span></a>
+              <a class="card-action" href="{% url 'material_detail' entry.material.pk %}" aria-label="查看详情：{{ entry.material.title }}">
+                <span>查看</span>
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+              </a>
             </div>
           </li>
         {% endfor %}
@@ -67,11 +78,15 @@
       <span class="result-count tabular">{% if page_obj %}{{ page_obj.paginator.count }}{% else %}{{ team_accesses|length }}{% endif %} 项</span>
     </div>
     {% if team_accesses %}
-      <ul class="workflow-material-list">
+      <ul class="workflow-material-list" data-quick-preview-scope>
         {% for entry in team_accesses %}
           <li>
-            <div>
-              <a href="{% url 'material_detail' entry.material.pk %}">{{ entry.material.title }}</a>
+            <span class="file-badge" data-ext="{{ entry.material|ext_badge_key }}" aria-hidden="true">{{ entry.material|ext_badge_label }}</span>
+            <div class="workflow-item-main">
+              <div class="workflow-item-title-row">
+                <a href="{% url 'material_detail' entry.material.pk %}">{{ entry.material.title }}</a>
+                {% if entry.material.record_type != 'material' %}<span class="record-type-label {{ entry.material.record_type }}">{{ entry.material.get_record_type_display }}</span>{% endif %}
+              </div>
               <small>
                 {{ entry.user|display_name }} 访问
                 · <time datetime="{{ entry.accessed_at|date:'c' }}">{{ entry.accessed_at|date:'Y-m-d H:i' }}</time>
@@ -79,6 +94,11 @@
               </small>
             </div>
             <div class="workflow-item-actions">
+              {% if entry.material.is_previewable %}
+                <a class="icon-button card-quick-btn" href="{% url 'preview_material' entry.material.pk %}" data-quick-preview data-preview-title="{{ entry.material.title }}" data-detail-url="{% url 'material_detail' entry.material.pk %}" data-download-url="{% url 'download_material' entry.material.pk %}" aria-label="在线预览：{{ entry.material.title }}" title="在线预览">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+                </a>
+              {% endif %}
               <form method="post" action="{% url 'material_star_toggle' entry.material.pk %}" class="inline-action-form" data-star-form>
                 {% csrf_token %}
                 <input type="hidden" name="next" value="{{ request.get_full_path }}">
@@ -86,7 +106,10 @@
                   <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>
                 </button>
               </form>
-              <a class="table-action" href="{% url 'material_detail' entry.material.pk %}">查看<span class="visually-hidden"> {{ entry.material.title }}</span></a>
+              <a class="card-action" href="{% url 'material_detail' entry.material.pk %}" aria-label="查看详情：{{ entry.material.title }}">
+                <span>查看</span>
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+              </a>
             </div>
           </li>
         {% endfor %}
@@ -105,19 +128,27 @@
       <span class="result-count tabular">{{ team_updates|length }} 项</span>
     </div>
     {% if team_updates %}
-      <ul class="workflow-material-list">
+      <ul class="workflow-material-list" data-quick-preview-scope>
         {% for material in team_updates %}
           <li>
-            <div>
-              <a href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
+            <span class="file-badge" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{{ material|ext_badge_label }}</span>
+            <div class="workflow-item-main">
+              <div class="workflow-item-title-row">
+                <a href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
+                {% if material.record_type != 'material' %}<span class="record-type-label {{ material.record_type }}">{{ material.get_record_type_display }}</span>{% endif %}
+              </div>
               <small>
-                {{ material.get_record_type_display }}
-                · 更新于 <time datetime="{{ material.updated_at|date:'c' }}">{{ material.updated_at|date:'Y-m-d H:i' }}</time>
+                更新于 <time datetime="{{ material.updated_at|date:'c' }}">{{ material.updated_at|date:'Y-m-d H:i' }}</time>
                 · {{ material.uploaded_by|display_name }}
                 {% visible_groups material as material_groups %}{% for group in material_groups %}· {{ group.name }}{% endfor %}
               </small>
             </div>
             <div class="workflow-item-actions">
+              {% if material.is_previewable %}
+                <a class="icon-button card-quick-btn" href="{% url 'preview_material' material.pk %}" data-quick-preview data-preview-title="{{ material.title }}" data-detail-url="{% url 'material_detail' material.pk %}" data-download-url="{% url 'download_material' material.pk %}" aria-label="在线预览：{{ material.title }}" title="在线预览">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+                </a>
+              {% endif %}
               <form method="post" action="{% url 'material_star_toggle' material.pk %}" class="inline-action-form" data-star-form>
                 {% csrf_token %}
                 <input type="hidden" name="next" value="{{ request.get_full_path }}">
@@ -125,7 +156,10 @@
                   <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>
                 </button>
               </form>
-              <a class="table-action" href="{% url 'material_detail' material.pk %}">查看<span class="visually-hidden"> {{ material.title }}</span></a>
+              <a class="card-action" href="{% url 'material_detail' material.pk %}" aria-label="查看详情：{{ material.title }}">
+                <span>查看</span>
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+              </a>
             </div>
           </li>
         {% endfor %}

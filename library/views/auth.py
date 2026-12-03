@@ -327,6 +327,7 @@ def personal_settings(request):
         request.user,
         request.POST if section == "password" else None,
     )
+    password_form.fields["old_password"].widget.attrs.pop("autofocus", None)
     pat_form = PersonalAccessTokenCreateForm(user=request.user)
     created_token = None
     if request.method == "POST":

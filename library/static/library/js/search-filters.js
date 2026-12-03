@@ -455,4 +455,47 @@
     renderPresets();
     currentPresets.filter((item) => !item.synced).forEach((item) => syncUnsyncedToServer(item));
   }
+
+  // 4. Home Results Header Sort Control (instant submit on pointer option click; explicit apply button on keyboard change)
+  const sortSelect = document.querySelector("select[data-sort-autosubmit]");
+  if (sortSelect instanceof HTMLSelectElement) {
+    const sortForm = sortSelect.form || document.getElementById("home-search-form");
+    const sortApplyBtn = document.querySelector("[data-sort-apply]");
+    const initialSortValue = sortSelect.value;
+    let lastPointerOptionAt = 0;
+
+    document.addEventListener(
+      "pointerdown",
+      (event) => {
+        const opt = event.target instanceof Element ? event.target.closest(".ui-select-option") : null;
+        if (!opt) return;
+        const pop = opt.closest(".ui-select-popover");
+        if (pop && sortSelect.closest(".ui-select-wrap")?.querySelector(".ui-select-trigger")?.getAttribute("aria-controls") === pop.querySelector('[role="listbox"]')?.id) {
+          lastPointerOptionAt = Date.now();
+        }
+      },
+      true
+    );
+
+    const submitSortForm = () => {
+      if (!sortForm) return;
+      if (typeof sortForm.requestSubmit === "function") {
+        sortForm.requestSubmit();
+      } else {
+        sortForm.submit();
+      }
+    };
+
+    if (sortApplyBtn) {
+      sortApplyBtn.addEventListener("click", submitSortForm);
+    }
+
+    sortSelect.addEventListener("change", () => {
+      const changed = sortSelect.value !== initialSortValue;
+      if (sortApplyBtn) sortApplyBtn.hidden = !changed;
+      if (changed && Date.now() - lastPointerOptionAt < 400) {
+        submitSortForm();
+      }
+    });
+  }
 })();

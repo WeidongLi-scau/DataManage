@@ -16,11 +16,18 @@
       {% for group in groups %}
         <article class="project-row">
           <div>
-            <h3><a href="{% url 'folder_root' group.pk %}">{{ group.name }}</a></h3>
+            <div class="project-row-head">
+              <h3><a href="{% url 'folder_root' group.pk %}">{{ group.name }}</a></h3>
+              {% if group.is_public %}
+                <span class="acl-badge is-public">公开</span>
+              {% else %}
+                <span class="acl-badge is-private">受限私有</span>
+              {% endif %}
+            </div>
             <p>{{ group.description|default:'暂无项目说明' }}</p>
           </div>
           <div class="project-row-foot">
-            <small class="muted tabular">{% if group.is_public %}公共资料{% else %}负责人：{% for manager in group.managers.all %}{{ manager|display_name }}{% if not forloop.last %}、{% endif %}{% empty %}未指定{% endfor %}{% endif %} · {{ group.visible_material_count }} 份资料</small>
+            <small class="muted tabular">{% if group.is_public %}全体已登录成员可见{% else %}负责人：{% for manager in group.managers.all %}{{ manager|display_name }}{% if not forloop.last %}、{% endif %}{% empty %}未指定{% endfor %}{% endif %} · {{ group.visible_material_count }} 份资料</small>
             <div class="heading-actions">
               <a class="link-button" href="{% url 'project_detail' group.pk %}">项目概览<span class="visually-hidden"> {{ group.name }}</span></a>
               <a class="button sm secondary" href="{% url 'folder_root' group.pk %}">打开目录</a>

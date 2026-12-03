@@ -36,7 +36,7 @@
 <body>
   <a class="skip-link" href="#main-content">跳转到主要内容</a>
   {% with is_forced_pw=must_change_password url_name=request.resolver_match.url_name|default:'' %}
-  <div class="workspace-frame{% if not request.user.is_authenticated or is_forced_pw or url_name == 'first_password_change' %} is-auth-shell{% endif %}">
+  <div class="workspace-frame{% if not request.user.is_authenticated or is_forced_pw or url_name == 'first_password_change' %} is-auth-shell{% endif %}" data-route="{{ url_name }}">
     <header class="topbar" id="workspace-topbar">
       <div class="topbar-inner">
         <div class="topbar-brand-row">
@@ -167,14 +167,20 @@
                 </button>
               </div>
               <div class="user-menu">
-                <span class="user-identity">
-                  <span class="user-indicator" aria-hidden="true">{{ request.user|display_name|slice:":1" }}</span>
-                  {% if is_forced_pw or url_name == 'first_password_change' %}
+                {% if is_forced_pw or url_name == 'first_password_change' %}
+                  <span class="user-identity">
+                    <span class="user-indicator" aria-hidden="true">{{ request.user|display_name|slice:":1" }}</span>
                     <span class="user-name">{{ request.user|display_name }}</span>
-                  {% else %}
-                    <a class="user-name" href="{% url 'personal_settings' %}" aria-label="个人设置：{{ request.user|display_name }}">{{ request.user|display_name }}</a>
-                  {% endif %}
-                </span>
+                  </span>
+                {% else %}
+                  <div class="sidebar-account-nav">
+                    <a class="user-identity-link{% if url_name == 'personal_settings' %} is-current{% endif %}" href="{% url 'personal_settings' %}" title="个人设置：{{ request.user|display_name }}">
+                      <span class="user-indicator" aria-hidden="true">{{ request.user|display_name|slice:":1" }}</span>
+                      <span class="user-name">{{ request.user|display_name }}</span>
+                      <span class="visually-hidden">（个人设置）</span>
+                    </a>
+                  </div>
+                {% endif %}
                 <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="link-button" type="submit">退出</button></form>
               </div>
             </div>
@@ -231,15 +237,16 @@
   <div id="live-announcer" class="visually-hidden" role="status" aria-live="polite"></div>
 
   {% if request.user.is_authenticated and not is_forced_pw and url_name != 'first_password_change' %}
-    <dialog id="command-palette" class="command-palette" closedby="any" aria-labelledby="cmd-palette-title">
+    <dialog id="command-palette" class="command-palette" closedby="any" aria-labelledby="cmd-palette-title" data-quick-search-url="{% url 'workspace_quick_search' %}">
       <h1 id="cmd-palette-title" class="visually-hidden">快速搜索与命令面板</h1>
       <div class="cmd-input-row">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-        <input id="cmd-palette-input" type="search" placeholder="输入关键词回车搜索资料，或快速跳转页面…" autocomplete="off" aria-label="命令或搜索关键词">
+        <input id="cmd-palette-input" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="cmd-palette-results" placeholder="搜索资料标题、文件名或跳转…" autocomplete="off" aria-label="命令或搜索关键词">
         <kbd>Esc</kbd>
       </div>
       <div class="cmd-results" id="cmd-palette-results" role="listbox" aria-label="快捷入口">
-        <div class="cmd-group-title">工作区</div>
+        <div id="cmd-palette-dynamic" class="cmd-dynamic-group"></div>
+        <div class="cmd-group-title" data-cmd-static-group>工作区</div>
         <a class="cmd-item" role="option" href="{% url 'home' %}" data-cmd-keywords="检索 搜索 home search"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>资料检索</span><small>主工作区</small></a>
         <a class="cmd-item" role="option" href="{% url 'workspace_starred' %}" data-cmd-keywords="星标 收藏 starred"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>我的星标</span><small>个人收藏</small></a>
         <a class="cmd-item" role="option" href="{% url 'workspace_recent' %}" data-cmd-keywords="最近 动态 访问 recent activity"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.8 1.8"/></svg>最近动态</span><small>个人与团队</small></a>
@@ -298,7 +305,8 @@
             <tr><td><kbd>/</kbd></td><td>聚焦当前页搜索框（无搜索框时打开命令面板）</td></tr>
             <tr><td><kbd>Esc</kbd></td><td>关闭当前弹窗，或清空已勾选的批量操作项</td></tr>
             <tr><td><kbd>↑</kbd> / <kbd>↓</kbd> + <kbd>Enter</kbd></td><td>在命令面板或关联资料联想列表中选择并确认</td></tr>
-            <tr><td><kbd>←</kbd> / <kbd>→</kbd></td><td>切换引用格式、预览标签页或调整详情分栏宽度</td></tr>
+            <tr><td><kbd>j</kbd> / <kbd>k</kbd> · <kbd>Enter</kbd> / <kbd>p</kbd> / <kbd>s</kbd></td><td>在资料列表上下移动、打开详情、快速预览或切换星标</td></tr>
+            <tr><td><kbd>←</kbd> / <kbd>→</kbd></td><td>切换引用格式、预览标签页、快速预览上/下一条或调整分栏</td></tr>
           </tbody>
         </table>
       </div>
@@ -307,6 +315,40 @@
         <form method="dialog">
           <button type="submit" class="button secondary" value="close" autofocus>关闭</button>
         </form>
+      </div>
+    </dialog>
+
+    <dialog id="quick-preview-dialog" class="quick-preview-dialog" closedby="any" aria-labelledby="quick-preview-title">
+      <div class="quick-preview-head">
+        <div class="quick-preview-title-col">
+          <h1 id="quick-preview-title">快速预览</h1>
+          <span class="quick-preview-sub" data-qp-sub></span>
+        </div>
+        <div class="quick-preview-actions">
+          <button type="button" class="button sm ghost" data-qp-prev aria-label="上一条预览">← 上一条</button>
+          <span class="quick-preview-counter" data-qp-counter></span>
+          <button type="button" class="button sm ghost" data-qp-next aria-label="下一条预览">下一条 →</button>
+          <a class="button sm secondary" href="#" data-qp-detail>查看详情</a>
+          <a class="button sm ghost" href="#" data-qp-download>下载</a>
+          <a class="button sm ghost" href="#" data-qp-standalone>独立页</a>
+        </div>
+        <form method="dialog" class="quick-preview-close-form">
+          <button type="submit" class="icon-button" value="close" aria-label="关闭快速预览">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </form>
+      </div>
+      <div class="quick-preview-body" data-qp-body tabindex="0" autofocus role="region" aria-labelledby="quick-preview-title"></div>
+    </dialog>
+
+    <dialog id="confirm-action-dialog" class="confirm-dialog" closedby="any" aria-labelledby="confirm-action-title">
+      <h1 id="confirm-action-title">确认执行此操作？</h1>
+      <div class="dialog-body" data-confirm-message>此操作生效后无法自动撤销，请确认后再继续。</div>
+      <div class="dialog-actions">
+        <form method="dialog">
+          <button type="submit" class="button secondary" value="cancel" autofocus>取消</button>
+        </form>
+        <button type="button" class="button danger" data-confirm-proceed>确认执行</button>
       </div>
     </dialog>
   {% endif %}

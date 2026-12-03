@@ -1,4 +1,31 @@
 @layer pages {
+  .upload-files-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+    min-inline-size: 0;
+  }
+
+  .upload-section-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.25rem 0.75rem;
+  }
+
+  .upload-section-head h2 {
+    margin: 0;
+    font-size: 0.96875rem;
+    font-weight: 650;
+  }
+
+  .upload-folder-field {
+    padding-block-end: 0.875rem;
+    margin-block-end: 0.875rem;
+    border-block-end: 1px solid var(--border);
+  }
+
   .drop-zone {
     position: relative;
     display: flex;
@@ -9,17 +36,17 @@
     padding: 1.5rem 1.25rem;
     border: 1.5px dashed var(--border-control);
     border-radius: var(--radius-lg);
-    background: var(--surface-subtle);
+    background: var(--surface);
     text-align: center;
     transition: border-color 140ms ease, background-color 140ms ease;
   }
 
-  .drop-zone:hover,
-  .drop-zone:focus-within {
+  .drop-zone:hover {
     border-color: var(--border-control-hover);
   }
 
   .drop-zone:focus-within {
+    border-color: var(--border-control-hover);
     outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
   }
@@ -222,7 +249,7 @@
 
   .bibtex-preview {
     padding: 0.75rem 0.875rem;
-    border: 1px solid var(--border-strong);
+    border: 0;
     border-radius: var(--radius-md);
     background: var(--surface-subtle);
     font-size: 0.8125rem;
@@ -243,7 +270,7 @@
 
   .bibtex-preview-item small {
     color: var(--muted);
-    font-size: 0.7rem;
+    font-size: 0.75rem;
   }
 
   html.has-js #publication-fields:not([data-record-ready]):not([data-initial-publication]),
@@ -478,7 +505,7 @@
     .queue-batch-bar,
     .file-metadata-row.is-paused,
     .upload-progress {
-      border-color: CanvasText;
+      border: 1px solid CanvasText;
     }
 
     .upload-progress progress {

@@ -1,4 +1,17 @@
 (() => {
+  // 0. Responsive mobile directory tree disclosure (open on desktop & No-JS, collapsed on narrow mobile)
+  const mobileTreeDisclosure = document.querySelector("details[data-mobile-tree]");
+  if (mobileTreeDisclosure && typeof window.matchMedia === "function") {
+    const narrowMql = window.matchMedia("(max-width: 48rem)");
+    const syncTreeDisclosure = (matches) => {
+      mobileTreeDisclosure.open = !matches;
+    };
+    syncTreeDisclosure(narrowMql.matches);
+    if (typeof narrowMql.addEventListener === "function") {
+      narrowMql.addEventListener("change", (ev) => syncTreeDisclosure(ev.matches));
+    }
+  }
+
   // 1. Folder tree branch collapse / expand all
   const tree = document.querySelector("#project-folder-tree");
   const button = document.querySelector(".tree-expand-all");

@@ -139,7 +139,7 @@
               <th scope="row">
                 {{ row.name }}
                 {% if row.is_public %}
-                  <span class="audit-cat-pill">公开</span>
+                  <span class="acl-badge is-public">公开</span>
                 {% elif not row.is_active %}
                   <span class="audit-cat-pill">已停用</span>
                 {% endif %}

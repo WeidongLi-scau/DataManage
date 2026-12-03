@@ -535,7 +535,7 @@
   .guide-nav-step {
     flex-shrink: 0;
     font-family: var(--font-mono);
-    font-size: 0.71875rem;
+    font-size: 0.75rem;
     color: var(--muted);
   }
 
@@ -739,12 +739,12 @@
     margin-block-end: 0;
   }
 
-  /* Semantic callout blocks (full hairline border + subtle tint + leading icon, no one-sided bar) */
+  /* Semantic callout blocks (soft semantic tint + leading icon, zero nested-card border) */
   .guide-callout {
     margin-block: 1.125rem;
     padding: 0.9rem 1.05rem;
     border-radius: var(--radius-md);
-    border: 1px solid var(--border);
+    border: 0;
     background: var(--surface-subtle);
     display: grid;
     gap: 0.4rem;

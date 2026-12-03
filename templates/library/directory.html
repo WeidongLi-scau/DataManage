@@ -1,10 +1,17 @@
-{% extends 'library/base.html' %}{% load static %}
+{% extends 'library/base.html' %}{% load static library_extras %}
 {% block title %}{{ folder.name|default:group.name }} · 项目目录{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/directory.css' %}">{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>
-    <h1>{{ group.name }}</h1>
+    <div class="directory-heading-title">
+      <h1>{{ group.name }}</h1>
+      {% if group.is_public %}
+        <span class="acl-badge is-public">公开</span>
+      {% else %}
+        <span class="acl-badge is-private">受限私有</span>
+      {% endif %}
+    </div>
     <p>项目组控制授权边界，多级文件夹用于日常资料归档与协作。</p>
   </div>
   <a class="button ghost" href="{% url 'projects' %}">返回项目列表</a>
@@ -18,19 +25,27 @@
 </nav>
 <div class="directory-layout-shell">
 <div class="directory-layout">
-  <aside class="manage-panel directory-sidebar">
-    <div class="directory-sidebar-heading">
-      <h2>项目目录</h2>
-      <button type="button" class="tree-expand-all" aria-expanded="true" aria-controls="project-folder-tree" data-js-only>收起全部</button>
-    </div>
-    <p class="directory-tree-hint">点击箭头展开层级，点击名称进入目录</p>
-    <nav id="project-folder-tree" class="directory-tree" aria-label="项目文件夹树">
-      <a class="directory-tree-root" href="{% url 'folder_root' group.pk %}" {% if not folder %}aria-current="page"{% endif %}>
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z"/></svg>
-        <span>项目根目录</span>
-      </a>
-      {% include 'library/directory_tree.html' %}
-    </nav>
+  <aside class="directory-sidebar">
+    <details class="directory-tree-disclosure" data-mobile-tree open>
+      <summary class="directory-tree-mobile-summary">
+        <span>项目目录树</span>
+        <span class="muted">{{ folder.name|default:'项目根目录' }}</span>
+      </summary>
+      <div class="directory-sidebar-body">
+        <div class="directory-sidebar-heading">
+          <h2>项目目录</h2>
+          <button type="button" class="tree-expand-all" aria-expanded="true" aria-controls="project-folder-tree" data-js-only>收起全部</button>
+        </div>
+        <p class="directory-tree-hint">点击箭头展开层级，点击名称进入目录</p>
+        <nav id="project-folder-tree" class="directory-tree" aria-label="项目文件夹树">
+          <a class="directory-tree-root" href="{% url 'folder_root' group.pk %}" {% if not folder %}aria-current="page"{% endif %}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z"/></svg>
+            <span>项目根目录</span>
+          </a>
+          {% include 'library/directory_tree.html' %}
+        </nav>
+      </div>
+    </details>
   </aside>
 
   <section
@@ -154,15 +169,17 @@
             <button type="button" class="button sm ghost" data-clear-selection data-js-only>取消选择</button>
           </div>
         </div>
-        <ul class="directory-files">
+        <ul class="directory-files" data-quick-preview-scope>
           {% for material in page_obj %}
             <li>
               <label class="material-select"><input type="checkbox" name="materials" value="{{ material.pk }}"><span class="visually-hidden">选择 {{ material.title }}</span></label>
-              <span class="file-badge" data-ext="{{ material.extension|slice:'1:'|lower|default:'file' }}" aria-hidden="true">{% if material.extension == '.pdf' %}PDF{% elif material.extension == '.docx' %}DOC{% elif material.extension == '.png' %}PNG{% else %}{{ material.extension|slice:'1:'|upper|default:'FILE' }}{% endif %}</span>
+              <span class="file-badge" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{{ material|ext_badge_label }}</span>
               <div>
                 <a href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
-                <small>{{ material.original_name }} · <span class="tabular">{{ material.current_version.file_size|filesizeformat }}</span> · <time datetime="{{ material.updated_at|date:'c' }}">{{ material.updated_at|date:'Y-m-d H:i' }}</time></small>
-                <small>{{ material.visible_path }}</small>
+                <small>{{ material.original_name|default:'仅书目记录' }}{% if material.current_version_id %} · <span class="tabular">{{ material.current_version.file_size|filesizeformat }}</span>{% endif %} · <time datetime="{{ material.updated_at|date:'c' }}">{{ material.updated_at|date:'Y-m-d H:i' }}</time></small>
+                {% if query or not folder or material.folder_id != folder.pk or not material.can_open_folder %}
+                  <small class="archive-path">{{ material.visible_path }}</small>
+                {% endif %}
                 {% if material.can_open_folder %}
                   {% if query or not folder or material.folder_id != folder.pk %}
                     <a class="table-action" href="{% url 'folder_browse' material.folder.group_id material.folder_id %}">打开所在文件夹</a>
@@ -171,7 +188,7 @@
               </div>
               <div class="directory-file-actions">
                 {% if material.is_previewable %}
-                  <a class="icon-button card-quick-btn" href="{% url 'preview_material' material.pk %}" aria-label="在线预览：{{ material.title }}" title="在线预览">
+                  <a class="icon-button card-quick-btn" href="{% url 'preview_material' material.pk %}" data-quick-preview data-preview-title="{{ material.title }}" data-detail-url="{% url 'material_detail' material.pk %}" data-download-url="{% url 'download_material' material.pk %}" aria-label="在线预览：{{ material.title }}" title="在线预览">
                     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
                   </a>
                 {% endif %}

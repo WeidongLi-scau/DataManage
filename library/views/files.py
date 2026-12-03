@@ -7,13 +7,21 @@ from urllib.parse import quote
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.http import FileResponse, Http404, HttpResponse, HttpResponseNotModified, StreamingHttpResponse
+from django.http import (
+    FileResponse,
+    Http404,
+    HttpResponse,
+    HttpResponseNotModified,
+    JsonResponse,
+    StreamingHttpResponse,
+)
 from django.shortcuts import get_object_or_404, redirect, render
+from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils.http import content_disposition_header, http_date
 from django.views.decorators.cache import never_cache
 
-from ..models import RecentMaterialAccess
+from ..models import MaterialVersion, RecentMaterialAccess
 from ..permissions import accessible_materials
 from ..services.preview import (
     ARCHIVE_PREVIEW_EXTENSIONS,
@@ -323,18 +331,62 @@ def download_material(request, material_id, version_id=None):
 @login_required
 @never_cache
 def preview_material(request, material_id, version_id=None):
+    is_fragment = request.GET.get("fragment") == "1"
     material = get_object_or_404(accessible_materials(request.user), pk=material_id)
     version = get_object_or_404(material.versions, pk=version_id) if version_id else material.current_version
+    download_url = (
+        reverse("version_download", args=[material.pk, version.pk])
+        if version_id and version
+        else reverse("download_material", args=[material.pk])
+    )
+    detail_url = reverse("material_detail", args=[material.pk])
     try:
         check_preview_rate_limit(request.user.pk)
     except PreviewRateLimitError:
+        if is_fragment:
+            resp = JsonResponse(
+                {
+                    "ok": False,
+                    "error": "预览请求过于频繁，请稍后再试。",
+                    "detail_url": detail_url,
+                    "download_url": download_url,
+                },
+                status=429,
+            )
+            resp["Retry-After"] = str(max(1, int(getattr(settings, "PREVIEW_RATE_WINDOW_SECONDS", 60))))
+            resp["Cache-Control"] = "private, no-store"
+            return resp
         return _rate_limit_response()
+    if is_fragment and version and version.status == MaterialVersion.Status.FAILED:
+        resp = JsonResponse(
+            {
+                "ok": False,
+                "error": "当前版本解析失败，暂不可在线预览，请下载原件检查。",
+                "detail_url": detail_url,
+                "download_url": download_url,
+            },
+            status=400,
+        )
+        resp["Cache-Control"] = "private, no-store"
+        return resp
     extension = (version.extension or "").lower() if version else ""
     precomputed_zip = None
     if version and version.original_file and extension in ARCHIVE_PREVIEW_EXTENSIONS:
         try:
             precomputed_zip = inspect_zip_archive(version.original_file)
         except (OSError, ValueError):
+            if is_fragment:
+                resp = JsonResponse(
+                    {
+                        "ok": False,
+                        "error": "该文件类型暂不支持在线预览，请下载查看。",
+                        "detail_url": detail_url,
+                        "download_url": download_url,
+                    },
+                    status=400,
+                )
+                resp["Cache-Control"] = "private, no-store"
+                return resp
             messages.info(request, "该文件类型暂不支持在线预览，请下载查看。")
             return redirect("material_detail", material_id=material.pk)
         filename = version.original_name
@@ -345,6 +397,18 @@ def preview_material(request, material_id, version_id=None):
                 version
             )
         except (Http404, OSError, ValueError):
+            if is_fragment:
+                resp = JsonResponse(
+                    {
+                        "ok": False,
+                        "error": "该文件类型暂不支持在线预览，请下载查看。",
+                        "detail_url": detail_url,
+                        "download_url": download_url,
+                    },
+                    status=400,
+                )
+                resp["Cache-Control"] = "private, no-store"
+                return resp
             messages.info(request, "该文件类型暂不支持在线预览，请下载查看。")
             return redirect("material_detail", material_id=material.pk)
     RecentMaterialAccess.record(request.user, material)
@@ -354,27 +418,39 @@ def preview_material(request, material_id, version_id=None):
         if version_id
         else reverse("preview_content", args=[material.pk])
     )
-    download_url = (
-        reverse("version_download", args=[material.pk, version.pk])
-        if version_id
-        else reverse("download_material", args=[material.pk])
-    )
     preview_ctx = build_preview_context(
         version, content_type=content_type, preview_url=preview_url, precomputed_zip=precomputed_zip
     )
-    return render(
-        request,
-        "library/preview.html",
-        {
-            "material": material,
-            "preview_name": filename,
-            "preview_type": content_type,
-            "preview_url": preview_url,
-            "preview_version": version,
-            "download_url": download_url,
-            **preview_ctx,
-        },
-    )
+    context = {
+        "material": material,
+        "preview_name": filename,
+        "preview_type": content_type,
+        "preview_url": preview_url,
+        "preview_version": version,
+        "download_url": download_url,
+        **preview_ctx,
+    }
+    if is_fragment:
+        stage_html = render_to_string("library/partials/preview_stage.html", context, request=request)
+        resp = JsonResponse(
+            {
+                "ok": True,
+                "id": material.pk,
+                "title": material.title,
+                "filename": filename,
+                "version_label": f"v{version.version_number}",
+                "preview_kind": preview_ctx.get("preview_kind", ""),
+                "detail_url": detail_url,
+                "download_url": download_url,
+                "preview_page_url": reverse("version_preview", args=[material.pk, version.pk])
+                if version_id
+                else reverse("preview_material", args=[material.pk]),
+                "html": stage_html,
+            }
+        )
+        resp["Cache-Control"] = "private, no-store"
+        return resp
+    return render(request, "library/preview.html", context)
 
 
 @login_required

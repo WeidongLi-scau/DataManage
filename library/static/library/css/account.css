@@ -1,4 +1,39 @@
 @layer pages {
+  .settings-appearance-panel {
+    margin-block-start: 1rem;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem 1.25rem;
+    padding-block: 0.875rem;
+  }
+
+  .settings-appearance-copy {
+    flex: 1 1 min(18rem, 100%);
+    min-inline-size: 0;
+  }
+
+  .settings-appearance-copy h2 {
+    margin-block-end: 0.1875rem;
+  }
+
+  .settings-appearance-desc {
+    margin: 0;
+    font-size: 0.8125rem;
+  }
+
+  .settings-theme-switch {
+    flex: 0 1 auto;
+    max-inline-size: 100%;
+    flex-wrap: wrap;
+  }
+
+  .settings-theme-switch button {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+  }
+
   .pat-panel,
   .skill-panel {
     margin-block-start: 1rem;
@@ -7,10 +42,10 @@
   .pat-created-banner {
     padding: 1rem 1.125rem;
     margin-block-end: 1rem;
-    border: 1px solid var(--ok-border);
+    border: 0;
     border-radius: var(--radius-md);
-    background: var(--surface-subtle);
-    max-inline-size: 44rem;
+    background: var(--ok-bg);
+    max-inline-size: 46rem;
   }
 
   .pat-panel .manage-checks > div > div[id] {
@@ -21,7 +56,7 @@
   .pat-layout {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 1rem;
+    gap: 1.25rem;
     align-items: start;
   }
 
@@ -36,9 +71,9 @@
     overflow-wrap: anywhere;
   }
 
-  @media (min-width: 60rem) {
+  @media (min-width: 68rem) {
     .pat-layout {
-      grid-template-columns: minmax(18rem, 23rem) minmax(0, 1fr);
+      grid-template-columns: minmax(16.5rem, 19rem) minmax(0, 1fr);
     }
   }
 
@@ -63,7 +98,27 @@
     color: var(--text);
     font-family: var(--font-mono);
     font-size: 0.78125rem;
+    white-space: nowrap;
+  }
+
+  .pat-prefix.pat-hash {
+    white-space: normal;
     overflow-wrap: anywhere;
+    word-break: break-all;
+  }
+
+  .pat-revoke-cell {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .pat-table tbody th[scope="row"],
+  .pat-table thead th:first-child {
+    min-inline-size: 7.25rem;
+  }
+
+  .skill-install-tabs .workspace-tabpanel-inner {
+    padding-block-start: 0.875rem;
   }
 
   .pat-scope-list {
@@ -104,12 +159,6 @@
   @media (min-width: 56rem) {
     .skill-install-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    .skill-subblock--wide {
-      grid-column: 1 / -1;
-      border-block-start: 1px solid var(--border);
-      padding-block-start: 1rem;
     }
   }
 
@@ -200,7 +249,7 @@
     .pat-prefix,
     .code-snippet,
     .pat-secret-box {
-      border-color: CanvasText;
+      border: 1px solid CanvasText;
     }
   }
 

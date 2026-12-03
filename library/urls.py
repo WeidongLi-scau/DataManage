@@ -44,6 +44,7 @@ urlpatterns = [
     path("publications/import-bib/", views.publications_import_bib, name="publications_import_bib"),
     path("workspace/starred/", views.workspace_starred, name="workspace_starred"),
     path("workspace/recent/", views.workspace_recent, name="workspace_recent"),
+    path("workspace/quick-search/", views.workspace_quick_search, name="workspace_quick_search"),
     path("filters/saved/", views.saved_filters, name="saved_filters"),
     path("filters/saved/<int:filter_id>/edit/", views.saved_filter_edit, name="saved_filter_edit"),
     path("filters/saved/<int:filter_id>/delete/", views.saved_filter_delete, name="saved_filter_delete"),

@@ -1,0 +1,414 @@
+import hashlib
+import re
+import tempfile
+
+from django.contrib.auth import get_user_model
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase, override_settings
+from django.urls import reverse
+from django.utils import timezone
+
+from ..models import (
+    ArchiveGroup,
+    Folder,
+    Material,
+    MaterialVersion,
+    PersonalAccessToken,
+    PublicationMetadata,
+    RecentMaterialAccess,
+    StarredMaterial,
+    StoredFile,
+    UserAccountState,
+)
+
+User = get_user_model()
+
+
+def _mk_user(username: str, *, is_staff: bool = False, is_superuser: bool = False):
+    user = User.objects.create_user(
+        username=username,
+        password="UiPolish-Password-!2026",
+        is_staff=is_staff,
+        is_superuser=is_superuser,
+    )
+    UserAccountState.objects.create(user=user, must_change_password=False)
+    return user
+
+
+def _mk_material(
+    *,
+    title: str,
+    uploaded_by,
+    groups: list[ArchiveGroup],
+    folder: Folder | None = None,
+    file_name: str = "notes.txt",
+    content: bytes = b"research archive preview content",
+    content_type: str = "text/plain",
+    record_type: str = Material.RecordType.MATERIAL,
+    with_file: bool = True,
+    status: str = MaterialVersion.Status.READY,
+):
+    mat = Material.objects.create(
+        title=title,
+        description=f"{title} description",
+        uploaded_by=uploaded_by,
+        folder=folder,
+        record_type=record_type,
+    )
+    mat.groups.set(groups)
+    version = None
+    if with_file:
+        digest = hashlib.sha256(content).hexdigest()
+        ext = f".{file_name.rsplit('.', 1)[-1].lower()}" if "." in file_name else ""
+        blob, _ = StoredFile.objects.get_or_create(
+            sha256=digest,
+            defaults={
+                "file": SimpleUploadedFile(file_name, content, content_type=content_type),
+                "file_size": len(content),
+                "content_type": content_type,
+            },
+        )
+        version = MaterialVersion.objects.create(
+            material=mat,
+            version_number=1,
+            original_file=blob.file,
+            stored_file=blob,
+            original_name=file_name,
+            extension=ext,
+            file_size=len(content),
+            sha256=digest,
+            content_type=content_type,
+            status=status,
+            created_by=uploaded_by,
+        )
+        mat.current_version = version
+        mat.save(update_fields=["current_version"])
+    return mat, version
+
+
+class UiPolishUpgradeTests(TestCase):
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp_dir.cleanup)
+        self.media_override = override_settings(MEDIA_ROOT=self.tmp_dir.name)
+        self.media_override.enable()
+        self.addCleanup(self.media_override.disable)
+
+        self.admin = _mk_user("ui_admin", is_staff=True, is_superuser=True)
+        self.member_a = _mk_user("ui_member_a")
+        self.member_b = _mk_user("ui_member_b")
+
+        self.pub_group, _ = ArchiveGroup.objects.get_or_create(
+            is_public=True,
+            defaults={"name": "公共资料", "is_active": True},
+        )
+        self.priv_group = ArchiveGroup.objects.create(
+            name="绝密私有课题组",
+            is_public=False,
+            is_active=True,
+        )
+        self.priv_group.members.add(self.member_a)
+
+        self.pub_folder = Folder.objects.create(group=self.pub_group, name="公开规范")
+        self.priv_folder = Folder.objects.create(group=self.priv_group, name="保密实验数据")
+
+        self.pub_mat, _ = _mk_material(
+            title="公开可见激光标定笔记",
+            uploaded_by=self.admin,
+            groups=[self.pub_group],
+            folder=self.pub_folder,
+            file_name="calibration.txt",
+            content=b"laser calibration notes text",
+        )
+        self.priv_mat, _ = _mk_material(
+            title="绝密触觉芯片核心参数",
+            uploaded_by=self.member_a,
+            groups=[self.priv_group],
+            folder=self.priv_folder,
+            file_name="secret_chip.txt",
+            content=b"confidential chip params",
+        )
+        self.bib_only_pub, _ = _mk_material(
+            title="Fileless BibTeX Survey Paper",
+            uploaded_by=self.admin,
+            groups=[self.pub_group],
+            folder=self.pub_folder,
+            record_type=Material.RecordType.PUBLICATION,
+            with_file=False,
+        )
+        PublicationMetadata.objects.create(
+            material=self.bib_only_pub,
+            authors="Zhang, Ming and Li, Hua",
+            journal_name="IEEE T-RO",
+            publication_year=2025,
+        )
+        self.failed_mat, _ = _mk_material(
+            title="解析失败扫描文档",
+            uploaded_by=self.admin,
+            groups=[self.pub_group],
+            folder=self.pub_folder,
+            file_name="broken.txt",
+            content=b"broken content",
+            status=MaterialVersion.Status.FAILED,
+        )
+        self.bin_mat, _ = _mk_material(
+            title="不可预览二进制固件",
+            uploaded_by=self.admin,
+            groups=[self.pub_group],
+            folder=self.pub_folder,
+            file_name="firmware.bin",
+            content=b"\x00\x01\x02\x03binary",
+            content_type="application/octet-stream",
+        )
+
+    def test_quick_search_requires_login_and_enforces_strict_acl(self):
+        unauth = self.client.get(reverse("workspace_quick_search"))
+        self.assertEqual(unauth.status_code, 302)
+
+        RecentMaterialAccess.objects.create(user=self.member_b, material=self.pub_mat)
+        RecentMaterialAccess.objects.create(user=self.member_b, material=self.priv_mat)
+
+        self.client.force_login(self.member_b)
+        recent_resp = self.client.get(reverse("workspace_quick_search"))
+        self.assertEqual(recent_resp.status_code, 200)
+        self.assertIn("no-cache", recent_resp.headers.get("Cache-Control", "").lower())
+        recent_data = recent_resp.json()
+        self.assertEqual(recent_data["mode"], "recent")
+        recent_ids = {item["id"] for item in recent_data["items"]}
+        self.assertIn(self.pub_mat.pk, recent_ids)
+        self.assertNotIn(self.priv_mat.pk, recent_ids)
+        self.assertNotIn("绝密私有课题组", recent_resp.content.decode())
+        self.assertNotIn("保密实验数据", recent_resp.content.decode())
+
+        search_priv = self.client.get(reverse("workspace_quick_search"), {"q": "绝密触觉"})
+        self.assertEqual(search_priv.status_code, 200)
+        self.assertEqual(search_priv.json()["mode"], "search")
+        self.assertEqual(search_priv.json()["items"], [])
+
+        search_pub = self.client.get(reverse("workspace_quick_search"), {"q": "激光标定"})
+        self.assertEqual(search_pub.status_code, 200)
+        found = search_pub.json()["items"]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["id"], self.pub_mat.pk)
+        self.assertEqual(found[0]["ext_label"], "TXT")
+        # Folder path must not duplicate group name (folder_path already includes group name)
+        self.assertEqual(found[0]["path"], "公共资料 / 公开规范")
+        self.assertNotIn("公共资料 / 公共资料", found[0]["path"])
+
+        # Soft-deleted materials never appear in quick-search
+        self.pub_mat.deleted_at = timezone.now()
+        self.pub_mat.save(update_fields=["deleted_at"])
+        after_del = self.client.get(reverse("workspace_quick_search"), {"q": "激光标定"})
+        self.assertEqual(after_del.json()["items"], [])
+
+        # Failed processing version must never advertise can_preview=True in quick-search, starred, or recent
+        StarredMaterial.objects.create(user=self.member_b, material=self.failed_mat)
+        RecentMaterialAccess.objects.create(user=self.member_b, material=self.failed_mat)
+        failed_qs = self.client.get(reverse("workspace_quick_search"), {"q": "解析失败"}).json()["items"]
+        self.assertEqual(len(failed_qs), 1)
+        self.assertFalse(failed_qs[0]["can_preview"])
+        self.assertEqual(failed_qs[0]["preview_url"], "")
+        failed_preview_href = reverse("preview_material", args=[self.failed_mat.pk])
+        starred_html = self.client.get(reverse("workspace_starred")).content.decode()
+        recent_html = self.client.get(reverse("workspace_recent")).content.decode()
+        self.assertNotIn(failed_preview_href, starred_html)
+        self.assertNotIn(failed_preview_href, recent_html)
+        self.assertNotIn("card-detail-link", starred_html)
+        self.assertNotIn("card-detail-link", recent_html)
+        self.assertIn('class="card-actions"', starred_html)
+        self.assertIn('class="card-action"', starred_html)
+        self.assertIn('class="card-action"', recent_html)
+
+    def test_preview_fragment_json_acl_csp_and_error_paths(self):
+        self.client.force_login(self.member_b)
+        # Unauthorized private material -> 404 without leaking existence
+        denied = self.client.get(reverse("preview_material", args=[self.priv_mat.pk]), {"fragment": "1"})
+        self.assertEqual(denied.status_code, 404)
+
+        # Authorized previewable text file -> JSON fragment, zero inline style/on*
+        ok_resp = self.client.get(reverse("preview_material", args=[self.pub_mat.pk]), {"fragment": "1"})
+        self.assertEqual(ok_resp.status_code, 200)
+        self.assertIn("no-store", ok_resp.headers.get("Cache-Control", "").lower())
+        payload = ok_resp.json()
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["title"], self.pub_mat.title)
+        self.assertIn("laser calibration notes text", payload["html"])
+        self.assertNotRegex(payload["html"], r'\sstyle\s*=\s*["\']')
+        self.assertNotRegex(payload["html"], r"\son[a-z]+\s*=")
+
+        # Non-previewable extension -> 400 JSON
+        unsupported = self.client.get(reverse("preview_material", args=[self.bin_mat.pk]), {"fragment": "1"})
+        self.assertEqual(unsupported.status_code, 400)
+        self.assertFalse(unsupported.json()["ok"])
+
+        # Failed processing version -> 400 JSON
+        failed = self.client.get(reverse("preview_material", args=[self.failed_mat.pk]), {"fragment": "1"})
+        self.assertEqual(failed.status_code, 400)
+        self.assertFalse(failed.json()["ok"])
+
+    def test_pat_two_step_revoke_confirmation_across_all_four_surfaces(self):
+        PersonalAccessToken.create_token(user=self.member_a, name="CLI Key A", scopes=["read"])
+
+        # 1. /account/ (personal_settings)
+        self.client.force_login(self.member_a)
+        acc_html = self.client.get(reverse("personal_settings")).content.decode()
+        self.assertIn("data-confirm-wrap", acc_html)
+        self.assertIn("data-confirm-fallback", acc_html)
+        self.assertIn("data-confirm-form", acc_html)
+        self.assertIn("data-confirm-trigger", acc_html)
+        # Account visual highlight active on personal_settings while preserving existing main-nav contract
+        self.assertIn('data-route="personal_settings"', acc_html)
+        self.assertIn('class="user-identity-link is-current"', acc_html)
+        # No rogue autofocus on old_password in personal_settings
+        old_pw_match = re.search(r'<input[^>]*name="old_password"[^>]*>', acc_html)
+        self.assertIsNotNone(old_pw_match)
+        self.assertNotIn("autofocus", old_pw_match.group(0))
+        # Password help text wrapped in <div class="field-help">, never <small><ul>
+        self.assertNotRegex(acc_html, r"<small[^>]*>\s*<ul")
+
+        # 2. /account/agent-skill/ + strict 1 -> 2 -> 3 install channel order
+        skill_html = self.client.get(reverse("agent_skill")).content.decode()
+        self.assertIn("data-confirm-wrap", skill_html)
+        self.assertIn("data-confirm-fallback", skill_html)
+        self.assertIn("data-confirm-form", skill_html)
+        self.assertIn("data-confirm-trigger", skill_html)
+        c1 = skill_html.index("渠道 1：npx skills")
+        c2 = skill_html.index("渠道 2：课题组内网离线安装包")
+        c3 = skill_html.index("渠道 3：Claude Code 插件市场")
+        self.assertLess(c1, c2)
+        self.assertLess(c2, c3)
+
+        # 3 & 4. /manage/users/ list row AND /manage/users/<id>/ edit sidebar
+        self.client.force_login(self.admin)
+        users_html = self.client.get(reverse("manage_users")).content.decode()
+        self.assertIn("data-confirm-wrap", users_html)
+        self.assertIn("data-confirm-fallback", users_html)
+        self.assertIn("data-confirm-form", users_html)
+        self.assertIn("data-confirm-trigger", users_html)
+
+        edit_user_html = self.client.get(reverse("edit_managed_user", args=[self.member_a.pk])).content.decode()
+        self.assertIn("data-confirm-wrap", edit_user_html)
+        self.assertIn("data-confirm-fallback", edit_user_html)
+        self.assertIn("data-confirm-form", edit_user_html)
+        self.assertIn("data-confirm-trigger", edit_user_html)
+        self.assertEqual(PersonalAccessToken.objects.filter(user=self.member_a, revoked_at__isnull=True).count(), 1)
+
+    def test_cross_page_badges_content_first_detail_and_publications_popover(self):
+        StarredMaterial.objects.create(user=self.admin, material=self.bib_only_pub)
+        RecentMaterialAccess.objects.create(user=self.admin, material=self.bib_only_pub)
+        self.client.force_login(self.admin)
+
+        # Home: BIB badge for fileless publication, unified DOCX badge, sort linked via form=, kbd list & quick preview
+        docx_mat, _ = _mk_material(
+            title="Unified Badge Word Document",
+            uploaded_by=self.admin,
+            groups=[self.pub_group],
+            folder=self.pub_folder,
+            file_name="spec.docx",
+            content=b"PK\x03\x04dummy",
+            content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )
+        StarredMaterial.objects.create(user=self.admin, material=docx_mat)
+        home_html = self.client.get(reverse("home")).content.decode()
+        self.assertIn('data-ext="bib"', home_html)
+        self.assertIn(">BIB<", home_html)
+        self.assertIn('data-ext="docx"', home_html)
+        self.assertIn(">DOCX<", home_html)
+        self.assertIn('form="home-search-form"', home_html)
+        self.assertIn("data-sort-autosubmit", home_html)
+        self.assertIn("data-sort-apply", home_html)
+        self.assertIn('role="combobox"', home_html)
+        self.assertIn('aria-expanded="false"', home_html)
+        self.assertIn('aria-controls="cmd-palette-results"', home_html)
+        self.assertIn('class="quick-preview-close-form"', home_html)
+        self.assertIn("data-kbd-list", home_html)
+        self.assertIn("data-quick-preview-scope", home_html)
+
+        # Publications: export popover (no duplicate popovertarget+commandfor) + No-JS fallback + sticky bulk bar + BIB badge
+        pub_html = self.client.get(reverse("publications")).content.decode()
+        self.assertIn('id="pub-export-popover" popover="auto"', pub_html)
+        self.assertNotIn('popovertarget="pub-export-popover"', pub_html)
+        self.assertIn('command="toggle-popover" commandfor="pub-export-popover"', pub_html)
+        self.assertIn('class="action-disclosure-fallback" data-no-js-only', pub_html)
+        self.assertIn("data-pub-bulk-bar data-sticky-bar", pub_html)
+        self.assertIn('data-copy-target="pub-cite-gbt-', pub_html)
+        self.assertIn('data-ext="bib"', pub_html)
+        self.assertIn(f'详情<span class="visually-hidden"> {self.bib_only_pub.title}</span>', pub_html)
+
+        # Starred & Recent: unified BIB badge & quick-preview scope
+        starred_html = self.client.get(reverse("workspace_starred")).content.decode()
+        self.assertIn('data-ext="bib"', starred_html)
+        self.assertIn("data-quick-preview-scope", starred_html)
+        recent_html = self.client.get(reverse("workspace_recent")).content.decode()
+        self.assertIn('data-ext="bib"', recent_html)
+        self.assertIn("data-quick-preview-scope", recent_html)
+
+        # Detail: preview-section precedes bibliography-section and annotations-section; danger zone isolated
+        pub_with_pdf, _ = _mk_material(
+            title="Content First Publication",
+            uploaded_by=self.admin,
+            groups=[self.pub_group],
+            folder=self.pub_folder,
+            file_name="paper.txt",
+            content=b"paper body text",
+            record_type=Material.RecordType.PUBLICATION,
+        )
+        PublicationMetadata.objects.create(
+            material=pub_with_pdf,
+            authors="Chen, Ming",
+            journal_name="Science Robotics",
+            publication_year=2026,
+        )
+        detail_html = self.client.get(reverse("material_detail", args=[pub_with_pdf.pk])).content.decode()
+        self.assertLess(detail_html.index('id="preview-section"'), detail_html.index('id="bibliography-section"'))
+        self.assertLess(detail_html.index('id="bibliography-section"'), detail_html.index('id="annotations-section"'))
+        self.assertIn('class="detail-danger-zone"', detail_html)
+
+        # ACL badges unified across Projects, Project Detail, Directory, and System Status
+        projects_html = self.client.get(reverse("projects")).content.decode()
+        self.assertIn("acl-badge is-public", projects_html)
+        self.assertIn("acl-badge is-private", projects_html)
+        proj_detail_html = self.client.get(reverse("project_detail", args=[self.priv_group.pk])).content.decode()
+        self.assertIn("acl-badge is-private", proj_detail_html)
+        dir_html = self.client.get(
+            reverse("folder_browse", args=[self.priv_group.pk, self.priv_folder.pk])
+        ).content.decode()
+        self.assertIn("acl-badge is-private", dir_html)
+        self.assertIn("data-mobile-tree", dir_html)
+        sys_html = self.client.get(reverse("system_status")).content.decode()
+        self.assertIn("acl-badge is-public", sys_html)
+        # Empty preview states use <h2> (no h1->h3 skipped heading)
+        self.assertNotIn("<h3>暂无已提取全文</h3>", detail_html)
+
+    def test_css_craft_floor_and_safari_mwg_invariants(self):
+        from pathlib import Path
+
+        css_dir = Path(__file__).resolve().parent.parent / "static" / "library" / "css"
+        for css_file in sorted(css_dir.glob("*.css")):
+            text = css_file.read_text(encoding="utf-8")
+            for lineno, line in enumerate(text.splitlines(), 1):
+                m = re.search(r"font-size:\s*([0-9.]+)(rem|px)", line)
+                if m:
+                    val, unit = float(m.group(1)), m.group(2)
+                    px = val * 16 if unit == "rem" else val
+                    self.assertGreaterEqual(
+                        px,
+                        12.0,
+                        f"{css_file.name}:{lineno} has font-size < 12px: {line.strip()}",
+                    )
+
+        app_css = (css_dir / "app.css").read_text(encoding="utf-8")
+        # Safari safety: keep [hidden] { display: none !important; } intact and only
+        # revert [hidden="until-found"] when JS feature-detects html.has-until-found.
+        self.assertIn("[hidden] { display: none !important; }", app_css)
+        self.assertIn('html.has-until-found [hidden="until-found"] { display: revert !important; }', app_css)
+        self.assertNotRegex(app_css, r'(?m)^\s*\[hidden="until-found"\]\s*\{')
+        # Confirm dialog must retain its padding (not beaten by dialog.confirm-dialog { padding: 0; })
+        self.assertIn("dialog.confirm-dialog {\n    padding: 1.25rem;", app_css)
+        # Collapsed sidebar sticky bar selector must target :root.has-js[data-sidebar="collapsed"]
+        self.assertNotIn(':root[data-sidebar="collapsed"] .has-js', app_css)
+        self.assertIn(':root.has-js[data-sidebar="collapsed"]', app_css)
+        # Saved-filter rename/delete actions must keep WCAG AA contrast (never dimmed by opacity < 1)
+        self.assertNotRegex(app_css, r"\.preset-chip-action\s*\{[^}]*opacity:\s*0\.")
+        # Scrollable table wrappers must trap position:absolute .visually-hidden descendants
+        self.assertRegex(app_css, r"\.table-wrap\s*\{[^}]*position:\s*relative;")

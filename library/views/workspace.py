@@ -13,9 +13,18 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
-from ..models import ArchiveGroup, Material, RecentMaterialAccess, SavedFilter, StarredMaterial
+from ..models import ArchiveGroup, Material, MaterialVersion, RecentMaterialAccess, SavedFilter, StarredMaterial
 from ..permissions import accessible_materials, visible_group_id_set
+from ..services.folders import folder_path
+from ..services.preview import can_preview_version
 from ._helpers import _audit, _call_audit
+
+
+def _is_version_previewable(version) -> bool:
+    return bool(
+        version is not None and version.status != MaterialVersion.Status.FAILED and can_preview_version(version)
+    )
+
 
 SAVED_FILTER_KEYS = (
     "q",
@@ -149,6 +158,8 @@ def workspace_starred(request):
             | Q(publication__authors__icontains=query)
         )
     page_obj = Paginator(qs, 20).get_page(request.GET.get("page"))
+    for item in page_obj.object_list:
+        item.is_previewable = _is_version_previewable(item.current_version)
     filter_query = urlencode({"q": query}) if query else ""
     return render(
         request,
@@ -193,7 +204,8 @@ def workspace_recent(request):
             .order_by("-accessed_at", "-pk")
         )
         team_accesses_qs = (
-            recent_base.select_related("user", "material")
+            recent_base.select_related("user", "material", "material__current_version")
+            .defer("material__current_version__extracted_text")
             .prefetch_related(
                 Prefetch("material__groups", queryset=ArchiveGroup.objects.filter(is_active=True)),
             )
@@ -236,10 +248,13 @@ def workspace_recent(request):
     )
     for entry in personal_items:
         entry.material.is_starred = entry.material_id in starred_ids
+        entry.material.is_previewable = _is_version_previewable(entry.material.current_version)
     for entry in team_accesses:
         entry.material.is_starred = entry.material_id in starred_ids
+        entry.material.is_previewable = _is_version_previewable(entry.material.current_version)
     for mat in team_updates:
         mat.is_starred = mat.pk in starred_ids
+        mat.is_previewable = _is_version_previewable(mat.current_version)
 
     return render(
         request,
@@ -254,6 +269,89 @@ def workspace_recent(request):
             "filter_query": urlencode({"tab": active_tab}) if active_tab != "all" else "",
         },
     )
+
+
+def _quick_search_item(material, allowed_group_ids):
+    version = material.current_version
+    if version is not None:
+        ext = (version.extension or "").lstrip(".").strip().lower() or "file"
+    elif material.record_type == Material.RecordType.PUBLICATION:
+        ext = "bib"
+    else:
+        ext = "file"
+    path_str = ""
+    folder = material.folder
+    if folder is not None and folder.deleted_at is None and folder.group.is_active:
+        if allowed_group_ids is None or folder.group_id in allowed_group_ids:
+            path_str = folder_path(folder)
+    can_prev = _is_version_previewable(version)
+    return {
+        "id": material.pk,
+        "title": material.title,
+        "url": reverse("material_detail", args=[material.pk]),
+        "preview_url": reverse("preview_material", args=[material.pk]) if can_prev else "",
+        "can_preview": can_prev,
+        "ext": ext,
+        "ext_label": ext.upper(),
+        "record_type": material.record_type,
+        "record_type_label": material.get_record_type_display(),
+        "path": path_str,
+        "updated_at": material.updated_at.strftime("%Y-%m-%d") if material.updated_at else "",
+    }
+
+
+@login_required
+@never_cache
+def workspace_quick_search(request):
+    query = request.GET.get("q", "").strip()[:120]
+    allowed_group_ids = visible_group_id_set(request.user)
+
+    if allowed_group_ids is not None and not allowed_group_ids:
+        return JsonResponse({"ok": True, "mode": "search" if query else "recent", "query": query, "items": []})
+
+    if not query:
+        recent_qs = RecentMaterialAccess.objects.filter(
+            user=request.user,
+            material__deleted_at__isnull=True,
+        ).filter(Q(material__folder__isnull=True) | Q(material__folder__deleted_at__isnull=True))
+        if allowed_group_ids is not None:
+            recent_qs = recent_qs.filter(
+                Exists(
+                    Material.groups.through.objects.filter(
+                        material_id=OuterRef("material_id"),
+                        archivegroup_id__in=allowed_group_ids,
+                    )
+                )
+            )
+        recent_rows = list(
+            recent_qs.select_related(
+                "material",
+                "material__current_version",
+                "material__folder",
+                "material__folder__group",
+            )
+            .defer("material__current_version__extracted_text")
+            .order_by("-accessed_at", "-pk")[:6]
+        )
+        items = [_quick_search_item(row.material, allowed_group_ids) for row in recent_rows]
+        return JsonResponse({"ok": True, "mode": "recent", "query": "", "items": items})
+
+    qs = (
+        accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
+        .select_related("current_version", "folder", "folder__group", "publication")
+        .defer("current_version__extracted_text")
+        .filter(
+            Q(title__icontains=query)
+            | Q(current_version__original_name__icontains=query)
+            | Q(tags__icontains=query)
+            | Q(description__icontains=query)
+            | Q(publication__authors__icontains=query)
+            | Q(publication__doi__icontains=query)
+        )
+        .order_by("-updated_at", "-pk")[:8]
+    )
+    items = [_quick_search_item(mat, allowed_group_ids) for mat in qs]
+    return JsonResponse({"ok": True, "mode": "search", "query": query, "items": items})
 
 
 @login_required

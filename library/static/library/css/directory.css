@@ -1,4 +1,19 @@
 @layer pages {
+  .directory-heading-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+
+  .directory-heading-title h1 {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    overflow-wrap: anywhere;
+  }
+
   .directory-layout-shell {
     container: directory-layout-shell / inline-size;
     min-inline-size: 0;
@@ -15,14 +30,74 @@
     min-inline-size: 0;
   }
 
-  @container directory-layout-shell (min-width: 38em) {
-    .directory-layout {
-      grid-template-columns: 17.5rem minmax(0, 1fr);
-    }
+  .directory-sidebar {
+    min-inline-size: 0;
+    padding: 0.75rem 0.875rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--surface-subtle);
   }
 
-  .directory-sidebar {
-    padding: 0.875rem;
+  .directory-tree-mobile-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    font-size: 0.875rem;
+    font-weight: 640;
+    color: var(--text);
+    cursor: pointer;
+    list-style: none;
+  }
+
+  .directory-tree-mobile-summary > span:first-child {
+    flex-shrink: 0;
+  }
+
+  .directory-tree-mobile-summary > .muted {
+    min-inline-size: 0;
+    flex: 1 1 auto;
+    text-align: end;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .directory-tree-mobile-summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .directory-tree-mobile-summary::after {
+    content: "";
+    inline-size: 0.875rem;
+    block-size: 0.875rem;
+    flex-shrink: 0;
+    background-color: currentColor;
+    -webkit-mask: var(--icon-chevron-down) no-repeat center / contain;
+    mask: var(--icon-chevron-down) no-repeat center / contain;
+    transition: transform 140ms ease;
+  }
+
+  .directory-tree-disclosure[open] > .directory-tree-mobile-summary {
+    margin-block-end: 0.625rem;
+    padding-block-end: 0.5rem;
+    border-block-end: 1px solid var(--border);
+  }
+
+  .directory-tree-disclosure[open] > .directory-tree-mobile-summary::after {
+    transform: rotate(180deg);
+  }
+
+  @container directory-layout-shell (min-width: 38em) {
+    .directory-layout {
+      grid-template-columns: 17.25rem minmax(0, 1fr);
+    }
+
+    .directory-tree-mobile-summary {
+      display: none;
+    }
   }
 
   .directory-sidebar-heading {
@@ -36,6 +111,7 @@
   .directory-sidebar-heading h2 {
     margin: 0;
     font-size: 0.875rem;
+    font-weight: 650;
   }
 
   .tree-expand-all {
@@ -47,9 +123,9 @@
     padding: 0.125rem 0.4375rem;
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
-    background: var(--surface-subtle);
+    background: var(--surface);
     color: var(--muted);
-    font-size: 0.72rem;
+    font-size: 0.75rem;
     white-space: nowrap;
   }
 
@@ -61,7 +137,7 @@
   .directory-tree-hint {
     margin-block-end: 0.5rem;
     color: var(--muted);
-    font-size: 0.72rem;
+    font-size: 0.75rem;
   }
 
   .directory-tree {
@@ -120,7 +196,7 @@
 
   .directory-tree-root:hover,
   .directory-tree-link:hover {
-    background: var(--surface-subtle);
+    background: var(--surface);
     color: var(--text);
   }
 
@@ -129,7 +205,7 @@
     background: var(--surface-accent);
     color: var(--accent-ink);
     font-weight: 600;
-    box-shadow: inset 2px 0 0 var(--accent);
+    box-shadow: inset 0 0 0 1px var(--border-accent-subtle);
   }
 
   .directory-tree-node.is-in-path > .directory-tree-row > .directory-tree-link:not([aria-current="page"]) {
@@ -317,8 +393,8 @@
     grid-template-columns: minmax(min(12rem, 100%), 1fr) minmax(min(9rem, 100%), 12rem) auto;
     gap: 0.5rem;
     align-items: end;
-    padding: 0.75rem;
-    border: 1px solid var(--border);
+    padding: 0.6875rem 0.75rem;
+    border: 0;
     border-radius: var(--radius-md);
     background: var(--surface-subtle);
   }
@@ -410,7 +486,7 @@
     justify-content: space-between;
     gap: 0.5rem 0.75rem;
     padding: 0.6875rem 0.875rem;
-    border: 1px solid var(--border-strong);
+    border: 0;
     border-radius: var(--radius-md);
     background: var(--surface-subtle);
     font-size: 0.8125rem;
@@ -427,9 +503,10 @@
     list-style: none;
     display: flex;
     flex-direction: column;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    background: var(--surface);
+    border: 0;
+    border-block-start: 1px solid var(--border);
+    border-radius: 0;
+    background: transparent;
   }
 
   .directory-folders:empty {
@@ -442,7 +519,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 0.625rem;
-    padding: 0.625rem 0.875rem;
+    padding: 0.625rem 0.375rem;
     border-block-end: 1px solid var(--border);
   }
 
@@ -569,7 +646,7 @@
   .folder-batch-toolbar {
     margin-block-end: 0.5rem;
     padding: 0.5rem 0.75rem;
-    border: 1px solid var(--border-strong);
+    border: 0;
     border-radius: var(--radius-md);
     background: var(--surface-subtle);
   }
@@ -585,6 +662,8 @@
   }
 
   @media (pointer: coarse) {
+    .directory-tree-mobile-summary,
+    .tree-expand-all,
     .directory-tree-root,
     .directory-tree-link {
       min-block-size: var(--target-size);
@@ -629,6 +708,7 @@
       border: 1px solid CanvasText;
     }
 
+    .directory-tree-mobile-summary::after,
     .toolbar-disclosure > summary::after {
       forced-color-adjust: none;
       background-color: CanvasText;

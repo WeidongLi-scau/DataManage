@@ -18,7 +18,7 @@
       <label class="visually-hidden" for="starred-query">筛选星标资料</label>
       <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.2 4.2"/></svg>
       <input id="starred-query" type="search" name="q" value="{{ query }}" placeholder="按标题、文件名、作者或标签筛选星标资料…" autocomplete="off">
-      <button class="button primary" type="submit">筛选</button>
+      <button class="button secondary" type="submit">筛选</button>
       {% if query %}<a class="button ghost" href="{% url 'workspace_starred' %}">清除</a>{% endif %}
     </div>
   </form>
@@ -29,10 +29,10 @@
     <h2 id="starred-list-heading">星标清单 · <span class="tabular">{{ page_obj.paginator.count }}</span> 项</h2>
   </div>
   {% if page_obj.object_list %}
-    <div class="material-list">
+    <div class="material-list" data-quick-preview-scope>
       {% for material in page_obj.object_list %}
         <article class="material-card workspace-material-card">
-          <div class="file-badge" data-ext="{{ material.extension|slice:'1:'|lower|default:'file' }}" aria-hidden="true">{% if material.extension == '.pdf' %}PDF{% elif material.extension == '.docx' %}DOC{% elif material.extension == '.png' %}PNG{% else %}{{ material.extension|slice:'1:'|upper|default:'FILE' }}{% endif %}</div>
+          <div class="file-badge" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{{ material|ext_badge_label }}</div>
           <div class="material-main">
             <div class="material-title-row">
               <a class="material-title" href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
@@ -40,28 +40,36 @@
             </div>
             <p class="material-description">{{ material.description|default:material.original_name|truncatechars:140 }}</p>
             <div class="meta-line">
-              <span class="mobile-ext-badge" data-ext="{{ material.extension|slice:'1:'|lower|default:'file' }}" aria-hidden="true">{% if material.extension == '.pdf' %}PDF{% elif material.extension == '.docx' %}DOC{% elif material.extension == '.png' %}PNG{% else %}{{ material.extension|slice:'1:'|upper|default:'FILE' }}{% endif %}</span>
+              <span class="mobile-ext-badge" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{{ material|ext_badge_label }}</span>
               {% archive_location material as location %}{% if location %}<span class="archive-path"><a href="{% url 'folder_browse' location.folder.group_id location.folder.pk %}"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z"/></svg><span>{{ location.path }}</span></a></span>{% endif %}
+              {% if material.category %}<span>{{ material.category.name }}</span>{% endif %}
               <span>{{ material.uploaded_by|display_name }}</span>
               <span>星标于 <time datetime="{{ material.starred_at|date:'c' }}">{{ material.starred_at|date:'Y-m-d H:i' }}</time></span>
               {% if material.current_version_id %}<span class="tabular">{{ material.current_version.file_size|filesizeformat }}</span>{% endif %}
             </div>
             {% visible_groups material as material_groups %}
-            {% if material_groups or material.category or material.tags %}
+            {% if material_groups or material.tags %}
               <div class="tag-row">
-                {% for group in material_groups %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
-                {% if material.category %}<span class="tag">{{ material.category.name }}</span>{% endif %}
-                {% for tag in material.tags|split_tags|slice:":4" %}<span class="tag">{{ tag }}</span>{% endfor %}
+                {% for group in material_groups|slice:":1" %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
+                {% for tag in material.tags|split_tags|slice:":3" %}<span class="tag">{{ tag }}</span>{% endfor %}
               </div>
             {% endif %}
           </div>
-          <div class="heading-actions">
-            <a class="button sm secondary" href="{% url 'material_detail' material.pk %}">查看</a>
+          <div class="card-actions">
+            {% if material.is_previewable %}
+              <a class="icon-button card-quick-btn" href="{% url 'preview_material' material.pk %}" data-quick-preview data-preview-title="{{ material.title }}" data-detail-url="{% url 'material_detail' material.pk %}" data-download-url="{% url 'download_material' material.pk %}" aria-label="在线预览：{{ material.title }}" title="在线预览">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+              </a>
+            {% endif %}
             <form method="post" action="{% url 'material_star_toggle' material.pk %}" class="inline-action-form">
               {% csrf_token %}
               <input type="hidden" name="next" value="{{ request.get_full_path }}">
               <button type="submit" class="button sm ghost">取消星标<span class="visually-hidden"> {{ material.title }}</span></button>
             </form>
+            <a class="card-action" href="{% url 'material_detail' material.pk %}" aria-label="查看详情：{{ material.title }}">
+              <span>查看</span>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+            </a>
           </div>
         </article>
       {% endfor %}

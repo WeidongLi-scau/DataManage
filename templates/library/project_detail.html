@@ -3,7 +3,14 @@
 {% block content %}
 <div class="page-heading">
   <div>
-    <h1>{{ group.name }}</h1>
+    <div class="heading-title-row">
+      <h1>{{ group.name }}</h1>
+      {% if group.is_public %}
+        <span class="acl-badge is-public">公开</span>
+      {% else %}
+        <span class="acl-badge is-private">受限私有</span>
+      {% endif %}
+    </div>
     <p>{{ group.description|default:'暂无项目说明' }}</p>
   </div>
   <div class="heading-actions">

@@ -28,7 +28,7 @@ from ..services.search import (
 )
 from ..services.validation import MAX_DB_INT32, parse_safe_date
 from ..services.validation import parse_ascii_int as _parse_ascii_int
-from ..templatetags.library_extras import can_preview_version, split_tags
+from ..templatetags.library_extras import can_preview_version, ext_badge_key, ext_badge_label, split_tags
 from ..templatetags.library_extras import display_name as format_display_name
 from ._helpers import _call_group_queryset, _call_search_materials, _group_queryset, _is_search_materials_patched
 from .workspace import _default_filter_name, sanitize_filter_query
@@ -603,18 +603,11 @@ def home(request):
 
     home_url = reverse("home")
     for item in page_items:
-        ext = item.extension or ""
-        item.ext_data = ext[1:].lower() or "file"
-        if ext == ".pdf":
-            item.ext_badge = "PDF"
-        elif ext == ".docx":
-            item.ext_badge = "DOC"
-        elif ext == ".png":
-            item.ext_badge = "PNG"
-        else:
-            item.ext_badge = ext[1:].upper() or "FILE"
+        item.ext_data = ext_badge_key(item)
+        item.ext_badge = ext_badge_label(item)
         item.detail_url = reverse("material_detail", args=[item.pk])
         item.preview_url = reverse("preview_material", args=[item.pk]) if item.is_previewable else ""
+        item.download_url = reverse("download_material", args=[item.pk]) if item.current_version_id else ""
         item.star_url = reverse("material_star_toggle", args=[item.pk])
         item.processing_status_label = (
             (item.current_version.get_status_display() or "处理中") if item.current_version_id else ""
@@ -645,10 +638,14 @@ def home(request):
             (g for g in item.groups.all() if g.is_active and g.pk in allowed_group_id_set),
             key=lambda g: (g.name.casefold(), g.pk),
         )
+        item.primary_group_list = item.visible_group_list[:1]
+        extra_group_count = max(0, len(item.visible_group_list) - 1)
         item.pub_journal_display = pub.displayed_journal if pub is not None else ""
-        item.tag_list = split_tags(item.tags)[:4]
+        all_tags = split_tags(item.tags)
+        item.tag_list = all_tags[:3]
+        item.overflow_tag_count = extra_group_count + max(0, len(all_tags) - 3)
         item.has_tag_row = bool(
-            item.visible_group_list or item.category_id or item.tag_list or item.pub_journal_display
+            item.primary_group_list or item.tag_list or item.pub_journal_display or item.overflow_tag_count
         )
 
     pagination_params = request.GET.copy()
