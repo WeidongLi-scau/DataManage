@@ -11,23 +11,45 @@
     <a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a>
   </div>
 </div>
-<div class="manage-columns-shell">
-<div class="manage-columns">
-  <section class="manage-panel">
-    <h2>{% if editing %}编辑分组{% else %}新建分组{% endif %}</h2>
-    {% if editing.is_public %}
-      <div class="alert info"><span>公共资料组对所有启用成员默认开放，成员关系与启用状态由系统维护；仅可修改分组名称与说明。</span></div>
-    {% endif %}
-    <form method="post" action="{% if editing %}{% url 'edit_managed_group' editing.pk %}{% else %}{% url 'manage_groups' %}{% endif %}" class="manage-form" aria-labelledby="group-form-title">
-      {% csrf_token %}
-      <span id="group-form-title" class="visually-hidden">项目/课题组表单</span>
-      {% include 'library/manage_form_fields.html' %}
-      <div class="form-actions">
-        {% if editing %}<a class="button ghost" href="{% url 'manage_groups' %}">取消编辑</a>{% endif %}
-        <button class="button primary" type="submit">保存分组</button>
+
+<div class="manage-workspace-stack">
+  {% if editing %}
+    <section class="manage-panel manage-edit-panel">
+      <div class="manage-edit-head">
+        <h2>编辑分组：{{ editing.name }}</h2>
       </div>
-    </form>
-  </section>
+      {% if editing.is_public %}
+        <div class="alert info manage-note-gap"><span>公共资料组对所有启用成员默认开放，成员关系与启用状态由系统维护；仅可修改分组名称与说明。</span></div>
+      {% endif %}
+      <form method="post" action="{% url 'edit_managed_group' editing.pk %}" class="manage-form" aria-labelledby="group-form-title">
+        {% csrf_token %}
+        <span id="group-form-title" class="visually-hidden">项目/课题组表单</span>
+        {% include 'library/manage_form_fields.html' %}
+        <div class="form-actions">
+          <a class="button ghost" href="{% url 'manage_groups' %}">取消编辑</a>
+          <button class="button primary" type="submit">保存分组</button>
+        </div>
+      </form>
+    </section>
+  {% else %}
+    <details class="manage-create-disclosure"{% if form.errors or form.non_field_errors %} open{% endif %}>
+      <summary class="manage-create-summary">
+        <span class="manage-create-trigger">新建分组</span>
+        <span class="muted manage-create-hint">创建新的研究项目或课题组，指定成员与项目负责人</span>
+      </summary>
+      <div class="manage-create-body">
+        <form method="post" action="{% url 'manage_groups' %}" class="manage-form" aria-labelledby="group-form-title">
+          {% csrf_token %}
+          <span id="group-form-title" class="visually-hidden">新建项目/课题组表单</span>
+          {% include 'library/manage_form_fields.html' %}
+          <div class="form-actions">
+            <button class="button primary" type="submit">保存分组</button>
+          </div>
+        </form>
+      </div>
+    </details>
+  {% endif %}
+
   <section class="manage-panel">
     <div class="table-toolbar">
       <div>
@@ -78,6 +100,5 @@
     </div>
     {% include 'library/simple_pagination.html' %}
   </section>
-</div>
 </div>
 {% endblock %}

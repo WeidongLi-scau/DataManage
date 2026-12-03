@@ -27,18 +27,16 @@
     <a class="button primary" href="{% url 'manage_users' %}">已保存，返回成员管理</a>
   </section>
 {% else %}
-  <div class="manage-columns-shell">
-  <div class="manage-columns">
-    <section class="manage-panel">
-      <h2>{% if editing %}编辑成员账户{% else %}创建成员{% endif %}</h2>
-      {% if not editing %}
-        <p class="muted manage-form-hint">填写用户名并分配项目组即可；系统自动生成随机初始密码，成员首次登录必须修改。</p>
-      {% endif %}
-      <form method="post" action="{% if editing %}{% url 'edit_managed_user' editing.pk %}{% else %}{% url 'manage_users' %}{% endif %}" class="manage-form" aria-labelledby="user-form-title">
-        {% csrf_token %}
-        <span id="user-form-title" class="visually-hidden">成员账户表单</span>
-        {% include 'library/manage_form_fields.html' %}
-        {% if editing %}
+  <div class="manage-workspace-stack">
+    {% if editing %}
+      <section class="manage-panel manage-edit-panel">
+        <div class="manage-edit-head">
+          <h2>编辑成员账户：{{ editing.username }}</h2>
+        </div>
+        <form method="post" action="{% url 'edit_managed_user' editing.pk %}" class="manage-form" aria-labelledby="user-form-title">
+          {% csrf_token %}
+          <span id="user-form-title" class="visually-hidden">成员账户表单</span>
+          {% include 'library/manage_form_fields.html' %}
           <div class="manage-access-summary" aria-labelledby="edit-access-summary-heading">
             <h3 id="edit-access-summary-heading">生效权限与负责分组说明</h3>
             {% if public_groups %}
@@ -56,54 +54,72 @@
               <p class="muted">当前未担任任何分组负责人；可在<a class="table-action" href="{% url 'manage_groups' %}">项目与课题组</a>指定。</p>
             {% endif %}
           </div>
-        {% endif %}
-        <div class="form-actions">
-          {% if editing %}<a class="button ghost" href="{% url 'manage_users' %}">取消编辑</a>{% endif %}
-          <button class="button primary" type="submit">{% if editing %}保存账户{% else %}创建账户并生成密码{% endif %}</button>
-        </div>
-      </form>
-      {% if editing and editing_active_pats %}
-        <div class="manage-edit-tokens" aria-labelledby="edit-pats-heading">
-          <h3 id="edit-pats-heading">有效 Agent 访问令牌（{{ editing_active_pats|length }}）</h3>
-          <ul class="manage-edit-token-list">
-            {% for tok in editing_active_pats %}
-              <li class="manage-edit-token-item">
-                <div class="manage-edit-token-meta">
-                  <strong>{{ tok.name }}</strong>
-                  <span><code class="pat-prefix">{{ tok.prefix }}</code> · {{ tok.scopes|join:", " }}</span>
-                  <div class="tag-row">
-                    {% if tok.is_group_scoped %}
-                      {% for grp in tok.effective_allowed_groups %}
-                        <span class="tag group-tag">{{ grp.name }}</span>
-                      {% empty %}
-                        <span class="processing-pill failed">授权分组已失效</span>
-                      {% endfor %}
-                    {% else %}
-                      <span class="muted">全部已授权分组</span>
-                    {% endif %}
-                  </div>
-                </div>
-                <div data-confirm-wrap>
-                  <details class="confirm-inline-fallback" data-confirm-fallback>
-                    <summary class="button sm danger">吊销<span class="visually-hidden"> {{ tok.name }}（{{ tok.prefix }}）</span></summary>
-                    <div class="confirm-inline-box">
-                      <p>确认立即吊销“{{ tok.name }}”（{{ tok.prefix }}）？</p>
-                      <form method="post" action="{% url 'revoke_member_tokens' editing.pk %}" class="inline-action-form" data-confirm-form data-confirm-title="确认吊销该成员的访问令牌？" data-confirm-body="吊销后，使用“{{ tok.name }}”（{{ tok.prefix }}）的所有 Agent 或 CLI 请求将立即失效。" data-confirm-submit="确认吊销">
-                        {% csrf_token %}
-                        <input type="hidden" name="token_id" value="{{ tok.pk }}">
-                        <input type="hidden" name="next" value="{% url 'edit_managed_user' editing.pk %}">
-                        <button type="submit" class="button sm danger">确认吊销<span class="visually-hidden"> {{ tok.name }}（{{ tok.prefix }}）</span></button>
-                      </form>
+          <div class="form-actions">
+            <a class="button ghost" href="{% url 'manage_users' %}">取消编辑</a>
+            <button class="button primary" type="submit">保存账户</button>
+          </div>
+        </form>
+        {% if editing_active_pats %}
+          <div class="manage-edit-tokens" aria-labelledby="edit-pats-heading">
+            <h3 id="edit-pats-heading">有效 Agent 访问令牌（{{ editing_active_pats|length }}）</h3>
+            <ul class="manage-edit-token-list">
+              {% for tok in editing_active_pats %}
+                <li class="manage-edit-token-item">
+                  <div class="manage-edit-token-meta">
+                    <strong>{{ tok.name }}</strong>
+                    <span><code class="pat-prefix">{{ tok.prefix }}</code> · {{ tok.scopes|join:", " }}</span>
+                    <div class="tag-row">
+                      {% if tok.is_group_scoped %}
+                        {% for grp in tok.effective_allowed_groups %}
+                          <span class="tag group-tag">{{ grp.name }}</span>
+                        {% empty %}
+                          <span class="processing-pill failed">授权分组已失效</span>
+                        {% endfor %}
+                      {% else %}
+                        <span class="muted">全部已授权分组</span>
+                      {% endif %}
                     </div>
-                  </details>
-                  <button type="button" class="button sm danger" data-confirm-trigger data-js-only hidden>吊销<span class="visually-hidden"> {{ tok.name }}（{{ tok.prefix }}）</span></button>
-                </div>
-              </li>
-            {% endfor %}
-          </ul>
+                  </div>
+                  <div data-confirm-wrap>
+                    <details class="confirm-inline-fallback" data-confirm-fallback>
+                      <summary class="button sm danger">吊销<span class="visually-hidden"> {{ tok.name }}（{{ tok.prefix }}）</span></summary>
+                      <div class="confirm-inline-box">
+                        <p>确认立即吊销“{{ tok.name }}”（{{ tok.prefix }}）？</p>
+                        <form method="post" action="{% url 'revoke_member_tokens' editing.pk %}" class="inline-action-form" data-confirm-form data-confirm-title="确认吊销该成员的访问令牌？" data-confirm-body="吊销后，使用“{{ tok.name }}”（{{ tok.prefix }}）的所有 Agent 或 CLI 请求将立即失效。" data-confirm-submit="确认吊销">
+                          {% csrf_token %}
+                          <input type="hidden" name="token_id" value="{{ tok.pk }}">
+                          <input type="hidden" name="next" value="{% url 'edit_managed_user' editing.pk %}">
+                          <button type="submit" class="button sm danger">确认吊销<span class="visually-hidden"> {{ tok.name }}（{{ tok.prefix }}）</span></button>
+                        </form>
+                      </div>
+                    </details>
+                    <button type="button" class="button sm danger" data-confirm-trigger data-js-only hidden>吊销<span class="visually-hidden"> {{ tok.name }}（{{ tok.prefix }}）</span></button>
+                  </div>
+                </li>
+              {% endfor %}
+            </ul>
+          </div>
+        {% endif %}
+      </section>
+    {% else %}
+      <details class="manage-create-disclosure"{% if form.errors or form.non_field_errors %} open{% endif %}>
+        <summary class="manage-create-summary">
+          <span class="manage-create-trigger">创建成员</span>
+          <span class="muted manage-create-hint">填写用户名并分配项目组，系统自动生成随机初始密码</span>
+        </summary>
+        <div class="manage-create-body">
+          <form method="post" action="{% url 'manage_users' %}" class="manage-form" aria-labelledby="user-form-title">
+            {% csrf_token %}
+            <span id="user-form-title" class="visually-hidden">创建成员账户表单</span>
+            {% include 'library/manage_form_fields.html' %}
+            <div class="form-actions">
+              <button class="button primary" type="submit">创建账户并生成密码</button>
+            </div>
+          </form>
         </div>
-      {% endif %}
-    </section>
+      </details>
+    {% endif %}
+
     <section class="manage-panel">
       <div class="table-toolbar">
         <div>
@@ -150,9 +166,10 @@
               <tr>
                 <th scope="row" class="col-nowrap">{{ user.username }}</th>
                 <td data-label="姓名" class="col-nowrap">{% if user.first_name or user.last_name %}{{ user|display_name }}{% else %}—{% endif %}</td>
-                <td data-label="角色" class="col-nowrap">{% if user.is_superuser %}超级管理员{% elif user.is_staff %}管理员{% else %}成员{% endif %}{% if user.active_managed_groups %} <span class="acl-badge is-manager">负责人</span>{% endif %}</td>
+                <td data-label="角色" class="col-nowrap"><span class="cell-value">{% if user.is_superuser %}超级管理员{% elif user.is_staff %}管理员{% else %}成员{% endif %}{% if user.active_managed_groups %} <span class="acl-badge is-manager">负责人</span>{% endif %}</span></td>
                 <td data-label="状态" class="col-nowrap"><span class="status-dot-label {% if user.is_active %}is-active{% else %}is-inactive{% endif %}">{% if user.is_active %}启用{% else %}停用{% endif %}</span></td>
                 <td data-label="可访问分组">
+                  <span class="cell-value">
                   {% if user.effective_access_status == 'inactive' %}
                     <span class="muted">已停用（无访问权）</span>
                   {% elif user.effective_access_status == 'staff' %}
@@ -164,6 +181,7 @@
                       <span class="muted">未分配</span>
                     {% endfor %}
                   {% endif %}
+                  </span>
                 </td>
                 <td data-label="Agent 令牌">
                   {% if user.active_pat_list %}
@@ -231,7 +249,6 @@
         <a class="table-action" href="/admin/auth/user/">打开高级账户管理</a>
       </div>
     </section>
-  </div>
   </div>
 {% endif %}
 {% endblock %}

@@ -11,20 +11,42 @@
     <a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a>
   </div>
 </div>
-<div class="manage-columns-shell">
-<div class="manage-columns">
-  <section class="manage-panel">
-    <h2>{% if editing %}编辑分类{% else %}新增分类{% endif %}</h2>
-    <form method="post" action="{% if editing %}{% url 'edit_category' editing.pk %}{% else %}{% url 'manage_categories' %}{% endif %}" class="manage-form" aria-labelledby="category-form-title">
-      {% csrf_token %}
-      <span id="category-form-title" class="visually-hidden">资料分类表单</span>
-      {% include 'library/manage_form_fields.html' %}
-      <div class="form-actions">
-        {% if editing %}<a class="button ghost" href="{% url 'manage_categories' %}">取消编辑</a>{% endif %}
-        <button class="button primary" type="submit">保存分类</button>
+
+<div class="manage-workspace-stack">
+  {% if editing %}
+    <section class="manage-panel manage-edit-panel">
+      <div class="manage-edit-head">
+        <h2>编辑分类：{{ editing.name }}</h2>
       </div>
-    </form>
-  </section>
+      <form method="post" action="{% url 'edit_category' editing.pk %}" class="manage-form" aria-labelledby="category-form-title">
+        {% csrf_token %}
+        <span id="category-form-title" class="visually-hidden">资料分类表单</span>
+        {% include 'library/manage_form_fields.html' %}
+        <div class="form-actions">
+          <a class="button ghost" href="{% url 'manage_categories' %}">取消编辑</a>
+          <button class="button primary" type="submit">保存分类</button>
+        </div>
+      </form>
+    </section>
+  {% else %}
+    <details class="manage-create-disclosure"{% if form.errors or form.non_field_errors %} open{% endif %}>
+      <summary class="manage-create-summary">
+        <span class="manage-create-trigger">新增分类</span>
+        <span class="muted manage-create-hint">添加新的资料归档分类并设定显示排序权重</span>
+      </summary>
+      <div class="manage-create-body">
+        <form method="post" action="{% url 'manage_categories' %}" class="manage-form" aria-labelledby="category-form-title">
+          {% csrf_token %}
+          <span id="category-form-title" class="visually-hidden">新增资料分类表单</span>
+          {% include 'library/manage_form_fields.html' %}
+          <div class="form-actions">
+            <button class="button primary" type="submit">保存分类</button>
+          </div>
+        </form>
+      </div>
+    </details>
+  {% endif %}
+
   <section class="manage-panel">
     <div class="table-toolbar">
       <div>
@@ -69,6 +91,5 @@
     </div>
     {% include 'library/simple_pagination.html' %}
   </section>
-</div>
 </div>
 {% endblock %}

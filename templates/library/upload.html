@@ -91,11 +91,11 @@
       <p id="upload-folder-help" class="field-help upload-help-top">选择文件夹后自动沿用该项目授权；整文件夹上传会保留子目录结构，重名文件保存为独立记录。</p>
     </div>
     <input type="hidden" name="relative_paths" id="relative-paths" value="[]">
-    <p class="field-help upload-help-bottom" id="group-help">必须选择至少一个所属项目/课题组；选择公共资料组将对全体成员可见。</p>
     {% for field in form %}
       {% if field.name == 'groups' %}
         <fieldset class="manage-checks" data-public-group-ids="{{ public_group_ids|join:',' }}" data-has-private-groups="{% if has_private_groups %}1{% else %}0{% endif %}" id="upload-groups" aria-describedby="group-help{% if field.errors %} group-error{% endif %}">
           <legend>{{ field.label }} <span class="required-label">必选 · 至少一项</span></legend>
+          <p class="field-help upload-help-bottom" id="group-help">必须选择至少一个所属项目/课题组；选择公共资料组将对全体成员可见。</p>
           {{ field }}
           {% if not field.field.queryset.exists %}
             <p class="field-error">当前没有可用分组，请联系管理员分配项目组后再上传。</p>

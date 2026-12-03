@@ -517,3 +517,45 @@ class UiPolishUpgradeTests(TestCase):
         self.assertIn(thumb_url, home_html)
         self.assertNotIn(reverse("material_thumbnail", args=[failed_img.pk]), home_html)
         self.assertNotIn(reverse("material_thumbnail", args=[priv_img.pk]), home_html)
+
+    def test_decluttered_account_skill_and_admin_progressive_disclosure(self):
+        # 1. Agent Skill: full-width PAT composer, borderless code-card, collapsed security redlines
+        self.client.force_login(self.member_b)
+        skill_html = self.client.get(reverse("agent_skill")).content.decode()
+        self.assertIn('class="pat-composer"', skill_html)
+        self.assertIn('class="pat-empty-strip"', skill_html)
+        self.assertNotIn('class="pat-layout"', skill_html)
+        self.assertIn('class="code-card"', skill_html)
+        self.assertIn('<details class="skill-safety-disclosure">', skill_html)
+        self.assertNotIn('<details class="skill-safety-disclosure" open>', skill_html)
+
+        # 2. Personal Settings: balanced left stack (profile + theme) beside password card
+        acc_html = self.client.get(reverse("personal_settings")).content.decode()
+        self.assertIn('class="settings-col-stack"', acc_html)
+        self.assertIn('class="settings-name-row"', acc_html)
+        self.assertIn('class="pat-composer"', acc_html)
+
+        # 3. Admin CRUD pages: full-width table + collapsed create disclosure by default, expanded panel on edit
+        self.client.force_login(self.admin)
+        for url_name in (
+            "manage_users",
+            "manage_groups",
+            "manage_collections",
+            "manage_categories",
+            "manage_journals",
+        ):
+            list_html = self.client.get(reverse(url_name)).content.decode()
+            self.assertIn('class="manage-workspace-stack"', list_html, url_name)
+            self.assertIn('<details class="manage-create-disclosure">', list_html, url_name)
+            self.assertNotIn('class="manage-columns"', list_html, url_name)
+
+        # Edit view opens directly without collapsed disclosure
+        edit_user_html = self.client.get(reverse("edit_managed_user", args=[self.member_a.pk])).content.decode()
+        self.assertIn("manage-edit-panel", edit_user_html)
+        self.assertNotIn("manage-create-disclosure", edit_user_html)
+        self.assertIn('class="cell-value"', edit_user_html)
+
+        # Invalid POST auto-opens create disclosure so errors are visible immediately without JS
+        err_resp = self.client.post(reverse("manage_users"), {"username": self.member_a.username})
+        self.assertEqual(err_resp.status_code, 200)
+        self.assertIn('<details class="manage-create-disclosure" open>', err_resp.content.decode())

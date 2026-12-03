@@ -5,26 +5,71 @@
 <div class="page-heading">
   <div>
     <h1>个人设置</h1>
-    <p>账户：{{ request.user.username }}。项目组与权限由管理员维护。</p>
+    <p>账户：<span class="tabular">{{ request.user.username }}</span>。项目组与权限由管理员维护。</p>
   </div>
   <div class="heading-actions">
     <a class="button secondary" href="{% url 'agent_skill' %}">Agent Skill 接入引导</a>
     <a class="button ghost" href="{% url 'home' %}">返回资料库</a>
   </div>
 </div>
+
 <div class="settings-columns">
-  <section class="manage-panel">
-    <h2 id="profile-heading">个人信息</h2>
-    <form method="post" action="{% url 'personal_settings' %}" class="manage-form" aria-labelledby="profile-heading">
-      {% csrf_token %}
-      <input type="hidden" name="section" value="profile">
-      {% include 'library/manage_form_fields.html' with form=profile_form %}
-      <div class="form-actions-start">
-        <button class="button secondary" type="submit">保存个人信息</button>
+  <div class="settings-col-stack">
+    <section class="manage-panel">
+      <h2 id="profile-heading">个人信息</h2>
+      <form method="post" action="{% url 'personal_settings' %}" class="manage-form settings-profile-form" aria-labelledby="profile-heading">
+        {% csrf_token %}
+        <input type="hidden" name="section" value="profile">
+        {% if profile_form.non_field_errors %}
+          <div class="alert error" role="alert">{{ profile_form.non_field_errors }}</div>
+        {% endif %}
+        <div class="settings-name-row">
+          <div class="field">
+            <label for="{{ profile_form.last_name.id_for_label }}">{{ profile_form.last_name.label }}</label>
+            {{ profile_form.last_name }}
+            {% for error in profile_form.last_name.errors %}<small class="field-error">{{ error }}</small>{% endfor %}
+          </div>
+          <div class="field">
+            <label for="{{ profile_form.first_name.id_for_label }}">{{ profile_form.first_name.label }}</label>
+            {{ profile_form.first_name }}
+            {% for error in profile_form.first_name.errors %}<small class="field-error">{{ error }}</small>{% endfor %}
+          </div>
+        </div>
+        <div class="field">
+          <label for="{{ profile_form.email.id_for_label }}">{{ profile_form.email.label }}</label>
+          {{ profile_form.email }}
+          {% for error in profile_form.email.errors %}<small class="field-error">{{ error }}</small>{% endfor %}
+        </div>
+        <div class="form-actions-start">
+          <button class="button secondary" type="submit">保存个人信息</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="manage-panel settings-appearance-panel">
+      <div class="settings-appearance-copy">
+        <h2 id="appearance-heading">外观主题偏好</h2>
+        <p class="muted settings-appearance-desc">选择浅色、深色或跟随系统偏好；保存在当前浏览器并在多标签页间同步。</p>
       </div>
-    </form>
-  </section>
-  <section class="manage-panel">
+      <div class="theme-switch settings-theme-switch" role="group" aria-labelledby="appearance-heading" data-theme-group data-js-only>
+        <button type="button" data-theme-set="light" aria-pressed="false">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+          <span>浅色</span>
+        </button>
+        <button type="button" data-theme-set="system" aria-pressed="true">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+          <span>跟随系统</span>
+        </button>
+        <button type="button" data-theme-set="dark" aria-pressed="false">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>
+          <span>深色</span>
+        </button>
+      </div>
+      <p class="muted" data-no-js-only>未启用 JavaScript 时页面自动跟随操作系统浅色/深色主题。</p>
+    </section>
+  </div>
+
+  <section class="manage-panel settings-password-panel">
     <h2 id="change-heading">修改密码</h2>
     <p class="muted settings-note">修改后当前登录保持有效，其他设备需要使用新密码重新登录。</p>
     <form method="post" action="{% url 'personal_settings' %}" class="manage-form" aria-labelledby="change-heading">
@@ -38,26 +83,6 @@
     </form>
   </section>
 </div>
-<section class="manage-panel settings-appearance-panel">
-  <div class="settings-appearance-copy">
-    <h2 id="appearance-heading">外观主题偏好</h2>
-    <p class="muted settings-appearance-desc">选择浅色、深色或跟随系统偏好；设置会保存在当前浏览器并在多标签页间同步。</p>
-  </div>
-  <div class="theme-switch settings-theme-switch" role="group" aria-labelledby="appearance-heading" data-theme-group data-js-only>
-    <button type="button" data-theme-set="light" aria-pressed="false">
-      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
-      <span>浅色</span>
-    </button>
-    <button type="button" data-theme-set="system" aria-pressed="true">
-      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
-      <span>跟随系统</span>
-    </button>
-    <button type="button" data-theme-set="dark" aria-pressed="false">
-      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>
-      <span>深色</span>
-    </button>
-  </div>
-  <p class="muted" data-no-js-only>未启用 JavaScript 时页面自动跟随操作系统浅色/深色主题。</p>
-</section>
-{% include 'library/partials/pat_panel.html' with action_url='personal_settings' id_prefix='' heading_text='个人访问令牌（PAT）' lead_text='用于 AI Agent 或命令行工具通过 Authorization: Bearer 访问您的授权资料；系统仅保存令牌哈希。' create_heading='创建新令牌' create_aria_label='创建个人访问令牌' list_heading='我的令牌列表' empty_heading='暂无个人访问令牌' empty_hint='在左侧填写名称并选择最小必要权限后即可生成。' show_full_times=True %}
+
+{% include 'library/partials/pat_panel.html' with action_url='personal_settings' id_prefix='' heading_text='个人访问令牌（PAT）' lead_text='用于 AI Agent 或命令行工具通过 Authorization: Bearer 访问您的授权资料；系统仅保存令牌哈希。' create_heading='创建新令牌' create_aria_label='创建个人访问令牌' list_heading='我的令牌列表' empty_heading='暂无个人访问令牌' empty_hint='在上方填写名称并选择最小必要权限后即可生成。' show_full_times=True %}
 {% endblock %}

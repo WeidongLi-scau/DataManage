@@ -5,7 +5,7 @@
 <div class="page-heading">
   <div>
     <h1>Agent API 与 Skill 接入引导</h1>
-    <p>生成个人访问令牌（PAT），并在内网 CLI 或 AI Agent 中安全调用 <code>/api/v1/</code>。当前服务端 Skill 目标版本：<span class="tabular">{{ skill_version }}</span>（最低兼容版本：<span class="tabular">{{ min_skill_version }}</span>）。</p>
+    <p>生成个人访问令牌（PAT），并在内网 CLI 或 AI Agent 中调用 <code class="inline-code">/api/v1/</code>。服务端 Skill 目标版本 <span class="tabular">{{ skill_version }}</span>（最低兼容 <span class="tabular">{{ min_skill_version }}</span>）。</p>
   </div>
   <div class="heading-actions">
     <a class="button ghost" href="{% url 'user_guide_chapter' 'agent-skills' %}">查看接入教程</a>
@@ -13,120 +13,144 @@
   </div>
 </div>
 
-{% include 'library/partials/pat_panel.html' with action_url='agent_skill' id_prefix='skill-' heading_text='1. 创建或管理访问令牌（PAT）' lead_text='默认仅勾选 read 只读权限；需要写入或移入回收站时请按需勾选 write / delete，并可将访问范围收窄至指定项目组。Agent API 严禁永久清理回收站。' create_heading='快速生成令牌' create_aria_label='生成 Agent 访问令牌' list_heading='我的令牌状态' empty_heading='尚未生成访问令牌' empty_hint='生成后即可在下方配置 CLI 或 AI Agent。' show_full_times=False %}
+{% include 'library/partials/pat_panel.html' with action_url='agent_skill' id_prefix='skill-' heading_text='访问令牌（PAT）' lead_text='默认仅勾选 read 只读权限，可按需收窄至指定项目组；Agent API 不提供永久清理回收站接口。' create_heading='快速生成令牌' create_aria_label='生成 Agent 访问令牌' list_heading='我的令牌' empty_heading='尚未生成访问令牌' empty_hint='在上方填写名称生成后，即可在下方完成 CLI 与 Agent 接入。' show_full_times=False %}
 
 <section class="manage-panel skill-panel" aria-labelledby="skill-install-heading">
-  <h2 id="skill-install-heading">2. 安装 CLI 与 Agent Skill</h2>
+  <div class="skill-panel-head">
+    <h2 id="skill-install-heading">安装 CLI 与连通性自检</h2>
+    <p class="muted skill-panel-lead">按本机环境选择一种安装方式，再执行登录与连通性自检即可使用。</p>
+  </div>
+
   <div class="skill-install-tabs" data-workspace-tabs data-initial-tab="npx">
     <div class="workspace-tablist" role="tablist" aria-label="安装渠道" data-js-only>
-      <button type="button" class="workspace-tab" role="tab" id="tab-skill-npx" aria-selected="true" aria-controls="panel-skill-npx" data-tab-target="npx">渠道 1 · npx skills</button>
-      <button type="button" class="workspace-tab" role="tab" id="tab-skill-offline" aria-selected="false" aria-controls="panel-skill-offline" data-tab-target="offline">渠道 2 · 内网离线包（零 Node）</button>
-      <button type="button" class="workspace-tab" role="tab" id="tab-skill-marketplace" aria-selected="false" aria-controls="panel-skill-marketplace" data-tab-target="marketplace">渠道 3 · Claude Code 插件市场</button>
+      <button type="button" class="workspace-tab" role="tab" id="tab-skill-npx" aria-selected="true" aria-controls="panel-skill-npx" data-tab-target="npx">npx skills</button>
+      <button type="button" class="workspace-tab" role="tab" id="tab-skill-offline" aria-selected="false" aria-controls="panel-skill-offline" data-tab-target="offline">内网离线包</button>
+      <button type="button" class="workspace-tab" role="tab" id="tab-skill-marketplace" aria-selected="false" aria-controls="panel-skill-marketplace" data-tab-target="marketplace">Claude Code 插件</button>
     </div>
 
     <div id="panel-skill-npx" class="workspace-tabpanel" role="tabpanel" aria-labelledby="tab-skill-npx" data-tab-panel="npx">
       <div class="workspace-tabpanel-inner skill-subblock">
-        <h3>渠道 1：npx skills（跨平台 Agent）</h3>
-        <p class="muted">适用于已安装 Node.js 的本地工作站，遵循 <code>agentskills.io</code> 规范，自动写入 <code>~/.agents/skills/</code> 并链接至常用 Agent。</p>
-        <div class="code-block-wrap">
-          <pre id="cmd-npx-skills" class="code-snippet" tabindex="0">npx skills add &lt;teaminfo-repo-or-local-path&gt; --skill teaminfo-library --agent claude-code codex gemini-cli cursor</pre>
-          <div class="copy-control">
-            <button type="button" class="button secondary copy-button" command="--copy" commandfor="cmd-npx-skills" data-copy-target="cmd-npx-skills" data-copy-success="已复制 npx 命令" hidden>复制命令</button>
-            <span class="copy-status muted" role="status" aria-live="polite"></span>
+        <div class="skill-channel-head">
+          <h3>渠道 1：npx skills（跨平台 Agent）</h3>
+          <p class="muted">适用于已安装 Node.js 的工作站，自动写入 <code class="inline-code">~/.agents/skills/</code> 并链接至常用 Agent。</p>
+        </div>
+        <div class="code-card">
+          <div class="code-card-head">
+            <span class="code-card-lang">Shell · agentskills.io</span>
+            <div class="copy-control">
+              <span class="copy-status muted" role="status" aria-live="polite"></span>
+              <button type="button" class="button sm ghost copy-button" command="--copy" commandfor="cmd-npx-skills" data-copy-target="cmd-npx-skills" data-copy-success="已复制 npx 命令" hidden>复制命令</button>
+            </div>
           </div>
+          <pre id="cmd-npx-skills" class="code-snippet" tabindex="0">npx skills add &lt;teaminfo-repo-or-local-path&gt; --skill teaminfo-library --agent claude-code codex gemini-cli cursor</pre>
         </div>
       </div>
     </div>
 
     <div id="panel-skill-offline" class="workspace-tabpanel" role="tabpanel" aria-labelledby="tab-skill-offline" data-tab-panel="offline">
       <div class="workspace-tabpanel-inner skill-subblock">
-        <h3>渠道 2：课题组内网离线安装包（零 Git / 零 Node）</h3>
+        <div class="skill-channel-head">
+          <h3>渠道 2：课题组内网离线安装包（零 Git / 零 Node）</h3>
+          {% if bundle_available %}
+            <p class="muted">下载确定性离线归档（不含令牌与配置），校验 <code class="inline-code">SHA256SUMS</code> 后运行内置脚本。</p>
+          {% endif %}
+        </div>
         {% if bundle_available %}
-          <p class="muted">直接下载经服务端确定性打包的离线归档（不包含任何个人令牌或配置），校验 <code>SHA256SUMS</code> 后运行内置安装脚本。</p>
           <div class="skill-bundle-actions">
-            <a class="button secondary" href="{{ bundle_tar_url }}" download="bundle.tar.gz">下载 bundle.tar.gz</a>
-            <a class="button secondary" href="{{ bundle_zip_url }}" download="bundle.zip">下载 bundle.zip</a>
-            <a class="button ghost" href="{{ bundle_sha_url }}">查看 SHA256SUMS</a>
+            <a class="button sm secondary" href="{{ bundle_tar_url }}" download="bundle.tar.gz">下载 bundle.tar.gz</a>
+            <a class="button sm secondary" href="{{ bundle_zip_url }}" download="bundle.zip">下载 bundle.zip</a>
+            <a class="button sm ghost" href="{{ bundle_sha_url }}">查看 SHA256SUMS</a>
           </div>
           <ul class="skill-checksum-list" aria-label="安装包 SHA-256 校验值">
-            <li><code>bundle.tar.gz</code> SHA-256：<code class="pat-prefix pat-hash tabular">{{ bundle_tar_sha256 }}</code></li>
-            <li><code>bundle.zip</code> SHA-256：<code class="pat-prefix pat-hash tabular">{{ bundle_zip_sha256 }}</code></li>
+            <li><code class="inline-code">bundle.tar.gz</code> SHA-256：<code class="pat-prefix pat-hash tabular">{{ bundle_tar_sha256 }}</code></li>
+            <li><code class="inline-code">bundle.zip</code> SHA-256：<code class="pat-prefix pat-hash tabular">{{ bundle_zip_sha256 }}</code></li>
           </ul>
           <div class="skill-install-grid">
-            <div class="skill-subblock">
-              <p class="muted">macOS / Linux 校验并安装（自动安装至 <code>~/.agents/skills/teaminfo-library/</code> 并软链接；macOS 若无 <code>sha256sum</code> 可改用 <code>shasum -a 256 -c</code> 校验已过滤条目，或直接依赖 <code>install.sh --bundle bundle.tar.gz --sha256-file SHA256SUMS</code> 内置校验）：</p>
-              <div class="code-block-wrap">
-                <pre id="cmd-install-unix" class="code-snippet" tabindex="0">sha256sum -c --ignore-missing SHA256SUMS
+            <div class="code-card">
+              <div class="code-card-head">
+                <span class="code-card-lang">macOS / Linux</span>
+                <div class="copy-control">
+                  <span class="copy-status muted" role="status" aria-live="polite"></span>
+                  <button type="button" class="button sm ghost copy-button" command="--copy" commandfor="cmd-install-unix" data-copy-target="cmd-install-unix" data-copy-success="已复制 macOS/Linux 安装命令" hidden>复制命令</button>
+                </div>
+              </div>
+              <pre id="cmd-install-unix" class="code-snippet" tabindex="0">sha256sum -c --ignore-missing SHA256SUMS
 tar -xzf bundle.tar.gz
 sh teaminfo-library/scripts/install.sh --bundle bundle.tar.gz --sha256-file SHA256SUMS
 python3 ~/.agents/skills/teaminfo-library/scripts/install.py --check --url {{ server_origin }}</pre>
+            </div>
+            <div class="code-card">
+              <div class="code-card-head">
+                <span class="code-card-lang">Windows PowerShell</span>
                 <div class="copy-control">
-                  <button type="button" class="button secondary copy-button" command="--copy" commandfor="cmd-install-unix" data-copy-target="cmd-install-unix" data-copy-success="已复制 macOS/Linux 安装命令" hidden>复制 macOS/Linux 命令</button>
                   <span class="copy-status muted" role="status" aria-live="polite"></span>
+                  <button type="button" class="button sm ghost copy-button" command="--copy" commandfor="cmd-install-win" data-copy-target="cmd-install-win" data-copy-success="已复制 Windows 安装命令" hidden>复制命令</button>
                 </div>
               </div>
-            </div>
-            <div class="skill-subblock">
-              <p class="muted">Windows PowerShell 校验并安装（支持软链接、NTFS Junction 与安全复制回退）：</p>
-              <div class="code-block-wrap">
-                <pre id="cmd-install-win" class="code-snippet" tabindex="0">Expand-Archive -Path bundle.zip -DestinationPath . -Force
+              <pre id="cmd-install-win" class="code-snippet" tabindex="0">Expand-Archive -Path bundle.zip -DestinationPath . -Force
 powershell -ExecutionPolicy Bypass -File .\teaminfo-library\scripts\install.ps1 --bundle bundle.zip --sha256-file SHA256SUMS
 python "$env:USERPROFILE\.agents\skills\teaminfo-library\scripts\install.py" --check --url {{ server_origin }}</pre>
-                <div class="copy-control">
-                  <button type="button" class="button secondary copy-button" command="--copy" commandfor="cmd-install-win" data-copy-target="cmd-install-win" data-copy-success="已复制 Windows 安装命令" hidden>复制 Windows 命令</button>
-                  <span class="copy-status muted" role="status" aria-live="polite"></span>
-                </div>
-              </div>
             </div>
           </div>
+          <p class="muted skill-footnote">macOS 若无 <code class="inline-code">sha256sum</code> 可用 <code class="inline-code">shasum -a 256 -c</code> 或直接依赖 <code class="inline-code">install.sh</code> 内置校验；Windows 自动支持软链接、NTFS Junction 与安全复制回退。</p>
         {% else %}
-          <p class="muted">离线安装包（<code>bundle.tar.gz</code> / <code>bundle.zip</code> / <code>SHA256SUMS</code>）当前不可用，请确认服务端存在 <code>skills/teaminfo-library/</code> 目录。</p>
+          <p class="muted">离线安装包（<code class="inline-code">bundle.tar.gz</code> / <code class="inline-code">bundle.zip</code> / <code class="inline-code">SHA256SUMS</code>）当前不可用，请确认服务端存在 <code class="inline-code">skills/teaminfo-library/</code> 目录。</p>
         {% endif %}
       </div>
     </div>
 
     <div id="panel-skill-marketplace" class="workspace-tabpanel" role="tabpanel" aria-labelledby="tab-skill-marketplace" data-tab-panel="marketplace">
       <div class="workspace-tabpanel-inner skill-subblock">
-        <h3>渠道 3：Claude Code 插件市场（.claude-plugin）</h3>
-        <p class="muted">仓库根目录的 <code>.claude-plugin/marketplace.json</code> 直接引用同一份 <code>./skills/teaminfo-library</code> 源，零重复副本、零密钥。</p>
-        <div class="code-block-wrap">
+        <div class="skill-channel-head">
+          <h3>渠道 3：Claude Code 插件市场（.claude-plugin）</h3>
+          <p class="muted">仓库根目录的 <code class="inline-code">.claude-plugin/marketplace.json</code> 直接引用同一份 <code class="inline-code">./skills/teaminfo-library</code> 源，零副本、零密钥。</p>
+        </div>
+        <div class="code-card">
+          <div class="code-card-head">
+            <span class="code-card-lang">Claude Code CLI</span>
+            <div class="copy-control">
+              <span class="copy-status muted" role="status" aria-live="polite"></span>
+              <button type="button" class="button sm ghost copy-button" command="--copy" commandfor="cmd-marketplace" data-copy-target="cmd-marketplace" data-copy-success="已复制插件市场命令" hidden>复制命令</button>
+            </div>
+          </div>
           <pre id="cmd-marketplace" class="code-snippet" tabindex="0">claude plugin marketplace add &lt;teaminfo-repo-or-local-path&gt;
 claude plugin install teaminfo-library@teaminfo-marketplace</pre>
-          <div class="copy-control">
-            <button type="button" class="button secondary copy-button" command="--copy" commandfor="cmd-marketplace" data-copy-target="cmd-marketplace" data-copy-success="已复制插件市场命令" hidden>复制命令</button>
-            <span class="copy-status muted" role="status" aria-live="polite"></span>
-          </div>
         </div>
       </div>
     </div>
   </div>
-</section>
 
-<section class="manage-panel skill-panel" aria-labelledby="skill-verify-heading">
-  <h2 id="skill-verify-heading">3. 配置凭证与连通性自检</h2>
-  <div class="skill-install-grid">
-    <div class="skill-subblock">
-      <h3>交互式登录与自检</h3>
-      <div class="code-block-wrap">
-        <pre id="cmd-cli-login" class="code-snippet" tabindex="0">python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py login --url {{ server_origin }}
+  <div class="skill-verify-band">
+    <div class="skill-channel-head">
+      <h3 id="skill-verify-heading">交互式登录与连通性自检</h3>
+      <p class="muted">安装完成后运行以下三条命令，按提示粘贴上方生成的 PAT 即可完成本地凭证配置与验证。</p>
+    </div>
+    <div class="code-card">
+      <div class="code-card-head">
+        <span class="code-card-lang">登录 · 诊断 · 身份校验</span>
+        <div class="copy-control">
+          <span class="copy-status muted" role="status" aria-live="polite"></span>
+          <button type="button" class="button sm ghost copy-button" command="--copy" commandfor="cmd-cli-login" data-copy-target="cmd-cli-login" data-copy-success="已复制自检命令" hidden>复制自检命令</button>
+        </div>
+      </div>
+      <pre id="cmd-cli-login" class="code-snippet" tabindex="0">python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py login --url {{ server_origin }}
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py doctor
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py me --json</pre>
-        <div class="copy-control">
-          <button type="button" class="button secondary copy-button" command="--copy" commandfor="cmd-cli-login" data-copy-target="cmd-cli-login" data-copy-success="已复制自检命令" hidden>复制自检命令</button>
-          <span class="copy-status muted" role="status" aria-live="polite"></span>
-        </div>
-      </div>
-      <p class="muted">Windows PowerShell 请将脚本路径替换为 <code>%USERPROFILE%\.agents\skills\teaminfo-library\scripts\teaminfo_cli.py</code>；无状态/CI 环境可直接设置 <code>TEAMINFO_URL</code> 与 <code>TEAMINFO_TOKEN</code>。</p>
     </div>
-    <div class="skill-subblock">
-      <h3>内网安全使用红线</h3>
-      <ul class="skill-rules-list">
-        <li>仅通过交互式隐藏输入、<code>--token-stdin</code> 或 <code>TEAMINFO_TOKEN</code> 环境变量提供令牌，严禁使用命令行参数明文传入或将令牌粘贴到聊天窗口。</li>
-        <li>本地凭证文件 <code>~/.config/teaminfo/config.json</code> 在 POSIX 系统强制保持 <code>0600</code> 权限。</li>
-        <li>API 仅接受 <code>Authorization: Bearer</code> 请求头，不接受 URL Query 参数且不回退浏览器 Session Cookie。</li>
-        <li>资料与目录删除仅移入回收站并支持恢复，Agent API 不提供永久彻底清理接口。</li>
-      </ul>
-    </div>
+    <p class="muted skill-footnote">Windows PowerShell 请将脚本路径替换为 <code class="inline-code">%USERPROFILE%\.agents\skills\teaminfo-library\scripts\teaminfo_cli.py</code>；无状态/CI 环境可直接设置 <code class="inline-code">TEAMINFO_URL</code> 与 <code class="inline-code">TEAMINFO_TOKEN</code>。</p>
   </div>
+
+  <details class="skill-safety-disclosure">
+    <summary class="skill-safety-summary">
+      <span>内网安全使用红线</span>
+      <span class="muted skill-safety-meta">4 条凭证存储与 API 权限约束</span>
+    </summary>
+    <ul class="skill-rules-list">
+      <li>仅通过交互式隐藏输入、<code class="inline-code">--token-stdin</code> 或 <code class="inline-code">TEAMINFO_TOKEN</code> 环境变量提供令牌，严禁使用命令行参数明文传入或将令牌粘贴到聊天窗口。</li>
+      <li>本地凭证文件 <code class="inline-code">~/.config/teaminfo/config.json</code> 在 POSIX 系统强制保持 <code class="inline-code">0600</code> 权限。</li>
+      <li>API 仅接受 <code class="inline-code">Authorization: Bearer</code> 请求头，不接受 URL Query 参数且不回退浏览器 Session Cookie。</li>
+      <li>资料与目录删除仅移入回收站并支持恢复，Agent API 不提供永久彻底清理接口。</li>
+    </ul>
+  </details>
 </section>
 {% endblock %}

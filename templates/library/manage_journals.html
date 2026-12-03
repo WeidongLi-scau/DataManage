@@ -11,20 +11,42 @@
     <a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a>
   </div>
 </div>
-<div class="manage-columns-shell">
-<div class="manage-columns">
-  <section class="manage-panel">
-    <h2>{% if editing %}编辑期刊{% else %}新增期刊{% endif %}</h2>
-    <form method="post" action="{% if editing %}{% url 'edit_journal' editing.pk %}{% else %}{% url 'manage_journals' %}{% endif %}" class="manage-form" aria-labelledby="journal-form-title">
-      {% csrf_token %}
-      <span id="journal-form-title" class="visually-hidden">期刊目录表单</span>
-      {% include 'library/manage_form_fields.html' %}
-      <div class="form-actions">
-        {% if editing %}<a class="button ghost" href="{% url 'manage_journals' %}">取消编辑</a>{% endif %}
-        <button class="button primary" type="submit">保存期刊</button>
+
+<div class="manage-workspace-stack">
+  {% if editing %}
+    <section class="manage-panel manage-edit-panel">
+      <div class="manage-edit-head">
+        <h2>编辑期刊：{{ editing.name }}</h2>
       </div>
-    </form>
-  </section>
+      <form method="post" action="{% url 'edit_journal' editing.pk %}" class="manage-form" aria-labelledby="journal-form-title">
+        {% csrf_token %}
+        <span id="journal-form-title" class="visually-hidden">期刊目录表单</span>
+        {% include 'library/manage_form_fields.html' %}
+        <div class="form-actions">
+          <a class="button ghost" href="{% url 'manage_journals' %}">取消编辑</a>
+          <button class="button primary" type="submit">保存期刊</button>
+        </div>
+      </form>
+    </section>
+  {% else %}
+    <details class="manage-create-disclosure"{% if form.errors or form.non_field_errors %} open{% endif %}>
+      <summary class="manage-create-summary">
+        <span class="manage-create-trigger">新增期刊</span>
+        <span class="muted manage-create-hint">维护常用期刊全称与标准缩写，便于 BibTeX 自动归一</span>
+      </summary>
+      <div class="manage-create-body">
+        <form method="post" action="{% url 'manage_journals' %}" class="manage-form" aria-labelledby="journal-form-title">
+          {% csrf_token %}
+          <span id="journal-form-title" class="visually-hidden">新增期刊目录表单</span>
+          {% include 'library/manage_form_fields.html' %}
+          <div class="form-actions">
+            <button class="button primary" type="submit">保存期刊</button>
+          </div>
+        </form>
+      </div>
+    </details>
+  {% endif %}
+
   <section class="manage-panel">
     <div class="table-toolbar">
       <div>
@@ -67,6 +89,5 @@
     </div>
     {% include 'library/simple_pagination.html' %}
   </section>
-</div>
 </div>
 {% endblock %}
