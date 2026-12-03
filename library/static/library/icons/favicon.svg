@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <style>
+    .bg { fill: #2254d1; }
+    .back-sheet { fill: rgba(255, 255, 255, 0.28); }
+    .front-sheet { fill: #ffffff; }
+    .line-a { fill: #2254d1; }
+    .line-b { fill: rgba(34, 84, 209, 0.45); }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #3568e8; }
+      .line-a { fill: #1c46b8; }
+      .line-b { fill: rgba(28, 70, 184, 0.48); }
+    }
+  </style>
+  <rect class="bg" x="2" y="2" width="60" height="60" rx="14"/>
+  <rect class="back-sheet" x="23" y="19" width="26" height="31" rx="4.5"/>
+  <rect class="front-sheet" x="15" y="13" width="26" height="32" rx="4.5"/>
+  <rect class="line-a" x="21" y="21" width="14" height="3.2" rx="1.6"/>
+  <rect class="line-b" x="21" y="27.5" width="14" height="2.8" rx="1.4"/>
+  <rect class="line-b" x="21" y="33.5" width="9.5" height="2.8" rx="1.4"/>
+</svg>

@@ -3,6 +3,7 @@ import re
 
 from django import template
 from django.db.models import Q
+from django.urls import reverse
 
 from library.models import Material, MaterialVersion
 from library.permissions import (
@@ -15,6 +16,7 @@ from library.permissions import (
 )
 from library.permissions import visible_collection_groups as _visible_collection_groups
 from library.services.exports import bibliography, format_citation_apa, format_citation_gbt7714
+from library.services.preview import IMAGE_PREVIEW_FORMATS
 from library.services.preview import can_preview_version as _can_preview_version
 
 register = template.Library()
@@ -74,6 +76,21 @@ def ext_badge_key(material):
 @register.filter(name="ext_badge_label")
 def ext_badge_label(material):
     return ext_badge_key(material).upper()
+
+
+@register.filter(name="thumbnail_url")
+def thumbnail_url(material):
+    if material is None or not getattr(material, "pk", None):
+        return ""
+    version = getattr(material, "current_version", None)
+    if version is None or not getattr(version, "original_file", None):
+        return ""
+    if getattr(version, "status", None) == MaterialVersion.Status.FAILED:
+        return ""
+    ext = (getattr(version, "extension", "") or "").lower()
+    if ext not in IMAGE_PREVIEW_FORMATS:
+        return ""
+    return reverse("material_thumbnail", args=[material.pk])
 
 
 @register.filter(name="prepare_password_field")

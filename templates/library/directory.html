@@ -173,7 +173,7 @@
           {% for material in page_obj %}
             <li>
               <label class="material-select"><input type="checkbox" name="materials" value="{{ material.pk }}"><span class="visually-hidden">选择 {{ material.title }}</span></label>
-              <span class="file-badge" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{{ material|ext_badge_label }}</span>
+              {% with thumb_url=material|thumbnail_url %}<span class="file-badge{% if thumb_url %} has-thumb{% endif %}" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{% if thumb_url %}<img class="file-badge-thumb" src="{{ thumb_url }}" alt="" loading="lazy" decoding="async" width="44" height="32">{% else %}{{ material|ext_badge_label }}{% endif %}</span>{% endwith %}
               <div>
                 <a href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
                 <small>{{ material.original_name|default:'仅书目记录' }}{% if material.current_version_id %} · <span class="tabular">{{ material.current_version.file_size|filesizeformat }}</span>{% endif %} · <time datetime="{{ material.updated_at|date:'c' }}">{{ material.updated_at|date:'Y-m-d H:i' }}</time></small>

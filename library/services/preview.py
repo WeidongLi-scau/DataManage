@@ -12,7 +12,7 @@ from django.core.cache import cache
 from django.utils.safestring import mark_safe
 import markdown
 import nh3
-from PIL import Image, ImageFile
+from PIL import Image, ImageFile, ImageOps
 
 IMAGE_PREVIEW_FORMATS = {
     ".png": ("PNG", "image/png"),
@@ -261,6 +261,48 @@ def validate_image_stream(stream, extension: str) -> str:
 
     stream.seek(0)
     return mime_type
+
+
+def render_image_thumbnail(file_field, extension: str, *, sha256: str = "", max_size=(480, 300)):
+    """Generate and cache a metadata-stripped, EXIF-oriented thumbnail for an image version."""
+    ext = (extension or "").lower()
+    if ext not in IMAGE_PREVIEW_FORMATS or not file_field:
+        raise ValueError("Unsupported thumbnail format")
+    cache_key = f"thumb:v1:{sha256}:{max_size[0]}x{max_size[1]}" if sha256 else ""
+    if cache_key:
+        try:
+            cached = cache.get(cache_key)
+            if isinstance(cached, tuple) and len(cached) == 2 and isinstance(cached[0], (bytes, bytearray)):
+                return bytes(cached[0]), str(cached[1])
+        except Exception:
+            pass
+
+    with file_field.open("rb") as source:
+        validate_image_stream(source, ext)
+        source.seek(0)
+        with Image.open(source) as img:
+            img = ImageOps.exif_transpose(img)
+            has_alpha = img.mode in {"RGBA", "LA"} or (img.mode == "P" and "transparency" in img.info)
+            if has_alpha:
+                img = img.convert("RGBA")
+            elif img.mode != "RGB":
+                img = img.convert("RGB")
+            img.thumbnail(max_size, Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            if has_alpha:
+                img.save(buf, format="PNG", optimize=True)
+                content_type = "image/png"
+            else:
+                img.save(buf, format="JPEG", quality=82, optimize=True)
+                content_type = "image/jpeg"
+            payload = buf.getvalue()
+
+    if cache_key:
+        try:
+            cache.set(cache_key, (payload, content_type), timeout=3600)
+        except Exception:
+            pass
+    return payload, content_type
 
 
 def check_preview_rate_limit(user_id) -> None:

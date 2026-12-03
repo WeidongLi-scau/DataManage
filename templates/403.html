@@ -2,7 +2,12 @@
 {% block title %}{% if is_csrf_failure %}请求校验失败 · 组内资料库{% else %}无权访问 · 组内资料库{% endif %}{% endblock %}
 {% block content %}
 <section class="manage-panel error-state-panel" aria-labelledby="error-403-title">
-  <span class="error-code-badge" aria-hidden="true">403</span>
+  <div class="error-state-head">
+    <span class="error-state-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+    </span>
+    <span class="error-code-badge" aria-hidden="true">HTTP 403</span>
+  </div>
   {% if is_csrf_failure %}
     <h1 id="error-403-title">安全校验未通过（403）</h1>
     <p class="muted">当前表单或请求的安全令牌缺失、已过期或校验失败，请刷新原页面后重新提交。</p>

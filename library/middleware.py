@@ -52,7 +52,7 @@ def _is_agent_api_path(path: str) -> bool:
 
 
 class PasswordChangeRequiredMiddleware:
-    allowed_paths = {"/password/change/", "/logout/", "/health/"}
+    allowed_paths = {"/password/change/", "/logout/", "/health/", "/favicon.ico"}
 
     def __init__(self, get_response):
         self.get_response = get_response

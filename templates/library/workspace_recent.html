@@ -28,7 +28,7 @@
       <ul class="workflow-material-list" data-quick-preview-scope>
         {% for entry in personal_items %}
           <li>
-            <span class="file-badge" data-ext="{{ entry.material|ext_badge_key }}" aria-hidden="true">{{ entry.material|ext_badge_label }}</span>
+            {% with thumb_url=entry.material|thumbnail_url %}<span class="file-badge{% if thumb_url %} has-thumb{% endif %}" data-ext="{{ entry.material|ext_badge_key }}" aria-hidden="true">{% if thumb_url %}<img class="file-badge-thumb" src="{{ thumb_url }}" alt="" loading="lazy" decoding="async" width="44" height="32">{% else %}{{ entry.material|ext_badge_label }}{% endif %}</span>{% endwith %}
             <div class="workflow-item-main">
               <div class="workflow-item-title-row">
                 <a href="{% url 'material_detail' entry.material.pk %}">{{ entry.material.title }}</a>
@@ -81,7 +81,7 @@
       <ul class="workflow-material-list" data-quick-preview-scope>
         {% for entry in team_accesses %}
           <li>
-            <span class="file-badge" data-ext="{{ entry.material|ext_badge_key }}" aria-hidden="true">{{ entry.material|ext_badge_label }}</span>
+            {% with thumb_url=entry.material|thumbnail_url %}<span class="file-badge{% if thumb_url %} has-thumb{% endif %}" data-ext="{{ entry.material|ext_badge_key }}" aria-hidden="true">{% if thumb_url %}<img class="file-badge-thumb" src="{{ thumb_url }}" alt="" loading="lazy" decoding="async" width="44" height="32">{% else %}{{ entry.material|ext_badge_label }}{% endif %}</span>{% endwith %}
             <div class="workflow-item-main">
               <div class="workflow-item-title-row">
                 <a href="{% url 'material_detail' entry.material.pk %}">{{ entry.material.title }}</a>
@@ -131,7 +131,7 @@
       <ul class="workflow-material-list" data-quick-preview-scope>
         {% for material in team_updates %}
           <li>
-            <span class="file-badge" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{{ material|ext_badge_label }}</span>
+            {% with thumb_url=material|thumbnail_url %}<span class="file-badge{% if thumb_url %} has-thumb{% endif %}" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{% if thumb_url %}<img class="file-badge-thumb" src="{{ thumb_url }}" alt="" loading="lazy" decoding="async" width="44" height="32">{% else %}{{ material|ext_badge_label }}{% endif %}</span>{% endwith %}
             <div class="workflow-item-main">
               <div class="workflow-item-title-row">
                 <a href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>

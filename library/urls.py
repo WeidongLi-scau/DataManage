@@ -79,6 +79,7 @@ urlpatterns = [
         "materials/<int:material_id>/versions/<int:version_id>/restore/", views.restore_version, name="restore_version"
     ),
     path("materials/<int:material_id>/download/", views.download_material, name="download_material"),
+    path("materials/<int:material_id>/thumbnail/", views.material_thumbnail, name="material_thumbnail"),
     path("materials/<int:material_id>/preview/", views.preview_material, name="preview_material"),
     path("materials/<int:material_id>/preview/content/", views.preview_content, name="preview_content"),
     path("materials/<int:material_id>/delete/", views.delete_material, name="delete_material"),
@@ -118,5 +119,6 @@ urlpatterns = [
     path("manage/categories/<int:category_id>/", views.manage_categories, name="edit_category"),
     path("manage/journals/", views.manage_journals, name="manage_journals"),
     path("manage/journals/<int:journal_id>/", views.manage_journals, name="edit_journal"),
+    path("favicon.ico", views.favicon_ico, name="favicon_ico"),
     path("health/", views.health, name="health"),
 ]
