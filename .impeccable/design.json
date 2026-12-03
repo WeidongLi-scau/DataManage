@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-29T05:02:00+08:00",
+  "generatedAt": "2026-12-03T01:00:00+08:00",
   "title": "Design System: TeamInfo Research Workspace",
   "extensions": {
     "colorMeta": {
@@ -97,8 +97,8 @@
       "kind": "input",
       "refersTo": "input-field",
       "description": "Primary search control with inline / focus shortcut indicator.",
-      "html": "<div class=\"ds-search-wrap\"><svg class=\"ds-search-ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"10.8\" cy=\"10.8\" r=\"6.8\"/><path d=\"m16 16 4.2 4.2\"/></svg><input class=\"ds-search-input\" type=\"search\" placeholder=\"搜索标题、文件名、作者或正文…\" /><kbd class=\"ds-kbd\">/</kbd></div>",
-      "css": ".ds-search-wrap { position: relative; display: flex; align-items: center; } .ds-search-ico { position: absolute; inset-inline-start: 0.75rem; inline-size: 1rem; block-size: 1rem; stroke: var(--muted, #525968); stroke-width: 1.8; fill: none; pointer-events: none; } .ds-search-input { inline-size: 100%; min-block-size: 2.5rem; padding: 0.4375rem 2.5rem 0.4375rem 2.25rem; border: 1px solid var(--border-control, #858d9e); border-radius: var(--radius-sm, 0.375rem); background: var(--surface, #ffffff); color: var(--text, #111318); font-size: 0.875rem; } .ds-search-input:focus-visible { border-color: var(--focus-ring, #2254d1); outline: 2px solid var(--focus-ring, #2254d1); outline-offset: 1px; } .ds-kbd { position: absolute; inset-inline-end: 0.625rem; padding: 0.0625rem 0.375rem; border: 1px solid var(--border-strong, #cdd2dc); border-radius: 0.25rem; background: var(--surface-subtle, #f4f5f7); color: var(--muted, #525968); font-family: var(--font-mono, monospace); font-size: 0.7rem; }"
+      "html": "<div class=\"ds-search-wrap\"><svg class=\"ds-search-ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"10.8\" cy=\"10.8\" r=\"6.8\"/><path d=\"m16 16 4.2 4.2\"/></svg><input class=\"ds-search-input\" type=\"search\" placeholder=\"搜索标题、文件名或正文…\" /><kbd class=\"ds-kbd\">/</kbd></div>",
+      "css": ".ds-search-wrap { position: relative; display: flex; align-items: center; } .ds-search-ico { position: absolute; inset-inline-start: 0.75rem; inline-size: 1rem; block-size: 1rem; stroke: var(--muted, #525968); stroke-width: 1.8; fill: none; pointer-events: none; } .ds-search-input { inline-size: 100%; min-block-size: 2.5rem; padding: 0.4375rem 2.5rem 0.4375rem 2.25rem; border: 1px solid var(--border-control, #858d9e); border-radius: var(--radius-sm, 0.375rem); background: var(--surface, #ffffff); color: var(--text, #111318); font-size: 0.875rem; } .ds-search-input:focus-visible { border-color: var(--focus-ring, #2254d1); outline: 2px solid var(--focus-ring, #2254d1); outline-offset: 1px; } .ds-kbd { position: absolute; inset-inline-end: 0.625rem; padding: 0.0625rem 0.375rem; border: 1px solid var(--border-strong, #cdd2dc); border-radius: 0.25rem; background: var(--surface-subtle, #f4f5f7); color: var(--muted, #525968); font-family: var(--font-mono, monospace); font-size: 0.75rem; }"
     },
     {
       "name": "Workspace Rail Navigation Item",
@@ -114,7 +114,7 @@
       "refersTo": "workspace-card",
       "description": "Floating high-contrast pill bar appearing only when >= 1 item is selected.",
       "html": "<div class=\"ds-bulk-bar\" role=\"region\" aria-label=\"批量操作\"><span>已选 3 项</span><button type=\"button\" class=\"ds-bulk-primary\">批量操作 / 下载</button><button type=\"button\" class=\"ds-bulk-ghost\">取消选择</button></div>",
-      "css": ".ds-bulk-bar { display: inline-flex; align-items: center; gap: 0.625rem; padding: 0.5rem 0.75rem 0.5rem 1rem; border-radius: 999px; background: var(--surface-inverse, #14171f); color: var(--text-inverse, #f4f6fa); box-shadow: var(--shadow-float, 0 14px 36px rgb(17 19 24 / 14%)); font-size: 0.8125rem; font-variant-numeric: tabular-nums; } .ds-bulk-primary { padding: 0.3125rem 0.75rem; border: 0; border-radius: 999px; background: var(--accent, #2254d1); color: var(--accent-on, #ffffff); font-weight: 580; cursor: pointer; } .ds-bulk-ghost { padding: 0.3125rem 0.625rem; border: 1px solid rgb(255 255 255 / 22%); border-radius: 999px; background: transparent; color: inherit; cursor: pointer; }"
+      "css": ".ds-bulk-bar { display: inline-flex; align-items: center; gap: 0.625rem; padding: 0.5rem 0.75rem 0.5rem 1rem; border: 1px solid var(--border-strong, #cdd2dc); border-radius: var(--radius-lg, 0.75rem); background: var(--surface, #ffffff); color: var(--text, #111318); box-shadow: var(--shadow-float, 0 14px 36px rgb(17 19 24 / 14%)); font-size: 0.8125rem; font-variant-numeric: tabular-nums; } .ds-bulk-primary { padding: 0.3125rem 0.75rem; border: 0; border-radius: var(--radius-md, 0.5rem); background: var(--accent, #2254d1); color: var(--accent-on, #ffffff); font-weight: 580; cursor: pointer; } .ds-bulk-ghost { padding: 0.3125rem 0.625rem; border: 1px solid var(--border-control, #858d9e); border-radius: var(--radius-md, 0.5rem); background: transparent; color: var(--text-secondary, #343a46); cursor: pointer; }"
     }
   ],
   "narrative": {
@@ -154,11 +154,11 @@
       }
     ],
     "dos": [
-      "Do use CSS @layer reset, tokens, base, layout, components, pages, utilities; without @import, splitting page-specific styles into css/{directory,detail,upload,manage}.css, and declaring @view-transition { navigation: auto; } inside @media (prefers-reduced-motion: no-preference) with @media (prefers-reduced-motion: reduce) { @view-transition { navigation: none; } }.",
-      "Do mark JS-only progressive controls with data-js-only (revealed synchronously by the <head> html.has-js script before first paint) and expose #publication-fields plus all 3 citation formats without JS to maintain CLS = 0 and No-JS parity.",
-      "Do guard every keyboard shortcut (Enter, /, ?, ⌘K, Esc) against active IME composition (event.isComposing || event.keyCode === 229) and editable inputs.",
-      "Do enforce --target-size: 2.75rem under @media (pointer: coarse) and font-size: max(1rem, 1em) on mobile/coarse form controls, while keeping mobile homepage filters collapsible via <details data-mobile-filters>.",
-      "Do preserve scrollbar-width: auto, explicit @media (forced-colors: active) borders, prefers-reduced-motion: reduce overrides, and self-hosted axe-core WCAG 2.2 AA verification.",
+      "Do use CSS @layer reset, tokens, base, layout, components, pages, utilities; without @import, splitting page-specific styles into css/{account,directory,detail,guide,upload,manage}.css, using single-source light-dark() tokens with @supports not fallback, and declaring @view-transition { navigation: auto; } inside @media (prefers-reduced-motion: no-preference) with reduce override.",
+      "Do mark JS-only progressive controls with data-js-only (revealed synchronously by the <head> html.has-js script before first paint), use hidden=\"until-found\" + beforematch for workspace tabs, and keep all core workflows 100% functional without JavaScript.",
+      "Do guard every keyboard shortcut (Enter, /, ?, ⌘K, j/k/p/s, Esc) against active IME composition (event.isComposing || event.keyCode === 229) and editable inputs.",
+      "Do enforce --target-size: 2.75rem under @media (pointer: coarse), 0.75rem (12px) minimum readable UI font size, and font-size: max(1rem, 1em) on mobile/coarse form controls.",
+      "Do keep zero element .style.* writes in JS (use module CSSStyleSheet + document.adoptedStyleSheets), explicit @media (forced-colors: active) styles for both light and dark themes, and two-step confirmation (<dialog> + No-JS <details>) for every destructive PAT revoke or delete action.",
       "Do keep every numeric metric, date, version, and file size in tabular-nums, and wrap long unbroken identifiers with overflow-wrap: anywhere."
     ],
     "donts": [

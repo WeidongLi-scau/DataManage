@@ -83,12 +83,21 @@
                     {% endif %}
                   </div>
                 </div>
-                <form method="post" action="{% url 'revoke_member_tokens' editing.pk %}" class="inline-action-form">
-                  {% csrf_token %}
-                  <input type="hidden" name="token_id" value="{{ tok.pk }}">
-                  <input type="hidden" name="next" value="{% url 'edit_managed_user' editing.pk %}">
-                  <button type="submit" class="button sm danger">吊销<span class="visually-hidden"> {{ tok.name }}（{{ tok.prefix }}）</span></button>
-                </form>
+                <div data-confirm-wrap>
+                  <details class="confirm-inline-fallback" data-confirm-fallback>
+                    <summary class="button sm danger">吊销<span class="visually-hidden"> {{ tok.name }}（{{ tok.prefix }}）</span></summary>
+                    <div class="confirm-inline-box">
+                      <p>确认立即吊销“{{ tok.name }}”（{{ tok.prefix }}）？</p>
+                      <form method="post" action="{% url 'revoke_member_tokens' editing.pk %}" class="inline-action-form" data-confirm-form data-confirm-title="确认吊销该成员的访问令牌？" data-confirm-body="吊销后，使用“{{ tok.name }}”（{{ tok.prefix }}）的所有 Agent 或 CLI 请求将立即失效。" data-confirm-submit="确认吊销">
+                        {% csrf_token %}
+                        <input type="hidden" name="token_id" value="{{ tok.pk }}">
+                        <input type="hidden" name="next" value="{% url 'edit_managed_user' editing.pk %}">
+                        <button type="submit" class="button sm danger">确认吊销<span class="visually-hidden"> {{ tok.name }}（{{ tok.prefix }}）</span></button>
+                      </form>
+                    </div>
+                  </details>
+                  <button type="button" class="button sm danger" data-confirm-trigger data-js-only hidden>吊销<span class="visually-hidden"> {{ tok.name }}（{{ tok.prefix }}）</span></button>
+                </div>
               </li>
             {% endfor %}
           </ul>
@@ -127,22 +136,22 @@
           <caption>已创建账户</caption>
           <thead>
             <tr>
-              <th scope="col">用户名</th>
-              <th scope="col">姓名</th>
-              <th scope="col">角色</th>
-              <th scope="col">状态</th>
+              <th scope="col" class="col-nowrap">用户名</th>
+              <th scope="col" class="col-nowrap">姓名</th>
+              <th scope="col" class="col-nowrap">角色</th>
+              <th scope="col" class="col-nowrap">状态</th>
               <th scope="col">可访问分组</th>
               <th scope="col">Agent 令牌</th>
-              <th scope="col">操作</th>
+              <th scope="col" class="col-nowrap">操作</th>
             </tr>
           </thead>
           <tbody>
             {% for user in users %}
               <tr>
-                <th scope="row">{{ user.username }}</th>
-                <td data-label="姓名">{% if user.first_name or user.last_name %}{{ user|display_name }}{% else %}—{% endif %}</td>
-                <td data-label="角色">{% if user.is_superuser %}超级管理员{% elif user.is_staff %}管理员{% else %}成员{% endif %}{% if user.active_managed_groups %} <span class="acl-badge is-manager">负责人</span>{% endif %}</td>
-                <td data-label="状态"><span class="status-dot-label {% if user.is_active %}is-active{% else %}is-inactive{% endif %}">{% if user.is_active %}启用{% else %}停用{% endif %}</span></td>
+                <th scope="row" class="col-nowrap">{{ user.username }}</th>
+                <td data-label="姓名" class="col-nowrap">{% if user.first_name or user.last_name %}{{ user|display_name }}{% else %}—{% endif %}</td>
+                <td data-label="角色" class="col-nowrap">{% if user.is_superuser %}超级管理员{% elif user.is_staff %}管理员{% else %}成员{% endif %}{% if user.active_managed_groups %} <span class="acl-badge is-manager">负责人</span>{% endif %}</td>
+                <td data-label="状态" class="col-nowrap"><span class="status-dot-label {% if user.is_active %}is-active{% else %}is-inactive{% endif %}">{% if user.is_active %}启用{% else %}停用{% endif %}</span></td>
                 <td data-label="可访问分组">
                   {% if user.effective_access_status == 'inactive' %}
                     <span class="muted">已停用（无访问权）</span>
@@ -177,7 +186,7 @@
                     <span class="muted">0 个</span>
                   {% endif %}
                 </td>
-                <td data-label="操作">
+                <td data-label="操作" class="col-nowrap">
                   {% if request.user.is_superuser or not user.is_staff or user.pk == request.user.pk %}
                     <div class="table-actions">
                       <a class="table-action" href="{% url 'edit_managed_user' user.pk %}">编辑</a>
@@ -185,13 +194,22 @@
                         <a class="table-action" href="{% url 'reset_member_password' user.pk %}">重置密码</a>
                       {% endif %}
                       {% if user.active_pat_list %}
-                        <form method="post" action="{% url 'revoke_member_tokens' user.pk %}" class="inline-action-form">
-                          {% csrf_token %}
-                          {% if filter_query %}
-                            <input type="hidden" name="next" value="{% url 'manage_users' %}?{{ filter_query }}">
-                          {% endif %}
-                          <button type="submit" class="link-button danger">吊销令牌<span class="visually-hidden"> {{ user.username }}</span></button>
-                        </form>
+                        <div data-confirm-wrap>
+                          <details class="confirm-inline-fallback" data-confirm-fallback>
+                            <summary class="link-button danger">吊销令牌<span class="visually-hidden"> {{ user.username }}</span></summary>
+                            <div class="confirm-inline-box">
+                              <p>确认吊销 {{ user.username }} 名下全部 {{ user.active_pat_list|length }} 个有效令牌？</p>
+                              <form method="post" action="{% url 'revoke_member_tokens' user.pk %}" class="inline-action-form" data-confirm-form data-confirm-title="确认吊销该成员全部访问令牌？" data-confirm-body="将立即吊销 {{ user.username }} 名下全部 {{ user.active_pat_list|length }} 个有效 PAT，相关 Agent 与 CLI 会话立即失效。" data-confirm-submit="确认全部吊销">
+                                {% csrf_token %}
+                                {% if filter_query %}
+                                  <input type="hidden" name="next" value="{% url 'manage_users' %}?{{ filter_query }}">
+                                {% endif %}
+                                <button type="submit" class="button sm danger">确认吊销<span class="visually-hidden"> {{ user.username }}</span></button>
+                              </form>
+                            </div>
+                          </details>
+                          <button type="button" class="link-button danger" data-confirm-trigger data-js-only hidden>吊销令牌<span class="visually-hidden"> {{ user.username }}</span></button>
+                        </div>
                       {% endif %}
                     </div>
                   {% else %}

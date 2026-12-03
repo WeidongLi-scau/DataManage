@@ -19,7 +19,9 @@
       {% csrf_token %}
       <input type="hidden" name="section" value="profile">
       {% include 'library/manage_form_fields.html' with form=profile_form %}
-      <button class="button primary" type="submit">保存个人信息</button>
+      <div class="form-actions-start">
+        <button class="button secondary" type="submit">保存个人信息</button>
+      </div>
     </form>
   </section>
   <section class="manage-panel">
@@ -30,13 +32,17 @@
       <input type="hidden" name="section" value="password">
       <input type="hidden" name="revoke_existing_tokens_present" value="1">
       {% include 'library/manage_form_fields.html' with form=password_form %}
-      <button class="button primary" type="submit">保存新密码</button>
+      <div class="form-actions-start">
+        <button class="button secondary" type="submit">保存新密码</button>
+      </div>
     </form>
   </section>
 </div>
 <section class="manage-panel settings-appearance-panel">
-  <h2 id="appearance-heading">外观主题偏好</h2>
-  <p class="muted settings-appearance-desc">选择浅色、深色或跟随系统偏好；设置会保存在当前浏览器并在多标签页间同步。</p>
+  <div class="settings-appearance-copy">
+    <h2 id="appearance-heading">外观主题偏好</h2>
+    <p class="muted settings-appearance-desc">选择浅色、深色或跟随系统偏好；设置会保存在当前浏览器并在多标签页间同步。</p>
+  </div>
   <div class="theme-switch settings-theme-switch" role="group" aria-labelledby="appearance-heading" data-theme-group data-js-only>
     <button type="button" data-theme-set="light" aria-pressed="false">
       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
@@ -53,117 +59,5 @@
   </div>
   <p class="muted" data-no-js-only>未启用 JavaScript 时页面自动跟随操作系统浅色/深色主题。</p>
 </section>
-<section class="manage-panel pat-panel" aria-labelledby="pat-heading">
-  <h2 id="pat-heading">个人访问令牌（PAT）</h2>
-  <p class="muted pat-panel-lead">用于 AI Agent 或命令行工具通过 <code>Authorization: Bearer</code> 访问您的授权资料；系统仅保存令牌哈希。</p>
-  {% if created_token %}
-    <div class="pat-created-banner account-credentials" role="region" aria-labelledby="created-pat-heading">
-      <h3 id="created-pat-heading" class="pat-subhead">令牌已创建（仅本次展示明文）</h3>
-      <p>请立即复制并保存以下个人访问令牌；离开或刷新页面后将无法再次查看完整令牌。</p>
-      <div class="pat-meta-row">
-        <span>名称：<strong>{{ created_token.name }}</strong></span>
-        <span>前缀：<code class="pat-prefix">{{ created_token.prefix }}</code></span>
-        <span>权限：{{ created_token.scopes|join:", " }}</span>
-        <span>授权分组：{% if created_token.allowed_group_names %}{{ created_token.allowed_group_names|join:"、" }}{% else %}全部已授权分组{% endif %}</span>
-      </div>
-      <label for="created-pat-token">完整访问令牌（Bearer Token）</label>
-      <textarea id="created-pat-token" class="pat-secret-box" readonly rows="2" spellcheck="false" autocomplete="off">{{ created_token.plaintext }}</textarea>
-      <div class="copy-control">
-        <button type="button" class="button secondary copy-button" command="--copy" commandfor="created-pat-token" data-copy-target="created-pat-token" data-copy-success="已复制访问令牌" hidden>复制访问令牌</button>
-        <span class="copy-status muted" role="status" aria-live="polite"></span>
-      </div>
-    </div>
-  {% endif %}
-  <div class="pat-layout">
-    <div>
-      <h3 class="pat-subhead">创建新令牌</h3>
-      <form method="post" action="{% url 'personal_settings' %}" class="manage-form" aria-label="创建个人访问令牌">
-        {% csrf_token %}
-        <input type="hidden" name="section" value="pat_create">
-        {% include 'library/manage_form_fields.html' with form=pat_form %}
-        <button class="button primary" type="submit">生成访问令牌</button>
-      </form>
-    </div>
-    <div>
-      <h3 class="pat-subhead" id="pat-list-heading">我的令牌列表</h3>
-      {% if own_tokens %}
-        <div class="table-wrap" tabindex="0" role="region" aria-labelledby="pat-list-heading">
-          <table class="manage-table">
-            <caption class="visually-hidden">个人访问令牌列表</caption>
-            <thead>
-              <tr>
-                <th scope="col">名称</th>
-                <th scope="col">前缀</th>
-                <th scope="col">权限范围</th>
-                <th scope="col">授权分组</th>
-                <th scope="col">状态</th>
-                <th scope="col">时间信息</th>
-                <th scope="col">操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {% for tok in own_tokens %}
-                <tr>
-                  <th scope="row">{{ tok.name }}</th>
-                  <td data-label="前缀"><code class="pat-prefix">{{ tok.prefix }}</code></td>
-                  <td data-label="权限范围">
-                    <div class="pat-scope-list">
-                      {% for sc in tok.scopes %}<span class="tag">{{ sc }}</span>{% endfor %}
-                    </div>
-                  </td>
-                  <td data-label="授权分组">
-                    <div class="pat-scope-list">
-                      {% if tok.is_group_scoped %}
-                        {% for grp in tok.effective_allowed_groups %}
-                          <span class="tag group-tag">{{ grp.name }}</span>
-                        {% empty %}
-                          <span class="processing-pill failed">授权分组已失效</span>
-                        {% endfor %}
-                      {% else %}
-                        <span class="muted">全部已授权分组</span>
-                      {% endif %}
-                    </div>
-                  </td>
-                  <td data-label="状态">
-                    {% if tok.revoked_at %}
-                      <span class="processing-pill failed">已吊销</span>
-                    {% elif tok.expires_at and tok.expires_at <= now %}
-                      <span class="processing-pill pending">已过期</span>
-                    {% else %}
-                      <span class="processing-pill ready">有效</span>
-                    {% endif %}
-                  </td>
-                  <td data-label="时间信息">
-                    <div class="pat-time-stack">
-                      <span>创建：<time class="tabular" datetime="{{ tok.created_at|date:'c' }}">{{ tok.created_at|date:"Y-m-d H:i" }}</time></span>
-                      <span>最近使用：{% if tok.last_used_at %}<time class="tabular" datetime="{{ tok.last_used_at|date:'c' }}">{{ tok.last_used_at|date:"Y-m-d H:i" }}</time>{% else %}未使用{% endif %}</span>
-                      <span>有效期：{% if tok.expires_at %}<time class="tabular" datetime="{{ tok.expires_at|date:'c' }}">{{ tok.expires_at|date:"Y-m-d H:i" }}</time>{% else %}长期有效{% endif %}</span>
-                    </div>
-                  </td>
-                  <td data-label="操作">
-                    {% if not tok.revoked_at %}
-                      <form method="post" action="{% url 'personal_settings' %}" class="inline-action-form">
-                        {% csrf_token %}
-                        <input type="hidden" name="section" value="pat_revoke">
-                        <input type="hidden" name="token_id" value="{{ tok.pk }}">
-                        <button type="submit" class="button sm danger">吊销<span class="visually-hidden"> {{ tok.name }}（{{ tok.prefix }}）</span></button>
-                      </form>
-                    {% else %}
-                      <span class="muted">已失效</span>
-                    {% endif %}
-                  </td>
-                </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-        </div>
-      {% else %}
-        <div class="empty-state">
-          <h3>暂无个人访问令牌</h3>
-          <p class="muted">在左侧填写名称并选择最小必要权限后即可生成。</p>
-        </div>
-      {% endif %}
-    </div>
-  </div>
-</section>
+{% include 'library/partials/pat_panel.html' with action_url='personal_settings' id_prefix='' heading_text='个人访问令牌（PAT）' lead_text='用于 AI Agent 或命令行工具通过 Authorization: Bearer 访问您的授权资料；系统仅保存令牌哈希。' create_heading='创建新令牌' create_aria_label='创建个人访问令牌' list_heading='我的令牌列表' empty_heading='暂无个人访问令牌' empty_hint='在左侧填写名称并选择最小必要权限后即可生成。' show_full_times=True %}
 {% endblock %}

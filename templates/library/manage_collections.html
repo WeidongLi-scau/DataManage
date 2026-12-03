@@ -7,11 +7,13 @@
     <h1>专题合集</h1>
     <p>按研究专题跨目录横向聚合资料；严格遵循项目组权限边界，不扩展访问权限。</p>
   </div>
-  {% if request.user.is_staff or request.user.is_superuser %}
-    <div class="heading-actions">
+  <div class="heading-actions">
+    {% if request.user.is_staff or request.user.is_superuser %}
       <a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a>
-    </div>
-  {% endif %}
+    {% else %}
+      <a class="button ghost" href="{% url 'home' %}">返回资料检索</a>
+    {% endif %}
+  </div>
 </div>
 <div class="manage-columns-shell">
 <div class="manage-columns">

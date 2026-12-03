@@ -40,7 +40,7 @@
     </div>
   {% else %}
     <div class="empty-state preview-empty-flat">
-      <h3>CSV 内容为空</h3>
+      <h2>CSV 内容为空</h2>
       <p>当前文件没有可展示的表格行，可下载原件检查。</p>
     </div>
   {% endif %}
@@ -87,13 +87,13 @@
     </div>
   {% else %}
     <div class="empty-state preview-empty-flat">
-      <h3>压缩包内暂无文件</h3>
+      <h2>压缩包内暂无文件</h2>
       <p>该归档包不包含文件条目，可下载原件检查。</p>
     </div>
   {% endif %}
 {% elif preview_kind == 'rate_limited' %}
   <div class="empty-state preview-empty-flat">
-    <h3>预览请求过于频繁</h3>
+    <h2>预览请求过于频繁</h2>
     <p>{{ preview_payload.error|default:'请稍候片刻再刷新预览，或直接下载原件查看。' }}</p>
     {% if download_url %}
       <a class="button sm secondary" href="{{ download_url }}">下载原件</a>
@@ -101,7 +101,7 @@
   </div>
 {% else %}
   <div class="empty-state preview-empty-flat">
-    <h3>暂无法展示在线预览</h3>
+    <h2>暂无法展示在线预览</h2>
     <p>{{ preview_payload.error|default:'当前文件无法生成在线预览，请直接下载原件查看。' }}</p>
     {% if download_url %}
       <a class="button sm secondary" href="{{ download_url }}">下载原件</a>

@@ -15,8 +15,10 @@ colors:
   ink-primary: "#111318"
   ink-secondary: "#343a46"
   ink-muted: "#525968"
+  ink-placeholder: "#596070"
   hairline-border: "#e2e5eb"
   hairline-strong: "#cdd2dc"
+  accent-border-subtle: "#c5d4f5"
   control-border: "#858d9e"
   graphite-canvas: "#0d0f12"
   graphite-rail: "#101318"
@@ -131,17 +133,19 @@ components:
 中性克制配色辅以单一主强调色与低饱和语义色，在浅色与深色模式下均严格满足 WCAG 2.2 AA（正文 `>= 4.5:1`，交互控件边框 `>= 3.0:1`）：
 
 - **主强调色（档案钴蓝）**：`#2254d1`（浅色，悬停 `#1a43ad`，配 `#ffffff` 文字）/ `#6c9eff`（深色，悬停 `#89b2ff`，配 `#091326` 文字）。仅用于主提交按钮、当前导航项、活跃标签下划线、键盘焦点环与拖拽投放高亮，严禁用于大面积背景或普通卡片着色（单一强调色原则，单屏占比不超过 10%）。
-- **中性表面与字色层级**：
-  - 浅色：画布 `#f7f7f8`、侧栏 `#f1f2f4`、卡片面板 `#ffffff`、次级区域 `#f4f5f7`；字色 `#111318` / `#343a46` / `#525968`；结构线 `#e2e5eb` / `#cdd2dc`，控件边框 `#858d9e`、悬停加强边框 `--border-control-hover: #6d7688`（确保 `.button.primary.is-queue-empty:hover` 边框对比度 `>= 3.0:1`）。
-  - 深色：画布 `#0d0f12`、侧栏 `#101318`、卡片面板 `#15181e`、次级区域 `#1b1f27`；字色 `#eef0f4` / `#cbd1dc` / `#98a1b3`；结构线 `#252b36` / `#353d4d`，控件边框 `#6c7589`、悬停加强边框 `--border-control-hover: #8690a6`。
+- **中性表面与字色层级（单源 `light-dark()` + 传统回退）**：
+  - 核心 `@layer tokens` 优先通过 `@supports (color: light-dark(white, black))` 单源定义浅/深双色并在 `@supports not` 块中保留传统变量回退，同步配合 `color-scheme: light` / `dark` 与零首屏闪烁脚本。
+  - 浅色：画布 `#f7f7f8`、侧栏 `#f1f2f4`、卡片面板 `#ffffff`、次级区域 `#f4f5f7`；字色 `#111318` / `#343a46` / `#525968` / 占位符 `--text-placeholder: #596070`（全局 `::placeholder { opacity: 1; }` 保障 `>= 4.5:1` 对比度）；结构线 `#e2e5eb` / `#cdd2dc` / 弱强调边 `--border-accent-subtle: #c4d4fb`，控件边框 `#858d9e`、悬停加强边框 `--border-control-hover: #6d7688`。
+  - 深色：画布 `#0d0f12`、侧栏 `#101318`、卡片面板 `#15181e`、次级区域 `#1b1f27`；字色 `#eef0f4` / `#cbd1dc` / `#98a1b3` / 占位符 `--text-placeholder: #98a2b3`；结构线 `#252b36` / `#353d4d` / `--border-accent-subtle: #263f73`，控件边框 `#6c7589`、悬停加强边框 `--border-control-hover: #8690a6`。
   - `base.html` 与 `500.html` 声明 `<meta name="color-scheme" content="light dark">` 与配对 `<meta name="theme-color">`（浅 `#f7f7f8` / 深 `#0d0f12`）。
 - **语义状态色（单一语义通道原则：同一失败状态不同时混用琥珀底与红胶囊）**：
   - 就绪 / 正常：`#156235` 于 `#effaf3`（浅）/ `#7ee2a8` 于 `#11241b`（深）
   - 待处理 / 警告 / 冲突：`#824b0b` 于 `#fef9ec`（浅）/ `#f7c96b` 于 `#261e10`（深）
   - 失败 / 危险操作：`#991b1b` 于 `#fef2f2`（浅）/ `#fca5a5` 于 `#2a1416`（深），危险按钮悬停切换高对比深红配白字
   - 检索词高亮（`<mark class="search-hl">`）：`#fef3c7` / `#111318`（浅）；`#453512` / `#fde68a`（深）
-- **语义文件类型徽章与记录类型徽章（低饱和微着色）**：在浅/深双色下定义 `--badge-{pdf,doc,xls,ppt,img,code,arc}-{bg,fg,bd}` 三元组令牌，驱动 `.file-badge[data-ext]` 与 `.mobile-ext-badge[data-ext]` 对 `PDF`、`DOC/DOCX/DOCM`、`XLS/XLSX/CSV`、`PPT/PPTX`、`IMG/PNG/JPG/WEBP/EPS`、`MD/M/BIB/代码`、`ZIP/压缩包` 7 组扩展名及 `.record-type-label.{publication,patent,project,thesis,code_data,teaching}` 科研档案记录类型进行克制微着色；管理后台 `/manage/groups/` 与 `/manage/users/` 使用 `.acl-badge.is-public` / `.acl-badge.is-private` / `.acl-badge.is-manager`（并在 `@media (forced-colors: active)` 下保留 `CanvasText` 边框）清晰区分公开、受限私有与项目负责人角色边界，并在用户编辑面板通过 `.manage-access-summary` 展示生效权限与负责分组提示。
-- **系统高对比度与原生细节**：统一设置 `::selection`、`caret-color`、`accent-color`、`scrollbar-color`（保持 `scrollbar-width: auto`）；`@media (forced-colors: active)` 下为按钮、卡片、分段切换器、胶囊、筛选折叠框、快捷键表、`.error-code-badge`、`.date-preset-chip[aria-pressed="true"]`、自定义矢量复选框（`Highlight`/`HighlightText` 配 `forced-color-adjust: none` SVG 掩码）、`.ui-select-option` 四态轮廓与禁用抑制、`<dialog>` 以及 `@layer utilities` 末尾的 `.preview-stage:focus-visible, .dialog-body:focus-visible`（`outline: 2px solid Highlight; outline-offset: -2px`）保留显式高对比轮廓。
+- **语义文件类型徽章与记录类型徽章（低饱和微着色）**：在浅/深双色下定义 `--badge-{pdf,doc,xls,ppt,img,code,arc}-{bg,fg,bd}` 三元组令牌，由统一模板过滤器 `ext_badge_key` / `ext_badge_label` 驱动 `.file-badge[data-ext]` 与 `.mobile-ext-badge[data-ext]`（含仅书目记录 `BIB` 徽章），覆盖首页、星标、最近动态、项目目录、成果库与详情页；所有项目与权限入口（`projects.html`、`directory.html`、`upload.html`、`publications_import_bib.html`、`manage_groups.html`、`manage_users.html`、`system_status.html`）统一使用 `.acl-badge.is-public` / `.acl-badge.is-private` / `.acl-badge.is-manager`。
+- **系统高对比度与原生细节**：统一设置 `::selection`、`caret-color`、`accent-color`、`scrollbar-color`（保持 `scrollbar-width: auto`）；`@media (forced-colors: active)` 下为 `.button.primary`（`Highlight`/`HighlightText` 保障深色高对比可读）、卡片、分段切换器、侧栏账号激活态（`.sidebar-account-nav a[aria-current="page"]`）、标签页下划线、键盘激活行、浮层菜单、筛选折叠框、自定义矢量复选框、`<dialog>` 以及 `.preview-stage:focus-visible, .dialog-body:focus-visible` 保留显式系统颜色与轮廓。
+- **最小字号底线**：全站可见 UI 标签、徽章、路径与提示统一不低于 `0.75rem`（`12px`），无低于 `12px` 的细碎文字。
 
 ## 3. 排版与字号规范
 
@@ -162,13 +166,14 @@ components:
 - **工作区壳层与导航信息架构**：
   - 桌面端（`>= 64rem`）为可折叠粘性左侧栏（展开 `14.75rem` / 折叠 `4.125rem`）+ 居中主工作区（`max-inline-size: 76rem`）；窄屏（`< 64rem`）自动转为 `3.375rem` 粘性顶栏与侧滑抽屉。
   - 左侧导航拆分为三层结构：**工作区**（资料检索、我的星标、最近动态、项目资料、已发表成果、上传资料）、**协作与工具**（专题合集、Agent 与 Skill、使用手册；命令面板含个人设置）与**系统治理**（回收站、系统状态、系统管理；仅向具备相应权限的管理员或分组负责人展示），底部挂载三态主题切换与账号/退出入口；页脚、快捷键弹窗及上传/成果/管理页面均提供轻量的上下文使用手册入口。
-- **典型页面布局**：
-  - **首页检索**：统一 6 列筛选器高度、字重与间距并精简常驻提示干扰（辅助说明收拢为 `.visually-hidden` 并通过 `aria-describedby` 关联）；记录类型下拉支持全部 7 类科研档案（通过 `data-searchable="false"` 保持紧凑无冗余搜索框），「更多筛选」支持按专题合集与跨类型有效年份（`?year=`）筛选；移动端（`<= 48rem`）次要筛选条件折叠在 `<details class="search-filters-disclosure" data-mobile-filters>` 内（保留活跃筛选标签与预设栏），确保首屏即展示检索结果列表，桌面端与无 JS 模式保持展开。已存筛选栏（`[data-saved-presets]`）保持可见并在无预设时展示引导文案，保存触发器按 `current_filter_query` 门控（支持保存零结果守候筛选）并统一 JS/无 JS 内联命名折叠区（`<details class="save-filter-disclosure">` 预填建议名称并自动聚焦全选，按钮文案统一为「重命名」）。结果列表结合 `.file-badge[data-ext]` 低饱和语义微着色、记录类型徽章、目录路径面包屑（`.archive-path`）与标签胶囊，并在悬停/聚焦态提供 `.card-actions` 快捷操作区（预览按钮、非嵌套表单 JS `[data-star-url]` + 无 JS HTML5 `formaction` 星标按钮——由 `library/views/search.py` 单次批量查询当前页 `starred_ids` 驱动，以及弱化后的「查看」详情链接）。
-  - **项目目录与成果库**：`directory.css` 通过容器查询（`@container directory-layout-shell` 与 `directory-main`）自适应分栏与窄列工具栏，配合目录树选中态（`aria-current="page"`）、层级引导线对齐、`.toolbar-disclosure` 折叠菜单与 `directory.js` 轻关闭交互，使用单色 SVG 图标与右侧拖拽上传列表区；文件行通过 `.directory-file-actions` 集成在线预览、双模式星标与下载（390px 移动端网格零溢出），成果库列表行在「详情」与「下载」间直接提供可预览「预览」入口，上传与编辑页使用 `.acl-badge` 清晰标示「公开 / 受限私有」分组属性。
-  - **资料详情与工作台**：桌面端双栏预览（`原始预览 / 已提取全文` 标签，含零解压 `.zip` Central Directory 目录树预览卡片 `.zip-preview-summary` / `.zip-preview-table` 与 `.m`/`.bib` 代码阅读）+ 支持鼠标与键盘左右方向键拖拽的分隔条（`[data-detail-resizer]`）+ 右侧元数据（含 `.extra-metadata-details` 结构化扩展属性 `<dl>` 卡片及冷存储路径/SHA-256 等宽一键复制）、扁平版本时间线、版本批注与 10 类双向关联栏（JS 模式按需加载关联候选、无 JS 模式保留精简下拉）；`.preview-stage` 设置 `tabindex="0" role="region"` 与 `overflow: auto; scrollbar-width: auto` 保障放大后键盘可滚动无障碍，`.image-preview img` 采用 `transform-origin: top left` 防止窄视口缩放左缘裁切；最近动态页（`workspace_recent.html`）在三段列表行均通过 `.workflow-item-actions` 嵌入即时/同步双通星标按钮。
-  - **上传与编辑表单**：[`templates/library/partials/extra_metadata_fields.html`](templates/library/partials/extra_metadata_fields.html) 承接各记录类型专属扩展属性及通用冷存储/来源备注；启用 JS 时由 `bibtex.js` 随 `#id_record_type` 联动显示当前类型分区并同步刷新增强 `<select>`，无 JS 下全部基于语义化 `<details class="extra-metadata-disclosure">` 完整可填提交。
-  - **站内使用手册门户（`/guide/`）**：采用「单纸面阅读区 + 无边框粘性辅助栏」布局以避免与全局侧栏形成三层边框挤压；总览页提供内置全册搜索栏（无 JS 服务端直达）与 6 章路线图卡片栅格；章节页展示适用对象、预计阅读时长与任务直达操作按钮，正文控制 `68ch` 舒适中文行宽（`text-wrap: pretty`）与平衡标题（`text-wrap: balance`），支持小节锚点深链、全边框浅底语义提示框（`.guide-callout`）、带语言栏与一键复制（Invoker Commands + 点击回退）的代码块以及原生 CSS `scroll-target-group` + `IntersectionObserver` 滚动同步目录（[`guide.css`](library/static/library/css/guide.css)、[`guide.js`](library/static/library/js/guide.js)）。
-  - **认证、管理、审计与错误页**：登录与改密页优化居中比例、品牌抬头层次及 `[data-password-toggle]` 预渲染单色眼睛 SVG 切换；`.table-wrap` 使用 `@container (inline-size < 36rem)` 转为堆叠卡片，`manage.css`（`@container manage-columns-shell`）基于容器宽度自适应栏数，`/manage/users/` 支持 `?role=`/`?status=` 服务端筛选，`/manage/groups/` 成员与负责人复选框区支持本地搜索（`.checklist-filter-bar` + `aria-live="polite"` 匹配计数）；`403/404/500.html` 统一 `.error-state-panel` 与 `.error-code-badge`（`500.html` 维持请求级 `nonce` 与零 `/static/` 依赖），网关 Nginx `@rate_limited` 亦使用同套 `.error-state-panel` 与 Strict CSP 输出中文 UTF-8 `429` 提示页。
+- **典型页面布局与高频工作流**：
+  - **全局命令面板（`Ctrl+K` / `⌘K`）与行内快速预览**：`#command-palette` 接入严格 ACL 过滤的 `/workspace/quick-search/` 接口，打开即展示个人最近访问并支持 180ms 防抖实时检索授权资料直达、页面跳转与主题切换；全局 `#quick-preview-dialog` 通过 `/materials/<id>/preview/?fragment=1` 在首页、星标、最近动态、项目目录与成果库提供保留列表上下文的行内预览与上一条/下一条切换（`←`/`→`），无 JS 自动回退独立预览页。
+  - **首页检索**：收敛为单行 5 列高频筛选器（项目/课题、归档文件夹、记录类型、分类、文件类型），将排序器移至结果头部（`form="home-search-form"`），保留已存筛选栏（移动端同样保持可见），保留头部「+ 上传资料」为页面唯一蓝色主按钮，确保 `1440×900` 首屏呈现 4–5 条完整资料；每条结果最多展示 1 个主分组 + 期刊 + 3 个标签 + `+N` 溢出计次，支持 IME/焦点保护的 `j`/`k`/`Enter`/`p`/`s` 键盘导航，并对超过 20 条的长列表行（`:nth-child(n+21)`）采用 `content-visibility: auto; contain-intrinsic-size: auto none auto 96px;`。
+  - **项目目录与成果库**：项目列表卡片展示 `.acl-badge` 边界标签；项目目录采用「浅底左侧导航栏 + 亮白主工作区」表面分层，移动端通过 `<details data-mobile-tree>` 自动折叠目录树以首屏直达当前目录内容，扁平化内部搜索栏与文件列表分隔线（消除卡片套卡片与单边竖条），并仅在搜索/跨目录场景展示冗余路径；成果库页头将三项导出收拢为原生 `popover="auto"` + CSS Anchor Positioning 导出菜单（配无 JS `<details>` 回退），批量引用栏采用 `data-sticky-bar` 仅在勾选条目后浮现。
+  - **资料详情与工作台**：独立返回链接与归档路径面包屑；左侧主列采用内容优先布局——紧接精简标题与分区跳转条（`#preview-section` / `#bibliography-section` / `#annotations-section` / `#relations-section`）即展示在线预览 / 已提取全文工作区，下方依次排布扁平化书目引用、版本批注与双向关联；右侧检查器保持元数据（等宽不孤字换行文件名）、版本历史与虚线隔离的底部危险操作区（移入回收站）。
+  - **上传与编辑表单**：文件选择区以独立虚线投放面置顶（消除 `.form-card` 嵌套边框），将「归档位置」与「项目组/专题合集访问权限」合并为单一卡片，保留 `.acl-badge` 与公开访问二次确认机制。
+  - **Agent Skill 与个人设置**：沉淀共享 [`templates/library/partials/pat_panel.html`](templates/library/partials/pat_panel.html) 统一 PAT 创建与状态表（前缀 `white-space: nowrap` 不折行），并在 `/account/`、`/account/agent-skill/` 及 `/manage/users/`（列表行 + 编辑栏）全站 4 处 PAT 吊销入口统一采用 `<dialog id="confirm-action-dialog">` + 无 JS `<details data-confirm-fallback>` 二次确认；Agent Skill 安装渠道按严格 `1 → 2 → 3` 顺序通过 `[data-workspace-tabs]`（`hidden="until-found"` + `beforematch` 保障站内查找与无 JS 线性阅读）组织；个人设置移除密码框误抢 `autofocus`，修复密码帮助列表 `<ul>` 合法包裹并将外观主题切换压缩为单行水平条。
+  - **管理、系统状态、回收站与使用手册**：修复 `/manage/users/` 筛选栏 `.ui-select-wrap` 单行布局与中文姓名不折行；系统状态统一 `.acl-badge.is-public`、左对齐失败链接与表格 `overflow-wrap: anywhere` 消除溢出；回收站桌面搜索条保持单行；使用手册维持「单纸面阅读区 + 无边框粘性辅助栏」与无外框柔和提示条（`.guide-callout`）。
 - **层次与圆角**：静态卡片与面板默认扁平，依靠 `1px` 细线边框区分层次；仅在浮动弹窗、命令面板、悬浮批量操作栏与 Toast 层使用 `--shadow-float`。控件圆角 `0.375rem`，面板 `0.5rem–0.75rem`，标签胶囊 `999px`，间距遵循 `4px`（`0.25rem`）基准网格。
 
 ## 5. 核心组件与模块化 JavaScript

@@ -78,6 +78,7 @@ from .workspace import (
     saved_filter_delete,
     saved_filter_edit,
     saved_filters,
+    workspace_quick_search,
     workspace_recent,
     workspace_starred,
 )
@@ -146,6 +147,7 @@ __all__ = [
     "material_star_toggle",
     "workspace_starred",
     "workspace_recent",
+    "workspace_quick_search",
     "saved_filters",
     "saved_filter_edit",
     "saved_filter_delete",

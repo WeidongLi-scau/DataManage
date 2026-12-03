@@ -2,6 +2,35 @@
   const THEME_KEY = "teaminfo:theme";
   const SIDEBAR_KEY = "teaminfo:sidebar";
 
+  // CSP-safe module stylesheet (zero element .style.* writes in JS)
+  let dynamicSheet = null;
+  const dynamicRules = new Map();
+  const ensureDynamicSheet = () => {
+    if (dynamicSheet) return dynamicSheet;
+    if (typeof CSSStyleSheet === "function" && Array.isArray(document.adoptedStyleSheets)) {
+      try {
+        dynamicSheet = new CSSStyleSheet();
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, dynamicSheet];
+      } catch {
+        dynamicSheet = null;
+      }
+    }
+    return dynamicSheet;
+  };
+
+  const setDynamicRule = (key, cssText) => {
+    const sheet = ensureDynamicSheet();
+    if (!sheet) return;
+    if (cssText) {
+      dynamicRules.set(key, cssText);
+    } else {
+      dynamicRules.delete(key);
+    }
+    try {
+      sheet.replaceSync(Array.from(dynamicRules.values()).join("\n"));
+    } catch {}
+  };
+
   const isTypingTarget = (el) => {
     if (!(el instanceof Element)) return false;
     if (el instanceof HTMLElement && el.isContentEditable) return true;
@@ -250,33 +279,150 @@
     const cmdDialog = document.getElementById("command-palette");
     const cmdInput = document.getElementById("cmd-palette-input");
     const cmdList = document.getElementById("cmd-palette-results");
+    const cmdDynamic = document.getElementById("cmd-palette-dynamic");
     let openCommandPalette = () => {};
+    let invalidateQuickSearchCache = () => {};
 
     if (cmdDialog && cmdInput && cmdList) {
       bindDialogLightDismiss(cmdDialog);
+      const quickSearchUrl = cmdDialog.dataset.quickSearchUrl || "";
       const staticItems = Array.from(cmdList.querySelectorAll(".cmd-item"));
+      staticItems.forEach((item, idx) => {
+        if (!item.id) item.id = `cmd-static-opt-${idx}`;
+      });
       const groupTitles = Array.from(cmdList.querySelectorAll(".cmd-group-title"));
       let dynamicSearchItem = null;
       let activeIndex = 0;
+      let quickTimer = null;
+      let quickAbort = null;
+      let quickReqSeq = 0;
+      let recentCache = null;
+
+      invalidateQuickSearchCache = () => {
+        recentCache = null;
+      };
 
       const visibleItems = () => Array.from(cmdList.querySelectorAll(".cmd-item:not([hidden])"));
 
       const syncActive = (index) => {
         const items = visibleItems();
-        if (!items.length) return;
+        if (!items.length) {
+          cmdInput.removeAttribute("aria-activedescendant");
+          return;
+        }
         activeIndex = ((index % items.length) + items.length) % items.length;
         items.forEach((item, idx) => {
           item.setAttribute("aria-selected", String(idx === activeIndex));
         });
-        items[activeIndex]?.scrollIntoView({ block: "nearest" });
+        const current = items[activeIndex];
+        if (current?.id) {
+          cmdInput.setAttribute("aria-activedescendant", current.id);
+        }
+        current?.scrollIntoView({ block: "nearest" });
+      };
+
+      const renderDynamicStatus = (text) => {
+        if (!cmdDynamic) return;
+        cmdDynamic.replaceChildren();
+        if (!text) return;
+        const row = document.createElement("div");
+        row.className = "cmd-status-row";
+        row.setAttribute("role", "status");
+        row.textContent = text;
+        cmdDynamic.append(row);
+      };
+
+      const renderDynamicMaterials = (items, mode) => {
+        if (!cmdDynamic) return;
+        cmdDynamic.replaceChildren();
+        if (!Array.isArray(items) || !items.length) return;
+        const heading = document.createElement("div");
+        heading.className = "cmd-group-title";
+        heading.textContent = mode === "recent" ? "最近访问" : "授权资料直达";
+        cmdDynamic.append(heading);
+        items.forEach((item, idx) => {
+          const link = document.createElement("a");
+          link.id = `cmd-dyn-opt-${item.id ?? idx}`;
+          link.className = "cmd-item";
+          link.setAttribute("role", "option");
+          link.setAttribute("aria-selected", "false");
+          link.href = item.url;
+
+          const main = document.createElement("span");
+          main.className = "cmd-item-main";
+          const badge = document.createElement("span");
+          badge.className = "file-badge";
+          badge.dataset.ext = item.ext || "file";
+          badge.textContent = item.ext_label || "FILE";
+          const copy = document.createElement("span");
+          copy.className = "cmd-item-copy";
+          const titleEl = document.createElement("span");
+          titleEl.className = "cmd-item-title";
+          titleEl.textContent = item.title || "";
+          copy.append(titleEl);
+          if (item.path) {
+            const pathEl = document.createElement("span");
+            pathEl.className = "cmd-item-path";
+            pathEl.textContent = item.path;
+            copy.append(pathEl);
+          }
+          main.append(badge, copy);
+
+          const hint = document.createElement("small");
+          hint.textContent = item.record_type_label || item.updated_at || "";
+          link.append(main, hint);
+          cmdDynamic.append(link);
+        });
+        syncActive(0);
+      };
+
+      const fetchQuickMaterials = async (query) => {
+        if (!quickSearchUrl) return;
+        const reqId = ++quickReqSeq;
+        if (!query && recentCache !== null) {
+          renderDynamicMaterials(recentCache, "recent");
+          return;
+        }
+        quickAbort?.abort();
+        quickAbort = new AbortController();
+        try {
+          const url = new URL(quickSearchUrl, window.location.origin);
+          if (query) url.searchParams.set("q", query);
+          const response = await fetch(url.toString(), {
+            headers: {
+              "Accept": "application/json",
+              "X-Requested-With": "XMLHttpRequest",
+            },
+            credentials: "same-origin",
+            signal: quickAbort.signal,
+          });
+          if (reqId !== quickReqSeq) return;
+          if (!response.ok) {
+            if (query && cmdInput.value.trim() === query) {
+              renderDynamicStatus("实时检索暂不可用，可使用下方快捷跳转或回车全文搜索。");
+            }
+            return;
+          }
+          const data = await response.json();
+          if (reqId !== quickReqSeq || cmdInput.value.trim() !== query) return;
+          const items = Array.isArray(data.items) ? data.items : [];
+          if (!query) recentCache = items;
+          renderDynamicMaterials(items, data.mode || (query ? "search" : "recent"));
+        } catch (err) {
+          if (reqId === quickReqSeq && err?.name !== "AbortError" && query && cmdInput.value.trim() === query) {
+            renderDynamicStatus("实时检索暂不可用，可使用下方快捷跳转或回车全文搜索。");
+          }
+        }
       };
 
       openCommandPalette = () => {
         if (typeof cmdDialog.showModal !== "function") return;
         cmdDialog.showModal();
+        cmdInput.setAttribute("aria-expanded", "true");
         syncActive(0);
         cmdInput.focus();
         cmdInput.select();
+        fetchQuickMaterials(cmdInput.value.trim());
       };
 
       const filterPalette = () => {
@@ -298,12 +444,13 @@
 
         if (q) {
           dynamicSearchItem = document.createElement("a");
+          dynamicSearchItem.id = "cmd-fulltext-search-opt";
           dynamicSearchItem.className = "cmd-item";
           dynamicSearchItem.setAttribute("role", "option");
           dynamicSearchItem.href = `/?q=${encodeURIComponent(q)}`;
           const main = document.createElement("span");
           main.className = "cmd-item-main";
-          main.textContent = `在资料库中搜索 “${q}”`;
+          main.textContent = `在资料库中全文搜索 “${q}”`;
           const hint = document.createElement("small");
           hint.textContent = "Enter";
           dynamicSearchItem.append(main, hint);
@@ -311,17 +458,43 @@
           matched += 1;
         }
         if (matched > 0) syncActive(0);
+
+        clearTimeout(quickTimer);
+        if (!q) {
+          fetchQuickMaterials("");
+        } else {
+          if (cmdDynamic) cmdDynamic.replaceChildren();
+          quickTimer = setTimeout(() => fetchQuickMaterials(q), 180);
+        }
       };
 
       cmdInput.addEventListener("input", filterPalette);
       cmdDialog.addEventListener("close", () => {
+        clearTimeout(quickTimer);
+        quickReqSeq += 1;
+        quickAbort?.abort();
         cmdDialog.returnValue = "";
         cmdInput.value = "";
-        filterPalette();
+        cmdInput.setAttribute("aria-expanded", "false");
+        cmdInput.removeAttribute("aria-activedescendant");
+        dynamicSearchItem?.remove();
+        dynamicSearchItem = null;
+        if (cmdDynamic) cmdDynamic.replaceChildren();
+        staticItems.forEach((item) => {
+          item.hidden = false;
+        });
+        groupTitles.forEach((title) => {
+          title.hidden = false;
+        });
       });
 
       cmdInput.addEventListener("keydown", (event) => {
         if (event.isComposing || event.keyCode === 229) return;
+        if (event.key === "Escape") {
+          event.preventDefault();
+          cmdDialog.close();
+          return;
+        }
         if (event.key === "ArrowDown") {
           event.preventDefault();
           syncActive(activeIndex + 1);
@@ -403,7 +576,7 @@
         !document.querySelector('.ui-select-trigger[aria-expanded="true"]')
       ) {
         const checkedBoxes = document.querySelectorAll(
-          '.bulk-select-form input[name="materials"]:checked, .folder-select-form input[name="folders"]:checked'
+          '.bulk-select-form input[name="materials"]:checked, .folder-select-form input[name="folders"]:checked, input[data-pub-select]:checked'
         );
         if (checkedBoxes.length) {
           checkedBoxes.forEach((box) => {
@@ -632,6 +805,8 @@
           requestAnimationFrame(() => {
             statusEl.textContent = message;
           });
+        } else {
+          showToast(ok ? okLabel : "复制失败，请手动全选复制", { level: ok ? "success" : "warning" });
         }
         timers.set(
           button,
@@ -854,11 +1029,11 @@
 
       const updateZoom = () => {
         if (img) {
-          img.style.transform = `scale(${scale})`;
+          setDynamicRule("preview-img-zoom", `[data-preview-img] { transform: scale(${scale}); }`);
           stage?.classList.remove("is-fit-width");
         } else if (frame) {
           const baseVh = 72;
-          frame.style.blockSize = `${Math.round(baseVh * scale)}dvh`;
+          setDynamicRule("preview-frame-zoom", `[data-preview-workspace] iframe { block-size: ${Math.round(baseVh * scale)}dvh; }`);
         }
         if (zoomLabel) zoomLabel.textContent = `${Math.round(scale * 100)}%`;
       };
@@ -874,10 +1049,10 @@
       workspace.querySelector("[data-preview-fit]")?.addEventListener("click", () => {
         scale = 1;
         if (img) {
-          img.style.transform = "";
+          setDynamicRule("preview-img-zoom", "");
           stage?.classList.toggle("is-fit-width");
         } else if (frame) {
-          frame.style.blockSize = "";
+          setDynamicRule("preview-frame-zoom", "");
         }
         if (zoomLabel) zoomLabel.textContent = "100%";
       });
@@ -909,7 +1084,7 @@
       const applyInspectorWidth = (px, { persist = false } = {}) => {
         const maxW = getMaxWidth();
         const clamped = clampWidth(px);
-        detailWorkspace.style.setProperty("--inspector-w", `${clamped}px`);
+        setDynamicRule("detail-inspector-w", `.detail-workspace { --inspector-w: ${clamped}px; }`);
         detailResizer.setAttribute("aria-valuemax", String(maxW));
         detailResizer.setAttribute("aria-valuenow", String(clamped));
         if (persist) {
@@ -921,7 +1096,7 @@
       };
 
       const resetInspectorWidth = () => {
-        detailWorkspace.style.removeProperty("--inspector-w");
+        setDynamicRule("detail-inspector-w", "");
         detailResizer.setAttribute("aria-valuemax", String(getMaxWidth()));
         detailResizer.setAttribute("aria-valuenow", String(DEFAULT_INSPECTOR_PX));
         try {
@@ -1125,10 +1300,10 @@
     // 14. Publications Multi-Select Bulk Citation Copy ([data-pub-bulk-bar])
     const pubBulkBar = document.querySelector("[data-pub-bulk-bar]");
     if (pubBulkBar) {
-      const selectAll = pubBulkBar.querySelector("[data-pub-select-all]");
+      const selectAll = document.querySelector("[data-pub-select-all]");
       const countEl = pubBulkBar.querySelector("[data-pub-selected-count]");
       const clearBtn = pubBulkBar.querySelector("[data-pub-clear-selection]");
-      const copyStatus = pubBulkBar.querySelector("[data-pub-copy-status]");
+      const copyStatus = document.querySelector("[data-pub-copy-status]");
       const bulkCopyBtns = Array.from(pubBulkBar.querySelectorAll("[data-pub-bulk-copy]"));
       const boxes = Array.from(document.querySelectorAll("[data-pub-select]"));
 
@@ -1159,6 +1334,13 @@
           btn.disabled = count === 0;
         });
         if (clearBtn) clearBtn.disabled = count === 0;
+        if (pubBulkBar.hasAttribute("data-sticky-bar")) {
+          if (count > 0) {
+            pubBulkBar.setAttribute("data-sticky-active", "");
+          } else {
+            pubBulkBar.removeAttribute("data-sticky-active");
+          }
+        }
       };
 
       selectAll?.addEventListener("change", () => {
@@ -1398,5 +1580,548 @@
         if (!form.contains(event.target)) closeResults();
       });
     });
+
+    // 16. Lightweight Invoker Commands Click Fallback & Non-Anchor Popover Positioning Fallback
+    const supportsAnchorPos =
+      typeof CSS !== "undefined" &&
+      typeof CSS.supports === "function" &&
+      CSS.supports("position-anchor: --a") &&
+      CSS.supports("position-area: block-end");
+
+    const positionAnchoredPopoverFallback = (popover, trigger) => {
+      if (!popover || !trigger || supportsAnchorPos) return;
+      const tr = trigger.getBoundingClientRect();
+      const popRect = popover.getBoundingClientRect();
+      const popW = Math.max(popRect.width || 184, 184);
+      const popH = Math.max(popRect.height || 112, 80);
+      const gap = 4;
+      const spaceBelow = window.innerHeight - tr.bottom - 8;
+      const spaceAbove = tr.top - 8;
+      const flipBlock = spaceBelow < popH && spaceAbove > spaceBelow;
+      const top = flipBlock
+        ? Math.max(8, tr.top - popH - gap)
+        : Math.min(window.innerHeight - popH - 8, tr.bottom + gap);
+      const preferredLeft = tr.right - popW;
+      const left = Math.max(8, Math.min(preferredLeft, window.innerWidth - popW - 8));
+      popover.classList.add("is-fallback-positioned");
+      setDynamicRule(
+        `anchored-popover:${popover.id}`,
+        `#${popover.id}.is-fallback-positioned { position: fixed; position-anchor: auto; position-area: none; inset: auto; margin: 0; top: ${Math.round(top)}px; left: ${Math.round(left)}px; }`
+      );
+    };
+
+    document.querySelectorAll("[data-anchored-popover][popover]").forEach((popover) => {
+      if (!popover.id || supportsAnchorPos) return;
+      let syncListener = null;
+      const trigger = document.querySelector(`[data-popover-trigger="${popover.id}"], [commandfor="${popover.id}"]`);
+      if (!trigger) return;
+      popover.addEventListener("toggle", (event) => {
+        if (event.newState === "open") {
+          positionAnchoredPopoverFallback(popover, trigger);
+          requestAnimationFrame(() => {
+            if (popover.matches(":popover-open")) {
+              positionAnchoredPopoverFallback(popover, trigger);
+            }
+          });
+          syncListener = () => {
+            if (popover.matches(":popover-open")) {
+              positionAnchoredPopoverFallback(popover, trigger);
+            }
+          };
+          window.addEventListener("resize", syncListener, { passive: true });
+          window.addEventListener("scroll", syncListener, { passive: true, capture: true });
+        } else {
+          if (syncListener) {
+            window.removeEventListener("resize", syncListener);
+            window.removeEventListener("scroll", syncListener, { capture: true });
+            syncListener = null;
+          }
+          popover.classList.remove("is-fallback-positioned");
+          setDynamicRule(`anchored-popover:${popover.id}`, "");
+        }
+      });
+    });
+
+    if (!("commandForElement" in HTMLButtonElement.prototype)) {
+      document.addEventListener("click", (event) => {
+        const btn = event.target.closest("button[command][commandfor]");
+        if (!btn) return;
+        const cmd = btn.getAttribute("command");
+        const targetId = btn.getAttribute("commandfor");
+        const target = targetId ? document.getElementById(targetId) : null;
+        if (!target) return;
+        if (cmd === "toggle-popover" && typeof target.togglePopover === "function") {
+          event.preventDefault();
+          target.togglePopover();
+        } else if (cmd === "show-popover" && typeof target.showPopover === "function") {
+          event.preventDefault();
+          target.showPopover();
+        } else if (cmd === "hide-popover" && typeof target.hidePopover === "function") {
+          event.preventDefault();
+          target.hidePopover();
+        } else if (cmd === "show-modal" && typeof target.showModal === "function") {
+          event.preventDefault();
+          target.showModal();
+        } else if (cmd === "close" && typeof target.close === "function") {
+          event.preventDefault();
+          target.close();
+        }
+      });
+    }
+
+    // 17. Reusable Confirmation Dialog (<dialog id="confirm-action-dialog"> + No-JS <details> fallback)
+    const confirmDialog = document.getElementById("confirm-action-dialog");
+    if (confirmDialog && typeof confirmDialog.showModal === "function") {
+      bindDialogLightDismiss(confirmDialog);
+      const titleEl = confirmDialog.querySelector("#confirm-action-title");
+      const msgEl = confirmDialog.querySelector("[data-confirm-message]");
+      const proceedBtn = confirmDialog.querySelector("[data-confirm-proceed]");
+      let pendingForm = null;
+      let lastConfirmTrigger = null;
+
+      confirmDialog.addEventListener("close", () => {
+        confirmDialog.returnValue = "";
+        pendingForm = null;
+        if (lastConfirmTrigger && document.activeElement === document.body) {
+          lastConfirmTrigger.focus({ preventScroll: true });
+        }
+        lastConfirmTrigger = null;
+      });
+
+      proceedBtn?.addEventListener("click", () => {
+        const target = pendingForm;
+        pendingForm = null;
+        lastConfirmTrigger = null;
+        confirmDialog.close("confirm");
+        if (target) target.submit();
+      });
+
+      document.querySelectorAll("[data-confirm-trigger]").forEach((trigger) => {
+        const wrap = trigger.closest("[data-confirm-wrap]") || trigger.parentElement;
+        const fallback = wrap?.querySelector("[data-confirm-fallback]");
+        const form = wrap?.querySelector("[data-confirm-form]");
+        if (!form) return;
+        if (fallback) fallback.hidden = true;
+        trigger.hidden = false;
+        trigger.addEventListener("click", () => {
+          pendingForm = form;
+          lastConfirmTrigger = trigger;
+          if (titleEl) titleEl.textContent = form.dataset.confirmTitle || "确认执行此操作？";
+          if (msgEl) {
+            msgEl.textContent =
+              form.dataset.confirmBody ||
+              form.dataset.confirmMessage ||
+              "此操作生效后无法自动撤销，请确认后再继续。";
+          }
+          if (proceedBtn) {
+            proceedBtn.textContent = form.dataset.confirmSubmit || form.dataset.confirmLabel || "确认执行";
+          }
+          confirmDialog.showModal();
+        });
+      });
+    }
+
+    // 18. Reusable Inline Quick Preview Modal (<dialog id="quick-preview-dialog"> with Prev/Next)
+    const qpDialog = document.getElementById("quick-preview-dialog");
+    if (qpDialog && typeof qpDialog.showModal === "function") {
+      bindDialogLightDismiss(qpDialog);
+      const qpTitle = qpDialog.querySelector("#quick-preview-title");
+      const qpSub = qpDialog.querySelector("[data-qp-sub]");
+      const qpBody = qpDialog.querySelector("[data-qp-body]");
+      const qpPrev = qpDialog.querySelector("[data-qp-prev]");
+      const qpNext = qpDialog.querySelector("[data-qp-next]");
+      const qpCounter = qpDialog.querySelector("[data-qp-counter]");
+      const qpDetail = qpDialog.querySelector("[data-qp-detail]");
+      const qpDownload = qpDialog.querySelector("[data-qp-download]");
+      const qpStandalone = qpDialog.querySelector("[data-qp-standalone]");
+      let qpList = [];
+      let qpIdx = -1;
+      let qpAbort = null;
+      let qpReqSeq = 0;
+      let qpLastTrigger = null;
+
+      const renderSkeleton = () => {
+        if (!qpBody) return;
+        const sk = document.createElement("div");
+        sk.className = "quick-preview-skeleton";
+        sk.setAttribute("aria-busy", "true");
+        const b1 = document.createElement("div");
+        b1.className = "quick-preview-skeleton-bar";
+        const b2 = document.createElement("div");
+        b2.className = "quick-preview-skeleton-bar is-wide";
+        const b3 = document.createElement("div");
+        b3.className = "quick-preview-skeleton-bar is-tall";
+        sk.append(b1, b2, b3);
+        qpBody.replaceChildren(sk);
+      };
+
+      const renderQpError = (msg, fallbackUrl) => {
+        if (!qpBody) return;
+        const box = document.createElement("div");
+        box.className = "empty-state preview-empty-flat";
+        const heading = document.createElement("h2");
+        heading.textContent = "无法加载快速预览";
+        const p = document.createElement("p");
+        p.textContent = msg || "请尝试在独立预览页打开或直接下载原件。";
+        box.append(heading, p);
+        if (fallbackUrl) {
+          const a = document.createElement("a");
+          a.className = "button sm secondary";
+          a.href = fallbackUrl;
+          a.textContent = "前往独立预览页";
+          box.append(a);
+        }
+        qpBody.replaceChildren(box);
+      };
+
+      const syncQpNav = () => {
+        const total = qpList.length;
+        const prevWasFocused = document.activeElement === qpPrev;
+        const nextWasFocused = document.activeElement === qpNext;
+        if (qpPrev) qpPrev.disabled = qpIdx <= 0;
+        if (qpNext) qpNext.disabled = qpIdx < 0 || qpIdx >= total - 1;
+        if (qpCounter) {
+          qpCounter.textContent = total > 1 ? `${qpIdx + 1} / ${total}` : "";
+          qpCounter.hidden = total <= 1;
+        }
+        if (qpPrev) qpPrev.hidden = total <= 1;
+        if (qpNext) qpNext.hidden = total <= 1;
+        if ((prevWasFocused && qpPrev?.disabled) || (nextWasFocused && qpNext?.disabled)) {
+          qpBody?.focus({ preventScroll: true });
+        }
+      };
+
+      const loadQuickPreview = async (index) => {
+        if (index < 0 || index >= qpList.length) return;
+        qpIdx = index;
+        const trigger = qpList[qpIdx];
+        const previewHref = (trigger.getAttribute("href") || "").trim();
+        const titleHint = trigger.dataset.previewTitle || "在线预览";
+        if (qpTitle) qpTitle.textContent = titleHint;
+        if (qpSub) qpSub.textContent = "正在加载预览…";
+        if (qpStandalone) qpStandalone.href = previewHref || "#";
+        if (qpDetail) {
+          const detailHref = trigger.dataset.detailUrl || "";
+          qpDetail.href = detailHref || previewHref || "#";
+          qpDetail.hidden = !detailHref;
+        }
+        if (qpDownload) {
+          const dlHref = trigger.dataset.downloadUrl || "";
+          qpDownload.href = dlHref || "#";
+          qpDownload.hidden = !dlHref;
+        }
+        syncQpNav();
+        if (!previewHref) {
+          renderQpError("缺少有效的预览地址，请进入资料详情页查看。", trigger.dataset.detailUrl || "");
+          if (qpSub) qpSub.textContent = "";
+          return;
+        }
+        renderSkeleton();
+
+        qpAbort?.abort();
+        qpAbort = new AbortController();
+        const reqId = ++qpReqSeq;
+        try {
+          const url = new URL(previewHref, window.location.origin);
+          url.searchParams.set("fragment", "1");
+          const resp = await fetch(url.toString(), {
+            headers: {
+              "Accept": "application/json",
+              "X-Requested-With": "XMLHttpRequest",
+            },
+            credentials: "same-origin",
+            signal: qpAbort.signal,
+          });
+          const data = await resp.json().catch(() => null);
+          if (reqId !== qpReqSeq || !qpDialog.open) return;
+          if (!resp.ok || !data || !data.ok) {
+            renderQpError(data?.error || "预览加载失败，请重试或前往独立页面查看。", previewHref);
+            if (qpSub) qpSub.textContent = "";
+            return;
+          }
+          invalidateQuickSearchCache();
+          if (qpTitle) qpTitle.textContent = data.title || titleHint;
+          if (qpSub) qpSub.textContent = [data.filename, data.version_label].filter(Boolean).join(" · ");
+          if (qpDetail && data.detail_url) {
+            qpDetail.href = data.detail_url;
+            qpDetail.hidden = false;
+          }
+          if (qpDownload && data.download_url) {
+            qpDownload.href = data.download_url;
+            qpDownload.hidden = false;
+          }
+          if (qpStandalone && data.preview_page_url) {
+            qpStandalone.href = data.preview_page_url;
+          }
+          if (qpBody) {
+            qpBody.innerHTML = data.html || "";
+            qpBody.scrollTop = 0;
+          }
+          announce(`正在预览：${data.title || titleHint}`);
+        } catch (err) {
+          if (reqId === qpReqSeq && qpDialog.open && err?.name !== "AbortError") {
+            renderQpError("网络连接中断或预览请求超时。", previewHref);
+            if (qpSub) qpSub.textContent = "";
+          }
+        }
+      };
+
+      qpPrev?.addEventListener("click", () => loadQuickPreview(qpIdx - 1));
+      qpNext?.addEventListener("click", () => loadQuickPreview(qpIdx + 1));
+
+      qpDialog.addEventListener("keydown", (event) => {
+        if (event.isComposing || event.keyCode === 229 || isTypingTarget(event.target)) return;
+        if (event.key === "ArrowLeft" && qpIdx > 0) {
+          event.preventDefault();
+          loadQuickPreview(qpIdx - 1);
+        } else if (event.key === "ArrowRight" && qpIdx < qpList.length - 1) {
+          event.preventDefault();
+          loadQuickPreview(qpIdx + 1);
+        }
+      });
+
+      qpDialog.addEventListener("close", () => {
+        qpReqSeq += 1;
+        qpAbort?.abort();
+        qpDialog.returnValue = "";
+        if (qpBody) qpBody.replaceChildren();
+        if (qpLastTrigger && qpLastTrigger.isConnected && document.activeElement === document.body) {
+          qpLastTrigger.focus({ preventScroll: true });
+        }
+        qpLastTrigger = null;
+      });
+
+      document.addEventListener("click", (event) => {
+        const trigger = event.target.closest("a[data-quick-preview]");
+        if (!trigger) return;
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+        event.preventDefault();
+        const scope =
+          trigger.closest("[data-quick-preview-scope], .material-list, .directory-files, .pub-list, .workflow-material-list") ||
+          document.querySelector("main") ||
+          document;
+        qpList = Array.from(scope.querySelectorAll("a[data-quick-preview]")).filter((el) => !el.hidden);
+        const idx = Math.max(0, qpList.indexOf(trigger));
+        qpIdx = idx;
+        qpLastTrigger = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+          ? document.activeElement
+          : trigger;
+        syncQpNav();
+        if (!qpDialog.open) qpDialog.showModal();
+        qpBody?.focus({ preventScroll: true });
+        loadQuickPreview(idx);
+      });
+    }
+
+    // 19. Underline Workspace Tabs with hidden="until-found" (Safari-safe fallback) & beforematch sync
+    const supportsUntilFound = "onbeforematch" in HTMLElement.prototype;
+    if (supportsUntilFound) {
+      document.documentElement.classList.add("has-until-found");
+    }
+    document.querySelectorAll("[data-workspace-tabs]").forEach((container) => {
+      const tablist = container.querySelector('[role="tablist"]');
+      const tabs = Array.from(container.querySelectorAll(':scope > .workspace-tablist [role="tab"]'));
+      const panels = Array.from(container.querySelectorAll(':scope > [role="tabpanel"]'));
+      if (!tablist || !tabs.length || !panels.length) return;
+
+      const panelMap = new Map(panels.map((p) => [p.dataset.tabPanel, p]));
+
+      const activate = (key, { focusTab = false, scrollTab = true } = {}) => {
+        if (!panelMap.has(key)) return;
+        tabs.forEach((tab) => {
+          const active = tab.dataset.tabTarget === key;
+          tab.setAttribute("aria-selected", String(active));
+          tab.tabIndex = active ? 0 : -1;
+          if (active && scrollTab) {
+            try {
+              tab.scrollIntoView({ block: "nearest", inline: "nearest", container: "nearest" });
+            } catch {
+              try {
+                tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+              } catch {}
+            }
+          }
+          if (active && focusTab) tab.focus();
+        });
+        panels.forEach((panel) => {
+          const active = panel.dataset.tabPanel === key;
+          if (active) {
+            panel.removeAttribute("hidden");
+          } else if (supportsUntilFound) {
+            panel.setAttribute("hidden", "until-found");
+          } else {
+            panel.hidden = true;
+          }
+        });
+      };
+
+      tabs.forEach((tab, idx) => {
+        tab.addEventListener("click", () => activate(tab.dataset.tabTarget));
+        tab.addEventListener("keydown", (event) => {
+          if (event.isComposing || event.keyCode === 229) return;
+          let nextIdx = -1;
+          if (event.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+          else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+          else if (event.key === "Home") nextIdx = 0;
+          else if (event.key === "End") nextIdx = tabs.length - 1;
+          if (nextIdx >= 0) {
+            event.preventDefault();
+            activate(tabs[nextIdx].dataset.tabTarget, { focusTab: true });
+          }
+        });
+      });
+
+      container.addEventListener("beforematch", (event) => {
+        const matchedPanel = event.target instanceof Element ? event.target.closest('[role="tabpanel"]') : null;
+        if (matchedPanel && matchedPanel.parentElement === container && matchedPanel.dataset.tabPanel) {
+          activate(matchedPanel.dataset.tabPanel, { focusTab: false });
+        }
+      });
+
+      const resolveInitialKey = () => {
+        const hashId = (window.location.hash || "").replace(/^#/, "");
+        if (hashId) {
+          const targetEl = document.getElementById(hashId);
+          const ownerPanel = targetEl?.closest('[role="tabpanel"]');
+          if (ownerPanel && ownerPanel.parentElement === container && ownerPanel.dataset.tabPanel) {
+            return ownerPanel.dataset.tabPanel;
+          }
+        }
+        const preferred = container.dataset.initialTab;
+        if (preferred && panelMap.has(preferred)) return preferred;
+        return tabs[0].dataset.tabTarget;
+      };
+
+      activate(resolveInitialKey(), { scrollTab: false });
+      window.addEventListener("hashchange", () => {
+        const hashId = (window.location.hash || "").replace(/^#/, "");
+        if (!hashId) return;
+        const targetEl = document.getElementById(hashId);
+        const ownerPanel = targetEl?.closest('[role="tabpanel"]');
+        if (ownerPanel && ownerPanel.parentElement === container && ownerPanel.dataset.tabPanel) {
+          activate(ownerPanel.dataset.tabPanel, { focusTab: false });
+        }
+      });
+    });
+
+    // 19b. Detail Section Nav Active Indicator ([data-detail-section-nav])
+    const detailSectionNav = document.querySelector("[data-detail-section-nav]");
+    if (detailSectionNav) {
+      const navLinks = Array.from(detailSectionNav.querySelectorAll('a[href^="#"]'));
+      const sectionPairs = navLinks
+        .map((link) => {
+          const id = (link.getAttribute("href") || "").slice(1);
+          const section = id ? document.getElementById(id) : null;
+          return section ? { link, section, id } : null;
+        })
+        .filter(Boolean);
+
+      const markActiveSection = (activeId) => {
+        sectionPairs.forEach(({ link, id }) => {
+          const isCurrent = id === activeId;
+          link.classList.toggle("is-active", isCurrent);
+          if (isCurrent) {
+            link.setAttribute("aria-current", "location");
+          } else {
+            link.removeAttribute("aria-current");
+          }
+        });
+      };
+
+      if (sectionPairs.length) {
+        const hashId = (window.location.hash || "").slice(1);
+        const initialId = sectionPairs.some((p) => p.id === hashId) ? hashId : sectionPairs[0].id;
+        markActiveSection(initialId);
+
+        sectionPairs.forEach(({ link, id }) => {
+          link.addEventListener("click", () => markActiveSection(id));
+        });
+
+        if (typeof IntersectionObserver === "function") {
+          const visibleIds = new Set();
+          const io = new IntersectionObserver(
+            (entries) => {
+              entries.forEach((entry) => {
+                if (entry.isIntersecting) visibleIds.add(entry.target.id);
+                else visibleIds.delete(entry.target.id);
+              });
+              const firstVisible = sectionPairs.find((p) => visibleIds.has(p.id));
+              if (firstVisible) markActiveSection(firstVisible.id);
+            },
+            { rootMargin: "-10% 0px -65% 0px", threshold: 0 }
+          );
+          sectionPairs.forEach(({ section }) => io.observe(section));
+        }
+      }
+    }
+
+    // 20. Home Material List Keyboard Navigation (j/k/Enter/p/s — IME & focus protected)
+    const kbdList = document.querySelector("[data-kbd-list]");
+    if (kbdList) {
+      let kbdIdx = -1;
+      const getCards = () => Array.from(kbdList.querySelectorAll(".material-card:not([hidden])"));
+
+      const setKbdActive = (nextIdx) => {
+        const cards = getCards();
+        if (!cards.length) return;
+        cards.forEach((card) => card.classList.remove("is-kbd-active"));
+        kbdIdx = Math.max(0, Math.min(cards.length - 1, nextIdx));
+        const active = cards[kbdIdx];
+        active.classList.add("is-kbd-active");
+        active.scrollIntoView({ block: "nearest" });
+        const titleLink = active.querySelector(".material-title");
+        if (titleLink instanceof HTMLElement) {
+          titleLink.focus({ preventScroll: true });
+        }
+      };
+
+      document.addEventListener("keydown", (event) => {
+        if (event.isComposing || event.keyCode === 229) return;
+        if (event.metaKey || event.ctrlKey || event.altKey) return;
+        if (document.querySelector("dialog[open]")) return;
+        if (document.querySelector('.ui-select-trigger[aria-expanded="true"]')) return;
+        try {
+          if (document.querySelector("[popover]:popover-open:not(#toast-region)")) return;
+        } catch {}
+        if (isTypingTarget(event.target)) return;
+
+        const key = event.key;
+        if (key === "j") {
+          event.preventDefault();
+          setKbdActive(kbdIdx < 0 ? 0 : kbdIdx + 1);
+        } else if (key === "k") {
+          event.preventDefault();
+          setKbdActive(kbdIdx < 0 ? 0 : kbdIdx - 1);
+        } else if (kbdIdx >= 0) {
+          const cards = getCards();
+          const current = cards[kbdIdx];
+          if (!current) return;
+          if (key === "Enter" && !(event.target instanceof Element && event.target.closest("a, button, summary"))) {
+            const titleLink = current.querySelector(".material-title");
+            if (titleLink instanceof HTMLAnchorElement) {
+              event.preventDefault();
+              titleLink.click();
+            }
+          } else if (key === "p") {
+            const prevLink = current.querySelector("a[data-quick-preview]");
+            if (prevLink instanceof HTMLAnchorElement) {
+              event.preventDefault();
+              prevLink.click();
+            } else {
+              announce("该资料暂无在线预览");
+            }
+          } else if (key === "s") {
+            const starBtn = current.querySelector("[data-star-url]");
+            if (starBtn instanceof HTMLButtonElement) {
+              event.preventDefault();
+              starBtn.click();
+            }
+          } else if (key === "Escape") {
+            cards.forEach((card) => card.classList.remove("is-kbd-active"));
+            kbdIdx = -1;
+          }
+        }
+      });
+    }
   });
 })();

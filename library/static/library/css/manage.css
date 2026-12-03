@@ -156,12 +156,19 @@
     font-size: 0.8125rem;
   }
 
-  .table-filter-box select {
+  .table-filter-box select,
+  .table-filter-box .ui-select-wrap {
     flex: 0 1 auto;
     inline-size: auto;
     min-inline-size: 7.25rem;
     max-inline-size: 100%;
     min-block-size: 2rem;
+    font-size: 0.8125rem;
+  }
+
+  .table-filter-box .ui-select-trigger {
+    min-block-size: 2rem;
+    padding: 0.25rem 0.625rem;
     font-size: 0.8125rem;
   }
 
@@ -207,7 +214,17 @@
   }
 
   .recycle-search-input {
-    max-inline-size: 15rem;
+    flex: 1 1 13rem;
+    min-inline-size: 10rem;
+    max-inline-size: 16rem;
+    min-block-size: 2rem;
+    font-size: 0.8125rem;
+  }
+
+  @media (min-width: 36rem) {
+    .recycle-search-form {
+      flex-wrap: nowrap;
+    }
   }
 
   .recycle-folders-section {
@@ -267,41 +284,12 @@
     color: var(--muted);
   }
 
-  .acl-badge {
-    display: inline-flex;
-    align-items: center;
-    padding: 0.125rem 0.5rem;
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    font-size: 0.75rem;
-    font-weight: 580;
-    white-space: nowrap;
-  }
-
-  .acl-badge.is-public {
-    color: var(--ok-ink);
-    background: var(--ok-bg);
-    border-color: var(--ok-border);
-  }
-
-  .acl-badge.is-private {
-    color: var(--warn-ink);
-    background: var(--warn-bg);
-    border-color: var(--warn-border);
-  }
-
-  .acl-badge.is-manager {
-    color: var(--accent-ink);
-    background: var(--surface-accent);
-    border-color: var(--border-strong);
-  }
-
   .manage-access-summary {
     display: flex;
     flex-direction: column;
     gap: 0.375rem;
     padding: 0.75rem 0.875rem;
-    border: 1px solid var(--border);
+    border: 0;
     border-radius: var(--radius-md);
     background: var(--surface-subtle);
     font-size: 0.8125rem;
@@ -355,6 +343,10 @@
     line-height: 1.45;
   }
 
+  .status-card .table-action {
+    align-self: flex-start;
+  }
+
   .status-word {
     display: inline-flex;
     align-items: center;
@@ -381,22 +373,6 @@
   .status-word.bad { color: var(--bad-ink); background: var(--bad-bg); border-color: var(--bad-border); }
   .status-word.bad::before { background: var(--bad-dot); }
   .status-word.neutral { color: var(--text-secondary); background: var(--surface-subtle); border-color: var(--border-strong); }
-
-  .meter {
-    inline-size: 100%;
-    block-size: 0.375rem;
-    margin-block-start: 0.25rem;
-    border-radius: 999px;
-    background: var(--surface-strong);
-    overflow: hidden;
-  }
-
-  .meter i {
-    display: block;
-    block-size: 100%;
-    border-radius: 999px;
-    background: var(--accent);
-  }
 
   .service-health-grid {
     display: grid;
@@ -447,7 +423,7 @@
   .status-note > code {
     display: block;
     padding: 0.5625rem 0.75rem;
-    border: 1px solid var(--border);
+    border: 0;
     border-radius: var(--radius-sm);
     background: var(--surface-subtle);
     color: var(--text-secondary);
@@ -514,7 +490,7 @@
     gap: 0.5rem 1.25rem;
     margin-block-end: 0.875rem;
     padding: 0.625rem 0.875rem;
-    border: 1px solid var(--border);
+    border: 0;
     border-radius: var(--radius-sm);
     background: var(--surface-subtle);
     color: var(--text-secondary);
@@ -695,7 +671,7 @@
     border-radius: 999px;
     background: var(--surface-subtle);
     color: var(--text-secondary);
-    font-size: 0.72rem;
+    font-size: 0.75rem;
     font-weight: 560;
     white-space: nowrap;
   }
@@ -715,16 +691,16 @@
   .audit-code {
     color: var(--muted);
     font-family: var(--font-mono);
-    font-size: 0.72rem;
+    font-size: 0.75rem;
     overflow-wrap: anywhere;
   }
 
-  .audit-object-cell,
-  .audit-details-cell {
+  .audit-object-cell {
     overflow-wrap: anywhere;
   }
 
   .audit-details-cell {
+    overflow-wrap: anywhere;
     color: var(--text-secondary);
     font-size: 0.78125rem;
     max-inline-size: 28rem;
@@ -732,7 +708,9 @@
 
   @media (pointer: coarse) {
     .table-filter-box input,
-    .table-filter-box select {
+    .table-filter-box select,
+    .table-filter-box .ui-select-trigger,
+    .recycle-search-input {
       min-block-size: var(--target-size);
     }
   }
@@ -740,6 +718,8 @@
   @media (max-width: 48rem), (pointer: coarse) {
     .table-filter-box input,
     .table-filter-box select,
+    .table-filter-box .ui-select-trigger,
+    .recycle-search-input,
     .audit-filter-form input,
     .audit-filter-form select {
       font-size: max(1rem, 1em);
@@ -768,12 +748,7 @@
     color: var(--text);
     font-family: var(--font-mono);
     font-size: 0.75rem;
-    overflow-wrap: anywhere;
-  }
-
-  .inline-action-form {
-    display: inline-flex;
-    margin: 0;
+    white-space: nowrap;
   }
 
   .manage-edit-tokens {
@@ -804,7 +779,7 @@
     justify-content: space-between;
     gap: 0.5rem;
     padding: 0.5rem 0.625rem;
-    border: 1px solid var(--border);
+    border: 0;
     border-radius: var(--radius-sm);
     background: var(--surface-subtle);
   }
@@ -822,10 +797,12 @@
     .status-card,
     .service-health-card,
     .audit-cat-pill,
-    .acl-badge,
     .pat-prefix,
+    .manage-access-summary,
+    .storage-summary-strip,
+    .status-note > code,
     .manage-edit-token-item {
-      border-color: CanvasText;
+      border: 1px solid CanvasText;
     }
   }
 }

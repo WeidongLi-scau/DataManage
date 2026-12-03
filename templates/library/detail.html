@@ -4,11 +4,11 @@
 {% block content %}
 {% archive_location material as location %}
 <div class="detail-top">
-  <div class="heading-actions">
+  <div class="heading-actions detail-nav-group">
     <a class="back-link" href="{% url 'home' %}">← 返回资料列表</a>
     {% if location %}
-      <span class="muted" aria-hidden="true">/</span>
-      <a class="back-link" href="{% url 'folder_browse' location.folder.group_id location.folder.pk %}">{{ location.path }}</a>
+      <span class="detail-top-sep" aria-hidden="true"></span>
+      <a class="back-link detail-path-link" href="{% url 'folder_browse' location.folder.group_id location.folder.pk %}">归档目录：{{ location.path }}</a>
     {% endif %}
   </div>
   {% if material.current_version_id %}
@@ -20,7 +20,7 @@
 
 <div class="detail-workspace">
   <div class="detail-primary">
-    <section class="detail-card">
+    <section class="detail-card detail-hero-card">
       <div class="detail-title-row">
         <div class="detail-title-main">
           <h1>{{ material.title }}</h1>
@@ -68,98 +68,33 @@
         </div>
       {% endif %}
 
-      <section class="detail-section">
-        <h2>资料说明</h2>
-        <p class="prewrap">{{ material.description|default:'暂无说明' }}</p>
-      </section>
-
-      {% if material.record_type == 'publication' and material.publication %}
-        <section class="detail-section">
-          <h2>成果书目与一键引用</h2>
-          <dl class="publication-details">
-            {% if material.publication.authors %}
-              <div class="pub-authors"><dt>作者</dt><dd>{{ material.publication.authors|format_authors }}</dd></div>
-            {% endif %}
-            {% if material.publication.displayed_journal %}
-              <div><dt>期刊 / 来源</dt><dd>{{ material.publication.displayed_journal }}</dd></div>
-            {% endif %}
-            {% if material.publication.volume or material.publication.issue %}
-              <div><dt>卷 / 期</dt><dd class="tabular">{{ material.publication.volume|default:'—' }} / {{ material.publication.issue|default:'—' }}</dd></div>
-            {% endif %}
-            {% if material.publication.pages %}
-              <div><dt>页码</dt><dd class="tabular">{{ material.publication.pages|format_pages }}</dd></div>
-            {% endif %}
-            {% if material.publication.doi %}
-              <div><dt>DOI</dt><dd>{{ material.publication.doi }}</dd></div>
-            {% endif %}
-            {% if material.publication.url %}
-              <div><dt>链接</dt><dd><a href="{{ material.publication.url }}" rel="noopener noreferrer">{{ material.publication.doi|default:material.publication.url }}</a></dd></div>
-            {% endif %}
-          </dl>
-
-          <div class="citation-box" data-citation-box>
-            <div class="citation-tabs" data-js-only>
-              <div class="citation-tab-list" role="tablist" aria-label="引用格式">
-                <button type="button" class="citation-tab" role="tab" aria-selected="true" aria-controls="cite-bibtex-{{ material.pk }}" data-cite-tab="bibtex">BibTeX</button>
-                <button type="button" class="citation-tab" role="tab" aria-selected="false" aria-controls="cite-gbt-{{ material.pk }}" data-cite-tab="gbt">GB/T 7714</button>
-                <button type="button" class="citation-tab" role="tab" aria-selected="false" aria-controls="cite-apa-{{ material.pk }}" data-cite-tab="apa">APA</button>
-              </div>
-              <div class="copy-control">
-                <button type="button" class="button sm secondary copy-button" command="--copy" commandfor="cite-bibtex-{{ material.pk }}" data-copy-target="cite-bibtex-{{ material.pk }}" data-copy-success="已复制引用内容" data-js-only>复制引用</button>
-                <span class="copy-status" role="status" aria-live="polite"></span>
-              </div>
-            </div>
-            <div class="citation-nojs-label" data-no-js-only>BibTeX</div>
-            <pre id="cite-bibtex-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="bibtex">{{ material|citation_bibtex }}</pre>
-            <div class="citation-nojs-label" data-no-js-only>GB/T 7714</div>
-            <pre id="cite-gbt-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="gbt">{{ material|citation_gbt7714 }}</pre>
-            <div class="citation-nojs-label" data-no-js-only>APA</div>
-            <pre id="cite-apa-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="apa">{{ material|citation_apa }}</pre>
-          </div>
-
-          {% if material.publication.bibtex_raw %}
-            <details class="bibtex-details detail-bibtex-details">
-              <summary>查看导入时的原始 BibTeX</summary>
-              <pre>{{ material.publication.bibtex_raw }}</pre>
-            </details>
-          {% endif %}
-        </section>
+      {% if material.description %}
+        <p class="detail-description prewrap">{{ material.description }}</p>
       {% endif %}
 
-      {% if extra_metadata_rows %}
-        <section class="detail-section" aria-labelledby="extra-metadata-heading">
-          <h2 id="extra-metadata-heading">扩展结构化属性</h2>
-          <dl class="publication-details extra-metadata-details">
-            {% for row in extra_metadata_rows %}
-              <div{% if row.wide %} class="extra-meta-wide"{% endif %}>
-                <dt>{{ row.label }}</dt>
-                <dd>
-                  {% if row.copyable %}
-                    <span class="extra-meta-copy-row">
-                      <code id="extra-meta-{{ row.key }}-{{ material.pk }}" class="extra-meta-code">{{ row.value }}</code>
-                      <span class="copy-control">
-                        <button type="button" class="button sm ghost copy-button" command="--copy" commandfor="extra-meta-{{ row.key }}-{{ material.pk }}" data-copy-target="extra-meta-{{ row.key }}-{{ material.pk }}" data-copy-success="已复制{{ row.label }}" data-js-only>复制</button>
-                        <span class="copy-status" role="status" aria-live="polite"></span>
-                      </span>
-                    </span>
-                  {% elif row.mono %}
-                    <code class="extra-meta-code">{{ row.value }}</code>
-                  {% else %}
-                    {{ row.value }}
-                  {% endif %}
-                </dd>
-              </div>
-            {% endfor %}
-          </dl>
-        </section>
-      {% endif %}
+      <nav class="detail-section-nav" aria-label="资料分区导航" data-detail-section-nav>
+        {% if can_preview and material.processing_status != 'failed' %}
+          <a href="#preview-section">在线预览</a>
+        {% elif material.current_version_id and material.processing_status == 'failed' %}
+          <a href="#preview-section">预览状态</a>
+        {% elif has_extracted_text %}
+          <a href="#preview-section">已提取全文</a>
+        {% endif %}
+        {% if material.record_type == 'publication' and material.publication %}
+          <a href="#bibliography-section">书目与引用</a>
+        {% elif extra_metadata_rows %}
+          <a href="#bibliography-section">结构化属性</a>
+        {% endif %}
+        <a href="#annotations-section">版本批注 <span class="detail-nav-count tabular">{{ annotations|length }}</span></a>
+        <a href="#relations-section">关联资料 <span class="detail-nav-count tabular">{{ relation_pairs|length }}</span></a>
+      </nav>
     </section>
 
     {% if can_preview and material.processing_status != 'failed' %}
-      <section class="inline-preview-panel" data-preview-workspace aria-label="{{ material.title }} 协同预览工作区">
+      <section id="preview-section" class="inline-preview-panel" data-preview-workspace aria-label="{{ material.title }} 协同预览工作区">
         <div class="preview-toolbar">
           <span class="preview-toolbar-title">
-            <span class="file-badge" data-ext="{{ material.extension|slice:'1:'|lower|default:'file' }}" aria-hidden="true">{{ material.extension|slice:'1:'|upper }}</span>
+            <span class="file-badge" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{{ material|ext_badge_label }}</span>
             <span>{{ material.original_name }} · v{{ material.current_version.version_number }}</span>
           </span>
           <div class="preview-mode-tabs" role="tablist" aria-label="预览视图" data-js-only>
@@ -208,28 +143,28 @@
             <pre id="extracted-text-body" class="extracted-text-body" tabindex="0">{{ extracted_text }}</pre>
           {% else %}
             <div class="empty-state preview-empty-flat">
-              <h3>暂无已提取全文</h3>
+              <h2>暂无已提取全文</h2>
               <p>该文件当前未提取到可检索文本（例如扫描版 PDF、图片或尚未完成后台解析），可切换回“原始预览”或下载原件查看。</p>
             </div>
           {% endif %}
         </div>
       </section>
     {% elif material.current_version_id and material.processing_status == 'failed' %}
-      <section class="inline-preview-panel" aria-label="预览不可用说明">
+      <section id="preview-section" class="inline-preview-panel" aria-label="预览不可用说明">
         <div class="preview-toolbar">
           <span class="preview-toolbar-title">
-            <span class="file-badge" data-ext="{{ material.extension|slice:'1:'|lower|default:'file' }}" aria-hidden="true">{{ material.extension|slice:'1:'|upper|default:'FILE' }}</span>
+            <span class="file-badge" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{{ material|ext_badge_label }}</span>
             <span>{{ material.original_name }}</span>
           </span>
         </div>
         <div class="empty-state preview-empty-flat">
-          <h3>当前版本无法生成在线预览</h3>
+          <h2>当前版本无法生成在线预览</h2>
           <p>文件签名校验或文档转换未通过，原件已安全保存。可点击上方“重试转换与解析”，或直接下载原文件检查。</p>
           <a class="button sm secondary" href="{% url 'download_material' material.id %}">下载原件检查</a>
         </div>
       </section>
     {% elif has_extracted_text %}
-      <section class="detail-card collab-section" aria-labelledby="extracted-text-heading">
+      <section id="preview-section" class="detail-card collab-section" aria-labelledby="extracted-text-heading">
         <div class="collab-head">
           <h2 id="extracted-text-heading">已提取全文 · <span class="tabular">{{ extracted_text|length }}</span> 字符</h2>
           <div class="copy-control">
@@ -238,6 +173,91 @@
           </div>
         </div>
         <pre id="extracted-text-body" class="extracted-text-body" tabindex="0">{{ extracted_text }}</pre>
+      </section>
+    {% endif %}
+
+    {% if material.record_type == 'publication' and material.publication or extra_metadata_rows %}
+      <section id="bibliography-section" class="detail-card detail-bib-card">
+        {% if material.record_type == 'publication' and material.publication %}
+          <section class="detail-section detail-section-first">
+            <h2>成果书目与一键引用</h2>
+            <dl class="publication-details">
+              {% if material.publication.authors %}
+                <div class="pub-authors"><dt>作者</dt><dd>{{ material.publication.authors|format_authors }}</dd></div>
+              {% endif %}
+              {% if material.publication.displayed_journal %}
+                <div><dt>期刊 / 来源</dt><dd>{{ material.publication.displayed_journal }}</dd></div>
+              {% endif %}
+              {% if material.publication.volume or material.publication.issue %}
+                <div><dt>卷 / 期</dt><dd class="tabular">{{ material.publication.volume|default:'—' }} / {{ material.publication.issue|default:'—' }}</dd></div>
+              {% endif %}
+              {% if material.publication.pages %}
+                <div><dt>页码</dt><dd class="tabular">{{ material.publication.pages|format_pages }}</dd></div>
+              {% endif %}
+              {% if material.publication.doi %}
+                <div><dt>DOI</dt><dd>{{ material.publication.doi }}</dd></div>
+              {% endif %}
+              {% if material.publication.url %}
+                <div><dt>链接</dt><dd><a href="{{ material.publication.url }}" rel="noopener noreferrer">{{ material.publication.doi|default:material.publication.url }}</a></dd></div>
+              {% endif %}
+            </dl>
+
+            <div class="citation-box" data-citation-box>
+              <div class="citation-tabs" data-js-only>
+                <div class="citation-tab-list" role="tablist" aria-label="引用格式">
+                  <button type="button" class="citation-tab" role="tab" aria-selected="true" aria-controls="cite-bibtex-{{ material.pk }}" data-cite-tab="bibtex">BibTeX</button>
+                  <button type="button" class="citation-tab" role="tab" aria-selected="false" aria-controls="cite-gbt-{{ material.pk }}" data-cite-tab="gbt">GB/T 7714</button>
+                  <button type="button" class="citation-tab" role="tab" aria-selected="false" aria-controls="cite-apa-{{ material.pk }}" data-cite-tab="apa">APA</button>
+                </div>
+                <div class="copy-control">
+                  <button type="button" class="button sm secondary copy-button" command="--copy" commandfor="cite-bibtex-{{ material.pk }}" data-copy-target="cite-bibtex-{{ material.pk }}" data-copy-success="已复制引用内容" data-js-only>复制引用</button>
+                  <span class="copy-status" role="status" aria-live="polite"></span>
+                </div>
+              </div>
+              <div class="citation-nojs-label" data-no-js-only>BibTeX</div>
+              <pre id="cite-bibtex-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="bibtex">{{ material|citation_bibtex }}</pre>
+              <div class="citation-nojs-label" data-no-js-only>GB/T 7714</div>
+              <pre id="cite-gbt-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="gbt">{{ material|citation_gbt7714 }}</pre>
+              <div class="citation-nojs-label" data-no-js-only>APA</div>
+              <pre id="cite-apa-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="apa">{{ material|citation_apa }}</pre>
+            </div>
+
+            {% if material.publication.bibtex_raw %}
+              <details class="bibtex-details detail-bibtex-details">
+                <summary>查看导入时的原始 BibTeX</summary>
+                <pre>{{ material.publication.bibtex_raw }}</pre>
+              </details>
+            {% endif %}
+          </section>
+        {% endif %}
+
+        {% if extra_metadata_rows %}
+          <section class="detail-section{% if not material.publication or material.record_type != 'publication' %} detail-section-first{% endif %}" aria-labelledby="extra-metadata-heading">
+            <h2 id="extra-metadata-heading">扩展结构化属性</h2>
+            <dl class="publication-details extra-metadata-details">
+              {% for row in extra_metadata_rows %}
+                <div{% if row.wide %} class="extra-meta-wide"{% endif %}>
+                  <dt>{{ row.label }}</dt>
+                  <dd>
+                    {% if row.copyable %}
+                      <span class="extra-meta-copy-row">
+                        <code id="extra-meta-{{ row.key }}-{{ material.pk }}" class="extra-meta-code">{{ row.value }}</code>
+                        <span class="copy-control">
+                          <button type="button" class="button sm ghost copy-button" command="--copy" commandfor="extra-meta-{{ row.key }}-{{ material.pk }}" data-copy-target="extra-meta-{{ row.key }}-{{ material.pk }}" data-copy-success="已复制{{ row.label }}" data-js-only>复制</button>
+                          <span class="copy-status" role="status" aria-live="polite"></span>
+                        </span>
+                      </span>
+                    {% elif row.mono %}
+                      <code class="extra-meta-code">{{ row.value }}</code>
+                    {% else %}
+                      {{ row.value }}
+                    {% endif %}
+                  </dd>
+                </div>
+              {% endfor %}
+            </dl>
+          </section>
+        {% endif %}
       </section>
     {% endif %}
 
@@ -273,7 +293,7 @@
           </div>
         </div>
         <div class="form-actions">
-          <button type="submit" class="button primary">发布批注</button>
+          <button type="submit" class="button secondary">发布批注</button>
         </div>
       </form>
 
@@ -374,13 +394,13 @@
               </select>
             </div>
             <div class="field relation-search-field" data-js-only>
-              <label for="rel-search-input">搜索要关联的资料</label>
-              <input id="rel-search-input" type="search" role="combobox" autocomplete="off" placeholder="输入关键词联想授权资料…" data-relation-search aria-autocomplete="list" aria-controls="rel-search-results" aria-expanded="false">
+              <label for="rel-search-input">快速联想检索</label>
+              <input id="rel-search-input" type="search" role="combobox" autocomplete="off" placeholder="输入关键词联想并自动选定目标资料…" data-relation-search aria-autocomplete="list" aria-controls="rel-search-results" aria-expanded="false">
               <div id="rel-search-results" class="relation-suggest-list" role="listbox" aria-label="候选关联资料" data-relation-results hidden></div>
               <p id="rel-search-status" class="relation-suggest-empty muted" role="status" data-relation-empty hidden>未找到匹配的可关联资料</p>
             </div>
             <div class="field">
-              <label for="rel-target-select">目标资料</label>
+              <label for="rel-target-select">目标资料（联想回填或直接选择）</label>
               <select id="rel-target-select" name="target_material_id" required data-relation-select>
                 <option value="">请选择可访问的关联资料</option>
                 {% for cand in relation_candidates %}
@@ -390,7 +410,7 @@
             </div>
           </div>
           <div class="form-actions">
-            <button type="submit" class="button primary">建立双向关联</button>
+            <button type="submit" class="button secondary">建立双向关联</button>
           </div>
         </form>
       </div>
@@ -405,7 +425,7 @@
       <div class="detail-meta">
         <div class="detail-meta-wide">
           <small>原始文件</small>
-          <span>{{ material.original_name|default:'暂无附件' }}</span>
+          <span class="detail-filename-value">{{ material.original_name|default:'暂无附件' }}</span>
         </div>
         <div>
           <small>上传者</small>
@@ -443,12 +463,14 @@
 
       {% if can_manage %}
         <div class="detail-footer">
-          <a class="button sm secondary" href="{% url 'edit_material' material.id %}">编辑资料信息</a>
-          <form method="post" action="{% url 'move_materials' %}" class="inline-action-form">
-            {% csrf_token %}
-            <input type="hidden" name="materials" value="{{ material.pk }}">
-            <button class="button sm ghost" type="submit">移动到文件夹</button>
-          </form>
+          <div class="detail-manage-actions">
+            <a class="button sm secondary" href="{% url 'edit_material' material.id %}">编辑资料信息</a>
+            <form method="post" action="{% url 'move_materials' %}" class="inline-action-form">
+              {% csrf_token %}
+              <input type="hidden" name="materials" value="{{ material.pk }}">
+              <button class="button sm ghost" type="submit">移动到文件夹</button>
+            </form>
+          </div>
           <details class="replace-details">
             <summary>替换文件（上传新版本）</summary>
             <form method="post" enctype="multipart/form-data" action="{% url 'replace_material' material.id %}">
@@ -462,33 +484,35 @@
                   <button type="button" data-file-picker-clear data-js-only hidden>清除文件</button>
                 </div>
               </div>
-              <button class="button sm primary" type="submit">上传新版本</button>
+              <button class="button sm secondary" type="submit">上传新版本</button>
             </form>
           </details>
-          <details class="delete-details" data-delete-fallback>
-            <summary class="link-button danger">移入回收站</summary>
-            <div class="delete-fallback-confirm">
-              <p>确认将“{{ material.title }}”移入回收站？原文件与版本历史会保留，管理员可随时恢复。</p>
-              <form method="post" action="{% url 'delete_material' material.id %}">
-                {% csrf_token %}
-                <button class="button sm danger" type="submit">确认移入回收站</button>
-              </form>
-            </div>
-          </details>
-          <button class="link-button danger" type="button" command="show-modal" commandfor="delete-material-dialog" data-open-delete-dialog hidden>移入回收站</button>
-          <dialog id="delete-material-dialog" class="confirm-dialog" closedby="any" aria-labelledby="delete-dialog-title">
-            <h1 id="delete-dialog-title">确认移入回收站？</h1>
-            <p class="dialog-body">将把“<strong>{{ material.title }}</strong>”移入回收站。关联项目将暂时无法访问此资料；原文件与版本历史仍保留，管理员可随时恢复。</p>
-            <div class="dialog-actions">
-              <form method="dialog">
-                <button class="button ghost" type="submit" value="cancel" autofocus>取消</button>
-              </form>
-              <form method="post" action="{% url 'delete_material' material.id %}">
-                {% csrf_token %}
-                <button class="button danger" type="submit">确认移入回收站</button>
-              </form>
-            </div>
-          </dialog>
+          <div class="detail-danger-zone">
+            <details class="delete-details" data-delete-fallback>
+              <summary class="link-button danger">移入回收站</summary>
+              <div class="delete-fallback-confirm">
+                <p>确认将“{{ material.title }}”移入回收站？原文件与版本历史会保留，管理员可随时恢复。</p>
+                <form method="post" action="{% url 'delete_material' material.id %}">
+                  {% csrf_token %}
+                  <button class="button sm danger" type="submit">确认移入回收站</button>
+                </form>
+              </div>
+            </details>
+            <button class="link-button danger" type="button" command="show-modal" commandfor="delete-material-dialog" data-open-delete-dialog hidden>移入回收站</button>
+            <dialog id="delete-material-dialog" class="confirm-dialog" closedby="any" aria-labelledby="delete-dialog-title">
+              <h1 id="delete-dialog-title">确认移入回收站？</h1>
+              <p class="dialog-body">将把“<strong>{{ material.title }}</strong>”移入回收站。关联项目将暂时无法访问此资料；原文件与版本历史仍保留，管理员可随时恢复。</p>
+              <div class="dialog-actions">
+                <form method="dialog">
+                  <button class="button ghost" type="submit" value="cancel" autofocus>取消</button>
+                </form>
+                <form method="post" action="{% url 'delete_material' material.id %}">
+                  {% csrf_token %}
+                  <button class="button danger" type="submit">确认移入回收站</button>
+                </form>
+              </div>
+            </dialog>
+          </div>
         </div>
       {% endif %}
     </section>

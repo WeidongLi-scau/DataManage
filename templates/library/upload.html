@@ -23,24 +23,11 @@
     </div>
   {% endif %}
 
-  <section class="form-card">
-    <h2>归档位置</h2>
-    <div class="field">
-      <label for="upload-folder">所属项目 / 文件夹</label>
-      <select id="upload-folder" name="folder" data-searchable="true" aria-describedby="upload-folder-help">
-        <option value="">按所选项目放入“待整理资料”</option>
-        {% for id,path,group_id in folder_choices %}
-          <option value="{{ id }}" data-group="{{ group_id }}" {% if selected_folder.pk == id %}selected{% endif %}>{{ path }}</option>
-        {% endfor %}
-      </select>
-      <p id="upload-folder-help" class="field-help upload-help-top">选择文件夹后资料自动沿用该文件夹所属项目授权；整文件夹上传会保留原有子目录结构，重名文件保存为独立记录。</p>
+  <section class="upload-files-section" aria-labelledby="upload-heading">
+    <div class="upload-section-head">
+      <h2 id="upload-heading">选择文件</h2>
+      <p class="field-help">单文件上限 {{ max_size_mb }} MB，每批最多 500 个 / 1 GB（超出 {{ chunk_max_files }} 个或 {{ chunk_max_size_mb }} MB 自动分片）；支持拖拽、取消与失败项重试。</p>
     </div>
-    <input type="hidden" name="relative_paths" id="relative-paths" value="[]">
-  </section>
-
-  <section class="form-card">
-    <h2 id="upload-heading">选择文件</h2>
-    <p class="field-help upload-help-bottom">单文件上限 {{ max_size_mb }} MB，单批建议不超过 {{ chunk_max_files }} 个文件 / {{ chunk_max_size_mb }} MB（超出时自动分片提交，每批上限 500 个 / 1 GB）；支持拖拽、逐项移除、上传中取消与失败项一键重试。</p>
     <div class="drop-zone" id="upload-drop-zone" data-max-file-size="{{ max_size_mb }}" data-max-batch-size-mb="1024" data-max-files="500" data-chunk-max-files="{{ chunk_max_files }}" data-chunk-max-size-mb="{{ chunk_max_size_mb }}" data-chunk-concurrency="1">
       <span class="upload-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v5h14v-5"/></svg></span>
       <label for="id_files"><strong>选择一个或多个文件<span data-drop-hint data-js-only>，或拖放到这里</span></strong></label>
@@ -92,24 +79,18 @@
   </section>
 
   <section class="form-card">
-    <h2>归档信息</h2>
-    <div class="form-grid">
-      {% for field in form %}
-        {% if field.name == 'record_type' or field.name == 'title' or field.name == 'description' or field.name == 'category' or field.name == 'tags' or field.name == 'document_date' %}
-          <div class="field {% if field.name == 'description' %}wide{% endif %}" data-field="{{ field.name }}">
-            <label for="{{ field.id_for_label }}">{{ field.label }}</label>
-            {{ field }}
-            {% for error in field.errors %}
-              <small class="field-error">{{ error }}</small>
-            {% endfor %}
-          </div>
-        {% endif %}
-      {% endfor %}
+    <h2>归档位置与访问权限</h2>
+    <div class="field upload-folder-field">
+      <label for="upload-folder">所属项目 / 文件夹</label>
+      <select id="upload-folder" name="folder" data-searchable="true" aria-describedby="upload-folder-help">
+        <option value="">按所选项目放入“待整理资料”</option>
+        {% for id,path,group_id in folder_choices %}
+          <option value="{{ id }}" data-group="{{ group_id }}" {% if selected_folder.pk == id %}selected{% endif %}>{{ path }}</option>
+        {% endfor %}
+      </select>
+      <p id="upload-folder-help" class="field-help upload-help-top">选择文件夹后自动沿用该项目授权；整文件夹上传会保留子目录结构，重名文件保存为独立记录。</p>
     </div>
-  </section>
-
-  <section class="form-card">
-    <h2>项目与专题合集</h2>
+    <input type="hidden" name="relative_paths" id="relative-paths" value="[]">
     <p class="field-help upload-help-bottom" id="group-help">必须选择至少一个所属项目/课题组；选择公共资料组将对全体成员可见。</p>
     {% for field in form %}
       {% if field.name == 'groups' %}
@@ -144,6 +125,23 @@
       </div>
     {% endif %}
     <div class="upload-collections-manage"><a class="table-action" href="{% url 'manage_collections' %}">管理专题合集</a></div>
+  </section>
+
+  <section class="form-card">
+    <h2>归档信息</h2>
+    <div class="form-grid">
+      {% for field in form %}
+        {% if field.name == 'record_type' or field.name == 'title' or field.name == 'description' or field.name == 'category' or field.name == 'tags' or field.name == 'document_date' %}
+          <div class="field {% if field.name == 'description' %}wide{% endif %}" data-field="{{ field.name }}">
+            <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+            {{ field }}
+            {% for error in field.errors %}
+              <small class="field-error">{{ error }}</small>
+            {% endfor %}
+          </div>
+        {% endif %}
+      {% endfor %}
+    </div>
   </section>
 
   {% include 'library/partials/extra_metadata_fields.html' %}

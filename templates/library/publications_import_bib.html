@@ -42,6 +42,7 @@
               <label for="bib-group-{{ group.pk }}">
                 <input id="bib-group-{{ group.pk }}" type="checkbox" name="groups" value="{{ group.pk }}" {% if group.pk in selected_group_ids %}checked{% endif %}>
                 <span>{{ group.name }}</span>
+                {% if group.is_public %}<span class="acl-badge is-public">公开</span>{% else %}<span class="acl-badge is-private">受限私有</span>{% endif %}
               </label>
             {% endfor %}
           </div>
@@ -176,22 +177,24 @@
     </form>
   </section>
 {% else %}
-  <section class="form-card" aria-labelledby="bib-upload-heading">
-    <h2 id="bib-upload-heading">导入 .bib 文件或粘贴 BibTeX 文本</h2>
-    <form method="post" enctype="multipart/form-data" action="{% url 'publications_import_bib' %}" class="manage-form">
-      {% csrf_token %}
-      <input type="hidden" name="step" value="preview">
+  <form method="post" enctype="multipart/form-data" action="{% url 'publications_import_bib' %}" class="form-layout" aria-labelledby="bib-upload-heading">
+    {% csrf_token %}
+    <input type="hidden" name="step" value="preview">
 
-      <div class="field">
-        <label for="bib-file-input">选择 .bib 文件（最大 2 MB，单次最多 200 条）</label>
-        <div class="ui-file-picker" data-file-picker>
-          <input id="bib-file-input" type="file" name="bib_file" accept=".bib,text/plain">
-          <span class="ui-file-picker-title" data-js-only aria-hidden="true">选择或拖放 .bib 文件</span>
-          <span class="ui-file-picker-meta" data-file-picker-status data-empty-text="支持 .bib 或纯文本文件，最大 2 MB" data-js-only>支持 .bib 或纯文本文件，最大 2 MB</span>
-          <button type="button" data-file-picker-clear data-js-only hidden>清除文件</button>
-        </div>
+    <section class="bib-drop-section" aria-labelledby="bib-upload-heading">
+      <div class="bib-drop-head">
+        <h2 id="bib-upload-heading">导入 .bib 文件或粘贴 BibTeX 文本</h2>
+        <label class="field-help" for="bib-file-input">选择 .bib 文件（最大 2 MB，单次最多 200 条）</label>
       </div>
+      <div class="ui-file-picker bib-file-picker" data-file-picker>
+        <input id="bib-file-input" type="file" name="bib_file" accept=".bib,text/plain">
+        <span class="ui-file-picker-title" data-js-only aria-hidden="true">选择或拖放 .bib 文件</span>
+        <span class="ui-file-picker-meta" data-file-picker-status data-empty-text="支持 .bib 或纯文本文件，最大 2 MB" data-js-only>支持 .bib 或纯文本文件，最大 2 MB</span>
+        <button type="button" data-file-picker-clear data-js-only hidden>清除文件</button>
+      </div>
+    </section>
 
+    <section class="form-card manage-form" aria-label="粘贴 BibTeX 与默认分组">
       <div class="field">
         <label for="bib-text-input">或直接粘贴 BibTeX 内容</label>
         <textarea id="bib-text-input" name="bibtex_text" rows="10" placeholder="@article{key2025,&#10;  title={Example Paper},&#10;  author={Zhang, Ming and Li, Hua},&#10;  journal={Nature},&#10;  year={2025},&#10;  doi={10.1000/xyz}&#10;}">{{ bibtex_text }}</textarea>
@@ -204,6 +207,7 @@
             <label for="bib-init-group-{{ group.pk }}">
               <input id="bib-init-group-{{ group.pk }}" type="checkbox" name="groups" value="{{ group.pk }}" {% if group.pk in selected_group_ids %}checked{% endif %}>
               <span>{{ group.name }}</span>
+              {% if group.is_public %}<span class="acl-badge is-public">公开</span>{% else %}<span class="acl-badge is-private">受限私有</span>{% endif %}
             </label>
           {% endfor %}
         </div>
@@ -213,7 +217,7 @@
         <a class="button ghost" href="{% url 'publications' %}">取消</a>
         <button type="submit" class="button primary">解析并查重预览</button>
       </div>
-    </form>
-  </section>
+    </section>
+  </form>
 {% endif %}
 {% endblock %}
