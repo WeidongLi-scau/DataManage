@@ -87,7 +87,7 @@ Query `GET /api/v1/materials/` (Meilisearch with DB fallback).
 
 - Query & scope: `--q Q`, `--group GROUP`, `--folder FOLDER`, `--no-recursive`, `--category CATEGORY`, `--collection COLLECTION`, `--uploader UPLOADER`, `--tag TAG` (repeatable, AND-matched).
 - Type & dates: `--record-type {material,publication,patent,project,thesis,code_data,teaching}`, `--type TYPE` (file extension), `--year YEAR`, `--after YYYY-MM-DD`, `--before YYYY-MM-DD`, `--document-after YYYY-MM-DD`, `--document-before YYYY-MM-DD`.
-- Publication filters: `--author AUTHOR`, `--journal JOURNAL`, `--volume VOLUME`, `--issue ISSUE`, `--doi DOI`.
+- Publication filters: `--author AUTHOR`, `--author-role {first,corresponding,first_corresponding,co_first,first_or_corresponding}`, `--journal JOURNAL`, `--volume VOLUME`, `--issue ISSUE`, `--doi DOI`.
 - Star & output: `--starred` / `--no-starred`, `--sort {-created_at,created_at,-updated_at,updated_at,-document_date,document_date,title,-title}`, `--page PAGE`, `--page-size PAGE_SIZE` (`1..100`), `--fields FIELDS`.
 
 ### `get`
@@ -121,7 +121,7 @@ Fetches the folder hierarchy (with `version_token` and `material_count`) for an 
 
 ### `cite`
 
-`python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py cite [pos_ids ...] [--ids IDS] [--format {gbt7714,apa,bibtex,json}] [--year YEAR] [--author AUTHOR] [--journal JOURNAL] [--group GROUP] [--q Q] [--page PAGE] [--page-size PAGE_SIZE] [--fields FIELDS]`
+`python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py cite [pos_ids ...] [--ids IDS] [--format {gbt7714,apa,bibtex,json}] [--year YEAR] [--author AUTHOR] [--author-role ROLE] [--journal JOURNAL] [--group GROUP] [--q Q] [--page PAGE] [--page-size PAGE_SIZE] [--fields FIELDS]`
 
 Exports publication citations (`bibtex` default, or `json` when `--json` is passed without `--format`).
 
@@ -141,7 +141,7 @@ Automatically computes local SHA-256 hashes and calls `/api/v1/materials/check-h
 
 - Safety & tree: `--dry-run`, `--allow-duplicate`, `--confirm-public`, `--preserve-tree`, `--relative-path RELATIVE_PATH` (repeatable, must match file count; mutually exclusive with `--preserve-tree`).
 - Material metadata: `--group/--group-id GROUP_ID` (repeatable/CSV), `--folder/--folder-id FOLDER_ID`, `--category/--category-id CATEGORY_ID`, `--collection/--collection-id COLLECTION_ID` (repeatable/CSV), `--record-type {material,publication,patent,project,thesis,code_data,teaching}`, `--title TITLE`, `--description DESCRIPTION`, `--tags TAGS`, `--document-date YYYY-MM-DD`, `--extra-metadata-json JSON_OBJ`.
-- Publication metadata: `--authors AUTHORS`, `--journal-id ID`, `--journal-name NAME`, `--year YEAR`, `--month MONTH`, `--pub-date YYYY-MM-DD`, `--volume VOLUME`, `--issue ISSUE`, `--pages PAGES`, `--doi DOI`, `--pub-url URL`, `--bibtex-raw BIBTEX`.
+- Publication metadata: `--authors AUTHORS`, `--author-role {first,corresponding,first_corresponding,co_first}`, `--corresponding-authors AUTHORS`, `--journal-id ID`, `--journal-name NAME`, `--year YEAR`, `--month MONTH`, `--pub-date YYYY-MM-DD`, `--volume VOLUME`, `--issue ISSUE`, `--pages PAGES`, `--doi DOI`, `--pub-url URL`, `--bibtex-raw BIBTEX`.
 
 ### `replace`
 

@@ -173,6 +173,16 @@
         {{ form.authors }}
         {% for error in form.authors.errors %}<small class="field-error">{{ error }}</small>{% endfor %}
       </div>
+      <div class="field publication-field author_role-field">
+        <label for="id_author_role">署名角色</label>
+        {{ form.author_role }}
+        {% for error in form.author_role.errors %}<small class="field-error">{{ error }}</small>{% endfor %}
+      </div>
+      <div class="field publication-field corresponding_authors-field">
+        <label for="id_corresponding_authors">通讯作者</label>
+        {{ form.corresponding_authors }}
+        {% for error in form.corresponding_authors.errors %}<small class="field-error">{{ error }}</small>{% endfor %}
+      </div>
       <div class="field publication-field date-field">
         <label for="id_publication_date">精确发表日期</label>
         {{ form.publication_date }}

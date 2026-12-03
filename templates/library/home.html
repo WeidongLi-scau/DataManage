@@ -59,8 +59,8 @@
       {% if folder_error %}<div class="alert error" role="alert"><span>{{ folder_error }}</span></div>{% endif %}
 
       <div class="filter-footer">
-        <details class="advanced-filters" {% if collection_filter or uploader_filter or uploaded_after or uploaded_before or document_after or document_before or author_filter or journal_filter or year_filter or volume_filter or issue_filter or doi_filter %}open{% endif %}>
-          <summary>更多筛选{% if collection_filter or uploader_filter or uploaded_after or uploaded_before or document_after or document_before or author_filter or journal_filter or year_filter or volume_filter or issue_filter or doi_filter %}<span class="filter-active">已应用</span>{% endif %}</summary>
+        <details class="advanced-filters" {% if collection_filter or uploader_filter or uploaded_after or uploaded_before or document_after or document_before or author_filter or author_role_filter or journal_filter or year_filter or volume_filter or issue_filter or doi_filter %}open{% endif %}>
+          <summary>更多筛选{% if collection_filter or uploader_filter or uploaded_after or uploaded_before or document_after or document_before or author_filter or author_role_filter or journal_filter or year_filter or volume_filter or issue_filter or doi_filter %}<span class="filter-active">已应用</span>{% endif %}</summary>
           <div class="advanced-filter-fields">
             <label for="legacy-collection">专题合集<select name="collection" id="legacy-collection" aria-describedby="legacy-collection-help"><option value="">全部专题合集</option>{% for collection in collections %}<option value="{{ collection.id }}" {% if collection_pk == collection.id %}selected{% endif %}>{{ collection.name }}</option>{% endfor %}</select><small id="legacy-collection-help" class="visually-hidden">按跨目录专题合集筛选；目录归档请使用“归档文件夹”。</small></label>
             <label>上传者<select name="uploader"><option value="">所有上传者</option>{% for uploader_opt in uploader_options %}<option value="{{ uploader_opt.id }}" {% if uploader_opt.selected %}selected{% endif %}>{{ uploader_opt.name }}</option>{% endfor %}</select></label>
@@ -68,8 +68,16 @@
             <label for="search-doc-before">资料日期至<input id="search-doc-before" type="date" name="document_before" value="{{ document_before }}"></label>
             <label for="search-upload-after">上传日期从<input id="search-upload-after" type="date" name="after" value="{{ uploaded_after }}"></label>
             <label for="search-upload-before">上传日期至<input id="search-upload-before" type="date" name="before" value="{{ uploaded_before }}"></label>
-            <label>成果作者<input type="search" name="author" value="{{ author_filter }}"></label>
-            <label>期刊 / 来源<input type="search" name="journal" value="{{ journal_filter }}"></label>
+            <label for="search-author">成果作者<input id="search-author" type="search" name="author" value="{{ author_filter }}" placeholder="如 Peng Chaoda / Chaoda Peng"></label>
+            <label for="search-author-role">署名角色
+              <select id="search-author-role" name="author_role" data-searchable="false">
+                <option value="">全部署名</option>
+                {% for val, label in author_role_choices %}
+                  <option value="{{ val }}" {% if author_role_filter == val %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label for="search-journal">期刊 / 来源<input id="search-journal" type="search" name="journal" value="{{ journal_filter }}" placeholder="全称或缩写，如 TEVC、TWC"></label>
             <label>年份<input type="text" inputmode="numeric" name="year" value="{{ year_filter }}" maxlength="4"></label>
             <label>卷<input type="search" name="volume" value="{{ volume_filter }}"></label>
             <label>期<input type="search" name="issue" value="{{ issue_filter }}"></label>
@@ -232,6 +240,7 @@
               <div class="material-title-row">
                 <a class="material-title" href="{{ material.detail_url }}">{{ material.title }}</a>
                 {% if material.record_type != 'material' %}<span class="record-type-label {{ material.record_type }}">{{ material.get_record_type_display }}</span>{% endif %}
+                {% for badge in material.pub_author_role_badges %}<span class="author-role-badge {{ badge.css_class }}">{{ badge.label }}</span>{% endfor %}
                 {% if material.current_version_id and material.processing_status != 'ready' %}<span class="processing-pill {{ material.processing_status }}">{{ material.processing_status_label }}</span>{% endif %}
               </div>
               {% if material.search_snippet %}

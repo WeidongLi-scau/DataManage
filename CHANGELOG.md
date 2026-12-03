@@ -2,6 +2,15 @@
 
 本文件按时间倒序记录 **DataManage（TeamInfo）** 的重要功能演进、体验优化与安全修复，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [2026-12-03]
+
+### 新增
+- **成果署名角色标识与筛选**：为 `PublicationMetadata` 新增 `author_role`（第一作者 / 通讯作者 / 第一且通讯作者 / 共同第一作者）与 `corresponding_authors` 字段；在「已发表成果」、首页「资料检索」、项目目录、我的星标与资料详情页标题旁展示醒目的署名角色徽章；支持在「已发表成果」、首页「更多筛选」、已存筛选、`/api/v1/` 与 `teaminfo_cli.py` 中按署名角色（含「第一或通讯作者」）筛选，并在上传、编辑与批量 BibTeX 导入时录入。
+
+### 修复与优化
+- **期刊缩写全站检索联动**：首页「资料检索」、「已发表成果」、快捷搜索、我的星标及 `/api/v1/` 的期刊筛选与全文检索均自动匹配 `Journal.abbreviation`（如 `TEVC`、`TWC`、`TMC`），期刊列表与成果元数据同步显示缩写；管理中心修改期刊名称或缩写时自动触发关联成果重索引。
+- **跨格式作者检索归一化**：引入 `PublicationMetadata.authors_search` 规范化检索文本，同时保留原始作者展示与引用格式；检索 `Peng Chaoda`、`Chaoda Peng` 或 `Peng, Chaoda` 均可完整命中 IEEE（`Last, First`）与 Elsevier/ScienceDirect（`First Last`）等不同来源导入的论文。
+
 ## [2026-12-02]
 
 ### 新增

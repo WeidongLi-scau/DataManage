@@ -92,6 +92,8 @@ def _material_audit_snapshot(mat) -> dict:
     if mat.record_type == Material.RecordType.PUBLICATION and pub is not None:
         snapshot["publication"] = {
             "authors": pub.authors,
+            "author_role": pub.author_role,
+            "corresponding_authors": pub.corresponding_authors,
             "publication_date": pub.publication_date.isoformat() if pub.publication_date else None,
             "publication_year": pub.publication_year,
             "publication_month": pub.publication_month,
@@ -339,6 +341,8 @@ def edit_material(request, material_id):
             "document_date": material.document_date,
             "bibtex_raw": getattr(getattr(material, "publication", None), "bibtex_raw", ""),
             "authors": getattr(getattr(material, "publication", None), "authors", ""),
+            "author_role": getattr(getattr(material, "publication", None), "author_role", ""),
+            "corresponding_authors": getattr(getattr(material, "publication", None), "corresponding_authors", ""),
             "publication_date": getattr(getattr(material, "publication", None), "publication_date", None),
             "publication_year": getattr(getattr(material, "publication", None), "publication_year", None),
             "publication_month": getattr(getattr(material, "publication", None), "publication_month", None),

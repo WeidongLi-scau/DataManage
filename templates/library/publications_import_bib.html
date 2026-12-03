@@ -138,6 +138,17 @@
                     <input id="entry-{{ entry.index }}-title" type="text" name="entry_{{ entry.index }}_title" value="{{ entry.title }}" maxlength="255">
                     <label class="visually-hidden" for="entry-{{ entry.index }}-authors">第 {{ forloop.counter }} 条作者</label>
                     <input id="entry-{{ entry.index }}-authors" type="text" name="entry_{{ entry.index }}_authors" value="{{ entry.authors }}" placeholder="作者列表">
+                    <div class="bib-inline-fields">
+                      <label class="visually-hidden" for="entry-{{ entry.index }}-role">第 {{ forloop.counter }} 条署名角色</label>
+                      <select id="entry-{{ entry.index }}-role" name="entry_{{ entry.index }}_author_role" data-searchable="false">
+                        <option value="">署名角色（未标注）</option>
+                        {% for val, label in author_role_choices %}
+                          <option value="{{ val }}" {% if entry.author_role == val %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                      </select>
+                      <label class="visually-hidden" for="entry-{{ entry.index }}-corr">第 {{ forloop.counter }} 条通讯作者</label>
+                      <input id="entry-{{ entry.index }}-corr" type="text" name="entry_{{ entry.index }}_corresponding_authors" value="{{ entry.corresponding_authors|default:'' }}" maxlength="500" placeholder="通讯作者（选填）">
+                    </div>
                   </div>
                 </td>
                 <td data-label="期刊 / 年份 / 卷期页">

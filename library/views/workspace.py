@@ -15,6 +15,12 @@ from django.views.decorators.http import require_POST
 
 from ..models import ArchiveGroup, Material, MaterialVersion, RecentMaterialAccess, SavedFilter, StarredMaterial
 from ..permissions import accessible_materials, visible_group_id_set
+from ..services.bibliography import (
+    AUTHOR_ROLE_FILTER_LABELS,
+    build_author_filter_q,
+    build_journal_filter_q,
+    match_author_roles_from_query,
+)
 from ..services.folders import folder_path
 from ..services.preview import can_preview_version
 from ._helpers import _audit, _call_audit
@@ -40,6 +46,7 @@ SAVED_FILTER_KEYS = (
     "collection",
     "record_type",
     "author",
+    "author_role",
     "journal",
     "year",
     "volume",
@@ -99,6 +106,9 @@ def _default_filter_name(clean_params):
     record_type_label = dict(Material.RecordType.choices).get(clean_params.get("record_type"))
     if record_type_label:
         parts.append(record_type_label)
+    role_label = AUTHOR_ROLE_FILTER_LABELS.get(clean_params.get("author_role", ""))
+    if role_label:
+        parts.append(role_label)
     if clean_params.get("type"):
         parts.append(clean_params["type"].upper())
     if clean_params.get("year"):
@@ -151,11 +161,14 @@ def workspace_starred(request):
         .order_by("-starred_at", "-pk")
     )
     if query:
+        matched_roles = match_author_roles_from_query(query)
         qs = qs.filter(
             Q(title__icontains=query)
             | Q(current_version__original_name__icontains=query)
             | Q(tags__icontains=query)
-            | Q(publication__authors__icontains=query)
+            | build_author_filter_q(query)
+            | build_journal_filter_q(query)
+            | (Q(publication__author_role__in=matched_roles) if matched_roles else Q(pk__in=[]))
         )
     page_obj = Paginator(qs, 20).get_page(request.GET.get("page"))
     for item in page_obj.object_list:
@@ -336,17 +349,20 @@ def workspace_quick_search(request):
         items = [_quick_search_item(row.material, allowed_group_ids) for row in recent_rows]
         return JsonResponse({"ok": True, "mode": "recent", "query": "", "items": items})
 
+    matched_roles = match_author_roles_from_query(query)
     qs = (
         accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
-        .select_related("current_version", "folder", "folder__group", "publication")
+        .select_related("current_version", "folder", "folder__group", "publication", "publication__journal")
         .defer("current_version__extracted_text")
         .filter(
             Q(title__icontains=query)
             | Q(current_version__original_name__icontains=query)
             | Q(tags__icontains=query)
             | Q(description__icontains=query)
-            | Q(publication__authors__icontains=query)
+            | build_author_filter_q(query)
+            | build_journal_filter_q(query)
             | Q(publication__doi__icontains=query)
+            | (Q(publication__author_role__in=matched_roles) if matched_roles else Q(pk__in=[]))
         )
         .order_by("-updated_at", "-pk")[:8]
     )

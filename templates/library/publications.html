@@ -10,29 +10,37 @@
     <a class="button primary" href="{% url 'publications_import_bib' %}">批量导入 BibTeX</a>
     <button type="button" class="button secondary pub-export-trigger" command="toggle-popover" commandfor="pub-export-popover" data-popover-trigger="pub-export-popover" data-js-only>导出 <span aria-hidden="true">▾</span></button>
     <div id="pub-export-popover" popover="auto" class="action-popover" data-anchored-popover>
-      <a class="action-popover-item" href="?{{ filter_query }}&amp;format=xlsx"><span>导出 Excel</span><small>.xlsx</small></a>
-      <a class="action-popover-item" href="?{{ filter_query }}&amp;format=csv"><span>导出 CSV</span><small>.csv</small></a>
-      <a class="action-popover-item" href="?{{ filter_query }}&amp;format=bib"><span>导出 BibTeX</span><small>.bib</small></a>
+      <a class="action-popover-item" href="{% if filter_query %}?{{ filter_query }}&amp;format=xlsx{% else %}?format=xlsx{% endif %}"><span>导出 Excel</span><small>.xlsx</small></a>
+      <a class="action-popover-item" href="{% if filter_query %}?{{ filter_query }}&amp;format=csv{% else %}?format=csv{% endif %}"><span>导出 CSV</span><small>.csv</small></a>
+      <a class="action-popover-item" href="{% if filter_query %}?{{ filter_query }}&amp;format=bib{% else %}?format=bib{% endif %}"><span>导出 BibTeX</span><small>.bib</small></a>
     </div>
     <details class="action-disclosure-fallback" data-no-js-only>
       <summary class="button secondary">导出 ▾</summary>
       <div class="action-disclosure-menu">
-        <a class="action-popover-item" href="?{{ filter_query }}&amp;format=xlsx"><span>导出 Excel</span><small>.xlsx</small></a>
-        <a class="action-popover-item" href="?{{ filter_query }}&amp;format=csv"><span>导出 CSV</span><small>.csv</small></a>
-        <a class="action-popover-item" href="?{{ filter_query }}&amp;format=bib"><span>导出 BibTeX</span><small>.bib</small></a>
+        <a class="action-popover-item" href="{% if filter_query %}?{{ filter_query }}&amp;format=xlsx{% else %}?format=xlsx{% endif %}"><span>导出 Excel</span><small>.xlsx</small></a>
+        <a class="action-popover-item" href="{% if filter_query %}?{{ filter_query }}&amp;format=csv{% else %}?format=csv{% endif %}"><span>导出 CSV</span><small>.csv</small></a>
+        <a class="action-popover-item" href="{% if filter_query %}?{{ filter_query }}&amp;format=bib{% else %}?format=bib{% endif %}"><span>导出 BibTeX</span><small>.bib</small></a>
       </div>
     </details>
     <a class="button ghost" href="{% url 'user_guide_chapter' 'publications-and-collab' %}">使用指南</a>
   </div>
 </div>
 
-<section class="search-surface" aria-label="筛选成果">
+<search class="search-surface" aria-label="筛选成果">
   <form method="get" action="{% url 'publications' %}" class="publication-filters">
-    <label>发表年份<input type="text" name="year" value="{{ filters.year }}" inputmode="numeric" maxlength="4" placeholder="如 2025"></label>
-    <label>作者<input name="author" value="{{ filters.author }}" type="search" placeholder="姓名关键词"></label>
-    <label>期刊 / 来源<input name="journal" value="{{ filters.journal }}" type="search" placeholder="期刊或会议名称"></label>
-    <label>项目
-      <select name="group">
+    <label for="pub-filter-year">发表年份<input id="pub-filter-year" type="text" name="year" value="{{ filters.year }}" inputmode="numeric" maxlength="4" placeholder="如 2025"></label>
+    <label for="pub-filter-author">作者<input id="pub-filter-author" name="author" value="{{ filters.author }}" type="search" placeholder="支持 Peng Chaoda / Chaoda Peng"></label>
+    <label for="pub-filter-author-role">署名角色
+      <select id="pub-filter-author-role" name="author_role" data-searchable="false">
+        <option value="">全部署名</option>
+        {% for val, label in author_role_choices %}
+          <option value="{{ val }}" {% if filters.author_role == val %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label for="pub-filter-journal">期刊 / 来源<input id="pub-filter-journal" name="journal" value="{{ filters.journal }}" type="search" placeholder="期刊全称或缩写，如 TEVC、TWC"></label>
+    <label for="pub-filter-group">项目
+      <select id="pub-filter-group" name="group">
         <option value="">全部可访问项目</option>
         {% for group in groups %}
           <option value="{{ group.pk }}" {% if filters.group == group.pk|stringformat:'s' %}selected{% endif %}>{{ group.name }}</option>
@@ -44,16 +52,26 @@
       <a class="button ghost" href="{% url 'publications' %}">清除</a>
     </div>
   </form>
-</section>
+</search>
 
-{% if year_summary or journal_summary %}
+{% if year_summary or journal_summary or role_summary %}
   <section class="pub-overview-strip" aria-label="成果分布概览">
+    {% if role_summary %}
+      <div class="pub-overview-group">
+        <span class="pub-overview-label">署名分布</span>
+        <div class="tag-row">
+          {% for row in role_summary %}
+            <a class="tag tabular pub-role-pill {{ row.css_class }}{% if filters.author_role == row.key %} is-active{% endif %}" href="?author_role={{ row.key|urlencode }}{% if filters.year %}&amp;year={{ filters.year|urlencode }}{% endif %}{% if filters.author %}&amp;author={{ filters.author|urlencode }}{% endif %}{% if filters.journal %}&amp;journal={{ filters.journal|urlencode }}{% endif %}{% if filters.group %}&amp;group={{ filters.group|urlencode }}{% endif %}">{{ row.label }} · {{ row.total }} 篇</a>
+          {% endfor %}
+        </div>
+      </div>
+    {% endif %}
     {% if year_summary %}
       <div class="pub-overview-group">
         <span class="pub-overview-label">年份分布</span>
         <div class="tag-row">
           {% for row in year_summary %}
-            <a class="tag tabular" href="?year={{ row.publication__publication_year }}{% if filters.author %}&amp;author={{ filters.author|urlencode }}{% endif %}{% if filters.journal %}&amp;journal={{ filters.journal|urlencode }}{% endif %}{% if filters.group %}&amp;group={{ filters.group|urlencode }}{% endif %}">{{ row.publication__publication_year }} · {{ row.total }} 篇</a>
+            <a class="tag tabular" href="?year={{ row.publication__publication_year }}{% if filters.author %}&amp;author={{ filters.author|urlencode }}{% endif %}{% if filters.author_role %}&amp;author_role={{ filters.author_role|urlencode }}{% endif %}{% if filters.journal %}&amp;journal={{ filters.journal|urlencode }}{% endif %}{% if filters.group %}&amp;group={{ filters.group|urlencode }}{% endif %}">{{ row.publication__publication_year }} · {{ row.total }} 篇</a>
           {% endfor %}
         </div>
       </div>
@@ -63,7 +81,7 @@
         <span class="pub-overview-label">主要期刊 / 来源</span>
         <div class="tag-row">
           {% for row in journal_summary %}
-            <a class="tag tabular" href="?journal={{ row.resolved_journal|urlencode }}{% if filters.year %}&amp;year={{ filters.year|urlencode }}{% endif %}{% if filters.author %}&amp;author={{ filters.author|urlencode }}{% endif %}{% if filters.group %}&amp;group={{ filters.group|urlencode }}{% endif %}">{{ row.resolved_journal }} · {{ row.total }}</a>
+            <a class="tag tabular" href="?journal={{ row.resolved_journal|urlencode }}{% if filters.year %}&amp;year={{ filters.year|urlencode }}{% endif %}{% if filters.author %}&amp;author={{ filters.author|urlencode }}{% endif %}{% if filters.author_role %}&amp;author_role={{ filters.author_role|urlencode }}{% endif %}{% if filters.group %}&amp;group={{ filters.group|urlencode }}{% endif %}">{{ row.resolved_journal }} · {{ row.total }}{% if row.show_abbr %} ({{ row.resolved_abbr }}){% endif %}</a>
           {% endfor %}
         </div>
       </div>
@@ -95,9 +113,9 @@
     </div>
     <ul class="pub-list" data-quick-preview-scope>
       {% for material in page_obj %}
-        <li><div><a href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
+        <li><div><a href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>{% if material.publication.author_role_badges %}<span class="pub-role-badges">{% for badge in material.publication.author_role_badges %}<span class="author-role-badge {{ badge.css_class }}">{{ badge.label }}</span>{% endfor %}</span>{% endif %}
             <small class="muted">{{ material.publication.authors|format_authors|default:'作者未填写' }}</small>
-            <small class="muted tabular">{{ material.publication.publication_year|default:'年份未填写' }} · {{ material.publication.displayed_journal|default:'期刊未填写' }}{% if material.publication.volume %} · Vol. {{ material.publication.volume }}{% endif %}{% if material.publication.pages %} · pp. {{ material.publication.pages|format_pages }}{% endif %}{% if material.publication.doi %} · DOI {{ material.publication.doi }}{% endif %}</small>
+            <small class="muted tabular">{{ material.publication.publication_year|default:'年份未填写' }} · {{ material.publication.displayed_journal_with_abbr|default:'期刊未填写' }}{% if material.publication.volume %} · Vol. {{ material.publication.volume }}{% endif %}{% if material.publication.pages %} · pp. {{ material.publication.pages|format_pages }}{% endif %}{% if material.publication.doi %} · DOI {{ material.publication.doi }}{% endif %}</small>
           </div>
           <span class="file-badge pub-file-badge" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{{ material|ext_badge_label }}</span>
           <label class="pub-select-label" data-js-only><input type="checkbox" name="pub_select" value="{{ material.pk }}" data-pub-select><span class="visually-hidden">选择 {{ material.title }}</span></label>

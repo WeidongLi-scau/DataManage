@@ -37,6 +37,9 @@
             <div class="material-title-row">
               <a class="material-title" href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
               {% if material.record_type != 'material' %}<span class="record-type-label {{ material.record_type }}">{{ material.get_record_type_display }}</span>{% endif %}
+              {% if material.record_type == 'publication' and material.publication %}
+                {% for badge in material.publication.author_role_badges %}<span class="author-role-badge {{ badge.css_class }}">{{ badge.label }}</span>{% endfor %}
+              {% endif %}
             </div>
             <p class="material-description">{{ material.description|default:material.original_name|truncatechars:140 }}</p>
             <div class="meta-line">

@@ -287,6 +287,8 @@ def _parse_publication_dict(raw_pub: dict, *, existing_pub: PublicationMetadata 
     values = {
         "bibtex_raw": existing_pub.bibtex_raw if existing_pub else "",
         "authors": existing_pub.authors if existing_pub else "",
+        "author_role": existing_pub.author_role if existing_pub else "",
+        "corresponding_authors": existing_pub.corresponding_authors if existing_pub else "",
         "publication_date": existing_pub.publication_date if existing_pub else None,
         "publication_year": existing_pub.publication_year if existing_pub else None,
         "publication_month": existing_pub.publication_month if existing_pub else None,
@@ -301,6 +303,7 @@ def _parse_publication_dict(raw_pub: dict, *, existing_pub: PublicationMetadata 
     str_limits = {
         "bibtex_raw": None,
         "authors": None,
+        "corresponding_authors": 500,
         "journal_name": 255,
         "volume": 80,
         "issue": 80,
@@ -327,6 +330,22 @@ def _parse_publication_dict(raw_pub: dict, *, existing_pub: PublicationMetadata 
                         details={"field": f"publication.{key}", "max_length": max_len},
                     )
                 values[key] = cleaned
+
+    if "author_role" in raw_pub:
+        raw_role = raw_pub["author_role"]
+        if raw_role in (None, ""):
+            values["author_role"] = ""
+        elif not isinstance(raw_role, str) or raw_role.strip() not in set(PublicationMetadata.AuthorRole.values):
+            return None, api_error(
+                "VALIDATION_ERROR",
+                "Invalid publication.author_role value.",
+                details={
+                    "field": "publication.author_role",
+                    "allowed_values": ["", *PublicationMetadata.AuthorRole.values],
+                },
+            )
+        else:
+            values["author_role"] = raw_role.strip()
 
     if "journal_id" in raw_pub:
         jid = raw_pub["journal_id"]
@@ -816,6 +835,8 @@ def _materials_upload_view(request):
         for pub_key in (
             "bibtex_raw",
             "authors",
+            "author_role",
+            "corresponding_authors",
             "publication_date",
             "publication_year",
             "publication_month",

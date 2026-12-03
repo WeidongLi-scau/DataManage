@@ -13,6 +13,12 @@ import requests
 
 from ..models import Material, MaterialTextChunk, MaterialVersion
 from ..permissions import _UNSET, accessible_groups, accessible_materials
+from .bibliography import (
+    build_author_filter_q,
+    build_authors_search_text,
+    build_journal_filter_q,
+    match_author_roles_from_query,
+)
 from .metadata_schemas import (
     COMMON_FIELD_SPECS,
     RECORD_TYPE_FIELD_SPECS,
@@ -173,7 +179,9 @@ def build_search_snippet(material, query, *, extracted_text="", max_len=180):
         candidates.extend(
             [
                 ("作者", pub.authors or ""),
-                ("期刊", pub.displayed_journal or ""),
+                ("通讯作者", pub.corresponding_authors or ""),
+                ("署名角色", pub.author_role_label or ""),
+                ("期刊", pub.displayed_journal_with_abbr or ""),
                 ("DOI", pub.doi or ""),
             ]
         )
@@ -213,7 +221,15 @@ def needs_extracted_text_for_snippet(material, query):
         material.category.name if material.category_id and material.category else "",
     ]
     if pub is not None:
-        metadata_values.extend([pub.authors or "", pub.displayed_journal or "", pub.doi or ""])
+        metadata_values.extend(
+            [
+                pub.authors or "",
+                pub.corresponding_authors or "",
+                pub.author_role_label or "",
+                pub.displayed_journal_with_abbr or "",
+                pub.doi or "",
+            ]
+        )
     for raw_value in metadata_values:
         compact = re.sub(r"\s+", " ", raw_value).strip()
         if compact and pattern.search(compact):
@@ -427,7 +443,12 @@ def search_document(version):
             document.update(
                 {
                     "authors": publication.authors,
+                    "authors_search": publication.authors_search or build_authors_search_text(publication.authors),
+                    "author_role": publication.author_role,
+                    "author_role_label": publication.author_role_search_text,
+                    "corresponding_authors": publication.corresponding_authors,
                     "journal_name": publication.displayed_journal,
+                    "journal_abbreviation": publication.journal_abbreviation,
                     "publication_year": publication.publication_year
                     or (publication.publication_date.year if publication.publication_date else None),
                     "volume": publication.volume,
@@ -455,7 +476,11 @@ def update_index_settings():
                     "category",
                     "extracted_text",
                     "authors",
+                    "authors_search",
+                    "corresponding_authors",
+                    "author_role_label",
                     "journal_name",
+                    "journal_abbreviation",
                     "volume",
                     "issue",
                     "pages",
@@ -474,6 +499,7 @@ def update_index_settings():
                     "effective_year",
                     "effective_years",
                     "publication_year",
+                    "author_role",
                     "folder_id",
                     "uploaded_by_id",
                     "uploaded_at",
@@ -490,6 +516,8 @@ def update_index_settings():
                             "category",
                             "extracted_text",
                             "authors",
+                            "authors_search",
+                            "author_role_label",
                             "journal_name",
                         ],
                     }
@@ -647,15 +675,17 @@ def search_materials(
         for spec in specs:
             rt_q |= Q(**{f"extra_metadata__{spec.key}__icontains": query})
         extra_q |= Q(record_type=rt) & rt_q
+    matched_roles = match_author_roles_from_query(query)
     pub_q = (
-        Q(publication__authors__icontains=query)
-        | Q(publication__journal__name__icontains=query)
-        | Q(publication__journal_name__icontains=query)
+        build_author_filter_q(query)
+        | build_journal_filter_q(query)
+        | Q(publication__corresponding_authors__icontains=query)
         | Q(publication__volume__icontains=query)
         | Q(publication__issue__icontains=query)
         | Q(publication__pages__icontains=query)
         | Q(publication__doi__icontains=query)
         | Q(publication__bibtex_raw__icontains=query)
+        | (Q(publication__author_role__in=matched_roles) if matched_roles else Q(pk__in=[]))
         | (Q(publication__publication_year=year_query) if year_query is not None else Q(pk__in=[]))
     )
     return queryset.filter(

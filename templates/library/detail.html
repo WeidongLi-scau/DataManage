@@ -26,6 +26,9 @@
           <h1>{{ material.title }}</h1>
           <div class="detail-title-sub">
             <span class="record-type-label {{ material.record_type }}">{{ material.get_record_type_display }}</span>
+            {% if material.record_type == 'publication' and material.publication %}
+              {% for badge in material.publication.author_role_badges %}<span class="author-role-badge {{ badge.css_class }}">{{ badge.label }}</span>{% endfor %}
+            {% endif %}
             {% if material.current_version_id %}
               <span class="muted tabular detail-version-meta">v{{ material.current_version.version_number }} · {{ material.current_version.file_size|filesizeformat }}</span>
             {% else %}
@@ -185,8 +188,14 @@
               {% if material.publication.authors %}
                 <div class="pub-authors"><dt>作者</dt><dd>{{ material.publication.authors|format_authors }}</dd></div>
               {% endif %}
-              {% if material.publication.displayed_journal %}
-                <div><dt>期刊 / 来源</dt><dd>{{ material.publication.displayed_journal }}</dd></div>
+              {% if material.publication.author_role_label %}
+                <div><dt>署名角色</dt><dd><span class="tag-row">{% for badge in material.publication.author_role_badges %}<span class="author-role-badge {{ badge.css_class }}">{{ badge.label }}</span>{% endfor %}</span></dd></div>
+              {% endif %}
+              {% if material.publication.corresponding_authors %}
+                <div><dt>通讯作者</dt><dd>{{ material.publication.corresponding_authors }}</dd></div>
+              {% endif %}
+              {% if material.publication.displayed_journal_with_abbr %}
+                <div><dt>期刊 / 来源</dt><dd>{{ material.publication.displayed_journal_with_abbr }}</dd></div>
               {% endif %}
               {% if material.publication.volume or material.publication.issue %}
                 <div><dt>卷 / 期</dt><dd class="tabular">{{ material.publication.volume|default:'—' }} / {{ material.publication.issue|default:'—' }}</dd></div>

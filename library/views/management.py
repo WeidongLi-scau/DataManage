@@ -25,6 +25,7 @@ from ..models import (
     ArchiveGroup,
     AuditLog,
     Journal,
+    Material,
     MaterialCategory,
     MaterialCollection,
     PersonalAccessToken,
@@ -44,7 +45,7 @@ from ..services.audit import (
     scrub_sensitive_audit_value,
 )
 from ..services.validation import MAX_DB_INT32, parse_ascii_int
-from ._helpers import _audit, _call_audit, collection_manager_view, staff_view
+from ._helpers import _audit, _call_audit, _call_enqueue_index_versions, collection_manager_view, staff_view
 
 
 def _clean_query(request):
@@ -722,6 +723,21 @@ def manage_journals(request, journal_id=None):
             object_id=str(item.pk),
             details=scrub_sensitive_audit_value(journal_details),
         )
+        if journal and (
+            before_journal.get("name") != after_journal.get("name")
+            or before_journal.get("abbreviation") != after_journal.get("abbreviation")
+            or before_journal.get("is_active") != after_journal.get("is_active")
+        ):
+            version_ids = list(
+                Material.objects.filter(
+                    deleted_at__isnull=True,
+                    record_type=Material.RecordType.PUBLICATION,
+                    publication__journal=item,
+                    current_version_id__isnull=False,
+                ).values_list("current_version_id", flat=True)
+            )
+            if version_ids:
+                _call_enqueue_index_versions(version_ids)
         messages.success(request, "期刊目录已保存。")
         return redirect("manage_journals")
     query = _clean_query(request)

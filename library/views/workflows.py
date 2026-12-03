@@ -22,6 +22,13 @@ from ..permissions import (
     can_manage_material,
     managed_group_id_set,
 )
+from ..services.bibliography import (
+    AUTHOR_ROLE_FILTER_CHOICES,
+    AUTHOR_ROLE_FILTER_VALUES,
+    build_author_filter_q,
+    build_author_role_filter_q,
+    build_journal_filter_q,
+)
 from ..services.exports import export_response
 from ..services.search import sync_version_text_chunks
 from ..services.validation import parse_ascii_int as _parse_ascii_int
@@ -385,19 +392,20 @@ def publications(request):
         .prefetch_related("groups")
         .order_by("-publication__publication_year", "-created_at")
     )
-    params = {key: request.GET.get(key, "").strip() for key in ("year", "author", "journal", "group")}
+    params = {key: request.GET.get(key, "").strip() for key in ("year", "author", "journal", "group", "author_role")}
+    if params["author_role"] not in AUTHOR_ROLE_FILTER_VALUES:
+        params["author_role"] = ""
     target_year = _parse_ascii_int(params["year"], min_value=1, max_value=9999)
     if target_year is not None:
         items = items.filter(
             Q(publication__publication_year=target_year) | Q(publication__publication_date__year=target_year)
         )
     if params["author"]:
-        items = items.filter(publication__authors__icontains=params["author"])
+        items = items.filter(build_author_filter_q(params["author"]))
     if params["journal"]:
-        items = items.filter(
-            Q(publication__journal_name__icontains=params["journal"])
-            | Q(publication__journal__name__icontains=params["journal"])
-        )
+        items = items.filter(build_journal_filter_q(params["journal"]))
+    if params["author_role"]:
+        items = items.filter(build_author_role_filter_q(params["author_role"]))
     group_pk = _parse_ascii_int(params["group"])
     if group_pk is not None:
         group = get_object_or_404(accessible_groups(request.user), pk=group_pk)
@@ -429,25 +437,75 @@ def publications(request):
             audit, request.user, "publication.export", request.user, format=export_format, count=len(export_items)
         )
         return export_response(export_items, export_format, user=request.user)
-    year_summary = list(
-        items.exclude(publication__publication_year__isnull=True)
-        .values("publication__publication_year")
-        .annotate(total=Count("pk", distinct=True))
-        .order_by("-publication__publication_year")[:6]
-    )
-    journal_summary = list(
+    summary_rows = list(
         items.annotate(
             resolved_journal=Coalesce(
                 NullIf("publication__journal_name", Value("")),
                 "publication__journal__name",
                 Value(""),
-            )
+            ),
+            resolved_abbr=Coalesce("publication__journal__abbreviation", Value("")),
+            resolved_role=Coalesce("publication__author_role", Value("")),
         )
-        .exclude(resolved_journal="")
-        .values("resolved_journal")
+        .values(
+            "publication__publication_year",
+            "resolved_journal",
+            "resolved_abbr",
+            "resolved_role",
+        )
         .annotate(total=Count("pk", distinct=True))
-        .order_by("-total", "resolved_journal")[:5]
     )
+    year_totals: dict[int, int] = {}
+    journal_totals: dict[str, int] = {}
+    journal_abbrs: dict[str, str] = {}
+    role_counts: dict[str, int] = {}
+    for row in summary_rows:
+        cnt = row["total"]
+        year_val = row["publication__publication_year"]
+        if year_val is not None:
+            year_totals[year_val] = year_totals.get(year_val, 0) + cnt
+        j_name = (row["resolved_journal"] or "").strip()
+        if j_name:
+            journal_totals[j_name] = journal_totals.get(j_name, 0) + cnt
+            j_abbr = (row["resolved_abbr"] or "").strip()
+            if j_abbr and j_name not in journal_abbrs:
+                journal_abbrs[j_name] = j_abbr
+        role_val = (row["resolved_role"] or "").strip()
+        if role_val:
+            role_counts[role_val] = role_counts.get(role_val, 0) + cnt
+
+    year_summary = [
+        {"publication__publication_year": yr, "total": total}
+        for yr, total in sorted(year_totals.items(), key=lambda kv: -kv[0])[:6]
+    ]
+    journal_summary = []
+    for j_name, total in sorted(journal_totals.items(), key=lambda kv: (-kv[1], kv[0]))[:5]:
+        j_abbr = journal_abbrs.get(j_name, "")
+        show_abbr = bool(j_abbr and j_abbr.casefold() not in j_name.casefold())
+        journal_summary.append(
+            {
+                "resolved_journal": j_name,
+                "resolved_abbr": j_abbr,
+                "show_abbr": show_abbr,
+                "total": total,
+                "display_label": f"{j_name} ({j_abbr})" if show_abbr else j_name,
+            }
+        )
+    role_summary = []
+    if role_counts:
+        first_total = role_counts.get("first", 0) + role_counts.get("first_corresponding", 0)
+        corr_total = role_counts.get("corresponding", 0) + role_counts.get("first_corresponding", 0)
+        co_first_total = role_counts.get("co_first", 0)
+        if first_total:
+            role_summary.append({"key": "first", "label": "第一作者", "total": first_total, "css_class": "role-first"})
+        if corr_total:
+            role_summary.append(
+                {"key": "corresponding", "label": "通讯作者", "total": corr_total, "css_class": "role-corresponding"}
+            )
+        if co_first_total:
+            role_summary.append(
+                {"key": "co_first", "label": "共同第一作者", "total": co_first_total, "css_class": "role-co-first"}
+            )
     page_obj = Paginator(items, 20).get_page(request.GET.get("page"))
     for item in page_obj.object_list:
         item.is_previewable = bool(
@@ -461,9 +519,11 @@ def publications(request):
         {
             "page_obj": page_obj,
             "filters": params,
-            "filter_query": urlencode(params),
+            "filter_query": urlencode({k: v for k, v in params.items() if v}),
             "groups": accessible_groups(request.user),
             "year_summary": year_summary,
             "journal_summary": journal_summary,
+            "role_summary": role_summary,
+            "author_role_choices": AUTHOR_ROLE_FILTER_CHOICES,
         },
     )
