@@ -15,23 +15,48 @@
     {% endif %}
   </div>
 </div>
-<div class="manage-columns-shell">
-<div class="manage-columns">
-  <section class="manage-panel">
-    <h2>{% if editing %}编辑集合{% else %}新建集合{% endif %}</h2>
-    <form method="post" action="{% if editing %}{% url 'edit_collection' editing.pk %}{% else %}{% url 'manage_collections' %}{% endif %}" class="manage-form" aria-labelledby="collection-form-title">
-      {% csrf_token %}
-      <span id="collection-form-title" class="visually-hidden">专题合集表单</span>
-      {% include 'library/manage_form_fields.html' %}
-      <div class="form-actions">
-        {% if editing %}<a class="button ghost" href="{% url 'manage_collections' %}">取消编辑</a>{% endif %}
-        <button class="button primary" type="submit">保存集合</button>
+
+<div class="manage-workspace-stack">
+  {% if editing %}
+    <section class="manage-panel manage-edit-panel">
+      <div class="manage-edit-head">
+        <h2>编辑集合：{{ editing.name }}</h2>
       </div>
-    </form>
-    {% if not form.fields.groups.queryset %}
-      <p class="muted manage-form-hint-top">你目前没有负责的项目组。请联系管理员指派集合管理权限。</p>
-    {% endif %}
-  </section>
+      <form method="post" action="{% url 'edit_collection' editing.pk %}" class="manage-form" aria-labelledby="collection-form-title">
+        {% csrf_token %}
+        <span id="collection-form-title" class="visually-hidden">专题合集表单</span>
+        {% include 'library/manage_form_fields.html' %}
+        <div class="form-actions">
+          <a class="button ghost" href="{% url 'manage_collections' %}">取消编辑</a>
+          <button class="button primary" type="submit">保存集合</button>
+        </div>
+      </form>
+      {% if not form.fields.groups.queryset %}
+        <p class="muted manage-form-hint-top">你目前没有负责的项目组。请联系管理员指派集合管理权限。</p>
+      {% endif %}
+    </section>
+  {% else %}
+    <details class="manage-create-disclosure"{% if form.errors or form.non_field_errors %} open{% endif %}>
+      <summary class="manage-create-summary">
+        <span class="manage-create-trigger">新建集合</span>
+        <span class="muted manage-create-hint">为所负责的项目组创建跨目录专题合集</span>
+      </summary>
+      <div class="manage-create-body">
+        <form method="post" action="{% url 'manage_collections' %}" class="manage-form" aria-labelledby="collection-form-title">
+          {% csrf_token %}
+          <span id="collection-form-title" class="visually-hidden">新建专题合集表单</span>
+          {% include 'library/manage_form_fields.html' %}
+          <div class="form-actions">
+            <button class="button primary" type="submit">保存集合</button>
+          </div>
+        </form>
+        {% if not form.fields.groups.queryset %}
+          <p class="muted manage-form-hint-top">你目前没有负责的项目组。请联系管理员指派集合管理权限。</p>
+        {% endif %}
+      </div>
+    </details>
+  {% endif %}
+
   <section class="manage-panel">
     <div class="table-toolbar">
       <div>
@@ -77,6 +102,5 @@
     </div>
     {% include 'library/simple_pagination.html' %}
   </section>
-</div>
 </div>
 {% endblock %}

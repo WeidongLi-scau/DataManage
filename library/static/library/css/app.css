@@ -5369,12 +5369,6 @@
     font-weight: 650;
   }
 
-  .settings-columns {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
-    gap: 1rem;
-  }
-
   /* Recycle bin filter tabs */
   .filter-tabs {
     display: inline-flex;

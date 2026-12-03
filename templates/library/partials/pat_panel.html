@@ -1,6 +1,8 @@
 <section class="manage-panel pat-panel" aria-labelledby="{{ id_prefix }}pat-heading">
-  <h2 id="{{ id_prefix }}pat-heading">{{ heading_text }}</h2>
-  <p class="muted pat-panel-lead">{{ lead_text }}</p>
+  <div class="pat-panel-head">
+    <h2 id="{{ id_prefix }}pat-heading">{{ heading_text }}</h2>
+    <p class="muted pat-panel-lead">{{ lead_text }}</p>
+  </div>
   {% if created_token %}
     <div class="pat-created-banner account-credentials" role="region" aria-labelledby="{{ id_prefix }}created-pat-heading">
       <h3 id="{{ id_prefix }}created-pat-heading" class="pat-subhead">令牌已创建（仅本次展示明文）</h3>
@@ -19,110 +21,154 @@
       </div>
     </div>
   {% endif %}
-  <div class="pat-layout">
-    <div class="pat-create-col">
-      <h3 class="pat-subhead">{{ create_heading }}</h3>
-      <form method="post" action="{% url action_url %}" class="manage-form" aria-label="{{ create_aria_label }}">
-        {% csrf_token %}
-        <input type="hidden" name="section" value="pat_create">
-        {% include 'library/manage_form_fields.html' with form=pat_form %}
-        <div class="form-actions-start">
+
+  <form method="post" action="{% url action_url %}" class="pat-composer" aria-label="{{ create_aria_label }}">
+    {% csrf_token %}
+    <input type="hidden" name="section" value="pat_create">
+    {% if pat_form.non_field_errors %}
+      <div class="alert error" role="alert">{{ pat_form.non_field_errors }}</div>
+    {% endif %}
+
+    <div class="pat-composer-primary">
+      <div class="field">
+        <label for="{{ pat_form.name.id_for_label }}">{{ pat_form.name.label }}</label>
+        {{ pat_form.name }}
+        {% for error in pat_form.name.errors %}
+          <small class="field-error">{{ error }}</small>
+        {% endfor %}
+      </div>
+      <div class="field">
+        <div class="pat-label-row">
+          <label for="{{ pat_form.expires_in_days.id_for_label }}">{{ pat_form.expires_in_days.label }}</label>
+          <span class="pat-inline-hint">留空长期 · 建议 30–90 天</span>
+        </div>
+        {{ pat_form.expires_in_days }}
+        {% for error in pat_form.expires_in_days.errors %}
+          <small class="field-error">{{ error }}</small>
+        {% endfor %}
+      </div>
+    </div>
+
+    <div class="pat-composer-options">
+      <fieldset class="manage-checks pat-checks-scopes">
+        <legend>{{ pat_form.scopes.label }}</legend>
+        <div>{{ pat_form.scopes }}</div>
+        {% for error in pat_form.scopes.errors %}
+          <small class="field-error">{{ error }}</small>
+        {% endfor %}
+      </fieldset>
+
+      <div class="pat-composer-footer">
+        <fieldset class="manage-checks pat-checks-groups">
+          <legend>{{ pat_form.allowed_groups.label }}<span class="pat-legend-hint"> · 留空继承全部已授权分组</span></legend>
+          <div>{{ pat_form.allowed_groups }}</div>
+          {% for error in pat_form.allowed_groups.errors %}
+            <small class="field-error">{{ error }}</small>
+          {% endfor %}
+        </fieldset>
+        <div class="pat-composer-submit">
           <button class="button primary" type="submit">生成访问令牌</button>
         </div>
-      </form>
+      </div>
     </div>
-    <div class="pat-list-col">
+  </form>
+
+  <div class="pat-list-section">
+    <div class="pat-list-head">
       <h3 class="pat-subhead" id="{{ id_prefix }}pat-list-heading">{{ list_heading }}</h3>
       {% if own_tokens %}
-        <div class="table-wrap" tabindex="0" role="region" aria-labelledby="{{ id_prefix }}pat-list-heading">
-          <table class="manage-table pat-table">
-            <caption class="visually-hidden">个人访问令牌列表</caption>
-            <thead>
-              <tr>
-                <th scope="col">名称</th>
-                <th scope="col" class="col-nowrap">前缀</th>
-                <th scope="col">权限范围</th>
-                <th scope="col">授权分组</th>
-                <th scope="col" class="col-nowrap">状态</th>
-                <th scope="col">{% if show_full_times %}时间信息{% else %}最近使用{% endif %}</th>
-                <th scope="col" class="col-nowrap">操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {% for tok in own_tokens %}
-                <tr>
-                  <th scope="row">{{ tok.name }}</th>
-                  <td data-label="前缀" class="col-nowrap"><code class="pat-prefix">{{ tok.prefix }}</code></td>
-                  <td data-label="权限范围">
-                    <div class="pat-scope-list">
-                      {% for sc in tok.scopes %}<span class="tag">{{ sc }}</span>{% endfor %}
-                    </div>
-                  </td>
-                  <td data-label="授权分组">
-                    <div class="pat-scope-list">
-                      {% if tok.is_group_scoped %}
-                        {% for grp in tok.effective_allowed_groups %}
-                          <span class="tag group-tag">{{ grp.name }}</span>
-                        {% empty %}
-                          <span class="processing-pill failed">授权分组已失效</span>
-                        {% endfor %}
-                      {% else %}
-                        <span class="muted">全部已授权分组</span>
-                      {% endif %}
-                    </div>
-                  </td>
-                  <td data-label="状态" class="col-nowrap">
-                    {% if tok.revoked_at %}
-                      <span class="processing-pill failed">已吊销</span>
-                    {% elif tok.expires_at and tok.expires_at <= now %}
-                      <span class="processing-pill pending">已过期</span>
-                    {% else %}
-                      <span class="processing-pill ready">有效</span>
-                    {% endif %}
-                  </td>
-                  {% if show_full_times %}
-                    <td data-label="时间信息">
-                      <div class="pat-time-stack">
-                        <span>创建：<time class="tabular" datetime="{{ tok.created_at|date:'c' }}">{{ tok.created_at|date:"Y-m-d H:i" }}</time></span>
-                        <span>最近使用：{% if tok.last_used_at %}<time class="tabular" datetime="{{ tok.last_used_at|date:'c' }}">{{ tok.last_used_at|date:"Y-m-d H:i" }}</time>{% else %}未使用{% endif %}</span>
-                        <span>有效期：{% if tok.expires_at %}<time class="tabular" datetime="{{ tok.expires_at|date:'c' }}">{{ tok.expires_at|date:"Y-m-d H:i" }}</time>{% else %}长期有效{% endif %}</span>
-                      </div>
-                    </td>
-                  {% else %}
-                    <td data-label="最近使用" class="col-nowrap">{% if tok.last_used_at %}<time class="tabular" datetime="{{ tok.last_used_at|date:'c' }}">{{ tok.last_used_at|date:"Y-m-d H:i" }}</time>{% else %}未使用{% endif %}</td>
-                  {% endif %}
-                  <td data-label="操作" class="col-nowrap">
-                    {% if not tok.revoked_at %}
-                      <div class="pat-revoke-cell" data-confirm-wrap>
-                        <details class="confirm-inline-fallback" data-confirm-fallback>
-                          <summary class="button sm danger">吊销<span class="visually-hidden"> {{ tok.name }}（{{ tok.prefix }}）</span></summary>
-                          <div class="confirm-inline-box">
-                            <p>确认立即吊销“{{ tok.name }}”（{{ tok.prefix }}）？</p>
-                            <form method="post" action="{% url action_url %}" class="inline-action-form" data-confirm-form data-confirm-title="确认吊销访问令牌？" data-confirm-body="吊销后，使用“{{ tok.name }}”（{{ tok.prefix }}）的 CLI 或 AI Agent 将立即失去访问权限，且不可恢复。" data-confirm-submit="确认吊销">
-                              {% csrf_token %}
-                              <input type="hidden" name="section" value="pat_revoke">
-                              <input type="hidden" name="token_id" value="{{ tok.pk }}">
-                              <button type="submit" class="button sm danger">确认吊销<span class="visually-hidden"> {{ tok.name }}（{{ tok.prefix }}）</span></button>
-                            </form>
-                          </div>
-                        </details>
-                        <button type="button" class="button sm danger" data-confirm-trigger data-js-only hidden>吊销<span class="visually-hidden"> {{ tok.name }}（{{ tok.prefix }}）</span></button>
-                      </div>
-                    {% else %}
-                      <span class="muted">已失效</span>
-                    {% endif %}
-                  </td>
-                </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-        </div>
-      {% else %}
-        <div class="empty-state">
-          <h3>{{ empty_heading }}</h3>
-          <p class="muted">{{ empty_hint }}</p>
-        </div>
+        <span class="muted tabular pat-list-count">共 {{ own_tokens|length }} 项</span>
       {% endif %}
     </div>
+    {% if own_tokens %}
+      <div class="table-wrap" tabindex="0" role="region" aria-labelledby="{{ id_prefix }}pat-list-heading">
+        <table class="manage-table pat-table">
+          <caption class="visually-hidden">个人访问令牌列表</caption>
+          <thead>
+            <tr>
+              <th scope="col">名称</th>
+              <th scope="col" class="col-nowrap">前缀</th>
+              <th scope="col">权限范围</th>
+              <th scope="col">授权分组</th>
+              <th scope="col" class="col-nowrap">状态</th>
+              <th scope="col">{% if show_full_times %}时间信息{% else %}最近使用{% endif %}</th>
+              <th scope="col" class="col-nowrap">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for tok in own_tokens %}
+              <tr>
+                <th scope="row">{{ tok.name }}</th>
+                <td data-label="前缀" class="col-nowrap"><code class="pat-prefix">{{ tok.prefix }}</code></td>
+                <td data-label="权限范围">
+                  <div class="pat-scope-list">
+                    {% for sc in tok.scopes %}<span class="tag">{{ sc }}</span>{% endfor %}
+                  </div>
+                </td>
+                <td data-label="授权分组">
+                  <div class="pat-scope-list">
+                    {% if tok.is_group_scoped %}
+                      {% for grp in tok.effective_allowed_groups %}
+                        <span class="tag group-tag">{{ grp.name }}</span>
+                      {% empty %}
+                        <span class="processing-pill failed">授权分组已失效</span>
+                      {% endfor %}
+                    {% else %}
+                      <span class="muted">全部已授权分组</span>
+                    {% endif %}
+                  </div>
+                </td>
+                <td data-label="状态" class="col-nowrap">
+                  {% if tok.revoked_at %}
+                    <span class="processing-pill failed">已吊销</span>
+                  {% elif tok.expires_at and tok.expires_at <= now %}
+                    <span class="processing-pill pending">已过期</span>
+                  {% else %}
+                    <span class="processing-pill ready">有效</span>
+                  {% endif %}
+                </td>
+                {% if show_full_times %}
+                  <td data-label="时间信息">
+                    <div class="pat-time-stack">
+                      <span>创建：<time class="tabular" datetime="{{ tok.created_at|date:'c' }}">{{ tok.created_at|date:"Y-m-d H:i" }}</time></span>
+                      <span>最近使用：{% if tok.last_used_at %}<time class="tabular" datetime="{{ tok.last_used_at|date:'c' }}">{{ tok.last_used_at|date:"Y-m-d H:i" }}</time>{% else %}未使用{% endif %}</span>
+                      <span>有效期：{% if tok.expires_at %}<time class="tabular" datetime="{{ tok.expires_at|date:'c' }}">{{ tok.expires_at|date:"Y-m-d H:i" }}</time>{% else %}长期有效{% endif %}</span>
+                    </div>
+                  </td>
+                {% else %}
+                  <td data-label="最近使用" class="col-nowrap">{% if tok.last_used_at %}<time class="tabular" datetime="{{ tok.last_used_at|date:'c' }}">{{ tok.last_used_at|date:"Y-m-d H:i" }}</time>{% else %}未使用{% endif %}</td>
+                {% endif %}
+                <td data-label="操作" class="col-nowrap">
+                  {% if not tok.revoked_at %}
+                    <div class="pat-revoke-cell" data-confirm-wrap>
+                      <details class="confirm-inline-fallback" data-confirm-fallback>
+                        <summary class="button sm danger">吊销<span class="visually-hidden"> {{ tok.name }}（{{ tok.prefix }}）</span></summary>
+                        <div class="confirm-inline-box">
+                          <p>确认立即吊销“{{ tok.name }}”（{{ tok.prefix }}）？</p>
+                          <form method="post" action="{% url action_url %}" class="inline-action-form" data-confirm-form data-confirm-title="确认吊销访问令牌？" data-confirm-body="吊销后，使用“{{ tok.name }}”（{{ tok.prefix }}）的 CLI 或 AI Agent 将立即失去访问权限，且不可恢复。" data-confirm-submit="确认吊销">
+                            {% csrf_token %}
+                            <input type="hidden" name="section" value="pat_revoke">
+                            <input type="hidden" name="token_id" value="{{ tok.pk }}">
+                            <button type="submit" class="button sm danger">确认吊销<span class="visually-hidden"> {{ tok.name }}（{{ tok.prefix }}）</span></button>
+                          </form>
+                        </div>
+                      </details>
+                      <button type="button" class="button sm danger" data-confirm-trigger data-js-only hidden>吊销<span class="visually-hidden"> {{ tok.name }}（{{ tok.prefix }}）</span></button>
+                    </div>
+                  {% else %}
+                    <span class="muted">已失效</span>
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <div class="pat-empty-strip">
+        <strong>{{ empty_heading }}</strong>
+        <span class="muted">{{ empty_hint }}</span>
+      </div>
+    {% endif %}
   </div>
 </section>
