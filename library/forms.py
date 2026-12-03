@@ -5,7 +5,7 @@ from django.db.models import Q
 from django.forms.models import ModelChoiceIteratorValue
 from django.utils.html import format_html
 
-from .models import ArchiveGroup, Journal, Material, MaterialCategory, MaterialCollection
+from .models import ArchiveGroup, Journal, Material, MaterialCategory, MaterialCollection, PublicationMetadata
 from .permissions import accessible_groups
 from .services.validation import MAX_DB_INT16, MAX_DB_INT32, MAX_DB_INT64, parse_ascii_int
 
@@ -153,6 +153,17 @@ class UploadMetadataForm(MaterialFieldsMixin, forms.Form):
     )
     bibtex_raw = forms.CharField(label="BibTeX", required=False, widget=forms.Textarea(attrs={"rows": 5}))
     authors = forms.CharField(label="作者", required=False, widget=forms.Textarea(attrs={"rows": 2}))
+    author_role = forms.ChoiceField(
+        label="署名角色",
+        choices=[("", "未标注 / 合作作者"), *PublicationMetadata.AuthorRole.choices],
+        required=False,
+    )
+    corresponding_authors = forms.CharField(
+        label="通讯作者",
+        max_length=500,
+        required=False,
+        widget=forms.TextInput(attrs={"placeholder": "如有，填通讯作者姓名（多位可用分号分隔）"}),
+    )
     publication_date = forms.DateField(label="发表日期", required=False, widget=forms.DateInput(attrs={"type": "date"}))
     publication_year = forms.IntegerField(label="发表年份", required=False, min_value=1500, max_value=2200)
     publication_month = forms.TypedChoiceField(
@@ -207,6 +218,17 @@ class MaterialMetadataForm(MaterialFieldsMixin, forms.Form):
     )
     bibtex_raw = forms.CharField(label="BibTeX", required=False, widget=forms.Textarea(attrs={"rows": 5}))
     authors = forms.CharField(label="作者", required=False, widget=forms.Textarea(attrs={"rows": 2}))
+    author_role = forms.ChoiceField(
+        label="署名角色",
+        choices=[("", "未标注 / 合作作者"), *PublicationMetadata.AuthorRole.choices],
+        required=False,
+    )
+    corresponding_authors = forms.CharField(
+        label="通讯作者",
+        max_length=500,
+        required=False,
+        widget=forms.TextInput(attrs={"placeholder": "如有，填通讯作者姓名（多位可用分号分隔）"}),
+    )
     publication_date = forms.DateField(label="发表日期", required=False, widget=forms.DateInput(attrs={"type": "date"}))
     publication_year = forms.IntegerField(label="发表年份", required=False, min_value=1500, max_value=2200)
     publication_month = forms.TypedChoiceField(

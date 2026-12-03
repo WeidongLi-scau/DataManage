@@ -101,7 +101,7 @@
     </div>
     <div class="form-grid publication-grid">
       {% for field in form %}
-        {% if field.name == 'authors' or field.name == 'publication_date' or field.name == 'publication_year' or field.name == 'publication_month' or field.name == 'journal_name' or field.name == 'volume' or field.name == 'issue' or field.name == 'pages' or field.name == 'doi' or field.name == 'url' %}
+        {% if field.name == 'authors' or field.name == 'author_role' or field.name == 'corresponding_authors' or field.name == 'publication_date' or field.name == 'publication_year' or field.name == 'publication_month' or field.name == 'journal_name' or field.name == 'volume' or field.name == 'issue' or field.name == 'pages' or field.name == 'doi' or field.name == 'url' %}
           <div class="field publication-field {{ field.name }}-field" data-field="{{ field.name }}">
             <label for="{{ field.id_for_label }}">{% if field.name == 'publication_date' %}精确发表日期{% else %}{{ field.label }}{% endif %}</label>
             {{ field }}

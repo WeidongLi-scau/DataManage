@@ -21,6 +21,17 @@ from ..permissions import (
     can_manage_material,
 )
 from ..services.audit import audit_agent_api
+from ..services.bibliography import (
+    AUTHOR_ROLE_FILTER_VALUES,
+    build_author_filter_q,
+    build_author_role_filter_q,
+    build_journal_filter_q,
+    match_author_roles_from_query,
+    matched_journals_for_query,
+    publication_matches_author,
+    publication_matches_author_role,
+    publication_matches_journal,
+)
 from ..services.exports import bibliography, format_citation_apa, format_citation_gbt7714
 from ..services.folders import can_create, folder_choices
 from ..services.metadata_schemas import material_matches_year
@@ -269,6 +280,13 @@ def _materials_list_view(request):
         return err
 
     author_filter = request.GET.get("author", "").strip()[:200]
+    author_role_filter = request.GET.get("author_role", "").strip()
+    if author_role_filter and author_role_filter not in AUTHOR_ROLE_FILTER_VALUES:
+        return api_error(
+            "VALIDATION_ERROR",
+            "Invalid author_role filter.",
+            details={"field": "author_role", "allowed_values": sorted(AUTHOR_ROLE_FILTER_VALUES)},
+        )
     journal_filter = request.GET.get("journal", "").strip()[:200]
     volume_filter = request.GET.get("volume", "").strip()[:80]
     issue_filter = request.GET.get("issue", "").strip()[:80]
@@ -343,6 +361,10 @@ def _materials_list_view(request):
         meili_filters.append(f'document_date <= "{document_before.isoformat()}"')
     if year_int is not None:
         meili_filters.append(f"effective_years = {year_int}")
+    if author_role_filter:
+        role_values = ", ".join(f'"{r}"' for r in AUTHOR_ROLE_FILTER_VALUES[author_role_filter])
+        meili_filters.append(f'record_type = "{Material.RecordType.PUBLICATION}"')
+        meili_filters.append(f"author_role IN [{role_values}]")
 
     meili_sort = None
     if effective_sort == "-created_at":
@@ -401,15 +423,24 @@ def _materials_list_view(request):
                 for item in results
                 if item.record_type == Material.RecordType.PUBLICATION
                 and hasattr(item, "publication")
-                and author_filter.casefold() in item.publication.authors.casefold()
+                and publication_matches_author(item.publication, author_filter)
             ]
-        if journal_filter:
+        if author_role_filter:
             results = [
                 item
                 for item in results
                 if item.record_type == Material.RecordType.PUBLICATION
                 and hasattr(item, "publication")
-                and journal_filter.casefold() in item.publication.displayed_journal.casefold()
+                and publication_matches_author_role(item.publication, author_role_filter)
+            ]
+        if journal_filter:
+            matched_journals = matched_journals_for_query(journal_filter)
+            results = [
+                item
+                for item in results
+                if item.record_type == Material.RecordType.PUBLICATION
+                and hasattr(item, "publication")
+                and publication_matches_journal(item.publication, journal_filter, matched_journals=matched_journals)
             ]
         if year_int is not None:
             results = [item for item in results if material_matches_year(item, year_int)]
@@ -486,15 +517,15 @@ def _materials_list_view(request):
             )
         if author_filter:
             results = results.filter(
-                record_type=Material.RecordType.PUBLICATION, publication__authors__icontains=author_filter
+                Q(record_type=Material.RecordType.PUBLICATION) & build_author_filter_q(author_filter)
+            )
+        if author_role_filter:
+            results = results.filter(
+                Q(record_type=Material.RecordType.PUBLICATION) & build_author_role_filter_q(author_role_filter)
             )
         if journal_filter:
             results = results.filter(
-                Q(record_type=Material.RecordType.PUBLICATION)
-                & (
-                    Q(publication__journal_name__icontains=journal_filter)
-                    | Q(publication__journal__name__icontains=journal_filter)
-                )
+                Q(record_type=Material.RecordType.PUBLICATION) & build_journal_filter_q(journal_filter)
             )
         if year_int is not None:
             results = results.filter(
@@ -849,11 +880,14 @@ def _workspace_starred_view(request):
         .order_by("-starred_at", "-pk")
     )
     if query:
+        matched_roles = match_author_roles_from_query(query)
         qs = qs.filter(
             Q(title__icontains=query)
             | Q(current_version__original_name__icontains=query)
             | Q(tags__icontains=query)
-            | Q(publication__authors__icontains=query)
+            | build_author_filter_q(query)
+            | build_journal_filter_q(query)
+            | (Q(publication__author_role__in=matched_roles) if matched_roles else Q(pk__in=[]))
         )
 
     folder_options = folder_choices(user, allowed_group_ids=allowed_group_ids, token=token)
@@ -1173,6 +1207,13 @@ def _publications_list_view(request):
             return api_error("NOT_FOUND", "Project group not found.", status=404)
 
     author_filter = request.GET.get("author", "").strip()[:200]
+    author_role_filter = request.GET.get("author_role", "").strip()
+    if author_role_filter and author_role_filter not in AUTHOR_ROLE_FILTER_VALUES:
+        return api_error(
+            "VALIDATION_ERROR",
+            "Invalid author_role filter.",
+            details={"field": "author_role", "allowed_values": sorted(AUTHOR_ROLE_FILTER_VALUES)},
+        )
     journal_filter = request.GET.get("journal", "").strip()[:200]
     query = request.GET.get("q", "").strip()[:200]
 
@@ -1182,6 +1223,9 @@ def _publications_list_view(request):
             meili_filters.append(f"group_ids = {group_pk}")
         if year_int is not None:
             meili_filters.append(f"publication_year = {year_int}")
+        if author_role_filter:
+            role_values = ", ".join(f'"{r}"' for r in AUTHOR_ROLE_FILTER_VALUES[author_role_filter])
+            meili_filters.append(f"author_role IN [{role_values}]")
         results = search_materials(user, query, meili_filters=meili_filters, token=token)
     else:
         results = base_qs.order_by("-publication__publication_year", "-created_at", "-pk")
@@ -1209,14 +1253,22 @@ def _publications_list_view(request):
             results = [
                 item
                 for item in results
-                if hasattr(item, "publication") and author_filter.casefold() in item.publication.authors.casefold()
+                if hasattr(item, "publication") and publication_matches_author(item.publication, author_filter)
             ]
-        if journal_filter:
+        if author_role_filter:
             results = [
                 item
                 for item in results
                 if hasattr(item, "publication")
-                and journal_filter.casefold() in item.publication.displayed_journal.casefold()
+                and publication_matches_author_role(item.publication, author_role_filter)
+            ]
+        if journal_filter:
+            matched_journals = matched_journals_for_query(journal_filter)
+            results = [
+                item
+                for item in results
+                if hasattr(item, "publication")
+                and publication_matches_journal(item.publication, journal_filter, matched_journals=matched_journals)
             ]
     else:
         results = results.filter(record_type=Material.RecordType.PUBLICATION)
@@ -1227,12 +1279,11 @@ def _publications_list_view(request):
                 Q(publication__publication_year=year_int) | Q(publication__publication_date__year=year_int)
             )
         if author_filter:
-            results = results.filter(publication__authors__icontains=author_filter)
+            results = results.filter(build_author_filter_q(author_filter))
+        if author_role_filter:
+            results = results.filter(build_author_role_filter_q(author_role_filter))
         if journal_filter:
-            results = results.filter(
-                Q(publication__journal_name__icontains=journal_filter)
-                | Q(publication__journal__name__icontains=journal_filter)
-            )
+            results = results.filter(build_journal_filter_q(journal_filter))
         if query:
             results = results.order_by("-publication__publication_year", "-created_at", "-pk")
         results = results.select_related(

@@ -25,6 +25,7 @@ from ..models import (
     Material,
     MaterialCategory,
     MaterialVersion,
+    PublicationMetadata,
     UploadBatch,
     UploadBatchItem,
 )
@@ -212,6 +213,8 @@ def upload(request):
                     "journal": form.cleaned_data["journal"],
                     "journal_name": form.cleaned_data["journal_name"],
                     "authors": form.cleaned_data["authors"],
+                    "author_role": form.cleaned_data["author_role"],
+                    "corresponding_authors": form.cleaned_data["corresponding_authors"],
                     "publication_date": form.cleaned_data["publication_date"],
                     "publication_year": form.cleaned_data["publication_year"],
                     "publication_month": form.cleaned_data["publication_month"],
@@ -506,6 +509,7 @@ def publications_import_bib(request):
         "errors": [],
         "public_confirm_required": False,
         "public_group_names": [],
+        "author_role_choices": PublicationMetadata.AuthorRole.choices,
     }
 
     if request.method != "POST":
@@ -559,6 +563,10 @@ def publications_import_bib(request):
             prefix = f"entry_{idx}_"
             title = (request.POST.get(f"{prefix}title") or "").strip()
             authors = (request.POST.get(f"{prefix}authors") or "").strip()
+            author_role = (request.POST.get(f"{prefix}author_role") or "").strip()
+            if author_role not in set(PublicationMetadata.AuthorRole.values):
+                author_role = ""
+            corresponding_authors = (request.POST.get(f"{prefix}corresponding_authors") or "").strip()[:500]
             journal_name = (request.POST.get(f"{prefix}journal_name") or "").strip()[:255]
             year_raw = (request.POST.get(f"{prefix}publication_year") or "").strip()
             month_raw = (request.POST.get(f"{prefix}publication_month") or "").strip()
@@ -605,6 +613,8 @@ def publications_import_bib(request):
                 "index": idx,
                 "title": title,
                 "authors": authors,
+                "author_role": author_role,
+                "corresponding_authors": corresponding_authors,
                 "journal_name": journal_name,
                 "publication_year": pub_year if pub_year is not None else year_raw,
                 "publication_month": pub_month if pub_month is not None else month_raw,
@@ -627,6 +637,8 @@ def publications_import_bib(request):
                     {
                         "title": title,
                         "authors": authors,
+                        "author_role": author_role,
+                        "corresponding_authors": corresponding_authors,
                         "journal_name": journal_name,
                         "publication_year": pub_year,
                         "publication_month": pub_month,

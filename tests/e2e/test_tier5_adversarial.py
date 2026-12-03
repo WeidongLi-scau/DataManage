@@ -249,6 +249,10 @@ if (!(await page.textContent("main")).includes("T5保留标题")) {
 
 // 3) command="--copy" + fallback on /manage/users/
 await page.goto(`${payload.baseUrl}/manage/users/`, { waitUntil: "networkidle" });
+const createDisclosureSummary = page.locator("details.manage-create-disclosure:not([open]) > summary");
+if (await createDisclosureSummary.count()) {
+  await createDisclosureSummary.click();
+}
 await page.fill("#id_username", "t5_copy_user");
 await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }), page.click('.manage-form button[type="submit"]')]);
 await page.evaluate(() => {

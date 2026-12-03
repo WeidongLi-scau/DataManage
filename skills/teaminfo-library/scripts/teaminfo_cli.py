@@ -1237,6 +1237,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
         ("document_after", "document_after"),
         ("document_before", "document_before"),
         ("author", "author"),
+        ("author_role", "author_role"),
         ("journal", "journal"),
         ("volume", "volume"),
         ("issue", "issue"),
@@ -1729,6 +1730,8 @@ def _cmd_upload(args: argparse.Namespace) -> int:
 
     pub_field_map = [
         ("authors", "authors"),
+        ("author_role", "author_role"),
+        ("corresponding_authors", "corresponding_authors"),
         ("journal_id", "journal_id"),
         ("journal_name", "journal_name"),
         ("year", "publication_year"),
@@ -2356,7 +2359,7 @@ def _cmd_cite(args: argparse.Namespace) -> int:
     if unique_ids:
         query_items.append(("ids", ",".join(str(i) for i in unique_ids)))
     else:
-        for key in ("year", "author", "journal", "group", "q", "page", "page_size", "fields"):
+        for key in ("year", "author", "author_role", "journal", "group", "q", "page", "page_size", "fields"):
             val = getattr(args, key, None)
             if val is not None and val != "":
                 query_items.append((key, str(val)))
@@ -2591,8 +2594,13 @@ def build_parser() -> _CLIArgumentParser:
     p_search.add_argument("--before", help="Created before YYYY-MM-DD")
     p_search.add_argument("--document-after", help="Document date after YYYY-MM-DD")
     p_search.add_argument("--document-before", help="Document date before YYYY-MM-DD")
-    p_search.add_argument("--author", help="Filter by publication author")
-    p_search.add_argument("--journal", help="Filter by publication journal")
+    p_search.add_argument("--author", help="Filter by publication author (format-agnostic)")
+    p_search.add_argument(
+        "--author-role",
+        choices=("first", "corresponding", "first_corresponding", "co_first", "first_or_corresponding"),
+        help="Filter publications by authorship role",
+    )
+    p_search.add_argument("--journal", help="Filter by publication journal name or abbreviation")
     p_search.add_argument("--volume", help="Filter by publication volume")
     p_search.add_argument("--issue", help="Filter by publication issue")
     p_search.add_argument("--doi", help="Filter by DOI")
@@ -2702,6 +2710,12 @@ def build_parser() -> _CLIArgumentParser:
         help="Explicit relative path per uploaded file (repeatable, must match file count)",
     )
     p_up.add_argument("--authors", help="Publication authors")
+    p_up.add_argument(
+        "--author-role",
+        choices=("first", "corresponding", "first_corresponding", "co_first"),
+        help="Publication authorship role badge",
+    )
+    p_up.add_argument("--corresponding-authors", help="Publication corresponding author(s)")
     p_up.add_argument("--journal-id", type=int, help="Publication journal ID")
     p_up.add_argument("--journal-name", help="Publication journal name")
     p_up.add_argument("--year", type=int, help="Publication year")
@@ -2964,8 +2978,13 @@ def build_parser() -> _CLIArgumentParser:
     p_cite.add_argument("--ids", action="append", help="Publication ID(s) (repeatable/CSV)")
     p_cite.add_argument("--format", choices=("gbt7714", "apa", "bibtex", "json"), help="Citation export format")
     p_cite.add_argument("--year", type=int, help="Filter by publication year")
-    p_cite.add_argument("--author", help="Filter by author")
-    p_cite.add_argument("--journal", help="Filter by journal")
+    p_cite.add_argument("--author", help="Filter by author (format-agnostic)")
+    p_cite.add_argument(
+        "--author-role",
+        choices=("first", "corresponding", "first_corresponding", "co_first", "first_or_corresponding"),
+        help="Filter by authorship role",
+    )
+    p_cite.add_argument("--journal", help="Filter by journal name or abbreviation")
     p_cite.add_argument("--group", type=int, help="Filter by ArchiveGroup ID")
     p_cite.add_argument("--q", help="Search query")
     p_cite.add_argument("--page", type=int, help="Page number")

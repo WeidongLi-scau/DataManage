@@ -317,9 +317,24 @@ class UploadBatchItem(models.Model):
 
 
 class PublicationMetadata(models.Model):
+    class AuthorRole(models.TextChoices):
+        FIRST = "first", "第一作者"
+        CORRESPONDING = "corresponding", "通讯作者"
+        FIRST_CORRESPONDING = "first_corresponding", "第一/通讯作者"
+        CO_FIRST = "co_first", "共同第一作者"
+
     material = models.OneToOneField(Material, on_delete=models.CASCADE, related_name="publication")
     bibtex_raw = models.TextField(blank=True)
     authors = models.TextField(blank=True)
+    authors_search = models.TextField(blank=True, default="")
+    author_role = models.CharField(
+        max_length=32,
+        choices=AuthorRole.choices,
+        blank=True,
+        default="",
+        db_index=True,
+    )
+    corresponding_authors = models.CharField(max_length=500, blank=True, default="")
     publication_date = models.DateField(null=True, blank=True)
     publication_year = models.PositiveSmallIntegerField(null=True, blank=True)
     publication_month = models.PositiveSmallIntegerField(null=True, blank=True)
@@ -336,9 +351,53 @@ class PublicationMetadata(models.Model):
             models.Index(fields=["publication_year", "publication_date"], name="pub_year_date_idx"),
         ]
 
+    def save(self, *args, **kwargs):
+        from .services.bibliography import build_authors_search_text
+
+        update_fields = kwargs.get("update_fields")
+        if update_fields is None:
+            self.authors_search = build_authors_search_text(self.authors)
+        else:
+            fields_set = set(update_fields)
+            if "authors" in fields_set:
+                self.authors_search = build_authors_search_text(self.authors)
+                fields_set.add("authors_search")
+                kwargs["update_fields"] = list(fields_set)
+        super().save(*args, **kwargs)
+
     @property
     def displayed_journal(self):
         return self.journal_name or (self.journal.name if self.journal_id else "")
+
+    @property
+    def journal_abbreviation(self):
+        if self.journal_id and self.journal:
+            return (self.journal.abbreviation or "").strip()
+        return ""
+
+    @property
+    def displayed_journal_with_abbr(self):
+        name = self.displayed_journal
+        abbr = self.journal_abbreviation
+        if name and abbr and abbr.casefold() not in name.casefold():
+            return f"{name} ({abbr})"
+        return name or abbr
+
+    @property
+    def author_role_label(self):
+        return self.get_author_role_display() if self.author_role else ""
+
+    @property
+    def author_role_badges(self):
+        from .services.bibliography import author_role_badges
+
+        return author_role_badges(self.author_role)
+
+    @property
+    def author_role_search_text(self):
+        from .services.bibliography import author_role_search_text
+
+        return author_role_search_text(self.author_role)
 
 
 class UserAccountState(models.Model):

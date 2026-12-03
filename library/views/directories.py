@@ -119,7 +119,7 @@ def browse(request, group_id, folder_id=None):
         allowed_group_ids = list(accessible_groups(request.user).values_list("pk", flat=True))
 
     materials = accessible_materials(request.user, allowed_group_ids=allowed_group_ids).select_related(
-        "folder__group", "category"
+        "folder__group", "category", "publication", "publication__journal"
     )
     ordered_materials = None
     if query:

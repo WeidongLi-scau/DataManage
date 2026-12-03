@@ -114,6 +114,7 @@
       "collection",
       "record_type",
       "author",
+      "author_role",
       "journal",
       "year",
       "volume",
