@@ -1,0 +1,25 @@
+{
+  "name": "组内资料库 · TeamInfo",
+  "short_name": "组内资料库",
+  "description": "课题组内部高信息密度科研归档与知识工作台",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#2254d1",
+  "background_color": "#f7f7f8",
+  "icons": [
+    {
+      "src": "/static/library/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/static/library/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

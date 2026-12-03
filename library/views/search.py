@@ -28,7 +28,7 @@ from ..services.search import (
 )
 from ..services.validation import MAX_DB_INT32, parse_safe_date
 from ..services.validation import parse_ascii_int as _parse_ascii_int
-from ..templatetags.library_extras import can_preview_version, ext_badge_key, ext_badge_label, split_tags
+from ..templatetags.library_extras import can_preview_version, ext_badge_key, ext_badge_label, split_tags, thumbnail_url
 from ..templatetags.library_extras import display_name as format_display_name
 from ._helpers import _call_group_queryset, _call_search_materials, _group_queryset, _is_search_materials_patched
 from .workspace import _default_filter_name, sanitize_filter_query
@@ -605,6 +605,25 @@ def home(request):
     for item in page_items:
         item.ext_data = ext_badge_key(item)
         item.ext_badge = ext_badge_label(item)
+        item.thumbnail_url = thumbnail_url(item)
+        if item.thumbnail_url:
+            item.thumb_kind = "image"
+        elif item.ext_data == "pdf":
+            item.thumb_kind = "pdf"
+        elif item.ext_data in {"doc", "docx", "docm", "rtf"}:
+            item.thumb_kind = "doc"
+        elif item.ext_data in {"ppt", "pptx"}:
+            item.thumb_kind = "slides"
+        elif item.ext_data in {"xls", "xlsx", "csv"}:
+            item.thumb_kind = "sheet"
+        elif item.ext_data in {"py", "m", "js", "ts", "json", "yaml", "yml", "tex", "md", "txt"}:
+            item.thumb_kind = "code"
+        elif item.ext_data in {"zip", "rar", "7z", "tar", "gz"}:
+            item.thumb_kind = "archive"
+        elif item.ext_data == "bib":
+            item.thumb_kind = "bib"
+        else:
+            item.thumb_kind = "file"
         item.detail_url = reverse("material_detail", args=[item.pk])
         item.preview_url = reverse("preview_material", args=[item.pk]) if item.is_previewable else ""
         item.download_url = reverse("download_material", args=[item.pk]) if item.current_version_id else ""
@@ -634,6 +653,23 @@ def home(request):
         item.file_size_display = (
             django_filesizeformat(item.current_version.file_size) if item.current_version_id else ""
         )
+        if item.current_version_id:
+            item.thumb_meta = f"v{item.current_version.version_number} · {item.file_size_display}"
+            item.thumb_subtitle = item.current_version.original_name
+        elif item.ext_data == "bib":
+            item.thumb_meta = "书目索引记录"
+            pub_parts = [
+                part
+                for part in (
+                    pub.displayed_journal if pub is not None else "",
+                    str(pub.publication_year) if pub is not None and pub.publication_year else "",
+                )
+                if part
+            ]
+            item.thumb_subtitle = " · ".join(pub_parts) if pub_parts else "BibTeX 学术成果记录"
+        else:
+            item.thumb_meta = ""
+            item.thumb_subtitle = item.original_name or item.get_record_type_display()
         item.visible_group_list = sorted(
             (g for g in item.groups.all() if g.is_active and g.pk in allowed_group_id_set),
             key=lambda g: (g.name.casefold(), g.pk),

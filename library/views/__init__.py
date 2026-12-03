@@ -33,7 +33,7 @@ from .directories import (
     move_materials,
     subtree_records,
 )
-from .files import _preview_asset, download_material, preview_content, preview_material
+from .files import _preview_asset, download_material, material_thumbnail, preview_content, preview_material
 from .guide import user_guide
 from .management import (
     manage_audit,
@@ -63,7 +63,7 @@ from .materials import (
     retry_processing,
 )
 from .search import home
-from .system import csrf_failure, health, recover_stale_tasks, system_reindex_search, system_status
+from .system import csrf_failure, favicon_ico, health, recover_stale_tasks, system_reindex_search, system_status
 from .uploads import (
     _save_publication,
     my_upload_batches,
@@ -132,6 +132,7 @@ __all__ = [
     "material_relation_add",
     "material_relation_delete",
     "download_material",
+    "material_thumbnail",
     "preview_material",
     "preview_content",
     "browse",
@@ -160,6 +161,7 @@ __all__ = [
     "manage_categories",
     "manage_journals",
     "csrf_failure",
+    "favicon_ico",
     "health",
     "system_status",
     "system_reindex_search",

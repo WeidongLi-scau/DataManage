@@ -8,7 +8,16 @@
   <meta name="theme-color" content="#f7f7f8" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#0d0f12" media="(prefers-color-scheme: dark)">
   <meta name="text-scale" content="scale">
+  <meta name="description" content="课题组内部科研归档与知识工作台：项目组权限隔离、多级目录、多格式在线预览、学术书目引用与受控 Agent API。">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="组内资料库 · TeamInfo">
+  <meta property="og:description" content="课题组内部高信息密度科研归档与知识工作台">
+  <meta property="og:image" content="{% static 'library/icons/og-cover.png' %}">
   <title>{% block title %}组内资料库{% endblock %}</title>
+  <link rel="icon" href="{% static 'library/icons/favicon.svg' %}" type="image/svg+xml">
+  <link rel="icon" href="{% static 'library/icons/favicon.ico' %}" sizes="32x32">
+  <link rel="apple-touch-icon" href="{% static 'library/icons/apple-touch-icon.png' %}">
+  <link rel="manifest" href="{% static 'library/icons/site.webmanifest' %}">
   <link rel="stylesheet" href="{% static 'library/css/app.css' %}">
   {% block extra_css %}{% endblock %}
   <script nonce="{{ request.csp_nonce }}">
@@ -43,14 +52,14 @@
           {% if is_forced_pw or url_name == 'first_password_change' %}
             <span class="brand">
               <span class="brand-mark" aria-hidden="true">
-                <svg viewBox="0 0 24 24"><rect x="4" y="4" width="11" height="14" rx="2"/><path d="M9 8h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9"/></svg>
+                <svg viewBox="0 0 24 24"><rect class="brand-sheet-back" x="9" y="7" width="10" height="12" rx="2"/><rect class="brand-sheet-front" x="5" y="4" width="10" height="12.5" rx="2"/><path class="brand-sheet-line" d="M7.5 8.2h5M7.5 11h5M7.5 13.5h3.2"/></svg>
               </span>
               <span class="brand-copy"><strong>组内资料库</strong><small>课题组知识库</small></span>
             </span>
           {% else %}
             <a class="brand" href="{% url 'home' %}">
               <span class="brand-mark" aria-hidden="true">
-                <svg viewBox="0 0 24 24"><rect x="4" y="4" width="11" height="14" rx="2"/><path d="M9 8h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9"/></svg>
+                <svg viewBox="0 0 24 24"><rect class="brand-sheet-back" x="9" y="7" width="10" height="12" rx="2"/><rect class="brand-sheet-front" x="5" y="4" width="10" height="12.5" rx="2"/><path class="brand-sheet-line" d="M7.5 8.2h5M7.5 11h5M7.5 13.5h3.2"/></svg>
               </span>
               <span class="brand-copy"><strong>组内资料库</strong><small>课题组知识库</small></span>
               <span class="visually-hidden">（返回首页）</span>

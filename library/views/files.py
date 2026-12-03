@@ -35,6 +35,7 @@ from ..services.preview import (
     check_preview_rate_limit,
     inspect_zip_archive,
     read_bounded_text,
+    render_image_thumbnail,
     validate_image_stream,
 )
 from ._helpers import _audit, _call_audit, _compat
@@ -493,4 +494,37 @@ def preview_content(request, material_id, version_id=None):
     except OSError as exc:
         raise Http404 from exc
     _call_audit(_audit, request, "material.preview.content", material, version=version.version_number)
+    return response
+
+
+@login_required
+def material_thumbnail(request, material_id):
+    """Serve a strictly ACL-filtered, resized thumbnail for image materials."""
+    material = get_object_or_404(accessible_materials(request.user), pk=material_id)
+    version = material.current_version
+    if not version or not version.original_file or version.status == MaterialVersion.Status.FAILED:
+        raise Http404
+    extension = (version.extension or "").lower()
+    if extension not in IMAGE_PREVIEW_FORMATS:
+        raise Http404
+    etag_seed = (version.sha256 or f"v{version.pk}-{version.version_number}")[:24]
+    etag = f'"thumb-{etag_seed}"'
+    if _etag_matches(request.META.get("HTTP_IF_NONE_MATCH"), etag):
+        resp_304 = HttpResponseNotModified()
+        resp_304["ETag"] = etag
+        resp_304["Cache-Control"] = "private, max-age=300"
+        return resp_304
+    try:
+        payload, content_type = render_image_thumbnail(
+            version.original_file,
+            extension,
+            sha256=version.sha256 or "",
+        )
+    except (OSError, ValueError) as exc:
+        raise Http404 from exc
+    response = HttpResponse(payload, content_type=content_type)
+    response["ETag"] = etag
+    response["Cache-Control"] = "private, max-age=300"
+    response["X-Content-Type-Options"] = "nosniff"
+    response["Content-Security-Policy"] = _PREVIEW_SANDBOX_CSP
     return response

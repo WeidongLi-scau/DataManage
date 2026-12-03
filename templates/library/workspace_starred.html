@@ -32,7 +32,7 @@
     <div class="material-list" data-quick-preview-scope>
       {% for material in page_obj.object_list %}
         <article class="material-card workspace-material-card">
-          <div class="file-badge" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{{ material|ext_badge_label }}</div>
+          {% with thumb_url=material|thumbnail_url %}<div class="file-badge{% if thumb_url %} has-thumb{% endif %}" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{% if thumb_url %}<img class="file-badge-thumb" src="{{ thumb_url }}" alt="" loading="lazy" decoding="async" width="44" height="32">{% else %}{{ material|ext_badge_label }}{% endif %}</div>{% endwith %}
           <div class="material-main">
             <div class="material-title-row">
               <a class="material-title" href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>

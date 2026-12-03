@@ -1,5 +1,6 @@
 from datetime import timedelta
 import logging
+from pathlib import Path
 import shutil
 
 from django.conf import settings
@@ -13,7 +14,7 @@ from django.shortcuts import redirect, render
 from django.template import loader
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
 import requests
 
 import library.views as views_pkg
@@ -23,6 +24,24 @@ from ..services.storage_governance import estimate_orphan_storage
 from ._helpers import _audit, _call_audit, _compat, staff_view
 
 logger = logging.getLogger(__name__)
+
+_FAVICON_PATH = Path(__file__).resolve().parents[1] / "static" / "library" / "icons" / "favicon.ico"
+_FAVICON_BYTES = None
+
+
+@require_GET
+def favicon_ico(request):
+    """Serve self-hosted favicon.ico directly without hitting the database or auth redirects."""
+    global _FAVICON_BYTES
+    if _FAVICON_BYTES is None:
+        try:
+            _FAVICON_BYTES = _FAVICON_PATH.read_bytes()
+        except OSError as exc:
+            raise Http404 from exc
+    response = HttpResponse(_FAVICON_BYTES, content_type="image/x-icon")
+    response["Cache-Control"] = "public, max-age=604800"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
 
 
 def health(request):

@@ -191,7 +191,43 @@
         {% for material in page_obj.object_list %}
           <article class="material-card">
             <label class="material-select"><input type="checkbox" name="materials" value="{{ material.pk }}"><span class="visually-hidden">选择 {{ material.title }}</span></label>
-            <div class="file-badge" data-ext="{{ material.ext_data }}" aria-hidden="true">{{ material.ext_badge }}</div>
+            <div class="file-badge{% if material.thumbnail_url %} has-thumb{% endif %}" data-ext="{{ material.ext_data }}" aria-hidden="true">{% if material.thumbnail_url %}<img class="file-badge-thumb" src="{{ material.thumbnail_url }}" alt="" loading="lazy" decoding="async" width="44" height="32">{% else %}{{ material.ext_badge }}{% endif %}</div>
+            {% if material.thumbnail_url %}
+              <div class="card-thumb is-photo" aria-hidden="true">
+                <img class="card-thumb-img" src="{{ material.thumbnail_url }}" alt="" loading="lazy" decoding="async" width="480" height="270">
+                <span class="card-thumb-ext" data-ext="{{ material.ext_data }}">{{ material.ext_badge }}</span>
+              </div>
+            {% else %}
+              <div class="card-thumb is-sheet" data-thumb-kind="{{ material.thumb_kind }}" aria-hidden="true">
+                <div class="card-thumb-sheet">
+                  <div class="card-thumb-sheet-head">
+                    <span class="card-thumb-ext" data-ext="{{ material.ext_data }}">{{ material.ext_badge }}</span>
+                    {% if material.thumb_meta %}<span class="card-thumb-meta tabular">{{ material.thumb_meta }}</span>{% endif %}
+                  </div>
+                  <div class="card-thumb-sheet-body">
+                    <span class="card-thumb-glyph">
+                      {% if material.thumb_kind == 'bib' %}
+                        <svg viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v18H6.5A2.5 2.5 0 0 1 4 18.5z"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>
+                      {% elif material.thumb_kind == 'code' %}
+                        <svg viewBox="0 0 24 24"><path d="m8 9-4 3 4 3M16 9l4 3-4 3M13.5 6l-3 12"/></svg>
+                      {% elif material.thumb_kind == 'archive' %}
+                        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8"/><path d="M10 12h4"/></svg>
+                      {% elif material.thumb_kind == 'sheet' %}
+                        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16M15 10v10"/></svg>
+                      {% elif material.thumb_kind == 'slides' %}
+                        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4M7 9h6M7 13h4"/></svg>
+                      {% else %}
+                        <svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg>
+                      {% endif %}
+                    </span>
+                    <div class="card-thumb-sheet-info">
+                      <span class="card-thumb-sheet-file">{{ material.thumb_subtitle|truncatechars:64 }}</span>
+                      <span class="card-thumb-lines"><span></span><span></span></span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            {% endif %}
             <div class="material-main">
               <div class="material-title-row">
                 <a class="material-title" href="{{ material.detail_url }}">{{ material.title }}</a>

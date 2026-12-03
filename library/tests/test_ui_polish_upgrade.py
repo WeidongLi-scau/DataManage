@@ -412,3 +412,108 @@ class UiPolishUpgradeTests(TestCase):
         self.assertNotRegex(app_css, r"\.preset-chip-action\s*\{[^}]*opacity:\s*0\.")
         # Scrollable table wrappers must trap position:absolute .visually-hidden descendants
         self.assertRegex(app_css, r"\.table-wrap\s*\{[^}]*position:\s*relative;")
+        # Sidebar nav-top-block must separate command trigger from navigation groups
+        self.assertRegex(app_css, r"\.nav-top-block\s*\{[^}]*gap:\s*1rem;")
+
+    def test_site_icons_manifest_and_auth_shell_completeness(self):
+        # /favicon.ico works unauthenticated and even while must_change_password is active
+        fav_resp = self.client.get("/favicon.ico")
+        self.assertEqual(fav_resp.status_code, 200)
+        self.assertEqual(fav_resp["Content-Type"], "image/x-icon")
+        self.assertGreater(len(fav_resp.content), 100)
+
+        login_resp = self.client.get(reverse("login"))
+        self.assertEqual(login_resp.status_code, 200)
+        login_html = login_resp.content.decode()
+        self.assertIn("favicon.svg", login_html)
+        self.assertIn("favicon.ico", login_html)
+        self.assertIn("apple-touch-icon.png", login_html)
+        self.assertIn("site.webmanifest", login_html)
+        self.assertIn("og-cover.png", login_html)
+        self.assertIn("auth-showcase", login_html)
+        self.assertIn("auth-schematic-svg", login_html)
+        self.assertIn("login-card", login_html)
+        self.assertNotRegex(login_html, r"\sstyle\s*=")
+        self.assertNotRegex(login_html, r"\son[a-z]+\s*=")
+
+        # Password-change forced state must still allow /favicon.ico without redirect loop
+        self.member_b.account_state.must_change_password = True
+        self.member_b.account_state.save(update_fields=["must_change_password"])
+        self.client.force_login(self.member_b)
+        forced_fav = self.client.get("/favicon.ico")
+        self.assertEqual(forced_fav.status_code, 200)
+        pw_html = self.client.get(reverse("first_password_change")).content.decode()
+        self.assertIn("is-password-layout", pw_html)
+        self.assertIn("auth-feature-list", pw_html)
+        self.member_b.account_state.must_change_password = False
+        self.member_b.account_state.save(update_fields=["must_change_password"])
+
+    def test_acl_image_thumbnails_and_card_covers(self):
+        import io
+
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.new("RGB", (960, 640), color=(34, 84, 209)).save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+
+        pub_img, _ = _mk_material(
+            title="Public Sensor Spectrum",
+            uploaded_by=self.admin,
+            groups=[self.pub_group],
+            folder=self.pub_folder,
+            file_name="spectrum.png",
+            content=png_bytes,
+        )
+        priv_img, _ = _mk_material(
+            title="Secret Hardware Photo",
+            uploaded_by=self.admin,
+            groups=[self.priv_group],
+            folder=self.priv_folder,
+            file_name="secret_rig.png",
+            content=png_bytes,
+        )
+        failed_img, failed_ver = _mk_material(
+            title="Corrupted Image",
+            uploaded_by=self.admin,
+            groups=[self.pub_group],
+            folder=self.pub_folder,
+            file_name="broken.png",
+            content=png_bytes,
+        )
+        failed_ver.status = MaterialVersion.Status.FAILED
+        failed_ver.save(update_fields=["status"])
+
+        # Unauthenticated redirects to login
+        unauth_resp = self.client.get(reverse("material_thumbnail", args=[pub_img.pk]))
+        self.assertEqual(unauth_resp.status_code, 302)
+
+        # Member sees public image thumbnail (resized <= 480x300, private cache, ETag 304)
+        self.client.force_login(self.member_b)
+        thumb_url = reverse("material_thumbnail", args=[pub_img.pk])
+        ok_resp = self.client.get(thumb_url)
+        self.assertEqual(ok_resp.status_code, 200)
+        self.assertIn(ok_resp["Content-Type"], {"image/jpeg", "image/png"})
+        self.assertIn("private", ok_resp["Cache-Control"])
+        self.assertEqual(ok_resp["X-Content-Type-Options"], "nosniff")
+        self.assertIn("default-src 'none'", ok_resp["Content-Security-Policy"])
+        with Image.open(io.BytesIO(ok_resp.content)) as resized:
+            self.assertLessEqual(resized.width, 480)
+            self.assertLessEqual(resized.height, 300)
+
+        etag_resp = self.client.get(thumb_url, HTTP_IF_NONE_MATCH=ok_resp["ETag"])
+        self.assertEqual(etag_resp.status_code, 304)
+
+        # ACL 404 existence hiding for unauthorized private image, FAILED version, and non-image
+        self.assertEqual(self.client.get(reverse("material_thumbnail", args=[priv_img.pk])).status_code, 404)
+        self.assertEqual(self.client.get(reverse("material_thumbnail", args=[failed_img.pk])).status_code, 404)
+        self.assertEqual(self.client.get(reverse("material_thumbnail", args=[self.pub_mat.pk])).status_code, 404)
+
+        # Home page renders photo cover + mini thumb for valid image, document cover for non-image, no thumb for failed
+        home_html = self.client.get(reverse("home")).content.decode()
+        self.assertIn('class="file-badge has-thumb"', home_html)
+        self.assertIn('class="card-thumb is-photo"', home_html)
+        self.assertIn('class="card-thumb is-sheet"', home_html)
+        self.assertIn(thumb_url, home_html)
+        self.assertNotIn(reverse("material_thumbnail", args=[failed_img.pk]), home_html)
+        self.assertNotIn(reverse("material_thumbnail", args=[priv_img.pk]), home_html)
