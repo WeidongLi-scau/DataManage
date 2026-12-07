@@ -107,7 +107,7 @@ def _create_material(
         content_type=content_type,
         file_size=len(content),
         sha256=digest,
-        extracted_text=extracted_text or content.decode("utf-8", errors="ignore"),
+        extracted_text=extracted_text or content.decode("utf-8", errors="ignore").replace("\x00", ""),
         status=MaterialVersion.Status.READY,
         created_by=uploaded_by,
     )
@@ -301,8 +301,9 @@ class Batch4Op1SearchAndSavedFilterTests(TestCase):
         self.assertEqual(desc_payload["attributesToRetrieve"], ["id"])
         self.assertIn("extracted_text", desc_payload["attributesToHighlight"])
         self.assertIn("extracted_text", desc_payload["attributesToCrop"])
-        desc_sql = "\n".join(q["sql"] for q in ctx_desc.captured_queries)
-        self.assertNotIn("SUBSTR(", desc_sql.upper())
+        desc_sql_upper = "\n".join(q["sql"] for q in ctx_desc.captured_queries).upper()
+        self.assertNotIn("SUBSTR(", desc_sql_upper)
+        self.assertNotIn("SUBSTRING(", desc_sql_upper)
         self.assertLessEqual(len(ctx_desc.captured_queries), 13)
         self.assertIn('<mark class="search-hl">quantum_token</mark>', resp_desc.content.decode())
 
@@ -314,8 +315,9 @@ class Batch4Op1SearchAndSavedFilterTests(TestCase):
         ):
             resp_fmt = self.client.get(reverse("home"), {"q": "quantum_token"})
         self.assertEqual(resp_fmt.status_code, 200)
-        fmt_sql = "\n".join(q["sql"] for q in ctx_fmt.captured_queries)
-        self.assertNotIn("SUBSTR(", fmt_sql.upper())
+        fmt_sql_upper = "\n".join(q["sql"] for q in ctx_fmt.captured_queries).upper()
+        self.assertNotIn("SUBSTR(", fmt_sql_upper)
+        self.assertNotIn("SUBSTRING(", fmt_sql_upper)
         fmt_html = resp_fmt.content.decode()
         self.assertNotIn("<script>bad()</script>", fmt_html)
         self.assertIn("&lt;script&gt;bad()&lt;/script&gt;", fmt_html)
@@ -335,10 +337,10 @@ class Batch4Op1SearchAndSavedFilterTests(TestCase):
         self.assertIn("extracted_text", body_payload["attributesToHighlight"])
         self.assertIn("extracted_text", body_payload["attributesToCrop"])
         body_sql_list = [q["sql"] for q in ctx_body.captured_queries]
-        self.assertTrue(any("SUBSTR(" in sql.upper() for sql in body_sql_list))
+        self.assertTrue(any("SUBSTR(" in sql.upper() or "SUBSTRING(" in sql.upper() for sql in body_sql_list))
         for sql in body_sql_list:
             if "extracted_text" in sql:
-                self.assertIn("SUBSTR(", sql.upper())
+                self.assertTrue("SUBSTR(" in sql.upper() or "SUBSTRING(" in sql.upper())
         self.assertLessEqual(len(ctx_body.captured_queries), 14)
         self.assertIn('<mark class="search-hl">quantum_token</mark>', resp_body.content.decode())
 

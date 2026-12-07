@@ -224,7 +224,6 @@ class DirectoryTests(TestCase):
         self.material(content=b"second")
         response = self.client.get(reverse("folder_download", args=[self.child.pk]))
         payload = b"".join(response.streaming_content)
-        response.close()
         with zipfile.ZipFile(io.BytesIO(payload)) as archive:
             self.assertEqual(archive.read("待申请项目/2026/application.txt"), b"second")
             self.assertEqual(archive.read(f"待申请项目/2026/{a.pk}-application.txt"), b"first")
@@ -271,7 +270,6 @@ class DirectoryTests(TestCase):
         url = reverse("batch_folders")
         response = self.client.post(url, {"folders": [one.pk, two.pk], "operation": "download"})
         payload = b"".join(response.streaming_content)
-        response.close()
         with zipfile.ZipFile(io.BytesIO(payload)) as archive:
             self.assertEqual(len([name for name in archive.namelist() if name.endswith("application.txt")]), 2)
         response = self.client.post(

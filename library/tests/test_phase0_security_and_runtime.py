@@ -936,20 +936,27 @@ class RuntimeSignalsThrottleAndSQLitePragmasTests(TestCase):
                 self.assertIn("details__contains", mock_filter.call_args.kwargs)
 
     def test_sqlite_connection_created_pragmas(self):
-        with connection.cursor() as cur:
-            cur.execute("PRAGMA busy_timeout;")
-            busy_timeout = cur.fetchone()[0]
-            cur.execute("PRAGMA foreign_keys;")
-            foreign_keys = cur.fetchone()[0]
-        self.assertEqual(busy_timeout, 15000)
-        self.assertEqual(foreign_keys, 1)
+        if connection.vendor == "sqlite":
+            with connection.cursor() as cur:
+                cur.execute("PRAGMA busy_timeout;")
+                busy_timeout = cur.fetchone()[0]
+                cur.execute("PRAGMA foreign_keys;")
+                foreign_keys = cur.fetchone()[0]
+            self.assertEqual(busy_timeout, 15000)
+            self.assertEqual(foreign_keys, 1)
 
         # File-backed SQLite wrapper also enables WAL mode
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = Path(tmpdir) / "pragma_test.sqlite3"
             settings_dict = {
-                **settings.DATABASES["default"],
+                "ENGINE": "django.db.backends.sqlite3",
                 "NAME": str(db_path),
+                "ATOMIC_REQUESTS": False,
+                "AUTOCOMMIT": True,
+                "CONN_MAX_AGE": 0,
+                "CONN_HEALTH_CHECKS": False,
+                "OPTIONS": {"timeout": 15, "transaction_mode": "IMMEDIATE"},
+                "TIME_ZONE": None,
             }
             wrapper = DatabaseWrapper(settings_dict, alias="pragma_check")
             try:

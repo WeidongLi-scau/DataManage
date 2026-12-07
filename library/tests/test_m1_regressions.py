@@ -285,8 +285,8 @@ class M1SecurityTests(TestCase):
                 self.assertIn("no-store", resp.headers.get("Cache-Control", ""), msg=name)
                 if name in {"download_material", "preview_content"}:
                     self.assertIn("private", resp.headers.get("Cache-Control", ""), msg=name)
-                if hasattr(resp, "close"):
-                    resp.close()
+                if getattr(resp, "streaming", False):
+                    b"".join(resp.streaming_content)
 
     def test_sec03_and_f06_debug_default_and_libreoffice_flags(self):
         # Verify DJANGO_DEBUG defaults to "0" in config.settings logic

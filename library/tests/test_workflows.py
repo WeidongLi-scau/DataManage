@@ -207,7 +207,6 @@ class WorkflowTests(TestCase):
         response = self.bulk(items, action="download")
         self.assertEqual(response.status_code, 200)
         contents = b"".join(response.streaming_content)
-        response.close()
         with zipfile.ZipFile(io.BytesIO(contents)) as archive:
             self.assertEqual(archive.read(f"{items[0].pk}/original.txt"), b"first contents")
             self.assertEqual(archive.read(f"{items[1].pk}/original.txt"), b"second contents")
@@ -278,7 +277,6 @@ class WorkflowTests(TestCase):
         item.save()
         response = self.client.get(reverse("version_download", args=[item.pk, original.pk]))
         self.assertEqual(b"".join(response.streaming_content), b"original contents")
-        response.close()
         with self.captureOnCommitCallbacks(execute=True), patch("library.views._enqueue_processing"):
             response = self.client.post(reverse("restore_version", args=[item.pk, original.pk]))
         self.assertEqual(response.status_code, 302)

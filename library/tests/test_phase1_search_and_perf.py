@@ -804,8 +804,8 @@ class R33ExtractedTextDietAndPerfTests(TestCase):
         # 5. /api/v1/materials/<id>/download/ excludes full extracted_text
         with CaptureQueriesContext(connection) as q_dl:
             r_dl = self.client.get(f"/api/v1/materials/{self.md_mat.pk}/download/", **headers)
-            if hasattr(r_dl, "close"):
-                r_dl.close()
+            if getattr(r_dl, "streaming", False):
+                b"".join(r_dl.streaming_content)
         self.assertEqual(r_dl.status_code, 200)
         self.assertEqual(self._full_extracted_text_select_queries(q_dl), [])
 

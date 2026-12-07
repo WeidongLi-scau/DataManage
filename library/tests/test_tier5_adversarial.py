@@ -179,7 +179,8 @@ class Tier5AdversarialBackendTests(TestCase):
             self.assertEqual(ok_cont.status_code, 200)
             self.assertEqual(ok_cont.headers["Content-Type"], "image/png")
             self.assertIn("no-store", ok_cont.headers["Cache-Control"])
-            ok_cont.close()
+            if getattr(ok_cont, "streaming", False):
+                b"".join(ok_cont.streaming_content)
 
             for bad_mat in (m_bomb, m_trunc, m_bad_pdf):
                 prev = client.get(reverse("preview_material", args=[bad_mat.pk]))
@@ -579,7 +580,8 @@ class Tier5AdversarialBackendTests(TestCase):
             )
             self.assertEqual(dl.status_code, 200)
             self.assertEqual(dl["Content-Type"], "application/zip")
-            dl.close()
+            if getattr(dl, "streaming", False):
+                b"".join(dl.streaming_content)
 
             f3 = Folder.objects.create(group=self.g1, name="同组目标", created_by=self.staff)
             mv = self.client.post(
