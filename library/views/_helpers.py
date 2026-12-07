@@ -244,6 +244,81 @@ def _call_enqueue_index_versions(version_ids):
     )(version_ids)
 
 
+def _call_enqueue_index_materials(material_ids, *, version_ids=None):
+    from ..services import search as search_service
+
+    mids = list(dict.fromkeys(int(mid) for mid in material_ids if mid and int(mid) > 0))
+    if not mids:
+        return None
+    resolved_mat = _compat(
+        "enqueue_index_materials",
+        search_service._ORIG_ENQUEUE_INDEX_MATERIALS,
+        search_service._ORIG_ENQUEUE_INDEX_MATERIALS,
+        "library.views",
+        "library.search",
+        "library.services.search",
+    )
+    if resolved_mat is not search_service._ORIG_ENQUEUE_INDEX_MATERIALS:
+        return resolved_mat(mids)
+
+    resolved_ver = _compat(
+        "enqueue_index_versions",
+        search_service._ORIG_ENQUEUE_INDEX_VERSIONS,
+        search_service._ORIG_ENQUEUE_INDEX_VERSIONS,
+        "library.views",
+        "library.search",
+        "library.services.search",
+    )
+    if resolved_ver is not search_service._ORIG_ENQUEUE_INDEX_VERSIONS:
+        if version_ids is not None:
+            vids = list(dict.fromkeys(int(vid) for vid in version_ids if vid))
+        else:
+            vids = list(
+                Material.objects.filter(pk__in=mids, current_version_id__isnull=False).values_list(
+                    "current_version_id", flat=True
+                )
+            )
+        if vids:
+            return resolved_ver(vids)
+        return None
+
+    return search_service._ORIG_ENQUEUE_INDEX_MATERIALS(mids)
+
+
+def _call_delete_index_materials(material_ids):
+    from ..services import search as search_service
+
+    mids = list(dict.fromkeys(int(mid) for mid in material_ids if mid and int(mid) > 0))
+    if not mids or not settings.MEILI_ENABLED:
+        return None
+    resolved_del = _compat(
+        "delete_materials_from_index",
+        search_service._ORIG_DELETE_MATERIALS_FROM_INDEX,
+        search_service._ORIG_DELETE_MATERIALS_FROM_INDEX,
+        "library.views",
+        "library.search",
+        "library.services.search",
+    )
+    if settings.DEV_SYNC_FILE_PROCESSING or resolved_del is not search_service._ORIG_DELETE_MATERIALS_FROM_INDEX:
+        return resolved_del(mids)
+    import django_rq
+
+    use_search_queue = "search" in getattr(settings, "RQ_QUEUES", {})
+    for i in range(0, len(mids), 200):
+        chunk = mids[i : i + 200]
+        try:
+            if use_search_queue:
+                django_rq.get_queue("search").enqueue(
+                    "library.tasks.delete_materials_from_index_task", chunk, job_timeout=300
+                )
+            else:
+                django_rq.enqueue("library.tasks.delete_materials_from_index_task", chunk, job_timeout=300)
+        except Exception:
+            logger.warning("Could not enqueue batch search deletion; falling back to sync", exc_info=True)
+            resolved_del(chunk)
+    return None
+
+
 def _call_search_materials(*args, **kwargs):
     from ..services import search as search_service
 

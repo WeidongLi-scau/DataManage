@@ -3,14 +3,16 @@ import tempfile
 from urllib.parse import urlencode
 import zipfile
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Count, Q, Value
+from django.db.models import Count, Value
 from django.db.models.functions import Coalesce, NullIf
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 
@@ -20,23 +22,27 @@ from ..permissions import (
     accessible_groups,
     accessible_materials,
     can_manage_material,
+    can_publish_to_group,
     managed_group_id_set,
 )
 from ..services.bibliography import (
     AUTHOR_ROLE_FILTER_CHOICES,
     AUTHOR_ROLE_FILTER_VALUES,
-    build_author_filter_q,
-    build_author_role_filter_q,
-    build_journal_filter_q,
 )
 from ..services.exports import export_response
+from ..services.material_query import (
+    PUBLICATION_SORT_CHOICES,
+    PUBLICATION_SORT_KEYS,
+    build_publication_queryset,
+)
 from ..services.search import sync_version_text_chunks
 from ..services.validation import parse_ascii_int as _parse_ascii_int
 from ..templatetags.library_extras import can_preview_version
 from ._helpers import (
-    _call_enqueue_index_versions,
+    _call_enqueue_index_materials,
     _call_enqueue_processing,
     _call_public_audit,
+    _call_search_materials,
     _call_selected_materials,
     audit,
     selected_materials,
@@ -230,6 +236,8 @@ def bulk_materials(request):
                 target = get_object_or_404(context["groups"], pk=target_pk) if target_pk is not None else None
                 if target is None:
                     context["error"] = "请选择项目组。"
+                elif action == "add_group" and not can_publish_to_group(request.user, target):
+                    raise Http404
                 elif action == "remove_group":
                     for item in materials:
                         remaining = item.groups.exclude(pk=target.pk)
@@ -300,6 +308,10 @@ def bulk_materials(request):
                                 )
                             ):
                                 raise Http404
+                            if action == "add_group" and (
+                                target is None or not can_publish_to_group(request.user, target)
+                            ):
+                                raise Http404
                             if (
                                 action == "add_group"
                                 and target is not None
@@ -309,6 +321,7 @@ def bulk_materials(request):
                             ):
                                 needs_public_confirm_after_lock = True
                             else:
+                                material_ids = []
                                 version_ids = []
                                 for item in locked:
                                     if (
@@ -370,10 +383,15 @@ def bulk_materials(request):
                                         before=before_bulk,
                                         after=after_bulk,
                                     )
+                                    material_ids.append(item.pk)
                                     if item.current_version_id:
                                         version_ids.append(item.current_version_id)
-                                if version_ids:
-                                    transaction.on_commit(lambda ids=version_ids: _call_enqueue_index_versions(ids))
+                                if material_ids:
+                                    transaction.on_commit(
+                                        lambda mids=material_ids, vids=version_ids: _call_enqueue_index_materials(
+                                            mids, version_ids=vids
+                                        )
+                                    )
                         if needs_public_confirm_after_lock:
                             context["exposing_private_to_public"] = True
                             context["error"] = "请先勾选下方的公开访问确认复选框，再执行公开操作。"
@@ -383,36 +401,26 @@ def bulk_materials(request):
     return render(request, "library/bulk_materials.html", context)
 
 
+_PUBLICATION_EXPORT_FORMATS = frozenset({"csv", "xlsx", "bib", "gbt7714", "apa"})
+
+
 @login_required
 def publications(request):
-    items = (
-        accessible_materials(request.user)
-        .filter(record_type=Material.RecordType.PUBLICATION)
-        .select_related("publication", "publication__journal", "category")
-        .prefetch_related("groups")
-        .order_by("-publication__publication_year", "-created_at")
-    )
-    params = {key: request.GET.get(key, "").strip() for key in ("year", "author", "journal", "group", "author_role")}
+    params = {
+        key: request.GET.get(key, "").replace("\x00", "").strip()[:200]
+        for key in ("q", "year", "author", "journal", "group", "author_role", "sort")
+    }
     if params["author_role"] not in AUTHOR_ROLE_FILTER_VALUES:
         params["author_role"] = ""
-    target_year = _parse_ascii_int(params["year"], min_value=1, max_value=9999)
-    if target_year is not None:
-        items = items.filter(
-            Q(publication__publication_year=target_year) | Q(publication__publication_date__year=target_year)
-        )
-    if params["author"]:
-        items = items.filter(build_author_filter_q(params["author"]))
-    if params["journal"]:
-        items = items.filter(build_journal_filter_q(params["journal"]))
-    if params["author_role"]:
-        items = items.filter(build_author_role_filter_q(params["author_role"]))
-    group_pk = _parse_ascii_int(params["group"])
-    if group_pk is not None:
-        group = get_object_or_404(accessible_groups(request.user), pk=group_pk)
-        items = items.filter(groups=group)
-    export_format = request.GET.get("format")
-    if export_format in {"csv", "xlsx", "bib"}:
-        export_items = list(
+    if params["sort"] not in PUBLICATION_SORT_KEYS:
+        params["sort"] = "-year"
+
+    items = build_publication_queryset(request.user, params, search_fn=_call_search_materials)
+
+    export_format = (request.GET.get("format") or "").strip().lower()
+    if export_format in _PUBLICATION_EXPORT_FORMATS:
+        max_rows = max(1, int(getattr(settings, "PUBLICATION_EXPORT_MAX_ROWS", 2000)))
+        export_qs = (
             items.select_related(None)
             .select_related("publication", "publication__journal")
             .only(
@@ -421,11 +429,14 @@ def publications(request):
                 "record_type",
                 "created_at",
                 "publication__authors",
+                "publication__author_role",
+                "publication__corresponding_authors",
                 "publication__publication_year",
                 "publication__publication_month",
                 "publication__publication_date",
                 "publication__journal_name",
                 "publication__journal__name",
+                "publication__journal__abbreviation",
                 "publication__volume",
                 "publication__issue",
                 "publication__pages",
@@ -433,6 +444,17 @@ def publications(request):
                 "publication__url",
             )
         )
+        export_items = list(export_qs[: max_rows + 1])
+        if len(export_items) > max_rows:
+            clean_query = request.GET.copy()
+            clean_query.pop("format", None)
+            encoded = clean_query.urlencode()
+            target_url = f"{reverse('publications')}?{encoded}" if encoded else reverse("publications")
+            messages.warning(
+                request,
+                f"单次最多导出 {max_rows} 条成果，请先通过关键词、年份、作者或期刊缩小筛选范围后再导出。",
+            )
+            return redirect(target_url)
         _call_public_audit(
             audit, request.user, "publication.export", request.user, format=export_format, count=len(export_items)
         )
@@ -519,11 +541,12 @@ def publications(request):
         {
             "page_obj": page_obj,
             "filters": params,
-            "filter_query": urlencode({k: v for k, v in params.items() if v}),
+            "filter_query": urlencode({k: v for k, v in params.items() if v and not (k == "sort" and v == "-year")}),
             "groups": accessible_groups(request.user),
             "year_summary": year_summary,
             "journal_summary": journal_summary,
             "role_summary": role_summary,
             "author_role_choices": AUTHOR_ROLE_FILTER_CHOICES,
+            "sort_choices": PUBLICATION_SORT_CHOICES,
         },
     )

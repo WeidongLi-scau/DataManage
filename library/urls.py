@@ -56,7 +56,9 @@ urlpatterns = [
     path("", views.home, name="home"),
     path("upload/", views.upload, name="upload"),
     path("batches/<int:batch_id>/", views.upload_batch_detail, name="upload_batch_detail"),
+    path("batches/<int:batch_id>/status/", views.upload_batch_status, name="upload_batch_status"),
     path("materials/<int:material_id>/", views.material_detail, name="material_detail"),
+    path("materials/<int:material_id>/status/", views.material_processing_status, name="material_processing_status"),
     path("materials/<int:material_id>/edit/", views.edit_material, name="edit_material"),
     path("materials/<int:material_id>/replace/", views.replace_material, name="replace_material"),
     path(
@@ -82,6 +84,7 @@ urlpatterns = [
     path("materials/<int:material_id>/thumbnail/", views.material_thumbnail, name="material_thumbnail"),
     path("materials/<int:material_id>/preview/", views.preview_material, name="preview_material"),
     path("materials/<int:material_id>/preview/content/", views.preview_content, name="preview_content"),
+    path("materials/<int:material_id>/preview/text/", views.material_extracted_text, name="material_extracted_text"),
     path("materials/<int:material_id>/delete/", views.delete_material, name="delete_material"),
     path("materials/<int:material_id>/restore/", views.restore_material, name="restore_material"),
     path("materials/<int:material_id>/star/", views.material_star_toggle, name="material_star_toggle"),

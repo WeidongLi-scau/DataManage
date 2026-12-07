@@ -137,11 +137,8 @@ def main(argv: list[str] | None = None) -> int:
         from tests.e2e import harness
 
         django.setup()
-        harness.configure_sqlite_database_options()
-        harness.register_sqlite_connection_hook()
 
         call_command("migrate", "--noinput", verbosity=0)
-        harness.apply_sqlite_pragmas(sqlite_path)
         if not settings.DEBUG:
             call_command("collectstatic", "--noinput", verbosity=0)
 

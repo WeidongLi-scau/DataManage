@@ -61,7 +61,12 @@ def get_skill_source_dir() -> Path:
 
 def skill_bundle_available(skill_dir: Path | None = None) -> bool:
     target = skill_dir or get_skill_source_dir()
-    return target.is_dir() and (target / "SKILL.md").is_file() and (target / "scripts" / "teaminfo_cli.py").is_file()
+    return (
+        target.is_dir()
+        and (target / "SKILL.md").is_file()
+        and (target / "scripts" / "teaminfo_cli.py").is_file()
+        and (target / "scripts" / "teaminfo_mcp.py").is_file()
+    )
 
 
 def _is_excluded_dir(name: str) -> bool:

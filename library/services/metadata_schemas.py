@@ -371,3 +371,22 @@ def extract_effective_year(material) -> int | None:
 
 def material_matches_year(material, year_int: int) -> bool:
     return year_int in extract_effective_years(material)
+
+
+def serialize_extra_metadata_schemas() -> dict:
+    def _serialize_spec(spec: MetadataFieldSpec) -> dict:
+        return {
+            "key": spec.key,
+            "label": spec.label,
+            "placeholder": spec.placeholder,
+            "max_length": spec.max_length,
+            "kind": spec.kind,
+            "choices": list(spec.choices),
+        }
+
+    return {
+        "common_fields": [_serialize_spec(spec) for spec in COMMON_FIELD_SPECS],
+        "by_record_type": {
+            rt: [_serialize_spec(spec) for spec in specs] for rt, specs in RECORD_TYPE_FIELD_SPECS.items()
+        },
+    }

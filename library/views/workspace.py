@@ -1,6 +1,7 @@
 import json
 from urllib.parse import urlencode
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
@@ -14,15 +15,16 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
 from ..models import ArchiveGroup, Material, MaterialVersion, RecentMaterialAccess, SavedFilter, StarredMaterial
-from ..permissions import accessible_materials, visible_group_id_set
+from ..permissions import _UNSET, accessible_materials, visible_group_id_set
 from ..services.bibliography import (
     AUTHOR_ROLE_FILTER_LABELS,
     build_author_filter_q,
     build_journal_filter_q,
     match_author_roles_from_query,
 )
-from ..services.folders import folder_path
+from ..services.folders import build_folder_path_map, folder_path
 from ..services.preview import can_preview_version
+from ..services.search import search_materials_page
 from ._helpers import _audit, _call_audit
 
 
@@ -284,7 +286,7 @@ def workspace_recent(request):
     )
 
 
-def _quick_search_item(material, allowed_group_ids):
+def _quick_search_item(material, allowed_group_ids, *, folder_path_map=None):
     version = material.current_version
     if version is not None:
         ext = (version.extension or "").lstrip(".").strip().lower() or "file"
@@ -296,7 +298,7 @@ def _quick_search_item(material, allowed_group_ids):
     folder = material.folder
     if folder is not None and folder.deleted_at is None and folder.group.is_active:
         if allowed_group_ids is None or folder.group_id in allowed_group_ids:
-            path_str = folder_path(folder)
+            path_str = (folder_path_map.get(folder.pk) if folder_path_map is not None else None) or folder_path(folder)
     can_prev = _is_version_previewable(version)
     return {
         "id": material.pk,
@@ -346,27 +348,47 @@ def workspace_quick_search(request):
             .defer("material__current_version__extracted_text")
             .order_by("-accessed_at", "-pk")[:6]
         )
-        items = [_quick_search_item(row.material, allowed_group_ids) for row in recent_rows]
+        folder_path_map = build_folder_path_map(
+            [row.material.folder_id for row in recent_rows if row.material.folder_id]
+        )
+        items = [
+            _quick_search_item(row.material, allowed_group_ids, folder_path_map=folder_path_map) for row in recent_rows
+        ]
         return JsonResponse({"ok": True, "mode": "recent", "query": "", "items": items})
 
-    matched_roles = match_author_roles_from_query(query)
-    qs = (
-        accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
-        .select_related("current_version", "folder", "folder__group", "publication", "publication__journal")
-        .defer("current_version__extracted_text")
-        .filter(
-            Q(title__icontains=query)
-            | Q(current_version__original_name__icontains=query)
-            | Q(tags__icontains=query)
-            | Q(description__icontains=query)
-            | build_author_filter_q(query)
-            | build_journal_filter_q(query)
-            | Q(publication__doi__icontains=query)
-            | (Q(publication__author_role__in=matched_roles) if matched_roles else Q(pk__in=[]))
+    mats = None
+    if settings.MEILI_ENABLED:
+        paged_res = search_materials_page(
+            request.user,
+            query,
+            page=1,
+            page_size=8,
+            allowed_group_ids=(list(allowed_group_ids) if allowed_group_ids is not None else _UNSET),
+            include_snippets=False,
         )
-        .order_by("-updated_at", "-pk")[:8]
-    )
-    items = [_quick_search_item(mat, allowed_group_ids) for mat in qs]
+        if paged_res is not None:
+            mats = list(paged_res["items"][:8])
+
+    if mats is None:
+        matched_roles = match_author_roles_from_query(query)
+        mats = list(
+            accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
+            .select_related("current_version", "folder", "folder__group", "publication", "publication__journal")
+            .defer("current_version__extracted_text")
+            .filter(
+                Q(title__icontains=query)
+                | Q(current_version__original_name__icontains=query)
+                | Q(tags__icontains=query)
+                | Q(description__icontains=query)
+                | build_author_filter_q(query)
+                | build_journal_filter_q(query)
+                | Q(publication__doi__icontains=query)
+                | (Q(publication__author_role__in=matched_roles) if matched_roles else Q(pk__in=[]))
+            )
+            .order_by("-updated_at", "-pk")[:8]
+        )
+    folder_path_map = build_folder_path_map([mat.folder_id for mat in mats if mat.folder_id])
+    items = [_quick_search_item(mat, allowed_group_ids, folder_path_map=folder_path_map) for mat in mats]
     return JsonResponse({"ok": True, "mode": "search", "query": query, "items": items})
 
 

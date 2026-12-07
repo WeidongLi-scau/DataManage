@@ -1,5 +1,7 @@
-{% extends 'library/base.html' %}{% load library_extras %}
+{% extends 'library/base.html' %}{% load static library_extras %}
 {% block title %}已发表成果 · 组内资料库{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/publications.css' %}">{% endblock %}
+{% block extra_js %}<script src="{% static 'library/js/publications-bulk.js' %}" defer></script><script src="{% static 'library/js/quick-preview.js' %}" defer></script>{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>
@@ -13,6 +15,8 @@
       <a class="action-popover-item" href="{% if filter_query %}?{{ filter_query }}&amp;format=xlsx{% else %}?format=xlsx{% endif %}"><span>导出 Excel</span><small>.xlsx</small></a>
       <a class="action-popover-item" href="{% if filter_query %}?{{ filter_query }}&amp;format=csv{% else %}?format=csv{% endif %}"><span>导出 CSV</span><small>.csv</small></a>
       <a class="action-popover-item" href="{% if filter_query %}?{{ filter_query }}&amp;format=bib{% else %}?format=bib{% endif %}"><span>导出 BibTeX</span><small>.bib</small></a>
+      <a class="action-popover-item" href="{% if filter_query %}?{{ filter_query }}&amp;format=gbt7714{% else %}?format=gbt7714{% endif %}"><span>导出 GB/T 7714</span><small>.txt</small></a>
+      <a class="action-popover-item" href="{% if filter_query %}?{{ filter_query }}&amp;format=apa{% else %}?format=apa{% endif %}"><span>导出 APA</span><small>.txt</small></a>
     </div>
     <details class="action-disclosure-fallback" data-no-js-only>
       <summary class="button secondary">导出 ▾</summary>
@@ -20,6 +24,8 @@
         <a class="action-popover-item" href="{% if filter_query %}?{{ filter_query }}&amp;format=xlsx{% else %}?format=xlsx{% endif %}"><span>导出 Excel</span><small>.xlsx</small></a>
         <a class="action-popover-item" href="{% if filter_query %}?{{ filter_query }}&amp;format=csv{% else %}?format=csv{% endif %}"><span>导出 CSV</span><small>.csv</small></a>
         <a class="action-popover-item" href="{% if filter_query %}?{{ filter_query }}&amp;format=bib{% else %}?format=bib{% endif %}"><span>导出 BibTeX</span><small>.bib</small></a>
+        <a class="action-popover-item" href="{% if filter_query %}?{{ filter_query }}&amp;format=gbt7714{% else %}?format=gbt7714{% endif %}"><span>导出 GB/T 7714</span><small>.txt</small></a>
+        <a class="action-popover-item" href="{% if filter_query %}?{{ filter_query }}&amp;format=apa{% else %}?format=apa{% endif %}"><span>导出 APA</span><small>.txt</small></a>
       </div>
     </details>
     <a class="button ghost" href="{% url 'user_guide_chapter' 'publications-and-collab' %}">使用指南</a>
@@ -28,6 +34,7 @@
 
 <search class="search-surface" aria-label="筛选成果">
   <form method="get" action="{% url 'publications' %}" class="publication-filters">
+    <label for="pub-filter-q">关键词<input id="pub-filter-q" name="q" value="{{ filters.q }}" type="search" placeholder="标题、摘要、DOI、作者或全文"></label>
     <label for="pub-filter-year">发表年份<input id="pub-filter-year" type="text" name="year" value="{{ filters.year }}" inputmode="numeric" maxlength="4" placeholder="如 2025"></label>
     <label for="pub-filter-author">作者<input id="pub-filter-author" name="author" value="{{ filters.author }}" type="search" placeholder="支持 Peng Chaoda / Chaoda Peng"></label>
     <label for="pub-filter-author-role">署名角色
@@ -47,6 +54,13 @@
         {% endfor %}
       </select>
     </label>
+    <label for="pub-filter-sort">排序方式
+      <select id="pub-filter-sort" name="sort" data-searchable="false" data-pub-sort>
+        {% for val, label in sort_choices %}
+          <option value="{{ val }}" {% if filters.sort == val %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
     <div class="heading-actions">
       <button class="button secondary" type="submit">应用筛选</button>
       <a class="button ghost" href="{% url 'publications' %}">清除</a>
@@ -61,7 +75,7 @@
         <span class="pub-overview-label">署名分布</span>
         <div class="tag-row">
           {% for row in role_summary %}
-            <a class="tag tabular pub-role-pill {{ row.css_class }}{% if filters.author_role == row.key %} is-active{% endif %}" href="?author_role={{ row.key|urlencode }}{% if filters.year %}&amp;year={{ filters.year|urlencode }}{% endif %}{% if filters.author %}&amp;author={{ filters.author|urlencode }}{% endif %}{% if filters.journal %}&amp;journal={{ filters.journal|urlencode }}{% endif %}{% if filters.group %}&amp;group={{ filters.group|urlencode }}{% endif %}">{{ row.label }} · {{ row.total }} 篇</a>
+            <a class="tag tabular pub-role-pill {{ row.css_class }}{% if filters.author_role == row.key %} is-active{% endif %}" href="?author_role={{ row.key|urlencode }}{% if filters.q %}&amp;q={{ filters.q|urlencode }}{% endif %}{% if filters.year %}&amp;year={{ filters.year|urlencode }}{% endif %}{% if filters.author %}&amp;author={{ filters.author|urlencode }}{% endif %}{% if filters.journal %}&amp;journal={{ filters.journal|urlencode }}{% endif %}{% if filters.group %}&amp;group={{ filters.group|urlencode }}{% endif %}{% if filters.sort and filters.sort != '-year' %}&amp;sort={{ filters.sort|urlencode }}{% endif %}">{{ row.label }} · {{ row.total }} 篇</a>
           {% endfor %}
         </div>
       </div>
@@ -71,7 +85,7 @@
         <span class="pub-overview-label">年份分布</span>
         <div class="tag-row">
           {% for row in year_summary %}
-            <a class="tag tabular" href="?year={{ row.publication__publication_year }}{% if filters.author %}&amp;author={{ filters.author|urlencode }}{% endif %}{% if filters.author_role %}&amp;author_role={{ filters.author_role|urlencode }}{% endif %}{% if filters.journal %}&amp;journal={{ filters.journal|urlencode }}{% endif %}{% if filters.group %}&amp;group={{ filters.group|urlencode }}{% endif %}">{{ row.publication__publication_year }} · {{ row.total }} 篇</a>
+            <a class="tag tabular" href="?year={{ row.publication__publication_year }}{% if filters.q %}&amp;q={{ filters.q|urlencode }}{% endif %}{% if filters.author %}&amp;author={{ filters.author|urlencode }}{% endif %}{% if filters.author_role %}&amp;author_role={{ filters.author_role|urlencode }}{% endif %}{% if filters.journal %}&amp;journal={{ filters.journal|urlencode }}{% endif %}{% if filters.group %}&amp;group={{ filters.group|urlencode }}{% endif %}{% if filters.sort and filters.sort != '-year' %}&amp;sort={{ filters.sort|urlencode }}{% endif %}">{{ row.publication__publication_year }} · {{ row.total }} 篇</a>
           {% endfor %}
         </div>
       </div>
@@ -81,7 +95,7 @@
         <span class="pub-overview-label">主要期刊 / 来源</span>
         <div class="tag-row">
           {% for row in journal_summary %}
-            <a class="tag tabular" href="?journal={{ row.resolved_journal|urlencode }}{% if filters.year %}&amp;year={{ filters.year|urlencode }}{% endif %}{% if filters.author %}&amp;author={{ filters.author|urlencode }}{% endif %}{% if filters.author_role %}&amp;author_role={{ filters.author_role|urlencode }}{% endif %}{% if filters.group %}&amp;group={{ filters.group|urlencode }}{% endif %}">{{ row.resolved_journal }} · {{ row.total }}{% if row.show_abbr %} ({{ row.resolved_abbr }}){% endif %}</a>
+            <a class="tag tabular" href="?journal={{ row.resolved_journal|urlencode }}{% if filters.q %}&amp;q={{ filters.q|urlencode }}{% endif %}{% if filters.year %}&amp;year={{ filters.year|urlencode }}{% endif %}{% if filters.author %}&amp;author={{ filters.author|urlencode }}{% endif %}{% if filters.author_role %}&amp;author_role={{ filters.author_role|urlencode }}{% endif %}{% if filters.group %}&amp;group={{ filters.group|urlencode }}{% endif %}{% if filters.sort and filters.sort != '-year' %}&amp;sort={{ filters.sort|urlencode }}{% endif %}">{{ row.resolved_journal }} · {{ row.total }}{% if row.show_abbr %} ({{ row.resolved_abbr }}){% endif %}</a>
           {% endfor %}
         </div>
       </div>

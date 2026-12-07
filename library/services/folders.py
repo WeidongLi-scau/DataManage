@@ -130,6 +130,44 @@ def folder_path(folder):
     return " / ".join([folder.group.name] + [item.name for item in ancestors(folder)]) if folder else "待整理"
 
 
+def build_folder_path_map(folder_ids) -> dict[int, str]:
+    requested = [int(fid) for fid in dict.fromkeys(folder_ids) if fid is not None]
+    if not requested:
+        return {}
+    by_id: dict[int, Folder] = {}
+    pending = set(requested)
+    for _ in range(32):
+        missing = pending - set(by_id)
+        if not missing:
+            break
+        loaded = list(Folder.objects.filter(pk__in=missing).select_related("group"))
+        if not loaded:
+            break
+        next_pending: set[int] = set()
+        for folder in loaded:
+            by_id[folder.pk] = folder
+            if folder.parent_id is not None and folder.parent_id not in by_id:
+                next_pending.add(folder.parent_id)
+        pending = next_pending
+
+    path_map: dict[int, str] = {}
+    for fid in requested:
+        curr = by_id.get(fid)
+        if curr is None:
+            continue
+        names: list[str] = []
+        seen: set[int] = set()
+        root = curr
+        while curr is not None and curr.pk not in seen:
+            seen.add(curr.pk)
+            names.append(curr.name)
+            root = curr
+            curr = by_id.get(curr.parent_id) if curr.parent_id is not None else None
+        names.reverse()
+        path_map[fid] = " / ".join([root.group.name, *names])
+    return path_map
+
+
 def create_folder(group, parent, name, user, description=""):
     name = clean_name(name)
     normalized = name.casefold()

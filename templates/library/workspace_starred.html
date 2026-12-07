@@ -1,5 +1,7 @@
-{% extends 'library/base.html' %}{% load directory_tags library_extras %}
+{% extends 'library/base.html' %}{% load static directory_tags library_extras %}
 {% block title %}我的星标 · 组内资料库{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/search.css' %}">{% endblock %}
+{% block extra_js %}<script src="{% static 'library/js/quick-preview.js' %}" defer></script>{% endblock %}
 {% block content %}
 <section class="page-heading">
   <div>

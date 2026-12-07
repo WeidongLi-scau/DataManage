@@ -510,8 +510,24 @@ class PublicationSearchAndRolesTests(TestCase):
         self.assertEqual(r_patch.json()["publication"]["corresponding_authors"], "Yuanjun Chen")
 
     def test_manage_journals_update_reindexes_linked_publications(self):
+        # Also include a pure BibTeX publication (current_version=None) linked to self.j_tevc
+        bib_only = Material.objects.create(
+            title="BibOnly TEVC Paper",
+            record_type=Material.RecordType.PUBLICATION,
+            uploaded_by=self.user,
+            folder=self.folder,
+        )
+        bib_only.groups.add(self.group)
+        PublicationMetadata.objects.create(
+            material=bib_only,
+            authors="Peng Chaoda",
+            journal=self.j_tevc,
+            journal_name=self.j_tevc.name,
+            publication_year=2026,
+        )
+
         self.client.force_login(self.user)
-        with patch("library.views.management._call_enqueue_index_versions") as mock_reindex:
+        with patch("library.views.management._call_enqueue_index_materials") as mock_reindex:
             resp = self.client.post(
                 reverse("edit_journal", args=[self.j_tevc.pk]),
                 {
@@ -525,7 +541,7 @@ class PublicationSearchAndRolesTests(TestCase):
             reindexed_ids = mock_reindex.call_args.args[0]
             self.assertCountEqual(
                 reindexed_ids,
-                [self.m_tevc_first.current_version_id, self.m_tevc_both.current_version_id],
+                [self.m_tevc_first.pk, self.m_tevc_both.pk, bib_only.pk],
             )
 
     def test_quick_search_and_bibtex_batch_import_support_abbr_author_and_role(self):

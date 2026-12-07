@@ -10,7 +10,7 @@ web
 
 - **导师 / 课题组负责人（PI / 管理员）**：维护项目授权边界、成员账户与安全审计，快速核查论文终稿、经费台账、专利与系统运行健康度。
 - **硕博研究生与博士后（常规科研成员 / 项目负责人）**：高频检索课题组论文、实验数据、代码与课件，在线预览核对（PDF / Office / ZIP / 代码 / 图片），维护版本与批注、建立双向关联、导出学术引文，并批量归档实验材料。
-- **使用 AI 助手的科研成员（Agent / CLI 用户）**：签发按权限域与项目组收窄的个人访问令牌（PAT），通过 `teaminfo_cli.py` 与 `teaminfo-library` Skill 在内网安全读写授权资料。
+- **使用 AI 助手的科研成员（Agent / CLI 用户）**：签发按权限域与项目组收窄的个人访问令牌（PAT），通过 `teaminfo_cli.py`、薄 MCP stdio 适配层 `teaminfo_mcp.py` 与 `teaminfo-library` Skill 在内网安全读写授权资料。
 
 ## Product Purpose
 
@@ -29,7 +29,7 @@ DataManage（TeamInfo）是课题组内部的高信息密度科研归档与知�
 
 ## Capabilities and Constraints
 
-- **核心能力**：7 类科研档案与扩展属性、SHA-256 内容去重与不可变版本历史、乐观锁并发冲突保护（HTTP 409）、多格式在线预览（含零解压 ZIP 目录树）、Meilisearch/DB 全文检索与已存筛选、BibTeX 预检批量导入与 GB/T 7714 / APA / BibTeX 引用导出、版本批注、10 类双向关联、星标与最近动态、软删除回收站、`/api/v1/` PAT 令牌与站内 `/guide/` 使用手册。
+- **核心能力**：7 类科研档案与扩展属性、SHA-256 内容去重与不可变版本历史、全链路乐观锁并发冲突保护（HTTP 409，覆盖编辑、版本替换、目录移动与 API 写操作）、多格式在线预览（含零解压 ZIP 目录树、内容寻址缩略图磁盘缓存、扩展源码预览及行号渲染与按需懒加载「已提取全文」/ `?view=text`）、详情与上传批次自动状态轮询及一键重试、零停机 Meilisearch 相关性排序与标题/正文高亮检索（含纯 BibTeX 成果全生命周期同步与多词数据库回退）及已存筛选、`/publications/` 关键词与排序检索、BibTeX 预检批量导入与 15 列五格式（XLSX / CSV / BibTeX / GB/T 7714 / APA）引用导出、版本批注、10 类双向关联、星标与最近动态、软删除回收站（O(1) 存储治理覆盖 `objects/`/`originals/`/`previews/`/`thumbnails/`）、强化校验的灾备备份恢复（`format=2` + 防恶意归档检测）、`/api/v1/` PAT 令牌（单用户上限、停用自动吊销与 `/api/v1/capabilities/` 扩展元数据模式自发现）、零依赖 MCP stdio 适配层（`teaminfo_mcp.py`）与供应链加固的跨平台 Skill 离线安装器，以及站内 `/guide/` 使用手册。
 - **硬性约束**：
   - 零外部 CDN（纯内网离线可用，兼容 `ManifestStaticFilesStorage`）。
   - Strict CSP 零内联（模板零 `style=`/`on*=`，JS 零 `.style.*` 写入）。
@@ -47,7 +47,7 @@ DataManage（TeamInfo）是课题组内部的高信息密度科研归档与知�
 
 - 站内使用手册：`docs/guide/`（6 章，映射 `/guide/`）。
 - 架构与规范文档：`README.md`、`DESIGN.md`、`SECURITY.md`、`docs/technical/`。
-- 自动化基线：413 项 Django 单测与 Playwright + 自托管 `axe-core` v4.14.1 双模式 E2E 套件（`tests/e2e/`）。
+- 自动化基线：510 项 Django 单测与 Playwright + 自托管 `axe-core` v4.14.1 双模式 E2E 套件（`tests/e2e/`），以及 CI Agent Skill/MCP 门禁与 SQLite/PostgreSQL 规模 SQL 预算基准（`scripts/benchmark_scale.py`）。
 - 不得编造外部客户案例、指标背书或不存在的功能承诺。
 
 ## Product Principles

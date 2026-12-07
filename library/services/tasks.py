@@ -16,6 +16,7 @@ import zlib
 
 from django.conf import settings
 from django.core.files import File
+from django.core.files.storage import default_storage
 from django.db import transaction
 from django.utils import timezone
 from docx import Document as DocxDocument
@@ -35,7 +36,14 @@ from .preview import (
     decode_zip_entry_name,
     validate_image_stream,
 )
-from .search import index_version, index_versions, rebuild_search_index_all, sync_version_text_chunks
+from .search import (
+    delete_materials_from_index,
+    index_materials,
+    index_version,
+    index_versions,
+    rebuild_search_index_all,
+    sync_version_text_chunks,
+)
 
 logger = logging.getLogger(__name__)
 _LOG_CTRL_RE = re.compile(r"[\r\n\t\x00-\x1f\x7f]")
@@ -538,6 +546,7 @@ def recover_stale_processing_versions(*, stale_minutes=None, now=None):
         stale_versions = list(
             MaterialVersion.objects.select_for_update(of=("self",))
             .select_related("material")
+            .defer("extracted_text")
             .filter(status=MaterialVersion.Status.PROCESSING, updated_at__lte=cutoff)
             .order_by("pk")
         )
@@ -567,6 +576,41 @@ def index_versions_task(version_ids):
     )
 
 
+def index_materials_task(material_ids):
+    _compat("index_materials", index_materials, _ORIG_INDEX_MATERIALS, ("library.search", "library.services.search"))(
+        material_ids
+    )
+
+
+def delete_materials_from_index_task(material_ids):
+    _compat(
+        "delete_materials_from_index",
+        delete_materials_from_index,
+        _ORIG_DELETE_MATERIALS_FROM_INDEX,
+        ("library.search", "library.services.search"),
+    )(material_ids)
+
+
+def _extract_pdf_text_bounded(reader, *, max_chars=1_000_000) -> str:
+    chunks = []
+    total = 0
+    for page in reader.pages:
+        page_text = (page.extract_text() or "").replace("\x00", "")
+        if not page_text:
+            continue
+        sep = 1 if chunks else 0
+        remaining = max_chars - total - sep
+        if remaining <= 0:
+            break
+        if len(page_text) > remaining:
+            page_text = page_text[:remaining]
+        chunks.append(page_text)
+        total += sep + len(page_text)
+        if total >= max_chars:
+            break
+    return "\n".join(chunks)[:max_chars]
+
+
 def rebuild_search_index_task():
     return _compat(
         "rebuild_search_index_all",
@@ -581,7 +625,12 @@ def process_version(version_id, *, force=False):
     stale_minutes = max(1, int(getattr(settings, "STALE_PROCESSING_MINUTES", 15)))
     stale_cutoff = timezone.now() - timedelta(minutes=stale_minutes)
     with transaction.atomic():
-        version = MaterialVersion.objects.select_for_update(of=("self",)).select_related("material").get(pk=version_id)
+        version = (
+            MaterialVersion.objects.select_for_update(of=("self",))
+            .select_related("material", "stored_file")
+            .defer("extracted_text")
+            .get(pk=version_id)
+        )
         ext = (version.extension or "").lower()
         if (
             not force
@@ -626,21 +675,85 @@ def process_version(version_id, *, force=False):
         return version.status
     try:
         path = _compat("Path", Path, _ORIG_PATH)(version.original_file.path)
-        digest = hashlib.sha256()
-        with path.open("rb") as source:
-            for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                digest.update(chunk)
-        version.sha256 = digest.hexdigest()
+        if not force and version.sha256:
+            pass
+        elif not force and version.stored_file_id and version.stored_file and version.stored_file.sha256:
+            version.sha256 = version.stored_file.sha256
+        else:
+            digest = hashlib.sha256()
+            with path.open("rb") as source:
+                for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            version.sha256 = digest.hexdigest()
+
+        ext = (version.extension or "").lower()
+        donor = None
+        if not force and version.stored_file_id and path.is_file():
+            candidate_donor = (
+                MaterialVersion.objects.filter(
+                    stored_file_id=version.stored_file_id,
+                    extension=ext,
+                    status=MaterialVersion.Status.READY,
+                    error_message="",
+                )
+                .exclude(pk=version.pk)
+                .order_by("-pk")
+                .first()
+            )
+            if candidate_donor is not None:
+                if ext not in OFFICE_PREVIEW_EXTENSIONS or (
+                    bool(candidate_donor.preview_file) and default_storage.exists(candidate_donor.preview_file.name)
+                ):
+                    donor = candidate_donor
+        if donor is not None:
+            version.extracted_text = _sanitize_extracted_text(donor.extracted_text)
+            version.content_type = donor.content_type or "application/octet-stream"
+            if ext in OFFICE_PREVIEW_EXTENSIONS and donor.preview_file:
+                version.preview_file.name = donor.preview_file.name
+            version.status = MaterialVersion.Status.READY
+            version.error_message = ""
+            version._skip_text_chunk_sync = True
+            try:
+                version.save(
+                    update_fields=[
+                        "sha256",
+                        "extracted_text",
+                        "content_type",
+                        "status",
+                        "error_message",
+                        "preview_file",
+                        "updated_at",
+                    ]
+                )
+            finally:
+                version._skip_text_chunk_sync = False
+            sync_version_text_chunks(version)
+            UploadBatchItem.objects.filter(
+                material_id=version.material_id,
+                material__current_version_id=version.pk,
+            ).update(status=version.status, error_message="")
+            _compat("index_version", index_version, _ORIG_INDEX_VERSION, ("library.search", "library.services.search"))(
+                version
+            )
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            logger.info(
+                "task.process_version.done version_id=%s material_id=%s ext=%s status=%s elapsed_ms=%s reused_donor=%s",
+                version.pk,
+                version.material_id,
+                _sanitize_log(version.extension),
+                _sanitize_log(version.status),
+                elapsed_ms,
+                donor.pk,
+            )
+            return version.status
+
         with path.open("rb") as source:
             signature = source.read(12)
-        ext = (version.extension or "").lower()
         if ext == ".pdf" and signature.startswith(b"%PDF-"):
             version.content_type = "application/pdf"
             try:
                 reader = PdfReader(str(path), strict=False)
-                version.extracted_text = "\n".join(page.extract_text() or "" for page in reader.pages).replace(
-                    "\x00", ""
-                )[:1_000_000]
+                version.extracted_text = _extract_pdf_text_bounded(reader)
             except Exception as exc:
                 logger.warning(
                     "task.process_version.pdf_extract_failed version_id=%s err=%s",
@@ -698,9 +811,7 @@ def process_version(version_id, *, force=False):
             if not version.extracted_text.strip() and version.preview_file:
                 try:
                     reader = PdfReader(str(version.preview_file.path), strict=False)
-                    version.extracted_text = "\n".join(page.extract_text() or "" for page in reader.pages).replace(
-                        "\x00", ""
-                    )[:1_000_000]
+                    version.extracted_text = _extract_pdf_text_bounded(reader)
                 except Exception:
                     pass
         elif ext in LEGACY_OFFICE_PREVIEW_EXTENSIONS and _compat(
@@ -723,9 +834,7 @@ def process_version(version_id, *, force=False):
             if version.preview_file:
                 try:
                     reader = PdfReader(str(version.preview_file.path), strict=False)
-                    version.extracted_text = "\n".join(page.extract_text() or "" for page in reader.pages).replace(
-                        "\x00", ""
-                    )[:1_000_000]
+                    version.extracted_text = _extract_pdf_text_bounded(reader)
                 except Exception:
                     pass
         elif ext in ARCHIVE_PREVIEW_EXTENSIONS:
@@ -838,6 +947,8 @@ _ORIG_IS_DOCX = _is_docx
 _ORIG_IS_OFFICE_ARCHIVE = _is_office_archive
 _ORIG_INDEX_VERSION = index_version
 _ORIG_INDEX_VERSIONS = index_versions
+_ORIG_INDEX_MATERIALS = index_materials
+_ORIG_DELETE_MATERIALS_FROM_INDEX = delete_materials_from_index
 _ORIG_REBUILD_SEARCH_INDEX_ALL = rebuild_search_index_all
 _ORIG_CREATE_OFFICE_PREVIEW = _create_office_preview
 _ORIG_CREATE_DOCX_PREVIEW = _create_docx_preview

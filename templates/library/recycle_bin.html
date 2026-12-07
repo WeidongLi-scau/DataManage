@@ -1,6 +1,9 @@
 {% extends 'library/base.html' %}{% load static library_extras %}
 {% block title %}回收站 · 组内资料库{% endblock %}
-{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
+{% block extra_css %}
+  <link rel="stylesheet" href="{% static 'library/css/manage.css' %}">
+  <link rel="stylesheet" href="{% static 'library/css/search.css' %}">
+{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>

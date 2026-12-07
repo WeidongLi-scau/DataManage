@@ -3,10 +3,12 @@
   const PRESET_KEY = "teaminfo:saved-filters";
 
   const getCsrfToken = () => {
+    const coreToken = window.TeamInfoCore?.getCsrfToken?.();
+    if (coreToken) return coreToken;
+    const metaToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content");
+    if (metaToken) return metaToken;
     const input = document.querySelector('input[name="csrfmiddlewaretoken"]');
-    if (input instanceof HTMLInputElement && input.value) return input.value;
-    const match = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
-    return match ? decodeURIComponent(match[1]) : "";
+    return input instanceof HTMLInputElement && input.value ? input.value : "";
   };
 
   // 1. Project -> Folder cascading selector

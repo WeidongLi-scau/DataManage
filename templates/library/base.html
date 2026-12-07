@@ -8,6 +8,7 @@
   <meta name="theme-color" content="#f7f7f8" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#0d0f12" media="(prefers-color-scheme: dark)">
   <meta name="text-scale" content="scale">
+  {% if request.user.is_authenticated %}<meta name="csrf-token" content="{{ csrf_token }}">{% endif %}
   <meta name="description" content="课题组内部科研归档与知识工作台：项目组权限隔离、多级目录、多格式在线预览、学术书目引用与受控 Agent API。">
   <meta property="og:type" content="website">
   <meta property="og:title" content="组内资料库 · TeamInfo">
@@ -39,7 +40,7 @@
     })();
   </script>
   <script src="{% static 'library/js/ui-controls.js' %}" defer></script>
-  <script src="{% static 'library/js/workflows.js' %}" defer></script>
+  <script src="{% static 'library/js/app-core.js' %}" defer></script>
   {% block extra_js %}{% endblock %}
 </head>
 <body>

@@ -27,14 +27,23 @@
       <select id="move-target" name="folder" required data-searchable="true">
         <option value="">请选择文件夹</option>
         {% for target in targets %}
-          <option value="{{ target.pk }}">{{ target.group.name }} / {{ target.display_path }}</option>
+          <option value="{{ target.pk }}"{% if selected_folder_id == target.pk %} selected{% endif %}>{{ target.group.name }} / {{ target.display_path }}</option>
         {% endfor %}
       </select>
     </div>
     {% if request.user.is_staff or request.user.is_superuser %}
-      <label class="checkbox-field"><input type="checkbox" name="authorization_confirmed" value="yes"> <span>如跨项目移动，我确认将原项目授权替换为目标项目，并清除不兼容的专题合集关联。</span></label>
+      <label class="checkbox-field"><input type="checkbox" name="authorization_confirmed" value="yes"{% if authorization_confirmed %} checked{% endif %}> <span>如跨项目移动，我确认将原项目授权替换为目标项目，并清除不兼容的专题合集关联。</span></label>
     {% else %}
-      <p class="muted">仅支持同项目移动，跨项目移动请联系管理员。</p>
+      <p class="muted">仅支持同项目移动（或将未归档资料移入公共资料组目录），跨项目移动请联系管理员。</p>
+    {% endif %}
+    {% if public_confirm_required %}
+      <div class="alert warning" role="alert">
+        <p>目标目录所属分组（{{ public_group_names|join:"、" }}）为<strong>公共资料组</strong>，移动后所选私有资料将对全站成员公开可见。</p>
+        <label class="checkbox-field" for="id_confirm_public">
+          <input id="id_confirm_public" type="checkbox" name="confirm_public" value="yes">
+          <span>我已知晓并确认将所选资料公开至公共资料组</span>
+        </label>
+      </div>
     {% endif %}
     <div class="form-actions">
       <a class="button ghost" href="{% url 'home' %}">取消</a>

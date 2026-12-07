@@ -126,6 +126,7 @@ class SkillBundleDeterminismAndZeroSecretsTests(TestCase):
         required_members = {
             "teaminfo-library/SKILL.md",
             "teaminfo-library/scripts/teaminfo_cli.py",
+            "teaminfo-library/scripts/teaminfo_mcp.py",
             "teaminfo-library/scripts/install.py",
             "teaminfo-library/scripts/install.sh",
             "teaminfo-library/scripts/install.ps1",

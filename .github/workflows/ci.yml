@@ -23,6 +23,9 @@ jobs:
         with:
           python-version: "3.13"
           cache: "pip"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
       - name: Install dev dependencies
         run: pip install -r requirements-dev.txt
       - name: Ruff lint
@@ -32,7 +35,14 @@ jobs:
       - name: Compile Python bytecode
         run: python -m compileall -q config library tests skills
       - name: Shell syntax check
-        run: bash -n run-local.sh scripts/backup.sh scripts/restore.sh scripts/restore-check.sh scripts/verify_topology.sh skills/teaminfo-library/scripts/install.sh
+        run: bash -n run-local.sh scripts/_archive_verify.sh scripts/backup.sh scripts/restore.sh scripts/restore-check.sh scripts/verify_topology.sh skills/teaminfo-library/scripts/install.sh
+      - name: Check frontend JS syntax
+        run: |
+          for f in library/static/library/js/*.js; do
+            node --check "$f"
+          done
+      - name: Verify npx skills discovery compatibility
+        run: npx --yes skills add . --list
       - name: Validate Agent Skill, CLI, and Plugin Manifest
         run: |
           python - <<'PY'
@@ -71,8 +81,55 @@ jobs:
               [sys.executable, "skills/teaminfo-library/scripts/teaminfo_cli.py", "--version"],
               [sys.executable, "skills/teaminfo-library/scripts/install.py", "--help"],
               [sys.executable, "skills/teaminfo-library/scripts/install.py", "--version"],
+              [sys.executable, "skills/teaminfo-library/scripts/teaminfo_mcp.py", "--help"],
+              [sys.executable, "skills/teaminfo-library/scripts/teaminfo_mcp.py", "--version"],
           ):
               subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
+
+          mcp_reqs = (
+              json.dumps(
+                  {
+                      "jsonrpc": "2.0",
+                      "id": 1,
+                      "method": "initialize",
+                      "params": {
+                          "protocolVersion": "2024-11-05",
+                          "capabilities": {},
+                          "clientInfo": {"name": "ci", "version": "1.0"},
+                      },
+                  }
+              )
+              + "\n"
+              + json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+              + "\n"
+          )
+          mcp_proc = subprocess.run(
+              [sys.executable, "skills/teaminfo-library/scripts/teaminfo_mcp.py"],
+              input=mcp_reqs,
+              capture_output=True,
+              text=True,
+              check=True,
+              timeout=15,
+          )
+          mcp_resps = [json.loads(line) for line in mcp_proc.stdout.splitlines() if line.strip()]
+          assert len(mcp_resps) == 2 and all("result" in r and "error" not in r for r in mcp_resps), mcp_resps
+          mcp_tools = mcp_resps[1]["result"]["tools"]
+          assert isinstance(mcp_tools, list) and len(mcp_tools) > 0, mcp_tools
+
+          def _check_no_forbidden_props(schema):
+              if isinstance(schema, dict):
+                  props = schema.get("properties")
+                  if isinstance(props, dict):
+                      bad = {"token", "hard_purge"} & set(props.keys())
+                      assert not bad, f"Forbidden tool schema properties: {bad}"
+                  for v in schema.values():
+                      _check_no_forbidden_props(v)
+              elif isinstance(schema, list):
+                  for v in schema:
+                      _check_no_forbidden_props(v)
+
+          for tool in mcp_tools:
+              _check_no_forbidden_props(tool.get("inputSchema", {}))
 
           with tempfile.TemporaryDirectory() as tmp_home:
               for sub in ("install", "check", "uninstall"):
@@ -132,7 +189,7 @@ jobs:
           STATIC_ROOT: /tmp/ci-unit-static
         run: |
           coverage run manage.py test -v 2
-          coverage report
+          coverage report --fail-under=80
       - name: Backup and restore SQLite smoke test
         run: |
           T=$(mktemp -d /tmp/ci-backup-test.XXXXXX)
@@ -142,9 +199,28 @@ jobs:
           sqlite3 "$T/src.sqlite3" "CREATE TABLE sample(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO sample VALUES (1, 'teaminfo');"
           bash scripts/backup.sh --mode sqlite --sqlite-path "$T/src.sqlite3" --data-root "$T/src-data" --output-dir "$T/backups"
           ARCHIVE=$(ls "$T"/backups/teaminfo-backup-*.tar.gz | head -n 1)
+          bash scripts/restore-check.sh --archive "$ARCHIVE"
           bash scripts/restore.sh --mode sqlite --archive "$ARCHIVE" --sqlite-path "$T/dst.sqlite3" --data-root "$T/dst-data" --yes
           test "$(sqlite3 "$T/dst.sqlite3" 'SELECT name FROM sample WHERE id=1;')" = "teaminfo"
           cmp -s "$T/src-data/files/objects/ab/abcdef01" "$T/dst-data/files/objects/ab/abcdef01"
+
+          mkdir -p "$T/bad-sym-dir"
+          ln -s /etc/passwd "$T/bad-sym-dir/evil"
+          tar -czf "$T/bad-symlink.tar.gz" -C "$T/bad-sym-dir" evil
+          if bash scripts/restore-check.sh --archive "$T/bad-symlink.tar.gz"; then
+            echo "ERROR: restore-check.sh accepted symlink archive" >&2
+            exit 1
+          fi
+
+          mkdir -p "$T/incomplete-bundle"
+          tar -xzf "$ARCHIVE" -C "$T/incomplete-bundle"
+          grep -v 'files\.tar$' "$T/incomplete-bundle/SHA256SUMS" > "$T/incomplete-bundle/SHA256SUMS.new"
+          mv "$T/incomplete-bundle/SHA256SUMS.new" "$T/incomplete-bundle/SHA256SUMS"
+          tar -czf "$T/incomplete.tar.gz" -C "$T/incomplete-bundle" metadata.txt db.sqlite3 files.tar SHA256SUMS
+          if bash scripts/restore-check.sh --archive "$T/incomplete.tar.gz"; then
+            echo "ERROR: restore-check.sh accepted incomplete SHA256SUMS archive" >&2
+            exit 1
+          fi
 
   e2e-tests:
     runs-on: ubuntu-latest
@@ -173,8 +249,6 @@ jobs:
           /tmp/teaminfo-ui-tools/node_modules/.bin/playwright install chromium --with-deps
       - name: Run self-hosted axe-core smoke check
         run: python tests/e2e/a11y_axe.py --smoke
-      - name: Verify npx skills discovery compatibility
-        run: npx --yes skills add . --list
       - name: Run 5-tier + Phase 3 Playwright and axe-core E2E suite
         run: python tests/e2e/run_e2e.py ${{ matrix.debug_flag }} -v
 
@@ -187,8 +261,10 @@ jobs:
           cp .env.example .env
           trap 'rm -f .env' EXIT
           docker compose config -q
-      - name: Build application Docker image
-        run: docker build -t teaminfo:ci .
+      - name: Build application Docker images
+        run: |
+          docker build --target web -t teaminfo-web:ci .
+          docker build --target worker -t teaminfo-worker:ci .
 
   postgres-topology-integration:
     runs-on: ubuntu-latest
@@ -235,10 +311,29 @@ jobs:
           cache: "pip"
       - name: Install Python dependencies
         run: pip install -r requirements-dev.txt
-      - name: Install Nginx and LibreOffice dependencies
+      - name: Install PostgreSQL client, Nginx, and LibreOffice dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends nginx libreoffice-writer libreoffice-impress libreoffice-calc fonts-noto-cjk
+          sudo apt-get install -y --no-install-recommends postgresql-client nginx libreoffice-writer libreoffice-impress libreoffice-calc fonts-noto-cjk
+      - name: Run full Django unit suite on PostgreSQL
+        env:
+          DJANGO_DEBUG: "0"
+          DJANGO_SECRET_KEY: ci-topology-secret-key-must-exceed-fifty-characters-1234567890
+          DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,testserver
+          DB_ENGINE: postgres
+          DATABASE_NAME: teaminfo
+          DATABASE_USER: teaminfo
+          DATABASE_PASSWORD: ci-postgres-password
+          DATABASE_HOST: 127.0.0.1
+          DATABASE_PORT: "5432"
+          REDIS_URL: redis://127.0.0.1:6379/0
+          MEILI_ENABLED: "0"
+          DEV_SYNC_FILE_PROCESSING: "1"
+          DATA_ROOT: /tmp/ci-pg-unit-data
+          STATIC_ROOT: /tmp/ci-pg-unit-static
+        run: |
+          mkdir -p "$DATA_ROOT/files" "$STATIC_ROOT"
+          python manage.py test library -v 2
       - name: Check migrations and run PostgreSQL/Redis/RQ/Meilisearch topology tests
         env:
           DJANGO_DEBUG: "0"
@@ -309,7 +404,7 @@ jobs:
           import os
           conf = Path("deploy/nginx.conf").read_text(encoding="utf-8")
           conf = conf.replace("listen 80;", "listen 127.0.0.1:18080;")
-          conf = conf.replace("http://web:8000", "http://127.0.0.1:18000")
+          conf = conf.replace("web:8000", "127.0.0.1:18000")
           conf = conf.replace("/srv/static/", os.environ["STATIC_ROOT"].rstrip("/") + "/")
           conf = conf.replace("/app/data/files/", os.environ["DATA_ROOT"].rstrip("/") + "/files/")
           conf = conf.replace("/var/log/nginx/access.log", "/tmp/ci-nginx/logs/access.log")
@@ -343,3 +438,72 @@ jobs:
           TOPOLOGY_PASSWORD=TopologyEdgePass123! \
           TOPOLOGY_GROUP_ID="$GROUP_ID" \
             python -m unittest tests.integration.test_nginx_edge.LiveNginxEdgeTopologyTests -v
+      - name: PostgreSQL backup/restore and negative DR archive checks
+        env:
+          PGPASSWORD: ci-postgres-password
+        run: |
+          T=$(mktemp -d /tmp/ci-pg-dr.XXXXXX)
+          cleanup() {
+            psql -h 127.0.0.1 -p 5432 -U teaminfo -d teaminfo -c "DROP DATABASE IF EXISTS ci_pg_restore_test WITH (FORCE);" >/dev/null 2>&1 || true
+            rm -rf "$T"
+          }
+          trap cleanup EXIT
+
+          mkdir -p "$T/src-data/files/objects/cd" "$T/bundle" "$T/dst-data"
+          printf 'pg-sample-blob' > "$T/src-data/files/objects/cd/cdef0123"
+          pg_dump -h 127.0.0.1 -p 5432 -U teaminfo -d teaminfo -Fc -f "$T/bundle/db.dump"
+          tar -cf "$T/bundle/files.tar" -C "$T/src-data" files
+          cat > "$T/bundle/metadata.txt" <<EOF
+          format=2
+          mode=postgres
+          created_at_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          EOF
+          (cd "$T/bundle" && sha256sum metadata.txt db.dump files.tar > SHA256SUMS)
+          ARCHIVE="$T/teaminfo-backup-pg.tar.gz"
+          tar -czf "$ARCHIVE" -C "$T/bundle" metadata.txt db.dump files.tar SHA256SUMS
+          sha256sum "$ARCHIVE" > "${ARCHIVE}.sha256"
+
+          bash scripts/restore-check.sh --archive "$ARCHIVE"
+          bash scripts/restore.sh --mode postgres --archive "$ARCHIVE" --data-root "$T/dst-data" --dry-run
+
+          psql -h 127.0.0.1 -p 5432 -U teaminfo -d teaminfo -c "CREATE DATABASE ci_pg_restore_test;"
+          pg_restore -h 127.0.0.1 -p 5432 -U teaminfo -d ci_pg_restore_test --clean --if-exists --no-owner --no-privileges --single-transaction --exit-on-error "$T/bundle/db.dump"
+          MIG_COUNT=$(psql -h 127.0.0.1 -p 5432 -U teaminfo -d ci_pg_restore_test -Atqc "SELECT COUNT(*) FROM django_migrations;")
+          test "$MIG_COUNT" -ge 1
+          psql -h 127.0.0.1 -p 5432 -U teaminfo -d teaminfo -c "DROP DATABASE IF EXISTS ci_pg_restore_test WITH (FORCE);"
+
+          mkdir -p "$T/bad-sym-dir"
+          ln -s /etc/passwd "$T/bad-sym-dir/evil"
+          tar -czf "$T/bad-symlink.tar.gz" -C "$T/bad-sym-dir" evil
+          if bash scripts/restore-check.sh --archive "$T/bad-symlink.tar.gz"; then
+            echo "ERROR: restore-check.sh accepted symlink archive" >&2
+            exit 1
+          fi
+          if bash scripts/restore.sh --mode postgres --archive "$T/bad-symlink.tar.gz" --data-root "$T/dst-data" --dry-run; then
+            echo "ERROR: restore.sh accepted symlink archive" >&2
+            exit 1
+          fi
+
+          mkdir -p "$T/incomplete-bundle"
+          tar -xzf "$ARCHIVE" -C "$T/incomplete-bundle"
+          grep -v 'files\.tar$' "$T/incomplete-bundle/SHA256SUMS" > "$T/incomplete-bundle/SHA256SUMS.new"
+          mv "$T/incomplete-bundle/SHA256SUMS.new" "$T/incomplete-bundle/SHA256SUMS"
+          tar -czf "$T/incomplete.tar.gz" -C "$T/incomplete-bundle" metadata.txt db.dump files.tar SHA256SUMS
+          if bash scripts/restore-check.sh --archive "$T/incomplete.tar.gz"; then
+            echo "ERROR: restore-check.sh accepted incomplete SHA256SUMS archive" >&2
+            exit 1
+          fi
+          if bash scripts/restore.sh --mode postgres --archive "$T/incomplete.tar.gz" --data-root "$T/dst-data" --dry-run; then
+            echo "ERROR: restore.sh accepted incomplete SHA256SUMS archive" >&2
+            exit 1
+          fi
+      - name: Scale SQL regression benchmark
+        env:
+          DATABASE_NAME: teaminfo
+          DATABASE_USER: teaminfo
+          DATABASE_PASSWORD: ci-postgres-password
+          DATABASE_HOST: 127.0.0.1
+          DATABASE_PORT: "5432"
+        run: |
+          python scripts/benchmark_scale.py --scale 500 --runs 5 --skip-cwv --assert-sql-budget
+          python scripts/benchmark_scale.py --db-engine postgres --scale 500 --runs 5 --realistic-text-kb 32 --skip-cwv --assert-sql-budget

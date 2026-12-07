@@ -1,7 +1,14 @@
 from django.contrib.auth import authenticate
 from django.db import connections
 
-from ..services.search import enqueue_index_versions, search_materials
+from ..services.search import (
+    delete_materials_from_index,
+    enqueue_index_materials,
+    enqueue_index_versions,
+    index_material,
+    index_materials,
+    search_materials,
+)
 from ._helpers import (
     _audit,
     _enqueue_processing,
@@ -33,7 +40,14 @@ from .directories import (
     move_materials,
     subtree_records,
 )
-from .files import _preview_asset, download_material, material_thumbnail, preview_content, preview_material
+from .files import (
+    _preview_asset,
+    download_material,
+    material_extracted_text,
+    material_thumbnail,
+    preview_content,
+    preview_material,
+)
 from .guide import user_guide
 from .management import (
     manage_audit,
@@ -53,6 +67,7 @@ from .materials import (
     material_annotation_delete,
     material_annotation_edit,
     material_detail,
+    material_processing_status,
     material_relation_add,
     material_relation_delete,
     material_relation_search,
@@ -71,6 +86,7 @@ from .uploads import (
     publications_import_bib,
     upload,
     upload_batch_detail,
+    upload_batch_status,
 )
 from .workflows import bulk_materials, projects, publications, restore_version
 from .workspace import (
@@ -88,6 +104,10 @@ __all__ = [
     "connections",
     "search_materials",
     "enqueue_index_versions",
+    "enqueue_index_materials",
+    "delete_materials_from_index",
+    "index_material",
+    "index_materials",
     "_enqueue_processing",
     "_rq_queue_depth",
     "_get_client_ip",
@@ -114,11 +134,13 @@ __all__ = [
     "home",
     "upload",
     "upload_batch_detail",
+    "upload_batch_status",
     "my_upload_batches",
     "parse_bibtex",
     "publications_import_bib",
     "retry_processing",
     "material_detail",
+    "material_processing_status",
     "edit_material",
     "replace_material",
     "delete_material",
@@ -132,6 +154,7 @@ __all__ = [
     "material_relation_add",
     "material_relation_delete",
     "download_material",
+    "material_extracted_text",
     "material_thumbnail",
     "preview_material",
     "preview_content",

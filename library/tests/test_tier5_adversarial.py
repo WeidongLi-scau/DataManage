@@ -774,7 +774,7 @@ class Tier5AdversarialBackendTests(TestCase):
             with self.assertRaises(CommandError):
                 call_command("configure_search", stdout=io.StringIO())
 
-        # rebuild_search_index: batch & error
+        # rebuild_search_index: delegates to rebuild_search_index_all with ignore_disabled=True & --batch-size
         with tempfile.TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=Path(directory)):
             mat = Material.objects.create(title="重建索引资料", uploaded_by=self.alice, folder=self.f1)
             mat.groups.add(self.g1)
@@ -784,23 +784,16 @@ class Tier5AdversarialBackendTests(TestCase):
             mat.current_version = ver
             mat.save()
 
-            del_resp = MagicMock()
-            del_resp.json.return_value = {"taskUid": 1}
-            put_resp = MagicMock()
-            put_resp.json.return_value = {"taskUid": 2}
-            with (
-                patch("library.management.commands.rebuild_search_index.ensure_index"),
-                patch("library.management.commands.rebuild_search_index.update_index_settings", return_value=3),
-                patch("library.management.commands.rebuild_search_index._wait_for_task"),
-                patch("library.management.commands.rebuild_search_index.requests.delete", return_value=del_resp),
-                patch("library.management.commands.rebuild_search_index.requests.put", return_value=put_resp),
-            ):
+            with patch(
+                "library.management.commands.rebuild_search_index.rebuild_search_index_all", return_value=1
+            ) as rb_mock:
                 out_rb = io.StringIO()
-                call_command("rebuild_search_index", stdout=out_rb)
+                call_command("rebuild_search_index", "--batch-size", "25", stdout=out_rb)
+                rb_mock.assert_called_once_with(chunk_size=25, ignore_disabled=True)
                 self.assertIn("已将 1 条资料提交至搜索索引", out_rb.getvalue())
 
             with patch(
-                "library.management.commands.rebuild_search_index.ensure_index",
+                "library.management.commands.rebuild_search_index.rebuild_search_index_all",
                 side_effect=requests_connection_error(),
             ):
                 with self.assertRaises(CommandError):

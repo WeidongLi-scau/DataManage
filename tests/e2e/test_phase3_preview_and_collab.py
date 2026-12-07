@@ -352,6 +352,7 @@ await textTab.click();
 if ((await textTab.getAttribute("aria-selected")) !== "true" || !(await textPanel.isVisible()) || (await origPanel.isVisible())) {
   throw new Error("Clicking text view tab did not switch panel");
 }
+await page.waitForSelector('#panel-preview-text[data-text-loaded="1"]');
 const extracted = await page.locator("#extracted-text-body").textContent();
 if (!extracted.includes("Paragraph text for extracted view.")) {
   throw new Error("Extracted text body missing expected text");

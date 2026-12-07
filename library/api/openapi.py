@@ -71,7 +71,10 @@ def _qparam(name: str, schema_type: str = "string", description: str = "", requi
 
 
 OPERATION_SPECS: dict[tuple[str, str], dict] = {
-    ("capabilities", "GET"): _op("Get Agent API capabilities and limits", "Discovery"),
+    ("capabilities", "GET"): _op(
+        "Get Agent API capabilities, author roles, extra_metadata schemas, and limits",
+        "Discovery",
+    ),
     ("me", "GET"): _op("Get current token, user, groups, collections, categories, and journals", "Discovery"),
     ("openapi_spec", "GET"): _op("Get OpenAPI 3.1 contract for /api/v1/", "Discovery"),
     ("materials_list", "GET"): _op(
@@ -131,9 +134,50 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
     ("materials_upload", "POST"): _op(
         "Upload one or more materials with optional dry_run and duplicate detection",
         "Materials Write",
-        request_body=_multipart_body(
-            "Multipart upload payload (files/file, folder_id/group_ids, dry_run, allow_duplicate, confirm_public)"
-        ),
+        request_body={
+            "required": True,
+            "description": "Multipart file upload or JSON metadata-only dry_run pre-flight payload",
+            "content": {
+                "multipart/form-data": {
+                    "schema": {"type": "object"},
+                },
+                "application/json": {
+                    "schema": {
+                        "type": "object",
+                        "required": ["dry_run", "file_manifests"],
+                        "properties": {
+                            "dry_run": {"type": "boolean", "enum": [True]},
+                            "file_manifests": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "required": ["filename", "size"],
+                                    "properties": {
+                                        "filename": {"type": "string"},
+                                        "size": {"type": "integer", "minimum": 0},
+                                        "sha256": {"type": "string"},
+                                    },
+                                },
+                            },
+                            "folder_id": {"type": ["integer", "null"]},
+                            "group_ids": {"type": "array", "items": {"type": "integer"}},
+                            "collection_ids": {"type": "array", "items": {"type": "integer"}},
+                            "category_id": {"type": ["integer", "null"]},
+                            "record_type": {"type": "string"},
+                            "title": {"type": "string"},
+                            "description": {"type": "string"},
+                            "tags": {"type": ["string", "array"]},
+                            "document_date": {"type": "string"},
+                            "extra_metadata": {"type": "object"},
+                            "relative_paths": {"type": "array", "items": {"type": "string"}},
+                            "publication": {"type": "object"},
+                            "allow_duplicate": {"type": "boolean"},
+                            "confirm_public": {"type": "boolean"},
+                        },
+                    }
+                },
+            },
+        },
         success_status="201",
         success_desc="Created (or 200 on dry_run)",
     ),
@@ -443,6 +487,22 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
                     "skip_duplicates": {"type": "boolean"},
                     "selected_indices": {"type": "array", "items": {"type": "integer"}},
                     "confirm_public": {"type": "boolean"},
+                    "author_role": {
+                        "type": "string",
+                        "description": "Default authorship role (first, corresponding, first_corresponding, co_first)",
+                    },
+                    "corresponding_authors": {
+                        "type": "string",
+                        "description": "Default corresponding authors string (max 500 chars)",
+                    },
+                    "journal_abbreviation": {
+                        "type": "string",
+                        "description": "Default/fallback journal abbreviation hint (max 120 chars)",
+                    },
+                    "entry_overrides": {
+                        "type": ["array", "object"],
+                        "description": "Per-entry overrides (0-indexed list or object keyed by '0', '1', ...) supporting author_role, corresponding_authors, and journal_abbreviation",
+                    },
                 },
             }
         ),

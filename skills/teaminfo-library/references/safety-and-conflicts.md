@@ -14,7 +14,7 @@
 TeamInfo enforces strict separation across three layers:
 
 - **Server Agent API**: Stateless `/api/v1/` JSON endpoints authenticated exclusively by `Authorization: Bearer <ti_pat_...>`. All `/api/v1/` views are `@csrf_exempt` and reject Django session cookies even if supplied.
-- **Deterministic CLI**: `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py` handles credential resolution, `0600` config storage, SHA-256 preflight, optimistic-lock flags, and stable exit codes (`0/2/3/4/5/6`).
+- **Deterministic CLI & Optional MCP Stdio Adapter**: `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py` handles credential resolution, `0600` config storage, `--ca-bundle` verification, `UNSAFE_REDIRECT` refusal, SHA-256 preflight, optimistic-lock flags, and stable exit codes (`0/2/3/4/5/6`). Optional `teaminfo_mcp.py` provides a stdlib JSON-RPC 2.0 (`2024-11-05`) MCP stdio server that delegates strictly to `teaminfo_cli.py --json`, exposes no `token` or `hard_purge` parameters, defaults `dry_run=true` on `teaminfo_organize_materials` and `teaminfo_bib_import`, and scrubs `ti_pat_` literals from responses.
 - **Agent Skill**: Guidance and safe operational boundaries.
 
 **Strictly prohibited bypasses**:
@@ -33,7 +33,9 @@ If a task is blocked by `403 SCOPE_INSUFFICIENT`, stop and instruct the human us
 - NEVER pass `--token`, `?token=`, `?access_token=`, or `?api_key=` in CLI commands, `curl` URLs, or scripts.
 - NEVER write raw tokens or web passwords into repository files (`.env`, `config.json`, fixtures) or paste them into chat, meeting notes, or commit messages.
 - Config file `~/.config/teaminfo/config.json` MUST remain `0600` (POSIX); if `doctor` warns about permissions, run `chmod 600 ~/.config/teaminfo/config.json`.
-- If `doctor` warns `insecure_http_url`, notify the user that a non-loopback `http://` URL exposes Bearer tokens in transit and recommend `https://`.
+- For private/internal HTTPS CAs, pass `--ca-bundle /path/to/ca.pem` or set `TEAMINFO_CA_BUNDLE` / `SSL_CERT_FILE`. Both `teaminfo_cli.py` and `install.py` refuse HTTP redirects (`301`/`302`/`303`/`307`/`308` → `UNSAFE_REDIRECT`) so Bearer credentials are never forwarded across hosts or downgraded to `http://`.
+- If `doctor` warns `insecure_http_url`, notify the user that a non-loopback `http://` URL exposes Bearer tokens in transit and recommend `https://`. Similarly, `install.py --check --url http://...` refuses sending a stored Bearer token over non-loopback `http://` (`INSECURE_HTTP_WITH_TOKEN`) unless `--allow-insecure-http` is explicitly supplied.
+- **Installer Supply-Chain Checks (`install.py`)**: Bounded reads (`20 MiB` bundle / `1 MiB` capabilities), archive bomb/symlink/traversal caps (`500` members, `32 MiB` total, `8 MiB` per file, compression ratio `<= 100`), mandatory `SHA256SUMS` verification (`SHA256_REQUIRED`), bidirectional `--check` file/manifest audit, Windows junction validation, and atomic multi-target rollback.
 
 ### `401 AUTH_INVALID` (`exit 3`) Diagnostic Reasons
 
@@ -90,6 +92,6 @@ Both `delete <material_id>` and `folder delete <folder_id>` perform reversible s
 
 ## 6. Rate Limits and Extraction Caps
 
-- **Rate limiting**: Default `120` requests per `60` seconds per PAT (`429 RATE_LIMITED`, `exit 6`, `Retry-After` header and `details.retry_after`). Respect `Retry-After` before retrying; avoid polling loops.
+- **Rate limiting**: Default `120` requests per `60` seconds per PAT (`429 RATE_LIMITED`, `exit 6`, `Retry-After` header and `details.retry_after`). The CLI caps automatic `429` `Retry-After` backoff at `3` retries and `5.0s` total sleep (`_MAX_RETRY_WAIT_SECONDS = 5.0`); avoid polling loops.
 - **Text slice cap**: `AGENT_API_MAX_TEXT_SLICE` defaults to `50000` chars per `text` request (`EXTRACTED_TEXT_MAX_CHARS = 1,000,000`). Requesting `limit > 50000` fails with `400 VALIDATION_ERROR` (`exit 2`).
 - **Upload limits**: Server defaults `max_upload_files = 500`, `max_upload_size = 100 MiB`, `max_batch_upload_size = 1 GiB`; exceeding these returns `400` or `413 PAYLOAD_TOO_LARGE` (`exit 2`). Check live values via `capabilities --json`.

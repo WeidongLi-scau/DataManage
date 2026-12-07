@@ -838,7 +838,6 @@ class Batch2PublicExposureConfirmationAndAuditDiffTests(TestCase):
         self.assertTrue(already_pub_mat.groups.filter(pk=pub_group2.pk).exists())
 
     def test_api_v1_public_exposure_confirmation_and_dry_run_and_openapi(self):
-        self.pub_group.members.add(self.private_user, self.public_only_user)
         priv_headers = {"HTTP_AUTHORIZATION": f"Bearer {self.priv_token}"}
         pub_headers = {"HTTP_AUTHORIZATION": f"Bearer {self.pubonly_token}"}
 

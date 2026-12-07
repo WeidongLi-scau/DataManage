@@ -183,7 +183,7 @@ class UiControlsUnitTests(TestCase):
         material.save(update_fields=["current_version"])
         return material, version
 
-    def test_base_includes_ui_controls_js_before_workflows_js(self) -> None:
+    def test_base_includes_ui_controls_js_before_app_core_js(self) -> None:
         login_html = self.client.get(reverse("login")).content.decode()
         self.client.force_login(self.staff)
         home_html = self.client.get(reverse("home")).content.decode()
@@ -191,16 +191,17 @@ class UiControlsUnitTests(TestCase):
         for route_name, html in (("login", login_html), ("home", home_html)):
             with self.subTest(route=route_name):
                 self.assertEqual(html.count("ui-controls.js"), 1)
-                self.assertEqual(html.count("workflows.js"), 1)
-                self.assertLess(html.index("ui-controls.js"), html.index("workflows.js"))
+                self.assertEqual(html.count("app-core.js"), 1)
+                self.assertNotIn("workflows.js", html)
+                self.assertLess(html.index("ui-controls.js"), html.index("app-core.js"))
                 parser = _UiControlsHtmlParser()
                 parser.feed(html)
                 ui_scripts = [s for s in parser.scripts if "ui-controls.js" in s["attrs"].get("src", "")]
-                wf_scripts = [s for s in parser.scripts if "workflows.js" in s["attrs"].get("src", "")]
+                core_scripts = [s for s in parser.scripts if "app-core.js" in s["attrs"].get("src", "")]
                 self.assertEqual(len(ui_scripts), 1)
-                self.assertEqual(len(wf_scripts), 1)
+                self.assertEqual(len(core_scripts), 1)
                 self.assertIn("defer", ui_scripts[0]["has_attr"])
-                self.assertIn("defer", wf_scripts[0]["has_attr"])
+                self.assertIn("defer", core_scripts[0]["has_attr"])
                 self.assertEqual("".join(ui_scripts[0]["text_parts"]).strip(), "")
 
     def test_extension_badges_data_ext_on_home_directory_and_starred(self) -> None:
@@ -220,7 +221,9 @@ class UiControlsUnitTests(TestCase):
 
         home_parser = _UiControlsHtmlParser()
         home_parser.feed(self.client.get(reverse("home")).content.decode())
-        home_badges = {el["attrs"].get("data-ext") for el in _find_elements(home_parser, tag="div", cls="file-badge")}
+        home_badges = {
+            el["attrs"].get("data-ext") for el in _find_elements(home_parser, tag="span", cls="card-thumb-ext")
+        }
         home_mobile = {
             el["attrs"].get("data-ext") for el in _find_elements(home_parser, tag="span", cls="mobile-ext-badge")
         }

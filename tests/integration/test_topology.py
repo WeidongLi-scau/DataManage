@@ -63,6 +63,12 @@ class PostgresAndServicesTopologyTests(TransactionTestCase):
 
     def test_postgres_trgm_extension_and_all_gin_indexes_and_queries(self):
         pg_all_index_names = importlib.import_module("library.migrations.0011_postgres_search_indexes").ALL_INDEX_NAMES
+        dropped_0011_indexes = {"pg_mat_search_tsv_idx", "pg_mv_search_tsv_idx"}
+        expected_gin_indexes = (set(pg_all_index_names) - dropped_0011_indexes) | {
+            "pg_pub_authors_search_trgm_idx",
+            "pg_pub_corresp_trgm_idx",
+        }
+        all_checked_names = sorted(expected_gin_indexes | dropped_0011_indexes | {"mv_sha256_idx"})
 
         from library.models import AuditLog, Material
 
@@ -78,14 +84,18 @@ class PostgresAndServicesTopologyTests(TransactionTestCase):
                 FROM pg_indexes
                 WHERE schemaname = 'public' AND indexname = ANY(%s);
                 """,
-                [list(pg_all_index_names)],
+                [all_checked_names],
             )
             rows = cursor.fetchall()
 
         found = {name: defn for name, defn in rows}
-        self.assertEqual(set(found.keys()), set(pg_all_index_names))
-        for name, defn in found.items():
-            self.assertIn("USING gin", defn, f"Index {name} is not GIN: {defn}")
+        for dropped_name in dropped_0011_indexes:
+            self.assertNotIn(dropped_name, found, f"Dropped redundant index still present: {dropped_name}")
+        for gin_name in expected_gin_indexes:
+            self.assertIn(gin_name, found, f"Missing GIN index: {gin_name}")
+            self.assertIn("USING gin", found[gin_name], f"Index {gin_name} is not GIN: {found[gin_name]}")
+        self.assertIn("mv_sha256_idx", found, "Missing B-tree index mv_sha256_idx on library_materialversion")
+        self.assertIn("USING btree", found["mv_sha256_idx"], f"mv_sha256_idx must be btree: {found['mv_sha256_idx']}")
 
         mat = Material.objects.create(
             title="钙钛矿电池稳定性测试报告",

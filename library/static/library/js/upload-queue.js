@@ -114,12 +114,21 @@
         return chunks;
       };
 
+      const computeTitleRows = (el) => {
+        const cols = 42;
+        const text = String(el?.value || "");
+        const lines = text.split("\n");
+        let totalRows = 0;
+        for (const line of lines) {
+          totalRows += Math.max(1, Math.ceil(Math.max(1, line.length) / cols));
+        }
+        return Math.max(2, Math.min(6, totalRows));
+      };
       const fitTitles = (inputs) => {
         const targets = inputs.filter((el) => el && el.isConnected);
-        if (!targets.length) return;
-        for (const input of targets) input.style.height = "auto";
-        const heights = targets.map((input) => input.scrollHeight);
-        for (let i = 0; i < targets.length; i += 1) targets[i].style.height = `${heights[i] + 2}px`;
+        for (const input of targets) {
+          input.rows = computeTitleRows(input);
+        }
       };
       const fitTitle = (input) => fitTitles([input]);
 
@@ -393,6 +402,7 @@
                 control.append(option);
               });
             } else if (field.type === "textarea") {
+              control.cols = 42;
               control.rows = 2;
               control.maxLength = 255;
               control.value = field.value;
@@ -464,16 +474,6 @@
         }
         syncQueue();
         fileInput.focus();
-      });
-
-      let resizeRaf = 0;
-      window.addEventListener("resize", () => {
-        if (!queue.length) return;
-        if (resizeRaf) cancelAnimationFrame(resizeRaf);
-        resizeRaf = requestAnimationFrame(() => {
-          resizeRaf = 0;
-          fitTitles(queue.map((entry) => entry.title));
-        });
       });
 
       // Drag and drop on upload page

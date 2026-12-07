@@ -16,6 +16,8 @@ Options:
   --sqlite-path PATH   Override SQLITE_PATH (sqlite mode)
   --compose-file PATH  Docker Compose file (default: compose.yaml)
   --db-service NAME    Compose PostgreSQL service name (default: db)
+  --exclude-previews   Exclude rebuildable files/previews/ from the media archive
+  --keep-count N       Retain only the newest N backups for this mode (default: 0 = keep all)
   --dry-run            Validate inputs and print planned paths without writing
   -h, --help           Show this help message
 EOF
@@ -28,6 +30,8 @@ CLI_DATA_ROOT=""
 CLI_SQLITE_PATH=""
 CLI_COMPOSE_FILE=""
 CLI_DB_SERVICE=""
+EXCLUDE_PREVIEWS="0"
+KEEP_COUNT="0"
 DRY_RUN="0"
 
 while [[ $# -gt 0 ]]; do
@@ -60,6 +64,14 @@ while [[ $# -gt 0 ]]; do
       CLI_DB_SERVICE="${2:?--db-service requires a name}"
       shift 2
       ;;
+    --exclude-previews)
+      EXCLUDE_PREVIEWS="1"
+      shift
+      ;;
+    --keep-count)
+      KEEP_COUNT="${2:?--keep-count requires a number}"
+      shift 2
+      ;;
     --dry-run)
       DRY_RUN="1"
       shift
@@ -83,6 +95,11 @@ case "$MODE" in
     exit 2
     ;;
 esac
+
+if [[ ! "$KEEP_COUNT" =~ ^[0-9]+$ ]]; then
+  echo "Invalid --keep-count '$KEEP_COUNT' (expected a non-negative integer)." >&2
+  exit 2
+fi
 
 if [[ -n "$ENV_FILE" ]]; then
   if [[ ! -f "$ENV_FILE" ]]; then
@@ -178,6 +195,8 @@ if [[ "$DRY_RUN" == "1" ]]; then
     echo "[dry-run] compose_file=${COMPOSE_FILE} db_service=${DB_SERVICE} db=${DATABASE_NAME:-teaminfo} user=${DATABASE_USER:-teaminfo}"
   fi
   echo "[dry-run] media_dir=${MEDIA_DIR}"
+  echo "[dry-run] exclude_previews=${EXCLUDE_PREVIEWS}"
+  echo "[dry-run] keep_count=${KEEP_COUNT}"
   echo "[dry-run] output_archive=${OUT_ARCHIVE}"
   exit 0
 fi
@@ -195,14 +214,15 @@ if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/n
 fi
 
 cat > "$STAGE/metadata.txt" <<EOF
-format=1
+format=2
 created_at=${UTC_ISO}
 mode=${MODE}
+exclude_previews=${EXCLUDE_PREVIEWS}
 git_sha=${GIT_SHA}
 EOF
 
 if [[ "$MODE" == "sqlite" ]]; then
-  sqlite3 "$SQLITE_PATH_RESOLVED" ".backup '$STAGE/db.sqlite3'"
+  sqlite3 "$SQLITE_PATH_RESOLVED" ".timeout 15000" ".backup '$STAGE/db.sqlite3'"
   INTEGRITY="$(sqlite3 "$STAGE/db.sqlite3" "PRAGMA integrity_check;")"
   if [[ "$INTEGRITY" != "ok" ]]; then
     echo "SQLite backup integrity_check failed: $INTEGRITY" >&2
@@ -220,11 +240,15 @@ else
   fi
 fi
 
-tar -C "$(dirname "$MEDIA_DIR")" -czf "$STAGE/files.tar.gz" "$(basename "$MEDIA_DIR")"
+TAR_MEDIA_ARGS=(-C "$(dirname "$MEDIA_DIR")")
+if [[ "$EXCLUDE_PREVIEWS" == "1" ]]; then
+  TAR_MEDIA_ARGS+=(--exclude="$(basename "$MEDIA_DIR")/previews")
+fi
+tar "${TAR_MEDIA_ARGS[@]}" -cf "$STAGE/files.tar" "$(basename "$MEDIA_DIR")"
 
 (
   cd "$STAGE"
-  sha256sum metadata.txt db.* files.tar.gz > SHA256SUMS
+  sha256sum metadata.txt db.* files.tar > SHA256SUMS
 )
 
 mkdir -p "$OUTPUT_DIR"
@@ -233,6 +257,18 @@ tar -C "$STAGE_PARENT" -czf "$OUT_ARCHIVE" "$BUNDLE_NAME"
   cd "$(dirname "$OUT_ARCHIVE")"
   sha256sum "$(basename "$OUT_ARCHIVE")" > "$(basename "$OUT_ARCHIVE").sha256"
 )
+
+if [[ "$KEEP_COUNT" -gt 0 ]]; then
+  mapfile -t MODE_ARCHIVES < <(
+    find "${OUTPUT_DIR%/}" -maxdepth 1 -type f -name "teaminfo-backup-${MODE}-*.tar.gz" -printf '%f\n' | sort -r
+  )
+  if [[ "${#MODE_ARCHIVES[@]}" -gt "$KEEP_COUNT" ]]; then
+    for old_name in "${MODE_ARCHIVES[@]:$KEEP_COUNT}"; do
+      old_path="${OUTPUT_DIR%/}/${old_name}"
+      rm -f -- "$old_path" "${old_path}.sha256"
+    done
+  fi
+fi
 
 echo "Backup created: ${OUT_ARCHIVE}"
 echo "Checksum file:  ${OUT_ARCHIVE}.sha256"

@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/_archive_verify.sh
+source "${SCRIPT_DIR}/_archive_verify.sh"
+
 usage() {
   cat <<'EOF'
 Usage: scripts/restore.sh --archive PATH [OPTIONS]
@@ -15,6 +19,7 @@ Options:
   --sqlite-path PATH   Override target SQLITE_PATH (sqlite mode)
   --compose-file PATH  Docker Compose file (default: compose.yaml)
   --db-service NAME    Compose PostgreSQL service name (default: db)
+  --stage-dir DIR      Staging directory for media extraction (default: parent of target files dir)
   --yes                Confirm destructive replacement of target DB and files
   --dry-run            Verify archive checksums and payload without modifying targets
   -h, --help           Show this help message
@@ -28,6 +33,7 @@ CLI_DATA_ROOT=""
 CLI_SQLITE_PATH=""
 CLI_COMPOSE_FILE=""
 CLI_DB_SERVICE=""
+CLI_STAGE_DIR=""
 CONFIRMED="0"
 DRY_RUN="0"
 
@@ -59,6 +65,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --db-service)
       CLI_DB_SERVICE="${2:?--db-service requires a name}"
+      shift 2
+      ;;
+    --stage-dir)
+      CLI_STAGE_DIR="${2:?--stage-dir requires a path}"
       shift 2
       ;;
     --yes)
@@ -94,32 +104,13 @@ if [[ -z "$ARCHIVE" || ! -f "$ARCHIVE" ]]; then
   exit 1
 fi
 
-if [[ -f "${ARCHIVE}.sha256" ]]; then
-  EXPECTED_SHA="$(awk 'NR==1 {print $1}' "${ARCHIVE}.sha256")"
-  ACTUAL_SHA="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
-  if [[ -z "$EXPECTED_SHA" || "$EXPECTED_SHA" != "$ACTUAL_SHA" ]]; then
-    echo "Archive SHA-256 verification failed against ${ARCHIVE}.sha256" >&2
-    exit 1
-  fi
-fi
-
-check_tar_safety() {
-  local tar_path="$1"
-  local listing
-  listing="$(tar -tzf "$tar_path")"
-  while IFS= read -r entry; do
-    if [[ "$entry" == /* || "$entry" == ../* || "$entry" == */../* || "$entry" == *"/.." || "$entry" == ".." ]]; then
-      echo "Unsafe path detected inside archive $tar_path: $entry" >&2
-      exit 1
-    fi
-  done <<< "$listing"
-}
-
-check_tar_safety "$ARCHIVE"
+verify_archive_sidecar_sha256 "$ARCHIVE"
+check_tar_safety "$ARCHIVE" "gz"
 
 EXTRACT_DIR="$(mktemp -d -- "${TMPDIR:-/tmp}/teaminfo-restore.XXXXXX")"
+MEDIA_STAGE_ROOT=""
 chmod 700 "$EXTRACT_DIR"
-trap 'rm -rf -- "$EXTRACT_DIR"' EXIT
+trap 'rm -rf -- "$EXTRACT_DIR" ${MEDIA_STAGE_ROOT:+"$MEDIA_STAGE_ROOT"}' EXIT
 
 tar -C "$EXTRACT_DIR" -xzf "$ARCHIVE"
 
@@ -135,17 +126,12 @@ else
   done
 fi
 
-if [[ -z "$BUNDLE_DIR" || ! -f "$BUNDLE_DIR/metadata.txt" ]]; then
+if [[ -z "$BUNDLE_DIR" || ! -f "$BUNDLE_DIR/metadata.txt" || ! -f "$BUNDLE_DIR/SHA256SUMS" ]]; then
   echo "Invalid backup bundle: missing SHA256SUMS or metadata.txt" >&2
   exit 1
 fi
 
-(
-  cd "$BUNDLE_DIR"
-  sha256sum -c SHA256SUMS
-)
-
-ARCHIVE_MODE="$(awk -F= '$1=="mode" {print $2}' "$BUNDLE_DIR/metadata.txt" | head -n 1)"
+ARCHIVE_MODE="$(awk -F= '$1=="mode" {print $2}' "$BUNDLE_DIR/metadata.txt" | head -n 1 | tr -d '\r')"
 if [[ "$MODE" == "auto" ]]; then
   MODE="$ARCHIVE_MODE"
 elif [[ -n "$ARCHIVE_MODE" && "$MODE" != "$ARCHIVE_MODE" ]]; then
@@ -154,9 +140,34 @@ elif [[ -n "$ARCHIVE_MODE" && "$MODE" != "$ARCHIVE_MODE" ]]; then
 fi
 
 if [[ "$MODE" != "sqlite" && "$MODE" != "postgres" ]]; then
-  echo "Could not determine valid restore mode (got '$MODE')." >&2
+  echo "Could not determine valid restore mode (got '${MODE:-<empty>}')." >&2
   exit 1
 fi
+
+if [[ "$MODE" == "sqlite" ]]; then
+  DB_MEMBER="db.sqlite3"
+else
+  DB_MEMBER="db.dump"
+fi
+
+ARCHIVE_FORMAT="$(awk -F= '$1=="format" {print $2}' "$BUNDLE_DIR/metadata.txt" | head -n 1 | tr -d '\r')"
+ARCHIVE_FORMAT="${ARCHIVE_FORMAT:-1}"
+case "$ARCHIVE_FORMAT" in
+  1)
+    MEDIA_MEMBER="files.tar.gz"
+    MEDIA_COMPRESS="gz"
+    ;;
+  2)
+    MEDIA_MEMBER="files.tar"
+    MEDIA_COMPRESS="raw"
+    ;;
+  *)
+    echo "Unsupported backup format: $ARCHIVE_FORMAT" >&2
+    exit 1
+    ;;
+esac
+
+verify_bundle_manifest "$BUNDLE_DIR" "$DB_MEMBER" "$MEDIA_MEMBER"
 
 if [[ -n "$ENV_FILE" ]]; then
   if [[ ! -f "$ENV_FILE" ]]; then
@@ -209,13 +220,14 @@ else
   SQLITE_PATH_RESOLVED=""
 fi
 
-if [[ ! -f "$BUNDLE_DIR/files.tar.gz" ]]; then
-  echo "Backup bundle does not contain files.tar.gz." >&2
+if [[ ! -f "$BUNDLE_DIR/$MEDIA_MEMBER" ]]; then
+  echo "Backup bundle does not contain ${MEDIA_MEMBER}." >&2
   exit 1
 fi
-check_tar_safety "$BUNDLE_DIR/files.tar.gz"
+check_tar_safety "$BUNDLE_DIR/$MEDIA_MEMBER" "$MEDIA_COMPRESS"
 
 TARGET_MEDIA_DIR="${DATA_ROOT_RESOLVED%/}/files"
+STAGE_BASE="${CLI_STAGE_DIR:-$(dirname "$TARGET_MEDIA_DIR")}"
 
 if [[ "$DRY_RUN" == "1" ]]; then
   echo "[dry-run] verified archive=${ARCHIVE}"
@@ -226,6 +238,7 @@ if [[ "$DRY_RUN" == "1" ]]; then
     echo "[dry-run] compose_file=${COMPOSE_FILE} db_service=${DB_SERVICE} db=${DATABASE_NAME:-teaminfo} user=${DATABASE_USER:-teaminfo}"
   fi
   echo "[dry-run] target_media_dir=${TARGET_MEDIA_DIR}"
+  echo "[dry-run] stage_dir=${STAGE_BASE}"
   exit 0
 fi
 
@@ -234,11 +247,16 @@ if [[ "$CONFIRMED" != "1" ]]; then
   exit 2
 fi
 
-MEDIA_STAGE="$EXTRACT_DIR/media_stage"
-mkdir -p "$MEDIA_STAGE"
-tar -C "$MEDIA_STAGE" -xzf "$BUNDLE_DIR/files.tar.gz"
-if [[ ! -d "$MEDIA_STAGE/files" ]]; then
-  echo "Unexpected files.tar.gz layout: expected top-level 'files/' directory." >&2
+mkdir -p "$STAGE_BASE"
+MEDIA_STAGE_ROOT="$(mktemp -d -- "${STAGE_BASE%/}/teaminfo-restore-media.XXXXXX")"
+chmod 700 "$MEDIA_STAGE_ROOT"
+if [[ "$ARCHIVE_FORMAT" == "1" ]]; then
+  tar -C "$MEDIA_STAGE_ROOT" -xzf "$BUNDLE_DIR/$MEDIA_MEMBER"
+else
+  tar -C "$MEDIA_STAGE_ROOT" -xf "$BUNDLE_DIR/$MEDIA_MEMBER"
+fi
+if [[ ! -d "$MEDIA_STAGE_ROOT/files" ]]; then
+  echo "Unexpected ${MEDIA_MEMBER} layout: expected top-level 'files/' directory." >&2
   exit 1
 fi
 
@@ -247,14 +265,14 @@ STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 if [[ "$MODE" == "sqlite" ]]; then
   mkdir -p "$(dirname "$SQLITE_PATH_RESOLVED")" "$DATA_ROOT_RESOLVED"
   if [[ -f "$SQLITE_PATH_RESOLVED" ]]; then
-    sqlite3 "$SQLITE_PATH_RESOLVED" ".backup '${SQLITE_PATH_RESOLVED}.pre-restore-${STAMP}.bak'"
+    sqlite3 "$SQLITE_PATH_RESOLVED" ".timeout 15000" ".backup '${SQLITE_PATH_RESOLVED}.pre-restore-${STAMP}.bak'"
   fi
   rm -f "${SQLITE_PATH_RESOLVED}-wal" "${SQLITE_PATH_RESOLVED}-shm"
-  sqlite3 "$SQLITE_PATH_RESOLVED" ".restore '$BUNDLE_DIR/db.sqlite3'"
+  sqlite3 "$SQLITE_PATH_RESOLVED" ".timeout 15000" ".restore '$BUNDLE_DIR/db.sqlite3'"
   if [[ -d "$TARGET_MEDIA_DIR" ]]; then
     mv "$TARGET_MEDIA_DIR" "${TARGET_MEDIA_DIR}.pre-restore-${STAMP}"
   fi
-  mv "$MEDIA_STAGE/files" "$TARGET_MEDIA_DIR"
+  mv "$MEDIA_STAGE_ROOT/files" "$TARGET_MEDIA_DIR"
   echo "SQLite restore complete: ${SQLITE_PATH_RESOLVED} and ${TARGET_MEDIA_DIR}"
 else
   if ! command -v docker >/dev/null 2>&1; then
@@ -266,21 +284,39 @@ else
     exit 1
   fi
   : "${DATABASE_PASSWORD:?DATABASE_PASSWORD must be set (via --env-file or environment) for postgres restore}"
-  docker compose "${COMPOSE_ARGS[@]}" stop web worker >/dev/null 2>&1 || true
+  TARGET_DB="${DATABASE_NAME:-teaminfo}"
+  if [[ ! "$TARGET_DB" =~ ^[A-Za-z0-9_-]+$ ]]; then
+    echo "Invalid DATABASE_NAME '$TARGET_DB'" >&2
+    exit 1
+  fi
+  docker compose "${COMPOSE_ARGS[@]}" stop web worker nginx >/dev/null 2>&1 || true
   docker compose "${COMPOSE_ARGS[@]}" exec -T \
     -e PGPASSWORD="$DATABASE_PASSWORD" \
     "$DB_SERVICE" \
-    pg_restore -U "${DATABASE_USER:-teaminfo}" -d "${DATABASE_NAME:-teaminfo}" \
-    --clean --if-exists --no-owner --no-privileges \
+    psql -v ON_ERROR_STOP=1 -v dbname="$TARGET_DB" -U "${DATABASE_USER:-teaminfo}" -d postgres <<'SQL'
+SELECT pg_terminate_backend(pid)
+FROM pg_stat_activity
+WHERE datname = :'dbname' AND pid <> pg_backend_pid();
+SQL
+  docker compose "${COMPOSE_ARGS[@]}" exec -T \
+    -e PGPASSWORD="$DATABASE_PASSWORD" \
+    "$DB_SERVICE" \
+    pg_restore -U "${DATABASE_USER:-teaminfo}" -d "$TARGET_DB" \
+    --clean --if-exists --no-owner --no-privileges --single-transaction --exit-on-error \
     < "$BUNDLE_DIR/db.dump"
   mkdir -p "$DATA_ROOT_RESOLVED"
+  DATA_ROOT_CANONICAL="$(cd -P "$DATA_ROOT_RESOLVED" && pwd)"
   if [[ -d "$TARGET_MEDIA_DIR" ]]; then
     mv "$TARGET_MEDIA_DIR" "${TARGET_MEDIA_DIR}.pre-restore-${STAMP}"
   fi
-  mv "$MEDIA_STAGE/files" "$TARGET_MEDIA_DIR"
+  mv "$MEDIA_STAGE_ROOT/files" "$TARGET_MEDIA_DIR"
+  if [[ "$(id -u)" == "0" ]]; then
+    chown -R 10001:10001 "$TARGET_MEDIA_DIR"
+  else
+    HOST_DATA_ROOT="$DATA_ROOT_CANONICAL" docker compose "${COMPOSE_ARGS[@]}" run --rm --no-deps -T --user 0:0 --entrypoint sh web -c 'chown -R 10001:10001 /app/data/files'
+  fi
   docker compose "${COMPOSE_ARGS[@]}" up -d
   echo "PostgreSQL restore complete."
   echo "Next steps:"
-  echo "  1. Ensure container UID 10001 owns restored files: chown -R 10001:10001 \"${TARGET_MEDIA_DIR}\""
-  echo "  2. Rebuild search index: docker compose -f \"${COMPOSE_FILE}\" exec web python manage.py rebuild_search_index"
+  echo "  1. Rebuild search index: docker compose -f \"${COMPOSE_FILE}\" exec web python manage.py rebuild_search_index"
 fi

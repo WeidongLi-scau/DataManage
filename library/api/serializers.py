@@ -276,39 +276,52 @@ def _visible_material_taxonomy(
     allowed_group_id_set,
     allowed_collection_id_set,
     folder_path_map=None,
+    fields=None,
 ):
-    groups = [
-        serialize_group_summary(g)
-        for g in visible_material_groups(None, material, allowed_group_ids=allowed_group_id_set)
-    ]
-    collections = [
-        serialize_collection_summary(c)
-        for c in visible_material_collections(None, material, allowed_collection_ids=allowed_collection_id_set)
-    ]
+    if fields is None or "groups" in fields or "group_ids" in fields:
+        groups = [
+            serialize_group_summary(g)
+            for g in visible_material_groups(None, material, allowed_group_ids=allowed_group_id_set)
+        ]
+    else:
+        groups = []
+    if fields is None or "collections" in fields or "collection_ids" in fields:
+        collections = [
+            serialize_collection_summary(c)
+            for c in visible_material_collections(None, material, allowed_collection_ids=allowed_collection_id_set)
+        ]
+    else:
+        collections = []
 
+    need_folder_obj = fields is None or "folder" in fields
+    need_folder_meta = need_folder_obj or "folder_id" in fields or "folder_accessible" in fields
     if (
-        material.folder_id
+        need_folder_meta
+        and material.folder_id
         and material.folder
         and material.folder.deleted_at is None
         and (allowed_group_id_set is None or material.folder.group_id in allowed_group_id_set)
     ):
-        resolved_path = (
-            folder_path_map.get(material.folder_id) if folder_path_map is not None else None
-        ) or folder_path(material.folder)
         folder_id = material.folder_id
         folder_accessible = True
-        folder_data = {
-            "id": material.folder.pk,
-            "name": material.folder.name,
-            "group_id": material.folder.group_id,
-            "path": resolved_path,
-            "updated_at": iso_dt(material.folder.updated_at),
-            "version_token": _version_token(material.folder.updated_at),
-        }
+        if need_folder_obj:
+            resolved_path = (
+                folder_path_map.get(material.folder_id) if folder_path_map is not None else None
+            ) or folder_path(material.folder)
+            folder_data = {
+                "id": material.folder.pk,
+                "name": material.folder.name,
+                "group_id": material.folder.group_id,
+                "path": resolved_path,
+                "updated_at": iso_dt(material.folder.updated_at),
+                "version_token": _version_token(material.folder.updated_at),
+            }
+        else:
+            folder_data = None
     else:
         folder_id = None
         folder_data = None
-        folder_accessible = material.folder_id is None
+        folder_accessible = material.folder_id is None if need_folder_meta else False
 
     return groups, collections, folder_id, folder_data, folder_accessible
 
@@ -330,6 +343,7 @@ def serialize_material_summary(
         allowed_group_id_set=allowed_group_id_set,
         allowed_collection_id_set=allowed_collection_id_set,
         folder_path_map=folder_path_map,
+        fields=fields,
     )
     current_version = (
         serialize_version(
@@ -480,14 +494,19 @@ def serialize_material_detail_for_user(
             "publication",
             "publication__journal",
         )
+        .defer("current_version__extracted_text")
         .prefetch_related("groups", "collections")
         .get(pk=material.pk)
     )
-    versions = list(material.versions.select_related("created_by").order_by("-version_number", "-pk"))
+    versions = list(
+        material.versions.select_related("created_by").defer("extracted_text").order_by("-version_number", "-pk")
+    )
     is_starred = StarredMaterial.objects.filter(user=user, material=material).exists()
     star_count = StarredMaterial.objects.filter(material=material).count()
     annotations = list(
-        material.annotations.select_related("author", "edited_by", "version").order_by("created_at", "pk")
+        material.annotations.select_related("author", "edited_by", "version")
+        .defer("version__extracted_text")
+        .order_by("created_at", "pk")
     )
     relation_pairs = MaterialRelation.relation_pairs_for(material, accessible_materials(user, token=token))
     return serialize_material_detail(

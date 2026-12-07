@@ -1,11 +1,26 @@
+from collections import deque
 import json
 import logging
 import re
 import sys
+import threading
+import time
+import uuid
 
 from django.conf import settings
 from django.db import connection, transaction
-from django.db.models import Case, F, IntegerField, Q, Value, When, prefetch_related_objects
+from django.db.models import (
+    BooleanField,
+    Case,
+    Exists,
+    F,
+    IntegerField,
+    OuterRef,
+    Q,
+    Value,
+    When,
+)
+from django.db.models.expressions import RawSQL
 from django.db.models.functions import Greatest, Lower, StrIndex, Substr
 from django.utils.html import escape
 from django.utils.safestring import mark_safe
@@ -30,6 +45,8 @@ from .validation import parse_ascii_int
 
 logger = logging.getLogger(__name__)
 _MEILI_SESSION = requests.Session()
+_ENSURED_INDEX_KEYS: set[tuple[str, str]] = set()
+_ENSURED_INDEX_LOCK = threading.Lock()
 MEILI_MAX_BATCH_BYTES = 20 * 1024 * 1024
 TEXT_CHUNK_SIZE = 1600
 TEXT_CHUNK_STEP = 1400
@@ -158,6 +175,14 @@ def highlight_text(text, query):
     if cursor < len(raw):
         pieces.append(escape(raw[cursor:]))
     return mark_safe("".join(pieces))
+
+
+def highlight_meili_formatted(raw_formatted: str) -> str:
+    if not raw_formatted:
+        return ""
+    escaped = escape(str(raw_formatted))
+    rendered = escaped.replace("__TI_HL_OPEN__", '<mark class="search-hl">').replace("__TI_HL_CLOSE__", "</mark>")
+    return mark_safe(rendered)
 
 
 def build_search_snippet(material, query, *, extracted_text="", max_len=180):
@@ -315,6 +340,76 @@ def _headers():
     return headers
 
 
+def _invalidate_ensured_index_key(key=None):
+    target = key or (settings.MEILI_URL, settings.MEILI_INDEX)
+    with _ENSURED_INDEX_LOCK:
+        _ENSURED_INDEX_KEYS.discard(target)
+
+
+def _ensure_index_cached(*, force_check: bool = False):
+    ensure_fn = _compat("ensure_index", ensure_index, _ORIG_ENSURE_INDEX)
+    req_mod = _compat("requests", requests, _ORIG_REQUESTS)
+    if (
+        ensure_fn is not _ORIG_ENSURE_INDEX
+        or req_mod is not _ORIG_REQUESTS
+        or getattr(req_mod, "post", None) is not _ORIG_REQUESTS_POST
+        or getattr(req_mod, "get", None) is not _ORIG_REQUESTS_GET
+    ):
+        ensure_fn()
+        return
+    key = (settings.MEILI_URL, settings.MEILI_INDEX)
+    if not force_check:
+        with _ENSURED_INDEX_LOCK:
+            if key in _ENSURED_INDEX_KEYS:
+                return
+    headers_fn = _compat("_headers", _headers, _ORIG_HEADERS)
+    response = _meili_request(
+        "get",
+        req_mod,
+        f"{settings.MEILI_URL}/indexes/{settings.MEILI_INDEX}",
+        headers=headers_fn(),
+        timeout=5,
+    )
+    if getattr(response, "status_code", None) == 200:
+        with _ENSURED_INDEX_LOCK:
+            _ENSURED_INDEX_KEYS.add(key)
+        return
+    if getattr(response, "status_code", None) == 404:
+        ensure_fn()
+        with _ENSURED_INDEX_LOCK:
+            _ENSURED_INDEX_KEYS.add(key)
+        return
+    response.raise_for_status()
+
+
+def _is_index_not_found_response(response) -> bool:
+    if getattr(response, "status_code", None) != 404:
+        return False
+    try:
+        body = response.json()
+    except Exception:
+        return True
+    if isinstance(body, dict) and "code" in body:
+        return body.get("code") == "index_not_found"
+    return True
+
+
+def _put_documents_with_retry(req_mod, headers_fn, url: str, *, data=None, json_payload=None, timeout: int = 30):
+    kwargs = {"headers": headers_fn(), "timeout": timeout}
+    if data is not None:
+        kwargs["data"] = data
+    else:
+        kwargs["json"] = json_payload
+    response = _meili_request("put", req_mod, url, **kwargs)
+    if _is_index_not_found_response(response):
+        _invalidate_ensured_index_key()
+        _ensure_index_cached(force_check=True)
+        kwargs["headers"] = headers_fn()
+        response = _meili_request("put", req_mod, url, **kwargs)
+    response.raise_for_status()
+    return response
+
+
 def index_version(version):
     if not settings.MEILI_ENABLED:
         return
@@ -323,32 +418,37 @@ def index_version(version):
         return
     document = _compat("search_document", search_document, _ORIG_SEARCH_DOCUMENT)(version)
     url = f"{settings.MEILI_URL}/indexes/{settings.MEILI_INDEX}/documents?primaryKey=id"
+    req_mod = _compat("requests", requests, _ORIG_REQUESTS)
+    headers_fn = _compat("_headers", _headers, _ORIG_HEADERS)
     try:
-        _compat("ensure_index", ensure_index, _ORIG_ENSURE_INDEX)()
-        response = _compat("requests", requests, _ORIG_REQUESTS).put(
-            url, json=[document], headers=_compat("_headers", _headers, _ORIG_HEADERS)(), timeout=8
-        )
-        response.raise_for_status()
+        _ensure_index_cached()
+        _put_documents_with_retry(req_mod, headers_fn, url, json_payload=[document], timeout=8)
     except requests.RequestException:
         logger.exception("Could not update search index for material %s", material.pk)
 
 
-def _iter_json_batches(items, doc_fn, *, max_count=50, max_bytes=None):
+def _iter_json_batches(items, doc_fn, *, max_count=50, max_bytes=None, return_bytes=False):
     if max_bytes is None:
         max_bytes = MEILI_MAX_BATCH_BYTES
     batch = []
+    encoded_docs = []
     batch_bytes = 2
     for item in items:
         doc = doc_fn(item)
-        doc_bytes = len(json.dumps(doc))
-        if batch and (len(batch) >= max_count or batch_bytes + doc_bytes + 2 > max_bytes):
-            yield batch
+        encoded = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        doc_bytes = len(encoded)
+        added_bytes = doc_bytes + (1 if encoded_docs else 0)
+        if encoded_docs and (len(encoded_docs) >= max_count or batch_bytes + added_bytes > max_bytes):
+            yield (b"[" + b",".join(encoded_docs) + b"]") if return_bytes else batch
             batch = []
+            encoded_docs = []
             batch_bytes = 2
+            added_bytes = doc_bytes
         batch.append(doc)
-        batch_bytes += doc_bytes + 2
-    if batch:
-        yield batch
+        encoded_docs.append(encoded)
+        batch_bytes += added_bytes
+    if encoded_docs:
+        yield (b"[" + b",".join(encoded_docs) + b"]") if return_bytes else batch
 
 
 def index_versions(versions_or_ids, chunk_size=50):
@@ -361,6 +461,7 @@ def index_versions(versions_or_ids, chunk_size=50):
         MaterialVersion.objects.filter(pk__in=version_ids, material__current_version_id=F("pk"))
         .select_related(
             "material",
+            "material__folder",
             "material__category",
             "material__publication",
             "material__publication__journal",
@@ -371,20 +472,152 @@ def index_versions(versions_or_ids, chunk_size=50):
         return
     url = f"{settings.MEILI_URL}/indexes/{settings.MEILI_INDEX}/documents?primaryKey=id"
     try:
-        _compat("ensure_index", ensure_index, _ORIG_ENSURE_INDEX)()
+        _ensure_index_cached()
     except requests.RequestException:
         logger.exception("Could not initialize search index for batch indexing")
         return
     doc_fn = _compat("search_document", search_document, _ORIG_SEARCH_DOCUMENT)
     req_mod = _compat("requests", requests, _ORIG_REQUESTS)
+    headers_fn = _compat("_headers", _headers, _ORIG_HEADERS)
     for documents in _iter_json_batches(versions, doc_fn, max_count=chunk_size):
         try:
-            response = req_mod.put(
-                url, json=documents, headers=_compat("_headers", _headers, _ORIG_HEADERS)(), timeout=30
-            )
-            response.raise_for_status()
+            _put_documents_with_retry(req_mod, headers_fn, url, json_payload=documents, timeout=30)
         except requests.RequestException:
             logger.exception("Could not batch update search index for %s documents", len(documents))
+
+
+def index_material(material_or_id):
+    if not settings.MEILI_ENABLED or material_or_id is None:
+        return
+    if hasattr(material_or_id, "pk"):
+        material = material_or_id
+    else:
+        material = (
+            Material.objects.filter(pk=int(material_or_id))
+            .select_related("current_version", "folder", "category", "publication", "publication__journal")
+            .prefetch_related("groups", "collections")
+            .first()
+        )
+    if material is None:
+        return
+    sd_fn = _compat("search_document", search_document, _ORIG_SEARCH_DOCUMENT)
+    if sd_fn is not _ORIG_SEARCH_DOCUMENT and material.current_version_id:
+        document = sd_fn(material.current_version)
+    else:
+        document = _compat(
+            "search_document_for_material",
+            search_document_for_material,
+            _ORIG_SEARCH_DOCUMENT_FOR_MATERIAL,
+        )(material)
+    payload_bytes = b"[" + json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"]"
+    url = f"{settings.MEILI_URL}/indexes/{settings.MEILI_INDEX}/documents?primaryKey=id"
+    req_mod = _compat("requests", requests, _ORIG_REQUESTS)
+    headers_fn = _compat("_headers", _headers, _ORIG_HEADERS)
+    try:
+        _ensure_index_cached()
+        _put_documents_with_retry(req_mod, headers_fn, url, data=payload_bytes, timeout=8)
+    except requests.RequestException:
+        logger.exception("Could not update search index for material %s", material.pk)
+
+
+def index_materials(materials_or_ids, chunk_size=50):
+    if not settings.MEILI_ENABLED:
+        return
+    provided_objs: dict[int, Material] = {}
+    ordered_ids: list[int] = []
+    seen_ids: set[int] = set()
+    for item in materials_or_ids:
+        if item is None:
+            continue
+        if hasattr(item, "pk"):
+            pk = int(item.pk)
+            if pk not in seen_ids:
+                seen_ids.add(pk)
+                ordered_ids.append(pk)
+                provided_objs[pk] = item
+        else:
+            pk = int(item)
+            if pk > 0 and pk not in seen_ids:
+                seen_ids.add(pk)
+                ordered_ids.append(pk)
+    if not ordered_ids:
+        return
+    missing_ids = [pk for pk in ordered_ids if pk not in provided_objs]
+    if missing_ids:
+        for mat in (
+            Material.objects.filter(pk__in=missing_ids)
+            .select_related("current_version", "folder", "category", "publication", "publication__journal")
+            .prefetch_related("groups", "collections")
+        ):
+            provided_objs[mat.pk] = mat
+    materials = [provided_objs[pk] for pk in ordered_ids if pk in provided_objs]
+    if not materials:
+        return
+    url = f"{settings.MEILI_URL}/indexes/{settings.MEILI_INDEX}/documents?primaryKey=id"
+    try:
+        _ensure_index_cached()
+    except requests.RequestException:
+        logger.exception("Could not initialize search index for batch indexing")
+        return
+    sd_fn = _compat("search_document", search_document, _ORIG_SEARCH_DOCUMENT)
+    mat_doc_fn = _compat(
+        "search_document_for_material",
+        search_document_for_material,
+        _ORIG_SEARCH_DOCUMENT_FOR_MATERIAL,
+    )
+
+    def _doc_builder(mat):
+        if sd_fn is not _ORIG_SEARCH_DOCUMENT and mat.current_version_id:
+            return sd_fn(mat.current_version)
+        return mat_doc_fn(mat)
+
+    req_mod = _compat("requests", requests, _ORIG_REQUESTS)
+    headers_fn = _compat("_headers", _headers, _ORIG_HEADERS)
+    for payload_bytes in _iter_json_batches(materials, _doc_builder, max_count=chunk_size, return_bytes=True):
+        try:
+            _put_documents_with_retry(req_mod, headers_fn, url, data=payload_bytes, timeout=30)
+        except requests.RequestException:
+            logger.exception("Could not batch update search index for materials")
+
+
+def delete_materials_from_index(material_ids):
+    if not settings.MEILI_ENABLED:
+        return
+    ids = list(dict.fromkeys(int(mid) for mid in material_ids if mid and int(mid) > 0))
+    if not ids:
+        return
+    url = f"{settings.MEILI_URL}/indexes/{settings.MEILI_INDEX}/documents/delete-batch"
+    req_mod = _compat("requests", requests, _ORIG_REQUESTS)
+    headers_fn = _compat("_headers", _headers, _ORIG_HEADERS)
+    try:
+        response = _meili_request("post", req_mod, url, json=ids, headers=headers_fn(), timeout=15)
+        if getattr(response, "status_code", None) == 404:
+            return
+        response.raise_for_status()
+    except requests.RequestException:
+        logger.exception("Could not delete %s materials from search index", len(ids))
+
+
+def enqueue_index_materials(material_ids):
+    ids = list(dict.fromkeys(int(mid) for mid in material_ids if mid and int(mid) > 0))
+    if not ids or not settings.MEILI_ENABLED:
+        return
+    if settings.DEV_SYNC_FILE_PROCESSING:
+        _compat("index_materials", index_materials, _ORIG_INDEX_MATERIALS)(ids)
+        return
+    import django_rq
+
+    use_search_queue = "search" in getattr(settings, "RQ_QUEUES", {})
+    for i in range(0, len(ids), 200):
+        chunk = ids[i : i + 200]
+        try:
+            if use_search_queue:
+                django_rq.get_queue("search").enqueue("library.tasks.index_materials_task", chunk, job_timeout=300)
+            else:
+                django_rq.enqueue("library.tasks.index_materials_task", chunk, job_timeout=300)
+        except Exception:
+            logger.warning("Could not enqueue batch material search indexing; falling back to sync", exc_info=True)
+            _compat("index_materials", index_materials, _ORIG_INDEX_MATERIALS)(chunk)
 
 
 def enqueue_index_versions(version_ids):
@@ -405,8 +638,8 @@ def enqueue_index_versions(version_ids):
             _compat("index_versions", index_versions, _ORIG_INDEX_VERSIONS)(chunk)
 
 
-def search_document(version):
-    material = version.material
+def search_document_for_material(material, version=None) -> dict:
+    ver = version if version is not None else material.current_version
     effective_date = None
     if material.record_type == Material.RecordType.PUBLICATION:
         publication = getattr(material, "publication", None)
@@ -415,6 +648,10 @@ def search_document(version):
     elif material.document_date:
         effective_date = material.document_date.isoformat()
 
+    folder_deleted = bool(
+        material.folder_id and getattr(material, "folder", None) is not None and material.folder.deleted_at is not None
+    )
+    updated_ts = material.updated_at or material.created_at
     document = {
         "id": material.pk,
         "title": material.title,
@@ -425,17 +662,18 @@ def search_document(version):
         "category": material.category.name if material.category_id else "",
         "folder_id": material.folder_id,
         "uploaded_by_id": material.uploaded_by_id,
-        "original_name": version.original_name,
-        "extracted_text": version.extracted_text[:1_000_000],
+        "original_name": ver.original_name if ver is not None else "",
+        "extracted_text": (ver.extracted_text or "")[:1_000_000] if ver is not None else "",
         "group_ids": [group.pk for group in material.groups.all()],
         "collection_ids": [collection.pk for collection in material.collections.all()],
         "record_type": material.record_type,
         "document_date": effective_date,
         "effective_year": extract_effective_year(material),
         "effective_years": extract_effective_years(material),
-        "is_deleted": material.deleted_at is not None,
+        "is_deleted": (material.deleted_at is not None) or folder_deleted,
         "uploaded_at": int(material.created_at.timestamp()),
-        "extension": version.extension,
+        "updated_at": int(updated_ts.timestamp()) if updated_ts is not None else 0,
+        "extension": (ver.extension or "") if ver is not None else "",
     }
     if material.record_type == Material.RecordType.PUBLICATION:
         publication = getattr(material, "publication", None)
@@ -461,15 +699,59 @@ def search_document(version):
     return document
 
 
-def update_index_settings():
-    url = f"{settings.MEILI_URL}/indexes/{settings.MEILI_INDEX}/settings"
-    try:
-        response = _compat("requests", requests, _ORIG_REQUESTS).patch(
-            url,
-            json={
-                "searchableAttributes": [
+def search_document(version):
+    return search_document_for_material(version.material, version=version)
+
+
+def update_index_settings(index_uid=None):
+    target_uid = index_uid or settings.MEILI_INDEX
+    url = f"{settings.MEILI_URL}/indexes/{target_uid}/settings"
+    req_mod = _compat("requests", requests, _ORIG_REQUESTS)
+    headers_fn = _compat("_headers", _headers, _ORIG_HEADERS)
+    settings_payload = {
+        "searchableAttributes": [
+            "title",
+            "authors",
+            "authors_search",
+            "corresponding_authors",
+            "author_role_label",
+            "journal_name",
+            "journal_abbreviation",
+            "doi",
+            "tags",
+            "original_name",
+            "extra_metadata_text",
+            "description",
+            "category",
+            "extracted_text",
+            "volume",
+            "issue",
+            "pages",
+            "bibtex_raw",
+            "publication_year",
+        ],
+        "filterableAttributes": [
+            "group_ids",
+            "collection_ids",
+            "is_deleted",
+            "extension",
+            "category_id",
+            "record_type",
+            "document_date",
+            "effective_year",
+            "effective_years",
+            "publication_year",
+            "author_role",
+            "folder_id",
+            "uploaded_by_id",
+            "uploaded_at",
+        ],
+        "sortableAttributes": ["uploaded_at", "updated_at", "document_date", "publication_year", "title"],
+        "localizedAttributes": [
+            {
+                "locales": ["cmn"],
+                "attributePatterns": [
                     "title",
-                    "original_name",
                     "description",
                     "extra_metadata_text",
                     "tags",
@@ -480,53 +762,17 @@ def update_index_settings():
                     "corresponding_authors",
                     "author_role_label",
                     "journal_name",
-                    "journal_abbreviation",
-                    "volume",
-                    "issue",
-                    "pages",
-                    "doi",
-                    "bibtex_raw",
-                    "publication_year",
                 ],
-                "filterableAttributes": [
-                    "group_ids",
-                    "collection_ids",
-                    "is_deleted",
-                    "extension",
-                    "category_id",
-                    "record_type",
-                    "document_date",
-                    "effective_year",
-                    "effective_years",
-                    "publication_year",
-                    "author_role",
-                    "folder_id",
-                    "uploaded_by_id",
-                    "uploaded_at",
-                ],
-                "sortableAttributes": ["uploaded_at", "document_date", "publication_year", "title"],
-                "localizedAttributes": [
-                    {
-                        "locales": ["cmn"],
-                        "attributePatterns": [
-                            "title",
-                            "description",
-                            "extra_metadata_text",
-                            "tags",
-                            "category",
-                            "extracted_text",
-                            "authors",
-                            "authors_search",
-                            "author_role_label",
-                            "journal_name",
-                        ],
-                    }
-                ],
-                "pagination": {"maxTotalHits": max(1, int(getattr(settings, "MEILI_MAX_TOTAL_HITS", 50000)))},
-            },
-            headers=_compat("_headers", _headers, _ORIG_HEADERS)(),
-            timeout=8,
-        )
+            }
+        ],
+        "pagination": {"maxTotalHits": max(1, int(getattr(settings, "MEILI_MAX_TOTAL_HITS", 50000)))},
+    }
+    try:
+        response = _meili_request("patch", req_mod, url, json=settings_payload, headers=headers_fn(), timeout=8)
+        if index_uid is None and _is_index_not_found_response(response):
+            _invalidate_ensured_index_key()
+            _ensure_index_cached(force_check=True)
+            response = _meili_request("patch", req_mod, url, json=settings_payload, headers=headers_fn(), timeout=8)
         response.raise_for_status()
         return response.json().get("taskUid")
     except requests.RequestException:
@@ -541,13 +787,18 @@ class _MeilisearchTaskError(requests.HTTPError):
         super().__init__(f"Meilisearch task failed: {error_payload}")
 
 
-def ensure_index():
+def ensure_index(index_uid=None):
+    target_uid = index_uid or settings.MEILI_INDEX
     url = f"{settings.MEILI_URL}/indexes"
+    req_mod = _compat("requests", requests, _ORIG_REQUESTS)
+    headers_fn = _compat("_headers", _headers, _ORIG_HEADERS)
     try:
-        response = _compat("requests", requests, _ORIG_REQUESTS).post(
+        response = _meili_request(
+            "post",
+            req_mod,
             url,
-            json={"uid": settings.MEILI_INDEX, "primaryKey": "id"},
-            headers=_compat("_headers", _headers, _ORIG_HEADERS)(),
+            json={"uid": target_uid, "primaryKey": "id"},
+            headers=headers_fn(),
             timeout=8,
         )
         if response.status_code == 409:
@@ -567,13 +818,12 @@ def ensure_index():
 
 
 def _wait_for_task(task_uid, timeout=60):
-    import time
-
     deadline = time.monotonic() + timeout
     url = f"{settings.MEILI_URL}/tasks/{task_uid}"
     req_mod = _compat("requests", requests, _ORIG_REQUESTS)
+    headers_fn = _compat("_headers", _headers, _ORIG_HEADERS)
     while time.monotonic() < deadline:
-        response = req_mod.get(url, headers=_compat("_headers", _headers, _ORIG_HEADERS)(), timeout=5)
+        response = _meili_request("get", req_mod, url, headers=headers_fn(), timeout=5)
         response.raise_for_status()
         task = response.json()
         if task.get("status") == "succeeded":
@@ -584,11 +834,26 @@ def _wait_for_task(task_uid, timeout=60):
     raise requests.Timeout("Timed out waiting for Meilisearch task")
 
 
+def _meili_request(method: str, req_mod, url: str, **kwargs):
+    orig_fn = _ORIG_REQUESTS_METHODS[method]
+    if req_mod is _ORIG_REQUESTS and getattr(req_mod, method, None) is orig_fn:
+        return getattr(_MEILI_SESSION, method)(url, **kwargs)
+    return getattr(req_mod, method)(url, **kwargs)
+
+
 def _meili_post(req_mod, url, *, json, headers, timeout):
-    post_fn = (
-        _MEILI_SESSION.post if (req_mod is _ORIG_REQUESTS and req_mod.post is _ORIG_REQUESTS_POST) else req_mod.post
-    )
-    return post_fn(url, json=json, headers=headers, timeout=timeout)
+    return _meili_request("post", req_mod, url, json=json, headers=headers, timeout=timeout)
+
+
+def check_search_health() -> bool:
+    if not settings.MEILI_ENABLED:
+        return False
+    req_mod = _compat("requests", requests, _ORIG_REQUESTS)
+    try:
+        response = _meili_request("get", req_mod, f"{settings.MEILI_URL}/health", timeout=2)
+        return bool(getattr(response, "ok", False))
+    except requests.RequestException:
+        return False
 
 
 def _resolve_allowed_group_ids(user, *, token=None, allowed_group_ids=_UNSET):
@@ -666,38 +931,64 @@ def search_materials(
         except requests.RequestException:
             logger.warning("Search engine unavailable; using database fallback", exc_info=True)
 
-    year_query = parse_ascii_int(query, max_value=32767)
-    extra_q = Q()
-    for common_spec in COMMON_FIELD_SPECS:
-        extra_q |= Q(**{f"extra_metadata__{common_spec.key}__icontains": query})
-    for rt, specs in RECORD_TYPE_FIELD_SPECS.items():
-        rt_q = Q()
-        for spec in specs:
-            rt_q |= Q(**{f"extra_metadata__{spec.key}__icontains": query})
-        extra_q |= Q(record_type=rt) & rt_q
-    matched_roles = match_author_roles_from_query(query)
-    pub_q = (
-        build_author_filter_q(query)
-        | build_journal_filter_q(query)
-        | Q(publication__corresponding_authors__icontains=query)
-        | Q(publication__volume__icontains=query)
-        | Q(publication__issue__icontains=query)
-        | Q(publication__pages__icontains=query)
-        | Q(publication__doi__icontains=query)
-        | Q(publication__bibtex_raw__icontains=query)
-        | (Q(publication__author_role__in=matched_roles) if matched_roles else Q(pk__in=[]))
-        | (Q(publication__publication_year=year_query) if year_query is not None else Q(pk__in=[]))
-    )
-    return queryset.filter(
-        Q(title__icontains=query)
-        | Q(description__icontains=query)
-        | Q(tags__icontains=query)
-        | Q(category__name__icontains=query)
-        | Q(current_version__original_name__icontains=query)
-        | Q(current_version__extracted_text__icontains=query)
-        | extra_q
-        | (Q(record_type=Material.RecordType.PUBLICATION) & pub_q)
-    )
+    tokens = [part for part in re.split(r"\s+", query.strip()) if part][:6]
+    if not tokens:
+        return queryset
+
+    combined_q = Q()
+    use_pg_chunks = connection.vendor == "postgresql"
+    for term in tokens:
+        year_query = parse_ascii_int(term, max_value=32767)
+        extra_q = Q()
+        for common_spec in COMMON_FIELD_SPECS:
+            extra_q |= Q(**{f"extra_metadata__{common_spec.key}__icontains": term})
+        for rt, specs in RECORD_TYPE_FIELD_SPECS.items():
+            rt_q = Q()
+            for spec in specs:
+                rt_q |= Q(**{f"extra_metadata__{spec.key}__icontains": term})
+            extra_q |= Q(record_type=rt) & rt_q
+        matched_roles = match_author_roles_from_query(term)
+        pub_q = (
+            build_author_filter_q(term)
+            | build_journal_filter_q(term)
+            | Q(publication__corresponding_authors__icontains=term)
+            | Q(publication__volume__icontains=term)
+            | Q(publication__issue__icontains=term)
+            | Q(publication__pages__icontains=term)
+            | Q(publication__doi__icontains=term)
+            | Q(publication__bibtex_raw__icontains=term)
+            | (Q(publication__author_role__in=matched_roles) if matched_roles else Q(pk__in=[]))
+            | (Q(publication__publication_year=year_query) if year_query is not None else Q(pk__in=[]))
+        )
+        tsquery_expr = _build_chunk_tsquery([term]) if use_pg_chunks else None
+        if tsquery_expr is not None:
+            chunk_match = Exists(
+                MaterialTextChunk.objects.filter(version_id=OuterRef("current_version_id")).filter(
+                    RawSQL(
+                        "to_tsvector('simple', search_tokens) @@ to_tsquery('simple', %s)",
+                        [tsquery_expr],
+                        output_field=BooleanField(),
+                    )
+                )
+            )
+            has_chunks = Exists(MaterialTextChunk.objects.filter(version_id=OuterRef("current_version_id")))
+            body_q = chunk_match | (~has_chunks & Q(current_version__extracted_text__icontains=term))
+        else:
+            body_q = Q(current_version__extracted_text__icontains=term)
+
+        term_q = (
+            Q(title__icontains=term)
+            | Q(description__icontains=term)
+            | Q(tags__icontains=term)
+            | Q(category__name__icontains=term)
+            | Q(current_version__original_name__icontains=term)
+            | body_q
+            | extra_q
+            | (Q(record_type=Material.RecordType.PUBLICATION) & pub_q)
+        )
+        combined_q &= term_q
+
+    return queryset.filter(combined_q)
 
 
 def search_materials_page(
@@ -711,6 +1002,9 @@ def search_materials_page(
     token=None,
     allowed_group_ids=_UNSET,
     folder_map=None,
+    include_snippets: bool = True,
+    clamp_page: bool = True,
+    prefetch_collections: bool = False,
 ):
     if not query or not settings.MEILI_ENABLED:
         return None
@@ -735,6 +1029,30 @@ def search_materials_page(
         "filter": " AND ".join(clauses),
         "attributesToRetrieve": ["id"],
     }
+    if include_snippets:
+        payload.update(
+            {
+                "attributesToCrop": ["extracted_text", "description"],
+                "cropLength": 35,
+                "cropMarker": "…",
+                "attributesToHighlight": [
+                    "title",
+                    "extracted_text",
+                    "description",
+                    "authors",
+                    "corresponding_authors",
+                    "author_role_label",
+                    "journal_name",
+                    "journal_abbreviation",
+                    "doi",
+                    "tags",
+                    "original_name",
+                    "extra_metadata_text",
+                ],
+                "highlightPreTag": "__TI_HL_OPEN__",
+                "highlightPostTag": "__TI_HL_CLOSE__",
+            }
+        )
     if meili_sort:
         payload["sort"] = meili_sort
 
@@ -754,13 +1072,22 @@ def search_materials_page(
         if has_paged_total and raw_total > 0 and not hits and page > 1:
             last_page = max(1, (raw_total + page_size - 1) // page_size)
             if page > last_page:
-                page = last_page
-                payload["page"] = page
-                response = _meili_post(req_mod, url, json=payload, headers=headers_fn(), timeout=3)
-                response.raise_for_status()
-                data = response.json()
-                raw_total = data.get("totalHits", raw_total)
-                hits = data.get("hits", [])
+                if clamp_page:
+                    page = last_page
+                    payload["page"] = page
+                    response = _meili_post(req_mod, url, json=payload, headers=headers_fn(), timeout=3)
+                    response.raise_for_status()
+                    data = response.json()
+                    raw_total = data.get("totalHits", raw_total)
+                    hits = data.get("hits", [])
+                else:
+                    return {
+                        "mode": "paged",
+                        "items": [],
+                        "total_hits": max(0, raw_total),
+                        "page": page,
+                        "snippets": {},
+                    }
 
         ids = []
         for hit in hits:
@@ -780,7 +1107,7 @@ def search_materials_page(
 
         items = []
         if permitted_ids:
-            sr_fields = ["current_version", "uploaded_by", "category"]
+            sr_fields = ["current_version", "current_version__created_by", "uploaded_by", "category"]
             if folder_map is None:
                 sr_fields.extend(["folder", "folder__group"])
             if any(permitted_types[pk] == Material.RecordType.PUBLICATION for pk in permitted_ids):
@@ -802,16 +1129,66 @@ def search_materials_page(
 
         if not has_paged_total:
             if items:
+                from django.db.models import prefetch_related_objects
+
                 for idx in range(0, len(items), 900):
                     prefetch_related_objects(items[idx : idx + 900], "collections")
             return {"mode": "list", "items": items}
+
+        if prefetch_collections and items:
+            from django.db.models import prefetch_related_objects
+
+            for idx in range(0, len(items), 900):
+                prefetch_related_objects(items[idx : idx + 900], "collections")
+
+        snippets = {}
+        if include_snippets and permitted_ids:
+            snippet_fields = (
+                ("摘要", "description"),
+                ("扩展属性", "extra_metadata_text"),
+                ("文件名", "original_name"),
+                ("标签", "tags"),
+                ("作者", "authors"),
+                ("通讯作者", "corresponding_authors"),
+                ("署名角色", "author_role_label"),
+                ("期刊", "journal_name"),
+                ("期刊", "journal_abbreviation"),
+                ("DOI", "doi"),
+                ("正文", "extracted_text"),
+            )
+            permitted_set = set(permitted_ids)
+            for hit in hits:
+                if not isinstance(hit, dict):
+                    continue
+                pk = parse_ascii_int(hit.get("id"))
+                if pk is None or pk not in permitted_set:
+                    continue
+                fmt = hit.get("_formatted")
+                if not isinstance(fmt, dict):
+                    continue
+                raw_title = fmt.get("title")
+                hl_title = (
+                    highlight_meili_formatted(raw_title)
+                    if isinstance(raw_title, str) and "__TI_HL_OPEN__" in raw_title
+                    else None
+                )
+                snippet_html = None
+                source_label = None
+                for label, field_name in snippet_fields:
+                    val = fmt.get(field_name)
+                    if isinstance(val, str) and "__TI_HL_OPEN__" in val:
+                        snippet_html = highlight_meili_formatted(val)
+                        source_label = label
+                        break
+                if hl_title is not None or snippet_html is not None:
+                    snippets[pk] = (hl_title, snippet_html, source_label)
 
         return {
             "mode": "paged",
             "items": items,
             "total_hits": max(0, raw_total),
             "page": page,
-            "snippets": {},
+            "snippets": snippets,
         }
     except requests.RequestException:
         logger.warning("Search engine unavailable; using database fallback", exc_info=True)
@@ -831,7 +1208,7 @@ def get_index_stats():
     headers = _compat("_headers", _headers, _ORIG_HEADERS)()
     stats_url = f"{settings.MEILI_URL}/indexes/{settings.MEILI_INDEX}/stats"
     try:
-        response = req_mod.get(stats_url, headers=headers, timeout=2)
+        response = _meili_request("get", req_mod, stats_url, headers=headers, timeout=2)
         if getattr(response, "status_code", None) == 404:
             return {
                 "stats_available": True,
@@ -872,7 +1249,9 @@ def get_index_stats():
     active_documents = raw_docs
     search_url = f"{settings.MEILI_URL}/indexes/{settings.MEILI_INDEX}/search"
     try:
-        search_resp = req_mod.post(
+        search_resp = _meili_request(
+            "post",
+            req_mod,
             search_url,
             json={"q": "", "filter": "is_deleted = false", "limit": 0},
             headers=headers,
@@ -896,63 +1275,152 @@ def get_index_stats():
     }
 
 
-def rebuild_search_index_all(chunk_size=50):
-    if not settings.MEILI_ENABLED:
+def rebuild_search_index_all(chunk_size=50, *, ignore_disabled=False):
+    if not settings.MEILI_ENABLED and not ignore_disabled:
         return 0
+    chunk_size = max(1, int(chunk_size or 50))
     req_mod = _compat("requests", requests, _ORIG_REQUESTS)
     headers_fn = _compat("_headers", _headers, _ORIG_HEADERS)
     wait_fn = _compat("_wait_for_task", _wait_for_task, _ORIG_WAIT_FOR_TASK)
-    doc_fn = _compat("search_document", search_document, _ORIG_SEARCH_DOCUMENT)
-
-    _compat("ensure_index", ensure_index, _ORIG_ENSURE_INDEX)()
-    settings_task = _compat("update_index_settings", update_index_settings, _ORIG_UPDATE_INDEX_SETTINGS)()
-    if settings_task is not None:
-        wait_fn(settings_task)
-
-    del_resp = req_mod.delete(
-        f"{settings.MEILI_URL}/indexes/{settings.MEILI_INDEX}/documents",
-        headers=headers_fn(),
-        timeout=10,
+    sd_fn = _compat("search_document", search_document, _ORIG_SEARCH_DOCUMENT)
+    mat_doc_fn = _compat(
+        "search_document_for_material",
+        search_document_for_material,
+        _ORIG_SEARCH_DOCUMENT_FOR_MATERIAL,
     )
-    del_resp.raise_for_status()
-    del_json = del_resp.json()
-    if isinstance(del_json, dict) and del_json.get("taskUid") is not None:
-        wait_fn(del_json["taskUid"])
 
-    materials = (
-        Material.objects.filter(deleted_at__isnull=True)
-        .filter(Q(folder__isnull=True) | Q(folder__deleted_at__isnull=True))
-        .exclude(current_version__isnull=True)
-        .select_related("current_version", "category", "publication", "publication__journal")
-        .prefetch_related("groups", "collections")
-        .order_by("id")
-    )
-    put_url = f"{settings.MEILI_URL}/indexes/{settings.MEILI_INDEX}/documents?primaryKey=id"
-    count = 0
-    for batch in _iter_json_batches(
-        (material.current_version for material in materials.iterator(chunk_size=chunk_size)),
-        doc_fn,
-        max_count=chunk_size,
-    ):
-        put_resp = req_mod.put(put_url, json=batch, headers=headers_fn(), timeout=60)
-        put_resp.raise_for_status()
-        put_json = put_resp.json()
-        if isinstance(put_json, dict) and put_json.get("taskUid") is not None:
-            wait_fn(put_json["taskUid"])
-        count += len(batch)
-    return count
+    def _doc_builder(mat):
+        if sd_fn is not _ORIG_SEARCH_DOCUMENT and mat.current_version_id:
+            return sd_fn(mat.current_version)
+        return mat_doc_fn(mat)
+
+    _ensure_index_cached(force_check=True)
+    temp_uid = f"{settings.MEILI_INDEX}__rebuild_{int(time.time())}_{uuid.uuid4().hex[:8]}"
+    temp_created = False
+    try:
+        create_resp = _meili_request(
+            "post",
+            req_mod,
+            f"{settings.MEILI_URL}/indexes",
+            json={"uid": temp_uid, "primaryKey": "id"},
+            headers=headers_fn(),
+            timeout=8,
+        )
+        if getattr(create_resp, "status_code", None) != 409:
+            create_resp.raise_for_status()
+            create_json = create_resp.json()
+            if isinstance(create_json, dict) and create_json.get("taskUid") is not None:
+                wait_fn(create_json["taskUid"])
+        temp_created = True
+
+        settings_fn = _compat("update_index_settings", update_index_settings, _ORIG_UPDATE_INDEX_SETTINGS)
+        settings_task = settings_fn(index_uid=temp_uid)
+        if settings_task is not None:
+            wait_fn(settings_task)
+
+        base_qs = (
+            Material.objects.filter(deleted_at__isnull=True)
+            .filter(Q(folder__isnull=True) | Q(folder__deleted_at__isnull=True))
+            .select_related("current_version", "folder", "category", "publication", "publication__journal")
+            .prefetch_related("groups", "collections")
+            .order_by("id")
+        )
+        put_url = f"{settings.MEILI_URL}/indexes/{temp_uid}/documents?primaryKey=id"
+        pending_tasks = deque()
+        count = 0
+        last_id = 0
+        page_limit = max(chunk_size, 200)
+        while True:
+            chunk_materials = list(base_qs.filter(id__gt=last_id)[:page_limit])
+            if not chunk_materials:
+                break
+            last_id = chunk_materials[-1].pk
+            for payload_bytes in _iter_json_batches(
+                chunk_materials,
+                _doc_builder,
+                max_count=chunk_size,
+                return_bytes=True,
+            ):
+                put_resp = _meili_request(
+                    "put",
+                    req_mod,
+                    put_url,
+                    data=payload_bytes,
+                    headers=headers_fn(),
+                    timeout=60,
+                )
+                put_resp.raise_for_status()
+                put_json = put_resp.json()
+                task_uid = put_json.get("taskUid") if isinstance(put_json, dict) else None
+                if task_uid is not None:
+                    pending_tasks.append(task_uid)
+                    while len(pending_tasks) >= 4:
+                        wait_fn(pending_tasks.popleft())
+            count += len(chunk_materials)
+        while pending_tasks:
+            wait_fn(pending_tasks.popleft())
+
+        swap_resp = _meili_request(
+            "post",
+            req_mod,
+            f"{settings.MEILI_URL}/swap-indexes",
+            json=[{"indexes": [settings.MEILI_INDEX, temp_uid]}],
+            headers=headers_fn(),
+            timeout=30,
+        )
+        swap_resp.raise_for_status()
+        swap_json = swap_resp.json()
+        if isinstance(swap_json, dict) and swap_json.get("taskUid") is not None:
+            wait_fn(swap_json["taskUid"])
+        with _ENSURED_INDEX_LOCK:
+            _ENSURED_INDEX_KEYS.add((settings.MEILI_URL, settings.MEILI_INDEX))
+        return count
+    finally:
+        if temp_created:
+            try:
+                del_resp = _meili_request(
+                    "delete",
+                    req_mod,
+                    f"{settings.MEILI_URL}/indexes/{temp_uid}",
+                    headers=headers_fn(),
+                    timeout=10,
+                )
+                if getattr(del_resp, "status_code", None) not in (404,):
+                    del_json = del_resp.json()
+                    if isinstance(del_json, dict) and del_json.get("taskUid") is not None:
+                        wait_fn(del_json["taskUid"])
+            except Exception:
+                logger.warning("Could not delete temporary Meilisearch index %s", temp_uid, exc_info=True)
 
 
 _ORIG_REQUESTS = requests
+_ORIG_REQUESTS_GET = requests.get
 _ORIG_REQUESTS_POST = requests.post
+_ORIG_REQUESTS_PUT = requests.put
+_ORIG_REQUESTS_PATCH = requests.patch
+_ORIG_REQUESTS_DELETE = requests.delete
+_ORIG_REQUESTS_METHODS = {
+    "get": _ORIG_REQUESTS_GET,
+    "post": _ORIG_REQUESTS_POST,
+    "put": _ORIG_REQUESTS_PUT,
+    "patch": _ORIG_REQUESTS_PATCH,
+    "delete": _ORIG_REQUESTS_DELETE,
+}
 _ORIG_HEADERS = _headers
 _ORIG_ENSURE_INDEX = ensure_index
 _ORIG_UPDATE_INDEX_SETTINGS = update_index_settings
 _ORIG_WAIT_FOR_TASK = _wait_for_task
 _ORIG_SEARCH_DOCUMENT = search_document
+_ORIG_SEARCH_DOCUMENT_FOR_MATERIAL = search_document_for_material
 _ORIG_INDEX_VERSION = index_version
 _ORIG_INDEX_VERSIONS = index_versions
+_ORIG_INDEX_MATERIAL = index_material
+_ORIG_INDEX_MATERIALS = index_materials
+_ORIG_DELETE_MATERIALS_FROM_INDEX = delete_materials_from_index
 _ORIG_ENQUEUE_INDEX_VERSIONS = enqueue_index_versions
+_ORIG_ENQUEUE_INDEX_MATERIALS = enqueue_index_materials
 _ORIG_SEARCH_MATERIALS = search_materials
+_ORIG_SEARCH_MATERIALS_PAGE = search_materials_page
 _ORIG_GET_INDEX_STATS = get_index_stats
 _ORIG_REBUILD_SEARCH_INDEX_ALL = rebuild_search_index_all
+_ORIG_CHECK_SEARCH_HEALTH = check_search_health

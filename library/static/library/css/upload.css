@@ -228,6 +228,8 @@
 
   .file-title-field textarea {
     min-block-size: 2.5rem;
+    field-sizing: content;
+    max-block-size: 9rem;
   }
 
   /* BibTeX Import & Preview Card */

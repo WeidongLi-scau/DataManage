@@ -1,4 +1,5 @@
 from datetime import date, timedelta
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -163,8 +164,10 @@ class M1SecurityTests(TestCase):
         compose_text = (settings.BASE_DIR / "compose.yaml").read_text(encoding="utf-8")
         env_example_text = (settings.BASE_DIR / ".env.example").read_text(encoding="utf-8")
         nginx_text = (settings.BASE_DIR / "deploy" / "nginx.conf").read_text(encoding="utf-8")
-        self.assertIn("127.0.0.1/32,172.16.0.0/12", compose_text)
-        self.assertIn("TRUSTED_PROXY_CIDRS=127.0.0.1/32,172.16.0.0/12", env_example_text)
+        self.assertIn("127.0.0.1/32,10.250.10.0/24", compose_text)
+        self.assertIn("TRUSTED_PROXY_CIDRS=127.0.0.1/32,10.250.10.0/24", env_example_text)
+        self.assertNotIn("172.16.0.0/12", compose_text)
+        self.assertNotIn("172.16.0.0/12", env_example_text)
         self.assertNotIn("10.0.0.0/8", compose_text)
         self.assertNotIn("192.168.0.0/16", compose_text)
         self.assertNotIn("10.0.0.0/8", env_example_text)
@@ -896,7 +899,10 @@ class M1PerformanceSearchOpsTests(TestCase):
                         },
                     )
                 self.assertEqual(put_mock.call_count, 1)
-                self.assertEqual(len(put_mock.call_args.kwargs["json"]), 3)
+                sent_docs = put_mock.call_args.kwargs.get("json") or json.loads(
+                    put_mock.call_args.kwargs["data"].decode("utf-8")
+                )
+                self.assertEqual(len(sent_docs), 3)
 
             # Async mode enqueues library.tasks.index_versions_task
             with override_settings(DEV_SYNC_FILE_PROCESSING=False), patch("django_rq.enqueue") as rq_mock:

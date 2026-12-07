@@ -45,7 +45,7 @@ from ..services.audit import (
     scrub_sensitive_audit_value,
 )
 from ..services.validation import MAX_DB_INT32, parse_ascii_int
-from ._helpers import _audit, _call_audit, _call_enqueue_index_versions, collection_manager_view, staff_view
+from ._helpers import _audit, _call_audit, _call_enqueue_index_materials, collection_manager_view, staff_view
 
 
 def _clean_query(request):
@@ -153,6 +153,7 @@ def manage_users(request, user_id=None):
         )
         if form.is_valid():
             retained_managed_names = []
+            was_active = before_user_map.get("is_active", True) if user_id else True
             with transaction.atomic():
                 if user_id:
                     user = form.save()
@@ -161,6 +162,23 @@ def manage_users(request, user_id=None):
                     new_member_group_ids = {g.pk for g in form.cleaned_data["archive_groups"]}
                     removed_member_ids = old_member_group_ids - new_member_group_ids
                     retained_managed_names = [g.name for g in managed_group_objs if g.pk in removed_member_ids]
+                    if was_active and not user.is_active:
+                        token_ids, prefixes = PersonalAccessToken.revoke_all_active_for_user(user, now=timezone.now())
+                        if token_ids:
+                            AuditLog.objects.create(
+                                actor=request.user,
+                                action="token.force_revoke",
+                                object_type="User",
+                                object_id=str(user.pk),
+                                details={
+                                    "target_user_id": user.pk,
+                                    "target_username": user.username,
+                                    "token_prefixes": prefixes,
+                                    "revoked_token_ids": token_ids,
+                                    "revoked_count": len(token_ids),
+                                    "reason": "account_deactivated",
+                                },
+                            )
                 else:
                     user = form.save(commit=False)
                     initial_password = secrets.token_urlsafe(18)
@@ -384,19 +402,9 @@ def revoke_member_tokens(request, user_id):
             else:
                 messages.info(request, f"令牌 {token.prefix} 此前已吊销。")
     else:
-        active_qs = (
-            PersonalAccessToken.objects.filter(user=member, revoked_at__isnull=True)
-            .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now))
-            .order_by("pk")
-        )
         with transaction.atomic():
-            tokens = list(active_qs.select_for_update())
-            prefixes = [tok.prefix for tok in tokens]
-            revoked_count = (
-                PersonalAccessToken.objects.filter(pk__in=[tok.pk for tok in tokens]).update(revoked_at=now)
-                if tokens
-                else 0
-            )
+            token_ids, prefixes = PersonalAccessToken.revoke_all_active_for_user(member, now=now)
+            revoked_count = len(token_ids)
             if revoked_count:
                 AuditLog.objects.create(
                     actor=request.user,
@@ -679,6 +687,12 @@ def manage_categories(request, category_id=None):
             object_id=str(item.pk),
             details=scrub_sensitive_audit_value(cat_details),
         )
+        if category and before_cat.get("name") != after_cat.get("name"):
+            material_ids = list(
+                Material.objects.filter(deleted_at__isnull=True, category=item).values_list("pk", flat=True)
+            )
+            if material_ids:
+                _call_enqueue_index_materials(material_ids)
         messages.success(request, "资料分类已保存。")
         return redirect("manage_categories")
     query = _clean_query(request)
@@ -728,16 +742,15 @@ def manage_journals(request, journal_id=None):
             or before_journal.get("abbreviation") != after_journal.get("abbreviation")
             or before_journal.get("is_active") != after_journal.get("is_active")
         ):
-            version_ids = list(
+            material_ids = list(
                 Material.objects.filter(
                     deleted_at__isnull=True,
                     record_type=Material.RecordType.PUBLICATION,
                     publication__journal=item,
-                    current_version_id__isnull=False,
-                ).values_list("current_version_id", flat=True)
+                ).values_list("pk", flat=True)
             )
-            if version_ids:
-                _call_enqueue_index_versions(version_ids)
+            if material_ids:
+                _call_enqueue_index_materials(material_ids)
         messages.success(request, "期刊目录已保存。")
         return redirect("manage_journals")
     query = _clean_query(request)

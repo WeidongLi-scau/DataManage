@@ -86,31 +86,111 @@ def _run_manage(
 class _ObsMockMeiliState:
     """In-memory Meilisearch HTTP simulator for /system/ health, drift, and reindex E2E checks."""
 
+    default_index = "teaminfo_documents"
+
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        self.docs: dict[int, dict[str, Any]] = {}
-        self.index_created = True
+        self.indexes: dict[str, dict[str, Any]] = {self.default_index: {"docs": {}, "settings": {}}}
         self.reindex_calls = 0
+        self._task_seq = 0
 
-    def reset_docs(self) -> None:
+    def next_task(self) -> int:
         with self.lock:
-            self.docs.clear()
+            self._task_seq += 1
+            return self._task_seq
+
+    @property
+    def index_created(self) -> bool:
+        with self.lock:
+            return self.default_index in self.indexes
+
+    @property
+    def docs(self) -> dict[int, dict[str, Any]]:
+        return self.indexes.setdefault(self.default_index, {"docs": {}, "settings": {}})["docs"]
+
+    def has_index(self, uid: str) -> bool:
+        with self.lock:
+            return uid in self.indexes
+
+    def create_index(self, uid: str) -> bool:
+        with self.lock:
+            if not uid or uid in self.indexes:
+                return False
+            self.indexes[uid] = {"docs": {}, "settings": {}}
+            return True
+
+    def delete_index(self, uid: str) -> bool:
+        with self.lock:
+            if uid not in self.indexes:
+                return False
+            del self.indexes[uid]
             self.reindex_calls += 1
+            return True
 
-    def upsert_docs(self, items: list[dict[str, Any]]) -> None:
+    def swap_indexes(self, pairs: list[tuple[str, str]]) -> bool:
         with self.lock:
+            for a, b in pairs:
+                if a not in self.indexes or b not in self.indexes:
+                    return False
+                self.indexes[a], self.indexes[b] = self.indexes[b], self.indexes[a]
+            return True
+
+    def update_settings(self, uid: str, payload: dict[str, Any]) -> bool:
+        with self.lock:
+            idx = self.indexes.get(uid)
+            if idx is None:
+                return False
+            idx["settings"] = payload
+            return True
+
+    def reset_docs(self, uid: str | None = None) -> bool:
+        with self.lock:
+            target = uid or self.default_index
+            idx = self.indexes.get(target)
+            if idx is None:
+                return False
+            idx["docs"].clear()
+            self.reindex_calls += 1
+            return True
+
+    def upsert_docs(self, items: list[dict[str, Any]], uid: str | None = None) -> bool:
+        with self.lock:
+            target = uid or self.default_index
+            idx = self.indexes.setdefault(target, {"docs": {}, "settings": {}})
             for item in items:
-                self.docs[int(item["id"])] = item
+                idx["docs"][int(item["id"])] = item
+            return True
 
-    def stats(self) -> tuple[int, int]:
+    def delete_batch(self, doc_ids: list[int], uid: str | None = None) -> bool:
         with self.lock:
-            total = len(self.docs)
-            active = sum(1 for d in self.docs.values() if not d.get("is_deleted"))
+            target = uid or self.default_index
+            idx = self.indexes.get(target)
+            if idx is None:
+                return False
+            for doc_id in doc_ids:
+                idx["docs"].pop(int(doc_id), None)
+            return True
+
+    def stats(self, uid: str | None = None) -> tuple[int, int]:
+        with self.lock:
+            target = uid or self.default_index
+            docs = self.indexes.get(target, {}).get("docs", {})
+            total = len(docs)
+            active = sum(1 for d in docs.values() if not d.get("is_deleted"))
             return total, active
 
 
 def _start_obs_mock_meili() -> tuple[ThreadingHTTPServer, _ObsMockMeiliState, str]:
     state = _ObsMockMeiliState()
+
+    def _parse_index_path(path: str) -> tuple[str, str] | None:
+        if not path.startswith("/indexes/"):
+            return None
+        rest = path[len("/indexes/") :]
+        if "/" not in rest:
+            return (rest, "") if rest else None
+        uid, sub = rest.split("/", 1)
+        return (uid, "/" + sub) if uid else None
 
     class _Handler(BaseHTTPRequestHandler):
         def _send_json(self, status: int, body: Any) -> None:
@@ -132,57 +212,115 @@ def _start_obs_mock_meili() -> tuple[ThreadingHTTPServer, _ObsMockMeiliState, st
                 self._send_json(200, {"status": "available"})
                 return
             if path.startswith("/tasks/"):
-                self._send_json(200, {"uid": 1, "status": "succeeded"})
+                raw_uid = path.rsplit("/", 1)[-1]
+                task_uid = int(raw_uid) if raw_uid.isdigit() else 1
+                self._send_json(200, {"uid": task_uid, "status": "succeeded"})
                 return
-            if path.endswith("/stats"):
-                if not state.index_created:
-                    self._send_json(404, {"message": "Index not found"})
+            parsed = _parse_index_path(path)
+            if parsed is not None:
+                uid, sub = parsed
+                if sub == "":
+                    if state.has_index(uid):
+                        self._send_json(200, {"uid": uid, "primaryKey": "id"})
+                    else:
+                        self._send_json(404, {"message": "Index not found"})
                     return
-                total, _ = state.stats()
-                self._send_json(200, {"numberOfDocuments": total, "isIndexing": False})
-                return
+                if sub == "/stats":
+                    if not state.has_index(uid):
+                        self._send_json(404, {"message": "Index not found"})
+                        return
+                    total, _ = state.stats(uid)
+                    self._send_json(200, {"numberOfDocuments": total, "isIndexing": False})
+                    return
             self._send_json(404, {"message": "Not found"})
 
         def do_POST(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
-            self._read_json()
+            body = self._read_json()
             if path == "/indexes":
-                if state.index_created:
+                uid = str(body.get("uid") or state.default_index)
+                if not state.create_index(uid):
                     self._send_json(409, {"message": "Index already exists"})
                     return
-                state.index_created = True
-                self._send_json(202, {"taskUid": 1})
+                self._send_json(202, {"taskUid": state.next_task()})
                 return
-            if path.endswith("/search"):
-                _, active = state.stats()
-                self._send_json(200, {"hits": [], "estimatedTotalHits": active})
+            if path == "/swap-indexes":
+                pairs = [tuple(entry.get("indexes") or []) for entry in (body if isinstance(body, list) else [])]
+                if (
+                    not pairs
+                    or any(len(p) != 2 for p in pairs)
+                    or not state.swap_indexes([(p[0], p[1]) for p in pairs])
+                ):
+                    self._send_json(404, {"message": "Index not found"})
+                    return
+                self._send_json(202, {"taskUid": state.next_task()})
                 return
+            parsed = _parse_index_path(path)
+            if parsed is not None:
+                uid, sub = parsed
+                if sub == "/search":
+                    if not state.has_index(uid):
+                        self._send_json(404, {"message": "Index not found"})
+                        return
+                    _, active = state.stats(uid)
+                    self._send_json(200, {"hits": [], "estimatedTotalHits": active})
+                    return
+                if sub == "/documents/delete-batch":
+                    ids = [int(x) for x in (body if isinstance(body, list) else [])]
+                    if not state.delete_batch(ids, uid):
+                        self._send_json(404, {"message": "Index not found"})
+                        return
+                    self._send_json(202, {"taskUid": state.next_task()})
+                    return
             self._send_json(404, {"message": "Not found"})
 
         def do_PATCH(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
-            self._read_json()
-            if path.endswith("/settings"):
-                self._send_json(202, {"taskUid": 2})
-                return
+            body = self._read_json()
+            parsed = _parse_index_path(path)
+            if parsed is not None:
+                uid, sub = parsed
+                if sub == "/settings":
+                    if not state.update_settings(uid, body):
+                        self._send_json(404, {"message": "Index not found"})
+                        return
+                    self._send_json(202, {"taskUid": state.next_task()})
+                    return
             self._send_json(404, {"message": "Not found"})
 
         def do_PUT(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
             body = self._read_json()
-            if path.endswith("/documents"):
-                docs = body if isinstance(body, list) else [body]
-                state.upsert_docs(docs)
-                self._send_json(202, {"taskUid": 3})
-                return
+            parsed = _parse_index_path(path)
+            if parsed is not None:
+                uid, sub = parsed
+                if sub == "/documents":
+                    if not state.has_index(uid):
+                        self._send_json(404, {"message": "Index not found"})
+                        return
+                    docs = body if isinstance(body, list) else [body]
+                    state.upsert_docs(docs, uid)
+                    self._send_json(202, {"taskUid": state.next_task()})
+                    return
             self._send_json(404, {"message": "Not found"})
 
         def do_DELETE(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
-            if path.endswith("/documents"):
-                state.reset_docs()
-                self._send_json(202, {"taskUid": 4})
-                return
+            parsed = _parse_index_path(path)
+            if parsed is not None:
+                uid, sub = parsed
+                if sub == "":
+                    if not state.delete_index(uid):
+                        self._send_json(404, {"message": "Index not found"})
+                        return
+                    self._send_json(202, {"taskUid": state.next_task()})
+                    return
+                if sub == "/documents":
+                    if not state.reset_docs(uid):
+                        self._send_json(404, {"message": "Index not found"})
+                        return
+                    self._send_json(202, {"taskUid": state.next_task()})
+                    return
             self._send_json(404, {"message": "Not found"})
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -983,13 +1121,13 @@ class F10StorageGovernanceAndBackupE2ETests(unittest.TestCase):
         self.assertEqual(bak_res.returncode, 0, bak_res.stderr)
         archive_path = next(backup_dir.glob("teaminfo-backup-sqlite-*.tar.gz"))
 
-        # Case A: missing files.tar.gz inside re-checksummed archive
+        # Case A: missing files.tar / files.tar.gz inside re-checksummed archive
         repack_dir = backup_dir / "repack"
         repack_dir.mkdir(parents=True, exist_ok=True)
         with tarfile.open(archive_path, "r:gz") as tf:
             tf.extractall(repack_dir)
         bundle_dir = next(repack_dir.iterdir())
-        (bundle_dir / "files.tar.gz").unlink()
+        next(bundle_dir.glob("files.tar*")).unlink()
         missing_archive = backup_dir / "missing_files.tar.gz"
         with tarfile.open(missing_archive, "w:gz") as tf:
             tf.add(bundle_dir, arcname=bundle_dir.name)

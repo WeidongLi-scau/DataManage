@@ -189,11 +189,13 @@ class Batch4Op1SearchAndSavedFilterTests(TestCase):
         first_payload = post_mock.call_args_list[0].kwargs["json"]
         self.assertEqual(first_payload["attributesToRetrieve"], ["id"])
         self.assertEqual(first_payload["hitsPerPage"], 20)
-        self.assertNotIn("attributesToCrop", first_payload)
-        self.assertNotIn("attributesToHighlight", first_payload)
-        self.assertNotIn("highlightPreTag", first_payload)
-        self.assertNotIn("highlightPostTag", first_payload)
+        self.assertEqual(first_payload["attributesToCrop"], ["extracted_text", "description"])
+        self.assertIn("title", first_payload["attributesToHighlight"])
+        self.assertIn("extracted_text", first_payload["attributesToHighlight"])
+        self.assertEqual(first_payload["highlightPreTag"], "__TI_HL_OPEN__")
+        self.assertEqual(first_payload["highlightPostTag"], "__TI_HL_CLOSE__")
 
+        # 1. Fallback snippet path when _formatted is absent
         home_resp = MagicMock()
         home_resp.json.return_value = {"hits": [{"id": mat_pub.pk}, {"id": mat_priv.pk}], "totalHits": 1}
         home_resp.raise_for_status.return_value = None
@@ -210,6 +212,33 @@ class Batch4Op1SearchAndSavedFilterTests(TestCase):
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
         self.assertIn("&lt;b&gt;Unsafe Title&lt;/b&gt;", html)
         self.assertIn('<mark class="search-hl">optical</mark>', html)
+
+        # 2. _formatted snippet path escapes XSS while converting sentinel tags to <mark>
+        formatted_resp = MagicMock()
+        formatted_resp.json.return_value = {
+            "hits": [
+                {
+                    "id": mat_pub.pk,
+                    "_formatted": {
+                        "title": "<b>Unsafe __TI_HL_OPEN__Title__TI_HL_CLOSE__</b>",
+                        "description": "<script>alert(1)</script> __TI_HL_OPEN__optical__TI_HL_CLOSE__ sensor",
+                    },
+                }
+            ],
+            "totalHits": 1,
+        }
+        formatted_resp.raise_for_status.return_value = None
+        with (
+            override_settings(MEILI_ENABLED=True),
+            patch("library.search.requests.post", return_value=formatted_resp),
+        ):
+            resp_fmt = self.client.get(reverse("home"), {"q": "optical"})
+        self.assertEqual(resp_fmt.status_code, 200)
+        html_fmt = resp_fmt.content.decode()
+        self.assertNotIn("<script>alert(1)</script>", html_fmt)
+        self.assertNotIn("<b>Unsafe", html_fmt)
+        self.assertIn('&lt;b&gt;Unsafe <mark class="search-hl">Title</mark>&lt;/b&gt;', html_fmt)
+        self.assertIn('&lt;script&gt;alert(1)&lt;/script&gt; <mark class="search-hl">optical</mark> sensor', html_fmt)
 
     def test_home_paged_meili_skips_postgres_extracted_text_query(self):
         mat_desc, _ = _create_material(
@@ -230,12 +259,34 @@ class Batch4Op1SearchAndSavedFilterTests(TestCase):
         )
 
         desc_resp = MagicMock()
-        desc_resp.json.return_value = {"hits": [{"id": mat_desc.pk}], "totalHits": 1}
+        desc_resp.json.return_value = {
+            "hits": [
+                {
+                    "id": mat_desc.pk,
+                    "_formatted": {"description": "Matched __TI_HL_OPEN__quantum_token__TI_HL_CLOSE__ in summary"},
+                }
+            ],
+            "totalHits": 1,
+        }
         desc_resp.raise_for_status.return_value = None
 
-        body_resp = MagicMock()
-        body_resp.json.return_value = {"hits": [{"id": mat_body.pk}], "totalHits": 1}
-        body_resp.raise_for_status.return_value = None
+        body_fmt_resp = MagicMock()
+        body_fmt_resp.json.return_value = {
+            "hits": [
+                {
+                    "id": mat_body.pk,
+                    "_formatted": {
+                        "extracted_text": "…AAA __TI_HL_OPEN__quantum_token__TI_HL_CLOSE__ <script>bad()</script> BBB…"
+                    },
+                }
+            ],
+            "totalHits": 1,
+        }
+        body_fmt_resp.raise_for_status.return_value = None
+
+        body_fallback_resp = MagicMock()
+        body_fallback_resp.json.return_value = {"hits": [{"id": mat_body.pk}], "totalHits": 1}
+        body_fallback_resp.raise_for_status.return_value = None
 
         self.client.force_login(self.member)
         with (
@@ -248,16 +299,32 @@ class Batch4Op1SearchAndSavedFilterTests(TestCase):
         self.assertEqual(resp_desc.context["page_obj"].paginator.count, 1)
         desc_payload = post_desc.call_args.kwargs["json"]
         self.assertEqual(desc_payload["attributesToRetrieve"], ["id"])
-        self.assertNotIn("attributesToHighlight", desc_payload)
-        self.assertNotIn("attributesToCrop", desc_payload)
+        self.assertIn("extracted_text", desc_payload["attributesToHighlight"])
+        self.assertIn("extracted_text", desc_payload["attributesToCrop"])
         desc_sql = "\n".join(q["sql"] for q in ctx_desc.captured_queries)
         self.assertNotIn("SUBSTR(", desc_sql.upper())
         self.assertLessEqual(len(ctx_desc.captured_queries), 13)
         self.assertIn('<mark class="search-hl">quantum_token</mark>', resp_desc.content.decode())
 
+        # When Meili returns _formatted extracted_text snippet, home uses 0 SUBSTR() SQL queries and escapes XSS
         with (
             override_settings(MEILI_ENABLED=True),
-            patch("library.search.requests.post", return_value=body_resp) as post_body,
+            patch("library.search.requests.post", return_value=body_fmt_resp),
+            CaptureQueriesContext(connection) as ctx_fmt,
+        ):
+            resp_fmt = self.client.get(reverse("home"), {"q": "quantum_token"})
+        self.assertEqual(resp_fmt.status_code, 200)
+        fmt_sql = "\n".join(q["sql"] for q in ctx_fmt.captured_queries)
+        self.assertNotIn("SUBSTR(", fmt_sql.upper())
+        fmt_html = resp_fmt.content.decode()
+        self.assertNotIn("<script>bad()</script>", fmt_html)
+        self.assertIn("&lt;script&gt;bad()&lt;/script&gt;", fmt_html)
+        self.assertIn('<mark class="search-hl">quantum_token</mark>', fmt_html)
+
+        # When _formatted omits snippets, home falls back cleanly to fetch_extracted_text_windows (SUBSTR)
+        with (
+            override_settings(MEILI_ENABLED=True),
+            patch("library.search.requests.post", return_value=body_fallback_resp) as post_body,
             CaptureQueriesContext(connection) as ctx_body,
         ):
             resp_body = self.client.get(reverse("home"), {"q": "quantum_token"})
@@ -265,8 +332,8 @@ class Batch4Op1SearchAndSavedFilterTests(TestCase):
         self.assertEqual(resp_body.context["page_obj"].paginator.count, 1)
         body_payload = post_body.call_args.kwargs["json"]
         self.assertEqual(body_payload["attributesToRetrieve"], ["id"])
-        self.assertNotIn("attributesToHighlight", body_payload)
-        self.assertNotIn("attributesToCrop", body_payload)
+        self.assertIn("extracted_text", body_payload["attributesToHighlight"])
+        self.assertIn("extracted_text", body_payload["attributesToCrop"])
         body_sql_list = [q["sql"] for q in ctx_body.captured_queries]
         self.assertTrue(any("SUBSTR(" in sql.upper() for sql in body_sql_list))
         for sql in body_sql_list:
@@ -750,38 +817,46 @@ class Batch4RemediationR2Tests(TestCase):
             )
             ver_ids.append(ver.pk)
 
+        ok_get = MagicMock(status_code=200)
+        ok_get.json.return_value = {"status": "succeeded"}
+        ok_post = MagicMock(status_code=202)
+        ok_post.json.return_value = {"taskUid": 1}
+        ok_put = MagicMock(status_code=202)
+        ok_put.json.return_value = {"taskUid": 2}
+        ok_del = MagicMock(status_code=202)
+        ok_del.json.return_value = {"taskUid": 3}
+
         with (
             override_settings(MEILI_ENABLED=True),
             patch("library.services.search.MEILI_MAX_BATCH_BYTES", 2500),
             patch("library.services.search.ensure_index"),
             patch("library.services.search.update_index_settings", return_value=None),
             patch("library.services.search._wait_for_task"),
-            patch("library.services.search.requests.delete") as del_mock,
-            patch("library.services.search.requests.put") as put_mock,
+            patch("library.services.search.requests.get", return_value=ok_get),
+            patch("library.services.search.requests.post", return_value=ok_post) as post_mock,
+            patch("library.services.search.requests.delete", return_value=ok_del) as del_mock,
+            patch("library.services.search.requests.put", return_value=ok_put) as put_mock,
         ):
-            del_mock.return_value.json.return_value = {}
-            put_mock.return_value.json.return_value = {}
             index_versions(ver_ids, chunk_size=50)
             self.assertEqual(put_mock.call_count, 3)
 
             put_mock.reset_mock()
+            post_mock.reset_mock()
+            del_mock.reset_mock()
             count = rebuild_search_index_all(chunk_size=50)
             self.assertEqual(count, 3)
             self.assertEqual(put_mock.call_count, 3)
+            self.assertTrue(any("/swap-indexes" in c.args[0] for c in post_mock.call_args_list))
+            del_mock.assert_called_once()
 
-        with (
-            patch("library.management.commands.rebuild_search_index.MEILI_MAX_BATCH_BYTES", 2500),
-            patch("library.management.commands.rebuild_search_index.ensure_index"),
-            patch("library.management.commands.rebuild_search_index.update_index_settings", return_value=None),
-            patch("library.management.commands.rebuild_search_index._wait_for_task"),
-            patch("library.management.commands.rebuild_search_index.requests.delete") as cmd_del,
-            patch("library.management.commands.rebuild_search_index.requests.put") as cmd_put,
-        ):
-            cmd_del.return_value.json.return_value = {}
-            cmd_put.return_value.json.return_value = {}
+            put_mock.reset_mock()
+            post_mock.reset_mock()
+            del_mock.reset_mock()
             out = io.StringIO()
             call_command("rebuild_search_index", stdout=out)
-            self.assertEqual(cmd_put.call_count, 3)
+            self.assertEqual(put_mock.call_count, 3)
+            self.assertTrue(any("/swap-indexes" in c.args[0] for c in post_mock.call_args_list))
+            del_mock.assert_called_once()
             self.assertIn("已将 3 条资料提交至搜索索引", out.getvalue())
 
     def test_search_materials_page_mode_list_prefetches_collections_only_on_fallback(self):
@@ -876,8 +951,22 @@ class Batch4RemediationR2Tests(TestCase):
             ["gunicorn"],
         )
         self.assertEqual(ns["CACHES"]["default"]["BACKEND"], "django.core.cache.backends.redis.RedisCache")
-        self.assertEqual(ns["CACHES"]["default"]["LOCATION"], "redis://redis:6379/0")
+        self.assertEqual(ns["CACHES"]["default"]["LOCATION"], "redis://redis:6379/1")
         self.assertEqual(ns["CACHES"]["default"]["KEY_PREFIX"], "teaminfo")
+
+        # 1b. Explicit REDIS_CACHE_URL overrides derived /1 DB
+        ns_explicit = _eval_settings(
+            {
+                "DB_ENGINE": "postgres",
+                "DEV_SYNC_FILE_PROCESSING": "0",
+                "REDIS_URL": "redis://redis:6379/0",
+                "REDIS_CACHE_URL": "redis://redis:6379/2",
+                "DJANGO_SECRET_KEY": prod_secret,
+            },
+            ["gunicorn"],
+        )
+        self.assertEqual(ns_explicit["CACHES"]["default"]["BACKEND"], "django.core.cache.backends.redis.RedisCache")
+        self.assertEqual(ns_explicit["CACHES"]["default"]["LOCATION"], "redis://redis:6379/2")
 
         # 2. manage.py test -> LocMemCache even when Postgres + Redis env is set
         ns = _eval_settings(

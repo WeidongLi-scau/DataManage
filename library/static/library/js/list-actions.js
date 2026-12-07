@@ -1,0 +1,198 @@
+(() => {
+  document.addEventListener("DOMContentLoaded", () => {
+    const core = window.TeamInfoCore || {};
+    const getCsrfToken = core.getCsrfToken || (() => "");
+    const isTypingTarget = core.isTypingTarget || (() => false);
+    const isImeEvent = core.isImeEvent || ((event) => Boolean(event?.isComposing || event?.keyCode === 229));
+    const announce = core.announce || (() => {});
+    const showToast = core.showToast || (() => null);
+
+    const normalizeStarPath = (rawUrl) => {
+      if (!rawUrl) return "";
+      try {
+        return new URL(rawUrl, window.location.origin).pathname;
+      } catch {
+        return rawUrl;
+      }
+    };
+
+    const applyStarButtonUi = (targetBtn, starred, count, container = targetBtn) => {
+      if (!targetBtn) return;
+      targetBtn.setAttribute("aria-pressed", String(starred));
+      targetBtn.classList.toggle("is-starred", starred);
+      const labelText = starred ? "取消星标" : "加入星标";
+      if (targetBtn.dataset.starTitle) {
+        targetBtn.setAttribute("aria-label", `${labelText}：${targetBtn.dataset.starTitle}`);
+      } else {
+        targetBtn.setAttribute("aria-label", labelText);
+      }
+      targetBtn.setAttribute("title", labelText);
+      const labelEl = container.querySelector("[data-star-label]");
+      if (labelEl) labelEl.textContent = starred ? "已星标" : "星标";
+      const countEl = container.querySelector("[data-star-count]");
+      if (countEl && typeof count === "number") countEl.textContent = String(count);
+    };
+
+    // Unified syncStarState across [data-star-form] and [data-star-url] elements
+    const syncStarState = (targetUrl, { starred, count }) => {
+      const targetPath = normalizeStarPath(targetUrl);
+      if (!targetPath) return;
+
+      document.querySelectorAll("[data-star-form]").forEach((form) => {
+        if (normalizeStarPath(form.getAttribute("action") || form.action) !== targetPath) return;
+        const btn = form.querySelector("[data-star-toggle]");
+        applyStarButtonUi(btn, starred, count, form);
+      });
+
+      document.querySelectorAll("[data-star-url]").forEach((btn) => {
+        if (normalizeStarPath(btn.dataset.starUrl) !== targetPath) return;
+        applyStarButtonUi(btn, starred, count, btn);
+      });
+    };
+
+    // §13 Material Star Toggle Progressive Enhancement ([data-star-form])
+    document.querySelectorAll("[data-star-form]").forEach((form) => {
+      const btn = form.querySelector("[data-star-toggle]");
+      if (!btn) return;
+      let busy = false;
+      form.addEventListener("submit", async (event) => {
+        if (busy) {
+          event.preventDefault();
+          return;
+        }
+        event.preventDefault();
+        busy = true;
+        btn.setAttribute("aria-busy", "true");
+        try {
+          const csrf = getCsrfToken();
+          const response = await fetch(form.action, {
+            method: "POST",
+            headers: {
+              Accept: "application/json",
+              "X-Requested-With": "XMLHttpRequest",
+              ...(csrf ? { "X-CSRFToken": csrf } : {}),
+            },
+            credentials: "same-origin",
+            body: new FormData(form),
+          });
+          if (!response.ok) throw new Error("star toggle failed");
+          const data = await response.json();
+          const starred = Boolean(data.starred);
+          syncStarState(form.action, { starred, count: data.count });
+          const msg = starred ? "已加入我的星标" : "已取消星标";
+          announce(msg);
+          showToast(msg, { level: "success" });
+        } catch {
+          form.submit();
+        } finally {
+          busy = false;
+          btn.removeAttribute("aria-busy");
+        }
+      });
+    });
+
+    // §13b Non-nested-form Quick Star Toggle ([data-star-url], e.g. home/directory cards)
+    document.addEventListener("click", async (event) => {
+      const btn = event.target.closest("[data-star-url]");
+      if (!btn) return;
+      const starUrl = btn.dataset.starUrl;
+      if (!starUrl || btn.dataset.starBusy === "1") return;
+      event.preventDefault();
+      btn.dataset.starBusy = "1";
+      btn.setAttribute("aria-busy", "true");
+      try {
+        const csrf = getCsrfToken();
+        const response = await fetch(starUrl, {
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            "X-Requested-With": "XMLHttpRequest",
+            ...(csrf ? { "X-CSRFToken": csrf } : {}),
+          },
+          credentials: "same-origin",
+        });
+        if (!response.ok) throw new Error("star toggle failed");
+        const data = await response.json();
+        const starred = Boolean(data.starred);
+        syncStarState(starUrl, { starred, count: data.count });
+        const msg = starred ? "已加入我的星标" : "已取消星标";
+        announce(msg);
+        showToast(msg, { level: "success" });
+      } catch {
+        showToast("星标操作失败，请稍后重试", { level: "error" });
+      } finally {
+        delete btn.dataset.starBusy;
+        btn.removeAttribute("aria-busy");
+      }
+    });
+
+    // §20 Material List Keyboard Navigation (j/k/Enter/p/s/Escape — IME & focus protected)
+    const kbdList = document.querySelector("[data-kbd-list]");
+    if (kbdList) {
+      let kbdIdx = -1;
+      const getCards = () => Array.from(kbdList.querySelectorAll(".material-card:not([hidden])"));
+
+      const setKbdActive = (nextIdx) => {
+        const cards = getCards();
+        if (!cards.length) return;
+        cards.forEach((card) => card.classList.remove("is-kbd-active"));
+        kbdIdx = Math.max(0, Math.min(cards.length - 1, nextIdx));
+        const active = cards[kbdIdx];
+        active.classList.add("is-kbd-active");
+        active.scrollIntoView({ block: "nearest" });
+        const titleLink = active.querySelector(".material-title");
+        if (titleLink instanceof HTMLElement) {
+          titleLink.focus({ preventScroll: true });
+        }
+      };
+
+      document.addEventListener("keydown", (event) => {
+        if (isImeEvent(event)) return;
+        if (event.metaKey || event.ctrlKey || event.altKey) return;
+        if (document.querySelector("dialog[open]")) return;
+        if (document.querySelector('.ui-select-trigger[aria-expanded="true"]')) return;
+        try {
+          if (document.querySelector("[popover]:popover-open:not(#toast-region)")) return;
+        } catch {}
+        if (isTypingTarget(event.target)) return;
+
+        const key = event.key;
+        if (key === "j") {
+          event.preventDefault();
+          setKbdActive(kbdIdx < 0 ? 0 : kbdIdx + 1);
+        } else if (key === "k") {
+          event.preventDefault();
+          setKbdActive(kbdIdx < 0 ? 0 : kbdIdx - 1);
+        } else if (kbdIdx >= 0) {
+          const cards = getCards();
+          const current = cards[kbdIdx];
+          if (!current) return;
+          if (key === "Enter" && !(event.target instanceof Element && event.target.closest("a, button, summary"))) {
+            const titleLink = current.querySelector(".material-title");
+            if (titleLink instanceof HTMLAnchorElement) {
+              event.preventDefault();
+              titleLink.click();
+            }
+          } else if (key === "p") {
+            const prevLink = current.querySelector("a[data-quick-preview]");
+            if (prevLink instanceof HTMLAnchorElement) {
+              event.preventDefault();
+              prevLink.click();
+            } else {
+              announce("该资料暂无在线预览");
+            }
+          } else if (key === "s") {
+            const starBtn = current.querySelector("[data-star-url]");
+            if (starBtn instanceof HTMLButtonElement) {
+              event.preventDefault();
+              starBtn.click();
+            }
+          } else if (key === "Escape") {
+            cards.forEach((card) => card.classList.remove("is-kbd-active"));
+            kbdIdx = -1;
+          }
+        }
+      });
+    }
+  });
+})();

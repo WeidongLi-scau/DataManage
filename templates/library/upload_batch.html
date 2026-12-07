@@ -1,10 +1,12 @@
 {% extends 'library/base.html' %}
+{% load static %}
 {% block title %}上传批次 · 组内资料库{% endblock %}
+{% block extra_js %}<script src="{% static 'library/js/detail-workspace.js' %}" defer></script>{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>
     <h1>批量上传结果</h1>
-    <p>{{ batch.title }} · <time datetime="{{ batch.created_at|date:'c' }}">{{ batch.created_at|date:'Y-m-d H:i' }}</time> · 共 <span class="tabular">{{ total_count }} 个文件</span>（完成 {{ ready_count }} · 处理中 {{ pending_count }} · 失败 {{ failed_count }}）</p>
+    <p>{{ batch.title }} · <time datetime="{{ batch.created_at|date:'c' }}">{{ batch.created_at|date:'Y-m-d H:i' }}</time> · 共 <span class="tabular">{{ total_count }} 个文件</span>（完成 <span data-batch-ready-count>{{ ready_count }}</span> · 处理中 <span data-batch-pending-count>{{ pending_count }}</span> · 失败 <span data-batch-failed-count>{{ failed_count }}</span>）</p>
   </div>
   <div class="heading-actions">
     <a class="button secondary" href="{{ reupload_url }}">{% if failed_count %}重新上传 / 补传{% else %}继续上传{% endif %}</a>
@@ -13,6 +15,17 @@
   </div>
 </div>
 
+{% if pending_count > 0 %}
+  <div class="alert info processing-poll-banner" role="status" data-processing-poll-url="{% url 'upload_batch_status' batch.pk %}" data-poll-mode="batch">
+    <div class="alert-copy">
+      <strong>正在后台解析上传文件（剩余 <span data-batch-pending-count>{{ pending_count }}</span> 个）</strong>
+      <p>页面将自动轮询处理进度；你也可以手动刷新查看最新结果。</p>
+    </div>
+    <div class="actions">
+      <a class="button sm ghost" href="{{ request.get_full_path }}">刷新状态</a>
+    </div>
+  </div>
+{% endif %}
 {% if failed_count %}
   <div class="alert warning batch-warning-alert" role="status">
     <span>此批次中有 <strong class="tabular">{{ failed_count }}</strong> 项失败。已创建的资料可在详情页重试解析；创建失败的文件可点击“重新上传 / 补传”重新提交。</span>
@@ -25,9 +38,9 @@
     <h2>文件处理明细</h2>
     <nav class="filter-tabs" aria-label="按状态筛选批次文件">
       <a href="{% url 'upload_batch_detail' batch.pk %}" {% if not status_filter %}aria-current="page"{% endif %}>全部 ({{ total_count }})</a>
-      <a href="{% url 'upload_batch_detail' batch.pk %}?status=failed" {% if status_filter == 'failed' %}aria-current="page"{% endif %}>失败 ({{ failed_count }})</a>
-      <a href="{% url 'upload_batch_detail' batch.pk %}?status=pending" {% if status_filter == 'pending' %}aria-current="page"{% endif %}>处理中 ({{ pending_count }})</a>
-      <a href="{% url 'upload_batch_detail' batch.pk %}?status=ready" {% if status_filter == 'ready' %}aria-current="page"{% endif %}>成功 ({{ ready_count }})</a>
+      <a href="{% url 'upload_batch_detail' batch.pk %}?status=failed" {% if status_filter == 'failed' %}aria-current="page"{% endif %}>失败 (<span data-batch-failed-count>{{ failed_count }}</span>)</a>
+      <a href="{% url 'upload_batch_detail' batch.pk %}?status=pending" {% if status_filter == 'pending' %}aria-current="page"{% endif %}>处理中 (<span data-batch-pending-count>{{ pending_count }}</span>)</a>
+      <a href="{% url 'upload_batch_detail' batch.pk %}?status=ready" {% if status_filter == 'ready' %}aria-current="page"{% endif %}>成功 (<span data-batch-ready-count>{{ ready_count }}</span>)</a>
     </nav>
   </div>
   <div class="table-wrap" tabindex="0" role="region" aria-label="本批上传文件状态">
@@ -44,7 +57,7 @@
       </thead>
       <tbody>
         {% for item in items %}
-          <tr>
+          <tr data-batch-item-id="{{ item.pk }}">
             <th scope="row">{{ item.original_name }}</th>
             <td data-label="资料记录">
               {% if item.material_id and not item.material.deleted_at %}
@@ -61,6 +74,7 @@
               {% if item.status == 'failed' and item.material_id and item.material.current_version_id and not item.material.deleted_at %}
                 <form method="post" action="{% url 'retry_processing' item.material_id item.material.current_version_id %}" class="inline-action-form">
                   {% csrf_token %}
+                  <input type="hidden" name="next" value="{{ request.get_full_path }}">
                   <button type="submit" class="button sm secondary">重试解析</button>
                 </form>
               {% elif item.status == 'failed' %}

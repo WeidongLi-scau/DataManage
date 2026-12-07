@@ -28,7 +28,6 @@ from pathlib import Path
 import secrets
 import shutil
 import socketserver
-import sqlite3
 import statistics
 import subprocess
 import sys
@@ -44,6 +43,25 @@ import requests
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+
+SQL_QUERY_BUDGETS: dict[str, int] = {
+    "home_staff": 20,
+    "home_search_staff": 20,
+    "home_member": 20,
+    "recycle_bin": 18,
+    "manage_users": 15,
+    "manage_journals": 15,
+    "manage_audit": 15,
+    "workspace_starred": 15,
+    "workspace_recent": 15,
+    "system_status": 20,
+    "publications": 20,
+    "material_detail": 22,
+    "folder_browse": 22,
+    "quick_search": 10,
+    "api_materials": 15,
+    "api_workspace_recent": 15,
+}
 
 
 class _CsrfParser(HTMLParser):
@@ -109,30 +127,74 @@ class _StaticRootMiddleware:
         return [body]
 
 
-def _configure_sqlite_connection(sender: Any, connection: Any, **kwargs: Any) -> None:
-    if connection.vendor == "sqlite":
-        cursor = connection.cursor()
-        try:
-            cursor.execute("PRAGMA busy_timeout=15000;")
-            cursor.execute("PRAGMA synchronous=NORMAL;")
-        finally:
-            cursor.close()
+def _create_postgres_scratch_db() -> dict[str, str]:
+    """Create an isolated PostgreSQL scratch database for benchmark runs."""
+    import psycopg
+    from psycopg import sql
 
+    pg_user = os.environ.get("DATABASE_USER") or os.environ.get("PGUSER") or "teaminfo"
+    pg_password = os.environ.get("DATABASE_PASSWORD") or os.environ.get("PGPASSWORD") or ""
+    pg_host = os.environ.get("DATABASE_HOST") or os.environ.get("PGHOST") or "127.0.0.1"
+    pg_port = os.environ.get("DATABASE_PORT") or os.environ.get("PGPORT") or "5432"
+    maint_db = os.environ.get("DATABASE_NAME") or os.environ.get("PGDATABASE") or "postgres"
+    scratch_db = f"teaminfo_bench_{secrets.token_hex(6)}"
 
-def _apply_sqlite_wal(db_path: Path) -> None:
-    conn = sqlite3.connect(str(db_path), timeout=15.0)
+    conn_kwargs: dict[str, Any] = {
+        "dbname": maint_db,
+        "user": pg_user,
+        "password": pg_password,
+        "host": pg_host,
+        "port": pg_port,
+        "autocommit": True,
+    }
     try:
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        conn.execute("PRAGMA busy_timeout=15000;")
-        conn.commit()
-    finally:
-        conn.close()
+        conn = psycopg.connect(**conn_kwargs)
+    except Exception:
+        if maint_db != "postgres":
+            conn_kwargs["dbname"] = "postgres"
+            maint_db = "postgres"
+            conn = psycopg.connect(**conn_kwargs)
+        else:
+            raise
+    with conn:
+        with conn.cursor() as cur:
+            cur.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(scratch_db)))
+    return {
+        "db_name": scratch_db,
+        "maint_db": maint_db,
+        "user": pg_user,
+        "password": pg_password,
+        "host": pg_host,
+        "port": pg_port,
+    }
 
 
-def setup_isolated_env() -> Path:
+def _drop_postgres_scratch_db(pg_info: dict[str, str] | None) -> None:
+    """Drop the isolated PostgreSQL scratch database created for a benchmark run."""
+    if not pg_info or not pg_info.get("db_name"):
+        return
+    import psycopg
+    from psycopg import sql
+
+    with psycopg.connect(
+        dbname=pg_info.get("maint_db", "postgres"),
+        user=pg_info.get("user", "teaminfo"),
+        password=pg_info.get("password", ""),
+        host=pg_info.get("host", "127.0.0.1"),
+        port=pg_info.get("port", "5432"),
+        autocommit=True,
+    ) as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(pg_info["db_name"])))
+
+
+def setup_isolated_env(
+    db_engine: str = "sqlite",
+    pg_scratch_out: dict[str, str] | None = None,
+) -> Path:
     """Create isolated `/tmp/teaminfo-bench-*` workspace and initialize Django."""
     tmp_dir = Path(tempfile.mkdtemp(prefix="teaminfo-bench-"))
+    pg_info: dict[str, str] | None = None
     try:
         data_dir = tmp_dir / "data"
         (data_dir / "files").mkdir(parents=True, exist_ok=True)
@@ -141,8 +203,19 @@ def setup_isolated_env() -> Path:
         db_path = tmp_dir / "bench.sqlite3"
 
         os.environ["DJANGO_SETTINGS_MODULE"] = "config.settings"
-        os.environ["DB_ENGINE"] = "sqlite"
-        os.environ["SQLITE_PATH"] = str(db_path)
+        if db_engine == "postgres":
+            pg_info = _create_postgres_scratch_db()
+            if pg_scratch_out is not None:
+                pg_scratch_out.update(pg_info)
+            os.environ["DB_ENGINE"] = "postgres"
+            os.environ["DATABASE_NAME"] = pg_info["db_name"]
+            os.environ["DATABASE_USER"] = pg_info["user"]
+            os.environ["DATABASE_PASSWORD"] = pg_info["password"]
+            os.environ["DATABASE_HOST"] = pg_info["host"]
+            os.environ["DATABASE_PORT"] = pg_info["port"]
+        else:
+            os.environ["DB_ENGINE"] = "sqlite"
+            os.environ["SQLITE_PATH"] = str(db_path)
         os.environ["DATA_ROOT"] = str(data_dir)
         os.environ["STATIC_ROOT"] = str(static_dir)
         os.environ["DJANGO_DEBUG"] = "0"
@@ -155,27 +228,17 @@ def setup_isolated_env() -> Path:
         os.environ["REDIS_URL"] = "redis://127.0.0.1:0/0"
         os.environ["CACHE_BACKEND"] = "locmem"
         os.environ["DJANGO_LOG_LEVEL"] = "WARNING"
+        os.environ["AGENT_API_RATE_LIMIT"] = "10000"
 
         import django
         from django.conf import settings
         from django.core.management import call_command
-        from django.db import connections
-        from django.db.backends.signals import connection_created
 
-        connection_created.connect(_configure_sqlite_connection, dispatch_uid="teaminfo_bench_sqlite_pragma")
         django.setup()
-
-        default_db = settings.DATABASES["default"]
-        connections.close_all()
-        for cfg in (default_db, connections.settings["default"], connections["default"].settings_dict):
-            opts = dict(cfg.get("OPTIONS") or {})
-            opts["transaction_mode"] = "IMMEDIATE"
-            opts["timeout"] = 15
-            cfg["OPTIONS"] = opts
-            cfg["CONN_MAX_AGE"] = 0
+        if db_engine == "postgres" and pg_info is not None:
+            settings.DATABASES["default"]["NAME"] = pg_info["db_name"]
 
         call_command("migrate", "--noinput", verbosity=0)
-        _apply_sqlite_wal(db_path)
         call_command("collectstatic", "--noinput", verbosity=0)
         return tmp_dir
     except Exception:
@@ -183,6 +246,10 @@ def setup_isolated_env() -> Path:
             from django.db import connections
 
             connections.close_all()
+        except Exception:
+            pass
+        try:
+            _drop_postgres_scratch_db(pg_info)
         except Exception:
             pass
         shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -203,7 +270,7 @@ def _write_blob_files(media_root: Path, count: int = 20) -> list[dict[str, Any]]
     blobs: list[dict[str, Any]] = []
     for idx in range(count):
         ext, ctype, base_bytes = specs[idx % len(specs)]
-        payload = base_bytes + f"\n# bench-blob-{idx:02d}\n".encode()
+        payload = base_bytes + f"\n# bench-blob-{idx:03d}\n".encode()
         sha = hashlib.sha256(payload).hexdigest()
         rel_path = f"objects/{sha[:2]}/{sha}"
         target = media_root / rel_path
@@ -221,7 +288,54 @@ def _write_blob_files(media_root: Path, count: int = 20) -> list[dict[str, Any]]
     return blobs
 
 
-def seed_benchmark_data(scale: int = 5200) -> dict[str, Any]:
+def _build_realistic_academic_text(idx: int, target_kb: int) -> str:
+    """Generate deterministic multi-paragraph UTF-8 academic text of ~N KB."""
+    target_bytes = max(1, int(target_kb)) * 1024
+    if idx % 7 == 0:
+        lead = (
+            f"Study {idx:04d}: Tactile sensor calibration benchmark across viscoelastic elastomers "
+            f"(±0.5 μm repeatability, α = 0.021 N/mm², β = 1.48, 22.5 ℃).\n\n"
+        )
+    else:
+        lead = (
+            f"Document {idx:04d}: Multi-modal laboratory measurement log and archival protocol "
+            f"(resolution ±1.2 μm, baseline drift α = 0.015, ambient 21.8 ℃).\n\n"
+        )
+    paragraphs = [
+        (
+            "Section 1 — Experimental Methodology: High-density piezoresistive transducer arrays were mounted "
+            "on an optically flat granite reference stage and excited with sinusoidal indentation waveforms "
+            "ranging from 0.5 Hz to 40 Hz. Synchronized force-torque measurements and time-stamped telemetry "
+            "streams were archived under immutable SHA-256 checksums for reproducible cross-lab validation."
+        ),
+        (
+            "Section 2 — Signal Conditioning & Drift Compensation: Raw differential bridge voltages passed "
+            "through a fourth-order Bessel low-pass filter (cutoff 120 Hz) before 24-bit sigma-delta "
+            "quantization. Thermal hysteresis compensation reduced zero-load baseline drift by 63.4% over "
+            "continuous eight-hour endurance cycles across batches A through D."
+        ),
+        (
+            "Section 3 — Statistical Evaluation & Archival Notes: Variance-stabilized regression models "
+            "confirmed linear sensitivity across the 0.05–18.0 N operating envelope (R² = 0.996, n = 480). "
+            "校准记录与实验参数摘要均已随原始数据一并归档，便于团队成员快速检索与复现。"
+        ),
+    ]
+    chunks: list[str] = [lead]
+    total_bytes = len(lead.encode("utf-8"))
+    para_idx = idx % len(paragraphs)
+    while total_bytes < target_bytes:
+        block = f"[Batch-{idx:04d}.{para_idx}] {paragraphs[para_idx % len(paragraphs)]}\n\n"
+        chunks.append(block)
+        total_bytes += len(block.encode("utf-8"))
+        para_idx += 1
+    return "".join(chunks)
+
+
+def seed_benchmark_data(
+    scale: int = 5200,
+    realistic_text_kb: int = 0,
+    stored_files_count: int | None = None,
+) -> dict[str, Any]:
     """Seed realistic multi-group scale dataset with 5,200+ materials by default."""
     from django.conf import settings
     from django.contrib.auth import get_user_model
@@ -235,9 +349,13 @@ def seed_benchmark_data(scale: int = 5200) -> dict[str, Any]:
         Folder,
         Journal,
         Material,
+        MaterialAnnotation,
         MaterialCategory,
         MaterialCollection,
+        MaterialRelation,
+        MaterialTextChunk,
         MaterialVersion,
+        PersonalAccessToken,
         PublicationMetadata,
         RecentMaterialAccess,
         StarredMaterial,
@@ -423,9 +541,14 @@ def seed_benchmark_data(scale: int = 5200) -> dict[str, Any]:
             ]
         )
 
-        # 5. StoredFiles (20 real blobs on disk)
+        # 5. StoredFiles (diverse blobs across objects/<2>/ directories)
+        target_stored_files = (
+            max(1, int(stored_files_count))
+            if stored_files_count is not None
+            else (200 if scale >= 500 else max(4, min(200, int(scale))))
+        )
         media_root = Path(settings.MEDIA_ROOT)
-        blob_specs = _write_blob_files(media_root, count=20)
+        blob_specs = _write_blob_files(media_root, count=target_stored_files)
         stored_files = StoredFile.objects.bulk_create(
             [
                 StoredFile(
@@ -483,11 +606,14 @@ def seed_benchmark_data(scale: int = 5200) -> dict[str, Any]:
         for idx, mat in enumerate(materials):
             spec = blob_specs[idx % len(blob_specs)]
             sf = stored_files[idx % len(stored_files)]
-            extracted = (
-                f"tactile sensor calibration benchmark paper {idx}"
-                if idx % 7 == 0
-                else f"extracted document body {idx}"
-            )
+            if realistic_text_kb > 0:
+                extracted = _build_realistic_academic_text(idx, realistic_text_kb)
+            else:
+                extracted = (
+                    f"tactile sensor calibration benchmark paper {idx}"
+                    if idx % 7 == 0
+                    else f"extracted document body {idx}"
+                )
             versions.append(
                 MaterialVersion(
                     material=mat,
@@ -510,6 +636,23 @@ def seed_benchmark_data(scale: int = 5200) -> dict[str, Any]:
         for mat, ver in zip(materials, versions, strict=True):
             mat.current_version = ver
         Material.objects.bulk_update(materials, ["current_version"], batch_size=500)
+
+        if realistic_text_kb > 0:
+            from library.services.search import chunk_search_tokens, iter_text_chunks
+
+            chunk_rows: list[MaterialTextChunk] = []
+            for ver in versions:
+                for seq, piece in iter_text_chunks(ver.extracted_text):
+                    chunk_rows.append(
+                        MaterialTextChunk(
+                            version_id=ver.id,
+                            seq=seq,
+                            content=piece,
+                            search_tokens=chunk_search_tokens(piece),
+                        )
+                    )
+            if chunk_rows:
+                MaterialTextChunk.objects.bulk_create(chunk_rows, batch_size=500)
 
         # 8. Material.groups & Material.collections M2M
         mat_grp_through = Material.groups.through
@@ -588,8 +731,69 @@ def seed_benchmark_data(scale: int = 5200) -> dict[str, Any]:
             batch_size=500,
         )
 
-        # 11. StarredMaterial (~40 rows) & RecentMaterialAccess (~50 rows) on active materials
+        # 11. StarredMaterial (~40 rows), RecentMaterialAccess (~50 rows), sample annotations/relations & PAT
         active_materials = [m for m in materials if m.deleted_at is None]
+        active_folder_materials = [m for m in active_materials if m.folder_id is not None]
+        sample_material = next(
+            (
+                m
+                for m in active_folder_materials
+                if m.current_version_id is not None and m.current_version.extension == ".txt"
+            ),
+            active_folder_materials[0] if active_folder_materials else active_materials[0],
+        )
+        sample_folder = sample_material.folder or active_folders[0]
+        sample_group_id = sample_folder.group_id
+        sample_folder_id = sample_folder.id
+        sample_material_id = sample_material.id
+
+        MaterialAnnotation.objects.bulk_create(
+            [
+                MaterialAnnotation(
+                    material=sample_material,
+                    version=sample_material.current_version,
+                    version_number=(
+                        sample_material.current_version.version_number if sample_material.current_version else 1
+                    ),
+                    author=staff_user,
+                    body="Benchmark annotation 1: verify calibration repeatability.",
+                ),
+                MaterialAnnotation(
+                    material=sample_material,
+                    version=sample_material.current_version,
+                    version_number=(
+                        sample_material.current_version.version_number if sample_material.current_version else 1
+                    ),
+                    author=staff_user,
+                    body="Benchmark annotation 2: cross-check hysteresis baseline.",
+                ),
+            ]
+        )
+        rel_targets = [m for m in active_materials if m.id != sample_material_id][:2]
+        if len(rel_targets) >= 2:
+            MaterialRelation.objects.bulk_create(
+                [
+                    MaterialRelation(
+                        from_material=sample_material,
+                        to_material=rel_targets[0],
+                        relation_type=MaterialRelation.RelationType.PAPER_DATASET,
+                        created_by=staff_user,
+                    ),
+                    MaterialRelation(
+                        from_material=sample_material,
+                        to_material=rel_targets[1],
+                        relation_type=MaterialRelation.RelationType.PAPER_CODE,
+                        created_by=staff_user,
+                    ),
+                ]
+            )
+
+        _, bench_pat = PersonalAccessToken.create_token(
+            user=staff_user,
+            name="bench_pat",
+            scopes=["read"],
+        )
+
         StarredMaterial.objects.bulk_create(
             [StarredMaterial(user=staff_user, material=mat) for mat in active_materials[:40]],
             ignore_conflicts=True,
@@ -613,6 +817,10 @@ def seed_benchmark_data(scale: int = 5200) -> dict[str, Any]:
         "staff_username": "bench_staff",
         "member_username": "bench_member",
         "password": password,
+        "bench_pat": bench_pat,
+        "sample_material_id": sample_material_id,
+        "sample_group_id": sample_group_id,
+        "sample_folder_id": sample_folder_id,
         "seed_elapsed_s": round(seed_elapsed_s, 3),
         "counts": {
             "materials_total": Material.objects.count(),
@@ -630,6 +838,7 @@ def seed_benchmark_data(scale: int = 5200) -> dict[str, Any]:
             "categories": MaterialCategory.objects.count(),
             "collections": MaterialCollection.objects.count(),
             "stored_files": StoredFile.objects.count(),
+            "text_chunks": MaterialTextChunk.objects.count(),
             "audit_logs": AuditLog.objects.count(),
         },
     }
@@ -646,26 +855,38 @@ def measure_sql_queries(seed_info: dict[str, Any]) -> list[dict[str, Any]]:
     staff_user = user_model.objects.get(username=seed_info["staff_username"])
     member_user = user_model.objects.get(username=seed_info["member_username"])
 
-    routes: list[tuple[str, str, Any]] = [
-        ("home_staff", "/", staff_user),
-        ("home_search_staff", "/?q=tactile", staff_user),
-        ("home_member", "/", member_user),
-        ("recycle_bin", "/recycle-bin/", staff_user),
-        ("manage_users", "/manage/users/", staff_user),
-        ("manage_journals", "/manage/journals/", staff_user),
-        ("manage_audit", "/manage/audit/", staff_user),
-        ("workspace_starred", "/workspace/starred/", staff_user),
-        ("workspace_recent", "/workspace/recent/", staff_user),
-        ("system_status", "/system/", staff_user),
-        ("publications", "/publications/", staff_user),
+    pat_headers = {"Authorization": f"Bearer {seed_info['bench_pat']}"}
+    routes: list[tuple[str, str, Any, dict[str, str] | None]] = [
+        ("home_staff", "/", staff_user, None),
+        ("home_search_staff", "/?q=tactile", staff_user, None),
+        ("home_member", "/", member_user, None),
+        ("recycle_bin", "/recycle-bin/", staff_user, None),
+        ("manage_users", "/manage/users/", staff_user, None),
+        ("manage_journals", "/manage/journals/", staff_user, None),
+        ("manage_audit", "/manage/audit/", staff_user, None),
+        ("workspace_starred", "/workspace/starred/", staff_user, None),
+        ("workspace_recent", "/workspace/recent/", staff_user, None),
+        ("system_status", "/system/", staff_user, None),
+        ("publications", "/publications/", staff_user, None),
+        ("material_detail", f"/materials/{seed_info['sample_material_id']}/", staff_user, None),
+        (
+            "folder_browse",
+            f"/projects/{seed_info['sample_group_id']}/files/{seed_info['sample_folder_id']}/",
+            staff_user,
+            None,
+        ),
+        ("quick_search", "/workspace/quick-search/?q=tactile", staff_user, None),
+        ("api_materials", "/api/v1/materials/?q=tactile", None, pat_headers),
+        ("api_workspace_recent", "/api/v1/workspace/recent/", None, pat_headers),
     ]
 
     results: list[dict[str, Any]] = []
-    for label, path, user in routes:
+    for label, path, user, req_headers in routes:
         client = Client()
-        client.force_login(user)
+        if user is not None:
+            client.force_login(user)
         with CaptureQueriesContext(connection) as ctx:
-            resp = client.get(path)
+            resp = client.get(path, headers=req_headers) if req_headers else client.get(path)
         if resp.status_code != 200:
             raise RuntimeError(f"SQL benchmark route {path} ({label}) returned status {resp.status_code}")
         sql_ms = sum(float(q.get("time") or 0.0) * 1000.0 for q in ctx.captured_queries)
@@ -673,7 +894,7 @@ def measure_sql_queries(seed_info: dict[str, Any]) -> list[dict[str, Any]]:
             {
                 "label": label,
                 "path": path,
-                "role": "staff" if user.is_staff else "member",
+                "role": "pat" if user is None else ("staff" if user.is_staff else "member"),
                 "sql_count": len(ctx),
                 "sql_time_ms": round(sql_ms, 2),
                 "html_bytes": len(resp.content),
@@ -747,6 +968,8 @@ def measure_http_latencies(base_url: str, seed_info: dict[str, Any], runs: int) 
     """Measure warm HTTP P50/P95 response latencies and payload sizes."""
     staff_sess = _login_requests_session(base_url, seed_info["staff_username"], seed_info["password"])
     member_sess = _login_requests_session(base_url, seed_info["member_username"], seed_info["password"])
+    api_sess = requests.Session()
+    api_sess.headers.update({"Authorization": f"Bearer {seed_info['bench_pat']}"})
 
     targets = [
         ("home_staff", "/", staff_sess),
@@ -760,6 +983,15 @@ def measure_http_latencies(base_url: str, seed_info: dict[str, Any], runs: int) 
         ("workspace_recent", "/workspace/recent/", staff_sess),
         ("system_status", "/system/", staff_sess),
         ("publications", "/publications/", staff_sess),
+        ("material_detail", f"/materials/{seed_info['sample_material_id']}/", staff_sess),
+        (
+            "folder_browse",
+            f"/projects/{seed_info['sample_group_id']}/files/{seed_info['sample_folder_id']}/",
+            staff_sess,
+        ),
+        ("quick_search", "/workspace/quick-search/?q=tactile", staff_sess),
+        ("api_materials", "/api/v1/materials/?q=tactile", api_sess),
+        ("api_workspace_recent", "/api/v1/workspace/recent/", api_sess),
     ]
 
     results: list[dict[str, Any]] = []
@@ -798,6 +1030,7 @@ def measure_http_latencies(base_url: str, seed_info: dict[str, Any], runs: int) 
     finally:
         staff_sess.close()
         member_sess.close()
+        api_sess.close()
     return results
 
 
@@ -967,6 +1200,8 @@ def measure_playwright_cwv(base_url: str, seed_info: dict[str, Any]) -> dict[str
         "/workspace/recent/",
         "/system/",
         "/publications/",
+        f"/materials/{seed_info['sample_material_id']}/",
+        f"/projects/{seed_info['sample_group_id']}/files/{seed_info['sample_folder_id']}/",
     ]
     backend = _detect_playwright_backend()
 
@@ -1126,21 +1361,64 @@ def format_markdown_report(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def check_sql_budgets(sql_metrics: list[dict[str, Any]]) -> list[str]:
+    """Return human-readable violations for any route exceeding SQL_QUERY_BUDGETS."""
+    by_label = {row["label"]: row for row in sql_metrics}
+    violations: list[str] = []
+    for label, limit in SQL_QUERY_BUDGETS.items():
+        row = by_label.get(label)
+        if row is None:
+            violations.append(f"Missing SQL benchmark row for budgeted route '{label}' (limit <= {limit})")
+            continue
+        count = int(row["sql_count"])
+        if count > limit:
+            violations.append(f"Route '{label}' ({row['path']}) executed {count} SQL queries > budget {limit}")
+    return violations
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="TeamInfo 5,200+ scale benchmark runner")
     parser.add_argument("--scale", type=int, default=5200, help="Total materials to seed (default: 5200)")
     parser.add_argument("--runs", type=int, default=25, help="Warm HTTP runs per route (default: 25)")
     parser.add_argument("--json-out", type=Path, default=None, help="Optional JSON output path")
     parser.add_argument("--skip-cwv", action="store_true", help="Skip Playwright Core Web Vitals measurement")
+    parser.add_argument(
+        "--realistic-text-kb",
+        type=int,
+        default=0,
+        help="When > 0, generate ~N KB realistic UTF-8 extracted_text + MaterialTextChunk rows per version (default: 0)",
+    )
+    parser.add_argument(
+        "--db-engine",
+        choices=("sqlite", "postgres"),
+        default="sqlite",
+        help="Database engine for isolated benchmark run (default: sqlite)",
+    )
+    parser.add_argument(
+        "--stored-files",
+        type=int,
+        default=None,
+        help="Number of distinct StoredFile blobs to seed (default: 200 when --scale >= 500)",
+    )
+    parser.add_argument(
+        "--assert-sql-budget",
+        action="store_true",
+        help="Assert per-route CaptureQueriesContext upper bounds after printing the Markdown report",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     tmp_dir: Path | None = None
+    pg_scratch: dict[str, str] = {}
     try:
-        tmp_dir = setup_isolated_env()
-        seed_info = seed_benchmark_data(scale=args.scale)
+        tmp_dir = setup_isolated_env(db_engine=args.db_engine, pg_scratch_out=pg_scratch)
+        seed_info = seed_benchmark_data(
+            scale=args.scale,
+            realistic_text_kb=args.realistic_text_kb,
+            stored_files_count=args.stored_files,
+        )
         sql_metrics = measure_sql_queries(seed_info)
         with _BenchServer() as server:
             http_metrics = measure_http_latencies(server.base_url, seed_info, runs=max(1, args.runs))
@@ -1165,6 +1443,13 @@ def main(argv: list[str] | None = None) -> int:
             args.json_out.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
         sys.stdout.write(format_markdown_report(report))
+        if args.assert_sql_budget:
+            violations = check_sql_budgets(sql_metrics)
+            if violations:
+                sys.stderr.write("SQL budget assertion failed:\n")
+                for v in violations:
+                    sys.stderr.write(f"- {v}\n")
+                return 1
         return 0
     finally:
         try:
@@ -1173,6 +1458,10 @@ def main(argv: list[str] | None = None) -> int:
             connections.close_all()
         except Exception:
             pass
+        try:
+            _drop_postgres_scratch_db(pg_scratch or None)
+        except Exception as exc:
+            sys.stderr.write(f"Warning: failed to drop scratch postgres DB {pg_scratch.get('db_name')}: {exc}\n")
         if tmp_dir is not None:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 

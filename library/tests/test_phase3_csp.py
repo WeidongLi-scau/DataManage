@@ -54,15 +54,27 @@ class _TemplateAuditParser(HTMLParser):
 
 def _extract_nginx_location_blocks(conf_text: str) -> dict[str, str]:
     blocks: dict[str, str] = {}
-    for match in re.finditer(r"location\s+([^{]+?)\s*\{", conf_text):
+    pattern = re.compile(r"location\s+((?:[^{}\n]|\{\d+(?:,\d*)?\})+?)\s+\{")
+    for match in pattern.finditer(conf_text):
         key = " ".join(match.group(1).split())
         idx = match.end()
         depth = 1
+        quote: str | None = None
         while idx < len(conf_text) and depth > 0:
-            if conf_text[idx] == "{":
-                depth += 1
-            elif conf_text[idx] == "}":
-                depth -= 1
+            ch = conf_text[idx]
+            if quote is not None:
+                if ch == "\\" and idx + 1 < len(conf_text):
+                    idx += 2
+                    continue
+                if ch == quote:
+                    quote = None
+            else:
+                if ch in ("'", '"'):
+                    quote = ch
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
             idx += 1
         blocks[key] = conf_text[match.end() : idx - 1]
     return blocks
@@ -108,6 +120,32 @@ class TemplateCSPStaticHygieneTests(TestCase):
                     script_attrs.get("nonce") or "",
                     f"Inline <script> nonce must bind request.csp_nonce in {rel}",
                 )
+
+    def test_all_js_files_have_zero_inline_style_writes(self):
+        js_dir = BASE_DIR / "library" / "static" / "library" / "js"
+        js_files = sorted(js_dir.glob("*.js"))
+        self.assertGreaterEqual(len(js_files), 8)
+        string_or_comment_re = re.compile(
+            r'("(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`)|//[^\n]*|/\*[\s\S]*?\*/'
+        )
+        forbidden_patterns = (
+            ("element .style.*", re.compile(r"\.style\b")),
+            ("setAttribute('style', ...)", re.compile(r"\.setAttribute\s*\(\s*['\"]style['\"]")),
+            (".cssText", re.compile(r"\.cssText\b")),
+        )
+        violations: list[str] = []
+        for path in js_files:
+            rel = path.relative_to(BASE_DIR).as_posix()
+            raw = path.read_text(encoding="utf-8")
+            stripped = string_or_comment_re.sub(
+                lambda m: m.group(1) if m.group(1) is not None else "\n" * m.group(0).count("\n"),
+                raw,
+            )
+            for lineno, line in enumerate(stripped.splitlines(), start=1):
+                for label, pattern in forbidden_patterns:
+                    if pattern.search(line):
+                        violations.append(f"{rel}:{lineno} ({label}): {line.strip()}")
+        self.assertEqual(violations, [], f"Forbidden inline style writes in JS: {violations}")
 
 
 class StrictCSPMiddlewareAndHeadersTests(TestCase):
@@ -314,17 +352,32 @@ class StrictCSPMiddlewareAndHeadersTests(TestCase):
             self.assertNotIn("/static/", rendered_empty)
 
     def test_nginx_conf_headers_aligned_across_static_internal_and_proxied_locations(self):
+        import json
+
         conf_text = NGINX_CONF_PATH.read_text(encoding="utf-8")
         blocks = _extract_nginx_location_blocks(conf_text)
 
+        immutable_static_loc = r"~ ^/static/(.+\.[0-9a-f]{12}\.(?:css|js|svg|png|ico|webmanifest))$"
+        proxied_locations = {
+            "/",
+            "= /login/",
+            "= /password/change/",
+            "= /account/",
+            "= /account/agent-skill/",
+            "^~ /admin/",
+            "^~ /api/v1/",
+        }
         expected_locations = [
             "/static/",
+            immutable_static_loc,
             "/internal-files/",
             "/",
             "= /login/",
             "= /password/change/",
             "= /account/",
+            "= /account/agent-skill/",
             "^~ /admin/",
+            "^~ /api/v1/",
         ]
         required_headers = [
             'add_header X-Content-Type-Options "nosniff" always;',
@@ -341,12 +394,19 @@ class StrictCSPMiddlewareAndHeadersTests(TestCase):
             "proxy_hide_header Cross-Origin-Opener-Policy;",
         ]
 
+        self.assertIn("upstream teaminfo_web", conf_text)
+        self.assertIn("keepalive", conf_text)
+        self.assertIn("server_tokens off;", conf_text)
+        self.assertIn("limit_req_zone $binary_remote_addr zone=api_limit:10m rate=120r/m;", conf_text)
+        self.assertIn("text/csv", conf_text)
+        self.assertIn("application/x-bibtex", conf_text)
+
         for loc in expected_locations:
             self.assertIn(loc, blocks, f"Missing Nginx location block: {loc}")
             body = blocks[loc]
             for directive in required_headers:
                 self.assertIn(directive, body, f"Location {loc} missing directive: {directive}")
-            if loc in {"/", "= /login/", "= /password/change/", "= /account/", "^~ /admin/"}:
+            if loc in proxied_locations:
                 for hide in proxied_hide_headers:
                     self.assertIn(hide, body, f"Proxied location {loc} missing: {hide}")
                 self.assertNotIn(
@@ -354,6 +414,34 @@ class StrictCSPMiddlewareAndHeadersTests(TestCase):
                     body,
                     f"Proxied location {loc} must pass through Django's nonce CSP",
                 )
+                self.assertIn("proxy_pass http://teaminfo_web;", body, f"Proxied location {loc} must use teaminfo_web")
+                self.assertIn("proxy_http_version 1.1;", body, f"Proxied location {loc} must set HTTP/1.1")
+                self.assertIn('proxy_set_header Connection "";', body, f"Proxied location {loc} must clear Connection")
+
+        immutable_body = blocks[immutable_static_loc]
+        self.assertIn("alias /srv/static/$1;", immutable_body)
+        self.assertIn("expires 1y;", immutable_body)
+        self.assertIn('add_header Cache-Control "public, max-age=31536000, immutable" always;', immutable_body)
+
+        skill_body = blocks["= /account/agent-skill/"]
+        self.assertIn("limit_req zone=account_limit burst=5 nodelay;", skill_body)
+
+        api_body = blocks["^~ /api/v1/"]
+        self.assertIn("limit_req zone=api_limit burst=40 nodelay;", api_body)
+        self.assertIn("error_page 429 @api_rate_limited;", api_body)
+        self.assertIn("proxy_request_buffering off;", api_body)
+
+        self.assertIn("@api_rate_limited", blocks)
+        api_rate_body = blocks["@api_rate_limited"]
+        for directive in required_headers:
+            self.assertIn(directive, api_rate_body)
+        self.assertIn('default_type "application/json; charset=utf-8";', api_rate_body)
+        self.assertIn('add_header Retry-After "60" always;', api_rate_body)
+        self.assertIn('add_header Cache-Control "private, no-store" always;', api_rate_body)
+        api_json_match = re.search(r"return\s+429\s+'([^']+)';", api_rate_body, flags=re.S)
+        self.assertIsNotNone(api_json_match, "@api_rate_limited must return inline JSON 429 payload")
+        api_429_payload = json.loads(api_json_match.group(1))
+        self.assertEqual(api_429_payload["error"]["code"], "RATE_LIMITED")
 
         internal_body = blocks["/internal-files/"]
         self.assertIn("internal;", internal_body)

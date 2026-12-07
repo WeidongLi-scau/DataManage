@@ -1,4 +1,3 @@
-from datetime import timedelta
 from urllib.parse import urlencode
 
 from django.conf import settings
@@ -12,6 +11,7 @@ from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
@@ -22,6 +22,7 @@ from ..models import (
     Journal,
     Material,
     MaterialAnnotation,
+    MaterialCollection,
     MaterialRelation,
     MaterialVersion,
     RecentMaterialAccess,
@@ -33,11 +34,14 @@ from ..permissions import (
     accessible_materials,
     can_access_recycle_bin,
     can_manage_material,
+    can_publish_to_group,
     managed_group_id_set,
     requires_public_exposure_confirmation,
 )
 from ..services import uploads as uploads_service
 from ..services.audit import build_audit_diff
+from ..services.folders import build_folder_path_map
+from ..services.material_ops import can_retry_material_version, restore_single_material
 from ..services.metadata_schemas import (
     build_extra_metadata_display,
     build_extra_metadata_form_groups,
@@ -47,8 +51,10 @@ from ..services.preview import (
     ARCHIVE_PREVIEW_EXTENSIONS,
     TEXT_PREVIEW_EXTENSIONS,
     PreviewRateLimitError,
+    _extract_version_text,
     build_detail_preview_context,
     check_preview_rate_limit,
+    get_extracted_text_summary,
 )
 from ..services.uploads import rollback_blob_cleanup
 from ..services.validation import parse_ascii_int as _parse_ascii_int
@@ -56,7 +62,8 @@ from ..templatetags.library_extras import can_preview_version
 from ._helpers import (
     _audit,
     _call_audit,
-    _call_enqueue_index_versions,
+    _call_delete_index_materials,
+    _call_enqueue_index_materials,
     _call_enqueue_processing,
     _call_group_queryset,
     _compat,
@@ -111,19 +118,21 @@ def _material_audit_snapshot(mat) -> dict:
 
 
 def _can_retry_version(user, material, version, *, now=None):
-    if not can_manage_material(user, material):
-        return False
-    if version.status == MaterialVersion.Status.FAILED:
-        return True
-    if version.status in {MaterialVersion.Status.PENDING, MaterialVersion.Status.PROCESSING}:
-        if user.is_staff or user.is_superuser:
-            return True
-        now = now or timezone.now()
-        return version.created_at <= now - timedelta(minutes=10)
-    return False
+    return can_retry_material_version(user, material, version, now=now)
 
 
 _ORIG_CAN_RETRY_VERSION = _can_retry_version
+
+
+def _safe_retry_redirect(request, material_id: int):
+    next_url = (request.POST.get("next") or request.GET.get("next") or "").strip()
+    if next_url and url_has_allowed_host_and_scheme(
+        next_url,
+        allowed_hosts={request.get_host()},
+        require_https=request.is_secure(),
+    ):
+        return redirect(next_url)
+    return redirect("material_detail", material_id=material_id)
 
 
 @login_required
@@ -165,22 +174,61 @@ def retry_processing(request, material_id, version_id):
             _call_audit(_audit, request, "material.processing.retry", locked, version=version.version_number)
             transaction.on_commit(lambda vid=version.pk: _call_enqueue_processing(vid))
             messages.success(request, "已重新提交文件处理任务。")
-    return redirect("material_detail", material_id=material.pk)
+    return _safe_retry_redirect(request, material.pk)
 
 
 @login_required
-@never_cache
-def material_detail(request, material_id):
+def material_processing_status(request, material_id):
     material = get_object_or_404(
-        accessible_materials(request.user)
-        .select_related("folder", "folder__group", "folder__parent", "category", "publication", "publication__journal")
-        .prefetch_related("collections"),
+        accessible_materials(request.user).select_related("current_version"),
         pk=material_id,
     )
-    RecentMaterialAccess.record(request.user, material)
+    ver = material.current_version
+    can_retry = bool(
+        ver is not None
+        and _compat("_can_retry_version", _can_retry_version, _ORIG_CAN_RETRY_VERSION, "library.views")(
+            request.user, material, ver
+        )
+    )
+    can_preview = bool(ver is not None and ver.status != MaterialVersion.Status.FAILED and can_preview_version(ver))
+    status_val = material.processing_status
+    status_label = ver.get_status_display() if ver is not None else "待处理"
+    response = JsonResponse(
+        {
+            "ok": True,
+            "material_id": material.pk,
+            "processing_status": status_val,
+            "status": status_val,
+            "status_label": status_label,
+            "version_id": ver.pk if ver is not None else None,
+            "version_number": ver.version_number if ver is not None else None,
+            "error_message": ver.error_message if ver is not None else "",
+            "can_preview": can_preview,
+            "can_retry": can_retry,
+            "is_terminal": bool(
+                ver is not None and ver.status in {MaterialVersion.Status.READY, MaterialVersion.Status.FAILED}
+            ),
+            "detail_url": reverse("material_detail", args=[material.pk]),
+            "preview_url": reverse("preview_material", args=[material.pk]) if can_preview else "",
+            "retry_url": reverse("retry_processing", args=[material.pk, ver.pk])
+            if can_retry and ver is not None
+            else "",
+        }
+    )
+    response["Cache-Control"] = "private, no-store"
+    return response
+
+
+def _build_material_detail_context(
+    request,
+    material,
+    *,
+    replace_conflict: bool = False,
+    expected_updated_at: str | None = None,
+) -> dict:
     can_manage = can_manage_material(request.user, material)
     now = timezone.now()
-    versions = list(material.versions.select_related("created_by").all())
+    versions = list(material.versions.select_related("created_by").defer("extracted_text").all())
     for version in versions:
         version.can_preview = can_preview_version(version)
         version.can_retry = _compat("_can_retry_version", _can_retry_version, _ORIG_CAN_RETRY_VERSION, "library.views")(
@@ -192,7 +240,11 @@ def material_detail(request, material_id):
 
     ann_version_raw = (request.GET.get("ann_version") or "").strip()
     ann_version_filter = _parse_ascii_int(ann_version_raw, min_value=1, max_value=10000) if ann_version_raw else None
-    annotations_qs = material.annotations.select_related("author", "edited_by", "version").order_by("created_at", "pk")
+    annotations_qs = (
+        material.annotations.select_related("author", "edited_by", "version")
+        .defer("version__extracted_text")
+        .order_by("created_at", "pk")
+    )
     if ann_version_filter is not None:
         annotations_qs = annotations_qs.filter(version_number=ann_version_filter)
     annotations = list(annotations_qs)
@@ -235,12 +287,23 @@ def material_detail(request, material_id):
     view_mode = "text" if request.GET.get("view", "").strip().lower() == "text" else "original"
     current_version = material.current_version
     can_preview = can_preview_version(current_version)
+    if current_version is not None:
+        versions_by_pk = {v.pk: v for v in versions}
+        matched_version = versions_by_pk.get(current_version.pk)
+        current_version.can_preview = can_preview
+        if matched_version is not None:
+            current_version.can_retry = matched_version.can_retry
+        else:
+            current_version.can_retry = _compat(
+                "_can_retry_version", _can_retry_version, _ORIG_CAN_RETRY_VERSION, "library.views"
+            )(request.user, material, current_version, now=now)
     preview_ctx = {
         "active_preview_mode": view_mode,
         "preview_kind": "unavailable",
         "preview_payload": {},
         "preview_content_url": reverse("preview_content", args=[material.pk]) if current_version else "",
         "extracted_text": "",
+        "extracted_text_length": 0,
         "extracted_truncated": False,
         "has_extracted_text": False,
     }
@@ -257,53 +320,97 @@ def material_detail(request, material_id):
             except PreviewRateLimitError:
                 rate_limited = True
         if rate_limited:
-            stored_text = (current_version.extracted_text or "").replace("\x00", "")
-            preview_ctx.update(
-                {
-                    "preview_kind": "rate_limited",
-                    "preview_payload": {"error": "预览请求过于频繁，请稍后再试。"},
-                    "extracted_text": stored_text,
-                    "extracted_truncated": len(stored_text) >= 1_000_000,
-                    "has_extracted_text": bool(stored_text.strip()),
-                }
-            )
+            if view_mode == "text":
+                stored_text, truncated = _extract_version_text(current_version, ext)
+                preview_ctx.update(
+                    {
+                        "preview_kind": "rate_limited",
+                        "preview_payload": {"error": "预览请求过于频繁，请稍后再试。"},
+                        "extracted_text": stored_text,
+                        "extracted_text_length": len(stored_text),
+                        "extracted_truncated": truncated,
+                        "has_extracted_text": bool(stored_text.strip()),
+                    }
+                )
+            else:
+                text_len, has_text = get_extracted_text_summary(current_version)
+                preview_ctx.update(
+                    {
+                        "preview_kind": "rate_limited",
+                        "preview_payload": {"error": "预览请求过于频繁，请稍后再试。"},
+                        "extracted_text": "",
+                        "extracted_text_length": text_len,
+                        "extracted_truncated": text_len >= 1_000_000,
+                        "has_extracted_text": has_text,
+                    }
+                )
         elif can_preview and material.processing_status != "failed":
             preview_ctx = build_detail_preview_context(
                 current_version,
                 view_mode=view_mode,
                 preview_url=reverse("preview_content", args=[material.pk]),
             )
+        elif material.processing_status == "failed":
+            text_len, has_text = get_extracted_text_summary(current_version)
+            preview_ctx.update(
+                {
+                    "extracted_text": "",
+                    "extracted_text_length": text_len,
+                    "extracted_truncated": text_len >= 1_000_000,
+                    "has_extracted_text": has_text,
+                }
+            )
         else:
             stored_text = (current_version.extracted_text or "").replace("\x00", "")
             preview_ctx.update(
                 {
                     "extracted_text": stored_text,
+                    "extracted_text_length": len(stored_text),
                     "extracted_truncated": len(stored_text) >= 1_000_000,
                     "has_extracted_text": bool(stored_text.strip()),
                 }
             )
 
-    return render(
-        request,
-        "library/detail.html",
-        {
-            "material": material,
-            "versions": versions,
-            "can_manage": can_manage,
-            "can_preview": can_preview,
-            "is_starred": is_starred,
-            "star_count": star_count,
-            "annotations": annotations,
-            "ann_version_filter": ann_version_filter,
-            "relation_pairs": relation_pairs,
-            "relation_candidates": relation_candidates,
-            "rel_q": rel_q,
-            "relation_types": MaterialRelation.RelationType.choices,
-            "extra_metadata_rows": build_extra_metadata_display(material),
-            "download_url": reverse("download_material", args=[material.pk]) if current_version else "",
-            **preview_ctx,
-        },
+    folder_ids_for_paths = [
+        fid for fid in [material.folder_id, *(item["target"].folder_id for item in relation_pairs)] if fid is not None
+    ]
+    folder_path_map = build_folder_path_map(folder_ids_for_paths) if folder_ids_for_paths else {}
+
+    return {
+        "material": material,
+        "versions": versions,
+        "can_manage": can_manage,
+        "can_preview": can_preview,
+        "is_starred": is_starred,
+        "star_count": star_count,
+        "annotations": annotations,
+        "ann_version_filter": ann_version_filter,
+        "relation_pairs": relation_pairs,
+        "relation_candidates": relation_candidates,
+        "rel_q": rel_q,
+        "relation_types": MaterialRelation.RelationType.choices,
+        "extra_metadata_rows": build_extra_metadata_display(material),
+        "folder_path_map": folder_path_map,
+        "download_url": reverse("download_material", args=[material.pk]) if current_version else "",
+        "expected_updated_at": (
+            expected_updated_at if expected_updated_at is not None else _version_token(material.updated_at)
+        ),
+        "replace_conflict": replace_conflict,
+        **preview_ctx,
+    }
+
+
+@login_required
+@never_cache
+def material_detail(request, material_id):
+    material = get_object_or_404(
+        accessible_materials(request.user)
+        .select_related("folder", "folder__group", "folder__parent", "category", "publication", "publication__journal")
+        .prefetch_related("collections"),
+        pk=material_id,
     )
+    RecentMaterialAccess.record(request.user, material)
+    return render(request, "library/detail.html", _build_material_detail_context(request, material))
 
 
 @login_required
@@ -407,15 +514,31 @@ def edit_material(request, material_id):
                 ):
                     raise _ConcurrencyConflict(locked)
                 existing_groups = list(locked.groups.all())
-                preserved_groups = [g for g in existing_groups if not allowed_groups.filter(pk=g.pk).exists()]
+                allowed_group_id_set = {g.pk for g in allowed_groups}
+                preserved_groups = [g for g in existing_groups if g.pk not in allowed_group_id_set]
                 preserved_collections = list(locked.collections.exclude(pk__in=allowed_collections))
                 selected_groups = list(form.cleaned_data["groups"]) + preserved_groups
                 selected_collections = list(form.cleaned_data["collections"]) + preserved_collections
                 selected_group_ids = {group.pk for group in selected_groups}
-                invalid_collection = any(
-                    not collection.groups.filter(pk__in=selected_group_ids).exists()
-                    for collection in selected_collections
-                )
+                existing_group_ids = {g.pk for g in existing_groups}
+                if not (request.user.is_staff or request.user.is_superuser):
+                    if any(
+                        g.pk not in existing_group_ids and not can_publish_to_group(request.user, g)
+                        for g in selected_groups
+                    ):
+                        form.add_error("groups", "包含无权限添加的项目分组。")
+                        raise ValidationError("groups")
+                selected_collection_ids = [collection.pk for collection in selected_collections]
+                if selected_collection_ids:
+                    valid_collection_ids = set(
+                        MaterialCollection.groups.through.objects.filter(
+                            materialcollection_id__in=selected_collection_ids,
+                            archivegroup_id__in=selected_group_ids,
+                        ).values_list("materialcollection_id", flat=True)
+                    )
+                    invalid_collection = any(cid not in valid_collection_ids for cid in selected_collection_ids)
+                else:
+                    invalid_collection = False
                 if not selected_groups:
                     form.add_error("groups", "资料至少需要归属一个分组。")
                     raise ValidationError("groups")
@@ -485,8 +608,12 @@ def edit_material(request, material_id):
                     title=locked.title[:120],
                     **build_audit_diff(before_material_map, after_material_map),
                 )
-                if locked.current_version_id:
-                    transaction.on_commit(lambda vid=locked.current_version_id: _call_enqueue_index_versions([vid]))
+                vids = [locked.current_version_id] if locked.current_version_id else []
+                transaction.on_commit(
+                    lambda mid=locked.pk, version_ids=vids: _call_enqueue_index_materials(
+                        [mid], version_ids=version_ids
+                    )
+                )
             messages.success(request, "资料信息已更新。")
             return redirect("material_detail", material_id=material.pk)
         except _ConcurrencyConflict as exc:
@@ -537,36 +664,65 @@ def replace_material(request, material_id):
     elif uploaded.size > settings.MAX_UPLOAD_SIZE:
         messages.error(request, "单个文件不能超过 100 MB。")
     else:
-        with rollback_blob_cleanup(), transaction.atomic():
-            if material.folder_id:
-                Folder.objects.select_for_update().filter(pk=material.folder_id, deleted_at__isnull=True).first()
-            locked = (
-                Material.objects.select_for_update(of=("self",))
-                .select_related("folder")
-                .filter(pk=material.pk, deleted_at__isnull=True)
-                .first()
-            )
-            if (
-                not locked
-                or (locked.folder_id and locked.folder.deleted_at is not None)
-                or not accessible_materials(request.user).filter(pk=locked.pk).exists()
-                or not can_manage_material(request.user, locked)
-            ):
-                raise Http404
-            version = uploads_service.create_version(
-                material=locked,
-                uploaded_file=uploaded,
-                user=request.user,
-                version_number=(
-                    locked.versions.order_by("-version_number").values_list("version_number", flat=True).first() or 0
+        try:
+            with rollback_blob_cleanup(), transaction.atomic():
+                if material.folder_id:
+                    Folder.objects.select_for_update().filter(pk=material.folder_id, deleted_at__isnull=True).first()
+                locked = (
+                    Material.objects.select_for_update(of=("self",))
+                    .select_related("folder")
+                    .filter(pk=material.pk, deleted_at__isnull=True)
+                    .first()
                 )
-                + 1,
+                if (
+                    not locked
+                    or (locked.folder_id and locked.folder.deleted_at is not None)
+                    or not accessible_materials(request.user).filter(pk=locked.pk).exists()
+                    or not can_manage_material(request.user, locked)
+                ):
+                    raise Http404
+                submitted_token = request.POST.get("expected_updated_at", "").strip()
+                if (
+                    submitted_token
+                    and request.POST.get("force_overwrite") != "1"
+                    and submitted_token != _version_token(locked.updated_at)
+                ):
+                    raise _ConcurrencyConflict(locked)
+                version = uploads_service.create_version(
+                    material=locked,
+                    uploaded_file=uploaded,
+                    user=request.user,
+                    version_number=(
+                        locked.versions.order_by("-version_number").values_list("version_number", flat=True).first()
+                        or 0
+                    )
+                    + 1,
+                )
+                locked.current_version = version
+                locked.save(update_fields=["current_version", "updated_at"])
+                _call_audit(_audit, request, "material.replace", locked, version=version.version_number)
+                transaction.on_commit(lambda version_id=version.pk: _call_enqueue_processing(version_id))
+            messages.success(request, "已接收新版本，旧版本仍保留。")
+        except _ConcurrencyConflict as exc:
+            latest_material = get_object_or_404(
+                accessible_materials(request.user)
+                .select_related(
+                    "folder", "folder__group", "folder__parent", "category", "publication", "publication__journal"
+                )
+                .prefetch_related("collections"),
+                pk=exc.latest.pk,
             )
-            locked.current_version = version
-            locked.save(update_fields=["current_version", "updated_at"])
-            _call_audit(_audit, request, "material.replace", locked, version=version.version_number)
-            transaction.on_commit(lambda version_id=version.pk: _call_enqueue_processing(version_id))
-        messages.success(request, "已接收新版本，旧版本仍保留。")
+            return render(
+                request,
+                "library/detail.html",
+                _build_material_detail_context(
+                    request,
+                    latest_material,
+                    replace_conflict=True,
+                    expected_updated_at=_version_token(latest_material.updated_at),
+                ),
+                status=409,
+            )
     return redirect("material_detail", material_id=material.pk)
 
 
@@ -611,8 +767,10 @@ def delete_material(request, material_id):
             before={"deleted_at": None},
             after={"deleted_at": locked.deleted_at.isoformat()},
         )
-        if locked.current_version_id:
-            transaction.on_commit(lambda vid=locked.current_version_id: _call_enqueue_index_versions([vid]))
+        vids = [locked.current_version_id] if locked.current_version_id else []
+        transaction.on_commit(
+            lambda mid=locked.pk, version_ids=vids: _call_enqueue_index_materials([mid], version_ids=version_ids)
+        )
     request.session["undo_deleted_material"] = {"id": locked.pk, "title": locked.title[:120]}
     messages.success(request, "资料已移入回收站，管理员可随时恢复。")
     return redirect("home")
@@ -772,6 +930,7 @@ def recycle_bin_batch(request):
             return redirect("recycle_bin")
         restored = 0
         skipped_folder = 0
+        material_ids = []
         version_ids = []
         unique_ids = sorted(set(parsed_ids))
         candidate_meta = list(
@@ -837,11 +996,14 @@ def recycle_bin_batch(request):
                     before={"deleted_at": before_deleted_at},
                     after={"deleted_at": None},
                 )
+                material_ids.append(item.pk)
                 if item.current_version_id:
                     version_ids.append(item.current_version_id)
                 restored += 1
-            if version_ids:
-                transaction.on_commit(lambda ids=version_ids: _call_enqueue_index_versions(ids))
+            if material_ids:
+                transaction.on_commit(
+                    lambda mids=material_ids, vids=version_ids: _call_enqueue_index_materials(mids, version_ids=vids)
+                )
         if restored and skipped_folder:
             messages.warning(request, f"已恢复 {restored} 份资料；另有 {skipped_folder} 份因所属目录仍在回收站未恢复。")
         elif restored:
@@ -862,6 +1024,7 @@ def recycle_bin_batch(request):
             messages.error(request, "请选择 1–200 份待清理资料。")
             return redirect("recycle_bin")
         preview_names = []
+        purged_material_ids = []
         purged = 0
         with transaction.atomic():
             locked_items = list(
@@ -870,9 +1033,10 @@ def recycle_bin_batch(request):
                 .order_by("pk")
             )
             for item in locked_items:
-                versions = list(item.versions.all())
+                versions = list(item.versions.only("id", "preview_file"))
                 preview_names.extend(v.preview_file.name for v in versions if v.preview_file)
                 item_pk, item_title = item.pk, item.title
+                purged_material_ids.append(item_pk)
                 item.current_version = None
                 item.save(update_fields=["current_version"])
                 item.delete()
@@ -880,6 +1044,8 @@ def recycle_bin_batch(request):
                 purged += 1
             if preview_names:
                 transaction.on_commit(lambda previews=list(preview_names): _cleanup_previews(previews))
+            if purged_material_ids:
+                transaction.on_commit(lambda ids=list(purged_material_ids): _call_delete_index_materials(ids))
         messages.success(request, f"已彻底清理 {purged} 份回收站资料。")
         return redirect("recycle_bin")
 
@@ -932,8 +1098,9 @@ def recycle_bin_batch(request):
                 .filter(folder_id__in=folder_ids, deleted_at__isnull=False)
                 .order_by("pk")
             )
+            purged_material_ids = [mat.pk for mat in deleted_mats]
             for mat in deleted_mats:
-                versions = list(mat.versions.all())
+                versions = list(mat.versions.only("id", "preview_file"))
                 preview_names.extend(v.preview_file.name for v in versions if v.preview_file)
                 mat.current_version = None
                 mat.save(update_fields=["current_version"])
@@ -952,6 +1119,8 @@ def recycle_bin_batch(request):
             )
             if preview_names:
                 transaction.on_commit(lambda previews=list(preview_names): _cleanup_previews(previews))
+            if purged_material_ids:
+                transaction.on_commit(lambda ids=list(purged_material_ids): _call_delete_index_materials(ids))
         messages.success(request, f"已彻底清理目录及关联资料（{len(folder_ids)} 个目录，{len(deleted_mats)} 份资料）。")
         return redirect("recycle_bin")
 
@@ -985,11 +1154,8 @@ def restore_material(request, material_id):
         if locked.folder and locked.folder.deleted_at:
             messages.error(request, "请先从回收站恢复所属文件夹。")
             return redirect("recycle_bin" if can_access_recycle_bin(request.user) else "home")
-        before_deleted_at = locked.deleted_at.isoformat() if locked.deleted_at else None
         group_ids = sorted(g.pk for g in locked.groups.all())
-        locked.deleted_at = None
-        locked.deleted_by = None
-        locked.save(update_fields=["deleted_at", "deleted_by", "updated_at"])
+        before_deleted_at, _, _ = restore_single_material(locked, clear_folder_batch=False)
         _call_audit(
             _audit,
             request,
@@ -1001,8 +1167,10 @@ def restore_material(request, material_id):
             before={"deleted_at": before_deleted_at},
             after={"deleted_at": None},
         )
-        if locked.current_version_id:
-            transaction.on_commit(lambda vid=locked.current_version_id: _call_enqueue_index_versions([vid]))
+        vids = [locked.current_version_id] if locked.current_version_id else []
+        transaction.on_commit(
+            lambda mid=locked.pk, version_ids=vids: _call_enqueue_index_materials([mid], version_ids=version_ids)
+        )
     messages.success(request, "资料已恢复。")
     return redirect("recycle_bin" if can_access_recycle_bin(request.user) else "home")
 

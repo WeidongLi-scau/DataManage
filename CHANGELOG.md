@@ -2,6 +2,60 @@
 
 本文件按时间倒序记录 **DataManage（TeamInfo）** 的重要功能演进、体验优化与安全修复，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [2026-12-07] - Phase 4（Agent Skill / MCP 适配、离线安装器供应链加固与规模基准 CI 门禁）
+
+### 新增
+- **零依赖 MCP Stdio 适配层（`teaminfo_mcp.py`，R6.2）**：新增纯 Python 3.9+ 标准库 JSON-RPC 2.0（`2024-11-05`）stdio 服务端 `skills/teaminfo-library/scripts/teaminfo_mcp.py`，暴露 18 个工具并严格委托 `teaminfo_cli.py --json` 执行（仅 `stdin`/`stdout` 通信、日志走 `stderr`）；所有工具 Schema 禁用 `token` 与 `hard_purge` 入参，批量写工具（`teaminfo_organize_materials`、`teaminfo_bib_import`）默认 `dry_run=true`，输出与错误统一脱敏 `ti_pat_*` 字面量并将非零 CLI 退出码映射为 `{code, message, details, exit_code}`；`library/services/skill_bundle.py::skill_bundle_available()` 同步校验 `teaminfo_mcp.py` 随离线包一同分发。
+- **上传纯元数据 `dry_run` 预检与客户端传输加固（R6.2）**：`/api/v1/materials/upload/` 支持纯 JSON `dry_run=true` + `file_manifests` 预检，`teaminfo_cli.py upload --dry-run` 仅提交 `file_manifests`（`filename`/`size`/`sha256`）而不传输文件字节；`teaminfo_cli.py` 新增 `--ca-bundle`（覆写 `TEAMINFO_CA_BUNDLE`/`SSL_CERT_FILE`）、有界 HTTP 连接池（每主机最多 `4` 条、最多 `16` 个主机键）、拒绝 HTTP `3xx` 重定向（`UNSAFE_REDIRECT`）及受控 `429` 退避（最多 `3` 次重试、累计休眠 `<= 5.0s`）。
+- **规模基准增强与 CI 门禁补齐（R6.3）**：`scripts/benchmark_scale.py` 新增 `--db-engine postgres`、`--realistic-text-kb`、`--stored-files` 与 `--assert-sql-budget`（覆盖 16 条核心 Web/API 路由的 `SQL_QUERY_BUDGETS` 断言）；`.github/workflows/ci.yml` 新增 Agent Skill / CLI / `teaminfo_mcp.py` / `install.py` `--home` 闭环校验门禁，并在集成测试末尾执行 SQLite 与 PostgreSQL 32 KB 真实正文规模 SQL 预算回归门禁。
+
+### 安全与修复
+- **离线安装器供应链与原子化加固（`install.py`，R6.1）**：新增有界流式下载（离线包 `20 MiB`、能力探针 `1 MiB`）、防压缩炸弹/符号链接/路径穿越解压保护（最多 `500` 条目、总量 `32 MiB`、单文件 `8 MiB`、压缩比 `<= 100`）、`--ca-bundle` 与禁用重定向（`UNSAFE_REDIRECT`）、非回环 `http://` 携带令牌校验拦截（`INSECURE_HTTP_WITH_TOKEN`，需显式 `--allow-insecure-http`）、本地 `--bundle` 强制同目录 `SHA256SUMS` 校验（`SHA256_REQUIRED`）、双向 `--check` 文件清单与意外文件审计（`unexpected:<rel>`、`sha256sums_missing`）、Windows 目录联接归属核验及多目标失败自动原子回滚。
+
+## [2026-12-07] - Phase 3（前端 CSS/JS 模块化拆分、交互性能与后端领域服务重构）
+
+### 新增
+- **已发表成果全文检索、排序与五格式 15 列导出（R5.3）**：`/publications/` 新增关键词检索 `q`（覆盖标题、作者、通讯作者、期刊全称/缩写、DOI、引用键与标签）与多维 `sort` 排序；`exports.py` 统一使用 `parse_author_list`，将表格导出扩展至 15 列（新增「署名角色」「通讯作者」「期刊缩写」并保持「项目组」在末尾），新增 `gbt7714` 与 `apa` 批量导出及 `PUBLICATION_EXPORT_MAX_ROWS`（默认 `2000`）单次行数上限保护。
+- **处理状态自动轮询、一键重试与 `/api/v1/` 自发现增强（R5.3）**：新增 `/materials/<id>/status/` 与 `/batches/<id>/status/` 状态接口及支持安全 `next` 回跳的 `retry_processing`，在资料详情页与上传批次页提供自动轮询（后台标签页自动暂停）及无 JS 刷新回退；`/api/v1/capabilities/` 新增 `author_roles` 与 `extra_metadata_schemas`（7 类档案扩展属性），`/api/v1/publications/import-bib/` 支持 `author_role`、`corresponding_authors`（含逐条 `entry_overrides` 及 BibTeX 自定义标签）并返回 `journal_abbreviation`。
+- **源码/配置预览扩展与 CSS 行号渲染（R5.1 / R5.3）**：大幅扩展 `CODE_TEXT_PREVIEW_EXTENSIONS` 覆盖主流编程语言、脚本、SQL、配置与日志格式，并在 `PREVIEW_CODE_MAX_LINES = 5000` 行内渲染 CSS 计数器行号（`detail.css` 与 `app.css` 快捷预览共用 `<ol class="code-preview-lines">`）。
+
+### 优化
+- **CSS 模块化拆分与首页卡片 DOM 瘦身（R5.1）**：从 `app.css` 抽离 `search.css`、`publications.css` 与 `auth.css`（保留 `@rate_limited` 与共享基元并移除死选择器 `.pub-title-row`），将各页面专属粗指针与高对比度规则迁至 `detail.css`、`directory.css`、`guide.css` 与 `manage.css`；`home.html` 合并 `.file-badge` 与 `.card-thumb`（照片卡片仅 1 个 `<img>`，非照片卡片使用 CSS `mask-image` `.card-thumb-glyph` 消除逐卡 `<svg>` DOM 膨胀），并将 `search-filters.js` 移入 `extra_js`。
+- **JS 按需拆分、门控 CSRF `<meta>` 与控件性能修复（R5.2）**：移除单体 `workflows.js`，拆分为全局核心 `app-core.js`（`window.TeamInfoCore`）及 `detail-workspace.js`、`publications-bulk.js`、`quick-preview.js`、`list-actions.js`、`table-filter.js` 六个模块；`base.html` 仅对已登录用户输出 `<meta name="csrf-token">`（配合 `TeamInfoCore.getCsrfToken` 彻底移除 `document.cookie` CSRF 读取）；`app-core.js` 与 `ui-controls.js` 改用 `CSSRule` 对象引用映射的增量 `CSSStyleSheet.insertRule`/`deleteRule`（替代 `replaceSync`）、`rAF` 节流分隔条/浮层重排、`CSS.escape` 浮层选择器、单例 `hashchange` 监听、双通道星标同步，以及 `ui-controls.js` `mousemove` 守卫、日期组初始化守卫与 `MutationObserver` 自跳过和 `removedNodes` 自动销毁清理。
+- **后端领域服务抽离与 `views_write/` 包拆分（R5.3）**：新增 `library/services/material_query.py`、`material_ops.py` 与 `bib_import.py` 消除 Web 与 API 重复逻辑；将 `library/api/views_write.py` 拆分为 `library/api/views_write/` 子模块包，保持 `_pkg_attr` 动态补丁接缝与全部 URL 契约向后兼容。
+
+## [2026-12-07] - Phase 2（存储垃圾回收重写、灾备脚本加固与多阶段容器构建）
+
+### 新增
+- **归档安全校验共享库与 `format=2` 灾备升级（R4.2）**：新增 `scripts/_archive_verify.sh` 供 `scripts/restore.sh` 与 `scripts/restore-check.sh` 共用，统一在解包前通过 `tar -tv[z]f` 拦截符号链接、硬链接、设备节点、FIFO、`..` 与反斜杠路径，并强制校验 `SHA256SUMS` 完整覆盖全部载荷成员；`scripts/backup.sh` 升级为 `format=2` 单次外层 gzip（消除 `files.tar.gz` 二次压缩），新增 `--exclude-previews`、`--keep-count N` 保留轮转及 SQLite `.timeout 15000`；`scripts/restore.sh` 保持 `format=1`/`format=2` 双格式兼容，新增 `--stage-dir` 同分区原子切换，并在恢复 PostgreSQL 时先停用 `web`/`worker`/`nginx`、终止残留数据库连接、以 `--single-transaction --exit-on-error` 事务还原且在重启前修正 UID `10001` 目录属主。
+- **多阶段 Dockerfile 与精简 `web` 镜像（R4.3）**：`Dockerfile` 拆分为 `base`、`web`（不含 LibreOffice 与 Noto CJK，降低攻击面与镜像体积）与 `worker`（含 LibreOffice + `fonts-noto-cjk`）三个阶段，改用 `COPY --chown=appuser:appuser . /app` 消除双倍层；`compose.yaml` 分别为 `web` 与 `worker` 指定 `target: web` / `target: worker`（`web` 移除冗余 `APT_MIRROR` 构建参数）。
+
+### 优化
+- **O(1) 常量查询存储垃圾回收（R4.1）**：重写 `library/services/storage_governance.py` 的 `estimate_orphan_storage` 与 `run_storage_gc`，将 `Count("versions")` 替换为 `~Exists` + `iterator(chunk_size=200)` 并将 `originals/` 纳入估算与清理；通过预加载引用集合跳过所有已引用文件的逐文件数据库查询（全量无孤儿场景保持常量级 SQL 查询），仅对候选孤儿在 `unlink` 前执行单条 TOCTOU 复核；`manage.py gc_storage` 同步输出 `orphan_originals_deleted` 与 `orphan_thumbnails_deleted`。
+
+## [2026-12-07] - Phase 1（检索架构、相关性与全链路正文减负）
+
+### 新增
+- **资料级 Meilisearch 生命周期与零停机重建（R3.1）**：新增 `search_document_for_material`、`index_material`、`index_materials`、`delete_materials_from_index` 与投递 `"search"` RQ 队列的 `enqueue_index_materials`（统一覆盖无物理文件的纯 BibTeX 成果）；补齐 Web/API 批量 BibTeX 导入、分类改名、期刊更新及回收站彻底清理的索引同步，修正 `/system/` 索引漂移统计口径；`manage.py rebuild_search_index --batch-size` 改由 `rebuild_search_index_all` 通过临时索引 + keyset 分页 + 4 任务流水线与 `/swap-indexes` 原子切换实现零停机全量重建。
+- **相关性排序、标题与上下文高亮摘录（R3.2）**：重排 `searchableAttributes`（13 项结构化元数据优先于 `extracted_text`）、将 `corresponding_authors` 纳入 `cmn` 分词并增加 `updated_at` 排序字段；首页搜索默认按「相关度优先（`relevance`）」排序；`search_materials_page` 启用 `attributesToCrop`/`attributesToHighlight` 与 XSS 安全的 `highlight_meili_formatted`，为首页直接输出 `highlighted_title` 与摘录（零额外 SQL 正文查询）；目录浏览（`directories::browse`）、`/api/v1/materials/`（`clamp_page=False`）与工作台快捷搜索全面接入 Meilisearch 分页下推；数据库回退检索升级为多词跨字段匹配并结合 PostgreSQL `MaterialTextChunk` GIN 索引。
+- **数据库索引治理与详情页正文懒加载（R3.3）**：保留 `0011` 历史迁移不变，新增 `0017_search_and_storage_indexes`（添加 `mv_sha256_idx` 与 PostgreSQL `pg_pub_authors_search_trgm_idx` / `pg_pub_corresp_trgm_idx` trigram GIN 索引，移除已废弃的 `pg_mat_search_tsv_idx` / `pg_mv_search_tsv_idx`）；全链路 API/Web 查询统一 `.defer("extracted_text")`，API `/api/v1/materials/<id>/text/` 改为数据库 `Length`/`Substr` 切片；详情页默认不加载整段正文，新增 `/materials/<id>/preview/text/` 按需懒加载接口并保持无 JS `?view=text` 完整可用，快捷预览跳过正文读取。
+
+### 优化
+- **认证、目录路径、后台处理与系统状态性能提升（R3.3）**：`api/auth.py` 合并 `user__account_state` 联查、鉴权通过后再按需预取 `allowed_groups` 并对 `last_used_at` 实施 60s 节流写入；新增 `build_folder_path_map`（`O(depth)` 批量解析）与 API `fields` 按需裁剪；`BibTeX` 预览预加载活跃期刊；`directories` 批量操作显式更新 `updated_at=now`；`/system/` 改用 SQL `GROUP BY` 聚合分组存储、300s 缓存孤儿扫描并提供无 JS 手动刷新（`POST action="refresh_storage"`）；`process_version` 增加已知 SHA-256 跳过、PDF 100 万字符早停（`_extract_pdf_text_bounded`）及同 `(stored_file_id, extension)` 已就绪版本直通复用。
+
+## [2026-12-07]
+
+### 安全
+- **公共资料组发布与目录权限解耦（Scheme A）**：新增 `can_publish_to_group` 统一治理 Web 与 `/api/v1/` 的资料发布、编辑与目录归属授权（允许活跃账号向启用的公共组发布资料），同时保留 `folders.can_create` 对公共组新建目录的成员/负责人/管理员限制；`move_materials` 跨入或从无目录暴露至公共组时强制校验目标组权限与 `confirm_public` 二次确认。
+- **Web 版本替换乐观锁与 PAT 生命周期加固**：Web `replace_material` 接入 `expected_updated_at` 409 并发冲突检测与显式 `force_overwrite` 确认（冲突时零孤儿文件）；`/manage/users/` 停用账号自动吊销全部有效 PAT 并记录 `token.force_revoke`；新增 `MAX_ACTIVE_PATS_PER_USER`（默认 `50`）单用户有效令牌上限，并在模型事务锁、表单与视图并发竞争捕获中强制执行。
+- **Strict CSP 全面零内联**：消除 `upload-queue.js` 全部 `.style.*` 操作（改用精确 `rows` 计算与 CSS `field-sizing: content`），新增全量 JS 静态 CSP 回归扫描；同步修正 `SECURITY.md` 中 `base-uri 'none'` 描述。
+- **API 查库前 IP 失败限流与网关 JSON 信封闭环**：`/api/v1/` 鉴权前新增来源 IP 连续失败限流（`AGENT_API_IP_FAIL_LIMIT=30` / `60s`，超限零数据库查询直接返 `429`）；`AgentAPIMiddleware` 统一将 `/api/v1/` 下非 JSON `400`/`401`/`403`/`413`/`429` 转换为标准 JSON 错误信封；Nginx 网关新增 `api_limit`（`120r/m`, `burst=40`）与 `@api_rate_limited` JSON 429 响应、`/account/agent-skill/` POST 限流、`server_tokens off` 及 `compose.yaml` 收窄默认 `TRUSTED_PROXY_CIDRS`（`127.0.0.1/32,10.250.10.0/24`）。
+
+### 优化
+- **缩略图硬化与磁盘缓存**：`material_thumbnail` 接入 `check_preview_rate_limit`（`304`/`429` 保留 `nosniff` 与沙箱 CSP），`READY` 图片预览跳过冗余二次全量解码；缩略图由内存/Redis 迁移至 `MEDIA_ROOT/thumbnails/<sha[:2]>/` 内容寻址原子磁盘缓存，并纳入 `gc_storage` 孤儿清理统计。
+- **数据库、Redis 隔离、信号与中间件运行时优化**：PostgreSQL 启用 `CONN_HEALTH_CHECKS`；SQLite 连接通过 `config/settings.py` 与 `LibraryConfig.ready()` 统一配置 `IMMEDIATE` 事务、`busy_timeout=15000`、`synchronous=NORMAL`、`foreign_keys=ON` 与非内存库 `WAL`；引入 `REDIS_CACHE_URL`（默认自动派生 `/1` 隔离 RQ `/0`）与 1s Socket 超时、`RQ_QUEUES["search"]`、`User` `post_save` 字段过滤（登录 `last_login` 不再失效分面缓存）、`PasswordChangeRequiredMiddleware` 快速通道与 60s 信号失效缓存，以及 `_is_login_throttled` 的 PostgreSQL `details__contains` GIN 索引分支对齐。
+- **容器与构建加固**：`compose.yaml` 为 Gunicorn 启用 `gthread`（`--workers 3 --threads 4 --worker-tmp-dir /dev/shm`）、`worker` 监听 `search default` 队列（`stop_grace_period: 120s`）及全服务资源限额；Nginx 增加 `upstream teaminfo_web`（`keepalive 32`）、带哈希静态资源 1 年 `immutable` 缓存及 `text/csv`/`application/x-bibtex` gzip 压缩；测试态自动启用 `MD5PasswordHasher` 加速单测。
+
 ## [2026-12-03]
 
 ### 新增

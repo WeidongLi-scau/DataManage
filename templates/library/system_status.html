@@ -1,6 +1,7 @@
 {% extends 'library/base.html' %}{% load static library_extras %}
 {% block title %}系统状态 · 组内资料库{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
+{% block extra_js %}<script src="{% static 'library/js/table-filter.js' %}" defer></script>{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>
@@ -115,6 +116,11 @@
 <section class="manage-panel status-panel" aria-labelledby="group-storage-caption">
   <div class="table-toolbar">
     <h2>存储空间分布与待回收估算</h2>
+    <form method="post" action="{% url 'system_status' %}" class="inline-action-form">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="refresh_storage">
+      <button type="submit" class="button sm secondary">刷新存储估算</button>
+    </form>
   </div>
   <div class="storage-summary-strip">
     <span>总对象存储 <strong class="tabular">{{ stored_bytes|filesizeformat }}</strong></span>

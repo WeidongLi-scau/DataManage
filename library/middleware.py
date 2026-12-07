@@ -1,6 +1,8 @@
 import logging
 import secrets
 
+from django.conf import settings
+from django.core.cache import cache
 from django.core.exceptions import (
     BadRequest,
     PermissionDenied,
@@ -58,15 +60,36 @@ class PasswordChangeRequiredMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
+        if request.path in {"/health/", "/favicon.ico"} or _is_agent_api_path(request.path):
+            request.must_change_password = False
+            return self.get_response(request)
+
         from .models import UserAccountState
 
-        must_change = bool(
-            request.user.is_authenticated
-            and (
-                request.session.get("must_change_password")
-                or UserAccountState.objects.filter(user=request.user, must_change_password=True).exists()
-            )
-        )
+        must_change = False
+        user = getattr(request, "user", None)
+        if user is not None and getattr(user, "is_authenticated", False):
+            session = getattr(request, "session", None)
+            if session and session.get("must_change_password"):
+                must_change = True
+            else:
+                use_cache = not getattr(settings, "TESTING", False)
+                cache_key = f"must_change_pw:v1:{user.pk}"
+                cached = None
+                if use_cache:
+                    try:
+                        cached = cache.get(cache_key)
+                    except Exception:
+                        cached = None
+                if cached is not None:
+                    must_change = bool(cached)
+                else:
+                    must_change = UserAccountState.objects.filter(user=user, must_change_password=True).exists()
+                    if use_cache:
+                        try:
+                            cache.set(cache_key, must_change, timeout=60)
+                        except Exception:
+                            pass
         request.must_change_password = must_change
         if must_change and request.path not in self.allowed_paths and not _is_agent_api_path(request.path):
             from django.shortcuts import redirect
@@ -156,20 +179,57 @@ class AgentAPIMiddleware:
                 raise
 
         content_type = (response.get("Content-Type") or "").split(";")[0].strip().lower()
-        if response.status_code == 404 and content_type != "application/json":
-            response = api_error("NOT_FOUND", "API endpoint or resource not found.", status=404)
-        elif response.status_code == 405 and content_type != "application/json":
-            allow_header = response.get("Allow", "")
-            allowed = [m.strip() for m in allow_header.split(",") if m.strip()]
-            headers = {"Allow": allow_header} if allow_header else None
-            response = api_error(
-                "METHOD_NOT_ALLOWED",
-                f"Method {request.method} not allowed.",
-                status=405,
-                details={"method": request.method, "allowed_methods": allowed},
-                headers=headers,
-            )
-        elif response.status_code >= 500 and content_type != "application/json":
-            response = api_error("INTERNAL_ERROR", "Internal server error.", status=500)
+        if content_type != "application/json":
+            if response.status_code == 400:
+                response = api_error(
+                    "VALIDATION_ERROR",
+                    "Bad request.",
+                    status=400,
+                    details={"reason": "bad_request"},
+                )
+            elif response.status_code == 401:
+                response = api_error(
+                    "AUTH_INVALID",
+                    "Authentication required.",
+                    status=401,
+                    details={"reason": "unauthorized"},
+                )
+            elif response.status_code == 403:
+                response = api_error(
+                    "PERMISSION_DENIED",
+                    "Permission denied.",
+                    status=403,
+                    details={"reason": "forbidden"},
+                )
+            elif response.status_code == 404:
+                response = api_error("NOT_FOUND", "API endpoint or resource not found.", status=404)
+            elif response.status_code == 405:
+                allow_header = response.get("Allow", "")
+                allowed = [m.strip() for m in allow_header.split(",") if m.strip()]
+                headers = {"Allow": allow_header} if allow_header else None
+                response = api_error(
+                    "METHOD_NOT_ALLOWED",
+                    f"Method {request.method} not allowed.",
+                    status=405,
+                    details={"method": request.method, "allowed_methods": allowed},
+                    headers=headers,
+                )
+            elif response.status_code == 413:
+                response = api_error(
+                    "PAYLOAD_TOO_LARGE",
+                    "Request payload exceeds server limit.",
+                    status=413,
+                    details={"reason": "payload_too_large"},
+                )
+            elif response.status_code == 429:
+                response = api_error(
+                    "RATE_LIMITED",
+                    "Rate limit exceeded.",
+                    status=429,
+                    details={"reason": "rate_limited"},
+                    headers={"Retry-After": response.get("Retry-After") or "60"},
+                )
+            elif response.status_code >= 500:
+                response = api_error("INTERNAL_ERROR", "Internal server error.", status=500)
 
         return _apply_api_security_headers(response)

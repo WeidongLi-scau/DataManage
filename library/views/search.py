@@ -1,13 +1,11 @@
-from datetime import datetime, time
 import hashlib
-import re
 import time as time_mod
 
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.core.paginator import Paginator
-from django.db.models import Case, Exists, F, OrderBy, OuterRef, Q, When
+from django.db.models import Case, Exists, F, IntegerField, OrderBy, OuterRef, Q, Value, When
 from django.shortcuts import render
 from django.template.defaultfilters import date as django_date
 from django.template.defaultfilters import filesizeformat as django_filesizeformat
@@ -30,6 +28,19 @@ from ..services.bibliography import (
     publication_matches_journal,
 )
 from ..services.folders import folder_choices
+from ..services.material_query import (
+    SAFE_EXTENSION_RE as _SAFE_EXTENSION_RE,
+)
+from ..services.material_query import (
+    PagedSearchPage as _PagedSearchPage,
+)
+from ..services.material_query import (
+    PagedSearchPaginator as _PagedSearchPaginator,
+)
+from ..services.material_query import (
+    build_meili_material_filters,
+    map_sort_to_meili,
+)
 from ..services.metadata_schemas import material_matches_year
 from ..services.search import (
     build_search_snippet,
@@ -45,7 +56,6 @@ from ..templatetags.library_extras import display_name as format_display_name
 from ._helpers import _call_group_queryset, _call_search_materials, _group_queryset, _is_search_materials_patched
 from .workspace import _default_filter_name, sanitize_filter_query
 
-_SAFE_EXTENSION_RE = re.compile(r"[a-z0-9][a-z0-9._+-]{0,19}")
 _FACET_VERSION_KEY = "teaminfo:home_facet_catalog_version"
 
 
@@ -148,44 +158,6 @@ def _hydrate_material_rows(page_rows, *, folder_map=None):
     return [by_pk[pk] for pk in page_ids if pk in by_pk]
 
 
-class _PagedSearchPaginator:
-    def __init__(self, count: int, per_page: int = 20):
-        self.count = max(0, int(count))
-        self.per_page = max(1, int(per_page))
-        self.num_pages = max(1, (self.count + self.per_page - 1) // self.per_page)
-
-
-class _PagedSearchPage:
-    def __init__(self, object_list, number: int, paginator: _PagedSearchPaginator):
-        self.object_list = list(object_list)
-        self.number = number
-        self.paginator = paginator
-
-    def __iter__(self):
-        return iter(self.object_list)
-
-    def __len__(self):
-        return len(self.object_list)
-
-    def __getitem__(self, index):
-        return self.object_list[index]
-
-    def has_previous(self):
-        return self.number > 1
-
-    def has_next(self):
-        return self.number < self.paginator.num_pages
-
-    def previous_page_number(self):
-        return max(1, self.number - 1)
-
-    def next_page_number(self):
-        return min(self.paginator.num_pages, self.number + 1)
-
-    def has_other_pages(self):
-        return self.paginator.num_pages > 1
-
-
 def _remove_filter_url(request, keys_to_remove):
     params = request.GET.copy()
     params.pop("page", None)
@@ -283,53 +255,31 @@ def home(request):
     volume_filter = request.GET.get("volume", "").strip()[:80]
     issue_filter = request.GET.get("issue", "").strip()[:80]
     doi_filter = request.GET.get("doi", "").strip()[:255]
-    sort = request.GET.get("sort", "-created_at")
-    filters = ("-created_at", "created_at", "-document_date", "document_date")
+    raw_sort = request.GET.get("sort", "").strip()
+    filters = ("relevance", "-created_at", "created_at", "-document_date", "document_date")
+    if raw_sort in filters:
+        sort = "-created_at" if (raw_sort == "relevance" and not query) else raw_sort
+    else:
+        sort = "relevance" if query else "-created_at"
 
-    meili_filters = []
     unauthorized_group = group_pk is not None and group_pk not in allowed_group_id_set
     unauthorized_collection = collection_pk is not None and collection_pk not in allowed_collection_id_set
-    if folder_id and selected_folder:
-        meili_filters.append(f"folder_id IN [{','.join(str(fid) for fid in sorted(folder_ids))}]")
-    if extension and _SAFE_EXTENSION_RE.fullmatch(extension):
-        meili_filters.append(f'extension = ".{extension}"')
-    if category_pk is not None:
-        meili_filters.append(f"category_id = {category_pk}")
-    if group_pk is not None and not unauthorized_group:
-        meili_filters.append(f"group_ids = {group_pk}")
-    if uploader_pk is not None:
-        meili_filters.append(f"uploaded_by_id = {uploader_pk}")
-    if uploaded_after:
-        start_ts = int(timezone.make_aware(datetime.combine(uploaded_after, time.min)).timestamp())
-        meili_filters.append(f"uploaded_at >= {start_ts}")
-    if uploaded_before:
-        end_ts = int(timezone.make_aware(datetime.combine(uploaded_before, time.max)).timestamp())
-        meili_filters.append(f"uploaded_at <= {end_ts}")
-    if collection_pk is not None and not unauthorized_collection:
-        meili_filters.append(f"collection_ids = {collection_pk}")
-    if record_type in dict(Material.RecordType.choices):
-        meili_filters.append(f'record_type = "{record_type}"')
-    if document_after:
-        meili_filters.append(f'document_date >= "{document_after.isoformat()}"')
-    if document_before:
-        meili_filters.append(f'document_date <= "{document_before.isoformat()}"')
-    if year_int is not None:
-        meili_filters.append(f"effective_years = {year_int}")
-    if author_role_filter:
-        role_values = ", ".join(f'"{r}"' for r in AUTHOR_ROLE_FILTER_VALUES[author_role_filter])
-        meili_filters.append(f'record_type = "{Material.RecordType.PUBLICATION}"')
-        meili_filters.append(f"author_role IN [{role_values}]")
-
-    meili_sort = None
-    if sort in filters:
-        if sort == "-created_at":
-            meili_sort = ["uploaded_at:desc"]
-        elif sort == "created_at":
-            meili_sort = ["uploaded_at:asc"]
-        elif sort == "-document_date":
-            meili_sort = ["document_date:desc", "uploaded_at:desc"]
-        elif sort == "document_date":
-            meili_sort = ["document_date:asc", "uploaded_at:desc"]
+    meili_filters = build_meili_material_filters(
+        folder_ids=(folder_ids if folder_id and selected_folder else None),
+        raw_ext=extension,
+        category_pk=category_pk,
+        group_pk=(group_pk if group_pk is not None and not unauthorized_group else None),
+        uploader_pk=uploader_pk,
+        uploaded_after=uploaded_after,
+        uploaded_before=uploaded_before,
+        collection_pk=(collection_pk if collection_pk is not None and not unauthorized_collection else None),
+        record_type=(record_type if record_type in dict(Material.RecordType.choices) else ""),
+        document_after=document_after,
+        document_before=document_before,
+        year_int=year_int,
+        author_role_filter=author_role_filter,
+    )
+    meili_sort = map_sort_to_meili(sort, has_query=bool(query))
 
     has_db_only_filters = any((author_filter, journal_filter, volume_filter, issue_filter, doi_filter)) or (
         bool(extension) and not _SAFE_EXTENSION_RE.fullmatch(extension)
@@ -466,7 +416,7 @@ def home(request):
                 and hasattr(item, "publication")
                 and doi_filter.casefold() in item.publication.doi.casefold()
             ]
-        if sort in filters:
+        if sort in filters and sort != "relevance":
             sort_descending = sort.startswith("-")
             sort_field = sort.lstrip("-")
             if sort_field == "document_date":
@@ -541,7 +491,18 @@ def home(request):
             results = results.filter(
                 record_type=Material.RecordType.PUBLICATION, publication__doi__icontains=doi_filter
             )
-        if sort in filters:
+        if sort == "relevance" and query:
+            results = results.annotate(
+                _rel_rank=Case(
+                    When(title__iexact=query, then=Value(0)),
+                    When(title__icontains=query, then=Value(1)),
+                    When(tags__icontains=query, then=Value(2)),
+                    When(description__icontains=query, then=Value(3)),
+                    default=Value(4),
+                    output_field=IntegerField(),
+                )
+            ).order_by("_rel_rank", "-updated_at", "-pk")
+        elif sort in filters and sort != "relevance":
             if sort.lstrip("-") == "document_date":
                 effective_expr = Case(
                     When(record_type=Material.RecordType.PUBLICATION, then=F("publication__publication_date")),
@@ -609,7 +570,7 @@ def home(request):
         for item in page_items:
             meili_entry = meili_snippets.get(item.pk)
             if meili_entry and meili_entry[1] is not None:
-                item.highlighted_title = meili_entry[0]
+                item.highlighted_title = meili_entry[0] or highlight_text(item.title, query)
                 item.search_snippet = meili_entry[1]
                 item.search_snippet_source = meili_entry[2]
             else:

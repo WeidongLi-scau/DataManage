@@ -4,6 +4,7 @@ from urllib.parse import urlencode
 import uuid
 import zipfile
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
@@ -14,44 +15,56 @@ from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 
-from ..models import ArchiveGroup, Folder, Material, MaterialVersion, StarredMaterial
+from ..models import ArchiveGroup, Folder, Material
 from ..permissions import (
     accessible_groups,
     accessible_materials,
     can_manage_material,
+    can_publish_to_group,
     managed_group_id_set,
+    requires_public_exposure_confirmation,
 )
 from ..services.audit import build_audit_diff
 from ..services.folders import (
+    build_folder_path_map,
     can_create,
     can_manage_folder,
     clean_name,
     create_folder,
     descendants,
-    folder_path,
     visible_folders,
 )
 from ..services.folders import (
     folder_choices as choices,
 )
+from ..services.material_ops import restore_folder_batch, soft_delete_folder_subtree
+from ..services.material_query import annotate_material_display_flags
+from ..services.search import search_materials_page
 from ..services.validation import parse_ascii_int as _parse_ascii_int
-from ..templatetags.library_extras import can_preview_version
 from ._helpers import (
-    _call_enqueue_index_versions,
+    _call_enqueue_index_materials,
     _call_public_audit,
     _call_search_materials,
     _call_selected_materials,
     _compat,
+    _is_search_materials_patched,
     _version_token,
     audit,
     selected_materials,
 )
+from .search import _PagedSearchPage, _PagedSearchPaginator
 
 
 class _FolderConcurrencyConflict(Exception):
     def __init__(self, latest):
         super().__init__("folder_concurrency_conflict")
         self.latest = latest
+
+
+class _PublicConfirmRequired(Exception):
+    def __init__(self, group_names):
+        super().__init__("public_confirm_required")
+        self.group_names = group_names
 
 
 @login_required
@@ -122,35 +135,78 @@ def browse(request, group_id, folder_id=None):
         "folder__group", "category", "publication", "publication__journal"
     )
     ordered_materials = None
+    requested_page = _parse_ascii_int(request.GET.get("page"), min_value=1) or 1
+    page_obj = None
     if query:
-        results = _call_search_materials(request.user, query)
-        if isinstance(results, list):
+        results = None
+        if not _is_search_materials_patched() and settings.MEILI_ENABLED:
             if scope == "current":
-                if folder:
-                    scoped = [item for item in results if item.folder_id == folder.pk]
+                target_fids = [folder.pk] if folder else [item.pk for item in all_folders if item.parent_id is None]
+                if not target_fids:
+                    page_obj = _PagedSearchPage([], 1, _PagedSearchPaginator(0, 30))
                 else:
-                    root_ids = {item.pk for item in all_folders if item.parent_id is None}
-                    scoped = [item for item in results if item.folder_id in root_ids]
+                    meili_filters = [f"folder_id IN [{','.join(str(fid) for fid in sorted(target_fids))}]"]
             elif scope == "subtree":
-                scoped = [item for item in results if item.folder_id in folder_ids]
+                if not folder_ids:
+                    page_obj = _PagedSearchPage([], 1, _PagedSearchPaginator(0, 30))
+                else:
+                    meili_filters = [f"folder_id IN [{','.join(str(fid) for fid in sorted(folder_ids))}]"]
             else:
-                scoped = list(results)
-            ids = [item.pk for item in scoped]
-            if len(ids) <= 900:
-                materials = materials.filter(pk__in=ids)
-            else:
-                hydrated = []
-                for idx in range(0, len(ids), 900):
-                    hydrated.extend(materials.filter(pk__in=ids[idx : idx + 900]))
-                hydrated.sort(key=lambda item: item.pk)
-                hydrated.sort(key=lambda item: item.updated_at, reverse=True)
-                ordered_materials = hydrated
+                meili_filters = []
+            if page_obj is None:
+                paged_res = search_materials_page(
+                    request.user,
+                    query,
+                    page=requested_page,
+                    page_size=30,
+                    meili_filters=meili_filters,
+                    meili_sort=["updated_at:desc"],
+                    allowed_group_ids=allowed_group_ids,
+                    folder_map=(None if scope == "all" else by_id),
+                    include_snippets=False,
+                )
+                if paged_res is not None and paged_res["mode"] == "paged":
+                    page_obj = _PagedSearchPage(
+                        paged_res["items"],
+                        paged_res["page"],
+                        _PagedSearchPaginator(paged_res["total_hits"], 30),
+                    )
+                elif paged_res is not None:
+                    results = paged_res["items"]
+                else:
+                    results = _call_search_materials(request.user, query, allowed_group_ids=allowed_group_ids)
         else:
-            ids = results.values("pk")
-            materials = materials.filter(pk__in=ids)
+            results = _call_search_materials(request.user, query)
+
+        if page_obj is None:
+            if isinstance(results, list):
+                if scope == "current":
+                    if folder:
+                        scoped = [item for item in results if item.folder_id == folder.pk]
+                    else:
+                        root_ids = {item.pk for item in all_folders if item.parent_id is None}
+                        scoped = [item for item in results if item.folder_id in root_ids]
+                elif scope == "subtree":
+                    scoped = [item for item in results if item.folder_id in folder_ids]
+                else:
+                    scoped = list(results)
+                ids = [item.pk for item in scoped]
+                if len(ids) <= 900:
+                    materials = materials.filter(pk__in=ids)
+                else:
+                    hydrated = []
+                    for idx in range(0, len(ids), 900):
+                        hydrated.extend(materials.filter(pk__in=ids[idx : idx + 900]))
+                    hydrated.sort(key=lambda item: item.pk)
+                    hydrated.sort(key=lambda item: item.updated_at, reverse=True)
+                    ordered_materials = hydrated
+            elif results is not None:
+                ids = results.values("pk")
+                materials = materials.filter(pk__in=ids)
+
         query_cf = query.casefold()
         if scope == "current":
-            if ordered_materials is None:
+            if page_obj is None and ordered_materials is None:
                 materials = (
                     materials.filter(folder=folder)
                     if folder
@@ -169,7 +225,7 @@ def browse(request, group_id, folder_id=None):
                 else Folder.objects.none()
             )
         elif scope == "subtree":
-            if ordered_materials is None:
+            if page_obj is None and ordered_materials is None:
                 materials = materials.filter(folder_id__in=folder_ids)
             matching_pks = [
                 item.pk
@@ -198,10 +254,14 @@ def browse(request, group_id, folder_id=None):
             else Folder.objects.none()
         )
 
-    page = Paginator(
-        ordered_materials if ordered_materials is not None else materials.order_by("-updated_at", "pk"),
-        30,
-    ).get_page(request.GET.get("page"))
+    page = (
+        page_obj
+        if page_obj is not None
+        else Paginator(
+            ordered_materials if ordered_materials is not None else materials.order_by("-updated_at", "pk"),
+            30,
+        ).get_page(requested_page)
+    )
 
     if allowed_group_ids is None:
         if query and scope == "all":
@@ -214,30 +274,19 @@ def browse(request, group_id, folder_id=None):
     managed_ids = managed_group_id_set(request.user)
     folder_path_map = {item.pk: f"{item.group.name} / {item.display_path}" for item in all_folders}
     page_items = list(page.object_list)
-    if page_items and request.user.is_authenticated:
-        starred_ids = set(
-            StarredMaterial.objects.filter(
-                user=request.user,
-                material_id__in=[item.pk for item in page_items],
-            ).values_list("material_id", flat=True)
-        )
-    else:
-        starred_ids = set()
-    for item in page_items:
-        item.can_open_folder = bool(
-            item.folder and item.folder.group_id in allowed_group_id_set and item.folder.deleted_at is None
-        )
-        if item.can_open_folder:
-            item.visible_path = folder_path_map.get(item.folder_id) or folder_path(item.folder)
-        else:
-            item.visible_path = "原归档项目不可访问，可按现有资料授权查看"
-        item.can_manage = can_manage_material(request.user, item, managed_group_ids=managed_ids)
-        item.is_starred = item.pk in starred_ids
-        item.is_previewable = bool(
-            item.current_version_id
-            and item.current_version.status != MaterialVersion.Status.FAILED
-            and can_preview_version(item.current_version)
-        )
+    if query and scope == "all" and page_items:
+        extra_folder_ids = [
+            item.folder_id for item in page_items if item.folder_id and item.folder_id not in folder_path_map
+        ]
+        if extra_folder_ids:
+            folder_path_map.update(build_folder_path_map(extra_folder_ids))
+    annotate_material_display_flags(
+        page_items,
+        request.user,
+        allowed_group_id_set=allowed_group_id_set,
+        managed_ids=managed_ids,
+        folder_path_map=folder_path_map,
+    )
 
     if is_admin:
         user_can_create = True
@@ -246,6 +295,7 @@ def browse(request, group_id, folder_id=None):
         is_group_manager = group.managers.filter(pk=request.user.pk).exists()
         user_can_create = is_group_manager or group.members.filter(pk=request.user.pk).exists()
         user_can_manage_folder = bool(folder and (folder.created_by_id == request.user.pk or is_group_manager))
+    user_can_publish = can_publish_to_group(request.user, group)
 
     cross = (
         accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
@@ -270,6 +320,7 @@ def browse(request, group_id, folder_id=None):
             "scope": scope,
             "filter_query": urlencode({"q": query, "scope": scope}),
             "can_create": user_can_create,
+            "can_publish": user_can_publish,
             "can_manage_folder": user_can_manage_folder,
             "cross_materials": cross,
             "folder_targets": all_folders,
@@ -436,15 +487,21 @@ def folder_action(request, group_id, folder_id=None, action="create"):
                         ).exists():
                             raise ValidationError("请先恢复目录内已删除的子文件夹，再执行跨项目移动。")
                         Folder.objects.filter(pk__in=affected_ids).update(group=target_group)
+                        material_ids = []
                         version_ids = []
                         for item in locked_records:
                             item.groups.set([target_group])
                             item.collections.clear()
-                            item.save(update_fields=["updated_at"])
+                            material_ids.append(item.pk)
                             if item.current_version_id:
                                 version_ids.append(item.current_version_id)
-                        if version_ids:
-                            transaction.on_commit(lambda ids=version_ids: _call_enqueue_index_versions(ids))
+                        if material_ids:
+                            Material.objects.filter(pk__in=material_ids).update(updated_at=timezone.now())
+                            transaction.on_commit(
+                                lambda mids=material_ids, vids=version_ids: _call_enqueue_index_materials(
+                                    mids, version_ids=vids
+                                )
+                            )
                         folder.group = target_group
                     folder.name, folder.parent = name, parent
                     if action == "rename":
@@ -465,16 +522,16 @@ def folder_action(request, group_id, folder_id=None, action="create"):
                         **build_audit_diff(before_folder, after_folder),
                     )
                 elif action == "delete":
-                    token, now = uuid.uuid4(), timezone.now()
-                    Folder.objects.filter(pk__in=affected_ids).update(deleted_at=now, deletion_batch=token)
-                    version_ids = []
-                    for item in locked_records:
-                        item.deleted_at, item.deleted_by, item.folder_deletion_batch = now, request.user, token
-                        item.save(update_fields=["deleted_at", "deleted_by", "folder_deletion_batch", "updated_at"])
-                        if item.current_version_id:
-                            version_ids.append(item.current_version_id)
-                    if version_ids:
-                        transaction.on_commit(lambda ids=version_ids: _call_enqueue_index_versions(ids))
+                    now = timezone.now()
+                    token, material_ids, version_ids = soft_delete_folder_subtree(
+                        affected_ids, locked_records, actor=request.user, now=now
+                    )
+                    if material_ids:
+                        transaction.on_commit(
+                            lambda mids=material_ids, vids=version_ids: _call_enqueue_index_materials(
+                                mids, version_ids=vids
+                            )
+                        )
                     _call_public_audit(
                         audit,
                         request.user,
@@ -546,13 +603,22 @@ def move_materials(request):
         raise Http404
     targets = choices(request.user)
     error = None
+    selected_folder_id = None
+    authorization_confirmed = request.POST.get("authorization_confirmed") == "yes"
+    public_confirm_required = False
+    public_group_names = []
     if request.POST.get("confirmed") == "yes":
         target_id = request.POST.get("folder", "")
         target_pk = _parse_ascii_int(target_id)
         if target_pk is None:
             raise Http404
+        selected_folder_id = target_pk
         target_preview = get_object_or_404(visible_folders(request.user), pk=target_pk)
         try:
+            if not (request.user.is_staff or request.user.is_superuser) and not can_publish_to_group(
+                request.user, target_preview.group
+            ):
+                raise ValidationError("你没有权限将资料移入该目标项目目录。")
             with transaction.atomic():
                 item_pks = sorted(item.pk for item in items)
                 group_ids_to_lock = sorted(
@@ -572,6 +638,10 @@ def move_materials(request):
                     or not accessible_groups(request.user).filter(pk=target.group_id).exists()
                 ):
                     raise Http404
+                if not (request.user.is_staff or request.user.is_superuser) and not can_publish_to_group(
+                    request.user, target.group
+                ):
+                    raise ValidationError("你没有权限将资料移入该目标项目目录。")
                 locked_items = list(
                     Material.objects.select_for_update(of=("self",))
                     .select_related("folder")
@@ -597,22 +667,43 @@ def move_materials(request):
                     raise ValidationError("跨项目移动需要管理员操作。")
                 if cross and request.POST.get("authorization_confirmed") != "yes":
                     raise ValidationError("跨项目移动将替换原项目授权，请明确确认后再操作。")
-                version_ids = []
+                planned = []
                 for locked in locked_items:
-                    before_folder_id = locked.folder_id
-                    before_group_ids = sorted(g.pk for g in locked.groups.all())
+                    before_groups = list(locked.groups.all())
                     item_cross = bool(locked.folder and locked.folder.group_id != target.group_id)
+                    if item_cross:
+                        after_groups = [target.group]
+                    elif not locked.folder:
+                        existing_group_ids = {g.pk for g in before_groups}
+                        after_groups = before_groups + (
+                            [target.group] if target.group_id not in existing_group_ids else []
+                        )
+                    else:
+                        after_groups = before_groups
+                    planned.append((locked, before_groups, after_groups, item_cross))
+                exposing_public = any(
+                    requires_public_exposure_confirmation(before_groups, after_groups)
+                    for _, before_groups, after_groups, _ in planned
+                )
+                if exposing_public and request.POST.get("confirm_public") != "yes":
+                    raise _PublicConfirmRequired([target.group.name])
+                now = timezone.now()
+                material_ids = []
+                version_ids = []
+                for locked, before_groups, after_groups, item_cross in planned:
+                    before_folder_id = locked.folder_id
+                    before_group_ids = sorted(g.pk for g in before_groups)
                     if item_cross:
                         locked.groups.set([target.group])
                         locked.collections.clear()
                         after_group_ids = [target.group_id]
                     elif not locked.folder:
                         locked.groups.add(target.group)
-                        after_group_ids = sorted(set(before_group_ids) | {target.group_id})
+                        after_group_ids = sorted(g.pk for g in after_groups)
                     else:
                         after_group_ids = before_group_ids
                     locked.folder = target
-                    locked.save(update_fields=["folder", "updated_at"])
+                    locked.updated_at = now
                     _call_public_audit(
                         audit,
                         request.user,
@@ -623,15 +714,38 @@ def move_materials(request):
                         before={"folder_id": before_folder_id, "group_ids": before_group_ids},
                         after={"folder_id": target.pk, "group_ids": after_group_ids},
                     )
+                    material_ids.append(locked.pk)
                     if locked.current_version_id:
                         version_ids.append(locked.current_version_id)
-                if version_ids:
-                    transaction.on_commit(lambda ids=version_ids: _call_enqueue_index_versions(ids))
+                if locked_items:
+                    Material.objects.bulk_update(locked_items, ["folder", "updated_at"])
+                if material_ids:
+                    transaction.on_commit(
+                        lambda mids=material_ids, vids=version_ids: _call_enqueue_index_materials(
+                            mids, version_ids=vids
+                        )
+                    )
             messages.success(request, f"已移动 {len(items)} 份资料，历史版本保留。")
             return redirect("folder_browse", group_id=target.group_id, folder_id=target.pk)
+        except _PublicConfirmRequired as exc:
+            public_confirm_required = True
+            public_group_names = exc.group_names
+            error = "所选资料将从私有状态加入公共资料组并向全站成员公开，请勾选下方公开访问确认框后再提交。"
         except ValidationError as exc:
             error = "；".join(exc.messages)
-    return render(request, "library/move_materials.html", {"materials": items, "targets": targets, "error": error})
+    return render(
+        request,
+        "library/move_materials.html",
+        {
+            "materials": items,
+            "targets": targets,
+            "error": error,
+            "selected_folder_id": selected_folder_id,
+            "authorization_confirmed": authorization_confirmed,
+            "public_confirm_required": public_confirm_required,
+            "public_group_names": public_group_names,
+        },
+    )
 
 
 @login_required
@@ -763,17 +877,21 @@ def folder_restore(request, folder_id):
                     "parent_id": folder.parent_id,
                     "deleted_at": folder.deleted_at.isoformat() if folder.deleted_at else None,
                 }
-                folder.name, folder.parent = name, parent
-                folder.save()
-                Folder.objects.filter(pk__in=batch_folder_ids).update(deleted_at=None, deletion_batch=None)
-                version_ids = []
-                for item in locked_materials:
-                    item.deleted_at = item.deleted_by = item.folder_deletion_batch = None
-                    item.save(update_fields=["deleted_at", "deleted_by", "folder_deletion_batch", "updated_at"])
-                    if item.current_version_id:
-                        version_ids.append(item.current_version_id)
-                if version_ids:
-                    transaction.on_commit(lambda ids=version_ids: _call_enqueue_index_versions(ids))
+                now = timezone.now()
+                material_ids, version_ids = restore_folder_batch(
+                    folder,
+                    final_name=name,
+                    target_parent=parent,
+                    batch_folder_ids=batch_folder_ids,
+                    locked_materials=locked_materials,
+                    now=now,
+                )
+                if material_ids:
+                    transaction.on_commit(
+                        lambda mids=material_ids, vids=version_ids: _call_enqueue_index_materials(
+                            mids, version_ids=vids
+                        )
+                    )
                 _call_public_audit(
                     audit,
                     request.user,
@@ -981,7 +1099,9 @@ def batch_folders(request):
                     by_folder_id = {}
                     for record in locked_materials:
                         by_folder_id.setdefault(record.folder_id, []).append(record)
+                    material_ids = []
                     version_ids = []
+                    records_to_update = []
                     deleted_folder_ids = set()
                     deleted_record_ids = set()
                     for item in locked_roots:
@@ -996,14 +1116,19 @@ def batch_folders(request):
                                 if record.pk in deleted_record_ids:
                                     continue
                                 deleted_record_ids.add(record.pk)
-                                record.deleted_at, record.deleted_by, record.folder_deletion_batch = (
+                                (
+                                    record.deleted_at,
+                                    record.deleted_by,
+                                    record.folder_deletion_batch,
+                                    record.updated_at,
+                                ) = (
                                     now,
                                     request.user,
                                     token,
+                                    now,
                                 )
-                                record.save(
-                                    update_fields=["deleted_at", "deleted_by", "folder_deletion_batch", "updated_at"]
-                                )
+                                records_to_update.append(record)
+                                material_ids.append(record.pk)
                                 if record.current_version_id:
                                     version_ids.append(record.current_version_id)
                         _call_public_audit(
@@ -1018,8 +1143,17 @@ def batch_folders(request):
                             before={"deleted_at": None},
                             after={"deleted_at": now.isoformat()},
                         )
-                    if version_ids:
-                        transaction.on_commit(lambda ids=version_ids: _call_enqueue_index_versions(ids))
+                    if records_to_update:
+                        Material.objects.bulk_update(
+                            records_to_update,
+                            ["deleted_at", "deleted_by", "folder_deletion_batch", "updated_at"],
+                        )
+                    if material_ids:
+                        transaction.on_commit(
+                            lambda mids=material_ids, vids=version_ids: _call_enqueue_index_materials(
+                                mids, version_ids=vids
+                            )
+                        )
                 else:
                     raise ValidationError("请选择移动、删除或下载操作。")
             messages.success(request, f"已处理 {len(roots)} 个文件夹，子目录和资料一起处理。")

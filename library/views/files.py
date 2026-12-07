@@ -31,6 +31,7 @@ from ..services.preview import (
     TEXT_PREVIEW_EXTENSIONS,
     TEXT_PREVIEW_MIME_TYPES,
     PreviewRateLimitError,
+    _extract_version_text,
     build_preview_context,
     check_preview_rate_limit,
     inspect_zip_archive,
@@ -283,7 +284,11 @@ def _preview_asset(version):
 
     with file_field.open("rb") as source:
         if extension in IMAGE_PREVIEW_FORMATS:
-            mime_type = validate_image_stream(source, extension)
+            mime_type = validate_image_stream(
+                source,
+                extension,
+                full_decode=(version.status != MaterialVersion.Status.READY),
+            )
             return file_field, filename, mime_type
         signature = source.read(8)
         if not signature.startswith(b"%PDF-"):
@@ -307,7 +312,11 @@ def _rate_limit_response(message="预览请求过于频繁，请稍后再试。"
 @login_required
 def download_material(request, material_id, version_id=None):
     material = get_object_or_404(accessible_materials(request.user), pk=material_id)
-    version = get_object_or_404(material.versions, pk=version_id) if version_id else material.current_version
+    version = (
+        get_object_or_404(material.versions.defer("extracted_text"), pk=version_id)
+        if version_id
+        else material.current_version
+    )
     if not version or not version.original_file:
         raise Http404
     try:
@@ -334,7 +343,11 @@ def download_material(request, material_id, version_id=None):
 def preview_material(request, material_id, version_id=None):
     is_fragment = request.GET.get("fragment") == "1"
     material = get_object_or_404(accessible_materials(request.user), pk=material_id)
-    version = get_object_or_404(material.versions, pk=version_id) if version_id else material.current_version
+    version = (
+        get_object_or_404(material.versions.defer("extracted_text"), pk=version_id)
+        if version_id
+        else material.current_version
+    )
     download_url = (
         reverse("version_download", args=[material.pk, version.pk])
         if version_id and version
@@ -420,7 +433,11 @@ def preview_material(request, material_id, version_id=None):
         else reverse("preview_content", args=[material.pk])
     )
     preview_ctx = build_preview_context(
-        version, content_type=content_type, preview_url=preview_url, precomputed_zip=precomputed_zip
+        version,
+        content_type=content_type,
+        preview_url=preview_url,
+        precomputed_zip=precomputed_zip,
+        include_extracted_text=not is_fragment,
     )
     context = {
         "material": material,
@@ -457,7 +474,11 @@ def preview_material(request, material_id, version_id=None):
 @login_required
 def preview_content(request, material_id, version_id=None):
     material = get_object_or_404(accessible_materials(request.user), pk=material_id)
-    version = get_object_or_404(material.versions, pk=version_id) if version_id else material.current_version
+    version = (
+        get_object_or_404(material.versions.defer("extracted_text"), pk=version_id)
+        if version_id
+        else material.current_version
+    )
     try:
         check_preview_rate_limit(request.user.pk)
     except PreviewRateLimitError:
@@ -507,12 +528,18 @@ def material_thumbnail(request, material_id):
     extension = (version.extension or "").lower()
     if extension not in IMAGE_PREVIEW_FORMATS:
         raise Http404
+    try:
+        check_preview_rate_limit(request.user.pk)
+    except PreviewRateLimitError:
+        return _rate_limit_response("Too Many Requests", csp=_PREVIEW_SANDBOX_CSP)
     etag_seed = (version.sha256 or f"v{version.pk}-{version.version_number}")[:24]
     etag = f'"thumb-{etag_seed}"'
     if _etag_matches(request.META.get("HTTP_IF_NONE_MATCH"), etag):
         resp_304 = HttpResponseNotModified()
         resp_304["ETag"] = etag
         resp_304["Cache-Control"] = "private, max-age=300"
+        resp_304["X-Content-Type-Options"] = "nosniff"
+        resp_304["Content-Security-Policy"] = _PREVIEW_SANDBOX_CSP
         return resp_304
     try:
         payload, content_type = render_image_thumbnail(
@@ -528,3 +555,41 @@ def material_thumbnail(request, material_id):
     response["X-Content-Type-Options"] = "nosniff"
     response["Content-Security-Policy"] = _PREVIEW_SANDBOX_CSP
     return response
+
+
+@login_required
+def material_extracted_text(request, material_id):
+    material = get_object_or_404(accessible_materials(request.user), pk=material_id)
+    try:
+        check_preview_rate_limit(request.user.pk)
+    except PreviewRateLimitError:
+        resp = JsonResponse(
+            {"ok": False, "error": "预览请求过于频繁，请稍后再试。"},
+            status=429,
+        )
+        resp["Retry-After"] = str(max(1, int(getattr(settings, "PREVIEW_RATE_WINDOW_SECONDS", 60))))
+        resp["X-Content-Type-Options"] = "nosniff"
+        resp["Cache-Control"] = "private, no-store"
+        return resp
+
+    version = material.current_version
+    if not version or not version.original_file:
+        resp = JsonResponse({"ok": True, "text": "", "length": 0, "truncated": False, "has_text": False})
+        resp["X-Content-Type-Options"] = "nosniff"
+        resp["Cache-Control"] = "private, no-store"
+        return resp
+
+    extension = (version.extension or "").lower()
+    text, truncated = _extract_version_text(version, extension)
+    resp = JsonResponse(
+        {
+            "ok": True,
+            "text": text,
+            "length": len(text),
+            "truncated": truncated,
+            "has_text": bool(text.strip()),
+        }
+    )
+    resp["X-Content-Type-Options"] = "nosniff"
+    resp["Cache-Control"] = "private, no-store"
+    return resp

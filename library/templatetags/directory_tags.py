@@ -25,4 +25,7 @@ def archive_location(context, material):
     folder_path_map = context.get("folder_path_map")
     if folder_path_map is not None and folder.pk in folder_path_map:
         return {"folder": folder, "path": folder_path_map[folder.pk]}
-    return {"folder": folder, "path": folder_path(folder)}
+    path_cache = context.render_context.setdefault("_folder_path_cache", {})
+    if folder.pk not in path_cache:
+        path_cache[folder.pk] = folder_path(folder)
+    return {"folder": folder, "path": path_cache[folder.pk]}
