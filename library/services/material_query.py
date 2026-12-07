@@ -1,0 +1,569 @@
+from datetime import datetime, time
+import re
+
+from django.db.models import Case, F, OrderBy, Q, When
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+
+from ..models import Material, MaterialVersion, StarredMaterial
+from ..permissions import accessible_groups, accessible_materials, can_manage_material
+from ..templatetags.library_extras import can_preview_version, split_tags
+from .bibliography import (
+    AUTHOR_ROLE_FILTER_VALUES,
+    build_author_filter_q,
+    build_author_role_filter_q,
+    build_journal_filter_q,
+    matched_journals_for_query,
+    publication_matches_author,
+    publication_matches_author_role,
+    publication_matches_journal,
+)
+from .folders import build_folder_path_map, folder_path
+from .metadata_schemas import material_matches_year
+from .search import (
+    build_search_snippet,
+    fetch_extracted_text_windows,
+    needs_extracted_text_for_snippet,
+)
+from .validation import parse_ascii_int as _parse_ascii_int
+
+SAFE_EXTENSION_RE = re.compile(r"[a-z0-9][a-z0-9._+-]{0,19}")
+PUBLICATION_SORT_KEYS = frozenset({"-year", "year", "-created_at", "title"})
+PUBLICATION_SORT_CHOICES = (
+    ("-year", "按发表年份降序"),
+    ("year", "按发表年份升序"),
+    ("-created_at", "按入库时间降序"),
+    ("title", "按标题 A–Z"),
+)
+
+
+class PagedSearchPaginator:
+    """Lightweight paginator backed by a remote Meilisearch total_hits count."""
+
+    def __init__(self, total_hits: int, per_page: int):
+        self.count = max(0, int(total_hits or 0))
+        self.per_page = max(1, int(per_page))
+        self.num_pages = max(1, (self.count + self.per_page - 1) // self.per_page)
+
+    def get_elided_page_range(self, number=1, *, on_each_side=3, on_ends=2):
+        from django.core.paginator import Paginator as DjangoPaginator
+
+        dummy = DjangoPaginator(range(self.count), self.per_page)
+        return dummy.get_elided_page_range(number, on_each_side=on_each_side, on_ends=on_ends)
+
+
+class PagedSearchPage:
+    """Minimal Django Page-compatible object for template pagination controls."""
+
+    def __init__(self, object_list: list, number: int, paginator: PagedSearchPaginator):
+        self.object_list = object_list
+        self.number = max(1, min(int(number), paginator.num_pages))
+        self.paginator = paginator
+
+    def __iter__(self):
+        return iter(self.object_list)
+
+    def __len__(self):
+        return len(self.object_list)
+
+    def __getitem__(self, index):
+        return self.object_list[index]
+
+    def has_other_pages(self):
+        return self.paginator.num_pages > 1
+
+    def has_previous(self):
+        return self.number > 1
+
+    def has_next(self):
+        return self.number < self.paginator.num_pages
+
+    def previous_page_number(self):
+        return max(1, self.number - 1)
+
+    def next_page_number(self):
+        return min(self.paginator.num_pages, self.number + 1)
+
+    def start_index(self):
+        if not self.paginator.count:
+            return 0
+        return (self.number - 1) * self.paginator.per_page + 1
+
+    def end_index(self):
+        if not self.paginator.count:
+            return 0
+        return min(self.paginator.count, self.number * self.paginator.per_page)
+
+
+def effective_document_date(item):
+    if item.record_type == Material.RecordType.PUBLICATION:
+        if hasattr(item, "publication"):
+            return item.publication.publication_date
+        return None
+    return item.document_date
+
+
+def map_sort_to_meili(sort_key: str, *, has_query: bool = False):
+    if sort_key == "-created_at":
+        return ["uploaded_at:desc"]
+    if sort_key == "created_at":
+        return ["uploaded_at:asc"]
+    if sort_key == "-updated_at":
+        return ["updated_at:desc"]
+    if sort_key == "-document_date":
+        return ["document_date:desc", "uploaded_at:desc"]
+    if sort_key == "document_date":
+        return ["document_date:asc", "uploaded_at:desc"]
+    if sort_key == "title":
+        return ["title:asc"]
+    if sort_key == "-title":
+        return ["title:desc"]
+    if sort_key == "" and has_query:
+        return None
+    return None
+
+
+def build_meili_material_filters(
+    *,
+    folder_ids=None,
+    raw_ext: str = "",
+    category_pk: int | None = None,
+    group_pk: int | None = None,
+    uploader_pk: int | None = None,
+    uploaded_after=None,
+    uploaded_before=None,
+    collection_pk: int | None = None,
+    record_type: str = "",
+    document_after=None,
+    document_before=None,
+    year_int: int | None = None,
+    author_role_filter: str = "",
+) -> list[str]:
+    meili_filters = []
+    if folder_ids:
+        meili_filters.append(f"folder_id IN [{','.join(str(fid) for fid in sorted(folder_ids))}]")
+    if raw_ext and SAFE_EXTENSION_RE.fullmatch(raw_ext):
+        meili_filters.append(f'extension = ".{raw_ext}"')
+    if category_pk is not None:
+        meili_filters.append(f"category_id = {category_pk}")
+    if group_pk is not None:
+        meili_filters.append(f"group_ids = {group_pk}")
+    if uploader_pk is not None:
+        meili_filters.append(f"uploaded_by_id = {uploader_pk}")
+    if uploaded_after:
+        start_ts = int(timezone.make_aware(datetime.combine(uploaded_after, time.min)).timestamp())
+        meili_filters.append(f"uploaded_at >= {start_ts}")
+    if uploaded_before:
+        end_ts = int(timezone.make_aware(datetime.combine(uploaded_before, time.max)).timestamp())
+        meili_filters.append(f"uploaded_at <= {end_ts}")
+    if collection_pk is not None:
+        meili_filters.append(f"collection_ids = {collection_pk}")
+    if record_type:
+        meili_filters.append(f'record_type = "{record_type}"')
+    if document_after:
+        meili_filters.append(f'document_date >= "{document_after.isoformat()}"')
+    if document_before:
+        meili_filters.append(f'document_date <= "{document_before.isoformat()}"')
+    if year_int is not None:
+        meili_filters.append(f"effective_years = {year_int}")
+    if author_role_filter:
+        role_values = ", ".join(f'"{r}"' for r in AUTHOR_ROLE_FILTER_VALUES[author_role_filter])
+        meili_filters.append(f'record_type = "{Material.RecordType.PUBLICATION}"')
+        meili_filters.append(f"author_role IN [{role_values}]")
+    return meili_filters
+
+
+def apply_material_queryset_filters(
+    qs,
+    *,
+    user=None,
+    folder_ids=None,
+    raw_ext: str = "",
+    category_pk: int | None = None,
+    group_pk: int | None = None,
+    uploader_pk: int | None = None,
+    uploaded_after=None,
+    uploaded_before=None,
+    collection_pk: int | None = None,
+    record_type: str = "",
+    document_after=None,
+    document_before=None,
+    year_int: int | None = None,
+    author_filter: str = "",
+    author_role_filter: str = "",
+    journal_filter: str = "",
+    volume_filter: str = "",
+    issue_filter: str = "",
+    doi_filter: str = "",
+    starred_filter: bool | None = None,
+    tag_filters: list[str] | tuple[str, ...] = (),
+):
+    if folder_ids is not None:
+        qs = qs.filter(folder_id__in=folder_ids)
+    if raw_ext:
+        qs = qs.filter(current_version__extension__iexact=f".{raw_ext}")
+    if category_pk is not None:
+        qs = qs.filter(category_id=category_pk)
+    if group_pk is not None:
+        qs = qs.filter(groups__id=group_pk)
+    if uploader_pk is not None:
+        qs = qs.filter(uploaded_by_id=uploader_pk)
+    if uploaded_after:
+        qs = qs.filter(created_at__date__gte=uploaded_after)
+    if uploaded_before:
+        qs = qs.filter(created_at__date__lte=uploaded_before)
+    if collection_pk is not None:
+        qs = qs.filter(collections__id=collection_pk)
+    if record_type:
+        qs = qs.filter(record_type=record_type)
+    if document_after:
+        qs = qs.filter(
+            (~Q(record_type=Material.RecordType.PUBLICATION) & Q(document_date__gte=document_after))
+            | Q(record_type=Material.RecordType.PUBLICATION, publication__publication_date__gte=document_after)
+        )
+    if document_before:
+        qs = qs.filter(
+            (~Q(record_type=Material.RecordType.PUBLICATION) & Q(document_date__lte=document_before))
+            | Q(record_type=Material.RecordType.PUBLICATION, publication__publication_date__lte=document_before)
+        )
+    if author_filter:
+        qs = qs.filter(Q(record_type=Material.RecordType.PUBLICATION) & build_author_filter_q(author_filter))
+    if author_role_filter:
+        qs = qs.filter(Q(record_type=Material.RecordType.PUBLICATION) & build_author_role_filter_q(author_role_filter))
+    if journal_filter:
+        qs = qs.filter(Q(record_type=Material.RecordType.PUBLICATION) & build_journal_filter_q(journal_filter))
+    if year_int is not None:
+        qs = qs.filter(
+            (
+                Q(record_type=Material.RecordType.PUBLICATION)
+                & (Q(publication__publication_year=year_int) | Q(publication__publication_date__year=year_int))
+            )
+            | (~Q(record_type=Material.RecordType.PUBLICATION) & Q(document_date__year=year_int))
+            | (Q(record_type=Material.RecordType.PROJECT) & Q(extra_metadata__project_year=str(year_int)))
+            | (Q(record_type=Material.RecordType.THESIS) & Q(extra_metadata__graduation_year=str(year_int)))
+        )
+    if volume_filter:
+        qs = qs.filter(record_type=Material.RecordType.PUBLICATION, publication__volume__icontains=volume_filter)
+    if issue_filter:
+        qs = qs.filter(record_type=Material.RecordType.PUBLICATION, publication__issue__icontains=issue_filter)
+    if doi_filter:
+        qs = qs.filter(record_type=Material.RecordType.PUBLICATION, publication__doi__icontains=doi_filter)
+    if user is not None:
+        if starred_filter is True:
+            qs = qs.filter(starred_by__user=user)
+        elif starred_filter is False:
+            qs = qs.exclude(starred_by__user=user)
+    for tf in tag_filters:
+        qs = qs.filter(tags__icontains=tf)
+    if group_pk is not None or collection_pk is not None:
+        qs = qs.distinct()
+    return qs
+
+
+def apply_material_queryset_sort(qs, db_sort: str):
+    if db_sort.lstrip("-") == "document_date":
+        effective_expr = Case(
+            When(record_type=Material.RecordType.PUBLICATION, then=F("publication__publication_date")),
+            default=F("document_date"),
+        )
+        return qs.annotate(effective_date=effective_expr).order_by(
+            OrderBy(F("effective_date"), descending=db_sort.startswith("-"), nulls_last=True),
+            "-created_at",
+            "-pk",
+        )
+    return qs.order_by(db_sort, "-pk")
+
+
+def apply_material_list_filters(
+    results: list,
+    *,
+    user=None,
+    folder_ids=None,
+    raw_ext: str = "",
+    category_pk: int | None = None,
+    group_pk: int | None = None,
+    uploader_pk: int | None = None,
+    uploaded_after=None,
+    uploaded_before=None,
+    collection_pk: int | None = None,
+    record_type: str = "",
+    document_after=None,
+    document_before=None,
+    year_int: int | None = None,
+    author_filter: str = "",
+    author_role_filter: str = "",
+    journal_filter: str = "",
+    volume_filter: str = "",
+    issue_filter: str = "",
+    doi_filter: str = "",
+    starred_filter: bool | None = None,
+    tag_filters: list[str] | tuple[str, ...] = (),
+) -> list:
+    if folder_ids is not None:
+        results = [item for item in results if item.folder_id in folder_ids]
+    if raw_ext:
+        results = [item for item in results if item.extension.lstrip(".").lower() == raw_ext]
+    if category_pk is not None:
+        results = [item for item in results if item.category_id == category_pk]
+    if group_pk is not None and results:
+        matching_group_mat_ids = set(
+            Material.groups.through.objects.filter(
+                archivegroup_id=group_pk, material_id__in=[item.pk for item in results]
+            ).values_list("material_id", flat=True)
+        )
+        results = [item for item in results if item.pk in matching_group_mat_ids]
+    if uploader_pk is not None:
+        results = [item for item in results if item.uploaded_by_id == uploader_pk]
+    if uploaded_after:
+        results = [item for item in results if timezone.localdate(item.created_at) >= uploaded_after]
+    if uploaded_before:
+        results = [item for item in results if timezone.localdate(item.created_at) <= uploaded_before]
+    if collection_pk is not None:
+        results = [item for item in results if any(c.pk == collection_pk for c in item.collections.all())]
+    if record_type:
+        results = [item for item in results if item.record_type == record_type]
+    if document_after:
+        results = [
+            item
+            for item in results
+            if effective_document_date(item) and effective_document_date(item) >= document_after
+        ]
+    if document_before:
+        results = [
+            item
+            for item in results
+            if effective_document_date(item) and effective_document_date(item) <= document_before
+        ]
+    if author_filter:
+        results = [
+            item
+            for item in results
+            if item.record_type == Material.RecordType.PUBLICATION
+            and hasattr(item, "publication")
+            and publication_matches_author(item.publication, author_filter)
+        ]
+    if author_role_filter:
+        results = [
+            item
+            for item in results
+            if item.record_type == Material.RecordType.PUBLICATION
+            and hasattr(item, "publication")
+            and publication_matches_author_role(item.publication, author_role_filter)
+        ]
+    if journal_filter:
+        matched_journals = matched_journals_for_query(journal_filter)
+        results = [
+            item
+            for item in results
+            if item.record_type == Material.RecordType.PUBLICATION
+            and hasattr(item, "publication")
+            and publication_matches_journal(item.publication, journal_filter, matched_journals=matched_journals)
+        ]
+    if year_int is not None:
+        results = [item for item in results if material_matches_year(item, year_int)]
+    if volume_filter:
+        results = [
+            item
+            for item in results
+            if item.record_type == Material.RecordType.PUBLICATION
+            and hasattr(item, "publication")
+            and volume_filter.casefold() in item.publication.volume.casefold()
+        ]
+    if issue_filter:
+        results = [
+            item
+            for item in results
+            if item.record_type == Material.RecordType.PUBLICATION
+            and hasattr(item, "publication")
+            and issue_filter.casefold() in item.publication.issue.casefold()
+        ]
+    if doi_filter:
+        results = [
+            item
+            for item in results
+            if item.record_type == Material.RecordType.PUBLICATION
+            and hasattr(item, "publication")
+            and doi_filter.casefold() in item.publication.doi.casefold()
+        ]
+    if tag_filters:
+        results = [
+            item for item in results if all(tf in {t.casefold() for t in split_tags(item.tags)} for tf in tag_filters)
+        ]
+    if starred_filter is not None and results and user is not None:
+        starred_set = set(
+            StarredMaterial.objects.filter(user=user, material_id__in=[item.pk for item in results]).values_list(
+                "material_id", flat=True
+            )
+        )
+        if starred_filter:
+            results = [item for item in results if item.pk in starred_set]
+        else:
+            results = [item for item in results if item.pk not in starred_set]
+    return results
+
+
+def apply_material_list_sort(results: list, sort_key: str) -> list:
+    if not sort_key:
+        return results
+    reverse = sort_key.startswith("-")
+    field = sort_key.lstrip("-")
+    if field == "document_date":
+        dated = [item for item in results if effective_document_date(item) is not None]
+        undated = [item for item in results if effective_document_date(item) is None]
+        dated.sort(key=lambda item: item.created_at, reverse=True)
+        dated.sort(key=effective_document_date, reverse=reverse)
+        undated.sort(key=lambda item: item.created_at, reverse=True)
+        return dated + undated
+    if field == "title":
+        return sorted(results, key=lambda item: (item.title.casefold(), item.pk), reverse=reverse)
+    return sorted(results, key=lambda item: (getattr(item, field), item.pk), reverse=reverse)
+
+
+def resolve_starred_ids(user, items) -> set[int]:
+    if not items or not getattr(user, "is_authenticated", False):
+        return set()
+    return set(
+        StarredMaterial.objects.filter(
+            user=user,
+            material_id__in=[item.pk for item in items],
+        ).values_list("material_id", flat=True)
+    )
+
+
+def annotate_material_display_flags(
+    items: list,
+    user,
+    *,
+    allowed_group_id_set=None,
+    managed_ids=None,
+    folder_path_map=None,
+    starred_ids=None,
+):
+    if not items:
+        return []
+    if allowed_group_id_set is None:
+        allowed_group_id_set = set(accessible_groups(user).values_list("pk", flat=True))
+    if folder_path_map is None:
+        folder_path_map = build_folder_path_map([item.folder_id for item in items if item.folder_id])
+    if starred_ids is None:
+        starred_ids = resolve_starred_ids(user, items)
+    for item in items:
+        item.can_open_folder = bool(
+            item.folder and item.folder.group_id in allowed_group_id_set and item.folder.deleted_at is None
+        )
+        if item.can_open_folder:
+            item.visible_path = folder_path_map.get(item.folder_id) or folder_path(item.folder)
+        else:
+            item.visible_path = "原归档项目不可访问，可按现有资料授权查看"
+        item.can_manage = can_manage_material(user, item, managed_group_ids=managed_ids)
+        item.is_starred = item.pk in starred_ids
+        item.is_previewable = bool(
+            item.current_version_id
+            and item.current_version.status != MaterialVersion.Status.FAILED
+            and can_preview_version(item.current_version)
+        )
+    return items
+
+
+def resolve_material_snippets(
+    items: list, query: str, *, meili_snippets: dict | None = None
+) -> dict[int, tuple[str | None, str | None]]:
+    if not query or not items:
+        return {}
+    meili_snippets = meili_snippets or {}
+    fallback_items = [
+        item for item in items if not (meili_snippets.get(item.pk) and meili_snippets[item.pk][1] is not None)
+    ]
+    extracted_map = {}
+    if fallback_items:
+        version_ids = [
+            item.current_version_id for item in fallback_items if needs_extracted_text_for_snippet(item, query)
+        ]
+        if version_ids:
+            extracted_map = fetch_extracted_text_windows(version_ids, query)
+
+    resolved: dict[int, tuple[str | None, str | None]] = {}
+    for item in items:
+        meili_entry = meili_snippets.get(item.pk)
+        if meili_entry and meili_entry[1] is not None:
+            resolved[item.pk] = (meili_entry[1], meili_entry[2])
+        else:
+            resolved[item.pk] = build_search_snippet(
+                item,
+                query,
+                extracted_text=extracted_map.get(item.current_version_id, ""),
+            )
+    return resolved
+
+
+def build_publication_queryset(user, params: dict, *, search_fn=None):
+    if search_fn is None:
+        from ..views._helpers import _call_search_materials
+
+        search_fn = _call_search_materials
+
+    items = (
+        accessible_materials(user)
+        .filter(record_type=Material.RecordType.PUBLICATION)
+        .select_related("publication", "publication__journal", "category", "current_version")
+        .prefetch_related("groups")
+    )
+    query = (params.get("q") or "").strip()
+    if query:
+        search_res = search_fn(
+            user,
+            query,
+            meili_filters=[f'record_type = "{Material.RecordType.PUBLICATION}"'],
+        )
+        if isinstance(search_res, list):
+            matched_ids = [item.pk for item in search_res if item.record_type == Material.RecordType.PUBLICATION]
+            if not matched_ids:
+                items = items.none()
+            elif len(matched_ids) <= 900:
+                items = items.filter(pk__in=matched_ids)
+            else:
+                pk_q = Q()
+                for idx in range(0, len(matched_ids), 900):
+                    pk_q |= Q(pk__in=matched_ids[idx : idx + 900])
+                items = items.filter(pk_q)
+        elif search_res is not None:
+            items = items.filter(pk__in=search_res.values("pk"))
+
+    target_year = _parse_ascii_int(params.get("year", ""), min_value=1, max_value=9999)
+    if target_year is not None:
+        items = items.filter(
+            Q(publication__publication_year=target_year) | Q(publication__publication_date__year=target_year)
+        )
+    if params.get("author"):
+        items = items.filter(build_author_filter_q(params["author"]))
+    if params.get("journal"):
+        items = items.filter(build_journal_filter_q(params["journal"]))
+    if params.get("author_role"):
+        items = items.filter(build_author_role_filter_q(params["author_role"]))
+    group_pk = _parse_ascii_int(params.get("group", ""))
+    if group_pk is not None:
+        group = get_object_or_404(accessible_groups(user), pk=group_pk)
+        items = items.filter(groups=group)
+
+    sort_key = params.get("sort") or "-year"
+    if sort_key not in PUBLICATION_SORT_KEYS:
+        sort_key = "-year"
+    if sort_key == "year":
+        items = items.order_by(
+            F("publication__publication_year").asc(nulls_last=True),
+            "publication__publication_date",
+            "-created_at",
+            "-pk",
+        )
+    elif sort_key == "-created_at":
+        items = items.order_by("-created_at", "-pk")
+    elif sort_key == "title":
+        items = items.order_by("title", "-pk")
+    else:
+        items = items.order_by(
+            F("publication__publication_year").desc(nulls_last=True),
+            "-publication__publication_date",
+            "-created_at",
+            "-pk",
+        )
+    return items

@@ -12,6 +12,7 @@
   ]);
 
   const selectRegistry = new WeakMap();
+  const selectDestroyMap = new WeakMap();
   let uidCounter = 0;
   let initDone = false;
   let mutationObserver = null;
@@ -47,18 +48,27 @@
     }
   };
 
+  const deleteDynamicCssRule = (key) => {
+    const existing = dynamicCssRules.get(key);
+    if (!existing) return false;
+    const sheet = ensureAnchorStyleSheet();
+    if (sheet) {
+      try {
+        const idx = Array.prototype.indexOf.call(sheet.cssRules, existing);
+        if (idx !== -1) {
+          sheet.deleteRule(idx);
+        }
+      } catch {}
+    }
+    dynamicCssRules.delete(key);
+    return true;
+  };
+
   const setDynamicCssRule = (key, selector, declarations) => {
     const sheet = ensureAnchorStyleSheet();
     if (!sheet) return false;
     const ruleText = `${selector} { ${declarations} }`;
-    const existing = dynamicCssRules.get(key);
-    if (existing) {
-      const idx = Array.prototype.indexOf.call(sheet.cssRules, existing);
-      if (idx !== -1) {
-        sheet.deleteRule(idx);
-      }
-      dynamicCssRules.delete(key);
-    }
+    deleteDynamicCssRule(key);
     try {
       const insertedIdx = sheet.insertRule(ruleText, sheet.cssRules.length);
       dynamicCssRules.set(key, sheet.cssRules[insertedIdx]);
@@ -132,6 +142,7 @@
     select.tabIndex = -1;
     select.setAttribute("aria-hidden", "true");
     select.dataset.uiSelectReady = "1";
+    select.dataset.uiAnchor = anchorUid;
 
     const trigger = document.createElement("button");
     trigger.type = "button";
@@ -214,7 +225,7 @@
     const getVisibleEnabledItems = () =>
       optionItems.filter((item) => !item.hidden && item.getAttribute("aria-disabled") !== "true");
 
-    const setActiveItem = (item, { focusInput = false } = {}) => {
+    const setActiveItem = (item, { focusInput = false, scroll = true } = {}) => {
       optionItems.forEach((opt) => opt.removeAttribute("data-active"));
       if (!item) {
         activeIndex = -1;
@@ -235,7 +246,9 @@
       const inactiveOwner = useSearch ? trigger : searchInput;
       inactiveOwner?.removeAttribute("aria-activedescendant");
       activeOwner.setAttribute("aria-activedescendant", item.id);
-      item.scrollIntoView({ block: "nearest" });
+      if (scroll) {
+        item.scrollIntoView({ block: "nearest" });
+      }
     };
 
     const syncTriggerDisplay = () => {
@@ -403,9 +416,13 @@
     const attachPositionListeners = () => {
       detachPositionListeners();
       if (useAnchor && usePopover) return;
+      let posRaf = 0;
       const updatePos = () => {
-        if (!isOpen) return;
-        positionFallback();
+        if (!isOpen || posRaf) return;
+        posRaf = requestAnimationFrame(() => {
+          posRaf = 0;
+          if (isOpen) positionFallback();
+        });
       };
       const onDocClick = (event) => {
         if (!usePopover && isOpen && !wrap.contains(event.target)) {
@@ -416,6 +433,10 @@
       window.addEventListener("scroll", updatePos, { capture: true, passive: true });
       if (!usePopover) document.addEventListener("pointerdown", onDocClick);
       cleanupPositionListeners = () => {
+        if (posRaf) {
+          cancelAnimationFrame(posRaf);
+          posRaf = 0;
+        }
         window.removeEventListener("resize", updatePos);
         window.removeEventListener("scroll", updatePos, { capture: true });
         if (!usePopover) document.removeEventListener("pointerdown", onDocClick);
@@ -569,9 +590,12 @@
 
       listbox.addEventListener("mousemove", (event) => {
         const opt = event.target.closest('[role="option"]');
-        if (opt && opt.getAttribute("aria-disabled") !== "true") {
-          setActiveItem(opt, { focusInput: Boolean(searchInput && !searchWrap?.hidden && document.activeElement === searchInput) });
-        }
+        if (!opt || opt.getAttribute("aria-disabled") === "true") return;
+        if (opt.getAttribute("data-active") === "true") return;
+        setActiveItem(opt, {
+          focusInput: Boolean(searchInput && !searchWrap?.hidden && document.activeElement === searchInput),
+          scroll: false,
+        });
       });
 
       if (usePopover) {
@@ -715,6 +739,21 @@
       attributeFilter: ["disabled", "required", "aria-invalid"],
     });
 
+    const destroy = () => {
+      closePopover({ restoreFocus: false });
+      selectObserver.disconnect();
+      detachPositionListeners();
+      clearTimeout(typeaheadTimer);
+      popover?.remove();
+      popover = null;
+      deleteDynamicCssRule(`trigger:${anchorUid}`);
+      deleteDynamicCssRule(`popover:${anchorUid}`);
+      selectRegistry.delete(select);
+      selectDestroyMap.delete(select);
+      delete select.dataset.uiSelectReady;
+      delete select.dataset.uiAnchor;
+    };
+
     const instance = {
       select,
       wrap,
@@ -727,9 +766,11 @@
       close() {
         closePopover({ restoreFocus: false });
       },
+      destroy,
     };
 
     selectRegistry.set(select, instance);
+    selectDestroyMap.set(select, destroy);
     syncTriggerDisplay();
     return instance;
   };
@@ -874,10 +915,13 @@
       if (group && !syncedGroups.has(group)) {
         syncedGroups.add(group);
         syncGroupPressed();
-        fromInput?.addEventListener("input", syncGroupPressed);
-        fromInput?.addEventListener("change", syncGroupPressed);
-        toInput?.addEventListener("input", syncGroupPressed);
-        toInput?.addEventListener("change", syncGroupPressed);
+        if (group.dataset.uiDatePresetGroupReady !== "1") {
+          group.dataset.uiDatePresetGroupReady = "1";
+          fromInput?.addEventListener("input", syncGroupPressed);
+          fromInput?.addEventListener("change", syncGroupPressed);
+          toInput?.addEventListener("input", syncGroupPressed);
+          toInput?.addEventListener("change", syncGroupPressed);
+        }
       }
 
       btn.addEventListener("click", () => {
@@ -1089,17 +1133,36 @@
     initDone = true;
 
     if (document.body && typeof MutationObserver !== "undefined") {
+      const enhanceSelector =
+        "select, details.advanced-filters, [data-date-preset], [data-date-preset-group], [data-file-picker], fieldset[data-checklist-filter]";
+      const handleAddedNode = (node) => {
+        if (!(node instanceof Element)) return;
+        if (node.closest(".ui-select-wrap, .ui-select-popover")) return;
+        if (node.matches(enhanceSelector) || node.querySelector(enhanceSelector)) {
+          enhanceAll(node);
+        }
+      };
+
       mutationObserver = new MutationObserver((records) => {
         records.forEach((record) => {
-          record.addedNodes.forEach((node) => {
+          if (record.target instanceof Element && record.target.closest(".ui-select-wrap, .ui-select-popover")) {
+            return;
+          }
+          record.addedNodes.forEach(handleAddedNode);
+          record.removedNodes.forEach((node) => {
             if (!(node instanceof Element)) return;
-            if (node.closest(".ui-select-popover")) return;
-            if (
-              node.matches("select, details.advanced-filters, [data-date-preset], [data-file-picker]") ||
-              node.querySelector("select, details.advanced-filters, [data-date-preset], [data-file-picker]")
-            ) {
-              enhanceAll(node);
+            const removedSelects = [];
+            if (node.matches('select[data-ui-anchor], select[data-ui-select-ready="1"]')) {
+              removedSelects.push(node);
             }
+            node.querySelectorAll('select[data-ui-anchor], select[data-ui-select-ready="1"]').forEach((sel) => {
+              removedSelects.push(sel);
+            });
+            removedSelects.forEach((sel) => {
+              if (!sel.isConnected) {
+                selectDestroyMap.get(sel)?.();
+              }
+            });
           });
         });
       });

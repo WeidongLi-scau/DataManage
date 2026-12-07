@@ -22,3 +22,4 @@ backups
 .pytest_cache
 .coverage
 htmlcov
+outputs/

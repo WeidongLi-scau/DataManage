@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 import sys
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from django.core.exceptions import ImproperlyConfigured
 
@@ -70,6 +70,7 @@ if os.environ.get("DB_ENGINE", "sqlite") == "postgres":
             "HOST": os.environ.get("DATABASE_HOST", "db"),
             "PORT": os.environ.get("DATABASE_PORT", "5432"),
             "CONN_MAX_AGE": 60,
+            "CONN_HEALTH_CHECKS": True,
         }
     }
 else:
@@ -77,6 +78,10 @@ else:
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
             "NAME": os.environ.get("SQLITE_PATH", BASE_DIR / "data" / "teaminfo.sqlite3"),
+            "OPTIONS": {
+                "timeout": 15,
+                "transaction_mode": "IMMEDIATE",
+            },
         }
     }
 
@@ -163,6 +168,9 @@ AGENT_API_RATE_WINDOW_SECONDS = max(
     1, int(os.environ.get("AGENT_API_RATE_WINDOW_SECONDS", PREVIEW_RATE_WINDOW_SECONDS))
 )
 AGENT_API_MAX_TEXT_SLICE = max(1, int(os.environ.get("AGENT_API_MAX_TEXT_SLICE", 50000)))
+AGENT_API_IP_FAIL_LIMIT = max(1, int(os.environ.get("AGENT_API_IP_FAIL_LIMIT", "30")))
+AGENT_API_IP_FAIL_WINDOW_SECONDS = max(1, int(os.environ.get("AGENT_API_IP_FAIL_WINDOW_SECONDS", "60")))
+MAX_ACTIVE_PATS_PER_USER = max(1, int(os.environ.get("MAX_ACTIVE_PATS_PER_USER", "50")))
 TEAMINFO_SERVER_VERSION = os.environ.get("TEAMINFO_SERVER_VERSION", "1.0.0").strip() or "1.0.0"
 TEAMINFO_SKILL_VERSION = os.environ.get("TEAMINFO_SKILL_VERSION", "1.0.0").strip() or "1.0.0"
 TEAMINFO_MIN_SKILL_VERSION = os.environ.get("TEAMINFO_MIN_SKILL_VERSION", "1.0.0").strip() or "1.0.0"
@@ -182,14 +190,27 @@ RQ_PROCESS_TIMEOUT = int(os.environ.get("RQ_PROCESS_TIMEOUT", "600"))
 RQ_MAX_QUEUE_DEPTH = int(os.environ.get("RQ_MAX_QUEUE_DEPTH", "500"))
 STALE_PROCESSING_MINUTES = int(os.environ.get("STALE_PROCESSING_MINUTES", "15"))
 NGINX_X_ACCEL_REDIRECT_PREFIX = os.environ.get("NGINX_X_ACCEL_REDIRECT_PREFIX", "").strip().rstrip("/")
+_REDIS_URL = os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0")
 RQ_QUEUES = {
     "default": {
-        "URL": os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0"),
+        "URL": _REDIS_URL,
         "DEFAULT_TIMEOUT": RQ_PROCESS_TIMEOUT,
-    }
+    },
+    "search": {
+        "URL": _REDIS_URL,
+        "DEFAULT_TIMEOUT": 300,
+    },
 }
 _CACHE_BACKEND = os.environ.get("CACHE_BACKEND", "").strip().lower()
-_REDIS_CACHE_URL = os.environ.get("REDIS_URL", "").strip()
+_REDIS_CACHE_URL = os.environ.get("REDIS_CACHE_URL", "").strip()
+if not _REDIS_CACHE_URL:
+    _RAW_REDIS_URL = os.environ.get("REDIS_URL", "").strip()
+    if _RAW_REDIS_URL:
+        try:
+            _parts = urlsplit(_RAW_REDIS_URL)
+            _REDIS_CACHE_URL = urlunsplit((_parts.scheme, _parts.netloc, "/1", _parts.query, _parts.fragment))
+        except ValueError:
+            _REDIS_CACHE_URL = ""
 _HAS_VALID_REDIS_URL = False
 if _REDIS_CACHE_URL:
     try:
@@ -208,6 +229,11 @@ if (
             "BACKEND": "django.core.cache.backends.redis.RedisCache",
             "LOCATION": _REDIS_CACHE_URL,
             "KEY_PREFIX": "teaminfo",
+            "OPTIONS": {
+                "socket_connect_timeout": 1,
+                "socket_timeout": 1,
+                "retry_on_timeout": False,
+            },
         }
     }
 else:
@@ -217,6 +243,9 @@ else:
             "LOCATION": "teaminfo-local",
         }
     }
+
+if TESTING:
+    PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
 
 LOGGING = {
     "version": 1,

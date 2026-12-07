@@ -6,8 +6,8 @@
 
 系统不建议让 AI 助手抓取网页或复用浏览器 Cookie，而是通过三部分协同完成安全接入：
 
-- **个人访问接口（`/api/v1/`）**：仅接受个人访问令牌（PAT），与网页端共用同一套项目组权限、404 隐匿、乐观锁并发保护和审计日志，且**不提供永久彻底清理接口**。
-- **本地零依赖命令行工具（`teaminfo_cli.py`）**：纯 Python 3.9+ 标准库实现，无需安装第三方包或 Node.js，内置上传前查重、写前预览、正文分页切片和稳定退出码。
+- **个人访问接口（`/api/v1/`）**：仅接受个人访问令牌（PAT），与网页端共用同一套项目组权限、404 隐匿、乐观锁并发保护和审计日志，并通过 `/api/v1/capabilities/` 自发现服务端版本、限制、支持预览的源码/文档扩展名、`author_roles` 与 `extra_metadata_schemas`，且**不提供永久彻底清理接口**。
+- **本地零依赖命令行工具与 MCP 适配层（`teaminfo_cli.py` / `teaminfo_mcp.py`）**：纯 Python 3.9+ 标准库实现，无需安装第三方包或 Node.js。`teaminfo_cli.py` 内置 `--ca-bundle` 私有 CA 校验、上传前查重与纯元数据 `--dry-run` 预检、正文分页切片、重定向拦截（`UNSAFE_REDIRECT`）及稳定退出码；`teaminfo_mcp.py` 提供基于 `stdin`/`stdout` JSON-RPC 2.0（`2024-11-05`）的薄 MCP stdio 适配层，严格委托 `teaminfo_cli.py --json` 并自动对响应和错误中的 `ti_pat_*` 令牌字面量脱敏。
 - **跨平台 Skill 规范（`teaminfo-library`）**：向 AI 助手明确安全边界与标准流程——先查合法 ID、批量写操作前必须预检并等待你确认、遇并发冲突不盲目覆盖、严禁泄露令牌。
 
 ## 2. 第一步：申请最小权限个人访问令牌
@@ -21,10 +21,10 @@
    - `write`（按需勾选）：上传文件、替换新版本、修改元数据、批量整理目录、添加批注/关联与导入 `.bib`。
    - `delete`（谨慎勾选）：将资料或目录软删除至回收站及恢复。即使勾选此项，AI 助手也无法永久粉碎文件。
 4. **按需限定项目组范围（可选）**：勾选只允许该令牌访问的项目组（例如仅限「公共资料」或某个课题组）；留空则沿用账号全部可访问分组。一旦指定分组，该令牌在所有接口中都严格受限于所选范围（包括不会自动包含未勾选的公开组）。
-5. 建议为临时或共享环境设置过期天数（例如 30–180 天）。
+5. 建议为临时或共享环境设置过期天数（例如 30–180 天）。每个账号默认最多同时保有 **50 个有效访问令牌**（已吊销或已过期的令牌不计入上限），如达到上限请先吊销不再使用的旧令牌。
 6. 点击**生成访问令牌**后，完整令牌（格式为 `ti_pat_<前缀>_<随机密钥>`）**仅本次展示一次**，请立即复制保存。之后服务端只保留前缀与哈希，无法再次查看明文。
 
-> **安全红线**：切勿将完整令牌粘贴到 AI 对话框、提示词、群聊记录、个人笔记或 Git 仓库，也不要在命令行参数中直接传入明文令牌。修改个人密码时默认勾选同时吊销名下所有现有令牌，管理员重置密码时也会自动吊销全部有效令牌。如需在自动化脚本或共用服务器上长期调用，请联系管理员单独建立最小权限的专用非管理员账号。
+> **安全红线**：切勿将完整令牌粘贴到 AI 对话框、提示词、群聊记录、个人笔记或 Git 仓库，也不要在命令行参数中直接传入明文令牌。修改个人密码时默认勾选同时吊销名下所有现有令牌，管理员重置密码或停用账号时也会自动吊销全部有效令牌。如需在自动化脚本或共用服务器上长期调用，请联系管理员单独建立最小权限的专用非管理员账号。
 
 ## 3. 第二步：在本地安装 `teaminfo-library` Skill
 
@@ -83,15 +83,18 @@ claude plugin install teaminfo-library@teaminfo-marketplace
 ### 校验安装、升级与卸载
 
 ```bash
-# 检查文件完整性、助手目录链接及与服务端的版本兼容性
+# 检查文件完整性（双向核对 SHA256SUMS、检测多余文件 unexpected:*）、助手目录链接及与服务端的版本兼容性
 python3 ~/.agents/skills/teaminfo-library/scripts/install.py --check --url http://<内网地址>:8080
+# 若为自签 HTTPS 证书可传 --ca-bundle /path/to/ca.pem；仅在受控内网明确允许通过非回环 http:// 携带令牌校验时才可附加 --allow-insecure-http
 
-# 服务端发布新版后，用新离线包原地升级
+# 服务端发布新版后，用新离线包原地升级（强制校验同目录 SHA256SUMS，支持失败自动原子回滚）
 python3 ~/.agents/skills/teaminfo-library/scripts/install.py --update --bundle ./bundle.tar.gz --sha256-file ./SHA256SUMS
 
 # 卸载（仅移除 teaminfo-library）
 python3 ~/.agents/skills/teaminfo-library/scripts/install.py --uninstall
 ```
+
+> **提示**：离线安装器 `install.py` 内置流式体积上限（离线包 `20 MiB`、能力探针 `1 MiB`）、防压缩炸弹/符号链接/路径穿越解压保护（最多 `500` 文件、总计 `32 MiB`、单文件 `8 MiB`、压缩比 `<= 100`）、本地离线包强制 `SHA256SUMS` 校验以及禁用不安全重定向（`UNSAFE_REDIRECT`）。
 
 ## 4. 第三步：配置本地凭证并自检
 
@@ -117,7 +120,17 @@ python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py whoami
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py me
 ```
 
-当 `doctor` 显示连通正常、令牌有效且版本兼容时，接入即完成；`me` 会清晰列出当前令牌可见的项目组、你在各组的角色以及是否启用了分组收窄。如需区分多个环境，可传入 `--profile <名称>`。在 Windows PowerShell 中，将脚本路径替换为 `"$env:USERPROFILE\.agents\skills\teaminfo-library\scripts\teaminfo_cli.py"` 即可。
+当 `doctor` 显示连通正常、令牌有效且版本兼容时，接入即完成；`me` 会清晰列出当前令牌可见的项目组、你在各组的角色以及是否启用了分组收窄。如需区分多个环境，可传入 `--profile <名称>`；如使用内部自签 HTTPS CA，可传 `--ca-bundle /path/to/ca.pem` 或设置环境变量 `TEAMINFO_CA_BUNDLE`。在 Windows PowerShell 中，将脚本路径替换为 `"$env:USERPROFILE\.agents\skills\teaminfo-library\scripts\teaminfo_cli.py"` 即可。
+
+### 可选：通过 MCP Stdio 接入支持 MCP 的 AI 客户端
+
+若所用客户端支持标准 MCP（Model Context Protocol）stdio 服务，可直接配置：
+
+```bash
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py
+```
+
+该适配层仅通过 `stdin`/`stdout` 收发 JSON-RPC 2.0，日志全部输出至 `stderr`，暴露 18 个与 CLI 对齐的只读/受控写入/软删除工具（均不接受 `token` 或 `hard_purge` 入参，`teaminfo_organize_materials` 与 `teaminfo_bib_import` 默认 `dry_run=true`），凭证直接读取环境变量或 `0600` 的 `config.json`。
 
 ## 5. 五类高频科研协作场景
 
@@ -133,7 +146,7 @@ python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py me
 
 > **对话示例**：“把当前 `papers/` 目录下的 12 篇 PDF 上传到‘光电器件组’的‘2026 参考文献’目录，打上 `perovskite,review` 标签。”
 
-助手会先通过 `me` 与 `tree` 查清合法的项目组与目录 ID，运行 `check-hash` 与 `upload --dry-run` 汇报重复文件及是否涉及公共组公开确认（`--confirm-public`），待你确认后再正式上传。
+助手会先通过 `me` 与 `tree` 查清合法的项目组与目录 ID，运行 `check-hash` 与 `upload --dry-run`（仅提交 `file_manifests` 元数据预检，不上传文件字节）汇报重复文件及是否涉及公共组公开确认（`--confirm-public`），待你确认后再正式上传。
 
 ### 场景三：批量目录整理与标签清洗
 
@@ -145,7 +158,7 @@ python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py me
 
 > **对话示例**：“把 `refs.bib` 导入到‘算法组’成果库，先帮我检查有没有和库内 DOI 重复的论文。”
 
-助手会先以 `bib-import --dry-run` 解析全部条目并标出重复 DOI/标题，待你确认跳过或保留策略后再正式提交。
+助手会先通过 `/api/v1/capabilities/` 获取服务端支持的 `author_roles` 与 `extra_metadata_schemas`（7 类档案扩展字段规范），再以 `bib-import --dry-run` 解析全部条目（支持传入 `author_role`、`corresponding_authors` 及逐条覆盖，并返回匹配后的 `journal_abbreviation`）并标出重复 DOI/标题，待你确认跳过或保留策略后再正式提交。
 
 ### 场景五：替换新版本、发表批注与建立关联
 
@@ -156,10 +169,11 @@ python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py me
 ## 6. 日常安全守则与常见处理
 
 1. **写删操作坚持先预检、后确认**：若 AI 助手跳过 `--dry-run` 就要批量上传、整理或删除文件，请立即中止并要求其先展示计划。
-2. **区分两类权限拒绝（退出码 `3`）**：提示 `SCOPE_INSUFFICIENT` 表示令牌未勾选对应权限域（如仅 `read` 却尝试写入）；提示 `PERMISSION_DENIED` 表示权限域足够，但当前账号组内角色或令牌分组收窄范围不允许该操作，可运行 `me --section groups --json` 核对。
+2. **区分两类权限拒绝（退出码 `3`）**：提示 `SCOPE_INSUFFICIENT` 表示令牌未勾选对应权限域（如仅 `read` 却尝试写入）；提示 `PERMISSION_DENIED` 表示权限域足够，但当前账号组内角色或令牌分组收窄范围不允许该操作（例如活跃成员可向启用的公共组已有目录上传或整理资料，但只有显式成员/负责人/管理员才能在公共组内**新建文件夹**），可运行 `me --section groups --json` 核对。
 3. **遇到并发冲突（退出码 `5`）**：说明资料刚被他人修改，请让助手重新读取最新内容并对比差异，经你确认后再提交。
 4. **遇到资源不存在（退出码 `4`）**：核对资料 ID、是否已软删除，以及当前账号或令牌分组范围是否覆盖该项目组。
-5. **误删可随时撤回**：AI 助手的删除操作只会移入回收站并给出恢复命令，直接执行 `restore` 或在网页回收站恢复即可。
+5. **遇到速率限制（退出码 `6`）**：单令牌请求频率过高、Nginx 接口限流或同一来源 IP 连续鉴权失败过多均会返回 `429 RATE_LIMITED`，请按 `Retry-After` 等待后再试，并先用 `teaminfo_cli.py doctor` 排查无效令牌。
+6. **误删可随时撤回**：AI 助手的删除操作只会移入回收站并给出恢复命令，直接执行 `restore` 或在网页回收站恢复即可。
 
 管理令牌与下载离线包请前往 [Agent 与 Skill 页面](/account/agent-skill/)；完整故障码排查请查阅 [六、负责人与管理员指南及常见问题](06-admin-and-faq.md)；如需查阅全部命令行子命令与接口定义，可参考仓库内的 [系统架构说明](../technical/architecture.md)。
 

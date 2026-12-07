@@ -48,17 +48,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _FALLBACK_TMP_DIR: Path | None = None
 _TEMPLATE_DB_PATH: Path | None = None
 _ACTIVE_SERVERS: set[LiveE2EServer] = set()
-_SQLITE_HOOK_REGISTERED = False
-
-
-def _configure_sqlite_connection(sender, connection, **kwargs):  # pragma: no cover - hook
-    if connection.vendor == "sqlite":
-        cursor = connection.cursor()
-        try:
-            cursor.execute("PRAGMA busy_timeout=15000;")
-            cursor.execute("PRAGMA synchronous=NORMAL;")
-        finally:
-            cursor.close()
 
 
 def apply_sqlite_pragmas(db_path: Path | str) -> None:
@@ -87,19 +76,8 @@ def copy_sqlite_db(src_path: Path, dst_path: Path) -> None:
     apply_sqlite_pragmas(dst_path)
 
 
-def register_sqlite_connection_hook() -> None:
-    """Ensure every Django SQLite thread connection gets busy_timeout & sync PRAGMAs."""
-    global _SQLITE_HOOK_REGISTERED
-    if _SQLITE_HOOK_REGISTERED:
-        return
-    from django.db.backends.signals import connection_created
-
-    connection_created.connect(_configure_sqlite_connection, dispatch_uid="teaminfo_e2e_sqlite_pragma")
-    _SQLITE_HOOK_REGISTERED = True
-
-
 def configure_sqlite_database_options(db_path: Path | str | None = None) -> None:
-    """Configure SQLite IMMEDIATE transactions, 15s timeout, and CONN_MAX_AGE=0."""
+    """Switch SQLite database path and keep CONN_MAX_AGE=0 for LiveE2EServer isolation."""
     from django.conf import settings
     from django.db import connections
 
@@ -112,10 +90,6 @@ def configure_sqlite_database_options(db_path: Path | str | None = None) -> None
     def _patch_cfg(cfg: dict[str, Any]) -> None:
         if db_path is not None:
             cfg["NAME"] = str(db_path)
-        opts = dict(cfg.get("OPTIONS") or {})
-        opts["transaction_mode"] = "IMMEDIATE"
-        opts["timeout"] = 15
-        cfg["OPTIONS"] = opts
         cfg["CONN_MAX_AGE"] = 0
 
     _patch_cfg(default_db)
@@ -211,13 +185,11 @@ def ensure_e2e_django(*, debug: bool | None = None) -> Path:
 
         django.setup()
         configure_sqlite_database_options()
-        register_sqlite_connection_hook()
 
         from django.core.management import call_command
         from django.db import connections
 
         call_command("migrate", "--noinput", verbosity=0)
-        apply_sqlite_pragmas(db_path)
         if not settings.DEBUG:
             call_command("collectstatic", "--noinput", verbosity=0)
 
@@ -228,7 +200,6 @@ def ensure_e2e_django(*, debug: bool | None = None) -> Path:
         return template_path
 
     configure_sqlite_database_options()
-    register_sqlite_connection_hook()
     if _TEMPLATE_DB_PATH is not None and _TEMPLATE_DB_PATH.exists():
         return _TEMPLATE_DB_PATH
 
@@ -301,38 +272,11 @@ import django
 from django.conf import settings
 from django.core.management import call_command
 from django.core.wsgi import get_wsgi_application
-from django.db import connections
-from django.db.backends.signals import connection_created
 
-def _sqlite_pragma(sender, connection, **kwargs):
-    if connection.vendor == "sqlite":
-        cur = connection.cursor()
-        try:
-            cur.execute("PRAGMA busy_timeout=15000;")
-            cur.execute("PRAGMA synchronous=NORMAL;")
-        finally:
-            cur.close()
-
-connection_created.connect(_sqlite_pragma, dispatch_uid="teaminfo_sub_sqlite_pragma")
 django.setup()
-
-_default_db = settings.DATABASES.get("default")
-if _default_db and "sqlite" in str(_default_db.get("ENGINE", "")):
-    connections.close_all()
-    for _cfg in (_default_db, connections.settings["default"], connections["default"].settings_dict):
-        _opts = dict(_cfg.get("OPTIONS") or {})
-        _opts["transaction_mode"] = "IMMEDIATE"
-        _opts["timeout"] = 15
-        _cfg["OPTIONS"] = _opts
-        _cfg["CONN_MAX_AGE"] = 0
 
 if os.environ.get("TEAMINFO_SUB_MIGRATE", "0") == "1":
     call_command("migrate", "--noinput", verbosity=0)
-    if _default_db and "sqlite" in str(_default_db.get("ENGINE", "")):
-        with connections["default"].cursor() as _cur:
-            _cur.execute("PRAGMA journal_mode=WAL;")
-            _cur.execute("PRAGMA synchronous=NORMAL;")
-            _cur.execute("PRAGMA busy_timeout=15000;")
 
 if not settings.DEBUG:
     static_root = Path(settings.STATIC_ROOT)
@@ -499,7 +443,6 @@ class LiveE2EServer:
 
                 if need_migrate:
                     call_command("migrate", "--noinput", verbosity=0)
-                    apply_sqlite_pragmas(self.db_path)
             else:
                 configure_sqlite_database_options()
                 self.db_path = Path(str(settings.DATABASES["default"]["NAME"]))
@@ -1943,10 +1886,9 @@ def seed_in_subprocess_db(
         "import django\n"
         "django.setup()\n"
         "from tests.e2e.harness import (\n"
-        "    DEFAULT_E2E_PASSWORD, SeedFactory, configure_sqlite_database_options, register_sqlite_connection_hook\n"
+        "    DEFAULT_E2E_PASSWORD, SeedFactory, configure_sqlite_database_options\n"
         ")\n"
         "configure_sqlite_database_options()\n"
-        "register_sqlite_connection_hook()\n"
         "payload = json.loads(sys.stdin.read() or '{}')\n"
         "exec(compile(payload['__script_body__'], '<seed_in_subprocess_db>', 'exec'), {\n"
         "    'payload': payload['__extra_payload__'],\n"

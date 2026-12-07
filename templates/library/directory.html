@@ -1,6 +1,11 @@
 {% extends 'library/base.html' %}{% load static library_extras %}
 {% block title %}{{ folder.name|default:group.name }} · 项目目录{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/directory.css' %}">{% endblock %}
+{% block extra_js %}
+  <script src="{% static 'library/js/quick-preview.js' %}" defer></script>
+  <script src="{% static 'library/js/list-actions.js' %}" defer></script>
+  <script src="{% static 'library/js/directory.js' %}" defer></script>
+{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>
@@ -50,14 +55,14 @@
 
   <section
     class="manage-panel directory-main"
-    {% if can_create and folder %}
+    {% if can_publish and folder %}
       data-drop-upload-url="{% url 'upload' %}"
       data-drop-folder-id="{{ folder.pk }}"
       data-drop-group-id="{{ group.pk }}"
       data-csrf-token="{{ csrf_token }}"
     {% endif %}
   >
-    {% if can_create and folder %}
+    {% if can_publish and folder %}
       <div class="directory-drop-overlay" data-drop-overlay hidden>
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0-4 4m4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
         <span>释放文件或文件夹，直接上传到“{{ folder.name }}”</span>
@@ -69,14 +74,16 @@
         <h2>{{ folder.name|default:'项目根目录' }}</h2>
         {% if folder.description %}
           <p class="muted">{{ folder.description }}</p>
-        {% elif can_create and folder %}
+        {% elif can_publish and folder %}
           <p class="muted">支持直接拖拽文件或文件夹至此区域快速上传。</p>
         {% endif %}
       </div>
       <div class="directory-toolbar">
+        {% if can_publish and folder %}
+          <a class="button primary" href="{% url 'upload' %}?folder={{ folder.pk }}">上传到此目录</a>
+        {% endif %}
         {% if can_create %}
           {% if folder %}
-            <a class="button primary" href="{% url 'upload' %}?folder={{ folder.pk }}">上传到此目录</a>
             <a class="button secondary" href="{% url 'folder_create' group.pk folder.pk %}" data-fallback-new-folder data-no-js-only>新建文件夹</a>
             <button type="button" class="button secondary" command="show-modal" commandfor="new-folder-dialog" data-modal-open="new-folder-dialog" data-modal-replaces="[data-fallback-new-folder]" data-js-only>新建文件夹</button>
           {% else %}
@@ -148,7 +155,7 @@
           </li>
         {% empty %}
           {% if not page_obj.object_list %}
-            <li class="muted">{% if query %}没有匹配内容，请调整关键词或范围。{% else %}当前目录为空，可新建文件夹或拖拽文件到此处上传。{% endif %}</li>
+            <li class="muted">{% if query %}没有匹配内容，请调整关键词或范围。{% elif can_create and can_publish and folder %}当前目录为空，可新建文件夹或拖拽文件到此处上传。{% elif can_create %}当前目录为空，可新建文件夹。{% elif can_publish and folder %}当前目录为空，可点击“上传到此目录”或拖拽文件到此处上传。{% else %}当前目录为空。{% endif %}</li>
           {% endif %}
         {% endfor %}
       </ul>
@@ -350,6 +357,4 @@
     </form>
   </dialog>
 {% endif %}
-
-<script src="{% static 'library/js/directory.js' %}" defer></script>
 {% endblock %}

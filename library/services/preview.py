@@ -1,14 +1,18 @@
 from collections import Counter
 import csv
 import io
-from pathlib import PurePosixPath
+import os
+from pathlib import Path, PurePosixPath
+import re
 import struct
+import tempfile
 import time
 import zipfile
 import zlib
 
 from django.conf import settings
 from django.core.cache import cache
+from django.db.models.functions import Length
 from django.utils.safestring import mark_safe
 import markdown
 import nh3
@@ -35,20 +39,100 @@ OFFICE_MIME_TYPES = {
 
 MARKDOWN_PREVIEW_EXTENSIONS = {".md"}
 CSV_PREVIEW_EXTENSIONS = {".csv"}
-CODE_TEXT_PREVIEW_EXTENSIONS = {".txt", ".json", ".yaml", ".yml", ".py", ".tex", ".m", ".bib"}
+CODE_TEXT_PREVIEW_EXTENSIONS = {
+    ".txt",
+    ".md",
+    ".markdown",
+    ".csv",
+    ".tsv",
+    ".json",
+    ".jsonl",
+    ".yaml",
+    ".yml",
+    ".toml",
+    ".ini",
+    ".cfg",
+    ".conf",
+    ".py",
+    ".js",
+    ".mjs",
+    ".cjs",
+    ".ts",
+    ".tsx",
+    ".jsx",
+    ".html",
+    ".htm",
+    ".css",
+    ".scss",
+    ".xml",
+    ".sql",
+    ".sh",
+    ".bash",
+    ".zsh",
+    ".c",
+    ".h",
+    ".cpp",
+    ".hpp",
+    ".cc",
+    ".java",
+    ".go",
+    ".rs",
+    ".r",
+    ".tex",
+    ".bib",
+    ".m",
+    ".log",
+    ".env",
+    ".gitignore",
+}
+PREVIEW_CODE_MAX_LINES = 5000
 TEXT_PREVIEW_EXTENSIONS = MARKDOWN_PREVIEW_EXTENSIONS | CSV_PREVIEW_EXTENSIONS | CODE_TEXT_PREVIEW_EXTENSIONS
 
 TEXT_PREVIEW_MIME_TYPES = {
     ".md": "text/markdown",
+    ".markdown": "text/markdown",
     ".txt": "text/plain",
     ".csv": "text/csv",
+    ".tsv": "text/tab-separated-values",
     ".json": "application/json",
+    ".jsonl": "application/x-ndjson",
     ".yaml": "application/yaml",
     ".yml": "application/yaml",
+    ".toml": "application/toml",
+    ".ini": "text/plain",
+    ".cfg": "text/plain",
+    ".conf": "text/plain",
     ".py": "text/x-python",
+    ".js": "text/javascript",
+    ".mjs": "text/javascript",
+    ".cjs": "text/javascript",
+    ".ts": "text/typescript",
+    ".tsx": "text/tsx",
+    ".jsx": "text/jsx",
+    ".html": "text/html",
+    ".htm": "text/html",
+    ".css": "text/css",
+    ".scss": "text/x-scss",
+    ".xml": "application/xml",
+    ".sql": "application/sql",
+    ".sh": "application/x-sh",
+    ".bash": "application/x-sh",
+    ".zsh": "application/x-sh",
+    ".c": "text/x-csrc",
+    ".h": "text/x-chdr",
+    ".cpp": "text/x-c++src",
+    ".hpp": "text/x-c++hdr",
+    ".cc": "text/x-c++src",
+    ".java": "text/x-java-source",
+    ".go": "text/x-go",
+    ".rs": "text/x-rust",
+    ".r": "text/x-r-source",
     ".tex": "application/x-tex",
     ".m": "text/x-matlab",
     ".bib": "application/x-bibtex",
+    ".log": "text/plain",
+    ".env": "text/plain",
+    ".gitignore": "text/plain",
 }
 
 ARCHIVE_PREVIEW_EXTENSIONS = {".zip"}
@@ -216,7 +300,10 @@ def inspect_zip_archive(file_field, max_entries: int | None = None) -> dict:
     }
 
 
-def validate_image_stream(stream, extension: str) -> str:
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def validate_image_stream(stream, extension: str, *, full_decode: bool = True) -> str:
     ext = (extension or "").lower()
     spec = IMAGE_PREVIEW_FORMATS.get(ext)
     if spec is None:
@@ -241,13 +328,16 @@ def validate_image_stream(stream, extension: str) -> str:
         with Image.open(stream) as image:
             if image.format != expected_format:
                 raise ValueError("Image format mismatch")
-            image.verify()
-        stream.seek(0)
-        ImageFile.LOAD_TRUNCATED_IMAGES = False
-        with Image.open(stream) as image_decoded:
-            if image_decoded.format != expected_format:
-                raise ValueError("Image format mismatch")
-            image_decoded.load()
+            _ = image.size
+            if full_decode:
+                image.verify()
+        if full_decode:
+            stream.seek(0)
+            ImageFile.LOAD_TRUNCATED_IMAGES = False
+            with Image.open(stream) as image_decoded:
+                if image_decoded.format != expected_format:
+                    raise ValueError("Image format mismatch")
+                image_decoded.load()
     except (
         OSError,
         ValueError,
@@ -268,40 +358,81 @@ def render_image_thumbnail(file_field, extension: str, *, sha256: str = "", max_
     ext = (extension or "").lower()
     if ext not in IMAGE_PREVIEW_FORMATS or not file_field:
         raise ValueError("Unsupported thumbnail format")
-    cache_key = f"thumb:v1:{sha256}:{max_size[0]}x{max_size[1]}" if sha256 else ""
-    if cache_key:
-        try:
-            cached = cache.get(cache_key)
-            if isinstance(cached, tuple) and len(cached) == 2 and isinstance(cached[0], (bytes, bytearray)):
-                return bytes(cached[0]), str(cached[1])
-        except Exception:
-            pass
+
+    norm_sha = (sha256 or "").strip().lower()
+    valid_sha = norm_sha if _SHA256_HEX_RE.fullmatch(norm_sha) else ""
+    thumb_w = max(1, int(max_size[0]))
+    thumb_h = max(1, int(max_size[1]))
+    thumb_dir = None
+    if valid_sha:
+        thumb_dir = Path(settings.MEDIA_ROOT) / "thumbnails" / valid_sha[:2]
+        for thumb_ext, ctype in (("png", "image/png"), ("jpg", "image/jpeg")):
+            candidate = thumb_dir / f"{valid_sha}_{thumb_w}x{thumb_h}.{thumb_ext}"
+            try:
+                if candidate.is_file():
+                    return candidate.read_bytes(), ctype
+            except OSError:
+                pass
 
     with file_field.open("rb") as source:
-        validate_image_stream(source, ext)
+        validate_image_stream(source, ext, full_decode=False)
         source.seek(0)
-        with Image.open(source) as img:
-            img = ImageOps.exif_transpose(img)
-            has_alpha = img.mode in {"RGBA", "LA"} or (img.mode == "P" and "transparency" in img.info)
-            if has_alpha:
-                img = img.convert("RGBA")
-            elif img.mode != "RGB":
-                img = img.convert("RGB")
-            img.thumbnail(max_size, Image.Resampling.LANCZOS)
-            buf = io.BytesIO()
-            if has_alpha:
-                img.save(buf, format="PNG", optimize=True)
-                content_type = "image/png"
-            else:
-                img.save(buf, format="JPEG", quality=82, optimize=True)
-                content_type = "image/jpeg"
-            payload = buf.getvalue()
-
-    if cache_key:
         try:
-            cache.set(cache_key, (payload, content_type), timeout=3600)
-        except Exception:
+            ImageFile.LOAD_TRUNCATED_IMAGES = False
+            with Image.open(source) as img:
+                img = ImageOps.exif_transpose(img)
+                has_alpha = img.mode in {"RGBA", "LA"} or (img.mode == "P" and "transparency" in img.info)
+                if has_alpha:
+                    img = img.convert("RGBA")
+                elif img.mode != "RGB":
+                    img = img.convert("RGB")
+                img.thumbnail(max_size, Image.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                if has_alpha:
+                    img.save(buf, format="PNG", optimize=True)
+                    content_type = "image/png"
+                    thumb_ext = "png"
+                else:
+                    img.save(buf, format="JPEG", quality=82, optimize=True)
+                    content_type = "image/jpeg"
+                    thumb_ext = "jpg"
+                payload = buf.getvalue()
+        except (
+            OSError,
+            ValueError,
+            SyntaxError,
+            EOFError,
+            zlib.error,
+            struct.error,
+            Image.DecompressionBombError,
+        ) as exc:
+            raise ValueError("Invalid image payload") from exc
+
+    if thumb_dir is not None:
+        tmp_path = None
+        try:
+            thumb_dir.mkdir(parents=True, exist_ok=True)
+            target_path = thumb_dir / f"{valid_sha}_{thumb_w}x{thumb_h}.{thumb_ext}"
+            with tempfile.NamedTemporaryFile(
+                dir=thumb_dir,
+                prefix=f".{valid_sha}_",
+                suffix=f".{thumb_ext}.tmp",
+                delete=False,
+            ) as tmp_file:
+                tmp_path = Path(tmp_file.name)
+                tmp_file.write(payload)
+                tmp_file.flush()
+            os.chmod(tmp_path, 0o644)
+            os.replace(tmp_path, target_path)
+            tmp_path = None
+        except OSError:
             pass
+        finally:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
     return payload, content_type
 
 
@@ -458,8 +589,33 @@ def _extract_version_text(version, extension: str) -> tuple[str, bool]:
     return "", False
 
 
+def get_extracted_text_summary(version) -> tuple[int, bool]:
+    if not version or not getattr(version, "pk", None):
+        return 0, False
+    from ..models import MaterialVersion
+
+    text_len = (
+        MaterialVersion.objects.filter(pk=version.pk)
+        .annotate(_len=Length("extracted_text"))
+        .values_list("_len", flat=True)
+        .first()
+    )
+    length = max(0, int(text_len or 0))
+    if length > 0:
+        return length, True
+    extension = (getattr(version, "extension", "") or "").lower()
+    if extension in TEXT_PREVIEW_EXTENSIONS and getattr(version, "original_file", None):
+        return 0, True
+    return 0, False
+
+
 def build_preview_context(
-    version, *, content_type: str | None = None, preview_url: str = "", precomputed_zip: dict | None = None
+    version,
+    *,
+    content_type: str | None = None,
+    preview_url: str = "",
+    precomputed_zip: dict | None = None,
+    include_extracted_text: bool = True,
 ) -> dict:
     if not version or not version.original_file:
         return {
@@ -472,7 +628,10 @@ def build_preview_context(
         }
 
     extension = (version.extension or "").lower()
-    extracted_text, extracted_truncated = _extract_version_text(version, extension)
+    extracted_text = ""
+    extracted_truncated = False
+    if include_extracted_text and extension not in TEXT_PREVIEW_EXTENSIONS:
+        extracted_text, extracted_truncated = _extract_version_text(version, extension)
     max_bytes = int(getattr(settings, "PREVIEW_TEXT_MAX_BYTES", 2 * 1024 * 1024))
     max_bytes_mb = max(1, round(max_bytes / (1024 * 1024)))
 
@@ -504,9 +663,22 @@ def build_preview_context(
                 "total_size": total_size,
                 "max_bytes_mb": max_bytes_mb,
             }
+            if include_extracted_text:
+                stored_text = (version.extracted_text or "").replace("\x00", "")
+                if stored_text:
+                    extracted_text = stored_text
+                    extracted_truncated = len(stored_text) >= 1_000_000
+                else:
+                    extracted_text = raw_text
+                    extracted_truncated = truncated
         except (OSError, ValueError):
             preview_kind = "unavailable"
             preview_payload = {"error": "原文件暂时无法读取，请联系管理员检查存储或直接下载。"}
+            if include_extracted_text:
+                stored_text = (version.extracted_text or "").replace("\x00", "")
+                if stored_text:
+                    extracted_text = stored_text
+                    extracted_truncated = len(stored_text) >= 1_000_000
     elif extension in CSV_PREVIEW_EXTENSIONS:
         try:
             raw_text, truncated, total_size = read_bounded_text(version.original_file)
@@ -518,23 +690,52 @@ def build_preview_context(
                 "total_size": total_size,
                 "max_bytes_mb": max_bytes_mb,
             }
+            if include_extracted_text:
+                stored_text = (version.extracted_text or "").replace("\x00", "")
+                if stored_text:
+                    extracted_text = stored_text
+                    extracted_truncated = len(stored_text) >= 1_000_000
+                else:
+                    extracted_text = raw_text
+                    extracted_truncated = truncated
         except (OSError, ValueError):
             preview_kind = "unavailable"
             preview_payload = {"error": "原文件暂时无法读取，请联系管理员检查存储或直接下载。"}
+            if include_extracted_text:
+                stored_text = (version.extracted_text or "").replace("\x00", "")
+                if stored_text:
+                    extracted_text = stored_text
+                    extracted_truncated = len(stored_text) >= 1_000_000
     elif extension in CODE_TEXT_PREVIEW_EXTENSIONS:
         try:
             raw_text, truncated, total_size = read_bounded_text(version.original_file)
+            normalized_text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+            raw_lines = normalized_text.split("\n")
             preview_kind = "text"
             preview_payload = {
                 "text": raw_text,
+                "lines": raw_lines if len(raw_lines) <= PREVIEW_CODE_MAX_LINES else None,
                 "truncated": truncated,
                 "total_size": total_size,
                 "max_bytes_mb": max_bytes_mb,
                 "language": extension.lstrip("."),
             }
+            if include_extracted_text:
+                stored_text = (version.extracted_text or "").replace("\x00", "")
+                if stored_text:
+                    extracted_text = stored_text
+                    extracted_truncated = len(stored_text) >= 1_000_000
+                else:
+                    extracted_text = raw_text
+                    extracted_truncated = truncated
         except (OSError, ValueError):
             preview_kind = "unavailable"
             preview_payload = {"error": "原文件暂时无法读取，请联系管理员检查存储或直接下载。"}
+            if include_extracted_text:
+                stored_text = (version.extracted_text or "").replace("\x00", "")
+                if stored_text:
+                    extracted_text = stored_text
+                    extracted_truncated = len(stored_text) >= 1_000_000
     elif extension in ARCHIVE_PREVIEW_EXTENSIONS:
         try:
             zip_data = precomputed_zip if precomputed_zip is not None else inspect_zip_archive(version.original_file)
@@ -559,6 +760,15 @@ def build_preview_context(
 
 def build_detail_preview_context(version, *, view_mode: str = "original", preview_url: str = "") -> dict:
     active_mode = "text" if view_mode == "text" else "original"
-    context = build_preview_context(version, preview_url=preview_url)
+    include_text = active_mode == "text"
+    context = build_preview_context(version, preview_url=preview_url, include_extracted_text=include_text)
     context["active_preview_mode"] = active_mode
+    if include_text:
+        context["extracted_text_length"] = len(context["extracted_text"])
+    else:
+        text_len, has_text = get_extracted_text_summary(version)
+        context["extracted_text"] = ""
+        context["extracted_text_length"] = text_len
+        context["extracted_truncated"] = text_len >= 1_000_000
+        context["has_extracted_text"] = has_text
     return context

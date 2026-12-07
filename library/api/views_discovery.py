@@ -1,7 +1,8 @@
 from django.conf import settings
 
-from ..models import PAT_VALID_SCOPES, Journal, Material, MaterialCategory, MaterialRelation
+from ..models import PAT_VALID_SCOPES, Journal, Material, MaterialCategory, MaterialRelation, PublicationMetadata
 from ..permissions import accessible_collections, accessible_groups
+from ..services.metadata_schemas import serialize_extra_metadata_schemas
 from ..services.preview import (
     ARCHIVE_PREVIEW_EXTENSIONS,
     IMAGE_PREVIEW_FORMATS,
@@ -58,6 +59,8 @@ def _capabilities_view(request):
                 "archive_preview_extensions": sorted(ARCHIVE_PREVIEW_EXTENSIONS),
             },
             "record_types": [{"value": val, "label": label} for val, label in Material.RecordType.choices],
+            "author_roles": [{"value": val, "label": label} for val, label in PublicationMetadata.AuthorRole.choices],
+            "extra_metadata_schemas": serialize_extra_metadata_schemas(),
             "relation_types": [{"value": val, "label": label} for val, label in MaterialRelation.RelationType.choices],
             "features": {
                 "meilisearch_enabled": meili_enabled,

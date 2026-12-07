@@ -66,6 +66,21 @@ def accessible_materials(
     return queryset.filter(Exists(group_membership.filter(archivegroup_id__in=accessible_groups(user).values("pk"))))
 
 
+def can_publish_to_group(user, group, *, token=None) -> bool:
+    if not _is_active_user(user) or group is None or not group.is_active:
+        return False
+    if token is not None and token.is_group_scoped:
+        if group.pk not in token.configured_allowed_group_ids():
+            return False
+    return bool(
+        user.is_staff
+        or user.is_superuser
+        or group.is_public
+        or group.members.filter(pk=user.pk).exists()
+        or group.managers.filter(pk=user.pk).exists()
+    )
+
+
 def can_manage_material(user, material, *, managed_group_ids=_UNSET, token=None):
     if not _is_active_user(user):
         return False

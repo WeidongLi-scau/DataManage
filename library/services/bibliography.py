@@ -458,21 +458,41 @@ def publication_matches_author_role(publication, role_filter: str) -> bool:
     return (getattr(publication, "author_role", "") or "") in roles
 
 
-def match_active_journal(journal_name: str):
+def build_active_journal_lookup(journals=None) -> tuple[dict[str, Journal], dict[str, Journal]]:
+    if journals is None:
+        journals = list(Journal.objects.filter(is_active=True))
+    by_norm: dict[str, Journal] = {}
+    by_abbr: dict[str, Journal] = {}
+    for journal in journals:
+        if not getattr(journal, "is_active", True):
+            continue
+        norm = " ".join((journal.name or "").split()).casefold()
+        if norm and norm not in by_norm:
+            by_norm[norm] = journal
+        abbr = (journal.abbreviation or "").strip().casefold()
+        if abbr and abbr not in by_abbr:
+            by_abbr[abbr] = journal
+    return by_norm, by_abbr
+
+
+def match_active_journal(journal_name: str, *, journal_lookup=None):
     cleaned = (journal_name or "").strip()
     normalized = " ".join(cleaned.split()).casefold()
     if not normalized:
         return None
+    if journal_lookup is not None:
+        by_norm, by_abbr = journal_lookup
+        return by_norm.get(normalized) or by_abbr.get(cleaned.casefold())
     return Journal.objects.filter(
         (Q(normalized_name=normalized) | Q(abbreviation__iexact=cleaned)) & Q(is_active=True)
     ).first()
 
 
-def save_publication(material, values):
+def save_publication(material, values, *, journal_lookup=None):
     journal = values.get("journal")
     journal_name = (values.get("journal_name") or "").strip()
     if not journal and journal_name:
-        journal = match_active_journal(journal_name)
+        journal = match_active_journal(journal_name, journal_lookup=journal_lookup)
     if journal and (not journal_name or journal_name.casefold() == (journal.abbreviation or "").strip().casefold()):
         journal_name = journal.name
     publication_date = values.get("publication_date")

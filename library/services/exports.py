@@ -9,8 +9,25 @@ import zipfile
 from django.http import HttpResponse
 
 from ..permissions import _UNSET, visible_group_id_set, visible_material_groups
+from .bibliography import parse_author_list
 
-HEADERS = ["标题", "作者", "发表年份", "发表月份", "发表日期", "期刊/来源", "卷", "期", "页码", "DOI", "链接", "项目组"]
+HEADERS = [
+    "标题",
+    "作者",
+    "署名角色",
+    "通讯作者",
+    "发表年份",
+    "发表月份",
+    "发表日期",
+    "期刊/来源",
+    "期刊缩写",
+    "卷",
+    "期",
+    "页码",
+    "DOI",
+    "链接",
+    "项目组",
+]
 
 
 def _publication_bib_fields(material):
@@ -37,7 +54,28 @@ def publication_row(material, *, user=None, allowed_group_ids=_UNSET):
         groups = sorted(material.groups.all(), key=lambda item: (item.name.casefold(), item.pk))
     else:
         groups = visible_material_groups(user, material, allowed_group_ids=allowed_group_ids)
-    return _publication_bib_fields(material) + ["、".join(group.name for group in groups)]
+    publication = getattr(material, "publication", None)
+    title, authors, year, month, pub_date, journal, volume, issue, pages, doi, url = _publication_bib_fields(material)
+    role_label = publication.author_role_label if publication else ""
+    corresponding = publication.corresponding_authors if publication else ""
+    journal_abbr = publication.journal_abbreviation if publication else ""
+    return [
+        title,
+        authors,
+        role_label,
+        corresponding,
+        year,
+        month,
+        pub_date,
+        journal,
+        journal_abbr,
+        volume,
+        issue,
+        pages,
+        doi,
+        url,
+        "、".join(group.name for group in groups),
+    ]
 
 
 def bibliography(material):
@@ -63,11 +101,7 @@ def bibliography(material):
     return f"@article{{material{material.pk},\n" + ",\n".join(fields) + "\n}\n"
 
 
-def _split_authors(raw_authors):
-    if not raw_authors:
-        return []
-    parts = re.split(r"\s+and\s+|[;；、]", str(raw_authors).strip(), flags=re.IGNORECASE)
-    return [part.strip() for part in parts if part.strip()]
+_split_authors = parse_author_list
 
 
 def format_citation_gbt7714(material):
@@ -212,11 +246,21 @@ def export_response(items, format, *, user=None, allowed_group_ids=_UNSET):
     if format == "bib":
         content = "\n".join(bibliography(item) for item in items)
         content_type = "application/x-bibtex; charset=utf-8"
+        filename = "publications.bib"
+    elif format == "gbt7714":
+        content = "\n".join(format_citation_gbt7714(item) for item in items)
+        content_type = "text/plain; charset=utf-8"
+        filename = "publications-gbt7714.txt"
+    elif format == "apa":
+        content = "\n".join(format_citation_apa(item) for item in items)
+        content_type = "text/plain; charset=utf-8"
+        filename = "publications-apa.txt"
     elif format == "xlsx":
         content = spreadsheet(
             [HEADERS] + [publication_row(item, user=user, allowed_group_ids=allowed_group_ids) for item in items]
         )
         content_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        filename = "publications.xlsx"
     else:
         output = io.StringIO(newline="")
         writer = csv.writer(output)
@@ -230,8 +274,9 @@ def export_response(items, format, *, user=None, allowed_group_ids=_UNSET):
             )
         content = "\ufeff" + output.getvalue()
         content_type = "text/csv; charset=utf-8"
+        filename = f"publications.{format}"
     response = HttpResponse(content, content_type=content_type)
-    response["Content-Disposition"] = f'attachment; filename="publications.{format}"'
+    response["Content-Disposition"] = f'attachment; filename="{filename}"'
     response["Cache-Control"] = "no-store"
     response["X-Content-Type-Options"] = "nosniff"
     return response

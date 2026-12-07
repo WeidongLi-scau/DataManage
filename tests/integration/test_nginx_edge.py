@@ -246,3 +246,76 @@ class LiveNginxEdgeTopologyTests(unittest.TestCase):
             self.assertNotRegex(body, r"\sstyle\s*=|\son[a-z]+\s*=")
         finally:
             anon.close()
+
+    def test_nginx_z_api_v1_429_json_envelope(self):
+        pat_token = os.environ.get("TOPOLOGY_PAT", "").strip()
+        created_token_id = None
+        skill_url = urljoin(self.base_url, "account/agent-skill/")
+        if not pat_token:
+            skill_page = self.session.get(skill_url, timeout=10)
+            skill_page.raise_for_status()
+            csrf = self.session.cookies.get("csrftoken") or re.search(
+                r'name="csrfmiddlewaretoken"\s+value="([^"]+)"', skill_page.text
+            ).group(1)
+            mint_resp = self.session.post(
+                skill_url,
+                data={
+                    "csrfmiddlewaretoken": csrf,
+                    "section": "pat_create",
+                    "name": f"nginx-edge-429-{int(time.time())}",
+                    "scopes": ["read"],
+                },
+                headers={"Referer": skill_url},
+                timeout=10,
+            )
+            mint_resp.raise_for_status()
+            token_match = re.search(r"(ti_pat_[0-9a-f]{8}_[A-Za-z0-9_-]{32,})", mint_resp.text)
+            if not token_match:
+                raise AssertionError("Failed to mint temporary PAT via /account/agent-skill/")
+            pat_token = token_match.group(1)
+            id_match = re.search(
+                r'name="section"\s+value="pat_revoke"[^>]*>.*?name="token_id"\s+value="(\d+)"',
+                mint_resp.text,
+                flags=re.S,
+            )
+            if id_match:
+                created_token_id = id_match.group(1)
+
+        api_session = requests.Session()
+        try:
+            cap_url = urljoin(self.base_url, "api/v1/capabilities/")
+            headers = {"Authorization": f"Bearer {pat_token}"}
+            rate_limited_resp = None
+            for _ in range(70):
+                resp = api_session.get(cap_url, headers=headers, timeout=10)
+                if resp.status_code == 429:
+                    rate_limited_resp = resp
+                    break
+                self.assertEqual(resp.status_code, 200, f"Unexpected status from {cap_url}: {resp.status_code}")
+
+            self.assertIsNotNone(rate_limited_resp, "Expected burst GET /api/v1/capabilities/ to trigger Nginx 429")
+            ctype = (rate_limited_resp.headers.get("Content-Type") or "").lower()
+            self.assertIn("application/json", ctype)
+            self.assertEqual(rate_limited_resp.headers.get("Retry-After"), "60")
+            self.assertEqual(rate_limited_resp.headers.get("Cache-Control"), "private, no-store")
+            self._assert_aligned_security_headers(rate_limited_resp.headers)
+            payload = rate_limited_resp.json()
+            self.assertEqual(payload["error"]["code"], "RATE_LIMITED")
+            self.assertTrue(bool(payload["error"]["message"]))
+            self.assertIsInstance(payload["error"]["details"], dict)
+        finally:
+            api_session.close()
+            if created_token_id:
+                try:
+                    page = self.session.get(skill_url, timeout=10)
+                    csrf = self.session.cookies.get("csrftoken") or re.search(
+                        r'name="csrfmiddlewaretoken"\s+value="([^"]+)"', page.text
+                    ).group(1)
+                    self.session.post(
+                        skill_url,
+                        data={"csrfmiddlewaretoken": csrf, "section": "pat_revoke", "token_id": created_token_id},
+                        headers={"Referer": skill_url},
+                        timeout=10,
+                    )
+                except Exception:
+                    pass

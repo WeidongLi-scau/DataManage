@@ -44,7 +44,12 @@ _NONCE_RE = re.compile(r"script-src\s+'self'\s+'nonce-([^']+)'")
 
 def _extract_home_titles(html_text: str) -> list[str]:
     return [
-        html.unescape(t) for t in re.findall(r'<a class="material-title" href="/materials/\d+/">([^<]+)</a>', html_text)
+        html.unescape(re.sub(r"</?mark[^>]*>", "", t))
+        for t in re.findall(
+            r'<a class="material-title" href="/materials/\d+/">(.*?)</a>',
+            html_text,
+            flags=re.DOTALL,
+        )
     ]
 
 
@@ -95,39 +100,114 @@ def _run_manage_cmd(server: LiveE2EServer, *args: str, check: bool = True) -> su
 class _MockMeiliState:
     """In-memory Meilisearch HTTP simulator for T3-14 convergence testing."""
 
+    default_index = "teaminfo_documents"
+
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        self.docs: dict[int, dict[str, Any]] = {}
-        self.settings: dict[str, Any] = {}
-        self.index_created = False
+        self.indexes: dict[str, dict[str, Any]] = {self.default_index: {"docs": {}, "settings": {}}}
         self.search_requests: list[dict[str, Any]] = []
         self.reindex_deletes = 0
+        self._task_seq = 0
+
+    def next_task(self) -> int:
+        with self.lock:
+            self._task_seq += 1
+            return self._task_seq
+
+    @property
+    def index_created(self) -> bool:
+        with self.lock:
+            return self.default_index in self.indexes
+
+    @property
+    def docs(self) -> dict[int, dict[str, Any]]:
+        return self.indexes.setdefault(self.default_index, {"docs": {}, "settings": {}})["docs"]
+
+    @property
+    def settings(self) -> dict[str, Any]:
+        return self.indexes.setdefault(self.default_index, {"docs": {}, "settings": {}})["settings"]
+
+    def has_index(self, uid: str) -> bool:
+        with self.lock:
+            return uid in self.indexes
+
+    def create_index(self, uid: str) -> bool:
+        with self.lock:
+            if not uid or uid in self.indexes:
+                return False
+            self.indexes[uid] = {"docs": {}, "settings": {}}
+            return True
+
+    def delete_index(self, uid: str) -> bool:
+        with self.lock:
+            if uid not in self.indexes:
+                return False
+            del self.indexes[uid]
+            self.reindex_deletes += 1
+            return True
+
+    def swap_indexes(self, pairs: list[tuple[str, str]]) -> bool:
+        with self.lock:
+            for a, b in pairs:
+                if a not in self.indexes or b not in self.indexes:
+                    return False
+                self.indexes[a], self.indexes[b] = self.indexes[b], self.indexes[a]
+            return True
+
+    def update_settings(self, uid: str, payload: dict[str, Any]) -> bool:
+        with self.lock:
+            idx = self.indexes.get(uid)
+            if idx is None:
+                return False
+            idx["settings"] = payload
+            return True
 
     def seed_doc(self, doc: dict[str, Any]) -> None:
         with self.lock:
-            self.index_created = True
-            self.docs[int(doc["id"])] = doc
+            idx = self.indexes.setdefault(self.default_index, {"docs": {}, "settings": {}})
+            idx["docs"][int(doc["id"])] = doc
 
-    def reset_docs(self) -> None:
+    def reset_docs(self, uid: str | None = None) -> bool:
         with self.lock:
-            self.docs.clear()
+            target = uid or self.default_index
+            idx = self.indexes.get(target)
+            if idx is None:
+                return False
+            idx["docs"].clear()
             self.reindex_deletes += 1
+            return True
 
-    def upsert_docs(self, items: list[dict[str, Any]]) -> None:
+    def upsert_docs(self, items: list[dict[str, Any]], uid: str | None = None) -> bool:
         with self.lock:
-            self.index_created = True
+            target = uid or self.default_index
+            idx = self.indexes.setdefault(target, {"docs": {}, "settings": {}})
             for item in items:
-                self.docs[int(item["id"])] = item
+                idx["docs"][int(item["id"])] = item
+            return True
 
-    def stats(self) -> tuple[int, int]:
+    def delete_batch(self, doc_ids: list[int], uid: str | None = None) -> bool:
         with self.lock:
-            total = len(self.docs)
-            active = sum(1 for d in self.docs.values() if not d.get("is_deleted"))
+            target = uid or self.default_index
+            idx = self.indexes.get(target)
+            if idx is None:
+                return False
+            for doc_id in doc_ids:
+                idx["docs"].pop(int(doc_id), None)
+            return True
+
+    def stats(self, uid: str | None = None) -> tuple[int, int]:
+        with self.lock:
+            target = uid or self.default_index
+            docs = self.indexes.get(target, {}).get("docs", {})
+            total = len(docs)
+            active = sum(1 for d in docs.values() if not d.get("is_deleted"))
             return total, active
 
-    def search(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def search(self, payload: dict[str, Any], uid: str | None = None) -> dict[str, Any]:
         with self.lock:
             self.search_requests.append(payload)
+            target = uid or self.default_index
+            docs = self.indexes.get(target, {}).get("docs", {})
             q = str(payload.get("q") or "").strip().casefold()
             flt = str(payload.get("filter") or "")
             limit = int(payload.get("limit") or 50)
@@ -140,7 +220,7 @@ class _MockMeiliState:
             require_not_deleted = "is_deleted = false" in flt
 
             hits: list[dict[str, Any]] = []
-            for doc in self.docs.values():
+            for doc in docs.values():
                 if require_not_deleted and doc.get("is_deleted"):
                     continue
                 if allowed_groups is not None:
@@ -174,6 +254,15 @@ class _MockMeiliState:
 def _start_mock_meilisearch() -> tuple[ThreadingHTTPServer, _MockMeiliState, str]:
     state = _MockMeiliState()
 
+    def _parse_index_path(path: str) -> tuple[str, str] | None:
+        if not path.startswith("/indexes/"):
+            return None
+        rest = path[len("/indexes/") :]
+        if "/" not in rest:
+            return (rest, "") if rest else None
+        uid, sub = rest.split("/", 1)
+        return (uid, "/" + sub) if uid else None
+
     class _Handler(BaseHTTPRequestHandler):
         def _send_json(self, status: int, body: Any) -> None:
             raw = json.dumps(body).encode("utf-8")
@@ -194,57 +283,114 @@ def _start_mock_meilisearch() -> tuple[ThreadingHTTPServer, _MockMeiliState, str
                 self._send_json(200, {"status": "available"})
                 return
             if path.startswith("/tasks/"):
-                self._send_json(200, {"uid": 1, "status": "succeeded"})
+                raw_uid = path.rsplit("/", 1)[-1]
+                task_uid = int(raw_uid) if raw_uid.isdigit() else 1
+                self._send_json(200, {"uid": task_uid, "status": "succeeded"})
                 return
-            if path.endswith("/stats"):
-                if not state.index_created:
-                    self._send_json(404, {"message": "Index not found"})
+            parsed = _parse_index_path(path)
+            if parsed is not None:
+                uid, sub = parsed
+                if sub == "":
+                    if state.has_index(uid):
+                        self._send_json(200, {"uid": uid, "primaryKey": "id"})
+                    else:
+                        self._send_json(404, {"message": "Index not found"})
                     return
-                total, _ = state.stats()
-                self._send_json(200, {"numberOfDocuments": total, "isIndexing": False})
-                return
+                if sub == "/stats":
+                    if not state.has_index(uid):
+                        self._send_json(404, {"message": "Index not found"})
+                        return
+                    total, _ = state.stats(uid)
+                    self._send_json(200, {"numberOfDocuments": total, "isIndexing": False})
+                    return
             self._send_json(404, {"message": "Not found"})
 
         def do_POST(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
             body = self._read_json()
             if path == "/indexes":
-                if state.index_created:
+                uid = str(body.get("uid") or state.default_index)
+                if not state.create_index(uid):
                     self._send_json(409, {"message": "Index already exists"})
                     return
-                state.index_created = True
-                self._send_json(202, {"taskUid": 1})
+                self._send_json(202, {"taskUid": state.next_task()})
                 return
-            if path.endswith("/search"):
-                self._send_json(200, state.search(body))
+            if path == "/swap-indexes":
+                pairs = [tuple(entry.get("indexes") or []) for entry in (body if isinstance(body, list) else [])]
+                if (
+                    not pairs
+                    or any(len(p) != 2 for p in pairs)
+                    or not state.swap_indexes([(p[0], p[1]) for p in pairs])
+                ):
+                    self._send_json(404, {"message": "Index not found"})
+                    return
+                self._send_json(202, {"taskUid": state.next_task()})
                 return
+            parsed = _parse_index_path(path)
+            if parsed is not None:
+                uid, sub = parsed
+                if sub == "/search":
+                    if not state.has_index(uid):
+                        self._send_json(404, {"message": "Index not found"})
+                        return
+                    self._send_json(200, state.search(body, uid))
+                    return
+                if sub == "/documents/delete-batch":
+                    ids = [int(x) for x in (body if isinstance(body, list) else [])]
+                    if not state.delete_batch(ids, uid):
+                        self._send_json(404, {"message": "Index not found"})
+                        return
+                    self._send_json(202, {"taskUid": state.next_task()})
+                    return
             self._send_json(404, {"message": "Not found"})
 
         def do_PATCH(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
             body = self._read_json()
-            if path.endswith("/settings"):
-                state.settings = body
-                self._send_json(202, {"taskUid": 2})
-                return
+            parsed = _parse_index_path(path)
+            if parsed is not None:
+                uid, sub = parsed
+                if sub == "/settings":
+                    if not state.update_settings(uid, body):
+                        self._send_json(404, {"message": "Index not found"})
+                        return
+                    self._send_json(202, {"taskUid": state.next_task()})
+                    return
             self._send_json(404, {"message": "Not found"})
 
         def do_PUT(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
             body = self._read_json()
-            if path.endswith("/documents"):
-                docs = body if isinstance(body, list) else [body]
-                state.upsert_docs(docs)
-                self._send_json(202, {"taskUid": 3})
-                return
+            parsed = _parse_index_path(path)
+            if parsed is not None:
+                uid, sub = parsed
+                if sub == "/documents":
+                    if not state.has_index(uid):
+                        self._send_json(404, {"message": "Index not found"})
+                        return
+                    docs = body if isinstance(body, list) else [body]
+                    state.upsert_docs(docs, uid)
+                    self._send_json(202, {"taskUid": state.next_task()})
+                    return
             self._send_json(404, {"message": "Not found"})
 
         def do_DELETE(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
-            if path.endswith("/documents"):
-                state.reset_docs()
-                self._send_json(202, {"taskUid": 4})
-                return
+            parsed = _parse_index_path(path)
+            if parsed is not None:
+                uid, sub = parsed
+                if sub == "":
+                    if not state.delete_index(uid):
+                        self._send_json(404, {"message": "Index not found"})
+                        return
+                    self._send_json(202, {"taskUid": state.next_task()})
+                    return
+                if sub == "/documents":
+                    if not state.reset_docs(uid):
+                        self._send_json(404, {"message": "Index not found"})
+                        return
+                    self._send_json(202, {"taskUid": state.next_task()})
+                    return
             self._send_json(404, {"message": "Not found"})
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -435,6 +581,7 @@ if (!mdPreviewText.includes("T3P302_MD_TOKEN")) {
   throw new Error(`Markdown preview missing token: ${mdPreviewText}`);
 }
 await page.click('[data-preview-mode="text"]');
+await page.waitForSelector('#panel-preview-text[data-text-loaded="1"]');
 const mdExtractedVisible = await page.locator('#panel-preview-text').isVisible();
 const mdExtractedText = await page.locator("#extracted-text-body").textContent();
 if (!mdExtractedVisible || !mdExtractedText.includes("T3P302_MD_TOKEN")) {
@@ -452,6 +599,7 @@ if (!hasPdfFrame) {
   throw new Error("Expected PDF iframe preview for .pptx");
 }
 await page.click('[data-preview-mode="text"]');
+await page.waitForSelector('#panel-preview-text[data-text-loaded="1"]');
 const pptxTextVisible = await page.locator("#panel-preview-text").isVisible();
 const pptxExtracted = await page.locator("#extracted-text-body").textContent();
 if (!pptxTextVisible || !pptxExtracted.includes("T3P302_PPTX_TOKEN")) {
@@ -780,6 +928,7 @@ await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }), page.cl
 
 await page.goto(`${payload.baseUrl}/materials/${payload.matId}/`, { waitUntil: "networkidle" });
 await page.click('[data-preview-mode="text"]');
+await page.waitForSelector('#panel-preview-text[data-text-loaded="1"]');
 const v1Text = await page.locator("#extracted-text-body").textContent();
 if (!v1Text.includes("T3P306_TEX_V1_TOKEN")) {
   throw new Error(`Expected v1 extracted text, got ${v1Text}`);
@@ -1278,7 +1427,9 @@ print(json.dumps({"staff": staff.username, "mat_id": mat.pk}))
             self.assertEqual(applied["orphan_objects_deleted"], 2)
             self.assertEqual(applied["orphan_previews_deleted"], 1)
 
-            sys_after = c.get("/system/")
+            sys_after = c.post(
+                "/system/", data={"action": "refresh_storage"}, allow_redirects=True, csrf_from="/system/"
+            )
             self.assertEqual(sys_after.status_code, 200)
             self.assertIn("0</span> 项", sys_after.text)
 

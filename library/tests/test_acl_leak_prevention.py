@@ -165,7 +165,8 @@ class MultiGroupAclLeakPreventionTests(TestCase):
         self.assertIn("绝密私有组_LEAK_GUARD", publication_row(mat)[-1])
         resp = export_response([mat], "csv", user=self.outsider)
         csv_rows = list(csv.reader(io.StringIO(resp.content.decode("utf-8-sig"))))
-        self.assertEqual(csv_rows[1][11], "公共资料")
+        self.assertEqual(csv_rows[0][-1], "项目组")
+        self.assertEqual(csv_rows[1][-1], "公共资料")
 
         # Template tags cache in render_context and omit private names across multiple items.
         mat2 = self._create_cross_group_publication(title="跨组共享成果二")
@@ -256,7 +257,8 @@ class MultiGroupAclLeakPreventionTests(TestCase):
         csv_rows = list(csv.reader(io.StringIO(csv_text)))
         self.assertEqual(len(csv_rows), 2)
         self.assertEqual(csv_rows[1][0], mat.title)
-        self.assertEqual(csv_rows[1][11], "公共资料")
+        self.assertEqual(csv_rows[0][-1], "项目组")
+        self.assertEqual(csv_rows[1][-1], "公共资料")
         self.assertNotIn("绝密私有组_LEAK_GUARD", csv_text)
         self.assertNotIn("停用分组_LEAK_GUARD", csv_text)
 
@@ -365,7 +367,7 @@ class MultiGroupAclLeakPreventionTests(TestCase):
 
         csv_staff = self.client.get(reverse("publications"), {"format": "csv"})
         csv_staff_rows = list(csv.reader(io.StringIO(csv_staff.content.decode("utf-8-sig"))))
-        self.assertEqual(csv_staff_rows[1][11], "公共资料、绝密私有组_LEAK_GUARD")
+        self.assertEqual(csv_staff_rows[1][-1], "公共资料、绝密私有组_LEAK_GUARD")
 
         # Outsider query counts must stay O(1) (no N+1 across 12 items)
         self.client.force_login(self.outsider)

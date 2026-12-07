@@ -33,7 +33,12 @@ ensure_e2e_django()
 
 def _extract_home_titles(html_text: str) -> list[str]:
     return [
-        html.unescape(t) for t in re.findall(r'<a class="material-title" href="/materials/\d+/">([^<]+)</a>', html_text)
+        html.unescape(re.sub(r"</?mark[^>]*>", "", t))
+        for t in re.findall(
+            r'<a class="material-title" href="/materials/\d+/">(.*?)</a>',
+            html_text,
+            flags=re.DOTALL,
+        )
     ]
 
 

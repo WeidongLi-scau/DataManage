@@ -12,21 +12,22 @@ DataManage（TeamInfo）是面向课题组内网的服务端渲染（SSR）Djang
 课题组内网浏览器 / AI Agent（或前置 HTTPS 反向代理）
    │ HTTP :8080（绑定至 LAN_BIND_IP，默认 127.0.0.1）
    ▼
-Nginx 1.28-alpine（连接 edge 与 backend 网络，worker UID 101）
-   ├── /static/         ──► static_data 卷（ManifestStaticFilesStorage，gzip，7 天缓存）
+Nginx 1.28-alpine（连接 edge 与 backend 网络，worker UID 101，server_tokens off）
+   ├── /static/         ──► static_data 卷（带 12 位哈希资产 1 年 immutable 缓存，普通静态资源 7 天缓存，gzip 含 text/csv 与 bibtex）
    ├── /internal-files/ ──► internal X-Accel-Redirect media_data 卷（RFC 9110 Range、CSP/nosniff）
-   └── /*               ──► gunicorn web:8000（3 workers，180s 超时，认证路由 POST 限流）
-                              ├── PostgreSQL 18-alpine（backend 内部网络）
+   ├── /api/v1/         ──► upstream teaminfo_web（keepalive 32，api_limit 120r/m burst=40，@api_rate_limited JSON 429）
+   └── /*               ──► gunicorn web:8000（3 workers × 4 gthread 线程，180s 超时，认证与 /account/agent-skill/ POST 限流）
+                              ├── PostgreSQL 18-alpine（backend 内部网络，CONN_HEALTH_CHECKS）
                               ├── Meilisearch v1.56.2  （backend 内部网络）
-                              ├── Redis 7.4-alpine     （backend 内部网络，RQ + 共享缓存）
+                              ├── Redis 7.4-alpine     （backend 内部网络，/0 RQ + /1 共享缓存）
                               └── 共享文件卷（HOST_DATA_ROOT/files -> /app/data/files）
                                       ▲
-worker（manage.py rqworker default，非 root 用户 appuser UID 10001）
+worker（manage.py rqworker search default，stop_grace_period 120s，非 root 用户 appuser UID 10001）
    └── LibreOffice Writer/Impress/Calc（隔离临时配置目录）+ pypdf + python-docx + Pillow + nh3
 ```
 
 - `backend` 网络设置为 `internal: true`，PostgreSQL、Redis 与 Meilisearch 均不向宿主机暴露端口。
-- `web` 与 `worker` 均以非 root 用户 `appuser`（UID `10001`）运行；多用户宿主机上 `HOST_DATA_ROOT/files` 仅向 UID `10001`（`rwX`）与 Nginx UID `101`（`rX`）开放访问（详见 [`deployment.md`](deployment.md)）。
+- `web`（多阶段 `target: web`，不含 LibreOffice）与 `worker`（多阶段 `target: worker`，包含 LibreOffice 与 Noto CJK）均以非 root 用户 `appuser`（UID `10001`）运行；多用户宿主机上 `HOST_DATA_ROOT/files` 仅向 UID `10001`（`rwX`）与 Nginx UID `101`（`rX`）开放访问（详见 [`deployment.md`](deployment.md)）。
 
 ### 本地开发拓扑
 
@@ -37,42 +38,51 @@ worker（manage.py rqworker default，非 root 用户 appuser UID 10001）
 ## 2. 代码目录与模块职责
 
 - `config/`
-  - `settings.py`：环境变量驱动的数据库（SQLite / PostgreSQL）、缓存（非测试态、配置有效非 0 端口 `REDIS_URL` 且非同步开发模式或显式 `CACHE_BACKEND=redis` 时启用 `RedisCache`，否则回退 `LocMemCache`）、存储路径、HTTPS 与代理安全、上传/预览阈值、Agent API 配置、Meilisearch、RQ 与日志配置。
+  - `settings.py`：环境变量驱动的数据库（PostgreSQL 启用 `CONN_HEALTH_CHECKS`；SQLite 配置 `timeout=15` 与 `transaction_mode="IMMEDIATE"`，并由 `LibraryConfig.ready()` 注入连接 PRAGMA）、缓存（支持独立 `REDIS_CACHE_URL`，未配置时基于 `REDIS_URL` 自动派生 `/1` 库隔离 RQ `/0`，配置 1s Socket 超时与 `retry_on_timeout=False`；非测试态、有效端口且非同步开发模式或显式 `CACHE_BACKEND=redis` 时启用 `RedisCache`，否则回退 `LocMemCache`）、`RQ_QUEUES`（`default` 与 `search` 队列）、存储路径、HTTPS 与代理安全、上传/预览阈值、Agent API 配置（`MAX_ACTIVE_PATS_PER_USER=50`、`AGENT_API_IP_FAIL_LIMIT=30`、`AGENT_API_IP_FAIL_WINDOW_SECONDS=60`）、Meilisearch、日志配置，以及测试态自动切换 `MD5PasswordHasher`。
+  - `apps.py`：`LibraryConfig.ready()` 注册 `connection_created` 钩子（为 SQLite 依次设置 `busy_timeout=15000`、`synchronous=NORMAL`、`foreign_keys=ON` 及非内存库 `journal_mode=WAL`）、`UserAccountState` `post_save`/`post_delete` 密码状态缓存双阶段（立即 + `transaction.on_commit`）失效信号，以及按字段过滤的 `User` `post_save` 分面缓存失效信号（登录 `last_login` 更新不失效首页分面缓存）。
   - `urls.py`：挂载 Django Admin（`/admin/`）、Agent REST API（`/api/v1/` → `library.api.urls`）及主应用路由（`/` → `library.urls`）。
 - `library/`
-  - `models.py`：20 个核心领域模型（`ArchiveGroup`、`MaterialCategory`、`Journal`、`MaterialCollection`、`UploadBatch`、`StoredFile`、`Folder`、`Material`、`MaterialVersion`、`MaterialTextChunk`、`UploadBatchItem`、`PublicationMetadata`、`UserAccountState`、`AuditLog`、`StarredMaterial`、`RecentMaterialAccess`、`SavedFilter`、`MaterialAnnotation`、`MaterialRelation`、`PersonalAccessToken`），对应增量迁移 `0001`–`0016`。其中 `Material.extra_metadata` 支持 7 类科研档案扩展属性，`PublicationMetadata` 维护规范化作者检索字段（`authors_search`）、署名角色（`author_role`）与通讯作者（`corresponding_authors`）以支持跨格式作者检索与期刊缩写联查，`PersonalAccessToken.allowed_groups` 支持令牌分组收窄，`MaterialTextChunk` 按 1600 字符重叠切分正文并在 PostgreSQL 中建立 `to_tsvector('simple', search_tokens)` CJK 二元组与 ASCII 词元 GIN 索引。
+  - `models.py`：20 个核心领域模型（`ArchiveGroup`、`MaterialCategory`、`Journal`、`MaterialCollection`、`UploadBatch`、`StoredFile`、`Folder`、`Material`、`MaterialVersion`、`MaterialTextChunk`、`UploadBatchItem`、`PublicationMetadata`、`UserAccountState`、`AuditLog`、`StarredMaterial`、`RecentMaterialAccess`、`SavedFilter`、`MaterialAnnotation`、`MaterialRelation`、`PersonalAccessToken`），对应增量迁移 `0001`–`0017`（保留 `0011` 历史基线不可变，由 `0017_search_and_storage_indexes` 新增 `MaterialVersion.sha256` B-Tree 索引 `mv_sha256_idx` 与 PostgreSQL `pg_pub_authors_search_trgm_idx` / `pg_pub_corresp_trgm_idx` trigram GIN 索引，并清理已不再使用的 `pg_mat_search_tsv_idx` / `pg_mv_search_tsv_idx` 以降低百万字符正文写入放大）。`MaterialRelation.relation_pairs_for` 预加载双方 `uploaded_by` 并延迟 `extracted_text`。
   - `api/`：版本化 Agent REST API（`/api/v1/`）
-    - `auth.py`：Bearer PAT 解析（`ti_pat_<8hex>_<secret>`）、URL 令牌与 Session 回退拦截、`AGENT_API_ALLOWED_CIDRS` 网段校验、单令牌限流（`429 + Retry-After`）与统一 JSON 错误信封。
-    - `serializers.py`：能力自发现、`/me/`、资料、目录、版本、批注、关联、已存筛选与成果序列化器。
-    - `views_discovery.py`：`GET /api/v1/capabilities/`、`GET /api/v1/me/`、`GET /api/v1/openapi.json`。
-    - `views_read.py`：检索、详情、全文字符切片、流式下载、目录树、工作台、已存筛选与成果引文导出。
-    - `views_write.py`：哈希查重、上传（`dry_run`）、版本替换与更新（强制 `expected_updated_at` 409 乐观锁）、原子批量整理（`batch-organize`）、目录管理、星标/已存筛选/批注/关联/BibTeX 导入，以及仅软删除与恢复（零永久清理端点）。
+    - `auth.py`：Bearer PAT 解析（`ti_pat_<8hex>_<secret>`）、单次 `select_related("user", "user__account_state")` 鉴权、鉴权全部通过后再按需预取 `allowed_groups`、`last_used_at` ≥60s 节流更新、URL 令牌与 Session 回退拦截、`AGENT_API_ALLOWED_CIDRS` 网段校验、查库前来源 IP 连续失败限流（`AGENT_API_IP_FAIL_LIMIT` / `AGENT_API_IP_FAIL_WINDOW_SECONDS`，达阈值零数据库查询返 `429 RATE_LIMITED`）、单令牌限流（`429 + Retry-After`）与统一 JSON 错误信封。
+    - `serializers.py`：能力自发现、`/me/`、资料（支持按 `fields` 裁剪跳过 `folder` 路径计算与 `extracted_text` 延迟）、目录、版本、批注、关联、已存筛选与成果序列化器。
+    - `views_discovery.py`：`GET /api/v1/capabilities/`（暴露 `author_roles` 与 `extra_metadata_schemas` 供 Agent 自发现校验）、`GET /api/v1/me/`、`GET /api/v1/openapi.json`。
+    - `views_read.py`：检索（复用 `services/material_query.py`，支持 `search_materials_page(..., clamp_page=False)` 分页下推与 `_formatted` 摘录复用）、详情、基于数据库 `Length`/`Substr` 切片的全文分页接口（不加载整段 1 MB `extracted_text`）、流式下载、目录树、工作台（按需 `build_folder_path_map`）、已存筛选与成果引文导出；全链路列表/详情/下载视图均 `.defer("extracted_text")`。
+    - `views_write/`：由原单体 `views_write.py` 拆分的写操作视图包（`__init__.py`、`_common.py`、`materials.py`、`batch.py`、`folders.py`、`annotations.py`、`relations.py`、`filters.py`、`publications.py`），通过 `_pkg_attr` 动态查找保持全部既有测试补丁接缝；提供哈希查重（`.defer("extracted_text")`）、上传（支持纯元数据 JSON `dry_run=true` `file_manifests` 预检与重复检测）、版本替换与更新（强制 `expected_updated_at` 409 乐观锁）、原子批量整理（`batch-organize`）、目录管理、星标/已存筛选/批注/关联/BibTeX 导入（`publications.py` 支持 `author_role`/`corresponding_authors` 并返回 `journal_abbreviation`，事务提交后同步 `_call_enqueue_index_materials`），以及仅软删除与恢复（零永久清理端点）；所有写/删/恢复位点统一经资料级 `_call_enqueue_index_materials` 同步（覆盖无物理文件纯 BibTeX 成果）。
     - `openapi.py` 与 `urls.py`：OpenAPI 3.1 契约生成器，与全部 28 条路由（37 个 HTTP 操作）保持测试同步。
-  - `permissions.py`：`ArchiveGroup` 授权谓词（`accessible_groups`、`accessible_materials`、`can_manage_material`、`manageable_groups`、`accessible_collections`、`token_allowed_group_id_set`）与 Web/导出可见标签过滤辅助（配合 `library_extras` `render_context` 缓存实现零 N+1 过滤）；对携带 `allowed_groups` 的 PAT 在管理员短路前优先实施交集收敛。
-  - `forms.py`：认证、上传、元数据、改密（含默认勾选的既有 PAT 吊销选项）、令牌创建（支持可选分组收窄）、BibTeX 导入及管理中心表单，内置主键边界校验。
-  - `middleware.py` 与 `context_processors.py`：`StrictCSPMiddleware`（请求级 nonce、安全响应头）、`AgentAPIMiddleware`（统一 `/api/v1/` 错误格式与安全头）、`PasswordChangeRequiredMiddleware`（豁免 `/api/v1/`）及 `account_flags` 上下文处理器。
+  - `permissions.py`：`ArchiveGroup` 授权谓词（`accessible_groups`、`accessible_materials`、`can_publish_to_group`、`can_manage_material`、`manageable_groups`、`accessible_collections`、`token_allowed_group_id_set`）与 Web/导出可见标签过滤辅助（配合 `library_extras` `render_context` 缓存实现零 N+1 过滤）；采用 Scheme A 权责分离——`can_publish_to_group` 治理向启用公共组发布/移动/编辑资料（需配合 `confirm_public` 二次确认与 PAT `allowed_groups` 交集），而新建目录仍由 `services/folders.py::can_create` 严格限定为成员/负责人/管理员；对携带 `allowed_groups` 的 PAT 在管理员短路前优先实施交集收敛。
+  - `forms.py`：认证、上传、元数据、改密（含默认勾选的既有 PAT 吊销选项）、令牌创建（支持可选分组收窄与 `MAX_ACTIVE_PATS_PER_USER` 上限校验）、BibTeX 导入及管理中心表单，内置主键边界校验。
+  - `middleware.py` 与 `context_processors.py`：`StrictCSPMiddleware`（请求级 nonce、安全响应头）、`AgentAPIMiddleware`（将 `/api/v1/` 非 JSON `400`/`401`/`403`/`404`/`405`/`413`/`429`/`5xx` 统一封装为标准 JSON 错误信封并保留 `Retry-After`）、`PasswordChangeRequiredMiddleware`（对 `/health/`、`/favicon.ico` 与 `/api/v1/` 走零数据库/零会话快速通道，保留 `/logout/` 状态计算，其余路径使用 `must_change_pw:v1:{user_id}` 60s 信号失效缓存）及 `account_flags` 上下文处理器。
   - `views/`：按业务领域拆分的 Web 视图包（经 `library/views/__init__.py` 统一导出）：
-    - `auth.py`：登录限流、可信代理 IP 解析、强制改密、个人设置与 PAT 管理（`/account/`）、Agent 与 Skill 引导及离线包下载（`/account/agent-skill/`）。
-    - `search.py`：首页 `/` 检索、筛选、排序与已存筛选——采用两步轻量分页水合、模型信号同步失效的 30s 筛选分面缓存、Meilisearch 分页下推（仅取文档 ID）、PostgreSQL `MaterialTextChunk` 亚毫秒正文摘录定位与 XSS 安全高亮。
-    - `workspace.py`：星标切换（支持 JS 与无 JS `formaction` 回跳）、`/workspace/starred/`、`/workspace/recent/` 与 `/filters/saved/`。
-    - `uploads.py`：统一文件/整文件夹分片上传（`/upload/`）、批次详情与失败重试（`/batches/<id>/`）、个人上传历史（`/my/uploads/`）与批量 BibTeX 导入（`/publications/import-bib/`）。
-    - `materials.py`：资料详情（预览与全文切换、三种引文、批注、双向关联与 JS 按需关联候选）、带乐观锁的编辑/版本替换、重试处理、软删除撤销及分页回收站（`/recycle-bin/`）。
-    - `files.py`：授权下载与多格式在线预览（`Range`、`ETag`/`304`、`X-Accel-Redirect` 及无效 `Range` 416 前置校验）。
-    - `directories.py`：项目目录树、目录增改移删（含乐观锁）、跨项目权限确认移动、目录 ZIP 下载及按批次恢复。
-    - `workflows.py`：项目空间列表、历史版本恢复、批量资料操作、成果目录及 XLSX/CSV/BibTeX 导出。
-    - `management.py`：自有 `/manage/` 管理中心（成员按角色/状态筛选与强制吊销 PAT、项目组与负责人维护、专题合集、分类、期刊与 `/manage/audit/` 审计日志中心）。
-    - `system.py`：`/health/` 健康探针、`/system/` 运行诊断、超时任务恢复与全量重建索引。
+    - `auth.py`：登录限流（按 `connection.features.supports_json_field_contains` 分支对齐 PostgreSQL `details__contains` GIN 索引与 SQLite `details__remote_ip`）、可信代理 IP 解析、强制改密（复用中间件 `request.must_change_password` 避免重复查库）、个人设置与 PAT 管理（`/account/`，捕获并发创建令牌上限 `ValidationError`）、Agent 与 Skill 引导及离线包下载（`/account/agent-skill/`）。
+    - `search.py`：首页 `/` 检索、筛选、排序与已存筛选——含关键词时默认按「相关度优先（`relevance`）」排序；采用两步轻量分页水合、模型信号同步失效的 30s 筛选分面缓存、Meilisearch 分页下推（通过 `attributesToCrop`/`_formatted` 直接返回标题高亮 `highlighted_title` 与上下文摘录，零额外 SQL 正文查询）、多词与 PostgreSQL `MaterialTextChunk` GIN 数据库回退及 XSS 安全高亮。
+    - `workspace.py`：星标切换（支持 JS 与无 JS `formaction` 回跳）、`/workspace/starred/`、`/workspace/recent/`、`/filters/saved/` 与快捷搜索（Meilisearch `page_size=8` 分页下推 + `build_folder_path_map` + `.defer("current_version__extracted_text")`）。
+    - `uploads.py`：统一文件/整文件夹分片上传（`/upload/`）、批次详情与失败重试（`/batches/<id>/`）、只读状态轮询接口（`/batches/<id>/status/` → `upload_batch_status`）、个人上传历史（`/my/uploads/`）与批量 BibTeX 导入（`/publications/import-bib/`，复用 `services/bib_import.py` 预加载全部活跃 `Journal` 消除 N+1，并在事务提交后同步索引新建成果）。
+    - `materials.py`：资料详情（`original` 模式仅通过 `Length` 统计字数不加载整段 `extracted_text`，切换「已提取全文」时由 JS 懒加载或无 JS `?view=text` 渲染；不可预览格式直接展示摘录）、只读处理状态轮询接口（`/materials/<id>/status/` → `material_processing_status`，`Cache-Control: private, no-store`）、三种引文、批注、双向关联与 JS 按需关联候选、带 `expected_updated_at` 乐观锁的编辑（单次查询校验分组与合集归属）/版本替换（`replace_material` 返回 `409` 并支持 `force_overwrite`）、支持 `next` 安全回跳的 `retry_processing`、软删除撤销及分页回收站（`/recycle-bin/`，彻底清理时同步调用 `_call_delete_index_materials` 移除索引文档）。
+    - `files.py`：授权下载、速率受限缩略图（`material_thumbnail` 接入 `check_preview_rate_limit` 与磁盘缓存）、独立全文懒加载端点 `/materials/<id>/preview/text/`（`material_extracted_text`，速率受限 + `no-store` JSON）与多格式在线预览（Quick Preview `fragment=1` 直接返回服务端渲染的 `partials/preview_stage.html` 并跳过 `extracted_text` 抽取；`Range`、`ETag`/`304`、`X-Accel-Redirect` 及无效 `Range` 416 前置校验；`READY` 图片跳过冗余二次全量解码；`.defer("extracted_text")`）。
+    - `directories.py`：项目目录树、目录检索 Meilisearch 分页下推（`page_size=30`、`updated_at:desc`，`scope="all"` 配合 `build_folder_path_map`）、目录增改移删（含乐观锁及带 `updated_at=now` 的批量更新）、跨项目及公共组暴露权限确认移动（`move_materials` 校验 `can_publish_to_group` 与 `confirm_public`）、目录 ZIP 下载及按批次恢复。
+    - `workflows.py`：项目空间列表、历史版本恢复、批量资料操作（同步 `_call_enqueue_index_materials`）、成果目录（支持 `q` 关键词检索、`sort` 排序、单次 `PUBLICATION_EXPORT_MAX_ROWS` 默认 2000 行上限及 `xlsx` / `csv` / `bib` / `gbt7714` / `apa` 五格式导出）。
+    - `management.py`：自有 `/manage/` 管理中心（成员按角色/状态筛选、停用账号自动吊销全量有效 PAT 与强制吊销 PAT、项目组与负责人维护、专题合集、分类改名触发关联资料重索引、期刊改名/改缩写全量同步含无文件成果在内的资料索引，以及 `/manage/audit/` 审计日志中心）。
+    - `system.py`：`/health/` 健康探针、`/system/` 运行诊断（`active_indexable_count` 统计含纯 BibTeX 资料、Redis 连接 `try/finally` 关闭、SQL `GROUP BY` 聚合去重分组存储、生产环境 300s 缓存的孤儿存储扫描及无 JS 兼容的 `POST action="refresh_storage"` 手动刷新）、超时任务恢复与全量重建索引。
     - `guide.py`：登录受保护的站内使用手册门户（`/guide/`、`/guide/<slug>/`），支持全册关键词检索、章节路线图与上下文操作直达。
-    - `_helpers.py`：公共审计辅助、权限装饰器与带队列背压（`RQ_MAX_QUEUE_DEPTH`）和超时控制的任务入队封装。
-  - `services/`：领域服务模块（`uploads.py`、`preview.py`、`metadata_schemas.py`、`storage_governance.py`、`audit.py`、`skill_bundle.py`、`guide.py`、`folders.py`、`exports.py`、`bibliography.py`、`search.py`、`tasks.py`、`validation.py`）。其中 `metadata_schemas.py` 维护 7 类科研档案扩展属性白名单与 `effective_years` 提取；`preview.py` 与 `tasks.py` 覆盖 `.m`/`.bib` 代码预览（UTF-8 / GB18030 自适应）、新旧版 Office（`.doc/.xls/.ppt/.docm`）预览抽取与零解压 `.zip` Central Directory 目录树预览；`guide.py` 负责 `docs/guide/` 的缓存渲染、`nh3` 白名单清洗、语义提示框、代码块复制栏、小节锚点与全册检索。
+    - `_helpers.py`：公共审计辅助、权限装饰器、带队列背压（`RQ_MAX_QUEUE_DEPTH`）和超时控制的任务入队封装，以及兼容历史 `enqueue_index_versions` 测试补丁的资料级 `_call_enqueue_index_materials` / `_call_delete_index_materials` 桥接器。
+  - `services/`：领域服务模块（`material_query.py`、`material_ops.py`、`bib_import.py`、`uploads.py`、`preview.py`、`metadata_schemas.py`、`storage_governance.py`、`audit.py`、`skill_bundle.py`、`guide.py`、`folders.py`、`exports.py`、`bibliography.py`、`search.py`、`tasks.py`、`validation.py`）。其中：
+    - `material_query.py`、`material_ops.py`、`bib_import.py`：统一 Web 视图与 `/api/v1/` 的成果/资料查询（含 `build_publication_queryset` 与 `PagedSearchPaginator`）、事务性写操作（`toggle_material_star`、标签规范化与合并、乐观锁与软删除/恢复、批注/关联校验）及 `.bib` 批量解析预检与导入流水线。
+    - `exports.py` 与 `bibliography.py`：统一使用 `parse_author_list` 拆分作者；扩展成果 `HEADERS` 至 15 列（新增「署名角色」「通讯作者」「期刊缩写」，保持「项目组」位于最后一列）并新增 `gbt7714` / `apa` 批量导出。
+    - `search.py`：以 `Material` 为中心的索引与检索服务（`search_document_for_material` 兼容 `current_version=None` 并写入 `updated_at`、`index_material`、`index_materials`、`delete_materials_from_index`、`enqueue_index_materials` 投递 `"search"` RQ 队列）；复用全局 `_MEILI_SESSION`（保留 `requests` 补丁测试接缝）；通过进程级 `_ensure_index_cached()` 消除写入路径索引校验风暴；`_iter_json_batches(..., return_bytes=True)` 单次 UTF-8 序列化；`rebuild_search_index_all` 采用临时索引 + keyset 分页 + 4 任务流水线批量写入 + `/swap-indexes` 原子切换实现零停机重建；重排 `searchableAttributes`（13 个元数据字段优先于 `extracted_text`）、将 `corresponding_authors` 纳入 `cmn` 分词、`updated_at` 设为可排序，并支持 `attributesToCrop`/`_formatted` 摘录高亮及多词 + PostgreSQL `MaterialTextChunk` GIN 回退检索。
+    - `preview.py` 与 `tasks.py`：`build_preview_context` 支持 `include_extracted_text=False` 跳过正文读取并在开启时合并单次磁盘读取（消除 Markdown/CSV/代码双读），`get_extracted_text_summary` 仅通过 SQL `Length` 检查正文存在性；`process_version` 在非强制重处理时复用已有 `sha256`、对 PDF 实施 100 万字符早停（`_extract_pdf_text_bounded`），并对同 `(stored_file_id, extension)` 已就绪记录直接复用解析结果与预览文件；大幅扩展 `CODE_TEXT_PREVIEW_EXTENSIONS`（覆盖 `.ts`/`.tsx`/`.jsx`/`.c`/`.cpp`/`.rs`/`.go`/`.java`/`.r`/`.sql`/`.sh`/`.toml`/`.log`/`.env` 等常见源码与配置），并在 `PREVIEW_CODE_MAX_LINES = 5000` 行内拆分为 `"lines"` 渲染带行号代码块、Office 预览抽取与零解压 `.zip` 目录树预览。
+    - `folders.py`：`build_folder_path_map` 按层级批量解析目录路径（`O(depth)` 查询替代逐条 `O(N * depth)` 祖先回溯）。
+    - `storage_governance.py`：基于 `~Exists`、`iterator(chunk_size=200)` 与预加载引用集合实现的 O(1) 常量查询存储估算与清理，覆盖 `objects/`、历史 `originals/`、`previews/` 与 `thumbnails/`，仅对候选孤儿文件在 `unlink` 前执行单条 TOCTOU 复核。
+    - `metadata_schemas.py`、`guide.py`、`skill_bundle.py` 分别维护 7 类科研档案扩展属性（`serialize_extra_metadata_schemas()`）、`/guide/` 缓存渲染与 `nh3` 清洗，以及内置 Skill 离线包确定性构建（`skill_bundle_available()` 强制要求 `SKILL.md`、`teaminfo_cli.py` 与 `teaminfo_mcp.py` 齐全并扫描拦截密钥泄露）。
   - `management/commands/`：`bootstrap_admin`、`configure_search`、`rebuild_search_index`、`gc_storage`、`verify_storage`。
   - `search.py` 与 `tasks.py`：向后兼容的薄导入垫片，保留既有的 RQ `library.tasks.*` 队列路径。
-  - `static/library/` 与 `templates/`：原生 CSS（`@layer` 与分页面样式表）、零依赖模块化 JS（含 `guide.js`）与零内联脚本/样式的 Django 模板（详见 [`DESIGN.md`](../../DESIGN.md)）。
+  - `static/library/` 与 `templates/`：按页按需加载的模块化 CSS（`app.css` 核心 + `search.css`/`publications.css`/`auth.css`/`account.css`/`detail.css`/`directory.css`/`guide.css`/`upload.css`/`manage.css`）、门控 CSRF `<meta>`、零内联脚本/样式与 13 个模块化原生 JS 文件（`app-core.js` 核心 + 按页加载模块，已移除 `workflows.js`；详见 [`DESIGN.md`](../../DESIGN.md)）。
   - `tests/`：Django 单元与回归测试套件（详见 [`CONTRIBUTING.md`](../../CONTRIBUTING.md)）。
-- `skills/teaminfo-library/`：跨平台 Agent Skill 单一事实源（`SKILL.md`、`references/*.md`、`scripts/teaminfo_cli.py` 与跨平台安装脚本 `scripts/install.{py,sh,ps1}`）。
+- `skills/teaminfo-library/`：跨平台 Agent Skill 单一事实源（`SKILL.md`、`references/*.md`、`scripts/teaminfo_cli.py`、`scripts/teaminfo_mcp.py` 与跨平台安装脚本 `scripts/install.{py,sh,ps1}`）。
 - `.claude-plugin/marketplace.json`：Claude Code 插件市场清单，直接指向 `./skills/teaminfo-library`。
 - `docs/guide/`：7 篇中文课题组使用手册（经 `.dockerignore` 例外规则随镜像打包，驱动站内 `/guide/`）。
-- `scripts/`：宿主机运维脚本（`backup.sh`、`restore.sh`、`restore-check.sh`、`verify_topology.sh`、`benchmark_scale.py`）。
+- `scripts/`：宿主机运维与基准脚本（`_archive_verify.sh` 共享归档安全与清单校验、`backup.sh`、`restore.sh`、`restore-check.sh`、`verify_topology.sh`、`benchmark_scale.py`）。
+- `.github/workflows/ci.yml`：CI 门禁流水线，除静态检查、Django 单测与双模式 Playwright/axe-core E2E 外，执行 Agent Skill / CLI / `teaminfo_mcp.py` / `install.py` 校验及 SQLite + PostgreSQL 规模 SQL 预算回归基准（`benchmark_scale.py --assert-sql-budget`）。
 - `tests/`：黑盒 Playwright + 自托管 `axe-core` E2E 套件（`tests/e2e/`）与容器拓扑集成测试（`tests/integration/`）。
 
 ## 3. 核心领域与存储不变量
@@ -84,14 +94,16 @@ worker（manage.py rqworker default，非 root 用户 appuser UID 10001）
 - **跨组标签与导出过滤一致**：多组共享资料与跨组专题合集在所有 Web 页面、首页筛选参数校验及 CSV/XLSX 导出中，统一按当前用户可见范围过滤标签并拒绝未授权分组推断。
 - **负责人管理边界与回收站恢复**：非上传者负责人仅在资料所属全部启用分组均由其负责（且非空）时方可编辑、移动、软删除或从回收站恢复；跨未负责分组的条目由系统管理员处理；彻底粉碎（`purge`）仅限 `staff` / `superuser`。
 - **统一 404 隐匿与同级保护**：未授权的资料、目录、上传批次、`/manage/`、`/system/` 与 `/api/v1/` 资源均返回 `404`；普通 `is_staff` 管理员不可编辑、停用、重置密码或吊销其他同级 `is_staff` 与 `superuser` 账号的 PAT（仅允许自助维护本人信息）。
-- **结构化审计与公开二次确认**：管理与写入操作均记录脱敏后的 `before` / `after` / `changed_fields` 差异；将私有资料加入公共组或存在私有组的成员上传/导入至公共组时，Web 与 `/api/v1/` 均强制要求显式二次确认（`confirm_public`）。
+- **结构化审计与公开二次确认**：管理与写入操作均记录脱敏后的 `before` / `after` / `changed_fields` 差异；将私有或无目录资料加入公共组，或存在私有组的成员上传/编辑/移动/批量整理/导入至公共组时，Web 与 `/api/v1/` 均强制要求显式二次确认（`confirm_public`）。
+- **公共组发布与建目录分离（Scheme A）**：任何活跃账号均可向启用的公共组发布、移动或归属资料（`can_publish_to_group`），但公共组下新建文件夹仍由 `folders.can_create` 限定为显式成员、负责人或管理员。
 
 ### 内容寻址去重与存储治理
 
 在 `DATA_ROOT/files`（`MEDIA_ROOT`）目录下：
 
-- `objects/<sha256[:2]>/<sha256>`：由 `StoredFile` 跟踪的内容寻址二进制对象。删除或软删除资料不会删除仍被任何 `MaterialVersion`（含回收站内版本）引用的物理对象；彻底清理后由运维通过 `manage.py gc_storage` 按宽限期回收未引用对象，并通过 `manage.py verify_storage` 校验磁盘 SHA-256 完整性。
+- `objects/<sha256[:2]>/<sha256>`：由 `StoredFile` 跟踪的内容寻址二进制对象；`originals/`：历史版本直存文件路径。删除或软删除资料不会删除仍被任何 `MaterialVersion`（含回收站内版本）引用的物理对象；彻底清理后由运维通过 `manage.py gc_storage` 按宽限期与活跃上传窗口以 O(1) 查询回收 `objects/`、`originals/`、`previews/` 与 `thumbnails/` 中未引用的孤儿文件，并通过 `manage.py verify_storage` 校验磁盘 SHA-256 完整性。
 - `previews/<material_id>/<version_number>/<uuid>.pdf`：Office 文档经 LibreOffice 转换生成的 PDF 预览缓存。
+- `thumbnails/<sha256[:2]>/<sha256>_<w>x<h>.(png|jpg)`：图片缩略图内容寻址原子磁盘缓存（替代 Redis 缓存存储），由 `manage.py gc_storage` 一并统计与回收不再被 `MaterialVersion` 或 `StoredFile` 引用的孤儿缩略图。
 
 ### 并发加锁顺序
 
@@ -110,7 +122,7 @@ worker（manage.py rqworker default，非 root 用户 appuser UID 10001）
 
 ## 5. 性能与容量基线
 
-- **查询预算与索引分批**：首页通过两步轻量分页水合、30s 信号失效分面缓存与 `MaterialTextChunk` GIN 索引控制在 `12`–`15` 次查询内完成；后台列表、回收站与审计中心全部实施服务端检索分页；Meilisearch 批量写入受条数（`50`）与序列化字节预算（`MEILI_MAX_BATCH_BYTES = 20 MiB`）双重约束，避免大文档触发 `413`。
+- **查询预算、正文减负与零停机重建**：首页通过两步轻量分页水合、30s 信号失效分面缓存、Meilisearch `_formatted` 摘录直出与 `MaterialTextChunk` GIN 索引控制在 `12`–`15` 次查询内完成；全链路列表/详情/快捷预览统一延迟加载 `extracted_text`（详情页切换「已提取全文」时再按需请求或通过 `?view=text` 渲染）；后台列表、回收站与审计中心全部实施服务端检索分页；Meilisearch 批量写入受条数（`50`）与单次 UTF-8 序列化字节预算（`MEILI_MAX_BATCH_BYTES = 20 MiB`）双重约束，并通过临时索引 + keyset 分页 + `/swap-indexes` 原子切换实现零停机全量重建。
 - **流式打包与导出实测**：500 文件（约 500 MiB）目录流式 ZIP 耗时约 `2.5–3.6s`（峰值 RSS `~77–79 MiB`）；2,000 条成果导出约 `1.6–2.2s`（XLSX）与 `0.6s`（CSV）。
 - **关键上限**：单文件 `100 MB`、单批次 `1 GB` / `500` 文件、前端分片阈值 `50` 文件 / `200 MB`、文本预览 `2 MB`、CSV 预览 `500` 行 / `100` 列、ZIP 目录树预览 `500` 条目（后台说明文件索引上限 `128 KiB` / 压缩比 `<= 100`）、预览限流 `120` 次 / `60s`、Meilisearch 最大命中 `50,000`、上传路径最长 `2048` 字符且最多嵌套 `20` 层、批量资料 ZIP 上限 `200` 条 / `1 GB`、目录 ZIP 上限 `2,000` 条 / `1 GB`、批量目录选择上限 `100` 个、Nginx `client_max_body_size 1050m`。
 
@@ -121,14 +133,14 @@ worker（manage.py rqworker default，非 root 用户 appuser UID 10001）
 ```text
 跨平台 Skill 分发层（skills/teaminfo-library/）
 ├── 渠道 1：npx skills add ... -> ~/.agents/skills/teaminfo-library/
-├── 渠道 2：/account/agent-skill/bundle.{tar.gz,zip} + SHA256SUMS + install.{py,sh,ps1}
-└── 渠道 3：.claude-plugin/marketplace.json（及可选薄 MCP Stdio 适配层）
-      │ 通过 python3 显式调用
+├── 渠道 2：/account/agent-skill/bundle.{tar.gz,zip} + SHA256SUMS + install.{py,sh,ps1}（强制校验/防炸弹/回滚）
+└── 渠道 3：.claude-plugin/marketplace.json（及可选薄 MCP Stdio 适配层 teaminfo_mcp.py）
+      │ 通过 python3 显式调用（CLI 或 JSON-RPC 2.0 MCP stdio）
       ▼
 本地命令行层（skills/teaminfo-library/scripts/teaminfo_cli.py，纯 Python 3.9+ 标准库）
 ├── 凭证优先级：TEAMINFO_URL / TEAMINFO_TOKEN > ~/.config/teaminfo/config.json（0600）
-├── 安全护栏：禁止命令行 --token、上传前 SHA-256 查重、写前 dry-run、正文切片 <= 50,000
-└── 稳定退出码：0 成功、2 参数/兼容错误、3 认证/权限不足、4 不存在、5 冲突、6 网络/限流
+├── 传输与安全护栏：--ca-bundle、拒绝 3xx 重定向、有界连接池、上传前 SHA-256 查重与纯元数据 dry-run、正文切片 <= 50,000
+└── 稳定退出码：0 成功、2 参数/兼容错误、3 认证/权限不足、4 不存在、5 冲突、6 网络/限流（上限 3 次/5s 退避）
       │ Authorization: Bearer ti_pat_<prefix>_<secret>
       ▼
 服务端接口层（/api/v1/*，library/api/）
@@ -140,9 +152,9 @@ worker（manage.py rqworker default，非 root 用户 appuser UID 10001）
 
 ### 6.1 PAT 安全模型与接口不变量
 
-- **令牌格式与生命周期**：采用 `ti_pat_<8位十六进制前缀>_<32+位随机密钥>`；数据库仅存 `prefix` 与 SHA-256 `token_hash`（常量时间比对），明文仅在创建时展示一次（`Cache-Control: private, no-store`）。管理员重置密码强制吊销名下全部有效 PAT；成员自行改密默认勾选吊销既有 PAT。
+- **令牌格式与生命周期**：采用 `ti_pat_<8位十六进制前缀>_<32+位随机密钥>`；数据库仅存 `prefix` 与 SHA-256 `token_hash`（常量时间比对），明文仅在创建时展示一次（`Cache-Control: private, no-store`）。单用户同时有效 PAT 上限为 `MAX_ACTIVE_PATS_PER_USER`（默认 `50`）；管理员重置密码或停用成员账号均强制吊销名下全部有效 PAT；成员自行改密默认勾选吊销既有 PAT。
 - **权限域与分组收窄**：支持 `read`（默认）、`write`、`delete` 三级权限域及可选 `allowed_groups` 分组收窄（留空兼容账号全部分组，非空则对含管理员在内的所有端点严格取有效交集，分组停用时 fail-closed）。缺少令牌权限域返回 `403 SCOPE_INSUFFICIENT`，缺少对象/分组角色或超出 `allowed_groups` 返回 `403 PERMISSION_DENIED`。
-- **统一 JSON 错误信封**：所有错误统一返回 `{"error": {"code", "message", "details"}}` 并附带 `Cache-Control: private, no-store` 与 `X-Content-Type-Options: nosniff`，核心错误码包括 `AUTH_INVALID`（401）、`SCOPE_INSUFFICIENT`（403）、`PERMISSION_DENIED`（403）、`NOT_FOUND`（404）、`VALIDATION_ERROR`（400）、`CONFLICT_OPTIMISTIC_LOCK`（409，附 `details.latest`）、`HASH_DUPLICATE`（409）、`PAYLOAD_TOO_LARGE`（413）与 `RATE_LIMITED`（429）。
+- **查库前 IP 失败限流与统一 JSON 错误信封**：`_authenticate_agent_request` 在查询数据库前按来源 IP 拦截高频鉴权失败（`AGENT_API_IP_FAIL_LIMIT=30` / `60s`）；`AgentAPIMiddleware` 与 Nginx `@api_rate_limited` 确保 `/api/v1/` 下所有错误（含 `400`/`401`/`403`/`404`/`405`/`413`/`429`/`5xx`）统一返回 `{"error": {"code", "message", "details"}}` 并附带 `Cache-Control: private, no-store` 与 `X-Content-Type-Options: nosniff`，核心错误码包括 `AUTH_INVALID`（401）、`SCOPE_INSUFFICIENT`（403）、`PERMISSION_DENIED`（403）、`NOT_FOUND`（404）、`VALIDATION_ERROR`（400）、`CONFLICT_OPTIMISTIC_LOCK`（409，附 `details.latest`）、`HASH_DUPLICATE`（409）、`PAYLOAD_TOO_LARGE`（413）与 `RATE_LIMITED`（429）。
 - **乐观锁与软删除红线**：资料更新、版本替换、目录编辑与 `batch-organize` 均强制校验 `expected_updated_at`；删除端点仅移入回收站并配套 `/restore/` 撤回，`/api/v1/` 永不暴露永久清理接口（`hard_purge_exposed: false`）。
 
 ### 6.2 `/api/v1/` 端点清单（28 条路由，37 个操作）
@@ -181,10 +193,10 @@ worker（manage.py rqworker default，非 root 用户 appuser UID 10001）
 | 软删除与恢复 | `/api/v1/folders/<id>/` | `DELETE` | `delete` | 软删除目录子树及内含资料 |
 | 软删除与恢复 | `/api/v1/folders/<id>/restore/` | `POST` | `delete` | 按删除批次恢复目录 |
 
-### 6.3 薄 MCP Stdio 适配层扩展契约（预留）
+### 6.3 薄 MCP Stdio 适配层（`teaminfo_mcp.py`）
 
-- **传输与凭证边界**：未来若需 MCP 接入，可新增轻量 stdio 进程（如 `python3 scripts/teaminfo_mcp.py`），仅经 `stdin`/`stdout` 收发 JSON-RPC 2.0，日志全部输出至 `stderr`；凭证仅从环境变量或 `0600` 配置文件读取，工具 Schema 严禁定义 `token` 入参。
-- **安全透传**：直接委托 `teaminfo_cli.py --json`，维持 `limit <= 50000`、写前 `dry_run=true`、强制 `expected_updated_at`、404 隐匿以及零永久清理工具暴露，将 CLI 退出码 `2/3/4/5/6` 统一映射为 `{code, message, details, exit_code}`。
+- **传输与凭证边界**：`skills/teaminfo-library/scripts/teaminfo_mcp.py` 为零第三方依赖的 Python 3.9+ 标准库 MCP 服务端（JSON-RPC 2.0，协议版本 `2024-11-05`），仅经 `stdin`/`stdout` 收发 JSON-RPC 消息，诊断信息仅输出至 `stderr`；凭证仅从环境变量或 `0600` 配置文件读取，全量 18 个工具的 `inputSchema` 均严禁定义 `token` 或 `hard_purge` 入参，并自动对响应及错误中的 `ti_pat_*` 字面量进行 `[REDACTED]` 脱敏。
+- **安全透传与错误映射**：严格以子进程形式委托 `teaminfo_cli.py --json` 执行（覆盖自发现、检索/分片阅读/引用、SHA-256 查重/上传/更新/批量整理/BibTeX 导入、批注/关联与软删除/恢复），保持 `limit <= 50000`、`teaminfo_organize_materials` 与 `teaminfo_bib_import` 默认 `dry_run=true`、强制 `expected_updated_at`、404 隐匿以及零永久清理工具暴露，并将 CLI 非零退出码 `2/3/4/5/6` 统一映射为 MCP `isError: true` 结构化载荷 `{code, message, details, exit_code}`。
 
 ## 7. 历史规格归档
 

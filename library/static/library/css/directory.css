@@ -577,6 +577,12 @@
     overflow-wrap: anywhere;
   }
 
+  .directory-files .material-select {
+    display: inline-flex;
+    align-items: center;
+    cursor: pointer;
+  }
+
   .directory-files > li > div:not(.file-badge):not(.directory-file-actions) {
     display: flex;
     flex-direction: column;
@@ -677,6 +683,11 @@
     .directory-tree-root,
     .directory-tree-link {
       min-block-size: var(--target-size);
+    }
+
+    .tree-expand-all {
+      min-inline-size: var(--target-size);
+      justify-content: center;
     }
 
     .directory-branch-toggle {

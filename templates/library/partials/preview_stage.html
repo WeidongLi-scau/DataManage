@@ -48,7 +48,12 @@
   {% if preview_payload.truncated %}
     <div class="preview-truncation-banner" role="note">文件超过在线预览大小限制，仅展示前 {{ preview_payload.max_bytes_mb|default:2 }} MB 内容；完整内容请下载原件查看。</div>
   {% endif %}
-  <pre class="code-preview" tabindex="0"><code>{{ preview_payload.text }}</code></pre>
+  {% if preview_payload.lines %}
+    <div class="code-preview" tabindex="0" data-code-language="{{ preview_payload.language|default:'txt' }}"><ol class="code-preview-lines">{% for line in preview_payload.lines %}<li class="code-preview-line"><code>{{ line }}</code></li>{% if not forloop.last %}
+{% endif %}{% endfor %}</ol></div>
+  {% else %}
+    <pre class="code-preview" tabindex="0"><code>{{ preview_payload.text }}</code></pre>
+  {% endif %}
 {% elif preview_kind == 'zip' %}
   <div class="zip-preview-summary" role="status">
     <span>共 <strong class="tabular">{{ preview_payload.total_files }}</strong> 个文件{% if preview_payload.dir_count %}（含 <span class="tabular">{{ preview_payload.dir_count }}</span> 个目录项）{% endif %}</span>

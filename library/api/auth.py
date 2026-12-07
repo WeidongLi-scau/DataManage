@@ -13,6 +13,7 @@ from django.core.exceptions import (
     TooManyFieldsSent,
     TooManyFilesSent,
 )
+from django.db.models import prefetch_related_objects
 from django.http import JsonResponse, RawPostDataException, UnreadablePostError
 from django.http.multipartparser import MultiPartParserError
 from django.utils import timezone
@@ -98,6 +99,48 @@ def _is_ip_allowed(client_ip: str) -> bool:
     return any(parsed_ip in net for net in networks)
 
 
+def _ip_fail_rate_limit_context(client_ip: str) -> tuple[int, int, str, int] | None:
+    if not client_ip:
+        return None
+    limit = max(1, int(getattr(settings, "AGENT_API_IP_FAIL_LIMIT", 30)))
+    window = max(1, int(getattr(settings, "AGENT_API_IP_FAIL_WINDOW_SECONDS", 60)))
+    now_ts = int(time.time())
+    bucket = now_ts // window
+    retry_after = max(1, window - (now_ts % window))
+    key = f"agent_api_ip_fail_rl:{client_ip}:{bucket}"
+    return limit, window, key, retry_after
+
+
+def _check_agent_ip_fail_rate_limit(client_ip: str) -> int | None:
+    ctx = _ip_fail_rate_limit_context(client_ip)
+    if ctx is None:
+        return None
+    limit, _, key, retry_after = ctx
+    try:
+        count = cache.get(key)
+        if count is not None and int(count) >= limit:
+            return retry_after
+    except Exception:
+        logger.warning("Agent API IP fail rate-limit cache error for ip=%s", client_ip, exc_info=True)
+    return None
+
+
+def _record_agent_ip_fail(client_ip: str) -> None:
+    ctx = _ip_fail_rate_limit_context(client_ip)
+    if ctx is None:
+        return
+    _, window, key, _ = ctx
+    try:
+        if cache.add(key, 1, timeout=window):
+            return
+        try:
+            cache.incr(key)
+        except ValueError:
+            cache.set(key, 1, timeout=window)
+    except Exception:
+        logger.warning("Agent API IP fail counter cache error for ip=%s", client_ip, exc_info=True)
+
+
 def _check_agent_rate_limit(token_id: int) -> int | None:
     limit = int(getattr(settings, "AGENT_API_RATE_LIMIT", 120))
     window = max(1, int(getattr(settings, "AGENT_API_RATE_WINDOW_SECONDS", 60)))
@@ -159,8 +202,24 @@ def _authenticate_agent_request(request):
             ),
         )
 
+    ip_retry_after = _check_agent_ip_fail_rate_limit(client_ip)
+    if ip_retry_after is not None:
+        return (
+            None,
+            client_ip,
+            None,
+            api_error(
+                "RATE_LIMITED",
+                "Too many failed authentication attempts; retry later.",
+                status=429,
+                details={"retry_after": ip_retry_after, "reason": "ip_rate_limited"},
+                headers={"Retry-After": str(ip_retry_after)},
+            ),
+        )
+
     raw_token, header_reason = _extract_bearer_token(request)
     if header_reason is not None or raw_token is None:
+        _record_agent_ip_fail(client_ip)
         return (
             None,
             client_ip,
@@ -174,6 +233,7 @@ def _authenticate_agent_request(request):
 
     prefix = parse_pat_prefix(raw_token)
     if prefix is None:
+        _record_agent_ip_fail(client_ip)
         return (
             None,
             client_ip,
@@ -185,13 +245,9 @@ def _authenticate_agent_request(request):
             ),
         )
 
-    token = (
-        PersonalAccessToken.objects.select_related("user")
-        .prefetch_related("allowed_groups")
-        .filter(prefix=prefix)
-        .first()
-    )
+    token = PersonalAccessToken.objects.select_related("user", "user__account_state").filter(prefix=prefix).first()
     if token is None or not token.verify_token(raw_token):
+        _record_agent_ip_fail(client_ip)
         return (
             None,
             client_ip,
@@ -204,6 +260,7 @@ def _authenticate_agent_request(request):
         )
 
     if token.is_revoked:
+        _record_agent_ip_fail(client_ip)
         return (
             None,
             client_ip,
@@ -217,6 +274,7 @@ def _authenticate_agent_request(request):
 
     now = timezone.now()
     if token.is_expired(now=now):
+        _record_agent_ip_fail(client_ip)
         return (
             None,
             client_ip,
@@ -229,6 +287,7 @@ def _authenticate_agent_request(request):
         )
 
     if not token.user.is_active:
+        _record_agent_ip_fail(client_ip)
         return (
             None,
             client_ip,
@@ -240,7 +299,12 @@ def _authenticate_agent_request(request):
             ),
         )
 
-    if UserAccountState.objects.filter(user_id=token.user_id, must_change_password=True).exists():
+    try:
+        acct_state = token.user.account_state
+    except UserAccountState.DoesNotExist:
+        acct_state = None
+    if acct_state is not None and acct_state.must_change_password:
+        _record_agent_ip_fail(client_ip)
         return (
             None,
             client_ip,
@@ -252,6 +316,7 @@ def _authenticate_agent_request(request):
             ),
         )
 
+    prefetch_related_objects([token], "allowed_groups")
     return token, client_ip, now, None
 
 
@@ -274,12 +339,17 @@ def _enforce_scope_and_rate_limit(request, token, client_ip: str, now, scope: st
 
     parsed_ip = auth_views._parse_ip(client_ip)
     last_used_ip = str(parsed_ip) if parsed_ip is not None else None
-    PersonalAccessToken.objects.filter(pk=token.pk).update(
-        last_used_at=now,
-        last_used_ip=last_used_ip,
-    )
-    token.last_used_at = now
-    token.last_used_ip = last_used_ip
+    if (
+        token.last_used_at is None
+        or (now - token.last_used_at).total_seconds() >= 60
+        or token.last_used_ip != last_used_ip
+    ):
+        PersonalAccessToken.objects.filter(pk=token.pk).update(
+            last_used_at=now,
+            last_used_ip=last_used_ip,
+        )
+        token.last_used_at = now
+        token.last_used_ip = last_used_ip
 
     request.agent_token = token
     request.agent_user = token.user

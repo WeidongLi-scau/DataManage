@@ -1108,6 +1108,7 @@
     .guide-mobile-nav a,
     .guide-toc a,
     .guide-mobile-toc a,
+    .guide-disclosure > summary,
     .guide-copy-btn,
     .guide-back-top,
     .guide-heading-anchor {

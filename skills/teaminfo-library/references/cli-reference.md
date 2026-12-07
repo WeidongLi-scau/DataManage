@@ -10,6 +10,8 @@
 - [Upload, Update, and Batch Commands](#upload-update-and-batch-commands)
 - [Folders, Stars, Filters, Annotations, and Relations](#folders-stars-filters-annotations-and-relations)
 - [Soft Delete and Restore Commands](#soft-delete-and-restore-commands)
+- [MCP Stdio Adapter (`teaminfo_mcp.py`)](#mcp-stdio-adapter-teaminfo_mcp.py)
+- [Installer Options (`install.py`)](#installer-options-install.py)
 
 ## Invocation and Global Options
 
@@ -24,9 +26,12 @@ Global options (accepted before or after `<command>`):
 - `--url URL`: TeamInfo base URL (`http://` or `https://`), overrides `TEAMINFO_URL` and config.
 - `--profile PROFILE`: Credential profile name in `config.json`.
 - `--timeout TIMEOUT`: HTTP timeout in seconds (default `30`).
+- `--ca-bundle PATH`: Custom CA certificate bundle PEM path (overrides `TEAMINFO_CA_BUNDLE` and `SSL_CERT_FILE`).
 - `--json`: Output JSON to stdout (also formats errors as JSON to stderr).
 - `--table`: Output aligned ASCII/UTF-8 table to stdout (mutually exclusive with `--json`).
 - `--version`: Print `teaminfo_cli 1.0.0` and exit.
+
+Transport guards: the CLI uses a bounded keep-alive pool (`_MAX_POOL_PER_HOST = 4`, `_MAX_POOL_KEYS = 16`), refuses HTTP `301`/`302`/`303`/`307`/`308` redirects (`UNSAFE_REDIRECT`, exit `6`) to prevent Authorization header leakage, and caps `429 RATE_LIMITED` retries at `_MAX_RETRIES = 3` / `5.0s` total sleep.
 
 ## Configuration and Credential Precedence
 
@@ -137,7 +142,7 @@ Computes local SHA-256 digests and/or checks explicit 64-char hex digests (chunk
 
 `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py upload <paths...> [OPTIONS]`
 
-Automatically computes local SHA-256 hashes and calls `/api/v1/materials/check-hash/` before uploading. Without `--dry-run` or `--allow-duplicate`, exits `5` (`HASH_DUPLICATE`) if any hash already exists.
+Automatically computes local SHA-256 hashes. With `--dry-run`, sends a metadata-only JSON pre-flight (`file_manifests` containing `filename`, `size`, and `sha256` — no file bytes transferred) to `POST /api/v1/materials/upload/`. Without `--dry-run`, calls `/api/v1/materials/check-hash/` first and exits `5` (`HASH_DUPLICATE`) if any hash already exists unless `--allow-duplicate` is passed.
 
 - Safety & tree: `--dry-run`, `--allow-duplicate`, `--confirm-public`, `--preserve-tree`, `--relative-path RELATIVE_PATH` (repeatable, must match file count; mutually exclusive with `--preserve-tree`).
 - Material metadata: `--group/--group-id GROUP_ID` (repeatable/CSV), `--folder/--folder-id FOLDER_ID`, `--category/--category-id CATEGORY_ID`, `--collection/--collection-id COLLECTION_ID` (repeatable/CSV), `--record-type {material,publication,patent,project,thesis,code_data,teaching}`, `--title TITLE`, `--description DESCRIPTION`, `--tags TAGS`, `--document-date YYYY-MM-DD`, `--extra-metadata-json JSON_OBJ`.
@@ -196,3 +201,26 @@ Calls `POST /api/v1/publications/import-bib/`.
 
 - `delete <material_id> [--expected-updated-at TOKEN]`: Soft-deletes material into the recycle bin and returns `restore_url`. Permanent purge is NOT exposed in the CLI or `/api/v1/`.
 - `restore <material_id>`: Restores a soft-deleted material from the recycle bin.
+
+## MCP Stdio Adapter (`teaminfo_mcp.py`)
+
+Zero-dependency Python 3.9+ stdlib MCP server (`JSON-RPC 2.0`, protocol `2024-11-05`) communicating strictly over `stdin`/`stdout` (diagnostics only to `stderr`), delegating every tool call to `teaminfo_cli.py --json`:
+
+```bash
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py
+```
+
+- **Credential & Secret Boundary**: Inherits `TEAMINFO_URL`, `TEAMINFO_TOKEN`, `TEAMINFO_CA_BUNDLE`, or `~/.config/teaminfo/config.json` (`0600`). No tool schema defines `token` or `hard_purge`, and any `ti_pat_*` literals are scrubbed from tool output and error payloads.
+- **Error Mapping**: Non-zero CLI exits (`2`/`3`/`4`/`5`/`6`) return MCP `isError: true` with JSON text `{"code", "message", "details", "exit_code"}`.
+- **Exposed Tools (18)**:
+  - Discovery & read: `teaminfo_whoami`, `teaminfo_capabilities`, `teaminfo_search`, `teaminfo_get_material`, `teaminfo_read_text`, `teaminfo_list_tree`, `teaminfo_cite`, `teaminfo_recent`, `teaminfo_starred`
+  - Write & organize: `teaminfo_check_hash`, `teaminfo_upload` (`dry_run` defaults `true`), `teaminfo_update_material`, `teaminfo_organize_materials` (`dry_run` defaults `true`), `teaminfo_bib_import` (`dry_run` defaults `true`), `teaminfo_annotate_add`, `teaminfo_relate_add`
+  - Soft-delete & restore: `teaminfo_soft_delete`, `teaminfo_restore`
+
+## Installer Options (`install.py`)
+
+`python3 scripts/install.py` installs/checks/updates/uninstalls `teaminfo-library` in `~/.agents/skills/` and links selected agent directories:
+
+- `--source DIR` | `--bundle ARCHIVE` | `--bundle-url URL`: Install source. Local `--bundle` checks sibling `SHA256SUMS` in the bundle's directory by default (or an external checksum file via `--sha256-file`), `--expected-sha256`, or explicit `--no-verify-sha256`.
+- `--ca-bundle PEM` / `--allow-insecure-http`: Custom CA (overrides `TEAMINFO_CA_BUNDLE` / `SSL_CERT_FILE`) and explicit opt-in if `--check --url http://...` would send a stored token over non-loopback HTTP.
+- `--check [--url URL] [--strict]` / `--update` / `--uninstall` / `--json` / `--agents LIST` / `--copy` / `--force` / `--home DIR`: `--check` enforces bidirectional file integrity (`unexpected:<rel>` and `sha256sums_missing` against `SHA256SUMS`) and optionally verifies `/api/v1/capabilities/`.

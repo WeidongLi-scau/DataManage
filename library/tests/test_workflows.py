@@ -321,7 +321,7 @@ class WorkflowTests(TestCase):
         rows = list(csv.reader(io.StringIO(csv_result.content.decode("utf-8-sig"))))
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[1][0], "论文标题")
-        self.assertEqual(rows[1][8], "15679-15689")
+        self.assertEqual(rows[1][rows[0].index("页码")], "15679-15689")
         empty = self.client.get(url, {"year": "2024", "format": "csv"})
         self.assertNotContains(empty, "论文标题")
         self.assertEqual(self.client.get(url, {"group": self.other.pk, "format": "csv"}).status_code, 404)

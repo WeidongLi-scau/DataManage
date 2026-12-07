@@ -701,11 +701,11 @@ class UploadQueueScaleAndResilienceTests(TestCase):
             self.assertEqual(legacy_resp.status_code, 302)
             self.assertRegex(legacy_resp["Location"], r"^/batches/\d+/$")
 
-    def test_upload_queue_js_css_and_workflows_expose_f14_and_preserve_phase2_contracts(self):
+    def test_upload_queue_js_css_and_table_filter_expose_f14_and_preserve_phase2_contracts(self):
         static_root = Path(__file__).resolve().parent.parent / "static" / "library"
         queue_js = (static_root / "js" / "upload-queue.js").read_text(encoding="utf-8")
         upload_css = (static_root / "css" / "upload.css").read_text(encoding="utf-8")
-        workflows_js = (static_root / "js" / "workflows.js").read_text(encoding="utf-8")
+        table_filter_js = (static_root / "js" / "table-filter.js").read_text(encoding="utf-8")
 
         for token in (
             "planChunks",
@@ -728,5 +728,5 @@ class UploadQueueScaleAndResilienceTests(TestCase):
         for token in (".queue-batch-bar", ".upload-progress-meta", ".file-metadata-row.is-paused", "forced-colors"):
             self.assertIn(token, upload_css)
 
-        self.assertIn("serverQuery", workflows_js)
-        self.assertIn("data-table-filter", workflows_js)
+        self.assertIn("serverQuery", table_filter_js)
+        self.assertIn("data-table-filter", table_filter_js)

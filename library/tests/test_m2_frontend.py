@@ -82,7 +82,7 @@ class M2FrontendRegressionTests(TestCase):
         material.save(update_fields=["current_version"])
         return material, version
 
-    def test_base_meta_and_skip_link_and_single_workflows_js(self):
+    def test_base_meta_and_skip_link_and_single_app_core_js(self):
         self.client.force_login(self.staff)
         resp = self.client.get(reverse("home"))
         self.assertEqual(resp.status_code, 200)
@@ -93,11 +93,14 @@ class M2FrontendRegressionTests(TestCase):
         self.assertIn('<meta name="text-scale" content="scale">', html)
         self.assertNotIn("status.css", html)
         self.assertIn('<main id="main-content" class="page-shell" tabindex="-1">', html)
-        self.assertEqual(html.count("workflows.js"), 1)
+        self.assertEqual(html.count("app-core.js"), 1)
+        self.assertNotIn("workflows.js", html)
 
         dir_resp = self.client.get(reverse("folder_browse", args=[self.group.pk, self.folder.pk]))
         self.assertEqual(dir_resp.status_code, 200)
-        self.assertEqual(dir_resp.content.decode().count("workflows.js"), 1)
+        dir_html = dir_resp.content.decode()
+        self.assertEqual(dir_html.count("app-core.js"), 1)
+        self.assertNotIn("workflows.js", dir_html)
 
     def test_error_pages_render_under_debug_false(self):
         with override_settings(DEBUG=False, ALLOWED_HOSTS=["testserver"]):

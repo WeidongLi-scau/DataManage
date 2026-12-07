@@ -173,7 +173,8 @@ class MultiGroupAclLeakE2ETests(unittest.TestCase):
         self.assertEqual(csv_resp.status_code, 200)
         csv_text = csv_resp.content.decode("utf-8-sig")
         csv_rows = list(csv.reader(io.StringIO(csv_text)))
-        self.assertEqual(csv_rows[1][11], self.public_group.name)
+        self.assertEqual(csv_rows[0][-1], "项目组")
+        self.assertEqual(csv_rows[1][-1], self.public_group.name)
         self.assertNotIn("E2E 绝密私有组_LEAK", csv_text)
         self.assertNotIn("E2E 停用分组_LEAK", csv_text)
 

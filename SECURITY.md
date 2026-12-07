@@ -28,18 +28,20 @@ DataManage（TeamInfo）面向受信任的课题组内网，或运行于已启�
 ## 4. 内置安全控制
 
 - **Web 认证与密码生命周期**
-  - 新建成员与管理员重置密码均采用 `secrets.token_urlsafe(18)` 生成，在 `Cache-Control: private, no-store` 响应中仅展示一次，不写入 `AuditLog`；管理员重置密码时同时强制吊销目标账号全部有效 PAT（记录 `token.force_revoke` 与脱敏 `revoked_token_count`/`revoked_token_ids`/`revoked_token_prefixes`），用户自行修改密码时默认勾选同时吊销现有 PAT。
-  - `PasswordChangeRequiredMiddleware` 强制 `UserAccountState.must_change_password=True` 的账号只能访问 `/password/change/`、`/logout/` 与 `/health/`。
+  - 新建成员与管理员重置密码均采用 `secrets.token_urlsafe(18)` 生成，在 `Cache-Control: private, no-store` 响应中仅展示一次，不写入 `AuditLog`；管理员重置密码或在 `/manage/users/` 停用账号时均自动强制吊销目标账号全部有效 PAT（分别记录 `token.force_revoke` 与脱敏 `revoked_token_count`/`revoked_token_ids`/`revoked_token_prefixes`），用户自行修改密码时默认勾选同时吊销现有 PAT。
+  - `PasswordChangeRequiredMiddleware` 强制 `UserAccountState.must_change_password=True` 的账号只能访问 `/password/change/`、`/logout/` 与 `/health/`；其中 `/health/`、`/favicon.ico` 与 `/api/v1/` 走零数据库/零会话快速通道，`/logout/` 保持状态计算以确保错误页隐藏导航，其余路径在非测试态经按 `user.pk` 隔离的 60 秒缓存加速并在 `UserAccountState` 变更及事务提交后立即失效。
   - `staff` 管理员不能修改、停用、重置密码或强制吊销 `superuser` 及其他同级 `is_staff` 账号的 PAT（仅 `superuser` 可管理其他管理员；`staff` 仍可编辑自身基础信息），不能提权为 `is_staff`，也不能停用自身账号。
-  - 将私有资料加入公共资料组，或拥有私有组权限的成员上传/导入至公共资料组时，Web 与 `/api/v1/` 均强制要求显式二次确认（`confirm_public`），防止误公开内部资料。
-  - 登录限流默认限制单账号+IP `5` 次 / `300s`、单 IP `20` 次 / `300s`，仅采信 `TRUSTED_PROXY_CIDRS` 内的 `X-Forwarded-For`，并与 Nginx 认证路由限流（`10r/m`）协同防护。
+  - 公共资料组采用发布与建目录分离模型：`can_publish_to_group` 允许活跃成员向启用的公共组发布/移动资料，而公共组内新建目录仍限于成员/负责人/管理员；将私有或无目录资料加入公共资料组，或拥有私有组权限的成员上传/移动/编辑/批量整理/导入至公共资料组时，Web 与 `/api/v1/` 均强制要求显式二次确认（`confirm_public`），防止误公开内部资料。
+  - Web 资料替换版本（`replace_material`）与编辑/目录重命名均支持 `expected_updated_at` 乐观锁并发冲突保护（HTTP `409` + 显式覆盖确认，冲突时中止事务且不写入孤儿文件）。
+  - 登录限流默认限制单账号+IP `5` 次 / `300s`、单 IP `20` 次 / `300s`，仅采信 `TRUSTED_PROXY_CIDRS` 内的 `X-Forwarded-For`，并在 PostgreSQL 上对齐 `AuditLog.details` GIN 索引，与 Nginx 认证路由限流（`10r/m`）协同防护。
 - **Agent REST API（`/api/v1/`）与个人访问令牌（PAT）**
-  - 令牌格式为 `ti_pat_<8位十六进制前缀>_<随机密钥>`；数据库仅存 `prefix` 与 SHA-256 `token_hash`（常量时间比对），明文仅在创建时返回一次（`Cache-Control: private, no-store`）。
+  - 令牌格式为 `ti_pat_<8位十六进制前缀>_<随机密钥>`；数据库仅存 `prefix` 与 SHA-256 `token_hash`（常量时间比对），明文仅在创建时返回一次（`Cache-Control: private, no-store`）。单用户有效 PAT 上限为 `MAX_ACTIVE_PATS_PER_USER`（默认 `50`，在表单与模型事务行锁双重校验）。
   - `/api/v1/` 仅接受 `Authorization: Bearer <token>` 请求头，显式拒绝 `?token=` / `?access_token=` / `?api_key=` 查询参数，不回退 Session Cookie，并强制校验 `user.is_active=True` 与 `must_change_password=False`。
   - 所有端点逐一校验细粒度权限域（`read`、`write`、`delete`，Web 表单默认仅勾选 `read`）及可选 `allowed_groups` 分组收窄边界（空集兼容账号全部可访问分组，非空则对含 `staff`/`superuser` 在内的全部端点严格取有效交集且停用时 fail-closed）：缺少令牌权限域返回 `403 SCOPE_INSUFFICIENT`，缺少对象/分组角色权限或超出 `allowed_groups` 返回 `403 PERMISSION_DENIED`。
-  - 支持在查库前按 `AGENT_API_ALLOWED_CIDRS` 校验来源网段，并对每个令牌施加独立速率限制（`429 RATE_LIMITED` + `Retry-After`）。
+  - 支持在查库前按 `AGENT_API_ALLOWED_CIDRS` 校验来源网段、按来源 IP 拦截高频鉴权失败（`AGENT_API_IP_FAIL_LIMIT=30` / `60s`，达阈值后零数据库查询直接返回 `429 RATE_LIMITED`），并对每个有效令牌施加独立速率限制（`429 RATE_LIMITED` + `Retry-After`）。`AgentAPIMiddleware` 与 Nginx `@api_rate_limited` 确保 `/api/v1/` 下所有错误（含 `400`/`401`/`403`/`404`/`405`/`413`/`429`/`5xx`）统一返回 JSON 错误信封。
   - 写操作强制要求 `expected_updated_at` 乐观锁（冲突返 `409 CONFLICT_OPTIMISTIC_LOCK`）；删除端点仅移入回收站，`/api/v1/` 永不暴露永久清理接口；所有写/删/下载动作记入 `AuditLog`（附 `source="agent_api"` 与 `token_prefix`）。
-  - 站内 Skill 离线包（`/account/agent-skill/bundle.{tar.gz,zip}`、`SHA256SUMS`）仅由 `skills/teaminfo-library/` 确定性打包，严禁夹带任何用户令牌或配置文件；CLI（`teaminfo_cli.py`）禁止命令行传 `--token`，支持独立 `check-hash` 预检与 `--confirm-public` 显式公开确认，并以 `0600` 权限写入 POSIX 凭证文件。
+  - 站内 Skill 离线包（`/account/agent-skill/bundle.{tar.gz,zip}`、`SHA256SUMS`）仅由 `skills/teaminfo-library/` 确定性打包（`skill_bundle_available()` 校验 `SKILL.md`、`teaminfo_cli.py` 与 `teaminfo_mcp.py` 完整存在），严禁夹带任何用户令牌或配置文件。CLI（`teaminfo_cli.py`）禁止命令行传 `--token`、禁止通过 `301`/`302`/`303`/`307`/`308` HTTP 重定向外泄凭证（`UNSAFE_REDIRECT`）、支持 `--ca-bundle` / `TEAMINFO_CA_BUNDLE` 内部 CA 校验、采用有界连接池与受控 `429` 退避，并支持独立 `check-hash`、`upload --dry-run` 纯元数据预检、`--confirm-public` 与 POSIX `0600` 凭证写入。
+  - 薄 MCP Stdio 适配层（`teaminfo_mcp.py`）仅通过 `stdin`/`stdout` 运行 JSON-RPC 2.0，严格委托 `teaminfo_cli.py --json`，在所有工具 Schema 中禁止定义 `token` 与 `hard_purge` 入参，批量写工具默认 `dry_run=true`，并对工具响应及错误输出中的 `ti_pat_*` 字面量强制脱敏；离线安装器（`install.py`）实施流式体积上限（离线包 `20 MiB`、能力接口 `1 MiB`）、防压缩炸弹/符号链接/路径穿越解压保护（`500` 文件/`32 MiB` 总量/`8 MiB` 单文件/压缩比 `<= 100`）、本地离线包强制 `SHA256SUMS` 校验（`SHA256_REQUIRED`）、非回环 `http://` 携带令牌校验拦截（`INSECURE_HTTP_WITH_TOKEN`，除非显式 `--allow-insecure-http`）、双向 `--check` 文件清单校验、Windows Junction 归属核验及多目标失败自动原子回滚，并由 CI 门禁自动复核。
 - **权限边界与 404 隐匿**
   - `ArchiveGroup`（`is_active=True`、`user.is_active=True` 且用户为成员/负责人或组为公开组）是唯一授权边界；`MaterialCollection` 不扩展访问权限。
   - 项目负责人在其负责组内可管理及在回收站恢复非跨未负责分组的资料与目录，涉及跨未负责分组的资料须转由系统管理员处理；永久彻底清理仅限 `staff` / `superuser`。
@@ -47,11 +49,11 @@ DataManage（TeamInfo）面向受信任的课题组内网，或运行于已启�
   - 未授权的资料、目录、批次、`/manage/`、`/system/` 与 `/api/v1/` 请求均返回 `404` 隐匿存在性；双向关联展示经 `accessible_materials(user)` 过滤。
   - 管理写操作（成员、分组及成员/负责人变更、合集、分类、期刊、资料与目录）均记录结构化 `before`/`after` 审计差异，并自动清洗 `password`、`password_hash`、`initial_password`、`token`、`raw_token`、`token_hash`、`secret` 等敏感键。
 - **Strict CSP、Markdown 清洗与文件校验**
-  - `StrictCSPMiddleware` 每请求生成随机 nonce（`script-src 'self' 'nonce-...'`、`style-src 'self'`、`object-src 'none'`、`base-uri 'self'`），并设置 `Referrer-Policy: same-origin`、`Permissions-Policy`、`COOP: same-origin`、`X-Content-Type-Options: nosniff`、`X-Frame-Options: SAMEORIGIN`。所有模板零内联 `on*=` 与 `style=` 属性。
-  - 上传文件保存在 Web 静态根目录之外的 `MEDIA_ROOT/objects/<2>/<sha256>`，校验文件魔数与结构（含 Office 压缩炸弹防护）。
+  - `StrictCSPMiddleware` 每请求生成随机 nonce（`script-src 'self' 'nonce-...'`、`style-src 'self'`、`object-src 'none'`、`base-uri 'none'`），并设置 `Referrer-Policy: same-origin`、`Permissions-Policy`、`COOP: same-origin`、`X-Content-Type-Options: nosniff`、`X-Frame-Options: SAMEORIGIN`。所有模板零内联 `on*=` 与 `style=` 属性，所有前端 JS 零 `.style.*` / `setAttribute("style", ...)` / `.cssText` 写入并由回归测试静态强制扫描。
+  - 上传文件保存在 Web 静态根目录之外的 `MEDIA_ROOT/objects/<2>/<sha256>`，校验文件魔数与结构（含 Office 压缩炸弹防护）；对 `READY` 状态图片在预览时跳过冗余二次全量像素解码以降低延迟。
   - Markdown 预览与站内 `/guide/` 均通过 `nh3` 白名单清洗 HTML，过滤脚本与非法协议链接。
-  - 下载与预览强制 `Cache-Control: private, no-store` 与 `X-Content-Type-Options: nosniff`，并在 `X-Accel-Redirect` 分流前处理无效 `Range`（`416`）；`preview_content` 附加沙箱 CSP `default-src 'none'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'`。
-  - LibreOffice 转换运行于非 root 容器（`appuser` UID `10001`）的隔离临时配置目录。
+  - 下载、预览与缩略图（`material_thumbnail` 同步执行 `check_preview_rate_limit`）强制 `Cache-Control: private, no-store`（缩略图写入 `MEDIA_ROOT/thumbnails/<2>/` 内容寻址磁盘缓存并由 `gc_storage` 治理），`304` 与 `429` 响应保留 `X-Content-Type-Options: nosniff` 与沙箱 CSP；`X-Accel-Redirect` 分流前处理无效 `Range`（`416`）；`preview_content` 附加沙箱 CSP `default-src 'none'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'`。
+  - LibreOffice 转换隔离在 `worker` 多阶段镜像（`target: worker`）的非 root 容器（`appuser` UID `10001`）临时配置目录中；面向流量的 `web` 镜像（`target: web`）不安装 LibreOffice 与字体包，进一步收敛 Web 攻击面。
 - **生产配置守卫**
   - `DJANGO_DEBUG` 默认 `0`；生产模式要求 `DJANGO_SECRET_KEY` 至少 50 字符且不含占位符。
   - `ENABLE_HTTPS=1` 自动启用 `SECURE_PROXY_SSL_HEADER`、`SECURE_SSL_REDIRECT`、`SESSION_COOKIE_SECURE`、`CSRF_COOKIE_SECURE` 与 `SECURE_HSTS_SECONDS`。
@@ -62,6 +64,6 @@ DataManage（TeamInfo）面向受信任的课题组内网，或运行于已启�
 - 限制 `.env` 权限（`chmod 600 .env`），禁止将 `.env` 或 `.env.local` 提交进版本库；多用户共享宿主机上收紧 `HOST_DATA_ROOT/files` POSIX ACL（`o::---`，仅保留 `u:10001:rwX` 与 Nginx `u:101:rX`）与 `.local-data/`（`go-rwx`），防止本地操作系统用户绕过应用隔离。
 - 保持 `LAN_BIND_IP` 绑定在 `127.0.0.1` 或课题组内网网卡，禁止向宿主机暴露 PostgreSQL、Redis 或 Meilisearch 端口。
 - 经由非信任网络访问时，在 Nginx 前置 TLS 终结代理并配置 `ENABLE_HTTPS=1`、`CSRF_TRUSTED_ORIGINS` 与 `TRUSTED_PROXY_CIDRS`。
-- 建议为自动化 Agent 分配独立的非 `staff` 最小权限专用账号与带有效期的 PAT，按需配置 `AGENT_API_ALLOWED_CIDRS` 限定调用网段（同时将 `TRUSTED_PROXY_CIDRS` 收窄至实际反代网段以防 `X-Forwarded-For` 伪造）；多 Worker 生产部署建议启用共享 Redis 缓存以统一限流计数。
-- 成员离组或工作站遗失时，立即在 `/manage/users/` 停用账号并强制吊销全部 PAT。
-- 定期使用 `scripts/restore.sh --dry-run` 或 `scripts/restore-check.sh` 演练备份恢复。
+- 建议为自动化 Agent 分配独立的非 `staff` 最小权限专用账号与带有效期的 PAT，按需配置 `AGENT_API_ALLOWED_CIDRS` 限定调用网段（`compose.yaml` 默认 `TRUSTED_PROXY_CIDRS` 已收窄为 `127.0.0.1/32,10.250.10.0/24` 以防 `X-Forwarded-For` 伪造，启用外置反代时仅追加反代节点 IP）；多 Worker 生产部署建议启用共享 Redis 缓存（`REDIS_CACHE_URL` 或自动派生 `/1`）以统一限流计数。
+- 成员离组或工作站遗失时，立即在 `/manage/users/` 停用账号（将自动吊销全部有效 PAT）或强制吊销名下 PAT。
+- 定期使用 `scripts/restore.sh --dry-run` 或 `scripts/restore-check.sh` 演练备份恢复；两者共享 `scripts/_archive_verify.sh`，在解压前通过 `tar -tv[z]f` 强制拒绝符号链接、硬链接、设备文件、FIFO、`..` 路径穿越及反斜杠路径，并强制校验 `SHA256SUMS` 完整覆盖 `metadata.txt`、数据库载荷与媒体归档。

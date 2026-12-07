@@ -5,15 +5,15 @@ description: Use when operating TeamInfo literature/materials/publications/BibTe
 
 # TeamInfo Library
 
-Use `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py` (Windows: `%USERPROFILE%\.agents\skills\teaminfo-library\scripts\teaminfo_cli.py`) over `/api/v1/` Bearer PATs.
+Use `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py` (or MCP stdio `teaminfo_mcp.py`; Windows: `%USERPROFILE%\.agents\skills\teaminfo-library\scripts\teaminfo_cli.py`) over `/api/v1/` Bearer PATs.
 
 **Violating the letter of the rules is violating the spirit of the rules.**
 
 ## Workflow
 
-1. **Auth**: Set `TEAMINFO_URL` + `TEAMINFO_TOKEN`, or `login --token-stdin` (`~/.config/teaminfo/config.json`, `0600`); check `doctor` + `me` (roles & `allowed_group_ids`).
+1. **Auth**: Set `TEAMINFO_URL` + `TEAMINFO_TOKEN`, or `login --token-stdin` (`~/.config/teaminfo/config.json`, `0600`; optional `--ca-bundle`/`TEAMINFO_CA_BUNDLE`); check `doctor` + `me` (roles & `allowed_group_ids`).
 2. **Read**: `search`/`get`/`cite`; slice `text ID --offset 0 --limit 20000` (`has_more`, cap `50000`) or `download`.
-3. **Write**: Get `version_token` (`--expected-updated-at`); run `check-hash` / `--dry-run` on `upload`/`organize`/`bib-import`, show diff/duplicates, confirm (`--confirm-public` if public), apply.
+3. **Write**: Get `version_token` (`--expected-updated-at`); run `check-hash` / `--dry-run` on `upload` (metadata-only preflight), `organize`, `bib-import`, show diff/duplicates, confirm (`--confirm-public` if public), apply.
 
 ## Hard Prohibitions
 
@@ -53,6 +53,6 @@ Prefix `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py` (`0` 
 
 ## References
 
-- [cli-reference.md](references/cli-reference.md) — Subcommands, flags, config, exit codes
+- [cli-reference.md](references/cli-reference.md) — Subcommands, MCP adapter, flags, config, exit codes
 - [workflows.md](references/workflows.md) — Auth, read, upload, organize, BibTeX
-- [safety-and-conflicts.md](references/safety-and-conflicts.md) — PAT, `403`/`404`/`409`, soft-delete
+- [safety-and-conflicts.md](references/safety-and-conflicts.md) — PAT, TLS/installer guards, `403`/`404`/`409`, soft-delete

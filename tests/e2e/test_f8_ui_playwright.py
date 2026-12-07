@@ -1074,7 +1074,7 @@ await Promise.all([
   page.click('button[type="submit"]'),
 ]);
 
-// 1) /upload/ single-line inputs guard Enter (including during IME composition via upload.js + workflows.js)
+// 1) /upload/ single-line inputs guard Enter (including during IME composition via upload.js + app-core.js)
 await page.goto(`${payload.baseUrl}/upload/`, { waitUntil: "networkidle" });
 let uploadSubmitted = false;
 await page.exposeFunction("__recordUploadSubmit", () => { uploadSubmitted = true; });
@@ -1135,7 +1135,7 @@ if (!uploadPlainEvt || !uploadPlainEvt.defaultPrevented) {
   throw new Error(`Upload non-composing Enter was not defaultPrevented by upload.js: ${JSON.stringify(uploadResult.events)}`);
 }
 
-// 2) / search input: workflows.js FE-18 must preventDefault() ONLY during active IME composition
+// 2) / search input: app-core.js FE-18 must preventDefault() ONLY during active IME composition
 await page.goto(`${payload.baseUrl}/`, { waitUntil: "networkidle" });
 await page.evaluate(() => {
   window.__searchKeyEvents = [];
@@ -1409,9 +1409,9 @@ await page.setInputFiles("#id_files", {
   mimeType: "application/pdf",
   buffer: Buffer.from(payload.pdfBase64, "base64"),
 });
-const beforeHeight = await page.evaluate(() => {
+const before = await page.evaluate(() => {
   const ta = document.querySelector("#per-file-metadata textarea");
-  return ta ? parseFloat(ta.style.height || "0") || ta.clientHeight : 0;
+  return ta ? { clientHeight: ta.clientHeight, rows: ta.rows } : { clientHeight: 0, rows: 0 };
 });
 await page.fill(
   "#per-file-metadata textarea",
@@ -1420,16 +1420,22 @@ await page.fill(
 const after = await page.evaluate(() => {
   const ta = document.querySelector("#per-file-metadata textarea");
   return {
-    styleHeight: parseFloat(ta.style.height || "0"),
+    styleAttr: ta.getAttribute("style"),
+    rows: ta.rows,
     scrollHeight: ta.scrollHeight,
     clientHeight: ta.clientHeight,
   };
 });
 await ctx.close();
-if (after.styleHeight <= beforeHeight || after.scrollHeight > after.clientHeight + 4) {
-  throw new Error(`fitTitle() did not auto-resize properly: before=${beforeHeight}, after=${JSON.stringify(after)}`);
+if (
+  after.styleAttr !== null ||
+  after.rows <= before.rows ||
+  after.clientHeight <= before.clientHeight ||
+  after.scrollHeight > after.clientHeight + 4
+) {
+  throw new Error(`fitTitle() did not auto-resize properly: before=${JSON.stringify(before)}, after=${JSON.stringify(after)}`);
 }
-return { beforeHeight, after, timeCount: homeMeta.timeAttrs.length };
+return { before, after, timeCount: homeMeta.timeAttrs.length };
 """
         data = _run_chromium_scenario(
             self,
@@ -1441,7 +1447,10 @@ return { beforeHeight, after, timeCount: homeMeta.timeAttrs.length };
                 "pdfBase64": pdf_b64,
             },
         )
-        self.assertGreater(data["after"]["styleHeight"], data["beforeHeight"])
+        self.assertIsNone(data["after"]["styleAttr"])
+        self.assertGreater(data["after"]["rows"], data["before"]["rows"])
+        self.assertGreater(data["after"]["clientHeight"], data["before"]["clientHeight"])
+        self.assertLessEqual(data["after"]["scrollHeight"], data["after"]["clientHeight"] + 4)
         self.assertGreaterEqual(data["timeCount"], 1)
 
 

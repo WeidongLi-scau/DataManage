@@ -54,7 +54,9 @@ class Command(BaseCommand):
             f"  skipped_active_batch: {stats['skipped_active_batch']}",
             f"  orphan_stored_files_deleted: {stats['orphan_stored_files_deleted']}",
             f"  orphan_objects_deleted: {stats['orphan_objects_deleted']}",
+            f"  orphan_originals_deleted: {stats['orphan_originals_deleted']}",
             f"  orphan_previews_deleted: {stats['orphan_previews_deleted']}",
+            f"  orphan_thumbnails_deleted: {stats['orphan_thumbnails_deleted']}",
             f"  reclaimed_bytes: {stats['reclaimed_bytes']}",
         ]
         self.stdout.write(self.style.SUCCESS("\n".join(lines)))

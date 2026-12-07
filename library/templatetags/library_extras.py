@@ -169,6 +169,7 @@ def recent_failed_versions(limit=10):
         )
         .filter(Q(material__folder__isnull=True) | Q(material__folder__deleted_at__isnull=True))
         .select_related("material")
+        .defer("extracted_text")
         .order_by("-created_at")[:limit]
     )
 

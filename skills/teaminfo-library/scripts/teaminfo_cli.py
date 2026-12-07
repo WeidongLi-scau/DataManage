@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import collections
+import contextvars
 import getpass
 import hashlib
 import http.client
@@ -18,6 +20,8 @@ import ssl
 import stat
 import sys
 import tempfile
+import threading
+import time
 from typing import Any
 import urllib.error
 import urllib.parse
@@ -37,6 +41,15 @@ EXIT_NETWORK = 6
 _DEFAULT_TIMEOUT = 30.0
 _DOWNLOAD_CHUNK_SIZE = 65536
 _CHECK_HASH_BATCH_SIZE = 200
+_MAX_RETRY_WAIT_SECONDS = 5.0
+_MAX_TOTAL_RETRY_SLEEP = 5.0
+_MAX_RETRIES = 3
+_MAX_POOL_PER_HOST = 4
+_MAX_POOL_KEYS = 16
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_ACTIVE_CA_BUNDLE: contextvars.ContextVar[str | None] = contextvars.ContextVar("active_ca_bundle", default=None)
+_CONN_POOL_LOCK = threading.Lock()
+_CONN_POOL: dict[tuple[str, str, int, str | None], collections.deque[http.client.HTTPConnection]] = {}
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _RECORD_TYPE_CHOICES = ("material", "publication", "patent", "project", "thesis", "code_data", "teaching")
 _RELATION_TYPE_CHOICES = (
@@ -436,22 +449,22 @@ def _map_http_status_to_exit(status: int, error_code: str = "") -> int:
     return EXIT_NETWORK
 
 
-def _parse_http_error(exc: urllib.error.HTTPError) -> CLIError:
-    status = exc.code
-    raw_body = b""
-    try:
-        raw_body = exc.read()
-    except (OSError, http.client.HTTPException, ValueError):
-        pass
+def _build_http_error(
+    status: int,
+    reason: str,
+    headers: Any,
+    raw_body: bytes,
+) -> CLIError:
     text_body = raw_body.decode("utf-8", errors="replace").strip()
-    retry_after = exc.headers.get("Retry-After") if exc.headers else None
+    retry_after = headers.get("Retry-After") if headers else None
 
     if text_body:
         try:
             parsed = json.loads(text_body)
             if isinstance(parsed, dict) and isinstance(parsed.get("error"), dict):
                 err_obj = parsed["error"]
-                code = str(err_obj.get("code") or f"HTTP_{status}")
+                default_code = "RATE_LIMITED" if status == 429 else f"HTTP_{status}"
+                code = str(err_obj.get("code") or default_code)
                 message = str(err_obj.get("message") or f"HTTP {status}")
                 details = err_obj.get("details")
                 if not isinstance(details, dict):
@@ -462,12 +475,22 @@ def _parse_http_error(exc: urllib.error.HTTPError) -> CLIError:
         except json.JSONDecodeError:
             pass
 
-    code = f"HTTP_{status}"
-    msg = f"HTTP {status}: {text_body or exc.reason}"
+    code = "RATE_LIMITED" if status == 429 else f"HTTP_{status}"
+    msg = f"HTTP {status}: {text_body or reason}"
     details: dict[str, Any] = {"http_status": status}
     if retry_after:
         details["retry_after"] = retry_after
-    return CLIError(_map_http_status_to_exit(status), code, msg, details=details)
+    return CLIError(_map_http_status_to_exit(status, code), code, msg, details=details)
+
+
+def _parse_http_error(exc: urllib.error.HTTPError) -> CLIError:
+    status = exc.code
+    raw_body = b""
+    try:
+        raw_body = exc.read()
+    except (OSError, http.client.HTTPException, ValueError):
+        pass
+    return _build_http_error(status, str(exc.reason), exc.headers, raw_body)
 
 
 def _encode_multipart(
@@ -535,15 +558,266 @@ def _build_api_url(
     return url
 
 
+class _StreamingMultipartBody:
+    """Memory-bounded multipart/form-data body streaming files sequentially with upfront Content-Length."""
+
+    def __init__(
+        self,
+        fields: list[tuple[str, str]],
+        file_specs: list[tuple[str, Path, str, str]],
+    ) -> None:
+        self.boundary = f"----TeamInfoBoundary{uuid.uuid4().hex}"
+        self.content_type = f"multipart/form-data; boundary={self.boundary}"
+
+        field_parts: list[bytes] = []
+        try:
+            for name, value in fields:
+                _validate_no_surrogates(name, label="form field name")
+                _validate_no_surrogates(value, label="form field value")
+                safe_name = name.replace('"', '\\"').replace("\r", "").replace("\n", "")
+                field_parts.append(
+                    (
+                        f'--{self.boundary}\r\nContent-Disposition: form-data; name="{safe_name}"\r\n\r\n{value}\r\n'
+                    ).encode()
+                )
+        except UnicodeEncodeError as exc:
+            raise CLIError(
+                EXIT_USAGE,
+                "INVALID_ENCODING",
+                f"Invalid UTF-8 encoding in multipart payload: {exc}",
+            ) from exc
+        self._field_bytes = b"".join(field_parts)
+
+        self._file_parts: list[tuple[bytes, Path, int, bytes]] = []
+        total = len(self._field_bytes)
+        try:
+            for field_name, file_path, upload_filename, content_type in file_specs:
+                _validate_no_surrogates(field_name, label="file field name")
+                _validate_no_surrogates(upload_filename, label="filename")
+                _validate_no_surrogates(content_type, label="content type")
+                try:
+                    file_size = os.path.getsize(file_path)
+                except OSError as exc:
+                    raise CLIError(EXIT_USAGE, "FILE_READ_ERROR", f"Failed to stat file '{file_path}': {exc}") from exc
+                safe_field = field_name.replace('"', '\\"').replace("\r", "").replace("\n", "")
+                safe_file = os.path.basename(upload_filename).replace('"', '\\"').replace("\r", "").replace("\n", "")
+                header_bytes = (
+                    f"--{self.boundary}\r\n"
+                    f'Content-Disposition: form-data; name="{safe_field}"; filename="{safe_file}"\r\n'
+                    f"Content-Type: {content_type}\r\n"
+                    f"\r\n"
+                ).encode()
+                trailer_bytes = b"\r\n"
+                self._file_parts.append((header_bytes, file_path, file_size, trailer_bytes))
+                total += len(header_bytes) + file_size + len(trailer_bytes)
+        except UnicodeEncodeError as exc:
+            raise CLIError(
+                EXIT_USAGE,
+                "INVALID_ENCODING",
+                f"Invalid UTF-8 encoding in multipart payload: {exc}",
+            ) from exc
+
+        self._closing_bytes = f"--{self.boundary}--\r\n".encode("ascii")
+        self.total_length = total + len(self._closing_bytes)
+
+    def __len__(self) -> int:
+        return self.total_length
+
+    def iter_chunks(self, chunk_size: int = _DOWNLOAD_CHUNK_SIZE):
+        if self._field_bytes:
+            for off in range(0, len(self._field_bytes), chunk_size):
+                yield self._field_bytes[off : off + chunk_size]
+        for header_bytes, file_path, expected_size, trailer_bytes in self._file_parts:
+            yield header_bytes
+            sent = 0
+            try:
+                with file_path.open("rb") as fh:
+                    while sent < expected_size:
+                        to_read = min(chunk_size, expected_size - sent)
+                        chunk = fh.read(to_read)
+                        if not chunk:
+                            raise CLIError(
+                                EXIT_USAGE,
+                                "FILE_READ_ERROR",
+                                f"File '{file_path}' shrank while streaming upload.",
+                            )
+                        sent += len(chunk)
+                        yield chunk
+            except OSError as exc:
+                raise CLIError(EXIT_USAGE, "FILE_READ_ERROR", f"Failed to read file '{file_path}': {exc}") from exc
+            yield trailer_bytes
+        yield self._closing_bytes
+
+
+def _resolve_ca_bundle(cli_ca_bundle: str | None = None) -> str | None:
+    raw = (
+        (cli_ca_bundle or "").strip()
+        or (_ACTIVE_CA_BUNDLE.get() or "").strip()
+        or os.environ.get("TEAMINFO_CA_BUNDLE", "").strip()
+        or os.environ.get("SSL_CERT_FILE", "").strip()
+        or os.environ.get("REQUESTS_CA_BUNDLE", "").strip()
+    )
+    if not raw:
+        return None
+    ca_path = _safe_expanduser(raw, code="INVALID_CA_BUNDLE", label="CA bundle")
+    try:
+        if not ca_path.is_file():
+            raise CLIError(EXIT_USAGE, "INVALID_CA_BUNDLE", f"CA bundle file not found: '{raw}'.")
+        with ca_path.open("rb") as fh:
+            fh.read(1)
+    except CLIError:
+        raise
+    except OSError as exc:
+        raise CLIError(EXIT_USAGE, "INVALID_CA_BUNDLE", f"Failed to read CA bundle '{raw}': {exc}") from exc
+    return str(ca_path)
+
+
+def _acquire_pooled_connection(
+    pool_key: tuple[str, str, int, str | None],
+    *,
+    timeout: float,
+    ssl_context: ssl.SSLContext | None,
+) -> tuple[http.client.HTTPConnection, bool]:
+    scheme, host, port, _ = pool_key
+    while True:
+        candidate: http.client.HTTPConnection | None = None
+        with _CONN_POOL_LOCK:
+            dq = _CONN_POOL.get(pool_key)
+            if dq:
+                candidate = dq.popleft()
+                if not dq:
+                    _CONN_POOL.pop(pool_key, None)
+        if candidate is None:
+            break
+        try:
+            if candidate.sock is not None:
+                candidate.sock.settimeout(timeout)
+                candidate.timeout = timeout
+                return candidate, True
+        except OSError:
+            pass
+        try:
+            candidate.close()
+        except OSError:
+            pass
+
+    if scheme == "https":
+        conn: http.client.HTTPConnection = http.client.HTTPSConnection(host, port, timeout=timeout, context=ssl_context)
+    else:
+        conn = http.client.HTTPConnection(host, port, timeout=timeout)
+    return conn, False
+
+
+def _release_pooled_connection(
+    pool_key: tuple[str, str, int, str | None],
+    conn: http.client.HTTPConnection,
+) -> None:
+    if conn.sock is None:
+        try:
+            conn.close()
+        except OSError:
+            pass
+        return
+    with _CONN_POOL_LOCK:
+        dq = _CONN_POOL.get(pool_key)
+        if dq is None:
+            while len(_CONN_POOL) >= _MAX_POOL_KEYS:
+                _, old_dq = _CONN_POOL.popitem()
+                for old_conn in old_dq:
+                    try:
+                        old_conn.close()
+                    except OSError:
+                        pass
+            dq = collections.deque()
+            _CONN_POOL[pool_key] = dq
+        if len(dq) >= _MAX_POOL_PER_HOST:
+            try:
+                conn.close()
+            except OSError:
+                pass
+            return
+        dq.append(conn)
+
+
+class _HTTPResponseWrapper:
+    """Context-managed HTTP response wrapper supporting keep-alive pooling and .length delegation."""
+
+    def __init__(
+        self,
+        resp: http.client.HTTPResponse,
+        pool_key: tuple[str, str, int, str | None],
+        conn: http.client.HTTPConnection,
+    ) -> None:
+        self._resp = resp
+        self._pool_key = pool_key
+        self._conn = conn
+        self._closed = False
+        self._error_seen = False
+
+    @property
+    def status(self) -> int:
+        return self._resp.status
+
+    @property
+    def headers(self) -> http.client.HTTPMessage:
+        return self._resp.headers
+
+    @property
+    def length(self) -> int | None:
+        return self._resp.length
+
+    def read(self, amt: int | None = None) -> bytes:
+        try:
+            if amt is None or amt < 0:
+                return self._resp.read()
+            return self._resp.read(amt)
+        except Exception:
+            self._error_seen = True
+            raise
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        can_reuse = (
+            not self._error_seen
+            and self._resp.status < 400
+            and self._resp.isclosed()
+            and self._resp.version == 11
+            and (self._resp.headers.get("Connection") or "").lower() != "close"
+        )
+        if can_reuse:
+            _release_pooled_connection(self._pool_key, self._conn)
+        else:
+            try:
+                self._resp.close()
+            except OSError:
+                pass
+            try:
+                self._conn.close()
+            except OSError:
+                pass
+
+    def __enter__(self) -> _HTTPResponseWrapper:
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> bool:
+        if exc_type is not None:
+            self._error_seen = True
+        self.close()
+        return False
+
+
 def _open_request(
     *,
     method: str,
     url: str,
     token: str,
     timeout: float,
-    body: bytes | None = None,
+    body: bytes | _StreamingMultipartBody | None = None,
     headers: dict[str, str] | None = None,
-) -> http.client.HTTPResponse:
+    ca_bundle: str | None = None,
+) -> _HTTPResponseWrapper:
     req_headers: dict[str, str] = {
         "Authorization": f"Bearer {token}",
         "User-Agent": f"teaminfo-cli/{CLI_VERSION}",
@@ -555,18 +829,129 @@ def _open_request(
     if not math.isfinite(timeout) or timeout <= 0:
         raise CLIError(EXIT_USAGE, "INVALID_ARGUMENT", "--timeout must be a positive finite number.")
 
-    context = ssl.create_default_context() if url.lower().startswith("https://") else None
-    try:
-        req = urllib.request.Request(url, data=body, headers=req_headers, method=method)
-        return urllib.request.urlopen(req, timeout=timeout, context=context)
-    except urllib.error.HTTPError as exc:
-        raise _parse_http_error(exc)
-    except UnicodeEncodeError as exc:
-        raise CLIError(EXIT_USAGE, "INVALID_ENCODING", f"Invalid character encoding in request: {exc}")
-    except (ValueError, OverflowError) as exc:
-        raise CLIError(EXIT_USAGE, "INVALID_ARGUMENT", f"Invalid request parameter: {exc}")
-    except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError, ssl.SSLError) as exc:
-        raise CLIError(EXIT_NETWORK, "NETWORK_ERROR", f"Request failed: {exc}")
+    parsed = urllib.parse.urlsplit(url)
+    scheme = parsed.scheme.lower()
+    host = parsed.hostname
+    if scheme not in ("http", "https") or not host:
+        raise CLIError(EXIT_USAGE, "INVALID_ARGUMENT", f"Invalid request URL: {url!r}")
+    port = parsed.port or (443 if scheme == "https" else 80)
+    req_path = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
+
+    resolved_ca = _resolve_ca_bundle(ca_bundle)
+    ssl_context: ssl.SSLContext | None = None
+    if scheme == "https":
+        try:
+            ssl_context = ssl.create_default_context(cafile=resolved_ca)
+        except (OSError, ssl.SSLError, ValueError) as exc:
+            if resolved_ca:
+                raise CLIError(
+                    EXIT_USAGE, "INVALID_CA_BUNDLE", f"Failed to load CA bundle '{resolved_ca}': {exc}"
+                ) from exc
+            raise CLIError(EXIT_NETWORK, "NETWORK_ERROR", f"SSL initialization failed: {exc}") from exc
+
+    pool_key = (scheme, host, port, resolved_ca)
+    is_idempotent = method.upper() in ("GET", "HEAD")
+    can_retry_body = body is None or isinstance(body, (bytes, bytearray))
+
+    if isinstance(body, _StreamingMultipartBody):
+        req_headers.setdefault("Content-Type", body.content_type)
+        req_headers["Content-Length"] = str(len(body))
+
+    total_sleep = 0.0
+    attempt = 0
+    stale_retried = False
+
+    while True:
+        conn, reused = _acquire_pooled_connection(pool_key, timeout=timeout, ssl_context=ssl_context)
+        try:
+            if isinstance(body, _StreamingMultipartBody):
+                conn.putrequest(method, req_path)
+                for hk, hv in req_headers.items():
+                    if hk.lower() != "host":
+                        conn.putheader(hk, hv)
+                conn.endheaders()
+                for chunk in body.iter_chunks():
+                    conn.send(chunk)
+            else:
+                conn.request(method, req_path, body=body, headers=req_headers)
+            resp = conn.getresponse()
+        except CLIError:
+            conn.close()
+            raise
+        except UnicodeEncodeError as exc:
+            conn.close()
+            raise CLIError(EXIT_USAGE, "INVALID_ENCODING", f"Invalid character encoding in request: {exc}") from exc
+        except (ValueError, OverflowError) as exc:
+            conn.close()
+            raise CLIError(EXIT_USAGE, "INVALID_ARGUMENT", f"Invalid request parameter: {exc}") from exc
+        except (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError) as exc:
+            conn.close()
+            if reused and not stale_retried and (is_idempotent or can_retry_body):
+                stale_retried = True
+                continue
+            raise CLIError(EXIT_NETWORK, "NETWORK_ERROR", f"Request failed: {exc}") from exc
+        except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError, ssl.SSLError) as exc:
+            conn.close()
+            raise CLIError(EXIT_NETWORK, "NETWORK_ERROR", f"Request failed: {exc}") from exc
+
+        status = resp.status
+        if status in _REDIRECT_STATUSES:
+            location = resp.getheader("Location") or ""
+            conn.close()
+            raise CLIError(
+                EXIT_NETWORK,
+                "UNSAFE_REDIRECT",
+                f"Refusing HTTP {status} redirect to prevent credential leakage.",
+                details={"http_status": status, "location": location},
+            )
+
+        if status < 400:
+            return _HTTPResponseWrapper(resp, pool_key, conn)
+
+        raw_err = b""
+        try:
+            raw_err = resp.read()
+        except (OSError, http.client.HTTPException, ValueError):
+            pass
+        finally:
+            conn.close()
+
+        remaining_budget = min(_MAX_RETRY_WAIT_SECONDS, _MAX_TOTAL_RETRY_SLEEP - total_sleep, timeout)
+
+        if status == 429:
+            retry_after_raw = resp.getheader("Retry-After")
+            parsed_wait: float | None = None
+            if retry_after_raw is not None:
+                try:
+                    parsed_wait = float(retry_after_raw.strip())
+                except ValueError:
+                    parsed_wait = None
+            if parsed_wait is not None:
+                if parsed_wait > remaining_budget:
+                    raise _build_http_error(status, resp.reason, resp.headers, raw_err)
+                wait_s = max(0.0, parsed_wait)
+            else:
+                wait_s = 0.25 * (2**attempt)
+
+            if can_retry_body and attempt < _MAX_RETRIES and wait_s <= remaining_budget:
+                if wait_s > 0:
+                    time.sleep(wait_s)
+                    total_sleep += wait_s
+                attempt += 1
+                stale_retried = False
+                continue
+            raise _build_http_error(status, resp.reason, resp.headers, raw_err)
+
+        if status in (502, 503, 504) and is_idempotent and attempt < _MAX_RETRIES:
+            wait_s = 0.25 * (2**attempt)
+            if wait_s <= remaining_budget:
+                time.sleep(wait_s)
+                total_sleep += wait_s
+                attempt += 1
+                stale_retried = False
+                continue
+
+        raise _build_http_error(status, resp.reason, resp.headers, raw_err)
 
 
 def _api_request_json(
@@ -579,15 +964,17 @@ def _api_request_json(
     query_items: list[tuple[str, str]] | None = None,
     json_body: dict[str, Any] | None = None,
     multipart: tuple[list[tuple[str, str]], list[tuple[str, str, bytes, str]]] | None = None,
+    streaming_body: _StreamingMultipartBody | None = None,
+    ca_bundle: str | None = None,
 ) -> Any:
     url = _build_api_url(base_url, path, query_items=query_items)
-    body_bytes: bytes | None = None
+    body_payload: bytes | _StreamingMultipartBody | None = None
     headers: dict[str, str] = {"Accept": "application/json"}
 
     if json_body is not None:
         _validate_no_surrogates(json_body, label="JSON request body")
         try:
-            body_bytes = json.dumps(json_body, ensure_ascii=False).encode("utf-8")
+            body_payload = json.dumps(json_body, ensure_ascii=False).encode("utf-8")
         except UnicodeEncodeError as exc:
             raise CLIError(
                 EXIT_USAGE,
@@ -595,20 +982,28 @@ def _api_request_json(
                 f"Invalid UTF-8 encoding in JSON request body: {exc}",
             ) from exc
         headers["Content-Type"] = "application/json; charset=utf-8"
+    elif streaming_body is not None:
+        body_payload = streaming_body
+        headers["Content-Type"] = streaming_body.content_type
+        headers["Content-Length"] = str(len(streaming_body))
     elif multipart is not None:
         fields, files = multipart
-        body_bytes, content_type = _encode_multipart(fields, files)
+        body_payload, content_type = _encode_multipart(fields, files)
         headers["Content-Type"] = content_type
 
+    open_kwargs: dict[str, Any] = {
+        "method": method,
+        "url": url,
+        "token": token,
+        "timeout": timeout,
+        "body": body_payload,
+        "headers": headers,
+    }
+    if ca_bundle is not None:
+        open_kwargs["ca_bundle"] = ca_bundle
+
     try:
-        with _open_request(
-            method=method,
-            url=url,
-            token=token,
-            timeout=timeout,
-            body=body_bytes,
-            headers=headers,
-        ) as resp:
+        with _open_request(**open_kwargs) as resp:
             raw = resp.read()
     except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError, ssl.SSLError) as exc:
         raise CLIError(EXIT_NETWORK, "NETWORK_ERROR", f"Request failed: {exc}") from exc
@@ -1647,46 +2042,48 @@ def _cmd_upload(args: argparse.Namespace) -> int:
     timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
 
     hashes = [_compute_file_sha256(p) for p in local_files]
-    indexed_results: list[tuple[int, dict[str, Any]]] = []
-    has_duplicates = False
-    for start in range(0, len(hashes), _CHECK_HASH_BATCH_SIZE):
-        chunk = hashes[start : start + _CHECK_HASH_BATCH_SIZE]
-        chunk_res = _api_request_json(
-            base_url=creds["base_url"],
-            token=creds["token"],
-            method="POST",
-            path="/api/v1/materials/check-hash/",
-            timeout=timeout,
-            json_body={"hashes": chunk},
-        )
-        if isinstance(chunk_res, dict):
-            if chunk_res.get("has_duplicates"):
-                has_duplicates = True
-            for offset, entry in enumerate(chunk_res.get("results") or []):
-                if isinstance(entry, dict):
-                    indexed_results.append((start + offset, entry))
-                    if entry.get("duplicate"):
-                        has_duplicates = True
-
     dry_run = bool(getattr(args, "dry_run", False))
     allow_duplicate = bool(getattr(args, "allow_duplicate", False))
-    if has_duplicates and not allow_duplicate and not dry_run:
-        dup_items = []
-        for idx, entry in indexed_results:
-            if entry.get("duplicate"):
-                dup_items.append(
-                    {
-                        "file": str(local_files[idx]) if idx < len(local_files) else None,
-                        "sha256": entry.get("sha256"),
-                        "matches": entry.get("matches", []),
-                    }
-                )
-        raise CLIError(
-            EXIT_CONFLICT,
-            "HASH_DUPLICATE",
-            "Duplicate content detected by SHA-256 pre-flight check; pass --allow-duplicate to upload anyway.",
-            details={"duplicates": dup_items},
-        )
+
+    if not dry_run:
+        indexed_results: list[tuple[int, dict[str, Any]]] = []
+        has_duplicates = False
+        for start in range(0, len(hashes), _CHECK_HASH_BATCH_SIZE):
+            chunk = hashes[start : start + _CHECK_HASH_BATCH_SIZE]
+            chunk_res = _api_request_json(
+                base_url=creds["base_url"],
+                token=creds["token"],
+                method="POST",
+                path="/api/v1/materials/check-hash/",
+                timeout=timeout,
+                json_body={"hashes": chunk},
+            )
+            if isinstance(chunk_res, dict):
+                if chunk_res.get("has_duplicates"):
+                    has_duplicates = True
+                for offset, entry in enumerate(chunk_res.get("results") or []):
+                    if isinstance(entry, dict):
+                        indexed_results.append((start + offset, entry))
+                        if entry.get("duplicate"):
+                            has_duplicates = True
+
+        if has_duplicates and not allow_duplicate:
+            dup_items = []
+            for idx, entry in indexed_results:
+                if entry.get("duplicate"):
+                    dup_items.append(
+                        {
+                            "file": str(local_files[idx]) if idx < len(local_files) else None,
+                            "sha256": entry.get("sha256"),
+                            "matches": entry.get("matches", []),
+                        }
+                    )
+            raise CLIError(
+                EXIT_CONFLICT,
+                "HASH_DUPLICATE",
+                "Duplicate content detected by SHA-256 pre-flight check; pass --allow-duplicate to upload anyway.",
+                details={"duplicates": dup_items},
+            )
 
     fields: list[tuple[str, str]] = []
     if dry_run:
@@ -1744,29 +2141,85 @@ def _cmd_upload(args: argparse.Namespace) -> int:
         ("pub_url", "url"),
         ("bibtex_raw", "bibtex_raw"),
     ]
-    for idx in range(len(pub_field_map)):
-        attr_name, api_key = pub_field_map[idx]
-        val = getattr(args, attr_name, None)
-        if val is not None:
-            fields.append((api_key, str(val)))
 
-    multipart_files: list[tuple[str, str, bytes, str]] = []
-    for p in local_files:
-        guessed_type, _ = mimetypes.guess_type(p.name)
-        try:
-            file_bytes = p.read_bytes()
-        except OSError as exc:
-            raise CLIError(EXIT_USAGE, "FILE_READ_ERROR", f"Failed to read file '{p}': {exc}")
-        multipart_files.append(("files", p.name, file_bytes, guessed_type or "application/octet-stream"))
+    if dry_run:
+        file_manifests: list[dict[str, Any]] = []
+        for idx in range(len(local_files)):
+            p = local_files[idx]
+            sha = hashes[idx]
+            st = _safe_path_stat(p, code="FILE_READ_ERROR", label="file")
+            file_manifests.append({"filename": p.name, "size": st.st_size, "sha256": sha})
 
-    data = _api_request_json(
-        base_url=creds["base_url"],
-        token=creds["token"],
-        method="POST",
-        path="/api/v1/materials/upload/",
-        timeout=timeout,
-        multipart=(fields, multipart_files),
-    )
+        dry_payload: dict[str, Any] = {
+            "dry_run": True,
+            "file_manifests": file_manifests,
+        }
+        if allow_duplicate:
+            dry_payload["allow_duplicate"] = True
+        if getattr(args, "confirm_public", False):
+            dry_payload["confirm_public"] = True
+        if folder_id is not None:
+            dry_payload["folder_id"] = folder_id
+        if group_ids:
+            dry_payload["group_ids"] = group_ids
+        if collection_ids:
+            dry_payload["collection_ids"] = collection_ids
+        if category_id is not None:
+            dry_payload["category_id"] = category_id
+        if getattr(args, "record_type", None):
+            dry_payload["record_type"] = str(args.record_type)
+        if getattr(args, "title", None) is not None:
+            dry_payload["title"] = str(args.title)
+        if getattr(args, "description", None) is not None:
+            dry_payload["description"] = str(args.description)
+        if getattr(args, "tags", None) is not None:
+            dry_payload["tags"] = str(args.tags)
+        if getattr(args, "document_date", None) is not None:
+            dry_payload["document_date"] = str(args.document_date)
+        if getattr(args, "extra_metadata_json", None) is not None:
+            dry_payload["extra_metadata"] = _parse_json_object_arg(
+                args.extra_metadata_json, flag_name="--extra-metadata-json"
+            )
+        if relative_paths:
+            dry_payload["relative_paths"] = relative_paths
+
+        pub_obj: dict[str, Any] = {}
+        for attr_name, api_key in pub_field_map:
+            val = getattr(args, attr_name, None)
+            if val is not None:
+                pub_obj[api_key] = val
+        if pub_obj:
+            dry_payload["publication"] = pub_obj
+
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path="/api/v1/materials/upload/",
+            timeout=timeout,
+            json_body=dry_payload,
+        )
+    else:
+        for idx in range(len(pub_field_map)):
+            attr_name, api_key = pub_field_map[idx]
+            val = getattr(args, attr_name, None)
+            if val is not None:
+                fields.append((api_key, str(val)))
+
+        file_specs: list[tuple[str, Path, str, str]] = []
+        for p in local_files:
+            guessed_type, _ = mimetypes.guess_type(p.name)
+            file_specs.append(("files", p, p.name, guessed_type or "application/octet-stream"))
+
+        streaming_body = _StreamingMultipartBody(fields, file_specs)
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path="/api/v1/materials/upload/",
+            timeout=timeout,
+            streaming_body=streaming_body,
+        )
     _emit_output(args, "upload", data)
     return EXIT_OK
 
@@ -1789,11 +2242,10 @@ def _cmd_replace(args: argparse.Namespace) -> int:
     timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
     guessed_type, _ = mimetypes.guess_type(file_path.name)
     fields = [("expected_updated_at", expected)]
-    try:
-        file_bytes = file_path.read_bytes()
-    except OSError as exc:
-        raise CLIError(EXIT_USAGE, "FILE_READ_ERROR", f"Failed to read file '{file_path}': {exc}")
-    files = [("file", file_path.name, file_bytes, guessed_type or "application/octet-stream")]
+    streaming_body = _StreamingMultipartBody(
+        fields,
+        [("file", file_path, file_path.name, guessed_type or "application/octet-stream")],
+    )
 
     data = _api_request_json(
         base_url=creds["base_url"],
@@ -1801,7 +2253,7 @@ def _cmd_replace(args: argparse.Namespace) -> int:
         method="POST",
         path=f"/api/v1/materials/{args.material_id}/replace/",
         timeout=timeout,
-        multipart=(fields, files),
+        streaming_body=streaming_body,
     )
     _emit_output(args, "replace", data)
     return EXIT_OK
@@ -2512,6 +2964,12 @@ def _build_shared_parent(*, suppress_defaults: bool) -> _CLIArgumentParser:
         default=timeout_default,
         help="HTTP request timeout in seconds (default: 30)",
     )
+    parent.add_argument(
+        "--ca-bundle",
+        dest="ca_bundle",
+        default=default_val,
+        help="Custom CA certificate bundle PEM path (overrides TEAMINFO_CA_BUNDLE / SSL_CERT_FILE)",
+    )
     parent.add_argument("--json", dest="json", action="store_true", default=bool_default, help="Output JSON to stdout")
     parent.add_argument(
         "--table",
@@ -3107,7 +3565,15 @@ def main(argv: list[str] | None = None) -> int:
         handler = getattr(args, "handler", None)
         if handler is None:
             raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", "No subcommand specified.")
-        return int(handler(args))
+        cli_ca = getattr(args, "ca_bundle", None)
+        ca_token = _ACTIVE_CA_BUNDLE.set(cli_ca) if cli_ca else None
+        try:
+            if cli_ca:
+                _resolve_ca_bundle(cli_ca)
+            return int(handler(args))
+        finally:
+            if ca_token is not None:
+                _ACTIVE_CA_BUNDLE.reset(ca_token)
     except CLIError as err:
         _write_error(err, json_mode=json_hint)
         return err.exit_code

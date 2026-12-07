@@ -241,7 +241,11 @@ class Phase3PreviewTests(TestCase):
                 "javascript:",
             ):
                 self.assertNotIn(forbidden, md_stage)
-            self.assertIn("&lt;script&gt;alert(&quot;xss1&quot;)&lt;/script&gt;", detail_html)
+            self.assertNotIn("<script", md_stage.lower())
+            detail_text_html = self.client.get(
+                reverse("material_detail", args=[mat.pk]), {"view": "text"}
+            ).content.decode()
+            self.assertIn("&lt;script&gt;alert(&quot;xss1&quot;)&lt;/script&gt;", detail_text_html)
 
             preview_html = self.client.get(reverse("preview_material", args=[mat.pk])).content.decode()
             self.assertIn('class="markdown-preview prose"', preview_html)

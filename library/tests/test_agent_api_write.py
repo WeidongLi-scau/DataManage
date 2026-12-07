@@ -383,16 +383,26 @@ class HashCheckAndUploadTests(AgentAPIWriteTestBase):
             )
             self.assertFalse(resp.json()["starred"])
 
-            # Public group upload by non-member -> 403 PERMISSION_DENIED
-            resp = self.client.post(
-                "/api/v1/materials/upload/",
-                {
-                    "file": SimpleUploadedFile("pub.txt", b"public"),
-                    "group_ids": str(self.public_group.pk),
-                },
-                **self._auth(self.outsider_full),
+            # Public group upload by non-member active user succeeds (Scheme A),
+            # while non-member folder creation remains 403 PERMISSION_DENIED.
+            with self.captureOnCommitCallbacks(execute=True):
+                resp = self.client.post(
+                    "/api/v1/materials/upload/",
+                    {
+                        "file": SimpleUploadedFile("pub.txt", b"public"),
+                        "group_ids": str(self.public_group.pk),
+                    },
+                    **self._auth(self.outsider_full),
+                )
+            self.assertEqual(resp.status_code, 201)
+
+            folder_resp = self._json_req(
+                "POST",
+                f"/api/v1/projects/{self.public_group.pk}/folders/",
+                {"name": "OutsiderPublicFolderDenied"},
+                token=self.outsider_full,
             )
-            self._assert_error(resp, 403, "PERMISSION_DENIED")
+            self._assert_error(folder_resp, 403, "PERMISSION_DENIED")
 
             # Inaccessible folder -> 404 NOT_FOUND
             resp = self.client.post(
@@ -1248,7 +1258,7 @@ class OpenAPIParityTests(AgentAPIWriteTestBase):
 
 
 class RegressionHardeningTests(AgentAPIWriteTestBase):
-    def test_non_member_cannot_publish_to_public_group_via_patch_or_batch_organize(self):
+    def test_non_member_can_publish_to_public_group_with_confirm_public_and_guards_hold(self):
         with tempfile.TemporaryDirectory() as tmpdir, override_settings(MEDIA_ROOT=Path(tmpdir)):
             # Bob is manager/member of group_b, NOT a member of public_group
             pub_folder = Folder.objects.create(group=self.public_group, name="PublicDir", created_by=self.alice)
@@ -1260,7 +1270,16 @@ class RegressionHardeningTests(AgentAPIWriteTestBase):
                 record_type=Material.RecordType.PUBLICATION,
             )
 
-            # 1. PATCH /api/v1/materials/<id>/ adding public_group where can_create=False -> 403
+            # 1. Non-member folder creation in public_group still returns 403 PERMISSION_DENIED
+            folder_resp = self._json_req(
+                "POST",
+                f"/api/v1/projects/{self.public_group.pk}/folders/",
+                {"name": "BobPublicFolderDenied"},
+                token=self.bob_full,
+            )
+            self._assert_error(folder_resp, 403, "PERMISSION_DENIED")
+
+            # 2. PATCH /api/v1/materials/<id>/ adding public_group requires confirm_public=True, then succeeds
             resp = self._json_req(
                 "PATCH",
                 f"/api/v1/materials/{bob_unfoldered.pk}/",
@@ -1270,11 +1289,13 @@ class RegressionHardeningTests(AgentAPIWriteTestBase):
                 },
                 token=self.bob_full,
             )
-            self._assert_error(resp, 403, "PERMISSION_DENIED")
+            self._assert_error(resp, 400, "VALIDATION_ERROR")
+            self.assertEqual(resp.json()["error"]["details"]["reason"], "public_exposure_confirmation_required")
             bob_unfoldered.refresh_from_db()
             self.assertEqual(list(bob_unfoldered.groups.values_list("pk", flat=True)), [self.group_b.pk])
 
-            # 2. batch-organize moving folder=None into public_folder -> 403
+            # 3. batch-organize moving folder=None private-only item into pub_folder is still a cross-project
+            # move for non-staff Bob -> 403 PERMISSION_DENIED
             resp = self._json_req(
                 "POST",
                 "/api/v1/materials/batch-organize/",
@@ -1292,30 +1313,95 @@ class RegressionHardeningTests(AgentAPIWriteTestBase):
             )
             self._assert_error(resp, 403, "PERMISSION_DENIED")
 
-            # 3. batch-organize add_group_ids / set_group_ids adding public_group -> 403 (both dry_run and live)
+            # 4. batch-organize add_group_ids / set_group_ids adding public_group:
+            # dry_run reports public_exposure_confirmation_required=True; live without confirm_public -> 400
             for op in (
                 {"add_group_ids": [self.public_group.pk]},
                 {"set_group_ids": [self.group_b.pk, self.public_group.pk]},
             ):
-                for dry in (True, False):
-                    resp = self._json_req(
-                        "POST",
-                        "/api/v1/materials/batch-organize/",
-                        {
-                            "items": [
-                                {
-                                    "material_id": bob_unfoldered.pk,
-                                    "expected_updated_at": _version_token(bob_unfoldered.updated_at),
-                                }
-                            ],
-                            "operations": op,
-                            "dry_run": dry,
-                        },
-                        token=self.bob_full,
-                    )
-                    self._assert_error(resp, 403, "PERMISSION_DENIED")
+                dry_resp = self._json_req(
+                    "POST",
+                    "/api/v1/materials/batch-organize/",
+                    {
+                        "items": [
+                            {
+                                "material_id": bob_unfoldered.pk,
+                                "expected_updated_at": _version_token(bob_unfoldered.updated_at),
+                            }
+                        ],
+                        "operations": op,
+                        "dry_run": True,
+                    },
+                    token=self.bob_full,
+                )
+                self.assertEqual(dry_resp.status_code, 200)
+                self.assertTrue(dry_resp.json()["public_exposure_confirmation_required"])
 
-            # 4. Inaccessible private group in add_group_ids still returns 404
+                live_resp = self._json_req(
+                    "POST",
+                    "/api/v1/materials/batch-organize/",
+                    {
+                        "items": [
+                            {
+                                "material_id": bob_unfoldered.pk,
+                                "expected_updated_at": _version_token(bob_unfoldered.updated_at),
+                            }
+                        ],
+                        "operations": op,
+                        "dry_run": False,
+                    },
+                    token=self.bob_full,
+                )
+                self._assert_error(live_resp, 400, "VALIDATION_ERROR")
+                self.assertEqual(
+                    live_resp.json()["error"]["details"]["reason"], "public_exposure_confirmation_required"
+                )
+
+            # Live batch-organize WITH confirm_public=True succeeds (200)
+            with self.captureOnCommitCallbacks(execute=True):
+                ok_batch = self._json_req(
+                    "POST",
+                    "/api/v1/materials/batch-organize/",
+                    {
+                        "items": [
+                            {
+                                "material_id": bob_unfoldered.pk,
+                                "expected_updated_at": _version_token(bob_unfoldered.updated_at),
+                            }
+                        ],
+                        "operations": {"add_group_ids": [self.public_group.pk]},
+                        "confirm_public": True,
+                    },
+                    token=self.bob_full,
+                )
+            self.assertEqual(ok_batch.status_code, 200)
+            bob_unfoldered.refresh_from_db()
+            self.assertEqual(
+                set(bob_unfoldered.groups.values_list("pk", flat=True)),
+                {self.group_b.pk, self.public_group.pk},
+            )
+
+            # Now that bob_unfoldered already belongs to public_group, non-member Bob CAN move it into pub_folder
+            with self.captureOnCommitCallbacks(execute=True):
+                move_pub_resp = self._json_req(
+                    "POST",
+                    "/api/v1/materials/batch-organize/",
+                    {
+                        "items": [
+                            {
+                                "material_id": bob_unfoldered.pk,
+                                "expected_updated_at": _version_token(bob_unfoldered.updated_at),
+                            }
+                        ],
+                        "operations": {"folder_id": pub_folder.pk},
+                    },
+                    token=self.bob_full,
+                )
+            self.assertEqual(move_pub_resp.status_code, 200)
+            bob_unfoldered.refresh_from_db()
+            self.assertEqual(bob_unfoldered.folder_id, pub_folder.pk)
+
+            # 5. Inaccessible private group in add_group_ids still returns 404
             private_c = ArchiveGroup.objects.create(name="Secret Charlie", is_public=False)
             resp = self._json_req(
                 "POST",
@@ -1333,7 +1419,24 @@ class RegressionHardeningTests(AgentAPIWriteTestBase):
             )
             self._assert_error(resp, 404, "NOT_FOUND")
 
-            # 5. Material already belonging to public_group can still be updated by its authorized uploader
+            # 6. Out-of-scope PAT conceals public_group as 404 NOT_FOUND (R1.4)
+            _, bob_group_b_only = PersonalAccessToken.create_token(
+                user=self.bob,
+                name="BobGroupBScoped",
+                scopes=["read", "write"],
+                allowed_groups=[self.group_b],
+            )
+            scoped_upload = self.client.post(
+                "/api/v1/materials/upload/",
+                {
+                    "file": SimpleUploadedFile("scoped-denied.txt", b"denied"),
+                    "group_ids": str(self.public_group.pk),
+                },
+                **self._auth(bob_group_b_only),
+            )
+            self._assert_error(scoped_upload, 404, "NOT_FOUND")
+
+            # 7. Material already belonging to public_group can still be updated by its authorized uploader
             bob_already_pub, _ = _make_material(
                 title="Already Public",
                 uploaded_by=self.bob,

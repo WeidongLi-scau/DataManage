@@ -1,6 +1,7 @@
 {% extends 'library/base.html' %}{% load static directory_tags library_extras %}
 {% block title %}{{ material.title }} · 组内资料库{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/detail.css' %}">{% endblock %}
+{% block extra_js %}<script src="{% static 'library/js/detail-workspace.js' %}" defer></script><script src="{% static 'library/js/list-actions.js' %}" defer></script>{% endblock %}
 {% block content %}
 {% archive_location material as location %}
 <div class="detail-top">
@@ -12,7 +13,7 @@
     {% endif %}
   </div>
   {% if material.current_version_id %}
-    <span class="processing-pill {{ material.processing_status }}">{{ material.current_version.get_status_display }}</span>
+    <span class="processing-pill {{ material.processing_status }}" data-processing-pill>{{ material.current_version.get_status_display }}</span>
   {% else %}
     <span class="processing-pill">仅书目记录</span>
   {% endif %}
@@ -59,12 +60,31 @@
         </div>
       </div>
 
-      {% if material.current_version_id and material.current_version.error_message %}
+      {% if material.current_version_id and material.processing_status == 'pending' or material.current_version_id and material.processing_status == 'processing' %}
+<div class="alert info processing-poll-banner" role="status" data-processing-poll-url="{% url 'material_processing_status' material.pk %}" data-poll-mode="material">
+  <div class="alert-copy">
+    <strong>正在后台解析当前文件</strong>
+    <p>系统正在提取全文并生成预览，页面将自动刷新；若等待过久也可手动刷新状态。</p>
+  </div>
+  <div class="actions">
+    <a class="button sm ghost" href="{{ request.get_full_path }}">刷新状态</a>
+    {% if material.current_version.can_retry %}
+    <form method="post" action="{% url 'retry_processing' material.pk material.current_version_id %}" class="inline">
+      {% csrf_token %}
+      <input type="hidden" name="next" value="{{ request.get_full_path }}">
+      <button class="button sm ghost" type="submit">重试处理</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+{% if material.current_version_id and material.processing_status == 'failed' %}
         <div class="preview-failed-state detail-failed-banner">
-          <span>{{ material.current_version.error_message|friendly_error }}</span>
-          {% if can_manage and material.current_version.status == 'failed' %}
+          <span>{% if material.current_version.error_message %}{{ material.current_version.error_message|friendly_error }}{% else %}文件转换或解析失败，请稍后重试或重新上传。{% endif %}</span>
+          {% if material.current_version.can_retry %}
             <form method="post" action="{% url 'retry_processing' material.id material.current_version_id %}" class="inline-action-form">
               {% csrf_token %}
+              <input type="hidden" name="next" value="{{ request.get_full_path }}">
               <button class="button sm secondary" type="submit">重试转换与解析</button>
             </form>
           {% endif %}
@@ -132,24 +152,20 @@
             </div>
           {% endif %}
         </div>
-        <div id="panel-preview-text" role="tabpanel" aria-labelledby="tab-preview-text" data-preview-panel="text"{% if active_preview_mode != 'text' %} hidden{% endif %}>
+        <div data-text-url="{% url 'material_extracted_text' material.id %}" data-text-loaded="{% if active_preview_mode == 'text' %}1{% else %}0{% endif %}" id="panel-preview-text" role="tabpanel" aria-labelledby="tab-preview-text" data-preview-panel="text"{% if active_preview_mode != 'text' %} hidden{% endif %}>
           <div class="preview-text-header">
-            <span class="muted tabular">已提取文本 · {{ extracted_text|length }} 字符{% if extracted_truncated %}（已截断展示）{% endif %}</span>
-            {% if has_extracted_text %}
-              <div class="copy-control">
-                <button type="button" class="button sm secondary copy-button" command="--copy" commandfor="extracted-text-body" data-copy-target="extracted-text-body" data-copy-success="已复制全文" data-js-only>复制全文</button>
-                <span class="copy-status" role="status" aria-live="polite"></span>
-              </div>
-            {% endif %}
-          </div>
-          {% if has_extracted_text %}
-            <pre id="extracted-text-body" class="extracted-text-body" tabindex="0">{{ extracted_text }}</pre>
-          {% else %}
-            <div class="empty-state preview-empty-flat">
-              <h2>暂无已提取全文</h2>
-              <p>该文件当前未提取到可检索文本（例如扫描版 PDF、图片或尚未完成后台解析），可切换回“原始预览”或下载原件查看。</p>
+            <span class="muted tabular">已提取文本 · <span data-extracted-text-count>{{ extracted_text_length }}</span> 字符{% if extracted_truncated %}（已截断展示）{% endif %}</span>
+            <div class="copy-control" data-extracted-text-copy{% if not has_extracted_text %} hidden{% endif %}>
+              <button type="button" class="button sm secondary copy-button" command="--copy" commandfor="extracted-text-body" data-copy-target="extracted-text-body" data-copy-success="已复制全文" data-js-only>复制全文</button>
+              <span class="copy-status" role="status" aria-live="polite"></span>
             </div>
-          {% endif %}
+          </div>
+          <p class="muted" data-extracted-text-status hidden></p>
+          <pre id="extracted-text-body" class="extracted-text-body" tabindex="0" data-extracted-text-body{% if not has_extracted_text or active_preview_mode != 'text' %} hidden{% endif %}>{% if active_preview_mode == 'text' %}{{ extracted_text }}{% endif %}</pre>
+          <div class="empty-state preview-empty-flat" data-extracted-text-empty{% if has_extracted_text %} hidden{% endif %}>
+            <h2>暂无已提取全文</h2>
+            <p>该文件当前未提取到可检索文本（例如扫描版 PDF、图片或尚未完成后台解析），可切换回“原始预览”或下载原件查看。</p>
+          </div>
         </div>
       </section>
     {% elif material.current_version_id and material.processing_status == 'failed' %}
@@ -480,10 +496,20 @@
               <button class="button sm ghost" type="submit">移动到文件夹</button>
             </form>
           </div>
-          <details class="replace-details">
+          <details class="replace-details"{% if replace_conflict %} open{% endif %}>
             <summary>替换文件（上传新版本）</summary>
             <form method="post" enctype="multipart/form-data" action="{% url 'replace_material' material.id %}">
               {% csrf_token %}
+              <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}">
+              {% if replace_conflict %}
+                <div class="alert error" role="alert">
+                  <span>该资料在您打开页面后已被其他成员或会话更新，请确认最新状态后再决定是否覆盖当前最新版本。</span>
+                </div>
+                <label class="checkbox-field" for="id_replace_force_overwrite">
+                  <input id="id_replace_force_overwrite" type="checkbox" name="force_overwrite" value="1">
+                  <span>确认覆盖当前最新版本（忽略并发修改提示）</span>
+                </label>
+              {% endif %}
               <div class="field">
                 <label for="replace-file-input">选择新版本文件（最大 100 MB）</label>
                 <div class="ui-file-picker" data-file-picker>

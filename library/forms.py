@@ -1,11 +1,21 @@
 from django import forms
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.forms import PasswordChangeForm, UsernameField
 from django.db.models import Q
 from django.forms.models import ModelChoiceIteratorValue
+from django.utils import timezone
 from django.utils.html import format_html
 
-from .models import ArchiveGroup, Journal, Material, MaterialCategory, MaterialCollection, PublicationMetadata
+from .models import (
+    ArchiveGroup,
+    Journal,
+    Material,
+    MaterialCategory,
+    MaterialCollection,
+    PersonalAccessToken,
+    PublicationMetadata,
+)
 from .permissions import accessible_groups
 from .services.validation import MAX_DB_INT16, MAX_DB_INT32, MAX_DB_INT64, parse_ascii_int
 
@@ -538,6 +548,7 @@ class PersonalAccessTokenCreateForm(forms.Form):
 
     def __init__(self, *args, user=None, **kwargs):
         super().__init__(*args, **kwargs)
+        self.user = user
         if user is not None:
             self.fields["allowed_groups"].queryset = accessible_groups(user).order_by("name", "pk")
 
@@ -546,6 +557,20 @@ class PersonalAccessTokenCreateForm(forms.Form):
         if not name:
             raise forms.ValidationError("令牌名称不能为空。")
         return name
+
+    def clean(self):
+        cleaned = super().clean()
+        if self.user is not None and getattr(self.user, "pk", None):
+            limit = max(1, int(getattr(settings, "MAX_ACTIVE_PATS_PER_USER", 50)))
+            now = timezone.now()
+            active_count = (
+                PersonalAccessToken.objects.filter(user=self.user, revoked_at__isnull=True)
+                .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now))
+                .count()
+            )
+            if active_count >= limit:
+                raise forms.ValidationError(f"单个用户最多同时保有 {limit} 个有效访问令牌，请先吊销不再使用的旧令牌。")
+        return cleaned
 
 
 class TeamInfoPasswordChangeForm(PasswordChangeForm):

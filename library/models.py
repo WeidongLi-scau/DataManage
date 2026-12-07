@@ -256,6 +256,7 @@ class MaterialVersion(models.Model):
             models.Index(fields=["status", "created_at"], name="mv_status_created_idx"),
             models.Index(fields=["status", "updated_at"], name="mv_status_updated_idx"),
             models.Index(fields=["extension"], name="mv_extension_idx"),
+            models.Index(fields=["sha256"], name="mv_sha256_idx"),
         ]
         constraints = [models.UniqueConstraint(fields=["material", "version_number"], name="unique_material_version")]
 
@@ -665,9 +666,15 @@ class MaterialRelation(models.Model):
             .select_related(
                 "from_material",
                 "to_material",
+                "from_material__uploaded_by",
+                "to_material__uploaded_by",
                 "from_material__current_version",
                 "to_material__current_version",
                 "created_by",
+            )
+            .defer(
+                "from_material__current_version__extracted_text",
+                "to_material__current_version__extracted_text",
             )
         )
         pairs = []
@@ -798,6 +805,23 @@ class PersonalAccessToken(models.Model):
         return True
 
     @classmethod
+    def revoke_all_active_for_user(cls, user, *, now=None) -> tuple[list[int], list[str]]:
+        current = now or timezone.now()
+        with transaction.atomic():
+            active_tokens = list(
+                cls.objects.select_for_update()
+                .filter(user=user, revoked_at__isnull=True)
+                .filter(models.Q(expires_at__isnull=True) | models.Q(expires_at__gt=current))
+                .order_by("pk")
+            )
+            if not active_tokens:
+                return [], []
+            token_ids = [tok.pk for tok in active_tokens]
+            prefixes = [tok.prefix for tok in active_tokens]
+            cls.objects.filter(pk__in=token_ids).update(revoked_at=current)
+            return token_ids, prefixes
+
+    @classmethod
     def create_token(
         cls,
         *,
@@ -807,15 +831,30 @@ class PersonalAccessToken(models.Model):
         expires_at=None,
         allowed_groups=None,
     ) -> tuple["PersonalAccessToken", str]:
+        from django.contrib.auth import get_user_model
+
         cleaned_name = (name or "").strip()
         if not cleaned_name:
             raise ValidationError({"name": "令牌名称不能为空。"})
         normalized_scopes = normalize_pat_scopes(list(PAT_DEFAULT_SCOPES) if scopes is None else list(scopes))
         groups_list = list(allowed_groups) if allowed_groups is not None else []
+        limit = max(1, int(getattr(settings, "MAX_ACTIVE_PATS_PER_USER", 50)))
+        user_model = get_user_model()
         for _ in range(5):
             raw_token, prefix, token_hash = generate_pat_secrets()
             try:
                 with transaction.atomic():
+                    user_model.objects.select_for_update().get(pk=user.pk)
+                    now = timezone.now()
+                    active_count = (
+                        cls.objects.filter(user=user, revoked_at__isnull=True)
+                        .filter(models.Q(expires_at__isnull=True) | models.Q(expires_at__gt=now))
+                        .count()
+                    )
+                    if active_count >= limit:
+                        raise ValidationError(
+                            {"name": f"单个用户最多同时保有 {limit} 个有效访问令牌，请先吊销不再使用的旧令牌。"}
+                        )
                     token = cls.objects.create(
                         user=user,
                         name=cleaned_name[:100],

@@ -14,6 +14,9 @@ services:
       timeout: 5s
       retries: 10
     networks: [backend]
+    mem_limit: ${DB_MEM_LIMIT:-1g}
+    cpus: ${DB_CPUS:-1.5}
+    pids_limit: ${DB_PIDS_LIMIT:-256}
 
   redis:
     image: redis:7.4-alpine
@@ -27,6 +30,9 @@ services:
       timeout: 3s
       retries: 10
     networks: [backend]
+    mem_limit: ${REDIS_MEM_LIMIT:-512m}
+    cpus: ${REDIS_CPUS:-0.5}
+    pids_limit: ${REDIS_PIDS_LIMIT:-128}
 
   meilisearch:
     image: getmeili/meilisearch:v1.56.2
@@ -43,12 +49,15 @@ services:
       timeout: 5s
       retries: 10
     networks: [backend]
+    mem_limit: ${MEILI_MEM_LIMIT:-2g}
+    cpus: ${MEILI_CPUS:-1.5}
+    pids_limit: ${MEILI_PIDS_LIMIT:-256}
 
   web:
     build:
       context: .
+      target: web
       args:
-        APT_MIRROR: ${APT_MIRROR:-}
         PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
     restart: unless-stopped
     env_file:
@@ -61,12 +70,12 @@ services:
       MEILI_URL: http://meilisearch:7700
       DATA_ROOT: /app/data
       NGINX_X_ACCEL_REDIRECT_PREFIX: ${NGINX_X_ACCEL_REDIRECT_PREFIX:-/internal-files}
-      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-127.0.0.1/32,172.16.0.0/12,10.250.10.0/24}
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-127.0.0.1/32,10.250.10.0/24}
     command: >
       sh -c "python manage.py migrate --noinput &&
       (python manage.py configure_search || echo 'WARNING: configure_search failed; continuing with DB search fallback' >&2) &&
       python manage.py collectstatic --noinput &&
-      exec gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 3 --timeout 180"
+      exec gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 3 --worker-class gthread --threads 4 --timeout 180 --graceful-timeout 30 --max-requests 1000 --max-requests-jitter 100 --worker-tmp-dir /dev/shm"
     volumes:
       - ${HOST_DATA_ROOT:-/srv/teaminfo/data}/files:/app/data/files
       - static_data:/app/staticfiles
@@ -84,10 +93,14 @@ services:
       retries: 10
       start_period: 30s
     networks: [backend]
+    mem_limit: ${WEB_MEM_LIMIT:-2g}
+    cpus: ${WEB_CPUS:-2.0}
+    pids_limit: ${WEB_PIDS_LIMIT:-256}
 
   worker:
     build:
       context: .
+      target: worker
       args:
         APT_MIRROR: ${APT_MIRROR:-}
         PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
@@ -101,7 +114,8 @@ services:
       REDIS_URL: redis://redis:6379/0
       MEILI_URL: http://meilisearch:7700
       DATA_ROOT: /app/data
-    command: ["python", "manage.py", "rqworker", "default"]
+    command: ["python", "manage.py", "rqworker", "search", "default"]
+    stop_grace_period: 120s
     volumes:
       - ${HOST_DATA_ROOT:-/srv/teaminfo/data}/files:/app/data/files
     depends_on:
@@ -118,6 +132,9 @@ services:
       retries: 5
       start_period: 20s
     networks: [backend]
+    mem_limit: ${WORKER_MEM_LIMIT:-2g}
+    cpus: ${WORKER_CPUS:-2.0}
+    pids_limit: ${WORKER_PIDS_LIMIT:-256}
 
   nginx:
     image: nginx:1.28-alpine
@@ -137,6 +154,9 @@ services:
       timeout: 3s
       retries: 5
     networks: [backend, edge]
+    mem_limit: ${NGINX_MEM_LIMIT:-512m}
+    cpus: ${NGINX_CPUS:-1.0}
+    pids_limit: ${NGINX_PIDS_LIMIT:-128}
 
 networks:
   backend:

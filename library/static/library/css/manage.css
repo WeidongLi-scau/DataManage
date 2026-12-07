@@ -384,6 +384,14 @@
     inline-size: auto;
   }
 
+  .recycle-delete-details > summary {
+    list-style: none;
+  }
+
+  .recycle-delete-details > summary::-webkit-details-marker {
+    display: none;
+  }
+
   .recycle-purge-form {
     margin-block-start: 0.375rem;
   }
@@ -851,7 +859,8 @@
     .table-filter-box input,
     .table-filter-box select,
     .table-filter-box .ui-select-trigger,
-    .recycle-search-input {
+    .recycle-search-input,
+    .recycle-delete-details > summary {
       min-block-size: var(--target-size);
     }
   }

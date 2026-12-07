@@ -1127,21 +1127,29 @@ class SystemObservabilityTests(TestCase):
             )
             soft_mat.deleted_at = timezone.now()
             soft_mat.save(update_fields=["deleted_at"])
-            del_resp = MagicMock()
-            del_resp.json.return_value = {"taskUid": 1}
-            put_resp = MagicMock()
-            put_resp.json.return_value = {"taskUid": 2}
+            get_resp = MagicMock(status_code=200)
+            get_resp.json.return_value = {"status": "succeeded"}
+            post_resp = MagicMock(status_code=202)
+            post_resp.json.return_value = {"taskUid": 1}
+            del_resp = MagicMock(status_code=202)
+            del_resp.json.return_value = {"taskUid": 2}
+            put_resp = MagicMock(status_code=202)
+            put_resp.json.return_value = {"taskUid": 3}
             with (
                 override_settings(MEILI_ENABLED=True, DEV_SYNC_FILE_PROCESSING=True),
                 patch("library.services.search.ensure_index"),
-                patch("library.services.search.update_index_settings", return_value=3),
+                patch("library.services.search.update_index_settings", return_value=4),
                 patch("library.services.search._wait_for_task"),
-                patch("library.services.search.requests.delete", return_value=del_resp),
+                patch("library.services.search.requests.get", return_value=get_resp),
+                patch("library.services.search.requests.post", return_value=post_resp) as post_mock,
+                patch("library.services.search.requests.delete", return_value=del_resp) as del_mock,
                 patch("library.services.search.requests.put", return_value=put_resp) as put_mock,
             ):
                 resp_sync = self.client.post(reindex_url)
                 self.assertRedirects(resp_sync, reverse("system_status"))
                 put_mock.assert_called_once()
+                self.assertTrue(any("/swap-indexes" in c.args[0] for c in post_mock.call_args_list))
+                del_mock.assert_called_once()
                 log_sync = AuditLog.objects.filter(action="system.search.reindex").latest("pk")
                 self.assertEqual(log_sync.details.get("mode"), "sync")
                 self.assertEqual(log_sync.details.get("count"), 1)

@@ -509,12 +509,13 @@ class UiPolishUpgradeTests(TestCase):
         self.assertEqual(self.client.get(reverse("material_thumbnail", args=[failed_img.pk])).status_code, 404)
         self.assertEqual(self.client.get(reverse("material_thumbnail", args=[self.pub_mat.pk])).status_code, 404)
 
-        # Home page renders photo cover + mini thumb for valid image, document cover for non-image, no thumb for failed
+        # Home page renders unified card-thumb (1 <img> per photo card, CSS-masked sheet glyph), no thumb for failed
         home_html = self.client.get(reverse("home")).content.decode()
-        self.assertIn('class="file-badge has-thumb"', home_html)
+        self.assertNotIn('class="file-badge has-thumb"', home_html)
         self.assertIn('class="card-thumb is-photo"', home_html)
         self.assertIn('class="card-thumb is-sheet"', home_html)
-        self.assertIn(thumb_url, home_html)
+        self.assertEqual(home_html.count(thumb_url), 1)
+        self.assertNotIn('<div class="card-thumb-glyph"><svg', home_html)
         self.assertNotIn(reverse("material_thumbnail", args=[failed_img.pk]), home_html)
         self.assertNotIn(reverse("material_thumbnail", args=[priv_img.pk]), home_html)
 

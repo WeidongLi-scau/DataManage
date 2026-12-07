@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 from datetime import date, timedelta
+import html
 import io
 import re
 import unittest
@@ -29,7 +30,14 @@ from library.models import Material, PublicationMetadata  # noqa: E402
 
 
 def _extract_home_titles(html_text: str) -> list[str]:
-    return re.findall(r'<a class="material-title" href="/materials/\d+/">([^<]+)</a>', html_text)
+    return [
+        html.unescape(re.sub(r"</?mark[^>]*>", "", t))
+        for t in re.findall(
+            r'<a class="material-title" href="/materials/\d+/">(.*?)</a>',
+            html_text,
+            flags=re.DOTALL,
+        )
+    ]
 
 
 def _extract_pub_titles(html_text: str) -> list[str]:
@@ -453,10 +461,13 @@ class F3SearchAndExportTests(unittest.TestCase):
                     [
                         "标题",
                         "作者",
+                        "署名角色",
+                        "通讯作者",
                         "发表年份",
                         "发表月份",
                         "发表日期",
                         "期刊/来源",
+                        "期刊缩写",
                         "卷",
                         "期",
                         "页码",
@@ -725,13 +736,14 @@ class F3SearchAndExportTests(unittest.TestCase):
                 csv_resp = client.get("/publications/", params={"format": "csv"}, allow_redirects=False)
                 self.assertEqual(csv_resp.status_code, 200)
                 rows = list(csv.reader(io.StringIO(csv_resp.content.decode("utf-8").lstrip("\ufeff"))))
+                col_idx = {col: i for i, col in enumerate(rows[0])}
                 data_row = rows[1]
-                self.assertTrue(data_row[0].startswith("'="))
-                self.assertTrue(data_row[1].startswith("'+"))
-                self.assertTrue(data_row[5].startswith("'-"))
-                self.assertTrue(data_row[6].startswith("'@"))
-                self.assertTrue(data_row[7].startswith("'\t"))
-                self.assertTrue(data_row[9].startswith("' =2"))
+                self.assertTrue(data_row[col_idx["标题"]].startswith("'="))
+                self.assertTrue(data_row[col_idx["作者"]].startswith("'+"))
+                self.assertTrue(data_row[col_idx["期刊/来源"]].startswith("'-"))
+                self.assertTrue(data_row[col_idx["卷"]].startswith("'@"))
+                self.assertTrue(data_row[col_idx["期"]].startswith("'\t"))
+                self.assertTrue(data_row[col_idx["DOI"]].startswith("' =2"))
 
                 # XLSX valid inlineStr XML with control chars stripped and no <f> formula nodes
                 xlsx_resp = client.get("/publications/", params={"format": "xlsx"}, allow_redirects=False)

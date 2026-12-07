@@ -8,19 +8,21 @@ from django.contrib import messages
 from django.contrib.auth import get_user, get_user_model
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import AnonymousUser
+from django.core.cache import cache
+from django.db import connection
 from django.db.models import Count, Q, Sum
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
 from django.template import loader
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_GET, require_http_methods, require_POST
 import requests
 
 import library.views as views_pkg
 
 from ..models import ArchiveGroup, Material, MaterialVersion, StoredFile
-from ..services.storage_governance import estimate_orphan_storage
+from ..services.storage_governance import estimate_orphan_storage, orphan_storage_cache_key
 from ._helpers import _audit, _call_audit, _compat, staff_view
 
 logger = logging.getLogger(__name__)
@@ -75,9 +77,28 @@ def csrf_failure(request, reason=""):
 
 @login_required
 @never_cache
+@require_http_methods(["GET", "POST"])
 def system_status(request):
     if not (request.user.is_staff or request.user.is_superuser):
         raise Http404
+
+    orphan_cache_key = orphan_storage_cache_key()
+    use_orphan_cache = not getattr(settings, "TESTING", False)
+
+    if request.method == "POST":
+        action = (request.POST.get("action") or "").strip()
+        if action == "refresh_storage":
+            orphan_stats = estimate_orphan_storage(grace_hours=None)
+            if use_orphan_cache:
+                try:
+                    cache.set(orphan_cache_key, orphan_stats, timeout=300)
+                except Exception:
+                    pass
+            _call_audit(_audit, request, "system.storage.refresh")
+            messages.success(request, "已重新扫描并刷新孤儿存储统计。")
+        return redirect("system_status")
+
+    from ..services import search as search_service
 
     root = settings.DATA_ROOT
     root.mkdir(parents=True, exist_ok=True)
@@ -87,8 +108,8 @@ def system_status(request):
     search_enabled = settings.MEILI_ENABLED
     if search_enabled:
         try:
-            response = requests.get(f"{settings.MEILI_URL}/health", timeout=2)
-            search_available = response.ok
+            response = search_service._meili_request("get", requests, f"{settings.MEILI_URL}/health", timeout=2)
+            search_available = bool(getattr(response, "ok", False))
         except requests.RequestException:
             search_available = False
     else:
@@ -99,6 +120,7 @@ def system_status(request):
     rq_worker_count = 0
     rq_queue_depth = 0
     if not settings.DEV_SYNC_FILE_PROCESSING:
+        conn = None
         try:
             import redis
             from rq import Queue, Worker
@@ -116,6 +138,12 @@ def system_status(request):
             logger.warning("Redis/RQ status check failed", exc_info=True)
             redis_available = False
             rq_worker_count = 0
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
     visible_version_q = Q(material__deleted_at__isnull=True) & (
         Q(material__folder__isnull=True) | Q(material__folder__deleted_at__isnull=True)
@@ -123,11 +151,8 @@ def system_status(request):
     active_indexable_count = (
         Material.objects.filter(deleted_at__isnull=True)
         .filter(Q(folder__isnull=True) | Q(folder__deleted_at__isnull=True))
-        .filter(current_version__isnull=False)
         .count()
     )
-
-    from ..services import search as search_service
 
     meili_stats_available = False
     meili_index_exists = False
@@ -155,7 +180,19 @@ def system_status(request):
             index_drift = meili_doc_count - active_indexable_count
             index_drift_abs = abs(index_drift)
 
-    orphan_stats = estimate_orphan_storage(grace_hours=None)
+    orphan_stats = None
+    if use_orphan_cache:
+        try:
+            orphan_stats = cache.get(orphan_cache_key)
+        except Exception:
+            orphan_stats = None
+    if orphan_stats is None:
+        orphan_stats = estimate_orphan_storage(grace_hours=None)
+        if use_orphan_cache:
+            try:
+                cache.set(orphan_cache_key, orphan_stats, timeout=300)
+            except Exception:
+                pass
     orphan_stored_file_count = orphan_stats["orphan_stored_file_count"]
     orphan_stored_file_bytes = orphan_stats["orphan_stored_file_bytes"]
     orphan_preview_count = orphan_stats["orphan_preview_count"]
@@ -166,13 +203,29 @@ def system_status(request):
     orphan_reclaimable_bytes = orphan_stats["orphan_reclaimable_bytes"]
     referenced_bytes = max(0, storage_bytes - orphan_stored_file_bytes)
 
+    q = connection.ops.quote_name
+    mv_table = q(MaterialVersion._meta.db_table)
+    sf_table = q(StoredFile._meta.db_table)
+    m2m_table = q(Material.groups.through._meta.db_table)
+    group_bytes_sql = (
+        f"SELECT sub.ag_id, COALESCE(SUM(sub.file_size), 0) "
+        f"FROM ("
+        f"SELECT DISTINCT m2m.{q('archivegroup_id')} AS ag_id, "
+        f"mv.{q('stored_file_id')} AS stored_file_id, "
+        f"sf.{q('file_size')} AS file_size "
+        f"FROM {mv_table} mv "
+        f"INNER JOIN {sf_table} sf ON sf.{q('id')} = mv.{q('stored_file_id')} "
+        f"INNER JOIN {m2m_table} m2m ON m2m.{q('material_id')} = mv.{q('material_id')} "
+        f"WHERE mv.{q('stored_file_id')} IS NOT NULL"
+        f") sub "
+        f"GROUP BY sub.ag_id"
+    )
     group_bytes_map: dict[int, int] = {}
-    for group_id, _sf_id, file_size in (
-        MaterialVersion.objects.filter(stored_file__isnull=False, material__groups__isnull=False)
-        .values_list("material__groups__id", "stored_file_id", "stored_file__file_size")
-        .distinct()
-    ):
-        group_bytes_map[group_id] = group_bytes_map.get(group_id, 0) + (file_size or 0)
+    with connection.cursor() as cursor:
+        cursor.execute(group_bytes_sql)
+        for group_id, total_bytes in cursor.fetchall():
+            if group_id is not None:
+                group_bytes_map[int(group_id)] = int(total_bytes or 0)
 
     group_storage_rows = []
     for group in ArchiveGroup.objects.annotate(

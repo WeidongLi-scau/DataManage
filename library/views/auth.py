@@ -7,7 +7,8 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import get_user_model, login, logout, update_session_auth_hash
 from django.contrib.auth.decorators import login_required
-from django.db import transaction
+from django.core.exceptions import ValidationError
+from django.db import connection, transaction
 from django.db.models import Prefetch, Q
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -83,11 +84,16 @@ def _is_login_throttled(username, client_ip):
         return False
 
     cutoff = timezone.now() - timedelta(seconds=window_seconds)
+    ip_filter = (
+        {"details__contains": {"remote_ip": client_ip}}
+        if connection.features.supports_json_field_contains
+        else {"details__remote_ip": client_ip}
+    )
     if ip_limit > 0:
         ip_failures = AuditLog.objects.filter(
             action="login.failure",
             created_at__gte=cutoff,
-            details__remote_ip=client_ip,
+            **ip_filter,
         ).count()
         if ip_failures >= ip_limit:
             return True
@@ -98,8 +104,8 @@ def _is_login_throttled(username, client_ip):
         entries = (
             AuditLog.objects.filter(created_at__gte=cutoff)
             .filter(
-                Q(action="login.failure", details__remote_ip=client_ip)
-                | Q(action="login.success", actor__username__iexact=raw_username, details__remote_ip=client_ip)
+                Q(action="login.failure", **ip_filter)
+                | Q(action="login.success", actor__username__iexact=raw_username, **ip_filter)
             )
             .select_related("actor")
             .order_by("-created_at", "-pk")
@@ -163,6 +169,9 @@ def login_view(request):
 
 
 def _revoke_active_pats_for_user(user, *, now=None) -> tuple[list[int], list[str]]:
+    revoke_all = getattr(PersonalAccessToken, "revoke_all_active_for_user", None)
+    if callable(revoke_all):
+        return revoke_all(user, now=now)
     current = now or timezone.now()
     active_pats = list(
         PersonalAccessToken.objects.select_for_update()
@@ -193,7 +202,10 @@ def _load_own_tokens(user) -> list[PersonalAccessToken]:
 @login_required
 @never_cache
 def first_password_change(request):
-    if (
+    must_change_attr = getattr(request, "must_change_password", None)
+    if must_change_attr is False:
+        return redirect("home")
+    if must_change_attr is None and (
         not request.session.get("must_change_password")
         and not UserAccountState.objects.filter(user=request.user, must_change_password=True).exists()
     ):
@@ -272,24 +284,35 @@ def _handle_pat_post(request, *, redirect_name: str):
         )
         allowed_group_ids = sorted(g.pk for g in selected_groups)
         allowed_group_names = [g.name for g in selected_groups]
-        with transaction.atomic():
-            token, raw_token = PersonalAccessToken.create_token(
-                user=request.user,
-                name=pat_form.cleaned_data["name"],
-                scopes=pat_form.cleaned_data["scopes"],
-                expires_at=expires_at,
-                allowed_groups=selected_groups,
-            )
-            _call_public_audit(
-                audit,
-                request.user,
-                "token.create",
-                token,
-                token_prefix=token.prefix,
-                scopes=token.scopes,
-                allowed_group_ids=allowed_group_ids,
-                expires_at=expires_at.isoformat() if expires_at else None,
-            )
+        try:
+            with transaction.atomic():
+                token, raw_token = PersonalAccessToken.create_token(
+                    user=request.user,
+                    name=pat_form.cleaned_data["name"],
+                    scopes=pat_form.cleaned_data["scopes"],
+                    expires_at=expires_at,
+                    allowed_groups=selected_groups,
+                )
+                _call_public_audit(
+                    audit,
+                    request.user,
+                    "token.create",
+                    token,
+                    token_prefix=token.prefix,
+                    scopes=token.scopes,
+                    allowed_group_ids=allowed_group_ids,
+                    expires_at=expires_at.isoformat() if expires_at else None,
+                )
+        except ValidationError as exc:
+            if hasattr(exc, "message_dict"):
+                for field, field_errors in exc.message_dict.items():
+                    target_field = field if field in pat_form.fields else None
+                    for err in field_errors:
+                        pat_form.add_error(target_field, err)
+            else:
+                for err in exc.messages:
+                    pat_form.add_error(None, err)
+            return pat_form, None, None
         created_token = {
             "id": token.pk,
             "name": token.name,

@@ -1,15 +1,13 @@
-from datetime import datetime, time
-import re
-
 from django.conf import settings
 from django.core.paginator import Paginator
-from django.db.models import Case, Count, F, OrderBy, Q, When, prefetch_related_objects
+from django.db.models import Count, F, Q, prefetch_related_objects
+from django.db.models.functions import Length, Substr
 from django.http import HttpResponse
-from django.utils import timezone
 
 from ..models import (
     Material,
     MaterialRelation,
+    MaterialVersion,
     RecentMaterialAccess,
     SavedFilter,
     StarredMaterial,
@@ -33,12 +31,29 @@ from ..services.bibliography import (
     publication_matches_journal,
 )
 from ..services.exports import bibliography, format_citation_apa, format_citation_gbt7714
-from ..services.folders import can_create, folder_choices
-from ..services.metadata_schemas import material_matches_year
-from ..services.preview import _extract_version_text
-from ..services.search import build_search_snippet, search_materials
+from ..services.folders import build_folder_path_map, can_create, folder_choices
+from ..services.material_query import (
+    SAFE_EXTENSION_RE as _SAFE_EXTENSION_RE,
+)
+from ..services.material_query import (
+    apply_material_list_filters,
+    apply_material_list_sort,
+    apply_material_queryset_filters,
+    apply_material_queryset_sort,
+    build_meili_material_filters,
+    effective_document_date,
+    map_sort_to_meili,
+    resolve_material_snippets,
+    resolve_starred_ids,
+)
+from ..services.preview import TEXT_PREVIEW_EXTENSIONS, read_bounded_text
+from ..services.search import (
+    search_materials,
+    search_materials_page,
+)
 from ..services.validation import MAX_DB_INT32, parse_ascii_int, parse_safe_date
 from ..templatetags.library_extras import split_tags
+from ..views._helpers import _is_search_materials_patched
 from ..views.files import _build_file_response
 from .auth import agent_method_dispatch, api_error, api_json_response
 from .serializers import (
@@ -57,7 +72,6 @@ from .serializers import (
     serialize_user_summary,
 )
 
-_SAFE_EXTENSION_RE = re.compile(r"[a-z0-9][a-z0-9._+-]{0,19}")
 _MATERIAL_ALLOWED_SORTS = frozenset(
     {"-created_at", "created_at", "-updated_at", "updated_at", "-document_date", "document_date", "title", "-title"}
 )
@@ -167,12 +181,7 @@ def _user_access_context(user, *, token=None):
     return False, allowed_group_ids, allowed_group_id_set, allowed_collection_id_set
 
 
-def _item_document_date(item):
-    if item.record_type == Material.RecordType.PUBLICATION:
-        if hasattr(item, "publication"):
-            return item.publication.publication_date
-        return None
-    return item.document_date
+_item_document_date = effective_document_date
 
 
 def _parse_tag_filters(request) -> list[str]:
@@ -188,21 +197,7 @@ def _parse_tag_filters(request) -> list[str]:
     return parsed
 
 
-def _apply_list_sort(results: list, sort_key: str) -> list:
-    if not sort_key:
-        return results
-    reverse = sort_key.startswith("-")
-    field = sort_key.lstrip("-")
-    if field == "document_date":
-        dated = [item for item in results if _item_document_date(item) is not None]
-        undated = [item for item in results if _item_document_date(item) is None]
-        dated.sort(key=lambda item: item.created_at, reverse=True)
-        dated.sort(key=_item_document_date, reverse=reverse)
-        undated.sort(key=lambda item: item.created_at, reverse=True)
-        return dated + undated
-    if field == "title":
-        return sorted(results, key=lambda item: (item.title.casefold(), item.pk), reverse=reverse)
-    return sorted(results, key=lambda item: (getattr(item, field), item.pk), reverse=reverse)
+_apply_list_sort = apply_material_list_sort
 
 
 def _materials_list_view(request):
@@ -302,12 +297,12 @@ def _materials_list_view(request):
         if not group_ok:
             return api_error("NOT_FOUND", "Project group not found.", status=404)
 
-    folder_options = folder_choices(user, allowed_group_ids=allowed_group_ids, token=token)
-    folder_map = {f.pk: f for f in folder_options}
-    folder_path_map = {f.pk: f"{f.group.name} / {f.display_path}" for f in folder_options}
-
+    need_folder = fields is None or "folder" in fields
     folder_ids = set()
     if folder_pk is not None:
+        folder_options = folder_choices(user, allowed_group_ids=allowed_group_ids, token=token)
+        folder_map = {f.pk: f for f in folder_options}
+        folder_path_map = {f.pk: f"{f.group.name} / {f.display_path}" for f in folder_options}
         selected_folder = folder_map.get(folder_pk)
         if selected_folder is None or (group_pk is not None and selected_folder.group_id != group_pk):
             return api_error("NOT_FOUND", "Folder not found.", status=404)
@@ -324,6 +319,9 @@ def _materials_list_view(request):
                 pending.extend(children_map.get(pk, []))
         else:
             folder_ids = {selected_folder.pk}
+    else:
+        folder_map = None
+        folder_path_map = {}
 
     if collection_pk is not None:
         collection_ok = (
@@ -334,242 +332,133 @@ def _materials_list_view(request):
         if not collection_ok:
             return api_error("NOT_FOUND", "Collection not found.", status=404)
 
-    meili_filters = []
-    if folder_pk is not None:
-        meili_filters.append(f"folder_id IN [{','.join(str(fid) for fid in sorted(folder_ids))}]")
-    if raw_ext:
-        meili_filters.append(f'extension = ".{raw_ext}"')
-    if category_pk is not None:
-        meili_filters.append(f"category_id = {category_pk}")
-    if group_pk is not None:
-        meili_filters.append(f"group_ids = {group_pk}")
-    if uploader_pk is not None:
-        meili_filters.append(f"uploaded_by_id = {uploader_pk}")
-    if uploaded_after:
-        start_ts = int(timezone.make_aware(datetime.combine(uploaded_after, time.min)).timestamp())
-        meili_filters.append(f"uploaded_at >= {start_ts}")
-    if uploaded_before:
-        end_ts = int(timezone.make_aware(datetime.combine(uploaded_before, time.max)).timestamp())
-        meili_filters.append(f"uploaded_at <= {end_ts}")
-    if collection_pk is not None:
-        meili_filters.append(f"collection_ids = {collection_pk}")
-    if raw_record_type:
-        meili_filters.append(f'record_type = "{raw_record_type}"')
-    if document_after:
-        meili_filters.append(f'document_date >= "{document_after.isoformat()}"')
-    if document_before:
-        meili_filters.append(f'document_date <= "{document_before.isoformat()}"')
-    if year_int is not None:
-        meili_filters.append(f"effective_years = {year_int}")
-    if author_role_filter:
-        role_values = ", ".join(f'"{r}"' for r in AUTHOR_ROLE_FILTER_VALUES[author_role_filter])
-        meili_filters.append(f'record_type = "{Material.RecordType.PUBLICATION}"')
-        meili_filters.append(f"author_role IN [{role_values}]")
+    meili_filters = build_meili_material_filters(
+        folder_ids=(folder_ids if folder_pk is not None else None),
+        raw_ext=raw_ext,
+        category_pk=category_pk,
+        group_pk=group_pk,
+        uploader_pk=uploader_pk,
+        uploaded_after=uploaded_after,
+        uploaded_before=uploaded_before,
+        collection_pk=collection_pk,
+        record_type=raw_record_type,
+        document_after=document_after,
+        document_before=document_before,
+        year_int=year_int,
+        author_role_filter=author_role_filter,
+    )
+    meili_sort = map_sort_to_meili(effective_sort, has_query=bool(query))
 
-    meili_sort = None
-    if effective_sort == "-created_at":
-        meili_sort = ["uploaded_at:desc"]
-    elif effective_sort == "created_at":
-        meili_sort = ["uploaded_at:asc"]
-    elif effective_sort == "-document_date":
-        meili_sort = ["document_date:desc", "uploaded_at:desc"]
-    elif effective_sort == "document_date":
-        meili_sort = ["document_date:asc", "uploaded_at:desc"]
-    elif effective_sort == "title":
-        meili_sort = ["title:asc"]
-    elif effective_sort == "-title":
-        meili_sort = ["title:desc"]
+    has_db_only_filters = (
+        any((author_filter, journal_filter, volume_filter, issue_filter, doi_filter, tag_filters))
+        or starred_filter is not None
+        or (bool(raw_ext) and not _SAFE_EXTENSION_RE.fullmatch(raw_ext))
+    )
+    supported_meili_sorts = {"", "-created_at", "created_at", "-document_date", "document_date", "title", "-title"}
+    need_snippets = fields is None or "snippet" in fields or "snippet_source" in fields
 
-    if query:
-        results = search_materials(user, query, meili_filters=meili_filters, meili_sort=meili_sort, token=token)
-    else:
-        results = search_materials(user, "", token=token)
+    page_items = None
+    pagination = None
+    meili_snippets = {}
+    results = None
 
-    if isinstance(results, list):
-        if folder_pk is not None:
-            results = [item for item in results if item.folder_id in folder_ids]
-        if raw_ext:
-            results = [item for item in results if item.extension.lstrip(".").lower() == raw_ext]
-        if category_pk is not None:
-            results = [item for item in results if item.category_id == category_pk]
-        if group_pk is not None and results:
-            matching_group_mat_ids = set(
-                Material.groups.through.objects.filter(
-                    archivegroup_id=group_pk, material_id__in=[item.pk for item in results]
-                ).values_list("material_id", flat=True)
-            )
-            results = [item for item in results if item.pk in matching_group_mat_ids]
-        if uploader_pk is not None:
-            results = [item for item in results if item.uploaded_by_id == uploader_pk]
-        if uploaded_after:
-            results = [item for item in results if timezone.localdate(item.created_at) >= uploaded_after]
-        if uploaded_before:
-            results = [item for item in results if timezone.localdate(item.created_at) <= uploaded_before]
-        if collection_pk is not None:
-            results = [item for item in results if any(c.pk == collection_pk for c in item.collections.all())]
-        if raw_record_type:
-            results = [item for item in results if item.record_type == raw_record_type]
-        if document_after:
-            results = [
-                item for item in results if _item_document_date(item) and _item_document_date(item) >= document_after
-            ]
-        if document_before:
-            results = [
-                item for item in results if _item_document_date(item) and _item_document_date(item) <= document_before
-            ]
-        if author_filter:
-            results = [
-                item
-                for item in results
-                if item.record_type == Material.RecordType.PUBLICATION
-                and hasattr(item, "publication")
-                and publication_matches_author(item.publication, author_filter)
-            ]
-        if author_role_filter:
-            results = [
-                item
-                for item in results
-                if item.record_type == Material.RecordType.PUBLICATION
-                and hasattr(item, "publication")
-                and publication_matches_author_role(item.publication, author_role_filter)
-            ]
-        if journal_filter:
-            matched_journals = matched_journals_for_query(journal_filter)
-            results = [
-                item
-                for item in results
-                if item.record_type == Material.RecordType.PUBLICATION
-                and hasattr(item, "publication")
-                and publication_matches_journal(item.publication, journal_filter, matched_journals=matched_journals)
-            ]
-        if year_int is not None:
-            results = [item for item in results if material_matches_year(item, year_int)]
-        if volume_filter:
-            results = [
-                item
-                for item in results
-                if item.record_type == Material.RecordType.PUBLICATION
-                and hasattr(item, "publication")
-                and volume_filter.casefold() in item.publication.volume.casefold()
-            ]
-        if issue_filter:
-            results = [
-                item
-                for item in results
-                if item.record_type == Material.RecordType.PUBLICATION
-                and hasattr(item, "publication")
-                and issue_filter.casefold() in item.publication.issue.casefold()
-            ]
-        if doi_filter:
-            results = [
-                item
-                for item in results
-                if item.record_type == Material.RecordType.PUBLICATION
-                and hasattr(item, "publication")
-                and doi_filter.casefold() in item.publication.doi.casefold()
-            ]
-        if tag_filters:
-            results = [
-                item
-                for item in results
-                if all(tf in {t.casefold() for t in split_tags(item.tags)} for tf in tag_filters)
-            ]
-        if starred_filter is not None and results:
-            starred_set = set(
-                StarredMaterial.objects.filter(user=user, material_id__in=[item.pk for item in results]).values_list(
-                    "material_id", flat=True
-                )
-            )
-            if starred_filter:
-                results = [item for item in results if item.pk in starred_set]
-            else:
-                results = [item for item in results if item.pk not in starred_set]
+    if (
+        query
+        and not has_db_only_filters
+        and effective_sort in supported_meili_sorts
+        and not _is_search_materials_patched()
+        and settings.MEILI_ENABLED
+    ):
+        paged_res = search_materials_page(
+            user,
+            query,
+            page=page,
+            page_size=page_size,
+            meili_filters=meili_filters,
+            meili_sort=meili_sort,
+            token=token,
+            allowed_group_ids=allowed_group_ids,
+            folder_map=folder_map,
+            include_snippets=need_snippets,
+            clamp_page=False,
+            prefetch_collections=(fields is None or "collections" in fields or "collection_ids" in fields),
+        )
+        if paged_res is not None and paged_res["mode"] == "paged":
+            total_hits = paged_res["total_hits"]
+            total_pages = max(1, (total_hits + page_size - 1) // page_size)
+            pagination = {
+                "page": page,
+                "page_size": page_size,
+                "total_items": total_hits,
+                "total_pages": total_pages,
+                "has_next": (total_hits > 0 and page < total_pages),
+                "has_previous": (total_hits > 0 and page > 1),
+            }
+            page_items = paged_res["items"]
+            meili_snippets = paged_res.get("snippets", {})
+        elif paged_res is not None:
+            results = paged_res["items"]
+
+    if page_items is None and results is None:
+        if query:
+            results = search_materials(user, query, meili_filters=meili_filters, meili_sort=meili_sort, token=token)
+        else:
+            results = search_materials(user, "", token=token)
+
+    if page_items is None and isinstance(results, list):
+        results = apply_material_list_filters(
+            results,
+            user=user,
+            folder_ids=(folder_ids if folder_pk is not None else None),
+            raw_ext=raw_ext,
+            category_pk=category_pk,
+            group_pk=group_pk,
+            uploader_pk=uploader_pk,
+            uploaded_after=uploaded_after,
+            uploaded_before=uploaded_before,
+            collection_pk=collection_pk,
+            record_type=raw_record_type,
+            document_after=document_after,
+            document_before=document_before,
+            year_int=year_int,
+            author_filter=author_filter,
+            author_role_filter=author_role_filter,
+            journal_filter=journal_filter,
+            volume_filter=volume_filter,
+            issue_filter=issue_filter,
+            doi_filter=doi_filter,
+            starred_filter=starred_filter,
+            tag_filters=tag_filters,
+        )
         if effective_sort:
             results = _apply_list_sort(results, effective_sort)
-    else:
-        if folder_pk is not None:
-            results = results.filter(folder_id__in=folder_ids)
-        if raw_ext:
-            results = results.filter(current_version__extension__iexact=f".{raw_ext}")
-        if category_pk is not None:
-            results = results.filter(category_id=category_pk)
-        if group_pk is not None:
-            results = results.filter(groups__id=group_pk)
-        if uploader_pk is not None:
-            results = results.filter(uploaded_by_id=uploader_pk)
-        if uploaded_after:
-            results = results.filter(created_at__date__gte=uploaded_after)
-        if uploaded_before:
-            results = results.filter(created_at__date__lte=uploaded_before)
-        if collection_pk is not None:
-            results = results.filter(collections__id=collection_pk)
-        if raw_record_type:
-            results = results.filter(record_type=raw_record_type)
-        if document_after:
-            results = results.filter(
-                (~Q(record_type=Material.RecordType.PUBLICATION) & Q(document_date__gte=document_after))
-                | Q(record_type=Material.RecordType.PUBLICATION, publication__publication_date__gte=document_after)
-            )
-        if document_before:
-            results = results.filter(
-                (~Q(record_type=Material.RecordType.PUBLICATION) & Q(document_date__lte=document_before))
-                | Q(record_type=Material.RecordType.PUBLICATION, publication__publication_date__lte=document_before)
-            )
-        if author_filter:
-            results = results.filter(
-                Q(record_type=Material.RecordType.PUBLICATION) & build_author_filter_q(author_filter)
-            )
-        if author_role_filter:
-            results = results.filter(
-                Q(record_type=Material.RecordType.PUBLICATION) & build_author_role_filter_q(author_role_filter)
-            )
-        if journal_filter:
-            results = results.filter(
-                Q(record_type=Material.RecordType.PUBLICATION) & build_journal_filter_q(journal_filter)
-            )
-        if year_int is not None:
-            results = results.filter(
-                (
-                    Q(record_type=Material.RecordType.PUBLICATION)
-                    & (Q(publication__publication_year=year_int) | Q(publication__publication_date__year=year_int))
-                )
-                | (~Q(record_type=Material.RecordType.PUBLICATION) & Q(document_date__year=year_int))
-                | (Q(record_type=Material.RecordType.PROJECT) & Q(extra_metadata__project_year=str(year_int)))
-                | (Q(record_type=Material.RecordType.THESIS) & Q(extra_metadata__graduation_year=str(year_int)))
-            )
-        if volume_filter:
-            results = results.filter(
-                record_type=Material.RecordType.PUBLICATION, publication__volume__icontains=volume_filter
-            )
-        if issue_filter:
-            results = results.filter(
-                record_type=Material.RecordType.PUBLICATION, publication__issue__icontains=issue_filter
-            )
-        if doi_filter:
-            results = results.filter(
-                record_type=Material.RecordType.PUBLICATION, publication__doi__icontains=doi_filter
-            )
-        if starred_filter is True:
-            results = results.filter(starred_by__user=user)
-        elif starred_filter is False:
-            results = results.exclude(starred_by__user=user)
-        for tf in tag_filters:
-            results = results.filter(tags__icontains=tf)
-        if group_pk is not None or collection_pk is not None:
-            results = results.distinct()
+    elif page_items is None:
+        results = apply_material_queryset_filters(
+            results,
+            user=user,
+            folder_ids=(folder_ids if folder_pk is not None else None),
+            raw_ext=raw_ext,
+            category_pk=category_pk,
+            group_pk=group_pk,
+            uploader_pk=uploader_pk,
+            uploaded_after=uploaded_after,
+            uploaded_before=uploaded_before,
+            collection_pk=collection_pk,
+            record_type=raw_record_type,
+            document_after=document_after,
+            document_before=document_before,
+            year_int=year_int,
+            author_filter=author_filter,
+            author_role_filter=author_role_filter,
+            journal_filter=journal_filter,
+            volume_filter=volume_filter,
+            issue_filter=issue_filter,
+            doi_filter=doi_filter,
+            starred_filter=starred_filter,
+            tag_filters=tag_filters,
+        )
         db_sort = effective_sort or "-created_at"
-        if db_sort.lstrip("-") == "document_date":
-            effective_expr = Case(
-                When(record_type=Material.RecordType.PUBLICATION, then=F("publication__publication_date")),
-                default=F("document_date"),
-            )
-            results = results.annotate(effective_date=effective_expr).order_by(
-                OrderBy(F("effective_date"), descending=db_sort.startswith("-"), nulls_last=True),
-                "-created_at",
-                "-pk",
-            )
-        else:
-            results = results.order_by(db_sort, "-pk")
+        results = apply_material_queryset_sort(results, db_sort)
         results = results.select_related(
             "folder",
             "folder__group",
@@ -587,38 +476,23 @@ def _materials_list_view(request):
                 if all(tf in {t.casefold() for t in split_tags(item.tags)} for tf in tag_filters)
             ]
 
-    page_items, pagination = _paginate_sequence(results, page, page_size)
-    if isinstance(results, list) and page_items:
-        prefetch_related_objects(page_items, "groups", "current_version__created_by")
+    if page_items is None:
+        page_items, pagination = _paginate_sequence(results, page, page_size)
+        if isinstance(results, list) and page_items:
+            prefetch_related_objects(page_items, "groups", "current_version__created_by")
 
-    starred_ids = (
-        set(
-            StarredMaterial.objects.filter(user=user, material_id__in=[item.pk for item in page_items]).values_list(
-                "material_id", flat=True
-            )
-        )
-        if page_items
-        else set()
+    if folder_pk is None and need_folder and page_items:
+        folder_path_map = build_folder_path_map([item.folder_id for item in page_items if item.folder_id])
+
+    starred_ids = resolve_starred_ids(user, page_items)
+    compute_snippets = bool(query and page_items and need_snippets)
+    resolved_snippets = (
+        resolve_material_snippets(page_items, query, meili_snippets=meili_snippets) if compute_snippets else {}
     )
-
-    extracted_map = {}
-    if query and page_items:
-        version_ids = [item.current_version_id for item in page_items if item.current_version_id]
-        if version_ids:
-            from ..models import MaterialVersion
-
-            extracted_map = dict(MaterialVersion.objects.filter(pk__in=version_ids).values_list("pk", "extracted_text"))
 
     serialized_items = []
     for item in page_items:
-        snippet = None
-        snippet_source = None
-        if query:
-            snippet, snippet_source = build_search_snippet(
-                item,
-                query,
-                extracted_text=extracted_map.get(item.current_version_id, ""),
-            )
+        snippet, snippet_source = resolved_snippets.get(item.pk, (None, None))
         serialized_items.append(
             serialize_material_summary(
                 item,
@@ -666,11 +540,17 @@ def _material_detail_view(request, material_id: int):
 
     RecentMaterialAccess.record(user, material)
     can_manage = can_manage_material(user, material, token=token)
-    versions = list(material.versions.select_related("created_by").order_by("-version_number", "-pk"))
+    versions = list(
+        material.versions.select_related("created_by").defer("extracted_text").order_by("-version_number", "-pk")
+    )
     is_starred = StarredMaterial.objects.filter(user=user, material=material).exists()
     star_count = StarredMaterial.objects.filter(material=material).count()
 
-    annotations_qs = material.annotations.select_related("author", "edited_by", "version").order_by("created_at", "pk")
+    annotations_qs = (
+        material.annotations.select_related("author", "edited_by", "version")
+        .defer("version__extracted_text")
+        .order_by("created_at", "pk")
+    )
     if ann_version is not None:
         annotations_qs = annotations_qs.filter(version_number=ann_version)
     annotations = list(annotations_qs)
@@ -697,7 +577,7 @@ def _material_text_view(request, material_id: int):
     user = request.agent_user
     token = request.agent_token
     material = (
-        accessible_materials(user, include_extracted_text=True, token=token)
+        accessible_materials(user, include_extracted_text=False, token=token)
         .select_related("current_version")
         .filter(pk=material_id)
         .first()
@@ -710,7 +590,7 @@ def _material_text_view(request, material_id: int):
         return err
 
     if version_pk is not None:
-        version = material.versions.filter(pk=version_pk).first()
+        version = material.versions.filter(pk=version_pk).defer("extracted_text").first()
     else:
         version = material.current_version
     if version is None:
@@ -729,9 +609,28 @@ def _material_text_view(request, material_id: int):
     if limit is None:
         limit = max_slice
 
-    full_text, truncated_at_extraction = _extract_version_text(version, (version.extension or "").lower())
-    total_length = len(full_text)
-    sliced = full_text[offset : offset + limit]
+    row = (
+        MaterialVersion.objects.filter(pk=version.pk)
+        .annotate(_len=Length("extracted_text"), _slice=Substr("extracted_text", offset + 1, limit))
+        .values_list("_len", "_slice")
+        .first()
+    )
+    stored_len = int(row[0] or 0) if row is not None else 0
+    if stored_len > 0:
+        sliced = (row[1] or "").replace("\x00", "")
+        total_length = stored_len
+        truncated_at_extraction = stored_len >= 1_000_000
+    elif (version.extension or "").lower() in TEXT_PREVIEW_EXTENSIONS and version.original_file:
+        try:
+            full_text, truncated_at_extraction, _ = read_bounded_text(version.original_file)
+        except (OSError, ValueError):
+            full_text, truncated_at_extraction = "", False
+        total_length = len(full_text)
+        sliced = full_text[offset : offset + limit]
+    else:
+        sliced = ""
+        total_length = 0
+        truncated_at_extraction = False
     has_more = (offset + len(sliced)) < total_length
 
     return api_json_response(
@@ -757,7 +656,7 @@ def _material_download_view(request, material_id: int, version_id: int | None = 
         return api_error("NOT_FOUND", "Material not found.", status=404)
 
     if version_id is not None:
-        version = material.versions.filter(pk=version_id).first()
+        version = material.versions.filter(pk=version_id).defer("extracted_text").first()
     else:
         version = material.current_version
     if not version or not version.original_file:
@@ -890,10 +789,13 @@ def _workspace_starred_view(request):
             | (Q(publication__author_role__in=matched_roles) if matched_roles else Q(pk__in=[]))
         )
 
-    folder_options = folder_choices(user, allowed_group_ids=allowed_group_ids, token=token)
-    folder_path_map = {f.pk: f"{f.group.name} / {f.display_path}" for f in folder_options}
-
     page_items, pagination = _paginate_sequence(qs, page, page_size)
+    need_folder = fields is None or "folder" in fields
+    folder_path_map = (
+        build_folder_path_map([item.folder_id for item in page_items if item.folder_id])
+        if need_folder and page_items
+        else {}
+    )
     starred_ids = {item.pk for item in page_items}
     items = [
         serialize_material_summary(
@@ -952,6 +854,7 @@ def _workspace_recent_view(request):
             "material__publication",
             "material__publication__journal",
         )
+        .defer("material__current_version__extracted_text")
         .prefetch_related("material__groups", "material__collections")
         .order_by("-accessed_at", "-pk")
     )
@@ -969,6 +872,7 @@ def _workspace_recent_view(request):
             "material__publication",
             "material__publication__journal",
         )
+        .defer("material__current_version__extracted_text")
         .prefetch_related("material__groups", "material__collections")
         .order_by("-accessed_at", "-pk")
     )
@@ -1014,8 +918,16 @@ def _workspace_recent_view(request):
         else set()
     )
 
-    folder_options = folder_choices(user, allowed_group_ids=allowed_group_ids, token=token)
-    folder_path_map = {f.pk: f"{f.group.name} / {f.display_path}" for f in folder_options}
+    need_folder = fields is None or "folder" in fields
+    if need_folder:
+        recent_folder_ids = [
+            *(row.material.folder_id for row in personal_rows if row.material.folder_id),
+            *(row.material.folder_id for row in team_access_rows if row.material.folder_id),
+            *(item.folder_id for item in team_update_rows if item.folder_id),
+        ]
+        folder_path_map = build_folder_path_map(recent_folder_ids)
+    else:
+        folder_path_map = {}
 
     def _serialize_material(mat):
         return serialize_material_summary(
@@ -1152,8 +1064,7 @@ def _publications_list_view(request):
         .prefetch_related("groups", "collections")
     )
 
-    folder_options = folder_choices(user, allowed_group_ids=allowed_group_ids, token=token)
-    folder_path_map = {f.pk: f"{f.group.name} / {f.display_path}" for f in folder_options}
+    need_folder = fmt == "json" and (fields is None or "folder" in fields)
 
     if "ids" in request.GET:
         unique_ids, err = _parse_publication_ids(request)
@@ -1168,6 +1079,9 @@ def _publications_list_view(request):
         if fmt != "json":
             return _format_citations_response(request, items, fmt, requested_ids=unique_ids)
 
+        folder_path_map = (
+            build_folder_path_map([item.folder_id for item in items if item.folder_id]) if need_folder else {}
+        )
         starred_ids = set(
             StarredMaterial.objects.filter(user=user, material_id__in=unique_ids).values_list("material_id", flat=True)
         )
@@ -1307,6 +1221,11 @@ def _publications_list_view(request):
     if isinstance(results, list) and page_items:
         prefetch_related_objects(page_items, "groups", "current_version__created_by")
 
+    folder_path_map = (
+        build_folder_path_map([item.folder_id for item in page_items if item.folder_id])
+        if need_folder and page_items
+        else {}
+    )
     starred_ids = (
         set(
             StarredMaterial.objects.filter(user=user, material_id__in=[item.pk for item in page_items]).values_list(

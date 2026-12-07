@@ -33,6 +33,9 @@ python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py doctor --json
 Inspect `doctor --json` and `me --json` for:
 - `scopes`, `is_group_scoped`, `allowed_group_ids`, and per-group `role` / `can_create` / `can_manage_folders`.
 - `warnings`: fix `config_permissions_insecure` (`chmod 600 ~/.config/teaminfo/config.json`), heed `insecure_http_url` on non-loopback hosts, and upgrade if `version_drift` or `SKILL_VERSION_INCOMPATIBLE` appears.
+- For private/internal HTTPS CAs, pass `--ca-bundle /path/to/ca.pem` or export `TEAMINFO_CA_BUNDLE` (overrides `SSL_CERT_FILE`).
+
+Optional MCP stdio server (`teaminfo_mcp.py`, JSON-RPC 2.0 `2024-11-05` over `stdin`/`stdout`, logs to `stderr`): configure MCP clients to launch `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py` with the same environment variables or `0600` config file. All 18 MCP tools delegate to `teaminfo_cli.py --json`, disallow `token`/`hard_purge` args, and default `dry_run=true` on `teaminfo_upload`, `teaminfo_organize_materials`, and `teaminfo_bib_import`.
 
 ## 2. Search, Detail Inspection, Sliced Text, and Citations
 
@@ -69,13 +72,13 @@ python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py cite --group 3
 
 ## 3. SHA-256 Preflight and Batch Upload
 
-Use standalone `check-hash` to preflight files or hex digests before deciding whether to upload, or invoke `upload` directly (which also calls `/api/v1/materials/check-hash/` automatically). Because the upload API defaults `dry_run=False`, ALWAYS run `--dry-run` first, inspect duplicate matches, `public_exposure_confirmation_required`, and target folder/group placement, and wait for explicit user confirmation before uploading:
+Use standalone `check-hash` to preflight files or hex digests before deciding whether to upload, or run `upload --dry-run` first. With `--dry-run`, `teaminfo_cli.py` submits metadata-only JSON `file_manifests` (`filename`, `size`, `sha256`) without transmitting file bytes, letting you verify duplicate matches, `public_exposure_confirmation_required`, and target placement before sending binaries. Because the live upload API defaults `dry_run=False`, ALWAYS run `--dry-run` first and wait for explicit user confirmation before uploading:
 
 ```bash
 # Optional standalone duplicate preflight
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py check-hash ./papers/paper1.pdf ./papers/paper2.pdf --json
 
-# Step 1: Dry-run preview (includes SHA-256 duplicate check)
+# Step 1: Metadata-only dry-run preview (includes SHA-256 duplicate check, zero file bytes sent)
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py upload ./papers/paper1.pdf ./papers/paper2.pdf --group 3 --folder 19 --tags "survey,llm" --dry-run --json
 
 # Step 2: Wait for user confirmation; then execute live upload (add --confirm-public if dry-run flagged public exposure)

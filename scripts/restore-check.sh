@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/_archive_verify.sh
+source "${SCRIPT_DIR}/_archive_verify.sh"
+
 usage() {
   cat <<'EOF'
 Usage: scripts/restore-check.sh --archive PATH [OPTIONS]
@@ -99,39 +103,8 @@ if [[ -n "$ENV_FILE" ]]; then
   COMPOSE_ARGS+=(--env-file "$ENV_FILE")
 fi
 
-if [[ -f "${ARCHIVE}.sha256" ]]; then
-  EXPECTED_SHA="$(awk 'NR==1 {print $1}' "${ARCHIVE}.sha256")"
-  ACTUAL_SHA="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
-  if [[ -z "$EXPECTED_SHA" || "$EXPECTED_SHA" != "$ACTUAL_SHA" ]]; then
-    echo "Archive SHA-256 verification failed against ${ARCHIVE}.sha256" >&2
-    exit 1
-  fi
-fi
-
-check_tar_safety() {
-  local tar_path="$1"
-  local listing verbose_listing
-  listing="$(tar -tzf "$tar_path")"
-  while IFS= read -r entry; do
-    [[ -z "$entry" ]] && continue
-    if [[ "$entry" == /* || "$entry" == \\* || "$entry" == *\\* || "$entry" == ".." || "$entry" == ../* || "$entry" == */../* || "$entry" == */.. ]]; then
-      echo "Unsafe path detected inside archive $tar_path: $entry" >&2
-      exit 1
-    fi
-  done <<< "$listing"
-
-  verbose_listing="$(tar -tvzf "$tar_path")"
-  while IFS= read -r line; do
-    [[ -z "$line" ]] && continue
-    local mode_field="${line%% *}"
-    if [[ "$mode_field" != -* && "$mode_field" != d* ]]; then
-      echo "Unsafe non-regular archive entry detected inside $tar_path: $line" >&2
-      exit 1
-    fi
-  done <<< "$verbose_listing"
-}
-
-check_tar_safety "$ARCHIVE"
+verify_archive_sidecar_sha256 "$ARCHIVE"
+check_tar_safety "$ARCHIVE" "gz"
 
 WORK_DIR="$(mktemp -d -- "${TMPDIR:-/tmp}/teaminfo-restore-check.XXXXXX")"
 chmod 700 "$WORK_DIR"
@@ -175,32 +148,24 @@ else
   DB_MEMBER="db.dump"
 fi
 
-declare -A MANIFEST_FILES=()
-while IFS= read -r sum_line; do
-  [[ -z "$sum_line" ]] && continue
-  sum_path="${sum_line#*  }"
-  if [[ "$sum_path" == "$sum_line" ]]; then
-    sum_path="${sum_line#* \*}"
-  fi
-  sum_path="${sum_path#./}"
-  if [[ -z "$sum_path" || "$sum_path" == /* || "$sum_path" == *\\* || "$sum_path" == ".." || "$sum_path" == ../* || "$sum_path" == */../* || "$sum_path" == */.. ]]; then
-    echo "Unsafe path in SHA256SUMS: $sum_line" >&2
+ARCHIVE_FORMAT="$(awk -F= '$1=="format" {print $2}' "$BUNDLE_DIR/metadata.txt" | head -n 1 | tr -d '\r')"
+ARCHIVE_FORMAT="${ARCHIVE_FORMAT:-1}"
+case "$ARCHIVE_FORMAT" in
+  1)
+    MEDIA_MEMBER="files.tar.gz"
+    MEDIA_COMPRESS="gz"
+    ;;
+  2)
+    MEDIA_MEMBER="files.tar"
+    MEDIA_COMPRESS="raw"
+    ;;
+  *)
+    echo "Unsupported backup format: $ARCHIVE_FORMAT" >&2
     exit 1
-  fi
-  MANIFEST_FILES["$sum_path"]=1
-done < "$BUNDLE_DIR/SHA256SUMS"
+    ;;
+esac
 
-for required_member in "metadata.txt" "$DB_MEMBER" "files.tar.gz"; do
-  if [[ -z "${MANIFEST_FILES[$required_member]:-}" ]]; then
-    echo "SHA256SUMS missing required entry: $required_member" >&2
-    exit 1
-  fi
-done
-
-(
-  cd "$BUNDLE_DIR"
-  sha256sum -c SHA256SUMS >/dev/null
-)
+verify_bundle_manifest "$BUNDLE_DIR" "$DB_MEMBER" "$MEDIA_MEMBER"
 
 if [[ "$MODE" == "sqlite" ]]; then
   if ! command -v sqlite3 >/dev/null 2>&1; then
@@ -241,17 +206,21 @@ else
   fi
 fi
 
-if [[ ! -f "$BUNDLE_DIR/files.tar.gz" ]]; then
-  echo "Backup bundle does not contain files.tar.gz." >&2
+if [[ ! -f "$BUNDLE_DIR/$MEDIA_MEMBER" ]]; then
+  echo "Backup bundle does not contain ${MEDIA_MEMBER}." >&2
   exit 1
 fi
-check_tar_safety "$BUNDLE_DIR/files.tar.gz"
+check_tar_safety "$BUNDLE_DIR/$MEDIA_MEMBER" "$MEDIA_COMPRESS"
 
 MEDIA_STAGE="$WORK_DIR/media_stage"
 mkdir -p "$MEDIA_STAGE"
-tar -C "$MEDIA_STAGE" -xzf "$BUNDLE_DIR/files.tar.gz"
+if [[ "$ARCHIVE_FORMAT" == "1" ]]; then
+  tar -C "$MEDIA_STAGE" -xzf "$BUNDLE_DIR/$MEDIA_MEMBER"
+else
+  tar -C "$MEDIA_STAGE" -xf "$BUNDLE_DIR/$MEDIA_MEMBER"
+fi
 if [[ ! -d "$MEDIA_STAGE/files" ]]; then
-  echo "Unexpected files.tar.gz layout: expected top-level 'files/' directory." >&2
+  echo "Unexpected ${MEDIA_MEMBER} layout: expected top-level 'files/' directory." >&2
   exit 1
 fi
 

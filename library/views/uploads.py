@@ -29,21 +29,29 @@ from ..models import (
     UploadBatch,
     UploadBatchItem,
 )
-from ..permissions import accessible_collections, requires_public_upload_confirmation
+from ..permissions import (
+    accessible_collections,
+    can_manage_material,
+    can_publish_to_group,
+    managed_group_id_set,
+    requires_public_upload_confirmation,
+)
 from ..services import uploads as uploads_service
+from ..services.bib_import import (
+    create_imported_publications,
+    prepare_bibtex_preview_entries,
+)
 from ..services.bibliography import (
     annotate_bib_duplicates,
     build_publication_duplicate_maps,
     decode_bib_bytes,
     match_active_journal,
-    parse_bibtex_batch,
     save_publication,
 )
 from ..services.bibliography import (
     parse_bibtex as parse_entry,
 )
 from ..services.folders import (
-    can_create,
     folder_choices,
     get_or_create_folder,
     resolve_upload_folder,
@@ -54,7 +62,15 @@ from ..services.metadata_schemas import build_extra_metadata_form_groups, extrac
 from ..services.uploads import clean_upload_filename, rollback_blob_cleanup
 from ..services.validation import parse_ascii_int as _parse_ascii_int
 from ..services.validation import parse_safe_date
-from ._helpers import _audit, _call_audit, _call_enqueue_processing, _call_group_queryset, _compat, _group_queryset
+from ._helpers import (
+    _audit,
+    _call_audit,
+    _call_enqueue_index_materials,
+    _call_enqueue_processing,
+    _call_group_queryset,
+    _compat,
+    _group_queryset,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +89,7 @@ def upload(request):
     if folder_id and folder_pk is None:
         raise Http404
     selected_folder = get_object_or_404(visible_folders(request.user), pk=folder_pk) if folder_pk is not None else None
-    if selected_folder and not can_create(request.user, selected_folder.group):
+    if selected_folder and not can_publish_to_group(request.user, selected_folder.group):
         raise Http404
     allowed_groups = _call_group_queryset(_group_queryset, request.user)
     allowed_group_list = list(allowed_groups)
@@ -164,7 +180,9 @@ def upload(request):
                 form.add_error(None, "本次批量上传总量超过 1 GB 上限，请分批上传。")
         if form.is_valid() and files and not form.errors:
             selected_group_objs = list(form.cleaned_data["groups"])
-            if (
+            if not all(can_publish_to_group(request.user, g) for g in selected_group_objs):
+                form.add_error("groups", "包含无权限或不可用的项目分组。")
+            elif (
                 requires_public_upload_confirmation(allowed_group_list, selected_group_objs)
                 and request.POST.get("confirm_public") != "yes"
             ):
@@ -232,7 +250,9 @@ def upload(request):
                             .filter(pk__in=selected_group_ids, is_active=True)
                             .order_by("pk")
                         )
-                        if len(locked_groups) != len(selected_group_ids):
+                        if len(locked_groups) != len(selected_group_ids) or any(
+                            not can_publish_to_group(request.user, grp) for grp in locked_groups
+                        ):
                             raise ValidationError("所选项目分组已停用或不可用。")
                         locked_folder = (
                             Folder.objects.select_for_update()
@@ -383,12 +403,27 @@ def upload(request):
 @never_cache
 def upload_batch_detail(request, batch_id):
     batch = get_object_or_404(
-        UploadBatch.objects.prefetch_related("items__material", "items__material__folder"),
+        UploadBatch.objects.prefetch_related(
+            "items__material", "items__material__folder", "items__material__current_version"
+        ),
         pk=batch_id,
     )
     if not (request.user.is_staff or request.user.is_superuser or batch.created_by_id == request.user.id):
         raise Http404
+    is_admin = bool(request.user.is_staff or request.user.is_superuser)
+    managed_ids = None if is_admin else managed_group_id_set(request.user)
     all_items = list(batch.items.all())
+    for item in all_items:
+        ver = item.material.current_version if item.material_id and item.material.current_version_id else None
+        if ver is not None:
+            item.status = ver.status
+            item.error_message = ver.error_message
+            item.can_retry = bool(
+                ver.status == MaterialVersion.Status.FAILED
+                and (is_admin or can_manage_material(request.user, item.material, managed_group_ids=managed_ids))
+            )
+        else:
+            item.can_retry = False
     status_filter = request.GET.get("status", "").strip().lower()
     if status_filter not in {"", "failed", "pending", "ready"}:
         status_filter = ""
@@ -435,6 +470,67 @@ def upload_batch_detail(request, batch_id):
             "reupload_url": reupload_url,
         },
     )
+
+
+@login_required
+def upload_batch_status(request, batch_id):
+    batch = get_object_or_404(UploadBatch.objects.select_related("created_by"), pk=batch_id)
+    if not (request.user.is_staff or request.user.is_superuser or batch.created_by_id == request.user.id):
+        raise Http404
+    items = list(batch.items.select_related("material", "material__current_version").order_by("id"))
+    is_admin = bool(request.user.is_staff or request.user.is_superuser)
+    managed_ids = None if is_admin else managed_group_id_set(request.user)
+    status_labels = dict(MaterialVersion.Status.choices)
+    ready_count = 0
+    pending_count = 0
+    failed_count = 0
+    serialized_items = []
+    for item in items:
+        ver = item.material.current_version if item.material_id and item.material.current_version_id else None
+        effective_status = ver.status if ver is not None else item.status
+        err_msg = (ver.error_message if ver is not None else item.error_message) or ""
+        if effective_status == MaterialVersion.Status.READY:
+            ready_count += 1
+        elif effective_status == MaterialVersion.Status.FAILED:
+            failed_count += 1
+        else:
+            pending_count += 1
+        can_retry = bool(
+            item.material_id
+            and ver is not None
+            and ver.status == MaterialVersion.Status.FAILED
+            and (is_admin or can_manage_material(request.user, item.material, managed_group_ids=managed_ids))
+        )
+        serialized_items.append(
+            {
+                "id": item.pk,
+                "material_id": item.material_id,
+                "original_name": item.original_name,
+                "status": effective_status,
+                "status_label": status_labels.get(effective_status, effective_status),
+                "error_message": err_msg,
+                "can_retry": can_retry,
+                "retry_url": reverse("retry_processing", args=[item.material_id, ver.pk])
+                if can_retry and item.material_id and ver is not None
+                else "",
+                "detail_url": reverse("material_detail", args=[item.material_id]) if item.material_id else "",
+            }
+        )
+    response = JsonResponse(
+        {
+            "ok": True,
+            "batch_id": batch.pk,
+            "total_count": len(items),
+            "ready_count": ready_count,
+            "pending_count": pending_count,
+            "failed_count": failed_count,
+            "is_terminal": pending_count == 0,
+            "is_complete": pending_count == 0,
+            "items": serialized_items,
+        }
+    )
+    response["Cache-Control"] = "private, no-store"
+    return response
 
 
 @login_required
@@ -655,7 +751,9 @@ def publications_import_bib(request):
 
         if not context["errors"] and rows_to_create:
             selected_group_objs = [allowed_group_map[gid] for gid in selected_group_ids]
-            if (
+            if not all(can_publish_to_group(request.user, g) for g in selected_group_objs):
+                context["errors"].append("包含无权限或无效的项目分组。")
+            elif (
                 requires_public_upload_confirmation(allowed_groups, selected_group_objs)
                 and request.POST.get("confirm_public") != "yes"
             ):
@@ -670,31 +768,31 @@ def publications_import_bib(request):
                     .filter(pk__in=sorted(selected_group_ids), is_active=True)
                     .order_by("pk")
                 )
-                if len(locked_groups) != len(selected_group_ids):
+                if len(locked_groups) != len(selected_group_ids) or any(
+                    not can_publish_to_group(request.user, grp) for grp in locked_groups
+                ):
                     context["errors"].append("所选项目分组已停用或不可用。")
                 else:
-                    for row in rows_to_create:
-                        material = Material.objects.create(
-                            title=row["title"],
-                            record_type=Material.RecordType.PUBLICATION,
-                            category=selected_category,
-                            uploaded_by=request.user,
-                        )
-                        material.groups.set(locked_groups)
-                        if selected_collections:
-                            material.collections.set(selected_collections)
-                        _compat("_save_publication", _save_publication, _ORIG_SAVE_PUBLICATION, "library.views")(
-                            material, row
-                        )
-                        _call_audit(
+                    created_materials = create_imported_publications(
+                        rows_to_create,
+                        user=request.user,
+                        locked_groups=locked_groups,
+                        selected_category=selected_category,
+                        selected_collections=selected_collections,
+                        save_publication_fn=_save_publication,
+                        orig_save_publication_fn=_ORIG_SAVE_PUBLICATION,
+                        on_created=lambda row, material: _call_audit(
                             _audit,
                             request,
                             "publication.import_bib",
                             material,
                             citation_key=row["citation_key"],
                             doi=row["doi"],
-                        )
-                        created_materials.append(material)
+                        ),
+                    )
+                    created_ids = [m.pk for m in created_materials]
+                    if created_ids:
+                        transaction.on_commit(lambda ids=list(created_ids): _call_enqueue_index_materials(ids))
             if not context["errors"]:
                 messages.success(request, f"已成功导入 {len(created_materials)} 条学术成果。")
                 return redirect("publications")
@@ -724,7 +822,14 @@ def publications_import_bib(request):
         return render(request, "library/publications_import_bib.html", context)
 
     try:
-        parsed_batch = parse_bibtex_batch(bibtex_text, max_entries=200)
+        parsed_batch = prepare_bibtex_preview_entries(
+            bibtex_text,
+            user=request.user,
+            max_entries=200,
+            dup_maps_fn=_build_publication_duplicate_maps,
+            annotate_dup_fn=_annotate_bib_duplicates,
+            empty_date_value="",
+        )
     except ValueError as exc:
         context["errors"].append(str(exc))
         return render(request, "library/publications_import_bib.html", context)
@@ -732,26 +837,7 @@ def publications_import_bib(request):
         context["errors"].append("BibTeX 内容解析失败，请检查条目语法是否完整。")
         return render(request, "library/publications_import_bib.html", context)
 
-    entries = parsed_batch["entries"]
-    for entry in entries:
-        j_name = entry.get("journal_name", "")
-        norm_j = " ".join(j_name.split()).casefold()
-        if norm_j:
-            journal = Journal.objects.filter(
-                (Q(normalized_name=norm_j) | Q(abbreviation__iexact=j_name)) & Q(is_active=True)
-            ).first()
-            if journal:
-                entry["journal_name"] = journal.name
-                entry["journal_matched"] = True
-        if entry.get("publication_date"):
-            entry["publication_date"] = entry["publication_date"].isoformat()
-        else:
-            entry["publication_date"] = ""
-
-    doi_map, title_map = _build_publication_duplicate_maps(request.user)
-    _annotate_bib_duplicates(entries, doi_map, title_map)
-
     context["step"] = "preview"
-    context["entries"] = entries
+    context["entries"] = parsed_batch["entries"]
     context["failed_count"] = parsed_batch["failed_count"]
     return render(request, "library/publications_import_bib.html", context)

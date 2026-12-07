@@ -1,21 +1,31 @@
 from datetime import UTC, datetime, timedelta
 import errno
 import fcntl
+import hashlib
 import logging
 from pathlib import Path
+import re
 
 from django.conf import settings
+from django.core.cache import cache
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 
 from library.models import MaterialVersion, StoredFile, UploadBatchItem
 
 logger = logging.getLogger(__name__)
+_THUMBNAIL_NAME_RE = re.compile(r"^([0-9a-f]{64})_\d+x\d+\.(?:png|jpg)$", re.IGNORECASE)
 
 
 class StorageGCLockError(RuntimeError):
     """Raised when another gc_storage process already holds the lock."""
+
+
+def orphan_storage_cache_key() -> str:
+    db_name = str(settings.DATABASES["default"].get("NAME", ""))
+    media_sig = hashlib.sha256(f"{db_name}:{settings.MEDIA_ROOT}".encode()).hexdigest()[:16]
+    return f"teaminfo:system_orphan_storage:{media_sig}"
 
 
 def _safe_media_path(media_root: Path, rel_name: str) -> Path | None:
@@ -50,17 +60,18 @@ def _iter_files_under(directory: Path):
 
 
 def estimate_orphan_storage(*, grace_hours: float | None = None) -> dict:
-    """Estimate reclaimable orphan storage across unreferenced StoredFiles, untracked objects, and orphan previews."""
+    """Estimate reclaimable orphan storage across unreferenced StoredFiles, untracked objects, originals, previews, and thumbnails."""
     if grace_hours is not None and grace_hours < 0:
         raise ValueError("grace_hours must be >= 0")
 
     media_root = Path(settings.MEDIA_ROOT).resolve()
     now = timezone.now()
     cutoff = now - timedelta(hours=grace_hours) if grace_hours is not None else None
+    has_version_ref = Exists(MaterialVersion.objects.filter(stored_file_id=OuterRef("pk")))
 
     orphan_sf_count = 0
     orphan_sf_bytes = 0
-    orphan_sfs = StoredFile.objects.annotate(v_count=Count("versions")).filter(v_count=0).order_by("pk")
+    orphan_sfs = StoredFile.objects.filter(~has_version_ref).order_by("pk")
     for sf in orphan_sfs.iterator(chunk_size=200):
         if cutoff is not None and sf.created_at > cutoff:
             continue
@@ -98,6 +109,21 @@ def estimate_orphan_storage(*, grace_hours: float | None = None) -> dict:
         untracked_object_count += 1
         untracked_object_bytes += stat.st_size
 
+    orphan_original_count = 0
+    orphan_original_bytes = 0
+    for path in _iter_files_under(media_root / "originals"):
+        rel_name = path.relative_to(media_root).as_posix()
+        if rel_name in referenced_object_names:
+            continue
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        if cutoff is not None and datetime.fromtimestamp(stat.st_mtime, tz=UTC) > cutoff:
+            continue
+        orphan_original_count += 1
+        orphan_original_bytes += stat.st_size
+
     known_previews = set(MaterialVersion.objects.exclude(preview_file="").values_list("preview_file", flat=True))
     orphan_preview_count = 0
     orphan_preview_bytes = 0
@@ -114,15 +140,54 @@ def estimate_orphan_storage(*, grace_hours: float | None = None) -> dict:
         orphan_preview_count += 1
         orphan_preview_bytes += stat.st_size
 
+    referenced_thumb_shas = {
+        s.lower()
+        for s in (
+            set(MaterialVersion.objects.exclude(sha256="").values_list("sha256", flat=True))
+            | set(StoredFile.objects.exclude(sha256="").values_list("sha256", flat=True))
+        )
+        if s
+    }
+    orphan_thumbnail_count = 0
+    orphan_thumbnail_bytes = 0
+    for path in _iter_files_under(media_root / "thumbnails"):
+        match = _THUMBNAIL_NAME_RE.match(path.name)
+        if match and match.group(1).lower() in referenced_thumb_shas:
+            continue
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        if cutoff is not None and datetime.fromtimestamp(stat.st_mtime, tz=UTC) > cutoff:
+            continue
+        orphan_thumbnail_count += 1
+        orphan_thumbnail_bytes += stat.st_size
+
     return {
         "orphan_stored_file_count": orphan_sf_count,
         "orphan_stored_file_bytes": orphan_sf_bytes,
         "untracked_object_count": untracked_object_count,
         "untracked_object_bytes": untracked_object_bytes,
+        "orphan_original_count": orphan_original_count,
+        "orphan_original_bytes": orphan_original_bytes,
         "orphan_preview_count": orphan_preview_count,
         "orphan_preview_bytes": orphan_preview_bytes,
-        "orphan_file_count": orphan_sf_count + untracked_object_count + orphan_preview_count,
-        "orphan_reclaimable_bytes": orphan_sf_bytes + untracked_object_bytes + orphan_preview_bytes,
+        "orphan_thumbnail_count": orphan_thumbnail_count,
+        "orphan_thumbnail_bytes": orphan_thumbnail_bytes,
+        "orphan_file_count": (
+            orphan_sf_count
+            + untracked_object_count
+            + orphan_original_count
+            + orphan_preview_count
+            + orphan_thumbnail_count
+        ),
+        "orphan_reclaimable_bytes": (
+            orphan_sf_bytes
+            + untracked_object_bytes
+            + orphan_original_bytes
+            + orphan_preview_bytes
+            + orphan_thumbnail_bytes
+        ),
     }
 
 
@@ -161,7 +226,8 @@ def run_storage_gc(*, dry_run: bool = False, grace_hours: float = 24.0) -> dict:
             ).values_list("stored_file_id", flat=True)
         )
 
-        referenced_kept = StoredFile.objects.annotate(v_count=Count("versions")).filter(v_count__gt=0).count()
+        has_version_ref = Exists(MaterialVersion.objects.filter(stored_file_id=OuterRef("pk")))
+        referenced_kept = StoredFile.objects.filter(has_version_ref).count()
         stats = {
             "dry_run": bool(dry_run),
             "grace_hours": float(grace_hours),
@@ -171,13 +237,21 @@ def run_storage_gc(*, dry_run: bool = False, grace_hours: float = 24.0) -> dict:
             "skipped_active_batch": 0,
             "orphan_stored_files_deleted": 0,
             "orphan_objects_deleted": 0,
+            "orphan_originals_deleted": 0,
             "orphan_previews_deleted": 0,
+            "orphan_thumbnails_deleted": 0,
             "reclaimed_bytes": 0,
         }
 
+        # Preload reference sets upfront before Phase 1 so dry_run=True preserves Phase 1 vs Phase 2 deduplication
+        known_sf_files = set(StoredFile.objects.exclude(file="").values_list("file", flat=True))
+        known_mv_files = set(MaterialVersion.objects.exclude(original_file="").values_list("original_file", flat=True))
+        referenced_object_names = known_sf_files | known_mv_files
+        known_previews = set(MaterialVersion.objects.exclude(preview_file="").values_list("preview_file", flat=True))
+
         # Phase 1: Orphan StoredFile records
-        orphan_sfs = list(StoredFile.objects.annotate(v_count=Count("versions")).filter(v_count=0).order_by("pk"))
-        for sf in orphan_sfs:
+        orphan_sfs = StoredFile.objects.filter(~has_version_ref).order_by("pk")
+        for sf in orphan_sfs.iterator(chunk_size=200):
             if sf.pk in active_batch_stored_file_ids or has_unattached_active_batch_item:
                 stats["skipped_active_batch"] += 1
                 continue
@@ -258,53 +332,56 @@ def run_storage_gc(*, dry_run: bool = False, grace_hours: float = 24.0) -> dict:
                         except OSError:
                             logger.warning("Failed to unlink orphan blob %s", blob_name, exc_info=True)
 
-        # Phase 2: Untracked files under MEDIA_ROOT/objects/
-        objects_root = media_root / "objects"
-        for path in list(_iter_files_under(objects_root)):
-            rel_name = path.relative_to(media_root).as_posix()
-            if StoredFile.objects.filter(file=rel_name).exists() or (
-                MaterialVersion.objects.filter(original_file=rel_name).exists()
-            ):
-                continue
-            if (
-                has_unattached_active_batch_item
-                or UploadBatchItem.objects.filter(
+        # Phase 2: Untracked files under MEDIA_ROOT/objects/ & Phase 2b: orphan files under MEDIA_ROOT/originals/
+        for sub_root, stat_key in (
+            (media_root / "objects", "orphan_objects_deleted"),
+            (media_root / "originals", "orphan_originals_deleted"),
+        ):
+            for path in _iter_files_under(sub_root):
+                rel_name = path.relative_to(media_root).as_posix()
+                if rel_name in referenced_object_names:
+                    continue
+                if has_unattached_active_batch_item:
+                    stats["skipped_active_batch"] += 1
+                    continue
+                try:
+                    stat = path.stat()
+                except OSError:
+                    continue
+                if datetime.fromtimestamp(stat.st_mtime, tz=UTC) > cutoff:
+                    stats["skipped_grace"] += 1
+                    continue
+                if dry_run:
+                    stats[stat_key] += 1
+                    stats["reclaimed_bytes"] += stat.st_size
+                    continue
+                if UploadBatchItem.objects.filter(
                     status__in=active_statuses,
                     material__isnull=True,
                     created_at__gte=active_item_window_start,
-                ).exists()
-            ):
-                stats["skipped_active_batch"] += 1
-                continue
-            try:
-                stat = path.stat()
-            except OSError:
-                continue
-            if datetime.fromtimestamp(stat.st_mtime, tz=UTC) > cutoff:
-                stats["skipped_grace"] += 1
-                continue
-            if dry_run:
-                stats["orphan_objects_deleted"] += 1
-                stats["reclaimed_bytes"] += stat.st_size
-                continue
-            if (
-                not StoredFile.objects.filter(file=rel_name).exists()
-                and not MaterialVersion.objects.filter(original_file=rel_name).exists()
-            ):
+                ).exists():
+                    stats["skipped_active_batch"] += 1
+                    continue
+                if (
+                    StoredFile.objects.filter(file=rel_name).exists()
+                    or MaterialVersion.objects.filter(original_file=rel_name).exists()
+                ):
+                    stats["skipped_referenced"] += 1
+                    continue
                 try:
                     size = path.stat().st_size
                     path.unlink(missing_ok=True)
-                    stats["orphan_objects_deleted"] += 1
+                    stats[stat_key] += 1
                     stats["reclaimed_bytes"] += size
-                    _prune_empty_dirs(path.parent, objects_root)
+                    _prune_empty_dirs(path.parent, sub_root)
                 except OSError:
-                    logger.warning("Failed to unlink untracked object %s", rel_name, exc_info=True)
+                    logger.warning("Failed to unlink untracked %s file %s", stat_key, rel_name, exc_info=True)
 
         # Phase 3: Orphan files under MEDIA_ROOT/previews/
         previews_root = media_root / "previews"
-        for path in list(_iter_files_under(previews_root)):
+        for path in _iter_files_under(previews_root):
             rel_name = path.relative_to(media_root).as_posix()
-            if MaterialVersion.objects.filter(preview_file=rel_name).exists():
+            if rel_name in known_previews:
                 continue
             try:
                 stat = path.stat()
@@ -317,15 +394,63 @@ def run_storage_gc(*, dry_run: bool = False, grace_hours: float = 24.0) -> dict:
                 stats["orphan_previews_deleted"] += 1
                 stats["reclaimed_bytes"] += stat.st_size
                 continue
-            if not MaterialVersion.objects.filter(preview_file=rel_name).exists():
+            if MaterialVersion.objects.filter(preview_file=rel_name).exists():
+                stats["skipped_referenced"] += 1
+                continue
+            try:
+                size = path.stat().st_size
+                path.unlink(missing_ok=True)
+                stats["orphan_previews_deleted"] += 1
+                stats["reclaimed_bytes"] += size
+                _prune_empty_dirs(path.parent, previews_root)
+            except OSError:
+                logger.warning("Failed to unlink orphan preview %s", rel_name, exc_info=True)
+
+        # Phase 4: Orphan thumbnails under MEDIA_ROOT/thumbnails/
+        thumbs_root = media_root / "thumbnails"
+        referenced_thumb_shas = {
+            s.lower()
+            for s in (
+                set(MaterialVersion.objects.exclude(sha256="").values_list("sha256", flat=True))
+                | set(StoredFile.objects.exclude(sha256="").values_list("sha256", flat=True))
+            )
+            if s
+        }
+        for path in list(_iter_files_under(thumbs_root)):
+            match = _THUMBNAIL_NAME_RE.match(path.name)
+            thumb_sha = match.group(1).lower() if match else ""
+            if thumb_sha and thumb_sha in referenced_thumb_shas:
+                continue
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            if datetime.fromtimestamp(stat.st_mtime, tz=UTC) > cutoff:
+                stats["skipped_grace"] += 1
+                continue
+            if dry_run:
+                stats["orphan_thumbnails_deleted"] += 1
+                stats["reclaimed_bytes"] += stat.st_size
+                continue
+            still_referenced = bool(thumb_sha) and (
+                MaterialVersion.objects.filter(sha256=thumb_sha).exists()
+                or StoredFile.objects.filter(sha256=thumb_sha).exists()
+            )
+            if not still_referenced:
                 try:
                     size = path.stat().st_size
                     path.unlink(missing_ok=True)
-                    stats["orphan_previews_deleted"] += 1
+                    stats["orphan_thumbnails_deleted"] += 1
                     stats["reclaimed_bytes"] += size
-                    _prune_empty_dirs(path.parent, previews_root)
+                    _prune_empty_dirs(path.parent, thumbs_root)
                 except OSError:
-                    logger.warning("Failed to unlink orphan preview %s", rel_name, exc_info=True)
+                    logger.warning("Failed to unlink orphan thumbnail %s", path.name, exc_info=True)
+
+        if not dry_run:
+            try:
+                cache.delete(orphan_storage_cache_key())
+            except Exception:
+                logger.warning("Failed to invalidate orphan storage cache", exc_info=True)
 
         return stats
     finally:
