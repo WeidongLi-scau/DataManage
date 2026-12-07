@@ -357,7 +357,7 @@ class StrictCSPMiddlewareAndHeadersTests(TestCase):
         conf_text = NGINX_CONF_PATH.read_text(encoding="utf-8")
         blocks = _extract_nginx_location_blocks(conf_text)
 
-        immutable_static_loc = r"~ ^/static/(.+\.[0-9a-f]{12}\.(?:css|js|svg|png|ico|webmanifest))$"
+        immutable_static_loc = r'~ "^/static/(.+\.[0-9a-f]{12}\.(?:css|js|svg|png|ico|webmanifest))$"'
         proxied_locations = {
             "/",
             "= /login/",
