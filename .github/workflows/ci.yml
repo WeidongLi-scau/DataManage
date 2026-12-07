@@ -311,10 +311,10 @@ jobs:
           cache: "pip"
       - name: Install Python dependencies
         run: pip install -r requirements-dev.txt
-      - name: Install PostgreSQL client, Nginx, and LibreOffice dependencies
+      - name: Install Nginx and LibreOffice dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends postgresql-client nginx libreoffice-writer libreoffice-impress libreoffice-calc fonts-noto-cjk
+          sudo apt-get install -y --no-install-recommends nginx libreoffice-writer libreoffice-impress libreoffice-calc fonts-noto-cjk
       - name: Run full Django unit suite on PostgreSQL
         env:
           DJANGO_DEBUG: "0"
@@ -449,7 +449,15 @@ jobs:
           }
           trap cleanup EXIT
 
-          mkdir -p "$T/src-data/files/objects/cd" "$T/bundle" "$T/dst-data"
+          mkdir -p "$T/pg18-bin" "$T/src-data/files/objects/cd" "$T/bundle" "$T/dst-data"
+          for tool in psql pg_dump pg_restore; do
+            cat > "$T/pg18-bin/$tool" <<EOF
+          #!/usr/bin/env bash
+          exec docker run --rm -i --network host -u "\$(id -u):\$(id -g)" -v /tmp:/tmp -e PGPASSWORD="\${PGPASSWORD:-}" postgres:18-alpine $tool "\$@"
+          EOF
+            chmod +x "$T/pg18-bin/$tool"
+          done
+          export PATH="$T/pg18-bin:$PATH"
           printf 'pg-sample-blob' > "$T/src-data/files/objects/cd/cdef0123"
           pg_dump -h 127.0.0.1 -p 5432 -U teaminfo -d teaminfo -Fc -f "$T/bundle/db.dump"
           tar -cf "$T/bundle/files.tar" -C "$T/src-data" files
