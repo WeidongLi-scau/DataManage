@@ -305,7 +305,15 @@ def fetch_extracted_text_windows(version_ids, query, *, window_len=800, lead=180
             with connection.cursor() as cursor:
                 cursor.execute(sql, [TEXT_CHUNK_SIZE, list(version_ids), tsquery_expr])
                 rows = cursor.fetchall()
-            result = {pk: (chunk or "") for pk, chunk in rows}
+            pattern = _highlight_pattern(query)
+            result = {}
+            for pk, chunk in rows:
+                text = chunk or ""
+                if len(text) > window_len:
+                    match = pattern.search(text) if pattern is not None else None
+                    start = max(0, match.start() - lead) if match is not None else 0
+                    text = text[start : start + window_len]
+                result[pk] = text
             missing_ids = [vid for vid in version_ids if vid not in result]
             if missing_ids:
                 chunked_ids = set(

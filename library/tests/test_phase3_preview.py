@@ -161,12 +161,12 @@ class Phase3PreviewTests(TestCase):
                 self.assertEqual(content_resp["X-Content-Type-Options"], "nosniff")
                 self.assertEqual(content_resp["Cache-Control"], "private, no-store")
                 self.assertIn("default-src 'none'", content_resp["Content-Security-Policy"])
-                content_resp.close()
+                if getattr(content_resp, "streaming", False):
+                    b"".join(content_resp.streaming_content)
 
                 ranged = self.client.get(reverse("preview_content", args=[mat.pk]), HTTP_RANGE="bytes=0-3")
                 self.assertEqual(ranged.status_code, 206)
                 self.assertEqual(b"".join(ranged.streaming_content), payload[:4])
-                ranged.close()
 
             # Spoofed magic bytes (PNG bytes in .jpg, script tag in .webp)
             for fname, bad_bytes in (("fake.jpg", png_buf.getvalue()), ("xss.webp", b"<script>alert(1)</script>")):
@@ -430,7 +430,8 @@ class Phase3PreviewTests(TestCase):
                 cont = self.client.get(reverse("preview_content", args=[office_mat.pk]))
                 self.assertEqual(cont.status_code, 200)
                 self.assertEqual(cont["Content-Type"], "application/pdf")
-                cont.close()
+                if getattr(cont, "streaming", False):
+                    b"".join(cont.streaming_content)
 
             # Graceful fallback when LibreOffice fails on PPTX
             fail_lo_mat, fail_lo_ver = self._create_material(

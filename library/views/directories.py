@@ -194,12 +194,21 @@ def browse(request, group_id, folder_id=None):
                 if len(ids) <= 900:
                     materials = materials.filter(pk__in=ids)
                 else:
-                    hydrated = []
+                    acl_rows = []
+                    acl_qs = materials.select_related(None).prefetch_related(None).defer(None)
                     for idx in range(0, len(ids), 900):
-                        hydrated.extend(materials.filter(pk__in=ids[idx : idx + 900]))
-                    hydrated.sort(key=lambda item: item.pk)
-                    hydrated.sort(key=lambda item: item.updated_at, reverse=True)
-                    ordered_materials = hydrated
+                        acl_rows.extend(acl_qs.filter(pk__in=ids[idx : idx + 900]).values_list("pk", "updated_at"))
+                    acl_rows.sort(key=lambda row: row[0])
+                    acl_rows.sort(key=lambda row: row[1], reverse=True)
+                    total_count = len(acl_rows)
+                    total_pages = max(1, (total_count + 29) // 30)
+                    clamped_page = min(max(1, requested_page), total_pages)
+                    start = (clamped_page - 1) * 30
+                    page_ids = [pk for pk, _ in acl_rows[start : start + 30]]
+                    page_items = (
+                        list(materials.filter(pk__in=page_ids).order_by("-updated_at", "pk")) if page_ids else []
+                    )
+                    page_obj = _PagedSearchPage(page_items, clamped_page, _PagedSearchPaginator(total_count, 30))
             elif results is not None:
                 ids = results.values("pk")
                 materials = materials.filter(pk__in=ids)

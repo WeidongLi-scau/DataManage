@@ -292,15 +292,15 @@ class StrictCSPMiddlewareAndHeadersTests(TestCase):
             self.assertEqual(resp.status_code, 200)
             self._assert_security_headers(resp)
             self.assertEqual(resp["Content-Security-Policy"], sandbox_csp)
-            if hasattr(resp, "close"):
-                resp.close()
+            if getattr(resp, "streaming", False):
+                b"".join(resp.streaming_content)
 
         pdf_url = reverse("preview_content", args=[self.pdf_mat.pk])
         full_pdf = self.client.get(pdf_url)
         self.assertEqual(full_pdf.status_code, 200)
         etag = full_pdf["ETag"]
-        if hasattr(full_pdf, "close"):
-            full_pdf.close()
+        if getattr(full_pdf, "streaming", False):
+            b"".join(full_pdf.streaming_content)
 
         resp_304 = self.client.get(pdf_url, HTTP_IF_NONE_MATCH=etag)
         self.assertEqual(resp_304.status_code, 304)
