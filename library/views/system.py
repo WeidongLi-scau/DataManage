@@ -2,6 +2,7 @@ from datetime import timedelta
 import logging
 from pathlib import Path
 import shutil
+from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.contrib import messages
@@ -125,15 +126,19 @@ def system_status(request):
             import redis
             from rq import Queue, Worker
 
-            redis_url = settings.RQ_QUEUES["default"]["URL"]
-            conn = redis.from_url(redis_url, socket_connect_timeout=2, socket_timeout=2)
-            redis_available = bool(conn.ping())
-            rq_worker_count = len(Worker.all(connection=conn))
-            try:
-                depth = Queue("default", connection=conn).count
-                rq_queue_depth = depth if isinstance(depth, int) else 0
-            except Exception:
-                rq_queue_depth = 0
+            redis_url = (settings.RQ_QUEUES["default"]["URL"] or "").strip()
+            parsed_redis = urlsplit(redis_url) if redis_url else None
+            if parsed_redis is None or not parsed_redis.hostname or parsed_redis.port == 0:
+                redis_url = ""
+            if redis_url:
+                conn = redis.from_url(redis_url, socket_connect_timeout=2, socket_timeout=2)
+                redis_available = bool(conn.ping())
+                rq_worker_count = len(Worker.all(connection=conn))
+                try:
+                    depth = Queue("default", connection=conn).count
+                    rq_queue_depth = depth if isinstance(depth, int) else 0
+                except Exception:
+                    rq_queue_depth = 0
         except Exception:
             logger.warning("Redis/RQ status check failed", exc_info=True)
             redis_available = False

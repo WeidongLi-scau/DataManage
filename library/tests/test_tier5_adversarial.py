@@ -110,6 +110,7 @@ class Tier5AdversarialBackendTests(TestCase):
                     RQ_QUEUES={"default": {"URL": "redis://127.0.0.1:0/0"}},
                 ),
                 patch("library.views.system.requests.get", return_value=ok_resp),
+                patch("redis.from_url", side_effect=AssertionError("must not connect to port-0 Redis URL")),
             ):
                 resp = self.client.get(reverse("system_status"))
             self.assertEqual(resp.status_code, 200)
