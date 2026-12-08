@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-03T01:00:00+08:00",
+  "generatedAt": "2026-12-08T17:00:00+08:00",
   "title": "Design System: TeamInfo Research Workspace",
   "extensions": {
     "colorMeta": {
@@ -50,13 +50,19 @@
       "mono": { "displayName": "Monospace", "purpose": "Version badges, BibTeX/citation blocks, and keyboard shortcut hints." }
     },
     "shadows": [
-      { "name": "shadow-xs", "value": "0 1px 2px rgb(17 19 24 / 5%)", "purpose": "Active segmented control segment lift (light mode)." },
-      { "name": "shadow-float", "value": "0 14px 36px rgb(17 19 24 / 14%), 0 2px 6px rgb(17 19 24 / 6%)", "purpose": "Floating dialogs, command palette, sticky bulk action bar, and toast stack." }
+      { "name": "shadow-xs", "value": "0 1px 2px rgb(17 19 24 / 5%), 0 1px 1px rgb(17 19 24 / 3%)", "purpose": "Controls, secondary buttons, segmented control active segment, and subtle micro-lift." },
+      { "name": "shadow-sm", "value": "0 1px 3px rgb(17 19 24 / 6%), 0 2px 6px rgb(17 19 24 / 4%)", "purpose": "Active/hover interactive cards, sticky bars, and login workbench schematic." },
+      { "name": "shadow-md", "value": "0 6px 20px rgb(17 19 24 / 10%), 0 2px 6px rgb(17 19 24 / 5%)", "purpose": "Dropdowns, action popovers, disclosure menus, and elevated login card." },
+      { "name": "shadow-float", "value": "0 18px 44px rgb(17 19 24 / 15%), 0 4px 12px rgb(17 19 24 / 7%)", "purpose": "Top-layer dialogs, command palette, quick preview modal, sticky bulk action bar, and toast stack." },
+      { "name": "specular-top", "value": "inset 0 1px 0 rgb(255 255 255 / 72%) (light) / inset 0 1px 0 rgb(255 255 255 / 5%) (dark)", "purpose": "Restrained 1px top inner hairline for slate/paper surface precision." },
+      { "name": "specular-overlay", "value": "inset 0 1px 0 rgb(255 255 255 / 88%) (light) / inset 0 1px 0 rgb(255 255 255 / 8%) (dark)", "purpose": "Crisp 1px top inner specular edge on elevated popovers, dialogs, and login card." }
     ],
     "motion": [
-      { "name": "transition-fast", "value": "120ms ease", "purpose": "Button, nav item, border, and chevron hover/state transitions." },
-      { "name": "transition-dialog", "value": "150ms ease", "purpose": "Dialog modal entrance and exit (with transition-behavior: allow-discrete)." },
-      { "name": "view-transition-mpa", "value": "150ms root cross-fade", "purpose": "MPA @view-transition { navigation: auto; } (150ms root cross-fade inside @media (prefers-reduced-motion: no-preference)) with @media (prefers-reduced-motion: reduce) { @view-transition { navigation: none; } }." }
+      { "name": "ease-out-expo", "value": "cubic-bezier(0.16, 1, 0.3, 1)", "purpose": "Sub-200ms decelerating physics curve for top-layer overlays, popovers, and sticky bulk bars." },
+      { "name": "ease-out-fast", "value": "cubic-bezier(0.2, 0, 0, 1)", "purpose": "110-140ms tactile hover, press, and backdrop micro-interactions." },
+      { "name": "transition-dialog", "value": "160ms var(--ease-out-expo)", "purpose": "Dialog, command palette, quick preview, popover, and toast entrance/exit using @starting-style and allow-discrete." },
+      { "name": "reduced-motion", "value": "Targeted @media (prefers-reduced-motion: reduce)", "purpose": "Disables transform translations, shimmer sweeps, and view transitions without blanket 0.01ms !important resets." },
+      { "name": "view-transition-mpa", "value": "150ms root cross-fade", "purpose": "MPA @view-transition { navigation: auto; } inside @media (prefers-reduced-motion: no-preference) with reduce override to none." }
     ],
     "breakpoints": [
       { "name": "xs", "value": "23.75rem (380px)" },

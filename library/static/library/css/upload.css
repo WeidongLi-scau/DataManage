@@ -35,16 +35,19 @@
     border: 1.5px dashed var(--border-control);
     border-radius: var(--radius-lg);
     background: var(--surface);
+    box-shadow: var(--specular-top);
     text-align: center;
-    transition: border-color 140ms ease, background-color 140ms ease;
+    transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
   }
 
   .drop-zone:hover {
-    border-color: var(--border-control-hover);
+    border-color: var(--accent);
+    background: var(--surface-accent);
+    background: color-mix(in oklab, var(--surface-accent) 42%, var(--surface));
   }
 
   .drop-zone:focus-within {
-    border-color: var(--border-control-hover);
+    border-color: var(--focus-ring);
     outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
   }
@@ -52,17 +55,33 @@
   .drop-zone.is-dragging {
     border-color: var(--accent);
     background: var(--surface-accent);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 16%, transparent);
   }
 
   .upload-icon {
     display: grid;
     place-items: center;
-    inline-size: 2.5rem;
-    block-size: 2.5rem;
+    inline-size: 2.625rem;
+    block-size: 2.625rem;
     border-radius: var(--radius-md);
     border: 1px solid var(--border);
-    background: var(--surface);
+    background: var(--surface-subtle);
+    box-shadow: var(--shadow-xs), var(--specular-top);
     color: var(--text-secondary);
+    transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease, transform 150ms var(--ease-out-expo);
+  }
+
+  .drop-zone:hover .upload-icon,
+  .drop-zone.is-dragging .upload-icon {
+    border-color: var(--border-accent-subtle);
+    background: var(--surface);
+    color: var(--accent-ink);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .drop-zone.is-dragging .upload-icon {
+      transform: translateY(-2px) scale(1.04);
+    }
   }
 
   .upload-icon svg {
@@ -174,7 +193,9 @@
     padding: 0.875rem;
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
-    background: var(--surface-subtle);
+    background: var(--surface);
+    box-shadow: var(--specular-top);
+    transition: border-color 120ms ease, background-color 120ms ease;
   }
 
   .file-metadata-row.is-failed {
@@ -390,6 +411,7 @@
     border: 1px solid var(--border-strong);
     border-radius: var(--radius-md);
     background: var(--surface);
+    box-shadow: var(--shadow-sm), var(--specular-top);
   }
 
   .upload-progress-head {
@@ -401,9 +423,29 @@
   }
 
   .upload-progress progress {
+    appearance: none;
     inline-size: 100%;
-    block-size: 0.5625rem;
+    block-size: 0.5rem;
+    border: 0;
+    border-radius: 999px;
+    background: var(--surface-strong);
+    overflow: clip;
     accent-color: var(--accent);
+  }
+
+  .upload-progress progress::-webkit-progress-bar {
+    background: transparent;
+  }
+
+  .upload-progress progress::-webkit-progress-value {
+    background: var(--accent);
+    border-radius: 999px;
+    transition: inline-size 160ms ease;
+  }
+
+  .upload-progress progress::-moz-progress-bar {
+    background: var(--accent);
+    border-radius: 999px;
   }
 
   .upload-help-top {
@@ -509,7 +551,17 @@
     }
 
     .upload-progress progress {
+      forced-color-adjust: none;
       border: 1px solid ButtonText;
+      background: Canvas;
+    }
+
+    .upload-progress progress::-webkit-progress-value {
+      background: Highlight;
+    }
+
+    .upload-progress progress::-moz-progress-bar {
+      background: Highlight;
     }
   }
 
@@ -529,7 +581,10 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .drop-zone {
+    .drop-zone,
+    .upload-icon,
+    .upload-progress progress::-webkit-progress-value,
+    .extra-metadata-summary-title::before {
       transition: none;
     }
   }

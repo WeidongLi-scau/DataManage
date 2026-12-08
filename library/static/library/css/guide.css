@@ -133,12 +133,16 @@
     background: var(--surface);
     border: 1px solid var(--border-control);
     border-radius: var(--radius-md);
+    box-shadow: var(--shadow-inset-control);
     transition: border-color 140ms ease, box-shadow 140ms ease;
   }
 
   .guide-search-field:focus-within {
-    border-color: var(--accent);
+    border-color: var(--focus-ring);
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
     box-shadow: 0 0 0 2px var(--surface-accent);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--focus-ring) 14%, transparent);
   }
 
   .guide-search-icon {
@@ -151,13 +155,17 @@
     min-inline-size: 0;
     border: 0;
     background: transparent;
+    box-shadow: none;
     padding: 0.25rem 0.2rem;
-    font-size: 0.90625rem;
+    font-size: 0.875rem;
     color: var(--text);
+    text-overflow: ellipsis;
   }
 
-  .guide-search-field input[type="search"]:focus {
+  .guide-search-field input[type="search"]:focus,
+  .guide-search-field input[type="search"]:focus-visible {
     outline: none;
+    box-shadow: none;
   }
 
   .guide-hero-actions {
@@ -210,14 +218,16 @@
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
+    box-shadow: var(--specular-top);
     color: var(--text);
     text-decoration: none;
-    transition: border-color 140ms ease, background-color 140ms ease;
+    transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
   }
 
   .guide-hub-card:hover {
-    border-color: var(--accent);
-    background: var(--surface-subtle);
+    border-color: var(--border-accent-subtle);
+    background: var(--surface-hover);
+    box-shadow: var(--shadow-sm), var(--specular-top);
   }
 
   .guide-hub-card-top {
@@ -558,6 +568,7 @@
 
   .guide-toc a,
   .guide-mobile-toc a {
+    position: relative;
     display: flex;
     align-items: center;
     min-block-size: 1.875rem;
@@ -582,6 +593,16 @@
     font-weight: 620;
   }
 
+  .guide-toc a:is(:target-current, .target-current)::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: -0.8125rem;
+    inset-block: 0.25rem;
+    inline-size: 2px;
+    border-radius: 999px;
+    background: var(--accent);
+  }
+
   .guide-toc .toc-level-3 a,
   .guide-mobile-toc .toc-level-3 a {
     padding-inline-start: 1.125rem;
@@ -598,6 +619,7 @@
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
+    box-shadow: var(--specular-top);
     padding: clamp(1.25rem, 2.8vw, 2.25rem);
   }
 
@@ -852,9 +874,10 @@
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;
-    padding: 0.35rem 0.625rem 0.35rem 0.875rem;
+    padding: 0.375rem 0.625rem 0.375rem 0.875rem;
     border-block-end: 1px solid var(--border);
     background: var(--surface-strong);
+    background: color-mix(in oklab, var(--surface-strong) 55%, var(--surface-subtle));
   }
 
   .guide-code-lang {
@@ -979,6 +1002,14 @@
     text-wrap: balance;
   }
 
+  .guide-table-wrap tbody tr {
+    transition: background-color 100ms ease;
+  }
+
+  .guide-table-wrap tbody tr:hover {
+    background: var(--surface-hover);
+  }
+
   .guide-table-wrap tbody tr:last-child td {
     border-block-end: 0;
   }
@@ -1001,14 +1032,16 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     background: var(--surface);
+    box-shadow: var(--specular-top);
     color: var(--text);
     text-decoration: none;
-    transition: border-color 140ms ease, background-color 140ms ease;
+    transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
   }
 
   .guide-pager-link:hover {
-    background: var(--surface-subtle);
-    border-color: var(--accent);
+    background: var(--surface-hover);
+    border-color: var(--border-accent-subtle);
+    box-shadow: var(--shadow-sm), var(--specular-top);
   }
 
   .guide-pager-link--next {
@@ -1065,7 +1098,7 @@
   /* Responsive breakpoints */
   @media (min-width: 56rem) {
     .guide-hero {
-      grid-template-columns: minmax(0, 1fr) minmax(17rem, 23rem);
+      grid-template-columns: minmax(0, 1fr) minmax(18rem, 24.5rem);
       align-items: end;
     }
 
@@ -1148,6 +1181,17 @@
     .guide-disclosure > summary::after {
       forced-color-adjust: none;
       background-color: CanvasText;
+    }
+
+    .guide-toc a:is(:target-current, .target-current)::before {
+      forced-color-adjust: none;
+      background: Highlight;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .guide-disclosure > summary::after {
+      transition: none;
     }
   }
 
