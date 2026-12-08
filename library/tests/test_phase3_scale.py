@@ -466,6 +466,12 @@ class SearchScaleLimitsTests(TestCase):
 
         forbidden = Material.objects.create(title="规模样本_越权", uploaded_by=self.staff)
         forbidden.groups.add(self.other_group)
+        if connection.vendor == "postgresql":
+            with connection.cursor() as cur:
+                cur.execute(
+                    "ANALYZE library_material, library_material_groups, library_materialversion, "
+                    "library_folder, library_archivegroup;"
+                )
 
         # Reverse order hits (5,201 IDs > 5,000 old cap and > 900 SQLite chunk cap)
         reverse_ids = [mat.pk for mat in reversed(materials)]

@@ -349,7 +349,7 @@ def seed_benchmark_data(
     from django.conf import settings
     from django.contrib.auth import get_user_model
     from django.contrib.auth.hashers import make_password
-    from django.db import transaction
+    from django.db import connection, transaction
     from django.utils import timezone
 
     from library.models import (
@@ -842,6 +842,10 @@ def seed_benchmark_data(
             ],
             batch_size=100,
         )
+
+    if connection.vendor == "postgresql":
+        with connection.cursor() as cur:
+            cur.execute("ANALYZE;")
 
     seed_elapsed_s = time.perf_counter() - t0
     return {

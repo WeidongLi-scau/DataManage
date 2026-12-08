@@ -952,9 +952,11 @@ def search_materials(
             if not ids:
                 return []
             permitted = {}
-            base_qs = queryset.select_related(
-                "folder", "folder__group", "category", "publication", "publication__journal"
-            ).prefetch_related("collections")
+            base_qs = (
+                queryset.select_related("folder", "folder__group", "category", "publication", "publication__journal")
+                .prefetch_related("collections")
+                .order_by()
+            )
             for idx in range(0, len(ids), 900):
                 batch_ids = ids[idx : idx + 900]
                 for item in base_qs.filter(pk__in=batch_ids):
