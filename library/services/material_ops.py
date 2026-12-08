@@ -5,7 +5,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from ..models import Folder, Material, MaterialVersion, StarredMaterial
-from ..permissions import accessible_collections, accessible_groups, can_manage_material
+from ..permissions import _UNSET, accessible_collections, accessible_groups, can_manage_material
 from .folders import ancestors
 
 
@@ -84,6 +84,12 @@ def restore_single_material(
     return before_deleted_at, [material.pk], vids
 
 
+def _bump_facet_catalog_on_commit() -> None:
+    from ..views.search import bump_facet_catalog_version
+
+    bump_facet_catalog_version()
+
+
 def soft_delete_folder_subtree(
     affected_ids: set[int], locked_records: list[Material], *, actor, now=None
 ) -> tuple[uuid.UUID, list[int], list[int]]:
@@ -105,6 +111,7 @@ def soft_delete_folder_subtree(
             locked_records,
             ["deleted_at", "deleted_by", "folder_deletion_batch", "updated_at"],
         )
+    transaction.on_commit(_bump_facet_catalog_on_commit)
     return token, material_ids, version_ids
 
 
@@ -151,7 +158,7 @@ def can_retry_material_version(
     version: MaterialVersion | None,
     *,
     now=None,
-    managed_group_ids=None,
+    managed_group_ids=_UNSET,
     token=None,
 ) -> bool:
     if version is None or not can_manage_material(user, material, managed_group_ids=managed_group_ids, token=token):

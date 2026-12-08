@@ -177,6 +177,7 @@ class AgentSkillContractAndDocsParityTests(unittest.TestCase):
 
         for rel_path in (
             "scripts/teaminfo_cli.py",
+            "scripts/teaminfo_mcp.py",
             "scripts/install.py",
             "scripts/install.sh",
             "scripts/install.ps1",
@@ -194,7 +195,7 @@ class AgentSkillContractAndDocsParityTests(unittest.TestCase):
         mp_data = json.loads(marketplace.read_text(encoding="utf-8"))
         self.assertIn("teaminfo-library", json.dumps(mp_data))
 
-        # Docs & CI parity (F30)
+        # Docs & CI parity (F30 + P4-4)
         readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
         arch_doc = (REPO_ROOT / "docs" / "technical" / "architecture.md").read_text(encoding="utf-8")
         skill_guide = (REPO_ROOT / "docs" / "guide" / "05-agent-skills.md").read_text(encoding="utf-8")
@@ -208,6 +209,8 @@ class AgentSkillContractAndDocsParityTests(unittest.TestCase):
         self.assertIn("MCP", skill_guide + arch_doc)
         self.assertIn("run_e2e.py", ci_yml)
         self.assertIn("manage.py test", ci_yml)
+        self.assertIn("shellcheck -S warning", ci_yml)
+        self.assertIn("pub_date_idx", ci_yml)
 
 
 class AgentSkillBundleAndInstallerE2ETests(unittest.TestCase):

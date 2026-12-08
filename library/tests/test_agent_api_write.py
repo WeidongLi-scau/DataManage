@@ -928,11 +928,24 @@ class CollaborationAndBibImportTests(AgentAPIWriteTestBase):
                 403,
                 "PERMISSION_DENIED",
             )
+            # Missing expected_updated_at -> 409 CONFLICT_OPTIMISTIC_LOCK
+            err_ann_missing = self._assert_error(
+                self._json_req(
+                    "PATCH",
+                    f"/api/v1/annotations/{ann['id']}/",
+                    {"body": "Missing lock"},
+                    token=self.alice_write,
+                ),
+                409,
+                "CONFLICT_OPTIMISTIC_LOCK",
+            )
+            self.assertEqual(err_ann_missing["error"]["details"]["reason"], "missing_expected_updated_at")
+
             # Alice edits & deletes
             resp = self._json_req(
                 "PATCH",
                 f"/api/v1/annotations/{ann['id']}/",
-                {"body": "Updated note", "version_id": v2.pk},
+                {"body": "Updated note", "version_id": v2.pk, "expected_updated_at": ann["version_token"]},
                 token=self.alice_write,
             )
             self.assertEqual(resp.status_code, 200)
@@ -2043,8 +2056,29 @@ class RegressionHardeningTests(AgentAPIWriteTestBase):
             resp = self._json_req(
                 "PATCH",
                 f"/api/v1/filters/saved/{sf.pk}/",
-                {"name": "Colliding Filter"},
+                {"name": "Colliding Filter", "expected_updated_at": sf.updated_at.isoformat()},
                 token=self.alice_write,
             )
         body = self._assert_error(resp, 400, "VALIDATION_ERROR")
         self.assertEqual(body["error"]["details"]["field"], "name")
+
+    def test_saved_filter_patch_requires_expected_updated_at(self):
+        sf = SavedFilter.objects.create(
+            user=self.alice,
+            name="Lock Filter",
+            query_string="q=lock",
+            query_params={"q": "lock"},
+        )
+        err_body = self._assert_error(
+            self._json_req(
+                "PATCH",
+                f"/api/v1/filters/saved/{sf.pk}/",
+                {"name": "Updated Without Lock"},
+                token=self.alice_write,
+            ),
+            409,
+            "CONFLICT_OPTIMISTIC_LOCK",
+        )
+        self.assertEqual(err_body["error"]["details"]["reason"], "missing_expected_updated_at")
+        sf.refresh_from_db()
+        self.assertEqual(sf.name, "Lock Filter")

@@ -7,6 +7,7 @@ import re
 import struct
 import tempfile
 import time
+import warnings
 import zipfile
 import zlib
 
@@ -24,6 +25,7 @@ IMAGE_PREVIEW_FORMATS = {
     ".jpeg": ("JPEG", "image/jpeg"),
     ".webp": ("WEBP", "image/webp"),
 }
+MAX_IMAGE_PIXELS = 25_000_000
 
 LEGACY_OFFICE_PREVIEW_EXTENSIONS = {".doc", ".xls", ".ppt"}
 OFFICE_PREVIEW_EXTENSIONS = {".docx", ".pptx", ".xlsx", ".docm"} | LEGACY_OFFICE_PREVIEW_EXTENSIONS
@@ -303,12 +305,27 @@ def inspect_zip_archive(file_field, max_entries: int | None = None) -> dict:
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
+def _max_image_pixels() -> int:
+    try:
+        limit = int(getattr(settings, "MAX_IMAGE_PIXELS", MAX_IMAGE_PIXELS))
+    except (TypeError, ValueError):
+        limit = MAX_IMAGE_PIXELS
+    return max(1, limit)
+
+
+def _check_image_pixel_limit(image, max_pixels: int) -> None:
+    width, height = image.size
+    if width <= 0 or height <= 0 or width * height > max_pixels:
+        raise ValueError("Image dimensions exceed safety limit")
+
+
 def validate_image_stream(stream, extension: str, *, full_decode: bool = True) -> str:
     ext = (extension or "").lower()
     spec = IMAGE_PREVIEW_FORMATS.get(ext)
     if spec is None:
         raise ValueError("Unsupported image format")
     expected_format, mime_type = spec
+    max_pixels = _max_image_pixels()
 
     stream.seek(0)
     signature = stream.read(12)
@@ -325,19 +342,22 @@ def validate_image_stream(stream, extension: str, *, full_decode: bool = True) -
             raise ValueError("File signature does not match WEBP")
 
     try:
-        with Image.open(stream) as image:
-            if image.format != expected_format:
-                raise ValueError("Image format mismatch")
-            _ = image.size
-            if full_decode:
-                image.verify()
-        if full_decode:
-            stream.seek(0)
-            ImageFile.LOAD_TRUNCATED_IMAGES = False
-            with Image.open(stream) as image_decoded:
-                if image_decoded.format != expected_format:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(stream) as image:
+                if image.format != expected_format:
                     raise ValueError("Image format mismatch")
-                image_decoded.load()
+                _check_image_pixel_limit(image, max_pixels)
+                if full_decode:
+                    image.verify()
+            if full_decode:
+                stream.seek(0)
+                ImageFile.LOAD_TRUNCATED_IMAGES = False
+                with Image.open(stream) as image_decoded:
+                    if image_decoded.format != expected_format:
+                        raise ValueError("Image format mismatch")
+                    _check_image_pixel_limit(image_decoded, max_pixels)
+                    image_decoded.load()
     except (
         OSError,
         ValueError,
@@ -346,6 +366,7 @@ def validate_image_stream(stream, extension: str, *, full_decode: bool = True) -
         zlib.error,
         struct.error,
         Image.DecompressionBombError,
+        Image.DecompressionBombWarning,
     ) as exc:
         raise ValueError("Invalid image payload") from exc
 
@@ -377,26 +398,31 @@ def render_image_thumbnail(file_field, extension: str, *, sha256: str = "", max_
     with file_field.open("rb") as source:
         validate_image_stream(source, ext, full_decode=False)
         source.seek(0)
+        max_pixels = _max_image_pixels()
         try:
             ImageFile.LOAD_TRUNCATED_IMAGES = False
-            with Image.open(source) as img:
-                img = ImageOps.exif_transpose(img)
-                has_alpha = img.mode in {"RGBA", "LA"} or (img.mode == "P" and "transparency" in img.info)
-                if has_alpha:
-                    img = img.convert("RGBA")
-                elif img.mode != "RGB":
-                    img = img.convert("RGB")
-                img.thumbnail(max_size, Image.Resampling.LANCZOS)
-                buf = io.BytesIO()
-                if has_alpha:
-                    img.save(buf, format="PNG", optimize=True)
-                    content_type = "image/png"
-                    thumb_ext = "png"
-                else:
-                    img.save(buf, format="JPEG", quality=82, optimize=True)
-                    content_type = "image/jpeg"
-                    thumb_ext = "jpg"
-                payload = buf.getvalue()
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", Image.DecompressionBombWarning)
+                with Image.open(source) as img:
+                    _check_image_pixel_limit(img, max_pixels)
+                    img = ImageOps.exif_transpose(img)
+                    _check_image_pixel_limit(img, max_pixels)
+                    has_alpha = img.mode in {"RGBA", "LA"} or (img.mode == "P" and "transparency" in img.info)
+                    if has_alpha:
+                        img = img.convert("RGBA")
+                    elif img.mode != "RGB":
+                        img = img.convert("RGB")
+                    img.thumbnail(max_size, Image.Resampling.LANCZOS)
+                    buf = io.BytesIO()
+                    if has_alpha:
+                        img.save(buf, format="PNG", optimize=True)
+                        content_type = "image/png"
+                        thumb_ext = "png"
+                    else:
+                        img.save(buf, format="JPEG", quality=82, optimize=True)
+                        content_type = "image/jpeg"
+                        thumb_ext = "jpg"
+                    payload = buf.getvalue()
         except (
             OSError,
             ValueError,
@@ -405,6 +431,7 @@ def render_image_thumbnail(file_field, extension: str, *, sha256: str = "", max_
             zlib.error,
             struct.error,
             Image.DecompressionBombError,
+            Image.DecompressionBombWarning,
         ) as exc:
             raise ValueError("Invalid image payload") from exc
 

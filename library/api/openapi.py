@@ -282,16 +282,17 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
         success_status="201",
     ),
     ("annotation_detail", "PATCH"): _op(
-        "Edit an annotation (author or staff)",
+        "Edit an annotation (author or staff) with mandatory optimistic lock",
         "Collaboration",
         request_body=_json_body(
             schema={
                 "type": "object",
+                "required": ["expected_updated_at"],
                 "properties": {
+                    "expected_updated_at": {"type": "string"},
                     "body": {"type": "string"},
                     "version_id": {"type": "integer"},
                     "version_number": {"type": "integer"},
-                    "expected_updated_at": {"type": "string"},
                 },
             }
         ),
@@ -435,16 +436,17 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
         success_status="201",
     ),
     ("saved_filter_detail", "PATCH"): _op(
-        "Update a saved search filter owned by the current user",
+        "Update a saved search filter owned by the current user with mandatory optimistic lock",
         "Workspace",
         request_body=_json_body(
             schema={
                 "type": "object",
+                "required": ["expected_updated_at"],
                 "properties": {
+                    "expected_updated_at": {"type": "string"},
                     "name": {"type": "string"},
                     "query_string": {"type": "string"},
                     "query_params": {"type": "object"},
-                    "expected_updated_at": {"type": "string"},
                 },
             }
         ),

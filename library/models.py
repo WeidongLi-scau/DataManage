@@ -350,6 +350,7 @@ class PublicationMetadata(models.Model):
     class Meta:
         indexes = [
             models.Index(fields=["publication_year", "publication_date"], name="pub_year_date_idx"),
+            models.Index(fields=["publication_date"], name="pub_date_idx"),
         ]
 
     def save(self, *args, **kwargs):

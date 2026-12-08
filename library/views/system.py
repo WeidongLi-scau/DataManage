@@ -120,6 +120,8 @@ def system_status(request):
     redis_available = False
     rq_worker_count = 0
     rq_queue_depth = 0
+    rq_search_queue_depth = 0
+    rq_failed_job_count = 0
     if not settings.DEV_SYNC_FILE_PROCESSING:
         conn = None
         try:
@@ -139,6 +141,21 @@ def system_status(request):
                     rq_queue_depth = depth if isinstance(depth, int) else 0
                 except Exception:
                     rq_queue_depth = 0
+                try:
+                    search_depth = Queue("search", connection=conn).count
+                    rq_search_queue_depth = search_depth if isinstance(search_depth, int) else 0
+                except Exception:
+                    rq_search_queue_depth = 0
+                try:
+                    from rq.registry import FailedJobRegistry
+
+                    default_failed = FailedJobRegistry("default", connection=conn).count
+                    search_failed = FailedJobRegistry("search", connection=conn).count
+                    rq_failed_job_count = (default_failed if isinstance(default_failed, int) else 0) + (
+                        search_failed if isinstance(search_failed, int) else 0
+                    )
+                except Exception:
+                    rq_failed_job_count = 0
         except Exception:
             logger.warning("Redis/RQ status check failed", exc_info=True)
             redis_available = False
@@ -198,14 +215,18 @@ def system_status(request):
                 cache.set(orphan_cache_key, orphan_stats, timeout=300)
             except Exception:
                 pass
-    orphan_stored_file_count = orphan_stats["orphan_stored_file_count"]
-    orphan_stored_file_bytes = orphan_stats["orphan_stored_file_bytes"]
-    orphan_preview_count = orphan_stats["orphan_preview_count"]
-    orphan_preview_bytes = orphan_stats["orphan_preview_bytes"]
-    untracked_object_count = orphan_stats["untracked_object_count"]
-    untracked_object_bytes = orphan_stats["untracked_object_bytes"]
-    orphan_file_count = orphan_stats["orphan_file_count"]
-    orphan_reclaimable_bytes = orphan_stats["orphan_reclaimable_bytes"]
+    orphan_stored_file_count = orphan_stats.get("orphan_stored_file_count", 0)
+    orphan_stored_file_bytes = orphan_stats.get("orphan_stored_file_bytes", 0)
+    orphan_preview_count = orphan_stats.get("orphan_preview_count", 0)
+    orphan_preview_bytes = orphan_stats.get("orphan_preview_bytes", 0)
+    untracked_object_count = orphan_stats.get("untracked_object_count", 0)
+    untracked_object_bytes = orphan_stats.get("untracked_object_bytes", 0)
+    orphan_original_count = orphan_stats.get("orphan_original_count", 0)
+    orphan_original_bytes = orphan_stats.get("orphan_original_bytes", 0)
+    orphan_thumbnail_count = orphan_stats.get("orphan_thumbnail_count", 0)
+    orphan_thumbnail_bytes = orphan_stats.get("orphan_thumbnail_bytes", 0)
+    orphan_file_count = orphan_stats.get("orphan_file_count", 0)
+    orphan_reclaimable_bytes = orphan_stats.get("orphan_reclaimable_bytes", 0)
     referenced_bytes = max(0, storage_bytes - orphan_stored_file_bytes)
 
     q = connection.ops.quote_name
@@ -297,6 +318,10 @@ def system_status(request):
         "orphan_preview_bytes": orphan_preview_bytes,
         "untracked_object_count": untracked_object_count,
         "untracked_object_bytes": untracked_object_bytes,
+        "orphan_original_count": orphan_original_count,
+        "orphan_original_bytes": orphan_original_bytes,
+        "orphan_thumbnail_count": orphan_thumbnail_count,
+        "orphan_thumbnail_bytes": orphan_thumbnail_bytes,
         "group_storage_rows": group_storage_rows,
         "storage_progress_max": storage_progress_max,
         "material_count": Material.objects.filter(deleted_at__isnull=True).count(),
@@ -321,6 +346,8 @@ def system_status(request):
         "redis_available": redis_available,
         "rq_worker_count": rq_worker_count,
         "rq_queue_depth": rq_queue_depth,
+        "rq_search_queue_depth": rq_search_queue_depth,
+        "rq_failed_job_count": rq_failed_job_count,
         "low_disk": usage.free < 2 * 1024 * 1024 * 1024,
     }
     return render(request, "library/system_status.html", context)
@@ -355,12 +382,18 @@ def system_reindex_search(request):
         return redirect("system_status")
 
     try:
-        from django_rq import enqueue
+        import django_rq
 
-        enqueue(
-            "library.tasks.rebuild_search_index_task",
-            job_timeout=getattr(settings, "RQ_PROCESS_TIMEOUT", 600),
-        )
+        if "search" in getattr(settings, "RQ_QUEUES", {}):
+            django_rq.get_queue("search").enqueue(
+                "library.tasks.rebuild_search_index_task",
+                job_timeout=getattr(settings, "RQ_PROCESS_TIMEOUT", 600),
+            )
+        else:
+            django_rq.enqueue(
+                "library.tasks.rebuild_search_index_task",
+                job_timeout=getattr(settings, "RQ_PROCESS_TIMEOUT", 600),
+            )
         _call_audit(_audit, request, "system.search.reindex", mode="async", ok=True)
         messages.success(request, "已提交后台全文索引重建任务，请稍后刷新查看同步状态。")
     except Exception:

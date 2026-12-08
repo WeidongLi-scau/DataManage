@@ -27,11 +27,12 @@ Global options (accepted before or after `<command>`):
 - `--profile PROFILE`: Credential profile name in `config.json`.
 - `--timeout TIMEOUT`: HTTP timeout in seconds (default `30`).
 - `--ca-bundle PATH`: Custom CA certificate bundle PEM path (overrides `TEAMINFO_CA_BUNDLE` and `SSL_CERT_FILE`).
+- `--allow-insecure-http`: Explicitly allow sending a Bearer PAT over non-loopback plain `http://` (overrides default `INSECURE_HTTP_WITH_TOKEN` exit `2` refusal; also configurable via `TEAMINFO_ALLOW_INSECURE_HTTP=1`).
 - `--json`: Output JSON to stdout (also formats errors as JSON to stderr).
 - `--table`: Output aligned ASCII/UTF-8 table to stdout (mutually exclusive with `--json`).
 - `--version`: Print `teaminfo_cli 1.0.0` and exit.
 
-Transport guards: the CLI uses a bounded keep-alive pool (`_MAX_POOL_PER_HOST = 4`, `_MAX_POOL_KEYS = 16`), refuses HTTP `301`/`302`/`303`/`307`/`308` redirects (`UNSAFE_REDIRECT`, exit `6`) to prevent Authorization header leakage, and caps `429 RATE_LIMITED` retries at `_MAX_RETRIES = 3` / `5.0s` total sleep.
+Transport guards: the CLI uses a bounded keep-alive pool (`_MAX_POOL_PER_HOST = 4`, `_MAX_POOL_KEYS = 16`), retries stale keep-alive socket resets strictly for idempotent `GET`/`HEAD` requests (never mutating `POST`/`PATCH`/`DELETE`), refuses HTTP `301`/`302`/`303`/`307`/`308` redirects (`UNSAFE_REDIRECT`, exit `6`) to prevent Authorization header leakage, refuses non-loopback plain `http://` PAT requests by default (`INSECURE_HTTP_WITH_TOKEN`, exit `2`), and caps `429 RATE_LIMITED` retries at `_MAX_RETRIES = 3` / `5.0s` total sleep.
 
 ## Configuration and Credential Precedence
 
@@ -183,6 +184,7 @@ Calls `POST /api/v1/publications/import-bib/`.
 
 - `--dry-run`: Parse BibTeX and annotate `has_duplicate` / `index` without writing.
 - Target metadata: `--group/--group-id ID`, `--category/--category-id ID`, `--collection/--collection-id ID`.
+- Publication defaults & overrides: `--author-role {first,corresponding,first_corresponding,co_first}`, `--corresponding-authors AUTHORS`, `--journal-abbreviation ABBR`, `--entry-overrides-json JSON` (JSON array or index-keyed object mapped to `entry_overrides`).
 - Selection & safety: `--selected-indices INDICES` (0-based repeatable/CSV), `--no-skip-duplicates`, `--confirm-public`.
 
 ## Folders, Stars, Filters, Annotations, and Relations
@@ -193,9 +195,11 @@ Calls `POST /api/v1/publications/import-bib/`.
 - `folder delete <folder_id>` (soft-delete subtree into recycle bin)
 - `folder restore <folder_id> [--parent-id ID | --to-root] [--name NAME]`
 - `star <material_id>` / `unstar <material_id>`
-- `filter list` / `filter save <name> (--query-string STR | --query-params-json JSON)` / `filter update <filter_id> [--name NAME] [--query-string STR | --query-params-json JSON] [--expected-updated-at TOKEN]` / `filter delete <filter_id>`
-- `annotate list <material_id> [--version-number N]` / `annotate add <material_id> <body> [--version-id ID] [--version-number N]` / `annotate edit <annotation_id> [--body TEXT] [--version-id ID] [--version-number N] [--expected-updated-at TOKEN]` / `annotate delete <annotation_id>`
+- `filter list` / `filter save <name> (--query-string STR | --query-params-json JSON)` / `filter update <filter_id> --expected-updated-at TOKEN [--name NAME] [--query-string STR | --query-params-json JSON]` / `filter delete <filter_id>`
+- `annotate list <material_id> [--version-number N]` / `annotate add <material_id> <body> [--version-id ID] [--version-number N]` / `annotate edit <annotation_id> --expected-updated-at TOKEN [--body TEXT] [--version-id ID] [--version-number N]` / `annotate delete <annotation_id>`
 - `relate list <material_id>` / `relate add <material_id> <target_material_id> [--type {paper_dataset,paper_code,paper_slides,thesis_code,thesis_slides,project_doc,patent_paper,patent_transfer,course_material,related}]` / `relate remove <material_id> <relation_id>`
+
+Both `filter update` and `annotate edit` require `--expected-updated-at` (missing/blank returns `MISSING_EXPECTED_UPDATED_AT`, exit `2`; stale/missing lock on `/api/v1/filters/saved/<id>/` or `/api/v1/annotations/<id>/` returns `409 CONFLICT_OPTIMISTIC_LOCK`, exit `5`).
 
 ## Soft Delete and Restore Commands
 
@@ -210,16 +214,17 @@ Zero-dependency Python 3.9+ stdlib MCP server (`JSON-RPC 2.0`, protocol `2024-11
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py
 ```
 
-- **Credential & Secret Boundary**: Inherits `TEAMINFO_URL`, `TEAMINFO_TOKEN`, `TEAMINFO_CA_BUNDLE`, or `~/.config/teaminfo/config.json` (`0600`). No tool schema defines `token` or `hard_purge`, and any `ti_pat_*` literals are scrubbed from tool output and error payloads.
+- **Credential & Secret Boundary**: Inherits `TEAMINFO_URL`, `TEAMINFO_TOKEN`, `TEAMINFO_CA_BUNDLE`, `TEAMINFO_ALLOW_INSECURE_HTTP`, or `~/.config/teaminfo/config.json` (`0600`). No tool schema defines `token`, `cookie`, or `hard_purge` (`additionalProperties: false`), and any `ti_pat_*` literals are scrubbed to `ti_pat_[REDACTED]` across tool outputs, timeouts, and error payloads.
+- **Pre-Spawn Validation & Subprocess Timeout**: `_validate_tool_arguments` enforces `enum`, `minimum`, and `maximum` constraints (explicitly rejecting `bool` for integer fields) and returns JSON-RPC `-32602` without spawning `teaminfo_cli.py`. Subprocess execution enforces `TEAMINFO_MCP_TIMEOUT` (default `120.0` seconds; invalid/non-positive/`NaN`/`Inf` values fall back to `120.0`), mapping timeouts to `CLI_TIMEOUT` and spawn failures to `CLI_EXEC_ERROR` (`isError: true`, PAT-scrubbed).
 - **Error Mapping**: Non-zero CLI exits (`2`/`3`/`4`/`5`/`6`) return MCP `isError: true` with JSON text `{"code", "message", "details", "exit_code"}`.
 - **Exposed Tools (18)**:
   - Discovery & read: `teaminfo_whoami`, `teaminfo_capabilities`, `teaminfo_search`, `teaminfo_get_material`, `teaminfo_read_text`, `teaminfo_list_tree`, `teaminfo_cite`, `teaminfo_recent`, `teaminfo_starred`
-  - Write & organize: `teaminfo_check_hash`, `teaminfo_upload` (`dry_run` defaults `true`), `teaminfo_update_material`, `teaminfo_organize_materials` (`dry_run` defaults `true`), `teaminfo_bib_import` (`dry_run` defaults `true`), `teaminfo_annotate_add`, `teaminfo_relate_add`
+  - Write & organize: `teaminfo_check_hash`, `teaminfo_upload` (`dry_run` defaults `true`), `teaminfo_update_material`, `teaminfo_organize_materials` (`dry_run` defaults `true`), `teaminfo_bib_import` (`dry_run` defaults `true`; accepts `author_role`, `corresponding_authors`, `journal_abbreviation`, `entry_overrides_json`), `teaminfo_annotate_add`, `teaminfo_relate_add`
   - Soft-delete & restore: `teaminfo_soft_delete`, `teaminfo_restore`
 
 ## Installer Options (`install.py`)
 
-`python3 scripts/install.py` installs/checks/updates/uninstalls `teaminfo-library` in `~/.agents/skills/` and links selected agent directories:
+`python3 scripts/install.py` installs/checks/updates/uninstalls `teaminfo-library` in `~/.agents/skills/` and links selected agent directories (`REQUIRED_SKILL_FILES` requires `SKILL.md`, `scripts/teaminfo_cli.py`, and `scripts/teaminfo_mcp.py`):
 
 - `--source DIR` | `--bundle ARCHIVE` | `--bundle-url URL`: Install source. Local `--bundle` checks sibling `SHA256SUMS` in the bundle's directory by default (or an external checksum file via `--sha256-file`), `--expected-sha256`, or explicit `--no-verify-sha256`.
 - `--ca-bundle PEM` / `--allow-insecure-http`: Custom CA (overrides `TEAMINFO_CA_BUNDLE` / `SSL_CERT_FILE`) and explicit opt-in if `--check --url http://...` would send a stored token over non-loopback HTTP.

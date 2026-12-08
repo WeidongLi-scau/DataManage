@@ -7,8 +7,8 @@
 系统不建议让 AI 助手抓取网页或复用浏览器 Cookie，而是通过三部分协同完成安全接入：
 
 - **个人访问接口（`/api/v1/`）**：仅接受个人访问令牌（PAT），与网页端共用同一套项目组权限、404 隐匿、乐观锁并发保护和审计日志，并通过 `/api/v1/capabilities/` 自发现服务端版本、限制、支持预览的源码/文档扩展名、`author_roles` 与 `extra_metadata_schemas`，且**不提供永久彻底清理接口**。
-- **本地零依赖命令行工具与 MCP 适配层（`teaminfo_cli.py` / `teaminfo_mcp.py`）**：纯 Python 3.9+ 标准库实现，无需安装第三方包或 Node.js。`teaminfo_cli.py` 内置 `--ca-bundle` 私有 CA 校验、上传前查重与纯元数据 `--dry-run` 预检、正文分页切片、重定向拦截（`UNSAFE_REDIRECT`）及稳定退出码；`teaminfo_mcp.py` 提供基于 `stdin`/`stdout` JSON-RPC 2.0（`2024-11-05`）的薄 MCP stdio 适配层，严格委托 `teaminfo_cli.py --json` 并自动对响应和错误中的 `ti_pat_*` 令牌字面量脱敏。
-- **跨平台 Skill 规范（`teaminfo-library`）**：向 AI 助手明确安全边界与标准流程——先查合法 ID、批量写操作前必须预检并等待你确认、遇并发冲突不盲目覆盖、严禁泄露令牌。
+- **本地零依赖命令行工具与 MCP 适配层（`teaminfo_cli.py` / `teaminfo_mcp.py`）**：纯 Python 3.9+ 标准库实现，无需安装第三方包或 Node.js。`teaminfo_cli.py` 内置 `--ca-bundle` 私有 CA 校验、默认拒绝非回环明文 `http://` 携带令牌（`INSECURE_HTTP_WITH_TOKEN`，仅显式传入 `--allow-insecure-http` 或设置 `TEAMINFO_ALLOW_INSECURE_HTTP=1` 放行）、仅对幂等 `GET`/`HEAD` 重试连接重置、上传前查重与纯元数据 `--dry-run` 预检、正文分页切片、重定向拦截（`UNSAFE_REDIRECT`）及稳定退出码；`teaminfo_mcp.py` 提供基于 `stdin`/`stdout` JSON-RPC 2.0（`2024-11-05`）的薄 MCP stdio 适配层，在拉起子进程前先执行枚举/范围/非布尔整型校验（不合法直接返回 `-32602`），按 `TEAMINFO_MCP_TIMEOUT`（默认 `120` 秒）限超时并透传 `TEAMINFO_ALLOW_INSECURE_HTTP`，严格委托 `teaminfo_cli.py --json` 执行并对响应、超时与执行异常中的 `ti_pat_*` 字面量统一脱敏为 `ti_pat_[REDACTED]`。
+- **跨平台 Skill 规范（`teaminfo-library`）**：通过 `SKILL.md` 及参考文档向 AI 助手明确安全边界与标准流程——先查合法 ID、批量写操作前必须预检并等待你确认、遇并发冲突不盲目覆盖、严禁泄露令牌。
 
 ## 2. 第一步：申请最小权限个人访问令牌
 
@@ -94,7 +94,7 @@ python3 ~/.agents/skills/teaminfo-library/scripts/install.py --update --bundle .
 python3 ~/.agents/skills/teaminfo-library/scripts/install.py --uninstall
 ```
 
-> **提示**：离线安装器 `install.py` 内置流式体积上限（离线包 `20 MiB`、能力探针 `1 MiB`）、防压缩炸弹/符号链接/路径穿越解压保护（最多 `500` 文件、总计 `32 MiB`、单文件 `8 MiB`、压缩比 `<= 100`）、本地离线包强制 `SHA256SUMS` 校验以及禁用不安全重定向（`UNSAFE_REDIRECT`）。
+> **提示**：离线安装器 `install.py` 强制校验必要文件清单（`SKILL.md`、`scripts/teaminfo_cli.py` 与 `scripts/teaminfo_mcp.py` 均需存在且为有效 UTF-8），内置流式体积上限（离线包 `20 MiB`、能力探针 `1 MiB`）、防压缩炸弹/符号链接/路径穿越解压保护（最多 `500` 文件、总计 `32 MiB`、单文件 `8 MiB`、压缩比 `<= 100`）、本地离线包强制 `SHA256SUMS` 校验以及禁用不安全重定向（`UNSAFE_REDIRECT`）。
 
 ## 4. 第三步：配置本地凭证并自检
 
@@ -112,7 +112,7 @@ python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py login --url ht
 printf '%s\n' "$TEAMINFO_TOKEN" | python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py login --url http://<内网地址>:8080 --token-stdin
 ```
 
-随后运行连通性与身份自检（如跨非信任网络访问，建议优先使用 `https://`）：
+随后运行连通性与身份自检（如跨非信任网络访问，建议优先使用 `https://`；`teaminfo_cli.py` 默认拒绝通过非回环明文 `http://` 发送访问令牌并报 `INSECURE_HTTP_WITH_TOKEN` 退出码 `2`，仅在受控内网明确允许时才可附加 `--allow-insecure-http` 或设置 `TEAMINFO_ALLOW_INSECURE_HTTP=1`）：
 
 ```bash
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py doctor
@@ -130,7 +130,7 @@ python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py me
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py
 ```
 
-该适配层仅通过 `stdin`/`stdout` 收发 JSON-RPC 2.0，日志全部输出至 `stderr`，暴露 18 个与 CLI 对齐的只读/受控写入/软删除工具（均不接受 `token` 或 `hard_purge` 入参，`teaminfo_organize_materials` 与 `teaminfo_bib_import` 默认 `dry_run=true`），凭证直接读取环境变量或 `0600` 的 `config.json`。
+该适配层仅通过 `stdin`/`stdout` 收发 JSON-RPC 2.0，日志全部输出至 `stderr`，暴露 18 个与 CLI 对齐的只读/受控写入/软删除工具（均不接受 `token`、`cookie` 或 `hard_purge` 入参，`teaminfo_upload`、`teaminfo_organize_materials` 与 `teaminfo_bib_import` 默认 `dry_run=true`）；调用子进程前先执行 `enum`/`minimum`/`maximum`/非布尔整型静态校验（失败直接返 `-32602`），通过 `TEAMINFO_MCP_TIMEOUT`（默认 `120` 秒，非法/非正数/`NaN`/`Inf` 自动安全回退默认值）控制超时并将超时或启动失败映射为 `CLI_TIMEOUT` / `CLI_EXEC_ERROR`（所有输出与报错均将 `ti_pat_*` 脱敏为 `ti_pat_[REDACTED]`），同时透传 `TEAMINFO_ALLOW_INSECURE_HTTP` 与 `0600` 的 `config.json` 凭证。
 
 ## 5. 五类高频科研协作场景
 
@@ -158,13 +158,13 @@ python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py
 
 > **对话示例**：“把 `refs.bib` 导入到‘算法组’成果库，先帮我检查有没有和库内 DOI 重复的论文。”
 
-助手会先通过 `/api/v1/capabilities/` 获取服务端支持的 `author_roles` 与 `extra_metadata_schemas`（7 类档案扩展字段规范），再以 `bib-import --dry-run` 解析全部条目（支持传入 `author_role`、`corresponding_authors` 及逐条覆盖，并返回匹配后的 `journal_abbreviation`）并标出重复 DOI/标题，待你确认跳过或保留策略后再正式提交。
+助手会先通过 `/api/v1/capabilities/` 获取服务端支持的 `author_roles` 与 `extra_metadata_schemas`（7 类档案扩展字段规范），再以 `bib-import --dry-run`（或 MCP 工具 `teaminfo_bib_import`）解析全部条目——CLI 支持 `--author-role`、`--corresponding-authors`、`--journal-abbreviation` 与 `--entry-overrides-json` 四个参数（MCP 入参一一对应），并返回匹配后的 `journal_abbreviation` 与重复 DOI/标题标记，待你确认跳过或保留策略后再正式提交。
 
 ### 场景五：替换新版本、发表批注与建立关联
 
 > **对话示例**：“用 `manuscript_v2.pdf` 替换资料 #42 的新版本，留一条批注说明更新了图 3 误差棒，并把它与实验数据 #19 建立关联。”
 
-助手会先核对最新版本号，携带并发校验标识上传新版本，再向新版本号追加批注并建立双向关联。
+助手会先核对最新版本号，携带并发校验标识（`--expected-updated-at`）上传新版本，再向新版本号追加批注并建立双向关联；后续若通过 `annotate edit` 修改批注或通过 `filter update` 更新已存筛选，同样必须显式携带 `--expected-updated-at`（缺失或过期将触发 `MISSING_EXPECTED_UPDATED_AT` 或 `409 CONFLICT_OPTIMISTIC_LOCK`）。
 
 ## 6. 日常安全守则与常见处理
 

@@ -3,6 +3,7 @@ import errno
 import fcntl
 import hashlib
 import logging
+import os
 from pathlib import Path
 import re
 
@@ -54,9 +55,13 @@ def _prune_empty_dirs(start_dir: Path, stop_root: Path) -> None:
 def _iter_files_under(directory: Path):
     if not directory.is_dir():
         return
-    for path in sorted(directory.rglob("*")):
-        if path.is_file() and not path.is_symlink():
-            yield path
+    for root, dirnames, filenames in os.walk(directory, followlinks=False):
+        root_path = Path(root)
+        dirnames[:] = sorted(d for d in dirnames if not (root_path / d).is_symlink())
+        for name in sorted(filenames):
+            path = root_path / name
+            if not path.is_symlink() and path.is_file():
+                yield path
 
 
 def estimate_orphan_storage(*, grace_hours: float | None = None) -> dict:
@@ -324,11 +329,17 @@ def run_storage_gc(*, dry_run: bool = False, grace_hours: float = 24.0) -> dict:
                         and not MaterialVersion.objects.filter(original_file=blob_name).exists()
                     ):
                         try:
-                            size = blob_path.stat().st_size
-                            blob_path.unlink(missing_ok=True)
-                            stats["orphan_objects_deleted"] += 1
-                            stats["reclaimed_bytes"] += size
-                            _prune_empty_dirs(blob_path.parent, media_root / "objects")
+                            st = blob_path.stat()
+                            if datetime.fromtimestamp(st.st_mtime, tz=UTC) > cutoff:
+                                stats["skipped_grace"] += 1
+                            else:
+                                size = st.st_size
+                                blob_path.unlink()
+                                stats["orphan_objects_deleted"] += 1
+                                stats["reclaimed_bytes"] += size
+                                _prune_empty_dirs(blob_path.parent, media_root / "objects")
+                        except FileNotFoundError:
+                            pass
                         except OSError:
                             logger.warning("Failed to unlink orphan blob %s", blob_name, exc_info=True)
 
@@ -369,11 +380,17 @@ def run_storage_gc(*, dry_run: bool = False, grace_hours: float = 24.0) -> dict:
                     stats["skipped_referenced"] += 1
                     continue
                 try:
-                    size = path.stat().st_size
-                    path.unlink(missing_ok=True)
+                    st = path.stat()
+                    if datetime.fromtimestamp(st.st_mtime, tz=UTC) > cutoff:
+                        stats["skipped_grace"] += 1
+                        continue
+                    size = st.st_size
+                    path.unlink()
                     stats[stat_key] += 1
                     stats["reclaimed_bytes"] += size
                     _prune_empty_dirs(path.parent, sub_root)
+                except FileNotFoundError:
+                    continue
                 except OSError:
                     logger.warning("Failed to unlink untracked %s file %s", stat_key, rel_name, exc_info=True)
 
@@ -398,11 +415,17 @@ def run_storage_gc(*, dry_run: bool = False, grace_hours: float = 24.0) -> dict:
                 stats["skipped_referenced"] += 1
                 continue
             try:
-                size = path.stat().st_size
-                path.unlink(missing_ok=True)
+                st = path.stat()
+                if datetime.fromtimestamp(st.st_mtime, tz=UTC) > cutoff:
+                    stats["skipped_grace"] += 1
+                    continue
+                size = st.st_size
+                path.unlink()
                 stats["orphan_previews_deleted"] += 1
                 stats["reclaimed_bytes"] += size
                 _prune_empty_dirs(path.parent, previews_root)
+            except FileNotFoundError:
+                continue
             except OSError:
                 logger.warning("Failed to unlink orphan preview %s", rel_name, exc_info=True)
 
@@ -416,7 +439,7 @@ def run_storage_gc(*, dry_run: bool = False, grace_hours: float = 24.0) -> dict:
             )
             if s
         }
-        for path in list(_iter_files_under(thumbs_root)):
+        for path in _iter_files_under(thumbs_root):
             match = _THUMBNAIL_NAME_RE.match(path.name)
             thumb_sha = match.group(1).lower() if match else ""
             if thumb_sha and thumb_sha in referenced_thumb_shas:
@@ -438,11 +461,17 @@ def run_storage_gc(*, dry_run: bool = False, grace_hours: float = 24.0) -> dict:
             )
             if not still_referenced:
                 try:
-                    size = path.stat().st_size
-                    path.unlink(missing_ok=True)
+                    st = path.stat()
+                    if datetime.fromtimestamp(st.st_mtime, tz=UTC) > cutoff:
+                        stats["skipped_grace"] += 1
+                        continue
+                    size = st.st_size
+                    path.unlink()
                     stats["orphan_thumbnails_deleted"] += 1
                     stats["reclaimed_bytes"] += size
                     _prune_empty_dirs(path.parent, thumbs_root)
+                except FileNotFoundError:
+                    continue
                 except OSError:
                     logger.warning("Failed to unlink orphan thumbnail %s", path.name, exc_info=True)
 

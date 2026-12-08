@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 import tempfile
 from unittest.mock import MagicMock, patch
+import uuid
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -119,6 +120,7 @@ class RecycleBinScalePaginationTests(TestCase):
                 group=grp,
                 name=f"已删目录-{idx:03d}",
                 deleted_at=now,
+                deletion_batch=uuid.uuid4() if idx == 1 else None,
                 created_by=self.staff,
             )
             root_folders.append(f)

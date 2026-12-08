@@ -17,7 +17,7 @@ from .models import (
     PublicationMetadata,
 )
 from .permissions import accessible_groups
-from .services.validation import MAX_DB_INT16, MAX_DB_INT32, MAX_DB_INT64, parse_ascii_int
+from .services.validation import MAX_DB_INT16, MAX_DB_INT32, MAX_DB_INT64, parse_ascii_int, strip_nul
 
 
 def _pk_max_value(queryset):
@@ -30,6 +30,13 @@ def _pk_max_value(queryset):
     if internal_type in {"SmallAutoField", "SmallIntegerField"}:
         return MAX_DB_INT16
     return MAX_DB_INT64
+
+
+def _strip_cleaned_strings(cleaned: dict) -> dict:
+    for key, value in list(cleaned.items()):
+        if isinstance(value, str):
+            cleaned[key] = strip_nul(value)
+    return cleaned
 
 
 class BoundedModelChoiceField(forms.ModelChoiceField):
@@ -116,8 +123,14 @@ class LoginForm(forms.Form):
         ),
     )
 
+    def clean(self):
+        return _strip_cleaned_strings(super().clean())
+
 
 class MaterialFieldsMixin:
+    def clean(self):
+        return _strip_cleaned_strings(super().clean())
+
     def configure_material_fields(
         self, *, group_queryset, collection_queryset, include_groups=True, category_id=None, journal_id=None
     ):
@@ -300,6 +313,9 @@ class MaterialCollectionForm(forms.Form):
         super().__init__(*args, **kwargs)
         self.fields["groups"].queryset = group_queryset if group_queryset is not None else ArchiveGroup.objects.none()
 
+    def clean(self):
+        return _strip_cleaned_strings(super().clean())
+
 
 class MaterialCategoryForm(forms.ModelForm):
     sort_order = forms.IntegerField(
@@ -325,6 +341,9 @@ class MaterialCategoryForm(forms.ModelForm):
         value = self.cleaned_data.get("sort_order")
         return 0 if value is None else value
 
+    def clean(self):
+        return _strip_cleaned_strings(super().clean())
+
 
 class JournalForm(forms.ModelForm):
     class Meta:
@@ -333,7 +352,7 @@ class JournalForm(forms.ModelForm):
         labels = {"name": "期刊名称", "abbreviation": "缩写", "is_active": "启用"}
 
     def clean_name(self):
-        name = " ".join(self.cleaned_data["name"].split())
+        name = " ".join(strip_nul(self.cleaned_data["name"]).split())
         normalized = name.casefold()
         matches = Journal.objects.filter(normalized_name=normalized)
         if self.instance.pk:
@@ -341,6 +360,9 @@ class JournalForm(forms.ModelForm):
         if matches.exists():
             raise forms.ValidationError("目录中已有相同名称的期刊，请选择现有条目或调整名称。")
         return name
+
+    def clean(self):
+        return _strip_cleaned_strings(super().clean())
 
 
 class ManagedUserCreateForm(forms.ModelForm):
@@ -356,10 +378,13 @@ class ManagedUserCreateForm(forms.ModelForm):
         help_texts = {"username": "支持字母、数字及 @ . + - _（最多 150 字符）"}
 
     def clean_username(self):
-        username = self.cleaned_data["username"]
+        username = strip_nul(self.cleaned_data["username"])
         if get_user_model().objects.filter(username__iexact=username).exists():
             raise forms.ValidationError("该用户名已存在，请使用其他用户名。")
         return username
+
+    def clean(self):
+        return _strip_cleaned_strings(super().clean())
 
     def __init__(self, *args, group_queryset=None, group_choices=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -412,7 +437,7 @@ class ManagedUserEditForm(forms.ModelForm):
             self.fields["is_staff"].disabled = True
 
     def clean(self):
-        cleaned = super().clean()
+        cleaned = _strip_cleaned_strings(super().clean())
         if (
             self.actor
             and not self.actor.is_superuser
@@ -423,7 +448,7 @@ class ManagedUserEditForm(forms.ModelForm):
         return cleaned
 
     def clean_username(self):
-        username = self.cleaned_data["username"]
+        username = strip_nul(self.cleaned_data["username"])
         matches = get_user_model().objects.filter(username__iexact=username)
         if self.instance.pk:
             matches = matches.exclude(pk=self.instance.pk)
@@ -470,6 +495,9 @@ class PersonalProfileForm(forms.ModelForm):
             ),
         }
 
+    def clean(self):
+        return _strip_cleaned_strings(super().clean())
+
 
 class ArchiveGroupForm(forms.ModelForm):
     class Meta:
@@ -506,6 +534,9 @@ class ArchiveGroupForm(forms.ModelForm):
             candidate_qs = user_model.objects.filter(base_q).order_by("username", "pk")
             self.fields["members"].queryset = candidate_qs
             self.fields["managers"].queryset = candidate_qs
+
+    def clean(self):
+        return _strip_cleaned_strings(super().clean())
 
 
 class PersonalAccessTokenCreateForm(forms.Form):
@@ -553,13 +584,13 @@ class PersonalAccessTokenCreateForm(forms.Form):
             self.fields["allowed_groups"].queryset = accessible_groups(user).order_by("name", "pk")
 
     def clean_name(self):
-        name = (self.cleaned_data.get("name") or "").strip()
+        name = strip_nul(self.cleaned_data.get("name") or "").strip()
         if not name:
             raise forms.ValidationError("令牌名称不能为空。")
         return name
 
     def clean(self):
-        cleaned = super().clean()
+        cleaned = _strip_cleaned_strings(super().clean())
         if self.user is not None and getattr(self.user, "pk", None):
             limit = max(1, int(getattr(settings, "MAX_ACTIVE_PATS_PER_USER", 50)))
             now = timezone.now()

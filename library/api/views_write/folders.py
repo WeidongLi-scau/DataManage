@@ -441,7 +441,7 @@ def _folder_delete_view(request, folder_id: int):
                 "group_id": folder.group_id,
                 "folders": len(affected_ids),
                 "materials": len(locked_records),
-                "deletion_batch": str(del_token),
+                "deletion_batch": str(del_token) if del_token else None,
                 "before": {"deleted_at": None},
                 "after": {"deleted_at": now.isoformat()},
             },
@@ -478,13 +478,11 @@ def _folder_restore_view(request, folder_id: int):
     )
     if preview is None:
         return api_error("NOT_FOUND", "Deleted folder not found.", status=404)
-    if not preview.deletion_batch:
-        return api_error(
-            "VALIDATION_ERROR",
-            "Deleted folder is missing a deletion batch.",
-            details={"reason": "missing_deletion_batch"},
-        )
-    if preview.parent and preview.parent.deletion_batch == preview.deletion_batch:
+    if (
+        preview.parent
+        and preview.deletion_batch is not None
+        and preview.parent.deletion_batch == preview.deletion_batch
+    ):
         return api_error(
             "VALIDATION_ERROR",
             "Restore the top-most folder of this deletion batch first.",
@@ -524,9 +522,12 @@ def _folder_restore_view(request, folder_id: int):
     with transaction.atomic():
         ArchiveGroup.objects.select_for_update().get(pk=preview.group_id)
         del_token = preview.deletion_batch
-        batch_folder_ids = set(
-            Folder.objects.filter(deletion_batch=del_token, deleted_at__isnull=False).values_list("pk", flat=True)
-        )
+        if del_token is not None:
+            batch_folder_ids = set(
+                Folder.objects.filter(deletion_batch=del_token, deleted_at__isnull=False).values_list("pk", flat=True)
+            )
+        else:
+            batch_folder_ids = {preview.pk}
         extra_parent_pk = (
             {parent_override}
             if isinstance(parent_override, int)
@@ -541,12 +542,15 @@ def _folder_restore_view(request, folder_id: int):
         if not is_unrestricted and (not managed_ids or folder.group_id not in managed_ids):
             return api_error("PERMISSION_DENIED", "You do not have permission to restore this folder.", status=403)
 
-        locked_materials = list(
-            Material.objects.select_for_update(of=("self",))
-            .prefetch_related("groups")
-            .filter(folder_deletion_batch=del_token)
-            .order_by("pk")
-        )
+        if del_token is not None:
+            locked_materials = list(
+                Material.objects.select_for_update(of=("self",))
+                .prefetch_related("groups")
+                .filter(folder_deletion_batch=del_token)
+                .order_by("pk")
+            )
+        else:
+            locked_materials = []
         if not is_unrestricted and any(
             not can_manage_material_fn(user, item, managed_group_ids=managed_ids, token=agent_token)
             for item in locked_materials
@@ -620,7 +624,7 @@ def _folder_restore_view(request, folder_id: int):
             details={
                 "name": folder.name,
                 "group_id": folder.group_id,
-                "deletion_batch": str(del_token),
+                "deletion_batch": str(del_token) if del_token else None,
                 "folders": len(batch_folder_ids),
                 "materials": len(locked_materials),
                 "before": before_restore,

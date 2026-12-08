@@ -10,7 +10,7 @@ from django.utils import timezone
 from ..models import AuditLog
 from ..templatetags.library_extras import display_name as format_display_name
 from .exports import sanitize_csv_cell
-from .validation import MAX_DB_INT32, parse_ascii_int, parse_safe_date
+from .validation import MAX_DB_INT32, parse_ascii_int, parse_safe_date, strip_nul
 
 AUDIT_EXPORT_MAX_ROWS = 50_000
 
@@ -101,6 +101,7 @@ AUDIT_ACTION_GROUPS = {
     "system": (
         "system.tasks.recover_stale",
         "system.search.reindex",
+        "system.storage.refresh",
         "audit.export",
         "publication.export",
     ),
@@ -172,6 +173,7 @@ AUDIT_ACTION_LABELS = {
     "saved_filter.delete": "删除常用筛选",
     "system.tasks.recover_stale": "释放僵死任务",
     "system.search.reindex": "重建全文索引",
+    "system.storage.refresh": "刷新孤儿存储统计",
     "audit.export": "导出审计日志",
     "publication.export": "导出成果清单",
 }
@@ -208,7 +210,7 @@ def format_audit_details(details) -> str:
 def filter_audit_logs(params):
     queryset = AuditLog.objects.select_related("actor").order_by("-created_at", "-pk")
 
-    raw_actor = (params.get("actor") or "").replace("\x00", "").strip()[:120]
+    raw_actor = strip_nul(params.get("actor")).strip()[:120]
     if raw_actor == "__system__":
         queryset = queryset.filter(actor__isnull=True)
     elif raw_actor:
@@ -222,7 +224,7 @@ def filter_audit_logs(params):
                 | Q(actor__last_name__icontains=raw_actor)
             )
 
-    raw_action = (params.get("action") or "").replace("\x00", "").strip()[:80]
+    raw_action = strip_nul(params.get("action")).strip()[:80]
     if raw_action:
         group_key = raw_action[4:] if raw_action.startswith("cat:") else raw_action
         if group_key in AUDIT_ACTION_GROUPS:
@@ -230,7 +232,7 @@ def filter_audit_logs(params):
         else:
             queryset = queryset.filter(action=raw_action)
 
-    date_from = parse_safe_date(params.get("date_from", ""))
+    date_from = parse_safe_date(strip_nul(params.get("date_from", "")))
     if date_from is not None:
         try:
             start_dt = timezone.make_aware(datetime.combine(date_from, time.min)).astimezone(UTC)
@@ -238,7 +240,7 @@ def filter_audit_logs(params):
             start_dt = datetime.min.replace(tzinfo=UTC)
         queryset = queryset.filter(created_at__gte=start_dt)
 
-    date_to = parse_safe_date(params.get("date_to", ""))
+    date_to = parse_safe_date(strip_nul(params.get("date_to", "")))
     if date_to is not None:
         try:
             end_dt = timezone.make_aware(datetime.combine(date_to, time.max)).astimezone(UTC)
@@ -246,7 +248,7 @@ def filter_audit_logs(params):
             end_dt = datetime.max.replace(tzinfo=UTC)
         queryset = queryset.filter(created_at__lte=end_dt)
 
-    raw_q = (params.get("q") or "").replace("\x00", "").strip()[:120]
+    raw_q = strip_nul(params.get("q")).strip()[:120]
     if raw_q:
         queryset = queryset.annotate(details_text=Cast("details", TextField())).filter(
             Q(action__icontains=raw_q)
@@ -324,12 +326,14 @@ _SENSITIVE_AUDIT_KEYS = frozenset(
 def scrub_sensitive_audit_value(value):
     if isinstance(value, dict):
         return {
-            key: scrub_sensitive_audit_value(item)
+            (strip_nul(key) if isinstance(key, str) else key): scrub_sensitive_audit_value(item)
             for key, item in value.items()
             if str(key).casefold() not in _SENSITIVE_AUDIT_KEYS
         }
     if isinstance(value, (list, tuple)):
         return [scrub_sensitive_audit_value(item) for item in value]
+    if isinstance(value, str):
+        return strip_nul(value)
     return value
 
 
@@ -360,8 +364,8 @@ def audit_agent_api(request, action: str, obj=None, *, details=None) -> AuditLog
     merged: dict = scrub_sensitive_audit_value(details) if isinstance(details, dict) else {}
     token = getattr(request, "agent_token", None)
     merged["source"] = "agent_api"
-    merged["token_prefix"] = token.prefix if token is not None else ""
-    remote_ip = getattr(request, "agent_client_ip", "")
+    merged["token_prefix"] = strip_nul(token.prefix if token is not None else "")
+    remote_ip = strip_nul(getattr(request, "agent_client_ip", ""))
     if remote_ip:
         merged["remote_ip"] = remote_ip
     actor = getattr(request, "agent_user", None)
@@ -369,8 +373,8 @@ def audit_agent_api(request, action: str, obj=None, *, details=None) -> AuditLog
         actor = request.user
     return AuditLog.objects.create(
         actor=actor,
-        action=action,
-        object_type=obj.__class__.__name__ if obj is not None else "",
-        object_id=str(obj.pk) if obj is not None and obj.pk is not None else "",
+        action=strip_nul(action),
+        object_type=strip_nul(obj.__class__.__name__) if obj is not None else "",
+        object_id=strip_nul(str(obj.pk)) if obj is not None and obj.pk is not None else "",
         details=merged,
     )

@@ -527,7 +527,10 @@ class PublicationSearchAndRolesTests(TestCase):
         )
 
         self.client.force_login(self.user)
-        with patch("library.views.management._call_enqueue_index_materials") as mock_reindex:
+        with (
+            patch("library.views.management._call_enqueue_index_materials") as mock_reindex,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
             resp = self.client.post(
                 reverse("edit_journal", args=[self.j_tevc.pk]),
                 {
@@ -536,13 +539,13 @@ class PublicationSearchAndRolesTests(TestCase):
                     "is_active": "on",
                 },
             )
-            self.assertRedirects(resp, reverse("manage_journals"))
-            self.assertTrue(mock_reindex.called)
-            reindexed_ids = mock_reindex.call_args.args[0]
-            self.assertCountEqual(
-                reindexed_ids,
-                [self.m_tevc_first.pk, self.m_tevc_both.pk, bib_only.pk],
-            )
+        self.assertRedirects(resp, reverse("manage_journals"))
+        self.assertTrue(mock_reindex.called)
+        reindexed_ids = mock_reindex.call_args.args[0]
+        self.assertCountEqual(
+            reindexed_ids,
+            [self.m_tevc_first.pk, self.m_tevc_both.pk, bib_only.pk],
+        )
 
     def test_quick_search_and_bibtex_batch_import_support_abbr_author_and_role(self):
         self.client.force_login(self.user)

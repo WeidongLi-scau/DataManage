@@ -6,13 +6,14 @@ from pathlib import Path
 import tempfile
 import time
 from unittest.mock import patch
+import zipfile
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import connection
+from django.db import IntegrityError, connection
 from django.db.backends.sqlite3.base import DatabaseWrapper
 from django.http import HttpResponse
 from django.shortcuts import render
@@ -28,13 +29,21 @@ from library.models import (
     ArchiveGroup,
     AuditLog,
     Folder,
+    Journal,
     Material,
+    MaterialCategory,
     MaterialVersion,
     PersonalAccessToken,
+    PublicationMetadata,
+    SavedFilter,
     StoredFile,
+    UploadBatch,
+    UploadBatchItem,
     UserAccountState,
 )
 from library.services.folders import can_create as can_create_folder
+from library.services.material_ops import can_retry_material_version
+from library.services.material_query import annotate_material_display_flags
 from library.services.preview import (
     IMAGE_PREVIEW_FORMATS,
     PreviewRateLimitError,
@@ -42,6 +51,7 @@ from library.services.preview import (
     validate_image_stream,
 )
 from library.services.storage_governance import estimate_orphan_storage, run_storage_gc
+from library.services.tasks import process_version
 from library.views._helpers import _version_token
 from library.views.auth import _is_login_throttled, first_password_change
 from library.views.files import _preview_asset
@@ -973,3 +983,620 @@ class RuntimeSignalsThrottleAndSQLitePragmasTests(TestCase):
                 self.assertEqual(file_journal, "wal")
             finally:
                 wrapper.close()
+
+
+def _build_minimal_docx_bytes(document_xml: bytes, *, compress_type: int = zipfile.ZIP_DEFLATED) -> bytes:
+    buf = BytesIO()
+    content_types = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        b'<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        b'<Default Extension="xml" ContentType="application/xml"/>'
+        b'<Override PartName="/word/document.xml" '
+        b'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+        b"</Types>"
+    )
+    rels = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        b'<Relationship Id="rId1" '
+        b'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+        b'Target="word/document.xml"/>'
+        b"</Relationships>"
+    )
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("[Content_Types].xml", content_types, compress_type=zipfile.ZIP_DEFLATED)
+        zf.writestr("_rels/.rels", rels, compress_type=zipfile.ZIP_DEFLATED)
+        zf.writestr("word/document.xml", document_xml, compress_type=compress_type)
+    return buf.getvalue()
+
+
+class Phase0SentinelAndSecurityTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+        self._media = override_settings(
+            MEDIA_ROOT=Path(self.tmpdir.name),
+            DEV_SYNC_FILE_PROCESSING=True,
+            MEILI_ENABLED=False,
+        )
+        self._media.enable()
+        self.addCleanup(self._media.disable)
+
+    def test_p0_1_sentinel_group_manager_retry_annotate_and_batch_isolation(self):
+        uploader = _create_user("p0_1_uploader")
+        manager = _create_user("p0_1_manager")
+        group = ArchiveGroup.objects.create(name="P0-1 Group", is_active=True)
+        group.members.add(uploader, manager)
+        group.managers.add(manager)
+
+        m1, v1 = _make_material(
+            title="Mgr Mat 1",
+            uploaded_by=uploader,
+            groups=[group],
+            status=MaterialVersion.Status.FAILED,
+        )
+        m2, v2 = _make_material(
+            title="Mgr Mat 2",
+            uploaded_by=uploader,
+            groups=[group],
+            status=MaterialVersion.Status.FAILED,
+        )
+
+        # Group manager who is NOT uploaded_by and NOT is_staff can retry and manage
+        self.assertTrue(can_retry_material_version(manager, m1, v1))
+
+        # Re-fetch with groups prefetched so only managed_group_id_set queries are measured
+        items = list(
+            Material.objects.select_related("folder", "current_version").prefetch_related("groups").order_by("pk")
+        )
+        with CaptureQueriesContext(connection) as ctx:
+            annotate_material_display_flags(items, manager)
+        self.assertTrue(all(item.can_manage for item in items))
+        mgr_queries = [q["sql"] for q in ctx.captured_queries if "archivegroup_managers" in q["sql"]]
+        self.assertLessEqual(len(mgr_queries), 1, f"Expected <=1 manager group query, got {len(mgr_queries)}")
+
+        # retry_processing lock query must defer extracted_text
+        self.client.force_login(manager)
+        with patch("library.views.materials._call_enqueue_processing"):
+            with CaptureQueriesContext(connection) as retry_ctx:
+                resp = self.client.post(reverse("retry_processing", args=[m1.pk, v1.pk]))
+        self.assertEqual(resp.status_code, 302)
+        v1.refresh_from_db()
+        self.assertEqual(v1.status, MaterialVersion.Status.PENDING)
+        mv_selects = [
+            q["sql"]
+            for q in retry_ctx.captured_queries
+            if q["sql"].lstrip().upper().startswith("SELECT") and "library_materialversion" in q["sql"]
+        ]
+        self.assertTrue(mv_selects)
+        self.assertFalse(
+            any("extracted_text" in sql for sql in mv_selects),
+            f"retry_processing selected extracted_text: {mv_selects}",
+        )
+
+        # Non-owner non-staff gets 404 on upload_batch_detail & upload_batch_status
+        batch = UploadBatch.objects.create(created_by=uploader, title="Uploader Batch")
+        UploadBatchItem.objects.create(batch=batch, material=m1, original_name="doc.txt")
+        self.assertEqual(self.client.get(reverse("upload_batch_detail", args=[batch.pk])).status_code, 404)
+        self.assertEqual(self.client.get(reverse("upload_batch_status", args=[batch.pk])).status_code, 404)
+
+    def test_p0_2_nginx_forwarded_proto_map_and_realip_config(self):
+        conf = (Path(settings.BASE_DIR) / "deploy" / "nginx.conf").read_text(encoding="utf-8")
+        self.assertRegex(
+            conf,
+            r"map\s+\$http_x_forwarded_proto\s+\$teaminfo_forwarded_proto\s*\{[^}]*"
+            r"default\s+\$scheme;\s*https\s+https;\s*http\s+http;\s*\}",
+        )
+        self.assertEqual(conf.count("proxy_set_header X-Forwarded-Proto $teaminfo_forwarded_proto;"), 7)
+        self.assertNotIn("proxy_set_header X-Forwarded-Proto $scheme;", conf)
+        self.assertIn("include /etc/nginx/realip*.conf;", conf)
+        self.assertNotIn("/etc/nginx/conf.d/realip", conf)
+        self.assertNotIn("$proxy_add_x_forwarded_for", conf)
+
+    def test_p0_3_confirm_public_toctou_race_across_web_and_api(self):
+        user = _create_user("p0_3_race_user")
+        priv_group = ArchiveGroup.objects.create(name="P0-3 Private", is_active=True, is_public=False)
+        target_group = ArchiveGroup.objects.create(name="P0-3 Target", is_active=True, is_public=False)
+        priv_group.members.add(user)
+        target_group.members.add(user)
+        _, raw_pat = PersonalAccessToken.create_token(user=user, name="P0-3 Race", scopes=["read", "write"])
+        auth_headers = {"HTTP_AUTHORIZATION": f"Bearer {raw_pat}"}
+
+        # 1. API /api/v1/materials/upload/ race
+        from library.services.uploads import rollback_blob_cleanup as real_rollback_cleanup
+
+        def _flip_on_rollback():
+            ArchiveGroup.objects.filter(pk=target_group.pk).update(is_public=True)
+            return real_rollback_cleanup()
+
+        with patch("library.api.views_write.materials.rollback_blob_cleanup", side_effect=_flip_on_rollback):
+            resp = self.client.post(
+                "/api/v1/materials/upload/",
+                {
+                    "group_ids": str(target_group.pk),
+                    "files": SimpleUploadedFile("race.txt", b"race body", content_type="text/plain"),
+                },
+                **auth_headers,
+            )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        body = resp.json()
+        self.assertEqual(body["error"]["code"], "VALIDATION_ERROR")
+        self.assertEqual(body["error"]["details"]["reason"], "public_exposure_confirmation_required")
+        self.assertEqual(Material.objects.count(), 0)
+        self.assertEqual(UploadBatch.objects.count(), 0)
+
+        # 2. API /api/v1/publications/import-bib/ race
+        ArchiveGroup.objects.filter(pk=target_group.pk).update(is_public=False)
+        real_sfu = ArchiveGroup.objects.select_for_update
+        flipped = {"done": False}
+
+        def _flip_before_sfu(*args, **kwargs):
+            if not flipped["done"]:
+                flipped["done"] = True
+                ArchiveGroup.objects.filter(pk=target_group.pk).update(is_public=True)
+            return real_sfu(*args, **kwargs)
+
+        with patch.object(ArchiveGroup.objects, "select_for_update", side_effect=_flip_before_sfu):
+            resp = self.client.post(
+                "/api/v1/publications/import-bib/",
+                data=json.dumps(
+                    {
+                        "bibtex": "@article{race2025, title={Race Bib API}, author={Ada}, year={2025}}",
+                        "group_ids": [target_group.pk],
+                    }
+                ),
+                content_type="application/json",
+                **auth_headers,
+            )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        body = resp.json()
+        self.assertEqual(body["error"]["code"], "VALIDATION_ERROR")
+        self.assertEqual(body["error"]["details"]["reason"], "public_exposure_confirmation_required")
+        self.assertEqual(Material.objects.count(), 0)
+
+        # 3. Web upload race (AJAX)
+        ArchiveGroup.objects.filter(pk=target_group.pk).update(is_public=False)
+        folder = Folder.objects.create(
+            group=target_group, name="RaceFolder", normalized_name="racefolder", created_by=user
+        )
+        self.client.force_login(user)
+        with patch("library.views.uploads.rollback_blob_cleanup", side_effect=_flip_on_rollback):
+            resp = self.client.post(
+                reverse("upload"),
+                {
+                    "folder": str(folder.pk),
+                    "groups": [str(target_group.pk)],
+                    "record_type": Material.RecordType.MATERIAL,
+                    "files": SimpleUploadedFile("web_race.txt", b"web race", content_type="text/plain"),
+                },
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        web_body = resp.json()
+        self.assertTrue(web_body.get("confirm_public_required"), web_body)
+        self.assertIn("confirm_public", web_body.get("field_errors", {}))
+        self.assertEqual(Material.objects.count(), 0)
+        self.assertEqual(UploadBatch.objects.count(), 0)
+
+        # 4. Web publications_import_bib race
+        ArchiveGroup.objects.filter(pk=target_group.pk).update(is_public=False)
+        flipped_web = {"done": False}
+
+        def _flip_before_web_sfu(*args, **kwargs):
+            if not flipped_web["done"]:
+                flipped_web["done"] = True
+                ArchiveGroup.objects.filter(pk=target_group.pk).update(is_public=True)
+            return real_sfu(*args, **kwargs)
+
+        with patch.object(ArchiveGroup.objects, "select_for_update", side_effect=_flip_before_web_sfu):
+            resp = self.client.post(
+                reverse("publications_import_bib"),
+                {
+                    "step": "confirm",
+                    "groups": [str(target_group.pk)],
+                    "entry_indices": ["0"],
+                    "selected_entries": ["0"],
+                    "entry_0_title": "Race Bib Web",
+                },
+            )
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.context["public_confirm_required"])
+        self.assertEqual(Material.objects.count(), 0)
+
+    def test_p0_3_saved_filter_edit_integrity_error_returns_400_json(self):
+        user = _create_user("p0_3_sf_user")
+        sf = SavedFilter.objects.create(
+            user=user,
+            name="Orig Filter",
+            query_string="q=test",
+            query_params={"q": "test"},
+        )
+        self.client.force_login(user)
+        with patch.object(SavedFilter, "save", side_effect=IntegrityError("UNIQUE constraint failed")):
+            resp = self.client.post(
+                reverse("saved_filter_edit", args=[sf.pk]),
+                data=json.dumps({"name": "Duplicate Name"}),
+                content_type="application/json",
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            )
+        self.assertEqual(resp.status_code, 400)
+        self.assertFalse(resp.json()["ok"])
+
+    def test_p0_3_manage_categories_and_journals_rollback_skips_enqueue(self):
+        staff = _create_user("p0_3_staff", is_staff=True)
+        group = ArchiveGroup.objects.create(name="P0-3 Mgmt Group", is_active=True)
+        cat = MaterialCategory.objects.create(name="OldCat", sort_order=1, is_active=True)
+        mat, _ = _make_material(title="Cat Mat", uploaded_by=staff, groups=[group])
+        mat.category = cat
+        mat.save(update_fields=["category"])
+
+        journal = Journal.objects.create(name="OldJournal", abbreviation="OJ", is_active=True)
+        pub_mat, _ = _make_material(title="Journal Pub", uploaded_by=staff, groups=[group])
+        pub_mat.record_type = Material.RecordType.PUBLICATION
+        pub_mat.save(update_fields=["record_type"])
+        PublicationMetadata.objects.create(material=pub_mat, journal=journal, authors="Alice")
+
+        self.client.force_login(staff)
+        with (
+            patch("library.views.management.AuditLog.objects.create", side_effect=RuntimeError("audit failure")),
+            patch("library.views.management._call_enqueue_index_materials") as mock_enqueue,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            with self.assertRaises(RuntimeError):
+                self.client.post(
+                    reverse("edit_category", args=[cat.pk]),
+                    {"name": "NewCat", "description": "", "sort_order": "1", "is_active": "on"},
+                )
+        mock_enqueue.assert_not_called()
+        cat.refresh_from_db()
+        self.assertEqual(cat.name, "OldCat")
+
+        with (
+            patch("library.views.management.AuditLog.objects.create", side_effect=RuntimeError("audit failure")),
+            patch("library.views.management._call_enqueue_index_materials") as mock_enqueue,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            with self.assertRaises(RuntimeError):
+                self.client.post(
+                    reverse("edit_journal", args=[journal.pk]),
+                    {"name": "NewJournal", "abbreviation": "NJ", "is_active": "on"},
+                )
+        mock_enqueue.assert_not_called()
+        journal.refresh_from_db()
+        self.assertEqual(journal.name, "OldJournal")
+
+    def test_p0_4_legacy_deletion_batch_none_subfolders_recycle_restore_and_purge(self):
+        staff = _create_user("p0_4_staff", is_staff=True)
+        manager = _create_user("p0_4_manager")
+        group = ArchiveGroup.objects.create(name="P0-4 Group", is_active=True)
+        group.members.add(manager)
+        group.managers.add(manager)
+        _, raw_pat = PersonalAccessToken.create_token(user=manager, name="P0-4 PAT", scopes=["read", "write", "delete"])
+        auth_headers = {"HTTP_AUTHORIZATION": f"Bearer {raw_pat}"}
+
+        parent_folder = Folder.objects.create(
+            group=group, name="ActiveParent", normalized_name="activeparent", created_by=manager
+        )
+        legacy_sub = Folder.objects.create(
+            group=group,
+            parent=parent_folder,
+            name="LegacySub",
+            normalized_name="legacysub",
+            created_by=manager,
+            deleted_at=timezone.now(),
+            deletion_batch=None,
+        )
+        unrelated_mat, _ = _make_material(title="UnrelatedDeleted", uploaded_by=manager, groups=[group])
+        unrelated_mat.deleted_at = timezone.now()
+        unrelated_mat.folder_deletion_batch = None
+        unrelated_mat.deleted_by = manager
+        unrelated_mat.save(update_fields=["deleted_at", "folder_deletion_batch", "deleted_by"])
+
+        # 1. GET /recycle-bin/ lists legacy_sub
+        self.client.force_login(manager)
+        rb_resp = self.client.get(reverse("recycle_bin"))
+        self.assertEqual(rb_resp.status_code, 200)
+        listed_folder_ids = [f.pk for f in rb_resp.context["folders"]]
+        self.assertIn(legacy_sub.pk, listed_folder_ids)
+
+        # 2. Web POST folder_restore restores legacy_sub without restoring unrelated material
+        res_resp = self.client.post(
+            reverse("folder_restore", args=[legacy_sub.pk]),
+            {"parent": str(parent_folder.pk), "name": "LegacySub"},
+        )
+        self.assertEqual(res_resp.status_code, 302)
+        legacy_sub.refresh_from_db()
+        unrelated_mat.refresh_from_db()
+        self.assertIsNone(legacy_sub.deleted_at)
+        self.assertEqual(legacy_sub.parent_id, parent_folder.pk)
+        self.assertIsNotNone(unrelated_mat.deleted_at)
+
+        # 3. API POST /api/v1/folders/<id>/restore/ restores legacy_sub, and rejects if parent is also deleted
+        legacy_sub.deleted_at = timezone.now()
+        legacy_sub.deletion_batch = None
+        legacy_sub.save(update_fields=["deleted_at", "deletion_batch"])
+
+        api_res = self.client.post(
+            f"/api/v1/folders/{legacy_sub.pk}/restore/",
+            data=json.dumps({}),
+            content_type="application/json",
+            **auth_headers,
+        )
+        self.assertEqual(api_res.status_code, 200, api_res.content)
+        legacy_sub.refresh_from_db()
+        self.assertIsNone(legacy_sub.deleted_at)
+
+        parent_folder.deleted_at = timezone.now()
+        parent_folder.deletion_batch = None
+        parent_folder.save(update_fields=["deleted_at", "deletion_batch"])
+        legacy_sub.deleted_at = timezone.now()
+        legacy_sub.deletion_batch = None
+        legacy_sub.save(update_fields=["deleted_at", "deletion_batch"])
+
+        api_blocked = self.client.post(
+            f"/api/v1/folders/{legacy_sub.pk}/restore/",
+            data=json.dumps({}),
+            content_type="application/json",
+            **auth_headers,
+        )
+        self.assertEqual(api_blocked.status_code, 400, api_blocked.content)
+        self.assertEqual(api_blocked.json()["error"]["details"]["reason"], "parent_folder_deleted")
+
+        # 4. POST /recycle-bin/batch/ purge_folder purges legacy_sub
+        parent_folder.deleted_at = None
+        parent_folder.save(update_fields=["deleted_at"])
+        self.client.force_login(staff)
+        purge_resp = self.client.post(
+            reverse("recycle_bin_batch"),
+            {"operation": "purge_folder", "folder_id": str(legacy_sub.pk), "confirmed": "yes"},
+        )
+        self.assertEqual(purge_resp.status_code, 302)
+        self.assertFalse(Folder.objects.filter(pk=legacy_sub.pk).exists())
+
+    @override_settings(
+        AGENT_API_RATE_LIMIT=2,
+        AGENT_API_RATE_WINDOW_SECONDS=60,
+        CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "p0-5-rl"}},
+    )
+    def test_p0_5_pat_rate_limit_no_double_count_and_403_405_throttling(self):
+        user = _create_user("p0_5_rl_user")
+        group = ArchiveGroup.objects.create(name="P0-5 RL Group", is_active=True)
+        group.members.add(user)
+        mat, _ = _make_material(title="RL Mat", uploaded_by=user, groups=[group])
+        _, raw_read = PersonalAccessToken.create_token(user=user, name="P0-5 Read", scopes=["read"])
+        headers = {"HTTP_AUTHORIZATION": f"Bearer {raw_read}"}
+
+        # 2 valid requests succeed (no double-counting); 3rd returns 429
+        cache.clear()
+        self.assertEqual(self.client.get("/api/v1/me/", **headers).status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/me/", **headers).status_code, 200)
+        r3 = self.client.get("/api/v1/me/", **headers)
+        self.assertEqual(r3.status_code, 429)
+        self.assertEqual(r3.json()["error"]["code"], "RATE_LIMITED")
+
+        # 403 SCOPE_INSUFFICIENT consumes 1 token each and 3rd returns 429
+        cache.clear()
+        for _ in range(2):
+            r_403 = self.client.post(
+                "/api/v1/filters/saved/",
+                data=json.dumps({"name": "F", "query_string": "q=a"}),
+                content_type="application/json",
+                **headers,
+            )
+            self.assertEqual(r_403.status_code, 403)
+            self.assertEqual(r_403.json()["error"]["code"], "SCOPE_INSUFFICIENT")
+        r_403_limited = self.client.post(
+            "/api/v1/filters/saved/",
+            data=json.dumps({"name": "F", "query_string": "q=a"}),
+            content_type="application/json",
+            **headers,
+        )
+        self.assertEqual(r_403_limited.status_code, 429)
+        self.assertEqual(r_403_limited.json()["error"]["code"], "RATE_LIMITED")
+
+        # 405 METHOD_NOT_ALLOWED consumes 1 token each and 3rd returns 429
+        cache.clear()
+        for _ in range(2):
+            r_405 = self.client.put(
+                f"/api/v1/materials/{mat.pk}/", data="{}", content_type="application/json", **headers
+            )
+            self.assertEqual(r_405.status_code, 405)
+            self.assertEqual(r_405.json()["error"]["code"], "METHOD_NOT_ALLOWED")
+        r_405_limited = self.client.put(
+            f"/api/v1/materials/{mat.pk}/", data="{}", content_type="application/json", **headers
+        )
+        self.assertEqual(r_405_limited.status_code, 429)
+        self.assertEqual(r_405_limited.json()["error"]["code"], "RATE_LIMITED")
+
+    def test_p0_5_text_offset_max_int32_minus_1_and_strip_nul(self):
+        user = _create_user("p0_5_query_user")
+        group = ArchiveGroup.objects.create(name="P0-5 Query Group", is_active=True)
+        group.members.add(user)
+        mat, _ = _make_material(title="AlphaBeta", uploaded_by=user, groups=[group], content=b"sample body")
+        _, raw_read = PersonalAccessToken.create_token(user=user, name="P0-5 Query Read", scopes=["read"])
+        headers = {"HTTP_AUTHORIZATION": f"Bearer {raw_read}"}
+
+        # offset=2147483647 must be rejected with 400 VALIDATION_ERROR
+        r_off = self.client.get(f"/api/v1/materials/{mat.pk}/text/?offset=2147483647", **headers)
+        self.assertEqual(r_off.status_code, 400)
+        self.assertEqual(r_off.json()["error"]["code"], "VALIDATION_ERROR")
+
+        # %00 in Web and API GET queries must be stripped cleanly without 500
+        self.client.force_login(user)
+        web_resp = self.client.get(f"{reverse('home')}?q=Alpha%00Beta")
+        self.assertEqual(web_resp.status_code, 200)
+        self.assertEqual(web_resp.context["query"], "AlphaBeta")
+        self.assertIn(mat.pk, [m.pk for m in web_resp.context["page_obj"]])
+
+        api_resp = self.client.get("/api/v1/materials/?q=Alpha%00Beta", **headers)
+        self.assertEqual(api_resp.status_code, 200)
+        self.assertEqual([item["id"] for item in api_resp.json()["items"]], [mat.pk])
+
+        api_filters = self.client.get(
+            "/api/v1/materials/?author=Alice%00Smith&journal=Nature%00Rev&doi=10.1000%00/1&tag=ml%00ai",
+            **headers,
+        )
+        self.assertEqual(api_filters.status_code, 200)
+
+    def test_p0_5_image_pixel_limit_25_million(self):
+        user = _create_user("p0_5_img_user")
+        group = ArchiveGroup.objects.create(name="P0-5 Img Group", is_active=True)
+        group.members.add(user)
+
+        buf = BytesIO()
+        Image.new("L", (6000, 5000), 0).save(buf, format="PNG")
+        big_png = buf.getvalue()
+
+        with self.assertRaises(ValueError):
+            validate_image_stream(BytesIO(big_png), ".png", full_decode=True)
+
+        _, ver = _make_material(
+            title="Huge PNG",
+            uploaded_by=user,
+            groups=[group],
+            filename="huge.png",
+            content=big_png,
+            extension=".png",
+            content_type="image/png",
+        )
+        with self.assertRaises(ValueError):
+            render_image_thumbnail(ver.original_file, ".png", sha256=ver.sha256)
+
+    def test_p0_5_docx_xml_limits_xxe_ratio_and_1m_char_truncation(self):
+        user = _create_user("p0_5_docx_user")
+        group = ArchiveGroup.objects.create(name="P0-5 DOCX Group", is_active=True)
+        group.members.add(user)
+        ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+
+        # 1. word/document.xml > 20 MiB across multi-paragraph nodes (stored -> ratio 1.0, total < 50 MB)
+        chunk_para = f"<w:p><w:r><w:t>{'A' * 99_000}</w:t></w:r></w:p>"
+        xml_over_20m = (
+            f'<?xml version="1.0" encoding="UTF-8"?><w:document {ns}><w:body>'
+            + (chunk_para * 220)
+            + "</w:body></w:document>"
+        ).encode()
+        docx_over_20m = _build_minimal_docx_bytes(xml_over_20m, compress_type=zipfile.ZIP_STORED)
+        _, ver_over_20m = _make_material(
+            title="Over 20MB XML",
+            uploaded_by=user,
+            groups=[group],
+            filename="over20m.docx",
+            content=docx_over_20m,
+            extension=".docx",
+            status=MaterialVersion.Status.PENDING,
+        )
+        with patch("library.tasks._create_docx_preview"), patch("library.tasks.index_version"):
+            process_version(ver_over_20m.pk, force=True)
+        ver_over_20m.refresh_from_db()
+        self.assertEqual(ver_over_20m.status, MaterialVersion.Status.FAILED)
+
+        # 2. Compression ratio > 100 (~2 MiB spaces across paragraphs -> < 50 MB old ratio threshold)
+        space_para = f"<w:p><w:r><w:t>{' ' * 2000}</w:t></w:r></w:p>"
+        xml_high_ratio = (
+            f'<?xml version="1.0" encoding="UTF-8"?><w:document {ns}><w:body>'
+            + (space_para * 1000)
+            + "</w:body></w:document>"
+        ).encode()
+        docx_high_ratio = _build_minimal_docx_bytes(xml_high_ratio, compress_type=zipfile.ZIP_DEFLATED)
+        _, ver_high_ratio = _make_material(
+            title="High Ratio DOCX",
+            uploaded_by=user,
+            groups=[group],
+            filename="ratio.docx",
+            content=docx_high_ratio,
+            extension=".docx",
+            status=MaterialVersion.Status.PENDING,
+        )
+        with patch("library.tasks._create_docx_preview"), patch("library.tasks.index_version"):
+            process_version(ver_high_ratio.pk, force=True)
+        ver_high_ratio.refresh_from_db()
+        self.assertEqual(ver_high_ratio.status, MaterialVersion.Status.FAILED)
+
+        # 3. <!DOCTYPE / <!ENTITY in word/document.xml
+        xml_xxe = (
+            f'<?xml version="1.0" encoding="UTF-8"?>'
+            f'<!DOCTYPE foo [<!ENTITY xxe "boom">]>'
+            f"<w:document {ns}><w:body>"
+            f"<w:p><w:r><w:t>&xxe;</w:t></w:r></w:p>"
+            f"</w:body></w:document>"
+        ).encode()
+        docx_xxe = _build_minimal_docx_bytes(xml_xxe, compress_type=zipfile.ZIP_DEFLATED)
+        _, ver_xxe = _make_material(
+            title="XXE DOCX",
+            uploaded_by=user,
+            groups=[group],
+            filename="xxe.docx",
+            content=docx_xxe,
+            extension=".docx",
+            status=MaterialVersion.Status.PENDING,
+        )
+        with patch("library.tasks._create_docx_preview"), patch("library.tasks.index_version"):
+            process_version(ver_xxe.pk, force=True)
+        ver_xxe.refresh_from_db()
+        self.assertEqual(ver_xxe.status, MaterialVersion.Status.FAILED)
+
+        # 4. Valid .docx > 1,000,000 chars truncates/stops at 1,000,000 chars
+        para = "<w:p><w:r><w:t>" + ("X" * 1000) + "</w:t></w:r></w:p>"
+        xml_1m = (
+            f'<?xml version="1.0" encoding="UTF-8"?><w:document {ns}><w:body>'
+            + (para * 1100)
+            + "</w:body></w:document>"
+        ).encode("utf-8")
+        docx_1m = _build_minimal_docx_bytes(xml_1m, compress_type=zipfile.ZIP_STORED)
+        _, ver_1m = _make_material(
+            title="1M Chars DOCX",
+            uploaded_by=user,
+            groups=[group],
+            filename="bigtext.docx",
+            content=docx_1m,
+            extension=".docx",
+            status=MaterialVersion.Status.PENDING,
+        )
+        with patch("library.tasks._create_docx_preview"), patch("library.tasks.index_version"):
+            process_version(ver_1m.pk, force=True)
+        ver_1m.refresh_from_db()
+        self.assertEqual(ver_1m.status, MaterialVersion.Status.READY)
+        self.assertEqual(len(ver_1m.extracted_text), 1_000_000)
+
+    def test_p0_6_process_version_clears_stale_extracted_text_without_lazy_select(self):
+        user = _create_user("p0_6_user")
+        group = ArchiveGroup.objects.create(name="P0-6 Group", is_active=True)
+        group.members.add(user)
+
+        cases = [
+            ("img.png", _make_png_bytes(), ".png", "image/png", MaterialVersion.Status.READY),
+            ("blob.bin", b"\x01\x02\x03\x04binary", ".bin", "application/octet-stream", MaterialVersion.Status.READY),
+            ("bad.pdf", b"NOT_A_VALID_PDF", ".pdf", "application/pdf", MaterialVersion.Status.FAILED),
+        ]
+        for fname, content, ext, ctype, expected_status in cases:
+            with self.subTest(fname=fname):
+                _, ver = _make_material(
+                    title=f"Stale {fname}",
+                    uploaded_by=user,
+                    groups=[group],
+                    filename=fname,
+                    content=content,
+                    extension=ext,
+                    content_type=ctype,
+                    status=MaterialVersion.Status.READY,
+                )
+                MaterialVersion.objects.filter(pk=ver.pk).update(extracted_text="STALE_DIRTY_TEXT")
+
+                with patch("library.tasks.index_version"):
+                    with CaptureQueriesContext(connection) as ctx:
+                        process_version(ver.pk, force=True)
+
+                mv_selects = [
+                    q["sql"]
+                    for q in ctx.captured_queries
+                    if q["sql"].lstrip().upper().startswith("SELECT") and "library_materialversion" in q["sql"]
+                ]
+                self.assertFalse(
+                    any("extracted_text" in sql for sql in mv_selects),
+                    f"Lazy SELECT on extracted_text detected for {fname}: {mv_selects}",
+                )
+                ver.refresh_from_db()
+                self.assertEqual(ver.status, expected_status)
+                self.assertEqual(ver.extracted_text, "")

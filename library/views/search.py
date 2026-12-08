@@ -5,7 +5,7 @@ from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.core.paginator import Paginator
-from django.db.models import Case, Exists, F, IntegerField, OrderBy, OuterRef, Q, Value, When
+from django.db.models import Case, Exists, F, IntegerField, OrderBy, OuterRef, Value, When
 from django.shortcuts import render
 from django.template.defaultfilters import date as django_date
 from django.template.defaultfilters import filesizeformat as django_filesizeformat
@@ -19,9 +19,6 @@ from ..services.bibliography import (
     AUTHOR_ROLE_FILTER_CHOICES,
     AUTHOR_ROLE_FILTER_LABELS,
     AUTHOR_ROLE_FILTER_VALUES,
-    build_author_filter_q,
-    build_author_role_filter_q,
-    build_journal_filter_q,
     matched_journals_for_query,
     publication_matches_author,
     publication_matches_author_role,
@@ -38,6 +35,7 @@ from ..services.material_query import (
     PagedSearchPaginator as _PagedSearchPaginator,
 )
 from ..services.material_query import (
+    apply_material_queryset_filters,
     build_meili_material_filters,
     map_sort_to_meili,
 )
@@ -49,7 +47,7 @@ from ..services.search import (
     needs_extracted_text_for_snippet,
     search_materials_page,
 )
-from ..services.validation import MAX_DB_INT32, parse_safe_date
+from ..services.validation import MAX_DB_INT32, parse_safe_date, strip_nul
 from ..services.validation import parse_ascii_int as _parse_ascii_int
 from ..templatetags.library_extras import can_preview_version, ext_badge_key, ext_badge_label, split_tags, thumbnail_url
 from ..templatetags.library_extras import display_name as format_display_name
@@ -206,11 +204,11 @@ def home(request):
     folder_map = {folder.pk: folder for folder in folder_options}
     folder_path_map = {folder.pk: f"{folder.group.name} / {folder.display_path}" for folder in folder_options}
 
-    query = request.GET.get("q", "").strip()[:200]
-    extension = request.GET.get("type", "").strip().lower().lstrip(".")
-    category = request.GET.get("category", "").strip()[:120]
-    group_id = request.GET.get("group", "").strip()
-    folder_id = request.GET.get("folder", "").strip()
+    query = strip_nul(request.GET.get("q", "")).strip()[:200]
+    extension = strip_nul(request.GET.get("type", "")).strip().lower().lstrip(".")
+    category = strip_nul(request.GET.get("category", "")).strip()[:120]
+    group_id = strip_nul(request.GET.get("group", "")).strip()
+    folder_id = strip_nul(request.GET.get("folder", "")).strip()
     category_pk = _parse_ascii_int(category)
     group_pk = _parse_ascii_int(group_id)
     folder_pk = _parse_ascii_int(folder_id)
@@ -236,27 +234,27 @@ def home(request):
         else:
             folder_error = "所选文件夹不属于当前项目或已不可访问，请重新选择。"
 
-    uploader_id = request.GET.get("uploader", "").strip()
-    uploaded_after = parse_safe_date(request.GET.get("after", ""))
-    uploaded_before = parse_safe_date(request.GET.get("before", ""))
-    document_after = parse_safe_date(request.GET.get("document_after", ""))
-    document_before = parse_safe_date(request.GET.get("document_before", ""))
-    collection_id = request.GET.get("collection", "").strip()
-    record_type = request.GET.get("record_type", "").strip()
-    author_filter = request.GET.get("author", "").strip()[:200]
-    author_role_filter = request.GET.get("author_role", "").strip()
+    uploader_id = strip_nul(request.GET.get("uploader", "")).strip()
+    uploaded_after = parse_safe_date(strip_nul(request.GET.get("after", "")))
+    uploaded_before = parse_safe_date(strip_nul(request.GET.get("before", "")))
+    document_after = parse_safe_date(strip_nul(request.GET.get("document_after", "")))
+    document_before = parse_safe_date(strip_nul(request.GET.get("document_before", "")))
+    collection_id = strip_nul(request.GET.get("collection", "")).strip()
+    record_type = strip_nul(request.GET.get("record_type", "")).strip()
+    author_filter = strip_nul(request.GET.get("author", "")).strip()[:200]
+    author_role_filter = strip_nul(request.GET.get("author_role", "")).strip()
     if author_role_filter not in AUTHOR_ROLE_FILTER_VALUES:
         author_role_filter = ""
-    journal_filter = request.GET.get("journal", "").strip()[:200]
-    year_filter = request.GET.get("year", "").strip()
+    journal_filter = strip_nul(request.GET.get("journal", "")).strip()[:200]
+    year_filter = strip_nul(request.GET.get("year", "")).strip()
     uploader_pk = _parse_ascii_int(uploader_id, min_value=1, max_value=MAX_DB_INT32)
     collection_pk = _parse_ascii_int(collection_id)
     year_int = _parse_ascii_int(year_filter, min_value=1, max_value=9999)
-    volume_filter = request.GET.get("volume", "").strip()[:80]
-    issue_filter = request.GET.get("issue", "").strip()[:80]
-    doi_filter = request.GET.get("doi", "").strip()[:255]
-    raw_sort = request.GET.get("sort", "").strip()
-    filters = ("relevance", "-created_at", "created_at", "-document_date", "document_date")
+    volume_filter = strip_nul(request.GET.get("volume", "")).strip()[:80]
+    issue_filter = strip_nul(request.GET.get("issue", "")).strip()[:80]
+    doi_filter = strip_nul(request.GET.get("doi", "")).strip()[:255]
+    raw_sort = strip_nul(request.GET.get("sort", "")).strip()
+    filters = ("relevance", "-created_at", "created_at", "-updated_at", "updated_at", "-document_date", "document_date")
     if raw_sort in filters:
         sort = "-created_at" if (raw_sort == "relevance" and not query) else raw_sort
     else:
@@ -429,68 +427,27 @@ def home(request):
             else:
                 results.sort(key=lambda item: getattr(item, sort_field), reverse=sort_descending)
     elif page_obj is None:
-        if folder_id:
-            results = results.filter(folder_id__in=folder_ids)
-        if extension:
-            results = results.filter(current_version__extension__iexact=f".{extension}")
-        if category_pk is not None:
-            results = results.filter(category_id=category_pk)
-        if group_pk is not None:
-            results = results.filter(groups__id=group_pk)
-        if uploader_pk is not None:
-            results = results.filter(uploaded_by_id=uploader_pk)
-        if uploaded_after:
-            results = results.filter(created_at__date__gte=uploaded_after)
-        if uploaded_before:
-            results = results.filter(created_at__date__lte=uploaded_before)
-        if collection_pk is not None:
-            results = results.filter(collections__id=collection_pk)
-        if record_type in dict(Material.RecordType.choices):
-            results = results.filter(record_type=record_type)
-        if document_after:
-            results = results.filter(
-                (~Q(record_type=Material.RecordType.PUBLICATION) & Q(document_date__gte=document_after))
-                | Q(record_type=Material.RecordType.PUBLICATION, publication__publication_date__gte=document_after)
-            )
-        if document_before:
-            results = results.filter(
-                (~Q(record_type=Material.RecordType.PUBLICATION) & Q(document_date__lte=document_before))
-                | Q(record_type=Material.RecordType.PUBLICATION, publication__publication_date__lte=document_before)
-            )
-        if author_filter:
-            results = results.filter(
-                Q(record_type=Material.RecordType.PUBLICATION) & build_author_filter_q(author_filter)
-            )
-        if author_role_filter:
-            results = results.filter(
-                Q(record_type=Material.RecordType.PUBLICATION) & build_author_role_filter_q(author_role_filter)
-            )
-        if journal_filter:
-            results = results.filter(
-                Q(record_type=Material.RecordType.PUBLICATION) & build_journal_filter_q(journal_filter)
-            )
-        if year_int is not None:
-            results = results.filter(
-                (
-                    Q(record_type=Material.RecordType.PUBLICATION)
-                    & (Q(publication__publication_year=year_int) | Q(publication__publication_date__year=year_int))
-                )
-                | (~Q(record_type=Material.RecordType.PUBLICATION) & Q(document_date__year=year_int))
-                | (Q(record_type=Material.RecordType.PROJECT) & Q(extra_metadata__project_year=str(year_int)))
-                | (Q(record_type=Material.RecordType.THESIS) & Q(extra_metadata__graduation_year=str(year_int)))
-            )
-        if volume_filter:
-            results = results.filter(
-                record_type=Material.RecordType.PUBLICATION, publication__volume__icontains=volume_filter
-            )
-        if issue_filter:
-            results = results.filter(
-                record_type=Material.RecordType.PUBLICATION, publication__issue__icontains=issue_filter
-            )
-        if doi_filter:
-            results = results.filter(
-                record_type=Material.RecordType.PUBLICATION, publication__doi__icontains=doi_filter
-            )
+        results = apply_material_queryset_filters(
+            results,
+            folder_ids=(folder_ids if folder_id else None),
+            raw_ext=extension,
+            category_pk=category_pk,
+            group_pk=group_pk,
+            uploader_pk=uploader_pk,
+            uploaded_after=uploaded_after,
+            uploaded_before=uploaded_before,
+            collection_pk=collection_pk,
+            record_type=(record_type if record_type in dict(Material.RecordType.choices) else ""),
+            document_after=document_after,
+            document_before=document_before,
+            year_int=year_int,
+            author_filter=author_filter,
+            author_role_filter=author_role_filter,
+            journal_filter=journal_filter,
+            volume_filter=volume_filter,
+            issue_filter=issue_filter,
+            doi_filter=doi_filter,
+        )
         if sort == "relevance" and query:
             results = results.annotate(
                 _rel_rank=Case(
@@ -520,7 +477,7 @@ def home(request):
             paginator = Paginator(results, 20)
             page_obj = paginator.get_page(request.GET.get("page"))
         else:
-            raw_page = (request.GET.get("page") or "").strip()
+            raw_page = strip_nul(request.GET.get("page") or "").strip()
             if raw_page in ("", "1"):
                 probe_rows = list(results.select_related(None).defer(None).values_list("pk", "record_type")[:21])
                 if len(probe_rows) <= 20:
@@ -860,14 +817,15 @@ def home(request):
         "allowed_group_ids": set(allowed_group_ids),
         "uploader_filter": uploader_id,
         "uploader_pk": uploader_pk,
-        "uploaded_after": request.GET.get("after", ""),
-        "uploaded_before": request.GET.get("before", ""),
-        "document_after": request.GET.get("document_after", ""),
-        "document_before": request.GET.get("document_before", ""),
+        "uploaded_after": strip_nul(request.GET.get("after", "")),
+        "uploaded_before": strip_nul(request.GET.get("before", "")),
+        "document_after": strip_nul(request.GET.get("document_after", "")),
+        "document_before": strip_nul(request.GET.get("document_before", "")),
         "collection_filter": collection_id,
         "collection_pk": collection_pk,
         "record_type_filter": record_type,
         "record_type_choices": Material.RecordType.choices,
+        "sort": sort,
         "sort_filter": sort,
         "author_filter": author_filter,
         "author_role_filter": author_role_filter,

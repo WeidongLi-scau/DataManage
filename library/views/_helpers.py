@@ -82,7 +82,7 @@ def _enqueue_processing(version_id):
             process_fn(version_id)
         except Exception:
             logger.exception("Could not process material version %s synchronously", version_id)
-            version = MaterialVersion.objects.get(pk=version_id)
+            version = MaterialVersion.objects.defer("extracted_text").get(pk=version_id)
             version.status = MaterialVersion.Status.FAILED
             version.error_message = "本地文件处理失败；原件已保存，可重试。"
             version.save(update_fields=["status", "error_message", "updated_at"])
@@ -104,7 +104,7 @@ def _enqueue_processing(version_id):
             depth,
             max_depth,
         )
-        version = MaterialVersion.objects.get(pk=version_id)
+        version = MaterialVersion.objects.defer("extracted_text").get(pk=version_id)
         version.status = MaterialVersion.Status.FAILED
         version.error_message = "后台处理队列繁忙；原文件已保存，请稍后点击重试。"
         version.save(update_fields=["status", "error_message", "updated_at"])
@@ -130,7 +130,7 @@ def _enqueue_processing(version_id):
         enqueue("library.tasks.process_version", version_id, job_timeout=getattr(settings, "RQ_PROCESS_TIMEOUT", 600))
     except Exception:
         logger.exception("Could not enqueue material processing job %s", version_id)
-        version = MaterialVersion.objects.get(pk=version_id)
+        version = MaterialVersion.objects.defer("extracted_text").get(pk=version_id)
         version.status = MaterialVersion.Status.FAILED
         version.error_message = "后台处理服务暂不可用；原文件已保存，可稍后重试。"
         version.save(update_fields=["status", "error_message", "updated_at"])

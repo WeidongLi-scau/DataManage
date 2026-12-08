@@ -936,6 +936,11 @@ class SkillInstallerBehaviorTests(TestCase):
                 info_cli.size = len(cli_bytes)
                 tf.addfile(info_cli, io.BytesIO(cli_bytes))
 
+                mcp_bytes = b'CLI_VERSION = "1.0.0"\n'
+                info_mcp = tarfile.TarInfo("teaminfo-library/scripts/teaminfo_mcp.py")
+                info_mcp.size = len(mcp_bytes)
+                tf.addfile(info_mcp, io.BytesIO(mcp_bytes))
+
             res_bad_md = self._run_installer(
                 "--home",
                 str(tmp_dir / "ih_bad_md"),
@@ -962,6 +967,11 @@ class SkillInstallerBehaviorTests(TestCase):
                 info_cli = tarfile.TarInfo("teaminfo-library/scripts/teaminfo_cli.py")
                 info_cli.size = len(bad_cli_bytes)
                 tf.addfile(info_cli, io.BytesIO(bad_cli_bytes))
+
+                mcp_bytes = b'CLI_VERSION = "1.0.0"\n'
+                info_mcp = tarfile.TarInfo("teaminfo-library/scripts/teaminfo_mcp.py")
+                info_mcp.size = len(mcp_bytes)
+                tf.addfile(info_mcp, io.BytesIO(mcp_bytes))
 
             res_bad_cli = self._run_installer(
                 "--home",
@@ -1367,6 +1377,68 @@ class SkillInstallerBehaviorTests(TestCase):
             res_un_human = self._run_installer("--home", sur_home, "--agents", "claude", "--uninstall")
             self.assertEqual(res_un_human.returncode, 0, res_un_human.stderr)
             self.assertIn("Uninstalled", res_un_human.stdout)
+
+    def test_p4_3_installer_requires_and_validates_teaminfo_mcp(self):
+        install_mod = _import_installer_module()
+        self.assertIn("scripts/teaminfo_mcp.py", install_mod.REQUIRED_SKILL_FILES)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            valid_md = (SKILL_DIR / "SKILL.md").read_bytes()
+            valid_cli = b'CLI_VERSION = "1.0.0"\n'
+
+            # 1) Bundle missing scripts/teaminfo_mcp.py -> exit 2 MISSING_SKILL_FILE
+            missing_mcp_tar = tmp_dir / "missing_mcp.tar.gz"
+            with tarfile.open(missing_mcp_tar, mode="w:gz") as tf:
+                for rel, payload in (
+                    ("teaminfo-library/SKILL.md", valid_md),
+                    ("teaminfo-library/scripts/teaminfo_cli.py", valid_cli),
+                ):
+                    info = tarfile.TarInfo(rel)
+                    info.size = len(payload)
+                    tf.addfile(info, io.BytesIO(payload))
+
+            res_missing = self._run_installer(
+                "--home",
+                str(tmp_dir / "home_missing"),
+                "--agents",
+                "none",
+                "--bundle",
+                str(missing_mcp_tar),
+                "--no-verify-sha256",
+                "--json",
+            )
+            self.assertEqual(res_missing.returncode, 2, res_missing.stderr)
+            self.assertEqual(res_missing.stdout, "")
+            self.assertNotIn("Traceback", res_missing.stderr)
+            self.assertEqual(json.loads(res_missing.stderr)["error"]["code"], "MISSING_SKILL_FILE")
+
+            # 2) Bundle with non-UTF-8 scripts/teaminfo_mcp.py -> exit 2 INVALID_SKILL_FILE
+            bad_mcp_tar = tmp_dir / "bad_mcp.tar.gz"
+            with tarfile.open(bad_mcp_tar, mode="w:gz") as tf:
+                for rel, payload in (
+                    ("teaminfo-library/SKILL.md", valid_md),
+                    ("teaminfo-library/scripts/teaminfo_cli.py", valid_cli),
+                    ("teaminfo-library/scripts/teaminfo_mcp.py", b"\xff\xfe\x00\x01"),
+                ):
+                    info = tarfile.TarInfo(rel)
+                    info.size = len(payload)
+                    tf.addfile(info, io.BytesIO(payload))
+
+            res_bad = self._run_installer(
+                "--home",
+                str(tmp_dir / "home_bad_mcp"),
+                "--agents",
+                "none",
+                "--bundle",
+                str(bad_mcp_tar),
+                "--no-verify-sha256",
+                "--json",
+            )
+            self.assertEqual(res_bad.returncode, 2, res_bad.stderr)
+            self.assertEqual(res_bad.stdout, "")
+            self.assertNotIn("Traceback", res_bad.stderr)
+            self.assertEqual(json.loads(res_bad.stderr)["error"]["code"], "INVALID_SKILL_FILE")
 
 
 class SkillSpecAndMarketplaceContractTests(TestCase):

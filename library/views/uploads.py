@@ -9,7 +9,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count, Prefetch, Q
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -31,6 +31,7 @@ from ..models import (
 )
 from ..permissions import (
     accessible_collections,
+    accessible_groups,
     can_manage_material,
     can_publish_to_group,
     managed_group_id_set,
@@ -61,7 +62,7 @@ from ..services.folders import (
 from ..services.metadata_schemas import build_extra_metadata_form_groups, extract_extra_metadata_from_post
 from ..services.uploads import clean_upload_filename, rollback_blob_cleanup
 from ..services.validation import parse_ascii_int as _parse_ascii_int
-from ..services.validation import parse_safe_date
+from ..services.validation import parse_safe_date, strip_nul
 from ._helpers import (
     _audit,
     _call_audit,
@@ -73,6 +74,12 @@ from ._helpers import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class _PublicConfirmRequired(Exception):
+    def __init__(self, group_names):
+        super().__init__("public_confirm_required")
+        self.group_names = group_names
 
 
 def _save_publication(material, values):
@@ -111,6 +118,7 @@ def upload(request):
     extra_metadata_errors = {}
     public_confirm_required = False
     public_group_names = []
+    active_categories = None
     if request.method == "POST":
         is_ajax = request.headers.get("X-Requested-With") == "XMLHttpRequest" or "application/json" in (
             request.headers.get("Accept", "")
@@ -118,7 +126,7 @@ def upload(request):
         files = request.FILES.getlist("files") + request.FILES.getlist("directory_files")
         relative_paths = []
         form.is_valid()
-        submitted_rt = (request.POST.get("record_type") or Material.RecordType.MATERIAL).strip()
+        submitted_rt = strip_nul(request.POST.get("record_type") or Material.RecordType.MATERIAL).strip()
         extra_metadata_values, extra_metadata_errors = extract_extra_metadata_from_post(
             request.POST, record_type=submitted_rt
         )
@@ -201,31 +209,34 @@ def upload(request):
                 primary = form.cleaned_data["groups"].order_by("is_public", "pk").first()
                 selected_folder, _ = get_or_create_folder(primary, None, "待整理资料", request.user)
         if form.is_valid() and files and not form.errors:
-            batch = existing_batch or UploadBatch.objects.create(
-                created_by=request.user, title=f"批量上传 {timezone.localtime():%Y-%m-%d %H:%M}"
-            )
+            batch = existing_batch
             failed_count = 0
             item_results = []
             selected_group_ids = sorted(form.cleaned_data["groups"].values_list("pk", flat=True))
             shared_title = form.cleaned_data["title"].strip()
+            active_categories = {c.pk: c for c in MaterialCategory.objects.filter(is_active=True)}
             for file_index, uploaded in enumerate(files):
                 clean_name = clean_upload_filename(uploaded.name)
                 prefix = f"file_{file_index}"
                 file_category_id = request.POST.get(f"{prefix}_category", "")
                 file_category_pk = _parse_ascii_int(file_category_id)
                 file_category = (
-                    MaterialCategory.objects.filter(pk=file_category_pk, is_active=True).first()
+                    active_categories.get(file_category_pk)
                     if file_category_pk is not None
                     else form.cleaned_data["category"]
                 )
                 item_values = {
-                    "title": (request.POST.get(f"{prefix}_title", "").strip() or shared_title or Path(clean_name).stem)[
-                        :255
-                    ],
-                    "description": request.POST.get(f"{prefix}_description", "").strip()
+                    "title": (
+                        strip_nul(request.POST.get(f"{prefix}_title", "")).strip()
+                        or shared_title
+                        or Path(clean_name).stem
+                    )[:255],
+                    "description": strip_nul(request.POST.get(f"{prefix}_description", "")).strip()
                     or form.cleaned_data["description"],
                     "category": file_category,
-                    "tags": (request.POST.get(f"{prefix}_tags", "").strip() or form.cleaned_data["tags"])[:500],
+                    "tags": (strip_nul(request.POST.get(f"{prefix}_tags", "")).strip() or form.cleaned_data["tags"])[
+                        :500
+                    ],
                     "record_type": form.cleaned_data["record_type"],
                     "document_date": parsed_file_dates[file_index] or form.cleaned_data["document_date"],
                     "journal": form.cleaned_data["journal"],
@@ -243,6 +254,7 @@ def upload(request):
                     "doi": form.cleaned_data["doi"],
                     "url": form.cleaned_data["url"],
                 }
+                created_new_batch_in_tx = False
                 try:
                     with rollback_blob_cleanup(), transaction.atomic():
                         locked_groups = list(
@@ -254,6 +266,11 @@ def upload(request):
                             not can_publish_to_group(request.user, grp) for grp in locked_groups
                         ):
                             raise ValidationError("所选项目分组已停用或不可用。")
+                        if (
+                            requires_public_upload_confirmation(accessible_groups(request.user), locked_groups)
+                            and request.POST.get("confirm_public") != "yes"
+                        ):
+                            raise _PublicConfirmRequired([grp.name for grp in locked_groups if grp.is_public])
                         locked_folder = (
                             Folder.objects.select_for_update()
                             .filter(pk=selected_folder.pk, deleted_at__isnull=True)
@@ -261,6 +278,11 @@ def upload(request):
                         )
                         if locked_folder is None:
                             raise ValidationError("目标文件夹已删除或不可用。")
+                        if batch is None:
+                            batch = UploadBatch.objects.create(
+                                created_by=request.user, title=f"批量上传 {timezone.localtime():%Y-%m-%d %H:%M}"
+                            )
+                            created_new_batch_in_tx = True
                         target_folder = resolve_upload_folder(locked_folder, relative_paths[file_index], request.user)
                         material = Material.objects.create(
                             title=item_values["title"],
@@ -311,7 +333,21 @@ def upload(request):
                             "material_url": reverse("material_detail", args=[material.pk]),
                         }
                     )
+                except _PublicConfirmRequired as exc:
+                    if created_new_batch_in_tx:
+                        batch = None
+                    public_confirm_required = True
+                    public_group_names = exc.group_names
+                    form.add_error(
+                        None,
+                        "所选分组包含公共资料组，上传后将对全站成员可见；请勾选下方确认框后再提交。",
+                    )
+                    break
                 except Exception as exc:
+                    if batch is None or created_new_batch_in_tx:
+                        batch = UploadBatch.objects.create(
+                            created_by=request.user, title=f"批量上传 {timezone.localtime():%Y-%m-%d %H:%M}"
+                        )
                     logger.exception("Could not save uploaded file %s in batch %s", clean_name, batch.pk)
                     UploadBatchItem.objects.create(
                         batch=batch,
@@ -336,23 +372,24 @@ def upload(request):
                             "error": "资料记录创建失败；请检查文件后重试。",
                         }
                     )
-            success_count = len(files) - failed_count
-            batch_url = reverse("upload_batch_detail", args=[batch.pk])
-            if is_ajax:
-                return JsonResponse(
-                    {
-                        "ok": failed_count == 0,
-                        "partial": failed_count > 0 and success_count > 0,
-                        "batch_id": batch.pk,
-                        "batch_url": batch_url,
-                        "success_count": success_count,
-                        "failed_count": failed_count,
-                        "items": item_results,
-                    },
-                    status=200 if success_count > 0 or failed_count == 0 else 400,
-                )
-            messages.success(request, f"批量上传已处理：{success_count} 个成功，{failed_count} 个失败。")
-            return redirect("upload_batch_detail", batch_id=batch.pk)
+            if not public_confirm_required:
+                success_count = len(files) - failed_count
+                batch_url = reverse("upload_batch_detail", args=[batch.pk])
+                if is_ajax:
+                    return JsonResponse(
+                        {
+                            "ok": failed_count == 0,
+                            "partial": failed_count > 0 and success_count > 0,
+                            "batch_id": batch.pk,
+                            "batch_url": batch_url,
+                            "success_count": success_count,
+                            "failed_count": failed_count,
+                            "items": item_results,
+                        },
+                        status=200 if success_count > 0 or failed_count == 0 else 400,
+                    )
+                messages.success(request, f"批量上传已处理：{success_count} 个成功，{failed_count} 个失败。")
+                return redirect("upload_batch_detail", batch_id=batch.pk)
         if is_ajax:
             error_messages = [msg for msgs in form.errors.values() for msg in msgs]
             field_errors = {field: list(msgs) for field, msgs in form.errors.items() if field != "__all__"}
@@ -370,7 +407,7 @@ def upload(request):
     chunk_max_files = max(1, min(int(getattr(settings, "UPLOAD_CHUNK_MAX_FILES", 50)), max_files_cap))
     chunk_max_size_mb = max(1, min(int(getattr(settings, "UPLOAD_CHUNK_MAX_SIZE_MB", 200)), max_batch_mb_cap))
     active_record_type = (
-        request.POST.get("record_type", Material.RecordType.MATERIAL)
+        strip_nul(request.POST.get("record_type", Material.RecordType.MATERIAL))
         if request.method == "POST"
         else Material.RecordType.MATERIAL
     )
@@ -379,7 +416,11 @@ def upload(request):
         "library/upload.html",
         {
             "form": form,
-            "categories": MaterialCategory.objects.filter(is_active=True),
+            "categories": (
+                list(active_categories.values())
+                if active_categories is not None
+                else MaterialCategory.objects.filter(is_active=True)
+            ),
             "journals": Journal.objects.filter(is_active=True),
             "max_size_mb": settings.MAX_UPLOAD_SIZE // (1024 * 1024),
             "chunk_max_files": chunk_max_files,
@@ -404,7 +445,16 @@ def upload(request):
 def upload_batch_detail(request, batch_id):
     batch = get_object_or_404(
         UploadBatch.objects.prefetch_related(
-            "items__material", "items__material__folder", "items__material__current_version"
+            Prefetch(
+                "items",
+                queryset=UploadBatchItem.objects.select_related(
+                    "material",
+                    "material__folder",
+                    "material__current_version",
+                )
+                .defer("material__current_version__extracted_text")
+                .prefetch_related("material__groups"),
+            )
         ),
         pk=batch_id,
     )
@@ -424,7 +474,7 @@ def upload_batch_detail(request, batch_id):
             )
         else:
             item.can_retry = False
-    status_filter = request.GET.get("status", "").strip().lower()
+    status_filter = strip_nul(request.GET.get("status", "")).strip().lower()
     if status_filter not in {"", "failed", "pending", "ready"}:
         status_filter = ""
     ready_count = sum(1 for item in all_items if item.status == MaterialVersion.Status.READY)
@@ -477,7 +527,12 @@ def upload_batch_status(request, batch_id):
     batch = get_object_or_404(UploadBatch.objects.select_related("created_by"), pk=batch_id)
     if not (request.user.is_staff or request.user.is_superuser or batch.created_by_id == request.user.id):
         raise Http404
-    items = list(batch.items.select_related("material", "material__current_version").order_by("id"))
+    items = list(
+        batch.items.select_related("material", "material__current_version")
+        .defer("material__current_version__extracted_text")
+        .prefetch_related("material__groups")
+        .order_by("id")
+    )
     is_admin = bool(request.user.is_staff or request.user.is_superuser)
     managed_ids = None if is_admin else managed_group_id_set(request.user)
     status_labels = dict(MaterialVersion.Status.choices)
@@ -559,7 +614,7 @@ def my_upload_batches(request):
 @require_POST
 def parse_bibtex(request):
     try:
-        values = parse_entry(request.POST.get("bibtex", ""))
+        values = parse_entry(strip_nul(request.POST.get("bibtex", "")))
     except Exception:
         return JsonResponse({"error": "无法识别这段 BibTeX；可保留原文并手动填写书目信息。"}, status=400)
     journal_name = values.get("journal_name", "")
@@ -611,7 +666,7 @@ def publications_import_bib(request):
     if request.method != "POST":
         return render(request, "library/publications_import_bib.html", context)
 
-    step = (request.POST.get("step") or "preview").strip().lower()
+    step = strip_nul(request.POST.get("step") or "preview").strip().lower()
     raw_group_ids = request.POST.getlist("groups")
     parsed_group_ids = [_parse_ascii_int(val) for val in raw_group_ids]
     selected_group_ids = [gid for gid in parsed_group_ids if gid is not None and gid in allowed_group_map]
@@ -657,23 +712,23 @@ def publications_import_bib(request):
         rows_to_create = []
         for idx in all_indices:
             prefix = f"entry_{idx}_"
-            title = (request.POST.get(f"{prefix}title") or "").strip()
-            authors = (request.POST.get(f"{prefix}authors") or "").strip()
-            author_role = (request.POST.get(f"{prefix}author_role") or "").strip()
+            title = strip_nul(request.POST.get(f"{prefix}title") or "").strip()
+            authors = strip_nul(request.POST.get(f"{prefix}authors") or "").strip()
+            author_role = strip_nul(request.POST.get(f"{prefix}author_role") or "").strip()
             if author_role not in set(PublicationMetadata.AuthorRole.values):
                 author_role = ""
-            corresponding_authors = (request.POST.get(f"{prefix}corresponding_authors") or "").strip()[:500]
-            journal_name = (request.POST.get(f"{prefix}journal_name") or "").strip()[:255]
-            year_raw = (request.POST.get(f"{prefix}publication_year") or "").strip()
-            month_raw = (request.POST.get(f"{prefix}publication_month") or "").strip()
-            date_raw = (request.POST.get(f"{prefix}publication_date") or "").strip()
-            volume = (request.POST.get(f"{prefix}volume") or "").strip()[:80]
-            issue = (request.POST.get(f"{prefix}issue") or "").strip()[:80]
-            pages = (request.POST.get(f"{prefix}pages") or "").strip()[:120]
-            doi = (request.POST.get(f"{prefix}doi") or "").strip()[:255]
-            url_raw = (request.POST.get(f"{prefix}url") or "").strip()
-            citation_key = (request.POST.get(f"{prefix}citation_key") or "").strip()[:120]
-            bibtex_raw = (request.POST.get(f"{prefix}bibtex_raw") or "").strip()
+            corresponding_authors = strip_nul(request.POST.get(f"{prefix}corresponding_authors") or "").strip()[:500]
+            journal_name = strip_nul(request.POST.get(f"{prefix}journal_name") or "").strip()[:255]
+            year_raw = strip_nul(request.POST.get(f"{prefix}publication_year") or "").strip()
+            month_raw = strip_nul(request.POST.get(f"{prefix}publication_month") or "").strip()
+            date_raw = strip_nul(request.POST.get(f"{prefix}publication_date") or "").strip()
+            volume = strip_nul(request.POST.get(f"{prefix}volume") or "").strip()[:80]
+            issue = strip_nul(request.POST.get(f"{prefix}issue") or "").strip()[:80]
+            pages = strip_nul(request.POST.get(f"{prefix}pages") or "").strip()[:120]
+            doi = strip_nul(request.POST.get(f"{prefix}doi") or "").strip()[:255]
+            url_raw = strip_nul(request.POST.get(f"{prefix}url") or "").strip()
+            citation_key = strip_nul(request.POST.get(f"{prefix}citation_key") or "").strip()[:120]
+            bibtex_raw = strip_nul(request.POST.get(f"{prefix}bibtex_raw") or "").strip()
 
             row_errors = []
             pub_year = None
@@ -772,6 +827,15 @@ def publications_import_bib(request):
                     not can_publish_to_group(request.user, grp) for grp in locked_groups
                 ):
                     context["errors"].append("所选项目分组已停用或不可用。")
+                elif (
+                    requires_public_upload_confirmation(accessible_groups(request.user), locked_groups)
+                    and request.POST.get("confirm_public") != "yes"
+                ):
+                    context["public_confirm_required"] = True
+                    context["public_group_names"] = [group.name for group in locked_groups if group.is_public]
+                    context["errors"].append(
+                        "所选分组包含公共资料组，导入后将对全站成员可见；请勾选下方确认框后再提交。"
+                    )
                 else:
                     created_materials = create_imported_publications(
                         rows_to_create,
@@ -806,13 +870,13 @@ def publications_import_bib(request):
         return render(request, "library/publications_import_bib.html", context)
 
     # Preview step (upload .bib or paste BibTeX text)
-    bibtex_text = (request.POST.get("bibtex_text") or "").strip()
+    bibtex_text = strip_nul(request.POST.get("bibtex_text") or "").strip()
     bib_file = request.FILES.get("bib_file")
     if bib_file is not None:
         if bib_file.size > 2 * 1024 * 1024:
             context["errors"].append("BibTeX 文件不能超过 2 MB。")
             return render(request, "library/publications_import_bib.html", context)
-        raw_content = _decode_bib_bytes(bib_file.read()).strip()
+        raw_content = strip_nul(_decode_bib_bytes(bib_file.read())).strip()
         if raw_content:
             bibtex_text = raw_content
     context["bibtex_text"] = bibtex_text

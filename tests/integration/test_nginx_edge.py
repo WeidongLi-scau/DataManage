@@ -1,12 +1,112 @@
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 import os
+from pathlib import Path
 import re
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
 import time
 import unittest
 from urllib.parse import urljoin
 
 from pypdf import PdfWriter
 import requests
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+NGINX_CONF_PATH = REPO_ROOT / "deploy" / "nginx.conf"
+
+PROXIED_LOCATIONS = (
+    "/",
+    "= /login/",
+    "= /password/change/",
+    "= /account/",
+    "= /account/agent-skill/",
+    "^~ /admin/",
+    "^~ /api/v1/",
+)
+
+
+def _extract_nginx_location_blocks(conf_text: str) -> dict[str, str]:
+    blocks: dict[str, str] = {}
+    pattern = re.compile(r"location\s+((?:[^{}\n]|\{\d+(?:,\d*)?\})+?)\s+\{")
+    for match in pattern.finditer(conf_text):
+        key = " ".join(match.group(1).split())
+        idx = match.end()
+        depth = 1
+        quote: str | None = None
+        while idx < len(conf_text) and depth > 0:
+            ch = conf_text[idx]
+            if quote is not None:
+                if ch == "\\" and idx + 1 < len(conf_text):
+                    idx += 2
+                    continue
+                if ch == quote:
+                    quote = None
+            else:
+                if ch in ("'", '"'):
+                    quote = ch
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+            idx += 1
+        blocks[key] = conf_text[match.end() : idx - 1]
+    return blocks
+
+
+def _unused_tcp_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _build_nginx_wrapper(
+    conf_text: str,
+    *,
+    work_dir: Path,
+    listen_port: int,
+    upstream_port: int,
+    realip_glob: Path,
+) -> Path:
+    static_dir = work_dir / "static"
+    files_dir = work_dir / "files"
+    logs_dir = work_dir / "logs"
+    for d in (static_dir, files_dir, logs_dir):
+        d.mkdir(parents=True, exist_ok=True)
+    for sub in ("body", "proxy", "fastcgi", "uwsgi", "scgi"):
+        (work_dir / sub).mkdir(parents=True, exist_ok=True)
+
+    rendered = conf_text
+    rendered = rendered.replace("listen 80;", f"listen 127.0.0.1:{listen_port};")
+    rendered = rendered.replace("web:8000", f"127.0.0.1:{upstream_port}")
+    rendered = rendered.replace("/srv/static/", str(static_dir).rstrip("/") + "/")
+    rendered = rendered.replace("/app/data/files/", str(files_dir).rstrip("/") + "/")
+    rendered = rendered.replace("/var/log/nginx/access.log", str(logs_dir / "access.log"))
+    rendered = rendered.replace("include /etc/nginx/realip*.conf;", f"include {realip_glob};")
+
+    mime_types = Path("/etc/nginx/mime.types")
+    mime_line = f"  include {mime_types};\n" if mime_types.is_file() else ""
+    wrapper_path = work_dir / "nginx.conf"
+    wrapper_path.write_text(
+        (
+            f"pid {work_dir / 'nginx.pid'};\n"
+            f"error_log {logs_dir / 'error.log'};\n"
+            "events { worker_connections 128; }\n"
+            "http {\n"
+            f"{mime_line}"
+            f"  access_log {logs_dir / 'access.log'};\n"
+            f"  client_body_temp_path {work_dir / 'body'};\n"
+            f"  proxy_temp_path {work_dir / 'proxy'};\n"
+            f"  fastcgi_temp_path {work_dir / 'fastcgi'};\n"
+            f"  uwsgi_temp_path {work_dir / 'uwsgi'};\n"
+            f"  scgi_temp_path {work_dir / 'scgi'};\n" + rendered + "\n}\n"
+        ),
+        encoding="utf-8",
+    )
+    return wrapper_path
 
 
 def _sample_pdf_bytes(text: str = "Perovskite Quantum Efficiency Topology") -> bytes:
@@ -16,6 +116,168 @@ def _sample_pdf_bytes(text: str = "Perovskite Quantum Efficiency Topology") -> b
     buf = BytesIO()
     writer.write(buf)
     return buf.getvalue()
+
+
+class NginxEdgeConfigTests(unittest.TestCase):
+    """Static and nginx-binary checks for deploy/nginx.conf Decision 1 Option A."""
+
+    def test_nginx_conf_forwarded_proto_map_and_realip_include(self) -> None:
+        conf_text = NGINX_CONF_PATH.read_text(encoding="utf-8")
+        server_idx = conf_text.find("server {")
+        self.assertGreater(server_idx, 0, "Missing server { block in deploy/nginx.conf")
+        http_preamble = conf_text[:server_idx]
+
+        map_match = re.search(
+            r"map\s+\$http_x_forwarded_proto\s+\$teaminfo_forwarded_proto\s*\{([^}]*)\}",
+            http_preamble,
+            flags=re.S,
+        )
+        self.assertIsNotNone(
+            map_match,
+            "deploy/nginx.conf must define `map $http_x_forwarded_proto $teaminfo_forwarded_proto` in http context",
+        )
+        assert map_match is not None
+        map_body = map_match.group(1)
+        self.assertRegex(map_body, r"\bdefault\s+\$scheme\s*;")
+        self.assertRegex(map_body, r"\bhttps\s+https\s*;")
+        self.assertRegex(map_body, r"\bhttp\s+http\s*;")
+
+        self.assertIn("include /etc/nginx/realip*.conf;", http_preamble)
+        self.assertNotIn("/etc/nginx/conf.d/realip", conf_text)
+        self.assertNotIn("$proxy_add_x_forwarded_for", conf_text)
+        self.assertNotIn("proxy_set_header X-Forwarded-Proto $scheme;", conf_text)
+
+        blocks = _extract_nginx_location_blocks(conf_text)
+        for loc in PROXIED_LOCATIONS:
+            self.assertIn(loc, blocks, f"Missing proxied location: {loc}")
+            body = blocks[loc]
+            self.assertIn(
+                "proxy_set_header X-Forwarded-Proto $teaminfo_forwarded_proto;",
+                body,
+                f"Location {loc} must forward $teaminfo_forwarded_proto",
+            )
+            self.assertIn(
+                "proxy_set_header X-Forwarded-For $remote_addr;",
+                body,
+                f"Location {loc} must preserve anti-spoofing X-Forwarded-For $remote_addr",
+            )
+
+    def test_nginx_binary_syntax_and_forwarded_proto_proxy_behavior(self) -> None:
+        nginx_bin = shutil.which("nginx")
+        if nginx_bin is None:
+            self.skipTest("Requires nginx binary installed locally")
+
+        conf_text = NGINX_CONF_PATH.read_text(encoding="utf-8")
+        self.assertIn("include /etc/nginx/realip*.conf;", conf_text)
+
+        class _ProtoEchoHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                proto = self.headers.get("X-Forwarded-Proto", "")
+                if self.path.startswith("/require-https") and proto != "https":
+                    self.send_response(301)
+                    self.send_header("Location", f"https://{self.headers.get('Host', 'localhost')}{self.path}")
+                    self.end_headers()
+                    return
+                payload = proto.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("X-Echo-Forwarded-Proto", proto)
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, format: str, *args) -> None:
+                return
+
+        with tempfile.TemporaryDirectory(prefix="teaminfo-nginx-test-") as tmp_str:
+            work_dir = Path(tmp_str)
+            realip_glob = work_dir / "realip*.conf"
+            realip_file = work_dir / "realip.conf"
+
+            upstream = ThreadingHTTPServer(("127.0.0.1", 0), _ProtoEchoHandler)
+            upstream_port = upstream.server_address[1]
+            upstream_thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+            upstream_thread.start()
+            listen_port = _unused_tcp_port()
+
+            try:
+                wrapper_absent = _build_nginx_wrapper(
+                    conf_text,
+                    work_dir=work_dir,
+                    listen_port=listen_port,
+                    upstream_port=upstream_port,
+                    realip_glob=realip_glob,
+                )
+                chk_absent = subprocess.run(
+                    [nginx_bin, "-t", "-c", str(wrapper_absent), "-p", str(work_dir)],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(chk_absent.returncode, 0, chk_absent.stderr)
+
+                realip_file.write_text(
+                    "set_real_ip_from 10.0.0.0/8;\nreal_ip_header X-Forwarded-For;\nreal_ip_recursive on;\n",
+                    encoding="utf-8",
+                )
+                chk_present = subprocess.run(
+                    [nginx_bin, "-t", "-c", str(wrapper_absent), "-p", str(work_dir)],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(chk_present.returncode, 0, chk_present.stderr)
+
+                proc = subprocess.Popen(
+                    [nginx_bin, "-g", "daemon off;", "-c", str(wrapper_absent), "-p", str(work_dir)],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                try:
+                    base = f"http://127.0.0.1:{listen_port}"
+                    deadline = time.monotonic() + 10.0
+                    while time.monotonic() < deadline:
+                        try:
+                            health = requests.get(f"{base}/nginx-health", timeout=1)
+                            if health.status_code == 200:
+                                break
+                        except requests.RequestException:
+                            pass
+                        time.sleep(0.1)
+
+                    r_https = requests.get(
+                        f"{base}/require-https",
+                        headers={"X-Forwarded-Proto": "https"},
+                        allow_redirects=False,
+                        timeout=5,
+                    )
+                    self.assertEqual(r_https.status_code, 200)
+                    self.assertEqual(r_https.headers.get("X-Echo-Forwarded-Proto"), "https")
+
+                    r_http = requests.get(
+                        f"{base}/echo",
+                        headers={"X-Forwarded-Proto": "http"},
+                        allow_redirects=False,
+                        timeout=5,
+                    )
+                    self.assertEqual(r_http.status_code, 200)
+                    self.assertEqual(r_http.headers.get("X-Echo-Forwarded-Proto"), "http")
+
+                    r_evil = requests.get(
+                        f"{base}/echo",
+                        headers={"X-Forwarded-Proto": "javascript"},
+                        allow_redirects=False,
+                        timeout=5,
+                    )
+                    self.assertEqual(r_evil.status_code, 200)
+                    self.assertEqual(r_evil.headers.get("X-Echo-Forwarded-Proto"), "http")
+                finally:
+                    proc.terminate()
+                    proc.wait(timeout=5)
+            finally:
+                upstream.shutdown()
+                upstream.server_close()
 
 
 @unittest.skipUnless(
@@ -170,6 +432,37 @@ class LiveNginxEdgeTopologyTests(unittest.TestCase):
         # Direct internal-files access blocked by Nginx `internal;`
         direct_internal = self.session.get(urljoin(self.base_url, "internal-files/objects/00/nonexistent"), timeout=10)
         self.assertEqual(direct_internal.status_code, 404)
+
+    def test_nginx_forwarded_proto_map_and_no_redirect_loop(self):
+        home_https = self.session.get(
+            self.base_url,
+            headers={"X-Forwarded-Proto": "https"},
+            allow_redirects=False,
+            timeout=10,
+        )
+        self.assertEqual(
+            home_https.status_code,
+            200,
+            f"Expected 200 without 301 redirect loop when X-Forwarded-Proto=https, got {home_https.status_code}",
+        )
+        self.assertNotIn("Location", home_https.headers)
+
+        api_https = requests.get(
+            urljoin(self.base_url, "api/v1/capabilities/"),
+            headers={"X-Forwarded-Proto": "https"},
+            allow_redirects=False,
+            timeout=10,
+        )
+        self.assertNotIn(api_https.status_code, (301, 302, 307, 308))
+
+        login_invalid_proto = requests.get(
+            urljoin(self.base_url, "login/"),
+            headers={"X-Forwarded-Proto": "javascript"},
+            allow_redirects=False,
+            timeout=10,
+        )
+        self.assertEqual(login_invalid_proto.status_code, 200)
+        self.assertNotIn("javascript:", login_invalid_proto.headers.get("Location", "").lower())
 
     def test_nginx_preview_sandbox_csp_and_aligned_html_static_headers(self):
         home = self.session.get(self.base_url, timeout=10)

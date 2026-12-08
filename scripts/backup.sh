@@ -201,9 +201,20 @@ if [[ "$DRY_RUN" == "1" ]]; then
   exit 0
 fi
 
+STAGE_PARENT=""
+TMP_ARCHIVE=""
+TMP_SHA256=""
+trap 'rm -rf -- "${STAGE_PARENT:-}" "${TMP_ARCHIVE:-}" "${TMP_SHA256:-}"' EXIT
+
 STAGE_PARENT="$(mktemp -d -- "${TMPDIR:-/tmp}/teaminfo-backup.XXXXXX")"
 chmod 700 "$STAGE_PARENT"
-trap 'rm -rf -- "$STAGE_PARENT"' EXIT
+
+sqlite_quote_dot_arg() {
+  local value="$1"
+  value="${value//\\/\\\\}"
+  value="${value//\"/\\\"}"
+  printf '"%s"' "$value"
+}
 
 STAGE="${STAGE_PARENT}/${BUNDLE_NAME}"
 mkdir -p "$STAGE"
@@ -222,15 +233,15 @@ git_sha=${GIT_SHA}
 EOF
 
 if [[ "$MODE" == "sqlite" ]]; then
-  sqlite3 "$SQLITE_PATH_RESOLVED" ".timeout 15000" ".backup '$STAGE/db.sqlite3'"
+  sqlite3 "$SQLITE_PATH_RESOLVED" ".timeout 15000" ".backup $(sqlite_quote_dot_arg "$STAGE/db.sqlite3")"
   INTEGRITY="$(sqlite3 "$STAGE/db.sqlite3" "PRAGMA integrity_check;")"
   if [[ "$INTEGRITY" != "ok" ]]; then
     echo "SQLite backup integrity_check failed: $INTEGRITY" >&2
     exit 1
   fi
 else
-  docker compose "${COMPOSE_ARGS[@]}" exec -T \
-    -e PGPASSWORD="$DATABASE_PASSWORD" \
+  PGPASSWORD="$DATABASE_PASSWORD" docker compose "${COMPOSE_ARGS[@]}" exec -T \
+    -e PGPASSWORD \
     "$DB_SERVICE" \
     pg_dump -U "${DATABASE_USER:-teaminfo}" -d "${DATABASE_NAME:-teaminfo}" -Fc \
     > "$STAGE/db.dump"
@@ -252,11 +263,15 @@ tar "${TAR_MEDIA_ARGS[@]}" -cf "$STAGE/files.tar" "$(basename "$MEDIA_DIR")"
 )
 
 mkdir -p "$OUTPUT_DIR"
-tar -C "$STAGE_PARENT" -czf "$OUT_ARCHIVE" "$BUNDLE_NAME"
-(
-  cd "$(dirname "$OUT_ARCHIVE")"
-  sha256sum "$(basename "$OUT_ARCHIVE")" > "$(basename "$OUT_ARCHIVE").sha256"
-)
+TMP_ARCHIVE="${OUT_ARCHIVE}.$$.tmp"
+TMP_SHA256="${OUT_ARCHIVE}.sha256.$$.tmp"
+tar -C "$STAGE_PARENT" -czf "$TMP_ARCHIVE" "$BUNDLE_NAME"
+ARCHIVE_SHA="$(sha256sum "$TMP_ARCHIVE" | awk '{print $1}')"
+printf '%s  %s\n' "$ARCHIVE_SHA" "$(basename "$OUT_ARCHIVE")" > "$TMP_SHA256"
+mv -f -- "$TMP_ARCHIVE" "$OUT_ARCHIVE"
+TMP_ARCHIVE=""
+mv -f -- "$TMP_SHA256" "${OUT_ARCHIVE}.sha256"
+TMP_SHA256=""
 
 if [[ "$KEEP_COUNT" -gt 0 ]]; then
   mapfile -t MODE_ARCHIVES < <(

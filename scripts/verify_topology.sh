@@ -97,7 +97,7 @@ DJANGO_SECRET_KEY=${SECRET_VAL}
 DJANGO_DEBUG=0
 DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,web
 ENABLE_HTTPS=0
-TRUSTED_PROXY_CIDRS=127.0.0.1/32,172.16.0.0/12
+TRUSTED_PROXY_CIDRS=127.0.0.1/32,10.250.10.0/24
 LAN_BIND_IP=127.0.0.1
 DATABASE_NAME=teaminfo
 DATABASE_USER=teaminfo
@@ -114,6 +114,8 @@ services:
   web:
     env_file: !override
       - ${ENV_FILE}
+    volumes:
+      - ./tests/integration:/app/tests/integration:ro
   worker:
     env_file: !override
       - ${ENV_FILE}

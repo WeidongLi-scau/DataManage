@@ -19,7 +19,7 @@ from django.core.files import File
 from django.core.files.storage import default_storage
 from django.db import transaction
 from django.utils import timezone
-from docx import Document as DocxDocument
+from docx import Document as DocxDocument  # noqa: F401
 from pypdf import PdfReader
 
 from ..models import MaterialVersion, UploadBatchItem
@@ -339,6 +339,105 @@ def _read_zip_xml_root(archive, filename, remaining_budget):
     return ET.fromstring(raw), remaining_budget - len(raw)
 
 
+_DOCX_XML_MAX_BYTES = 20 * 1024 * 1024
+_DOCX_XML_MAX_RATIO = 100
+
+
+def _validate_docx_xml_parts(path, *, max_xml_bytes=_DOCX_XML_MAX_BYTES, max_ratio=_DOCX_XML_MAX_RATIO):
+    total_xml_bytes = 0
+    with zipfile.ZipFile(path) as archive:
+        for info in archive.infolist():
+            lower_name = (info.filename or "").lower()
+            if not (lower_name.endswith(".xml") or lower_name.endswith(".rels")):
+                continue
+            declared_size = max(0, int(info.file_size or 0))
+            comp_size = max(0, int(info.compress_size or 0))
+            if total_xml_bytes + declared_size > max_xml_bytes:
+                raise ValueError("DOCX XML payload exceeds safety budget")
+            if (
+                info.compress_type != zipfile.ZIP_STORED
+                and declared_size > 4096
+                and (comp_size <= 0 or (declared_size / comp_size) > max_ratio)
+            ):
+                raise ValueError("DOCX XML compression ratio exceeds safety limit")
+            chunks = []
+            entry_actual = 0
+            remaining_total = max_xml_bytes - total_xml_bytes
+            with archive.open(info, "r") as source:
+                while entry_actual <= remaining_total:
+                    chunk = source.read(min(65536, remaining_total - entry_actual + 1))
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    entry_actual += len(chunk)
+            if entry_actual > remaining_total:
+                raise ValueError("DOCX XML payload exceeds safety budget")
+            total_xml_bytes += entry_actual
+            if (
+                info.compress_type != zipfile.ZIP_STORED
+                and entry_actual > 4096
+                and (comp_size <= 0 or (entry_actual / comp_size) > max_ratio)
+            ):
+                raise ValueError("DOCX XML compression ratio exceeds safety limit")
+            decoded_lower = _decode_xml_for_guard(b"".join(chunks)).lower()
+            if "<!entity" in decoded_lower or "<!doctype" in decoded_lower:
+                raise ValueError("XML DOCTYPE/ENTITY declarations are not allowed")
+
+
+def _extract_docx_text(
+    path,
+    *,
+    max_xml_bytes=_DOCX_XML_MAX_BYTES,
+    max_ratio=_DOCX_XML_MAX_RATIO,
+    max_chars=1_000_000,
+):
+    """Validate .docx XML entries and stream-extract paragraph text with a 1M-char early stop."""
+    _validate_docx_xml_parts(path, max_xml_bytes=max_xml_bytes, max_ratio=max_ratio)
+    lines = []
+    total_chars = 0
+
+    def _collect_paragraph_text(node, acc):
+        for child in node:
+            ctag = child.tag
+            if ctag.endswith("}p") or ctag == "p":
+                continue
+            if (ctag.endswith("}t") or ctag == "t") and child.text:
+                acc.append(child.text)
+            elif ctag.endswith("}tab") or ctag == "tab":
+                acc.append("\t")
+            elif ctag.endswith("}br") or ctag == "br":
+                acc.append("\n")
+            else:
+                _collect_paragraph_text(child, acc)
+
+    with zipfile.ZipFile(path) as archive:
+        if "word/document.xml" not in archive.namelist():
+            return ""
+        with archive.open("word/document.xml", "r") as xml_stream:
+            for _, elem in ET.iterparse(xml_stream, events=("end",)):
+                tag = elem.tag
+                if tag.endswith("}p") or tag == "p":
+                    parts = []
+                    _collect_paragraph_text(elem, parts)
+                    elem.clear()
+                    cleaned = "".join(parts).replace("\x00", "").strip()
+                    if not cleaned:
+                        continue
+                    sep = 1 if lines else 0
+                    remaining = max_chars - total_chars - sep
+                    if remaining <= 0:
+                        break
+                    if len(cleaned) > remaining:
+                        cleaned = cleaned[:remaining]
+                    lines.append(cleaned)
+                    total_chars += sep + len(cleaned)
+                    if total_chars >= max_chars:
+                        break
+                elif tag.endswith("}tbl") or tag == "tbl" or tag.endswith("}body") or tag == "body":
+                    elem.clear()
+    return "\n".join(lines)[:max_chars]
+
+
 def _extract_word_xml_text(path, *, max_xml_bytes=20 * 1024 * 1024, max_chars=1_000_000):
     """Extract paragraph and table text directly from word/document.xml (supports real .docm packages)."""
     lines = []
@@ -620,6 +719,24 @@ def rebuild_search_index_task():
     )()
 
 
+def _schedule_old_preview_cleanup(old_preview_name: str, new_preview_name: str) -> None:
+    if not old_preview_name or old_preview_name == new_preview_name:
+        return
+
+    def _cleanup():
+        if not MaterialVersion.objects.filter(preview_file=old_preview_name).exists():
+            try:
+                default_storage.delete(old_preview_name)
+            except Exception:
+                logger.warning(
+                    "Could not delete replaced preview file %s",
+                    _sanitize_log(old_preview_name),
+                    exc_info=True,
+                )
+
+    transaction.on_commit(_cleanup)
+
+
 def process_version(version_id, *, force=False):
     started = time.monotonic()
     stale_minutes = max(1, int(getattr(settings, "STALE_PROCESSING_MINUTES", 15)))
@@ -673,6 +790,8 @@ def process_version(version_id, *, force=False):
             version
         )
         return version.status
+    version.extracted_text = ""
+    old_preview_name = version.preview_file.name or ""
     try:
         path = _compat("Path", Path, _ORIG_PATH)(version.original_file.path)
         if not force and version.sha256:
@@ -727,6 +846,8 @@ def process_version(version_id, *, force=False):
                 )
             finally:
                 version._skip_text_chunk_sync = False
+            new_preview_name = version.preview_file.name or ""
+            _schedule_old_preview_cleanup(old_preview_name, new_preview_name)
             sync_version_text_chunks(version)
             UploadBatchItem.objects.filter(
                 material_id=version.material_id,
@@ -763,10 +884,7 @@ def process_version(version_id, *, force=False):
                 version.extracted_text = ""
                 version.error_message = "PDF 原件已保存，可在线预览；正文解析失败，未加入全文检索。"
         elif ext == ".docx" and _compat("_is_docx", _is_docx, _ORIG_IS_DOCX)(path):
-            document = DocxDocument(str(path))
-            paragraphs = [paragraph.text for paragraph in document.paragraphs]
-            table_cells = [cell.text for table in document.tables for row in table.rows for cell in row.cells]
-            version.extracted_text = "\n".join(paragraphs + table_cells).replace("\x00", "")[:1_000_000]
+            version.extracted_text = _extract_docx_text(path)
             version.content_type = OFFICE_MIME_TYPES[".docx"]
             try:
                 _compat("_create_docx_preview", _create_docx_preview, _ORIG_CREATE_DOCX_PREVIEW)(version, path)
@@ -865,6 +983,7 @@ def process_version(version_id, *, force=False):
             _sanitize_log(type(exc).__name__),
         )
         version.status = MaterialVersion.Status.FAILED
+        version.extracted_text = ""
         version.error_message = f"文件解析失败：{type(exc).__name__}"[:500]
     version.extracted_text = _sanitize_extracted_text(version.extracted_text)
     version.error_message = _sanitize_extracted_text(version.error_message, max_chars=500)
@@ -883,6 +1002,9 @@ def process_version(version_id, *, force=False):
         )
     finally:
         version._skip_text_chunk_sync = False
+    if version.status == MaterialVersion.Status.READY:
+        new_preview_name = version.preview_file.name or ""
+        _schedule_old_preview_cleanup(old_preview_name, new_preview_name)
     sync_version_text_chunks(version)
     UploadBatchItem.objects.filter(
         material_id=version.material_id,

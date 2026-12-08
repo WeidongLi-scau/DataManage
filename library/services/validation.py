@@ -24,6 +24,10 @@ def parse_ascii_int(value, *, min_value=0, max_value=MAX_DB_INT64):
     return parsed
 
 
+def strip_nul(value: str | None) -> str:
+    return (value or "").replace("\x00", "")
+
+
 def parse_safe_date(raw_value):
     if not isinstance(raw_value, str):
         return None

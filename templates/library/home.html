@@ -109,7 +109,7 @@
     </details>
   </form>
 
-  <div class="preset-bar" data-saved-presets data-server-synced="1" data-save-url="{% url 'saved_filters' %}">
+  <div class="preset-bar" data-saved-presets data-server-synced="1" data-user-id="{{ request.user.pk|default:'' }}" data-save-url="{% url 'saved_filters' %}">
     <span class="preset-bar-label">已存：</span>
     <div class="tag-row" data-preset-list>
       {% for sf in saved_filters %}

@@ -127,6 +127,7 @@
     }
     if (select.dataset.uiSelectReady === "1") return null;
 
+    const ac = new AbortController();
     uidCounter += 1;
     const uid = uidCounter;
     const anchorUid = `uiselect-${uid}`;
@@ -186,11 +187,15 @@
     }
 
     if (boundLabel) {
-      boundLabel.addEventListener("click", (event) => {
-        if (wrap.contains(event.target)) return;
-        event.preventDefault();
-        if (!trigger.disabled) trigger.focus();
-      });
+      boundLabel.addEventListener(
+        "click",
+        (event) => {
+          if (wrap.contains(event.target)) return;
+          event.preventDefault();
+          if (!trigger.disabled) trigger.focus();
+        },
+        { signal: ac.signal }
+      );
     }
 
     const describedBy = select.getAttribute("aria-describedby");
@@ -247,12 +252,12 @@
       inactiveOwner?.removeAttribute("aria-activedescendant");
       activeOwner.setAttribute("aria-activedescendant", item.id);
       if (scroll) {
-        item.scrollIntoView({ block: "nearest" });
+        item.scrollIntoView?.({ block: "nearest" });
       }
     };
 
     const syncTriggerDisplay = () => {
-      const selectedOpt = select.selectedOptions[0] || select.options[select.selectedIndex] || null;
+      const selectedOpt = select.selectedOptions?.[0] || select.options[select.selectedIndex] || null;
       const text = selectedOpt ? (selectedOpt.textContent || "").trim() : "";
       valueEl.textContent = text;
       valueEl.classList.toggle("is-placeholder", Boolean(!selectedOpt || selectedOpt.value === ""));
@@ -429,9 +434,9 @@
           closePopover({ restoreFocus: false });
         }
       };
-      window.addEventListener("resize", updatePos, { passive: true });
-      window.addEventListener("scroll", updatePos, { capture: true, passive: true });
-      if (!usePopover) document.addEventListener("pointerdown", onDocClick);
+      window.addEventListener("resize", updatePos, { passive: true, signal: ac.signal });
+      window.addEventListener("scroll", updatePos, { capture: true, passive: true, signal: ac.signal });
+      if (!usePopover) document.addEventListener("pointerdown", onDocClick, { signal: ac.signal });
       cleanupPositionListeners = () => {
         if (posRaf) {
           cancelAnimationFrame(posRaf);
@@ -580,30 +585,42 @@
       popover.append(searchWrap, listbox, emptyMsg);
       wrap.append(popover);
 
-      searchInput.addEventListener("input", applyFilter);
-      searchInput.addEventListener("keydown", handleOpenKeydown);
+      searchInput.addEventListener("input", applyFilter, { signal: ac.signal });
+      searchInput.addEventListener("keydown", handleOpenKeydown, { signal: ac.signal });
 
-      listbox.addEventListener("click", (event) => {
-        const opt = event.target.closest('[role="option"]');
-        if (opt) commitOptionItem(opt);
-      });
+      listbox.addEventListener(
+        "click",
+        (event) => {
+          const opt = event.target.closest('[role="option"]');
+          if (opt) commitOptionItem(opt);
+        },
+        { signal: ac.signal }
+      );
 
-      listbox.addEventListener("mousemove", (event) => {
-        const opt = event.target.closest('[role="option"]');
-        if (!opt || opt.getAttribute("aria-disabled") === "true") return;
-        if (opt.getAttribute("data-active") === "true") return;
-        setActiveItem(opt, {
-          focusInput: Boolean(searchInput && !searchWrap?.hidden && document.activeElement === searchInput),
-          scroll: false,
-        });
-      });
+      listbox.addEventListener(
+        "mousemove",
+        (event) => {
+          const opt = event.target.closest('[role="option"]');
+          if (!opt || opt.getAttribute("aria-disabled") === "true") return;
+          if (opt.getAttribute("data-active") === "true") return;
+          setActiveItem(opt, {
+            focusInput: Boolean(searchInput && !searchWrap?.hidden && document.activeElement === searchInput),
+            scroll: false,
+          });
+        },
+        { signal: ac.signal }
+      );
 
       if (usePopover) {
-        popover.addEventListener("toggle", (event) => {
-          if (event.newState === "closed" && isOpen) {
-            onClosedCleanup();
-          }
-        });
+        popover.addEventListener(
+          "toggle",
+          (event) => {
+            if (event.newState === "closed" && isOpen) {
+              onClosedCleanup();
+            }
+          },
+          { signal: ac.signal }
+        );
       }
 
       return popover;
@@ -652,7 +669,8 @@
       setActiveItem(selected, { focusInput: useSearchFocus });
       if (useSearchFocus) {
         requestAnimationFrame(() => {
-          searchInput?.focus({ preventScroll: true });
+          if (!isOpen || !searchInput?.isConnected) return;
+          searchInput.focus({ preventScroll: true });
         });
       }
     };
@@ -671,61 +689,78 @@
       if (restoreFocus) trigger.focus({ preventScroll: true });
     };
 
-    trigger.addEventListener("click", () => {
-      if (isOpen) {
-        closePopover({ restoreFocus: false });
-      } else {
-        openPopover();
-      }
-    });
+    trigger.addEventListener(
+      "click",
+      () => {
+        if (isOpen) {
+          closePopover({ restoreFocus: false });
+        } else {
+          openPopover();
+        }
+      },
+      { signal: ac.signal }
+    );
 
-    trigger.addEventListener("keydown", (event) => {
-      if (isImeEvent(event)) {
-        if (isOpen && event.key === "Escape") {
+    trigger.addEventListener(
+      "keydown",
+      (event) => {
+        if (isImeEvent(event)) {
+          if (isOpen && event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+          return;
+        }
+        if (isOpen) {
+          handleOpenKeydown(event);
+          return;
+        }
+        if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Enter" || event.key === " ") {
           event.preventDefault();
-          event.stopPropagation();
+          openPopover();
+          return;
         }
-        return;
-      }
-      if (isOpen) {
-        handleOpenKeydown(event);
-        return;
-      }
-      if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        openPopover();
-        return;
-      }
-      if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
-        const ch = event.key.toLocaleLowerCase();
-        typeaheadBuffer += ch;
-        clearTimeout(typeaheadTimer);
-        typeaheadTimer = setTimeout(() => {
-          typeaheadBuffer = "";
-        }, 600);
-        const matchOpt = Array.from(select.options).find(
-          (opt) => !opt.matches(":disabled") && (opt.textContent || "").trim().toLocaleLowerCase().startsWith(typeaheadBuffer)
-        );
-        if (matchOpt) {
-          matchOpt.selected = true;
-          syncTriggerDisplay();
-          select.dispatchEvent(new Event("input", { bubbles: true }));
-          select.dispatchEvent(new Event("change", { bubbles: true }));
+        if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          const ch = event.key.toLocaleLowerCase();
+          typeaheadBuffer += ch;
+          clearTimeout(typeaheadTimer);
+          typeaheadTimer = setTimeout(() => {
+            typeaheadBuffer = "";
+          }, 600);
+          const matchOpt = Array.from(select.options).find(
+            (opt) => !opt.matches(":disabled") && (opt.textContent || "").trim().toLocaleLowerCase().startsWith(typeaheadBuffer)
+          );
+          if (matchOpt) {
+            matchOpt.selected = true;
+            syncTriggerDisplay();
+            select.dispatchEvent(new Event("input", { bubbles: true }));
+            select.dispatchEvent(new Event("change", { bubbles: true }));
+          }
         }
-      }
-    });
+      },
+      { signal: ac.signal }
+    );
 
-    select.addEventListener("change", () => {
-      syncTriggerDisplay();
-    });
-
-    select.form?.addEventListener("reset", () => {
-      requestAnimationFrame(() => {
-        optionsDirty = true;
+    select.addEventListener(
+      "change",
+      () => {
         syncTriggerDisplay();
-        if (isOpen) rebuildOptions();
-      });
-    });
+      },
+      { signal: ac.signal }
+    );
+
+    select.form?.addEventListener(
+      "reset",
+      () => {
+        requestAnimationFrame(() => {
+          if (ac.signal.aborted || !select.isConnected) return;
+          optionsDirty = true;
+          syncTriggerDisplay();
+          if (isOpen) rebuildOptions();
+        });
+      },
+      { signal: ac.signal }
+    );
 
     const selectObserver = new MutationObserver(() => {
       optionsDirty = true;
@@ -741,11 +776,17 @@
 
     const destroy = () => {
       closePopover({ restoreFocus: false });
+      trigger.setAttribute("aria-expanded", "false");
+      ac.abort();
       selectObserver.disconnect();
       detachPositionListeners();
       clearTimeout(typeaheadTimer);
       popover?.remove();
       popover = null;
+      searchWrap = null;
+      searchInput = null;
+      listbox = null;
+      emptyMsg = null;
       deleteDynamicCssRule(`trigger:${anchorUid}`);
       deleteDynamicCssRule(`popover:${anchorUid}`);
       selectRegistry.delete(select);

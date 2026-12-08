@@ -809,3 +809,67 @@ class SystemAdaptationM1ToM6Tests(TestCase):
         self.assertEqual(version.status, MaterialVersion.Status.READY)
         self.assertEqual(version.extracted_text, "模型 fire 与变量 𝑛𝑡测试")
         version.extracted_text.encode("utf-8")
+
+    def test_p2_2_system_status_5_orphan_categories_rq_depths_and_audit_action(self):
+        import sys
+        from unittest.mock import MagicMock
+
+        from library.services.audit import AUDIT_ACTION_GROUPS, AUDIT_ACTION_LABELS, describe_audit_action
+
+        self.assertIn("system.storage.refresh", AUDIT_ACTION_GROUPS["system"])
+        self.assertIn("system.storage.refresh", AUDIT_ACTION_LABELS)
+        self.assertNotEqual(describe_audit_action("system.storage.refresh")[0], "其他")
+
+        fake_orphans = {
+            "orphan_stored_file_count": 1,
+            "orphan_stored_file_bytes": 100,
+            "orphan_preview_count": 2,
+            "orphan_preview_bytes": 200,
+            "untracked_object_count": 3,
+            "untracked_object_bytes": 300,
+            "orphan_original_count": 4,
+            "orphan_original_bytes": 400,
+            "orphan_thumbnail_count": 5,
+            "orphan_thumbnail_bytes": 500,
+            "orphan_file_count": 15,
+            "orphan_reclaimable_bytes": 1500,
+        }
+
+        def _fake_queue(name, connection=None):
+            q = MagicMock()
+            q.count = 11 if name == "search" else 7
+            return q
+
+        def _fake_failed_registry(name, connection=None):
+            reg = MagicMock()
+            reg.count = 3 if name == "search" else 2
+            return reg
+
+        fake_redis_mod = MagicMock()
+        fake_rq_mod = MagicMock()
+        fake_rq_mod.Worker.all.return_value = [MagicMock()]
+        fake_rq_mod.Queue.side_effect = _fake_queue
+        fake_rq_reg_mod = MagicMock()
+        fake_rq_reg_mod.FailedJobRegistry.side_effect = _fake_failed_registry
+
+        self.client.force_login(self.admin)
+        with (
+            override_settings(DEV_SYNC_FILE_PROCESSING=False, REDIS_URL="redis://127.0.0.1:6379/0"),
+            patch("library.views.system.estimate_orphan_storage", return_value=fake_orphans),
+            patch.dict(
+                sys.modules,
+                {"redis": fake_redis_mod, "rq": fake_rq_mod, "rq.registry": fake_rq_reg_mod},
+            ),
+        ):
+            resp = self.client.get(reverse("system_status"))
+
+        self.assertEqual(resp.status_code, 200)
+        for key, val in fake_orphans.items():
+            self.assertEqual(resp.context[key], val, f"Missing/mismatched context key {key}")
+        self.assertEqual(resp.context["rq_queue_depth"], 7)
+        self.assertEqual(resp.context["rq_search_queue_depth"], 11)
+        self.assertEqual(resp.context["rq_failed_job_count"], 5)
+        html = resp.content.decode("utf-8")
+        self.assertIn("11", html)
+        self.assertIn("5", html)
+        self.assertIn("4", html)

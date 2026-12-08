@@ -58,6 +58,7 @@ EXCLUDED_SUFFIXES = frozenset({".pyc", ".pyo", ".pyd", ".sqlite3", ".log"})
 REQUIRED_SKILL_FILES = (
     "SKILL.md",
     "scripts/teaminfo_cli.py",
+    "scripts/teaminfo_mcp.py",
 )
 PAT_SECRET_RE = re.compile(rb"ti_pat_[0-9a-fA-F]{8}_[A-Za-z0-9_-]{8,}")
 PAT_LITERAL_RE = re.compile(r"ti_pat_[A-Za-z0-9_\-\u0080-\uffff]+")
@@ -844,6 +845,14 @@ def _validate_skill_tree(skill_dir: Path) -> dict[str, Any]:
         raise InstallerError(
             "INVALID_SKILL_FILE",
             f"Failed to read scripts/teaminfo_cli.py: {exc}",
+            exit_code=2,
+        ) from exc
+    try:
+        (skill_dir / "scripts" / "teaminfo_mcp.py").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise InstallerError(
+            "INVALID_SKILL_FILE",
+            f"Failed to read scripts/teaminfo_mcp.py: {exc}",
             exit_code=2,
         ) from exc
     ver_match = CLI_VERSION_RE.search(cli_src)

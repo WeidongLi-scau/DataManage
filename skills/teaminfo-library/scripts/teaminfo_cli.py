@@ -232,8 +232,15 @@ def _is_non_loopback_http(url: str) -> bool:
         return False
     if parsed.scheme.lower() != "http":
         return False
-    host = (hostname or "").lower()
+    host = (hostname or "").strip().lower().rstrip(".")
     return host not in _LOOPBACK_HOSTS
+
+
+def _is_insecure_http_allowed(args: argparse.Namespace) -> bool:
+    if bool(getattr(args, "allow_insecure_http", False)):
+        return True
+    env_val = os.environ.get("TEAMINFO_ALLOW_INSECURE_HTTP", "").strip().lower()
+    return env_val in ("1", "true", "yes")
 
 
 def _safe_expanduser(raw_path: str | Path, *, code: str = "INVALID_PATH", label: str = "path") -> Path:
@@ -419,6 +426,15 @@ def _resolve_credentials(
         source = f"config:{config_path}"
     else:
         source = f"url:{url_source},token:{token_source}"
+
+    if _is_non_loopback_http(base_url) and not _is_insecure_http_allowed(args):
+        raise CLIError(
+            EXIT_USAGE,
+            "INSECURE_HTTP_WITH_TOKEN",
+            "Refusing to send PAT token over non-loopback plain http:// URL; "
+            "use https://, pass --allow-insecure-http, or set TEAMINFO_ALLOW_INSECURE_HTTP=1.",
+            details={"url": base_url},
+        )
 
     return {
         "base_url": base_url,
@@ -886,7 +902,7 @@ def _open_request(
             raise CLIError(EXIT_USAGE, "INVALID_ARGUMENT", f"Invalid request parameter: {exc}") from exc
         except (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError) as exc:
             conn.close()
-            if reused and not stale_retried and (is_idempotent or can_retry_body):
+            if reused and not stale_retried and is_idempotent:
                 stale_retried = True
                 continue
             raise CLIError(EXIT_NETWORK, "NETWORK_ERROR", f"Request failed: {exc}") from exc
@@ -1417,6 +1433,15 @@ def _cmd_login(args: argparse.Namespace) -> int:
 
     if not raw_token:
         raise CLIError(EXIT_USAGE, "MISSING_TOKEN", "Personal Access Token cannot be empty.")
+
+    if _is_non_loopback_http(base_url) and not _is_insecure_http_allowed(args):
+        raise CLIError(
+            EXIT_USAGE,
+            "INSECURE_HTTP_WITH_TOKEN",
+            "Refusing to send PAT token over non-loopback plain http:// URL; "
+            "use https://, pass --allow-insecure-http, or set TEAMINFO_ALLOW_INSECURE_HTTP=1.",
+            details={"url": base_url},
+        )
 
     timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
     me_data = _api_request_json(
@@ -2303,6 +2328,28 @@ def _cmd_update(args: argparse.Namespace) -> int:
         payload["extra_metadata"] = _parse_json_object_arg(args.extra_metadata_json, flag_name="--extra-metadata-json")
     if getattr(args, "confirm_public", False):
         payload["confirm_public"] = True
+    if getattr(args, "author_role", None) is not None:
+        payload["author_role"] = args.author_role
+    if getattr(args, "corresponding_authors", None) is not None:
+        payload["corresponding_authors"] = args.corresponding_authors
+    if getattr(args, "journal_abbreviation", None) is not None:
+        payload["journal_abbreviation"] = args.journal_abbreviation
+    if getattr(args, "entry_overrides_json", None) is not None:
+        try:
+            parsed_overrides = json.loads(args.entry_overrides_json)
+        except json.JSONDecodeError as exc:
+            raise CLIError(
+                EXIT_USAGE,
+                "CLI_USAGE_ERROR",
+                f"--entry-overrides-json is not valid JSON: {exc}",
+            )
+        if not isinstance(parsed_overrides, (list, dict)):
+            raise CLIError(
+                EXIT_USAGE,
+                "CLI_USAGE_ERROR",
+                "--entry-overrides-json must be a JSON object or array.",
+            )
+        payload["entry_overrides"] = parsed_overrides
 
     creds = _resolve_credentials(args)
     timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
@@ -2441,6 +2488,28 @@ def _cmd_organize(args: argparse.Namespace) -> int:
         payload["authorization_confirmed"] = True
     if getattr(args, "confirm_public", False):
         payload["confirm_public"] = True
+    if getattr(args, "author_role", None) is not None:
+        payload["author_role"] = args.author_role
+    if getattr(args, "corresponding_authors", None) is not None:
+        payload["corresponding_authors"] = args.corresponding_authors
+    if getattr(args, "journal_abbreviation", None) is not None:
+        payload["journal_abbreviation"] = args.journal_abbreviation
+    if getattr(args, "entry_overrides_json", None) is not None:
+        try:
+            parsed_overrides = json.loads(args.entry_overrides_json)
+        except json.JSONDecodeError as exc:
+            raise CLIError(
+                EXIT_USAGE,
+                "CLI_USAGE_ERROR",
+                f"--entry-overrides-json is not valid JSON: {exc}",
+            )
+        if not isinstance(parsed_overrides, (list, dict)):
+            raise CLIError(
+                EXIT_USAGE,
+                "CLI_USAGE_ERROR",
+                "--entry-overrides-json must be a JSON object or array.",
+            )
+        payload["entry_overrides"] = parsed_overrides
 
     creds = _resolve_credentials(args)
     timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
@@ -2654,16 +2723,25 @@ def _cmd_filter(args: argparse.Namespace) -> int:
             json_body=payload,
         )
     elif sub == "update":
-        payload = {}
+        expected = (getattr(args, "expected_updated_at", None) or "").strip()
+        if not expected:
+            raise CLIError(
+                EXIT_USAGE,
+                "MISSING_EXPECTED_UPDATED_AT",
+                "--expected-updated-at is required for filter update.",
+            )
+        payload = {"expected_updated_at": expected}
+        has_updates = False
         if getattr(args, "name", None) is not None:
             payload["name"] = args.name
+            has_updates = True
         if getattr(args, "query_string", None) is not None:
             payload["query_string"] = args.query_string
+            has_updates = True
         if getattr(args, "query_params_json", None) is not None:
             payload["query_params"] = _parse_json_object_arg(args.query_params_json, flag_name="--query-params-json")
-        if getattr(args, "expected_updated_at", None) is not None:
-            payload["expected_updated_at"] = args.expected_updated_at
-        if not payload:
+            has_updates = True
+        if not has_updates:
             raise CLIError(EXIT_USAGE, "MISSING_FIELDS", "Specify --name, --query-string, or --query-params-json.")
         data = _api_request_json(
             base_url=creds["base_url"],
@@ -2720,16 +2798,25 @@ def _cmd_annotate(args: argparse.Namespace) -> int:
             json_body=payload,
         )
     elif sub == "edit":
-        payload = {}
+        expected = (getattr(args, "expected_updated_at", None) or "").strip()
+        if not expected:
+            raise CLIError(
+                EXIT_USAGE,
+                "MISSING_EXPECTED_UPDATED_AT",
+                "--expected-updated-at is required for annotate edit.",
+            )
+        payload = {"expected_updated_at": expected}
+        has_updates = False
         if getattr(args, "body", None) is not None:
             payload["body"] = args.body
+            has_updates = True
         if getattr(args, "version_id", None) is not None:
             payload["version_id"] = args.version_id
+            has_updates = True
         if getattr(args, "version_number", None) is not None:
             payload["version_number"] = args.version_number
-        if getattr(args, "expected_updated_at", None) is not None:
-            payload["expected_updated_at"] = args.expected_updated_at
-        if not payload:
+            has_updates = True
+        if not has_updates:
             raise CLIError(EXIT_USAGE, "MISSING_FIELDS", "Specify --body, --version-id, or --version-number.")
         data = _api_request_json(
             base_url=creds["base_url"],
@@ -2892,6 +2979,28 @@ def _cmd_bib_import(args: argparse.Namespace) -> int:
         payload["selected_indices"] = selected_indices
     if getattr(args, "confirm_public", False):
         payload["confirm_public"] = True
+    if getattr(args, "author_role", None) is not None:
+        payload["author_role"] = args.author_role
+    if getattr(args, "corresponding_authors", None) is not None:
+        payload["corresponding_authors"] = args.corresponding_authors
+    if getattr(args, "journal_abbreviation", None) is not None:
+        payload["journal_abbreviation"] = args.journal_abbreviation
+    if getattr(args, "entry_overrides_json", None) is not None:
+        try:
+            parsed_overrides = json.loads(args.entry_overrides_json)
+        except json.JSONDecodeError as exc:
+            raise CLIError(
+                EXIT_USAGE,
+                "CLI_USAGE_ERROR",
+                f"--entry-overrides-json is not valid JSON: {exc}",
+            )
+        if not isinstance(parsed_overrides, (list, dict)):
+            raise CLIError(
+                EXIT_USAGE,
+                "CLI_USAGE_ERROR",
+                "--entry-overrides-json must be a JSON object or array.",
+            )
+        payload["entry_overrides"] = parsed_overrides
 
     creds = _resolve_credentials(args)
     timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
@@ -2977,6 +3086,13 @@ def _build_shared_parent(*, suppress_defaults: bool) -> _CLIArgumentParser:
         action="store_true",
         default=bool_default,
         help="Output aligned ASCII/UTF-8 table to stdout",
+    )
+    parent.add_argument(
+        "--allow-insecure-http",
+        dest="allow_insecure_http",
+        action="store_true",
+        default=bool_default,
+        help="Allow sending PAT tokens over non-loopback plain http:// URLs (unsafe; overrides TEAMINFO_ALLOW_INSECURE_HTTP)",
     )
     return parent
 
@@ -3362,13 +3478,15 @@ def build_parser() -> _CLIArgumentParser:
     fl_q.add_argument("--query-params-json", help="JSON object of filter params")
     p_fl_save.set_defaults(handler=_cmd_filter)
 
-    p_fl_upd = filter_subs.add_parser("update", parents=[sub_parent], help="Update a saved filter")
+    p_fl_upd = filter_subs.add_parser(
+        "update", parents=[sub_parent], help="Update a saved filter (requires optimistic lock)"
+    )
     p_fl_upd.add_argument("filter_id", type=int, help="Saved filter ID")
     p_fl_upd.add_argument("--name", help="Updated filter name")
     fl_uq = p_fl_upd.add_mutually_exclusive_group()
     fl_uq.add_argument("--query-string", help="Updated query string")
     fl_uq.add_argument("--query-params-json", help="Updated JSON object of filter params")
-    p_fl_upd.add_argument("--expected-updated-at", help="Optional optimistic lock token")
+    p_fl_upd.add_argument("--expected-updated-at", help="Optimistic lock version_token or ISO updated_at (required)")
     p_fl_upd.set_defaults(handler=_cmd_filter)
 
     p_fl_del = filter_subs.add_parser("delete", parents=[sub_parent], help="Delete a saved filter")
@@ -3391,12 +3509,14 @@ def build_parser() -> _CLIArgumentParser:
     p_an_add.add_argument("--version-number", type=int, help="Target version number")
     p_an_add.set_defaults(handler=_cmd_annotate)
 
-    p_an_edit = ann_subs.add_parser("edit", parents=[sub_parent], help="Edit an existing annotation")
+    p_an_edit = ann_subs.add_parser(
+        "edit", parents=[sub_parent], help="Edit an existing annotation (requires optimistic lock)"
+    )
     p_an_edit.add_argument("annotation_id", type=int, help="Annotation ID")
     p_an_edit.add_argument("--body", help="Updated annotation body")
     p_an_edit.add_argument("--version-id", type=int, help="Updated version ID")
     p_an_edit.add_argument("--version-number", type=int, help="Updated version number")
-    p_an_edit.add_argument("--expected-updated-at", help="Optional optimistic lock token")
+    p_an_edit.add_argument("--expected-updated-at", help="Optimistic lock version_token or ISO updated_at (required)")
     p_an_edit.set_defaults(handler=_cmd_annotate)
 
     p_an_del = ann_subs.add_parser("delete", parents=[sub_parent], help="Delete an annotation")
@@ -3476,6 +3596,23 @@ def build_parser() -> _CLIArgumentParser:
         "--confirm-public",
         action="store_true",
         help="Explicitly confirm importing entries into a public ArchiveGroup",
+    )
+    p_bib.add_argument(
+        "--author-role",
+        choices=("first", "corresponding", "first_corresponding", "co_first"),
+        help="Default publication authorship role badge for imported entries",
+    )
+    p_bib.add_argument(
+        "--corresponding-authors",
+        help="Default corresponding author(s) for imported entries",
+    )
+    p_bib.add_argument(
+        "--journal-abbreviation",
+        help="Default journal abbreviation for imported entries",
+    )
+    p_bib.add_argument(
+        "--entry-overrides-json",
+        help="JSON object or array of per-entry BibTeX overrides",
     )
     p_bib.set_defaults(handler=_cmd_bib_import)
 

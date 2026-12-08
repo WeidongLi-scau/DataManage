@@ -134,10 +134,12 @@ class Phase4InstallerHardeningTests(TestCase):
     ) -> Path:
         skill_md = b"---\nname: teaminfo-library\ndescription: Use when testing installer.\n---\n\n# TeamInfo Library\n"
         cli_py = b'CLI_VERSION = "1.0.0"\n'
+        mcp_py = b'CLI_VERSION = "1.0.0"\n'
         with tarfile.open(dest, "w:gz") as tf:
             for rel, payload in [
                 (f"{skill_dir_prefix}SKILL.md", skill_md),
                 (f"{skill_dir_prefix}scripts/teaminfo_cli.py", cli_py),
+                (f"{skill_dir_prefix}scripts/teaminfo_mcp.py", mcp_py),
                 *(extra_members or []),
             ]:
                 info = tarfile.TarInfo(rel)
@@ -1501,3 +1503,190 @@ class Phase4BenchmarkAndCiRegressionTests(TestCase):
         # R1/R6 SKILL.md word-count guard (< 500 words)
         skill_md = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
         self.assertLess(len(skill_md.split()), 500)
+
+    def test_p4_4_benchmark_scale_covers_batch_date_year_routes_and_sql_hygiene(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            json_out = Path(tmp) / "bench_p4.json"
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(BENCHMARK_PY),
+                    "--scale",
+                    "10",
+                    "--runs",
+                    "1",
+                    "--realistic-text-kb",
+                    "2",
+                    "--stored-files",
+                    "2",
+                    "--skip-cwv",
+                    "--assert-sql-budget",
+                    "--json-out",
+                    str(json_out),
+                ],
+                capture_output=True,
+                text=True,
+                cwd=str(REPO_ROOT),
+                timeout=120,
+            )
+            self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+            report = json.loads(json_out.read_text(encoding="utf-8"))
+            sql_labels = {row["label"] for row in report["sql"]}
+            http_labels = {row["label"] for row in report["http"]}
+            for required_label in (
+                "upload_batch_detail",
+                "upload_batch_status",
+                "home_date_filter",
+                "home_year_filter",
+                "publications_year_filter",
+            ):
+                self.assertIn(required_label, sql_labels)
+                self.assertIn(required_label, http_labels)
+
+        bench_src = BENCHMARK_PY.read_text(encoding="utf-8")
+        self.assertIn("UploadBatch", bench_src)
+        self.assertIn("extracted_text", bench_src)
+        self.assertIn("EXTRACT(", bench_src)
+
+    def test_p4_4_ci_workflow_shellcheck_and_postgres_0018_offset_checks(self):
+        ci_text = CI_YML.read_text(encoding="utf-8")
+        ci_doc = yaml.safe_load(ci_text)
+        lint_steps = ci_doc["jobs"]["lint-and-checks"]["steps"]
+        lint_runs = "\n".join(str(step.get("run", "")) for step in lint_steps)
+        self.assertIn("shellcheck -S warning", lint_runs)
+        for script_rel in (
+            "run-local.sh",
+            "scripts/_archive_verify.sh",
+            "scripts/backup.sh",
+            "scripts/restore.sh",
+            "scripts/restore-check.sh",
+            "scripts/verify_topology.sh",
+            "skills/teaminfo-library/scripts/install.sh",
+        ):
+            self.assertIn(script_rel, lint_runs)
+
+        pg_steps = ci_doc["jobs"]["postgres-topology-integration"]["steps"]
+        pg_runs = "\n".join(str(step.get("run", "")) for step in pg_steps)
+        self.assertIn("pub_date_idx", pg_runs)
+        self.assertIn("MAX_DB_INT32", pg_runs)
+
+
+class Phase4McpHardeningTests(TestCase):
+    """P4-2 regressions for teaminfo_mcp.py schema validation, timeout, redaction, and bib-import flags."""
+
+    def test_p4_2_validate_tool_arguments_enforces_enum_min_max_and_rejects_bool(self):
+        mcp_mod = _load_script_module("teaminfo_mcp_p4_val", MCP_PY)
+        bad_calls = [
+            ("teaminfo_cite", {"format": "invalid_fmt"}),
+            ("teaminfo_search", {"page": 0}),
+            ("teaminfo_search", {"page_size": 101}),
+            ("teaminfo_read_text", {"material_id": 1, "offset": -1}),
+            ("teaminfo_read_text", {"material_id": 1, "limit": 50001}),
+            ("teaminfo_search", {"page": True}),
+            ("teaminfo_read_text", {"material_id": 1, "offset": False}),
+        ]
+        with mock.patch.object(
+            mcp_mod.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess(args=[], returncode=0, stdout="{}", stderr=""),
+        ) as mock_run:
+            for idx, (tool_name, args) in enumerate(bad_calls, start=1):
+                line = json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": idx,
+                        "method": "tools/call",
+                        "params": {"name": tool_name, "arguments": args},
+                    }
+                )
+                resp = mcp_mod.handle_jsonrpc_line(line)
+                self.assertIsNotNone(resp)
+                self.assertIn("error", resp, f"Expected JSON-RPC error for {(tool_name, args)}, got {resp}")
+                self.assertEqual(resp["error"]["code"], -32602)
+            mock_run.assert_not_called()
+
+    def test_p4_2_subprocess_timeout_validation_timeout_expired_oserror_and_redaction(self):
+        mcp_mod = _load_script_module("teaminfo_mcp_p4_to", MCP_PY)
+        secret_pat = "ti_pat_deadbeef_secret1234567890"
+
+        # Invalid/non-positive/NaN/Inf TEAMINFO_MCP_TIMEOUT must fall back cleanly to 120.0
+        for raw_val, expected_timeout in [
+            ("5.5", 5.5),
+            ("0", 120.0),
+            ("-3", 120.0),
+            ("nan", 120.0),
+            ("inf", 120.0),
+            ("not-a-float", 120.0),
+        ]:
+            with (
+                mock.patch.dict(os.environ, {"TEAMINFO_MCP_TIMEOUT": raw_val}, clear=False),
+                mock.patch.object(
+                    mcp_mod.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess(args=[], returncode=0, stdout="{}", stderr=""),
+                ) as mock_run,
+            ):
+                res = mcp_mod._call_tool("teaminfo_whoami", {})
+                self.assertFalse(res.get("isError", False))
+                self.assertEqual(mock_run.call_args.kwargs.get("timeout"), expected_timeout)
+
+        # TimeoutExpired -> isError=True, CLI_TIMEOUT, raw PAT scrubbed if echoed
+        timeout_exc = subprocess.TimeoutExpired(cmd=["cli", secret_pat], timeout=5.5, stderr=f"timed out {secret_pat}")
+        with (
+            mock.patch.dict(os.environ, {"TEAMINFO_MCP_TIMEOUT": "5.5"}, clear=False),
+            mock.patch.object(mcp_mod.subprocess, "run", side_effect=timeout_exc),
+        ):
+            res_to = mcp_mod._call_tool("teaminfo_whoami", {})
+            self.assertTrue(res_to.get("isError"))
+            err_to = json.loads(res_to["content"][0]["text"])
+            self.assertEqual(err_to["code"], "CLI_TIMEOUT")
+            self.assertNotIn(secret_pat, res_to["content"][0]["text"])
+
+        # OSError -> isError=True, CLI_EXEC_ERROR, scrubbed ti_pat_[REDACTED]
+        with mock.patch.object(mcp_mod.subprocess, "run", side_effect=OSError(f"exec boom {secret_pat}")):
+            res_os = mcp_mod._call_tool("teaminfo_whoami", {})
+            self.assertTrue(res_os.get("isError"))
+            err_os = json.loads(res_os["content"][0]["text"])
+            self.assertEqual(err_os["code"], "CLI_EXEC_ERROR")
+            self.assertNotIn(secret_pat, res_os["content"][0]["text"])
+            self.assertIn("ti_pat_[REDACTED]", res_os["content"][0]["text"])
+
+    def test_p4_2_allow_insecure_http_env_passthrough_and_bib_import_schema(self):
+        mcp_mod = _load_script_module("teaminfo_mcp_p4_bib", MCP_PY)
+        bib_spec = mcp_mod.TOOL_SPECS["teaminfo_bib_import"]
+        schema = bib_spec["inputSchema"]
+        self.assertFalse(schema.get("additionalProperties", True))
+        props = schema["properties"]
+        for forbidden in ("token", "cookie", "hard_purge", "purge"):
+            self.assertNotIn(forbidden, props)
+        for new_prop in ("author_role", "corresponding_authors", "journal_abbreviation", "entry_overrides_json"):
+            self.assertIn(new_prop, props)
+
+        cli_args, _ = mcp_mod._build_bib_import_args(
+            {
+                "bibtex": "@article{k,title={T}}",
+                "dry_run": True,
+                "author_role": "corresponding",
+                "corresponding_authors": "Alice",
+                "journal_abbreviation": "IEEE IoT J",
+                "entry_overrides_json": '{"0":{"year":2024}}',
+            }
+        )
+        joined = " ".join(cli_args)
+        self.assertIn("--author-role", joined)
+        self.assertIn("--corresponding-authors", joined)
+        self.assertIn("--journal-abbreviation", joined)
+        self.assertIn("--entry-overrides-json", joined)
+
+        with (
+            mock.patch.dict(os.environ, {"TEAMINFO_ALLOW_INSECURE_HTTP": "1"}, clear=False),
+            mock.patch.object(
+                mcp_mod.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(args=[], returncode=0, stdout="{}", stderr=""),
+            ) as mock_run,
+        ):
+            mcp_mod._call_tool("teaminfo_whoami", {})
+            passed_env = mock_run.call_args.kwargs.get("env")
+            effective_env = passed_env if passed_env is not None else os.environ
+            self.assertEqual(effective_env.get("TEAMINFO_ALLOW_INSECURE_HTTP"), "1")
