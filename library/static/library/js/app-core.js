@@ -584,6 +584,7 @@
 
       const renderDynamicStatus = (text) => {
         if (!cmdDynamic) return;
+        cmdDynamic.removeAttribute("aria-busy");
         cmdDynamic.replaceChildren();
         if (!text) return;
         const row = document.createElement("div");
@@ -595,6 +596,7 @@
 
       const renderDynamicMaterials = (items, mode) => {
         if (!cmdDynamic) return;
+        cmdDynamic.removeAttribute("aria-busy");
         cmdDynamic.replaceChildren();
         if (!Array.isArray(items) || !items.length) return;
         const heading = document.createElement("div");
@@ -637,15 +639,42 @@
         syncActive(0);
       };
 
+      const renderDynamicLoading = () => {
+        if (!cmdDynamic) return;
+        cmdDynamic.setAttribute("aria-busy", "true");
+        const wrap = document.createElement("div");
+        wrap.className = "cmd-loading-skeleton";
+        wrap.setAttribute("aria-hidden", "true");
+        for (let i = 0; i < 2; i += 1) {
+          const row = document.createElement("div");
+          row.className = "cmd-loading-row";
+          const badge = document.createElement("span");
+          badge.className = "cmd-loading-badge";
+          const lines = document.createElement("span");
+          lines.className = "cmd-loading-lines";
+          const b1 = document.createElement("span");
+          b1.className = "cmd-loading-bar";
+          const b2 = document.createElement("span");
+          b2.className = "cmd-loading-bar is-short";
+          lines.append(b1, b2);
+          row.append(badge, lines);
+          wrap.append(row);
+        }
+        cmdDynamic.replaceChildren(wrap);
+      };
+
       const fetchQuickMaterials = async (query) => {
         if (!quickSearchUrl) return;
         const reqId = ++quickReqSeq;
         if (!query && recentCache !== null) {
+          quickAbort?.abort();
+          quickAbort = null;
           renderDynamicMaterials(recentCache, "recent");
           return;
         }
         quickAbort?.abort();
         quickAbort = new AbortController();
+        renderDynamicLoading();
         try {
           const url = new URL(quickSearchUrl, window.location.origin);
           if (query) url.searchParams.set("q", query);
@@ -661,6 +690,9 @@
           if (!response.ok) {
             if (query && cmdInput.value.trim() === query) {
               renderDynamicStatus("实时检索暂不可用，可使用下方快捷跳转或回车全文搜索。");
+            } else if (cmdDynamic) {
+              cmdDynamic.removeAttribute("aria-busy");
+              cmdDynamic.replaceChildren();
             }
             return;
           }
@@ -670,8 +702,13 @@
           if (!query) recentCache = items;
           renderDynamicMaterials(items, data.mode || (query ? "search" : "recent"));
         } catch (err) {
-          if (reqId === quickReqSeq && err?.name !== "AbortError" && query && cmdInput.value.trim() === query) {
-            renderDynamicStatus("实时检索暂不可用，可使用下方快捷跳转或回车全文搜索。");
+          if (reqId === quickReqSeq && err?.name !== "AbortError") {
+            if (query && cmdInput.value.trim() === query) {
+              renderDynamicStatus("实时检索暂不可用，可使用下方快捷跳转或回车全文搜索。");
+            } else if (cmdDynamic) {
+              cmdDynamic.removeAttribute("aria-busy");
+              cmdDynamic.replaceChildren();
+            }
           }
         }
       };
@@ -724,7 +761,13 @@
         if (!q) {
           fetchQuickMaterials("");
         } else {
-          if (cmdDynamic) cmdDynamic.replaceChildren();
+          quickReqSeq += 1;
+          quickAbort?.abort();
+          quickAbort = null;
+          if (cmdDynamic) {
+            cmdDynamic.removeAttribute("aria-busy");
+            cmdDynamic.replaceChildren();
+          }
           quickTimer = setTimeout(() => fetchQuickMaterials(q), 180);
         }
       };
@@ -734,13 +777,17 @@
         clearTimeout(quickTimer);
         quickReqSeq += 1;
         quickAbort?.abort();
+        quickAbort = null;
         cmdDialog.returnValue = "";
         cmdInput.value = "";
         cmdInput.setAttribute("aria-expanded", "false");
         cmdInput.removeAttribute("aria-activedescendant");
         dynamicSearchItem?.remove();
         dynamicSearchItem = null;
-        if (cmdDynamic) cmdDynamic.replaceChildren();
+        if (cmdDynamic) {
+          cmdDynamic.removeAttribute("aria-busy");
+          cmdDynamic.replaceChildren();
+        }
         staticItems.forEach((item) => {
           item.hidden = false;
         });

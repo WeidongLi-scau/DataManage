@@ -2,6 +2,20 @@
 
 本文件按时间倒序记录 **DataManage（TeamInfo）** 的重要功能演进、体验优化与安全修复，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [2026-12-08] - UI / UX 企业级质感深度精修（视觉微阶、交互闭环与全站页面打磨）
+
+### 优化与精修
+- **双主题光学微阶、四级高程阶梯与排版节奏（`app.css`、`DESIGN.md`、`.impeccable/design.json`）**：建立 `--shadow-xs` / `--shadow-sm` / `--shadow-md` / `--shadow-float` 四级高程阶梯与 `--surface-elevated` / `--surface-hover` / `--border-subtle` 微阶令牌；基于 `@supports (color: color-mix(in oklab, ...))` 实现平滑中性混色（严格规避 Chromium `oklch` 低彩度色相偏移缺陷 `565837690`）并辅以传统十六进制与 `light-dark()` 回退；为浅/深双主题主按钮、面板与浮层引入克制 `1px` 顶边内高光（`--specular-top` / `--specular-overlay` / `--specular-primary`）；打磨 `<kbd>` 键帽微立体感、表头 `text-wrap: balance`、桌面工作区门控 `scrollbar-gutter: stable`（排除移动端与登录页全宽顶栏），以及 `.table-wrap` 纯 CSS 滚动边缘提示阴影。
+- **全组件交互态闭环、顶层 `@starting-style` 微动效与低闪烁加载骨架（`app.css`、`app-core.js`）**：补全按钮、输入框、增强下拉（`.ui-select-trigger` / `.ui-select-popover`）、复选框与徽章的 `:active` 触感按压、`[aria-disabled="true"]`、`[aria-busy="true"]` 与聚焦/校验环状态；为 `<dialog>`、`#command-palette`、`#quick-preview-dialog`、`.action-popover`、`.toast` 与粘性批量栏升级 `150–160ms` `--ease-out-expo` `@starting-style` 入场/退场过渡，并将减少动态偏好改为定向关闭位移/扫光/视图过渡；为命令面板异步检索（`renderDynamicLoading`）与行内快速预览新增零内联样式骨架态，并为 `.processing-pill.processing` 与 `.empty-state` 补齐视觉反馈与描边图标圆章。
+- **全站核心高频页面专项打磨（`login.html`、`auth.css`、`search.css`、`directory.css`、`detail.css`、`publications.css`、`upload.css`、`manage.css`、`account.css`、`guide.css`）**：
+  - 登录页将左侧占位线框升级为与真实归档架构一致的主题联动矢量微工作台示意图（含目录树、PDF/PY/ZIP 归档行、代码行号槽、SHA-256 指纹与学术引文预览，并完整适配 `forced-colors: active`）并提升登录卡片高程质感；
+  - 首页检索收敛头部纵向堆叠、细化 `.preset-chip` 与 `.material-list` / `.material-card` 视觉重心及 `j`/`k` 键盘激活态；
+  - 资料详情页与快捷预览为 `.code-preview-lines` 打造类 GitHub 着色行号槽（CSS Grid + `subgrid` 跨行对齐，消除 10/100 行错位）与悬停行高亮，优化分段切换与右侧检查器元数据/危险区边界；
+  - 成果库将桌面宽屏筛选栅格重构为对称 4 列（`>= 75rem`，按 `1.22fr / 0.85fr / 1.38fr / minmax(10.5rem, 0.95fr)` 配比，中等视口自适应多列，`<= 30rem` 自动单列），彻底消除 `1024px` 按钮折行与 `1280px` 作者输入框占位符截断；
+  - 补全深色模式 `.table-wrap` 滚动边缘阴影（`--scroll-shadow`）、强制高对比度模式（`forced-colors: active`）下的侧栏/命令面板选中态与上传 `<progress>` 填充条、以及全站 `prefers-reduced-motion` 位移门控与命令面板异步中断清理；
+  - 终审视觉核验修复详情页头部简介半宽分隔线（`detail.css`）、PAT 创建面板底部分隔线局部截断与双倍顶部留白（`account.css`）、使用手册检索框内嵌阴影/双聚焦环/高对比度轮廓与占位符截断（`guide.css`）、复选框聚焦光晕泄漏与表格滚动遮罩比例（`app.css`）、高对比度模式下分段激活标签辨识度（`app.css`、`search.css`、`detail.css`）、全站折叠箭头/复选框/缩放图 `prefers-reduced-motion: reduce` 补全、`/manage/users/` 表格操作列跨行对齐与 `390px` 移动端筛选输入框满宽排布（`app.css`、`manage.css`）以及登录示意图指纹右侧光学留白与代码槽直边贴合（`login.html`）；
+  - 项目目录、上传投放区、系统状态/管理页、个人设置/Agent Skill 代码卡片及使用手册（右侧 TOC 轨对齐激活指示线）同步统一表面层次与微交互反馈。
+
 ## [2026-12-08] - Phase 4（Agent CLI/MCP 安全加固、离线包校验对齐与规模基准/CI 门禁补全）
 
 ### 安全与修复

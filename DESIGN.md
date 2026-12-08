@@ -9,6 +9,8 @@ colors:
   paper-canvas: "#f7f7f8"
   paper-rail: "#f1f2f4"
   paper-surface: "#ffffff"
+  paper-elevated: "#ffffff"
+  paper-hover: "#f8f9fb"
   paper-subtle: "#f4f5f7"
   paper-strong: "#e9ecf0"
   paper-accent-tint: "#eef2ff"
@@ -17,15 +19,19 @@ colors:
   ink-muted: "#525968"
   ink-placeholder: "#596070"
   hairline-border: "#e2e5eb"
+  hairline-subtle: "#ebedf2"
   hairline-strong: "#cdd2dc"
   accent-border-subtle: "#c5d4f5"
   control-border: "#858d9e"
   graphite-canvas: "#0d0f12"
   graphite-rail: "#101318"
   graphite-surface: "#15181e"
+  graphite-elevated: "#191d25"
+  graphite-hover: "#1a1e26"
   graphite-subtle: "#1b1f27"
   graphite-text: "#eef0f4"
   graphite-border: "#252b36"
+  graphite-border-subtle: "#1e232d"
   status-ok-ink: "#156235"
   status-ok-bg: "#effaf3"
   status-warn-ink: "#824b0b"
@@ -133,10 +139,10 @@ components:
 中性克制配色辅以单一主强调色与低饱和语义色，在浅色与深色模式下均严格满足 WCAG 2.2 AA（正文 `>= 4.5:1`，交互控件边框 `>= 3.0:1`）：
 
 - **主强调色（档案钴蓝）**：`#2254d1`（浅色，悬停 `#1a43ad`，配 `#ffffff` 文字）/ `#6c9eff`（深色，悬停 `#89b2ff`，配 `#091326` 文字）。仅用于主提交按钮、当前导航项、活跃标签下划线、键盘焦点环与拖拽投放高亮，严禁用于大面积背景或普通卡片着色（单一强调色原则，单屏占比不超过 10%）。
-- **中性表面与字色层级（单源 `light-dark()` + 传统回退）**：
-  - 核心 `@layer tokens` 优先通过 `@supports (color: light-dark(white, black))` 单源定义浅/深双色并在 `@supports not` 块中保留传统变量回退，同步配合 `color-scheme: light` / `dark` 与零首屏闪烁脚本。
-  - 浅色：画布 `#f7f7f8`、侧栏 `#f1f2f4`、卡片面板 `#ffffff`、次级区域 `#f4f5f7`；字色 `#111318` / `#343a46` / `#525968` / 占位符 `--text-placeholder: #596070`（全局 `::placeholder { opacity: 1; }` 保障 `>= 4.5:1` 对比度）；结构线 `#e2e5eb` / `#cdd2dc` / 弱强调边 `--border-accent-subtle: #c4d4fb`，控件边框 `#858d9e`、悬停加强边框 `--border-control-hover: #6d7688`。
-  - 深色：画布 `#0d0f12`、侧栏 `#101318`、卡片面板 `#15181e`、次级区域 `#1b1f27`；字色 `#eef0f4` / `#cbd1dc` / `#98a1b3` / 占位符 `--text-placeholder: #98a2b3`；结构线 `#252b36` / `#353d4d` / `--border-accent-subtle: #263f73`，控件边框 `#6c7589`、悬停加强边框 `--border-control-hover: #8690a6`。
+- **中性表面与字色层级（单源 `light-dark()` + `oklab` 光学混色 + 传统回退）**：
+  - 核心 `@layer tokens` 优先通过 `@supports (color: light-dark(white, black))` 单源定义浅/深双色并在 `@supports not` 块中保留传统变量回退，同时在 `@supports (color: color-mix(in oklab, white, black))` 中为 `--surface-hover`、`--border-subtle`、`--skeleton-tone` 与 `--skeleton-highlight` 提供平滑中性混色（严格使用 `in oklab` 而非 `in oklch`，规避 Chromium 低彩度中性色无彩度色相偏移缺陷 `565837690`），同步配合 `color-scheme: light` / `dark` 与零首屏闪烁脚本。
+  - 浅色：画布 `#f7f7f8`、侧栏 `#f1f2f4`、卡片面板 `#ffffff`、浮层抬升面 `--surface-elevated: #ffffff`、悬停微阶面 `--surface-hover: #f8f9fb`、次级区域 `#f4f5f7`；字色 `#111318` / `#343a46` / `#525968` / 占位符 `--text-placeholder: #596070`（全局 `::placeholder { opacity: 1; }` 保障 `>= 4.5:1` 对比度）；结构线 `#e2e5eb` / 内部分隔细线 `--border-subtle: #ebedf2` / `#cdd2dc` / 弱强调边 `--border-accent-subtle: #c5d4f5`，控件边框 `#858d9e`、悬停加强边框 `--border-control-hover: #6d7688`。
+  - 深色：画布 `#0d0f12`、侧栏 `#101318`、卡片面板 `#15181e`、浮层抬升面 `--surface-elevated: #191d25`、悬停微阶面 `--surface-hover: #1a1e26`、次级区域 `#1b1f27`；字色 `#eef0f4` / `#cbd1dc` / `#98a1b3` / 占位符 `--text-placeholder: #98a2b3`；结构线 `#252b36` / 内部分隔细线 `--border-subtle: #1e232d` / `#353d4d` / `--border-accent-subtle: #2c3f6b`，控件边框 `#6c7589`、悬停加强边框 `--border-control-hover: #8690a6`；深浅双主题辅以极克制 `1px` 顶边内高光（`--specular-top`、`--specular-overlay`、`--specular-primary`），塑造阳极氧化石板质感而非发闷色块。
   - `base.html` 与 `500.html` 声明 `<meta name="color-scheme" content="light dark">` 与配对 `<meta name="theme-color">`（浅 `#f7f7f8` / 深 `#0d0f12`）。
 - **语义状态色（单一语义通道原则：同一失败状态不同时混用琥珀底与红胶囊）**：
   - 就绪 / 正常：`#156235` 于 `#effaf3`（浅）/ `#7ee2a8` 于 `#11241b`（深）
@@ -154,7 +160,8 @@ components:
 - **层级**：Display（`680` / `1.375rem`）、Headline（`680` / `1.25rem`）、Title（`620` / `0.9375rem`）、Body（`400` / `0.875rem` / `1.55` 行高）、Label（`560` / `0.75rem`）、Mono（`500` / `0.78125rem`，用于版本号 `v2`、引文、扩展名与 `<kbd>`）。
 - **关键排版规则**：
   - 声明 `<meta name="text-scale" content="scale">`，绝不在 `html` 硬编码 `px`，尊重操作系统字体缩放；
-  - 所有数字指标、日期、文件大小、版本号与页码强制 `font-variant-numeric: tabular-nums`；
+  - 所有数字指标、日期、文件大小、版本号与页码强制 `font-variant-numeric: tabular-nums`；标题与表头（`th`）启用 `text-wrap: balance`，长段正文与说明启用 `text-wrap: pretty`；
+  - 桌面端工作区（`@media (min-width: 64rem)` 且 `html:has(.workspace-frame:not(.is-auth-shell))`）启用 `scrollbar-gutter: stable` 消除筛选展开/弹窗切换时的水平抖动，同时避免移动端与登录页全宽顶栏出现右侧留白缺口；`<kbd>` 采用微立体底缘阴影（`--kbd-shadow`）；
   - 长文件名、DOI 与路径强制 `overflow-wrap: anywhere`，防止在 `320px` 窄屏撑破容器；
   - 移动端及粗指针设备（`<= 48rem` 或 `pointer: coarse`）输入框字号 `max(1rem, 1em)`，避免 iOS Safari 自动放大。
 
@@ -174,11 +181,12 @@ components:
   - **上传与编辑表单**：文件选择区以独立虚线投放面置顶（消除 `.form-card` 嵌套边框），将「归档位置」与「项目组/专题合集访问权限」合并为单一卡片，保留 `.acl-badge` 与公开访问二次确认机制。
   - **Agent Skill 与个人设置**：沉淀共享 [`templates/library/partials/pat_panel.html`](templates/library/partials/pat_panel.html) 统一 PAT 创建与状态表（前缀 `white-space: nowrap` 不折行），并在 `/account/`、`/account/agent-skill/` 及 `/manage/users/`（列表行 + 编辑栏）全站 4 处 PAT 吊销入口统一采用 `<dialog id="confirm-action-dialog">` + 无 JS `<details data-confirm-fallback>` 二次确认；Agent Skill 安装渠道按严格 `1 → 2 → 3` 顺序通过 `[data-workspace-tabs]`（`hidden="until-found"` + `beforematch` 保障站内查找与无 JS 线性阅读）组织；个人设置移除密码框误抢 `autofocus`，修复密码帮助列表 `<ul>` 合法包裹并将外观主题切换压缩为单行水平条。
   - **管理、系统状态、回收站与使用手册**：修复 `/manage/users/` 筛选栏 `.ui-select-wrap` 单行布局与中文姓名不折行；系统状态统一 `.acl-badge.is-public`、左对齐失败链接与表格 `overflow-wrap: anywhere` 消除溢出；回收站桌面搜索条保持单行；使用手册维持「单纸面阅读区 + 无边框粘性辅助栏」与无外框柔和提示条（`.guide-callout`）。
-- **层次与圆角**：静态卡片与面板默认扁平，依靠 `1px` 细线边框区分层次；仅在浮动弹窗、命令面板、悬浮批量操作栏与 Toast 层使用 `--shadow-float`。控件圆角 `0.375rem`，面板 `0.5rem–0.75rem`，标签胶囊 `999px`，间距遵循 `4px`（`0.25rem`）基准网格。
+  - **登录页、成果库与使用手册精修**：登录页左侧采用与真实产品架构对齐的主题联动矢量微工作台示意图（`login.html` / `auth.css`，覆盖顶部工作台栏、目录树、PDF/PY/ZIP 归档行、代码行号预览槽、SHA-256 指纹与引文区，并完整适配 `forced-colors: active`），登录卡片使用 `--surface-elevated` 与 `--shadow-md, var(--specular-overlay)`；成果库筛选项在宽屏（`>= 75rem`）采用对称 4 列（`1.22fr 0.85fr 1.38fr minmax(10.5rem, 0.95fr)`），中等桌面自动回退为自适应多列并在 `<= 30rem` 移动端收敛为单列，消除按钮折行与 `1280px` 下作者输入框占位符截断；代码预览行号槽采用 CSS Grid + `subgrid` 跨行对齐，确保 1/2/3+ 位数行号分隔线笔直无错位；使用手册右侧目录采用左轨精确对齐的垂直激活指示条（`.guide-toc a:is(:target-current, .target-current)::before`），表格容器 `.table-wrap` 内置双主题适配的 `--scroll-shadow` 纯 CSS 滚动边缘提示阴影。
+- **四级高程阶梯、圆角与顶层微动效**：静态内容卡片与面板仍默认扁平，依靠 `1px` 细线边框与克制顶边内高光分层（严禁卡片套卡片）；交互与浮层建立清晰 4 级高程阶梯：`--shadow-xs`（按钮/控件/分段器微抬升）、`--shadow-sm`（粘性栏/卡片悬停微抬升）、`--shadow-md`（下拉菜单、操作气泡、登录卡片）与 `--shadow-float`（顶层 `<dialog>`、命令面板、悬浮批量操作栏与 Toast）。顶层浮层统一采用基于 `@starting-style` 的 `150–160ms` 减速物理曲线（`--ease-out-expo` / `--ease-out-fast`）入场/退场，并在 `@media (prefers-reduced-motion: reduce)` 下实施定向降级（取消位移动画与 shimmer 扫光，保留状态可读性而非粗暴 `0.01ms !important` 清零）。控件圆角 `0.375rem`，面板 `0.5rem–0.75rem`，标签胶囊 `999px`，间距遵循 `4px`（`0.25rem`）基准网格。
 
 ## 5. 核心组件与模块化 JavaScript
 
-- **控件尺寸与反馈**：常规按钮 `min-block-size: 2.25rem`（紧凑 `.sm` `1.875rem`），触控设备 `@media (pointer: coarse)` 统一不小于 `2.75rem`（`44×44px`），所有焦点目标符合 WCAG 2.5.8（`>= 24×24px`）；`:focus-visible` 提供双环钴蓝焦点指示。
+- **控件尺寸、状态矩阵与加载/空态**：常规按钮 `min-block-size: 2.25rem`（紧凑 `.sm` `1.875rem`），触控设备 `@media (pointer: coarse)` 统一不小于 `2.75rem`（`44×44px`），所有焦点目标符合 WCAG 2.5.8（`>= 24×24px`）；完整覆盖 `default` / `hover` / `focus-visible`（双环钴蓝焦点指示 + `oklab` 柔和聚焦光晕）/ `:active`（在 `prefers-reduced-motion: no-preference` 下提供微按压反馈）/ `disabled` / `[aria-disabled="true"]` / `[aria-busy="true"]` 与输入校验错误态；命令面板异步检索与行内快速预览内置零内联样式的低闪烁骨架态（`.cmd-loading-skeleton` / `.quick-preview-skeleton`），`.processing-pill.processing::before` 提供克制脉冲指示；全站 `.empty-state` 配统一描边图标圆章与明确下一步行动引导。
 - **原生 `<select>` 渐进增强**：采用静态与增强双层方案 —— 无 JS 或未增强状态下通过 `@supports (appearance: base-select)` 美化 `::picker(select)` 与 `::picker-icon`；启用 JS 后由 [`ui-controls.js`](library/static/library/js/ui-controls.js) 将 `<select>` 封装进 `.ui-select-wrap`（保留底层 `.ui-select-native`：`opacity: 0; pointer-events: none; tabindex="-1"; aria-hidden="true"`，兼容原生表单提交与 `selectOption`），构建 ARIA `combobox`/`listbox` + `popover="auto"` 顶层浮层，通过 `@supports (position-anchor: --a) and (position-area: block-end)` 与 `position-try-fallbacks`（增量 `CSSStyleSheet.insertRule`/`deleteRule` 配合 `CSSRule` 引用映射跟踪 `--ui-select-<uid>`，支持 `deleteDynamicCssRule` 非 LIFO 安全清理）及 `getBoundingClientRect()` `requestAnimationFrame` 节流定位翻转回退实现零内联 `style` 定位；实例内以 `AbortController`（`const ac = new AbortController()`）统一管理 `boundLabel`、`trigger`、`select`、`select.form`、`popover`、`searchInput` 与 `listbox` 的事件监听（传入 `{ signal: ac.signal }` 并在 `destroy()` 中调用 `ac.abort()` 彻底销毁），`openPopover` 内 `rAF` 聚焦回调附加 `!isOpen || !searchInput?.isConnected` 守卫以消除浮层提前关闭时的焦点窃取竞态；支持 `<optgroup>` 分组、`" / "` 多级目录路径分层、单色勾选 SVG、选项 `>= 8` 项或归档目录选择器自动内嵌搜索（含 `isComposing || keyCode === 229` 与 IME `Escape` 防误关）、`mousemove` 激活态守卫（避免无意义属性抖动与滚动跳动）、完整键盘导航（`↑`/`↓`/`Home`/`End`/`Enter`/`Space`/`Esc`/首字符跳转）、`[data-date-preset-group]` 组级初始化幂等守卫，以及自触发跳过 + `removedNodes` 自动销毁清理（`selectDestroyMap`）的 `MutationObserver` 动态联动（`#search-group` ↔ `#search-folder`、`#rel-target-select`、上传队列行、`[data-checklist-filter]`）。
 - **折叠交互（`<details>/<summary>`）**：统一全站 14 处 `<details>`（含 `details.advanced-filters`、`guide-disclosure`、`toolbar-disclosure` 等）为幽灵胶囊/按钮 + 单色 SVG Chevron/Sliders 掩码图标、`::details-content` 平滑展开过渡（排除 `.toolbar-disclosure`，尊重 `prefers-reduced-motion`）与 `updateAdvancedFilterCount` 动态计数徽章（`更多筛选 · N`）。
 - **表单错误与横幅（`.alert` / `ul.errorlist`）**：`.alert` 采用 CSS Grid 与单色语义状态 SVG 掩码（`.alert.error/warning/success/info`），清理 `.alert ul.errorlist` 与 `.alert ul` 默认列表圆点与左缩进；通过 `.field:has(.field-error:not([hidden]))` 与 `.manage-checks:has(.field-error:not([hidden]))` 控制校验红框仅在真实报错时显示。上传队列通过 `renderFieldErrors(fieldErrors)`（单分片与多分片错误路径共用）以 `CSS.escape(fieldName)` 安全查询目标字段容器并渲染服务端错误，当 `fieldName === "confirm_public"` 时自动揭露 `#public-confirm-box`（`publicConfirmBox.hidden = false`）。上传、编辑与批量 BibTeX 导入页使用内嵌 `role="alert"` 的 `.alert.warning` 公开访问确认框（`#public-confirm-box` / `confirm_public`），目录页直接拖拽上传使用符合 Strict CSP 的原生 `<dialog id="drop-public-confirm-dialog">`，在保留文件队列与已填表单状态的同时实现 100% 无 JS 降级与 Strict CSP 兼容；`/account/`、`/account/agent-skill/` 与 `/manage/users/` 使用 `.manage-checks`、`.tag.group-tag`、`.processing-pill.failed` 与 `.checkbox-field` 承载 PAT `allowed_groups` 分组收窄与改密时默认勾选的令牌吊销开关（全套无 JS 可提交且 390px 移动端零溢出）。
