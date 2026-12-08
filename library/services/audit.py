@@ -1,6 +1,7 @@
 import csv
 from datetime import UTC, datetime, time
 import json
+import re
 
 from django.db.models import Q, TextField
 from django.db.models.functions import Cast
@@ -378,3 +379,236 @@ def audit_agent_api(request, action: str, obj=None, *, details=None) -> AuditLog
         object_id=strip_nul(str(obj.pk)) if obj is not None and obj.pk is not None else "",
         details=merged,
     )
+
+
+_UI_HIDDEN_AUDIT_KEYS = _SENSITIVE_AUDIT_KEYS | frozenset(
+    {
+        "token_prefix",
+        "pat",
+        "pat_id",
+        "api_key",
+        "access_token",
+        "refresh_token",
+        "remote_ip",
+        "ip",
+        "ip_address",
+        "client_ip",
+        "x_forwarded_for",
+        "forwarded_for",
+        "user_agent",
+        "session_key",
+        "session_id",
+        "csrf_token",
+        "csrfmiddlewaretoken",
+        "cookie",
+        "cookies",
+        "source",
+        "internal_config",
+        "system_config",
+        "server_config",
+        "config",
+        "env",
+        "settings",
+        "deletion_batch",
+        "folder_deletion_batch",
+    }
+)
+
+_UI_SENSITIVE_KEY_RE = re.compile(
+    r"(?:^|_)(?:token|tokens|secret|secrets|password|passwords|passwd|session|sessions|"
+    r"cookie|cookies|ip|ip_address|remote_ip|client_ip|csrf|auth|authorization|bearer|"
+    r"api_key|internal_config|system_config|config)(?:$|_)",
+    re.IGNORECASE,
+)
+
+MATERIAL_AUDIT_FIELD_LABELS = {
+    "title": "标题",
+    "description": "摘要 / 说明",
+    "category_id": "分类",
+    "tags": "标签",
+    "record_type": "资料类型",
+    "document_date": "资料日期",
+    "extra_metadata": "扩展属性",
+    "group_ids": "项目组 ID",
+    "group_names": "项目组",
+    "collection_ids": "专题合集 ID",
+    "collection_names": "专题合集",
+    "folder_id": "所属目录",
+    "deleted_at": "删除时间",
+    "publication": "学术成果元数据",
+    "publication.authors": "作者",
+    "publication.author_role": "署名角色",
+    "publication.corresponding_authors": "通讯作者",
+    "publication.publication_date": "发表日期",
+    "publication.publication_year": "发表年份",
+    "publication.publication_month": "发表月份",
+    "publication.journal_id": "期刊 ID",
+    "publication.journal_name": "期刊名称",
+    "publication.volume": "卷",
+    "publication.issue": "期",
+    "publication.pages": "页码",
+    "publication.doi": "DOI",
+    "publication.url": "外部链接",
+    "version": "版本号",
+    "source_version": "恢复源版本",
+    "new_version": "新版本号",
+    "change_note": "版本备注",
+    "version_label": "版本标签",
+    "file_name": "文件名",
+    "size": "文件大小",
+    "batch": "上传批次",
+    "cross_project": "跨项目移动",
+    "target_id": "目标对象",
+}
+
+
+def _is_ui_hidden_audit_key(key) -> bool:
+    key_str = strip_nul(str(key)).strip()
+    if not key_str:
+        return True
+    if key_str.casefold() in _UI_HIDDEN_AUDIT_KEYS:
+        return True
+    return bool(_UI_SENSITIVE_KEY_RE.search(key_str))
+
+
+def scrub_audit_details_for_display(value):
+    if isinstance(value, dict):
+        return {
+            (strip_nul(key) if isinstance(key, str) else key): scrub_audit_details_for_display(item)
+            for key, item in value.items()
+            if not _is_ui_hidden_audit_key(key)
+        }
+    if isinstance(value, (list, tuple)):
+        return [scrub_audit_details_for_display(item) for item in value]
+    if isinstance(value, str):
+        return strip_nul(value)
+    return value
+
+
+def format_audit_diff_value(value) -> str:
+    if value is None or value == "":
+        return "（空）"
+    if isinstance(value, bool):
+        return "是" if value else "否"
+    if isinstance(value, (list, tuple)):
+        if not value:
+            return "（空）"
+        return ", ".join(
+            format_audit_diff_value(item) if isinstance(item, (dict, list, tuple)) else str(item) for item in value
+        )
+    if isinstance(value, dict):
+        if not value:
+            return "（空）"
+        return json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return str(value)
+
+
+def extract_audit_field_diffs(details) -> list[dict]:
+    if not isinstance(details, dict):
+        return []
+    cleaned = scrub_audit_details_for_display(details)
+    before_map = cleaned.get("before") if isinstance(cleaned.get("before"), dict) else {}
+    after_map = cleaned.get("after") if isinstance(cleaned.get("after"), dict) else {}
+    raw_changed = cleaned.get("changed_fields")
+    ordered_keys = list(
+        dict.fromkeys(
+            [
+                *(raw_changed if isinstance(raw_changed, (list, tuple)) else []),
+                *before_map.keys(),
+                *after_map.keys(),
+            ]
+        )
+    )
+    diffs: list[dict] = []
+    for key in ordered_keys:
+        if _is_ui_hidden_audit_key(key):
+            continue
+        before_val = before_map.get(key)
+        after_val = after_map.get(key)
+        if before_val == after_val:
+            continue
+        if key == "publication" and (isinstance(before_val, dict) or isinstance(after_val, dict)):
+            pub_before = before_val if isinstance(before_val, dict) else {}
+            pub_after = after_val if isinstance(after_val, dict) else {}
+            for sub_key in dict.fromkeys([*pub_before.keys(), *pub_after.keys()]):
+                if _is_ui_hidden_audit_key(sub_key):
+                    continue
+                sub_b = pub_before.get(sub_key)
+                sub_a = pub_after.get(sub_key)
+                if sub_b == sub_a:
+                    continue
+                full_key = f"publication.{sub_key}"
+                diffs.append(
+                    {
+                        "field": full_key,
+                        "label": MATERIAL_AUDIT_FIELD_LABELS.get(full_key, full_key),
+                        "before": sub_b,
+                        "after": sub_a,
+                        "before_display": format_audit_diff_value(sub_b),
+                        "after_display": format_audit_diff_value(sub_a),
+                    }
+                )
+            continue
+        diffs.append(
+            {
+                "field": str(key),
+                "label": MATERIAL_AUDIT_FIELD_LABELS.get(str(key), str(key)),
+                "before": before_val,
+                "after": after_val,
+                "before_display": format_audit_diff_value(before_val),
+                "after_display": format_audit_diff_value(after_val),
+            }
+        )
+    return diffs
+
+
+def format_material_audit_entry(entry: AuditLog) -> dict:
+    group_label, action_label = describe_audit_action(entry.action)
+    if entry.actor_id and entry.actor:
+        display = format_display_name(entry.actor)
+        actor_username = entry.actor.username
+        actor_display = f"{display} ({actor_username})" if display and display != actor_username else actor_username
+    else:
+        actor_username = ""
+        actor_display = "系统 / 匿名"
+
+    cleaned_details = scrub_audit_details_for_display(entry.details) if isinstance(entry.details, dict) else {}
+    diffs = extract_audit_field_diffs(cleaned_details)
+    metadata_items: list[dict] = []
+    for key, val in cleaned_details.items():
+        if key in {"before", "after", "changed_fields"}:
+            continue
+        if val is None or val == "" or val == [] or val == {}:
+            continue
+        metadata_items.append(
+            {
+                "field": str(key),
+                "label": MATERIAL_AUDIT_FIELD_LABELS.get(str(key), str(key)),
+                "value": val,
+                "display": format_audit_diff_value(val),
+            }
+        )
+    return {
+        "id": entry.pk,
+        "created_at": entry.created_at,
+        "actor_display": actor_display,
+        "actor_username": actor_username,
+        "action": entry.action,
+        "group_label": group_label,
+        "action_label": action_label,
+        "diffs": diffs,
+        "metadata": metadata_items,
+        "has_diffs": bool(diffs),
+    }
+
+
+def get_material_audit_history(material, *, limit: int = 30) -> list[dict]:
+    if material is None or getattr(material, "pk", None) is None:
+        return []
+    material_pk = str(material.pk)
+    entries = list(
+        AuditLog.objects.filter(object_type="Material", object_id=material_pk)
+        .select_related("actor")
+        .order_by("-created_at", "-pk")[: max(1, int(limit))]
+    )
+    return [format_material_audit_entry(entry) for entry in entries]

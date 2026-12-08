@@ -31,6 +31,7 @@ import requests
 
 from ..models import Material, MaterialTextChunk, MaterialVersion
 from ..permissions import _UNSET, accessible_groups, accessible_materials
+from ..templatetags.library_extras import split_tags
 from .bibliography import (
     build_author_filter_q,
     build_authors_search_text,
@@ -688,13 +689,17 @@ def search_document_for_material(material, version=None) -> dict:
         "id": material.pk,
         "title": material.title,
         "description": material.description,
-        "tags": material.tags,
+        "tags": split_tags(material.tags),
         "extra_metadata_text": extra_metadata_search_text(material),
         "category_id": material.category_id,
         "category": material.category.name if material.category_id else "",
         "folder_id": material.folder_id,
         "uploaded_by_id": material.uploaded_by_id,
         "original_name": ver.original_name if ver is not None else "",
+        "original_name_sort": ver.original_name.casefold() if (ver is not None and ver.original_name) else None,
+        "file_size": int(ver.file_size) if ver is not None else None,
+        "has_file": ver is not None,
+        "status": ver.status if ver is not None else "none",
         "extracted_text": (ver.extracted_text or "")[:1_000_000] if ver is not None else "",
         "group_ids": [group.pk for group in material.groups.all()],
         "collection_ids": [collection.pk for collection in material.collections.all()],
@@ -777,8 +782,20 @@ def update_index_settings(index_uid=None):
             "folder_id",
             "uploaded_by_id",
             "uploaded_at",
+            "tags",
+            "has_file",
+            "status",
         ],
-        "sortableAttributes": ["uploaded_at", "updated_at", "document_date", "publication_year", "title"],
+        "sortableAttributes": [
+            "uploaded_at",
+            "updated_at",
+            "document_date",
+            "publication_year",
+            "title",
+            "original_name",
+            "original_name_sort",
+            "file_size",
+        ],
         "localizedAttributes": [
             {
                 "locales": ["cmn"],
@@ -1210,6 +1227,10 @@ def search_materials_page(
                 source_label = None
                 for label, field_name in snippet_fields:
                     val = fmt.get(field_name)
+                    if isinstance(val, list):
+                        val = ", ".join(
+                            str(part) for part in val if isinstance(part, str) and "__TI_HL_OPEN__" in part
+                        ) or ", ".join(str(part) for part in val if isinstance(part, str))
                     if isinstance(val, str) and "__TI_HL_OPEN__" in val:
                         snippet_html = highlight_meili_formatted(val)
                         source_label = label

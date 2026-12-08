@@ -112,7 +112,23 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
             _qparam("issue", "string", "Filter publications by issue"),
             _qparam("doi", "string", "Filter publications by DOI"),
             _qparam("starred", "boolean", "Only starred materials"),
-            _qparam("sort", "string", "Sort order"),
+            _qparam("has_file", "boolean", "Filter by presence of an uploaded file (1/0/true/false)"),
+            _qparam("status", "string", "Filter by current version status (pending, processing, ready, failed)"),
+            _qparam(
+                "sort",
+                "string",
+                "Sort order (updated_at, -updated_at, created_at, -created_at, document_date, -document_date, title, -title, original_name, -original_name, file_size, -file_size, relevance)",
+            ),
+            _qparam("page", "integer", "Page number"),
+            _qparam("page_size", "integer", "Page size (max 100)"),
+            _qparam("fields", "string", "Comma-separated field projection"),
+        ],
+    ),
+    ("materials_deleted", "GET"): _op(
+        "List soft-deleted materials in the recycle bin accessible to the caller",
+        "Soft Delete & Restore",
+        query_params=[
+            _qparam("q", "string", "Filter by title, file name, or extra metadata"),
             _qparam("page", "integer", "Page number"),
             _qparam("page_size", "integer", "Page size (max 100)"),
             _qparam("fields", "string", "Comma-separated field projection"),
@@ -168,6 +184,8 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
                             "description": {"type": "string"},
                             "tags": {"type": ["string", "array"]},
                             "document_date": {"type": "string"},
+                            "change_note": {"type": "string"},
+                            "version_label": {"type": "string"},
                             "extra_metadata": {"type": "object"},
                             "relative_paths": {"type": "array", "items": {"type": "string"}},
                             "publication": {"type": "object"},
@@ -200,7 +218,27 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
                             },
                         },
                     },
-                    "operations": {"type": "object"},
+                    "operations": {
+                        "type": "object",
+                        "properties": {
+                            "record_type": {"type": "string"},
+                            "document_date": {"type": ["string", "null"]},
+                            "clear_document_date": {"type": "boolean"},
+                            "tags_mode": {"type": "string"},
+                            "tags": {"type": ["string", "array"]},
+                            "add_tags": {"type": "array", "items": {"type": "string"}},
+                            "remove_tags": {"type": "array", "items": {"type": "string"}},
+                            "set_tags": {"type": "array", "items": {"type": "string"}},
+                            "category_id": {"type": ["integer", "null"]},
+                            "folder_id": {"type": ["integer", "null"]},
+                            "move_folder_id": {"type": ["integer", "null"]},
+                            "add_group_ids": {"type": "array", "items": {"type": "integer"}},
+                            "remove_group_ids": {"type": "array", "items": {"type": "integer"}},
+                            "set_group_ids": {"type": "array", "items": {"type": "integer"}},
+                            "add_collection_ids": {"type": "array", "items": {"type": "integer"}},
+                            "remove_collection_ids": {"type": "array", "items": {"type": "integer"}},
+                        },
+                    },
                     "dry_run": {"type": "boolean"},
                     "authorization_confirmed": {"type": "boolean"},
                     "confirm_public": {"type": "boolean"},
@@ -245,7 +283,9 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
     ("material_replace", "POST"): _op(
         "Upload a new file version for an existing material with mandatory optimistic lock",
         "Materials Write",
-        request_body=_multipart_body("Multipart payload with file and expected_updated_at"),
+        request_body=_multipart_body(
+            "Multipart payload with file, expected_updated_at, and optional change_note and version_label"
+        ),
     ),
     ("material_restore", "POST"): _op(
         "Restore a soft-deleted material from the recycle bin",
@@ -344,6 +384,34 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
             **_COMMON_ERROR_RESPONSES,
         },
     },
+    ("material_version_restore", "POST"): _op(
+        "Restore an earlier version as the new active version with mandatory optimistic lock",
+        "Materials Write",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "required": ["expected_updated_at"],
+                "properties": {
+                    "expected_updated_at": {"type": "string"},
+                    "change_note": {"type": "string"},
+                    "version_label": {"type": "string"},
+                },
+            }
+        ),
+    ),
+    ("material_version_retry", "POST"): _op(
+        "Retry failed or stale processing for a material version",
+        "Materials Write",
+        request_body=_json_body(required=False),
+    ),
+    ("batch_detail", "GET"): _op(
+        "Get upload batch details and item processing states",
+        "Materials Read",
+    ),
+    ("batch_status", "GET"): _op(
+        "Poll upload batch processing status counts and per-item results",
+        "Materials Read",
+    ),
     ("project_tree", "GET"): _op(
         "Get folder hierarchy tree for an accessible project group",
         "Folders",
@@ -397,6 +465,14 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
             },
         ),
     ),
+    ("folder_download", "GET"): {
+        "summary": "Download accessible materials in a folder and its descendants as a ZIP archive",
+        "tags": ["Folders & Tree"],
+        "responses": {
+            "200": {"description": "ZIP archive stream"},
+            **_COMMON_ERROR_RESPONSES,
+        },
+    },
     ("workspace_starred", "GET"): _op(
         "List materials starred by the current user",
         "Workspace",
@@ -667,6 +743,8 @@ def build_openapi_schema() -> dict:
                         "record_type": {"type": "string"},
                         "extra_metadata": {"type": "object"},
                         "tags": {"type": "array", "items": {"type": "string"}},
+                        "has_file": {"type": "boolean"},
+                        "status": {"type": ["string", "null"]},
                         "updated_at": {"type": "string"},
                         "version_token": {"type": "string"},
                     },
@@ -678,6 +756,9 @@ def build_openapi_schema() -> dict:
                         "title": {"type": "string"},
                         "record_type": {"type": "string"},
                         "extra_metadata": {"type": "object"},
+                        "tags": {"type": "array", "items": {"type": "string"}},
+                        "has_file": {"type": "boolean"},
+                        "status": {"type": ["string", "null"]},
                         "updated_at": {"type": "string"},
                         "version_token": {"type": "string"},
                         "versions": {"type": "array", "items": {"type": "object"}},

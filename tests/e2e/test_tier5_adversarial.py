@@ -159,6 +159,7 @@ class Tier5AdversarialBrowserTests(unittest.TestCase):
                 file_bytes=make_pdf_bytes("T5PW"),
             )
             pdf_b64 = base64.b64encode(make_pdf_bytes("T5PW Upload")).decode("ascii")
+            xhr_pdf_b64 = base64.b64encode(make_pdf_bytes("T5PW XHR Recovery Unique")).decode("ascii")
 
             scenario_js = r"""
 const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -209,7 +210,7 @@ await Promise.all([
 
 // 2) XHR 413/500/abort + server validation recovery keeping per-file metadata edits
 await page.goto(`${payload.baseUrl}/upload/`, { waitUntil: "networkidle" });
-await page.setInputFiles("#id_files", { name: "xhr_keep.pdf", mimeType: "application/pdf", buffer: Buffer.from(payload.pdfBase64, "base64") });
+await page.setInputFiles("#id_files", { name: "xhr_keep.pdf", mimeType: "application/pdf", buffer: Buffer.from(payload.xhrPdfBase64, "base64") });
 await page.fill("#id_file_0_title", "T5保留标题");
 await page.check(`input[name="groups"][value="${payload.grpAId}"]`);
 
@@ -331,6 +332,7 @@ return { ok: true };
                     "colBId": str(col_b.pk),
                     "matId": str(mat.pk),
                     "pdfBase64": pdf_b64,
+                    "xhrPdfBase64": xhr_pdf_b64,
                 },
                 timeout=120.0,
             )

@@ -1663,6 +1663,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
         ("issue", "issue"),
         ("doi", "doi"),
         ("sort", "sort"),
+        ("status", "status"),
         ("page", "page"),
         ("page_size", "page_size"),
         ("fields", "fields"),
@@ -1679,6 +1680,10 @@ def _cmd_search(args: argparse.Namespace) -> int:
         query_items.append(("starred", "true"))
     elif getattr(args, "starred", None) is False:
         query_items.append(("starred", "false"))
+    if getattr(args, "has_file", None) is True:
+        query_items.append(("has_file", "true"))
+    elif getattr(args, "has_file", None) is False:
+        query_items.append(("has_file", "false"))
 
     for tag in getattr(args, "tag", None) or []:
         query_items.append(("tag", tag))
@@ -1774,7 +1779,15 @@ def _parse_content_disposition_filename(header_val: str | None) -> str | None:
     return None
 
 
-def _cmd_download(args: argparse.Namespace) -> int:
+def _download_stream(
+    args: argparse.Namespace,
+    *,
+    path: str,
+    fallback_filename: str,
+    command: str,
+    summary_extra: dict[str, Any],
+    headers: dict[str, str] | None = None,
+) -> int:
     output_arg: str | None = getattr(args, "output", None)
     force = bool(getattr(args, "force", False))
 
@@ -1803,31 +1816,17 @@ def _cmd_download(args: argparse.Namespace) -> int:
 
     creds = _resolve_credentials(args)
     timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
-    if getattr(args, "version_id", None) is not None:
-        path = f"/api/v1/materials/{args.material_id}/versions/{args.version_id}/download/"
-    else:
-        path = f"/api/v1/materials/{args.material_id}/download/"
-
-    headers: dict[str, str] = {}
-    range_arg = getattr(args, "range", None)
-    if range_arg:
-        cleaned_range = range_arg.strip()
-        if "=" not in cleaned_range:
-            cleaned_range = f"bytes={cleaned_range}"
-        headers["Range"] = cleaned_range
-
     url = _build_api_url(creds["base_url"], path)
     with _open_request(
         method="GET",
         url=url,
         token=creds["token"],
         timeout=timeout,
-        headers=headers,
+        headers=headers or {},
     ) as resp:
         status_code = resp.status
         cd_name = _parse_content_disposition_filename(resp.headers.get("Content-Disposition"))
         if output_arg == "-":
-            bytes_written = 0
             while True:
                 try:
                     chunk = resp.read(_DOWNLOAD_CHUNK_SIZE)
@@ -1855,7 +1854,6 @@ def _cmd_download(args: argparse.Namespace) -> int:
                     raise CLIError(
                         EXIT_USAGE, "WRITE_ERROR", f"Failed to write downloaded data to stdout: {exc}"
                     ) from exc
-                bytes_written += len(chunk)
             try:
                 sys.stdout.buffer.flush()
             except OSError as exc:
@@ -1865,7 +1863,7 @@ def _cmd_download(args: argparse.Namespace) -> int:
         if output_arg:
             target_path = Path(output_arg)
         else:
-            fallback_name = cd_name or f"material_{args.material_id}.bin"
+            fallback_name = cd_name or fallback_filename
             try:
                 target_path = Path.cwd() / fallback_name
             except OSError as exc:
@@ -1939,14 +1937,40 @@ def _cmd_download(args: argparse.Namespace) -> int:
                     pass
 
     summary = {
-        "material_id": args.material_id,
-        "version_id": getattr(args, "version_id", None),
+        **summary_extra,
         "status": status_code,
         "output": str(target_path),
         "bytes_written": bytes_written,
     }
-    _emit_output(args, "download", summary)
+    _emit_output(args, command, summary)
     return EXIT_OK
+
+
+def _cmd_download(args: argparse.Namespace) -> int:
+    if getattr(args, "version_id", None) is not None:
+        path = f"/api/v1/materials/{args.material_id}/versions/{args.version_id}/download/"
+    else:
+        path = f"/api/v1/materials/{args.material_id}/download/"
+
+    headers: dict[str, str] = {}
+    range_arg = getattr(args, "range", None)
+    if range_arg:
+        cleaned_range = range_arg.strip()
+        if "=" not in cleaned_range:
+            cleaned_range = f"bytes={cleaned_range}"
+        headers["Range"] = cleaned_range
+
+    return _download_stream(
+        args,
+        path=path,
+        fallback_filename=f"material_{args.material_id}.bin",
+        command="download",
+        summary_extra={
+            "material_id": args.material_id,
+            "version_id": getattr(args, "version_id", None),
+        },
+        headers=headers,
+    )
 
 
 def _cmd_tree(args: argparse.Namespace) -> int:
@@ -2144,6 +2168,10 @@ def _cmd_upload(args: argparse.Namespace) -> int:
         fields.append(("tags", str(args.tags)))
     if getattr(args, "document_date", None) is not None:
         fields.append(("document_date", str(args.document_date)))
+    if getattr(args, "change_note", None) is not None:
+        fields.append(("change_note", str(args.change_note)))
+    if getattr(args, "version_label", None) is not None:
+        fields.append(("version_label", str(args.version_label)))
     if getattr(args, "extra_metadata_json", None) is not None:
         extra_obj = _parse_json_object_arg(args.extra_metadata_json, flag_name="--extra-metadata-json")
         fields.append(("extra_metadata", json.dumps(extra_obj, ensure_ascii=False)))
@@ -2201,6 +2229,10 @@ def _cmd_upload(args: argparse.Namespace) -> int:
             dry_payload["tags"] = str(args.tags)
         if getattr(args, "document_date", None) is not None:
             dry_payload["document_date"] = str(args.document_date)
+        if getattr(args, "change_note", None) is not None:
+            dry_payload["change_note"] = str(args.change_note)
+        if getattr(args, "version_label", None) is not None:
+            dry_payload["version_label"] = str(args.version_label)
         if getattr(args, "extra_metadata_json", None) is not None:
             dry_payload["extra_metadata"] = _parse_json_object_arg(
                 args.extra_metadata_json, flag_name="--extra-metadata-json"
@@ -2267,6 +2299,10 @@ def _cmd_replace(args: argparse.Namespace) -> int:
     timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
     guessed_type, _ = mimetypes.guess_type(file_path.name)
     fields = [("expected_updated_at", expected)]
+    if getattr(args, "change_note", None) is not None:
+        fields.append(("change_note", str(args.change_note)))
+    if getattr(args, "version_label", None) is not None:
+        fields.append(("version_label", str(args.version_label)))
     streaming_body = _StreamingMultipartBody(
         fields,
         [("file", file_path, file_path.name, guessed_type or "application/octet-stream")],
@@ -2475,6 +2511,16 @@ def _cmd_organize(args: argparse.Namespace) -> int:
         operations["remove_tags"] = _parse_str_tokens(args.remove_tags)
     if getattr(args, "set_tags", None) is not None:
         operations["set_tags"] = _parse_str_tokens(args.set_tags)
+    if getattr(args, "tags_mode", None) is not None:
+        operations["tags_mode"] = str(args.tags_mode)
+    if getattr(args, "tags", None) is not None:
+        operations["tags"] = _parse_str_tokens(args.tags)
+    if getattr(args, "record_type", None) is not None:
+        operations["record_type"] = str(args.record_type)
+    if getattr(args, "clear_document_date", False):
+        operations["document_date"] = None
+    elif getattr(args, "document_date", None) is not None:
+        operations["document_date"] = str(args.document_date)
 
     if not operations:
         raise CLIError(EXIT_USAGE, "MISSING_OPERATIONS", "Specify at least one organize operation.")
@@ -2612,6 +2658,14 @@ def _cmd_folder(args: argparse.Namespace) -> int:
             path=f"/api/v1/folders/{args.folder_id}/restore/",
             timeout=timeout,
             json_body=payload,
+        )
+    elif sub == "download":
+        return _download_stream(
+            args,
+            path=f"/api/v1/folders/{args.folder_id}/download/",
+            fallback_filename=f"folder_{args.folder_id}.zip",
+            command="folder-download",
+            summary_extra={"folder_id": args.folder_id},
         )
     else:
         raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", f"Unknown folder action: {sub}")
@@ -3048,6 +3102,81 @@ def _cmd_restore(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_version_restore(args: argparse.Namespace) -> int:
+    expected = (getattr(args, "expected_updated_at", None) or "").strip()
+    if not expected:
+        raise CLIError(
+            EXIT_USAGE,
+            "MISSING_EXPECTED_UPDATED_AT",
+            "--expected-updated-at is required for version-restore.",
+        )
+    payload: dict[str, Any] = {"expected_updated_at": expected}
+    if getattr(args, "change_note", None) is not None:
+        payload["change_note"] = args.change_note
+    if getattr(args, "version_label", None) is not None:
+        payload["version_label"] = args.version_label
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="POST",
+        path=f"/api/v1/materials/{args.material_id}/versions/{args.version_id}/restore/",
+        timeout=timeout,
+        json_body=payload,
+    )
+    _emit_output(args, "version-restore", data)
+    return EXIT_OK
+
+
+def _cmd_version_retry(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="POST",
+        path=f"/api/v1/materials/{args.material_id}/versions/{args.version_id}/retry/",
+        timeout=timeout,
+    )
+    _emit_output(args, "version-retry", data)
+    return EXIT_OK
+
+
+def _cmd_batch_status(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="GET",
+        path=f"/api/v1/batches/{args.batch_id}/status/",
+        timeout=timeout,
+    )
+    _emit_output(args, "batch-status", data)
+    return EXIT_OK
+
+
+def _cmd_deleted_list(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    query_items: list[tuple[str, str]] = []
+    for key in ("q", "page", "page_size", "fields"):
+        val = getattr(args, key, None)
+        if val is not None and val != "":
+            query_items.append((key, str(val)))
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="GET",
+        path="/api/v1/materials/deleted/",
+        timeout=timeout,
+        query_items=query_items,
+    )
+    _emit_output(args, "deleted-list", data)
+    return EXIT_OK
+
+
 # ---------------------------------------------------------------------------
 # CLI Argument Parser
 # ---------------------------------------------------------------------------
@@ -3160,7 +3289,9 @@ def build_parser() -> _CLIArgumentParser:
     p_search.add_argument("--category", type=int, help="Filter by MaterialCategory ID")
     p_search.add_argument("--collection", type=int, help="Filter by MaterialCollection ID")
     p_search.add_argument("--uploader", type=int, help="Filter by uploader User ID")
-    p_search.add_argument("--tag", action="append", help="Filter by tag (repeatable, AND-matched)")
+    p_search.add_argument(
+        "--tag", "--tags", dest="tag", action="append", help="Filter by tag (repeatable, AND-matched)"
+    )
     p_search.add_argument("--record-type", choices=_RECORD_TYPE_CHOICES, help="Filter by record_type")
     p_search.add_argument("--type", help="Filter by file extension (e.g. pdf)")
     p_search.add_argument("--year", type=int, help="Filter by year")
@@ -3185,6 +3316,18 @@ def build_parser() -> _CLIArgumentParser:
     star_group.add_argument(
         "--no-starred", dest="starred", action="store_const", const=False, help="Exclude starred materials"
     )
+    has_file_group = p_search.add_mutually_exclusive_group()
+    has_file_group.add_argument(
+        "--has-file", dest="has_file", action="store_const", const=True, help="Only materials with an uploaded file"
+    )
+    has_file_group.add_argument(
+        "--no-has-file", dest="has_file", action="store_const", const=False, help="Only metadata-only materials"
+    )
+    p_search.add_argument(
+        "--status",
+        choices=("pending", "processing", "ready", "failed"),
+        help="Filter by current version processing status",
+    )
     p_search.add_argument(
         "--sort",
         choices=(
@@ -3196,6 +3339,10 @@ def build_parser() -> _CLIArgumentParser:
             "document_date",
             "title",
             "-title",
+            "original_name",
+            "-original_name",
+            "file_size",
+            "-file_size",
         ),
         help="Sort order",
     )
@@ -3276,6 +3423,8 @@ def build_parser() -> _CLIArgumentParser:
     p_up.add_argument("--description", help="Shared description")
     p_up.add_argument("--tags", help="Comma-separated tags")
     p_up.add_argument("--document-date", help="Document date YYYY-MM-DD")
+    p_up.add_argument("--change-note", help="Version 1 change note (max 300 chars)")
+    p_up.add_argument("--version-label", help="Version 1 short label (max 64 chars)")
     p_up.add_argument("--extra-metadata-json", help="JSON object with structured extra_metadata fields")
     p_up.add_argument("--preserve-tree", action="store_true", help="Preserve relative directory hierarchy on upload")
     p_up.add_argument(
@@ -3308,6 +3457,8 @@ def build_parser() -> _CLIArgumentParser:
     p_rep.add_argument("material_id", type=int, help="Material ID")
     p_rep.add_argument("file", help="Replacement local file path")
     p_rep.add_argument("--expected-updated-at", help="Optimistic lock version_token or ISO updated_at (required)")
+    p_rep.add_argument("--change-note", help="Version change note (max 300 chars)")
+    p_rep.add_argument("--version-label", help="Short version label (max 64 chars)")
     p_rep.set_defaults(handler=_cmd_replace)
 
     # update
@@ -3376,6 +3527,18 @@ def build_parser() -> _CLIArgumentParser:
     p_org.add_argument("--add-tags", action="append", help="Add tags (comma-separated or repeatable)")
     p_org.add_argument("--remove-tags", action="append", help="Remove tags (comma-separated or repeatable)")
     p_org.add_argument("--set-tags", action="append", help="Replace tags (comma-separated or repeatable)")
+    p_org.add_argument(
+        "--tags-mode",
+        choices=("add", "remove", "overwrite"),
+        help="Tag edit mode when passing --tags",
+    )
+    p_org.add_argument(
+        "--tags", action="append", help="Tags payload used with --tags-mode (comma-separated/repeatable)"
+    )
+    p_org.add_argument("--record-type", choices=_RECORD_TYPE_CHOICES, help="Set record type")
+    org_date = p_org.add_mutually_exclusive_group()
+    org_date.add_argument("--document-date", help="Set document date YYYY-MM-DD")
+    org_date.add_argument("--clear-document-date", action="store_true", help="Clear document date")
     p_org.add_argument("--dry-run", action="store_true", help="Preview batch changes without committing")
     p_org.add_argument(
         "--confirm-cross-group",
@@ -3439,6 +3602,14 @@ def build_parser() -> _CLIArgumentParser:
     res_target.add_argument("--to-root", action="store_true", help="Restore to project root")
     p_f_res.add_argument("--name", help="Override restored folder name")
     p_f_res.set_defaults(handler=_cmd_folder)
+
+    p_f_dl = folder_subs.add_parser(
+        "download", parents=[sub_parent], help="Download accessible materials in folder as a ZIP archive"
+    )
+    p_f_dl.add_argument("folder_id", type=int, help="Folder ID")
+    p_f_dl.add_argument("-o", "--output", help="Output ZIP file path (or '-' for raw stdout)")
+    p_f_dl.add_argument("--force", action="store_true", help="Overwrite existing output file")
+    p_f_dl.set_defaults(handler=_cmd_folder)
 
     # star / unstar / starred / recent
     p_star = subparsers.add_parser("star", parents=[sub_parent], help="Star a material")
@@ -3626,6 +3797,135 @@ def build_parser() -> _CLIArgumentParser:
     p_res = subparsers.add_parser("restore", parents=[sub_parent], help="Restore a soft-deleted material")
     p_res.add_argument("material_id", type=int, help="Material ID")
     p_res.set_defaults(handler=_cmd_restore)
+
+    # deleted-list
+    p_del_list = subparsers.add_parser(
+        "deleted-list", parents=[sub_parent], help="List soft-deleted materials in the recycle bin"
+    )
+    p_del_list.add_argument("--q", help="Filter deleted materials by title or metadata")
+    p_del_list.add_argument("--page", type=int, help="Page number")
+    p_del_list.add_argument("--page-size", type=int, help="Items per page (1..100)")
+    p_del_list.add_argument("--fields", help="Comma-separated fields projection")
+    p_del_list.set_defaults(handler=_cmd_deleted_list)
+
+    # batch-status
+    p_batch = subparsers.add_parser("batch-status", parents=[sub_parent], help="Get upload batch processing status")
+    p_batch.add_argument("batch_id", type=int, help="UploadBatch ID")
+    p_batch.set_defaults(handler=_cmd_batch_status)
+
+    # version-replace / version-restore / version-retry
+    p_vrep = subparsers.add_parser(
+        "version-replace", parents=[sub_parent], help="Replace material file (alias of replace)"
+    )
+    p_vrep.add_argument("material_id", type=int, help="Material ID")
+    p_vrep.add_argument("file", help="Replacement local file path")
+    p_vrep.add_argument("--expected-updated-at", help="Optimistic lock version_token or ISO updated_at (required)")
+    p_vrep.add_argument("--change-note", help="Version change note (max 300 chars)")
+    p_vrep.add_argument("--version-label", help="Short version label (max 64 chars)")
+    p_vrep.set_defaults(handler=_cmd_replace)
+
+    p_vres = subparsers.add_parser(
+        "version-restore", parents=[sub_parent], help="Restore a historical version as the new active version"
+    )
+    p_vres.add_argument("material_id", type=int, help="Material ID")
+    p_vres.add_argument("version_id", type=int, help="Target MaterialVersion ID")
+    p_vres.add_argument("--expected-updated-at", help="Optimistic lock version_token or ISO updated_at (required)")
+    p_vres.add_argument("--change-note", help="Restore change note (max 300 chars)")
+    p_vres.add_argument("--version-label", help="Short version label (max 64 chars)")
+    p_vres.set_defaults(handler=_cmd_version_restore)
+
+    p_vretry = subparsers.add_parser(
+        "version-retry", parents=[sub_parent], help="Retry failed or stale processing for a material version"
+    )
+    p_vretry.add_argument("material_id", type=int, help="Material ID")
+    p_vretry.add_argument("version_id", type=int, help="MaterialVersion ID")
+    p_vretry.set_defaults(handler=_cmd_version_retry)
+
+    # flat folder commands (parity aliases alongside `folder <action>`)
+    p_fc = subparsers.add_parser("folder-create", parents=[sub_parent], help="Create a folder in a project group")
+    p_fc.add_argument("group_id", type=int, help="ArchiveGroup ID")
+    p_fc.add_argument("name", help="Folder name")
+    p_fc.add_argument("--parent-id", type=int, help="Parent folder ID")
+    p_fc.add_argument("--description", help="Folder description")
+    p_fc.set_defaults(handler=_cmd_folder, folder_action="create")
+
+    p_fr = subparsers.add_parser(
+        "folder-rename", parents=[sub_parent], help="Rename a folder (requires optimistic lock)"
+    )
+    p_fr.add_argument("folder_id", type=int, help="Folder ID")
+    p_fr.add_argument("name", help="New folder name")
+    p_fr.add_argument("--expected-updated-at", help="Optimistic lock version_token or ISO updated_at (required)")
+    p_fr.add_argument("--description", help="Updated description")
+    p_fr.set_defaults(handler=_cmd_folder, folder_action="rename")
+
+    p_fm = subparsers.add_parser("folder-move", parents=[sub_parent], help="Move a folder (requires optimistic lock)")
+    p_fm.add_argument("folder_id", type=int, help="Folder ID")
+    p_fm_target = p_fm.add_mutually_exclusive_group()
+    p_fm_target.add_argument("--parent-id", type=int, help="Target parent folder ID")
+    p_fm_target.add_argument("--to-root", action="store_true", help="Move folder to project root")
+    p_fm.add_argument("--expected-updated-at", help="Optimistic lock version_token or ISO updated_at (required)")
+    p_fm.add_argument(
+        "--confirm-cross-group",
+        "--authorization-confirmed",
+        dest="authorization_confirmed",
+        action="store_true",
+        help="Confirm cross-group folder move (staff/superuser only)",
+    )
+    p_fm.set_defaults(handler=_cmd_folder, folder_action="move")
+
+    p_fd = subparsers.add_parser(
+        "folder-delete", parents=[sub_parent], help="Soft-delete folder subtree to recycle bin"
+    )
+    p_fd.add_argument("folder_id", type=int, help="Folder ID")
+    p_fd.set_defaults(handler=_cmd_folder, folder_action="delete")
+
+    p_fres_flat = subparsers.add_parser(
+        "folder-restore", parents=[sub_parent], help="Restore soft-deleted folder subtree"
+    )
+    p_fres_flat.add_argument("folder_id", type=int, help="Folder ID")
+    p_fres_flat_target = p_fres_flat.add_mutually_exclusive_group()
+    p_fres_flat_target.add_argument("--parent-id", type=int, help="Override target parent folder ID")
+    p_fres_flat_target.add_argument("--to-root", action="store_true", help="Restore to project root")
+    p_fres_flat.add_argument("--name", help="Override restored folder name")
+    p_fres_flat.set_defaults(handler=_cmd_folder, folder_action="restore")
+
+    p_fdl_flat = subparsers.add_parser(
+        "folder-download", parents=[sub_parent], help="Download accessible materials in folder as a ZIP archive"
+    )
+    p_fdl_flat.add_argument("folder_id", type=int, help="Folder ID")
+    p_fdl_flat.add_argument("-o", "--output", help="Output ZIP file path (or '-' for raw stdout)")
+    p_fdl_flat.add_argument("--force", action="store_true", help="Overwrite existing output file")
+    p_fdl_flat.set_defaults(handler=_cmd_folder, folder_action="download")
+
+    # flat annotation & relation commands
+    p_aa = subparsers.add_parser("annotation-add", parents=[sub_parent], help="Add annotation to a material")
+    p_aa.add_argument("material_id", type=int, help="Material ID")
+    p_aa.add_argument("--body", required=True, help="Annotation body")
+    p_aa_ver = p_aa.add_mutually_exclusive_group()
+    p_aa_ver.add_argument("--version-id", type=int, help="Target version ID")
+    p_aa_ver.add_argument("--version-number", type=int, help="Target version number")
+    p_aa.set_defaults(handler=_cmd_annotate, annotate_action="add")
+
+    p_ad = subparsers.add_parser("annotation-delete", parents=[sub_parent], help="Delete an annotation")
+    p_ad.add_argument("annotation_id", type=int, help="Annotation ID")
+    p_ad.set_defaults(handler=_cmd_annotate, annotate_action="delete")
+
+    p_ra = subparsers.add_parser("relation-add", parents=[sub_parent], help="Link two accessible materials")
+    p_ra.add_argument("material_id", type=int, help="Source Material ID")
+    p_ra.add_argument("--target", dest="target_material_id", type=int, required=True, help="Target Material ID")
+    p_ra.add_argument(
+        "--type",
+        dest="relation_type",
+        default="related",
+        choices=("related", "cites", "supplement_to", "supersedes"),
+        help="Relation type (default: related)",
+    )
+    p_ra.set_defaults(handler=_cmd_relate, relate_action="add")
+
+    p_rd = subparsers.add_parser("relation-delete", parents=[sub_parent], help="Remove a material relation")
+    p_rd.add_argument("material_id", type=int, help="Source Material ID")
+    p_rd.add_argument("relation_id", type=int, help="Relation ID")
+    p_rd.set_defaults(handler=_cmd_relate, relate_action="remove")
 
     return parser
 

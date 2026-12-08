@@ -1,6 +1,6 @@
 from django.db.models import Exists, OuterRef, Q
 
-from .models import ArchiveGroup, Material, MaterialCollection
+from .models import ArchiveGroup, Folder, Material, MaterialCollection, MaterialVersion
 
 _UNSET = object()
 
@@ -118,11 +118,92 @@ def manageable_groups(user, *, token=None):
 
 
 def can_access_recycle_bin(user) -> bool:
+    return _is_active_user(user)
+
+
+def can_purge_recycle_bin(user) -> bool:
+    return bool(_is_active_user(user) and (user.is_staff or user.is_superuser))
+
+
+def accessible_recycle_bin_materials(user, *, managed_group_ids=_UNSET, token=None):
+    base_qs = accessible_materials(user, include_deleted=True, token=token).filter(deleted_at__isnull=False)
     if not _is_active_user(user):
+        return base_qs.none()
+    if (user.is_staff or user.is_superuser) and not (token is not None and token.is_group_scoped):
+        return base_qs
+    if token is not None and token.is_group_scoped:
+        token_allowed_ids = token_allowed_group_id_set(user, token)
+        if not token_allowed_ids:
+            return base_qs.none()
+        base_qs = base_qs.exclude(
+            Exists(
+                Material.groups.through.objects.filter(
+                    material_id=OuterRef("pk"),
+                    archivegroup__is_active=True,
+                ).exclude(archivegroup_id__in=token_allowed_ids)
+            )
+        )
+    if managed_group_ids is _UNSET:
+        managed_ids = managed_group_id_set(user, token=token)
+    else:
+        managed_ids = managed_group_ids
+    if managed_ids is None:
+        return base_qs
+    own_q = Q(uploaded_by=user)
+    if not managed_ids:
+        return base_qs.filter(own_q)
+    managed_q = (
+        Exists(
+            Material.groups.through.objects.filter(
+                material_id=OuterRef("pk"),
+                archivegroup_id__in=managed_ids,
+            )
+        )
+        & (Q(folder__isnull=True) | Q(folder__group_id__in=managed_ids))
+        & ~Exists(
+            Material.groups.through.objects.filter(
+                material_id=OuterRef("pk"),
+                archivegroup__is_active=True,
+            ).exclude(archivegroup_id__in=managed_ids)
+        )
+    )
+    return base_qs.filter(own_q | managed_q)
+
+
+def accessible_recycle_bin_folders(user, *, managed_group_ids=_UNSET, token=None):
+    if not _is_active_user(user):
+        return Folder.objects.none()
+    if (user.is_staff or user.is_superuser) and not (token is not None and token.is_group_scoped):
+        return Folder.objects.filter(deleted_at__isnull=False)
+    if managed_group_ids is _UNSET:
+        managed_ids = managed_group_id_set(user, token=token)
+    else:
+        managed_ids = managed_group_ids
+    if managed_ids is None:
+        return Folder.objects.filter(deleted_at__isnull=False)
+    if not managed_ids:
+        return Folder.objects.none()
+    return Folder.objects.filter(deleted_at__isnull=False, group_id__in=managed_ids)
+
+
+def can_restore_deleted_material(user, material, *, managed_group_ids=_UNSET, token=None) -> bool:
+    if not _is_active_user(user) or material is None or material.deleted_at is None:
         return False
-    if user.is_superuser or user.is_staff:
-        return True
-    return manageable_groups(user).exists()
+    if managed_group_ids is _UNSET:
+        managed_ids = managed_group_id_set(user, token=token)
+    else:
+        managed_ids = managed_group_ids
+    if not can_manage_material(user, material, managed_group_ids=managed_ids, token=token):
+        return False
+    if not (user.is_staff or user.is_superuser) or (token is not None and token.is_group_scoped):
+        allowed_ids = set(accessible_groups(user, token=token).values_list("pk", flat=True))
+        active_group_ids = {group.pk for group in material.groups.all() if group.is_active}
+        if not (active_group_ids & allowed_ids):
+            return False
+    if managed_ids is not None and material.uploaded_by_id != user.pk:
+        if material.folder_id and material.folder and material.folder.group_id not in managed_ids:
+            return False
+    return True
 
 
 def accessible_collections(user, *, allowed_group_ids=None, token=None):
@@ -226,3 +307,61 @@ def visible_collection_groups(user, collection, *, allowed_group_ids=_UNSET):
     if allowed_group_ids is None:
         return groups
     return [group for group in groups if group.pk in allowed_group_ids]
+
+
+def find_accessible_hash_matches(
+    user,
+    hashes,
+    *,
+    token=None,
+    include_can_manage: bool = False,
+) -> dict[str, list[dict]]:
+    unique_hashes: list[str] = []
+    seen_hashes: set[str] = set()
+    for raw_hash in hashes or ():
+        if not isinstance(raw_hash, str):
+            continue
+        cleaned = raw_hash.strip().lower()
+        if len(cleaned) != 64 or not all(ch in "0123456789abcdef" for ch in cleaned):
+            continue
+        if cleaned not in seen_hashes:
+            seen_hashes.add(cleaned)
+            unique_hashes.append(cleaned)
+    matches_by_hash: dict[str, list[dict]] = {h: [] for h in unique_hashes}
+    if not _is_active_user(user) or not unique_hashes:
+        return matches_by_hash
+
+    accessible_qs = accessible_materials(user, token=token)
+    versions_qs = (
+        MaterialVersion.objects.filter(material__in=accessible_qs, sha256__in=unique_hashes)
+        .select_related("material")
+        .defer("extracted_text")
+        .order_by("material_id", "-version_number", "-pk")
+    )
+    if include_can_manage:
+        versions_qs = versions_qs.prefetch_related("material__groups")
+        managed_ids = managed_group_id_set(user, token=token)
+    else:
+        managed_ids = _UNSET
+
+    seen_per_hash: dict[str, set[int]] = {h: set() for h in unique_hashes}
+    for ver in versions_qs:
+        if ver.material_id in seen_per_hash[ver.sha256]:
+            continue
+        seen_per_hash[ver.sha256].add(ver.material_id)
+        entry = {
+            "material_id": ver.material_id,
+            "title": ver.material.title,
+            "version_id": ver.pk,
+            "version_number": ver.version_number,
+            "is_current": ver.pk == ver.material.current_version_id,
+        }
+        if include_can_manage:
+            entry["can_manage"] = can_manage_material(
+                user,
+                ver.material,
+                managed_group_ids=managed_ids,
+                token=token,
+            )
+        matches_by_hash[ver.sha256].append(entry)
+    return matches_by_hash

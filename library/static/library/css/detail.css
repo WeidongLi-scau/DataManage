@@ -1496,4 +1496,122 @@
       transition: none;
     }
   }
+
+  /* B1-Web: Version notes & per-material AuditLog diff timeline */
+  .version-label-badge {
+    font-size: 0.75rem;
+    font-weight: 560;
+    background: var(--surface-accent);
+    color: var(--accent-ink);
+    border-color: var(--border-strong);
+  }
+
+  .version-change-note {
+    margin: 0.25rem 0 0;
+    font-size: 0.78125rem;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .audit-history-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+  }
+
+  .audit-history-item {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--surface-subtle);
+    padding: 0.5rem 0.75rem;
+  }
+
+  .audit-entry-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.375rem 0.75rem;
+    cursor: pointer;
+    font-size: 0.84375rem;
+  }
+
+  .audit-entry-title {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem;
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .audit-diff-list,
+  .audit-meta-list {
+    margin: 0.5rem 0 0;
+    padding-block-start: 0.5rem;
+    border-block-start: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+    font-size: 0.8125rem;
+  }
+
+  .audit-diff-row,
+  .audit-meta-row {
+    display: grid;
+    grid-template-columns: minmax(5.5rem, auto) minmax(0, 1fr);
+    gap: 0.25rem 0.75rem;
+    align-items: baseline;
+  }
+
+  @media (max-width: 36rem) {
+    .audit-diff-row,
+    .audit-meta-row {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .audit-diff-row dt,
+  .audit-meta-row dt {
+    color: var(--muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+  }
+
+  .audit-diff-row dd,
+  .audit-meta-row dd {
+    margin: 0;
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.25rem 0.5rem;
+  }
+
+  .audit-diff-before {
+    padding: 0.0625rem 0.375rem;
+    border-radius: var(--radius-xs);
+    background: var(--bad-bg);
+    color: var(--bad-ink);
+    text-decoration: line-through;
+    overflow-wrap: anywhere;
+  }
+
+  .audit-diff-after {
+    padding: 0.0625rem 0.375rem;
+    border-radius: var(--radius-xs);
+    background: var(--ok-bg);
+    color: var(--ok-ink);
+    text-decoration: none;
+    overflow-wrap: anywhere;
+  }
+
+  .audit-diff-arrow {
+    color: var(--muted);
+    font-size: 0.75rem;
+  }
 }

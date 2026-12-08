@@ -14,7 +14,59 @@
   </div>
 </div>
 
-<form method="post" action="{% url 'upload' %}" enctype="multipart/form-data" class="form-layout upload-layout material-fields-form" aria-labelledby="upload-page-title">
+{% if duplicate_confirmation_items %}
+  <section class="manage-panel upload-duplicate-interstitial" aria-labelledby="dup-interstitial-title">
+    <h2 id="dup-interstitial-title">检测到内容相同的已有资料</h2>
+    <p class="muted">以下文件与仓库中已有授权资料的 SHA-256 摘要完全一致。请为每份文件选择处理方式（无需重新选择文件）：</p>
+    <form method="post" action="{% url 'upload' %}" class="manage-form">
+      {% csrf_token %}
+      <input type="hidden" name="pending_upload_token" value="{{ pending_upload_token }}">
+      {% if form.non_field_errors %}
+        <div class="alert error" role="alert">{{ form.non_field_errors }}</div>
+      {% endif %}
+      <ul class="upload-duplicate-list">
+        {% for dup in duplicate_confirmation_items %}
+          <li class="upload-duplicate-item">
+            <div class="upload-duplicate-head">
+              <strong>{{ dup.filename }}</strong>
+              <code class="tabular">{{ dup.sha256|slice:":12" }}…</code>
+            </div>
+            <div class="upload-duplicate-matches">
+              <p class="field-help">匹配到的现有资料：</p>
+              <ul class="upload-duplicate-match-links">
+                {% for match in dup.matches %}
+                  <li>
+                    <a class="table-action" href="{% url 'material_detail' match.material_id %}" target="_blank" rel="noopener">查看现有资料：{{ match.title }}（v{{ match.version_number }}）</a>
+                  </li>
+                {% endfor %}
+              </ul>
+            </div>
+            <fieldset class="upload-duplicate-choices">
+              <legend>选择处理方式（{{ dup.filename }}）</legend>
+              {% for match in dup.matches %}
+                {% if match.can_manage %}
+                  <label class="radio-choice">
+                    <input type="radio" name="file_{{ dup.index }}_duplicate_resolution" value="new_version:{{ match.material_id }}" {% if forloop.first %}checked{% endif %}>
+                    <span>作为新版本上传 (v+1) → {{ match.title }}（当前 v{{ match.version_number }}，将升级为 v{{ match.version_number|add:1 }}）</span>
+                  </label>
+                {% endif %}
+              {% endfor %}
+              <label class="radio-choice">
+                <input type="radio" name="file_{{ dup.index }}_duplicate_resolution" value="separate" {% if not dup.matches.0.can_manage %}checked{% endif %}>
+                <span>创建独立条目（仍保留为新的资料记录）</span>
+              </label>
+            </fieldset>
+          </li>
+        {% endfor %}
+      </ul>
+      <div class="form-actions">
+        <a class="button ghost" href="{% url 'upload' %}">取消并重新选择</a>
+        <button class="button primary" type="submit">确认并继续上传</button>
+      </div>
+    </form>
+  </section>
+{% else %}
+<form method="post" action="{% url 'upload' %}" enctype="multipart/form-data" class="form-layout upload-layout material-fields-form" aria-labelledby="upload-page-title" data-check-hash-url="{% url 'upload_check_hash' %}">
   {% csrf_token %}
   {% if form.non_field_errors %}
     <div class="alert error" role="alert">
@@ -131,8 +183,8 @@
     <h2>归档信息</h2>
     <div class="form-grid">
       {% for field in form %}
-        {% if field.name == 'record_type' or field.name == 'title' or field.name == 'description' or field.name == 'category' or field.name == 'tags' or field.name == 'document_date' %}
-          <div class="field {% if field.name == 'description' %}wide{% endif %}" data-field="{{ field.name }}">
+        {% if field.name == 'record_type' or field.name == 'title' or field.name == 'description' or field.name == 'category' or field.name == 'tags' or field.name == 'document_date' or field.name == 'version_label' or field.name == 'change_note' %}
+          <div class="field {% if field.name == 'description' or field.name == 'change_note' %}wide{% endif %}" data-field="{{ field.name }}">
             <label for="{{ field.id_for_label }}">{{ field.label }}</label>
             {{ field }}
             {% for error in field.errors %}
@@ -248,11 +300,20 @@
     </div>
   </div>
 
+  <section id="upload-duplicate-panel" class="upload-duplicate-panel alert warning" role="region" aria-labelledby="upload-dup-js-title" aria-live="polite" hidden>
+    <div class="upload-duplicate-panel-inner">
+      <h2 id="upload-dup-js-title">检测到内容相同的已有资料</h2>
+      <p class="field-help">请选择“查看现有资料”、作为新版本上传（仅限有管理权限的资料）或创建独立条目后再继续上传。</p>
+      <div id="upload-duplicate-list" class="upload-duplicate-list"></div>
+    </div>
+  </section>
+
   <div class="form-actions">
     <a class="button ghost" href="{% url 'home' %}">取消</a>
     <button class="button primary" type="submit" id="upload-submit-btn">开始上传</button>
   </div>
 </form>
+{% endif %}
 
 <script type="application/json" id="category-options">[{% for category in categories %}{"id":"{{ category.id }}","name":"{{ category.name|escapejs }}"}{% if not forloop.last %},{% endif %}{% endfor %}]</script>
 <script type="application/json" id="journal-catalog-data">[{% for journal in journals %}{"id":"{{ journal.id }}","name":"{{ journal.name|escapejs }}","abbreviation":"{{ journal.abbreviation|escapejs }}"}{% if not forloop.last %},{% endif %}{% endfor %}]</script>

@@ -2,6 +2,7 @@ from datetime import date
 import io
 import json
 from pathlib import Path
+import re
 import struct
 import tempfile
 from unittest.mock import patch
@@ -673,8 +674,15 @@ class SystemAdaptationM1ToM6Tests(TestCase):
         detail_resp = self.client.get(reverse("material_detail", args=[mat.pk]))
         self.assertContains(detail_resp, "CN20269999999.1")
         self.assertContains(detail_resp, "/data/Data/团队冷存储归档/nsfc_drafts.7z")
-        self.assertNotContains(detail_resp, "NSFC-STALE-CODE")
-        self.assertNotContains(detail_resp, "国自然专用字段")
+        detail_html = detail_resp.content.decode()
+        active_detail_html = re.sub(
+            r'<section id="audit-history-section".*?</section>',
+            "",
+            detail_html,
+            flags=re.DOTALL,
+        )
+        self.assertNotIn("NSFC-STALE-CODE", active_detail_html)
+        self.assertNotIn("国自然专用字段", active_detail_html)
 
         self.assertNotIn("NSFC-STALE-CODE", extra_metadata_search_text(mat))
         self.assertIn("CN20269999999.1", extra_metadata_search_text(mat))

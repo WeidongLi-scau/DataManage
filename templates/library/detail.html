@@ -110,6 +110,9 @@
         {% endif %}
         <a href="#annotations-section">版本批注 <span class="detail-nav-count tabular">{{ annotations|length }}</span></a>
         <a href="#relations-section">关联资料 <span class="detail-nav-count tabular">{{ relation_pairs|length }}</span></a>
+        {% if can_manage %}
+          <a href="#audit-history-section">变更历史 <span class="detail-nav-count tabular">{{ audit_history|length }}</span></a>
+        {% endif %}
       </nav>
     </section>
 
@@ -440,6 +443,60 @@
         </form>
       </div>
     </section>
+
+    {% if can_manage %}
+      <section id="audit-history-section" class="detail-card collab-section" aria-labelledby="audit-history-heading">
+        <div class="collab-head">
+          <h2 id="audit-history-heading">变更审计历史 · <span class="tabular">{{ audit_history|length }}</span> 条</h2>
+        </div>
+        {% if audit_history %}
+          <ul class="audit-history-list">
+            {% for entry in audit_history %}
+              <li class="audit-history-item">
+                <details class="audit-entry-details"{% if forloop.first and entry.has_diffs %} open{% endif %}>
+                  <summary class="audit-entry-summary">
+                    <span class="audit-entry-title">
+                      <strong>{{ entry.action_label }}</strong>
+                      <span class="muted">· {{ entry.actor_display }}</span>
+                    </span>
+                    <time class="muted tabular" datetime="{{ entry.created_at|date:'c' }}">{{ entry.created_at|date:'Y-m-d H:i' }}</time>
+                  </summary>
+                  {% if entry.diffs %}
+                    <dl class="audit-diff-list">
+                      {% for diff in entry.diffs %}
+                        <div class="audit-diff-row">
+                          <dt>{{ diff.label }}</dt>
+                          <dd>
+                            <del class="audit-diff-before">{{ diff.before_display|default:'（空）' }}</del>
+                            <span class="audit-diff-arrow" aria-hidden="true">→</span>
+                            <ins class="audit-diff-after">{{ diff.after_display|default:'（空）' }}</ins>
+                          </dd>
+                        </div>
+                      {% endfor %}
+                    </dl>
+                  {% endif %}
+                  {% if entry.metadata %}
+                    <dl class="audit-meta-list">
+                      {% for meta in entry.metadata %}
+                        <div class="audit-meta-row">
+                          <dt>{{ meta.label }}</dt>
+                          <dd>{{ meta.display }}</dd>
+                        </div>
+                      {% endfor %}
+                    </dl>
+                  {% endif %}
+                  {% if not entry.diffs and not entry.metadata %}
+                    <p class="muted">已记录操作，无字段变更详情。</p>
+                  {% endif %}
+                </details>
+              </li>
+            {% endfor %}
+          </ul>
+        {% else %}
+          <p class="muted collab-empty">暂无相关变更审计记录。</p>
+        {% endif %}
+      </section>
+    {% endif %}
   </div>
 
   <div class="detail-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整元数据检查器宽度（可用左右方向键调整，Home 键重置）" aria-valuemin="280" aria-valuemax="520" aria-valuenow="344" data-detail-resizer data-js-only hidden><span class="detail-resizer-grip" aria-hidden="true"></span></div>
@@ -482,7 +539,7 @@
           {% if material.category %}<span class="tag">{{ material.category.name }}</span>{% endif %}
           {% for group in material_groups %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
           {% for collection in material_collections %}<span class="tag">{{ collection.name }}</span>{% endfor %}
-          {% for tag in material.tags|split_tags %}<span class="tag">{{ tag }}</span>{% endfor %}
+          {% for tag in material.tags|split_tags %}<a class="tag-link" href="{% url 'home' %}?tags={{ tag|urlencode }}"><span class="tag">{{ tag }}</span></a>{% endfor %}
         </div>
       </section>
 
@@ -518,6 +575,14 @@
                   <span class="ui-file-picker-meta" data-file-picker-status data-empty-text="最大 100 MB，将作为新版本保存" data-js-only>最大 100 MB，将作为新版本保存</span>
                   <button type="button" data-file-picker-clear data-js-only hidden>清除文件</button>
                 </div>
+              </div>
+              <div class="field">
+                <label for="id_replace_version_label">版本标签（选填，最多 64 字）</label>
+                <input id="id_replace_version_label" type="text" name="version_label" maxlength="64" placeholder="如：v2-审稿修订稿">
+              </div>
+              <div class="field">
+                <label for="id_replace_change_note">变更说明（选填，最多 300 字）</label>
+                <textarea id="id_replace_change_note" name="change_note" rows="2" maxlength="300" placeholder="简述此版本的修订要点…"></textarea>
               </div>
               <button class="button sm secondary" type="submit">上传新版本</button>
             </form>
@@ -559,6 +624,7 @@
           <div class="version-row{% if version.pk == material.current_version_id %} is-current{% endif %}">
             <div class="version-row-top">
               <span class="version-number">v{{ version.version_number }}{% if version.pk == material.current_version_id %} · 当前{% endif %}</span>
+              {% if version.version_label %}<span class="tag version-label-badge">{{ version.version_label }}</span>{% endif %}
               <span class="processing-pill {{ version.status }}">{{ version.get_status_display }}</span>
             </div>
             <div class="version-meta">
@@ -567,6 +633,9 @@
               <span>{{ version.created_by|display_name }}</span>
               <span><time datetime="{{ version.created_at|date:'c' }}">{{ version.created_at|date:'Y-m-d H:i' }}</time></span>
             </div>
+            {% if version.change_note %}
+              <p class="version-change-note muted prewrap">{{ version.change_note }}</p>
+            {% endif %}
             <div class="version-actions">
               <a class="table-action" href="{% url 'version_download' material.pk version.pk %}">下载 v{{ version.version_number }}</a>
               {% if version.can_preview and version.status != 'failed' %}
@@ -578,13 +647,23 @@
                 <dialog id="restore-version-dialog-{{ version.pk }}" class="confirm-dialog" closedby="any" aria-labelledby="restore-v-title-{{ version.pk }}">
                   <h1 id="restore-v-title-{{ version.pk }}">确认将 v{{ version.version_number }} 恢复为新版本？</h1>
                   <p class="dialog-body">将基于 <strong>v{{ version.version_number }}</strong>（{{ version.original_name }}）生成新的当前版本，所有已有版本历史均会完整保留。</p>
-                  <div class="dialog-actions">
-                    <form method="dialog"><button class="button ghost" type="submit" autofocus>取消</button></form>
-                    <form method="post" action="{% url 'restore_version' material.pk version.pk %}">
-                      {% csrf_token %}
+                  <form method="post" action="{% url 'restore_version' material.pk version.pk %}" class="manage-form">
+                    {% csrf_token %}
+                    <div class="dialog-body">
+                      <div class="field">
+                        <label for="restore-version-label-{{ version.pk }}">版本标签（选填）</label>
+                        <input id="restore-version-label-{{ version.pk }}" type="text" name="version_label" maxlength="64" placeholder="如：回滚至 v{{ version.version_number }}">
+                      </div>
+                      <div class="field">
+                        <label for="restore-change-note-{{ version.pk }}">变更说明（选填）</label>
+                        <textarea id="restore-change-note-{{ version.pk }}" name="change_note" rows="2" maxlength="300" placeholder="说明恢复原因…"></textarea>
+                      </div>
+                    </div>
+                    <div class="dialog-actions">
+                      <button class="button ghost" type="button" data-dialog-close autofocus>取消</button>
                       <button class="button primary" type="submit">确认恢复为新版本</button>
-                    </form>
-                  </div>
+                    </div>
+                  </form>
                 </dialog>
               {% endif %}
               {% if version.can_retry %}

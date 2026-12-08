@@ -604,8 +604,10 @@ class Batch4Op2Op3Op5Op6Op7Op8Tests(TestCase):
         mem_home = self.client.get(reverse("home")).content.decode()
         mem_nav = re.search(r'<nav class="main-nav"[^>]*>(.*?)</nav>', mem_home, re.S).group(1)
         self.assertIn("协作与工具", mem_nav)
-        self.assertNotIn("系统治理", mem_nav)
-        self.assertNotIn("回收站", mem_nav)
+        self.assertIn("系统治理", mem_nav)
+        self.assertIn("回收站", mem_nav)
+        for admin_label in ("系统状态", "系统管理", "成员管理", "分组管理", "审计日志"):
+            self.assertNotIn(admin_label, mem_nav)
 
 
 class Batch4RemediationR2Tests(TestCase):

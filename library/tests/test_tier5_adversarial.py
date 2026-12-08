@@ -236,7 +236,7 @@ class Tier5AdversarialBackendTests(TestCase):
 
             self.client.force_login(self.alice)
             non_staff_resp = self.client.post(reverse("restore_material", args=[mat.pk]))
-            self.assertRedirects(non_staff_resp, reverse("home"), fetch_redirect_response=False)
+            self.assertRedirects(non_staff_resp, reverse("recycle_bin"), fetch_redirect_response=False)
 
             self.client.force_login(self.staff)
             staff_resp = self.client.post(reverse("restore_material", args=[mat.pk]))

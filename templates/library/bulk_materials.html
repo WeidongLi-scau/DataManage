@@ -8,7 +8,21 @@
   </div>
   <a class="button ghost" href="{% url 'home' %}">取消并返回资料库</a>
 </div>
-{% if error %}
+{% if concurrency_conflict %}
+  <div class="conflict-banner" role="alert">
+    <strong>检测到并发修改冲突（HTTP 409）</strong>
+    <p>{{ error }}</p>
+    {% if conflicts %}
+      <ul>
+        {% for c in conflicts %}
+          {% if c.material %}
+            <li><a href="{% url 'material_detail' c.material.pk %}">{{ c.material.title }}</a>（已更新至最新状态）</li>
+          {% endif %}
+        {% endfor %}
+      </ul>
+    {% endif %}
+  </div>
+{% elif error %}
   <div class="alert error" role="alert"><span>{{ error }}</span></div>
 {% endif %}
 <section class="manage-panel">
@@ -23,20 +37,51 @@
     {% endfor %}
   </ul>
   {% if confirm %}
-    <form method="post" action="{% url 'bulk_materials' %}">
+    <form method="post" action="{% url 'bulk_materials' %}" class="manage-form">
       {% csrf_token %}
       {% for material in materials %}
         <input type="hidden" name="materials" value="{{ material.pk }}">
+        <input type="hidden" name="expected_updated_at_{{ material.pk }}" value="{{ material.expected_updated_at }}">
       {% endfor %}
       <input type="hidden" name="action" value="{{ action }}">
-      <input type="hidden" name="target" value="{{ target.pk|default:'' }}">
+      {% if action == 'organize' %}
+        <input type="hidden" name="tags_mode" value="{{ organize_form.tags_mode.value|default:'' }}">
+        <input type="hidden" name="tags_value" value="{{ organize_form.tags_value.value|default:'' }}">
+        <input type="hidden" name="record_type" value="{{ organize_form.record_type.value|default:'' }}">
+        <input type="hidden" name="document_date" value="{{ organize_form.document_date.value|default:'' }}">
+        {% if organize_form.clear_document_date.value %}<input type="hidden" name="clear_document_date" value="on">{% endif %}
+        <input type="hidden" name="category" value="{{ organize_form.category.value|default:'' }}">
+        <input type="hidden" name="folder_id" value="{{ organize_form.folder_id.value|default:'' }}">
+        <input type="hidden" name="groups_mode" value="{{ organize_form.groups_mode.value|default:'' }}">
+        {% for gid in organize_form.cleaned_data.group_ids %}
+          <input type="hidden" name="group_ids" value="{{ gid.pk }}">
+        {% endfor %}
+        {% for cid in organize_form.cleaned_data.add_collection_ids %}
+          <input type="hidden" name="add_collection_ids" value="{{ cid.pk }}">
+        {% endfor %}
+        {% for cid in organize_form.cleaned_data.remove_collection_ids %}
+          <input type="hidden" name="remove_collection_ids" value="{{ cid.pk }}">
+        {% endfor %}
+        {% if organize_form.authorization_confirmed.value %}<input type="hidden" name="authorization_confirmed" value="on">{% endif %}
+      {% else %}
+        <input type="hidden" name="target" value="{{ target.pk|default:'' }}">
+      {% endif %}
       <input type="hidden" name="confirmed" value="yes">
-      <p>将对以上资料执行：<strong>{{ action_label }}</strong>{% if target %} → {{ target }}{% elif action == 'category' %} → 未分类{% endif %}。</p>
-      {% if action == 'add_group' %}
+      {% if action == 'organize' %}
+        <p>将对以上 {{ materials|length }} 份资料执行<strong>批量整理</strong>：</p>
+        {% if organize_summary %}
+          <ul class="bulk-organize-summary">
+            {% for line in organize_summary %}<li>{{ line }}</li>{% endfor %}
+          </ul>
+        {% endif %}
+      {% else %}
+        <p>将对以上资料执行：<strong>{{ action_label }}</strong>{% if target %} → {{ target }}{% elif action == 'category' %} → 未分类{% endif %}。</p>
+      {% endif %}
+      {% if action == 'add_group' or action == 'organize' and exposing_private_to_public %}
         <div class="alert warning" role="{% if exposing_private_to_public %}alert{% else %}status{% endif %}">
           {% if exposing_private_to_public %}
             <div>
-              <p>公开访问确认：所选记录中包含仅限私有项目组可见的资料，加入公共资料组“{{ target.name }}”后将对全站所有启用成员开放。请再次核对后点击确认执行。</p>
+              <p>公开访问确认：所选记录中包含仅限私有项目组可见的资料，加入公共资料组{% if target %}“{{ target.name }}”{% endif %}后将对全站所有启用成员开放。请再次核对后点击确认执行。</p>
               <label class="checkbox-field" for="id_confirm_public">
                 <input id="id_confirm_public" type="checkbox" name="confirm_public" value="yes">
                 <span>我确认将所选私有资料公开至公共资料组（全体成员可见）</span>
@@ -48,11 +93,11 @@
         </div>
       {% endif %}
       {% if action == 'delete' %}
-        <p class="muted">资料会移入回收站，关联的所有项目将暂时无法访问；文件仍保留，可由管理员恢复。</p>
+        <p class="muted">资料会移入回收站，关联的所有项目将暂时无法访问；文件仍保留，可由上传者或管理员恢复。</p>
       {% endif %}
       <div class="form-actions">
         <a class="button ghost" href="{% url 'home' %}">取消</a>
-        <button class="button primary" type="submit">确认执行</button>
+        <button class="button primary" type="submit">{% if concurrency_conflict %}以最新状态重新确认执行{% else %}确认执行{% endif %}</button>
       </div>
     </form>
   {% else %}
@@ -68,13 +113,83 @@
         <button class="button primary" type="submit">打包下载 ZIP</button>
       </form>
       {% if editable %}
+        <form method="post" action="{% url 'bulk_materials' %}" class="manage-form bulk-organize-form">
+          {% csrf_token %}
+          {% for material in materials %}
+            <input type="hidden" name="materials" value="{{ material.pk }}">
+            <input type="hidden" name="expected_updated_at_{{ material.pk }}" value="{{ material.expected_updated_at }}">
+          {% endfor %}
+          <input type="hidden" name="action" value="organize">
+          <h3>统一批量整理</h3>
+          <p class="muted">可一次组合修改标签、资料类型、日期、分类、目录位置、项目授权与专题合集。</p>
+          <div class="form-grid">
+            <div class="field">
+              <label for="{{ organize_form.tags_mode.id_for_label }}">{{ organize_form.tags_mode.label }}</label>
+              {{ organize_form.tags_mode }}
+            </div>
+            <div class="field">
+              <label for="{{ organize_form.tags_value.id_for_label }}">{{ organize_form.tags_value.label }}</label>
+              {{ organize_form.tags_value }}
+              {% for err in organize_form.tags_value.errors %}<small class="field-error">{{ err }}</small>{% endfor %}
+            </div>
+            <div class="field">
+              <label for="{{ organize_form.record_type.id_for_label }}">{{ organize_form.record_type.label }}</label>
+              {{ organize_form.record_type }}
+            </div>
+            <div class="field">
+              <label for="{{ organize_form.document_date.id_for_label }}">{{ organize_form.document_date.label }}</label>
+              {{ organize_form.document_date }}
+              {% for err in organize_form.document_date.errors %}<small class="field-error">{{ err }}</small>{% endfor %}
+              <label class="checkbox-field" for="{{ organize_form.clear_document_date.id_for_label }}">
+                {{ organize_form.clear_document_date }}
+                <span>{{ organize_form.clear_document_date.label }}</span>
+              </label>
+            </div>
+            <div class="field">
+              <label for="{{ organize_form.category.id_for_label }}">{{ organize_form.category.label }}</label>
+              {{ organize_form.category }}
+            </div>
+            <div class="field">
+              <label for="{{ organize_form.folder_id.id_for_label }}">{{ organize_form.folder_id.label }}</label>
+              {{ organize_form.folder_id }}
+            </div>
+            <div class="field">
+              <label for="{{ organize_form.groups_mode.id_for_label }}">{{ organize_form.groups_mode.label }}</label>
+              {{ organize_form.groups_mode }}
+            </div>
+          </div>
+          <fieldset class="manage-checks">
+            <legend>{{ organize_form.group_ids.label }}</legend>
+            {{ organize_form.group_ids }}
+            {% for err in organize_form.group_ids.errors %}<small class="field-error">{{ err }}</small>{% endfor %}
+          </fieldset>
+          <div class="form-grid">
+            <fieldset class="manage-checks">
+              <legend>{{ organize_form.add_collection_ids.label }}</legend>
+              {{ organize_form.add_collection_ids }}
+            </fieldset>
+            <fieldset class="manage-checks">
+              <legend>{{ organize_form.remove_collection_ids.label }}</legend>
+              {{ organize_form.remove_collection_ids }}
+              {% for err in organize_form.remove_collection_ids.errors %}<small class="field-error">{{ err }}</small>{% endfor %}
+            </fieldset>
+          </div>
+          {% if request.user.is_staff or request.user.is_superuser %}
+            <label class="checkbox-field" for="{{ organize_form.authorization_confirmed.id_for_label }}">
+              {{ organize_form.authorization_confirmed }}
+              <span>{{ organize_form.authorization_confirmed.label }}</span>
+            </label>
+          {% endif %}
+          <button class="button secondary" type="submit">预览并确认批量修改</button>
+        </form>
         <form method="post" action="{% url 'bulk_materials' %}">
           {% csrf_token %}
           {% for material in materials %}
             <input type="hidden" name="materials" value="{{ material.pk }}">
+            <input type="hidden" name="expected_updated_at_{{ material.pk }}" value="{{ material.expected_updated_at }}">
           {% endfor %}
           <input type="hidden" name="action" value="category">
-          <h3>修改分类</h3>
+          <h3>快捷修改分类</h3>
           <div class="field">
             <label for="bulk-category">目标分类</label>
             <select id="bulk-category" name="target">
@@ -90,54 +205,7 @@
           {% csrf_token %}
           {% for material in materials %}
             <input type="hidden" name="materials" value="{{ material.pk }}">
-          {% endfor %}
-          <h3>专题合集</h3>
-          <div class="field">
-            <label for="collection-action">操作</label>
-            <select id="collection-action" name="action">
-              <option value="add_collection">加入集合</option>
-              <option value="remove_collection">移出集合</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="bulk-collection">目标集合</label>
-            <select id="bulk-collection" name="target" required>
-              <option value="">请选择集合</option>
-              {% for collection in collections %}
-                <option value="{{ collection.pk }}">{{ collection.name }}</option>
-              {% endfor %}
-            </select>
-          </div>
-          <button class="button secondary" type="submit">预览集合修改</button>
-        </form>
-        <form method="post" action="{% url 'bulk_materials' %}">
-          {% csrf_token %}
-          {% for material in materials %}
-            <input type="hidden" name="materials" value="{{ material.pk }}">
-          {% endfor %}
-          <h3>项目授权</h3>
-          <div class="field">
-            <label for="group-action">操作</label>
-            <select id="group-action" name="action">
-              <option value="add_group">增加项目授权</option>
-              <option value="remove_group">移除项目授权</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="bulk-group">目标项目</label>
-            <select id="bulk-group" name="target" required>
-              <option value="">请选择项目</option>
-              {% for group in groups %}
-                <option value="{{ group.pk }}">{{ group.name }}{% if group.is_public %}（全体成员可见）{% endif %}</option>
-              {% endfor %}
-            </select>
-          </div>
-          <button class="button secondary" type="submit">预览授权修改</button>
-        </form>
-        <form method="post" action="{% url 'bulk_materials' %}">
-          {% csrf_token %}
-          {% for material in materials %}
-            <input type="hidden" name="materials" value="{{ material.pk }}">
+            <input type="hidden" name="expected_updated_at_{{ material.pk }}" value="{{ material.expected_updated_at }}">
           {% endfor %}
           <input type="hidden" name="action" value="delete">
           <h3>移入回收站</h3>

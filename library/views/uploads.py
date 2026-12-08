@@ -1,12 +1,17 @@
 import json
 import logging
 from pathlib import Path
+import re
+import time as time_mod
+import uuid
 
 from django import forms
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
+from django.core.files.base import File
+from django.core.files.storage import default_storage
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Count, Prefetch, Q
@@ -26,14 +31,17 @@ from ..models import (
     MaterialCategory,
     MaterialVersion,
     PublicationMetadata,
+    StoredFile,
     UploadBatch,
     UploadBatchItem,
 )
 from ..permissions import (
     accessible_collections,
     accessible_groups,
+    accessible_materials,
     can_manage_material,
     can_publish_to_group,
+    find_accessible_hash_matches,
     managed_group_id_set,
     requires_public_upload_confirmation,
 )
@@ -59,8 +67,9 @@ from ..services.folders import (
     upload_parts,
     visible_folders,
 )
+from ..services.material_ops import create_material_version_with_notes, normalize_version_notes
 from ..services.metadata_schemas import build_extra_metadata_form_groups, extract_extra_metadata_from_post
-from ..services.uploads import clean_upload_filename, rollback_blob_cleanup
+from ..services.uploads import checksum, clean_upload_filename, rollback_blob_cleanup
 from ..services.validation import parse_ascii_int as _parse_ascii_int
 from ..services.validation import parse_safe_date, strip_nul
 from ._helpers import (
@@ -87,6 +96,169 @@ def _save_publication(material, values):
 
 
 _ORIG_SAVE_PUBLICATION = _save_publication
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+_PENDING_UPLOAD_PREFIX = "pending_upload:"
+_PENDING_UPLOAD_TTL_SECONDS = 1800
+_ZIP_SIGS = (b"PK\x03\x04", b"PK\x05\x06")
+_OLE2_SIG = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+
+def _has_valid_upload_signature_for_duplicate_check(uploaded_file) -> bool:
+    ext = Path(clean_upload_filename(getattr(uploaded_file, "name", ""))).suffix.lower()
+    if ext not in {
+        ".pdf",
+        ".docx",
+        ".pptx",
+        ".xlsx",
+        ".docm",
+        ".zip",
+        ".doc",
+        ".ppt",
+        ".xls",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".webp",
+    }:
+        return True
+    pos = None
+    try:
+        if hasattr(uploaded_file, "tell"):
+            pos = uploaded_file.tell()
+        if hasattr(uploaded_file, "seek"):
+            uploaded_file.seek(0)
+        sig = uploaded_file.read(12) or b""
+    except Exception:
+        return False
+    finally:
+        try:
+            if hasattr(uploaded_file, "seek"):
+                uploaded_file.seek(0 if pos is None else pos)
+        except Exception:
+            pass
+    if ext == ".pdf":
+        return sig.startswith(b"%PDF-")
+    if ext in {".docx", ".pptx", ".xlsx", ".docm", ".zip"}:
+        return sig[:4] in _ZIP_SIGS
+    if ext in {".doc", ".ppt", ".xls"}:
+        return sig[:8] == _OLE2_SIG
+    if ext == ".png":
+        return sig[:8] == b"\x89PNG\r\n\x1a\n"
+    if ext in {".jpg", ".jpeg"}:
+        return sig[:3] == b"\xff\xd8\xff"
+    if ext == ".webp":
+        return len(sig) >= 12 and sig[:4] == b"RIFF" and sig[8:12] == b"WEBP"
+    return True
+
+
+class _StagedUploadedFile(File):
+    def __init__(self, file_obj, *, name: str, size: int, content_type: str):
+        super().__init__(file_obj, name=name)
+        self._size = size
+        self.content_type = content_type or "application/octet-stream"
+
+
+def _cleanup_expired_pending_uploads(session) -> None:
+    now_ts = time_mod.time()
+    expired_keys = []
+    for key, val in list(session.items()):
+        if not isinstance(key, str) or not key.startswith(_PENDING_UPLOAD_PREFIX):
+            continue
+        if not isinstance(val, dict) or (now_ts - float(val.get("created_at", 0))) > _PENDING_UPLOAD_TTL_SECONDS:
+            expired_keys.append(key)
+    for key in expired_keys:
+        entry = session.pop(key, None)
+        if isinstance(entry, dict):
+            for item in entry.get("items", []):
+                staged_path = item.get("staged_path")
+                if staged_path:
+                    try:
+                        default_storage.delete(staged_path)
+                    except Exception:
+                        pass
+
+
+def _parse_duplicate_resolution(raw_value: str, fallback_target_raw: str = "") -> tuple[str | None, int | None, bool]:
+    cleaned = strip_nul(raw_value or "").strip()
+    if not cleaned:
+        return None, None, True
+    if cleaned in {"separate", "create_separate"}:
+        return "separate", None, True
+    if cleaned == "new_version":
+        target_pk = _parse_ascii_int(strip_nul(fallback_target_raw or "").strip(), min_value=1)
+        if target_pk is None:
+            return None, None, False
+        return "new_version", target_pk, True
+    if cleaned.startswith("new_version:"):
+        target_pk = _parse_ascii_int(cleaned.split(":", 1)[1].strip(), min_value=1)
+        if target_pk is None:
+            return None, None, False
+        return "new_version", target_pk, True
+    return None, None, False
+
+
+@login_required
+@require_POST
+def upload_check_hash(request):
+    content_type = (request.content_type or "").split(";")[0].strip().lower()
+    raw_hashes: list[str] = []
+    if content_type == "application/json":
+        try:
+            payload = json.loads(request.body.decode("utf-8") or "{}")
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return JsonResponse({"ok": False, "error": "请求体 JSON 格式无效。"}, status=400)
+        if not isinstance(payload, dict):
+            return JsonResponse({"ok": False, "error": "请求体必须是 JSON 对象。"}, status=400)
+        if "hashes" in payload:
+            if not isinstance(payload["hashes"], list) or not payload["hashes"]:
+                return JsonResponse({"ok": False, "error": "hashes 必须是非空列表。"}, status=400)
+            raw_hashes = payload["hashes"]
+        elif "sha256" in payload:
+            raw_hashes = [payload["sha256"]]
+        else:
+            return JsonResponse({"ok": False, "error": "请提供 hashes 或 sha256 参数。"}, status=400)
+    else:
+        raw_hashes = request.POST.getlist("hashes")
+        if not raw_hashes and request.POST.get("sha256"):
+            raw_hashes = [request.POST.get("sha256", "")]
+        if not raw_hashes:
+            return JsonResponse({"ok": False, "error": "请提供 hashes 或 sha256 参数。"}, status=400)
+
+    max_items = max(1, int(getattr(settings, "MAX_UPLOAD_FILES", 500)))
+    if len(raw_hashes) > max_items:
+        return JsonResponse({"ok": False, "error": f"单次最多校验 {max_items} 个文件哈希。"}, status=400)
+
+    normalized_hashes: list[str] = []
+    for raw_h in raw_hashes:
+        if not isinstance(raw_h, str):
+            return JsonResponse({"ok": False, "error": "哈希值必须是 64 位十六进制字符串。"}, status=400)
+        cleaned = strip_nul(raw_h).strip().lower()
+        if not _SHA256_HEX_RE.fullmatch(cleaned):
+            return JsonResponse({"ok": False, "error": "存在无效的 SHA-256 哈希格式。"}, status=400)
+        normalized_hashes.append(cleaned)
+
+    unique_hashes = list(dict.fromkeys(normalized_hashes))
+    matches_by_hash = find_accessible_hash_matches(request.user, unique_hashes, include_can_manage=True)
+    for hits in matches_by_hash.values():
+        for entry in hits:
+            entry["detail_url"] = reverse("material_detail", args=[entry["material_id"]])
+
+    results = [
+        {
+            "sha256": h,
+            "duplicate": bool(matches_by_hash.get(h)),
+            "matches": matches_by_hash.get(h, []),
+        }
+        for h in normalized_hashes
+    ]
+    return JsonResponse(
+        {
+            "ok": True,
+            "has_duplicates": any(item["duplicate"] for item in results),
+            "matches": matches_by_hash,
+            "results": results,
+        }
+    )
 
 
 @login_required
@@ -119,277 +291,917 @@ def upload(request):
     public_confirm_required = False
     public_group_names = []
     active_categories = None
+    duplicate_confirmation_items = []
+    pending_upload_token = ""
+
     if request.method == "POST":
+        _cleanup_expired_pending_uploads(request.session)
         is_ajax = request.headers.get("X-Requested-With") == "XMLHttpRequest" or "application/json" in (
             request.headers.get("Accept", "")
         )
-        files = request.FILES.getlist("files") + request.FILES.getlist("directory_files")
-        relative_paths = []
-        form.is_valid()
-        submitted_rt = strip_nul(request.POST.get("record_type") or Material.RecordType.MATERIAL).strip()
-        extra_metadata_values, extra_metadata_errors = extract_extra_metadata_from_post(
-            request.POST, record_type=submitted_rt
-        )
-        for err_msg in extra_metadata_errors.values():
-            form.add_error(None, err_msg)
-        try:
-            raw_paths = json.loads(request.POST.get("relative_paths", "[]"))
-            if (
-                not isinstance(raw_paths, list)
-                or (raw_paths and len(raw_paths) != len(files))
-                or any(not isinstance(path, str) for path in raw_paths)
-            ):
-                raise ValidationError("上传文件与目录路径数量不一致，请重新选择文件。")
-            relative_paths = [upload_parts(path) for path in raw_paths] if raw_paths else [[] for _ in files]
-            if any(
-                parts and parts[-1] != clean_upload_filename(uploaded.name)
-                for parts, uploaded in zip(relative_paths, files, strict=True)
-            ):
-                raise ValidationError("文件名与目录路径不一致，请重新选择文件。")
-        except (ValueError, ValidationError) as exc:
-            form.add_error(None, "；".join(exc.messages) if isinstance(exc, ValidationError) else "上传路径格式无效。")
-        if not files:
-            form.add_error(None, "请选择至少一个文件。")
-        raw_batch_id = (request.POST.get("batch_id") or "").strip()
-        existing_batch = None
-        if raw_batch_id:
-            batch_pk = _parse_ascii_int(raw_batch_id, min_value=1)
-            existing_batch = (
-                UploadBatch.objects.filter(pk=batch_pk, created_by=request.user).first()
-                if batch_pk is not None
+        submitted_pending_token = strip_nul(request.POST.get("pending_upload_token", "")).strip()
+        staged_payload = None
+        opened_staged_files = []
+        cleanup_staged_paths = []
+
+        if submitted_pending_token:
+            form = UploadMetadataForm(
+                None,
+                group_queryset=allowed_groups,
+                collection_queryset=allowed_collections,
+            )
+            raw_staged = request.session.get(f"{_PENDING_UPLOAD_PREFIX}{submitted_pending_token}")
+            if not isinstance(raw_staged, dict) or raw_staged.get("user_id") != request.user.pk:
+                form.add_error(None, "待确认的上传会话已过期或无效，请重新选择文件上传。")
+            else:
+                staged_payload = raw_staged
+
+        if staged_payload is not None:
+            staged_folder_id = staged_payload.get("folder_id")
+            selected_folder = (
+                get_object_or_404(visible_folders(request.user), pk=staged_folder_id)
+                if staged_folder_id is not None
                 else None
             )
-            if existing_batch is None:
-                form.add_error(None, "指定的上传批次不存在或无权追加。")
-        max_upload_files = getattr(settings, "MAX_UPLOAD_FILES", 500)
-        if len(files) > max_upload_files:
-            form.add_error(None, f"单次最多上传 {max_upload_files} 个文件，请分批上传。")
-        parsed_file_dates = []
-        for file_index in range(len(files)):
-            raw_date = request.POST.get(f"file_{file_index}_document_date", "").strip()
-            parsed_date = None
-            if raw_date:
-                parsed_date = parse_safe_date(raw_date)
-                if parsed_date is None:
-                    form.add_error(None, f"第 {file_index + 1} 个文件的资料日期格式无效（应为 YYYY-MM-DD）。")
-            parsed_file_dates.append(parsed_date)
-        if form.is_valid() and files and not form.errors:
-            if not form.cleaned_data["groups"]:
-                form.add_error("groups", "请至少选择一个可见分组。")
-            selected_group_ids = set(form.cleaned_data["groups"].values_list("pk", flat=True))
-            for collection in form.cleaned_data["collections"]:
-                if not collection.groups.filter(pk__in=selected_group_ids).exists():
-                    form.add_error("collections", f"资料集合“{collection.name}”与所选项目组不匹配。")
-            oversized = [item.name for item in files if item.size > settings.MAX_UPLOAD_SIZE]
-            if oversized:
-                form.add_error(None, f"以下文件超过 100 MB 上限：{', '.join(oversized[:5])}")
-            max_batch_size = getattr(settings, "MAX_BATCH_UPLOAD_SIZE", 1024 * 1024 * 1024)
-            if sum(item.size for item in files) > max_batch_size:
-                form.add_error(None, "本次批量上传总量超过 1 GB 上限，请分批上传。")
-        if form.is_valid() and files and not form.errors:
-            selected_group_objs = list(form.cleaned_data["groups"])
-            if not all(can_publish_to_group(request.user, g) for g in selected_group_objs):
-                form.add_error("groups", "包含无权限或不可用的项目分组。")
-            elif (
-                requires_public_upload_confirmation(allowed_group_list, selected_group_objs)
-                and request.POST.get("confirm_public") != "yes"
+            if selected_folder and not can_publish_to_group(request.user, selected_folder.group):
+                raise Http404
+            staged_group_ids = [int(gid) for gid in staged_payload.get("group_ids", [])]
+            locked_groups_check = list(allowed_groups.filter(pk__in=staged_group_ids).order_by("pk"))
+            if len(locked_groups_check) != len(staged_group_ids) or any(
+                not can_publish_to_group(request.user, g) for g in locked_groups_check
             ):
-                public_confirm_required = True
-                public_group_names = [group.name for group in selected_group_objs if group.is_public]
-                form.add_error(
-                    None,
-                    "所选分组包含公共资料组，上传后将对全站成员可见；请勾选下方确认框后再提交。",
-                )
-        if form.is_valid() and files and not form.errors:
-            if selected_folder and set(form.cleaned_data["groups"].values_list("pk", flat=True)) != {
-                selected_folder.group_id
-            }:
-                form.add_error("groups", "目录上传只能使用该目录所属项目的授权。")
-            if selected_folder is None and not form.errors:
-                primary = form.cleaned_data["groups"].order_by("is_public", "pk").first()
-                selected_folder, _ = get_or_create_folder(primary, None, "待整理资料", request.user)
-        if form.is_valid() and files and not form.errors:
-            batch = existing_batch
-            failed_count = 0
-            item_results = []
-            selected_group_ids = sorted(form.cleaned_data["groups"].values_list("pk", flat=True))
-            shared_title = form.cleaned_data["title"].strip()
-            active_categories = {c.pk: c for c in MaterialCategory.objects.filter(is_active=True)}
-            for file_index, uploaded in enumerate(files):
-                clean_name = clean_upload_filename(uploaded.name)
-                prefix = f"file_{file_index}"
-                file_category_id = request.POST.get(f"{prefix}_category", "")
-                file_category_pk = _parse_ascii_int(file_category_id)
-                file_category = (
-                    active_categories.get(file_category_pk)
-                    if file_category_pk is not None
-                    else form.cleaned_data["category"]
-                )
-                item_values = {
-                    "title": (
-                        strip_nul(request.POST.get(f"{prefix}_title", "")).strip()
-                        or shared_title
-                        or Path(clean_name).stem
-                    )[:255],
-                    "description": strip_nul(request.POST.get(f"{prefix}_description", "")).strip()
-                    or form.cleaned_data["description"],
-                    "category": file_category,
-                    "tags": (strip_nul(request.POST.get(f"{prefix}_tags", "")).strip() or form.cleaned_data["tags"])[
-                        :500
-                    ],
-                    "record_type": form.cleaned_data["record_type"],
-                    "document_date": parsed_file_dates[file_index] or form.cleaned_data["document_date"],
-                    "journal": form.cleaned_data["journal"],
-                    "journal_name": form.cleaned_data["journal_name"],
-                    "authors": form.cleaned_data["authors"],
-                    "author_role": form.cleaned_data["author_role"],
-                    "corresponding_authors": form.cleaned_data["corresponding_authors"],
-                    "publication_date": form.cleaned_data["publication_date"],
-                    "publication_year": form.cleaned_data["publication_year"],
-                    "publication_month": form.cleaned_data["publication_month"],
-                    "bibtex_raw": form.cleaned_data["bibtex_raw"],
-                    "volume": form.cleaned_data["volume"],
-                    "issue": form.cleaned_data["issue"],
-                    "pages": form.cleaned_data["pages"],
-                    "doi": form.cleaned_data["doi"],
-                    "url": form.cleaned_data["url"],
-                }
-                created_new_batch_in_tx = False
-                try:
-                    with rollback_blob_cleanup(), transaction.atomic():
-                        locked_groups = list(
-                            ArchiveGroup.objects.select_for_update()
-                            .filter(pk__in=selected_group_ids, is_active=True)
-                            .order_by("pk")
-                        )
-                        if len(locked_groups) != len(selected_group_ids) or any(
-                            not can_publish_to_group(request.user, grp) for grp in locked_groups
-                        ):
-                            raise ValidationError("所选项目分组已停用或不可用。")
-                        if (
-                            requires_public_upload_confirmation(accessible_groups(request.user), locked_groups)
-                            and request.POST.get("confirm_public") != "yes"
-                        ):
-                            raise _PublicConfirmRequired([grp.name for grp in locked_groups if grp.is_public])
-                        locked_folder = (
-                            Folder.objects.select_for_update()
-                            .filter(pk=selected_folder.pk, deleted_at__isnull=True)
-                            .first()
-                        )
-                        if locked_folder is None:
-                            raise ValidationError("目标文件夹已删除或不可用。")
-                        if batch is None:
-                            batch = UploadBatch.objects.create(
-                                created_by=request.user, title=f"批量上传 {timezone.localtime():%Y-%m-%d %H:%M}"
-                            )
-                            created_new_batch_in_tx = True
-                        target_folder = resolve_upload_folder(locked_folder, relative_paths[file_index], request.user)
-                        material = Material.objects.create(
-                            title=item_values["title"],
-                            description=item_values["description"],
-                            category=item_values["category"],
-                            tags=item_values["tags"],
-                            record_type=item_values["record_type"],
-                            document_date=(
-                                item_values["document_date"]
-                                if item_values["record_type"] != Material.RecordType.PUBLICATION
-                                else None
-                            ),
-                            extra_metadata=dict(extra_metadata_values),
-                            uploaded_by=request.user,
-                            upload_batch=batch,
-                            folder=target_folder,
-                        )
-                        material.groups.set(locked_groups)
-                        material.collections.set(form.cleaned_data["collections"])
-                        version = uploads_service.create_version(
-                            material=material, uploaded_file=uploaded, user=request.user, version_number=1
-                        )
-                        material.current_version = version
-                        material.save(update_fields=["current_version", "updated_at"])
-                        if form.cleaned_data["record_type"] == Material.RecordType.PUBLICATION:
-                            _compat("_save_publication", _save_publication, _ORIG_SAVE_PUBLICATION, "library.views")(
-                                material, item_values
-                            )
-                        UploadBatchItem.objects.create(
-                            batch=batch, material=material, original_name=version.original_name
-                        )
-                        _call_audit(
-                            _audit,
-                            request,
-                            "material.upload",
-                            material,
-                            file_name=clean_name,
-                            size=uploaded.size,
-                            batch=batch.pk,
-                        )
-                        transaction.on_commit(lambda version_id=version.pk: _call_enqueue_processing(version_id))
-                    item_results.append(
+                raise Http404
+            staged_col_ids = [int(cid) for cid in staged_payload.get("collection_ids", [])]
+            staged_collections = list(allowed_collections.filter(pk__in=staged_col_ids))
+            staged_batch_id = staged_payload.get("batch_id")
+            existing_batch = (
+                UploadBatch.objects.filter(pk=staged_batch_id, created_by=request.user).first()
+                if staged_batch_id
+                else None
+            )
+            extra_metadata_values = dict(staged_payload.get("extra_metadata") or {})
+            staged_items = staged_payload.get("items", [])
+            global_res = strip_nul(request.POST.get("duplicate_resolution", "")).strip()
+            global_target = strip_nul(request.POST.get("duplicate_target_material_id", "")).strip()
+
+            file_resolutions = []
+            unresolved_dup_items = []
+            for item_meta in staged_items:
+                idx = item_meta["index"]
+                hits = item_meta.get("matches") or []
+                raw_res = strip_nul(request.POST.get(f"file_{idx}_duplicate_resolution", "")).strip() or global_res
+                raw_tgt = strip_nul(request.POST.get(f"file_{idx}_target_material_id", "")).strip() or global_target
+                mode, target_pk, ok_parse = _parse_duplicate_resolution(raw_res, raw_tgt)
+                if not ok_parse:
+                    form.add_error(None, "重复文件处理方式参数无效。")
+                    file_resolutions.append((None, None))
+                elif hits and mode is None:
+                    unresolved_dup_items.append(
                         {
-                            "index": file_index,
-                            "name": clean_name,
-                            "ok": True,
-                            "material_id": material.pk,
-                            "material_url": reverse("material_detail", args=[material.pk]),
+                            "index": idx,
+                            "filename": item_meta["original_name"],
+                            "sha256": item_meta["sha256"],
+                            "matches": hits,
                         }
                     )
-                except _PublicConfirmRequired as exc:
-                    if created_new_batch_in_tx:
-                        batch = None
+                    file_resolutions.append((None, None))
+                else:
+                    file_resolutions.append((mode or "separate", target_pk))
+
+            if unresolved_dup_items:
+                pending_upload_token = submitted_pending_token
+                duplicate_confirmation_items = unresolved_dup_items
+                form.add_error(None, "请为以下内容重复的文件选择处理方式后继续。")
+            elif not form.errors:
+                # Validate all new_version targets before creating anything
+                for mode, target_pk in file_resolutions:
+                    if mode == "new_version":
+                        target_mat = (
+                            accessible_materials(request.user).filter(pk=target_pk).prefetch_related("groups").first()
+                        )
+                        if target_mat is None or not can_manage_material(request.user, target_mat):
+                            raise Http404
+
+                try:
+                    batch = existing_batch
+                    failed_count = 0
+                    item_results = []
+                    upgraded_targets = []
+                    created_materials = []
+                    active_categories = {c.pk: c for c in MaterialCategory.objects.filter(is_active=True)}
+                    journals_by_id = {j.pk: j for j in Journal.objects.filter(is_active=True)}
+                    confirm_public_flag = bool(staged_payload.get("confirm_public"))
+                    record_type_val = staged_payload.get("record_type") or Material.RecordType.MATERIAL
+
+                    if selected_folder is None and any(mode == "separate" for mode, _ in file_resolutions):
+                        primary = sorted(locked_groups_check, key=lambda g: (g.is_public, g.pk))[0]
+                        selected_folder, _ = get_or_create_folder(primary, None, "待整理资料", request.user)
+
+                    for item_meta, (mode, target_pk) in zip(staged_items, file_resolutions, strict=True):
+                        staged_path = item_meta.get("staged_path")
+                        if staged_path:
+                            cleanup_staged_paths.append(staged_path)
+                        file_handle = None
+                        if staged_path and default_storage.exists(staged_path):
+                            file_handle = default_storage.open(staged_path, "rb")
+                        else:
+                            sf = StoredFile.objects.filter(sha256=item_meta["sha256"]).first()
+                            if sf is None or not sf.file:
+                                raise ValidationError("待确认的暂存文件已失效，请重新上传。")
+                            file_handle = sf.file.open("rb")
+                        opened_staged_files.append(file_handle)
+                        uploaded = _StagedUploadedFile(
+                            file_handle,
+                            name=item_meta["original_name"],
+                            size=int(item_meta["file_size"]),
+                            content_type=item_meta.get("content_type") or "application/octet-stream",
+                        )
+                        clean_name = clean_upload_filename(uploaded.name)
+                        raw_iv = item_meta["item_values"]
+                        item_values = {
+                            **raw_iv,
+                            "category": active_categories.get(raw_iv.get("category_id")),
+                            "document_date": parse_safe_date(raw_iv.get("document_date") or ""),
+                            "journal": journals_by_id.get(raw_iv.get("journal_id")),
+                            "publication_date": parse_safe_date(raw_iv.get("publication_date") or ""),
+                        }
+                        item_change_note = item_meta.get("change_note") or ""
+                        item_version_label = item_meta.get("version_label") or ""
+                        rel_parts = item_meta.get("relative_parts") or []
+                        created_new_batch_in_tx = False
+                        try:
+                            with rollback_blob_cleanup(), transaction.atomic():
+                                if mode == "new_version":
+                                    target_mat = (
+                                        Material.objects.select_for_update(of=("self",))
+                                        .select_related("folder")
+                                        .prefetch_related("groups")
+                                        .filter(pk=target_pk, deleted_at__isnull=True)
+                                        .first()
+                                    )
+                                    if (
+                                        target_mat is None
+                                        or (target_mat.folder_id and target_mat.folder.deleted_at is not None)
+                                        or not accessible_materials(request.user).filter(pk=target_mat.pk).exists()
+                                        or not can_manage_material(request.user, target_mat)
+                                    ):
+                                        raise Http404
+                                    version = create_material_version_with_notes(
+                                        material=target_mat,
+                                        uploaded_file=uploaded,
+                                        user=request.user,
+                                        change_note=item_change_note,
+                                        version_label=item_version_label,
+                                        set_as_current=True,
+                                    )
+                                    audit_kwargs = {"version": version.version_number}
+                                    if item_change_note:
+                                        audit_kwargs["change_note"] = item_change_note
+                                    if item_version_label:
+                                        audit_kwargs["version_label"] = item_version_label
+                                    _call_audit(_audit, request, "material.replace", target_mat, **audit_kwargs)
+                                    transaction.on_commit(
+                                        lambda version_id=version.pk: _call_enqueue_processing(version_id)
+                                    )
+                                    upgraded_targets.append((target_mat, version))
+                                else:
+                                    locked_groups = list(
+                                        ArchiveGroup.objects.select_for_update()
+                                        .filter(pk__in=sorted(staged_group_ids), is_active=True)
+                                        .order_by("pk")
+                                    )
+                                    if len(locked_groups) != len(staged_group_ids) or any(
+                                        not can_publish_to_group(request.user, grp) for grp in locked_groups
+                                    ):
+                                        raise ValidationError("所选项目分组已停用或不可用。")
+                                    if (
+                                        requires_public_upload_confirmation(
+                                            accessible_groups(request.user), locked_groups
+                                        )
+                                        and not confirm_public_flag
+                                    ):
+                                        raise _PublicConfirmRequired(
+                                            [grp.name for grp in locked_groups if grp.is_public]
+                                        )
+                                    locked_folder = (
+                                        Folder.objects.select_for_update()
+                                        .filter(pk=selected_folder.pk, deleted_at__isnull=True)
+                                        .first()
+                                    )
+                                    if locked_folder is None:
+                                        raise ValidationError("目标文件夹已删除或不可用。")
+                                    if batch is None:
+                                        batch = UploadBatch.objects.create(
+                                            created_by=request.user,
+                                            title=f"批量上传 {timezone.localtime():%Y-%m-%d %H:%M}",
+                                        )
+                                        created_new_batch_in_tx = True
+                                    target_folder = resolve_upload_folder(locked_folder, rel_parts, request.user)
+                                    material = Material.objects.create(
+                                        title=item_values["title"],
+                                        description=item_values["description"],
+                                        category=item_values["category"],
+                                        tags=item_values["tags"],
+                                        record_type=item_values["record_type"],
+                                        document_date=(
+                                            item_values["document_date"]
+                                            if item_values["record_type"] != Material.RecordType.PUBLICATION
+                                            else None
+                                        ),
+                                        extra_metadata=dict(extra_metadata_values),
+                                        uploaded_by=request.user,
+                                        upload_batch=batch,
+                                        folder=target_folder,
+                                    )
+                                    material.groups.set(locked_groups)
+                                    material.collections.set(staged_collections)
+                                    version = uploads_service.create_version(
+                                        material=material,
+                                        uploaded_file=uploaded,
+                                        user=request.user,
+                                        version_number=1,
+                                    )
+                                    if item_change_note or item_version_label:
+                                        version.change_note = item_change_note
+                                        version.version_label = item_version_label
+                                        version.save(update_fields=["change_note", "version_label"])
+                                    material.current_version = version
+                                    material.save(update_fields=["current_version", "updated_at"])
+                                    if record_type_val == Material.RecordType.PUBLICATION:
+                                        _compat(
+                                            "_save_publication",
+                                            _save_publication,
+                                            _ORIG_SAVE_PUBLICATION,
+                                            "library.views",
+                                        )(material, item_values)
+                                    UploadBatchItem.objects.create(
+                                        batch=batch, material=material, original_name=version.original_name
+                                    )
+                                    audit_kwargs = {
+                                        "file_name": clean_name,
+                                        "size": uploaded.size,
+                                        "batch": batch.pk,
+                                    }
+                                    if item_change_note:
+                                        audit_kwargs["change_note"] = item_change_note
+                                    if item_version_label:
+                                        audit_kwargs["version_label"] = item_version_label
+                                    _call_audit(_audit, request, "material.upload", material, **audit_kwargs)
+                                    transaction.on_commit(
+                                        lambda version_id=version.pk: _call_enqueue_processing(version_id)
+                                    )
+                                    created_materials.append(material)
+                        except Http404:
+                            raise
+                        except Exception as exc:
+                            failed_count += 1
+                            logger.exception("Could not save staged upload %s", clean_name)
+                            if batch is not None or mode == "separate":
+                                if batch is None or created_new_batch_in_tx:
+                                    batch = UploadBatch.objects.create(
+                                        created_by=request.user,
+                                        title=f"批量上传 {timezone.localtime():%Y-%m-%d %H:%M}",
+                                    )
+                                UploadBatchItem.objects.create(
+                                    batch=batch,
+                                    original_name=clean_name,
+                                    status=MaterialVersion.Status.FAILED,
+                                    error_message="资料记录创建失败；请检查文件后重试。",
+                                )
+                                _call_audit(
+                                    _audit,
+                                    request,
+                                    "material.upload.failure",
+                                    batch,
+                                    file_name=clean_name,
+                                    error=type(exc).__name__,
+                                )
+                    request.session.pop(f"{_PENDING_UPLOAD_PREFIX}{submitted_pending_token}", None)
+                    if upgraded_targets and not created_materials and failed_count == 0:
+                        target_mat, new_ver = upgraded_targets[0]
+                        messages.success(
+                            request,
+                            f"已将文件作为新版本 v{new_ver.version_number} 上传至“{target_mat.title}”。",
+                        )
+                        return redirect("material_detail", material_id=target_mat.pk)
+                    if batch is not None:
+                        if upgraded_targets:
+                            for tmat, tver in upgraded_targets:
+                                linked = None if UploadBatchItem.objects.filter(material=tmat).exists() else tmat
+                                UploadBatchItem.objects.create(
+                                    batch=batch,
+                                    material=linked,
+                                    original_name=f"{tver.original_name} (v{tver.version_number})",
+                                    status=tver.status,
+                                )
+                        success_count = len(staged_items) - failed_count
+                        messages.success(request, f"批量上传已处理：{success_count} 个成功，{failed_count} 个失败。")
+                        return redirect("upload_batch_detail", batch_id=batch.pk)
+                    messages.error(request, "上传失败，请重新选择文件后重试。")
+                    return redirect("upload")
+                finally:
+                    for fh in opened_staged_files:
+                        try:
+                            fh.close()
+                        except Exception:
+                            pass
+                    for spath in cleanup_staged_paths:
+                        try:
+                            default_storage.delete(spath)
+                        except Exception:
+                            pass
+
+        files = (
+            request.FILES.getlist("files") + request.FILES.getlist("directory_files")
+            if staged_payload is None and not submitted_pending_token
+            else []
+        )
+        relative_paths = []
+        if staged_payload is None and not submitted_pending_token:
+            form.is_valid()
+            submitted_rt = strip_nul(request.POST.get("record_type") or Material.RecordType.MATERIAL).strip()
+            extra_metadata_values, extra_metadata_errors = extract_extra_metadata_from_post(
+                request.POST, record_type=submitted_rt
+            )
+            for err_msg in extra_metadata_errors.values():
+                form.add_error(None, err_msg)
+            try:
+                raw_paths = json.loads(request.POST.get("relative_paths", "[]"))
+                if (
+                    not isinstance(raw_paths, list)
+                    or (raw_paths and len(raw_paths) != len(files))
+                    or any(not isinstance(path, str) for path in raw_paths)
+                ):
+                    raise ValidationError("上传文件与目录路径数量不一致，请重新选择文件。")
+                relative_paths = [upload_parts(path) for path in raw_paths] if raw_paths else [[] for _ in files]
+                if any(
+                    parts and parts[-1] != clean_upload_filename(uploaded.name)
+                    for parts, uploaded in zip(relative_paths, files, strict=True)
+                ):
+                    raise ValidationError("文件名与目录路径不一致，请重新选择文件。")
+            except (ValueError, ValidationError) as exc:
+                form.add_error(
+                    None, "；".join(exc.messages) if isinstance(exc, ValidationError) else "上传路径格式无效。"
+                )
+            if not files and not submitted_pending_token:
+                form.add_error(None, "请选择至少一个文件。")
+            raw_batch_id = (request.POST.get("batch_id") or "").strip()
+            existing_batch = None
+            if raw_batch_id:
+                batch_pk = _parse_ascii_int(raw_batch_id, min_value=1)
+                existing_batch = (
+                    UploadBatch.objects.filter(pk=batch_pk, created_by=request.user).first()
+                    if batch_pk is not None
+                    else None
+                )
+                if existing_batch is None:
+                    form.add_error(None, "指定的上传批次不存在或无权追加。")
+            max_upload_files = getattr(settings, "MAX_UPLOAD_FILES", 500)
+            if len(files) > max_upload_files:
+                form.add_error(None, f"单次最多上传 {max_upload_files} 个文件，请分批上传。")
+            parsed_file_dates = []
+            parsed_file_notes = []
+            shared_change_note = (
+                form.cleaned_data.get("change_note", "")
+                if form.is_valid()
+                else strip_nul(request.POST.get("change_note", "")).strip()
+            )
+            shared_version_label = (
+                form.cleaned_data.get("version_label", "")
+                if form.is_valid()
+                else strip_nul(request.POST.get("version_label", "")).strip()
+            )
+            for file_index in range(len(files)):
+                raw_date = request.POST.get(f"file_{file_index}_document_date", "").strip()
+                parsed_date = None
+                if raw_date:
+                    parsed_date = parse_safe_date(raw_date)
+                    if parsed_date is None:
+                        form.add_error(None, f"第 {file_index + 1} 个文件的资料日期格式无效（应为 YYYY-MM-DD）。")
+                parsed_file_dates.append(parsed_date)
+                raw_fn_note = request.POST.get(f"file_{file_index}_change_note", "")
+                raw_fn_label = request.POST.get(f"file_{file_index}_version_label", "")
+                try:
+                    fn_note, fn_label = normalize_version_notes(raw_fn_note, raw_fn_label)
+                except ValidationError as exc:
+                    for msg in exc.messages:
+                        form.add_error(None, f"第 {file_index + 1} 个文件：{msg}")
+                    fn_note, fn_label = "", ""
+                parsed_file_notes.append((fn_note or shared_change_note, fn_label or shared_version_label))
+
+            if form.is_valid() and files and not form.errors:
+                if not form.cleaned_data["groups"]:
+                    form.add_error("groups", "请至少选择一个可见分组。")
+                selected_group_ids = set(form.cleaned_data["groups"].values_list("pk", flat=True))
+                for collection in form.cleaned_data["collections"]:
+                    if not collection.groups.filter(pk__in=selected_group_ids).exists():
+                        form.add_error("collections", f"资料集合“{collection.name}”与所选项目组不匹配。")
+                oversized = [item.name for item in files if item.size > settings.MAX_UPLOAD_SIZE]
+                if oversized:
+                    form.add_error(None, f"以下文件超过 100 MB 上限：{', '.join(oversized[:5])}")
+                max_batch_size = getattr(settings, "MAX_BATCH_UPLOAD_SIZE", 1024 * 1024 * 1024)
+                if sum(item.size for item in files) > max_batch_size:
+                    form.add_error(None, "本次批量上传总量超过 1 GB 上限，请分批上传。")
+            if form.is_valid() and files and not form.errors:
+                selected_group_objs = list(form.cleaned_data["groups"])
+                if not all(can_publish_to_group(request.user, g) for g in selected_group_objs):
+                    form.add_error("groups", "包含无权限或不可用的项目分组。")
+                elif (
+                    requires_public_upload_confirmation(allowed_group_list, selected_group_objs)
+                    and request.POST.get("confirm_public") != "yes"
+                ):
                     public_confirm_required = True
-                    public_group_names = exc.group_names
+                    public_group_names = [group.name for group in selected_group_objs if group.is_public]
                     form.add_error(
                         None,
                         "所选分组包含公共资料组，上传后将对全站成员可见；请勾选下方确认框后再提交。",
                     )
-                    break
-                except Exception as exc:
-                    if batch is None or created_new_batch_in_tx:
-                        batch = UploadBatch.objects.create(
-                            created_by=request.user, title=f"批量上传 {timezone.localtime():%Y-%m-%d %H:%M}"
+            if form.is_valid() and files and not form.errors:
+                if selected_folder and set(form.cleaned_data["groups"].values_list("pk", flat=True)) != {
+                    selected_folder.group_id
+                }:
+                    form.add_error("groups", "目录上传只能使用该目录所属项目的授权。")
+
+            file_resolutions = []
+            unresolved_duplicates = []
+            file_hashes = []
+            if form.is_valid() and files and not form.errors:
+                sig_valid_flags = [_has_valid_upload_signature_for_duplicate_check(uploaded) for uploaded in files]
+                file_hashes = [
+                    checksum(uploaded) if sig_ok else ""
+                    for uploaded, sig_ok in zip(files, sig_valid_flags, strict=True)
+                ]
+                non_empty_hashes = [h for h in file_hashes if h]
+                matches_by_hash = (
+                    find_accessible_hash_matches(request.user, non_empty_hashes, include_can_manage=True)
+                    if non_empty_hashes
+                    else {}
+                )
+                all_hit_version_ids = [
+                    entry["version_id"]
+                    for hits in matches_by_hash.values()
+                    for entry in hits
+                    if entry.get("version_id")
+                ]
+                non_failed_version_ids = (
+                    set(
+                        MaterialVersion.objects.filter(pk__in=all_hit_version_ids)
+                        .exclude(status=MaterialVersion.Status.FAILED)
+                        .values_list("pk", flat=True)
+                    )
+                    if all_hit_version_ids
+                    else set()
+                )
+                existing_batch_material_ids = (
+                    (
+                        set(existing_batch.items.exclude(material__isnull=True).values_list("material_id", flat=True))
+                        | set(Material.objects.filter(upload_batch=existing_batch).values_list("pk", flat=True))
+                    )
+                    if existing_batch is not None
+                    else set()
+                )
+                for h_key, hits in list(matches_by_hash.items()):
+                    filtered_hits = [
+                        entry
+                        for entry in hits
+                        if entry.get("version_id") in non_failed_version_ids
+                        and entry.get("material_id") not in existing_batch_material_ids
+                    ]
+                    for entry in filtered_hits:
+                        entry["detail_url"] = reverse("material_detail", args=[entry["material_id"]])
+                    matches_by_hash[h_key] = filtered_hits
+                global_res = strip_nul(request.POST.get("duplicate_resolution", "")).strip()
+                global_target = strip_nul(request.POST.get("duplicate_target_material_id", "")).strip()
+
+                for file_index, uploaded in enumerate(files):
+                    sha = file_hashes[file_index]
+                    hits = matches_by_hash.get(sha, []) if sha and sig_valid_flags[file_index] else []
+                    raw_res = (
+                        strip_nul(request.POST.get(f"file_{file_index}_duplicate_resolution", "")).strip() or global_res
+                    )
+                    raw_tgt = (
+                        strip_nul(request.POST.get(f"file_{file_index}_target_material_id", "")).strip()
+                        or global_target
+                    )
+                    mode, target_pk, ok_parse = _parse_duplicate_resolution(raw_res, raw_tgt)
+                    if not ok_parse:
+                        form.add_error(None, f"第 {file_index + 1} 个文件的重复处理方式参数无效。")
+                        file_resolutions.append((None, None))
+                        continue
+                    if hits and mode is None:
+                        unresolved_duplicates.append(
+                            {
+                                "index": file_index,
+                                "filename": clean_upload_filename(uploaded.name),
+                                "sha256": sha,
+                                "matches": hits,
+                            }
                         )
-                    logger.exception("Could not save uploaded file %s in batch %s", clean_name, batch.pk)
-                    UploadBatchItem.objects.create(
-                        batch=batch,
-                        original_name=clean_name,
-                        status=MaterialVersion.Status.FAILED,
-                        error_message="资料记录创建失败；请检查文件后重试。",
-                    )
-                    _call_audit(
-                        _audit,
-                        request,
-                        "material.upload.failure",
-                        batch,
-                        file_name=clean_name,
-                        error=type(exc).__name__,
-                    )
-                    failed_count += 1
-                    item_results.append(
-                        {
-                            "index": file_index,
-                            "name": clean_name,
-                            "ok": False,
-                            "error": "资料记录创建失败；请检查文件后重试。",
-                        }
-                    )
-            if not public_confirm_required:
-                success_count = len(files) - failed_count
-                batch_url = reverse("upload_batch_detail", args=[batch.pk])
+                        file_resolutions.append((None, None))
+                    else:
+                        file_resolutions.append((mode or "separate", target_pk))
+
+                if not form.errors:
+                    for mode, target_pk in file_resolutions:
+                        if mode == "new_version":
+                            target_mat = (
+                                accessible_materials(request.user)
+                                .filter(pk=target_pk)
+                                .prefetch_related("groups")
+                                .first()
+                            )
+                            if target_mat is None or not can_manage_material(request.user, target_mat):
+                                if is_ajax:
+                                    return JsonResponse(
+                                        {"ok": False, "errors": ["目标资料不存在或无权覆盖为新版本。"]}, status=404
+                                    )
+                                raise Http404
+
+            if form.is_valid() and files and not form.errors and unresolved_duplicates:
                 if is_ajax:
                     return JsonResponse(
                         {
-                            "ok": failed_count == 0,
-                            "partial": failed_count > 0 and success_count > 0,
-                            "batch_id": batch.pk,
-                            "batch_url": batch_url,
-                            "success_count": success_count,
-                            "failed_count": failed_count,
-                            "items": item_results,
+                            "ok": False,
+                            "duplicate_confirmation_required": True,
+                            "duplicates": unresolved_duplicates,
+                            "errors": ["检测到仓库中已有相同内容的文件，请选择查看、作为新版本上传或创建独立条目。"],
                         },
-                        status=200 if success_count > 0 or failed_count == 0 else 400,
+                        status=409,
                     )
-                messages.success(request, f"批量上传已处理：{success_count} 个成功，{failed_count} 个失败。")
-                return redirect("upload_batch_detail", batch_id=batch.pk)
+                pending_upload_token = uuid.uuid4().hex
+                active_categories = {c.pk: c for c in MaterialCategory.objects.filter(is_active=True)}
+                shared_title = form.cleaned_data["title"].strip()
+                staged_items = []
+                for file_index, uploaded in enumerate(files):
+                    clean_name = clean_upload_filename(uploaded.name)
+                    prefix = f"file_{file_index}"
+                    file_category_id = request.POST.get(f"{prefix}_category", "")
+                    file_category_pk = _parse_ascii_int(file_category_id)
+                    file_category = (
+                        active_categories.get(file_category_pk)
+                        if file_category_pk is not None
+                        else form.cleaned_data["category"]
+                    )
+                    sha = file_hashes[file_index]
+                    hits = matches_by_hash.get(sha, [])
+                    staged_path = ""
+                    if not hits or not StoredFile.objects.filter(sha256=sha).exists():
+                        uploaded.seek(0)
+                        staged_path = default_storage.save(
+                            f"_pending_uploads/{request.user.pk}/{pending_upload_token}/{file_index}",
+                            uploaded,
+                        )
+                        uploaded.seek(0)
+                    item_note, item_label = parsed_file_notes[file_index]
+                    doc_date_val = parsed_file_dates[file_index] or form.cleaned_data["document_date"]
+                    pub_date_val = form.cleaned_data["publication_date"]
+                    staged_items.append(
+                        {
+                            "index": file_index,
+                            "original_name": clean_name,
+                            "file_size": uploaded.size,
+                            "content_type": uploaded.content_type or "application/octet-stream",
+                            "sha256": sha,
+                            "staged_path": staged_path,
+                            "matches": hits,
+                            "relative_parts": relative_paths[file_index],
+                            "change_note": item_note,
+                            "version_label": item_label,
+                            "item_values": {
+                                "title": (
+                                    strip_nul(request.POST.get(f"{prefix}_title", "")).strip()
+                                    or shared_title
+                                    or Path(clean_name).stem
+                                )[:255],
+                                "description": strip_nul(request.POST.get(f"{prefix}_description", "")).strip()
+                                or form.cleaned_data["description"],
+                                "category_id": file_category.pk if file_category else None,
+                                "tags": (
+                                    strip_nul(request.POST.get(f"{prefix}_tags", "")).strip()
+                                    or form.cleaned_data["tags"]
+                                )[:500],
+                                "record_type": form.cleaned_data["record_type"],
+                                "document_date": doc_date_val.isoformat() if doc_date_val else "",
+                                "journal_id": form.cleaned_data["journal"].pk if form.cleaned_data["journal"] else None,
+                                "journal_name": form.cleaned_data["journal_name"],
+                                "authors": form.cleaned_data["authors"],
+                                "author_role": form.cleaned_data["author_role"],
+                                "corresponding_authors": form.cleaned_data["corresponding_authors"],
+                                "publication_date": pub_date_val.isoformat() if pub_date_val else "",
+                                "publication_year": form.cleaned_data["publication_year"],
+                                "publication_month": form.cleaned_data["publication_month"],
+                                "bibtex_raw": form.cleaned_data["bibtex_raw"],
+                                "volume": form.cleaned_data["volume"],
+                                "issue": form.cleaned_data["issue"],
+                                "pages": form.cleaned_data["pages"],
+                                "doi": form.cleaned_data["doi"],
+                                "url": form.cleaned_data["url"],
+                            },
+                        }
+                    )
+                request.session[f"{_PENDING_UPLOAD_PREFIX}{pending_upload_token}"] = {
+                    "user_id": request.user.pk,
+                    "created_at": time_mod.time(),
+                    "folder_id": selected_folder.pk if selected_folder else None,
+                    "group_ids": sorted(form.cleaned_data["groups"].values_list("pk", flat=True)),
+                    "collection_ids": [c.pk for c in form.cleaned_data["collections"]],
+                    "confirm_public": request.POST.get("confirm_public") == "yes",
+                    "record_type": form.cleaned_data["record_type"],
+                    "extra_metadata": dict(extra_metadata_values),
+                    "batch_id": existing_batch.pk if existing_batch else None,
+                    "items": staged_items,
+                }
+                duplicate_confirmation_items = unresolved_duplicates
+            elif form.is_valid() and files and not form.errors:
+                if selected_folder is None and any(mode == "separate" for mode, _ in file_resolutions):
+                    primary = form.cleaned_data["groups"].order_by("is_public", "pk").first()
+                    selected_folder, _ = get_or_create_folder(primary, None, "待整理资料", request.user)
+                batch = existing_batch
+                failed_count = 0
+                item_results = []
+                upgraded_targets = []
+                created_materials = []
+                selected_group_ids = sorted(form.cleaned_data["groups"].values_list("pk", flat=True))
+                shared_title = form.cleaned_data["title"].strip()
+                active_categories = {c.pk: c for c in MaterialCategory.objects.filter(is_active=True)}
+                for file_index, uploaded in enumerate(files):
+                    clean_name = clean_upload_filename(uploaded.name)
+                    prefix = f"file_{file_index}"
+                    file_category_id = request.POST.get(f"{prefix}_category", "")
+                    file_category_pk = _parse_ascii_int(file_category_id)
+                    file_category = (
+                        active_categories.get(file_category_pk)
+                        if file_category_pk is not None
+                        else form.cleaned_data["category"]
+                    )
+                    item_values = {
+                        "title": (
+                            strip_nul(request.POST.get(f"{prefix}_title", "")).strip()
+                            or shared_title
+                            or Path(clean_name).stem
+                        )[:255],
+                        "description": strip_nul(request.POST.get(f"{prefix}_description", "")).strip()
+                        or form.cleaned_data["description"],
+                        "category": file_category,
+                        "tags": (
+                            strip_nul(request.POST.get(f"{prefix}_tags", "")).strip() or form.cleaned_data["tags"]
+                        )[:500],
+                        "record_type": form.cleaned_data["record_type"],
+                        "document_date": parsed_file_dates[file_index] or form.cleaned_data["document_date"],
+                        "journal": form.cleaned_data["journal"],
+                        "journal_name": form.cleaned_data["journal_name"],
+                        "authors": form.cleaned_data["authors"],
+                        "author_role": form.cleaned_data["author_role"],
+                        "corresponding_authors": form.cleaned_data["corresponding_authors"],
+                        "publication_date": form.cleaned_data["publication_date"],
+                        "publication_year": form.cleaned_data["publication_year"],
+                        "publication_month": form.cleaned_data["publication_month"],
+                        "bibtex_raw": form.cleaned_data["bibtex_raw"],
+                        "volume": form.cleaned_data["volume"],
+                        "issue": form.cleaned_data["issue"],
+                        "pages": form.cleaned_data["pages"],
+                        "doi": form.cleaned_data["doi"],
+                        "url": form.cleaned_data["url"],
+                    }
+                    item_note, item_label = parsed_file_notes[file_index]
+                    mode, target_pk = file_resolutions[file_index]
+                    created_new_batch_in_tx = False
+                    try:
+                        with rollback_blob_cleanup(), transaction.atomic():
+                            if mode == "new_version":
+                                target_mat = (
+                                    Material.objects.select_for_update(of=("self",))
+                                    .select_related("folder")
+                                    .prefetch_related("groups")
+                                    .filter(pk=target_pk, deleted_at__isnull=True)
+                                    .first()
+                                )
+                                if (
+                                    target_mat is None
+                                    or (target_mat.folder_id and target_mat.folder.deleted_at is not None)
+                                    or not accessible_materials(request.user).filter(pk=target_mat.pk).exists()
+                                    or not can_manage_material(request.user, target_mat)
+                                ):
+                                    raise Http404
+                                version = create_material_version_with_notes(
+                                    material=target_mat,
+                                    uploaded_file=uploaded,
+                                    user=request.user,
+                                    change_note=item_note,
+                                    version_label=item_label,
+                                    set_as_current=True,
+                                )
+                                audit_kwargs = {"version": version.version_number}
+                                if item_note:
+                                    audit_kwargs["change_note"] = item_note
+                                if item_label:
+                                    audit_kwargs["version_label"] = item_label
+                                _call_audit(_audit, request, "material.replace", target_mat, **audit_kwargs)
+                                transaction.on_commit(
+                                    lambda version_id=version.pk: _call_enqueue_processing(version_id)
+                                )
+                                upgraded_targets.append((target_mat, version))
+                                item_results.append(
+                                    {
+                                        "index": file_index,
+                                        "name": clean_name,
+                                        "ok": True,
+                                        "material_id": target_mat.pk,
+                                        "version_number": version.version_number,
+                                        "material_url": reverse("material_detail", args=[target_mat.pk]),
+                                    }
+                                )
+                            else:
+                                locked_groups = list(
+                                    ArchiveGroup.objects.select_for_update()
+                                    .filter(pk__in=selected_group_ids, is_active=True)
+                                    .order_by("pk")
+                                )
+                                if len(locked_groups) != len(selected_group_ids) or any(
+                                    not can_publish_to_group(request.user, grp) for grp in locked_groups
+                                ):
+                                    raise ValidationError("所选项目分组已停用或不可用。")
+                                if (
+                                    requires_public_upload_confirmation(accessible_groups(request.user), locked_groups)
+                                    and request.POST.get("confirm_public") != "yes"
+                                ):
+                                    raise _PublicConfirmRequired([grp.name for grp in locked_groups if grp.is_public])
+                                locked_folder = (
+                                    Folder.objects.select_for_update()
+                                    .filter(pk=selected_folder.pk, deleted_at__isnull=True)
+                                    .first()
+                                )
+                                if locked_folder is None:
+                                    raise ValidationError("目标文件夹已删除或不可用。")
+                                if batch is None:
+                                    batch = UploadBatch.objects.create(
+                                        created_by=request.user, title=f"批量上传 {timezone.localtime():%Y-%m-%d %H:%M}"
+                                    )
+                                    created_new_batch_in_tx = True
+                                target_folder = resolve_upload_folder(
+                                    locked_folder, relative_paths[file_index], request.user
+                                )
+                                material = Material.objects.create(
+                                    title=item_values["title"],
+                                    description=item_values["description"],
+                                    category=item_values["category"],
+                                    tags=item_values["tags"],
+                                    record_type=item_values["record_type"],
+                                    document_date=(
+                                        item_values["document_date"]
+                                        if item_values["record_type"] != Material.RecordType.PUBLICATION
+                                        else None
+                                    ),
+                                    extra_metadata=dict(extra_metadata_values),
+                                    uploaded_by=request.user,
+                                    upload_batch=batch,
+                                    folder=target_folder,
+                                )
+                                material.groups.set(locked_groups)
+                                material.collections.set(form.cleaned_data["collections"])
+                                version = uploads_service.create_version(
+                                    material=material, uploaded_file=uploaded, user=request.user, version_number=1
+                                )
+                                if item_note or item_label:
+                                    version.change_note = item_note
+                                    version.version_label = item_label
+                                    version.save(update_fields=["change_note", "version_label"])
+                                material.current_version = version
+                                material.save(update_fields=["current_version", "updated_at"])
+                                if form.cleaned_data["record_type"] == Material.RecordType.PUBLICATION:
+                                    _compat(
+                                        "_save_publication", _save_publication, _ORIG_SAVE_PUBLICATION, "library.views"
+                                    )(material, item_values)
+                                UploadBatchItem.objects.create(
+                                    batch=batch, material=material, original_name=version.original_name
+                                )
+                                audit_kwargs = {
+                                    "file_name": clean_name,
+                                    "size": uploaded.size,
+                                    "batch": batch.pk,
+                                }
+                                if item_note:
+                                    audit_kwargs["change_note"] = item_note
+                                if item_label:
+                                    audit_kwargs["version_label"] = item_label
+                                _call_audit(
+                                    _audit,
+                                    request,
+                                    "material.upload",
+                                    material,
+                                    **audit_kwargs,
+                                )
+                                transaction.on_commit(
+                                    lambda version_id=version.pk: _call_enqueue_processing(version_id)
+                                )
+                                created_materials.append(material)
+                                item_results.append(
+                                    {
+                                        "index": file_index,
+                                        "name": clean_name,
+                                        "ok": True,
+                                        "material_id": material.pk,
+                                        "material_url": reverse("material_detail", args=[material.pk]),
+                                    }
+                                )
+                    except Http404:
+                        if is_ajax:
+                            return JsonResponse(
+                                {"ok": False, "errors": ["目标资料不存在或无权覆盖为新版本。"]}, status=404
+                            )
+                        raise
+                    except _PublicConfirmRequired as exc:
+                        if created_new_batch_in_tx:
+                            batch = None
+                        public_confirm_required = True
+                        public_group_names = exc.group_names
+                        form.add_error(
+                            None,
+                            "所选分组包含公共资料组，上传后将对全站成员可见；请勾选下方确认框后再提交。",
+                        )
+                        break
+                    except Exception as exc:
+                        if batch is None or created_new_batch_in_tx:
+                            batch = UploadBatch.objects.create(
+                                created_by=request.user, title=f"批量上传 {timezone.localtime():%Y-%m-%d %H:%M}"
+                            )
+                        logger.exception("Could not save uploaded file %s in batch %s", clean_name, batch.pk)
+                        UploadBatchItem.objects.create(
+                            batch=batch,
+                            original_name=clean_name,
+                            status=MaterialVersion.Status.FAILED,
+                            error_message="资料记录创建失败；请检查文件后重试。",
+                        )
+                        _call_audit(
+                            _audit,
+                            request,
+                            "material.upload.failure",
+                            batch,
+                            file_name=clean_name,
+                            error=type(exc).__name__,
+                        )
+                        failed_count += 1
+                        item_results.append(
+                            {
+                                "index": file_index,
+                                "name": clean_name,
+                                "ok": False,
+                                "error": "资料记录创建失败；请检查文件后重试。",
+                            }
+                        )
+                if not public_confirm_required:
+                    success_count = len(files) - failed_count
+                    if upgraded_targets and not created_materials and failed_count == 0 and batch is None:
+                        target_mat, new_ver = upgraded_targets[0]
+                        target_url = reverse("material_detail", args=[target_mat.pk])
+                        if is_ajax:
+                            return JsonResponse(
+                                {
+                                    "ok": True,
+                                    "partial": False,
+                                    "batch_id": None,
+                                    "batch_url": target_url,
+                                    "redirect_url": target_url,
+                                    "success_count": success_count,
+                                    "failed_count": 0,
+                                    "items": item_results,
+                                },
+                                status=200,
+                            )
+                        messages.success(
+                            request,
+                            f"已将文件作为新版本 v{new_ver.version_number} 上传至“{target_mat.title}”。",
+                        )
+                        return redirect("material_detail", material_id=target_mat.pk)
+                    if batch is not None and upgraded_targets:
+                        for tmat, tver in upgraded_targets:
+                            linked = None if UploadBatchItem.objects.filter(material=tmat).exists() else tmat
+                            UploadBatchItem.objects.create(
+                                batch=batch,
+                                material=linked,
+                                original_name=f"{tver.original_name} (v{tver.version_number})",
+                                status=tver.status,
+                            )
+                    batch_url = (
+                        reverse("upload_batch_detail", args=[batch.pk]) if batch is not None else reverse("home")
+                    )
+                    if is_ajax:
+                        return JsonResponse(
+                            {
+                                "ok": failed_count == 0,
+                                "partial": failed_count > 0 and success_count > 0,
+                                "batch_id": batch.pk if batch is not None else None,
+                                "batch_url": batch_url,
+                                "success_count": success_count,
+                                "failed_count": failed_count,
+                                "items": item_results,
+                            },
+                            status=200 if success_count > 0 or failed_count == 0 else 400,
+                        )
+                    messages.success(request, f"批量上传已处理：{success_count} 个成功，{failed_count} 个失败。")
+                    if batch is not None:
+                        return redirect("upload_batch_detail", batch_id=batch.pk)
+                    return redirect("home")
         if is_ajax:
             error_messages = [msg for msgs in form.errors.values() for msg in msgs]
             field_errors = {field: list(msgs) for field, msgs in form.errors.items() if field != "__all__"}
@@ -433,6 +1245,8 @@ def upload(request):
             "has_private_groups": has_private_groups,
             "public_confirm_required": public_confirm_required,
             "public_group_names": public_group_names,
+            "duplicate_confirmation_items": duplicate_confirmation_items,
+            "pending_upload_token": pending_upload_token,
             "extra_metadata_form": build_extra_metadata_form_groups(
                 active_record_type, extra_metadata_values, extra_metadata_errors
             ),

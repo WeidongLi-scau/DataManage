@@ -2610,7 +2610,7 @@ if (!warningText.includes("3 个分片批次")) {
 }
 
 let postCount = 0;
-await page.route("**/upload/**", async (route) => {
+await page.route("**/upload/", async (route) => {
   if (route.request().method() === "POST") {
     postCount += 1;
   }
@@ -2741,7 +2741,7 @@ const files = [1, 2, 3, 4].map((n) => ({
 await page.setInputFiles("#id_files", files);
 
 let chunkPostIdx = 0;
-await page.route("**/upload/**", async (route) => {
+await page.route("**/upload/", async (route) => {
   if (route.request().method() === "POST") {
     chunkPostIdx += 1;
     if (chunkPostIdx === 2) {
@@ -2767,7 +2767,7 @@ if (midState.statuses[0] !== "已入库" || midState.statuses[2] !== "网络中�
   throw new Error(`Unexpected row statuses on disconnect: ${JSON.stringify(midState.statuses)}`);
 }
 
-await page.unroute("**/upload/**");
+await page.unroute("**/upload/");
 await Promise.all([
   page.waitForURL("**/batches/**"),
   page.click("#retry-failed-uploads"),
@@ -2864,7 +2864,7 @@ await page.setInputFiles("#id_files", [
 await page.fill('.file-metadata-row:nth-of-type(2) [data-file-field="tags"]', "keep_my_tag");
 
 let idx = 0;
-await page.route("**/upload/**", async (route) => {
+await page.route("**/upload/", async (route) => {
   if (route.request().method() === "POST") {
     idx += 1;
     if (idx === 2) {
@@ -2893,7 +2893,7 @@ if (
   throw new Error(`Unexpected 413 partial resilience state: ${JSON.stringify(snap)}`);
 }
 
-await page.unroute("**/upload/**");
+await page.unroute("**/upload/");
 await Promise.all([
   page.waitForURL("**/batches/**"),
   page.click("#retry-failed-uploads"),
@@ -2940,7 +2940,7 @@ let releaseChunk1;
 const chunk1Entered = new Promise((resolve) => {
   page.__chunk1EnteredResolve = resolve;
 });
-await page.route("**/upload/**", async (route) => {
+await page.route("**/upload/", async (route) => {
   if (route.request().method() === "POST") {
     postCount += 1;
     page.__chunk1EnteredResolve();

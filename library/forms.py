@@ -9,6 +9,7 @@ from django.utils.html import format_html
 
 from .models import (
     ArchiveGroup,
+    Folder,
     Journal,
     Material,
     MaterialCategory,
@@ -17,6 +18,11 @@ from .models import (
     PublicationMetadata,
 )
 from .permissions import accessible_groups
+from .services.material_ops import (
+    MAX_VERSION_CHANGE_NOTE_LENGTH,
+    MAX_VERSION_LABEL_LENGTH,
+    normalize_version_notes,
+)
 from .services.validation import MAX_DB_INT16, MAX_DB_INT32, MAX_DB_INT64, parse_ascii_int, strip_nul
 
 
@@ -162,6 +168,18 @@ class UploadMetadataForm(MaterialFieldsMixin, forms.Form):
     )
     tags = forms.CharField(label="标签（逗号分隔）", max_length=500, required=False)
     document_date = forms.DateField(label="资料日期", required=False, widget=forms.DateInput(attrs={"type": "date"}))
+    version_label = forms.CharField(
+        label="版本标签（选填）",
+        max_length=MAX_VERSION_LABEL_LENGTH,
+        required=False,
+        widget=forms.TextInput(attrs={"placeholder": "例如：初稿、投稿版、R1返修（最多 64 字）"}),
+    )
+    change_note = forms.CharField(
+        label="版本说明（选填）",
+        max_length=MAX_VERSION_CHANGE_NOTE_LENGTH,
+        required=False,
+        widget=forms.TextInput(attrs={"placeholder": "记录本版本更新说明（最多 300 字）"}),
+    )
     groups = BoundedModelMultipleChoiceField(
         label="所属项目/课题组",
         queryset=ArchiveGroup.objects.none(),
@@ -217,6 +235,168 @@ class UploadMetadataForm(MaterialFieldsMixin, forms.Form):
             collection_queryset=collection_queryset or MaterialCollection.objects.none(),
         )
 
+    def clean(self):
+        cleaned = super().clean()
+        try:
+            note, label = normalize_version_notes(
+                cleaned.get("change_note", ""),
+                cleaned.get("version_label", ""),
+            )
+            cleaned["change_note"] = note
+            cleaned["version_label"] = label
+        except forms.ValidationError as exc:
+            for field, msgs in exc.message_dict.items():
+                for msg in msgs:
+                    self.add_error(field if field in self.fields else None, msg)
+        return cleaned
+
+
+class VersionNotesForm(forms.Form):
+    version_label = forms.CharField(
+        label="版本标签（选填）",
+        max_length=MAX_VERSION_LABEL_LENGTH,
+        required=False,
+        widget=forms.TextInput(attrs={"placeholder": "例如：投稿版、R1返修（最多 64 字）"}),
+    )
+    change_note = forms.CharField(
+        label="版本说明（选填）",
+        max_length=MAX_VERSION_CHANGE_NOTE_LENGTH,
+        required=False,
+        widget=forms.TextInput(attrs={"placeholder": "例如：补充实验数据与格式校对（最多 300 字）"}),
+    )
+
+    def clean(self):
+        cleaned = _strip_cleaned_strings(super().clean())
+        try:
+            note, label = normalize_version_notes(
+                cleaned.get("change_note", ""),
+                cleaned.get("version_label", ""),
+            )
+            cleaned["change_note"] = note
+            cleaned["version_label"] = label
+        except forms.ValidationError as exc:
+            for field, msgs in exc.message_dict.items():
+                for msg in msgs:
+                    self.add_error(field if field in self.fields else None, msg)
+        return cleaned
+
+
+class BulkOrganizeForm(forms.Form):
+    TAGS_MODE_CHOICES = (
+        ("", "不修改标签"),
+        ("add", "追加标签"),
+        ("remove", "移除指定标签"),
+        ("overwrite", "覆盖全部标签"),
+    )
+    GROUPS_MODE_CHOICES = (
+        ("", "不修改项目授权"),
+        ("add", "增加项目授权"),
+        ("remove", "移除项目授权"),
+        ("set", "覆盖项目授权"),
+    )
+
+    tags_mode = forms.ChoiceField(label="标签操作", choices=TAGS_MODE_CHOICES, required=False)
+    tags_value = forms.CharField(
+        label="标签内容（逗号分隔）",
+        max_length=500,
+        required=False,
+        widget=forms.TextInput(attrs={"placeholder": "多个标签用逗号分隔"}),
+    )
+    record_type = forms.ChoiceField(
+        label="资料类型",
+        choices=[("", "不修改"), *Material.RecordType.choices],
+        required=False,
+    )
+    document_date = forms.DateField(
+        label="资料日期",
+        required=False,
+        widget=forms.DateInput(attrs={"type": "date"}),
+    )
+    clear_document_date = forms.BooleanField(label="清空资料日期", required=False)
+    category = forms.ChoiceField(label="分类", choices=[("", "不修改")], required=False)
+    folder_id = BoundedModelChoiceField(
+        label="移动到目录",
+        queryset=Folder.objects.none(),
+        required=False,
+        empty_label="不移动目录",
+    )
+    groups_mode = forms.ChoiceField(label="项目授权操作", choices=GROUPS_MODE_CHOICES, required=False)
+    group_ids = BoundedModelMultipleChoiceField(
+        label="目标项目/课题组",
+        queryset=ArchiveGroup.objects.none(),
+        required=False,
+        widget=forms.CheckboxSelectMultiple,
+    )
+    add_collection_ids = BoundedModelMultipleChoiceField(
+        label="加入专题合集",
+        queryset=MaterialCollection.objects.none(),
+        required=False,
+        widget=forms.CheckboxSelectMultiple,
+    )
+    remove_collection_ids = BoundedModelMultipleChoiceField(
+        label="移出专题合集",
+        queryset=MaterialCollection.objects.none(),
+        required=False,
+        widget=forms.CheckboxSelectMultiple,
+    )
+    authorization_confirmed = forms.BooleanField(
+        label="如包含跨项目移动，确认将原项目授权替换为目标项目并清除不兼容的专题合集",
+        required=False,
+    )
+
+    def __init__(
+        self,
+        *args,
+        category_queryset=None,
+        folder_queryset=None,
+        group_queryset=None,
+        collection_queryset=None,
+        **kwargs,
+    ):
+        super().__init__(*args, **kwargs)
+        cats = list(category_queryset) if category_queryset is not None else []
+        self.fields["category"].choices = [
+            ("", "不修改"),
+            ("__clear__", "设为未分类"),
+            *((str(c.pk), c.name) for c in cats),
+        ]
+        self.fields["folder_id"].queryset = folder_queryset if folder_queryset is not None else Folder.objects.none()
+        self.fields["folder_id"].label_from_instance = lambda fld: (
+            f"{fld.group.name} / {getattr(fld, 'display_path', fld.name)}"
+        )
+        self.fields["group_ids"].queryset = (
+            group_queryset if group_queryset is not None else ArchiveGroup.objects.none()
+        )
+        col_qs = collection_queryset if collection_queryset is not None else MaterialCollection.objects.none()
+        self.fields["add_collection_ids"].queryset = col_qs
+        self.fields["remove_collection_ids"].queryset = col_qs
+
+    def clean(self):
+        cleaned = _strip_cleaned_strings(super().clean())
+        tags_mode = cleaned.get("tags_mode") or ""
+        tags_val = (cleaned.get("tags_value") or "").strip()
+        if tags_mode in {"add", "remove"} and not tags_val:
+            self.add_error("tags_value", "追加或移除标签时，请填写标签内容。")
+        groups_mode = cleaned.get("groups_mode") or ""
+        selected_groups = cleaned.get("group_ids")
+        if groups_mode and not selected_groups:
+            self.add_error("group_ids", "已选择项目授权操作，请至少勾选一个项目组。")
+        if cleaned.get("clear_document_date") and cleaned.get("document_date"):
+            self.add_error("document_date", "不能同时填写新资料日期并勾选清空。")
+        add_cols = (
+            set(cleaned.get("add_collection_ids").values_list("pk", flat=True))
+            if cleaned.get("add_collection_ids")
+            else set()
+        )
+        rem_cols = (
+            set(cleaned.get("remove_collection_ids").values_list("pk", flat=True))
+            if cleaned.get("remove_collection_ids")
+            else set()
+        )
+        if add_cols & rem_cols:
+            self.add_error("remove_collection_ids", "同一专题合集不能同时加入和移出。")
+        return cleaned
+
 
 class MaterialMetadataForm(MaterialFieldsMixin, forms.Form):
     record_type = forms.ChoiceField(label="资料类型", choices=Material.RecordType.choices)
@@ -227,6 +407,18 @@ class MaterialMetadataForm(MaterialFieldsMixin, forms.Form):
     )
     tags = forms.CharField(label="标签（逗号分隔）", max_length=500, required=False)
     document_date = forms.DateField(label="资料日期", required=False, widget=forms.DateInput(attrs={"type": "date"}))
+    version_label = forms.CharField(
+        label="版本标签（选填）",
+        max_length=MAX_VERSION_LABEL_LENGTH,
+        required=False,
+        widget=forms.TextInput(attrs={"placeholder": "例如：初稿、投稿版、R1返修（最多 64 字）"}),
+    )
+    change_note = forms.CharField(
+        label="版本说明（选填）",
+        max_length=MAX_VERSION_CHANGE_NOTE_LENGTH,
+        required=False,
+        widget=forms.TextInput(attrs={"placeholder": "记录本版本更新说明（最多 300 字）"}),
+    )
     groups = BoundedModelMultipleChoiceField(
         label="所属项目/课题组",
         queryset=ArchiveGroup.objects.none(),

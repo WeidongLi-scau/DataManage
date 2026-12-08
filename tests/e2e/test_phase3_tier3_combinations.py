@@ -896,6 +896,14 @@ if (
 }
 
 await helpers.gotoReady(page, `${payload.baseUrl}/materials/${payload.webpId}/`);
+await page.waitForFunction(
+  () => {
+    const img = document.querySelector("[data-preview-img]");
+    return Boolean(img && img.complete && img.naturalWidth > 0);
+  },
+  null,
+  { timeout: 10000 }
+);
 const webpAudit = await page.evaluate(() => {
   const img = document.querySelector("[data-preview-img]");
   return {

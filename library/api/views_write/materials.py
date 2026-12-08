@@ -36,6 +36,9 @@ from ...services.folders import (
 )
 from ...services.material_ops import (
     apply_material_star,
+    can_retry_material_version,
+    normalize_version_notes,
+    restore_material_version,
     restore_single_material,
     soft_delete_material,
 )
@@ -46,6 +49,7 @@ from ...views._helpers import _call_enqueue_index_materials, _call_enqueue_proce
 from ...views.uploads import _ORIG_SAVE_PUBLICATION, _save_publication
 from ..auth import (
     _contains_null_byte,
+    agent_method_dispatch,
     api_error,
     api_json_response,
     matches_expected_updated_at,
@@ -59,6 +63,7 @@ from ..serializers import (
     serialize_folder,
     serialize_material_detail_for_user,
     serialize_material_summary,
+    serialize_version,
 )
 from ._common import (
     _MAX_BATCH_ITEMS,
@@ -74,6 +79,43 @@ from ._common import (
     _pkg_attr,
     _user_access_sets,
 )
+
+
+def _parse_optional_version_notes(raw_change_note, raw_version_label):
+    try:
+        return normalize_version_notes(raw_change_note, raw_version_label), None
+    except ValidationError as exc:
+        err_dict = exc.message_dict if hasattr(exc, "message_dict") else {}
+        field = next(iter(err_dict), "change_note")
+        msg = "; ".join(exc.messages)
+        return None, api_error("VALIDATION_ERROR", msg, details={"field": field, "errors": err_dict})
+
+
+def _enrich_version_dict(ver_dict: dict | None, version_obj) -> dict | None:
+    if ver_dict is not None and version_obj is not None:
+        ver_dict["change_note"] = version_obj.change_note or ""
+        ver_dict["version_label"] = version_obj.version_label or ""
+    return ver_dict
+
+
+def _enrich_detail_payload(detail_payload: dict, material) -> dict:
+    notes_by_id = {
+        vid: (note or "", label or "")
+        for vid, note, label in material.versions.values_list("pk", "change_note", "version_label")
+    }
+    cur_ver = detail_payload.get("current_version")
+    if isinstance(cur_ver, dict):
+        note, label = notes_by_id.get(cur_ver.get("id"), ("", ""))
+        cur_ver["change_note"] = note
+        cur_ver["version_label"] = label
+    for ver_dict in detail_payload.get("versions") or ():
+        if isinstance(ver_dict, dict):
+            note, label = notes_by_id.get(ver_dict.get("id"), ("", ""))
+            ver_dict["change_note"] = note
+            ver_dict["version_label"] = label
+    detail_payload["has_file"] = detail_payload.get("current_version_id") is not None
+    detail_payload["status"] = cur_ver.get("status", "none") if isinstance(cur_ver, dict) else "none"
+    return detail_payload
 
 
 def _materials_check_hash_view(request):
@@ -592,6 +634,14 @@ def _materials_upload_view(request):
     if err is not None:
         return err
 
+    notes_pair, err = _parse_optional_version_notes(
+        _get_param("change_note", ""),
+        _get_param("version_label", ""),
+    )
+    if err is not None:
+        return err
+    cleaned_change_note, cleaned_version_label = notes_pair
+
     raw_doc_date = _get_param("document_date")
     shared_doc_date = None
     if raw_doc_date not in (None, ""):
@@ -878,6 +928,10 @@ def _materials_upload_view(request):
                 user=user,
                 version_number=1,
             )
+            if cleaned_change_note or cleaned_version_label:
+                version.change_note = cleaned_change_note
+                version.version_label = cleaned_version_label
+                version.save(update_fields=["change_note", "version_label"])
             material.current_version = version
             material.save(update_fields=["current_version", "updated_at"])
             if record_type == Material.RecordType.PUBLICATION and pub_values is not None:
@@ -885,16 +939,21 @@ def _materials_upload_view(request):
                     material, pub_values
                 )
             UploadBatchItem.objects.create(batch=batch, material=material, original_name=version.original_name)
+            upload_audit_details = {
+                "file_name": clean_name_str,
+                "size": uploaded.size,
+                "sha256": version.sha256,
+                "batch": batch.pk,
+            }
+            if cleaned_change_note:
+                upload_audit_details["change_note"] = cleaned_change_note
+            if cleaned_version_label:
+                upload_audit_details["version_label"] = cleaned_version_label
             audit_fn(
                 request,
                 "material.upload",
                 material,
-                details={
-                    "file_name": clean_name_str,
-                    "size": uploaded.size,
-                    "sha256": version.sha256,
-                    "batch": batch.pk,
-                },
+                details=upload_audit_details,
             )
             transaction.on_commit(lambda version_id=version.pk, fn=enqueue_proc_fn: fn(version_id))
             created_materials.append(material)
@@ -918,14 +977,20 @@ def _materials_upload_view(request):
         .prefetch_related("groups", "collections")
     )
     by_pk = {m.pk: m for m in refreshed}
-    serialized = [
-        serialize_material_summary(
-            by_pk[m.pk],
+    serialized = []
+    for m in created_materials:
+        mat_obj = by_pk[m.pk]
+        entry = serialize_material_summary(
+            mat_obj,
             allowed_group_id_set=allowed_group_id_set,
             allowed_collection_id_set=allowed_collection_id_set,
+            extra_fields={
+                "has_file": mat_obj.current_version_id is not None,
+                "status": mat_obj.current_version.status if mat_obj.current_version_id else "none",
+            },
         )
-        for m in created_materials
-    ]
+        _enrich_version_dict(entry.get("current_version"), mat_obj.current_version)
+        serialized.append(entry)
     return api_json_response(
         {
             "dry_run": False,
@@ -955,6 +1020,14 @@ def _material_replace_view(request, material_id: int):
             status=413,
             details={"max_upload_size": max_upload_size, "file_size": uploaded.size},
         )
+
+    notes_pair, err = _parse_optional_version_notes(
+        post_data.get("change_note", ""),
+        post_data.get("version_label", ""),
+    )
+    if err is not None:
+        return err
+    cleaned_change_note, cleaned_version_label = notes_pair
 
     accessible_materials_fn = _pkg_attr("accessible_materials", accessible_materials)
     can_manage_material_fn = _pkg_attr("can_manage_material", can_manage_material)
@@ -1012,23 +1085,35 @@ def _material_replace_view(request, material_id: int):
             user=user,
             version_number=next_version,
         )
+        if cleaned_change_note or cleaned_version_label:
+            version.change_note = cleaned_change_note
+            version.version_label = cleaned_version_label
+            version.save(update_fields=["change_note", "version_label"])
         locked.current_version = version
         locked.save(update_fields=["current_version", "updated_at"])
+        replace_audit_details = {"version": version.version_number, "version_id": version.pk, "sha256": version.sha256}
+        if cleaned_change_note:
+            replace_audit_details["change_note"] = cleaned_change_note
+        if cleaned_version_label:
+            replace_audit_details["version_label"] = cleaned_version_label
         audit_fn(
             request,
             "material.replace",
             locked,
-            details={"version": version.version_number, "version_id": version.pk, "sha256": version.sha256},
+            details=replace_audit_details,
         )
         transaction.on_commit(lambda version_id=version.pk, fn=enqueue_proc_fn: fn(version_id))
 
     return api_json_response(
-        serialize_material_detail_for_user(
+        _enrich_detail_payload(
+            serialize_material_detail_for_user(
+                locked,
+                user=user,
+                allowed_group_id_set=allowed_group_id_set,
+                allowed_collection_id_set=allowed_collection_id_set,
+                token=token,
+            ),
             locked,
-            user=user,
-            allowed_group_id_set=allowed_group_id_set,
-            allowed_collection_id_set=allowed_collection_id_set,
-            token=token,
         )
     )
 
@@ -1406,12 +1491,15 @@ def _material_update_view(request, material_id: int):
         )
 
     return api_json_response(
-        serialize_material_detail_for_user(
+        _enrich_detail_payload(
+            serialize_material_detail_for_user(
+                locked,
+                user=user,
+                allowed_group_id_set=allowed_group_id_set,
+                allowed_collection_id_set=allowed_collection_id_set,
+                token=token,
+            ),
             locked,
-            user=user,
-            allowed_group_id_set=allowed_group_id_set,
-            allowed_collection_id_set=allowed_collection_id_set,
-            token=token,
         )
     )
 
@@ -1621,11 +1709,226 @@ def _material_restore_view(request, material_id: int):
         )
 
     return api_json_response(
-        serialize_material_detail_for_user(
+        _enrich_detail_payload(
+            serialize_material_detail_for_user(
+                locked,
+                user=user,
+                allowed_group_id_set=allowed_group_id_set,
+                allowed_collection_id_set=allowed_collection_id_set,
+                token=token,
+            ),
             locked,
-            user=user,
-            allowed_group_id_set=allowed_group_id_set,
-            allowed_collection_id_set=allowed_collection_id_set,
-            token=token,
         )
     )
+
+
+def _material_version_restore_view(request, material_id: int, version_id: int):
+    user = request.agent_user
+    token = request.agent_token
+    payload, err = parse_json_body(request, required=False)
+    if err is not None:
+        return err
+
+    notes_pair, err = _parse_optional_version_notes(
+        payload.get("change_note", ""),
+        payload.get("version_label", ""),
+    )
+    if err is not None:
+        return err
+    cleaned_change_note, cleaned_version_label = notes_pair
+
+    accessible_materials_fn = _pkg_attr("accessible_materials", accessible_materials)
+    can_manage_material_fn = _pkg_attr("can_manage_material", can_manage_material)
+    audit_fn = _pkg_attr("audit_agent_api", audit_agent_api)
+    enqueue_proc_fn = _pkg_attr("_call_enqueue_processing", _call_enqueue_processing)
+
+    preview = accessible_materials_fn(user, token=token).select_related("folder").filter(pk=material_id).first()
+    if preview is None:
+        return api_error("NOT_FOUND", "Material not found.", status=404)
+    if not can_manage_material_fn(user, preview, token=token):
+        return api_error(
+            "PERMISSION_DENIED",
+            "You do not have permission to restore versions on this material.",
+            status=403,
+        )
+
+    raw_expected = payload.get("expected_updated_at")
+    _, allowed_group_id_set, allowed_collection_id_set = _pkg_attr("_user_access_sets", _user_access_sets)(
+        user, token=token
+    )
+
+    with transaction.atomic():
+        if preview.folder_id:
+            Folder.objects.select_for_update().filter(pk=preview.folder_id, deleted_at__isnull=True).first()
+        locked = (
+            Material.objects.select_for_update(of=("self",))
+            .select_related("folder")
+            .prefetch_related("groups")
+            .filter(pk=material_id, deleted_at__isnull=True)
+            .first()
+        )
+        if (
+            locked is None
+            or (locked.folder_id and locked.folder.deleted_at is not None)
+            or not accessible_materials_fn(user, token=token).filter(pk=locked.pk).exists()
+        ):
+            return api_error("NOT_FOUND", "Material not found.", status=404)
+        if not can_manage_material_fn(user, locked, token=token):
+            return api_error(
+                "PERMISSION_DENIED",
+                "You do not have permission to restore versions on this material.",
+                status=403,
+            )
+
+        matched, reason = matches_expected_updated_at(raw_expected, locked.updated_at)
+        if not matched:
+            latest = _enrich_detail_payload(
+                serialize_material_detail_for_user(
+                    locked,
+                    user=user,
+                    allowed_group_id_set=allowed_group_id_set,
+                    allowed_collection_id_set=allowed_collection_id_set,
+                    token=token,
+                ),
+                locked,
+            )
+            return optimistic_lock_error(raw_expected, locked.updated_at, latest_snapshot=latest, reason=reason)
+
+        source = locked.versions.select_for_update().filter(pk=version_id).first()
+        if source is None:
+            return api_error("NOT_FOUND", "Material version not found.", status=404)
+
+        try:
+            new_version = restore_material_version(
+                locked,
+                source,
+                user=user,
+                change_note=cleaned_change_note,
+                version_label=cleaned_version_label,
+            )
+        except ValidationError as exc:
+            return api_error("VALIDATION_ERROR", "; ".join(exc.messages))
+
+        restore_audit_details = {
+            "source_version": source.version_number,
+            "new_version": new_version.version_number,
+            "version_id": new_version.pk,
+        }
+        if cleaned_change_note:
+            restore_audit_details["change_note"] = cleaned_change_note
+        if cleaned_version_label:
+            restore_audit_details["version_label"] = cleaned_version_label
+        audit_fn(
+            request,
+            "material.version.restore",
+            locked,
+            details=restore_audit_details,
+        )
+        transaction.on_commit(lambda version_id=new_version.pk, fn=enqueue_proc_fn: fn(version_id))
+
+    return api_json_response(
+        _enrich_detail_payload(
+            serialize_material_detail_for_user(
+                locked,
+                user=user,
+                allowed_group_id_set=allowed_group_id_set,
+                allowed_collection_id_set=allowed_collection_id_set,
+                token=token,
+            ),
+            locked,
+        )
+    )
+
+
+def _material_version_retry_view(request, material_id: int, version_id: int):
+    user = request.agent_user
+    token = request.agent_token
+    accessible_materials_fn = _pkg_attr("accessible_materials", accessible_materials)
+    can_manage_material_fn = _pkg_attr("can_manage_material", can_manage_material)
+    audit_fn = _pkg_attr("audit_agent_api", audit_agent_api)
+    enqueue_proc_fn = _pkg_attr("_call_enqueue_processing", _call_enqueue_processing)
+
+    preview = accessible_materials_fn(user, token=token).select_related("folder").filter(pk=material_id).first()
+    if preview is None:
+        return api_error("NOT_FOUND", "Material not found.", status=404)
+    if not can_manage_material_fn(user, preview, token=token):
+        return api_error(
+            "PERMISSION_DENIED",
+            "You do not have permission to retry processing on this material.",
+            status=403,
+        )
+
+    with transaction.atomic():
+        if preview.folder_id:
+            Folder.objects.select_for_update().filter(pk=preview.folder_id, deleted_at__isnull=True).first()
+        locked = (
+            Material.objects.select_for_update(of=("self",))
+            .select_related("folder")
+            .prefetch_related("groups")
+            .filter(pk=material_id, deleted_at__isnull=True)
+            .first()
+        )
+        if (
+            locked is None
+            or (locked.folder_id and locked.folder.deleted_at is not None)
+            or not accessible_materials_fn(user, token=token).filter(pk=locked.pk).exists()
+        ):
+            return api_error("NOT_FOUND", "Material not found.", status=404)
+        if not can_manage_material_fn(user, locked, token=token):
+            return api_error(
+                "PERMISSION_DENIED",
+                "You do not have permission to retry processing on this material.",
+                status=403,
+            )
+
+        version = (
+            MaterialVersion.objects.select_for_update()
+            .select_related("created_by")
+            .defer("extracted_text")
+            .filter(pk=version_id, material=locked)
+            .first()
+        )
+        if version is None:
+            return api_error("NOT_FOUND", "Material version not found.", status=404)
+
+        if not can_retry_material_version(user, locked, version, token=token):
+            return api_error(
+                "VALIDATION_ERROR",
+                "This version cannot be retried in its current status.",
+                details={"status": version.status, "version_id": version.pk},
+            )
+
+        version.status = MaterialVersion.Status.PENDING
+        version.error_message = ""
+        version.save(update_fields=["status", "error_message", "updated_at"])
+        if locked.current_version_id == version.pk:
+            UploadBatchItem.objects.filter(material=locked).update(
+                status=MaterialVersion.Status.PENDING,
+                error_message="",
+            )
+        audit_fn(
+            request,
+            "material.processing.retry",
+            locked,
+            details={"version": version.version_number, "version_id": version.pk},
+        )
+        transaction.on_commit(lambda vid=version.pk, fn=enqueue_proc_fn: fn(vid))
+
+    ver_dict = _enrich_version_dict(
+        serialize_version(version, current_version_id=locked.current_version_id, include_created_by=True),
+        version,
+    )
+    return api_json_response(
+        {
+            "ok": True,
+            "material_id": locked.pk,
+            "version_id": version.pk,
+            "version_number": version.version_number,
+            "status": version.status,
+            "version": ver_dict,
+        }
+    )
+
+
+material_version_restore = agent_method_dispatch({"POST": ("write", _material_version_restore_view)})
+material_version_retry = agent_method_dispatch({"POST": ("write", _material_version_retry_view)})

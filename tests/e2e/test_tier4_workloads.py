@@ -309,7 +309,12 @@ class Tier4WorkloadsTests(unittest.TestCase):
                     ],
                     folder_id=raw_dir.pk,
                     relative_paths=["batch1/spec.pdf", "batch1/sub/thumb.png", "batch1/notes.txt"],
-                    data={"folder": str(raw_dir.pk), "record_type": "material", "groups": [str(group.pk)]},
+                    data={
+                        "folder": str(raw_dir.pk),
+                        "record_type": "material",
+                        "groups": [str(group.pk)],
+                        "duplicate_resolution": "separate",
+                    },
                     allow_redirects=False,
                 ).status_code,
                 302,
@@ -322,7 +327,12 @@ class Tier4WorkloadsTests(unittest.TestCase):
                     ],
                     folder_id=raw_dir.pk,
                     relative_paths=["batch2/spec.pdf", "batch2/Spec.PDF"],
-                    data={"folder": str(raw_dir.pk), "record_type": "material", "groups": [str(group.pk)]},
+                    data={
+                        "folder": str(raw_dir.pk),
+                        "record_type": "material",
+                        "groups": [str(group.pk)],
+                        "duplicate_resolution": "separate",
+                    },
                     allow_redirects=False,
                 ).status_code,
                 302,
@@ -669,6 +679,11 @@ class Tier4WorkloadsTests(unittest.TestCase):
 
             # 1) Cross-team isolation probes by Member B -> all 404
             b_client.login(member_b.username, DEFAULT_E2E_PASSWORD, expect_success=True)
+            rb_b = b_client.get("/recycle-bin/")
+            self.assertEqual(rb_b.status_code, 200)
+            self.assertNotIn(mat_a.title, rb_b.text)
+            self.assertNotIn('value="purge_materials"', rb_b.text)
+
             for path in (
                 f"/projects/{group_a.pk}/",
                 f"/projects/{group_a.pk}/files/{folder_a.pk}/",
@@ -677,7 +692,6 @@ class Tier4WorkloadsTests(unittest.TestCase):
                 f"/materials/{mat_a.pk}/preview/",
                 f"/materials/{mat_a.pk}/preview/content/",
                 f"/materials/{mat_a.pk}/download/",
-                "/recycle-bin/",
                 "/system/",
                 "/manage/",
             ):

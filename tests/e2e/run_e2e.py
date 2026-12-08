@@ -41,6 +41,7 @@ E2E_MODULE_WEIGHTS: dict[str, int] = {
     "tests.e2e.test_phase3_ux_and_a11y": 28,
     "tests.e2e.test_phase3_models_and_workspace": 25,
     "tests.e2e.test_agent_cli_live": 14,
+    "tests.e2e.test_b1_parity_e2e": 14,
     "tests.e2e.test_agent_dist_a11y": 13,
     "tests.e2e.test_f8_ui_playwright": 12,
     "tests.e2e.test_tier4_workloads": 12,

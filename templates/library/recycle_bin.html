@@ -8,16 +8,18 @@
 <div class="page-heading">
   <div>
     <h1>回收站</h1>
-    <p>{% if can_purge %}软删除的资料与文件夹集中保留在此，支持筛选、批量恢复及二次确认保护的彻底清理。{% else %}所负责项目组内软删除的资料与文件夹集中保留在此，支持筛选与恢复（永久彻底清理仅限系统管理员）。{% endif %}</p>
+    <p>{% if can_purge %}软删除的资料与文件夹集中保留在此，支持筛选、批量恢复及二次确认保护的彻底清理。{% elif has_manageable_folders %}所负责项目组内软删除的资料与文件夹集中保留在此，支持筛选与恢复（永久彻底清理仅限系统管理员）。{% else %}你删除或上传且当前授权可管理的软删除资料保留在此，支持筛选与一键恢复（永久彻底清理仅限系统管理员）。{% endif %}</p>
   </div>
 </div>
 
 <section class="manage-panel recycle-filter-panel">
   <div class="results-head">
     <nav class="filter-tabs" aria-label="回收站分类筛选">
-      <a href="{% url 'recycle_bin' %}{% if query %}?q={{ query|urlencode }}{% endif %}" {% if active_type == 'all' %}aria-current="page"{% endif %}>全部 (<span class="tabular">{{ all_material_count|add:all_folder_count }}</span>)</a>
+      <a href="{% url 'recycle_bin' %}{% if query %}?q={{ query|urlencode }}{% endif %}" {% if active_type == 'all' %}aria-current="page"{% endif %}>全部 (<span class="tabular">{% if has_manageable_folders %}{{ all_material_count|add:all_folder_count }}{% else %}{{ all_material_count }}{% endif %}</span>)</a>
       <a href="{% url 'recycle_bin' %}?type=materials{% if query %}&amp;q={{ query|urlencode }}{% endif %}" {% if active_type == 'materials' %}aria-current="page"{% endif %}>资料 (<span class="tabular">{{ all_material_count }}</span>)</a>
-      <a href="{% url 'recycle_bin' %}?type=folders{% if query %}&amp;q={{ query|urlencode }}{% endif %}" {% if active_type == 'folders' %}aria-current="page"{% endif %}>文件夹 (<span class="tabular">{{ all_folder_count }}</span>)</a>
+      {% if has_manageable_folders %}
+        <a href="{% url 'recycle_bin' %}?type=folders{% if query %}&amp;q={{ query|urlencode }}{% endif %}" {% if active_type == 'folders' %}aria-current="page"{% endif %}>文件夹 (<span class="tabular">{{ all_folder_count }}</span>)</a>
+      {% endif %}
     </nav>
     <search>
       <form method="get" action="{% url 'recycle_bin' %}" class="recycle-search-form">
@@ -33,7 +35,7 @@
   </div>
 </section>
 
-{% if show_folders_section and active_type == 'all' or active_type == 'folders' %}
+{% if has_manageable_folders and show_folders_section and active_type == 'all' or has_manageable_folders and active_type == 'folders' %}
   <section class="workflow-section recycle-folders-section" aria-labelledby="deleted-folders-heading">
     <div class="results-head recycle-section-head">
       <h2 id="deleted-folders-heading">已删除文件夹{% if filtered_folder_count %}（<span class="tabular">{{ filtered_folder_count }}</span>）{% endif %}</h2>

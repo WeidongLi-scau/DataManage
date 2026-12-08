@@ -54,6 +54,31 @@
         {% endfor %}
       </select>
     </label>
+    <label for="pub-filter-tags">标签<input id="pub-filter-tags" name="tags" value="{{ filters.tags }}" type="search" placeholder="按标签精确筛选，逗号分隔"></label>
+    <label for="pub-filter-starred">星标
+      <select id="pub-filter-starred" name="starred" data-searchable="false">
+        <option value="">全部</option>
+        <option value="1" {% if filters.starred == '1' %}selected{% endif %}>仅已星标</option>
+        <option value="0" {% if filters.starred == '0' %}selected{% endif %}>未星标</option>
+      </select>
+    </label>
+    <label for="pub-filter-has-file">附件
+      <select id="pub-filter-has-file" name="has_file" data-searchable="false">
+        <option value="">全部</option>
+        <option value="1" {% if filters.has_file == '1' %}selected{% endif %}>含附件文件</option>
+        <option value="0" {% if filters.has_file == '0' %}selected{% endif %}>仅书目记录</option>
+      </select>
+    </label>
+    <label for="pub-filter-status">解析状态
+      <select id="pub-filter-status" name="status" data-searchable="false">
+        <option value="">全部状态</option>
+        <option value="ready" {% if filters.status == 'ready' %}selected{% endif %}>已完成</option>
+        <option value="pending" {% if filters.status == 'pending' %}selected{% endif %}>排队中</option>
+        <option value="processing" {% if filters.status == 'processing' %}selected{% endif %}>处理中</option>
+        <option value="failed" {% if filters.status == 'failed' %}selected{% endif %}>解析失败</option>
+        <option value="none" {% if filters.status == 'none' %}selected{% endif %}>无附件</option>
+      </select>
+    </label>
     <label for="pub-filter-sort">排序方式
       <select id="pub-filter-sort" name="sort" data-searchable="false" data-pub-sort>
         {% for val, label in sort_choices %}
@@ -75,7 +100,7 @@
         <span class="pub-overview-label">署名分布</span>
         <div class="tag-row">
           {% for row in role_summary %}
-            <a class="tag tabular pub-role-pill {{ row.css_class }}{% if filters.author_role == row.key %} is-active{% endif %}" href="?author_role={{ row.key|urlencode }}{% if filters.q %}&amp;q={{ filters.q|urlencode }}{% endif %}{% if filters.year %}&amp;year={{ filters.year|urlencode }}{% endif %}{% if filters.author %}&amp;author={{ filters.author|urlencode }}{% endif %}{% if filters.journal %}&amp;journal={{ filters.journal|urlencode }}{% endif %}{% if filters.group %}&amp;group={{ filters.group|urlencode }}{% endif %}{% if filters.sort and filters.sort != '-year' %}&amp;sort={{ filters.sort|urlencode }}{% endif %}">{{ row.label }} · {{ row.total }} 篇</a>
+            <a class="tag tabular pub-role-pill {{ row.css_class }}{% if filters.author_role == row.key %} is-active{% endif %}" href="?author_role={{ row.key|urlencode }}{% if filters.q %}&amp;q={{ filters.q|urlencode }}{% endif %}{% if filters.year %}&amp;year={{ filters.year|urlencode }}{% endif %}{% if filters.author %}&amp;author={{ filters.author|urlencode }}{% endif %}{% if filters.journal %}&amp;journal={{ filters.journal|urlencode }}{% endif %}{% if filters.group %}&amp;group={{ filters.group|urlencode }}{% endif %}{% if filters.tags %}&amp;tags={{ filters.tags|urlencode }}{% endif %}{% if filters.starred %}&amp;starred={{ filters.starred|urlencode }}{% endif %}{% if filters.has_file %}&amp;has_file={{ filters.has_file|urlencode }}{% endif %}{% if filters.status %}&amp;status={{ filters.status|urlencode }}{% endif %}{% if filters.sort and filters.sort != '-year' %}&amp;sort={{ filters.sort|urlencode }}{% endif %}">{{ row.label }} · {{ row.total }} 篇</a>
           {% endfor %}
         </div>
       </div>
@@ -85,7 +110,7 @@
         <span class="pub-overview-label">年份分布</span>
         <div class="tag-row">
           {% for row in year_summary %}
-            <a class="tag tabular" href="?year={{ row.publication__publication_year }}{% if filters.q %}&amp;q={{ filters.q|urlencode }}{% endif %}{% if filters.author %}&amp;author={{ filters.author|urlencode }}{% endif %}{% if filters.author_role %}&amp;author_role={{ filters.author_role|urlencode }}{% endif %}{% if filters.journal %}&amp;journal={{ filters.journal|urlencode }}{% endif %}{% if filters.group %}&amp;group={{ filters.group|urlencode }}{% endif %}{% if filters.sort and filters.sort != '-year' %}&amp;sort={{ filters.sort|urlencode }}{% endif %}">{{ row.publication__publication_year }} · {{ row.total }} 篇</a>
+            <a class="tag tabular" href="?year={{ row.publication__publication_year }}{% if filters.q %}&amp;q={{ filters.q|urlencode }}{% endif %}{% if filters.author %}&amp;author={{ filters.author|urlencode }}{% endif %}{% if filters.author_role %}&amp;author_role={{ filters.author_role|urlencode }}{% endif %}{% if filters.journal %}&amp;journal={{ filters.journal|urlencode }}{% endif %}{% if filters.group %}&amp;group={{ filters.group|urlencode }}{% endif %}{% if filters.tags %}&amp;tags={{ filters.tags|urlencode }}{% endif %}{% if filters.starred %}&amp;starred={{ filters.starred|urlencode }}{% endif %}{% if filters.has_file %}&amp;has_file={{ filters.has_file|urlencode }}{% endif %}{% if filters.status %}&amp;status={{ filters.status|urlencode }}{% endif %}{% if filters.sort and filters.sort != '-year' %}&amp;sort={{ filters.sort|urlencode }}{% endif %}">{{ row.publication__publication_year }} · {{ row.total }} 篇</a>
           {% endfor %}
         </div>
       </div>
@@ -95,7 +120,7 @@
         <span class="pub-overview-label">主要期刊 / 来源</span>
         <div class="tag-row">
           {% for row in journal_summary %}
-            <a class="tag tabular" href="?journal={{ row.resolved_journal|urlencode }}{% if filters.q %}&amp;q={{ filters.q|urlencode }}{% endif %}{% if filters.year %}&amp;year={{ filters.year|urlencode }}{% endif %}{% if filters.author %}&amp;author={{ filters.author|urlencode }}{% endif %}{% if filters.author_role %}&amp;author_role={{ filters.author_role|urlencode }}{% endif %}{% if filters.group %}&amp;group={{ filters.group|urlencode }}{% endif %}{% if filters.sort and filters.sort != '-year' %}&amp;sort={{ filters.sort|urlencode }}{% endif %}">{{ row.resolved_journal }} · {{ row.total }}{% if row.show_abbr %} ({{ row.resolved_abbr }}){% endif %}</a>
+            <a class="tag tabular" href="?journal={{ row.resolved_journal|urlencode }}{% if filters.q %}&amp;q={{ filters.q|urlencode }}{% endif %}{% if filters.year %}&amp;year={{ filters.year|urlencode }}{% endif %}{% if filters.author %}&amp;author={{ filters.author|urlencode }}{% endif %}{% if filters.author_role %}&amp;author_role={{ filters.author_role|urlencode }}{% endif %}{% if filters.group %}&amp;group={{ filters.group|urlencode }}{% endif %}{% if filters.tags %}&amp;tags={{ filters.tags|urlencode }}{% endif %}{% if filters.starred %}&amp;starred={{ filters.starred|urlencode }}{% endif %}{% if filters.has_file %}&amp;has_file={{ filters.has_file|urlencode }}{% endif %}{% if filters.status %}&amp;status={{ filters.status|urlencode }}{% endif %}{% if filters.sort and filters.sort != '-year' %}&amp;sort={{ filters.sort|urlencode }}{% endif %}">{{ row.resolved_journal }} · {{ row.total }}{% if row.show_abbr %} ({{ row.resolved_abbr }}){% endif %}</a>
           {% endfor %}
         </div>
       </div>
@@ -130,6 +155,13 @@
         <li><div><a href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>{% if material.publication.author_role_badges %}<span class="pub-role-badges">{% for badge in material.publication.author_role_badges %}<span class="author-role-badge {{ badge.css_class }}">{{ badge.label }}</span>{% endfor %}</span>{% endif %}
             <small class="muted">{{ material.publication.authors|format_authors|default:'作者未填写' }}</small>
             <small class="muted tabular">{{ material.publication.publication_year|default:'年份未填写' }} · {{ material.publication.displayed_journal_with_abbr|default:'期刊未填写' }}{% if material.publication.volume %} · Vol. {{ material.publication.volume }}{% endif %}{% if material.publication.pages %} · pp. {{ material.publication.pages|format_pages }}{% endif %}{% if material.publication.doi %} · DOI {{ material.publication.doi }}{% endif %}</small>
+            {% if material.tag_list %}
+              <div class="tag-row pub-tag-row">
+                {% for tag in material.tag_list %}
+                  <a class="tag-link" href="{% url 'publications' %}?tags={{ tag|urlencode }}"><span class="tag">{{ tag }}</span></a>
+                {% endfor %}
+              </div>
+            {% endif %}
           </div>
           <span class="file-badge pub-file-badge" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{{ material|ext_badge_label }}</span>
           <label class="pub-select-label" data-js-only><input type="checkbox" name="pub_select" value="{{ material.pk }}" data-pub-select><span class="visually-hidden">选择 {{ material.title }}</span></label>
