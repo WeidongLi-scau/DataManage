@@ -34,6 +34,7 @@ from ..services.preview import (
     PreviewRateLimitError,
     _extract_version_text,
     build_preview_context,
+    build_zip_member_response,
     check_preview_rate_limit,
     inspect_zip_archive,
     read_bounded_text,
@@ -630,3 +631,44 @@ def material_extracted_text(request, material_id):
     resp["X-Content-Type-Options"] = "nosniff"
     resp["Cache-Control"] = "private, no-store"
     return resp
+
+
+@login_required
+def zip_entry_action(request, material_id, version_id=None):
+    material = get_object_or_404(accessible_materials(request.user), pk=material_id)
+    version = (
+        get_object_or_404(material.versions.defer("extracted_text"), pk=version_id)
+        if version_id
+        else material.current_version
+    )
+    if not version or not version.original_file or (version.extension or "").lower() != ".zip":
+        raise Http404
+    try:
+        check_preview_rate_limit(request.user.pk)
+    except PreviewRateLimitError:
+        return _rate_limit_response("Too Many Requests", csp=_PREVIEW_SANDBOX_CSP)
+
+    member_path = (request.GET.get("member") or "").strip()
+    if not member_path:
+        raise Http404
+    as_download = request.GET.get("download") in {"1", "true", "yes"}
+    try:
+        response = build_zip_member_response(version.original_file, member_path, download=as_download)
+    except FileNotFoundError as exc:
+        raise Http404 from exc
+    except (ValueError, OSError) as exc:
+        err_resp = HttpResponse(str(exc), status=400, content_type="text/plain; charset=utf-8")
+        err_resp["X-Content-Type-Options"] = "nosniff"
+        err_resp["Cache-Control"] = "private, no-store"
+        err_resp["Content-Security-Policy"] = _PREVIEW_SANDBOX_CSP
+        return err_resp
+
+    _call_audit(
+        _audit,
+        request,
+        "material.zip.member_download" if as_download else "material.zip.member_preview",
+        material,
+        version=version.version_number,
+        member=member_path,
+    )
+    return response

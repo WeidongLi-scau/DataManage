@@ -1664,6 +1664,11 @@ def _cmd_search(args: argparse.Namespace) -> int:
         ("doi", "doi"),
         ("sort", "sort"),
         ("status", "status"),
+        ("lifecycle_status", "lifecycle_status"),
+        ("legal_status", "legal_status"),
+        ("project_stage", "project_stage"),
+        ("degree_level", "degree_level"),
+        ("semester", "semester"),
         ("page", "page"),
         ("page_size", "page_size"),
         ("fields", "fields"),
@@ -1673,6 +1678,9 @@ def _cmd_search(args: argparse.Namespace) -> int:
         val = getattr(args, attr_name, None)
         if val is not None and val != "":
             query_items.append((param_name, str(val)))
+
+    if getattr(args, "include_facets", False):
+        query_items.append(("include_facets", "true"))
 
     if getattr(args, "no_recursive", False):
         query_items.append(("recursive", "false"))
@@ -1787,6 +1795,7 @@ def _download_stream(
     command: str,
     summary_extra: dict[str, Any],
     headers: dict[str, str] | None = None,
+    query_items: list[tuple[str, str]] | None = None,
 ) -> int:
     output_arg: str | None = getattr(args, "output", None)
     force = bool(getattr(args, "force", False))
@@ -1816,7 +1825,7 @@ def _download_stream(
 
     creds = _resolve_credentials(args)
     timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
-    url = _build_api_url(creds["base_url"], path)
+    url = _build_api_url(creds["base_url"], path, query_items=query_items)
     with _open_request(
         method="GET",
         url=url,
@@ -2660,12 +2669,31 @@ def _cmd_folder(args: argparse.Namespace) -> int:
             json_body=payload,
         )
     elif sub == "download":
+        dl_q: list[tuple[str, str]] = []
+        if getattr(args, "include_manifest", False):
+            dl_q.append(("include_manifest", "1"))
+        if getattr(args, "include_bib", False):
+            dl_q.append(("include_bib", "1"))
         return _download_stream(
             args,
             path=f"/api/v1/folders/{args.folder_id}/download/",
             fallback_filename=f"folder_{args.folder_id}.zip",
             command="folder-download",
             summary_extra={"folder_id": args.folder_id},
+            query_items=dl_q or None,
+        )
+    elif sub == "lock":
+        payload = {"is_locked": bool(getattr(args, "is_locked", True))}
+        expected = (getattr(args, "expected_updated_at", None) or "").strip()
+        if expected:
+            payload["expected_updated_at"] = expected
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path=f"/api/v1/folders/{args.folder_id}/lock/",
+            timeout=timeout,
+            json_body=payload,
         )
     else:
         raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", f"Unknown folder action: {sub}")
@@ -2843,6 +2871,10 @@ def _cmd_annotate(args: argparse.Namespace) -> int:
             payload["version_id"] = args.version_id
         if getattr(args, "version_number", None) is not None:
             payload["version_number"] = args.version_number
+        if getattr(args, "parent_id", None) is not None:
+            payload["parent_id"] = args.parent_id
+        if getattr(args, "location_hint", None) is not None:
+            payload["location_hint"] = args.location_hint
         data = _api_request_json(
             base_url=creds["base_url"],
             token=creds["token"],
@@ -2864,6 +2896,9 @@ def _cmd_annotate(args: argparse.Namespace) -> int:
         if getattr(args, "body", None) is not None:
             payload["body"] = args.body
             has_updates = True
+        if getattr(args, "location_hint", None) is not None:
+            payload["location_hint"] = args.location_hint
+            has_updates = True
         if getattr(args, "version_id", None) is not None:
             payload["version_id"] = args.version_id
             has_updates = True
@@ -2871,12 +2906,27 @@ def _cmd_annotate(args: argparse.Namespace) -> int:
             payload["version_number"] = args.version_number
             has_updates = True
         if not has_updates:
-            raise CLIError(EXIT_USAGE, "MISSING_FIELDS", "Specify --body, --version-id, or --version-number.")
+            raise CLIError(
+                EXIT_USAGE, "MISSING_FIELDS", "Specify --body, --location-hint, --version-id, or --version-number."
+            )
         data = _api_request_json(
             base_url=creds["base_url"],
             token=creds["token"],
             method="PATCH",
             path=f"/api/v1/annotations/{args.annotation_id}/",
+            timeout=timeout,
+            json_body=payload,
+        )
+    elif sub == "resolve":
+        payload = {"is_resolved": not bool(getattr(args, "reopen", False))}
+        expected = (getattr(args, "expected_updated_at", None) or "").strip()
+        if expected:
+            payload["expected_updated_at"] = expected
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path=f"/api/v1/annotations/{args.annotation_id}/resolve/",
             timeout=timeout,
             json_body=payload,
         )
@@ -3178,6 +3228,1101 @@ def _cmd_deleted_list(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Stage B2 Commands & Bidirectional Sync
+# ---------------------------------------------------------------------------
+
+_MAX_SYNC_DEPTH = 20
+_MAX_SYNC_PATH_LEN = 2048
+
+
+def _cmd_lock(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    payload: dict[str, Any] = {"is_locked": bool(args.is_locked)}
+    expected = (getattr(args, "expected_updated_at", None) or "").strip()
+    if expected:
+        payload["expected_updated_at"] = expected
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="POST",
+        path=f"/api/v1/materials/{args.material_id}/lock/",
+        timeout=timeout,
+        json_body=payload,
+    )
+    _emit_output(args, "lock", data)
+    return EXIT_OK
+
+
+def _cmd_lifecycle(args: argparse.Namespace) -> int:
+    expected = (getattr(args, "expected_updated_at", None) or "").strip()
+    if not expected:
+        raise CLIError(
+            EXIT_USAGE,
+            "MISSING_EXPECTED_UPDATED_AT",
+            "--expected-updated-at is required for lifecycle transitions.",
+        )
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="POST",
+        path=f"/api/v1/materials/{args.material_id}/lifecycle/",
+        timeout=timeout,
+        json_body={
+            "lifecycle_status": args.lifecycle_status,
+            "expected_updated_at": expected,
+        },
+    )
+    _emit_output(args, "lifecycle", data)
+    return EXIT_OK
+
+
+def _cmd_cross_group_move(args: argparse.Namespace) -> int:
+    expected = (getattr(args, "expected_updated_at", None) or "").strip()
+    if not expected:
+        raise CLIError(
+            EXIT_USAGE,
+            "MISSING_EXPECTED_UPDATED_AT",
+            "--expected-updated-at is required for cross-group-move.",
+        )
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    payload: dict[str, Any] = {
+        "target_group_id": args.target_group_id,
+        "expected_updated_at": expected,
+        "shared_group_mode": args.shared_group_mode,
+    }
+    if getattr(args, "target_folder_id", None) is not None:
+        payload["target_folder_id"] = args.target_folder_id
+    if getattr(args, "confirm_public", False):
+        payload["confirm_public"] = True
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="POST",
+        path=f"/api/v1/materials/{args.material_id}/cross-group-move/",
+        timeout=timeout,
+        json_body=payload,
+    )
+    _emit_output(args, "cross-group-move", data)
+    return EXIT_OK
+
+
+def _cmd_diff(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    query_items: list[tuple[str, str]] = []
+    if getattr(args, "v1", None) is not None:
+        query_items.append(("v1", str(args.v1)))
+    if getattr(args, "v2", None) is not None:
+        query_items.append(("v2", str(args.v2)))
+    if getattr(args, "context", None) is not None:
+        query_items.append(("context", str(args.context)))
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="GET",
+        path=f"/api/v1/materials/{args.material_id}/diff/",
+        timeout=timeout,
+        query_items=query_items,
+    )
+    _emit_output(args, "diff", data)
+    return EXIT_OK
+
+
+def _cmd_zip_entries(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="GET",
+        path=f"/api/v1/materials/{args.material_id}/zip-entries/",
+        timeout=timeout,
+    )
+    _emit_output(args, "zip-entries", data)
+    return EXIT_OK
+
+
+def _cmd_zip_download(args: argparse.Namespace) -> int:
+    member_path = str(getattr(args, "member_path", "") or "").strip()
+    if not member_path:
+        raise CLIError(EXIT_USAGE, "INVALID_ARGUMENT", "--path is required.")
+    leaf = Path(member_path.replace("\\", "/")).name or f"material_{args.material_id}_member"
+    return _download_stream(
+        args,
+        path=f"/api/v1/materials/{args.material_id}/zip-entries/download/",
+        fallback_filename=leaf,
+        command="zip-download",
+        summary_extra={"material_id": args.material_id, "member_path": member_path},
+        query_items=[("path", member_path)],
+    )
+
+
+def _cmd_extract_zip(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    payload: dict[str, Any] = {}
+    if getattr(args, "group_id", None) is not None:
+        payload["group_id"] = args.group_id
+    if getattr(args, "target_folder_id", None) is not None:
+        payload["target_folder_id"] = args.target_folder_id
+    if getattr(args, "tags", None) is not None:
+        payload["tags"] = args.tags
+    if getattr(args, "category_id", None) is not None:
+        payload["category_id"] = args.category_id
+    if getattr(args, "record_type", None) is not None:
+        payload["record_type"] = args.record_type
+    if getattr(args, "lifecycle_status", None) is not None:
+        payload["lifecycle_status"] = args.lifecycle_status
+    if getattr(args, "title_prefix", None) is not None:
+        payload["title_prefix"] = args.title_prefix
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="POST",
+        path=f"/api/v1/materials/{args.material_id}/extract-zip/",
+        timeout=timeout,
+        json_body=payload,
+    )
+    _emit_output(args, "extract-zip", data)
+    return EXIT_OK
+
+
+def _cmd_collection(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    sub = args.collection_action
+    if sub == "list":
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="GET",
+            path="/api/v1/collections/",
+            timeout=timeout,
+        )
+    elif sub == "create":
+        payload: dict[str, Any] = {"name": args.name}
+        if getattr(args, "description", None) is not None:
+            payload["description"] = args.description
+        group_ids = _parse_int_tokens(getattr(args, "group_id", None), flag_name="--group-id")
+        if group_ids:
+            payload["group_ids"] = group_ids
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path="/api/v1/collections/",
+            timeout=timeout,
+            json_body=payload,
+        )
+    elif sub == "get":
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="GET",
+            path=f"/api/v1/collections/{args.collection_id}/",
+            timeout=timeout,
+        )
+    elif sub == "update":
+        payload = {}
+        if getattr(args, "name", None) is not None:
+            payload["name"] = args.name
+        if getattr(args, "description", None) is not None:
+            payload["description"] = args.description
+        if getattr(args, "expected_updated_at", None):
+            payload["expected_updated_at"] = args.expected_updated_at
+        if not payload:
+            raise CLIError(EXIT_USAGE, "MISSING_FIELDS", "Specify --name or --description.")
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="PATCH",
+            path=f"/api/v1/collections/{args.collection_id}/",
+            timeout=timeout,
+            json_body=payload,
+        )
+    elif sub == "delete":
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="DELETE",
+            path=f"/api/v1/collections/{args.collection_id}/",
+            timeout=timeout,
+        )
+    elif sub == "add-item":
+        payload = {"material_id": args.material_id}
+        if getattr(args, "position", None) is not None:
+            payload["position"] = args.position
+        if getattr(args, "curator_note", None) is not None:
+            payload["curator_note"] = args.curator_note
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path=f"/api/v1/collections/{args.collection_id}/items/",
+            timeout=timeout,
+            json_body=payload,
+        )
+    elif sub == "reorder":
+        ordered_ids = _parse_int_tokens(getattr(args, "material_ids", None), flag_name="--material-ids")
+        if not ordered_ids:
+            raise CLIError(EXIT_USAGE, "MISSING_FIELDS", "Specify --material-ids.")
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path=f"/api/v1/collections/{args.collection_id}/items/",
+            timeout=timeout,
+            json_body={"ordered_material_ids": ordered_ids},
+        )
+    elif sub == "remove-item":
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="DELETE",
+            path=f"/api/v1/collections/{args.collection_id}/items/{args.material_id}/",
+            timeout=timeout,
+        )
+    else:
+        raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", f"Unknown collection action: {sub}")
+    _emit_output(args, "collection", data)
+    return EXIT_OK
+
+
+def _cmd_tag(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    sub = args.tag_action
+    if sub == "list":
+        query_items: list[tuple[str, str]] = []
+        if getattr(args, "q", None):
+            query_items.append(("q", str(args.q)))
+        if getattr(args, "limit", None) is not None:
+            query_items.append(("limit", str(args.limit)))
+        if getattr(args, "group", None) is not None:
+            query_items.append(("group", str(args.group)))
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="GET",
+            path="/api/v1/tags/",
+            timeout=timeout,
+            query_items=query_items,
+        )
+    elif sub == "merge":
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path="/api/v1/tags/merge/",
+            timeout=timeout,
+            json_body={"source": args.source, "target_name": args.target_name},
+        )
+    else:
+        raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", f"Unknown tag action: {sub}")
+    _emit_output(args, "tag", data)
+    return EXIT_OK
+
+
+def _cmd_group(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    sub = args.group_action
+    if sub == "memberships":
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="GET",
+            path=f"/api/v1/projects/{args.group_id}/memberships/",
+            timeout=timeout,
+        )
+    elif sub == "set-role":
+        payload: dict[str, Any] = {"role": args.role}
+        if getattr(args, "user_id", None) is not None:
+            payload["user_id"] = args.user_id
+        elif getattr(args, "username", None):
+            payload["username"] = args.username
+        else:
+            raise CLIError(EXIT_USAGE, "MISSING_FIELDS", "Specify --user-id or --username.")
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path=f"/api/v1/projects/{args.group_id}/memberships/",
+            timeout=timeout,
+            json_body=payload,
+        )
+    elif sub == "remove-member":
+        if getattr(args, "user_id", None) is not None:
+            data = _api_request_json(
+                base_url=creds["base_url"],
+                token=creds["token"],
+                method="DELETE",
+                path=f"/api/v1/projects/{args.group_id}/memberships/{args.user_id}/",
+                timeout=timeout,
+            )
+        elif getattr(args, "username", None):
+            data = _api_request_json(
+                base_url=creds["base_url"],
+                token=creds["token"],
+                method="DELETE",
+                path=f"/api/v1/projects/{args.group_id}/memberships/",
+                timeout=timeout,
+                json_body={"username": args.username},
+            )
+        else:
+            raise CLIError(EXIT_USAGE, "MISSING_FIELDS", "Specify --user-id or --username.")
+    elif sub == "settings":
+        payload = {}
+        if getattr(args, "allow_public_write", None) is not None:
+            payload["allow_public_write"] = bool(args.allow_public_write)
+        if getattr(args, "description", None) is not None:
+            payload["description"] = args.description
+        if not payload:
+            raise CLIError(
+                EXIT_USAGE, "MISSING_FIELDS", "Specify --allow-public-write/--no-allow-public-write or --description."
+            )
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="PATCH",
+            path=f"/api/v1/projects/{args.group_id}/settings/",
+            timeout=timeout,
+            json_body=payload,
+        )
+    elif sub == "transfer-ownership":
+        payload = {}
+        if getattr(args, "from_user_id", None) is not None:
+            payload["from_user_id"] = args.from_user_id
+        elif getattr(args, "from_username", None):
+            payload["from_username"] = args.from_username
+        else:
+            raise CLIError(EXIT_USAGE, "MISSING_FIELDS", "Specify --from-user-id or --from-username.")
+        if getattr(args, "to_user_id", None) is not None:
+            payload["to_user_id"] = args.to_user_id
+        elif getattr(args, "to_username", None):
+            payload["to_username"] = args.to_username
+        else:
+            raise CLIError(EXIT_USAGE, "MISSING_FIELDS", "Specify --to-user-id or --to-username.")
+        material_ids = _parse_int_tokens(getattr(args, "material_ids", None), flag_name="--material-ids")
+        if material_ids:
+            payload["material_ids"] = material_ids
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path=f"/api/v1/projects/{args.group_id}/transfer-ownership/",
+            timeout=timeout,
+            json_body=payload,
+        )
+    else:
+        raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", f"Unknown group action: {sub}")
+    _emit_output(args, "group", data)
+    return EXIT_OK
+
+
+def _cmd_folder_template(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    sub = args.template_action
+    if sub == "list":
+        query_items: list[tuple[str, str]] = []
+        if getattr(args, "group", None) is not None:
+            query_items.append(("group", str(args.group)))
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="GET",
+            path="/api/v1/folder-templates/",
+            timeout=timeout,
+            query_items=query_items,
+        )
+    elif sub == "create":
+        raw_struct = (getattr(args, "structure_json", None) or "").strip()
+        try:
+            parsed_struct = json.loads(raw_struct)
+        except json.JSONDecodeError as exc:
+            raise CLIError(EXIT_USAGE, "INVALID_JSON", f"--structure-json must be valid JSON: {exc}") from exc
+        if not isinstance(parsed_struct, list):
+            raise CLIError(EXIT_USAGE, "INVALID_JSON", "--structure-json must be a JSON list.")
+        payload: dict[str, Any] = {"name": args.name, "structure_json": parsed_struct}
+        if getattr(args, "description", None) is not None:
+            payload["description"] = args.description
+        if getattr(args, "group_id", None) is not None:
+            payload["group_id"] = args.group_id
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path="/api/v1/folder-templates/",
+            timeout=timeout,
+            json_body=payload,
+        )
+    elif sub == "apply":
+        payload = {"template_id": args.template_id}
+        if getattr(args, "parent_folder_id", None) is not None:
+            payload["parent_folder_id"] = args.parent_folder_id
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path=f"/api/v1/projects/{args.group_id}/apply-template/",
+            timeout=timeout,
+            json_body=payload,
+        )
+    else:
+        raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", f"Unknown folder-template action: {sub}")
+    _emit_output(args, "folder-template", data)
+    return EXIT_OK
+
+
+def _glob_to_regex(pattern: str) -> re.Pattern[str]:
+    parts: list[str] = []
+    i = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "*":
+            if i + 1 < n and pattern[i + 1] == "*":
+                if i + 2 < n and pattern[i + 2] == "/":
+                    parts.append("(?:.*/)?")
+                    i += 3
+                    continue
+                parts.append(".*")
+                i += 2
+                continue
+            parts.append("[^/]*")
+        elif ch == "?":
+            parts.append("[^/]")
+        elif ch == "[":
+            j = i + 1
+            if j < n and pattern[j] in ("!", "^"):
+                j += 1
+            if j < n and pattern[j] == "]":
+                j += 1
+            while j < n and pattern[j] != "]":
+                j += 1
+            if j >= n:
+                parts.append(r"\[")
+            else:
+                stuff = pattern[i + 1 : j].replace("\\", "\\\\")
+                if stuff.startswith("!"):
+                    stuff = "^" + stuff[1:]
+                parts.append(f"[{stuff}]")
+                i = j + 1
+                continue
+        else:
+            parts.append(re.escape(ch))
+        i += 1
+    return re.compile("^" + "".join(parts) + "$")
+
+
+def _load_teaminfo_ignore_rules(local_dir: Path) -> list[dict[str, Any]]:
+    ignore_path = local_dir / ".teaminfoignore"
+    if os.path.islink(ignore_path):
+        raise CLIError(EXIT_USAGE, "SYMLINK_REJECTED", f"Refusing symlink .teaminfoignore: {ignore_path}")
+    if not ignore_path.exists():
+        return []
+    if not ignore_path.is_file():
+        raise CLIError(EXIT_USAGE, "INVALID_PATH", f".teaminfoignore is not a regular file: {ignore_path}")
+    try:
+        raw_text = ignore_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise CLIError(EXIT_USAGE, "FILE_READ_ERROR", f"Failed to read .teaminfoignore: {exc}") from exc
+
+    rules: list[dict[str, Any]] = []
+    for raw_line in raw_text.splitlines():
+        line = raw_line.rstrip("\r\n")
+        if not line.strip():
+            continue
+        stripped = line.lstrip()
+        if stripped.startswith("#"):
+            continue
+        negated = False
+        if line.startswith("!"):
+            negated = True
+            line = line[1:]
+        elif line.startswith("\\!") or line.startswith("\\#"):
+            line = line[1:]
+        line = line.strip()
+        if not line:
+            continue
+        dir_only = line.endswith("/")
+        if dir_only:
+            line = line.rstrip("/")
+        if not line:
+            continue
+        anchored = line.startswith("/")
+        if anchored:
+            line = line.lstrip("/")
+        if "/" in line:
+            anchored = True
+        rules.append(
+            {
+                "negated": negated,
+                "dir_only": dir_only,
+                "anchored": anchored,
+                "regex": _glob_to_regex(line),
+            }
+        )
+    return rules
+
+
+def _is_ignored_by_rules(rel_posix: str, *, is_dir: bool, rules: list[dict[str, Any]]) -> bool:
+    name = rel_posix.rsplit("/", 1)[-1]
+    if name in (".git", ".teaminfoignore"):
+        return True
+    ignored = False
+    for rule in rules:
+        if rule["dir_only"] and not is_dir:
+            continue
+        target = rel_posix if rule["anchored"] else name
+        matched = bool(rule["regex"].match(target))
+        if not matched and not rule["anchored"]:
+            matched = bool(rule["regex"].match(rel_posix))
+        if matched:
+            ignored = not rule["negated"]
+    return ignored
+
+
+def _scan_local_sync_tree(local_dir: Path, rules: list[dict[str, Any]]) -> list[tuple[tuple[str, ...], str, Path, str]]:
+    if os.path.islink(local_dir):
+        raise CLIError(EXIT_USAGE, "SYMLINK_REJECTED", f"Refusing symlink directory: {local_dir}")
+    if not local_dir.exists() or not local_dir.is_dir():
+        raise CLIError(EXIT_USAGE, "INVALID_PATH", f"Local directory does not exist: {local_dir}")
+
+    collected: list[tuple[tuple[str, ...], str, Path, str]] = []
+
+    def _walk(curr_dir: Path, rel_parts: tuple[str, ...]) -> None:
+        try:
+            entries = sorted(os.scandir(curr_dir), key=lambda e: e.name)
+        except OSError as exc:
+            raise CLIError(EXIT_USAGE, "FILE_READ_ERROR", f"Cannot list directory '{curr_dir}': {exc}") from exc
+
+        for entry in entries:
+            entry_path = Path(entry.path)
+            if entry.is_symlink():
+                raise CLIError(EXIT_USAGE, "SYMLINK_REJECTED", f"Refusing symlink during sync: {entry_path}")
+            name = entry.name
+            if "\x00" in name:
+                raise CLIError(EXIT_USAGE, "INVALID_PATH", f"Refusing filename with NUL byte: {name!r}")
+            rel_posix = "/".join((*rel_parts, name))
+            is_dir = entry.is_dir(follow_symlinks=False)
+            if name == ".git":
+                continue
+            if _is_ignored_by_rules(rel_posix, is_dir=is_dir, rules=rules):
+                continue
+            if is_dir:
+                _walk(entry_path, (*rel_parts, name))
+            elif entry.is_file(follow_symlinks=False):
+                sha256_hex = _compute_file_sha256(entry_path)
+                collected.append((rel_parts, name, entry_path, sha256_hex))
+
+    _walk(local_dir, ())
+    return collected
+
+
+def _discover_folder_tree_and_materials(
+    *,
+    base_url: str,
+    token: str,
+    timeout: float,
+    folder_id: int,
+) -> tuple[int, dict[str, Any], dict[int, tuple[str, ...]], dict[tuple[str, ...], int], list[dict[str, Any]]]:
+    me_data = _api_request_json(
+        base_url=base_url,
+        token=token,
+        method="GET",
+        path="/api/v1/me/",
+        timeout=timeout,
+    )
+    groups = me_data.get("accessible_groups") or []
+    tree_data = None
+    group_id = None
+    for grp in groups:
+        gid = grp.get("id")
+        if gid is None:
+            continue
+        try:
+            candidate = _api_request_json(
+                base_url=base_url,
+                token=token,
+                method="GET",
+                path=f"/api/v1/projects/{gid}/tree/",
+                timeout=timeout,
+                query_items=[("folder_id", str(folder_id))],
+            )
+            tree_data = candidate
+            group_id = int(gid)
+            break
+        except CLIError as exc:
+            if exc.exit_code == EXIT_NOT_FOUND or exc.code == "NOT_FOUND":
+                continue
+            raise
+
+    if tree_data is None or group_id is None or not (tree_data.get("tree") or []):
+        raise CLIError(EXIT_NOT_FOUND, "NOT_FOUND", f"Folder {folder_id} not found.")
+
+    root_node = tree_data["tree"][0]
+    folder_id_to_rel: dict[int, tuple[str, ...]] = {}
+    rel_to_folder_id: dict[tuple[str, ...], int] = {}
+
+    def _index_tree(node: dict[str, Any], rel_parts: tuple[str, ...]) -> None:
+        fid = int(node["id"])
+        folder_id_to_rel[fid] = rel_parts
+        rel_to_folder_id[rel_parts] = fid
+        for child in node.get("children") or []:
+            _index_tree(child, (*rel_parts, str(child["name"])))
+
+    _index_tree(root_node, ())
+
+    remote_materials: list[dict[str, Any]] = []
+    page = 1
+    while True:
+        page_data = _api_request_json(
+            base_url=base_url,
+            token=token,
+            method="GET",
+            path="/api/v1/materials/",
+            timeout=timeout,
+            query_items=[
+                ("folder", str(folder_id)),
+                ("recursive", "true"),
+                ("page", str(page)),
+                ("page_size", "100"),
+            ],
+        )
+        remote_materials.extend(page_data.get("items") or [])
+        pagination = page_data.get("pagination") or {}
+        if not pagination.get("has_next"):
+            break
+        page += 1
+
+    return group_id, root_node, folder_id_to_rel, rel_to_folder_id, remote_materials
+
+
+def _validate_safe_sync_segment(seg: str, *, label: str) -> str:
+    if not isinstance(seg, str):
+        raise CLIError(EXIT_USAGE, "UNSAFE_REMOTE_PATH", f"Invalid {label}: {seg!r}")
+    if "\x00" in seg:
+        raise CLIError(EXIT_USAGE, "UNSAFE_REMOTE_PATH", f"NUL byte in remote {label}: {seg!r}")
+    if "/" in seg or "\\" in seg or seg in ("", ".", ".."):
+        raise CLIError(EXIT_USAGE, "UNSAFE_REMOTE_PATH", f"Path traversal or separator in remote {label}: {seg!r}")
+    if re.match(r"^[A-Za-z]:", seg) or any(ord(ch) < 32 for ch in seg):
+        raise CLIError(EXIT_USAGE, "UNSAFE_REMOTE_PATH", f"Unsafe characters in remote {label}: {seg!r}")
+    return seg
+
+
+def _safe_local_sync_target(local_dir: Path, rel_dirs: tuple[str, ...], filename: str) -> Path:
+    root_resolved = local_dir.resolve()
+    safe_dirs = [_validate_safe_sync_segment(d, label="folder name") for d in rel_dirs]
+    safe_file = _validate_safe_sync_segment(filename, label="filename")
+
+    curr = local_dir
+    for d in safe_dirs:
+        curr = curr / d
+        if os.path.islink(curr):
+            raise CLIError(EXIT_USAGE, "SYMLINK_REJECTED", f"Refusing symlink directory on pull: {curr}")
+    target = curr / safe_file
+    if os.path.islink(target):
+        raise CLIError(EXIT_USAGE, "SYMLINK_REJECTED", f"Refusing symlink target on pull: {target}")
+
+    resolved_target = (root_resolved.joinpath(*safe_dirs, safe_file)).resolve()
+    try:
+        resolved_target.relative_to(root_resolved)
+    except ValueError as exc:
+        raise CLIError(EXIT_USAGE, "UNSAFE_REMOTE_PATH", f"Remote path escapes target directory: {target}") from exc
+    return target
+
+
+def _sleep_for_retry_or_raise(exc: CLIError, attempt: int, *, max_attempts: int = 3) -> bool:
+    if attempt + 1 >= max_attempts:
+        return False
+    is_rate_limited = exc.code == "RATE_LIMITED" or (exc.details or {}).get("http_status") == 429
+    if not is_rate_limited:
+        return False
+    raw_retry = (exc.details or {}).get("retry_after")
+    wait_s = 0.25 * (2**attempt)
+    if raw_retry is not None:
+        try:
+            wait_s = max(0.0, min(5.0, float(str(raw_retry).strip())))
+        except ValueError:
+            pass
+    if wait_s > 0:
+        time.sleep(wait_s)
+    return True
+
+
+def _cmd_sync(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    sub = args.sync_action
+    dry_run = bool(getattr(args, "dry_run", False))
+
+    if sub == "push":
+        local_dir = _safe_expanduser(args.local_dir, code="INVALID_PATH", label="local directory")
+        rules = _load_teaminfo_ignore_rules(local_dir)
+        local_files = _scan_local_sync_tree(local_dir, rules)
+
+        folder_id = int(args.folder_id)
+        group_id, root_node, folder_id_to_rel, rel_to_folder_id, remote_materials = _discover_folder_tree_and_materials(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            timeout=timeout,
+            folder_id=folder_id,
+        )
+
+        root_display = str(root_node.get("display_path") or root_node.get("name") or "")
+        root_parts = [p for p in root_display.split(" / ") if p] if root_display else []
+        root_depth = max(1, len(root_parts))
+
+        needed_dirs: list[tuple[str, ...]] = []
+        seen_needed: set[tuple[str, ...]] = set()
+        for rel_dirs, _fname, _path, _sha in local_files:
+            if root_depth + len(rel_dirs) > _MAX_SYNC_DEPTH:
+                raise CLIError(
+                    EXIT_USAGE,
+                    "PATH_LIMIT_EXCEEDED",
+                    f"Folder depth exceeds max {_MAX_SYNC_DEPTH}: {'/'.join(rel_dirs)}",
+                )
+            full_path_str = " / ".join([*root_parts, *rel_dirs])
+            if len(full_path_str) > _MAX_SYNC_PATH_LEN:
+                raise CLIError(
+                    EXIT_USAGE,
+                    "PATH_LIMIT_EXCEEDED",
+                    f"Folder path length exceeds {_MAX_SYNC_PATH_LEN} characters.",
+                )
+            for i in range(1, len(rel_dirs) + 1):
+                prefix = rel_dirs[:i]
+                if prefix not in rel_to_folder_id and prefix not in seen_needed:
+                    seen_needed.add(prefix)
+                    needed_dirs.append(prefix)
+        needed_dirs.sort(key=lambda p: (len(p), p))
+
+        # Index remote materials by (rel_dir_tuple, original_name) deterministically
+        remote_by_key: dict[tuple[tuple[str, ...], str], list[dict[str, Any]]] = {}
+        for mat in remote_materials:
+            fid = mat.get("folder_id")
+            if fid is None and isinstance(mat.get("folder"), dict):
+                fid = mat["folder"].get("id")
+            if fid is None or int(fid) not in folder_id_to_rel:
+                continue
+            rel_dir = folder_id_to_rel[int(fid)]
+            ver = mat.get("current_version") or {}
+            orig_name = str(ver.get("original_name") or "").strip()
+            if not orig_name:
+                continue
+            remote_by_key.setdefault((rel_dir, orig_name), []).append(mat)
+
+        for key in remote_by_key:
+            remote_by_key[key].sort(
+                key=lambda m: (str(m.get("updated_at") or ""), int(m.get("id") or 0)),
+                reverse=True,
+            )
+
+        warnings_list: list[str] = []
+        folders_created: list[dict[str, Any]] = []
+        uploaded_list: list[dict[str, Any]] = []
+        replaced_list: list[dict[str, Any]] = []
+        skipped_list: list[dict[str, Any]] = []
+
+        if not dry_run:
+            for prefix in needed_dirs:
+                parent_rel = prefix[:-1]
+                parent_fid = rel_to_folder_id[parent_rel]
+                name = prefix[-1]
+                for attempt in range(3):
+                    try:
+                        created_folder = _api_request_json(
+                            base_url=creds["base_url"],
+                            token=creds["token"],
+                            method="POST",
+                            path=f"/api/v1/projects/{group_id}/folders/",
+                            timeout=timeout,
+                            json_body={"name": name, "parent_id": parent_fid},
+                        )
+                        rel_to_folder_id[prefix] = int(created_folder["id"])
+                        folders_created.append({"path": "/".join(prefix), "folder_id": created_folder["id"]})
+                        break
+                    except CLIError as exc:
+                        if not _sleep_for_retry_or_raise(exc, attempt):
+                            raise
+        else:
+            folders_created = [{"path": "/".join(prefix), "planned": True} for prefix in needed_dirs]
+
+        change_note = getattr(args, "change_note", None)
+        on_conflict = getattr(args, "on_conflict", "retry")
+
+        for rel_dirs, filename, local_path, local_sha in local_files:
+            rel_display = "/".join((*rel_dirs, filename))
+            matches = remote_by_key.get((rel_dirs, filename), [])
+            if len(matches) > 1:
+                warnings_list.append(
+                    f"Duplicate remote filename '{rel_display}' ({len(matches)} records); matched deterministically to material #{matches[0]['id']}."
+                )
+
+            if matches:
+                exact_match = next(
+                    (m for m in matches if ((m.get("current_version") or {}).get("sha256") or "") == local_sha),
+                    None,
+                )
+                if exact_match is not None:
+                    skipped_list.append(
+                        {"path": rel_display, "material_id": exact_match["id"], "reason": "identical_sha256"}
+                    )
+                    continue
+
+                target_mat = matches[0]
+                mat_id = int(target_mat["id"])
+                expected_tok = str(target_mat.get("version_token") or target_mat.get("updated_at") or "")
+                if dry_run:
+                    replaced_list.append({"path": rel_display, "material_id": mat_id, "planned": True})
+                    continue
+
+                guessed_type, _ = mimetypes.guess_type(filename)
+                for attempt in range(3):
+                    form_fields = [("expected_updated_at", expected_tok)]
+                    if change_note is not None:
+                        form_fields.append(("change_note", str(change_note)))
+                    streaming_body = _StreamingMultipartBody(
+                        form_fields,
+                        [("file", local_path, filename, guessed_type or "application/octet-stream")],
+                    )
+                    try:
+                        res = _api_request_json(
+                            base_url=creds["base_url"],
+                            token=creds["token"],
+                            method="POST",
+                            path=f"/api/v1/materials/{mat_id}/replace/",
+                            timeout=timeout,
+                            streaming_body=streaming_body,
+                        )
+                        replaced_list.append(
+                            {
+                                "path": rel_display,
+                                "material_id": mat_id,
+                                "version_number": (res.get("current_version") or {}).get("version_number"),
+                            }
+                        )
+                        break
+                    except CLIError as exc:
+                        if exc.code == "CONFLICT_OPTIMISTIC_LOCK" and attempt < 2:
+                            if on_conflict == "fail":
+                                raise
+                            if on_conflict == "skip":
+                                skipped_list.append(
+                                    {"path": rel_display, "material_id": mat_id, "reason": "conflict_skipped"}
+                                )
+                                warnings_list.append(f"Skipped '{rel_display}' due to optimistic lock conflict.")
+                                break
+                            latest = _api_request_json(
+                                base_url=creds["base_url"],
+                                token=creds["token"],
+                                method="GET",
+                                path=f"/api/v1/materials/{mat_id}/",
+                                timeout=timeout,
+                            )
+                            latest_sha = ((latest.get("current_version") or {}).get("sha256")) or ""
+                            if latest_sha == local_sha:
+                                skipped_list.append(
+                                    {"path": rel_display, "material_id": mat_id, "reason": "identical_sha256"}
+                                )
+                                break
+                            expected_tok = str(latest.get("version_token") or latest.get("updated_at") or "")
+                            time.sleep(0.15 * (attempt + 1))
+                            continue
+                        if _sleep_for_retry_or_raise(exc, attempt):
+                            continue
+                        raise
+            else:
+                if dry_run:
+                    uploaded_list.append({"path": rel_display, "planned": True})
+                    continue
+
+                target_fid = rel_to_folder_id[rel_dirs]
+                guessed_type, _ = mimetypes.guess_type(filename)
+                for attempt in range(3):
+                    form_fields = [
+                        ("folder_id", str(target_fid)),
+                        ("allow_duplicate", "true"),
+                    ]
+                    if change_note is not None:
+                        form_fields.append(("change_note", str(change_note)))
+                    streaming_body = _StreamingMultipartBody(
+                        form_fields,
+                        [("files", local_path, filename, guessed_type or "application/octet-stream")],
+                    )
+                    try:
+                        res = _api_request_json(
+                            base_url=creds["base_url"],
+                            token=creds["token"],
+                            method="POST",
+                            path="/api/v1/materials/upload/",
+                            timeout=timeout,
+                            streaming_body=streaming_body,
+                        )
+                        created_items = res.get("items") or []
+                        created_id = created_items[0].get("id") if created_items else None
+                        uploaded_list.append({"path": rel_display, "material_id": created_id})
+                        break
+                    except CLIError as exc:
+                        if _sleep_for_retry_or_raise(exc, attempt):
+                            continue
+                        raise
+
+        result = {
+            "mode": "push",
+            "dry_run": dry_run,
+            "folder_id": folder_id,
+            "group_id": group_id,
+            "local_dir": str(local_dir),
+            "folders_created": folders_created,
+            "uploaded": uploaded_list,
+            "replaced": replaced_list,
+            "skipped": skipped_list,
+            "warnings": warnings_list,
+        }
+        _emit_output(args, "sync", result)
+        return EXIT_OK
+
+    if sub == "pull":
+        folder_id = int(args.folder_id)
+        local_dir = _safe_expanduser(args.local_dir, code="INVALID_PATH", label="local directory")
+        if os.path.islink(local_dir):
+            raise CLIError(EXIT_USAGE, "SYMLINK_REJECTED", f"Refusing symlink target directory: {local_dir}")
+        if local_dir.exists() and not local_dir.is_dir():
+            raise CLIError(EXIT_USAGE, "INVALID_PATH", f"Target path is not a directory: {local_dir}")
+
+        group_id, _root_node, folder_id_to_rel, _rel_to_folder_id, remote_materials = (
+            _discover_folder_tree_and_materials(
+                base_url=creds["base_url"],
+                token=creds["token"],
+                timeout=timeout,
+                folder_id=folder_id,
+            )
+        )
+
+        # Deterministic ordering & duplicate disambiguation
+        grouped: dict[tuple[tuple[str, ...], str], list[dict[str, Any]]] = {}
+        skipped_metadata_only: list[dict[str, Any]] = []
+        warnings_list = []
+
+        for mat in remote_materials:
+            if not mat.get("has_file") or not mat.get("current_version"):
+                skipped_metadata_only.append(
+                    {
+                        "material_id": mat.get("id"),
+                        "title": mat.get("title") or "",
+                        "reason": "metadata_only",
+                    }
+                )
+                continue
+            fid = mat.get("folder_id")
+            if fid is None and isinstance(mat.get("folder"), dict):
+                fid = mat["folder"].get("id")
+            if fid is None or int(fid) not in folder_id_to_rel:
+                continue
+            rel_dirs = folder_id_to_rel[int(fid)]
+            ver = mat["current_version"]
+            raw_name = str(ver.get("original_name") or f"material_{mat['id']}")
+            _validate_safe_sync_segment(raw_name, label="filename")
+            for seg in rel_dirs:
+                _validate_safe_sync_segment(seg, label="folder name")
+            grouped.setdefault((rel_dirs, raw_name), []).append(mat)
+
+        downloaded_list: list[dict[str, Any]] = []
+        skipped_list = []
+
+        for (rel_dirs, raw_name), bucket in sorted(grouped.items(), key=lambda kv: (kv[0][0], kv[0][1])):
+            bucket.sort(key=lambda m: (str(m.get("updated_at") or ""), int(m.get("id") or 0)), reverse=True)
+            if len(bucket) > 1:
+                warnings_list.append(
+                    f"Duplicate remote filename '{'/'.join((*rel_dirs, raw_name))}' ({len(bucket)} records); disambiguating older copies with __mat<id>."
+                )
+
+            for idx, mat in enumerate(bucket):
+                mat_id = int(mat["id"])
+                ver = mat["current_version"]
+                remote_sha = str(ver.get("sha256") or "").lower()
+                if idx == 0:
+                    target_name = raw_name
+                else:
+                    stem, suffix = os.path.splitext(raw_name)
+                    target_name = f"{stem}__mat{mat_id}{suffix}"
+
+                if target_name in (".git", ".teaminfoignore"):
+                    warnings_list.append(f"Skipped reserved local filename '{target_name}' (material #{mat_id}).")
+                    continue
+
+                target_path = _safe_local_sync_target(local_dir, rel_dirs, target_name)
+                rel_display = "/".join((*rel_dirs, target_name))
+
+                if target_path.exists():
+                    if os.path.islink(target_path):
+                        raise CLIError(EXIT_USAGE, "SYMLINK_REJECTED", f"Refusing symlink target file: {target_path}")
+                    local_sha = _compute_file_sha256(target_path)
+                    if remote_sha and local_sha == remote_sha:
+                        skipped_list.append({"path": rel_display, "material_id": mat_id, "reason": "identical_sha256"})
+                        continue
+
+                if dry_run:
+                    downloaded_list.append({"path": rel_display, "material_id": mat_id, "planned": True})
+                    continue
+
+                target_path.parent.mkdir(parents=True, exist_ok=True)
+                url = _build_api_url(creds["base_url"], f"/api/v1/materials/{mat_id}/download/")
+                for attempt in range(3):
+                    tmp_path = None
+                    try:
+                        with _open_request(method="GET", url=url, token=creds["token"], timeout=timeout) as resp:
+                            fd, tmp_name = tempfile.mkstemp(prefix=".teaminfo_sync_", dir=str(target_path.parent))
+                            tmp_path = Path(tmp_name)
+                            with os.fdopen(fd, "wb") as dst:
+                                while True:
+                                    chunk = resp.read(_DOWNLOAD_CHUNK_SIZE)
+                                    if not chunk:
+                                        break
+                                    dst.write(chunk)
+                        if os.path.islink(target_path):
+                            raise CLIError(
+                                EXIT_USAGE, "SYMLINK_REJECTED", f"Refusing symlink target file: {target_path}"
+                            )
+                        os.replace(tmp_path, target_path)
+                        tmp_path = None
+                        downloaded_list.append({"path": rel_display, "material_id": mat_id})
+                        break
+                    except CLIError as exc:
+                        if tmp_path is not None and tmp_path.exists():
+                            tmp_path.unlink(missing_ok=True)
+                        if _sleep_for_retry_or_raise(exc, attempt):
+                            continue
+                        raise
+                    except OSError as exc:
+                        if tmp_path is not None and tmp_path.exists():
+                            tmp_path.unlink(missing_ok=True)
+                        raise CLIError(EXIT_USAGE, "WRITE_ERROR", f"Failed to write '{target_path}': {exc}") from exc
+
+        result = {
+            "mode": "pull",
+            "dry_run": dry_run,
+            "folder_id": folder_id,
+            "group_id": group_id,
+            "local_dir": str(local_dir),
+            "downloaded": downloaded_list,
+            "skipped": skipped_list,
+            "skipped_metadata_only": skipped_metadata_only,
+            "warnings": warnings_list,
+        }
+        _emit_output(args, "sync", result)
+        return EXIT_OK
+
+    raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", f"Unknown sync action: {sub}")
+
+
+# ---------------------------------------------------------------------------
 # CLI Argument Parser
 # ---------------------------------------------------------------------------
 
@@ -3327,6 +4472,20 @@ def build_parser() -> _CLIArgumentParser:
         "--status",
         choices=("pending", "processing", "ready", "failed"),
         help="Filter by current version processing status",
+    )
+    p_search.add_argument(
+        "--lifecycle-status",
+        choices=("draft", "in_review", "approved", "final", "archived"),
+        help="Filter by material lifecycle status",
+    )
+    p_search.add_argument("--legal-status", help="Filter patent records by legal_status")
+    p_search.add_argument("--project-stage", help="Filter project records by project_stage")
+    p_search.add_argument("--degree-level", help="Filter thesis records by degree_level")
+    p_search.add_argument("--semester", help="Filter teaching records by semester")
+    p_search.add_argument(
+        "--include-facets",
+        action="store_true",
+        help="Include contextual facets in search response",
     )
     p_search.add_argument(
         "--sort",
@@ -3609,7 +4768,17 @@ def build_parser() -> _CLIArgumentParser:
     p_f_dl.add_argument("folder_id", type=int, help="Folder ID")
     p_f_dl.add_argument("-o", "--output", help="Output ZIP file path (or '-' for raw stdout)")
     p_f_dl.add_argument("--force", action="store_true", help="Overwrite existing output file")
+    p_f_dl.add_argument("--include-manifest", action="store_true", help="Include manifest.json inside ZIP")
+    p_f_dl.add_argument("--include-bib", action="store_true", help="Include citations.bib inside ZIP")
     p_f_dl.set_defaults(handler=_cmd_folder)
+
+    p_f_lock = folder_subs.add_parser("lock", parents=[sub_parent], help="Lock or unlock a folder (managers/staff)")
+    p_f_lock.add_argument("folder_id", type=int, help="Folder ID")
+    fl_grp = p_f_lock.add_mutually_exclusive_group(required=True)
+    fl_grp.add_argument("--lock", dest="is_locked", action="store_const", const=True, help="Lock the folder")
+    fl_grp.add_argument("--unlock", dest="is_locked", action="store_const", const=False, help="Unlock the folder")
+    p_f_lock.add_argument("--expected-updated-at", help="Optional optimistic lock token")
+    p_f_lock.set_defaults(handler=_cmd_folder)
 
     # star / unstar / starred / recent
     p_star = subparsers.add_parser("star", parents=[sub_parent], help="Star a material")
@@ -3678,6 +4847,8 @@ def build_parser() -> _CLIArgumentParser:
     p_an_add.add_argument("body", help="Annotation text")
     p_an_add.add_argument("--version-id", type=int, help="Target version ID")
     p_an_add.add_argument("--version-number", type=int, help="Target version number")
+    p_an_add.add_argument("--parent-id", type=int, help="Parent annotation ID for 1-level reply")
+    p_an_add.add_argument("--location-hint", help="Optional location hint (max 120 chars)")
     p_an_add.set_defaults(handler=_cmd_annotate)
 
     p_an_edit = ann_subs.add_parser(
@@ -3685,10 +4856,17 @@ def build_parser() -> _CLIArgumentParser:
     )
     p_an_edit.add_argument("annotation_id", type=int, help="Annotation ID")
     p_an_edit.add_argument("--body", help="Updated annotation body")
+    p_an_edit.add_argument("--location-hint", help="Updated location hint (max 120 chars)")
     p_an_edit.add_argument("--version-id", type=int, help="Updated version ID")
     p_an_edit.add_argument("--version-number", type=int, help="Updated version number")
     p_an_edit.add_argument("--expected-updated-at", help="Optimistic lock version_token or ISO updated_at (required)")
     p_an_edit.set_defaults(handler=_cmd_annotate)
+
+    p_an_res = ann_subs.add_parser("resolve", parents=[sub_parent], help="Resolve or reopen an annotation thread")
+    p_an_res.add_argument("annotation_id", type=int, help="Annotation ID")
+    p_an_res.add_argument("--reopen", action="store_true", help="Reopen instead of marking resolved")
+    p_an_res.add_argument("--expected-updated-at", help="Optional optimistic lock token")
+    p_an_res.set_defaults(handler=_cmd_annotate)
 
     p_an_del = ann_subs.add_parser("delete", parents=[sub_parent], help="Delete an annotation")
     p_an_del.add_argument("annotation_id", type=int, help="Annotation ID")
@@ -3895,16 +5073,38 @@ def build_parser() -> _CLIArgumentParser:
     p_fdl_flat.add_argument("folder_id", type=int, help="Folder ID")
     p_fdl_flat.add_argument("-o", "--output", help="Output ZIP file path (or '-' for raw stdout)")
     p_fdl_flat.add_argument("--force", action="store_true", help="Overwrite existing output file")
+    p_fdl_flat.add_argument("--include-manifest", action="store_true", help="Include manifest.json inside ZIP")
+    p_fdl_flat.add_argument("--include-bib", action="store_true", help="Include citations.bib inside ZIP")
     p_fdl_flat.set_defaults(handler=_cmd_folder, folder_action="download")
+
+    p_flock_flat = subparsers.add_parser(
+        "folder-lock", parents=[sub_parent], help="Lock or unlock a folder (managers/staff)"
+    )
+    p_flock_flat.add_argument("folder_id", type=int, help="Folder ID")
+    fl_flat_grp = p_flock_flat.add_mutually_exclusive_group(required=True)
+    fl_flat_grp.add_argument("--lock", dest="is_locked", action="store_const", const=True, help="Lock folder")
+    fl_flat_grp.add_argument("--unlock", dest="is_locked", action="store_const", const=False, help="Unlock folder")
+    p_flock_flat.add_argument("--expected-updated-at", help="Optional optimistic lock token")
+    p_flock_flat.set_defaults(handler=_cmd_folder, folder_action="lock")
 
     # flat annotation & relation commands
     p_aa = subparsers.add_parser("annotation-add", parents=[sub_parent], help="Add annotation to a material")
     p_aa.add_argument("material_id", type=int, help="Material ID")
     p_aa.add_argument("--body", required=True, help="Annotation body")
+    p_aa.add_argument("--parent-id", type=int, help="Parent annotation ID for 1-level reply")
+    p_aa.add_argument("--location-hint", help="Optional location hint (max 120 chars)")
     p_aa_ver = p_aa.add_mutually_exclusive_group()
     p_aa_ver.add_argument("--version-id", type=int, help="Target version ID")
     p_aa_ver.add_argument("--version-number", type=int, help="Target version number")
     p_aa.set_defaults(handler=_cmd_annotate, annotate_action="add")
+
+    p_ar_flat = subparsers.add_parser(
+        "annotation-resolve", parents=[sub_parent], help="Resolve or reopen an annotation"
+    )
+    p_ar_flat.add_argument("annotation_id", type=int, help="Annotation ID")
+    p_ar_flat.add_argument("--reopen", action="store_true", help="Reopen instead of marking resolved")
+    p_ar_flat.add_argument("--expected-updated-at", help="Optional optimistic lock token")
+    p_ar_flat.set_defaults(handler=_cmd_annotate, annotate_action="resolve")
 
     p_ad = subparsers.add_parser("annotation-delete", parents=[sub_parent], help="Delete an annotation")
     p_ad.add_argument("annotation_id", type=int, help="Annotation ID")
@@ -3926,6 +5126,236 @@ def build_parser() -> _CLIArgumentParser:
     p_rd.add_argument("material_id", type=int, help="Source Material ID")
     p_rd.add_argument("relation_id", type=int, help="Relation ID")
     p_rd.set_defaults(handler=_cmd_relate, relate_action="remove")
+
+    # Stage B2 commands
+    p_lock = subparsers.add_parser("lock", parents=[sub_parent], help="Lock or unlock a material (managers/staff)")
+    p_lock.add_argument("material_id", type=int, help="Material ID")
+    lk_grp = p_lock.add_mutually_exclusive_group(required=True)
+    lk_grp.add_argument("--lock", dest="is_locked", action="store_const", const=True, help="Lock the material")
+    lk_grp.add_argument("--unlock", dest="is_locked", action="store_const", const=False, help="Unlock the material")
+    p_lock.add_argument("--expected-updated-at", help="Optional optimistic lock token")
+    p_lock.set_defaults(handler=_cmd_lock)
+
+    p_life = subparsers.add_parser(
+        "lifecycle", parents=[sub_parent], help="Transition material lifecycle status (requires optimistic lock)"
+    )
+    p_life.add_argument("material_id", type=int, help="Material ID")
+    p_life.add_argument(
+        "lifecycle_status",
+        choices=("draft", "in_review", "approved", "final", "archived"),
+        help="Target lifecycle status",
+    )
+    p_life.add_argument("--expected-updated-at", help="Optimistic lock version_token or ISO updated_at (required)")
+    p_life.set_defaults(handler=_cmd_lifecycle)
+
+    p_cgm = subparsers.add_parser(
+        "cross-group-move",
+        parents=[sub_parent],
+        help="Move a material across project groups (requires optimistic lock)",
+    )
+    p_cgm.add_argument("material_id", type=int, help="Material ID")
+    p_cgm.add_argument("target_group_id", type=int, help="Target ArchiveGroup ID")
+    p_cgm.add_argument("--target-folder-id", type=int, help="Optional target folder ID")
+    p_cgm.add_argument(
+        "--shared-group-mode",
+        choices=("replace", "preserve", "append_source"),
+        default="replace",
+        help="How to handle existing secondary groups (default: replace)",
+    )
+    p_cgm.add_argument("--confirm-public", action="store_true", help="Confirm moving into a public group")
+    p_cgm.add_argument("--expected-updated-at", help="Optimistic lock version_token or ISO updated_at (required)")
+    p_cgm.set_defaults(handler=_cmd_cross_group_move)
+
+    p_diff = subparsers.add_parser("diff", parents=[sub_parent], help="Diff two text versions of a material")
+    p_diff.add_argument("material_id", type=int, help="Material ID")
+    p_diff.add_argument("--v1", type=int, help="Left version number")
+    p_diff.add_argument("--v2", type=int, help="Right version number")
+    p_diff.add_argument("--context", type=int, help="Unified diff context lines (0-20)")
+    p_diff.set_defaults(handler=_cmd_diff)
+
+    p_ze = subparsers.add_parser("zip-entries", parents=[sub_parent], help="List members inside a ZIP material archive")
+    p_ze.add_argument("material_id", type=int, help="Material ID")
+    p_ze.set_defaults(handler=_cmd_zip_entries)
+
+    p_zd = subparsers.add_parser(
+        "zip-download", parents=[sub_parent], help="Download a single member from a ZIP material archive"
+    )
+    p_zd.add_argument("material_id", type=int, help="Material ID")
+    p_zd.add_argument("--path", dest="member_path", required=True, help="Relative path inside ZIP archive")
+    p_zd.add_argument("-o", "--output", help="Output file path (or '-' for raw stdout)")
+    p_zd.add_argument("--force", action="store_true", help="Overwrite existing output file")
+    p_zd.set_defaults(handler=_cmd_zip_download)
+
+    p_xz = subparsers.add_parser(
+        "extract-zip", parents=[sub_parent], help="Atomically extract a ZIP material into a folder tree"
+    )
+    p_xz.add_argument("material_id", type=int, help="Material ID")
+    p_xz.add_argument("--group-id", type=int, help="Target ArchiveGroup ID")
+    p_xz.add_argument("--target-folder-id", type=int, help="Target folder ID")
+    p_xz.add_argument("--tags", help="Comma-separated tags for extracted materials")
+    p_xz.add_argument("--category-id", type=int, help="Category ID")
+    p_xz.add_argument("--record-type", help="Record type")
+    p_xz.add_argument("--lifecycle-status", help="Initial lifecycle status")
+    p_xz.add_argument("--title-prefix", help="Prefix for extracted material titles")
+    p_xz.set_defaults(handler=_cmd_extract_zip)
+
+    p_col = subparsers.add_parser("collection", parents=[sub_parent], help="Manage reading lists and collections")
+    col_subs = p_col.add_subparsers(dest="collection_action", required=True, metavar="<action>")
+
+    p_col_l = col_subs.add_parser("list", parents=[sub_parent], help="List accessible collections")
+    p_col_l.set_defaults(handler=_cmd_collection)
+
+    p_col_c = col_subs.add_parser("create", parents=[sub_parent], help="Create a reading list or group collection")
+    p_col_c.add_argument("name", help="Collection name")
+    p_col_c.add_argument("--description", help="Collection description")
+    p_col_c.add_argument("--group-id", action="append", help="ArchiveGroup ID(s); omit for personal reading list")
+    p_col_c.set_defaults(handler=_cmd_collection)
+
+    p_col_g = col_subs.add_parser("get", parents=[sub_parent], help="Get collection details and ordered items")
+    p_col_g.add_argument("collection_id", type=int, help="Collection ID")
+    p_col_g.set_defaults(handler=_cmd_collection)
+
+    p_col_u = col_subs.add_parser("update", parents=[sub_parent], help="Update collection metadata")
+    p_col_u.add_argument("collection_id", type=int, help="Collection ID")
+    p_col_u.add_argument("--name", help="Updated name")
+    p_col_u.add_argument("--description", help="Updated description")
+    p_col_u.add_argument("--expected-updated-at", help="Optional optimistic lock timestamp")
+    p_col_u.set_defaults(handler=_cmd_collection)
+
+    p_col_d = col_subs.add_parser("delete", parents=[sub_parent], help="Delete/deactivate a collection")
+    p_col_d.add_argument("collection_id", type=int, help="Collection ID")
+    p_col_d.set_defaults(handler=_cmd_collection)
+
+    p_col_ai = col_subs.add_parser("add-item", parents=[sub_parent], help="Add or update a material in a collection")
+    p_col_ai.add_argument("collection_id", type=int, help="Collection ID")
+    p_col_ai.add_argument("material_id", type=int, help="Material ID")
+    p_col_ai.add_argument("--position", type=int, help="Zero-based sort position")
+    p_col_ai.add_argument("--curator-note", help="Curator note (max 300 chars)")
+    p_col_ai.set_defaults(handler=_cmd_collection)
+
+    p_col_ro = col_subs.add_parser("reorder", parents=[sub_parent], help="Reorder materials in a collection")
+    p_col_ro.add_argument("collection_id", type=int, help="Collection ID")
+    p_col_ro.add_argument(
+        "--material-ids", action="append", required=True, help="Ordered material IDs (repeatable/CSV)"
+    )
+    p_col_ro.set_defaults(handler=_cmd_collection)
+
+    p_col_ri = col_subs.add_parser("remove-item", parents=[sub_parent], help="Remove a material from a collection")
+    p_col_ri.add_argument("collection_id", type=int, help="Collection ID")
+    p_col_ri.add_argument("material_id", type=int, help="Material ID")
+    p_col_ri.set_defaults(handler=_cmd_collection)
+
+    p_tag = subparsers.add_parser("tag", parents=[sub_parent], help="List or merge normalized tags")
+    tag_subs = p_tag.add_subparsers(dest="tag_action", required=True, metavar="<action>")
+
+    p_tag_l = tag_subs.add_parser("list", parents=[sub_parent], help="List accessible tag counts")
+    p_tag_l.add_argument("--q", help="Substring filter")
+    p_tag_l.add_argument("--limit", type=int, help="Max tags (1..200)")
+    p_tag_l.add_argument("--group", type=int, help="Filter by ArchiveGroup ID")
+    p_tag_l.set_defaults(handler=_cmd_tag)
+
+    p_tag_m = tag_subs.add_parser(
+        "merge", parents=[sub_parent], help="Rename or merge a tag across manageable materials"
+    )
+    p_tag_m.add_argument("source", help="Source tag name or ID")
+    p_tag_m.add_argument("target_name", help="Target tag name")
+    p_tag_m.set_defaults(handler=_cmd_tag)
+
+    p_grp = subparsers.add_parser(
+        "group", parents=[sub_parent], help="Manage group memberships, settings, and ownership"
+    )
+    grp_subs = p_grp.add_subparsers(dest="group_action", required=True, metavar="<action>")
+
+    p_grp_m = grp_subs.add_parser("memberships", parents=[sub_parent], help="List group memberships and roles")
+    p_grp_m.add_argument("group_id", type=int, help="ArchiveGroup ID")
+    p_grp_m.set_defaults(handler=_cmd_group)
+
+    p_grp_sr = grp_subs.add_parser("set-role", parents=[sub_parent], help="Assign/update a user role in a group")
+    p_grp_sr.add_argument("group_id", type=int, help="ArchiveGroup ID")
+    p_grp_sr_u = p_grp_sr.add_mutually_exclusive_group(required=True)
+    p_grp_sr_u.add_argument("--user-id", type=int, help="Target user ID")
+    p_grp_sr_u.add_argument("--username", help="Target username")
+    p_grp_sr.add_argument(
+        "--role",
+        required=True,
+        choices=("viewer", "contributor", "editor", "manager"),
+        help="Group role",
+    )
+    p_grp_sr.set_defaults(handler=_cmd_group)
+
+    p_grp_rm = grp_subs.add_parser("remove-member", parents=[sub_parent], help="Remove a member from a group")
+    p_grp_rm.add_argument("group_id", type=int, help="ArchiveGroup ID")
+    p_grp_rm_u = p_grp_rm.add_mutually_exclusive_group(required=True)
+    p_grp_rm_u.add_argument("--user-id", type=int, help="Target user ID")
+    p_grp_rm_u.add_argument("--username", help="Target username")
+    p_grp_rm.set_defaults(handler=_cmd_group)
+
+    p_grp_set = grp_subs.add_parser("settings", parents=[sub_parent], help="Update group governance settings")
+    p_grp_set.add_argument("group_id", type=int, help="ArchiveGroup ID")
+    pw_grp = p_grp_set.add_mutually_exclusive_group()
+    pw_grp.add_argument("--allow-public-write", dest="allow_public_write", action="store_const", const=True)
+    pw_grp.add_argument("--no-allow-public-write", dest="allow_public_write", action="store_const", const=False)
+    p_grp_set.add_argument("--description", help="Updated group description")
+    p_grp_set.set_defaults(handler=_cmd_group)
+
+    p_grp_own = grp_subs.add_parser(
+        "transfer-ownership", parents=[sub_parent], help="Batch transfer material ownership"
+    )
+    p_grp_own.add_argument("group_id", type=int, help="ArchiveGroup ID")
+    p_grp_own.add_argument("--from-user-id", type=int, help="Current owner user ID")
+    p_grp_own.add_argument("--from-username", help="Current owner username")
+    p_grp_own.add_argument("--to-user-id", type=int, help="New owner user ID")
+    p_grp_own.add_argument("--to-username", help="New owner username")
+    p_grp_own.add_argument("--material-ids", action="append", help="Optional subset of material IDs (repeatable/CSV)")
+    p_grp_own.set_defaults(handler=_cmd_group)
+
+    p_tpl = subparsers.add_parser(
+        "folder-template", parents=[sub_parent], help="List, create, or apply folder templates"
+    )
+    tpl_subs = p_tpl.add_subparsers(dest="template_action", required=True, metavar="<action>")
+
+    p_tpl_l = tpl_subs.add_parser("list", parents=[sub_parent], help="List available folder templates")
+    p_tpl_l.add_argument("--group", type=int, help="Filter by ArchiveGroup ID")
+    p_tpl_l.set_defaults(handler=_cmd_folder_template)
+
+    p_tpl_c = tpl_subs.add_parser("create", parents=[sub_parent], help="Create a folder structure template")
+    p_tpl_c.add_argument("name", help="Template name")
+    p_tpl_c.add_argument("--structure-json", required=True, help="JSON list of folder nodes")
+    p_tpl_c.add_argument("--description", help="Template description")
+    p_tpl_c.add_argument("--group-id", type=int, help="Scope template to ArchiveGroup ID (omit for global)")
+    p_tpl_c.set_defaults(handler=_cmd_folder_template)
+
+    p_tpl_a = tpl_subs.add_parser("apply", parents=[sub_parent], help="Apply a folder template to a project group")
+    p_tpl_a.add_argument("group_id", type=int, help="Target ArchiveGroup ID")
+    p_tpl_a.add_argument("template_id", type=int, help="FolderTemplate ID")
+    p_tpl_a.add_argument("--parent-folder-id", type=int, help="Optional parent folder ID")
+    p_tpl_a.set_defaults(handler=_cmd_folder_template)
+
+    p_sync = subparsers.add_parser("sync", parents=[sub_parent], help="Incremental SHA-256 folder sync (push/pull)")
+    sync_subs = p_sync.add_subparsers(dest="sync_action", required=True, metavar="<action>")
+
+    p_sync_push = sync_subs.add_parser(
+        "push", parents=[sub_parent], help="Incrementally push a local directory into a TeamInfo folder"
+    )
+    p_sync_push.add_argument("local_dir", help="Local directory path")
+    p_sync_push.add_argument("--folder", dest="folder_id", type=int, required=True, help="Target remote Folder ID")
+    p_sync_push.add_argument("--dry-run", action="store_true", help="Preview changes without mutating remote state")
+    p_sync_push.add_argument("--change-note", help="Optional change note for replaced versions")
+    p_sync_push.add_argument(
+        "--on-conflict",
+        choices=("retry", "fail", "skip"),
+        default="retry",
+        help="Optimistic lock 409 handling policy (default: retry)",
+    )
+    p_sync_push.set_defaults(handler=_cmd_sync)
+
+    p_sync_pull = sync_subs.add_parser(
+        "pull", parents=[sub_parent], help="Incrementally pull a TeamInfo folder tree into a local directory"
+    )
+    p_sync_pull.add_argument("folder_id", type=int, help="Source remote Folder ID")
+    p_sync_pull.add_argument("local_dir", help="Local target directory path")
+    p_sync_pull.add_argument("--dry-run", action="store_true", help="Preview downloads without writing local files")
+    p_sync_pull.set_defaults(handler=_cmd_sync)
 
     return parser
 

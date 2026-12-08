@@ -7,27 +7,35 @@ import zipfile
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
+from django.views.decorators.http import require_POST
 
-from ..models import ArchiveGroup, Folder, Material
+from ..models import ArchiveGroup, Folder, FolderTemplate, Material
 from ..permissions import (
     accessible_groups,
     accessible_materials,
+    can_apply_folder_template,
+    can_cross_group_move,
+    can_lock_object,
+    can_manage_group_membership,
     can_manage_material,
     can_publish_to_group,
+    can_write_folder,
     managed_group_id_set,
     requires_public_exposure_confirmation,
     requires_public_upload_confirmation,
 )
 from ..services.audit import build_audit_diff
+from ..services.exports import build_folder_archive_zip
 from ..services.folders import (
     annotate_folder_material_counts,
+    apply_folder_template,
     build_folder_path_map,
     can_create,
     can_manage_folder,
@@ -40,7 +48,14 @@ from ..services.folders import (
 from ..services.folders import (
     folder_choices as choices,
 )
-from ..services.material_ops import restore_folder_batch, soft_delete_folder_subtree
+from ..services.material_ops import (
+    BulkOrganizeError,
+    BulkOrganizePublicConfirmationError,
+    cross_group_move_material,
+    restore_folder_batch,
+    set_object_lock,
+    soft_delete_folder_subtree,
+)
 from ..services.material_query import (
     annotate_material_display_flags,
     apply_material_queryset_sort,
@@ -340,14 +355,21 @@ def browse(request, group_id, folder_id=None):
     for item in page_items:
         item.tag_list = split_tags(item.tags)
 
-    if is_admin:
-        user_can_create = True
-        user_can_manage_folder = bool(folder)
-    else:
-        is_group_manager = group.managers.filter(pk=request.user.pk).exists()
-        user_can_create = is_group_manager or group.members.filter(pk=request.user.pk).exists()
-        user_can_manage_folder = bool(folder and (folder.created_by_id == request.user.pk or is_group_manager))
-    user_can_publish = can_publish_to_group(request.user, group)
+    user_can_create = can_create(request.user, group, parent=folder)
+    user_can_manage_folder = bool(folder and can_manage_folder(request.user, folder))
+    user_can_publish = can_write_folder(request.user, folder) if folder else can_publish_to_group(request.user, group)
+    user_can_lock_folder = bool(folder and can_lock_object(request.user, folder))
+    user_can_manage_group = can_manage_group_membership(request.user, group)
+    user_can_apply_templates = can_apply_folder_template(request.user, group, target_folder=folder)
+    available_folder_templates = (
+        list(
+            FolderTemplate.objects.filter(is_active=True)
+            .filter(Q(group__isnull=True) | Q(group=group))
+            .order_by("group_id", "name", "pk")
+        )
+        if user_can_apply_templates
+        else []
+    )
     allowed_groups_qs = accessible_groups(request.user)
     has_private_groups = allowed_groups_qs.filter(is_public=False).exists()
     public_confirm_required = requires_public_upload_confirmation(allowed_groups_qs, [group])
@@ -426,6 +448,10 @@ def browse(request, group_id, folder_id=None):
             "can_create": user_can_create,
             "can_publish": user_can_publish,
             "can_manage_folder": user_can_manage_folder,
+            "can_lock_folder": user_can_lock_folder,
+            "can_manage_group": user_can_manage_group,
+            "can_apply_templates": user_can_apply_templates,
+            "folder_templates": available_folder_templates,
             "has_private_groups": has_private_groups,
             "public_confirm_required": public_confirm_required,
             "chunk_max_files": chunk_max_files,
@@ -453,7 +479,7 @@ def folder_action(request, group_id, folder_id=None, action="create"):
     group = get_object_or_404(accessible_groups(request.user), pk=group_id)
     folder = get_object_or_404(visible_folders(request.user), pk=folder_id, group=group) if folder_id else None
     if action == "create":
-        if not can_create(request.user, group):
+        if not can_create(request.user, group, parent=folder):
             raise Http404
     elif not folder or not can_manage_folder(request.user, folder):
         raise Http404
@@ -579,10 +605,10 @@ def folder_action(request, group_id, folder_id=None, action="create"):
                     target_group = parent.group if parent else group
                     cross = target_group.pk != group.pk
                     if cross and (
-                        not (request.user.is_staff or request.user.is_superuser)
+                        not can_cross_group_move(request.user, group, target_group)
                         or request.POST.get("authorization_confirmed") != "yes"
                     ):
-                        raise ValidationError("跨项目移动需要管理员明确确认授权变化。")
+                        raise ValidationError("跨项目移动需要管理员或双方项目负责人明确确认授权变化。")
                     if (
                         Folder.objects.filter(
                             group=target_group, parent=parent, normalized_name=name.casefold(), deleted_at__isnull=True
@@ -717,6 +743,9 @@ def move_materials(request):
     error = None
     selected_folder_id = None
     authorization_confirmed = request.POST.get("authorization_confirmed") == "yes"
+    shared_group_mode = (request.POST.get("shared_group_mode") or "replace").strip()
+    if shared_group_mode not in {"replace", "preserve", "append_source"}:
+        shared_group_mode = "replace"
     public_confirm_required = False
     public_group_names = []
     if request.POST.get("confirmed") == "yes":
@@ -731,10 +760,8 @@ def move_materials(request):
             target_preview = get_object_or_404(visible_folders(request.user), pk=target_pk)
     if request.POST.get("confirmed") == "yes" and not error:
         try:
-            if not (request.user.is_staff or request.user.is_superuser) and not can_publish_to_group(
-                request.user, target_preview.group
-            ):
-                raise ValidationError("你没有权限将资料移入该目标项目目录。")
+            if not can_write_folder(request.user, target_preview):
+                raise ValidationError("你没有权限将资料移入该目标项目目录（或目标目录已锁定）。")
             with transaction.atomic():
                 item_pks = sorted(item.pk for item in items)
                 group_ids_to_lock = sorted(
@@ -754,13 +781,11 @@ def move_materials(request):
                     or not accessible_groups(request.user).filter(pk=target.group_id).exists()
                 ):
                     raise Http404
-                if not (request.user.is_staff or request.user.is_superuser) and not can_publish_to_group(
-                    request.user, target.group
-                ):
-                    raise ValidationError("你没有权限将资料移入该目标项目目录。")
+                if not can_write_folder(request.user, target):
+                    raise ValidationError("你没有权限将资料移入该目标项目目录（或目标目录已锁定）。")
                 locked_items = list(
                     Material.objects.select_for_update(of=("self",))
-                    .select_related("folder")
+                    .select_related("folder", "folder__group")
                     .prefetch_related("groups")
                     .filter(pk__in=item_pks, deleted_at__isnull=True)
                     .order_by("pk")
@@ -778,42 +803,64 @@ def move_materials(request):
                     or any(locked.folder_id and locked.folder.deleted_at is not None for locked in locked_items)
                 ):
                     raise Http404
-                cross = any(locked.folder and locked.folder.group_id != target.group_id for locked in locked_items)
-                if cross and not (request.user.is_staff or request.user.is_superuser):
-                    raise ValidationError("跨项目移动需要管理员操作。")
-                if cross and request.POST.get("authorization_confirmed") != "yes":
-                    raise ValidationError("跨项目移动将替换原项目授权，请明确确认后再操作。")
+                cross_items = [
+                    locked for locked in locked_items if locked.folder_id and locked.folder.group_id != target.group_id
+                ]
+                same_items = [
+                    locked
+                    for locked in locked_items
+                    if not (locked.folder_id and locked.folder.group_id != target.group_id)
+                ]
+                if cross_items:
+                    for locked in cross_items:
+                        if not can_cross_group_move(request.user, locked.folder.group, target.group):
+                            raise ValidationError(
+                                "跨项目移动需要同时具备源项目与目标项目负责人权限，或由系统管理员操作。"
+                            )
+                    if request.POST.get("authorization_confirmed") != "yes":
+                        raise ValidationError("跨项目移动将调整项目授权边界，请明确确认后再操作。")
+
+                confirm_public = request.POST.get("confirm_public") == "yes"
+                for locked in cross_items:
+                    try:
+                        cross_group_move_material(
+                            request.user,
+                            locked,
+                            target.group,
+                            target_folder=target,
+                            shared_group_mode=shared_group_mode,
+                            confirm_public=confirm_public,
+                            enqueue_index_fn=_call_enqueue_index_materials,
+                        )
+                    except BulkOrganizePublicConfirmationError as exc:
+                        raise _PublicConfirmRequired([g.name for g in exc.public_groups]) from exc
+                    except BulkOrganizeError as exc:
+                        raise ValidationError(str(exc)) from exc
+
                 planned = []
-                for locked in locked_items:
+                for locked in same_items:
                     before_groups = list(locked.groups.all())
-                    item_cross = bool(locked.folder and locked.folder.group_id != target.group_id)
-                    if item_cross:
-                        after_groups = [target.group]
-                    elif not locked.folder:
+                    if not locked.folder:
                         existing_group_ids = {g.pk for g in before_groups}
                         after_groups = before_groups + (
                             [target.group] if target.group_id not in existing_group_ids else []
                         )
                     else:
                         after_groups = before_groups
-                    planned.append((locked, before_groups, after_groups, item_cross))
+                    planned.append((locked, before_groups, after_groups))
                 exposing_public = any(
                     requires_public_exposure_confirmation(before_groups, after_groups)
-                    for _, before_groups, after_groups, _ in planned
+                    for _, before_groups, after_groups in planned
                 )
-                if exposing_public and request.POST.get("confirm_public") != "yes":
+                if exposing_public and not confirm_public:
                     raise _PublicConfirmRequired([target.group.name])
                 now = timezone.now()
                 material_ids = []
                 version_ids = []
-                for locked, before_groups, after_groups, item_cross in planned:
+                for locked, before_groups, after_groups in planned:
                     before_folder_id = locked.folder_id
                     before_group_ids = sorted(g.pk for g in before_groups)
-                    if item_cross:
-                        locked.groups.set([target.group])
-                        locked.collections.clear()
-                        after_group_ids = [target.group_id]
-                    elif not locked.folder:
+                    if not locked.folder:
                         locked.groups.add(target.group)
                         after_group_ids = sorted(g.pk for g in after_groups)
                     else:
@@ -826,15 +873,15 @@ def move_materials(request):
                         "material.folder.move",
                         locked,
                         folder_id=target.pk,
-                        cross_project=item_cross,
+                        cross_project=False,
                         before={"folder_id": before_folder_id, "group_ids": before_group_ids},
                         after={"folder_id": target.pk, "group_ids": after_group_ids},
                     )
                     material_ids.append(locked.pk)
                     if locked.current_version_id:
                         version_ids.append(locked.current_version_id)
-                if locked_items:
-                    Material.objects.bulk_update(locked_items, ["folder", "updated_at"])
+                if same_items:
+                    Material.objects.bulk_update(same_items, ["folder", "updated_at"])
                 if material_ids:
                     transaction.on_commit(
                         lambda mids=material_ids, vids=version_ids: _call_enqueue_index_materials(
@@ -860,6 +907,7 @@ def move_materials(request):
             "error": error,
             "selected_folder_id": selected_folder_id,
             "authorization_confirmed": authorization_confirmed,
+            "shared_group_mode": shared_group_mode,
             "public_confirm_required": public_confirm_required,
             "public_group_names": public_group_names,
         },
@@ -869,6 +917,39 @@ def move_materials(request):
 @login_required
 def folder_download(request, folder_id, selected_roots=None):
     folder = get_object_or_404(visible_folders(request.user), pk=folder_id)
+    params = request.POST if request.method == "POST" else request.GET
+    include_manifest = params.get("include_manifest") in {"1", "true", "on", "yes"}
+    include_bib = params.get("include_bib") in {"1", "true", "on", "yes"}
+    if include_manifest or include_bib:
+        try:
+            output, items = build_folder_archive_zip(
+                request.user,
+                folder,
+                selected_roots=selected_roots,
+                include_manifest=include_manifest,
+                include_bib=include_bib,
+            )
+        except ValueError as exc:
+            messages.error(request, str(exc))
+            return redirect("folder_browse", group_id=folder.group_id, folder_id=folder.pk)
+        except OSError:
+            messages.error(request, "部分原文件暂时无法读取，请检查后重试。")
+            return redirect("folder_browse", group_id=folder.group_id, folder_id=folder.pk)
+        _call_public_audit(
+            audit,
+            request.user,
+            "folder.download",
+            folder,
+            count=len(items),
+            include_manifest=include_manifest,
+            include_bib=include_bib,
+        )
+        response = FileResponse(
+            output, as_attachment=True, filename=f"{folder.name}.zip", content_type="application/zip"
+        )
+        response["Cache-Control"] = "private, no-store"
+        return response
+
     folder_ids = set().union(*(descendants(root) for root in (selected_roots or [folder])))
     items = list(
         accessible_materials(request.user).filter(folder_id__in=folder_ids).select_related("folder", "current_version")
@@ -922,6 +1003,49 @@ def folder_download(request, folder_id, selected_roots=None):
     response = FileResponse(output, as_attachment=True, filename=f"{folder.name}.zip", content_type="application/zip")
     response["Cache-Control"] = "private, no-store"
     return response
+
+
+@login_required
+@require_POST
+def folder_lock_toggle(request, group_id, folder_id):
+    group = get_object_or_404(accessible_groups(request.user), pk=group_id)
+    folder = get_object_or_404(visible_folders(request.user), pk=folder_id, group=group)
+    if not can_lock_object(request.user, folder):
+        raise Http404
+    target_locked = request.POST.get("is_locked") in {"1", "true", "on", "yes"}
+    try:
+        updated = set_object_lock(request.user, folder, is_locked=target_locked)
+        state_text = "已锁定（仅管理员/负责人可修改）" if updated.is_locked else "已解锁"
+        messages.success(request, f"目录「{updated.name}」{state_text}。")
+    except BulkOrganizeError as exc:
+        messages.error(request, str(exc))
+    return redirect("folder_browse", group_id=group.pk, folder_id=folder.pk)
+
+
+@login_required
+@require_POST
+def apply_group_folder_template(request, group_id, folder_id=None):
+    group = get_object_or_404(accessible_groups(request.user), pk=group_id)
+    folder = get_object_or_404(visible_folders(request.user), pk=folder_id, group=group) if folder_id else None
+    if not can_apply_folder_template(request.user, group, target_folder=folder):
+        raise Http404
+    template_id = _parse_ascii_int(request.POST.get("template_id"), min_value=1)
+    if not template_id:
+        messages.error(request, "请选择有效的目录模板。")
+    else:
+        template = get_object_or_404(FolderTemplate, pk=template_id, is_active=True)
+        try:
+            result = apply_folder_template(request.user, group, template, parent_folder=folder)
+            messages.success(
+                request,
+                f"已应用目录模板「{template.name}」：新建 {result['created_count']} 个目录，复用 {result['reused_count']} 个已有目录。",
+            )
+        except (ValidationError, PermissionDenied, BulkOrganizeError) as exc:
+            err_msg = getattr(exc, "message", None) or (exc.messages[0] if getattr(exc, "messages", None) else str(exc))
+            messages.error(request, err_msg)
+    if folder:
+        return redirect("folder_browse", group_id=group.pk, folder_id=folder.pk)
+    return redirect("group_browse", group_id=group.pk)
 
 
 @login_required

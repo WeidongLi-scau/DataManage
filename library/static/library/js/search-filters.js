@@ -510,4 +510,85 @@
       }
     });
   }
+
+  // 5. Progressive Type-Contextual Facet Refresh on Home Search
+  const searchForm = document.getElementById("home-search-form");
+  const groupSelect = document.querySelector("#search-group");
+  const recordTypeSelect = document.querySelector("[data-record-type-select]");
+  const facetsUrl = searchForm?.dataset?.facetsUrl;
+  const facetBar = document.querySelector("[data-contextual-facets-bar]");
+  const contextualWrap = document.querySelector("[data-contextual-select-wrap]");
+  const contextualLabel = document.querySelector("[data-contextual-label]");
+  const contextualSelect = document.querySelector("[data-contextual-select]");
+  const contextualTagsWrap = document.querySelector("[data-contextual-tags]");
+  if (searchForm && recordTypeSelect && facetsUrl && facetBar && contextualWrap && contextualLabel && contextualSelect) {
+    let facetController = null;
+
+    async function refreshContextualFacets() {
+      if (facetController) facetController.abort();
+      facetController = new AbortController();
+      const params = new URLSearchParams();
+      if (recordTypeSelect.value) params.set("record_type", recordTypeSelect.value);
+      const groupVal = groupSelect?.value || "";
+      if (groupVal) params.set("group", groupVal);
+
+      try {
+        const resp = await fetch(`${facetsUrl}?${params.toString()}`, {
+          headers: { Accept: "application/json" },
+          credentials: "same-origin",
+          signal: facetController.signal,
+        });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const key = data.contextual_key || "";
+        const options = Array.isArray(data.contextual_options) ? data.contextual_options : [];
+        if (key) {
+          contextualLabel.textContent = data.contextual_label || "上下文分面";
+          contextualSelect.name = key;
+          const allOpt = document.createElement("option");
+          allOpt.value = "";
+          allOpt.textContent = "全部";
+          const opts = [allOpt];
+          options.forEach((opt) => {
+            const el = document.createElement("option");
+            el.value = opt.value;
+            el.textContent = `${opt.label} (${opt.count})`;
+            opts.push(el);
+          });
+          contextualSelect.replaceChildren(...opts);
+          contextualWrap.hidden = false;
+        } else {
+          contextualSelect.name = "legal_status";
+          contextualSelect.value = "";
+          contextualWrap.hidden = true;
+        }
+
+        if (contextualTagsWrap && Array.isArray(data.tags)) {
+          const titleSpan = document.createElement("span");
+          titleSpan.className = "contextual-facet-title";
+          titleSpan.textContent = "标签分面：";
+          const children = [titleSpan];
+          data.tags.slice(0, 12).forEach((tagItem) => {
+            const link = document.createElement("a");
+            link.className = "tag tag-link facet-tag-link";
+            link.href = `?tags=${encodeURIComponent(tagItem.name)}`;
+            link.textContent = `${tagItem.name} (${tagItem.count})`;
+            children.push(link);
+          });
+          contextualTagsWrap.replaceChildren(...children);
+          contextualTagsWrap.hidden = data.tags.length === 0;
+        }
+
+        const hasAny = Boolean(key || (data.tags && data.tags.length) || (data.lifecycle_statuses && data.lifecycle_statuses.length));
+        facetBar.hidden = !hasAny;
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+      }
+    }
+
+    recordTypeSelect.addEventListener("change", refreshContextualFacets);
+    if (groupSelect) {
+      groupSelect.addEventListener("change", refreshContextualFacets);
+    }
+  }
 })();

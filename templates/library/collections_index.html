@@ -1,0 +1,90 @@
+{% extends 'library/base.html' %}{% load static library_extras %}
+{% block title %}阅读清单与专题合集 · 组内资料库{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <h1>阅读清单与专题合集</h1>
+    <p>创建仅自己可见的个人阅读清单，或浏览所在项目组的横向专题合集与策展阅读顺序。</p>
+  </div>
+  <div class="heading-actions">
+    <a class="button ghost" href="{% url 'manage_collections' %}">合集管理</a>
+    <a class="button ghost" href="{% url 'home' %}">返回资料检索</a>
+  </div>
+</div>
+
+<div class="manage-workspace-stack">
+  <details class="manage-create-disclosure"{% if form.errors %} open{% endif %}>
+    <summary class="manage-create-summary">
+      <span class="manage-create-trigger">新建个人阅读清单 / 专题合集</span>
+      <span class="muted manage-create-hint">个人清单仅自己可见，支持自由排序与阅读备注</span>
+    </summary>
+    <div class="manage-create-body">
+      <form method="post" action="{% url 'collections_index' %}" class="manage-form">
+        {% csrf_token %}
+        {% for field in form %}
+          {% if field.name != 'groups' or has_managed_groups %}
+            <div class="field{% if field.name == 'is_personal' %} checkbox-field-row{% endif %}">
+              <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+              {{ field }}
+              {% for error in field.errors %}<small class="field-error">{{ error }}</small>{% endfor %}
+            </div>
+          {% endif %}
+        {% endfor %}
+        <div class="form-actions">
+          <button type="submit" class="button primary">创建清单</button>
+        </div>
+      </form>
+    </div>
+  </details>
+
+  <section class="manage-panel">
+    <h2>我的个人阅读清单 · <span class="tabular">{{ personal_collections|length }}</span> 个</h2>
+    {% if personal_collections %}
+      <ul class="collection-card-grid">
+        {% for col in personal_collections %}
+          <li class="collection-card-item">
+            <div class="collection-card-head">
+              <a class="collection-card-title" href="{% url 'collection_detail' col.pk %}">{{ col.name }}</a>
+              <span class="tag">个人私密</span>
+            </div>
+            {% if col.description %}<p class="muted">{{ col.description }}</p>{% endif %}
+            <div class="collection-card-meta">
+              <span class="tabular">{{ col.item_count }} 份资料</span>
+              <a class="table-action" href="{% url 'collection_detail' col.pk %}">打开阅读清单 →</a>
+            </div>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="muted">暂无个人阅读清单；可在上方创建你的首个文献阅读清单。</p>
+    {% endif %}
+  </section>
+
+  <section class="manage-panel">
+    <h2>项目专题合集 · <span class="tabular">{{ group_collections|length }}</span> 个</h2>
+    {% if group_collections %}
+      <ul class="collection-card-grid">
+        {% for col in group_collections %}
+          <li class="collection-card-item">
+            <div class="collection-card-head">
+              <a class="collection-card-title" href="{% url 'collection_detail' col.pk %}">{{ col.name }}</a>
+              {% visible_collection_groups col as col_groups %}
+              <div class="tag-row">
+                {% for g in col_groups %}<span class="tag group-tag">{{ g.name }}</span>{% endfor %}
+              </div>
+            </div>
+            {% if col.description %}<p class="muted">{{ col.description }}</p>{% endif %}
+            <div class="collection-card-meta">
+              <span class="tabular">{{ col.item_count }} 份可见资料</span>
+              <a class="table-action" href="{% url 'collection_detail' col.pk %}">查看与排序 →</a>
+            </div>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="muted">当前授权分组暂无专题合集。</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

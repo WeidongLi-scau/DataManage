@@ -20,7 +20,12 @@
         <h2>编辑分组：{{ editing.name }}</h2>
       </div>
       {% if editing.is_public %}
-        <div class="alert info manage-note-gap"><span>公共资料组对所有启用成员默认开放，成员关系与启用状态由系统维护；仅可修改分组名称与说明。</span></div>
+        <div class="alert info manage-note-gap"><span>公共资料组对所有启用成员默认开放，成员关系与启用状态由系统维护；可在此切换“公开组写入策略”或修改名称与说明。</span></div>
+        <form method="post" action="{% url 'edit_managed_group' editing.pk %}" class="inline-action-form manage-note-gap">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="toggle_public_write">
+          <button type="submit" class="button sm secondary">{% if editing.allow_public_write %}当前允许全员写入 · 点击改为仅管理员可写{% else %}当前仅管理员可写 · 点击允许活跃成员写入{% endif %}</button>
+        </form>
       {% endif %}
       <form method="post" action="{% url 'edit_managed_group' editing.pk %}" class="manage-form" aria-labelledby="group-form-title">
         {% csrf_token %}
@@ -89,6 +94,7 @@
               <td data-label="状态"><span class="status-dot-label {% if group.is_active %}is-active{% else %}is-inactive{% endif %}">{% if group.is_active %}启用{% else %}停用{% endif %}</span></td>
               <td data-label="操作">
                 <a class="table-action" href="{% url 'edit_managed_group' group.pk %}">编辑</a>
+                <a class="table-action" href="{% url 'group_membership_manage' group.pk %}">成员与角色</a>
               </td>
             </tr>
           {% empty %}

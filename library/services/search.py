@@ -29,7 +29,7 @@ from django.utils.html import escape
 from django.utils.safestring import mark_safe
 import requests
 
-from ..models import Material, MaterialTextChunk, MaterialVersion
+from ..models import Folder, Material, MaterialAnnotation, MaterialTextChunk, MaterialVersion
 from ..permissions import _UNSET, accessible_groups, accessible_materials
 from ..templatetags.library_extras import split_tags
 from .bibliography import (
@@ -42,6 +42,7 @@ from .metadata_schemas import (
     COMMON_FIELD_SPECS,
     RECORD_TYPE_FIELD_SPECS,
     extra_metadata_search_text,
+    extract_contextual_search_fields,
     extract_effective_year,
     extract_effective_years,
 )
@@ -480,6 +481,63 @@ def _iter_json_batches(items, doc_fn, *, max_count=50, max_bytes=None, return_by
         yield (b"[" + b",".join(encoded_docs) + b"]") if return_bytes else batch
 
 
+def _build_ancestor_folder_path_map(folder_ids) -> dict[int, str]:
+    requested = [int(fid) for fid in dict.fromkeys(folder_ids) if fid is not None]
+    if not requested:
+        return {}
+    by_id: dict[int, tuple[str, int | None]] = {}
+    pending = set(requested)
+    for _ in range(32):
+        missing = pending - set(by_id)
+        if not missing:
+            break
+        loaded = list(Folder.objects.filter(pk__in=missing).values_list("pk", "name", "parent_id"))
+        if not loaded:
+            break
+        next_pending: set[int] = set()
+        for pk, name, parent_id in loaded:
+            by_id[pk] = (name, parent_id)
+            if parent_id is not None and parent_id not in by_id:
+                next_pending.add(parent_id)
+        pending = next_pending
+
+    path_map: dict[int, str] = {}
+    for fid in requested:
+        if fid not in by_id:
+            continue
+        names: list[str] = []
+        seen: set[int] = set()
+        curr_id: int | None = fid
+        while curr_id is not None and curr_id not in seen and curr_id in by_id:
+            seen.add(curr_id)
+            name, parent_id = by_id[curr_id]
+            names.append(name)
+            curr_id = parent_id
+        names.reverse()
+        path_map[fid] = " / ".join(names)
+    return path_map
+
+
+def _build_annotations_text_map(material_ids) -> dict[int, str]:
+    mids = list(dict.fromkeys(int(mid) for mid in material_ids if mid))
+    if not mids:
+        return {}
+    buckets: dict[int, list[str]] = {}
+    for mat_id, loc_hint, body in (
+        MaterialAnnotation.objects.filter(material_id__in=mids)
+        .order_by("material_id", "created_at", "pk")
+        .values_list("material_id", "location_hint", "body")
+    ):
+        parts = []
+        if loc_hint and str(loc_hint).strip():
+            parts.append(str(loc_hint).strip())
+        if body and str(body).strip():
+            parts.append(str(body).strip())
+        if parts:
+            buckets.setdefault(mat_id, []).append(" ".join(parts))
+    return {mat_id: " ".join(entries)[:100_000] for mat_id, entries in buckets.items()}
+
+
 def index_versions(versions_or_ids, chunk_size=50):
     if not settings.MEILI_ENABLED:
         return
@@ -506,9 +564,25 @@ def index_versions(versions_or_ids, chunk_size=50):
         logger.exception("Could not initialize search index for batch indexing")
         return
     doc_fn = _compat("search_document", search_document, _ORIG_SEARCH_DOCUMENT)
+    if doc_fn is _ORIG_SEARCH_DOCUMENT:
+        folder_path_map = _build_ancestor_folder_path_map(
+            [v.material.folder_id for v in versions if v.material.folder_id]
+        )
+        annotations_map = _build_annotations_text_map([v.material_id for v in versions])
+
+        def _version_doc_builder(ver):
+            return search_document_for_material(
+                ver.material,
+                version=ver,
+                folder_path_map=folder_path_map,
+                annotations_map=annotations_map,
+            )
+    else:
+        _version_doc_builder = doc_fn
+
     req_mod = _compat("requests", requests, _ORIG_REQUESTS)
     headers_fn = _compat("_headers", _headers, _ORIG_HEADERS)
-    for documents in _iter_json_batches(versions, doc_fn, max_count=chunk_size):
+    for documents in _iter_json_batches(versions, _version_doc_builder, max_count=chunk_size):
         try:
             _put_documents_with_retry(req_mod, headers_fn, url, json_payload=documents, timeout=30)
         except requests.RequestException:
@@ -594,10 +668,17 @@ def index_materials(materials_or_ids, chunk_size=50):
         search_document_for_material,
         _ORIG_SEARCH_DOCUMENT_FOR_MATERIAL,
     )
+    use_batched_maps = sd_fn is _ORIG_SEARCH_DOCUMENT and mat_doc_fn is _ORIG_SEARCH_DOCUMENT_FOR_MATERIAL
+    folder_path_map = (
+        _build_ancestor_folder_path_map([m.folder_id for m in materials if m.folder_id]) if use_batched_maps else None
+    )
+    annotations_map = _build_annotations_text_map([m.pk for m in materials]) if use_batched_maps else None
 
     def _doc_builder(mat):
         if sd_fn is not _ORIG_SEARCH_DOCUMENT and mat.current_version_id:
             return sd_fn(mat.current_version)
+        if use_batched_maps:
+            return mat_doc_fn(mat, folder_path_map=folder_path_map, annotations_map=annotations_map)
         return mat_doc_fn(mat)
 
     req_mod = _compat("requests", requests, _ORIG_REQUESTS)
@@ -671,7 +752,13 @@ def enqueue_index_versions(version_ids):
             _compat("index_versions", index_versions, _ORIG_INDEX_VERSIONS)(chunk)
 
 
-def search_document_for_material(material, version=None) -> dict:
+def search_document_for_material(
+    material,
+    version=None,
+    *,
+    folder_path_map: dict[int, str] | None = None,
+    annotations_map: dict[int, str] | None = None,
+) -> dict:
     ver = version if version is not None else material.current_version
     effective_date = None
     if material.record_type == Material.RecordType.PUBLICATION:
@@ -684,6 +771,22 @@ def search_document_for_material(material, version=None) -> dict:
     folder_deleted = bool(
         material.folder_id and getattr(material, "folder", None) is not None and material.folder.deleted_at is not None
     )
+    if material.folder_id:
+        if folder_path_map is not None and material.folder_id in folder_path_map:
+            folder_path_str = folder_path_map[material.folder_id]
+        else:
+            folder_path_str = _build_ancestor_folder_path_map([material.folder_id]).get(material.folder_id, "")
+    else:
+        folder_path_str = ""
+
+    if annotations_map is not None:
+        annotations_text = annotations_map.get(material.pk, "")
+    elif material.pk:
+        annotations_text = _build_annotations_text_map([material.pk]).get(material.pk, "")
+    else:
+        annotations_text = ""
+
+    contextual = extract_contextual_search_fields(material)
     updated_ts = material.updated_at or material.created_at
     document = {
         "id": material.pk,
@@ -691,9 +794,16 @@ def search_document_for_material(material, version=None) -> dict:
         "description": material.description,
         "tags": split_tags(material.tags),
         "extra_metadata_text": extra_metadata_search_text(material),
+        "legal_status": contextual["legal_status"],
+        "project_stage": contextual["project_stage"],
+        "degree_level": contextual["degree_level"],
+        "semester": contextual["semester"],
+        "lifecycle_status": getattr(material, "lifecycle_status", Material.LifecycleStatus.APPROVED),
         "category_id": material.category_id,
         "category": material.category.name if material.category_id else "",
         "folder_id": material.folder_id,
+        "folder_path": folder_path_str,
+        "annotations_text": annotations_text,
         "uploaded_by_id": material.uploaded_by_id,
         "original_name": ver.original_name if ver is not None else "",
         "original_name_sort": ver.original_name.casefold() if (ver is not None and ver.original_name) else None,
@@ -760,7 +870,9 @@ def update_index_settings(index_uid=None):
             "extra_metadata_text",
             "description",
             "category",
+            "folder_path",
             "extracted_text",
+            "annotations_text",
             "volume",
             "issue",
             "pages",
@@ -774,12 +886,18 @@ def update_index_settings(index_uid=None):
             "extension",
             "category_id",
             "record_type",
+            "lifecycle_status",
+            "legal_status",
+            "project_stage",
+            "degree_level",
+            "semester",
             "document_date",
             "effective_year",
             "effective_years",
             "publication_year",
             "author_role",
             "folder_id",
+            "folder_path",
             "uploaded_by_id",
             "uploaded_at",
             "tags",
@@ -805,7 +923,9 @@ def update_index_settings(index_uid=None):
                     "extra_metadata_text",
                     "tags",
                     "category",
+                    "folder_path",
                     "extracted_text",
+                    "annotations_text",
                     "authors",
                     "authors_search",
                     "corresponding_authors",
@@ -1027,12 +1147,41 @@ def search_materials(
         else:
             body_q = Q(current_version__extracted_text__icontains=term)
 
+        matching_folder_ids: set[int] = set()
+        folder_qs = Folder.objects.filter(deleted_at__isnull=True, name__icontains=term)
+        if not is_unrestricted and allowed_ids:
+            folder_qs = folder_qs.filter(group_id__in=allowed_ids)
+        matched_roots = list(folder_qs.values_list("pk", "group_id"))
+        if matched_roots:
+            group_ids_needed = {gid for _, gid in matched_roots}
+            children_by_parent: dict[int, list[int]] = {}
+            for fid, pid in Folder.objects.filter(deleted_at__isnull=True, group_id__in=group_ids_needed).values_list(
+                "pk", "parent_id"
+            ):
+                if pid is not None:
+                    children_by_parent.setdefault(pid, []).append(fid)
+            stack = [fid for fid, _ in matched_roots]
+            while stack:
+                curr = stack.pop()
+                if curr in matching_folder_ids:
+                    continue
+                matching_folder_ids.add(curr)
+                stack.extend(children_by_parent.get(curr, []))
+        folder_q = Q(folder_id__in=matching_folder_ids) if matching_folder_ids else Q(pk__in=[])
+        annot_q = Exists(
+            MaterialAnnotation.objects.filter(material_id=OuterRef("pk")).filter(
+                Q(body__icontains=term) | Q(location_hint__icontains=term)
+            )
+        )
+
         term_q = (
             Q(title__icontains=term)
             | Q(description__icontains=term)
             | Q(tags__icontains=term)
             | Q(category__name__icontains=term)
             | Q(current_version__original_name__icontains=term)
+            | folder_q
+            | annot_q
             | body_q
             | extra_q
             | (Q(record_type=Material.RecordType.PUBLICATION) & pub_q)
@@ -1099,6 +1248,8 @@ def search_materials_page(
                     "tags",
                     "original_name",
                     "extra_metadata_text",
+                    "folder_path",
+                    "annotations_text",
                 ],
                 "highlightPreTag": "__TI_HL_OPEN__",
                 "highlightPostTag": "__TI_HL_CLOSE__",
@@ -1199,6 +1350,8 @@ def search_materials_page(
                 ("扩展属性", "extra_metadata_text"),
                 ("文件名", "original_name"),
                 ("标签", "tags"),
+                ("目录", "folder_path"),
+                ("批注", "annotations_text"),
                 ("作者", "authors"),
                 ("通讯作者", "corresponding_authors"),
                 ("署名角色", "author_role_label"),
@@ -1354,9 +1507,11 @@ def rebuild_search_index_all(chunk_size=50, *, ignore_disabled=False):
         _ORIG_SEARCH_DOCUMENT_FOR_MATERIAL,
     )
 
-    def _doc_builder(mat):
+    def _doc_builder(mat, *, folder_path_map=None, annotations_map=None):
         if sd_fn is not _ORIG_SEARCH_DOCUMENT and mat.current_version_id:
             return sd_fn(mat.current_version)
+        if sd_fn is _ORIG_SEARCH_DOCUMENT and mat_doc_fn is _ORIG_SEARCH_DOCUMENT_FOR_MATERIAL:
+            return mat_doc_fn(mat, folder_path_map=folder_path_map, annotations_map=annotations_map)
         return mat_doc_fn(mat)
 
     temp_uid = f"{settings.MEILI_INDEX}__rebuild_{int(time.time())}_{uuid.uuid4().hex[:8]}"
@@ -1405,9 +1560,13 @@ def rebuild_search_index_all(chunk_size=50, *, ignore_disabled=False):
             last_id = chunk_materials[-1].pk
             for mat in chunk_materials:
                 scanned_versions[mat.pk] = (mat.updated_at, mat.current_version_id)
+            chunk_folder_paths = _build_ancestor_folder_path_map([m.folder_id for m in chunk_materials if m.folder_id])
+            chunk_annotations = _build_annotations_text_map([m.pk for m in chunk_materials])
             for payload_bytes in _iter_json_batches(
                 chunk_materials,
-                _doc_builder,
+                lambda m, fpm=chunk_folder_paths, am=chunk_annotations: _doc_builder(
+                    m, folder_path_map=fpm, annotations_map=am
+                ),
                 max_count=chunk_size,
                 return_bytes=True,
             ):
@@ -1457,9 +1616,15 @@ def rebuild_search_index_all(chunk_size=50, *, ignore_disabled=False):
                 ):
                     active_replay.append(mat)
             if active_replay:
+                replay_folder_paths = _build_ancestor_folder_path_map(
+                    [m.folder_id for m in active_replay if m.folder_id]
+                )
+                replay_annotations = _build_annotations_text_map([m.pk for m in active_replay])
                 for docs_batch in _iter_json_batches(
                     active_replay,
-                    _doc_builder,
+                    lambda m, fpm=replay_folder_paths, am=replay_annotations: _doc_builder(
+                        m, folder_path_map=fpm, annotations_map=am
+                    ),
                     max_count=chunk_size,
                     return_bytes=False,
                 ):
@@ -1570,3 +1735,42 @@ _ORIG_SEARCH_MATERIALS_PAGE = search_materials_page
 _ORIG_GET_INDEX_STATS = get_index_stats
 _ORIG_REBUILD_SEARCH_INDEX_ALL = rebuild_search_index_all
 _ORIG_CHECK_SEARCH_HEALTH = check_search_health
+
+
+def reindex_material_after_annotation_change(material_or_id) -> None:
+    if not settings.MEILI_ENABLED or material_or_id is None:
+        return
+    mid = material_or_id.pk if hasattr(material_or_id, "pk") else int(material_or_id)
+    if mid > 0:
+        _compat("enqueue_index_materials", enqueue_index_materials, _ORIG_ENQUEUE_INDEX_MATERIALS)([mid])
+
+
+def reindex_folder_subtree_materials(folder_or_id) -> list[int]:
+    if not settings.MEILI_ENABLED or folder_or_id is None:
+        return []
+    if hasattr(folder_or_id, "pk"):
+        folder = folder_or_id
+    else:
+        folder = Folder.objects.filter(pk=int(folder_or_id), deleted_at__isnull=True).first()
+    if folder is None or folder.deleted_at is not None:
+        return []
+    children_map: dict[int, list[int]] = {}
+    for pk, parent_id in Folder.objects.filter(group_id=folder.group_id, deleted_at__isnull=True).values_list(
+        "pk", "parent_id"
+    ):
+        if parent_id is not None:
+            children_map.setdefault(parent_id, []).append(pk)
+    subtree_ids: set[int] = set()
+    stack = [folder.pk]
+    while stack:
+        curr = stack.pop()
+        if curr in subtree_ids:
+            continue
+        subtree_ids.add(curr)
+        stack.extend(children_map.get(curr, []))
+    material_ids = list(
+        Material.objects.filter(deleted_at__isnull=True, folder_id__in=subtree_ids).values_list("pk", flat=True)
+    )
+    if material_ids:
+        _compat("enqueue_index_materials", enqueue_index_materials, _ORIG_ENQUEUE_INDEX_MATERIALS)(material_ids)
+    return material_ids

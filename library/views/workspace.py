@@ -55,6 +55,12 @@ SAVED_FILTER_KEYS = (
     "volume",
     "issue",
     "doi",
+    "lifecycle_status",
+    "legal_status",
+    "project_stage",
+    "degree_level",
+    "semester",
+    "tags",
     "sort",
 )
 

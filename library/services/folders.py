@@ -1,11 +1,20 @@
 import unicodedata
 
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Count
 
-from library.models import ArchiveGroup, Folder
-from library.permissions import accessible_groups, accessible_materials, token_allowed_group_id_set
+from library.models import ArchiveGroup, AuditLog, Folder, FolderTemplate
+from library.permissions import (
+    ROLE_CONTRIBUTOR,
+    ROLE_MANAGER,
+    accessible_groups,
+    accessible_materials,
+    can_apply_folder_template,
+    token_allowed_group_id_set,
+    user_group_role,
+    user_has_group_role,
+)
 
 MAX_FOLDER_DEPTH = 20
 MAX_FOLDER_PATH_LENGTH = 2048
@@ -72,7 +81,7 @@ def folder_choices(user, group=None, *, allowed_group_ids=None, group_verified=F
     return sorted(folders, key=lambda folder: (folder.group_id, folder.display_path.casefold()))
 
 
-def can_create(user, group, *, token=None):
+def can_create(user, group, *, parent=None, token=None):
     if user is None or not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", False):
         return False
     if group is None or not group.is_active:
@@ -80,12 +89,11 @@ def can_create(user, group, *, token=None):
     if token is not None and token.is_group_scoped:
         if group.pk not in token.configured_allowed_group_ids():
             return False
-    return (
-        user.is_staff
-        or user.is_superuser
-        or group.members.filter(pk=user.pk).exists()
-        or group.managers.filter(pk=user.pk).exists()
-    )
+    if user.is_staff or user.is_superuser:
+        return True
+    if parent is not None and getattr(parent, "is_locked", False):
+        return user_group_role(user, group, token=token) == ROLE_MANAGER
+    return user_has_group_role(user, group, ROLE_CONTRIBUTOR, token=token)
 
 
 def can_manage_folder(user, folder, *, token=None):
@@ -96,12 +104,14 @@ def can_manage_folder(user, folder, *, token=None):
     if token is not None and token.is_group_scoped:
         if folder.group_id not in token.configured_allowed_group_ids():
             return False
-    return (
-        user.is_staff
-        or user.is_superuser
-        or folder.created_by_id == user.pk
-        or folder.group.managers.filter(pk=user.pk).exists()
-    )
+    if user.is_staff or user.is_superuser:
+        return True
+    role = user_group_role(user, folder.group, token=token)
+    if role == ROLE_MANAGER:
+        return True
+    if getattr(folder, "is_locked", False):
+        return False
+    return bool(folder.created_by_id == user.pk and role is not None and role != "viewer")
 
 
 def descendants(folder, include_deleted=False):
@@ -352,6 +362,13 @@ def create_folder(group, parent, name, user, description=""):
             )
             if locked_parent is None:
                 raise ValidationError("上级目录不属于当前项目或已删除。")
+            if (
+                locked_parent.is_locked
+                and user is not None
+                and not (user.is_staff or user.is_superuser)
+                and user_group_role(user, group) != ROLE_MANAGER
+            ):
+                raise ValidationError("上级目录已锁定，仅项目组负责人或管理员可创建子目录。")
         validate_folder_depth_and_path(locked_parent, name)
         if Folder.objects.filter(
             group=group, parent=locked_parent, normalized_name=normalized, deleted_at__isnull=True
@@ -443,3 +460,139 @@ def resolve_upload_folder(base, parts, user):
         for name in parts[:-1]:
             parent, _ = get_or_create_folder(base.group, parent, name, user)
         return parent
+
+
+def _parse_template_nodes(
+    raw_nodes,
+    *,
+    base_depth: int,
+    base_rel: str,
+    max_depth: int = MAX_FOLDER_DEPTH,
+    max_path_length: int = MAX_FOLDER_PATH_LENGTH,
+) -> list[dict]:
+    if not isinstance(raw_nodes, list) or not raw_nodes:
+        raise ValidationError("目录模板结构不能为空。")
+
+    def _walk(nodes, parent_depth: int, parent_rel: str) -> list[dict]:
+        parsed: list[dict] = []
+        seen_names: set[str] = set()
+        for entry in nodes:
+            if isinstance(entry, str):
+                raw_name = entry
+                desc = ""
+                children_raw = []
+            elif isinstance(entry, dict):
+                raw_name = entry.get("name", "")
+                desc = str(entry.get("description") or "").replace("\x00", "").strip()[:500]
+                children_raw = entry.get("children") or []
+                if not isinstance(children_raw, list):
+                    raise ValidationError("目录模板子节点必须是列表。")
+            else:
+                raise ValidationError("目录模板节点格式无效。")
+            cleaned = clean_name(str(raw_name))
+            key = cleaned.casefold()
+            if key in seen_names:
+                raise ValidationError(f"目录模板同级存在重复名称：{cleaned}")
+            seen_names.add(key)
+
+            node_depth = parent_depth + 1
+            node_rel = f"{parent_rel}/{cleaned}" if parent_rel else cleaned
+            if node_depth > max_depth or len(node_rel) > max_path_length:
+                raise ValidationError(
+                    f"模板目录层级（最多 {max_depth} 层）或路径长度（最多 {max_path_length} 字符）超出限制。"
+                )
+            parsed_children = _walk(children_raw, node_depth, node_rel) if children_raw else []
+            parsed.append({"name": cleaned, "description": desc, "children": parsed_children})
+        return parsed
+
+    return _walk(raw_nodes, base_depth, base_rel)
+
+
+def apply_folder_template(
+    user,
+    group: ArchiveGroup,
+    template: FolderTemplate,
+    *,
+    parent_folder: Folder | None = None,
+    token=None,
+) -> dict:
+    """Apply a FolderTemplate under group (or parent_folder) enforcing depth, path length, and locks."""
+    if not can_apply_folder_template(user, group, target_folder=parent_folder, token=token):
+        raise PermissionDenied("仅项目组负责人或管理员可应用目录模板。")
+    if template is None or not template.is_active:
+        raise ValidationError("目录模板不存在或已停用。")
+    if template.group_id is not None and template.group_id != group.pk:
+        raise ValidationError("该目录模板不属于当前项目组。")
+
+    if parent_folder is not None:
+        base_depth, base_rel = folder_depth_and_path(parent_folder.parent, parent_folder.name)
+    else:
+        base_depth, base_rel = 0, ""
+
+    tree = _parse_template_nodes(
+        template.structure_json,
+        base_depth=base_depth,
+        base_rel=base_rel,
+        max_depth=MAX_FOLDER_DEPTH,
+        max_path_length=MAX_FOLDER_PATH_LENGTH,
+    )
+
+    created_count = 0
+    reused_count = 0
+    applied_folders: list[Folder] = []
+
+    with transaction.atomic():
+        ArchiveGroup.objects.select_for_update().get(pk=group.pk)
+        locked_parent = None
+        if parent_folder is not None:
+            locked_parent = (
+                Folder.objects.select_for_update()
+                .filter(pk=parent_folder.pk, group_id=group.pk, deleted_at__isnull=True)
+                .first()
+            )
+            if locked_parent is None:
+                raise ValidationError("目标上级目录已删除或不可用。")
+
+        def _create_level(nodes: list[dict], curr_parent: Folder | None):
+            nonlocal created_count, reused_count
+            for node in nodes:
+                folder_obj, was_created = get_or_create_folder(
+                    group,
+                    curr_parent,
+                    node["name"],
+                    user,
+                    description=node["description"],
+                )
+                if was_created:
+                    created_count += 1
+                else:
+                    reused_count += 1
+                applied_folders.append(folder_obj)
+                if node["children"]:
+                    _create_level(node["children"], folder_obj)
+
+        _create_level(tree, locked_parent)
+
+        AuditLog.objects.create(
+            actor=user,
+            action="folder.template.apply",
+            object_type="Folder" if locked_parent else "ArchiveGroup",
+            object_id=str(locked_parent.pk if locked_parent else group.pk),
+            details={
+                "template_id": template.pk,
+                "template_name": template.name,
+                "group_id": group.pk,
+                "parent_folder_id": locked_parent.pk if locked_parent else None,
+                "created_count": created_count,
+                "reused_count": reused_count,
+            },
+        )
+
+    return {
+        "template_id": template.pk,
+        "group_id": group.pk,
+        "parent_folder_id": locked_parent.pk if locked_parent else None,
+        "created_count": created_count,
+        "reused_count": reused_count,
+        "folders": applied_folders,
+    }

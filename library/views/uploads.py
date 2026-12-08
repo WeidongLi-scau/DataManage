@@ -2,6 +2,7 @@ import json
 import logging
 from pathlib import Path
 import re
+import tempfile
 import time as time_mod
 import uuid
 
@@ -9,7 +10,7 @@ from django import forms
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.base import File
 from django.core.files.storage import default_storage
 from django.core.paginator import Paginator
@@ -41,6 +42,7 @@ from ..permissions import (
     accessible_materials,
     can_manage_material,
     can_publish_to_group,
+    can_write_folder,
     find_accessible_hash_matches,
     managed_group_id_set,
     requires_public_upload_confirmation,
@@ -69,6 +71,7 @@ from ..services.folders import (
 )
 from ..services.material_ops import create_material_version_with_notes, normalize_version_notes
 from ..services.metadata_schemas import build_extra_metadata_form_groups, extract_extra_metadata_from_post
+from ..services.preview import extract_zip_to_folder
 from ..services.uploads import checksum, clean_upload_filename, rollback_blob_cleanup
 from ..services.validation import parse_ascii_int as _parse_ascii_int
 from ..services.validation import parse_safe_date, strip_nul
@@ -268,7 +271,7 @@ def upload(request):
     if folder_id and folder_pk is None:
         raise Http404
     selected_folder = get_object_or_404(visible_folders(request.user), pk=folder_pk) if folder_pk is not None else None
-    if selected_folder and not can_publish_to_group(request.user, selected_folder.group):
+    if selected_folder and not can_write_folder(request.user, selected_folder):
         raise Http404
     allowed_groups = _call_group_queryset(_group_queryset, request.user)
     allowed_group_list = list(allowed_groups)
@@ -323,7 +326,7 @@ def upload(request):
                 if staged_folder_id is not None
                 else None
             )
-            if selected_folder and not can_publish_to_group(request.user, selected_folder.group):
+            if selected_folder and not can_write_folder(request.user, selected_folder):
                 raise Http404
             staged_group_ids = [int(gid) for gid in staged_payload.get("group_ids", [])]
             locked_groups_check = list(allowed_groups.filter(pk__in=staged_group_ids).order_by("pk"))
@@ -721,6 +724,90 @@ def upload(request):
                     selected_folder.group_id
                 }:
                     form.add_error("groups", "目录上传只能使用该目录所属项目的授权。")
+
+            extract_zip_requested = request.POST.get("extract_zip") in {"1", "true", "on", "yes"}
+            if form.is_valid() and files and not form.errors and extract_zip_requested:
+                selected_group_objs = list(form.cleaned_data["groups"])
+                if len(files) != 1 or Path(files[0].name).suffix.lower() != ".zip":
+                    form.add_error(None, "启用“解压并保留目录结构”时，请仅上传 1 个 .zip 压缩包。")
+                elif len(selected_group_objs) != 1:
+                    form.add_error("groups", "解压 ZIP 并保留目录结构时仅支持选择 1 个目标项目/课题组。")
+                else:
+                    target_group = selected_group_objs[0]
+                    try:
+                        with tempfile.NamedTemporaryFile(suffix=".zip") as tmp_zip:
+                            for chunk in files[0].chunks():
+                                tmp_zip.write(chunk)
+                            tmp_zip.flush()
+
+                            class _ReopenableZipFile:
+                                def __init__(self, path: str, name: str, size: int):
+                                    self._path = path
+                                    self.name = name
+                                    self.size = size
+
+                                def open(self, mode="rb"):
+                                    return open(self._path, mode)
+
+                            zip_source = _ReopenableZipFile(tmp_zip.name, files[0].name, files[0].size)
+                            extract_result = extract_zip_to_folder(
+                                request.user,
+                                zip_source,
+                                group=target_group,
+                                target_folder=selected_folder,
+                                tags=form.cleaned_data.get("tags", ""),
+                                category=form.cleaned_data.get("category"),
+                                record_type=form.cleaned_data.get("record_type") or Material.RecordType.MATERIAL,
+                                enqueue_index_fn=_call_enqueue_index_materials,
+                            )
+                        selected_collections = list(form.cleaned_data["collections"])
+                        if selected_collections and extract_result["created_materials"]:
+                            for mat in extract_result["created_materials"]:
+                                mat.collections.add(*selected_collections)
+                        for vid in extract_result["version_ids"]:
+                            _call_enqueue_processing(vid)
+                        from . import search as search_views
+
+                        search_views.bump_facet_catalog_version()
+                        target_url = (
+                            reverse("folder_browse", args=[target_group.pk, selected_folder.pk])
+                            if selected_folder
+                            else (
+                                reverse(
+                                    "folder_browse", args=[target_group.pk, extract_result["created_folders"][0].pk]
+                                )
+                                if extract_result["created_folders"]
+                                else reverse("group_browse", args=[target_group.pk])
+                            )
+                        )
+                        msg = (
+                            f"已解压 ZIP 并导入 {extract_result['file_count']} 份资料"
+                            f"（新建 {len(extract_result['created_folders'])} 个目录）。"
+                        )
+                        if is_ajax:
+                            return JsonResponse(
+                                {
+                                    "ok": True,
+                                    "partial": False,
+                                    "batch_id": None,
+                                    "batch_url": target_url,
+                                    "redirect_url": target_url,
+                                    "success_count": extract_result["file_count"],
+                                    "failed_count": 0,
+                                    "message": msg,
+                                }
+                            )
+                        messages.success(request, msg)
+                        return redirect(target_url)
+                    except (ValidationError, PermissionDenied, ValueError, OSError) as exc:
+                        err_msg = (
+                            "；".join(exc.messages)
+                            if isinstance(exc, ValidationError)
+                            else (str(exc) or "ZIP 压缩包解压预检失败，请检查包内路径与大小限制。")
+                        )
+                        form.add_error(None, err_msg)
+                        if is_ajax:
+                            return JsonResponse({"ok": False, "errors": [err_msg]}, status=400)
 
             file_resolutions = []
             unresolved_duplicates = []
@@ -1247,6 +1334,9 @@ def upload(request):
             "public_group_names": public_group_names,
             "duplicate_confirmation_items": duplicate_confirmation_items,
             "pending_upload_token": pending_upload_token,
+            "extract_zip_checked": request.POST.get("extract_zip") in {"1", "true", "on", "yes"}
+            if request.method == "POST"
+            else False,
             "extra_metadata_form": build_extra_metadata_form_groups(
                 active_record_type, extra_metadata_values, extra_metadata_errors
             ),

@@ -123,9 +123,13 @@
                   </div>
                   <div class="nav-group">
                     <div class="nav-section-label">协作与工具</div>
-                    <a href="{% url 'manage_collections' %}" {% if url_name == 'manage_collections' or url_name == 'edit_collection' %}aria-current="page"{% endif %} title="专题合集">
+                    <a href="{% url 'collections_index' %}" {% if url_name == 'collections_index' or url_name == 'collection_detail' %}aria-current="page"{% endif %} title="阅读清单与合集">
+                      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v17l-7-4-7 4z"/></svg>
+                      <span>阅读清单</span>
+                    </a>
+                    <a href="{% url 'manage_collections' %}" {% if url_name == 'manage_collections' or url_name == 'edit_collection' %}aria-current="page"{% endif %} title="专题合集管理">
                       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 4.5-9 4.5-9-4.5z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/></svg>
-                      <span>专题合集</span>
+                      <span>合集管理</span>
                     </a>
                     <a href="{% url 'agent_skill' %}" {% if url_name == 'agent_skill' %}aria-current="page"{% endif %} title="Agent 与 Skill">
                       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>

@@ -865,4 +865,60 @@
     font-size: 0.8125rem;
     font-weight: 560;
   }
+
+  .toolbar-template-menu,
+  .archive-export-form,
+  .inline-template-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    min-inline-size: 14rem;
+  }
+
+  .archive-export-check,
+  .archive-export-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    font-size: 0.8125rem;
+    cursor: pointer;
+  }
+
+  .lock-badge,
+  .lifecycle-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.0625rem 0.4375rem;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: nowrap;
+  }
+
+  .lock-badge {
+    background: var(--warn-bg);
+    color: var(--warn-ink);
+  }
+
+  .lifecycle-badge {
+    background: var(--surface-subtle);
+    color: var(--text-soft);
+    border: 1px solid var(--border);
+  }
+
+  .lifecycle-badge.is-in_review {
+    background: var(--warn-bg);
+    color: var(--warn-ink);
+  }
+
+  .lifecycle-badge.is-final {
+    background: var(--ok-bg);
+    color: var(--ok-ink);
+  }
+
+  .lifecycle-badge.is-archived {
+    background: var(--bad-bg);
+    color: var(--bad-ink);
+  }
 }

@@ -9,31 +9,50 @@ from django.utils.dateparse import parse_datetime
 from ..models import (
     ArchiveGroup,
     AuditLog,
+    CollectionItem,
     Folder,
+    GroupMembership,
     Material,
     MaterialCategory,
     MaterialCollection,
     MaterialVersion,
     StarredMaterial,
+    Tag,
+    build_unique_tag_slug,
+    normalize_tag_name,
+    sync_material_tag_items,
 )
 from ..permissions import (
     _UNSET,
+    ROLE_CONTRIBUTOR,
+    ROLE_EDITOR,
+    ROLE_MANAGER,
     accessible_collections,
     accessible_groups,
     accessible_materials,
+    can_cross_group_move,
+    can_edit_material,
+    can_lock_object,
+    can_manage_group_membership,
     can_manage_material,
     can_publish_to_group,
+    can_transfer_group_ownership,
+    can_write_folder,
     find_accessible_hash_matches,
     managed_group_id_set,
     requires_public_exposure_confirmation,
+    sync_group_membership_m2ms,
+    user_group_role,
 )
 from ..templatetags.library_extras import split_tags
 from . import uploads as uploads_service
 from .audit import build_audit_diff
+from .diff import diff_material_versions
 from .folders import (
     MAX_FOLDER_DEPTH,
     MAX_FOLDER_PATH_LENGTH,
     annotate_folder_material_counts,
+    apply_folder_template,
     folder_depth_and_path,
     folder_material_counts,
     subtree_max_depth_and_path,
@@ -41,7 +60,7 @@ from .folders import (
     validate_subtree_depth_and_path,
     visible_folders,
 )
-from .search import sync_version_text_chunks
+from .search import enqueue_index_materials, sync_version_text_chunks
 from .validation import parse_safe_date, strip_nul
 
 MAX_VERSION_CHANGE_NOTE_LENGTH = 300
@@ -577,7 +596,7 @@ def execute_bulk_organize(
         target_folder = visible_folders(user, token=token).filter(pk=folder_id).first()
         if target_folder is None:
             raise BulkOrganizeNotFoundError("Target folder not found.", details={"field": "folder_id"})
-        if not is_admin and not can_publish_to_group(user, target_folder.group, token=token):
+        if not is_admin and not can_write_folder(user, target_folder, token=token):
             raise BulkOrganizePermissionError(
                 "You do not have permission to move materials into this folder.",
                 details={"field": "folder_id", "group_id": target_folder.group_id},
@@ -640,7 +659,7 @@ def execute_bulk_organize(
     allowed_groups_qs = (
         ArchiveGroup.objects.filter(is_active=True) if is_admin else accessible_groups(user, token=token)
     )
-    allowed_collections_qs = accessible_collections(user, token=token).filter(groups__in=allowed_groups_qs).distinct()
+    allowed_collections_qs = accessible_collections(user, token=token).distinct()
 
     all_op_group_ids = list(dict.fromkeys(add_gids + remove_gids + (set_gids or [])))
     op_groups_by_id: dict[int, ArchiveGroup] = {}
@@ -725,7 +744,7 @@ def execute_bulk_organize(
                     ],
                     message="Target folder group changed concurrently.",
                 )
-            if not is_admin and not can_publish_to_group(user, locked_target.group, token=token):
+            if not is_admin and not can_write_folder(user, locked_target, token=token):
                 raise BulkOrganizePermissionError(
                     "You do not have permission to move materials into this folder.",
                     details={"field": "folder_id", "group_id": locked_target.group_id},
@@ -867,7 +886,8 @@ def execute_bulk_organize(
 
             final_group_id_set = set(final_groups.keys())
             for col in final_cols.values():
-                if not (col_group_map.get(col.pk, set()) & final_group_id_set):
+                col_groups = col_group_map.get(col.pk, set())
+                if col_groups and not (col_groups & final_group_id_set):
                     raise BulkOrganizeValidationError(
                         f"Collection {col.pk} is incompatible with final groups for material {item.pk}.",
                         details={"material_id": item.pk, "collection_id": col.pk},
@@ -1001,6 +1021,752 @@ def execute_bulk_organize(
     }
 
 
+def _schedule_material_reindex(material_ids: list[int], version_ids: list[int] | None = None, enqueue_index_fn=None):
+    if not material_ids:
+        return
+    if enqueue_index_fn is not None:
+        transaction.on_commit(
+            lambda mids=list(material_ids), vids=list(version_ids or []), fn=enqueue_index_fn: fn(
+                mids, version_ids=vids
+            )
+        )
+    else:
+        transaction.on_commit(lambda mids=list(material_ids): enqueue_index_materials(mids))
+
+
+def cross_group_move_material(
+    user,
+    material: Material,
+    target_group: ArchiveGroup,
+    *,
+    target_folder: Folder | None = None,
+    shared_group_mode: str = "replace",
+    expected_updated_at: str | None = None,
+    confirm_public: bool = False,
+    token=None,
+    enqueue_index_fn=None,
+) -> dict:
+    """Move a material across groups with dual-manager ACL and explicit shared_group_mode."""
+    mode = (shared_group_mode or "replace").strip().lower()
+    if mode not in {"replace", "preserve", "append_source"}:
+        raise BulkOrganizeValidationError(
+            f"Unsupported shared_group_mode: {shared_group_mode}.",
+            details={"field": "shared_group_mode", "allowed": ["replace", "preserve", "append_source"]},
+        )
+    if target_group is None or not target_group.is_active:
+        raise BulkOrganizeNotFoundError("Target group not found.", details={"field": "target_group_id"})
+    if target_folder is not None and (
+        target_folder.group_id != target_group.pk or target_folder.deleted_at is not None
+    ):
+        raise BulkOrganizeValidationError(
+            "Target folder does not belong to target group or is deleted.",
+            details={"field": "target_folder_id"},
+        )
+
+    is_admin = bool((user.is_staff or user.is_superuser) and not (token is not None and token.is_group_scoped))
+
+    with transaction.atomic():
+        group_ids_to_lock = sorted(
+            {target_group.pk}
+            | ({material.folder.group_id} if material.folder_id and material.folder else set())
+            | set(ArchiveGroup.objects.filter(materials=material.pk).values_list("pk", flat=True))
+        )
+        locked_groups = {
+            g.pk: g for g in ArchiveGroup.objects.select_for_update().filter(pk__in=group_ids_to_lock).order_by("pk")
+        }
+        locked_target_group = locked_groups.get(target_group.pk)
+        if locked_target_group is None or not locked_target_group.is_active:
+            raise BulkOrganizeNotFoundError("Target group not found.", details={"field": "target_group_id"})
+
+        folder_ids_to_lock = sorted(
+            ({material.folder_id} if material.folder_id else set())
+            | ({target_folder.pk} if target_folder is not None else set())
+        )
+        locked_folders = (
+            {f.pk: f for f in Folder.objects.select_for_update().filter(pk__in=folder_ids_to_lock).order_by("pk")}
+            if folder_ids_to_lock
+            else {}
+        )
+        locked_target_folder = None
+        if target_folder is not None:
+            locked_target_folder = locked_folders.get(target_folder.pk)
+            if (
+                locked_target_folder is None
+                or locked_target_folder.deleted_at is not None
+                or locked_target_folder.group_id != locked_target_group.pk
+            ):
+                raise BulkOrganizeNotFoundError("Target folder not found.", details={"field": "target_folder_id"})
+
+        locked = (
+            Material.objects.select_for_update(of=("self",))
+            .select_related("folder", "folder__group", "current_version")
+            .prefetch_related("groups", "collections")
+            .filter(pk=material.pk, deleted_at__isnull=True)
+            .first()
+        )
+        if (
+            locked is None
+            or (locked.folder_id and locked.folder.deleted_at is not None)
+            or not accessible_materials(user, token=token).filter(pk=locked.pk).exists()
+        ):
+            raise BulkOrganizeNotFoundError("Material not found.", details={"material_id": material.pk})
+
+        if expected_updated_at is not None:
+            matched, reason = matches_version_token(expected_updated_at, locked.updated_at)
+            if not matched:
+                raise BulkOrganizeConflictError(
+                    [
+                        {
+                            "material_id": locked.pk,
+                            "reason": reason,
+                            "expected_updated_at": expected_updated_at,
+                            "current_updated_at": locked.updated_at.isoformat() if locked.updated_at else None,
+                            "current_version_token": version_token_for_datetime(locked.updated_at),
+                        }
+                    ]
+                )
+
+        active_groups = [g for g in locked.groups.all() if g.is_active]
+        source_group = locked.folder.group if locked.folder_id else (active_groups[0] if active_groups else None)
+        if source_group is None:
+            raise BulkOrganizeValidationError(
+                "Material has no active source group.", details={"material_id": locked.pk}
+            )
+
+        if not is_admin:
+            if not can_cross_group_move(user, source_group, locked_target_group, token=token):
+                raise BulkOrganizePermissionError(
+                    "Cross-group move requires manager permissions in both source and target groups.",
+                    details={"source_group_id": source_group.pk, "target_group_id": locked_target_group.pk},
+                )
+            if mode == "replace":
+                managed_ids = managed_group_id_set(user, token=token) or set()
+                if any(g.pk not in managed_ids for g in active_groups):
+                    raise BulkOrganizePermissionError(
+                        "Replace mode cannot remove groups you do not manage.",
+                        details={"material_id": locked.pk},
+                    )
+            if locked_target_folder is not None and not can_write_folder(user, locked_target_folder, token=token):
+                raise BulkOrganizePermissionError(
+                    "You do not have permission to move materials into the target folder.",
+                    details={"field": "target_folder_id"},
+                )
+
+        before_groups = list(locked.groups.all())
+        if mode == "replace":
+            after_groups_map = {locked_target_group.pk: locked_target_group}
+        elif mode == "preserve":
+            after_groups_map = {g.pk: g for g in before_groups if g.pk != source_group.pk}
+            after_groups_map[locked_target_group.pk] = locked_target_group
+        else:  # append_source
+            after_groups_map = {g.pk: g for g in before_groups}
+            after_groups_map[locked_target_group.pk] = locked_target_group
+
+        after_groups = list(after_groups_map.values())
+        if requires_public_exposure_confirmation(before_groups, after_groups) and not confirm_public:
+            raise BulkOrganizePublicConfirmationError(
+                [locked.pk],
+                [g for g in after_groups if g.is_public],
+            )
+
+        after_group_ids = set(after_groups_map.keys())
+        current_cols = list(locked.collections.all())
+        col_group_map: dict[int, set[int]] = {}
+        if current_cols:
+            for cid, gid in MaterialCollection.groups.through.objects.filter(
+                materialcollection_id__in=[c.pk for c in current_cols]
+            ).values_list("materialcollection_id", "archivegroup_id"):
+                col_group_map.setdefault(cid, set()).add(gid)
+        compatible_cols = [
+            col for col in current_cols if not col_group_map.get(col.pk) or (col_group_map[col.pk] & after_group_ids)
+        ]
+
+        before_snapshot = {
+            "folder_id": locked.folder_id,
+            "group_ids": sorted(g.pk for g in before_groups),
+            "collection_ids": sorted(c.pk for c in current_cols),
+        }
+        locked.folder = locked_target_folder
+        locked.save(update_fields=["folder", "updated_at"])
+        locked.groups.set(after_groups)
+        locked.collections.set(compatible_cols)
+
+        after_snapshot = {
+            "folder_id": locked.folder_id,
+            "group_ids": sorted(g.pk for g in after_groups),
+            "collection_ids": sorted(c.pk for c in compatible_cols),
+        }
+        AuditLog.objects.create(
+            actor=user,
+            action="material.cross_group_move",
+            object_type="Material",
+            object_id=str(locked.pk),
+            details={
+                "source_group_id": source_group.pk,
+                "target_group_id": locked_target_group.pk,
+                "shared_group_mode": mode,
+                **build_audit_diff(before_snapshot, after_snapshot),
+            },
+        )
+        vids = [locked.current_version_id] if locked.current_version_id else []
+        _schedule_material_reindex([locked.pk], vids, enqueue_index_fn=enqueue_index_fn)
+
+    return {
+        "material": locked,
+        "source_group_id": source_group.pk,
+        "target_group_id": locked_target_group.pk,
+        "shared_group_mode": mode,
+        "group_ids": after_snapshot["group_ids"],
+        "folder_id": locked.folder_id,
+    }
+
+
+def manage_group_membership(
+    actor,
+    group: ArchiveGroup,
+    target_user,
+    role: str | None,
+    *,
+    token=None,
+) -> dict:
+    """Create, update, or remove a GroupMembership with last-manager protection and M2M sync."""
+    if group is None or not group.is_active:
+        raise BulkOrganizeNotFoundError("Group not found.")
+    if target_user is None or not getattr(target_user, "pk", None):
+        raise BulkOrganizeNotFoundError("Target user not found.")
+    if not can_manage_group_membership(actor, group, token=token):
+        raise BulkOrganizePermissionError("Only group managers or staff can manage memberships.")
+
+    raw_role = (role or "").strip().lower()
+    if raw_role in {"", "none", "remove"}:
+        target_role = None
+    elif raw_role in GroupMembership.Role.values:
+        target_role = raw_role
+    else:
+        raise BulkOrganizeValidationError(
+            f"Invalid role: {role}.",
+            details={"field": "role", "allowed": list(GroupMembership.Role.values)},
+        )
+
+    if target_role is not None and not getattr(target_user, "is_active", False):
+        raise BulkOrganizeValidationError("Cannot assign a group role to an inactive user.", details={"field": "user"})
+
+    with transaction.atomic():
+        locked_group = ArchiveGroup.objects.select_for_update().get(pk=group.pk)
+        if not locked_group.is_active:
+            raise BulkOrganizeNotFoundError("Group not found.")
+
+        existing = GroupMembership.objects.filter(group=locked_group, user=target_user).first()
+        if existing is not None:
+            before_role = existing.role
+        elif locked_group.managers.filter(pk=target_user.pk).exists():
+            before_role = ROLE_MANAGER
+        elif locked_group.members.filter(pk=target_user.pk).exists():
+            before_role = ROLE_CONTRIBUTOR
+        else:
+            before_role = None
+
+        if before_role == ROLE_MANAGER and target_role != ROLE_MANAGER:
+            # Ensure we count active managers from both GroupMembership and legacy M2M without membership override
+            gm_manager_ids = set(
+                GroupMembership.objects.filter(
+                    group=locked_group,
+                    role=ROLE_MANAGER,
+                    user__is_active=True,
+                )
+                .exclude(user=target_user)
+                .values_list("user_id", flat=True)
+            )
+            non_mgr_gm_ids = set(
+                GroupMembership.objects.filter(group=locked_group)
+                .exclude(role=ROLE_MANAGER)
+                .values_list("user_id", flat=True)
+            )
+            legacy_mgr_ids = (
+                set(
+                    locked_group.managers.filter(is_active=True).exclude(pk=target_user.pk).values_list("pk", flat=True)
+                )
+                - non_mgr_gm_ids
+            )
+            if not (gm_manager_ids | legacy_mgr_ids):
+                raise BulkOrganizeValidationError(
+                    "项目组至少需要保留一名有效负责人，无法降级或移除最后一位负责人。",
+                    details={"field": "role", "reason": "last_manager"},
+                )
+
+        if target_role is None:
+            GroupMembership.objects.filter(group=locked_group, user=target_user).delete()
+        else:
+            GroupMembership.objects.update_or_create(
+                group=locked_group,
+                user=target_user,
+                defaults={"role": target_role},
+            )
+
+        sync_group_membership_m2ms(locked_group)
+        AuditLog.objects.create(
+            actor=actor,
+            action="group.membership.update",
+            object_type="ArchiveGroup",
+            object_id=str(locked_group.pk),
+            details={
+                "group_id": locked_group.pk,
+                "target_user_id": target_user.pk,
+                "target_username": target_user.username,
+                **build_audit_diff({"role": before_role}, {"role": target_role}),
+            },
+        )
+
+    return {
+        "group_id": group.pk,
+        "user_id": target_user.pk,
+        "before_role": before_role,
+        "after_role": target_role,
+    }
+
+
+def batch_transfer_material_ownership(
+    actor,
+    group: ArchiveGroup,
+    from_user,
+    to_user,
+    *,
+    material_ids: list[int] | tuple[int, ...] | None = None,
+    token=None,
+    enqueue_index_fn=None,
+) -> dict:
+    """Batch-transfer material uploaded_by ownership inside a managed group."""
+    if group is None or not group.is_active:
+        raise BulkOrganizeNotFoundError("Group not found.")
+    if from_user is None or to_user is None:
+        raise BulkOrganizeValidationError("Source and target users are required.")
+    if not getattr(to_user, "is_active", False):
+        raise BulkOrganizeValidationError("Target owner must be an active user.", details={"field": "to_user"})
+    if not can_transfer_group_ownership(actor, group, token=token):
+        raise BulkOrganizePermissionError("Only group managers or staff can transfer material ownership.")
+
+    to_role = user_group_role(to_user, group)
+    if not (to_user.is_staff or to_user.is_superuser or to_role in {ROLE_CONTRIBUTOR, ROLE_EDITOR, ROLE_MANAGER}):
+        raise BulkOrganizeValidationError(
+            "目标接收人须为当前项目组的协作成员、编辑者或负责人。",
+            details={"field": "to_user", "group_id": group.pk},
+        )
+
+    is_admin = bool((actor.is_staff or actor.is_superuser) and not (token is not None and token.is_group_scoped))
+    managed_ids = None if is_admin else (managed_group_id_set(actor, token=token) or set())
+
+    with transaction.atomic():
+        ArchiveGroup.objects.select_for_update().get(pk=group.pk)
+        qs = (
+            Material.objects.select_for_update(of=("self",))
+            .select_related("folder")
+            .prefetch_related("groups")
+            .filter(
+                deleted_at__isnull=True,
+                groups=group,
+                uploaded_by=from_user,
+            )
+            .order_by("pk")
+        )
+        if material_ids is not None:
+            parsed_ids = _dedupe_positive_ints(list(material_ids), field_name="material_ids")
+            qs = qs.filter(pk__in=parsed_ids)
+
+        candidates = list(qs)
+        if not is_admin:
+            eligible: list[Material] = []
+            for mat in candidates:
+                active_gids = {g.pk for g in mat.groups.all() if g.is_active}
+                if not active_gids or not active_gids.issubset(managed_ids):
+                    continue
+                if mat.folder_id and mat.folder and mat.folder.group_id not in managed_ids:
+                    continue
+                eligible.append(mat)
+            candidates = eligible
+
+        if material_ids is not None and len(candidates) != len(set(material_ids)):
+            raise BulkOrganizeNotFoundError("One or more specified materials are missing or out of managed scope.")
+
+        now = timezone.now()
+        updated_ids: list[int] = []
+        version_ids: list[int] = []
+        for mat in candidates:
+            before_owner = mat.uploaded_by_id
+            mat.uploaded_by = to_user
+            mat.updated_at = now
+            updated_ids.append(mat.pk)
+            if mat.current_version_id:
+                version_ids.append(mat.current_version_id)
+            AuditLog.objects.create(
+                actor=actor,
+                action="material.ownership.transfer",
+                object_type="Material",
+                object_id=str(mat.pk),
+                details={
+                    "group_id": group.pk,
+                    "from_user_id": before_owner,
+                    "to_user_id": to_user.pk,
+                    **build_audit_diff({"uploaded_by_id": before_owner}, {"uploaded_by_id": to_user.pk}),
+                },
+            )
+        if candidates:
+            Material.objects.bulk_update(candidates, ["uploaded_by", "updated_at"])
+            _schedule_material_reindex(updated_ids, version_ids, enqueue_index_fn=enqueue_index_fn)
+
+    return {
+        "group_id": group.pk,
+        "from_user_id": from_user.pk,
+        "to_user_id": to_user.pk,
+        "transferred_count": len(updated_ids),
+        "material_ids": updated_ids,
+    }
+
+
+def transition_material_lifecycle(
+    actor,
+    material: Material,
+    new_status: str,
+    *,
+    expected_updated_at: str | None = None,
+    token=None,
+    enqueue_index_fn=None,
+) -> Material:
+    """Transition Material.lifecycle_status with role checks, lock checks, HTTP 409 guard, and AuditLog."""
+    target_status = strip_nul(str(new_status or "")).strip().lower()
+    if target_status not in Material.LifecycleStatus.values:
+        raise BulkOrganizeValidationError(
+            f"Unsupported lifecycle_status: {new_status}.",
+            details={"field": "lifecycle_status", "allowed": list(Material.LifecycleStatus.values)},
+        )
+
+    is_admin = bool((actor.is_staff or actor.is_superuser) and not (token is not None and token.is_group_scoped))
+    with transaction.atomic():
+        if material.folder_id:
+            Folder.objects.select_for_update().filter(pk=material.folder_id, deleted_at__isnull=True).first()
+        locked = (
+            Material.objects.select_for_update(of=("self",))
+            .select_related("folder", "folder__group")
+            .prefetch_related("groups")
+            .filter(pk=material.pk, deleted_at__isnull=True)
+            .first()
+        )
+        if (
+            locked is None
+            or (locked.folder_id and locked.folder.deleted_at is not None)
+            or not accessible_materials(actor, token=token).filter(pk=locked.pk).exists()
+        ):
+            raise BulkOrganizeNotFoundError("Material not found.", details={"material_id": material.pk})
+
+        if expected_updated_at is not None:
+            matched, reason = matches_version_token(expected_updated_at, locked.updated_at)
+            if not matched:
+                raise BulkOrganizeConflictError(
+                    [
+                        {
+                            "material_id": locked.pk,
+                            "reason": reason,
+                            "expected_updated_at": expected_updated_at,
+                            "current_updated_at": locked.updated_at.isoformat() if locked.updated_at else None,
+                            "current_version_token": version_token_for_datetime(locked.updated_at),
+                        }
+                    ]
+                )
+
+        if not can_edit_material(actor, locked, token=token):
+            raise BulkOrganizePermissionError("You do not have permission to update this material's lifecycle.")
+
+        involves_archive = (
+            target_status == Material.LifecycleStatus.ARCHIVED
+            or locked.lifecycle_status == Material.LifecycleStatus.ARCHIVED
+        )
+        if involves_archive and not is_admin:
+            managed_ids = managed_group_id_set(actor, token=token) or set()
+            active_gids = {g.pk for g in locked.groups.all() if g.is_active}
+            if not active_gids or not active_gids.issubset(managed_ids):
+                raise BulkOrganizePermissionError(
+                    "Only group managers or staff can archive or unarchive materials.",
+                    details={"field": "lifecycle_status"},
+                )
+
+        before_status = locked.lifecycle_status
+        if before_status != target_status:
+            locked.lifecycle_status = target_status
+            locked.save(update_fields=["lifecycle_status", "updated_at"])
+            AuditLog.objects.create(
+                actor=actor,
+                action="material.lifecycle.update",
+                object_type="Material",
+                object_id=str(locked.pk),
+                details=build_audit_diff(
+                    {"lifecycle_status": before_status},
+                    {"lifecycle_status": target_status},
+                ),
+            )
+            vids = [locked.current_version_id] if locked.current_version_id else []
+            _schedule_material_reindex([locked.pk], vids, enqueue_index_fn=enqueue_index_fn)
+
+    return locked
+
+
+def set_object_lock(
+    actor,
+    obj,
+    *,
+    is_locked: bool,
+    token=None,
+):
+    """Lock or unlock a Folder or Material (only group managers or staff/superuser)."""
+    if not can_lock_object(actor, obj, token=token):
+        raise BulkOrganizePermissionError("Only group managers or staff can lock or unlock this object.")
+
+    target_locked = bool(is_locked)
+    with transaction.atomic():
+        if isinstance(obj, Folder):
+            locked_obj = Folder.objects.select_for_update().filter(pk=obj.pk, deleted_at__isnull=True).first()
+            if locked_obj is None:
+                raise BulkOrganizeNotFoundError("Folder not found.")
+            before_val = locked_obj.is_locked
+            if before_val != target_locked:
+                locked_obj.is_locked = target_locked
+                locked_obj.save(update_fields=["is_locked", "updated_at"])
+                AuditLog.objects.create(
+                    actor=actor,
+                    action="folder.lock.update",
+                    object_type="Folder",
+                    object_id=str(locked_obj.pk),
+                    details=build_audit_diff({"is_locked": before_val}, {"is_locked": target_locked}),
+                )
+            return locked_obj
+        if isinstance(obj, Material):
+            locked_obj = Material.objects.select_for_update().filter(pk=obj.pk, deleted_at__isnull=True).first()
+            if locked_obj is None:
+                raise BulkOrganizeNotFoundError("Material not found.")
+            before_val = locked_obj.is_locked
+            if before_val != target_locked:
+                locked_obj.is_locked = target_locked
+                locked_obj.save(update_fields=["is_locked", "updated_at"])
+                AuditLog.objects.create(
+                    actor=actor,
+                    action="material.lock.update",
+                    object_type="Material",
+                    object_id=str(locked_obj.pk),
+                    details=build_audit_diff({"is_locked": before_val}, {"is_locked": target_locked}),
+                )
+            return locked_obj
+    raise BulkOrganizeValidationError("Unsupported lockable object.")
+
+
+def rename_or_merge_tag(
+    actor,
+    source_tag: Tag | str | int,
+    target_name: str,
+    *,
+    token=None,
+    enqueue_index_fn=None,
+) -> dict:
+    """Atomically rename or merge a Tag across manageable materials without exceeding Material.tags max_length."""
+    is_admin = bool((actor.is_staff or actor.is_superuser) and not (token is not None and token.is_group_scoped))
+    managed_ids = None if is_admin else (managed_group_id_set(actor, token=token) or set())
+    if not is_admin and not managed_ids:
+        raise BulkOrganizePermissionError("Only group managers or staff can rename or merge tags.")
+
+    cleaned_target = normalize_tag_name(strip_nul(str(target_name or "")))
+    if not cleaned_target:
+        raise BulkOrganizeValidationError("目标标签名称不能为空。", details={"field": "target_name"})
+    if len(cleaned_target) > 80:
+        raise BulkOrganizeValidationError("标签名称不能超过 80 个字符。", details={"field": "target_name"})
+
+    if isinstance(source_tag, Tag):
+        src_obj = source_tag
+    elif isinstance(source_tag, int):
+        src_obj = Tag.objects.filter(pk=source_tag).first()
+    else:
+        src_name = normalize_tag_name(strip_nul(str(source_tag or "")))
+        src_obj = Tag.objects.filter(name__iexact=src_name).order_by("pk").first()
+    if src_obj is None:
+        raise BulkOrganizeNotFoundError("Source tag not found.")
+
+    with transaction.atomic():
+        src_obj = Tag.objects.select_for_update().filter(pk=src_obj.pk).first()
+        if src_obj is None:
+            raise BulkOrganizeNotFoundError("Source tag not found.")
+
+        candidate_qs = (
+            Material.objects.select_for_update(of=("self",))
+            .prefetch_related("groups", "tag_items")
+            .filter(tag_items=src_obj)
+            .order_by("pk")
+        )
+        if not is_admin:
+            accessible_pks = accessible_materials(actor, include_deleted=True, token=token).values("pk")
+            candidate_qs = candidate_qs.filter(pk__in=accessible_pks)
+
+        all_linked = list(candidate_qs)
+        if is_admin:
+            affected = all_linked
+            has_unmanaged_links = False
+        else:
+            affected = []
+            for mat in all_linked:
+                if can_manage_material(actor, mat, managed_group_ids=managed_ids, token=token):
+                    affected.append(mat)
+            has_unmanaged_links = (
+                Material.tag_items.through.objects.filter(tag_id=src_obj.pk)
+                .exclude(material_id__in=[m.pk for m in affected])
+                .exists()
+            )
+
+        if not affected and not is_admin:
+            raise BulkOrganizeNotFoundError("No manageable materials use this tag.")
+
+        existing_target = Tag.objects.filter(name__iexact=cleaned_target).exclude(pk=src_obj.pk).order_by("pk").first()
+        src_cf = src_obj.name.casefold()
+        target_cf = cleaned_target.casefold()
+
+        # Pre-validate Material.tags max_length=500 across ALL affected materials before mutating anything
+        planned_updates: list[tuple[Material, str, str]] = []
+        for mat in affected:
+            before_tags = mat.tags or ""
+            parts = split_tags(before_tags)
+            rebuilt: list[str] = []
+            seen_cf: set[str] = set()
+            replaced = False
+            for part in parts:
+                part_clean = normalize_tag_name(part)
+                if not part_clean:
+                    continue
+                if part_clean.casefold() == src_cf:
+                    candidate_val = cleaned_target
+                    replaced = True
+                else:
+                    candidate_val = part_clean
+                cand_cf = candidate_val.casefold()
+                if cand_cf not in seen_cf:
+                    seen_cf.add(cand_cf)
+                    rebuilt.append(candidate_val)
+            if not replaced and target_cf not in seen_cf:
+                rebuilt.append(cleaned_target)
+            joined = ", ".join(rebuilt)
+            if len(joined) > MAX_TAGS_LENGTH:
+                raise BulkOrganizeValidationError(
+                    f"资料 #{mat.pk} 合并后的标签总长度超过 {MAX_TAGS_LENGTH} 字符限制，已中止操作。",
+                    details={"material_id": mat.pk, "max_length": MAX_TAGS_LENGTH},
+                )
+            planned_updates.append((mat, before_tags, joined))
+
+        if existing_target is not None:
+            target_obj = existing_target
+        elif is_admin and not has_unmanaged_links:
+            src_obj.name = cleaned_target
+            src_obj.slug = build_unique_tag_slug(cleaned_target, exclude_pk=src_obj.pk)
+            src_obj.save(update_fields=["name", "slug"])
+            target_obj = src_obj
+        else:
+            target_obj = Tag.get_or_create_normalized(cleaned_target)
+
+        now = timezone.now()
+        updated_material_ids: list[int] = []
+        version_ids: list[int] = []
+        for mat, before_tags, after_tags in planned_updates:
+            if mat.tags != after_tags:
+                mat.tags = after_tags
+                mat.updated_at = now
+                mat._skip_tag_sync = True
+                try:
+                    mat.save(update_fields=["tags", "updated_at"])
+                finally:
+                    mat._skip_tag_sync = False
+            if target_obj.pk != src_obj.pk:
+                mat.tag_items.add(target_obj)
+                mat.tag_items.remove(src_obj)
+            updated_material_ids.append(mat.pk)
+            if mat.current_version_id:
+                version_ids.append(mat.current_version_id)
+            AuditLog.objects.create(
+                actor=actor,
+                action="material.tag.merge" if target_obj.pk != src_obj.pk else "material.tag.rename",
+                object_type="Material",
+                object_id=str(mat.pk),
+                details=build_audit_diff({"tags": before_tags}, {"tags": after_tags}),
+            )
+
+        deleted_source_tag = False
+        if target_obj.pk != src_obj.pk and not Material.tag_items.through.objects.filter(tag_id=src_obj.pk).exists():
+            src_obj.delete()
+            deleted_source_tag = True
+
+        AuditLog.objects.create(
+            actor=actor,
+            action="tag.merge" if existing_target is not None else "tag.rename",
+            object_type="Tag",
+            object_id=str(target_obj.pk),
+            details={
+                "source_tag": src_obj.name,
+                "target_tag": target_obj.name,
+                "updated_count": len(updated_material_ids),
+                "deleted_source_tag": deleted_source_tag,
+            },
+        )
+        _schedule_material_reindex(updated_material_ids, version_ids, enqueue_index_fn=enqueue_index_fn)
+
+    return {
+        "source_tag": src_obj.name,
+        "target_tag": target_obj.name,
+        "target_tag_id": target_obj.pk,
+        "updated_count": len(updated_material_ids),
+        "material_ids": updated_material_ids,
+        "deleted_source_tag": deleted_source_tag,
+    }
+
+
+def upsert_collection_item(
+    collection: MaterialCollection,
+    material: Material,
+    *,
+    added_by=None,
+    position: int | None = None,
+    curator_note: str | None = None,
+) -> CollectionItem:
+    """Add or update a Material inside a MaterialCollection with position and curator_note."""
+    if curator_note is not None:
+        cleaned_note = strip_nul(str(curator_note)).strip()
+        if len(cleaned_note) > 300:
+            raise BulkOrganizeValidationError("导读备注不能超过 300 个字符。", details={"field": "curator_note"})
+    else:
+        cleaned_note = None
+
+    with transaction.atomic():
+        existing = CollectionItem.objects.filter(collection=collection, material=material).first()
+        if existing is not None:
+            update_fields: list[str] = []
+            if position is not None:
+                existing.position = max(0, int(position))
+                update_fields.append("position")
+            if cleaned_note is not None:
+                existing.curator_note = cleaned_note
+                update_fields.append("curator_note")
+            if update_fields:
+                existing.save(update_fields=update_fields)
+            return existing
+        if position is None:
+            max_pos = (
+                CollectionItem.objects.filter(collection=collection)
+                .order_by("-position")
+                .values_list("position", flat=True)
+                .first()
+            )
+            next_pos = 0 if max_pos is None else int(max_pos) + 1
+        else:
+            next_pos = max(0, int(position))
+        return CollectionItem.objects.create(
+            collection=collection,
+            material=material,
+            position=next_pos,
+            curator_note=cleaned_note or "",
+            added_by=added_by,
+        )
+
+
 __all__ = [
     "MAX_BULK_ORGANIZE_ITEMS",
     "MAX_FOLDER_DEPTH",
@@ -1015,25 +1781,35 @@ __all__ = [
     "BulkOrganizePublicConfirmationError",
     "BulkOrganizeValidationError",
     "annotate_folder_material_counts",
+    "apply_folder_template",
     "apply_material_star",
+    "batch_transfer_material_ownership",
     "can_retry_material_version",
     "create_material_version_with_notes",
+    "cross_group_move_material",
+    "diff_material_versions",
     "execute_bulk_organize",
     "find_accessible_hash_matches",
     "folder_depth_and_path",
     "folder_material_counts",
+    "manage_group_membership",
     "matches_version_token",
     "merge_tags_value",
     "normalize_tags_value",
     "normalize_version_notes",
+    "rename_or_merge_tag",
     "replace_material_version",
     "resolve_bulk_tag_operations",
     "restore_folder_batch",
     "restore_material_version",
     "restore_single_material",
+    "set_object_lock",
     "soft_delete_folder_subtree",
     "soft_delete_material",
     "subtree_max_depth_and_path",
+    "sync_material_tag_items",
+    "transition_material_lifecycle",
+    "upsert_collection_item",
     "user_access_sets",
     "validate_folder_depth_and_path",
     "validate_subtree_depth_and_path",

@@ -817,15 +817,20 @@ class Tier3CombinationsTests(unittest.TestCase):
 
         staff = SeedFactory.create_user("t3_06_staff", is_staff=True, must_change_password=False)
         dual_mgr = SeedFactory.create_user("t3_06_dual_mgr", must_change_password=False)
+        single_mgr_a = SeedFactory.create_user("t3_06_single_mgr_a", must_change_password=False)
         member_a = SeedFactory.create_user("t3_06_member_a", must_change_password=False)
         member_shared = SeedFactory.create_user("t3_06_member_shared", must_change_password=False)
         member_b = SeedFactory.create_user("t3_06_member_b", must_change_password=False)
 
-        grp_a = SeedFactory.create_group("T3_06 Group A", members=[member_a, dual_mgr], managers=[dual_mgr])
-        grp_shared = SeedFactory.create_group(
-            "T3_06 Group Shared", members=[member_shared, dual_mgr], managers=[dual_mgr]
+        grp_a = SeedFactory.create_group(
+            "T3_06 Group A", members=[member_a, dual_mgr, single_mgr_a], managers=[dual_mgr, single_mgr_a]
         )
-        grp_b = SeedFactory.create_group("T3_06 Group B", members=[member_b, dual_mgr], managers=[dual_mgr])
+        grp_shared = SeedFactory.create_group(
+            "T3_06 Group Shared", members=[member_shared, dual_mgr, single_mgr_a], managers=[dual_mgr, single_mgr_a]
+        )
+        grp_b = SeedFactory.create_group(
+            "T3_06 Group B", members=[member_b, dual_mgr, single_mgr_a], managers=[dual_mgr]
+        )
 
         fld_src = SeedFactory.create_folder(grp_a, "T3_06_Src", created_by=dual_mgr)
         fld_subtree = SeedFactory.create_folder(grp_a, "T3_06_Subtree", created_by=dual_mgr)
@@ -857,12 +862,12 @@ class Tier3CombinationsTests(unittest.TestCase):
         shared_client = self._new_client()
         b_client = self._new_client()
 
-        mgr_client.login(dual_mgr.username, DEFAULT_E2E_PASSWORD, expect_success=True)
+        mgr_client.login(single_mgr_a.username, DEFAULT_E2E_PASSWORD, expect_success=True)
         staff_client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
 
-        # Non-staff dual manager blocked from cross-project move
+        # Single-group manager (not manager of target grp_b) blocked from cross-project move
         self.assertIn(
-            "跨项目移动需要管理员操作。",
+            "跨项目移动需要同时具备源项目与目标项目负责人权限，或由系统管理员操作。",
             mgr_client.post(
                 "/materials/move/",
                 data={
@@ -875,7 +880,7 @@ class Tier3CombinationsTests(unittest.TestCase):
             ).text,
         )
         self.assertIn(
-            "跨项目移动需要管理员明确确认授权变化。",
+            "跨项目移动需要管理员或双方项目负责人明确确认授权变化。",
             mgr_client.post(
                 f"/projects/{grp_a.pk}/folders/{fld_subtree.pk}/move/",
                 data={
@@ -888,7 +893,7 @@ class Tier3CombinationsTests(unittest.TestCase):
 
         # Staff without authorization_confirmed="yes" blocked
         self.assertIn(
-            "跨项目移动将替换原项目授权，请明确确认后再操作。",
+            "跨项目移动将调整项目授权边界，请明确确认后再操作。",
             staff_client.post(
                 "/materials/move/",
                 data={"materials": [str(mat_direct.pk)], "folder": str(fld_dst.pk), "confirmed": "yes"},
@@ -896,7 +901,7 @@ class Tier3CombinationsTests(unittest.TestCase):
             ).text,
         )
         self.assertIn(
-            "跨项目移动需要管理员明确确认授权变化。",
+            "跨项目移动需要管理员或双方项目负责人明确确认授权变化。",
             staff_client.post(
                 f"/projects/{grp_a.pk}/folders/{fld_subtree.pk}/move/",
                 data={"name": fld_subtree.name, "parent": str(fld_dst.pk)},
@@ -937,7 +942,9 @@ class Tier3CombinationsTests(unittest.TestCase):
         self.assertEqual(list(mat_sub.groups.values_list("pk", flat=True)), [grp_b.pk])
         self.assertEqual(mat_direct.collections.count(), 0)
         self.assertEqual(mat_sub.collections.count(), 0)
-        self.assertTrue(AuditLog.objects.filter(action="material.folder.move", object_id=str(mat_direct.pk)).exists())
+        self.assertTrue(
+            AuditLog.objects.filter(action="material.cross_group_move", object_id=str(mat_direct.pk)).exists()
+        )
         self.assertTrue(AuditLog.objects.filter(action="folder.move", object_id=str(fld_subtree.pk)).exists())
 
         # Old-group and former extra-group members lose access (404); new-group member gains access (200)
@@ -1289,7 +1296,7 @@ class Tier3CombinationsTests(unittest.TestCase):
         pub_edit_get = staff_client.get(f"/manage/groups/{pub_group.pk}/", allow_redirects=False)
         self.assertEqual(pub_edit_get.status_code, 200)
         self.assertIn(
-            "公共资料组对所有启用成员默认开放，成员关系与启用状态由系统维护；仅可修改分组名称与说明。",
+            "公共资料组对所有启用成员默认开放，成员关系与启用状态由系统维护；可在此切换“公开组写入策略”或修改名称与说明。",
             pub_edit_get.text,
         )
         self.assertIn('class="manage-form"', pub_edit_get.text)
@@ -1344,7 +1351,7 @@ class Tier3CombinationsTests(unittest.TestCase):
             csrf_from=f"/manage/collections/{col_a_only.pk}/",
         )
         self.assertEqual(mgr_clear.status_code, 200)
-        self.assertIn("集合至少需要关联一个项目/课题组。", mgr_clear.text)
+        self.assertIn("集合至少需要关联一个项目/课题组；如需创建仅自己可见的个人阅读清单", mgr_clear.text)
         self.assertEqual(list(col_a_only.groups.values_list("pk", flat=True)), [group_a.pk])
 
         # BE-01: Staff CAN remove group_b from col_ab
@@ -1797,7 +1804,9 @@ class Tier3CombinationsTests(unittest.TestCase):
         edit_blocked = mgr_client.get(f"/materials/{mat_member.pk}/edit/", allow_redirects=False)
         self.assertEqual(edit_blocked.status_code, 302)
         self.assertEqual(edit_blocked.headers.get("Location"), f"/materials/{mat_member.pk}/")
-        self.assertIn("只有上传者或管理员可以编辑该资料。", mgr_client.get(edit_blocked.headers["Location"]).text)
+        self.assertIn(
+            "只有上传者、分组编辑者或管理员可以编辑该资料。", mgr_client.get(edit_blocked.headers["Location"]).text
+        )
 
         rep_blocked = mgr_client.post_multipart(
             f"/materials/{mat_member.pk}/replace/",

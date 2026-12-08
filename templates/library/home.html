@@ -21,7 +21,7 @@
 </section>
 
 <search class="search-surface">
-  <form id="home-search-form" class="search-form" aria-label="资料检索与筛选" method="get" action="{% url 'home' %}">
+  <form id="home-search-form" class="search-form" aria-label="资料检索与筛选" method="get" action="{% url 'home' %}" data-facets-url="{% url 'search_contextual_facets' %}">
     <div class="search-box">
       <label class="visually-hidden" for="search-query">搜索资料</label>
       <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.2 4.2"/></svg>
@@ -46,7 +46,7 @@
           <select name="folder" id="search-folder" data-searchable="true" aria-describedby="folder-filter-help"><option value="">全部文件夹</option>{% for folder_group in folder_groups %}<optgroup label="{{ folder_group.grouper.name }}" data-group="{{ folder_group.grouper.pk }}">{% for option in folder_group.list %}<option value="{{ option.pk }}" data-group="{{ option.group_id }}" {% if folder_pk == option.pk %}selected{% endif %}>{{ option.display_path }}</option>{% endfor %}</optgroup>{% endfor %}</select>
         </label>
         <label>记录类型
-          <select name="record_type" data-searchable="false"><option value="">全部类型</option>{% for val, label in record_type_choices %}<option value="{{ val }}" {% if record_type_filter == val %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+          <select name="record_type" id="search-record-type" data-searchable="false" data-record-type-select><option value="">全部类型</option>{% for val, label in record_type_choices %}<option value="{{ val }}" {% if record_type_filter == val %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
         </label>
         <label>分类
           <select name="category"><option value="">全部分类</option>{% for category in categories %}<option value="{{ category.id }}" {% if category_pk == category.id %}selected{% endif %}>{{ category.name }}</option>{% endfor %}</select>
@@ -56,6 +56,36 @@
         </label>
       </fieldset>
       <p id="folder-filter-help" class="visually-hidden">选择文件夹后自动包含全部子目录。</p>
+      <div class="contextual-facet-bar" data-contextual-facets-bar{% if not contextual_facets.contextual_key and not contextual_facets.tags and not contextual_facets.lifecycle_statuses %} hidden{% endif %}>
+        <div class="contextual-facet-controls">
+          <div class="contextual-facet-field" data-contextual-select-wrap{% if not contextual_facets.contextual_key %} hidden{% endif %}>
+            <label for="search-contextual-facet" data-contextual-label>{{ contextual_facets.contextual_label|default:'上下文分面' }}</label>
+            <select id="search-contextual-facet" name="{{ contextual_facets.contextual_key|default:'legal_status' }}" data-contextual-select data-searchable="false">
+              <option value="">全部</option>
+              {% for opt in contextual_facets.contextual_options %}
+                <option value="{{ opt.value }}" {% if active_contextual_value == opt.value %}selected{% endif %}>{{ opt.label }} ({{ opt.count }})</option>
+              {% endfor %}
+            </select>
+          </div>
+          <label for="search-lifecycle-status">生命周期
+            <select id="search-lifecycle-status" name="lifecycle_status" data-searchable="false">
+              <option value="">全部状态</option>
+              {% for val, label in lifecycle_choices %}
+                <option value="{{ val }}" {% if lifecycle_status_filter == val %}selected{% endif %}>{{ label }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <button type="submit" class="button sm secondary">筛选</button>
+        </div>
+        {% if contextual_facets.tags %}
+          <div class="contextual-facet-tags" data-contextual-tags aria-label="热门标签分面">
+            <span class="contextual-facet-title">标签分面：</span>
+            {% for tag_item in contextual_facets.tags|slice:":12" %}
+              <a class="tag tag-link facet-tag-link" href="?tags={{ tag_item.name|urlencode }}">{{ tag_item.name }} <span class="tabular">({{ tag_item.count }})</span></a>
+            {% endfor %}
+          </div>
+        {% endif %}
+      </div>
       {% if selected_folder %}
         <div class="folder-filter-context">
           <a class="table-action" href="{% url 'folder_browse' selected_folder.group_id selected_folder.pk %}">打开此文件夹 <span aria-hidden="true">→</span></a>
@@ -65,8 +95,8 @@
       {% if folder_error %}<div class="alert error" role="alert"><span>{{ folder_error }}</span></div>{% endif %}
 
       <div class="filter-footer">
-        <details class="advanced-filters" {% if collection_filter or uploader_filter or uploaded_after or uploaded_before or document_after or document_before or author_filter or author_role_filter or journal_filter or year_filter or volume_filter or issue_filter or doi_filter or tags_filter or starred_filter or recursive_filter == '0' or has_file_filter or status_filter %}open{% endif %}>
-          <summary>更多筛选{% if collection_filter or uploader_filter or uploaded_after or uploaded_before or document_after or document_before or author_filter or author_role_filter or journal_filter or year_filter or volume_filter or issue_filter or doi_filter or tags_filter or starred_filter or recursive_filter == '0' or has_file_filter or status_filter %}<span class="filter-active">已应用</span>{% endif %}</summary>
+        <details class="advanced-filters" {% if collection_filter or uploader_filter or uploaded_after or uploaded_before or document_after or document_before or author_filter or author_role_filter or journal_filter or year_filter or volume_filter or issue_filter or doi_filter or tags_filter or starred_filter or recursive_filter == '0' or has_file_filter or status_filter or lifecycle_status_filter or active_contextual_value %}open{% endif %}>
+          <summary>更多筛选{% if collection_filter or uploader_filter or uploaded_after or uploaded_before or document_after or document_before or author_filter or author_role_filter or journal_filter or year_filter or volume_filter or issue_filter or doi_filter or tags_filter or starred_filter or recursive_filter == '0' or has_file_filter or status_filter or lifecycle_status_filter or active_contextual_value %}<span class="filter-active">已应用</span>{% endif %}</summary>
           <div class="advanced-filter-fields">
             <label for="search-tags">标签<input id="search-tags" type="search" name="tags" value="{{ tags_filter }}" placeholder="多个标签逗号分隔"></label>
             <label for="search-starred">我的收藏
@@ -266,6 +296,8 @@
             <div class="material-main">
               <div class="material-title-row">
                 <a class="material-title" href="{{ material.detail_url }}">{{ material.highlighted_title|default:material.title }}</a>
+                {% if material.is_locked %}<span class="lock-badge">已锁定</span>{% endif %}
+                {% if material.lifecycle_status and material.lifecycle_status != 'approved' %}<span class="lifecycle-badge is-{{ material.lifecycle_status }}">{{ material.get_lifecycle_status_display }}</span>{% endif %}
                 {% if material.record_type != 'material' %}<span class="record-type-label {{ material.record_type }}">{{ material.get_record_type_display }}</span>{% endif %}
                 {% for badge in material.pub_author_role_badges %}<span class="author-role-badge {{ badge.css_class }}">{{ badge.label }}</span>{% endfor %}
                 {% if material.current_version_id and material.processing_status != 'ready' %}<span class="processing-pill {{ material.processing_status }}">{{ material.processing_status_label }}</span>{% endif %}

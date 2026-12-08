@@ -33,7 +33,7 @@
         </div>
       </form>
       {% if not form.fields.groups.queryset %}
-        <p class="muted manage-form-hint-top">你目前没有负责的项目组。请联系管理员指派集合管理权限。</p>
+        <p class="muted manage-form-hint-top">你目前没有负责的项目组，仍可勾选“设为个人私密阅读清单”创建仅自己可见的阅读清单。</p>
       {% endif %}
     </section>
   {% else %}
@@ -52,7 +52,7 @@
           </div>
         </form>
         {% if not form.fields.groups.queryset %}
-          <p class="muted manage-form-hint-top">你目前没有负责的项目组。请联系管理员指派集合管理权限。</p>
+          <p class="muted manage-form-hint-top">你目前没有负责的项目组，仍可勾选“设为个人私密阅读清单”创建仅自己可见的阅读清单。</p>
         {% endif %}
       </div>
     </details>
@@ -89,9 +89,12 @@
               <th scope="row">{{ collection.name }}</th>
               <td data-label="说明">{{ collection.description|default:'—' }}</td>
               {% visible_collection_groups collection as collection_groups %}
-              <td data-label="所属项目组">{% for group in collection_groups %}{{ group.name }}{% if not forloop.last %}、{% endif %}{% endfor %}</td>
+              <td data-label="所属项目组">{% if collection_groups %}{% for group in collection_groups %}{{ group.name }}{% if not forloop.last %}、{% endif %}{% endfor %}{% else %}<span class="tag">个人私密清单</span>{% endif %}</td>
               <td data-label="状态"><span class="status-dot-label {% if collection.is_active %}is-active{% else %}is-inactive{% endif %}">{% if collection.is_active %}启用{% else %}停用{% endif %}</span></td>
-              <td data-label="操作"><a class="table-action" href="{% url 'edit_collection' collection.pk %}">编辑</a></td>
+              <td data-label="操作">
+                <a class="table-action" href="{% url 'collection_detail' collection.pk %}">浏览/排序</a>
+                <a class="table-action" href="{% url 'edit_collection' collection.pk %}">编辑</a>
+              </td>
             </tr>
           {% empty %}
             <tr data-empty-row="1">

@@ -141,6 +141,10 @@
         {% endfor %}
       </select>
       <p id="upload-folder-help" class="field-help upload-help-top">选择文件夹后自动沿用该项目授权；整文件夹上传会保留子目录结构，重名文件保存为独立记录。</p>
+      <label class="checkbox-field upload-extract-zip-field" for="id_extract_zip">
+        <input id="id_extract_zip" type="checkbox" name="extract_zip" value="1"{% if extract_zip_checked %} checked{% endif %}>
+        <span>解压并保留目录结构（仅上传 1 个 .zip 文件时自动按包内目录树导入，禁止路径穿越或超限包）</span>
+      </label>
     </div>
     <input type="hidden" name="relative_paths" id="relative-paths" value="[]">
     {% for field in form %}
@@ -184,7 +188,7 @@
     <div class="form-grid">
       {% for field in form %}
         {% if field.name == 'record_type' or field.name == 'title' or field.name == 'description' or field.name == 'category' or field.name == 'tags' or field.name == 'document_date' or field.name == 'version_label' or field.name == 'change_note' %}
-          <div class="field {% if field.name == 'description' or field.name == 'change_note' %}wide{% endif %}" data-field="{{ field.name }}">
+          <div class="field {% if field.name == 'description' or field.name == 'change_note' %}wide{% endif %}" data-field="{{ field.name }}"{% if field.name == 'tags' %} data-tag-suggest-url="{% url 'tags_suggest' %}"{% endif %}>
             <label for="{{ field.id_for_label }}">{{ field.label }}</label>
             {{ field }}
             {% for error in field.errors %}
@@ -319,5 +323,6 @@
 <script type="application/json" id="journal-catalog-data">[{% for journal in journals %}{"id":"{{ journal.id }}","name":"{{ journal.name|escapejs }}","abbreviation":"{{ journal.abbreviation|escapejs }}"}{% if not forloop.last %},{% endif %}{% endfor %}]</script>
 <script src="{% static 'library/js/bibtex.js' %}" defer></script>
 <script src="{% static 'library/js/upload-queue.js' %}" defer></script>
+<script src="{% static 'library/js/tag-autocomplete.js' %}" defer></script>
 <script src="{% static 'library/js/upload.js' %}" defer></script>
 {% endblock %}

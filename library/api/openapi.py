@@ -115,6 +115,16 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
             _qparam("has_file", "boolean", "Filter by presence of an uploaded file (1/0/true/false)"),
             _qparam("status", "string", "Filter by current version status (pending, processing, ready, failed)"),
             _qparam(
+                "lifecycle_status",
+                "string",
+                "Filter by material lifecycle status (draft, in_review, approved, final, archived)",
+            ),
+            _qparam("legal_status", "string", "Filter patent records by legal_status"),
+            _qparam("project_stage", "string", "Filter project records by project_stage"),
+            _qparam("degree_level", "string", "Filter thesis records by degree_level"),
+            _qparam("semester", "string", "Filter teaching records by semester"),
+            _qparam("include_facets", "boolean", "Include contextual facets in response when true"),
+            _qparam(
                 "sort",
                 "string",
                 "Sort order (updated_at, -updated_at, created_at, -created_at, document_date, -document_date, title, -title, original_name, -original_name, file_size, -file_size, relevance)",
@@ -331,6 +341,7 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
                 "properties": {
                     "expected_updated_at": {"type": "string"},
                     "body": {"type": "string"},
+                    "location_hint": {"type": "string"},
                     "version_id": {"type": "integer"},
                     "version_number": {"type": "integer"},
                 },
@@ -338,6 +349,20 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
         ),
     ),
     ("annotation_detail", "DELETE"): _op("Delete an annotation (author or staff)", "Collaboration"),
+    ("annotation_resolve", "POST"): _op(
+        "Resolve or reopen a material annotation thread",
+        "Collaboration",
+        request_body=_json_body(
+            required=False,
+            schema={
+                "type": "object",
+                "properties": {
+                    "is_resolved": {"type": "boolean"},
+                    "expected_updated_at": {"type": "string"},
+                },
+            },
+        ),
+    ),
     ("material_relations", "GET"): _op("List accessible bidirectional relations for a material", "Collaboration"),
     ("material_relations", "POST"): _op(
         "Create a bidirectional relation between two accessible materials",
@@ -468,11 +493,325 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
     ("folder_download", "GET"): {
         "summary": "Download accessible materials in a folder and its descendants as a ZIP archive",
         "tags": ["Folders & Tree"],
+        "parameters": [
+            _qparam("include_manifest", "boolean", "Include MANIFEST.json metadata file inside ZIP"),
+            _qparam("include_bib", "boolean", "Include references.bib for publication materials inside ZIP"),
+        ],
         "responses": {
             "200": {"description": "ZIP archive stream"},
             **_COMMON_ERROR_RESPONSES,
         },
     },
+    ("folder_lock", "POST"): _op(
+        "Lock or unlock a folder (group managers or staff)",
+        "Folders",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "required": ["is_locked"],
+                "properties": {
+                    "is_locked": {"type": "boolean"},
+                    "expected_updated_at": {"type": "string"},
+                },
+            }
+        ),
+    ),
+    ("material_lock", "POST"): _op(
+        "Lock or unlock a material (group managers or staff)",
+        "Materials Write",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "required": ["is_locked"],
+                "properties": {
+                    "is_locked": {"type": "boolean"},
+                    "expected_updated_at": {"type": "string"},
+                },
+            }
+        ),
+    ),
+    ("material_lifecycle", "POST"): _op(
+        "Transition a material lifecycle_status with mandatory optimistic lock",
+        "Materials Write",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "required": ["lifecycle_status", "expected_updated_at"],
+                "properties": {
+                    "lifecycle_status": {
+                        "type": "string",
+                        "enum": ["draft", "in_review", "approved", "final", "archived"],
+                    },
+                    "expected_updated_at": {"type": "string"},
+                },
+            }
+        ),
+    ),
+    ("material_cross_group_move", "POST"): _op(
+        "Move a material across project groups with mandatory optimistic lock",
+        "Materials Write",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "required": ["target_group_id", "expected_updated_at"],
+                "properties": {
+                    "target_group_id": {"type": "integer"},
+                    "target_folder_id": {"type": ["integer", "null"]},
+                    "shared_group_mode": {"type": "string", "enum": ["replace", "preserve", "append_source"]},
+                    "expected_updated_at": {"type": "string"},
+                    "confirm_public": {"type": "boolean"},
+                },
+            }
+        ),
+    ),
+    ("material_diff", "GET"): _op(
+        "Compute unified and side-by-side text diff between two versions of a material",
+        "Materials Read",
+        query_params=[
+            _qparam("v1", "integer", "Left version number"),
+            _qparam("v2", "integer", "Right version number"),
+            _qparam("context", "integer", "Unified diff context lines (0-20)"),
+        ],
+    ),
+    ("material_zip_entries", "GET"): _op(
+        "List entries inside a ZIP material archive without extracting",
+        "Materials Read",
+    ),
+    ("material_zip_entry_download", "GET"): {
+        "summary": "Download or preview a single member inside a ZIP material archive",
+        "tags": ["Materials Read"],
+        "parameters": [
+            _qparam("path", "string", "Normalized relative member path inside ZIP", required=True),
+            _qparam("download", "boolean", "Serve as attachment download (default true)"),
+        ],
+        "responses": {
+            "200": {"description": "Archive member binary stream"},
+            **_COMMON_ERROR_RESPONSES,
+        },
+    },
+    ("material_extract_zip", "POST"): _op(
+        "Atomically preflight and extract a ZIP material into a folder tree",
+        "Materials Write",
+        request_body=_json_body(
+            required=False,
+            schema={
+                "type": "object",
+                "properties": {
+                    "group_id": {"type": "integer"},
+                    "target_folder_id": {"type": ["integer", "null"]},
+                    "tags": {"type": "string"},
+                    "category_id": {"type": ["integer", "null"]},
+                    "record_type": {"type": "string"},
+                    "lifecycle_status": {"type": "string"},
+                    "title_prefix": {"type": "string"},
+                },
+            },
+        ),
+        success_status="201",
+    ),
+    ("project_memberships", "GET"): _op(
+        "List explicit role memberships for a project group (managers/staff)",
+        "Projects & Governance",
+    ),
+    ("project_memberships", "POST"): _op(
+        "Assign or update a user role in a project group (viewer, contributor, editor, manager)",
+        "Projects & Governance",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "required": ["role"],
+                "properties": {
+                    "user_id": {"type": "integer"},
+                    "username": {"type": "string"},
+                    "role": {"type": "string", "enum": ["viewer", "contributor", "editor", "manager"]},
+                },
+            }
+        ),
+    ),
+    ("project_memberships", "DELETE"): _op(
+        "Remove a user from a project group",
+        "Projects & Governance",
+        query_params=[
+            _qparam("user_id", "integer", "Target user ID"),
+            _qparam("username", "string", "Target username"),
+        ],
+        request_body=_json_body(
+            required=False,
+            schema={
+                "type": "object",
+                "properties": {
+                    "user_id": {"type": "integer"},
+                    "username": {"type": "string"},
+                },
+            },
+        ),
+    ),
+    ("project_membership_detail", "PATCH"): _op(
+        "Update a specific user's role in a project group",
+        "Projects & Governance",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "required": ["role"],
+                "properties": {
+                    "role": {"type": "string", "enum": ["viewer", "contributor", "editor", "manager"]},
+                },
+            }
+        ),
+    ),
+    ("project_membership_detail", "DELETE"): _op(
+        "Remove a specific user from a project group",
+        "Projects & Governance",
+    ),
+    ("project_settings", "PATCH"): _op(
+        "Update project group governance settings (allow_public_write, description)",
+        "Projects & Governance",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "properties": {
+                    "allow_public_write": {"type": "boolean"},
+                    "description": {"type": "string"},
+                },
+            }
+        ),
+    ),
+    ("project_transfer_ownership", "POST"): _op(
+        "Batch transfer material uploaded_by ownership inside a project group",
+        "Projects & Governance",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "properties": {
+                    "from_user_id": {"type": "integer"},
+                    "from_username": {"type": "string"},
+                    "to_user_id": {"type": "integer"},
+                    "to_username": {"type": "string"},
+                    "material_ids": {"type": "array", "items": {"type": "integer"}},
+                },
+            }
+        ),
+    ),
+    ("folder_templates", "GET"): _op(
+        "List active folder structure templates (global and accessible group templates)",
+        "Folders",
+        query_params=[_qparam("group", "integer", "Optional ArchiveGroup ID filter")],
+    ),
+    ("folder_templates", "POST"): _op(
+        "Create a folder structure template",
+        "Folders",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "required": ["name", "structure_json"],
+                "properties": {
+                    "name": {"type": "string"},
+                    "description": {"type": "string"},
+                    "group_id": {"type": ["integer", "null"]},
+                    "structure_json": {"type": "array"},
+                },
+            }
+        ),
+        success_status="201",
+    ),
+    ("project_apply_template", "POST"): _op(
+        "Apply a folder template into a project group or target parent folder",
+        "Folders",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "required": ["template_id"],
+                "properties": {
+                    "template_id": {"type": "integer"},
+                    "parent_folder_id": {"type": ["integer", "null"]},
+                },
+            }
+        ),
+    ),
+    ("collections_list", "GET"): _op(
+        "List accessible personal and group reading lists / collections",
+        "Collections",
+    ),
+    ("collections_list", "POST"): _op(
+        "Create a personal or group-scoped reading list / collection",
+        "Collections",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": {"type": "string"},
+                    "description": {"type": "string"},
+                    "group_ids": {"type": "array", "items": {"type": "integer"}},
+                },
+            }
+        ),
+        success_status="201",
+    ),
+    ("collection_detail", "GET"): _op(
+        "Get collection details and ACL-filtered ordered reading list items",
+        "Collections",
+    ),
+    ("collection_detail", "PATCH"): _op(
+        "Update collection name or description",
+        "Collections",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "description": {"type": "string"},
+                    "expected_updated_at": {"type": "string"},
+                },
+            }
+        ),
+    ),
+    ("collection_detail", "DELETE"): _op(
+        "Deactivate / delete a collection",
+        "Collections",
+    ),
+    ("collection_items", "POST"): _op(
+        "Upsert a material item or reorder items in a reading list / collection",
+        "Collections",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "properties": {
+                    "material_id": {"type": "integer"},
+                    "position": {"type": "integer"},
+                    "curator_note": {"type": "string"},
+                    "ordered_material_ids": {"type": "array", "items": {"type": "integer"}},
+                },
+            }
+        ),
+    ),
+    ("collection_item_detail", "DELETE"): _op(
+        "Remove a material from a reading list / collection",
+        "Collections",
+    ),
+    ("tags_list", "GET"): _op(
+        "List normalized tags and accessible material counts",
+        "Tags",
+        query_params=[
+            _qparam("q", "string", "Filter tags by substring"),
+            _qparam("limit", "integer", "Max tags to return (1-200)"),
+            _qparam("group", "integer", "Filter tag counts by ArchiveGroup ID"),
+        ],
+    ),
+    ("tags_merge", "POST"): _op(
+        "Rename or merge a tag across manageable materials (managers/staff)",
+        "Tags",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "required": ["source", "target_name"],
+                "properties": {
+                    "source": {"type": ["string", "integer"]},
+                    "target_name": {"type": "string"},
+                },
+            }
+        ),
+    ),
     ("workspace_starred", "GET"): _op(
         "List materials starred by the current user",
         "Workspace",
@@ -730,6 +1069,7 @@ def build_openapi_schema() -> dict:
                         "description": {"type": "string"},
                         "parent_id": {"type": ["integer", "null"]},
                         "group_id": {"type": "integer"},
+                        "is_locked": {"type": "boolean"},
                         "display_path": {"type": "string"},
                         "updated_at": {"type": "string"},
                         "version_token": {"type": "string"},
@@ -741,6 +1081,8 @@ def build_openapi_schema() -> dict:
                         "id": {"type": "integer"},
                         "title": {"type": "string"},
                         "record_type": {"type": "string"},
+                        "lifecycle_status": {"type": "string"},
+                        "is_locked": {"type": "boolean"},
                         "extra_metadata": {"type": "object"},
                         "tags": {"type": "array", "items": {"type": "string"}},
                         "has_file": {"type": "boolean"},
@@ -755,6 +1097,8 @@ def build_openapi_schema() -> dict:
                         "id": {"type": "integer"},
                         "title": {"type": "string"},
                         "record_type": {"type": "string"},
+                        "lifecycle_status": {"type": "string"},
+                        "is_locked": {"type": "boolean"},
                         "extra_metadata": {"type": "object"},
                         "tags": {"type": "array", "items": {"type": "string"}},
                         "has_file": {"type": "boolean"},
@@ -773,6 +1117,10 @@ def build_openapi_schema() -> dict:
                         "material_id": {"type": "integer"},
                         "version_id": {"type": ["integer", "null"]},
                         "version_number": {"type": "integer"},
+                        "parent_id": {"type": ["integer", "null"]},
+                        "location_hint": {"type": "string"},
+                        "is_resolved": {"type": "boolean"},
+                        "resolved_at": {"type": ["string", "null"]},
                         "body": {"type": "string"},
                         "updated_at": {"type": "string"},
                         "version_token": {"type": "string"},

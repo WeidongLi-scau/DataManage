@@ -1,0 +1,133 @@
+{% extends 'library/base.html' %}{% load static library_extras %}
+{% block title %}{{ collection.name }} · 阅读清单{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <div class="heading-title-row">
+      <h1>{{ collection.name }}</h1>
+      {% if is_personal %}
+        <span class="tag">个人私密清单</span>
+      {% else %}
+        {% visible_collection_groups collection as col_groups %}
+        {% for g in col_groups %}<span class="acl-badge is-private">{{ g.name }}</span>{% endfor %}
+      {% endif %}
+    </div>
+    <p>{{ collection.description|default:'按策展顺序与阅读笔记组织的资料清单。' }}</p>
+  </div>
+  <div class="heading-actions">
+    {% if user_can_manage %}
+      <a class="button secondary" href="{% url 'edit_collection' collection.pk %}">编辑清单信息</a>
+    {% endif %}
+    <a class="button ghost" href="{% url 'collections_index' %}">返回清单列表</a>
+  </div>
+</div>
+
+<div class="manage-workspace-stack">
+  {% if user_can_manage and addable_materials %}
+    <section class="manage-panel">
+      <h2>向清单添加资料</h2>
+      <form method="post" action="{% url 'collection_detail' collection.pk %}" class="manage-form inline-grid-form">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="add_item">
+        <div class="field">
+          <label for="add-item-material">选择资料</label>
+          <select id="add-item-material" name="material_id" required>
+            <option value="">请选择可访问的资料…</option>
+            {% for mat in addable_materials %}
+              <option value="{{ mat.pk }}">{{ mat.title }}{% if mat.original_name %} ({{ mat.original_name|truncatechars:24 }}){% endif %}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="field">
+          <label for="add-item-position">排序序号（选填）</label>
+          <input id="add-item-position" type="number" name="position" min="0" placeholder="如：1">
+        </div>
+        <div class="field">
+          <label for="add-item-note">策展备注（选填）</label>
+          <input id="add-item-note" type="text" name="curator_note" maxlength="1000" placeholder="阅读重点或背景提示…">
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="button primary">加入清单</button>
+        </div>
+      </form>
+    </section>
+  {% endif %}
+
+  <section class="manage-panel">
+    <div class="table-toolbar">
+      <h2>清单条目 · <span class="tabular">{{ items|length|add:legacy_materials|length }}</span> 项</h2>
+    </div>
+    {% if items or legacy_materials %}
+      <ol class="reading-items-list">
+        {% for item in items %}
+          <li class="reading-item-card">
+            <div class="reading-item-main">
+              <div class="reading-item-head">
+                <span class="version-number tabular">#{{ item.position }}</span>
+                <a class="reading-item-title" href="{% url 'material_detail' item.material.pk %}">{{ item.material.title }}</a>
+                <span class="lifecycle-badge is-{{ item.material.lifecycle_status }}">{{ item.material.get_lifecycle_status_display }}</span>
+              </div>
+              <p class="muted">{{ item.material.original_name|default:item.material.get_record_type_display }} · {{ item.material.uploaded_by|display_name }}</p>
+              {% if item.curator_note %}
+                <p class="curator-note-box">{{ item.curator_note }}</p>
+              {% endif %}
+            </div>
+            {% if user_can_manage %}
+              <div class="reading-item-controls">
+                <form method="post" action="{% url 'collection_detail' collection.pk %}" class="reading-item-edit-form">
+                  {% csrf_token %}
+                  <input type="hidden" name="action" value="update_item">
+                  <input type="hidden" name="material_id" value="{{ item.material_id }}">
+                  <label for="item-pos-{{ item.material_id }}" class="visually-hidden">序号</label>
+                  <input id="item-pos-{{ item.material_id }}" type="number" name="position" min="0" value="{{ item.position }}" class="reading-pos-input">
+                  <label for="item-note-{{ item.material_id }}" class="visually-hidden">策展备注</label>
+                  <input id="item-note-{{ item.material_id }}" type="text" name="curator_note" maxlength="1000" value="{{ item.curator_note }}" placeholder="更新备注…" class="reading-note-input">
+                  <button type="submit" class="button sm secondary">保存</button>
+                </form>
+                <form method="post" action="{% url 'collection_detail' collection.pk %}" class="inline-action-form">
+                  {% csrf_token %}
+                  <input type="hidden" name="action" value="remove_item">
+                  <input type="hidden" name="material_id" value="{{ item.material_id }}">
+                  <button type="submit" class="link-button danger">移出</button>
+                </form>
+              </div>
+            {% endif %}
+          </li>
+        {% endfor %}
+        {% for mat in legacy_materials %}
+          <li class="reading-item-card">
+            <div class="reading-item-main">
+              <div class="reading-item-head">
+                <a class="reading-item-title" href="{% url 'material_detail' mat.pk %}">{{ mat.title }}</a>
+                <span class="lifecycle-badge is-{{ mat.lifecycle_status }}">{{ mat.get_lifecycle_status_display }}</span>
+              </div>
+              <p class="muted">{{ mat.original_name|default:mat.get_record_type_display }} · {{ mat.uploaded_by|display_name }}</p>
+            </div>
+            {% if user_can_manage %}
+              <form method="post" action="{% url 'collection_detail' collection.pk %}" class="inline-action-form">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="remove_item">
+                <input type="hidden" name="material_id" value="{{ mat.pk }}">
+                <button type="submit" class="link-button danger">移出</button>
+              </form>
+            {% endif %}
+          </li>
+        {% endfor %}
+      </ol>
+    {% else %}
+      <p class="muted">当前清单中暂无可访问资料；可在资料详情页或上方表单中将资料加入此清单。</p>
+    {% endif %}
+
+    {% if user_can_manage and is_personal %}
+      <div class="detail-danger-zone">
+        <form method="post" action="{% url 'collection_detail' collection.pk %}">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="delete_collection">
+          <button type="submit" class="button sm danger">删除此个人阅读清单</button>
+        </form>
+      </div>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

@@ -15,6 +15,9 @@
   </div>
   <div class="heading-actions">
     <a class="button primary" href="{% url 'folder_root' group.pk %}">打开项目目录</a>
+    {% if can_manage_group %}
+      <a class="button secondary" href="{% url 'group_membership_manage' group.pk %}">成员角色与移交</a>
+    {% endif %}
     <a class="button ghost" href="{% url 'projects' %}">返回项目列表</a>
   </div>
 </div>

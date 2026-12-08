@@ -8,6 +8,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, models, transaction
 from django.utils import timezone
+from django.utils.text import slugify
 
 
 def original_upload_path(instance, filename):
@@ -28,6 +29,7 @@ class ArchiveGroup(models.Model):
     members = models.ManyToManyField(settings.AUTH_USER_MODEL, blank=True, related_name="archive_groups")
     managers = models.ManyToManyField(settings.AUTH_USER_MODEL, blank=True, related_name="managed_archive_groups")
     is_public = models.BooleanField(default=False)
+    allow_public_write = models.BooleanField(default=True)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -36,6 +38,45 @@ class ArchiveGroup(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class GroupMembership(models.Model):
+    class Role(models.TextChoices):
+        VIEWER = "viewer", "只读查看者"
+        CONTRIBUTOR = "contributor", "协作成员"
+        EDITOR = "editor", "内容编辑者"
+        MANAGER = "manager", "项目组负责人"
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="group_memberships",
+    )
+    group = models.ForeignKey(
+        ArchiveGroup,
+        on_delete=models.CASCADE,
+        related_name="memberships",
+    )
+    role = models.CharField(
+        max_length=20,
+        choices=Role.choices,
+        default=Role.CONTRIBUTOR,
+        db_index=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["group_id", "user_id"]
+        indexes = [
+            models.Index(fields=["group", "role"], name="gm_group_role_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(fields=["user", "group"], name="unique_user_group_membership"),
+        ]
+
+    def __str__(self):
+        return f"GroupMembership(user={self.user_id}, group={self.group_id}, role={self.role})"
 
 
 class MaterialCategory(models.Model):
@@ -74,7 +115,7 @@ class Journal(models.Model):
 class MaterialCollection(models.Model):
     name = models.CharField(max_length=160)
     description = models.CharField(max_length=500, blank=True)
-    groups = models.ManyToManyField(ArchiveGroup, related_name="collections")
+    groups = models.ManyToManyField(ArchiveGroup, blank=True, related_name="collections")
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="created_collections"
     )
@@ -115,6 +156,7 @@ class Folder(models.Model):
     name = models.CharField(max_length=160)
     normalized_name = models.CharField(max_length=160)
     description = models.CharField(max_length=500, blank=True)
+    is_locked = models.BooleanField(default=False)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.PROTECT)
     deleted_at = models.DateTimeField(null=True, blank=True)
     deletion_batch = models.UUIDField(null=True, blank=True)
@@ -145,7 +187,188 @@ class Folder(models.Model):
 
     def save(self, *args, **kwargs):
         self.normalized_name = self.name.strip().casefold()
+        is_new = self._state.adding
+        update_fields = kwargs.get("update_fields")
+        self._needs_search_reindex = (not is_new) and (
+            update_fields is None
+            or any(field in update_fields for field in ("name", "parent", "parent_id", "group", "group_id"))
+        )
         super().save(*args, **kwargs)
+
+
+def normalize_tag_name(raw_name: str) -> str:
+    return " ".join((raw_name or "").replace("\x00", "").split()).strip()
+
+
+def build_unique_tag_slug(name: str, *, exclude_pk: int | None = None) -> str:
+    base = slugify(name, allow_unicode=True)[:80]
+    if not base:
+        base = f"tag-{hashlib.sha256(name.encode('utf-8')).hexdigest()[:12]}"
+    candidate = base[:96]
+    qs = Tag.objects.all()
+    if exclude_pk is not None:
+        qs = qs.exclude(pk=exclude_pk)
+    if not qs.filter(slug=candidate).exists():
+        return candidate
+    suffix = hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
+    candidate = f"{base[:87]}-{suffix}"
+    counter = 2
+    while qs.filter(slug=candidate).exists():
+        tag_sfx = f"-{suffix}-{counter}"
+        candidate = f"{base[: 96 - len(tag_sfx)]}{tag_sfx}"
+        counter += 1
+    return candidate
+
+
+class Tag(models.Model):
+    name = models.CharField(max_length=80, unique=True)
+    slug = models.SlugField(max_length=96, unique=True, allow_unicode=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name", "pk"]
+
+    def __str__(self):
+        return self.name
+
+    def save(self, *args, **kwargs):
+        self.name = normalize_tag_name(self.name)[:80]
+        if not self.slug:
+            self.slug = build_unique_tag_slug(self.name, exclude_pk=self.pk)
+        super().save(*args, **kwargs)
+
+    @classmethod
+    def get_or_create_normalized(cls, raw_name: str) -> "Tag | None":
+        cleaned = normalize_tag_name(raw_name)[:80]
+        if not cleaned:
+            return None
+        existing = cls.objects.filter(name__iexact=cleaned).order_by("pk").first()
+        if existing is not None:
+            return existing
+        try:
+            with transaction.atomic():
+                return cls.objects.create(name=cleaned, slug=build_unique_tag_slug(cleaned))
+        except IntegrityError:
+            return cls.objects.filter(name__iexact=cleaned).order_by("pk").first() or cls.objects.get(name=cleaned)
+
+
+class FolderTemplate(models.Model):
+    name = models.CharField(max_length=120)
+    description = models.CharField(max_length=500, blank=True, default="")
+    group = models.ForeignKey(
+        ArchiveGroup,
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        related_name="folder_templates",
+    )
+    structure_json = models.JSONField(default=list)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="created_folder_templates",
+    )
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name", "pk"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["group", "name"],
+                condition=models.Q(group__isnull=False),
+                name="unique_group_folder_template_name",
+            ),
+            models.UniqueConstraint(
+                fields=["name"],
+                condition=models.Q(group__isnull=True),
+                name="unique_global_folder_template_name",
+            ),
+        ]
+
+    def __str__(self):
+        return self.name
+
+    def clean(self):
+        super().clean()
+        self.name = (self.name or "").strip()
+        if not self.name:
+            raise ValidationError({"name": "目录模板名称不能为空。"})
+        if not isinstance(self.structure_json, list):
+            raise ValidationError({"structure_json": "模板结构必须是目录列表。"})
+
+
+class CollectionItem(models.Model):
+    collection = models.ForeignKey(MaterialCollection, on_delete=models.CASCADE, related_name="items")
+    material = models.ForeignKey("Material", on_delete=models.CASCADE, related_name="collection_items")
+    position = models.PositiveIntegerField(default=0)
+    curator_note = models.CharField(max_length=300, blank=True, default="")
+    added_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="added_collection_items",
+    )
+    added_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["position", "added_at", "pk"]
+        indexes = [
+            models.Index(fields=["collection", "position"], name="colitem_col_pos_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(fields=["collection", "material"], name="unique_collection_material_item"),
+        ]
+
+    def __str__(self):
+        return f"CollectionItem(col={self.collection_id}, mat={self.material_id})"
+
+
+def sync_material_tag_items(material) -> list[Tag]:
+    if material is None or not getattr(material, "pk", None):
+        return []
+    raw_parts = [part.strip() for part in re.split(r"[,，]+", str(material.tags or "")) if part.strip()]
+    seen: set[str] = set()
+    tags_to_set: list[Tag] = []
+    for raw in raw_parts:
+        cleaned = normalize_tag_name(raw)[:80]
+        if not cleaned:
+            continue
+        key = cleaned.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        tag_obj = Tag.get_or_create_normalized(cleaned)
+        if tag_obj is not None:
+            tags_to_set.append(tag_obj)
+    material.tag_items.set(tags_to_set)
+    return tags_to_set
+
+
+def sync_material_tags_from_items(material, *, max_length: int = 500) -> str:
+    if material is None or not getattr(material, "pk", None):
+        return ""
+    names: list[str] = []
+    seen: set[str] = set()
+    for tag in material.tag_items.order_by("pk"):
+        key = tag.name.casefold()
+        if key not in seen:
+            seen.add(key)
+            names.append(tag.name)
+    joined = ", ".join(names)
+    if len(joined) > max_length:
+        raise ValidationError({"tags": f"标签总长度不能超过 {max_length} 个字符。"})
+    if material.tags != joined:
+        material.tags = joined
+        material._skip_tag_sync = True
+        try:
+            material.save(update_fields=["tags", "updated_at"])
+        finally:
+            material._skip_tag_sync = False
+    return joined
 
 
 class Material(models.Model):
@@ -158,6 +381,13 @@ class Material(models.Model):
         CODE_DATA = "code_data", "代码与数据"
         TEACHING = "teaching", "教学材料"
 
+    class LifecycleStatus(models.TextChoices):
+        DRAFT = "draft", "草稿"
+        IN_REVIEW = "in_review", "待审阅"
+        APPROVED = "approved", "已审定"
+        FINAL = "final", "定稿"
+        ARCHIVED = "archived", "已归档"
+
     title = models.CharField(max_length=255)
     folder = models.ForeignKey(Folder, null=True, blank=True, on_delete=models.PROTECT, related_name="materials")
     folder_deletion_batch = models.UUIDField(null=True, blank=True)
@@ -166,12 +396,25 @@ class Material(models.Model):
         MaterialCategory, null=True, blank=True, on_delete=models.SET_NULL, related_name="materials"
     )
     tags = models.CharField(max_length=500, blank=True, help_text="多个标签用逗号分隔")
+    tag_items = models.ManyToManyField(Tag, blank=True, related_name="materials")
     groups = models.ManyToManyField(ArchiveGroup, related_name="materials")
-    collections = models.ManyToManyField(MaterialCollection, blank=True, related_name="materials")
+    collections = models.ManyToManyField(
+        MaterialCollection,
+        through="CollectionItem",
+        blank=True,
+        related_name="materials",
+    )
     upload_batch = models.ForeignKey(
         UploadBatch, null=True, blank=True, on_delete=models.SET_NULL, related_name="materials"
     )
     record_type = models.CharField(max_length=20, choices=RecordType.choices, default=RecordType.MATERIAL)
+    lifecycle_status = models.CharField(
+        max_length=20,
+        choices=LifecycleStatus.choices,
+        default=LifecycleStatus.APPROVED,
+        db_index=True,
+    )
+    is_locked = models.BooleanField(default=False)
     document_date = models.DateField(null=True, blank=True)
     extra_metadata = models.JSONField(default=dict, blank=True)
     uploaded_by = models.ForeignKey(
@@ -204,6 +447,22 @@ class Material(models.Model):
 
     def __str__(self):
         return self.title
+
+    def save(self, *args, **kwargs):
+        is_new = self._state.adding
+        update_fields = kwargs.get("update_fields")
+        skip_tag_sync = getattr(self, "_skip_tag_sync", False)
+        super().save(*args, **kwargs)
+        if skip_tag_sync:
+            return
+        if is_new:
+            should_sync = bool((self.tags or "").strip())
+        elif update_fields is not None:
+            should_sync = "tags" in update_fields
+        else:
+            should_sync = "tags" not in self.get_deferred_fields()
+        if should_sync:
+            sync_material_tag_items(self)
 
     @property
     def is_deleted(self):
@@ -497,6 +756,13 @@ class SavedFilter(models.Model):
 
 class MaterialAnnotation(models.Model):
     material = models.ForeignKey(Material, on_delete=models.CASCADE, related_name="annotations")
+    parent = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        related_name="replies",
+    )
     version = models.ForeignKey(
         MaterialVersion, null=True, blank=True, on_delete=models.SET_NULL, related_name="annotations"
     )
@@ -507,7 +773,17 @@ class MaterialAnnotation(models.Model):
     edited_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
     )
+    location_hint = models.CharField(max_length=120, blank=True, default="")
     body = models.TextField()
+    is_resolved = models.BooleanField(default=False)
+    resolved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="resolved_material_annotations",
+    )
+    resolved_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -537,6 +813,13 @@ class MaterialAnnotation(models.Model):
         super().clean()
         if self.version_id and self.material_id and self.version.material_id != self.material_id:
             raise ValidationError({"version": "批注所选版本不属于当前资料。"})
+        if self.parent_id:
+            if self.pk and self.parent_id == self.pk:
+                raise ValidationError({"parent": "批注不能回复自身。"})
+            if self.material_id and self.parent.material_id != self.material_id:
+                raise ValidationError({"parent": "回复批注必须属于同一资料。"})
+            if self.parent.parent_id is not None:
+                raise ValidationError({"parent": "批注最多支持一层回复。"})
 
 
 class MaterialRelationQuerySet(models.QuerySet):
@@ -872,3 +1155,48 @@ class PersonalAccessToken(models.Model):
             except IntegrityError:
                 continue
         raise IntegrityError("Could not generate unique PersonalAccessToken prefix.")
+
+
+def _on_material_annotation_changed(sender, instance, **kwargs):
+    material_id = getattr(instance, "material_id", None)
+    if not material_id:
+        return
+
+    def _trigger(mid=material_id):
+        from .services.search import reindex_material_after_annotation_change
+
+        reindex_material_after_annotation_change(mid)
+
+    transaction.on_commit(_trigger)
+
+
+def _on_folder_post_save(sender, instance, created, **kwargs):
+    if created or not getattr(instance, "_needs_search_reindex", False):
+        return
+    folder_id = instance.pk
+    if not folder_id:
+        return
+
+    def _trigger(fid=folder_id):
+        from .services.search import reindex_folder_subtree_materials
+
+        reindex_folder_subtree_materials(fid)
+
+    transaction.on_commit(_trigger)
+
+
+models.signals.post_save.connect(
+    _on_material_annotation_changed,
+    sender=MaterialAnnotation,
+    dispatch_uid="library_annotation_save_reindex",
+)
+models.signals.post_delete.connect(
+    _on_material_annotation_changed,
+    sender=MaterialAnnotation,
+    dispatch_uid="library_annotation_delete_reindex",
+)
+models.signals.post_save.connect(
+    _on_folder_post_save,
+    sender=Folder,
+    dispatch_uid="library_folder_save_reindex",
+)
