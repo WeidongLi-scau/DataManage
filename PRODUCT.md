@@ -29,7 +29,7 @@ DataManage（TeamInfo）是课题组内部的高信息密度科研归档与知�
 
 ## Capabilities and Constraints
 
-- **核心能力**：7 类科研档案与扩展属性、SHA-256 内容去重与不可变版本历史、全链路乐观锁并发冲突保护（HTTP 409，覆盖编辑、版本替换、目录移动与 API 写操作）、多格式在线预览（含零解压 ZIP 目录树、内容寻址缩略图磁盘缓存、扩展源码预览及行号渲染与按需懒加载「已提取全文」/ `?view=text`）、详情与上传批次自动状态轮询及一键重试、零停机 Meilisearch 相关性排序与标题/正文高亮检索（含纯 BibTeX 成果全生命周期同步与多词数据库回退）及已存筛选、`/publications/` 关键词与排序检索、BibTeX 预检批量导入与 15 列五格式（XLSX / CSV / BibTeX / GB/T 7714 / APA）引用导出、版本批注、10 类双向关联、星标与最近动态、软删除回收站（O(1) 存储治理覆盖 `objects/`/`originals/`/`previews/`/`thumbnails/`）、强化校验的灾备备份恢复（`format=2` + 防恶意归档检测）、`/api/v1/` PAT 令牌（单用户上限、停用自动吊销与 `/api/v1/capabilities/` 扩展元数据模式自发现）、零依赖 MCP stdio 适配层（`teaminfo_mcp.py`）与供应链加固的跨平台 Skill 离线安装器，以及站内 `/guide/` 使用手册。
+- **核心能力**：7 类科研档案与扩展属性、SHA-256 内容去重与不可变版本历史（支持 `version_label` 与 `change_note`、浏览器/服务端上传预检及 `difflib` 版本文本差异对比）、全链路乐观锁并发冲突保护（HTTP 409，覆盖编辑、版本替换、生命周期流转、目录移动、批注/筛选修改与 API 写操作）、资料生命周期状态（草稿/待审阅/已审定/定稿/已归档）与文件/目录锁定（`is_locked`）、4 级分组角色（`viewer`/`contributor`/`editor`/`manager`）及公开组写入策略（`allow_public_write`）、双负责人跨组移动与组内所有权批量移交、多格式在线预览（含安全只读 ZIP 目录树、单成员沙箱预览/下载与原子保留结构解压导入、内容寻址缩略图磁盘缓存、扩展源码预览及行号渲染与按需懒加载「已提取全文」/ `?view=text`）、详情与上传批次自动状态轮询及一键重试、零停机 Meilisearch 相关性排序与标题/正文高亮检索（覆盖 `folder_path`、`extra_metadata`、批注正文、规范化 `Tag` 与状态标记，配 ACL 严格隔离的标签自动补全/同义词合并与上下文动态分面 `/search/facets/`）及已存筛选、`/publications/` 关键词与排序检索、BibTeX 预检批量导入与 15 列五格式（XLSX / CSV / BibTeX / GB/T 7714 / APA）引用导出、一级嵌套版本批注（含位置线索与已解决标记）、10 类双向关联、个人阅读清单与横向专题合集（支持排序与策展备注）、星标与最近动态、目录结构脚手架模板（`FolderTemplate`）与含 `MANIFEST.json` + `references.bib` 的文件夹归档导出、软删除回收站（支持普通成员自助恢复本人可管理资料，O(1) 存储治理覆盖 `objects/`/`originals/`/`previews/`/`thumbnails/`）、强化校验的灾备备份恢复（`format=2` + 防恶意归档检测）、`/api/v1/` PAT 令牌（单用户上限、停用自动吊销与 `/api/v1/capabilities/` 自发现）、`teaminfo_cli.py`（含 `.teaminfoignore` 双向增量 `sync push`/`sync pull`）、62 工具零依赖 MCP stdio 适配层（`teaminfo_mcp.py`）与供应链加固的跨平台 Skill 离线安装器，以及站内 `/guide/` 使用手册。
 - **硬性约束**：
   - 零外部 CDN（纯内网离线可用，兼容 `ManifestStaticFilesStorage`）。
   - Strict CSP 零内联（模板零 `style=`/`on*=`，JS 零 `.style.*` 写入）。
@@ -47,7 +47,7 @@ DataManage（TeamInfo）是课题组内部的高信息密度科研归档与知�
 
 - 站内使用手册：`docs/guide/`（6 章，映射 `/guide/`）。
 - 架构与规范文档：`README.md`、`DESIGN.md`、`SECURITY.md`、`docs/technical/`。
-- 自动化基线：510 项 Django 单测与 Playwright + 自托管 `axe-core` v4.14.1 双模式 E2E 套件（`tests/e2e/`），以及 CI Agent Skill/MCP 门禁与 SQLite/PostgreSQL 规模 SQL 预算基准（`scripts/benchmark_scale.py`）。
+- 自动化基线：573 项 Django 并行单测（81%+ 覆盖率）与 377 项 Playwright + 自托管 `axe-core` v4.14.1 端到端用例（35 个模块，支持 `run_e2e.py` `--shard k/N`、`-j N` 本地并行及 `--full-a11y` 全矩阵审计），以及 CI 3 分片并行流水线、Agent Skill/CLI/MCP 门禁与 SQLite/PostgreSQL 规模 SQL 预算基准（`scripts/benchmark_scale.py`）。
 - 不得编造外部客户案例、指标背书或不存在的功能承诺。
 
 ## Product Principles

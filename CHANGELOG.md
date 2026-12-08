@@ -2,6 +2,57 @@
 
 本文件按时间倒序记录 **DataManage（TeamInfo）** 的重要功能演进、体验优化与安全修复，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [2026-12-09] - R5.3（Track A 测试/CI 并行加速 + Track B Web/API 对齐、细粒度协同与知识流）
+
+### 新增（Track B1：Web / API 对齐与高频体验补齐）
+- **版本标签与变更说明（迁移 `0019_b1_version_notes`）**：为 `MaterialVersion` 新增 `version_label`（`<=64` 字）与 `change_note`（`<=300` 字），完整打通 Web 上传/替换/回滚弹窗、`/api/v1/`、`teaminfo_cli.py` 与 `teaminfo_mcp.py`。
+- **上传前 SHA-256 查重预检与三选一交互页**：新增 ACL 严格过滤的 Web `/upload/check-hash/` 端点；HTTPS / `localhost` 安全上下文下浏览器通过 `crypto.subtle` 自动预检，明文 HTTP 或无 JS 环境由服务端自动检测重复并渲染三选一确认页（无需重选文件即可直接作为新版本 `v+1` 升级、创建独立条目或取消）。
+- **统一批量整理（`bulk_materials` ↔ `batch-organize`）**：对齐 Web 与 API 批量整理能力，支持单次事务内组合修改标签增/删/覆盖、资料类型、资料日期（含清空）、分类、目录移动、项目组与专题合集，并统一实施 HTTP `409` 乐观锁保护与 `confirm_public` 公开暴露确认。
+- **检索与筛选增强**：将标准化标签分词、`has_file` 与 `status` 纳入 Meilisearch 与数据库回退检索；首页与成果列表支持可点击标签及 `我的收藏（starred）`、`文件夹范围（recursive）`、`正文附件（has_file）` 与 `处理状态（status）` 筛选。
+- **目录统计、待整理分诊与深度护栏**：使用单次 `GROUP BY` 查询展示子目录直属/含子目录资料数，支持目录排序与子文件夹分页；拆分「待整理资料」与「跨项目共享资料」独立分诊；Web `folder_action`/`batch_folders` 强制校验 20 层嵌套与 2048 字符路径上限。
+- **回收站自助恢复与单资料变更审计**：开放普通成员在 `/recycle-bin/` 检索并自助恢复本人上传或当前可管理的软删除资料（永久彻底清理仍严格限系统管理员，`/api/v1/recycle-bin/*` 维持 404）；`detail.html` 为可管理/编辑成员展示脱敏后的单资料结构化 `AuditLog` 变更差异。
+- **`/api/v1/` 与 CLI/MCP 对齐**：补齐 `/api/v1/materials/deleted/`、版本恢复/重试、上传批次状态、文件夹 ZIP 下载及对应 CLI/MCP 工具与 OpenAPI 规范同步。
+
+### 新增（Track B2：细粒度角色、标签分面、安全 ZIP 与协同工作流）
+- **4 级分组角色与细粒度锁治理（迁移 `0020` / `0021`）**：引入 `GroupMembership` 四级角色（`viewer` 只读查看者 / `contributor` 协作成员 / `editor` 内容编辑者 / `manager` 项目组负责人）并完成历史 M2M 双向同步与回填；新增公开组写入策略 `ArchiveGroup.allow_public_write`（默认开启，可切换为仅管理员/员工可写）、`Folder.is_locked` 与 `Material.is_locked`（锁定后仅负责人/管理员可改）、双负责人跨项目移动、项目负责人管理本组成员及「毕业/离组资料所有权批量移交」。
+- **规范化 `Tag`、同义词合并与上下文动态分面**：新增 `Tag` 模型并与 `Material.tags` 双向同步，提供严格按 ACL 隔离的 `/tags/suggest/` 与 `/api/v1/tags/` 自动补全/计数及 `/manage/tags/` 同义词重命名合并；Meilisearch 与回退检索新增 `folder_path`、`extra_metadata` 与 `annotations_text` 索引，首页新增 ACL 严格的上下文动态分面（`/search/facets/`，按资料类型动态展示法律状态/项目阶段/学位类别计数及热门标签分面）。
+- **安全 ZIP 单文件预览/下载、原子解压导入与归档导出**：支持 ZIP 内单成员在线预览与下载（强制校验路径穿越、符号链接与压缩炸弹，响应附加 `X-Content-Type-Options: nosniff` 与沙箱 CSP）；支持上传或详情页一键「解压并保留目录结构导入」（原子事务失败自动回滚）；文件夹打包下载新增可选 `MANIFEST.json`（含 SHA-256 与元数据）与 `references.bib` 归档导出。
+- **目录脚手架模板、生命周期状态、文本 Diff、阅读清单与嵌套批注**：新增 `FolderTemplate`（`/manage/folder-templates/`，支持目录页一键生成标准化目录树）；新增 `Material.lifecycle_status`（`draft` 草稿 / `in_review` 待审阅 / `approved` 已审定 / `final` 定稿 / `archived` 已归档 + HTTP `409` 并发保护）；新增基于 `difflib` 的版本文本对照差异视图；新增个人私密阅读清单与横向专题合集（`/collections/`、`CollectionItem` `SeparateDatabaseAndState` 支持序号排序与策展备注）；批注升级为带 `location_hint`（位置线索）、一级回复讨论串与 `resolve`（标记已解决/重新打开）的协同流。
+- **CLI 双向增量同步与 62 工具 MCP 扩展**：`teaminfo_cli.py` 新增 `sync push` / `sync pull`（支持 `--dry-run`、`.teaminfoignore`、SHA-256 增量比对、符号链接/路径穿越拦截及 `409`/`429` 重试策略），`teaminfo_mcp.py` 扩展至 **62 个** 与 CLI 对齐的工具并同步 `OpenAPI` 与 `SKILL.md`。
+
+### 优化与基建（Track A1 + Track A2：E2E 引擎与 GitHub Actions CI 加速）
+- **Track A1（E2E 五大基础设施瓶颈消除）**：
+  - 在 `config/settings.py`、`tests/e2e/run_e2e.py` 与 `tests/e2e/harness.py` 中新增非生产门控 `TEAMINFO_TEST_FAST_HASHERS=1`；
+  - 跨 WSGI 与子进程 `LiveE2EServer` 复用预收集只读 `STATIC_ROOT`（`TEAMINFO_E2E_SHARED_STATIC_ROOT`），消除重复 `collectstatic` 开销；
+  - 将重复 Playwright 包装合并至持久化 `tests/e2e/playwright_runner.py`，支持按 `(base_url, username)` 缓存 `storageState` 并以 `waitUntil: "load"` + 就绪探测替代高耗时等待；
+  - 去重重叠的 `axe-core` 路由矩阵为 PR 精简清单（~34 条核心路由），完整 4 视口 × 3 主题全矩阵由 `--full-a11y` 按需触发；
+  - `tests/e2e/run_e2e.py` 新增成本加权 `--shard k/N` 与本地隔离 `-j N` 并行执行器，并将 `F3`/`F10`/`F12`/`F13` 重构为类级共享 `LiveE2EServer`。
+- **Track A2（GitHub Actions CI 流水线精简与断言解耦）**：
+  - `.github/workflows/ci.yml` 去重 `push`/`pull_request` 触发器、保留 `main` 非取消并发并新增路径过滤（仅文档 PR 仅执行 `lint-and-checks`；`docker-validate` 仅在容器/依赖变更时运行并启用 BuildKit `type=gha` 缓存）；
+  - `unit-tests` 启用并行覆盖率（`--parallel-mode --concurrency=multiprocessing` + `--parallel=auto`、`--fail-under=80`），并拆分 `<5s` 的 `library/tests/test_debug_static_handler.py` 替代耗时的整套 `--debug` E2E 作业；
+  - `e2e-tests` 改为 **3 分片** `DJANGO_DEBUG=0` 并行执行（缓存 Playwright Chromium，`full_matrix` 时追加 `--full-a11y`）；
+  - 精简 `postgres-topology-integration`（移除冗余 LibreOffice 安装、将 `pub_date_idx` 与 `MAX_DB_INT32` 断言合并至 `PostgresAndServicesTopologyTests`、PR 聚焦 13 个核心 DB 测试模块）并解耦脆弱的字面量/FakeDOM 断言。
+
+### 性能对比（Before vs After 实测基准）
+
+| 指标 / 目标套件 | 优化前（Baseline `ba916ee` / Run `48069856548`） | 优化后（R5.3 实测 / Run `48093451326`） | 提升幅度 |
+| :--- | :--- | :--- | :--- |
+| 单元测试 + 并行覆盖率 | `96.59s`（544 tests，覆盖率 85%） | **`28.08s`**（573 tests，覆盖率 81%） | **3.44x 加速**（+29 项新回归测试） |
+| `test_phase3_a11y_axe.py` | `266.86s` | **`75.99s`** | **3.51x 加速** |
+| `test_f8_ui_playwright.py` | `49.06s` | **`12.15s`** | **4.04x 加速** |
+| `test_f3_search_export.py` | `9.27s` | **`3.93s`** | **2.36x 加速** |
+| `test_phase3_governance_and_scale.py` | `79.77s` | **`45.93s`** | **1.74x 加速** |
+| `a11y_axe.py --smoke` | `48.49s` | **`13.08s`** | **3.71x 加速** |
+| 全量 E2E 套件（`run_e2e.py -j 4`） | 串行基线约 23–25 分钟级（33 模块 / 372 tests） | **`2m41.94s`**（35 模块 / **377 tests**，4 并发 worker） | **全套 377 项零失败通过** |
+| GitHub Actions PR CI（Wall-Clock / Runner-Min） | Run `48069856548`：`25m46s` / `~56.2 runner-min` | Run `48093451326`：**`~4m20s` wall-clock** / **`~16.2 runner-min`**（3 shards） | **耗时 -83%，算力消耗 -71%** |
+
+### 功能验证清单（R5.3 Functional Verification Checklist）
+- [x] **代码规范与迁移一致性**：`.venv/bin/ruff check .`、`ruff format --check .`、`DJANGO_DEBUG=1 python manage.py check` 与 `makemigrations --check --dry-run` 全部零告警通过（SQLite 与 PostgreSQL 18 迁移 `0019`–`0021` 均通过校验）。
+- [x] **并行单测与覆盖率门禁**：573 项单元测试 `28.08s` 全通过，分支与语句总覆盖率 `81%`（满足 `--fail-under=80`），含 `test_debug_static_handler`、`test_b1_parity_and_friction` 与 `test_b2_roles_knowledge_workflows`（含 Gate 2 回归）。
+- [x] **并行 E2E 与无障碍/CSP 门禁**：`run_e2e.py -j 4` 全部 35 模块 377 项 E2E 用例 `2m41.94s` 零失败通过，覆盖 B1 对齐、B2 协同流、Strict CSP 零内联、零外部请求、`axe-core` WCAG 2.2 AA 与 4 视口零水平溢出。
+- [x] **Agent CLI / MCP / Skill 契约对齐**：`teaminfo_cli.py sync push`/`pull`（`.teaminfoignore`、SHA-256、符号链接/穿越拦截、409/429 重试）、62 工具 `teaminfo_mcp.py` 与 `SKILL.md`（`<500` 词）全链路闭环通过。
+- [x] **CI 3 分片与混合架构门禁**：GitHub Actions PR CI Run `48093451326` 以 `~4m20s` / `~16.2 runner-min` 通过 3 分片 E2E、PostgreSQL 拓扑集成与 500 份文档规模 SQL 预算检查。
+
 ## [2026-12-08] - UI / UX 企业级质感深度精修（视觉微阶、交互闭环与全站页面打磨）
 
 ### 优化与精修
