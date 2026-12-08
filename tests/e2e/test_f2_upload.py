@@ -710,9 +710,15 @@ await page.route("**/upload/", async (route) => {
   }
 });
 
+let appCssHref = "";
 // Intercept redirect to /batches/701/ cleanly on final success
 await page.route("**/batches/701/", async (route) => {
-  await route.fulfill({ status: 200, contentType: "text/html", body: "<html><body>Batch 701 Done</body></html>" });
+  const linkTag = appCssHref ? `<link rel="stylesheet" href="${appCssHref}">` : "";
+  await route.fulfill({
+    status: 200,
+    contentType: "text/html; charset=utf-8",
+    body: `<!doctype html><html><head><meta charset="utf-8">${linkTag}</head><body>Batch 701 Done</body></html>`,
+  });
 });
 
 try {
@@ -726,6 +732,10 @@ try {
 
   await page.goto(`${payload.baseUrl}/upload/`, { waitUntil: "networkidle" });
   await page.waitForSelector("#upload-drop-zone");
+  appCssHref = await page.evaluate(() => {
+    const link = document.querySelector('link[rel="stylesheet"][href*="library/css/app"]');
+    return link ? link.getAttribute("href") || "" : "";
+  });
 
   // Force 1 file per chunk so 3 files trigger 3 chunks
   await page.evaluate(() => {
@@ -782,9 +792,14 @@ try {
   // Now check #id_confirm_public and retry -> should complete and navigate to /batches/701/
   await page.check("#id_confirm_public");
   await Promise.all([
-    page.waitForNavigation({ waitUntil: "domcontentloaded" }),
+    page.waitForNavigation({ waitUntil: "load" }),
     page.click("#retry-failed-uploads"),
   ]);
+  await page.evaluate(async () => {
+    if (typeof document.getAnimations === "function") {
+      await Promise.allSettled(document.getAnimations().map((a) => a.finished));
+    }
+  });
 
   const violations = await page.evaluate(() => window.__cspViolations || []);
   if (violations.length) {

@@ -134,6 +134,7 @@ class M3ShimCompatibilityTests(TestCase):
                 with (
                     self.subTest(mode="rq_fallback", target=target),
                     override_settings(MEILI_ENABLED=True, DEV_SYNC_FILE_PROCESSING=False),
+                    patch("django_rq.get_queue", side_effect=RuntimeError("redis down")),
                     patch("django_rq.enqueue", side_effect=RuntimeError("redis down")),
                     patch(target) as idx_mock,
                 ):
