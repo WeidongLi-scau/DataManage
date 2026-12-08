@@ -93,7 +93,7 @@ verify_bundle_manifest() {
   done
 
   (
-    cd "$bundle_dir"
+    cd "$bundle_dir" || exit 1
     sha256sum -c SHA256SUMS >/dev/null
   )
 }
