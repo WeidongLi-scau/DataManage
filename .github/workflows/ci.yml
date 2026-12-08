@@ -402,7 +402,7 @@ jobs:
               )
               row = cur.fetchone()
           assert row is not None, "Missing PostgreSQL 0018 index pub_date_idx"
-          assert "USING btree" in row[0].lower(), f"Expected B-tree pub_date_idx, got: {row[0]}"
+          assert "using btree" in row[0].lower(), f"Expected B-tree pub_date_idx, got: {row[0]}"
 
           User = get_user_model()
           u, _ = User.objects.get_or_create(username="ci_pg_boundary_user", defaults={"is_active": True})
