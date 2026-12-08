@@ -6,9 +6,9 @@
 
 系统不建议让 AI 助手抓取网页或复用浏览器 Cookie，而是通过三部分协同完成安全接入：
 
-- **个人访问接口（`/api/v1/`）**：仅接受个人访问令牌（PAT），与网页端共用同一套项目组权限、404 隐匿、乐观锁并发保护和审计日志，并通过 `/api/v1/capabilities/` 自发现服务端版本、限制、支持预览的源码/文档扩展名、`author_roles` 与 `extra_metadata_schemas`，且**不提供永久彻底清理接口**。
-- **本地零依赖命令行工具与 MCP 适配层（`teaminfo_cli.py` / `teaminfo_mcp.py`）**：纯 Python 3.9+ 标准库实现，无需安装第三方包或 Node.js。`teaminfo_cli.py` 内置 `--ca-bundle` 私有 CA 校验、默认拒绝非回环明文 `http://` 携带令牌（`INSECURE_HTTP_WITH_TOKEN`，仅显式传入 `--allow-insecure-http` 或设置 `TEAMINFO_ALLOW_INSECURE_HTTP=1` 放行）、仅对幂等 `GET`/`HEAD` 重试连接重置、上传前查重与纯元数据 `--dry-run` 预检、正文分页切片、重定向拦截（`UNSAFE_REDIRECT`）及稳定退出码；`teaminfo_mcp.py` 提供基于 `stdin`/`stdout` JSON-RPC 2.0（`2024-11-05`）的薄 MCP stdio 适配层，在拉起子进程前先执行枚举/范围/非布尔整型校验（不合法直接返回 `-32602`），按 `TEAMINFO_MCP_TIMEOUT`（默认 `120` 秒）限超时并透传 `TEAMINFO_ALLOW_INSECURE_HTTP`，严格委托 `teaminfo_cli.py --json` 执行并对响应、超时与执行异常中的 `ti_pat_*` 字面量统一脱敏为 `ti_pat_[REDACTED]`。
-- **跨平台 Skill 规范（`teaminfo-library`）**：通过 `SKILL.md` 及参考文档向 AI 助手明确安全边界与标准流程——先查合法 ID、批量写操作前必须预检并等待你确认、遇并发冲突不盲目覆盖、严禁泄露令牌。
+- **个人访问接口（`/api/v1/`）**：仅接受个人访问令牌（PAT），与网页端共用同一套四级项目组角色、404 隐匿、乐观锁并发保护和审计日志，并通过 `/api/v1/capabilities/` 自发现服务端版本、限制、支持预览的源码/文档扩展名、`author_roles` 与 `extra_metadata_schemas`，且**不提供永久彻底清理接口**（`/api/v1/recycle-bin/*` 恒返 404）。
+- **本地零依赖命令行工具与 MCP 适配层（`teaminfo_cli.py` / `teaminfo_mcp.py`）**：纯 Python 3.9+ 标准库实现，无需安装第三方包或 Node.js。`teaminfo_cli.py` 内置 `--ca-bundle` 私有 CA 校验、默认拒绝非回环明文 `http://` 携带令牌（`INSECURE_HTTP_WITH_TOKEN`，仅显式传入 `--allow-insecure-http` 或设置 `TEAMINFO_ALLOW_INSECURE_HTTP=1` 放行）、仅对幂等 `GET`/`HEAD` 重试连接重置、上传前查重与纯元数据 `--dry-run` 预检、正文分页切片、`.teaminfoignore` 双向文件夹增量同步（`sync push` / `sync pull`）、重定向拦截（`UNSAFE_REDIRECT`）及稳定退出码；`teaminfo_mcp.py` 提供基于 `stdin`/`stdout` JSON-RPC 2.0（`2024-11-05`）的薄 MCP stdio 适配层，在拉起子进程前先执行枚举/范围/非布尔整型校验（不合法直接返回 `-32602`），按 `TEAMINFO_MCP_TIMEOUT`（默认 `120` 秒）限超时并透传 `TEAMINFO_ALLOW_INSECURE_HTTP`，严格委托 `teaminfo_cli.py --json` 执行并对响应、超时与执行异常中的 `ti_pat_*` 字面量统一脱敏为 `ti_pat_[REDACTED]`。
+- **跨平台 Skill 规范（`teaminfo-library`）**：通过 `SKILL.md` 及参考文档向 AI 助手明确安全边界与标准流程——先查合法 ID、批量写操作与文件夹同步前必须 `--dry-run` 预检并等待你确认、遇并发冲突不盲目覆盖、严禁泄露令牌。
 
 ## 2. 第一步：申请最小权限个人访问令牌
 
@@ -130,46 +130,62 @@ python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py me
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py
 ```
 
-该适配层仅通过 `stdin`/`stdout` 收发 JSON-RPC 2.0，日志全部输出至 `stderr`，暴露 18 个与 CLI 对齐的只读/受控写入/软删除工具（均不接受 `token`、`cookie` 或 `hard_purge` 入参，`teaminfo_upload`、`teaminfo_organize_materials` 与 `teaminfo_bib_import` 默认 `dry_run=true`）；调用子进程前先执行 `enum`/`minimum`/`maximum`/非布尔整型静态校验（失败直接返 `-32602`），通过 `TEAMINFO_MCP_TIMEOUT`（默认 `120` 秒，非法/非正数/`NaN`/`Inf` 自动安全回退默认值）控制超时并将超时或启动失败映射为 `CLI_TIMEOUT` / `CLI_EXEC_ERROR`（所有输出与报错均将 `ti_pat_*` 脱敏为 `ti_pat_[REDACTED]`），同时透传 `TEAMINFO_ALLOW_INSECURE_HTTP` 与 `0600` 的 `config.json` 凭证。
+该适配层仅通过 `stdin`/`stdout` 收发 JSON-RPC 2.0，日志全部输出至 `stderr`，暴露 **62 个**与 CLI 对齐的只读/受控写入/软删除/治理与同步工具（均不接受 `token`、`cookie` 或 `hard_purge` 入参，`teaminfo_upload`、`teaminfo_organize_materials`、`teaminfo_bib_import`、`teaminfo_sync_push` 与 `teaminfo_sync_pull` 等批量或同步写工具默认 `dry_run=true`）；调用子进程前先执行 `enum`/`minimum`/`maximum`/非布尔整型静态校验（失败直接返 `-32602`），通过 `TEAMINFO_MCP_TIMEOUT`（默认 `120` 秒，非法/非正数/`NaN`/`Inf` 自动安全回退默认值）控制超时并将超时或启动失败映射为 `CLI_TIMEOUT` / `CLI_EXEC_ERROR`（所有输出与报错均将 `ti_pat_*` 脱敏为 `ti_pat_[REDACTED]`），同时透传 `TEAMINFO_ALLOW_INSECURE_HTTP` 与 `0600` 的 `config.json` 凭证。
 
-## 5. 五类高频科研协作场景
+## 5. 常用科研协作与增量同步场景
 
 完成安装与自检后，在 AI 助手中直接用自然语言提出需求即可，助手会自动调用本地命令行工具：
 
-### 场景一：文献检索、分片精读与引用整理
+### 场景一：文献检索、分面统计、分片精读与引用整理
 
 > **对话示例**：“帮我在课题组资料库里检索 2024–2026 年关于钙钛矿电池稳定性的论文，读取相关度最高的两篇的核心结论，然后按 GB/T 7714 和 BibTeX 格式整理参考文献。”
 
-助手会先通过 `search` 与 `get` 定位资料，再用 `text <id> --offset 0 --limit 20000` 分段阅读长文（单次上限 50,000 字符），最后输出可直接粘贴的标准引文。
+助手会先通过 `search`（支持 `--tag`、`--starred`、`--has-file`、`--status`、`--lifecycle-status`、`--include-facets` 等筛选与分面返回）与 `get` 定位资料，再用 `text <id> --offset 0 --limit 20000` 分段阅读长文（单次上限 50,000 字符），最后输出可直接粘贴的标准引文；如需对比同一资料两版全文改动，可直接运行 `diff <id> --v1 <v1_id> --v2 <v2_id>`。
 
 ### 场景二：本地论文查重与批量归档
 
 > **对话示例**：“把当前 `papers/` 目录下的 12 篇 PDF 上传到‘光电器件组’的‘2026 参考文献’目录，打上 `perovskite,review` 标签。”
 
-助手会先通过 `me` 与 `tree` 查清合法的项目组与目录 ID，运行 `check-hash` 与 `upload --dry-run`（仅提交 `file_manifests` 元数据预检，不上传文件字节）汇报重复文件及是否涉及公共组公开确认（`--confirm-public`），待你确认后再正式上传。
+助手会先通过 `me` 与 `tree` 查清合法的项目组与目录 ID，运行 `check-hash` 与 `upload --dry-run`（仅提交 `file_manifests` 元数据预检，不上传文件字节）汇报重复文件及是否涉及公共组公开确认（`--confirm-public`），待你确认后再正式上传（支持 `--version-label` 与 `--change-note`）；处理中或超时可通过 `batch-status <id>` 与 `version-retry` 追踪重试。
 
-### 场景三：批量目录整理与标签清洗
+### 场景三：本地与云端目录双向增量同步（`sync push` / `sync pull`）
+
+> **对话示例**：“先把本地 `exp-notes/` 目录与项目文件夹 #18 做一次差异比对预检，确认后再把新增和修改的实验脚本同步上去。”
+
+助手会读取根目录可选的 `.teaminfoignore` 过滤规则（并自动拦截符号链接与 `..` 路径穿越），通过 SHA-256 逐文件比对本地目录树与远端文件夹：
+
+```bash
+# 先预览增量上传计划（不改动远端数据）
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py sync push ./exp-notes --folder 18 --dry-run
+# 确认无误后执行同步（支持 --change-note 与 --on-conflict retry|fail|skip）
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py sync push ./exp-notes --folder 18 --on-conflict retry
+
+# 或将远端文件夹树增量拉取到本地目录（同样支持 --dry-run 预检）
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py sync pull 18 ./exp-notes-mirror --dry-run
+```
+
+### 场景四：批量目录整理、ZIP 解压与归档导出
 
 > **对话示例**：“把‘待整理资料’目录中 2025 年的组会 PPT 移动到‘2025 组会报告’，并统一追加 `weekly-meeting` 标签。”
 
-助手会先执行 `organize --dry-run` 列出逐条移动与标签变更清单，经你确认后以原子事务执行；如期间有他人并发修改，整批操作会自动中止并保留原状。
+助手会先执行 `organize --dry-run` 列出逐条移动、标签、类型、日期、分类或合集变更清单，经你确认后以原子事务执行；如期间有他人并发修改，整批操作会自动中止并保留原状。对于压缩包与归档目录，也可通过 `zip-entries`、`zip-download`、`extract-zip` 与 `folder-download --include-manifest --include-bib` 安全检查包内条目或打包归档导出。
 
-### 场景四：批量导入 `.bib` 并预警重复
+### 场景五：批量导入 `.bib` 并预警重复
 
 > **对话示例**：“把 `refs.bib` 导入到‘算法组’成果库，先帮我检查有没有和库内 DOI 重复的论文。”
 
 助手会先通过 `/api/v1/capabilities/` 获取服务端支持的 `author_roles` 与 `extra_metadata_schemas`（7 类档案扩展字段规范），再以 `bib-import --dry-run`（或 MCP 工具 `teaminfo_bib_import`）解析全部条目——CLI 支持 `--author-role`、`--corresponding-authors`、`--journal-abbreviation` 与 `--entry-overrides-json` 四个参数（MCP 入参一一对应），并返回匹配后的 `journal_abbreviation` 与重复 DOI/标题标记，待你确认跳过或保留策略后再正式提交。
 
-### 场景五：替换新版本、发表批注与建立关联
+### 场景六：版本演进、生命周期流转、批注解决与阅读清单
 
-> **对话示例**：“用 `manuscript_v2.pdf` 替换资料 #42 的新版本，留一条批注说明更新了图 3 误差棒，并把它与实验数据 #19 建立关联。”
+> **对话示例**：“用 `manuscript_v2.pdf` 替换资料 #42 的新版本并标注版本标签 `v2-rebuttal`，流转状态为‘待审阅’，留一条带位置线索的批注并与实验数据 #19 建立关联。”
 
-助手会先核对最新版本号，携带并发校验标识（`--expected-updated-at`）上传新版本，再向新版本号追加批注并建立双向关联；后续若通过 `annotate edit` 修改批注或通过 `filter update` 更新已存筛选，同样必须显式携带 `--expected-updated-at`（缺失或过期将触发 `MISSING_EXPECTED_UPDATED_AT` 或 `409 CONFLICT_OPTIMISTIC_LOCK`）。
+助手会先核对最新 `version_token`（`--expected-updated-at`），使用 `replace`（支持 `--version-label` 与 `--change-note`）上传新版本（或用 `version-restore` 回滚旧版），通过 `lifecycle` 更新生命周期状态，向新版本号追加带位置线索的批注（后续可用 `annotate resolve` 标记已解决）并建立双向关联；此外还可通过 `collection`、`tag`、`lock`/`folder-lock`、`folder-template`、`group`（成员角色与所有权移交）以及 `deleted-list` / `restore` 完成日常策展与自助恢复。后续若通过 `annotate edit` 修改批注或通过 `filter update` 更新已存筛选，同样必须显式携带 `--expected-updated-at`（缺失或过期将触发 `MISSING_EXPECTED_UPDATED_AT` 或 `409 CONFLICT_OPTIMISTIC_LOCK`）。
 
 ## 6. 日常安全守则与常见处理
 
 1. **写删操作坚持先预检、后确认**：若 AI 助手跳过 `--dry-run` 就要批量上传、整理或删除文件，请立即中止并要求其先展示计划。
-2. **区分两类权限拒绝（退出码 `3`）**：提示 `SCOPE_INSUFFICIENT` 表示令牌未勾选对应权限域（如仅 `read` 却尝试写入）；提示 `PERMISSION_DENIED` 表示权限域足够，但当前账号组内角色或令牌分组收窄范围不允许该操作（例如活跃成员可向启用的公共组已有目录上传或整理资料，但只有显式成员/负责人/管理员才能在公共组内**新建文件夹**），可运行 `me --section groups --json` 核对。
+2. **区分两类权限拒绝（退出码 `3`）**：提示 `SCOPE_INSUFFICIENT` 表示令牌未勾选对应权限域（如仅 `read` 却尝试写入）；提示 `PERMISSION_DENIED` 表示权限域足够，但当前账号组内四级角色、锁定状态（`is_locked`）、公开组写入策略（`allow_public_write`）或令牌分组收窄范围不允许该操作（例如活跃成员可向启用写入的公共组已有目录上传资料，但只有显式成员/负责人/管理员才能在公共组内**新建文件夹**），可运行 `me --section groups --json` 核对。
 3. **遇到并发冲突（退出码 `5`）**：说明资料刚被他人修改，请让助手重新读取最新内容并对比差异，经你确认后再提交。
 4. **遇到资源不存在（退出码 `4`）**：核对资料 ID、是否已软删除，以及当前账号或令牌分组范围是否覆盖该项目组。
 5. **遇到速率限制（退出码 `6`）**：单令牌请求频率过高、Nginx 接口限流或同一来源 IP 连续鉴权失败过多均会返回 `429 RATE_LIMITED`，请按 `Retry-After` 等待后再试，并先用 `teaminfo_cli.py doctor` 排查无效令牌。
