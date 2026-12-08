@@ -244,7 +244,11 @@ else:
         }
     }
 
-if TESTING:
+_IS_PRODUCTION_ENV = (
+    os.environ.get("RUNNING_UNDER_COMPOSE", "").strip().lower() in {"1", "true", "yes"}
+    or os.environ.get("DJANGO_ENV", "").strip().lower() == "production"
+)
+if TESTING or (os.environ.get("TEAMINFO_TEST_FAST_HASHERS") == "1" and not _IS_PRODUCTION_ENV):
     PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
 
 LOGGING = {

@@ -22,7 +22,7 @@ from tests.e2e.harness import (
     make_pdf_bytes,
     make_text_bytes,
 )
-from tests.e2e.test_f8_ui_playwright import _run_chromium_scenario
+from tests.e2e.playwright_runner import run_playwright_script
 
 ensure_e2e_django()
 
@@ -111,16 +111,17 @@ class Phase2PlaywrightE2ETests(unittest.TestCase):
 
     def test_p2_theme_tri_state_persistence_and_cross_tab_sync(self) -> None:
         scenario_js = r"""
-const ctx = await browser.newContext({ colorScheme: "light", viewport: { width: 1440, height: 900 } });
+const ctx = await browser.newContext({
+  colorScheme: "light",
+  viewport: { width: 1440, height: 900 },
+  storageState: helpers.storageState || undefined,
+});
 const page1 = await ctx.newPage();
 const errors = [];
 page1.on("pageerror", (e) => errors.push(e.message));
 page1.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
 
-await page1.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page1.fill('input[name="username"]', payload.username);
-await page1.fill('input[name="password"]', payload.password);
-await Promise.all([page1.waitForNavigation({ waitUntil: "networkidle" }), page1.click('button[type="submit"]')]);
+await helpers.gotoReady(page1, `${payload.baseUrl}/`);
 
 // Switch to dark mode
 await page1.click('#workspace-topbar [data-theme-set="dark"]');
@@ -132,7 +133,8 @@ const darkState = await page1.evaluate(() => ({
 }));
 
 // Reload and confirm persistence without flash
-await page1.reload({ waitUntil: "networkidle" });
+await page1.reload({ waitUntil: "load" });
+await helpers.waitForPageReady(page1);
 const afterReload = await page1.evaluate(() => ({
   attr: document.documentElement.dataset.theme,
   bg: getComputedStyle(document.body).backgroundColor,
@@ -140,7 +142,7 @@ const afterReload = await page1.evaluate(() => ({
 
 // Cross-tab sync: open tab 2, switch tab 1 to light, verify tab 2 updates
 const page2 = await ctx.newPage();
-await page2.goto(`${payload.baseUrl}/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page2, `${payload.baseUrl}/`);
 await page1.click('#workspace-topbar [data-theme-set="light"]');
 await page2.waitForFunction(() => document.documentElement.dataset.theme === "light", null, { timeout: 5000 });
 const tab2Light = await page2.evaluate(() => ({
@@ -158,14 +160,13 @@ const systemState = await page1.evaluate(() => ({
 await ctx.close();
 return { errors, darkState, afterReload, tab2Light, systemState };
 """
-        data = _run_chromium_scenario(
+        data = run_playwright_script(
             self,
             scenario_js,
-            {
-                "baseUrl": self.server.base_url,
-                "username": self.staff.username,
-                "password": DEFAULT_E2E_PASSWORD,
-            },
+            {"baseUrl": self.server.base_url},
+            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=True,
         )
         self.assertEqual(data["errors"], [])
         self.assertEqual(data["darkState"]["attr"], "dark")
@@ -181,20 +182,21 @@ return { errors, darkState, afterReload, tab2Light, systemState };
 
     def test_p2_shortcuts_command_palette_ime_guard_and_sidebar_collapse(self) -> None:
         scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+const ctx = await browser.newContext({
+  viewport: { width: 1440, height: 900 },
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
 
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }), page.click('button[type="submit"]')]);
+await helpers.gotoReady(page, `${payload.baseUrl}/`);
 
 // 1. Sidebar collapse toggle persists across reload
 await page.click('[data-sidebar-toggle]');
 const collapsed1 = await page.evaluate(() => document.documentElement.dataset.sidebar === "collapsed");
-await page.reload({ waitUntil: "networkidle" });
+await page.reload({ waitUntil: "load" });
+await helpers.waitForPageReady(page);
 const collapsed2 = await page.evaluate(() => document.documentElement.dataset.sidebar === "collapsed");
 await page.click('[data-sidebar-toggle]');
 
@@ -224,22 +226,22 @@ const paletteOpen = await page.evaluate(() => {
 });
 await page.fill("#cmd-palette-input", "回收站");
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
+  page.waitForNavigation({ waitUntil: "load" }),
   page.keyboard.press("Enter"),
 ]);
+await helpers.waitForPageReady(page);
 const navigatedPath = new URL(page.url()).pathname;
 
 await ctx.close();
 return { errors, collapsed1, collapsed2, focusedId, urlAfterImeEnter, paletteOpen, navigatedPath };
 """
-        data = _run_chromium_scenario(
+        data = run_playwright_script(
             self,
             scenario_js,
-            {
-                "baseUrl": self.server.base_url,
-                "username": self.staff.username,
-                "password": DEFAULT_E2E_PASSWORD,
-            },
+            {"baseUrl": self.server.base_url},
+            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=True,
         )
         self.assertEqual(data["errors"], [])
         self.assertTrue(data["collapsed1"])
@@ -252,17 +254,15 @@ return { errors, collapsed1, collapsed2, focusedId, urlAfterImeEnter, paletteOpe
 
     def test_p2_home_highlight_chips_presets_view_toggle_and_sticky_bulk_bar(self) -> None:
         scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+const ctx = await browser.newContext({
+  viewport: { width: 1440, height: 900 },
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
 
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }), page.click('button[type="submit"]')]);
-
-await page.goto(`${payload.baseUrl}/?q=tactile`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/?q=tactile`);
 const searchInfo = await page.evaluate(() => ({
   highlights: document.querySelectorAll("mark.search-hl").length,
   chips: document.querySelectorAll(".filter-chip").length,
@@ -284,7 +284,8 @@ const presetAfterSave = await page.evaluate(() => ({
 // Switch list <-> cards view and verify persistence across reload
 await page.click('[data-view-mode="cards"]');
 const isCards1 = await page.evaluate(() => document.getElementById("material-results-list").classList.contains("is-cards"));
-await page.reload({ waitUntil: "networkidle" });
+await page.reload({ waitUntil: "load" });
+await helpers.waitForPageReady(page);
 const afterReload = await page.evaluate(() => ({
   isCards: document.getElementById("material-results-list").classList.contains("is-cards"),
   presetsCount: document.querySelectorAll(".preset-chip").length,
@@ -302,14 +303,13 @@ const stickyHidden = await page.evaluate(() => !document.querySelector("[data-st
 await ctx.close();
 return { errors, searchInfo, presetAfterSave, isCards1, afterReload, stickyShown, stickyHidden };
 """
-        data = _run_chromium_scenario(
+        data = run_playwright_script(
             self,
             scenario_js,
-            {
-                "baseUrl": self.server.base_url,
-                "username": self.staff.username,
-                "password": DEFAULT_E2E_PASSWORD,
-            },
+            {"baseUrl": self.server.base_url},
+            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=True,
         )
         self.assertEqual(data["errors"], [])
         self.assertGreaterEqual(data["searchInfo"]["highlights"], 1)
@@ -326,18 +326,16 @@ return { errors, searchInfo, presetAfterSave, isCards1, afterReload, stickyShown
 
     def test_p2_citations_copy_and_upload_bibtex_preview_and_retry(self) -> None:
         scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+const ctx = await browser.newContext({
+  viewport: { width: 1440, height: 900 },
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
 
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }), page.click('button[type="submit"]')]);
-
 // 1. Detail page citation tabs + copy
-await page.goto(`${payload.baseUrl}/materials/${payload.pubId}/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/materials/${payload.pubId}/`);
 await page.click('[data-cite-tab="gbt"]');
 const gbtText = await page.textContent('[data-cite-panel="gbt"]');
 await page.click('[data-cite-tab="apa"]');
@@ -351,7 +349,7 @@ await page.waitForFunction(
 const copyStatus = await page.textContent(".citation-box .copy-status");
 
 // 2. Upload page: BibTeX preview + duplicate warning + failed upload retry
-await page.goto(`${payload.baseUrl}/upload/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/upload/`);
 const initialQueueEmpty = await page.evaluate(() =>
   document.getElementById("upload-submit-btn").classList.contains("is-queue-empty")
 );
@@ -399,23 +397,25 @@ const failedRowCount = await page.locator(".file-metadata-row.is-failed").count(
 
 // Click retry -> succeeds and navigates to /batches/<id>/
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
+  page.waitForNavigation({ waitUntil: "load" }),
   page.click("#retry-failed-uploads"),
 ]);
+await helpers.waitForPageReady(page);
 const batchPath = new URL(page.url()).pathname;
 
 await ctx.close();
 return { errors, gbtText, apaText, copyStatus, initialQueueEmpty, bibtexState, dupeWarning, queueReady, failedRowCount, batchPath };
 """
-        data = _run_chromium_scenario(
+        data = run_playwright_script(
             self,
             scenario_js,
             {
                 "baseUrl": self.server.base_url,
-                "username": self.staff.username,
-                "password": DEFAULT_E2E_PASSWORD,
                 "pubId": self.pub_material.pk,
             },
+            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=True,
         )
         self.assertEqual(data["errors"], [])
         self.assertIn("[J]", data["gbtText"])
@@ -433,30 +433,29 @@ return { errors, gbtText, apaText, copyStatus, initialQueueEmpty, bibtexState, d
 
     def test_p2_directory_modals_drag_drop_rollback_undo_and_table_filter(self) -> None:
         scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+const ctx = await browser.newContext({
+  viewport: { width: 1440, height: 900 },
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
 
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }), page.click('button[type="submit"]')]);
-
 // 1. Directory native <dialog> New Folder creation
-await page.goto(`${payload.baseUrl}/projects/${payload.groupId}/files/${payload.folderId}/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/projects/${payload.groupId}/files/${payload.folderId}/`);
 await page.click('[data-modal-open="new-folder-dialog"]');
 await page.waitForSelector("#new-folder-dialog[open]", { timeout: 5000 });
 await page.fill('#new-folder-dialog input[name="name"]', "模态新建子目录");
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
+  page.waitForNavigation({ waitUntil: "load" }),
   page.click('#new-folder-dialog button.primary'),
 ]);
+await helpers.waitForPageReady(page);
 const createdFolderInTree = await page.locator("body").textContent();
 
 // 2. Direct drag-and-drop file upload onto .directory-main
-await page.goto(`${payload.baseUrl}/projects/${payload.groupId}/files/${payload.folderId}/`, { waitUntil: "networkidle" });
-const navPromise = page.waitForNavigation({ waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/projects/${payload.groupId}/files/${payload.folderId}/`);
+const navPromise = page.waitForNavigation({ waitUntil: "load" });
 await page.evaluate(() => {
   const zone = document.querySelector("[data-drop-upload-url]");
   const dt = new DataTransfer();
@@ -464,25 +463,28 @@ await page.evaluate(() => {
   zone.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }));
 });
 await navPromise;
+await helpers.waitForPageReady(page);
 const afterDropText = await page.locator(".directory-main").textContent();
 
 // 3. Detail Version Rollback <dialog>
-await page.goto(`${payload.baseUrl}/materials/${payload.versionedId}/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/materials/${payload.versionedId}/`);
 await page.locator('[data-modal-open^="restore-version-dialog-"]').first().click();
 await page.waitForSelector('dialog[id^="restore-version-dialog-"][open]', { timeout: 5000 });
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
+  page.waitForNavigation({ waitUntil: "load" }),
   page.click('dialog[id^="restore-version-dialog-"][open] button.primary'),
 ]);
+await helpers.waitForPageReady(page);
 const afterRollbackText = await page.locator(".versions-card").textContent();
 
 // 4. Soft-delete via <dialog> -> Toast Undo restores material
 await page.click("[data-open-delete-dialog]");
 await page.waitForSelector("#delete-material-dialog[open]", { timeout: 5000 });
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
+  page.waitForNavigation({ waitUntil: "load" }),
   page.click('#delete-material-dialog button.danger'),
 ]);
+await helpers.waitForPageReady(page);
 await page.waitForSelector('#toast-region [data-toast-undo-form] button[type="submit"]', { timeout: 5000 });
 const toastRect = await page.evaluate(() => {
   const r = document.querySelector("#toast-region .toast").getBoundingClientRect();
@@ -492,13 +494,14 @@ if (toastRect.left < toastRect.vw / 2 || toastRect.top < toastRect.vh / 2) {
   throw new Error(`Toast escaped bottom-right quadrant: ${JSON.stringify(toastRect)}`);
 }
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
+  page.waitForNavigation({ waitUntil: "load" }),
   page.click('#toast-region [data-toast-undo-form] button[type="submit"]'),
 ]);
-const restoredOk = (await page.goto(`${payload.baseUrl}/materials/${payload.versionedId}/`, { waitUntil: "networkidle" })).status();
+await helpers.waitForPageReady(page);
+const restoredOk = (await helpers.gotoReady(page, `${payload.baseUrl}/materials/${payload.versionedId}/`)).status();
 
 // 5. Manage users instant table filter
-await page.goto(`${payload.baseUrl}/manage/users/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/manage/users/`);
 const totalRows = await page.locator("#manage-users-table tbody tr:not([data-filter-empty])").count();
 await page.fill('[data-table-filter="manage-users-table"]', payload.memberUsername);
 const filteredVisible = await page.evaluate(() =>
@@ -512,18 +515,19 @@ const restoredVisible = await page.evaluate(() =>
 await ctx.close();
 return { errors, createdFolderInTree, afterDropText, afterRollbackText, restoredOk, totalRows, filteredVisible, restoredVisible };
 """
-        data = _run_chromium_scenario(
+        data = run_playwright_script(
             self,
             scenario_js,
             {
                 "baseUrl": self.server.base_url,
-                "username": self.staff.username,
-                "password": DEFAULT_E2E_PASSWORD,
                 "groupId": self.group.pk,
                 "folderId": self.folder.pk,
                 "versionedId": self.versioned_material.pk,
                 "memberUsername": self.member.username,
             },
+            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=True,
         )
         self.assertEqual(data["errors"], [])
         self.assertIn("模态新建子目录", data["createdFolderInTree"])

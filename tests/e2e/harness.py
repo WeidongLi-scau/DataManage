@@ -22,7 +22,6 @@ import atexit
 from contextlib import contextmanager
 import hashlib
 from html.parser import HTMLParser
-import importlib.util
 import io
 import json
 import mimetypes
@@ -45,9 +44,30 @@ from wsgiref.simple_server import WSGIRequestHandler, WSGIServer
 import requests
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tests.e2e.playwright_runner import (  # noqa: E402
+    PlaywrightUnavailableError,
+    close_persistent_runner,
+    detect_playwright_runtime,
+    find_chromium_executable,
+    invalidate_storage_state,
+    run_playwright_script,
+)
+
 _FALLBACK_TMP_DIR: Path | None = None
 _TEMPLATE_DB_PATH: Path | None = None
 _ACTIVE_SERVERS: set[LiveE2EServer] = set()
+
+
+def _get_shared_static_root() -> Path | None:
+    shared = os.environ.get("TEAMINFO_E2E_SHARED_STATIC_ROOT", "").strip()
+    if shared:
+        candidate = Path(shared)
+        if (candidate / "staticfiles.json").is_file():
+            return candidate
+    return None
 
 
 def apply_sqlite_pragmas(db_path: Path | str) -> None:
@@ -127,6 +147,10 @@ def _cleanup_fallback_tmp() -> None:
         except Exception:
             pass
     try:
+        close_persistent_runner()
+    except Exception:
+        pass
+    try:
         from django.db import connections
 
         connections.close_all()
@@ -151,6 +175,8 @@ def ensure_e2e_django(*, debug: bool | None = None) -> Path:
     if str(REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(REPO_ROOT))
 
+    os.environ.setdefault("TEAMINFO_TEST_FAST_HASHERS", "1")
+
     import django
     from django.conf import settings
 
@@ -160,8 +186,12 @@ def ensure_e2e_django(*, debug: bool | None = None) -> Path:
         tmp_dir = _FALLBACK_TMP_DIR
         data_dir = tmp_dir / "data"
         (data_dir / "files").mkdir(parents=True, exist_ok=True)
-        static_dir = tmp_dir / "staticfiles"
-        static_dir.mkdir(parents=True, exist_ok=True)
+        shared_static = _get_shared_static_root()
+        if shared_static is not None:
+            static_dir = shared_static
+        else:
+            static_dir = tmp_dir / "staticfiles"
+            static_dir.mkdir(parents=True, exist_ok=True)
         db_path = tmp_dir / "e2e.sqlite3"
 
         os.environ["DJANGO_SETTINGS_MODULE"] = "config.settings"
@@ -189,13 +219,23 @@ def ensure_e2e_django(*, debug: bool | None = None) -> Path:
         from django.core.management import call_command
         from django.db import connections
 
-        call_command("migrate", "--noinput", verbosity=0)
-        if not settings.DEBUG:
-            call_command("collectstatic", "--noinput", verbosity=0)
-
+        env_template = os.environ.get("TEAMINFO_E2E_TEMPLATE_DB", "").strip()
+        env_template_path = Path(env_template) if env_template else None
         template_path = tmp_dir / "template.sqlite3"
-        connections.close_all()
-        copy_sqlite_db(db_path, template_path)
+        if env_template_path is not None and env_template_path.is_file():
+            copy_sqlite_db(env_template_path, db_path)
+            copy_sqlite_db(env_template_path, template_path)
+        else:
+            call_command("migrate", "--noinput", verbosity=0)
+            connections.close_all()
+            copy_sqlite_db(db_path, template_path)
+
+        if not settings.DEBUG:
+            if not (static_dir / "staticfiles.json").is_file():
+                call_command("collectstatic", "--noinput", verbosity=0)
+            if (static_dir / "staticfiles.json").is_file():
+                os.environ.setdefault("TEAMINFO_E2E_SHARED_STATIC_ROOT", str(static_dir))
+
         _TEMPLATE_DB_PATH = template_path
         return template_path
 
@@ -360,6 +400,7 @@ class LiveE2EServer:
         self,
         *,
         isolated: bool = True,
+        isolated_staticfiles: bool = False,
         mode: str = "wsgi",
         debug: bool | None = None,
         meili_enabled: bool | None = None,
@@ -377,6 +418,7 @@ class LiveE2EServer:
         if mode not in {"wsgi", "subprocess"}:
             raise ValueError(f"Unsupported LiveE2EServer mode: {mode!r}")
         self.isolated = isolated
+        self.isolated_staticfiles = isolated_staticfiles
         self.mode = mode
         self.debug = debug
         self.meili_enabled = meili_enabled
@@ -459,7 +501,11 @@ class LiveE2EServer:
             effective_debug = bool(settings.DEBUG) if self.debug is None else bool(self.debug)
             if self.mode == "wsgi":
                 if not effective_debug:
-                    if self.isolated and self.static_root is not None:
+                    shared_static = None if self.isolated_staticfiles else _get_shared_static_root()
+                    if shared_static is not None:
+                        self.static_root = shared_static
+                        overrides["STATIC_ROOT"] = str(shared_static)
+                    elif self.isolated and self.static_root is not None:
                         self.static_root.mkdir(parents=True, exist_ok=True)
                         overrides["STATIC_ROOT"] = str(self.static_root)
                     storages_cfg = {k: dict(v) for k, v in settings.STORAGES.items()}
@@ -545,8 +591,12 @@ class LiveE2EServer:
 
         debug_flag = self.debug if self.debug is not None else False
         static_root = Path(settings.STATIC_ROOT)
-        if self.isolated and self.static_root is not None:
-            if not debug_flag and (static_root / "staticfiles.json").exists():
+        shared_static = None if self.isolated_staticfiles else _get_shared_static_root()
+        if not debug_flag and shared_static is not None:
+            use_static_root = shared_static
+            self.static_root = shared_static
+        elif self.isolated and self.static_root is not None:
+            if not debug_flag and not self.isolated_staticfiles and (static_root / "staticfiles.json").exists():
                 use_static_root = static_root
             else:
                 self.static_root.mkdir(parents=True, exist_ok=True)
@@ -555,6 +605,7 @@ class LiveE2EServer:
             use_static_root = static_root
 
         env = os.environ.copy()
+        env.setdefault("TEAMINFO_TEST_FAST_HASHERS", "1")
         env.update(
             {
                 "TEAMINFO_REPO_ROOT": str(REPO_ROOT),
@@ -643,6 +694,11 @@ class LiveE2EServer:
     def stop(self) -> None:
         self._started = False
         _ACTIVE_SERVERS.discard(self)
+        if self.base_url:
+            try:
+                invalidate_storage_state(base_url=self.base_url)
+            except Exception:
+                pass
 
         if self._httpd is not None:
             try:
@@ -1568,63 +1624,6 @@ def make_many_files(
     ]
 
 
-class PlaywrightUnavailableError(RuntimeError):
-    """Raised when Playwright Python package or headless browser binary is unavailable."""
-
-
-def detect_playwright_runtime() -> dict[str, Any]:
-    """Probe Python Playwright, Node Playwright, and Chromium executable availability."""
-    py_playwright = importlib.util.find_spec("playwright") is not None
-    system_chromium = None
-    for candidate in ("chromium", "chromium-browser", "google-chrome", "google-chrome-beta"):
-        found = shutil.which(candidate)
-        if found:
-            system_chromium = found
-            break
-
-    node_bin = shutil.which("node")
-    node_playwright_dir = None
-    for candidate_dir in (
-        REPO_ROOT / "node_modules" / "playwright",
-        Path("/tmp/teaminfo-ui-tools/node_modules/playwright"),
-    ):
-        if candidate_dir.exists():
-            node_playwright_dir = str(candidate_dir)
-            break
-
-    cache_dir = Path.home() / ".cache" / "ms-playwright"
-    cached_browsers: list[str] = []
-    if cache_dir.exists():
-        for entry in cache_dir.iterdir():
-            if (
-                entry.is_dir()
-                and not entry.name.startswith(".")
-                and entry.name.lower().startswith(("chromium", "chrome"))
-            ):
-                cached_browsers.append(entry.name)
-
-    chromium_available = bool(system_chromium or cached_browsers)
-    python_ready = bool(py_playwright and chromium_available)
-
-    reason_parts = []
-    if not py_playwright:
-        reason_parts.append("Python 'playwright' package is not installed in .venv")
-    if not chromium_available:
-        reason_parts.append(f"No Chromium browser binary in PATH or {cache_dir}")
-
-    return {
-        "python_playwright": py_playwright,
-        "system_chromium": system_chromium,
-        "node_bin": node_bin,
-        "node_playwright_dir": node_playwright_dir,
-        "ms_playwright_cache": str(cache_dir),
-        "cached_browsers": cached_browsers,
-        "chromium_available": chromium_available,
-        "python_ready": python_ready,
-        "reason": "; ".join(reason_parts) if reason_parts else "ready",
-    }
-
-
 def skip_if_no_playwright(test_case: unittest.TestCase | None = None) -> dict[str, Any]:
     """Skip a Playwright test cleanly if runtime/browser is unavailable."""
     info = detect_playwright_runtime()
@@ -1674,101 +1673,7 @@ def browser_context(*, base_url: str | None = None, headless: bool = True, **con
             context.close()
 
 
-def _find_chromium_executable(info: dict[str, Any]) -> str | None:
-    cache_dir = Path(info["ms_playwright_cache"])
-    if cache_dir.exists():
-        for pattern in (
-            "chromium-*/chrome-linux64/chrome",
-            "chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell",
-        ):
-            matches = sorted(cache_dir.glob(pattern))
-            if matches and matches[0].is_file():
-                return str(matches[0])
-    return info.get("system_chromium")
-
-
-_NODE_PLAYWRIGHT_RUNNER_JS = r"""
-const fs = require("fs");
-const payload = JSON.parse(fs.readFileSync(0, "utf8"));
-const { chromium } = require(payload.nodePlaywrightDir);
-
-function isLaunchError(err) {
-  const msg = String(err && (err.message || err));
-  return (
-    msg.includes("Executable doesn't exist") ||
-    msg.includes("Failed to launch") ||
-    msg.includes("ENOENT") ||
-    msg.includes("spawn ")
-  );
-}
-
-async function launchChromium() {
-  try {
-    return await chromium.launch({ headless: true });
-  } catch (err) {
-    if (payload.executablePath) {
-      try {
-        return await chromium.launch({ headless: true, executablePath: payload.executablePath });
-      } catch (err2) {
-        if (isLaunchError(err2)) return { unavailableReason: String(err2.message || err2) };
-        throw err2;
-      }
-    }
-    if (isLaunchError(err)) return { unavailableReason: String(err.message || err) };
-    throw err;
-  }
-}
-
-function isAllowedOrigin(urlStr, baseOrigin) {
-  if (!urlStr) return true;
-  if (urlStr.startsWith("data:") || urlStr.startsWith("blob:") || urlStr === "about:blank") {
-    return true;
-  }
-  try {
-    const parsed = new URL(urlStr);
-    if (parsed.origin === baseOrigin) return true;
-    return parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost";
-  } catch (_) {
-    return false;
-  }
-}
-
-(async () => {
-  const launched = await launchChromium();
-  if (launched && launched.unavailableReason) {
-    process.stdout.write(JSON.stringify({ status: "unavailable", reason: launched.unavailableReason }));
-    process.exitCode = 1;
-    return;
-  }
-  const browser = launched;
-  const helpers = {
-    chromium,
-    axeSrc: payload.axeSrc || "",
-    axePath: payload.axePath || "",
-    isAllowedOrigin,
-  };
-  try {
-    const runScenario = new Function(
-      "browser",
-      "payload",
-      "helpers",
-      `return (async () => {\n${payload.scenarioJs}\n})();`
-    );
-    const data = await runScenario(browser, payload, helpers);
-    process.stdout.write(JSON.stringify({ status: "ok", data: data === undefined ? {} : data }));
-  } catch (err) {
-    process.stdout.write(
-      JSON.stringify({
-        status: "failed",
-        error: String(err && (err.stack || err.message || err)),
-      })
-    );
-    process.exitCode = 1;
-  } finally {
-    await browser.close().catch(() => {});
-  }
-})();
-"""
+_find_chromium_executable = find_chromium_executable
 
 
 def run_node_playwright(
@@ -1779,73 +1684,21 @@ def run_node_playwright(
     include_axe: bool = False,
     timeout: float = 180.0,
 ) -> dict[str, Any]:
-    """Execute a Node Playwright scenario passing JSON payload strictly via `stdin`.
+    """Execute a Node Playwright scenario on the persistent Chromium runner.
 
     `scenario_js` executes inside `async (browser, payload, helpers) => { ... }` where
-    `helpers` exposes `{ chromium, axeSrc, axePath, isAllowedOrigin }`.
+    `helpers` exposes `{ chromium, axeSrc, axePath, isAllowedOrigin, waitForPageReady, gotoReady }`.
     Raises `AssertionError` / `RuntimeError` if runtime is unavailable or execution fails
     (never skips).
     """
-    info = detect_playwright_runtime()
-    if not (info["node_bin"] and info["node_playwright_dir"] and info["chromium_available"]):
-        msg = (
-            f"Node Playwright / Chromium runtime unavailable: node={info['node_bin']}, "
-            f"node_pw={info['node_playwright_dir']}, reason={info['reason']}"
-        )
-        if test_case is not None:
-            test_case.fail(msg)
-        raise RuntimeError(msg)
-
-    full_payload: dict[str, Any] = dict(payload or {})
-    full_payload["nodePlaywrightDir"] = info["node_playwright_dir"]
-    full_payload["executablePath"] = _find_chromium_executable(info)
-    full_payload["scenarioJs"] = scenario_js
-    if include_axe:
-        axe_path = Path(__file__).resolve().parent / "vendor" / "axe.min.js"
-        if not axe_path.is_file():
-            msg = f"Vendored axe-core not found at {axe_path}"
-            if test_case is not None:
-                test_case.fail(msg)
-            raise RuntimeError(msg)
-        full_payload["axePath"] = str(axe_path)
-        full_payload["axeSrc"] = axe_path.read_text(encoding="utf-8")
-
-    proc = subprocess.run(
-        [info["node_bin"], "-e", _NODE_PLAYWRIGHT_RUNNER_JS],
-        input=json.dumps(full_payload),
-        text=True,
-        capture_output=True,
+    return run_playwright_script(
+        test_case,
+        scenario_js,
+        payload,
+        include_axe=include_axe,
         timeout=timeout,
+        skip_if_unavailable=False,
     )
-    stdout = proc.stdout.strip()
-    if not stdout:
-        msg = f"Node Playwright runner produced no output (rc={proc.returncode}): stderr={proc.stderr}"
-        if test_case is not None:
-            test_case.fail(msg)
-        raise RuntimeError(msg)
-
-    try:
-        result = json.loads(stdout.splitlines()[-1])
-    except json.JSONDecodeError as exc:
-        msg = f"Invalid JSON from Node Playwright (rc={proc.returncode}): {exc}\nstdout={stdout}\nstderr={proc.stderr}"
-        if test_case is not None:
-            test_case.fail(msg)
-        raise RuntimeError(msg) from exc
-
-    if result.get("status") == "unavailable":
-        msg = f"Chromium failed to launch: {result.get('reason')}"
-        if test_case is not None:
-            test_case.fail(msg)
-        raise RuntimeError(msg)
-
-    if result.get("status") != "ok" or proc.returncode != 0:
-        msg = f"Node Playwright scenario failed: {result.get('error') or proc.stderr}"
-        if test_case is not None:
-            test_case.fail(msg)
-        raise AssertionError(msg)
-
-    data = result.get("data")
-    return dict(data) if isinstance(data, dict) else {"value": data}
 
 
 def seed_in_subprocess_db(
@@ -1860,6 +1713,7 @@ def seed_in_subprocess_db(
         raise RuntimeError("Server must be started with valid db_path, data_root, and static_root before seeding.")
 
     env = os.environ.copy()
+    env.setdefault("TEAMINFO_TEST_FAST_HASHERS", "1")
     env.update(
         {
             "DJANGO_SETTINGS_MODULE": "config.settings",

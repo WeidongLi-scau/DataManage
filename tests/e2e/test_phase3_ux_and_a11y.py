@@ -15,7 +15,6 @@ import unittest
 from tests.e2e.a11y_axe import (
     WAIT_FOR_SETTLED_ANIMATIONS_JS,
     assert_no_a11y_violations,
-    audit_routes_matrix,
     run_axe_audit_batch,
 )
 from tests.e2e.harness import (
@@ -26,12 +25,10 @@ from tests.e2e.harness import (
     make_bibtex_str,
     make_pdf_bytes,
     make_text_bytes,
-    run_node_playwright,
 )
+from tests.e2e.playwright_runner import run_playwright_script
 
 ensure_e2e_django()
-
-_ALL_VIEWPORTS: list[tuple[int, int]] = [(1440, 900), (1280, 800), (390, 844), (320, 640)]
 
 
 class Phase3ComplementaryUxAndA11yTests(unittest.TestCase):
@@ -162,16 +159,13 @@ class Phase3ComplementaryUxAndA11yTests(unittest.TestCase):
     def test_f17_t1_no_js_edit_publication_fields_submit_and_keep_open_and_question_toggle(self) -> None:
         scenario_js = r"""
 // 1) No-JS edit POST on /materials/<id>/edit/ persists publication fields without JS
-const noJsCtx = await browser.newContext({ javaScriptEnabled: false, viewport: { width: 1280, height: 800 } });
+const noJsCtx = await browser.newContext({
+  javaScriptEnabled: false,
+  viewport: { width: 1280, height: 800 },
+  storageState: helpers.storageState || undefined,
+});
 const noJsPage = await noJsCtx.newPage();
-await noJsPage.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await noJsPage.fill('input[name="username"]', payload.username);
-await noJsPage.fill('input[name="password"]', payload.password);
-await Promise.all([
-  noJsPage.waitForNavigation({ waitUntil: "networkidle" }),
-  noJsPage.click('button[type="submit"]'),
-]);
-await noJsPage.goto(`${payload.baseUrl}/materials/${payload.editPubId}/edit/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(noJsPage, `${payload.baseUrl}/materials/${payload.editPubId}/edit/`);
 const pubVisible = await noJsPage.evaluate(() => {
   const sec = document.querySelector("#publication-fields");
   return Boolean(sec && !sec.hasAttribute("hidden") && sec.getBoundingClientRect().height > 0);
@@ -181,9 +175,10 @@ await noJsPage.fill("#id_authors", "Wang, Jing and Zhang, Ming");
 await noJsPage.fill("#id_doi", "10.1109/TRO.2026.998877");
 await noJsPage.fill("#id_publication_year", "2026");
 await Promise.all([
-  noJsPage.waitForNavigation({ waitUntil: "networkidle" }),
+  noJsPage.waitForNavigation({ waitUntil: "load" }),
   noJsPage.click('button[type="submit"].primary'),
 ]);
+await helpers.waitForPageReady(noJsPage);
 const detailText = await noJsPage.evaluate(() => document.body.textContent || "");
 await noJsCtx.close();
 if (!detailText.includes("Wang, Jing") || !detailText.includes("10.1109/TRO.2026.998877")) {
@@ -191,16 +186,13 @@ if (!detailText.includes("Wang, Jing") || !detailText.includes("10.1109/TRO.2026
 }
 
 // 2) Mobile 390x844 data-keep-open="1" keeps filter disclosure open + userToggled preserves state
-const mobCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true });
+const mobCtx = await browser.newContext({
+  viewport: { width: 390, height: 844 },
+  hasTouch: true,
+  storageState: helpers.storageState || undefined,
+});
 const mobPage = await mobCtx.newPage();
-await mobPage.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await mobPage.fill('input[name="username"]', payload.username);
-await mobPage.fill('input[name="password"]', payload.password);
-await Promise.all([
-  mobPage.waitForNavigation({ waitUntil: "networkidle" }),
-  mobPage.click('button[type="submit"]'),
-]);
-await mobPage.goto(`${payload.baseUrl}/?folder=999999`, { waitUntil: "networkidle" });
+await helpers.gotoReady(mobPage, `${payload.baseUrl}/?folder=999999`);
 const keepOpenCheck = await mobPage.evaluate(() => {
   const details = document.querySelector("[data-mobile-filters]");
   return {
@@ -213,7 +205,7 @@ if (keepOpenCheck.keepOpen !== "1" || !keepOpenCheck.open || !keepOpenCheck.hasF
   throw new Error(`Mobile data-keep-open failed: ${JSON.stringify(keepOpenCheck)}`);
 }
 
-await mobPage.goto(`${payload.baseUrl}/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(mobPage, `${payload.baseUrl}/`);
 await mobPage.click(".search-filters-summary");
 await mobPage.setViewportSize({ width: 360, height: 740 });
 await mobPage.waitForTimeout(80);
@@ -230,16 +222,12 @@ if (userToggledCheck.userToggled !== "1" || !userToggledCheck.open) {
 }
 
 // 3) Shortcut modal: ? second-press toggles closed & close button returns focus
-const deskCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+const deskCtx = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  storageState: helpers.storageState || undefined,
+});
 const deskPage = await deskCtx.newPage();
-await deskPage.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await deskPage.fill('input[name="username"]', payload.username);
-await deskPage.fill('input[name="password"]', payload.password);
-await Promise.all([
-  deskPage.waitForNavigation({ waitUntil: "networkidle" }),
-  deskPage.click('button[type="submit"]'),
-]);
-await deskPage.goto(`${payload.baseUrl}/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(deskPage, `${payload.baseUrl}/`);
 await deskPage.focus("a.button.primary");
 await deskPage.keyboard.press("?");
 const open1 = await deskPage.evaluate(() => document.querySelector("#shortcut-help-dialog")?.open === true);
@@ -258,34 +246,30 @@ if (!open1 || !closedBySecondPress || closedByBtn.open || !closedByBtn.focusClas
 }
 return { keepOpenCheck, userToggledCheck, closedByBtn };
 """
-        run_node_playwright(
+        run_playwright_script(
             self,
             scenario_js,
             {
                 "baseUrl": self.server.base_url,
-                "username": self.staff.username,
-                "password": DEFAULT_E2E_PASSWORD,
                 "editPubId": self.edit_pub_mat.pk,
             },
+            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=False,
         )
 
     # F17-T2-1 complementary (<textarea> + real CDP Input.imeSetComposition)
     def test_f17_t2_shortcut_question_mark_ignored_in_textarea_and_cdp_ime(self) -> None:
         scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+const ctx = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
 const cdp = await ctx.newCDPSession(page);
 
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
-  page.click('button[type="submit"]'),
-]);
-
 // 1) Real <textarea> on /upload/ (#id_description) & /materials/<id>/ (#ann-body-input)
-await page.goto(`${payload.baseUrl}/upload/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/upload/`);
 await page.focus("#id_description");
 await page.keyboard.press("?");
 const uploadTa = await page.evaluate(() => ({
@@ -296,7 +280,7 @@ if (uploadTa.open || !uploadTa.val.includes("?")) {
   throw new Error(`Textarea #id_description ? guard failed: ${JSON.stringify(uploadTa)}`);
 }
 
-await page.goto(`${payload.baseUrl}/materials/${payload.pubId}/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/materials/${payload.pubId}/`);
 await page.focus("#ann-body-input");
 await page.keyboard.press("?");
 const annTa = await page.evaluate(() => ({
@@ -308,7 +292,7 @@ if (annTa.open || !annTa.val.includes("?")) {
 }
 
 // 2) Real CDP Input.imeSetComposition + keydown during active composition
-await page.goto(`${payload.baseUrl}/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/`);
 await page.focus("#search-query");
 await cdp.send("Input.imeSetComposition", { text: "？", selectionStart: 1, selectionEnd: 1 });
 await cdp.send("Input.dispatchKeyEvent", {
@@ -347,33 +331,30 @@ if (openDuringSearchIme || openDuringBodyIme) {
 }
 return { uploadTa, annTa, openDuringSearchIme, openDuringBodyIme };
 """
-        run_node_playwright(
+        run_playwright_script(
             self,
             scenario_js,
             {
                 "baseUrl": self.server.base_url,
-                "username": self.staff.username,
-                "password": DEFAULT_E2E_PASSWORD,
                 "pubId": self.pub_mat.pk,
             },
+            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=False,
         )
 
     # F17-T2-2 complementary ([data-no-js-only] strictly hidden when JS enabled)
     def test_f17_t2_no_js_controls_strictly_hidden_when_js_enabled(self) -> None:
         scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+const ctx = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
-  page.click('button[type="submit"]'),
-]);
 
 const summary = {};
 for (const route of payload.routes) {
-  await page.goto(`${payload.baseUrl}${route}`, { waitUntil: "networkidle" });
+  await helpers.gotoReady(page, `${payload.baseUrl}${route}`);
   const res = await page.evaluate(() => {
     const hasJs = document.documentElement.classList.contains("has-js");
     const els = Array.from(document.querySelectorAll("[data-no-js-only]"));
@@ -390,13 +371,11 @@ for (const route of payload.routes) {
 await ctx.close();
 return summary;
 """
-        run_node_playwright(
+        run_playwright_script(
             self,
             scenario_js,
             {
                 "baseUrl": self.server.base_url,
-                "username": self.staff.username,
-                "password": DEFAULT_E2E_PASSWORD,
                 "routes": [
                     "/?record_type=publication",
                     "/upload/",
@@ -406,6 +385,9 @@ return summary;
                     f"/projects/{self.group.pk}/files/",
                 ],
             },
+            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=False,
         )
 
     # F17-T2-4
@@ -418,18 +400,12 @@ for (const profile of payload.profiles) {
     viewport: vp,
     hasTouch: vp.width <= 480,
     bypassCSP: true,
+    storageState: helpers.storageState || undefined,
   });
   const page = await ctx.newPage();
-  await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-  await page.fill('input[name="username"]', payload.username);
-  await page.fill('input[name="password"]', payload.password);
-  await Promise.all([
-    page.waitForNavigation({ waitUntil: "networkidle" }),
-    page.click('button[type="submit"]'),
-  ]);
 
   for (const route of profile.routes) {
-    await page.goto(`${payload.baseUrl}${route}`, { waitUntil: "networkidle" });
+    await helpers.gotoReady(page, `${payload.baseUrl}${route}`);
     await page.addStyleTag({ content: "html { font-size: 24px !important; }" });
     await page.waitForTimeout(40);
     const audit = await page.evaluate(() => {
@@ -456,13 +432,11 @@ for (const profile of payload.profiles) {
 }
 return summary;
 """
-        run_node_playwright(
+        run_playwright_script(
             self,
             scenario_js,
             {
                 "baseUrl": self.server.base_url,
-                "username": self.staff.username,
-                "password": DEFAULT_E2E_PASSWORD,
                 "profiles": [
                     {
                         "viewport": {"width": 1280, "height": 800},
@@ -484,25 +458,23 @@ return summary;
                     },
                 ],
             },
+            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=False,
         )
 
     # F17-T2-5
     def test_f17_t2_no_js_end_to_end_core_flows_zero_blocked_actions(self) -> None:
         scenario_js = r"""
-const ctx = await browser.newContext({ javaScriptEnabled: false, viewport: { width: 1280, height: 800 } });
+const ctx = await browser.newContext({
+  javaScriptEnabled: false,
+  viewport: { width: 1280, height: 800 },
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
 
-// 1) Login
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
-  page.click('button[type="submit"]'),
-]);
-
-// 2) Upload a publication without JS
-await page.goto(`${payload.baseUrl}/upload/`, { waitUntil: "networkidle" });
+// 1) Upload a publication without JS
+await helpers.gotoReady(page, `${payload.baseUrl}/upload/`);
 await page.setInputFiles("#id_files", {
   name: "nojs_flow_paper.pdf",
   mimeType: "application/pdf",
@@ -515,65 +487,71 @@ await page.fill("#id_authors", "Zhang, Ming");
 await page.fill("#id_publication_year", "2026");
 await page.fill("#id_doi", "10.1109/NOJS.2026.777");
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
+  page.waitForNavigation({ waitUntil: "load" }),
   page.click("#upload-submit-btn"),
 ]);
+await helpers.waitForPageReady(page);
 const matHref = await page.getAttribute('.manage-table a[href^="/materials/"]', "href");
 if (!matHref) throw new Error("Missing uploaded material link on batch page");
 
-// 3) Toggle star on detail page -> verify in /workspace/starred/
-await page.goto(`${payload.baseUrl}${matHref}`, { waitUntil: "networkidle" });
+// 2) Toggle star on detail page -> verify in /workspace/starred/
+await helpers.gotoReady(page, `${payload.baseUrl}${matHref}`);
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
+  page.waitForNavigation({ waitUntil: "load" }),
   page.click('[data-star-form] button[type="submit"]'),
 ]);
-await page.goto(`${payload.baseUrl}/workspace/starred/`, { waitUntil: "networkidle" });
+await helpers.waitForPageReady(page);
+await helpers.gotoReady(page, `${payload.baseUrl}/workspace/starred/`);
 const starredOk = await page.evaluate(() => document.body.textContent.includes("NoJS Full Journey Paper"));
 if (!starredOk) throw new Error("No-JS starred material missing from /workspace/starred/");
 
-// 4) Post annotation without JS
-await page.goto(`${payload.baseUrl}${matHref}`, { waitUntil: "networkidle" });
+// 3) Post annotation without JS
+await helpers.gotoReady(page, `${payload.baseUrl}${matHref}`);
 await page.fill("#ann-body-input", "No-JS end-to-end annotation check.");
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
+  page.waitForNavigation({ waitUntil: "load" }),
   page.click('form.annotation-create-form button[type="submit"]'),
 ]);
+await helpers.waitForPageReady(page);
 const annOk = await page.evaluate(() => document.body.textContent.includes("No-JS end-to-end annotation check."));
 if (!annOk) throw new Error("No-JS annotation did not persist");
 
-// 5) Save filter via no-JS disclosure
-await page.goto(`${payload.baseUrl}/?record_type=publication`, { waitUntil: "networkidle" });
+// 4) Save filter via no-JS disclosure
+await helpers.gotoReady(page, `${payload.baseUrl}/?record_type=publication`);
 await page.click("details.save-filter-disclosure summary");
 await page.fill("#save-filter-name", "NoJS Journey Preset");
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
+  page.waitForNavigation({ waitUntil: "load" }),
   page.click("details.save-filter-disclosure button[type='submit']"),
 ]);
+await helpers.waitForPageReady(page);
 const sfOk = await page.evaluate(() => document.body.textContent.includes("NoJS Journey Preset"));
 if (!sfOk) throw new Error("No-JS saved filter missing from preset bar");
 
-// 6) Soft-delete via [data-delete-fallback] and verify removed from /workspace/starred/
-await page.goto(`${payload.baseUrl}${matHref}`, { waitUntil: "networkidle" });
+// 5) Soft-delete via [data-delete-fallback] and verify removed from /workspace/starred/
+await helpers.gotoReady(page, `${payload.baseUrl}${matHref}`);
 await page.click("details[data-delete-fallback] summary");
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
+  page.waitForNavigation({ waitUntil: "load" }),
   page.click('details[data-delete-fallback] button[type="submit"]'),
 ]);
-await page.goto(`${payload.baseUrl}/workspace/starred/`, { waitUntil: "networkidle" });
+await helpers.waitForPageReady(page);
+await helpers.gotoReady(page, `${payload.baseUrl}/workspace/starred/`);
 const removedFromStarred = await page.evaluate(() => !document.body.textContent.includes("NoJS Full Journey Paper"));
 await ctx.close();
 if (!removedFromStarred) throw new Error("Soft-deleted material still visible in /workspace/starred/");
 return { matHref, starredOk, annOk, sfOk, removedFromStarred };
 """
-        res = run_node_playwright(
+        res = run_playwright_script(
             self,
             scenario_js,
             {
                 "baseUrl": self.server.base_url,
-                "username": self.staff.username,
-                "password": DEFAULT_E2E_PASSWORD,
                 "pdfBase64": base64.b64encode(make_pdf_bytes("NoJS Full Journey PDF")).decode("ascii"),
             },
+            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=False,
         )
         # Clean up created material & saved filter so empty-state tests remain order-independent
         from library.models import Material, SavedFilter
@@ -586,61 +564,11 @@ return { matHref, starredOk, annOk, sfOk, removedFromStarred };
         mat_obj.delete()
         SavedFilter.objects.filter(user=self.staff, name="NoJS Journey Preset").delete()
 
-    # F18-T1-1 / T1-2 / T1-3 complementary (6 missing §5.1 routes + mobile expanded filters + explicit dark)
+    # F18-T1-1 / T1-2 / T1-3 complementary (explicit [data-theme-set="dark"] toggle on secondary CSS pages)
     def test_f18_t1_missing_core_routes_light_dark_and_mobile_expanded_filters_axe(self) -> None:
-        missing_staff_routes = [
-            {"path": f"/batches/{self.batch.pk}/", "label": "batch-detail"},
-            {"path": "/my/uploads/", "label": "my-uploads"},
-            {"path": "/manage/groups/", "label": "manage-groups"},
-            {"path": "/manage/categories/", "label": "manage-categories"},
-            {"path": "/manage/journals/", "label": "manage-journals"},
-        ]
-        staff_reports = audit_routes_matrix(
-            base_url=self.server.base_url,
-            routes=missing_staff_routes,
-            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
-            viewports=_ALL_VIEWPORTS,
-            schemes=["light", "dark"],
-            timeout=240.0,
-            test_case=self,
-        )
-        assert_no_a11y_violations(staff_reports, check_overflow=True, test_case=self)
-
-        # /password/change/ with forced-password-change user across all 4 viewports in light & dark
-        pw_reports = audit_routes_matrix(
-            base_url=self.server.base_url,
-            routes=[{"path": "/password/change/", "label": "password-change"}],
-            credentials=(self.forced_pw_user.username, DEFAULT_E2E_PASSWORD),
-            viewports=_ALL_VIEWPORTS,
-            schemes=["light", "dark"],
-            timeout=180.0,
-            test_case=self,
-        )
-        assert_no_a11y_violations(pw_reports, check_overflow=True, test_case=self)
-
-        # Mobile 390x844 & 320x640 expanded filters state on / in light & dark
-        mob_contexts = [
-            {"viewport": (390, 844), "colorScheme": "light", "forcedColors": "none", "hasTouch": True},
-            {"viewport": (390, 844), "colorScheme": "dark", "forcedColors": "none", "hasTouch": True},
-            {"viewport": (320, 640), "colorScheme": "light", "forcedColors": "none", "hasTouch": True},
-            {"viewport": (320, 640), "colorScheme": "dark", "forcedColors": "none", "hasTouch": True},
-        ]
-        mob_expanded_reports = run_axe_audit_batch(
-            base_url=self.server.base_url,
-            routes=[
-                {
-                    "path": "/",
-                    "label": "home-mobile-filters-expanded",
-                    "actionJs": "document.querySelector('.search-filters-summary')?.click();",
-                }
-            ],
-            contexts=mob_contexts,
-            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
-            test_case=self,
-        )
-        assert_no_a11y_violations(mob_expanded_reports, check_overflow=True, test_case=self)
-
-        # Explicit [data-theme-set="dark"] scan on secondary CSS pages (/materials/<id>/, /upload/, /manage/audit/)
+        # Generic route matrices (/batches/<id>/, /my/uploads/, /manage/*, /password/change/,
+        # home-mobile-filters-expanded) are consolidated in a11y_axe.run_canonical_a11y_audit.
+        # Keep the unique explicit [data-theme-set="dark"] JS toggle scan on secondary CSS pages.
         explicit_dark_routes = [
             {
                 "path": f"/materials/{self.pub_mat.pk}/",
@@ -672,27 +600,6 @@ return { matHref, starredOk, annOk, sfOk, removedFromStarred };
 
     # F18-T1-4
     def test_f18_t1_forced_colors_active_all_4_viewports_borders_and_focus_rings(self) -> None:
-        fc_routes = [
-            {"path": "/?record_type=publication", "label": "fc-home-chips-toggle"},
-            {"path": "/upload/", "label": "fc-upload-form"},
-            {"path": "/manage/users/", "label": "fc-manage-table"},
-            {
-                "path": f"/materials/{self.pub_mat.pk}/",
-                "label": "fc-detail-open-dialog",
-                "actionJs": "document.querySelector('[data-open-delete-dialog]')?.click();",
-            },
-        ]
-        fc_reports = audit_routes_matrix(
-            base_url=self.server.base_url,
-            routes=fc_routes,
-            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
-            viewports=_ALL_VIEWPORTS,
-            schemes=["forced-colors"],
-            timeout=240.0,
-            test_case=self,
-        )
-        assert_no_a11y_violations(fc_reports, check_overflow=True, test_case=self)
-
         # Verify computed borders & :focus-visible outline under forced-colors: active
         scenario_js = r"""
 for (const vp of [{ width: 1280, height: 800 }, { width: 320, height: 640 }]) {
@@ -701,17 +608,11 @@ for (const vp of [{ width: 1280, height: 800 }, { width: 320, height: 640 }]) {
     colorScheme: "light",
     forcedColors: "active",
     hasTouch: vp.width <= 480,
+    storageState: helpers.storageState || undefined,
   });
   const page = await ctx.newPage();
-  await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-  await page.fill('input[name="username"]', payload.username);
-  await page.fill('input[name="password"]', payload.password);
-  await Promise.all([
-    page.waitForNavigation({ waitUntil: "networkidle" }),
-    page.click('button[type="submit"]'),
-  ]);
 
-  await page.goto(`${payload.baseUrl}/?record_type=publication`, { waitUntil: "networkidle" });
+  await helpers.gotoReady(page, `${payload.baseUrl}/?record_type=publication`);
   // Trigger keyboard Tab focus so :focus-visible activates
   await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
@@ -744,7 +645,7 @@ for (const vp of [{ width: 1280, height: 800 }, { width: 320, height: 640 }]) {
     throw new Error(`Forced-colors borders/focus check failed (${vp.width}): ${JSON.stringify(homeFc)}`);
   }
 
-  await page.goto(`${payload.baseUrl}/materials/${payload.pubId}/`, { waitUntil: "networkidle" });
+  await helpers.gotoReady(page, `${payload.baseUrl}/materials/${payload.pubId}/`);
   await page.click("[data-open-delete-dialog]");
   const dlgBorder = await page.evaluate(() => {
     const dlg = document.querySelector("#delete-material-dialog");
@@ -757,62 +658,42 @@ for (const vp of [{ width: 1280, height: 800 }, { width: 320, height: 640 }]) {
 }
 return { ok: true };
 """
-        run_node_playwright(
+        run_playwright_script(
             self,
             scenario_js,
             {
                 "baseUrl": self.server.base_url,
-                "username": self.staff.username,
-                "password": DEFAULT_E2E_PASSWORD,
                 "pubId": self.pub_mat.pk,
             },
+            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=False,
         )
 
     # F18-T1-5
     def test_f18_t1_axe_runs_without_external_network_and_under_strict_csp(self) -> None:
-        routes = [
-            "/",
-            "/workspace/starred/",
-            "/publications/",
-            "/upload/",
-            f"/materials/{self.pub_mat.pk}/",
-            "/manage/audit/",
-            "/system/",
-        ]
-        reports = run_axe_audit_batch(
-            base_url=self.server.base_url,
-            routes=routes,
-            contexts=[
-                {"viewport": (1280, 800), "colorScheme": "light", "forcedColors": "none"},
-                {"viewport": (1280, 800), "colorScheme": "dark", "forcedColors": "none"},
-            ],
-            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
-            bypass_csp=False,
-            check_external_requests=True,
-            test_case=self,
-        )
-        assert_no_a11y_violations(reports, check_overflow=True, test_case=self)
-        for rep in reports:
-            self.assertEqual(rep.get("externalRequests"), [])
-
         # Confirm zero securitypolicyviolation events while axe runs with bypassCSP: false
         scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, bypassCSP: false });
+const baseOrigin = new URL(payload.baseUrl).origin;
+const ctx = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  bypassCSP: false,
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
+const externalRequests = [];
 await page.addInitScript(() => {
   window.__cspViolations = [];
   document.addEventListener("securitypolicyviolation", (e) => {
     window.__cspViolations.push(e.violatedDirective);
   });
 });
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
-  page.click('button[type="submit"]'),
-]);
-await page.goto(`${payload.baseUrl}/`, { waitUntil: "networkidle" });
+page.on("request", (req) => {
+  if (!helpers.isAllowedOrigin(req.url(), baseOrigin)) {
+    externalRequests.push(req.url());
+  }
+});
+await helpers.gotoReady(page, `${payload.baseUrl}/`);
 await page.evaluate(helpers.axeSrc);
 const res = await page.evaluate(async () => {
   const settleAnimations = __WAIT_FOR_SETTLED_ANIMATIONS_JS__;
@@ -827,20 +708,19 @@ const res = await page.evaluate(async () => {
   };
 });
 await ctx.close();
-if (res.blocking.length || res.cspViolations.length) {
-  throw new Error(`Strict-CSP axe scan failed: ${JSON.stringify(res)}`);
+if (res.blocking.length || res.cspViolations.length || externalRequests.length) {
+  throw new Error(`Strict-CSP axe scan failed: ${JSON.stringify({ ...res, externalRequests })}`);
 }
 return { ok: true };
 """.replace("__WAIT_FOR_SETTLED_ANIMATIONS_JS__", WAIT_FOR_SETTLED_ANIMATIONS_JS)
-        run_node_playwright(
+        run_playwright_script(
             self,
             scenario_js,
-            {
-                "baseUrl": self.server.base_url,
-                "username": self.staff.username,
-                "password": DEFAULT_E2E_PASSWORD,
-            },
+            {"baseUrl": self.server.base_url},
             include_axe=True,
+            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=False,
         )
 
     # F18-T2-1
@@ -927,37 +807,22 @@ return { ok: true };
 
     # F18-T2-2
     def test_f18_t2_axe_empty_states_light_and_dark(self) -> None:
+        # home-empty, projects-empty, and starred-empty are covered by canonical audit in test_phase3_a11y_axe.py;
+        # keep the unique completely-empty /recycle-bin/ state here.
         empty_ctx = [
             {"viewport": (1280, 800), "colorScheme": "light", "forcedColors": "none"},
             {"viewport": (1280, 800), "colorScheme": "dark", "forcedColors": "none"},
             {"viewport": (390, 844), "colorScheme": "light", "forcedColors": "none", "hasTouch": True},
             {"viewport": (390, 844), "colorScheme": "dark", "forcedColors": "none", "hasTouch": True},
         ]
-        # Empty / (no search match) & empty /recycle-bin/ as staff
         staff_empty_reports = run_axe_audit_batch(
             base_url=self.server.base_url,
-            routes=[
-                {"path": "/?q=no_such_match_xyz_999", "label": "home-empty"},
-                {"path": "/recycle-bin/", "label": "recycle-bin-empty"},
-            ],
+            routes=[{"path": "/recycle-bin/", "label": "recycle-bin-empty"}],
             contexts=empty_ctx,
             credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
             test_case=self,
         )
         assert_no_a11y_violations(staff_empty_reports, check_overflow=True, test_case=self)
-
-        # Empty /projects/ & /workspace/starred/ as 0-group, 0-star user
-        user_empty_reports = run_axe_audit_batch(
-            base_url=self.server.base_url,
-            routes=[
-                {"path": "/projects/", "label": "projects-empty"},
-                {"path": "/workspace/starred/", "label": "starred-empty"},
-            ],
-            contexts=empty_ctx,
-            credentials=(self.empty_user.username, DEFAULT_E2E_PASSWORD),
-            test_case=self,
-        )
-        assert_no_a11y_violations(user_empty_reports, check_overflow=True, test_case=self)
 
     # F18-T2-3
     def test_f18_t2_axe_form_validation_error_and_409_states(self) -> None:
@@ -993,40 +858,39 @@ const runAxeOnCurrent = async (page, label, expectedStatus) => {
 
 const reports = [];
 for (const scheme of ["light", "dark"]) {
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: scheme });
+  // 1) /login/ invalid credentials error alert (unauthenticated, auth-mutating flow: bypass storageState)
+  const anonCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: scheme });
+  const anonPage = await anonCtx.newPage();
+  await helpers.gotoReady(anonPage, `${payload.baseUrl}/login/`, { selector: 'input[name="username"]' });
+  await anonPage.fill('input[name="username"]', payload.username);
+  await anonPage.fill('input[name="password"]', "Wrong-Password!999");
+  await Promise.all([
+    anonPage.waitForNavigation({ waitUntil: "load" }),
+    anonPage.click('button[type="submit"]'),
+  ]);
+  await helpers.waitForPageReady(anonPage, { selector: ".alert.error" });
+  reports.push(await runAxeOnCurrent(anonPage, `login-error-${scheme}`, 200));
+  await anonCtx.close();
+
+  const ctx = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    colorScheme: scheme,
+    storageState: helpers.storageState || undefined,
+  });
   const page = await ctx.newPage();
 
-  // 1) /login/ invalid credentials error alert
-  await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-  await page.fill('input[name="username"]', payload.username);
-  await page.fill('input[name="password"]', "Wrong-Password!999");
-  await Promise.all([
-    page.waitForNavigation({ waitUntil: "networkidle" }),
-    page.click('button[type="submit"]'),
-  ]);
-  await page.waitForSelector(".alert.error", { timeout: 5000 });
-  reports.push(await runAxeOnCurrent(page, `login-error-${scheme}`, 200));
-
-  // Now login cleanly
-  await page.fill('input[name="username"]', payload.username);
-  await page.fill('input[name="password"]', payload.password);
-  await Promise.all([
-    page.waitForNavigation({ waitUntil: "networkidle" }),
-    page.click('button[type="submit"]'),
-  ]);
-
   // 2) /publications/import-bib/ empty/malformed BibTeX error alert
-  await page.goto(`${payload.baseUrl}/publications/import-bib/`, { waitUntil: "networkidle" });
+  await helpers.gotoReady(page, `${payload.baseUrl}/publications/import-bib/`);
   await page.fill("#bib-text-input", "not valid bibtex {{{");
   await Promise.all([
-    page.waitForNavigation({ waitUntil: "networkidle" }),
+    page.waitForNavigation({ waitUntil: "load" }),
     page.click('button[type="submit"].primary'),
   ]);
-  await page.waitForSelector(".alert.error", { timeout: 5000 });
+  await helpers.waitForPageReady(page, { selector: ".alert.error" });
   reports.push(await runAxeOnCurrent(page, `import-bib-error-${scheme}`, 200));
 
   // 3) /upload/ client-side group validation error state (#group-error visible with aria-invalid="true")
-  await page.goto(`${payload.baseUrl}/upload/`, { waitUntil: "networkidle" });
+  await helpers.gotoReady(page, `${payload.baseUrl}/upload/`);
   await page.setInputFiles("#id_files", {
     name: "validation_sample.txt",
     mimeType: "text/plain",
@@ -1044,7 +908,7 @@ for (const scheme of ["light", "dark"]) {
   reports.push(await runAxeOnCurrent(page, `upload-error-${scheme}`, 200));
 
   // 4) /materials/<id>/edit/ HTTP 409 conflict banner state
-  await page.goto(`${payload.baseUrl}/materials/${payload.editPubId}/edit/`, { waitUntil: "networkidle" });
+  await helpers.gotoReady(page, `${payload.baseUrl}/materials/${payload.editPubId}/edit/`);
   // Simulate stale expected_updated_at token before submitting
   await page.evaluate(() => {
     const inp = document.querySelector('input[name="expected_updated_at"]');
@@ -1054,14 +918,14 @@ for (const scheme of ["light", "dark"]) {
     page.waitForResponse((r) => r.url().includes(`/materials/${payload.editPubId}/edit/`) && r.request().method() === "POST"),
     page.click('button[type="submit"].primary'),
   ]);
-  await page.waitForSelector(".conflict-banner", { timeout: 5000 });
+  await helpers.waitForPageReady(page, { selector: ".conflict-banner" });
   reports.push(await runAxeOnCurrent(page, `edit-409-conflict-${scheme}`, resp409.status()));
 
   await ctx.close();
 }
 return { reports };
 """.replace("__WAIT_FOR_SETTLED_ANIMATIONS_JS__", WAIT_FOR_SETTLED_ANIMATIONS_JS)
-        data = run_node_playwright(
+        data = run_playwright_script(
             self,
             scenario_js,
             {
@@ -1071,6 +935,9 @@ return { reports };
                 "editPubId": self.edit_pub_mat.pk,
             },
             include_axe=True,
+            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=False,
         )
         reports = data["reports"]
         self.assertEqual(len(reports), 8)
@@ -1150,19 +1017,15 @@ return { reports };
             "/manage/audit/",
         ]
         scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+const ctx = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
-  page.click('button[type="submit"]'),
-]);
 
 const failures = [];
 for (const route of payload.routes) {
-  const resp = await page.goto(`${payload.baseUrl}${route}`, { waitUntil: "networkidle" });
+  const resp = await helpers.gotoReady(page, `${payload.baseUrl}${route}`);
   const status = resp ? resp.status() : 0;
   const audit = await page.evaluate(() => {
     const mainCount = document.querySelectorAll("main").length;
@@ -1204,13 +1067,14 @@ if (failures.length) {
 }
 return { checkedRoutes: payload.routes.length };
 """
-        run_node_playwright(
+        run_playwright_script(
             self,
             scenario_js,
             {
                 "baseUrl": self.server.base_url,
-                "username": self.staff.username,
-                "password": DEFAULT_E2E_PASSWORD,
                 "routes": routes,
             },
+            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=False,
         )

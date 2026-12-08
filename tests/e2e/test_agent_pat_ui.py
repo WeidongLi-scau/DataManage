@@ -19,8 +19,8 @@ from tests.e2e.harness import (
     LiveE2EServer,
     SeedFactory,
     ensure_e2e_django,
-    run_node_playwright,
 )
+from tests.e2e.playwright_runner import run_playwright_script
 
 ensure_e2e_django()
 
@@ -599,7 +599,11 @@ class AgentPatLifecycleAndSecurityUITests(unittest.TestCase):
     def test_tier3_playwright_pat_copy_fallback_strict_csp_and_non_js_form(self) -> None:
         scenario_js = r"""
 const baseOrigin = new URL(payload.baseUrl).origin;
-const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, bypassCSP: false });
+const ctx = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  bypassCSP: false,
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
 const cspViolations = [];
 const pageErrors = [];
@@ -632,18 +636,8 @@ const collectCsp = async () => {
   if (items.length) cspViolations.push(...items);
 };
 
-// 1) Login and navigate to /account/
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await collectCsp();
-await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
-  page.click('button[type="submit"]'),
-]);
-await collectCsp();
-
-await page.goto(`${payload.baseUrl}/account/`, { waitUntil: "networkidle" });
+// 1) Navigate to /account/
+await helpers.gotoReady(page, `${payload.baseUrl}/account/`);
 const navState = await page.evaluate(() => ({
   ariaCurrentCount: document.querySelectorAll('nav a[aria-current="page"]').length,
   inlineEvents: Array.from(document.querySelectorAll("*")).filter((el) =>
@@ -680,9 +674,10 @@ const created = await page.evaluate(() => {
 });
 await collectCsp();
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
+  page.waitForNavigation({ waitUntil: "load" }),
   page.click('[data-pw-pat-submit="1"]'),
 ]);
+await helpers.waitForPageReady(page);
 
 const bodyText = await page.textContent("main");
 const secretMatch = (bodyText || "").match(/\b(ti_pat_[0-9a-fA-F]{8}_[A-Za-z0-9_-]{24,})\b/);
@@ -715,7 +710,7 @@ if (!copyStatus || !copyStatus.trim()) {
 await collectCsp();
 
 // 4) Reload /account/ -> plaintext secret must disappear
-await page.goto(`${payload.baseUrl}/account/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/account/`);
 const reloadText = await page.textContent("main");
 if ((reloadText || "").includes(secretMatch[1])) {
   throw new Error("Plaintext PAT leaked after reload on /account/");
@@ -723,7 +718,7 @@ if ((reloadText || "").includes(secretMatch[1])) {
 await collectCsp();
 
 // 5) Check /account/agent-skill/ under Strict CSP + axe
-await page.goto(`${payload.baseUrl}/account/agent-skill/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/account/agent-skill/`);
 await page.evaluate(helpers.axeSrc);
 const axeRes = await page.evaluate(async () => {
   const settleAnimations = __WAIT_FOR_SETTLED_ANIMATIONS_JS__;
@@ -741,16 +736,14 @@ await collectCsp();
 await ctx.close();
 
 // 6) Non-JS fallback: ensure standard form submission creates & revokes PAT without JS
-const noJsCtx = await browser.newContext({ javaScriptEnabled: false, viewport: { width: 1280, height: 800 }, bypassCSP: false });
+const noJsCtx = await browser.newContext({
+  javaScriptEnabled: false,
+  viewport: { width: 1280, height: 800 },
+  bypassCSP: false,
+  storageState: helpers.storageState || undefined,
+});
 const noJsPage = await noJsCtx.newPage();
-await noJsPage.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await noJsPage.fill('input[name="username"]', payload.username);
-await noJsPage.fill('input[name="password"]', payload.password);
-await Promise.all([
-  noJsPage.waitForNavigation({ waitUntil: "networkidle" }),
-  noJsPage.click('button[type="submit"]'),
-]);
-await noJsPage.goto(`${payload.baseUrl}/account/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(noJsPage, `${payload.baseUrl}/account/`);
 const noJsSubmitSelector = await noJsPage.evaluate(() => {
   const forms = Array.from(document.querySelectorAll("form"));
   const patForm = forms.find((f) => f.querySelector('input[name="scopes"]'));
@@ -765,9 +758,10 @@ if (!noJsSubmitSelector) {
   throw new Error("Non-JS PAT form not found");
 }
 await Promise.all([
-  noJsPage.waitForNavigation({ waitUntil: "networkidle" }),
+  noJsPage.waitForNavigation({ waitUntil: "load" }),
   noJsPage.click(noJsSubmitSelector),
 ]);
+await helpers.waitForPageReady(noJsPage);
 const noJsBody = await noJsPage.textContent("main");
 const noJsMatch = (noJsBody || "").match(/\b(ti_pat_[0-9a-fA-F]{8}_[A-Za-z0-9_-]{24,})\b/);
 if (!noJsMatch) {
@@ -789,21 +783,20 @@ if (
 }
 return { createdPrefix: secretMatch[1].split("_").slice(0, 3).join("_"), noJsPrefix: noJsMatch[1].split("_").slice(0, 3).join("_") };
 """.replace("__WAIT_FOR_SETTLED_ANIMATIONS_JS__", WAIT_FOR_SETTLED_ANIMATIONS_JS)
-        result = run_node_playwright(
+        result = run_playwright_script(
             self,
             scenario_js,
-            {
-                "baseUrl": self.server.base_url,
-                "username": self.member.username,
-                "password": DEFAULT_E2E_PASSWORD,
-            },
+            {"baseUrl": self.server.base_url},
             include_axe=True,
+            credentials=(self.member.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=False,
         )
         self.assertRegex(result["createdPrefix"], r"^ti_pat_[0-9a-fA-F]{8}$")
         self.assertRegex(result["noJsPrefix"], r"^ti_pat_[0-9a-fA-F]{8}$")
 
     def test_tier3_wcag22_aa_strict_csp_matrix_account_skill_and_manage_users(self) -> None:
-        # Ensure member has an active PAT rendered in the table for /account/ and /manage/users/ scans.
+        # Ensure member has an active PAT rendered in the table for /account/ and /manage/users/<id>/ scans.
         m_client = self.server.make_client()
         try:
             m_client.login(self.member.username, DEFAULT_E2E_PASSWORD, expect_success=True)
@@ -811,12 +804,12 @@ return { createdPrefix: secretMatch[1].split("_").slice(0, 3).join("_"), noJsPre
         finally:
             m_client.close()
 
+        # /account/agent-skill/ and /manage/users/ generic routes are covered by a11y_axe.run_canonical_a11y_audit;
+        # scan active-PAT-populated /account/ and /manage/users/<member_id>/ under canonical profile (PR vs --full-a11y).
         member_reports = audit_routes_matrix(
             base_url=self.server.base_url,
-            routes=["/account/", "/account/agent-skill/"],
+            routes=["/account/"],
             credentials=(self.member.username, DEFAULT_E2E_PASSWORD),
-            viewports=[(1440, 900), (1280, 800), (390, 844), (320, 640)],
-            schemes=["light", "dark", "forced-colors"],
             bypass_csp=False,
             test_case=self,
         )
@@ -824,10 +817,8 @@ return { createdPrefix: secretMatch[1].split("_").slice(0, 3).join("_"), noJsPre
 
         staff_reports = audit_routes_matrix(
             base_url=self.server.base_url,
-            routes=["/manage/users/", f"/manage/users/{self.member.pk}/"],
+            routes=[f"/manage/users/{self.member.pk}/"],
             credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
-            viewports=[(1440, 900), (1280, 800), (390, 844), (320, 640)],
-            schemes=["light", "dark", "forced-colors"],
             bypass_csp=False,
             test_case=self,
         )
@@ -835,17 +826,15 @@ return { createdPrefix: secretMatch[1].split("_").slice(0, 3).join("_"), noJsPre
 
         # Verify mobile touch-target sizing (>= 44px height, >= 16px font-size) & .manage-table stacking at 320x640.
         mobile_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 320, height: 640 }, hasTouch: true, bypassCSP: false });
+const ctx = await browser.newContext({
+  viewport: { width: 320, height: 640 },
+  hasTouch: true,
+  bypassCSP: false,
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
-  page.click('button[type="submit"]'),
-]);
 for (const route of ["/account/", "/account/agent-skill/", "/manage/users/"]) {
-  await page.goto(`${payload.baseUrl}${route}`, { waitUntil: "networkidle" });
+  await helpers.gotoReady(page, `${payload.baseUrl}${route}`);
   const audit = await page.evaluate(() => {
     const badInputs = [];
     const els = document.querySelectorAll(
@@ -874,14 +863,13 @@ for (const route of ["/account/", "/account/agent-skill/", "/manage/users/"]) {
 await ctx.close();
 return { ok: true };
 """
-        run_node_playwright(
+        run_playwright_script(
             self,
             mobile_js,
-            {
-                "baseUrl": self.server.base_url,
-                "username": self.staff.username,
-                "password": DEFAULT_E2E_PASSWORD,
-            },
+            {"baseUrl": self.server.base_url},
+            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=False,
         )
 
     def test_tier4_admin_offboarding_and_security_incident_containment(self) -> None:

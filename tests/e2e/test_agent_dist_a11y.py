@@ -24,7 +24,7 @@ import zipfile
 import requests
 import yaml
 
-from tests.e2e.a11y_axe import assert_no_a11y_violations, audit_routes_matrix
+from tests.e2e.a11y_axe import WAIT_FOR_SETTLED_ANIMATIONS_JS, assert_no_a11y_violations, audit_routes_matrix
 from tests.e2e.harness import (
     DEFAULT_E2E_PASSWORD,
     REPO_ROOT,
@@ -32,9 +32,9 @@ from tests.e2e.harness import (
     LiveE2EServer,
     SeedFactory,
     ensure_e2e_django,
-    run_node_playwright,
     seed_in_subprocess_db,
 )
+from tests.e2e.playwright_runner import run_playwright_script
 
 ensure_e2e_django()
 
@@ -396,20 +396,15 @@ class AgentSkillBundleAndInstallerE2ETests(unittest.TestCase):
             self.assertTrue((sibling_skill / "SKILL.md").exists())
 
     def test_tier3_playwright_agent_skill_page_strict_csp_copy_and_a11y(self) -> None:
-        reports = audit_routes_matrix(
-            base_url=self.server.base_url,
-            routes=["/account/agent-skill/"],
-            credentials=(self.member.username, DEFAULT_E2E_PASSWORD),
-            viewports=[(1440, 900), (1280, 800), (390, 844), (320, 640)],
-            schemes=["light", "dark", "forced-colors"],
-            bypass_csp=False,
-            test_case=self,
-        )
-        assert_no_a11y_violations(reports, check_overflow=True, test_case=self)
-
+        # Generic 4x3 matrix on /account/agent-skill/ is covered by a11y_axe.run_canonical_a11y_audit;
+        # verify Strict CSP, zero external requests, 390px overflow, clipboard fallback, and post-copy axe here.
         scenario_js = r"""
 const baseOrigin = new URL(payload.baseUrl).origin;
-const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, bypassCSP: false });
+const ctx = await browser.newContext({
+  viewport: { width: 390, height: 844 },
+  bypassCSP: false,
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
 const cspViolations = [];
 const pageErrors = [];
@@ -435,17 +430,7 @@ const collectCsp = async () => {
   if (items.length) cspViolations.push(...items);
 };
 
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await collectCsp();
-await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
-  page.click('button[type="submit"]'),
-]);
-await collectCsp();
-
-await page.goto(`${payload.baseUrl}/account/agent-skill/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/account/agent-skill/`);
 const overflow = await page.evaluate(() => ({
   sw: document.documentElement.scrollWidth,
   iw: window.innerWidth,
@@ -472,31 +457,41 @@ if (overflow.copyCount > 0) {
   }
 }
 
+await page.evaluate(helpers.axeSrc);
+const axeBlocking = await page.evaluate(async () => {
+  const settleAnimations = __WAIT_FOR_SETTLED_ANIMATIONS_JS__;
+  await settleAnimations();
+  const report = await window.axe.run(document, {
+    runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] },
+    iframes: false,
+  });
+  return (report.violations || []).filter((v) => ["critical", "serious"].includes(v.impact));
+});
+
 await collectCsp();
 await ctx.close();
-if (cspViolations.length || pageErrors.length || consoleErrors.length || externalRequests.length) {
-  throw new Error(JSON.stringify({ cspViolations, pageErrors, consoleErrors, externalRequests }));
+if (axeBlocking.length || cspViolations.length || pageErrors.length || consoleErrors.length || externalRequests.length) {
+  throw new Error(JSON.stringify({ axeBlocking, cspViolations, pageErrors, consoleErrors, externalRequests }));
 }
 return { ok: true };
-"""
-        run_node_playwright(
+""".replace("__WAIT_FOR_SETTLED_ANIMATIONS_JS__", WAIT_FOR_SETTLED_ANIMATIONS_JS)
+        run_playwright_script(
             self,
             scenario_js,
-            {
-                "baseUrl": self.server.base_url,
-                "username": self.member.username,
-                "password": DEFAULT_E2E_PASSWORD,
-            },
+            {"baseUrl": self.server.base_url},
             include_axe=True,
+            credentials=(self.member.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=False,
         )
 
     def test_tier3_playwright_lab_guide_pages_strict_csp_and_a11y(self) -> None:
+        # /guide/ and /guide/quick-start/ are covered by a11y_axe.run_canonical_a11y_audit;
+        # scan the unique query/skill guide routes here under canonical profile (PR vs --full-a11y).
         reports = audit_routes_matrix(
             base_url=self.server.base_url,
-            routes=["/guide/", "/guide/?q=BibTeX", "/guide/quick-start/", "/guide/agent-skills/"],
+            routes=["/guide/?q=BibTeX", "/guide/agent-skills/"],
             credentials=(self.member.username, DEFAULT_E2E_PASSWORD),
-            viewports=[(1440, 900), (1280, 800), (390, 844), (320, 640)],
-            schemes=["light", "dark", "forced-colors"],
             bypass_csp=False,
             test_case=self,
         )

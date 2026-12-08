@@ -14,9 +14,8 @@ from __future__ import annotations
 import argparse
 from collections.abc import Iterable, Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import json
+import os
 from pathlib import Path
-import subprocess
 import sys
 import threading
 from typing import Any
@@ -36,9 +35,15 @@ from tests.e2e.harness import (  # noqa: E402
     make_pdf_bytes,
     make_text_bytes,
 )
+from tests.e2e.playwright_runner import (  # noqa: E402
+    AXE_MIN_JS_PATH,
+    WAIT_FOR_SETTLED_ANIMATIONS_JS,
+    find_chromium_executable,
+    run_axe_scan_batch,
+)
 
-AXE_VENDOR_DIR = Path(__file__).resolve().parent / "vendor"
-AXE_MIN_JS_PATH = AXE_VENDOR_DIR / "axe.min.js"
+AXE_VENDOR_DIR = AXE_MIN_JS_PATH.parent
+FULL_A11Y_ENV_VAR = "TEAMINFO_E2E_FULL_A11Y"
 
 DEFAULT_WCAG22_AA_TAGS: tuple[str, ...] = (
     "wcag2a",
@@ -56,6 +61,19 @@ VIEWPORT_MATRIX: dict[str, tuple[int, int]] = {
     "mobile_xs": (320, 640),
 }
 
+CANONICAL_PR_VIEWPORTS: tuple[tuple[int, int], ...] = (
+    VIEWPORT_MATRIX["desktop"],
+    VIEWPORT_MATRIX["mobile_xs"],
+)
+CANONICAL_FULL_VIEWPORTS: tuple[tuple[int, int], ...] = (
+    VIEWPORT_MATRIX["desktop_xl"],
+    VIEWPORT_MATRIX["desktop"],
+    VIEWPORT_MATRIX["mobile"],
+    VIEWPORT_MATRIX["mobile_xs"],
+)
+CANONICAL_PR_SCHEMES: tuple[str, ...] = ("light", "dark")
+CANONICAL_FULL_SCHEMES: tuple[str, ...] = ("light", "dark", "forced-colors")
+
 COLOR_MATRIX: tuple[tuple[str, str], ...] = (
     ("light", "none"),
     ("dark", "none"),
@@ -69,269 +87,28 @@ _SCHEME_MAP: dict[str, tuple[str, str]] = {
     "forced_colors": ("light", "active"),
 }
 
-WAIT_FOR_SETTLED_ANIMATIONS_JS = r"""async () => {
-  const waitFrame = () =>
-    new Promise((resolve) =>
-      typeof requestAnimationFrame === "function"
-        ? requestAnimationFrame(() => resolve())
-        : setTimeout(resolve, 16)
-    );
-  await waitFrame();
-  await waitFrame();
-  if (typeof document.getAnimations === "function") {
-    const running = document
-      .getAnimations({ subtree: true })
-      .filter((anim) => {
-        if (anim.playState !== "running" && anim.playState !== "pending") return false;
-        const timing =
-          anim.effect && typeof anim.effect.getComputedTiming === "function"
-            ? anim.effect.getComputedTiming()
-            : null;
-        return !timing || timing.iterations !== Infinity;
-      });
-    if (running.length > 0) {
-      await Promise.race([
-        Promise.allSettled(running.map((anim) => anim.finished)),
-        new Promise((resolve) => setTimeout(resolve, 1000)),
-      ]);
-      await waitFrame();
-    }
-  }
-}"""
 
-_NODE_AXE_RUNNER_JS = r"""
-const fs = require("fs");
-const payload = JSON.parse(fs.readFileSync(0, "utf8"));
-const { chromium } = require(payload.nodePlaywrightDir);
+def is_full_a11y_enabled() -> bool:
+    """Return True when exhaustive 4-viewport x 3-theme full a11y mode is enabled."""
+    return os.environ.get(FULL_A11Y_ENV_VAR, "").strip() == "1"
 
-function isLaunchError(err) {
-  const msg = String(err && (err.message || err));
-  return (
-    msg.includes("Executable doesn't exist") ||
-    msg.includes("Failed to launch") ||
-    msg.includes("ENOENT") ||
-    msg.includes("spawn ")
-  );
-}
 
-async function launchChromium() {
-  try {
-    return await chromium.launch({ headless: true });
-  } catch (err) {
-    if (payload.executablePath) {
-      try {
-        return await chromium.launch({ headless: true, executablePath: payload.executablePath });
-      } catch (err2) {
-        if (isLaunchError(err2)) return { unavailableReason: String(err2.message || err2) };
-        throw err2;
-      }
-    }
-    if (isLaunchError(err)) return { unavailableReason: String(err.message || err) };
-    throw err;
-  }
-}
-
-function isAllowedOrigin(urlStr, baseOrigin) {
-  if (!urlStr) return true;
-  if (urlStr.startsWith("data:") || urlStr.startsWith("blob:") || urlStr === "about:blank") {
-    return true;
-  }
-  try {
-    const parsed = new URL(urlStr);
-    if (parsed.origin === baseOrigin) return true;
-    const host = parsed.hostname;
-    return host === "127.0.0.1" || host === "localhost";
-  } catch (_) {
-    return false;
-  }
-}
-
-function splitAxeArgs(rawOpts) {
-  const opts = Object.assign({}, rawOpts || {});
-  const include = opts.include || null;
-  const exclude = opts.exclude || null;
-  delete opts.include;
-  delete opts.exclude;
-  let context = null;
-  if (include || exclude) {
-    context = {};
-    if (include) context.include = include;
-    if (exclude) context.exclude = exclude;
-  }
-  return { context, options: opts };
-}
-
-(async () => {
-  const axeSrc = fs.readFileSync(payload.axePath, "utf8");
-  const baseUrl = payload.baseUrl;
-  const baseOrigin = new URL(baseUrl).origin;
-
-  const launched = await launchChromium();
-  if (launched && launched.unavailableReason) {
-    process.stdout.write(JSON.stringify({ status: "unavailable", reason: launched.unavailableReason }));
-    return;
-  }
-
-  const browser = launched;
-  const results = [];
-  try {
-    for (const ctxSpec of payload.contexts || []) {
-      const vp = ctxSpec.viewport || { width: 1280, height: 800 };
-      const ctxOpts = {
-        viewport: { width: vp.width, height: vp.height },
-        colorScheme: ctxSpec.colorScheme || "light",
-        forcedColors: ctxSpec.forcedColors || "none",
-        bypassCSP: payload.bypassCsp !== false,
-      };
-      if (typeof ctxSpec.hasTouch === "boolean") ctxOpts.hasTouch = ctxSpec.hasTouch;
-      if (ctxSpec.reducedMotion) ctxOpts.reducedMotion = ctxSpec.reducedMotion;
-
-      const ctx = await browser.newContext(ctxOpts);
-      const page = await ctx.newPage();
-
-      let currentErrors = [];
-      let externalRequests = [];
-      page.on("pageerror", (err) => {
-        currentErrors.push(`pageerror: ${err && (err.message || String(err))}`);
-      });
-      page.on("request", (req) => {
-        if (!isAllowedOrigin(req.url(), baseOrigin)) {
-          externalRequests.push(req.url());
+def get_canonical_a11y_profile(*, full_a11y: bool | None = None) -> dict[str, Any]:
+    """Return viewport/scheme presets for canonical PR mode vs `--full-a11y` mode."""
+    use_full = is_full_a11y_enabled() if full_a11y is None else bool(full_a11y)
+    if use_full:
+        return {
+            "full_a11y": True,
+            "viewports": list(CANONICAL_FULL_VIEWPORTS),
+            "schemes": list(CANONICAL_FULL_SCHEMES),
+            "forced_colors_viewports": list(CANONICAL_FULL_VIEWPORTS),
         }
-      });
-
-      try {
-        if (payload.credentials && payload.credentials.username) {
-          const loginUrl = new URL(payload.loginPath || "/login/", baseUrl).toString();
-          await page.goto(loginUrl, { waitUntil: "networkidle" });
-          await page.fill('input[name="username"]', payload.credentials.username);
-          await page.fill('input[name="password"]', payload.credentials.password || "");
-          await Promise.all([
-            page.waitForNavigation({ waitUntil: "networkidle" }),
-            page.click('button[type="submit"]'),
-          ]);
-        }
-
-        for (const routeSpec of payload.routes || []) {
-          currentErrors = [];
-          externalRequests = [];
-          const routePath = typeof routeSpec === "string" ? routeSpec : routeSpec.path;
-          const label = (typeof routeSpec === "object" && routeSpec.label) || routePath;
-          const targetUrl = new URL(routePath, baseUrl).toString();
-
-          let axeResult = null;
-          let overflow = null;
-          let finalUrl = targetUrl;
-          let httpStatus = null;
-
-          try {
-            const resp = await page.goto(targetUrl, { waitUntil: "networkidle" });
-            httpStatus = resp ? resp.status() : null;
-            const expectedStatus =
-              typeof routeSpec === "object" && routeSpec.expectedStatus != null
-                ? Number(routeSpec.expectedStatus)
-                : null;
-            const allowHttpError =
-              typeof routeSpec === "object" && Boolean(routeSpec.allowHttpError);
-            const statusOk =
-              httpStatus !== null &&
-              (expectedStatus !== null
-                ? httpStatus === expectedStatus
-                : httpStatus < 400 || allowHttpError);
-            if (!statusOk) {
-              currentErrors.push(
-                expectedStatus !== null
-                  ? `httpError: expected HTTP status ${expectedStatus} but got ${httpStatus} for ${targetUrl}`
-                  : `httpError: unexpected HTTP status ${httpStatus} for ${targetUrl}`
-              );
-            }
-            if (typeof routeSpec === "object" && routeSpec.waitForSelector) {
-              await page.waitForSelector(routeSpec.waitForSelector, { state: "visible", timeout: 10000 });
-            }
-            if (typeof routeSpec === "object" && routeSpec.actionJs) {
-              await page.evaluate(routeSpec.actionJs);
-            }
-            // Wait for CSS transitions/animations (e.g. <dialog> open fade-in or theme
-            // toggles) to settle so axe-core never measures mid-transition contrast colors.
-            await page.evaluate(__WAIT_FOR_SETTLED_ANIMATIONS_JS__);
-
-            finalUrl = page.url();
-            const mergedOpts = Object.assign(
-              {},
-              payload.defaultAxeOptions || {},
-              (typeof routeSpec === "object" && routeSpec.axeOptions) || {}
-            );
-            const { context, options } = splitAxeArgs(mergedOpts);
-
-            await page.evaluate(axeSrc);
-            axeResult = await page.evaluate(
-              async ({ ctxArg, optsArg }) => {
-                if (!window.axe || typeof window.axe.run !== "function") {
-                  throw new Error("window.axe.run unavailable after evaluation");
-                }
-                const target = ctxArg || document;
-                const report = await window.axe.run(target, optsArg);
-                return {
-                  axeVersion: (report.testEngine && report.testEngine.version) || window.axe.version || "",
-                  violations: report.violations || [],
-                  passesCount: (report.passes || []).length,
-                  incompleteCount: (report.incomplete || []).length,
-                };
-              },
-              { ctxArg: context, optsArg: options }
-            );
-
-            if (payload.checkOverflow !== false) {
-              overflow = await page.evaluate(() => ({
-                scrollWidth: document.documentElement.scrollWidth,
-                innerWidth: window.innerWidth,
-                hasOverflow: document.documentElement.scrollWidth > window.innerWidth,
-              }));
-            }
-          } catch (routeErr) {
-            currentErrors.push(`routeError: ${routeErr && (routeErr.stack || routeErr.message || String(routeErr))}`);
-          }
-
-          if (payload.checkExternalRequests !== false && externalRequests.length > 0) {
-            currentErrors.push(`externalRequests: ${externalRequests.join(", ")}`);
-          }
-
-          results.push({
-            label,
-            route: routePath,
-            url: finalUrl,
-            httpStatus,
-            contextLabel: ctxSpec.label || `${ctxOpts.viewport.width}x${ctxOpts.viewport.height}-${ctxOpts.colorScheme}-${ctxOpts.forcedColors}`,
-            viewport: [ctxOpts.viewport.width, ctxOpts.viewport.height],
-            colorScheme: ctxOpts.colorScheme,
-            forcedColors: ctxOpts.forcedColors,
-            axeVersion: (axeResult && axeResult.axeVersion) || "",
-            violations: (axeResult && axeResult.violations) || [],
-            passesCount: (axeResult && axeResult.passesCount) || 0,
-            incompleteCount: (axeResult && axeResult.incompleteCount) || 0,
-            overflow,
-            externalRequests,
-            errors: currentErrors,
-          });
-        }
-      } finally {
-        await ctx.close().catch(() => {});
-      }
+    return {
+        "full_a11y": False,
+        "viewports": list(CANONICAL_PR_VIEWPORTS),
+        "schemes": list(CANONICAL_PR_SCHEMES),
+        "forced_colors_viewports": [VIEWPORT_MATRIX["desktop"], VIEWPORT_MATRIX["mobile_xs"]],
     }
-    process.stdout.write(JSON.stringify({ status: "ok", data: results }));
-  } catch (err) {
-    process.stdout.write(
-      JSON.stringify({
-        status: "failed",
-        error: String(err && (err.stack || err.message || err)),
-      })
-    );
-    process.exitCode = 1;
-  } finally {
-    await browser.close().catch(() => {});
-  }
-})();
-""".replace("__WAIT_FOR_SETTLED_ANIMATIONS_JS__", WAIT_FOR_SETTLED_ANIMATIONS_JS)
 
 
 def get_axe_script_path() -> Path:
@@ -497,17 +274,7 @@ def assert_no_a11y_violations(
         raise AssertionError(message)
 
 
-def _find_chromium_executable(info: dict[str, Any]) -> str | None:
-    cache_dir = Path(info["ms_playwright_cache"])
-    if cache_dir.exists():
-        for pattern in (
-            "chromium-*/chrome-linux64/chrome",
-            "chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell",
-        ):
-            matches = sorted(cache_dir.glob(pattern))
-            if matches and matches[0].is_file():
-                return str(matches[0])
-    return info.get("system_chromium")
+_find_chromium_executable = find_chromium_executable
 
 
 def _normalize_viewport(vp: tuple[int, int] | dict[str, int] | str) -> dict[str, int]:
@@ -557,10 +324,11 @@ def run_axe_audit_batch(
     default_axe_options: dict[str, Any] | None = None,
     check_overflow: bool = True,
     check_external_requests: bool = True,
+    use_storage_state: bool = True,
     timeout: float = 300.0,
     test_case: unittest.TestCase | None = None,
 ) -> list[dict[str, Any]]:
-    """Run headless Chromium + vendored axe-core across routes and contexts via Node Playwright.
+    """Run headless Chromium + vendored axe-core across routes and contexts via persistent Playwright.
 
     Each entry in ``routes`` may be a path string or a dict supporting:
     ``path``, ``label``, ``waitForSelector``, ``actionJs``, ``axeOptions``,
@@ -601,56 +369,23 @@ def run_axe_audit_batch(
             norm_ctx["label"] = str(ctx["label"])
         normalized_contexts.append(norm_ctx)
 
-    payload = {
-        "axePath": str(axe_path),
-        "nodePlaywrightDir": info["node_playwright_dir"],
-        "executablePath": _find_chromium_executable(info),
-        "baseUrl": base_url,
-        "loginPath": login_path,
-        "credentials": _normalize_credentials(credentials),
-        "bypassCsp": bool(bypass_csp),
-        "defaultAxeOptions": build_axe_run_options() if default_axe_options is None else dict(default_axe_options),
-        "checkOverflow": bool(check_overflow),
-        "checkExternalRequests": bool(check_external_requests),
-        "contexts": normalized_contexts,
-        "routes": list(routes),
-    }
-
-    proc = subprocess.run(
-        [info["node_bin"], "-e", _NODE_AXE_RUNNER_JS],
-        input=json.dumps(payload),
-        text=True,
-        capture_output=True,
+    resolved_axe_opts = build_axe_run_options() if default_axe_options is None else dict(default_axe_options)
+    return run_axe_scan_batch(
+        base_url=base_url,
+        routes=list(routes),
+        contexts=normalized_contexts,
+        axe_path=axe_path,
+        credentials=_normalize_credentials(credentials),
+        login_path=login_path,
+        bypass_csp=bypass_csp,
+        default_axe_options=resolved_axe_opts,
+        check_overflow=check_overflow,
+        check_external_requests=check_external_requests,
+        use_storage_state=use_storage_state,
         timeout=timeout,
+        skip_if_unavailable=True,
+        test_case=test_case,
     )
-    stdout = proc.stdout.strip()
-    if not stdout:
-        msg = f"Node Playwright axe runner produced no output (rc={proc.returncode}): stderr={proc.stderr}"
-        if test_case is not None:
-            test_case.fail(msg)
-        raise RuntimeError(msg)
-
-    try:
-        result = json.loads(stdout.splitlines()[-1])
-    except json.JSONDecodeError as exc:
-        msg = f"Invalid JSON from Node Playwright axe runner (rc={proc.returncode}): {exc}\nstdout={stdout}\nstderr={proc.stderr}"
-        if test_case is not None:
-            test_case.fail(msg)
-        raise RuntimeError(msg) from exc
-
-    if result.get("status") == "unavailable":
-        reason = f"Chromium failed to launch: {result.get('reason')}"
-        if test_case is not None:
-            test_case.skipTest(reason)
-        raise PlaywrightUnavailableError(reason)
-
-    if result.get("status") != "ok" or proc.returncode != 0:
-        msg = f"Chromium axe audit failed: {result.get('error') or proc.stderr}"
-        if test_case is not None:
-            test_case.fail(msg)
-        raise RuntimeError(msg)
-
-    return list(result.get("data") or [])
 
 
 def audit_routes_matrix(
@@ -665,18 +400,19 @@ def audit_routes_matrix(
     disabled_rules: Sequence[str] = (),
     tags: Sequence[str] = DEFAULT_WCAG22_AA_TAGS,
     check_overflow: bool = True,
+    use_storage_state: bool = True,
     timeout: float = 300.0,
     test_case: unittest.TestCase | None = None,
 ) -> list[dict[str, Any]]:
     """Audit routes across a Cartesian matrix of viewports and color/contrast schemes.
 
-    Route entries support the same dict keys as ``run_axe_audit_batch``
-    (including ``expectedStatus`` and ``allowHttpError``).
+    When ``viewports`` or ``schemes`` are omitted, selects the canonical PR matrix
+    (``1280x800`` + ``320x640`` x ``light``/``dark``) or the full 4x3 matrix when
+    ``TEAMINFO_E2E_FULL_A11Y=1``.
     """
-    vp_list: Sequence[str | tuple[int, int] | dict[str, int]] = (
-        list(VIEWPORT_MATRIX.values()) if viewports is None else viewports
-    )
-    scheme_list: Sequence[str | tuple[str, str]] = list(COLOR_MATRIX) if schemes is None else schemes
+    profile = get_canonical_a11y_profile()
+    vp_list: Sequence[str | tuple[int, int] | dict[str, int]] = profile["viewports"] if viewports is None else viewports
+    scheme_list: Sequence[str | tuple[str, str]] = profile["schemes"] if schemes is None else schemes
 
     contexts: list[dict[str, Any]] = []
     for vp in vp_list:
@@ -707,9 +443,329 @@ def audit_routes_matrix(
         bypass_csp=bypass_csp,
         default_axe_options=default_opts,
         check_overflow=check_overflow,
+        use_storage_state=use_storage_state,
         timeout=timeout,
         test_case=test_case,
     )
+
+
+def build_canonical_route_inventory(
+    *,
+    group_id: int | None = None,
+    folder_id: int | None = None,
+    pub_mat_id: int | None = None,
+    md_mat_id: int | None = None,
+    batch_id: int | None = None,
+    member_id: int | None = None,
+    include_member_empty: bool = True,
+    include_forced_password: bool = True,
+) -> dict[str, list[dict[str, Any]]]:
+    """Build the single authoritative canonical route inventory (~30 unique routes).
+
+    Covers every layout, public/auth role state, modals, and empty/error states
+    without duplicating identical scans across suites.
+    """
+    staff_routes: list[dict[str, Any]] = [
+        {"path": "/", "label": "home"},
+        {"path": "/?record_type=publication", "label": "home-filtered-pub"},
+        {"path": "/?q=no_such_match_xyz_999", "label": "home-empty"},
+        {"path": "/workspace/starred/", "label": "workspace-starred"},
+        {"path": "/workspace/recent/", "label": "workspace-recent"},
+        {"path": "/filters/saved/", "label": "saved-filters"},
+        {"path": "/projects/", "label": "projects"},
+    ]
+    if group_id is not None:
+        staff_routes.extend(
+            [
+                {"path": f"/projects/{group_id}/", "label": "project-detail"},
+                {"path": f"/projects/{group_id}/files/", "label": "folder-root"},
+            ]
+        )
+        if folder_id is not None:
+            staff_routes.append({"path": f"/projects/{group_id}/files/{folder_id}/", "label": "folder-browse"})
+    if pub_mat_id is not None:
+        staff_routes.extend(
+            [
+                {"path": f"/materials/{pub_mat_id}/", "label": "material-detail-pub"},
+                {"path": f"/materials/{pub_mat_id}/preview/", "label": "material-preview-pdf"},
+                {"path": f"/materials/{pub_mat_id}/edit/", "label": "material-edit"},
+            ]
+        )
+    if md_mat_id is not None:
+        staff_routes.extend(
+            [
+                {"path": f"/materials/{md_mat_id}/", "label": "material-detail-md"},
+                {"path": f"/materials/{md_mat_id}/preview/", "label": "material-preview-md"},
+            ]
+        )
+    staff_routes.append({"path": "/upload/", "label": "upload"})
+    if batch_id is not None:
+        staff_routes.append({"path": f"/batches/{batch_id}/", "label": "batch-detail"})
+    staff_routes.extend(
+        [
+            {"path": "/my/uploads/", "label": "my-uploads"},
+            {"path": "/publications/", "label": "publications"},
+            {"path": "/publications/import-bib/", "label": "publications-import-bib"},
+            {"path": "/manage/collections/", "label": "manage-collections"},
+            {"path": "/recycle-bin/", "label": "recycle-bin"},
+            {"path": "/system/", "label": "system-status"},
+            {"path": "/manage/", "label": "manage-hub"},
+            {"path": "/manage/users/", "label": "manage-users"},
+        ]
+    )
+    if member_id is not None:
+        staff_routes.append({"path": f"/manage/users/{member_id}/", "label": "manage-user-detail"})
+    staff_routes.extend(
+        [
+            {"path": "/manage/groups/", "label": "manage-groups"},
+            {"path": "/manage/categories/", "label": "manage-categories"},
+            {"path": "/manage/journals/", "label": "manage-journals"},
+            {"path": "/manage/audit/", "label": "manage-audit"},
+            {"path": "/account/", "label": "account-settings"},
+            {"path": "/account/agent-skill/", "label": "account-agent-skill"},
+            {"path": "/guide/", "label": "guide-home"},
+            {"path": "/guide/quick-start/", "label": "guide-quick-start"},
+        ]
+    )
+
+    modals: list[dict[str, Any]] = [
+        {
+            "path": "/",
+            "label": "modal-command-palette",
+            "actionJs": (
+                "(async () => {"
+                "  document.querySelector('.cmd-trigger[data-open-command-palette]')?.click();"
+                "  await new Promise((r) => setTimeout(r, 150));"
+                "})()"
+            ),
+        },
+        {
+            "path": "/",
+            "label": "modal-shortcut-help",
+            "actionJs": (
+                "(async () => {"
+                "  document.querySelector('#shortcut-help-dialog')?.showModal();"
+                "  await new Promise((r) => setTimeout(r, 150));"
+                "})()"
+            ),
+        },
+    ]
+    if pub_mat_id is not None:
+        modals.append(
+            {
+                "path": f"/materials/{pub_mat_id}/",
+                "label": "modal-delete-material",
+                "actionJs": (
+                    "(async () => {"
+                    "  document.querySelector('[data-open-delete-dialog]')?.click();"
+                    "  await new Promise((r) => setTimeout(r, 150));"
+                    "})()"
+                ),
+            }
+        )
+    if group_id is not None:
+        modals.append(
+            {
+                "path": f"/projects/{group_id}/files/",
+                "label": "modal-new-folder",
+                "actionJs": (
+                    "(async () => {"
+                    "  document.querySelector('[data-modal-open=\"new-folder-dialog\"]')?.click();"
+                    "  await new Promise((r) => setTimeout(r, 150));"
+                    "})()"
+                ),
+            }
+        )
+
+    forced_colors_routes: list[dict[str, Any]] = [
+        {"path": "/?record_type=publication", "label": "fc-home-chips"},
+        {"path": "/upload/", "label": "fc-upload"},
+        {"path": "/publications/", "label": "fc-publications"},
+        {"path": "/recycle-bin/", "label": "fc-recycle-bin"},
+        {"path": "/manage/users/", "label": "fc-manage-users"},
+        {"path": "/manage/audit/", "label": "fc-manage-audit"},
+        {"path": "/system/", "label": "fc-system"},
+        {"path": "/account/", "label": "fc-account"},
+    ]
+    if group_id is not None and folder_id is not None:
+        forced_colors_routes.append({"path": f"/projects/{group_id}/files/{folder_id}/", "label": "fc-folder"})
+    if pub_mat_id is not None:
+        forced_colors_routes.append(
+            {
+                "path": f"/materials/{pub_mat_id}/",
+                "label": "fc-detail-dialog",
+                "actionJs": "document.querySelector('[data-open-delete-dialog]')?.click();",
+            }
+        )
+
+    inventory: dict[str, list[dict[str, Any]]] = {
+        "anonymous": [{"path": "/login/", "label": "login"}],
+        "not_found": [{"path": "/nonexistent-a11y-404/", "label": "404-not-found", "expectedStatus": 404}],
+        "staff": staff_routes,
+        "modals": modals,
+        "mobile_expanded": [
+            {
+                "path": "/",
+                "label": "home-mobile-filters-expanded",
+                "actionJs": "document.querySelector('.search-filters-summary')?.click();",
+            }
+        ],
+        "forced_colors_representative": forced_colors_routes,
+    }
+    if include_member_empty:
+        inventory["member_empty"] = [
+            {"path": "/", "label": "home-empty-presets"},
+            {"path": "/?sort=created_at", "label": "home-sort-only"},
+            {"path": "/projects/", "label": "projects-empty"},
+            {"path": "/workspace/starred/", "label": "starred-empty"},
+        ]
+    if include_forced_password:
+        inventory["forced_password"] = [{"path": "/password/change/", "label": "password-change"}]
+    return inventory
+
+
+def run_canonical_a11y_audit(
+    *,
+    base_url: str,
+    staff_credentials: tuple[str, str] | dict[str, str],
+    not_found_base_url: str | None = None,
+    member_credentials: tuple[str, str] | dict[str, str] | None = None,
+    forced_pw_credentials: tuple[str, str] | dict[str, str] | None = None,
+    inventory: dict[str, list[dict[str, Any]]] | None = None,
+    route_ids: dict[str, int | None] | None = None,
+    full_a11y: bool | None = None,
+    bypass_csp: bool = False,
+    timeout: float = 300.0,
+    test_case: unittest.TestCase | None = None,
+) -> list[dict[str, Any]]:
+    """Run the authoritative canonical route inventory in PR mode or `--full-a11y` mode."""
+    profile = get_canonical_a11y_profile(full_a11y=full_a11y)
+    use_full = bool(profile["full_a11y"])
+    inv = inventory or build_canonical_route_inventory(
+        **(route_ids or {}),
+        include_member_empty=member_credentials is not None,
+        include_forced_password=forced_pw_credentials is not None,
+    )
+
+    viewports = profile["viewports"]
+    schemes = profile["schemes"]
+    reports: list[dict[str, Any]] = []
+
+    if inv.get("anonymous"):
+        reports.extend(
+            audit_routes_matrix(
+                base_url=base_url,
+                routes=inv["anonymous"],
+                viewports=viewports,
+                schemes=CANONICAL_FULL_SCHEMES if use_full else ("light", "dark", "forced-colors"),
+                bypass_csp=bypass_csp,
+                timeout=timeout,
+                test_case=test_case,
+            )
+        )
+
+    if inv.get("not_found"):
+        reports.extend(
+            audit_routes_matrix(
+                base_url=not_found_base_url or base_url,
+                routes=inv["not_found"],
+                viewports=viewports,
+                schemes=CANONICAL_FULL_SCHEMES if use_full else ("light", "dark", "forced-colors"),
+                bypass_csp=bypass_csp,
+                timeout=timeout,
+                test_case=test_case,
+            )
+        )
+
+    if inv.get("staff"):
+        reports.extend(
+            audit_routes_matrix(
+                base_url=base_url,
+                routes=inv["staff"],
+                credentials=staff_credentials,
+                viewports=viewports,
+                schemes=schemes,
+                bypass_csp=bypass_csp,
+                timeout=timeout,
+                test_case=test_case,
+            )
+        )
+
+    if inv.get("modals"):
+        modal_vps = viewports if use_full else [VIEWPORT_MATRIX["desktop"], VIEWPORT_MATRIX["mobile_xs"]]
+        reports.extend(
+            audit_routes_matrix(
+                base_url=base_url,
+                routes=inv["modals"],
+                credentials=staff_credentials,
+                viewports=modal_vps,
+                schemes=("light", "dark"),
+                bypass_csp=bypass_csp,
+                timeout=timeout,
+                test_case=test_case,
+            )
+        )
+
+    if inv.get("mobile_expanded"):
+        mob_vps = (
+            [VIEWPORT_MATRIX["mobile"], VIEWPORT_MATRIX["mobile_xs"]] if use_full else [VIEWPORT_MATRIX["mobile_xs"]]
+        )
+        reports.extend(
+            audit_routes_matrix(
+                base_url=base_url,
+                routes=inv["mobile_expanded"],
+                credentials=staff_credentials,
+                viewports=mob_vps,
+                schemes=("light", "dark"),
+                bypass_csp=bypass_csp,
+                timeout=timeout,
+                test_case=test_case,
+            )
+        )
+
+    if not use_full and inv.get("forced_colors_representative"):
+        reports.extend(
+            audit_routes_matrix(
+                base_url=base_url,
+                routes=inv["forced_colors_representative"],
+                credentials=staff_credentials,
+                viewports=[VIEWPORT_MATRIX["desktop"], VIEWPORT_MATRIX["mobile_xs"]],
+                schemes=["forced-colors"],
+                bypass_csp=bypass_csp,
+                timeout=timeout,
+                test_case=test_case,
+            )
+        )
+
+    if member_credentials is not None and inv.get("member_empty"):
+        reports.extend(
+            audit_routes_matrix(
+                base_url=base_url,
+                routes=inv["member_empty"],
+                credentials=member_credentials,
+                viewports=viewports if use_full else [VIEWPORT_MATRIX["desktop"], VIEWPORT_MATRIX["mobile_xs"]],
+                schemes=("light", "dark"),
+                bypass_csp=bypass_csp,
+                timeout=timeout,
+                test_case=test_case,
+            )
+        )
+
+    if forced_pw_credentials is not None and inv.get("forced_password"):
+        reports.extend(
+            audit_routes_matrix(
+                base_url=base_url,
+                routes=inv["forced_password"],
+                credentials=forced_pw_credentials,
+                viewports=viewports,
+                schemes=("light", "dark"),
+                bypass_csp=bypass_csp,
+                timeout=timeout,
+                test_case=test_case,
+            )
+        )
+
+    return reports
 
 
 def wait_for_animations_sync(page: Any) -> None:
@@ -976,18 +1032,21 @@ def _run_smoke() -> int:
             },
         )
 
+        profile = get_canonical_a11y_profile()
+        smoke_viewports = profile["viewports"]
+        smoke_schemes = ["light", "dark", "forced-colors"]
         anon_reports = audit_routes_matrix(
             base_url=server.base_url,
             routes=["/login/"],
-            viewports=[(1440, 900), (1280, 800), (390, 844)],
-            schemes=["light", "dark", "forced-colors"],
+            viewports=smoke_viewports,
+            schemes=smoke_schemes,
         )
         auth_reports = audit_routes_matrix(
             base_url=server.base_url,
             routes=["/", "/projects/", "/publications/"],
             credentials=(staff.username, DEFAULT_E2E_PASSWORD),
-            viewports=[(1440, 900), (1280, 800), (390, 844)],
-            schemes=["light", "dark", "forced-colors"],
+            viewports=smoke_viewports,
+            schemes=smoke_schemes,
         )
         all_reports = anon_reports + auth_reports
 
@@ -1017,12 +1076,19 @@ def _build_cli_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Run Stage 1 end-to-end verification against strict CSP fixtures and a live isolated TeamInfo server.",
     )
+    parser.add_argument(
+        "--full-a11y",
+        action="store_true",
+        help="Enable exhaustive 4-viewport x 3-theme matrix (sets TEAMINFO_E2E_FULL_A11Y=1).",
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = _build_cli_parser()
     args = parser.parse_args(argv)
+    if args.full_a11y:
+        os.environ[FULL_A11Y_ENV_VAR] = "1"
     if args.smoke:
         return _run_smoke()
     parser.print_help()

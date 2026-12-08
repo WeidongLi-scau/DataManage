@@ -12,25 +12,20 @@ from __future__ import annotations
 
 import base64
 from html.parser import HTMLParser
-import json
-import os
-from pathlib import Path
-import subprocess
-import sys
 from typing import Any
 import unittest
 
 from tests.e2e.harness import (
     DEFAULT_E2E_PASSWORD,
-    REPO_ROOT,
     IsolatedSubprocessServer,
     LiveE2EServer,
     SeedFactory,
-    detect_playwright_runtime,
     ensure_e2e_django,
     make_bibtex_str,
     make_pdf_bytes,
+    seed_in_subprocess_db,
 )
+from tests.e2e.playwright_runner import run_playwright_script
 
 ensure_e2e_django()
 
@@ -74,80 +69,6 @@ class _LinkAttrParser(HTMLParser):
             self.current_nav_depth -= 1
 
 
-def _find_chromium_executable(info: dict[str, Any]) -> str | None:
-    cache_dir = Path(info["ms_playwright_cache"])
-    if cache_dir.exists():
-        for pattern in (
-            "chromium-*/chrome-linux64/chrome",
-            "chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell",
-        ):
-            matches = sorted(cache_dir.glob(pattern))
-            if matches and matches[0].is_file():
-                return str(matches[0])
-    return info.get("system_chromium")
-
-
-_NODE_PW_WRAPPER = r"""
-const payload = JSON.parse(process.env.TEAMINFO_E2E_PAYLOAD || "{}");
-const { chromium } = require(payload.nodePlaywrightDir);
-
-function isLaunchError(err) {
-  const msg = String(err && (err.message || err));
-  return (
-    msg.includes("Executable doesn't exist") ||
-    msg.includes("Failed to launch") ||
-    msg.includes("ENOENT") ||
-    msg.includes("spawn ")
-  );
-}
-
-async function launchChromium() {
-  try {
-    return await chromium.launch({ headless: true });
-  } catch (err) {
-    if (payload.executablePath) {
-      try {
-        return await chromium.launch({ headless: true, executablePath: payload.executablePath });
-      } catch (err2) {
-        if (isLaunchError(err2)) return { unavailableReason: String(err2.message || err2) };
-        throw err2;
-      }
-    }
-    if (isLaunchError(err)) return { unavailableReason: String(err.message || err) };
-    throw err;
-  }
-}
-
-(async () => {
-  const launched = await launchChromium();
-  if (launched && launched.unavailableReason) {
-    process.stdout.write(JSON.stringify({ status: "unavailable", reason: launched.unavailableReason }));
-    return;
-  }
-  const browser = launched;
-  try {
-    const runScenario = new Function(
-      "browser",
-      "payload",
-      `return (async () => {\n${payload.scenarioJs}\n})();`
-    );
-    const data = await runScenario(browser, payload);
-    process.stdout.write(JSON.stringify({ status: "ok", data: data || {} }));
-  } catch (err) {
-    process.stdout.write(
-      JSON.stringify({
-        status: "failed",
-        error: String(err && (err.stack || err.message || err)),
-      })
-    );
-    process.exitCode = 1;
-  } finally {
-    await browser.close().catch(() => {});
-  }
-})();
-"""
-
-
 def _run_chromium_scenario(
     test_case: unittest.TestCase,
     scenario_js: str,
@@ -155,71 +76,22 @@ def _run_chromium_scenario(
     *,
     timeout: float = 90.0,
 ) -> dict[str, Any]:
-    """Execute a Chromium Playwright scenario via Node Playwright (stdin, zero disk leaks)."""
-    info = detect_playwright_runtime()
-    if not (info["node_bin"] and info["node_playwright_dir"] and info["chromium_available"]):
-        test_case.skipTest(
-            f"Chromium Playwright runtime unavailable: node={info['node_bin']}, "
-            f"node_pw={info['node_playwright_dir']}, reason={info['reason']}"
-        )
-
-    full_payload = {
-        **payload,
-        "nodePlaywrightDir": info["node_playwright_dir"],
-        "executablePath": _find_chromium_executable(info),
-        "scenarioJs": scenario_js,
-    }
-    env = os.environ.copy()
-    env["TEAMINFO_E2E_PAYLOAD"] = json.dumps(full_payload)
-    proc = subprocess.run(
-        [info["node_bin"], "-"],
-        input=_NODE_PW_WRAPPER,
-        env=env,
-        text=True,
-        capture_output=True,
+    """Compatibility wrapper delegating to the unified persistent Playwright runner."""
+    return run_playwright_script(
+        test_case,
+        scenario_js,
+        payload,
         timeout=timeout,
+        skip_if_unavailable=True,
     )
-    stdout = proc.stdout.strip()
-    if not stdout:
-        test_case.fail(f"Node Playwright produced no output (rc={proc.returncode}): stderr={proc.stderr}")
-    try:
-        result = json.loads(stdout.splitlines()[-1])
-    except json.JSONDecodeError as exc:
-        test_case.fail(
-            f"Invalid JSON from Node Playwright (rc={proc.returncode}): {exc}\nstdout={stdout}\nstderr={proc.stderr}"
-        )
-
-    if result.get("status") == "unavailable":
-        test_case.skipTest(f"Chromium failed to launch: {result.get('reason')}")
-    if result.get("status") != "ok" or proc.returncode != 0:
-        test_case.fail(f"Chromium scenario failed: {result.get('error') or proc.stderr}")
-    return result.get("data") or {}
 
 
 def _seed_staff_in_subprocess_db(srv: IsolatedSubprocessServer, username: str) -> None:
-    env = os.environ.copy()
-    env.update(
-        {
-            "DJANGO_SETTINGS_MODULE": "config.settings",
-            "DB_ENGINE": "sqlite",
-            "SQLITE_PATH": str(srv.db_path),
-            "DATA_ROOT": str(srv.data_root),
-            "STATIC_ROOT": str(srv.static_root),
-        }
-    )
-    script = (
-        f"import sys, django; sys.path.insert(0, r'{REPO_ROOT}'); django.setup(); "
-        "from tests.e2e.harness import SeedFactory, DEFAULT_E2E_PASSWORD; "
-        f"SeedFactory.create_user({username!r}, password=DEFAULT_E2E_PASSWORD, "
-        "is_staff=True, must_change_password=False)"
-    )
-    subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=str(REPO_ROOT),
-        env=env,
-        capture_output=True,
-        text=True,
-        check=True,
+    seed_in_subprocess_db(
+        srv,
+        "SeedFactory.create_user(payload['username'], password=DEFAULT_E2E_PASSWORD, "
+        "is_staff=True, must_change_password=False)",
+        extra_payload={"username": username},
     )
 
 
@@ -455,31 +327,34 @@ const errors = [];
 const checks = [];
 
 for (const vp of viewports) {
-  const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height } });
+  const anonCtx = await browser.newContext({ viewport: { width: vp.width, height: vp.height } });
+  const anonPage = await anonCtx.newPage();
+  anonPage.on("pageerror", (e) => errors.push(`${vp.name} anon pageerror: ${e.message}`));
+  anonPage.on("console", (msg) => {
+    if (msg.type() === "error") errors.push(`${vp.name} anon console: ${msg.text()}`);
+  });
+  await helpers.gotoReady(anonPage, `${payload.baseUrl}/login/`);
+  const loginOverflow = await anonPage.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    innerWidth: window.innerWidth,
+  }));
+  await anonCtx.close();
+  if (loginOverflow.scrollWidth > loginOverflow.innerWidth) {
+    throw new Error(`${vp.name} /login/ horizontal overflow: ${JSON.stringify(loginOverflow)}`);
+  }
+
+  const ctx = await browser.newContext({
+    viewport: { width: vp.width, height: vp.height },
+    storageState: helpers.storageState || undefined,
+  });
   const page = await ctx.newPage();
   page.on("pageerror", (e) => errors.push(`${vp.name} pageerror: ${e.message}`));
   page.on("console", (msg) => {
     if (msg.type() === "error") errors.push(`${vp.name} console: ${msg.text()}`);
   });
 
-  await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-  const loginOverflow = await page.evaluate(() => ({
-    scrollWidth: document.documentElement.scrollWidth,
-    innerWidth: window.innerWidth,
-  }));
-  if (loginOverflow.scrollWidth > loginOverflow.innerWidth) {
-    throw new Error(`${vp.name} /login/ horizontal overflow: ${JSON.stringify(loginOverflow)}`);
-  }
-
-  await page.fill('input[name="username"]', payload.username);
-  await page.fill('input[name="password"]', payload.password);
-  await Promise.all([
-    page.waitForNavigation({ waitUntil: "networkidle" }),
-    page.click('button[type="submit"]'),
-  ]);
-
   for (const route of payload.routes) {
-    await page.goto(`${payload.baseUrl}${route}`, { waitUntil: "networkidle" });
+    await helpers.gotoReady(page, `${payload.baseUrl}${route}`);
     const dims = await page.evaluate(() => ({
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth,
@@ -495,13 +370,11 @@ for (const vp of viewports) {
 if (errors.length) throw new Error(`Console/page errors: ${errors.join("; ")}`);
 return { checks };
 """
-        data = _run_chromium_scenario(
+        data = run_playwright_script(
             self,
             scenario_js,
             {
                 "baseUrl": self.server.base_url,
-                "username": self.staff.username,
-                "password": DEFAULT_E2E_PASSWORD,
                 "routes": [
                     "/",
                     "/upload/",
@@ -512,6 +385,9 @@ return { checks };
                     f"/materials/{self.pdf_mat.pk}/",
                 ],
             },
+            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=True,
         )
         self.assertEqual(len(data["checks"]), 14)
 
@@ -548,20 +424,17 @@ function formatRgb(c) {
 
 const results = {};
 for (const scheme of ["light", "dark"]) {
-  const ctx = await browser.newContext({ colorScheme: scheme, viewport: { width: 1280, height: 800 } });
+  const ctx = await browser.newContext({
+    colorScheme: scheme,
+    viewport: { width: 1280, height: 800 },
+    storageState: helpers.storageState || undefined,
+  });
   const page = await ctx.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
 
-  await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-  await page.fill('input[name="username"]', payload.username);
-  await page.fill('input[name="password"]', payload.password);
-  await Promise.all([
-    page.waitForNavigation({ waitUntil: "networkidle" }),
-    page.click('button[type="submit"]'),
-  ]);
-  await page.goto(`${payload.baseUrl}/`, { waitUntil: "networkidle" });
+  await helpers.gotoReady(page, `${payload.baseUrl}/`);
 
   const styles = await page.evaluate(() => {
     const parseRgba = (str) => {
@@ -719,14 +592,13 @@ if (results.light.surfBg === results.dark.surfBg || results.light.cardBg === res
 }
 return results;
 """
-        data = _run_chromium_scenario(
+        data = run_playwright_script(
             self,
             scenario_js,
-            {
-                "baseUrl": self.server.base_url,
-                "username": self.staff.username,
-                "password": DEFAULT_E2E_PASSWORD,
-            },
+            {"baseUrl": self.server.base_url},
+            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=True,
         )
         for scheme in ("light", "dark"):
             self.assertGreaterEqual(data[scheme]["bodyAlpha"], 0.99)
@@ -742,16 +614,12 @@ return results;
 
     def test_tier1_skip_link_keyboard_focus_transfer(self) -> None:
         scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+const ctx = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
-  page.click('button[type="submit"]'),
-]);
-await page.goto(`${payload.baseUrl}/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/`);
 
 await page.keyboard.press("Tab");
 const firstFocus = await page.evaluate(() => ({
@@ -773,14 +641,13 @@ if (afterEnter.id !== "main-content") {
 }
 return { firstFocus, afterEnter };
 """
-        data = _run_chromium_scenario(
+        data = run_playwright_script(
             self,
             scenario_js,
-            {
-                "baseUrl": self.server.base_url,
-                "username": self.staff.username,
-                "password": DEFAULT_E2E_PASSWORD,
-            },
+            {"baseUrl": self.server.base_url},
+            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=True,
         )
         self.assertEqual(data["afterEnter"]["id"], "main-content")
 
@@ -794,20 +661,16 @@ return { firstFocus, afterEnter };
             doi="10.1000/js.2025",
         )
         scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+const ctx = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
 page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
 
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
-  page.click('button[type="submit"]'),
-]);
-await page.goto(`${payload.baseUrl}/upload/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/upload/`);
 
 await page.setInputFiles("#id_files", {
   name: "chromium_paper.pdf",
@@ -870,16 +733,17 @@ if (!matVisible.pubHidden || matVisible.docDateHidden) {
 if (errors.length) throw new Error(`Console/page errors: ${errors.join("; ")}`);
 return { fileState, parsed };
 """
-        data = _run_chromium_scenario(
+        data = run_playwright_script(
             self,
             scenario_js,
             {
                 "baseUrl": self.server.base_url,
-                "username": self.staff.username,
-                "password": DEFAULT_E2E_PASSWORD,
                 "pdfBase64": pdf_b64,
                 "bibtex": bibtex,
             },
+            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=True,
         )
         self.assertEqual(data["parsed"]["doi"], "10.1000/js.2025")
 
@@ -890,36 +754,19 @@ return { fileState, parsed };
         # AND custom templates/404.html always renders regardless of --debug.
         sub = IsolatedSubprocessServer(debug=False).start()
         try:
-            _seed_staff_in_subprocess_db(sub, "f8_empty_sub")
-            # Seed a second user with zero groups via python one-liner
-            env = os.environ.copy()
-            env.update(
-                {
-                    "DJANGO_SETTINGS_MODULE": "config.settings",
-                    "DB_ENGINE": "sqlite",
-                    "SQLITE_PATH": str(sub.db_path),
-                    "DATA_ROOT": str(sub.data_root),
-                    "STATIC_ROOT": str(sub.static_root),
-                }
-            )
-            subprocess.run(
-                [
-                    sys.executable,
-                    "-c",
-                    f"import sys, django; sys.path.insert(0, r'{REPO_ROOT}'); django.setup(); "
-                    "from tests.e2e.harness import SeedFactory, DEFAULT_E2E_PASSWORD; "
-                    "SeedFactory.create_user('f8_nogrp_sub', password=DEFAULT_E2E_PASSWORD, "
-                    "must_change_password=False)",
-                ],
-                cwd=str(REPO_ROOT),
-                env=env,
-                capture_output=True,
-                text=True,
-                check=True,
+            seed_in_subprocess_db(
+                sub,
+                """
+SeedFactory.create_user("f8_empty_sub", password=DEFAULT_E2E_PASSWORD, is_staff=True, must_change_password=False)
+SeedFactory.create_user("f8_nogrp_sub", password=DEFAULT_E2E_PASSWORD, must_change_password=False)
+""",
             )
 
-            scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+            empty_scenario_js = r"""
+const ctx = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
 const errors = [];
 let allow404 = false;
@@ -928,71 +775,70 @@ page.on("console", (m) => {
   if (m.type() === "error" && !allow404) errors.push(m.text());
 });
 
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', "f8_empty_sub");
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
-  page.click('button[type="submit"]'),
-]);
-
-await page.goto(`${payload.baseUrl}/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/`);
 const homeEmpty = await page.textContent("main");
 if (!homeEmpty.includes("资料库还没有内容")) {
   throw new Error(`Expected empty home state, got: ${homeEmpty}`);
 }
 
-await page.goto(`${payload.baseUrl}/?q=notfoundxyz`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/?q=notfoundxyz`);
 const homeFiltered = await page.textContent("main");
 if (!homeFiltered.includes("没有符合条件的资料")) {
   throw new Error(`Expected filtered empty home state, got: ${homeFiltered}`);
 }
 
-await page.goto(`${payload.baseUrl}/recycle-bin/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/recycle-bin/`);
 const rbEmpty = await page.textContent("main");
 if (!rbEmpty.includes("回收站为空")) {
   throw new Error(`Expected empty recycle bin, got: ${rbEmpty}`);
 }
 
 allow404 = true;
-const resp404 = await page.goto(`${payload.baseUrl}/materials/999999/`, { waitUntil: "networkidle" });
+const resp404 = await helpers.gotoReady(page, `${payload.baseUrl}/materials/999999/`, { selector: "#error-404-title" });
 const title404 = await page.textContent("#error-404-title");
+await ctx.close();
 if (resp404.status() !== 404 || !title404?.includes("页面不存在或暂无访问权限")) {
   throw new Error(`Expected custom 404 page, status=${resp404.status()}, title=${title404}`);
-}
-allow404 = false;
-
-// Check empty /projects/ with user having zero groups
-const ctx2 = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-const page2 = await ctx2.newPage();
-await page2.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page2.fill('input[name="username"]', "f8_nogrp_sub");
-await page2.fill('input[name="password"]', payload.password);
-await Promise.all([
-  page2.waitForNavigation({ waitUntil: "networkidle" }),
-  page2.click('button[type="submit"]'),
-]);
-await page2.goto(`${payload.baseUrl}/projects/`, { waitUntil: "networkidle" });
-const projEmpty = await page2.textContent("main");
-await ctx2.close();
-await ctx.close();
-
-if (!projEmpty.includes("暂未分配项目，请联系管理员。")) {
-  throw new Error(`Expected empty projects state, got: ${projEmpty}`);
 }
 if (errors.length) throw new Error(`Errors: ${errors.join("; ")}`);
 return { ok: true, debugModeAtRunner: payload.runnerDebug };
 """
-            data = _run_chromium_scenario(
+            data = run_playwright_script(
                 self,
-                scenario_js,
+                empty_scenario_js,
                 {
                     "baseUrl": sub.base_url,
-                    "password": DEFAULT_E2E_PASSWORD,
                     "runnerDebug": bool(settings.DEBUG),
                 },
+                credentials=("f8_empty_sub", DEFAULT_E2E_PASSWORD),
+                base_url=sub.base_url,
+                skip_if_unavailable=True,
             )
             self.assertTrue(data["ok"])
+
+            nogrp_scenario_js = r"""
+const ctx = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  storageState: helpers.storageState || undefined,
+});
+const page = await ctx.newPage();
+await helpers.gotoReady(page, `${payload.baseUrl}/projects/`);
+const projEmpty = await page.textContent("main");
+await ctx.close();
+if (!projEmpty.includes("暂未分配项目，请联系管理员。")) {
+  throw new Error(`Expected empty projects state, got: ${projEmpty}`);
+}
+return { ok: true };
+"""
+            nogrp_data = run_playwright_script(
+                self,
+                nogrp_scenario_js,
+                {"baseUrl": sub.base_url},
+                credentials=("f8_nogrp_sub", DEFAULT_E2E_PASSWORD),
+                base_url=sub.base_url,
+                skip_if_unavailable=True,
+            )
+            self.assertTrue(nogrp_data["ok"])
         finally:
             sub.stop()
 
@@ -1002,23 +848,18 @@ return { ok: true, debugModeAtRunner: payload.runnerDebug };
 
     def test_tier2_mobile_manage_table_container_stacked_layout(self) -> None:
         scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+const ctx = await browser.newContext({
+  viewport: { width: 390, height: 844 },
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
 page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
 
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
-  page.click('button[type="submit"]'),
-]);
-
 const tableReports = [];
 for (const route of ["/manage/users/", "/manage/groups/"]) {
-  await page.goto(`${payload.baseUrl}${route}`, { waitUntil: "networkidle" });
+  await helpers.gotoReady(page, `${payload.baseUrl}${route}`);
   const check = await page.evaluate(() => {
     const thead = document.querySelector(".manage-table thead");
     const cells = Array.from(document.querySelectorAll(".manage-table tbody td[data-label]"));
@@ -1046,36 +887,30 @@ await ctx.close();
 if (errors.length) throw new Error(`Errors: ${errors.join("; ")}`);
 return { tableReports };
 """
-        data = _run_chromium_scenario(
+        data = run_playwright_script(
             self,
             scenario_js,
-            {
-                "baseUrl": self.server.base_url,
-                "username": self.staff.username,
-                "password": DEFAULT_E2E_PASSWORD,
-            },
+            {"baseUrl": self.server.base_url},
+            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=True,
         )
         self.assertEqual(len(data["tableReports"]), 2)
 
     def test_tier2_ime_composition_and_enter_submit_guard(self) -> None:
         scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+const ctx = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
 const cdp = await ctx.newCDPSession(page);
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
 page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
 
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
-  page.click('button[type="submit"]'),
-]);
-
 // 1) /upload/ single-line inputs guard Enter (including during IME composition via upload.js + app-core.js)
-await page.goto(`${payload.baseUrl}/upload/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/upload/`);
 let uploadSubmitted = false;
 await page.exposeFunction("__recordUploadSubmit", () => { uploadSubmitted = true; });
 await page.evaluate(() => {
@@ -1136,7 +971,7 @@ if (!uploadPlainEvt || !uploadPlainEvt.defaultPrevented) {
 }
 
 // 2) / search input: app-core.js FE-18 must preventDefault() ONLY during active IME composition
-await page.goto(`${payload.baseUrl}/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/`);
 await page.evaluate(() => {
   window.__searchKeyEvents = [];
   window.addEventListener("keydown", (e) => {
@@ -1199,9 +1034,10 @@ if (!searchTrustedIme || !searchTrustedIme.defaultPrevented) {
 // Commit IME text (ends composition) then press non-composing Enter to submit search
 await cdp.send("Input.insertText", { text: "F8 Chromium" });
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
+  page.waitForNavigation({ waitUntil: "load" }),
   page.keyboard.press("Enter"),
 ]);
+await helpers.waitForPageReady(page);
 const searchQuery = new URL(page.url()).searchParams.get("q");
 await ctx.close();
 if (searchQuery !== "F8 Chromium") {
@@ -1215,14 +1051,13 @@ return {
   searchImeDefaultPrevented: searchTrustedIme.defaultPrevented,
 };
 """
-        data = _run_chromium_scenario(
+        data = run_playwright_script(
             self,
             scenario_js,
-            {
-                "baseUrl": self.server.base_url,
-                "username": self.staff.username,
-                "password": DEFAULT_E2E_PASSWORD,
-            },
+            {"baseUrl": self.server.base_url},
+            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=True,
         )
         self.assertEqual(data["uploadUrl"], "/upload/")
         self.assertEqual(data["tagsValue"], "资料")
@@ -1231,19 +1066,15 @@ return {
 
     def test_tier2_aria_current_page_uniqueness_in_dom(self) -> None:
         scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+const ctx = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
-  page.click('button[type="submit"]'),
-]);
 
 const results = {};
 for (const route of payload.routes) {
-  await page.goto(`${payload.baseUrl}${route}`, { waitUntil: "networkidle" });
+  await helpers.gotoReady(page, `${payload.baseUrl}${route}`);
   const active = await page.evaluate(() =>
     Array.from(document.querySelectorAll('nav.main-nav a[aria-current="page"]')).map((a) => ({
       href: a.getAttribute("href"),
@@ -1264,13 +1095,11 @@ if (results["/manage/users/"].text !== "系统管理") {
 }
 return results;
 """
-        data = _run_chromium_scenario(
+        data = run_playwright_script(
             self,
             scenario_js,
             {
                 "baseUrl": self.server.base_url,
-                "username": self.staff.username,
-                "password": DEFAULT_E2E_PASSWORD,
                 "routes": [
                     "/",
                     "/projects/",
@@ -1283,6 +1112,9 @@ return results;
                     "/manage/users/",
                 ],
             },
+            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=True,
         )
         self.assertEqual(data["/manage/collections/"]["text"], "专题合集")
 
@@ -1298,22 +1130,17 @@ return results;
         )
 
         scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+const ctx = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
 page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
 
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
-  page.click('button[type="submit"]'),
-]);
-
 // 1) BIN detail hides 在线预览 link
-await page.goto(`${payload.baseUrl}/materials/${payload.binId}/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/materials/${payload.binId}/`);
 const binCheck = await page.evaluate(() => ({
   previewLinks: Array.from(document.querySelectorAll(".detail-actions a")).filter((a) =>
     a.textContent.includes("在线预览")
@@ -1325,7 +1152,7 @@ if (binCheck.previewLinks !== 0 || !binCheck.hintText.includes("暂不支持在�
 }
 
 // 2) PDF detail shows 在线预览 and native <dialog> delete open -> cancel -> confirm
-await page.goto(`${payload.baseUrl}/materials/${payload.pdfId}/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/materials/${payload.pdfId}/`);
 const pdfInit = await page.evaluate(() => ({
   previewLinks: Array.from(document.querySelectorAll(".detail-actions a")).filter((a) =>
     a.textContent.includes("在线预览")
@@ -1349,24 +1176,26 @@ if (isOpenAfterCancel) throw new Error("Delete dialog stayed open after cancel")
 
 await page.click("[data-open-delete-dialog]");
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
+  page.waitForNavigation({ waitUntil: "load" }),
   page.click('#delete-material-dialog button.danger[type="submit"]'),
 ]);
+await helpers.waitForPageReady(page);
 const finalPath = new URL(page.url()).pathname;
 await ctx.close();
 if (errors.length) throw new Error(`Errors: ${errors.join("; ")}`);
 return { finalPath };
 """
-        data = _run_chromium_scenario(
+        data = run_playwright_script(
             self,
             scenario_js,
             {
                 "baseUrl": self.server.base_url,
-                "username": self.staff.username,
-                "password": DEFAULT_E2E_PASSWORD,
                 "binId": self.bin_mat.pk,
                 "pdfId": disposable_pdf.pk,
             },
+            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=True,
         )
         self.assertEqual(data["finalPath"], "/")
         disposable_pdf.refresh_from_db()
@@ -1375,18 +1204,14 @@ return { finalPath };
     def test_tier2_fit_title_textarea_resize_time_and_cjk_display_name(self) -> None:
         pdf_b64 = base64.b64encode(make_pdf_bytes("FitTitle PDF")).decode("ascii")
         scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+const ctx = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
-  page.click('button[type="submit"]'),
-]);
 
 // Check CJK display_name & <time datetime> on /
-await page.goto(`${payload.baseUrl}/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/`);
 const homeMeta = await page.evaluate(() => ({
   userMenuText: document.querySelector(".user-menu")?.textContent || "",
   homeText: document.querySelector(".material-list")?.textContent || "",
@@ -1403,7 +1228,7 @@ if (!homeMeta.timeAttrs.length || homeMeta.timeAttrs.some((dt) => !dt || !/^\d{4
 }
 
 // Check fitTitle() textarea auto-resize on /upload/
-await page.goto(`${payload.baseUrl}/upload/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/upload/`);
 await page.setInputFiles("#id_files", {
   name: "resize_test.pdf",
   mimeType: "application/pdf",
@@ -1437,15 +1262,16 @@ if (
 }
 return { before, after, timeCount: homeMeta.timeAttrs.length };
 """
-        data = _run_chromium_scenario(
+        data = run_playwright_script(
             self,
             scenario_js,
             {
                 "baseUrl": self.server.base_url,
-                "username": self.staff.username,
-                "password": DEFAULT_E2E_PASSWORD,
                 "pdfBase64": pdf_b64,
             },
+            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=True,
         )
         self.assertIsNone(data["after"]["styleAttr"])
         self.assertGreater(data["after"]["rows"], data["before"]["rows"])

@@ -24,17 +24,18 @@ from typing import Any
 import unittest
 from urllib.parse import urlparse
 
+from django.test import override_settings
+
 from tests.e2e.harness import (
     DEFAULT_E2E_PASSWORD,
     REPO_ROOT,
-    IsolatedSubprocessServer,
     LiveE2EServer,
     SeedFactory,
+    copy_sqlite_db,
     ensure_e2e_django,
     make_pdf_bytes,
     make_text_bytes,
     run_node_playwright,
-    seed_in_subprocess_db,
 )
 
 ensure_e2e_django()
@@ -83,6 +84,23 @@ def _run_manage(
     )
 
 
+def _reset_isolated_server_state(server: LiveE2EServer, clean_db_path: Path) -> None:
+    """Restore an isolated LiveE2EServer's SQLite DB, media directory, and cache between tests."""
+    from django.core.cache import cache
+    from django.db import connections
+
+    connections.close_all()
+    assert server.db_path is not None and server.media_root is not None
+    for suffix in ("", "-wal", "-shm"):
+        candidate = Path(f"{server.db_path}{suffix}")
+        if candidate.exists():
+            candidate.unlink()
+    copy_sqlite_db(clean_db_path, server.db_path)
+    shutil.rmtree(server.media_root, ignore_errors=True)
+    server.media_root.mkdir(parents=True, exist_ok=True)
+    cache.clear()
+
+
 class _ObsMockMeiliState:
     """In-memory Meilisearch HTTP simulator for /system/ health, drift, and reindex E2E checks."""
 
@@ -93,6 +111,12 @@ class _ObsMockMeiliState:
         self.indexes: dict[str, dict[str, Any]] = {self.default_index: {"docs": {}, "settings": {}}}
         self.reindex_calls = 0
         self._task_seq = 0
+
+    def reset(self) -> None:
+        with self.lock:
+            self.indexes = {self.default_index: {"docs": {}, "settings": {}}}
+            self.reindex_calls = 0
+            self._task_seq = 0
 
     def next_task(self) -> int:
         with self.lock:
@@ -749,9 +773,21 @@ class F4AuditAndPgScaleIndexesE2ETests(unittest.TestCase):
 class F10StorageGovernanceAndBackupE2ETests(unittest.TestCase):
     """F10 (Tier 1 + Tier 2): gc_storage, verify_storage, backup.sh & restore-check.sh."""
 
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.server = LiveE2EServer(isolated=True).start()
+        cls.addClassCleanup(cls.server.stop)
+        assert cls.server.db_path is not None and cls.server.temp_dir is not None
+        cls._clean_db_path = cls.server.temp_dir / "clean_template.sqlite3"
+        copy_sqlite_db(cls.server.db_path, cls._clean_db_path)
+
+    def setUp(self) -> None:
+        super().setUp()
+        _reset_isolated_server_state(self.server, self._clean_db_path)
+
     def _start_isolated_corpus(self) -> tuple[LiveE2EServer, Any, Any, Any, dict[str, str]]:
-        server = LiveE2EServer(isolated=True).start()
-        self.addCleanup(server.stop)
+        server = self.server
         staff = SeedFactory.create_user(
             "f10_staff",
             password=DEFAULT_E2E_PASSWORD,
@@ -1574,41 +1610,61 @@ return { ok: true };
 class F12SystemObservabilityE2ETests(unittest.TestCase):
     """F12 (Tier 1 + Tier 2): /system/ Meilisearch drift/reindex, storage share, & guards."""
 
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.server = LiveE2EServer(isolated=True, meili_enabled=False, dev_sync_processing=True).start()
+        cls.addClassCleanup(cls.server.stop)
+        assert cls.server.db_path is not None and cls.server.temp_dir is not None
+        cls._clean_db_path = cls.server.temp_dir / "clean_template.sqlite3"
+        copy_sqlite_db(cls.server.db_path, cls._clean_db_path)
+        cls.meili_httpd, cls.meili_state, cls.meili_url = _start_obs_mock_meili()
+        cls.addClassCleanup(cls.meili_httpd.server_close)
+        cls.addClassCleanup(cls.meili_httpd.shutdown)
+
+    def setUp(self) -> None:
+        super().setUp()
+        from library.services import search as search_service
+
+        _reset_isolated_server_state(self.server, self._clean_db_path)
+        self.meili_state.reset()
+        search_service._ENSURED_INDEX_KEYS.clear()
+
     # F12-T1-1
     def test_f12_t1_system_page_shows_meili_health_and_drift_stats(self) -> None:
         # 1) Disabled mode
-        with LiveE2EServer(isolated=True, meili_enabled=False) as off_srv:
-            staff = SeedFactory.create_user(
-                "f12_off_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
-            )
-            client = off_srv.make_client()
-            try:
-                client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
-                resp = client.get("/system/")
-                self.assertEqual(resp.status_code, 200)
-                self.assertIn("已关闭（数据库回退模式）", resp.text)
-                self.assertIn("索引同步已关闭", resp.text)
-            finally:
-                client.close()
+        staff = SeedFactory.create_user(
+            "f12_off_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
+        )
+        client = self.server.make_client()
+        try:
+            client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
+            resp = client.get("/system/")
+            self.assertEqual(resp.status_code, 200)
+            self.assertIn("已关闭（数据库回退模式）", resp.text)
+            self.assertIn("索引同步已关闭", resp.text)
+        finally:
+            client.close()
 
         # 2) Mocked healthy Meilisearch mode: drift -> reindex -> synced
-        httpd, state, meili_url = _start_obs_mock_meili()
-        self.addCleanup(httpd.shutdown)
-        self.addCleanup(httpd.server_close)
-
-        with IsolatedSubprocessServer(
-            debug=False, meili_enabled=True, meili_url=meili_url, dev_sync_processing=True
-        ) as srv:
-            seed_in_subprocess_db(
-                srv,
-                """
-staff = SeedFactory.create_user("f12_meili_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True)
-group = SeedFactory.create_group("F12 索引健康组", members=[staff], managers=[staff], with_default_folder=True, created_by=staff)
-SeedFactory.create_material_with_version(title="F12 Doc 1", uploaded_by=staff, groups=[group], file_name="d1.txt", file_bytes=b"d1")
-SeedFactory.create_material_with_version(title="F12 Doc 2", uploaded_by=staff, groups=[group], file_name="d2.txt", file_bytes=b"d2")
-""",
+        with override_settings(MEILI_ENABLED=True, MEILI_URL=self.meili_url, DEV_SYNC_FILE_PROCESSING=True):
+            meili_staff = SeedFactory.create_user(
+                "f12_meili_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
             )
-            client = srv.make_client()
+            group = SeedFactory.create_group(
+                "F12 索引健康组",
+                members=[meili_staff],
+                managers=[meili_staff],
+                with_default_folder=True,
+                created_by=meili_staff,
+            )
+            SeedFactory.create_material_with_version(
+                title="F12 Doc 1", uploaded_by=meili_staff, groups=[group], file_name="d1.txt", file_bytes=b"d1"
+            )
+            SeedFactory.create_material_with_version(
+                title="F12 Doc 2", uploaded_by=meili_staff, groups=[group], file_name="d2.txt", file_bytes=b"d2"
+            )
+            client = self.server.make_client()
             try:
                 client.login("f12_meili_staff", DEFAULT_E2E_PASSWORD, expect_success=True)
                 drift_resp = client.get("/system/")
@@ -1619,7 +1675,7 @@ SeedFactory.create_material_with_version(title="F12 Doc 2", uploaded_by=staff, g
                 post_resp = client.post("/system/reindex/", allow_redirects=True)
                 self.assertEqual(post_resp.status_code, 200)
                 self.assertIn("已同步", post_resp.text)
-                self.assertEqual(state.stats(), (2, 2))
+                self.assertEqual(self.meili_state.stats(), (2, 2))
             finally:
                 client.close()
 
@@ -1629,78 +1685,72 @@ SeedFactory.create_material_with_version(title="F12 Doc 2", uploaded_by=staff, g
 
         from library.models import StoredFile
 
-        with LiveE2EServer(isolated=True) as srv:
-            assert srv.media_root is not None
-            staff = SeedFactory.create_user(
-                "f12_store_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
-            )
-            group_a = SeedFactory.create_group(
-                "F12 存储甲组", members=[staff], managers=[staff], with_default_folder=True, created_by=staff
-            )
-            group_b = SeedFactory.create_group(
-                "F12 存储乙组", members=[staff], managers=[staff], with_default_folder=True, created_by=staff
-            )
-            SeedFactory.create_material_with_version(
-                title="Group A Payload",
-                uploaded_by=staff,
-                groups=[group_a],
-                file_name="a.bin",
-                file_bytes=b"A" * 2048,
-            )
-            SeedFactory.create_material_with_version(
-                title="Group B Payload",
-                uploaded_by=staff,
-                groups=[group_b],
-                file_name="b.bin",
-                file_bytes=b"B" * 1024,
-            )
-            orphan_bytes = b"O" * 512
-            orphan_sha = hashlib.sha256(orphan_bytes).hexdigest()
-            sf = StoredFile(sha256=orphan_sha, file_size=len(orphan_bytes), content_type="application/octet-stream")
-            sf.file.save(orphan_sha, ContentFile(orphan_bytes), save=False)
-            sf.save()
-            orphan_prev = srv.media_root / "previews" / "777" / "1" / "orph.pdf"
-            orphan_prev.parent.mkdir(parents=True, exist_ok=True)
-            orphan_prev.write_bytes(b"P" * 256)
+        assert self.server.media_root is not None
+        staff = SeedFactory.create_user(
+            "f12_store_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
+        )
+        group_a = SeedFactory.create_group(
+            "F12 存储甲组", members=[staff], managers=[staff], with_default_folder=True, created_by=staff
+        )
+        group_b = SeedFactory.create_group(
+            "F12 存储乙组", members=[staff], managers=[staff], with_default_folder=True, created_by=staff
+        )
+        SeedFactory.create_material_with_version(
+            title="Group A Payload",
+            uploaded_by=staff,
+            groups=[group_a],
+            file_name="a.bin",
+            file_bytes=b"A" * 2048,
+        )
+        SeedFactory.create_material_with_version(
+            title="Group B Payload",
+            uploaded_by=staff,
+            groups=[group_b],
+            file_name="b.bin",
+            file_bytes=b"B" * 1024,
+        )
+        orphan_bytes = b"O" * 512
+        orphan_sha = hashlib.sha256(orphan_bytes).hexdigest()
+        sf = StoredFile(sha256=orphan_sha, file_size=len(orphan_bytes), content_type="application/octet-stream")
+        sf.file.save(orphan_sha, ContentFile(orphan_bytes), save=False)
+        sf.save()
+        orphan_prev = self.server.media_root / "previews" / "777" / "1" / "orph.pdf"
+        orphan_prev.parent.mkdir(parents=True, exist_ok=True)
+        orphan_prev.write_bytes(b"P" * 256)
 
-            client = srv.make_client()
-            try:
-                client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
-                resp = client.get("/system/")
-                self.assertEqual(resp.status_code, 200)
-                self.assertIn('id="group-storage-table"', resp.text)
-                self.assertIn("F12 存储甲组", resp.text)
-                self.assertIn("F12 存储乙组", resp.text)
-                self.assertIn("孤儿待回收", resp.text)
-                self.assertIn("数据库孤儿", resp.text)
-                self.assertIn("孤儿预览", resp.text)
-            finally:
-                client.close()
+        client = self.server.make_client()
+        try:
+            client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
+            resp = client.get("/system/")
+            self.assertEqual(resp.status_code, 200)
+            self.assertIn('id="group-storage-table"', resp.text)
+            self.assertIn("F12 存储甲组", resp.text)
+            self.assertIn("F12 存储乙组", resp.text)
+            self.assertIn("孤儿待回收", resp.text)
+            self.assertIn("数据库孤儿", resp.text)
+            self.assertIn("孤儿预览", resp.text)
+        finally:
+            client.close()
 
     # F12-T1-3
     def test_f12_t1_staff_triggers_reindex_sync_post(self) -> None:
-        httpd, state, meili_url = _start_obs_mock_meili()
-        self.addCleanup(httpd.shutdown)
-        self.addCleanup(httpd.server_close)
-
-        with IsolatedSubprocessServer(
-            debug=False, meili_enabled=True, meili_url=meili_url, dev_sync_processing=True
-        ) as srv:
-            seed_in_subprocess_db(
-                srv,
-                """
-staff = SeedFactory.create_user("f12_reidx_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True)
-group = SeedFactory.create_group("F12 重建测试组", members=[staff], managers=[staff], with_default_folder=True, created_by=staff)
-SeedFactory.create_material_with_version(title="F12 Reindex Mat", uploaded_by=staff, groups=[group], file_name="r.txt", file_bytes=b"reindex")
-""",
+        with override_settings(MEILI_ENABLED=True, MEILI_URL=self.meili_url, DEV_SYNC_FILE_PROCESSING=True):
+            staff = SeedFactory.create_user(
+                "f12_reidx_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
             )
-            client = srv.make_client()
+            group = SeedFactory.create_group(
+                "F12 重建测试组", members=[staff], managers=[staff], with_default_folder=True, created_by=staff
+            )
+            SeedFactory.create_material_with_version(
+                title="F12 Reindex Mat", uploaded_by=staff, groups=[group], file_name="r.txt", file_bytes=b"reindex"
+            )
+            client = self.server.make_client()
             try:
                 client.login("f12_reidx_staff", DEFAULT_E2E_PASSWORD, expect_success=True)
                 resp = client.post("/system/reindex/", allow_redirects=True)
                 self.assertEqual(resp.status_code, 200)
                 self.assertIn("已同步重建全文检索索引，共同步 1 条有效资料", resp.text)
-                self.assertGreaterEqual(state.reindex_calls, 1)
+                self.assertGreaterEqual(self.meili_state.reindex_calls, 1)
 
                 audit_resp = client.get("/manage/audit/?action=system.search.reindex")
                 self.assertEqual(audit_resp.status_code, 200)
@@ -1710,33 +1760,56 @@ SeedFactory.create_material_with_version(title="F12 Reindex Mat", uploaded_by=st
 
     # F12-T1-4
     def test_f12_t1_system_diagnostics_exclude_soft_deleted_from_active_counts(self) -> None:
-        httpd, _, meili_url = _start_obs_mock_meili()
-        self.addCleanup(httpd.shutdown)
-        self.addCleanup(httpd.server_close)
+        from django.utils import timezone
 
-        with IsolatedSubprocessServer(
-            debug=False, meili_enabled=True, meili_url=meili_url, dev_sync_processing=True
-        ) as srv:
-            seed_in_subprocess_db(
-                srv,
-                """
-from django.utils import timezone
-staff = SeedFactory.create_user("f12_excl_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True)
-group = SeedFactory.create_group("F12 排除软删除组", members=[staff], managers=[staff], with_default_folder=True, created_by=staff)
-active_folder = SeedFactory.create_folder(group, "Active Folder", created_by=staff)
-deleted_folder = SeedFactory.create_folder(group, "Deleted Folder", created_by=staff)
-SeedFactory.create_material_with_version(title="Active 1", uploaded_by=staff, groups=[group], folder=active_folder, file_name="a1.txt", file_bytes=b"a1")
-SeedFactory.create_material_with_version(title="Active 2", uploaded_by=staff, groups=[group], folder=active_folder, file_name="a2.txt", file_bytes=b"a2")
-del_mat, _ = SeedFactory.create_material_with_version(title="Deleted Mat", uploaded_by=staff, groups=[group], folder=active_folder, file_name="d1.txt", file_bytes=b"d1")
-del_mat.deleted_at = timezone.now()
-del_mat.deleted_by = staff
-del_mat.save(update_fields=["deleted_at", "deleted_by"])
-SeedFactory.create_material_with_version(title="In Deleted Folder", uploaded_by=staff, groups=[group], folder=deleted_folder, file_name="df.txt", file_bytes=b"df")
-deleted_folder.deleted_at = timezone.now()
-deleted_folder.save(update_fields=["deleted_at"])
-""",
+        with override_settings(MEILI_ENABLED=True, MEILI_URL=self.meili_url, DEV_SYNC_FILE_PROCESSING=True):
+            staff = SeedFactory.create_user(
+                "f12_excl_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
             )
-            client = srv.make_client()
+            group = SeedFactory.create_group(
+                "F12 排除软删除组", members=[staff], managers=[staff], with_default_folder=True, created_by=staff
+            )
+            active_folder = SeedFactory.create_folder(group, "Active Folder", created_by=staff)
+            deleted_folder = SeedFactory.create_folder(group, "Deleted Folder", created_by=staff)
+            SeedFactory.create_material_with_version(
+                title="Active 1",
+                uploaded_by=staff,
+                groups=[group],
+                folder=active_folder,
+                file_name="a1.txt",
+                file_bytes=b"a1",
+            )
+            SeedFactory.create_material_with_version(
+                title="Active 2",
+                uploaded_by=staff,
+                groups=[group],
+                folder=active_folder,
+                file_name="a2.txt",
+                file_bytes=b"a2",
+            )
+            del_mat, _ = SeedFactory.create_material_with_version(
+                title="Deleted Mat",
+                uploaded_by=staff,
+                groups=[group],
+                folder=active_folder,
+                file_name="d1.txt",
+                file_bytes=b"d1",
+            )
+            del_mat.deleted_at = timezone.now()
+            del_mat.deleted_by = staff
+            del_mat.save(update_fields=["deleted_at", "deleted_by"])
+            SeedFactory.create_material_with_version(
+                title="In Deleted Folder",
+                uploaded_by=staff,
+                groups=[group],
+                folder=deleted_folder,
+                file_name="df.txt",
+                file_bytes=b"df",
+            )
+            deleted_folder.deleted_at = timezone.now()
+            deleted_folder.save(update_fields=["deleted_at"])
+
+            client = self.server.make_client()
             try:
                 client.login("f12_excl_staff", DEFAULT_E2E_PASSWORD, expect_success=True)
                 resp = client.get("/system/")
@@ -1748,32 +1821,27 @@ deleted_folder.save(update_fields=["deleted_at"])
 
     # F12-T1-5
     def test_f12_t1_system_no_js_reindex_and_recover_stale_forms(self) -> None:
-        httpd, state, meili_url = _start_obs_mock_meili()
-        self.addCleanup(httpd.shutdown)
-        self.addCleanup(httpd.server_close)
+        from django.utils import timezone
 
-        with IsolatedSubprocessServer(
-            debug=False, meili_enabled=True, meili_url=meili_url, dev_sync_processing=True
-        ) as srv:
-            seed_in_subprocess_db(
-                srv,
-                """
-from datetime import timedelta
-from django.utils import timezone
-from library.models import MaterialVersion
-staff = SeedFactory.create_user("f12_nojs_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True)
-group = SeedFactory.create_group("F12 无JS运维组", members=[staff], managers=[staff], with_default_folder=True, created_by=staff)
-_, ver = SeedFactory.create_material_with_version(
-    title="F12 Stale Processing Item",
-    uploaded_by=staff,
-    groups=[group],
-    file_name="stale.txt",
-    file_bytes=b"stale",
-    status=MaterialVersion.Status.PROCESSING,
-)
-MaterialVersion.objects.filter(pk=ver.pk).update(updated_at=timezone.now() - timedelta(minutes=30))
-""",
+        from library.models import MaterialVersion
+
+        with override_settings(MEILI_ENABLED=True, MEILI_URL=self.meili_url, DEV_SYNC_FILE_PROCESSING=True):
+            staff = SeedFactory.create_user(
+                "f12_nojs_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
             )
+            group = SeedFactory.create_group(
+                "F12 无JS运维组", members=[staff], managers=[staff], with_default_folder=True, created_by=staff
+            )
+            _, ver = SeedFactory.create_material_with_version(
+                title="F12 Stale Processing Item",
+                uploaded_by=staff,
+                groups=[group],
+                file_name="stale.txt",
+                file_bytes=b"stale",
+                status=MaterialVersion.Status.PROCESSING,
+            )
+            MaterialVersion.objects.filter(pk=ver.pk).update(updated_at=timezone.now() - timedelta(minutes=30))
+
             scenario_js = r"""
 const ctx = await browser.newContext({ javaScriptEnabled: false, viewport: { width: 1280, height: 800 } });
 const page = await ctx.newPage();
@@ -1810,77 +1878,68 @@ return { ok: true };
                 self,
                 scenario_js,
                 {
-                    "baseUrl": srv.base_url,
+                    "baseUrl": self.server.base_url,
                     "username": "f12_nojs_staff",
                     "password": DEFAULT_E2E_PASSWORD,
                 },
             )
-            self.assertEqual(state.stats(), (1, 1))
+            self.assertEqual(self.meili_state.stats(), (1, 1))
 
     # F12-T2-1
     def test_f12_t2_non_staff_returns_404_on_system_and_reindex(self) -> None:
-        with LiveE2EServer(isolated=True) as srv:
-            member = SeedFactory.create_user("f12_nonstaff", password=DEFAULT_E2E_PASSWORD)
-            client = srv.make_client()
-            try:
-                client.login(member.username, DEFAULT_E2E_PASSWORD, expect_success=True)
-                self.assertEqual(client.get("/system/").status_code, 404)
-                self.assertEqual(client.post("/system/reindex/").status_code, 404)
-                self.assertEqual(client.post("/system/recover-stale/").status_code, 404)
-            finally:
-                client.close()
+        member = SeedFactory.create_user("f12_nonstaff", password=DEFAULT_E2E_PASSWORD)
+        client = self.server.make_client()
+        try:
+            client.login(member.username, DEFAULT_E2E_PASSWORD, expect_success=True)
+            self.assertEqual(client.get("/system/").status_code, 404)
+            self.assertEqual(client.post("/system/reindex/").status_code, 404)
+            self.assertEqual(client.post("/system/recover-stale/").status_code, 404)
+        finally:
+            client.close()
 
     # F12-T2-2
     def test_f12_t2_get_method_rejected_on_system_reindex(self) -> None:
-        with LiveE2EServer(isolated=True) as srv:
-            staff = SeedFactory.create_user(
-                "f12_405_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
-            )
-            client = srv.make_client()
-            try:
-                client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
-                self.assertEqual(client.get("/system/reindex/").status_code, 405)
-                self.assertEqual(client.get("/system/recover-stale/").status_code, 405)
-            finally:
-                client.close()
+        staff = SeedFactory.create_user(
+            "f12_405_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
+        )
+        client = self.server.make_client()
+        try:
+            client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
+            self.assertEqual(client.get("/system/reindex/").status_code, 405)
+            self.assertEqual(client.get("/system/recover-stale/").status_code, 405)
+        finally:
+            client.close()
 
     # F12-T2-3
     def test_f12_t2_reindex_without_csrf_rejected(self) -> None:
-        with LiveE2EServer(isolated=True) as srv:
-            staff = SeedFactory.create_user(
-                "f12_csrf_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
-            )
-            client = srv.make_client()
-            try:
-                client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
-                resp = client.post("/system/reindex/", omit_csrf=True)
-                self.assertEqual(resp.status_code, 403)
-            finally:
-                client.close()
+        staff = SeedFactory.create_user(
+            "f12_csrf_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
+        )
+        client = self.server.make_client()
+        try:
+            client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
+            resp = client.post("/system/reindex/", omit_csrf=True)
+            self.assertEqual(resp.status_code, 403)
+        finally:
+            client.close()
 
     # F12-T2-4
     def test_f12_t2_reindex_when_meilisearch_disabled_or_unreachable(self) -> None:
-        with LiveE2EServer(isolated=True, meili_enabled=False) as off_srv:
-            staff = SeedFactory.create_user(
-                "f12_disabled_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
-            )
-            client = off_srv.make_client()
-            try:
-                client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
-                resp = client.post("/system/reindex/", allow_redirects=True)
-                self.assertEqual(resp.status_code, 200)
-                self.assertIn("全文搜索引擎当前已关闭", resp.text)
-            finally:
-                client.close()
+        staff = SeedFactory.create_user(
+            "f12_disabled_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
+        )
+        client = self.server.make_client()
+        try:
+            client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
+            resp = client.post("/system/reindex/", allow_redirects=True)
+            self.assertEqual(resp.status_code, 200)
+            self.assertIn("全文搜索引擎当前已关闭", resp.text)
+        finally:
+            client.close()
 
-        with IsolatedSubprocessServer(
-            debug=False, meili_enabled=True, meili_url="http://127.0.0.1:1", dev_sync_processing=True
-        ) as down_srv:
-            seed_in_subprocess_db(
-                down_srv,
-                'SeedFactory.create_user("f12_down_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True)',
-            )
-            client = down_srv.make_client()
+        with override_settings(MEILI_ENABLED=True, MEILI_URL="http://127.0.0.1:1", DEV_SYNC_FILE_PROCESSING=True):
+            SeedFactory.create_user("f12_down_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True)
+            client = self.server.make_client()
             try:
                 client.login("f12_down_staff", DEFAULT_E2E_PASSWORD, expect_success=True)
                 status_resp = client.get("/system/")
@@ -1897,19 +1956,18 @@ return { ok: true };
 
     # F12-T2-5
     def test_f12_t2_zero_groups_or_zero_orphans_system_page_renders(self) -> None:
-        with LiveE2EServer(isolated=True) as srv:
-            staff = SeedFactory.create_user(
-                "f12_empty_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
-            )
-            client = srv.make_client()
-            try:
-                client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
-                resp = client.get("/system/")
-                self.assertEqual(resp.status_code, 200)
-                self.assertIn("暂无项目组存储统计", resp.text)
-                self.assertIn("0", resp.text)
-            finally:
-                client.close()
+        staff = SeedFactory.create_user(
+            "f12_empty_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
+        )
+        client = self.server.make_client()
+        try:
+            client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
+            resp = client.get("/system/")
+            self.assertEqual(resp.status_code, 200)
+            self.assertIn("暂无项目组存储统计", resp.text)
+            self.assertIn("0", resp.text)
+        finally:
+            client.close()
 
 
 # ---------------------------------------------------------------------------
@@ -1919,6 +1977,19 @@ return { ok: true };
 
 class F13LargeTablePaginationAndScaleE2ETests(unittest.TestCase):
     """F13 (Tier 1 + Tier 2): /recycle-bin/ & /manage/* pagination, scoping, & 5,200+ scale."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.server = LiveE2EServer(isolated=True).start()
+        cls.addClassCleanup(cls.server.stop)
+        assert cls.server.db_path is not None and cls.server.temp_dir is not None
+        cls._clean_db_path = cls.server.temp_dir / "clean_template.sqlite3"
+        copy_sqlite_db(cls.server.db_path, cls._clean_db_path)
+
+    def setUp(self) -> None:
+        super().setUp()
+        _reset_isolated_server_state(self.server, self._clean_db_path)
 
     def _seed_deleted_materials(self, *, count: int, user, group, folder, prefix: str = "F13DEL"):
         from django.utils import timezone
@@ -1946,33 +2017,30 @@ class F13LargeTablePaginationAndScaleE2ETests(unittest.TestCase):
 
     # F13-T1-1
     def test_f13_t1_recycle_bin_server_pagination_and_select_all(self) -> None:
-        with LiveE2EServer(isolated=True) as srv:
-            staff = SeedFactory.create_user(
-                "f13_rb_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
-            )
-            group = SeedFactory.create_group(
-                "F13 回收站分组", members=[staff], managers=[staff], with_default_folder=True, created_by=staff
-            )
-            folder = SeedFactory.create_folder(group, "F13 回收站目录", created_by=staff)
-            self._seed_deleted_materials(count=225, user=staff, group=group, folder=folder, prefix="F13RB")
+        staff = SeedFactory.create_user("f13_rb_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True)
+        group = SeedFactory.create_group(
+            "F13 回收站分组", members=[staff], managers=[staff], with_default_folder=True, created_by=staff
+        )
+        folder = SeedFactory.create_folder(group, "F13 回收站目录", created_by=staff)
+        self._seed_deleted_materials(count=225, user=staff, group=group, folder=folder, prefix="F13RB")
 
-            client = srv.make_client()
-            try:
-                client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
-                p1 = client.get("/recycle-bin/?type=materials&page=1")
-                self.assertEqual(p1.status_code, 200)
-                self.assertIn("第 1 / 5 页", p1.text)
-                self.assertEqual(len(re.findall(r'name="materials"', p1.text)), 50)
+        client = self.server.make_client()
+        try:
+            client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
+            p1 = client.get("/recycle-bin/?type=materials&page=1")
+            self.assertEqual(p1.status_code, 200)
+            self.assertIn("第 1 / 5 页", p1.text)
+            self.assertEqual(len(re.findall(r'name="materials"', p1.text)), 50)
 
-                # Search finds an item that lives on page 5 when unfiltered
-                q_resp = client.get("/recycle-bin/?type=materials&q=F13RB-0225")
-                self.assertEqual(q_resp.status_code, 200)
-                self.assertIn("F13RB-0225", q_resp.text)
-            finally:
-                client.close()
+            # Search finds an item that lives on page 5 when unfiltered
+            q_resp = client.get("/recycle-bin/?type=materials&q=F13RB-0225")
+            self.assertEqual(q_resp.status_code, 200)
+            self.assertIn("F13RB-0225", q_resp.text)
+        finally:
+            client.close()
 
-            # Playwright [data-select-page] selects strictly the 50 items on current page and restores them
-            scenario_js = r"""
+        # Playwright [data-select-page] selects strictly the 50 items on current page and restores them
+        scenario_js = r"""
 const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 const page = await ctx.newPage();
 await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
@@ -2005,167 +2073,157 @@ if (!afterText.includes("已批量恢复 50 份资料") || !afterText.includes("
 await ctx.close();
 return counts;
 """
-            run_node_playwright(
-                self,
-                scenario_js,
-                {
-                    "baseUrl": srv.base_url,
-                    "username": staff.username,
-                    "password": DEFAULT_E2E_PASSWORD,
-                },
-            )
+        run_node_playwright(
+            self,
+            scenario_js,
+            {
+                "baseUrl": self.server.base_url,
+                "username": staff.username,
+                "password": DEFAULT_E2E_PASSWORD,
+            },
+        )
 
     # F13-T1-2
     def test_f13_t1_manage_users_server_search_and_pagination(self) -> None:
         from django.contrib.auth import get_user_model
         from django.contrib.auth.hashers import make_password
 
-        with LiveE2EServer(isolated=True) as srv:
-            staff = SeedFactory.create_user(
-                "a_f13_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
-            )
-            user_model = get_user_model()
-            pw_hash = make_password(DEFAULT_E2E_PASSWORD)
-            user_model.objects.bulk_create(
-                [user_model(username=f"m_f13_user_{idx:03d}", password=pw_hash) for idx in range(1, 66)],
-                batch_size=200,
-            )
+        staff = SeedFactory.create_user("a_f13_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True)
+        user_model = get_user_model()
+        pw_hash = make_password(DEFAULT_E2E_PASSWORD)
+        user_model.objects.bulk_create(
+            [user_model(username=f"m_f13_user_{idx:03d}", password=pw_hash) for idx in range(1, 66)],
+            batch_size=200,
+        )
 
-            client = srv.make_client()
-            try:
-                client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
-                p1 = client.get("/manage/users/")
-                self.assertEqual(p1.status_code, 200)
-                self.assertIn("第 1 / 2 页", p1.text)
-                self.assertNotIn("m_f13_user_065", p1.text)
+        client = self.server.make_client()
+        try:
+            client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
+            p1 = client.get("/manage/users/")
+            self.assertEqual(p1.status_code, 200)
+            self.assertIn("第 1 / 2 页", p1.text)
+            self.assertNotIn("m_f13_user_065", p1.text)
 
-                search_hit = client.get("/manage/users/?q=m_f13_user_065")
-                self.assertEqual(search_hit.status_code, 200)
-                self.assertIn("m_f13_user_065", search_hit.text)
+            search_hit = client.get("/manage/users/?q=m_f13_user_065")
+            self.assertEqual(search_hit.status_code, 200)
+            self.assertIn("m_f13_user_065", search_hit.text)
 
-                search_multi = client.get("/manage/users/?q=m_f13_user_")
-                self.assertEqual(search_multi.status_code, 200)
-                self.assertIn("q=m_f13_user_&amp;page=2", search_multi.text)
-            finally:
-                client.close()
+            search_multi = client.get("/manage/users/?q=m_f13_user_")
+            self.assertEqual(search_multi.status_code, 200)
+            self.assertIn("q=m_f13_user_&amp;page=2", search_multi.text)
+        finally:
+            client.close()
 
     # F13-T1-3
     def test_f13_t1_manage_groups_and_collections_server_search_pagination(self) -> None:
         from library.models import ArchiveGroup, MaterialCollection
 
-        with LiveE2EServer(isolated=True) as srv:
-            staff = SeedFactory.create_user(
-                "f13_gc_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
-            )
-            groups = ArchiveGroup.objects.bulk_create(
-                [ArchiveGroup(name=f"F13Grp-{idx:03d}") for idx in range(1, 66)],
-                batch_size=200,
-            )
-            cols = MaterialCollection.objects.bulk_create(
-                [MaterialCollection(name=f"F13Col-{idx:03d}", created_by=staff) for idx in range(1, 66)],
-                batch_size=200,
-            )
-            through = MaterialCollection.groups.through
-            through.objects.bulk_create(
-                [through(materialcollection_id=col.pk, archivegroup_id=groups[0].pk) for col in cols],
-                batch_size=200,
-            )
+        staff = SeedFactory.create_user("f13_gc_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True)
+        groups = ArchiveGroup.objects.bulk_create(
+            [ArchiveGroup(name=f"F13Grp-{idx:03d}") for idx in range(1, 66)],
+            batch_size=200,
+        )
+        cols = MaterialCollection.objects.bulk_create(
+            [MaterialCollection(name=f"F13Col-{idx:03d}", created_by=staff) for idx in range(1, 66)],
+            batch_size=200,
+        )
+        through = MaterialCollection.groups.through
+        through.objects.bulk_create(
+            [through(materialcollection_id=col.pk, archivegroup_id=groups[0].pk) for col in cols],
+            batch_size=200,
+        )
 
-            client = srv.make_client()
-            try:
-                client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
-                grp_p1 = client.get("/manage/groups/")
-                self.assertEqual(grp_p1.status_code, 200)
-                self.assertIn("第 1 / 2 页", grp_p1.text)
-                self.assertNotIn("F13Grp-065", grp_p1.text)
+        client = self.server.make_client()
+        try:
+            client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
+            grp_p1 = client.get("/manage/groups/")
+            self.assertEqual(grp_p1.status_code, 200)
+            self.assertIn("第 1 / 2 页", grp_p1.text)
+            self.assertNotIn("F13Grp-065", grp_p1.text)
 
-                grp_q = client.get("/manage/groups/?q=F13Grp-065")
-                self.assertEqual(grp_q.status_code, 200)
-                self.assertIn("F13Grp-065", grp_q.text)
+            grp_q = client.get("/manage/groups/?q=F13Grp-065")
+            self.assertEqual(grp_q.status_code, 200)
+            self.assertIn("F13Grp-065", grp_q.text)
 
-                grp_multi = client.get("/manage/groups/?q=F13Grp-")
-                self.assertIn("q=F13Grp-&amp;page=2", grp_multi.text)
+            grp_multi = client.get("/manage/groups/?q=F13Grp-")
+            self.assertIn("q=F13Grp-&amp;page=2", grp_multi.text)
 
-                col_p1 = client.get("/manage/collections/")
-                self.assertEqual(col_p1.status_code, 200)
-                self.assertIn("第 1 / 2 页", col_p1.text)
-                self.assertNotIn("F13Col-065", col_p1.text)
+            col_p1 = client.get("/manage/collections/")
+            self.assertEqual(col_p1.status_code, 200)
+            self.assertIn("第 1 / 2 页", col_p1.text)
+            self.assertNotIn("F13Col-065", col_p1.text)
 
-                col_q = client.get("/manage/collections/?q=F13Col-065")
-                self.assertEqual(col_q.status_code, 200)
-                self.assertIn("F13Col-065", col_q.text)
-            finally:
-                client.close()
+            col_q = client.get("/manage/collections/?q=F13Col-065")
+            self.assertEqual(col_q.status_code, 200)
+            self.assertIn("F13Col-065", col_q.text)
+        finally:
+            client.close()
 
     # F13-T1-4
     def test_f13_t1_manage_categories_and_journals_server_search_pagination(self) -> None:
         from library.models import Journal, MaterialCategory
 
-        with LiveE2EServer(isolated=True) as srv:
-            staff = SeedFactory.create_user(
-                "f13_cj_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
-            )
-            MaterialCategory.objects.bulk_create(
-                [MaterialCategory(name=f"F13Cat-{idx:03d}") for idx in range(1, 66)],
-                batch_size=200,
-            )
-            Journal.objects.bulk_create(
-                [
-                    Journal(
-                        name=f"F13Journal-{idx:03d}",
-                        normalized_name=f"f13journal-{idx:03d}",
-                        abbreviation=f"F13J{idx:03d}",
-                    )
-                    for idx in range(1, 66)
-                ],
-                batch_size=200,
-            )
+        staff = SeedFactory.create_user("f13_cj_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True)
+        MaterialCategory.objects.bulk_create(
+            [MaterialCategory(name=f"F13Cat-{idx:03d}") for idx in range(1, 66)],
+            batch_size=200,
+        )
+        Journal.objects.bulk_create(
+            [
+                Journal(
+                    name=f"F13Journal-{idx:03d}",
+                    normalized_name=f"f13journal-{idx:03d}",
+                    abbreviation=f"F13J{idx:03d}",
+                )
+                for idx in range(1, 66)
+            ],
+            batch_size=200,
+        )
 
-            client = srv.make_client()
-            try:
-                client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
-                cat_p1 = client.get("/manage/categories/")
-                self.assertEqual(cat_p1.status_code, 200)
-                self.assertIn("第 1 / 2 页", cat_p1.text)
-                self.assertNotIn("F13Cat-065", cat_p1.text)
+        client = self.server.make_client()
+        try:
+            client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
+            cat_p1 = client.get("/manage/categories/")
+            self.assertEqual(cat_p1.status_code, 200)
+            self.assertIn("第 1 / 2 页", cat_p1.text)
+            self.assertNotIn("F13Cat-065", cat_p1.text)
 
-                cat_q = client.get("/manage/categories/?q=F13Cat-065")
-                self.assertEqual(cat_q.status_code, 200)
-                self.assertIn("F13Cat-065", cat_q.text)
+            cat_q = client.get("/manage/categories/?q=F13Cat-065")
+            self.assertEqual(cat_q.status_code, 200)
+            self.assertIn("F13Cat-065", cat_q.text)
 
-                j_p1 = client.get("/manage/journals/")
-                self.assertEqual(j_p1.status_code, 200)
-                self.assertIn("第 1 / 2 页", j_p1.text)
-                self.assertNotIn("F13Journal-065", j_p1.text)
+            j_p1 = client.get("/manage/journals/")
+            self.assertEqual(j_p1.status_code, 200)
+            self.assertIn("第 1 / 2 页", j_p1.text)
+            self.assertNotIn("F13Journal-065", j_p1.text)
 
-                j_q = client.get("/manage/journals/?q=F13Journal-065")
-                self.assertEqual(j_q.status_code, 200)
-                self.assertIn("F13Journal-065", j_q.text)
-            finally:
-                client.close()
+            j_q = client.get("/manage/journals/?q=F13Journal-065")
+            self.assertEqual(j_q.status_code, 200)
+            self.assertIn("F13Journal-065", j_q.text)
+        finally:
+            client.close()
 
     # F13-T1-5
     def test_f13_t1_large_table_no_js_pagination_and_search(self) -> None:
         from django.contrib.auth import get_user_model
         from django.contrib.auth.hashers import make_password
 
-        with LiveE2EServer(isolated=True) as srv:
-            staff = SeedFactory.create_user(
-                "f13_nojs_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
-            )
-            group = SeedFactory.create_group(
-                "F13 NoJS 分组", members=[staff], managers=[staff], with_default_folder=True, created_by=staff
-            )
-            folder = SeedFactory.create_folder(group, "F13 NoJS 目录", created_by=staff)
-            self._seed_deleted_materials(count=62, user=staff, group=group, folder=folder, prefix="F13NJ")
-            user_model = get_user_model()
-            pw_hash = make_password(DEFAULT_E2E_PASSWORD)
-            user_model.objects.bulk_create(
-                [user_model(username=f"f13nj_user_{idx:03d}", password=pw_hash) for idx in range(1, 62)],
-                batch_size=200,
-            )
+        staff = SeedFactory.create_user(
+            "f13_nojs_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
+        )
+        group = SeedFactory.create_group(
+            "F13 NoJS 分组", members=[staff], managers=[staff], with_default_folder=True, created_by=staff
+        )
+        folder = SeedFactory.create_folder(group, "F13 NoJS 目录", created_by=staff)
+        self._seed_deleted_materials(count=62, user=staff, group=group, folder=folder, prefix="F13NJ")
+        user_model = get_user_model()
+        pw_hash = make_password(DEFAULT_E2E_PASSWORD)
+        user_model.objects.bulk_create(
+            [user_model(username=f"f13nj_user_{idx:03d}", password=pw_hash) for idx in range(1, 62)],
+            batch_size=200,
+        )
 
-            scenario_js = r"""
+        scenario_js = r"""
 const ctx = await browser.newContext({ javaScriptEnabled: false, viewport: { width: 1280, height: 800 } });
 const page = await ctx.newPage();
 await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "domcontentloaded" });
@@ -2208,144 +2266,140 @@ if (!usrHtml.includes("第 2 / 2 页") || !usrHtml.includes("f13nj_user_061")) {
 await ctx.close();
 return { ok: true };
 """
-            run_node_playwright(
-                self,
-                scenario_js,
-                {
-                    "baseUrl": srv.base_url,
-                    "username": staff.username,
-                    "password": DEFAULT_E2E_PASSWORD,
-                },
-            )
+        run_node_playwright(
+            self,
+            scenario_js,
+            {
+                "baseUrl": self.server.base_url,
+                "username": staff.username,
+                "password": DEFAULT_E2E_PASSWORD,
+            },
+        )
 
     # F13-T2-1
     def test_f13_t2_recycle_bin_batch_over_200_limit_no_silent_truncation(self) -> None:
         from library.models import Material
 
-        with LiveE2EServer(isolated=True) as srv:
-            staff = SeedFactory.create_user(
-                "f13_200_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
-            )
-            group = SeedFactory.create_group(
-                "F13 200上限组", members=[staff], managers=[staff], with_default_folder=True, created_by=staff
-            )
-            folder = SeedFactory.create_folder(group, "F13 200上限目录", created_by=staff)
-            created = self._seed_deleted_materials(count=210, user=staff, group=group, folder=folder, prefix="F13LIM")
-            over_ids = [str(mat.pk) for mat in created[:205]]
+        staff = SeedFactory.create_user(
+            "f13_200_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
+        )
+        group = SeedFactory.create_group(
+            "F13 200上限组", members=[staff], managers=[staff], with_default_folder=True, created_by=staff
+        )
+        folder = SeedFactory.create_folder(group, "F13 200上限目录", created_by=staff)
+        created = self._seed_deleted_materials(count=210, user=staff, group=group, folder=folder, prefix="F13LIM")
+        over_ids = [str(mat.pk) for mat in created[:205]]
 
-            client = srv.make_client()
-            try:
-                client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
-                rest_resp = client.post(
-                    "/recycle-bin/batch/",
-                    data={"operation": "restore_materials", "materials": over_ids},
-                    allow_redirects=True,
-                )
-                self.assertEqual(rest_resp.status_code, 200)
-                self.assertIn("请选择 1–200 份待恢复资料", rest_resp.text)
-                self.assertEqual(Material.objects.filter(deleted_at__isnull=False).count(), 210)
+        client = self.server.make_client()
+        try:
+            client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
+            rest_resp = client.post(
+                "/recycle-bin/batch/",
+                data={"operation": "restore_materials", "materials": over_ids},
+                allow_redirects=True,
+            )
+            self.assertEqual(rest_resp.status_code, 200)
+            self.assertIn("请选择 1–200 份待恢复资料", rest_resp.text)
+            self.assertEqual(Material.objects.filter(deleted_at__isnull=False).count(), 210)
 
-                purge_resp = client.post(
-                    "/recycle-bin/batch/",
-                    data={"operation": "purge_materials", "confirmed": "yes", "materials": over_ids},
-                    allow_redirects=True,
-                )
-                self.assertEqual(purge_resp.status_code, 200)
-                self.assertIn("请选择 1–200 份待清理资料", purge_resp.text)
-                self.assertEqual(Material.objects.filter(deleted_at__isnull=False).count(), 210)
-            finally:
-                client.close()
+            purge_resp = client.post(
+                "/recycle-bin/batch/",
+                data={"operation": "purge_materials", "confirmed": "yes", "materials": over_ids},
+                allow_redirects=True,
+            )
+            self.assertEqual(purge_resp.status_code, 200)
+            self.assertIn("请选择 1–200 份待清理资料", purge_resp.text)
+            self.assertEqual(Material.objects.filter(deleted_at__isnull=False).count(), 210)
+        finally:
+            client.close()
 
     # F13-T2-2
     def test_f13_t2_out_of_range_and_non_numeric_page_params(self) -> None:
-        with LiveE2EServer(isolated=True) as srv:
-            staff = SeedFactory.create_user(
-                "f13_oob_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
+        staff = SeedFactory.create_user(
+            "f13_oob_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
+        )
+        client = self.server.make_client()
+        try:
+            client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
+            routes = (
+                "/recycle-bin/",
+                "/manage/users/",
+                "/manage/groups/",
+                "/manage/collections/",
+                "/manage/categories/",
+                "/manage/journals/",
             )
-            client = srv.make_client()
-            try:
-                client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
-                routes = (
-                    "/recycle-bin/",
-                    "/manage/users/",
-                    "/manage/groups/",
-                    "/manage/collections/",
-                    "/manage/categories/",
-                    "/manage/journals/",
-                )
-                for route in routes:
-                    for page_val in ("0", "-5", "9999", "abc"):
-                        resp = client.get(route, params={"page": page_val})
-                        self.assertEqual(resp.status_code, 200, f"{route}?page={page_val} failed")
-            finally:
-                client.close()
+            for route in routes:
+                for page_val in ("0", "-5", "9999", "abc"):
+                    resp = client.get(route, params={"page": page_val})
+                    self.assertEqual(resp.status_code, 200, f"{route}?page={page_val} failed")
+        finally:
+            client.close()
 
     # F13-T2-3
     def test_f13_t2_collection_manager_scoped_pagination(self) -> None:
         from library.models import MaterialCollection
 
-        with LiveE2EServer(isolated=True) as srv:
-            staff = SeedFactory.create_user(
-                "f13_mgr_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
-            )
-            col_mgr = SeedFactory.create_user("f13_col_mgr", password=DEFAULT_E2E_PASSWORD)
-            group_a = SeedFactory.create_group("F13 Mgr Group A", members=[col_mgr], managers=[col_mgr])
-            group_b = SeedFactory.create_group("F13 Mgr Group B", members=[staff], managers=[staff])
+        staff = SeedFactory.create_user(
+            "f13_mgr_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
+        )
+        col_mgr = SeedFactory.create_user("f13_col_mgr", password=DEFAULT_E2E_PASSWORD)
+        group_a = SeedFactory.create_group("F13 Mgr Group A", members=[col_mgr], managers=[col_mgr])
+        group_b = SeedFactory.create_group("F13 Mgr Group B", members=[staff], managers=[staff])
 
-            cols_a = MaterialCollection.objects.bulk_create(
-                [MaterialCollection(name=f"MgrACol-{idx:03d}", created_by=staff) for idx in range(1, 58)],
-                batch_size=100,
-            )
-            cols_b = MaterialCollection.objects.bulk_create(
-                [MaterialCollection(name=f"SecretBCol-{idx:03d}", created_by=staff) for idx in range(1, 8)],
-                batch_size=100,
-            )
-            through = MaterialCollection.groups.through
-            through.objects.bulk_create(
-                [through(materialcollection_id=c.pk, archivegroup_id=group_a.pk) for c in cols_a]
-                + [through(materialcollection_id=c.pk, archivegroup_id=group_b.pk) for c in cols_b],
-                batch_size=100,
-            )
+        cols_a = MaterialCollection.objects.bulk_create(
+            [MaterialCollection(name=f"MgrACol-{idx:03d}", created_by=staff) for idx in range(1, 58)],
+            batch_size=100,
+        )
+        cols_b = MaterialCollection.objects.bulk_create(
+            [MaterialCollection(name=f"SecretBCol-{idx:03d}", created_by=staff) for idx in range(1, 8)],
+            batch_size=100,
+        )
+        through = MaterialCollection.groups.through
+        through.objects.bulk_create(
+            [through(materialcollection_id=c.pk, archivegroup_id=group_a.pk) for c in cols_a]
+            + [through(materialcollection_id=c.pk, archivegroup_id=group_b.pk) for c in cols_b],
+            batch_size=100,
+        )
 
-            client = srv.make_client()
-            try:
-                client.login(col_mgr.username, DEFAULT_E2E_PASSWORD, expect_success=True)
-                p1 = client.get("/manage/collections/")
-                p2 = client.get("/manage/collections/?page=2")
-                self.assertEqual(p1.status_code, 200)
-                self.assertEqual(p2.status_code, 200)
-                self.assertIn("第 1 / 2 页", p1.text)
-                self.assertIn("MgrACol-057", p2.text)
-                self.assertNotIn("SecretBCol-", p1.text)
-                self.assertNotIn("SecretBCol-", p2.text)
+        client = self.server.make_client()
+        try:
+            client.login(col_mgr.username, DEFAULT_E2E_PASSWORD, expect_success=True)
+            p1 = client.get("/manage/collections/")
+            p2 = client.get("/manage/collections/?page=2")
+            self.assertEqual(p1.status_code, 200)
+            self.assertEqual(p2.status_code, 200)
+            self.assertIn("第 1 / 2 页", p1.text)
+            self.assertIn("MgrACol-057", p2.text)
+            self.assertNotIn("SecretBCol-", p1.text)
+            self.assertNotIn("SecretBCol-", p2.text)
 
-                for restricted in ("/manage/users/", "/manage/groups/", "/manage/categories/", "/manage/journals/"):
-                    self.assertEqual(client.get(restricted).status_code, 404)
-            finally:
-                client.close()
+            for restricted in ("/manage/users/", "/manage/groups/", "/manage/categories/", "/manage/journals/"):
+                self.assertEqual(client.get(restricted).status_code, 404)
+        finally:
+            client.close()
 
     # F13-T2-4
     def test_f13_t2_empty_search_result_with_pagination_reset(self) -> None:
-        with LiveE2EServer(isolated=True) as srv:
-            staff = SeedFactory.create_user(
-                "f13_empty_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
-            )
-            client = srv.make_client()
-            try:
-                client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
-                for route in (
-                    "/recycle-bin/",
-                    "/manage/users/",
-                    "/manage/groups/",
-                    "/manage/collections/",
-                    "/manage/categories/",
-                    "/manage/journals/",
-                ):
-                    resp = client.get(route, params={"q": "nope_unmatched_f13_xyz", "page": "3"})
-                    self.assertEqual(resp.status_code, 200, f"Empty search failed on {route}")
-                    self.assertNotIn('aria-label="列表分页"', resp.text)
-            finally:
-                client.close()
+        staff = SeedFactory.create_user(
+            "f13_empty_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
+        )
+        client = self.server.make_client()
+        try:
+            client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
+            for route in (
+                "/recycle-bin/",
+                "/manage/users/",
+                "/manage/groups/",
+                "/manage/collections/",
+                "/manage/categories/",
+                "/manage/journals/",
+            ):
+                resp = client.get(route, params={"q": "nope_unmatched_f13_xyz", "page": "3"})
+                self.assertEqual(resp.status_code, 200, f"Empty search failed on {route}")
+                self.assertNotIn('aria-label="列表分页"', resp.text)
+        finally:
+            client.close()
 
     # F13-T2-5
     def test_f13_t2_5200_scale_or_high_row_count_response_and_sql_budget(self) -> None:
@@ -2356,75 +2410,74 @@ return { ok: true };
 
         from library.models import Journal, Material
 
-        with LiveE2EServer(isolated=True) as srv:
-            staff = SeedFactory.create_user(
-                "f13_scale_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
-            )
-            group = SeedFactory.create_group(
-                "F13 5200 压测组", members=[staff], managers=[staff], with_default_folder=True, created_by=staff
-            )
-            folder = SeedFactory.create_folder(group, "F13 5200 目录", created_by=staff)
-            now = timezone.now()
+        staff = SeedFactory.create_user(
+            "f13_scale_staff", password=DEFAULT_E2E_PASSWORD, is_staff=True, is_superuser=True
+        )
+        group = SeedFactory.create_group(
+            "F13 5200 压测组", members=[staff], managers=[staff], with_default_folder=True, created_by=staff
+        )
+        folder = SeedFactory.create_folder(group, "F13 5200 目录", created_by=staff)
+        now = timezone.now()
 
-            active_objs = [
-                Material(
-                    title=f"ScaleActive-{idx:05d}",
-                    uploaded_by=staff,
-                    folder=folder,
-                )
-                for idx in range(1, 5001)
-            ]
-            deleted_objs = [
-                Material(
-                    title=f"ScaleDeleted-{idx:04d}",
-                    uploaded_by=staff,
-                    folder=folder,
-                    deleted_at=now - timedelta(seconds=idx),
-                    deleted_by=staff,
-                )
-                for idx in range(1, 251)
-            ]
-            created_all = Material.objects.bulk_create([*active_objs, *deleted_objs], batch_size=500)
-            through = Material.groups.through
-            through.objects.bulk_create(
-                [through(material_id=mat.pk, archivegroup_id=group.pk) for mat in created_all],
-                batch_size=500,
+        active_objs = [
+            Material(
+                title=f"ScaleActive-{idx:05d}",
+                uploaded_by=staff,
+                folder=folder,
             )
-            Journal.objects.bulk_create(
-                [
-                    Journal(name=f"ScaleJournal-{idx:04d}", normalized_name=f"scalejournal-{idx:04d}")
-                    for idx in range(1, 161)
-                ],
-                batch_size=200,
+            for idx in range(1, 5001)
+        ]
+        deleted_objs = [
+            Material(
+                title=f"ScaleDeleted-{idx:04d}",
+                uploaded_by=staff,
+                folder=folder,
+                deleted_at=now - timedelta(seconds=idx),
+                deleted_by=staff,
             )
+            for idx in range(1, 251)
+        ]
+        created_all = Material.objects.bulk_create([*active_objs, *deleted_objs], batch_size=500)
+        through = Material.groups.through
+        through.objects.bulk_create(
+            [through(material_id=mat.pk, archivegroup_id=group.pk) for mat in created_all],
+            batch_size=500,
+        )
+        Journal.objects.bulk_create(
+            [
+                Journal(name=f"ScaleJournal-{idx:04d}", normalized_name=f"scalejournal-{idx:04d}")
+                for idx in range(1, 161)
+            ],
+            batch_size=200,
+        )
 
-            # 1) HTTP wall-clock & bounded DOM row counts over LiveE2EServer
-            http_client = srv.make_client()
-            try:
-                http_client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
-                for path, max_cards in (("/", 20), ("/recycle-bin/", 50), ("/manage/journals/", 50)):
-                    t0 = time.monotonic()
-                    resp = http_client.get(path)
-                    elapsed = time.monotonic() - t0
-                    self.assertEqual(resp.status_code, 200, f"Scale GET {path} failed")
-                    self.assertLess(elapsed, 3.0, f"Scale GET {path} took {elapsed:.2f}s")
-                    if path == "/":
-                        self.assertLessEqual(len(re.findall(r'class="material-card"', resp.text)), max_cards)
-                    elif path == "/recycle-bin/":
-                        self.assertEqual(len(re.findall(r'name="materials"', resp.text)), max_cards)
-                    else:
-                        self.assertEqual(len(re.findall(r"ScaleJournal-\d{4}", resp.text)), max_cards)
-            finally:
-                http_client.close()
+        # 1) HTTP wall-clock & bounded DOM row counts over LiveE2EServer
+        http_client = self.server.make_client()
+        try:
+            http_client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
+            for path, max_cards in (("/", 20), ("/recycle-bin/", 50), ("/manage/journals/", 50)):
+                t0 = time.monotonic()
+                resp = http_client.get(path)
+                elapsed = time.monotonic() - t0
+                self.assertEqual(resp.status_code, 200, f"Scale GET {path} failed")
+                self.assertLess(elapsed, 3.0, f"Scale GET {path} took {elapsed:.2f}s")
+                if path == "/":
+                    self.assertLessEqual(len(re.findall(r'class="material-card"', resp.text)), max_cards)
+                elif path == "/recycle-bin/":
+                    self.assertEqual(len(re.findall(r'name="materials"', resp.text)), max_cards)
+                else:
+                    self.assertEqual(len(re.findall(r"ScaleJournal-\d{4}", resp.text)), max_cards)
+        finally:
+            http_client.close()
 
-            # 2) Bounded SQL query counts against the same 5,250+ row isolated DB
-            dj_client = DjangoTestClient()
-            dj_client.force_login(staff)
-            for path in ("/", "/recycle-bin/", "/manage/journals/"):
-                with CaptureQueriesContext(connection) as ctx:
-                    r = dj_client.get(path)
-                    self.assertEqual(r.status_code, 200)
-                self.assertLessEqual(len(ctx), 30, f"Excessive SQL queries ({len(ctx)}) on {path}")
+        # 2) Bounded SQL query counts against the same 5,250+ row isolated DB
+        dj_client = DjangoTestClient()
+        dj_client.force_login(staff)
+        for path in ("/", "/recycle-bin/", "/manage/journals/"):
+            with CaptureQueriesContext(connection) as ctx:
+                r = dj_client.get(path)
+                self.assertEqual(r.status_code, 200)
+            self.assertLessEqual(len(ctx), 30, f"Excessive SQL queries ({len(ctx)}) on {path}")
 
 
 # ---------------------------------------------------------------------------
