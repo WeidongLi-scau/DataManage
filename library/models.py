@@ -246,6 +246,8 @@ class MaterialVersion(models.Model):
     extracted_text = models.TextField(blank=True)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
     error_message = models.CharField(max_length=500, blank=True)
+    change_note = models.CharField(max_length=300, blank=True, default="")
+    version_label = models.CharField(max_length=64, blank=True, default="")
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

@@ -123,11 +123,14 @@ await Promise.all([
 ]);
 for (const matId of payload.matIds) {
   await page.goto(`${payload.baseUrl}/materials/${matId}/`, { waitUntil: "networkidle" });
-  const loaded = await page.evaluate(() => {
-    const img = document.querySelector("[data-preview-img]");
-    return Boolean(img && img.complete && img.naturalWidth > 0);
-  });
-  if (!loaded) throw new Error(`Image failed to decode/render on material ${matId}`);
+  await page.waitForFunction(
+    () => {
+      const img = document.querySelector("[data-preview-img]");
+      return Boolean(img && img.complete && img.naturalWidth > 0);
+    },
+    null,
+    { timeout: 10000 }
+  );
 }
 await ctx.close();
 return { ok: true };

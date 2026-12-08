@@ -222,7 +222,11 @@ await Promise.all([
   page.waitForNavigation({ waitUntil: "networkidle" }),
   page.click('.material-fields-form button[type="submit"]'),
 ]);
-const switchedText = await page.evaluate(() => document.body.innerText);
+const switchedText = await page.evaluate(() => {
+  const clone = document.body.cloneNode(true);
+  clone.querySelector("#audit-history-section")?.remove();
+  return clone.innerText;
+});
 if (!switchedText.includes("CN20268888888.8") || !switchedText.includes("已授权") || !switchedText.includes("switch_keep.7z")) {
   throw new Error(`Switched patent detail missing expected fields at ${page.url()}`);
 }

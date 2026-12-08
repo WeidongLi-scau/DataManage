@@ -66,6 +66,7 @@ def _build_search_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
         ("volume", "--volume"),
         ("issue", "--issue"),
         ("doi", "--doi"),
+        ("status", "--status"),
         ("sort", "--sort"),
         ("fields", "--fields"),
     )
@@ -91,6 +92,10 @@ def _build_search_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
         cli.append("--starred")
     elif args.get("starred") is False:
         cli.append("--no-starred")
+    if args.get("has_file") is True:
+        cli.append("--has-file")
+    elif args.get("has_file") is False:
+        cli.append("--no-has-file")
     for tag in args.get("tag") or []:
         cli.append(f"--tag={tag}")
     return cli, None
@@ -208,6 +213,8 @@ def _build_upload_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
         ("description", "--description"),
         ("tags", "--tags"),
         ("document_date", "--document-date"),
+        ("change_note", "--change-note"),
+        ("version_label", "--version-label"),
         ("extra_metadata_json", "--extra-metadata-json"),
         ("authors", "--authors"),
         ("author_role", "--author-role"),
@@ -279,6 +286,15 @@ def _build_organize_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
     cli.extend(_str_list_arg("--add-tags", args.get("add_tags")))
     cli.extend(_str_list_arg("--remove-tags", args.get("remove_tags")))
     cli.extend(_str_list_arg("--set-tags", args.get("set_tags")))
+    if args.get("tags_mode") is not None:
+        cli.append(f"--tags-mode={args['tags_mode']}")
+    cli.extend(_str_list_arg("--tags", args.get("tags")))
+    if args.get("record_type") is not None:
+        cli.append(f"--record-type={args['record_type']}")
+    if args.get("clear_document_date"):
+        cli.append("--clear-document-date")
+    elif args.get("document_date") is not None:
+        cli.append(f"--document-date={args['document_date']}")
     dry_run = True if args.get("dry_run") is None else bool(args.get("dry_run"))
     if dry_run:
         cli.append("--dry-run")
@@ -354,6 +370,143 @@ def _build_restore_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
     return ["restore", "--", str(int(args["material_id"]))], None
 
 
+def _build_download_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    output = args.get("output")
+    if output == "-":
+        raise ValueError("output cannot be '-' in MCP mode; provide a file path.")
+    cli = ["download"]
+    if output is not None:
+        cli.append(f"--output={output}")
+    if args.get("version_id") is not None:
+        cli.append(f"--version-id={int(args['version_id'])}")
+    if args.get("force"):
+        cli.append("--force")
+    if args.get("range") is not None:
+        cli.append(f"--range={args['range']}")
+    cli.extend(["--", str(int(args["material_id"]))])
+    return cli, None
+
+
+def _build_star_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    return ["star", "--", str(int(args["material_id"]))], None
+
+
+def _build_unstar_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    return ["unstar", "--", str(int(args["material_id"]))], None
+
+
+def _build_folder_create_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["folder", "create"]
+    if args.get("parent_id") is not None:
+        cli.append(f"--parent-id={int(args['parent_id'])}")
+    if args.get("description") is not None:
+        cli.append(f"--description={args['description']}")
+    cli.extend(["--", str(int(args["group_id"])), str(args["name"])])
+    return cli, None
+
+
+def _build_folder_rename_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["folder", "rename", f"--expected-updated-at={args['expected_updated_at']}"]
+    if args.get("description") is not None:
+        cli.append(f"--description={args['description']}")
+    cli.extend(["--", str(int(args["folder_id"])), str(args["name"])])
+    return cli, None
+
+
+def _build_folder_move_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    to_root = bool(args.get("to_root"))
+    parent_id = args.get("parent_id")
+    if not to_root and parent_id is None:
+        raise ValueError("Provide parent_id or to_root=true.")
+    if to_root and parent_id is not None:
+        raise ValueError("Specify either parent_id or to_root=true, not both.")
+    cli = ["folder", "move", f"--expected-updated-at={args['expected_updated_at']}"]
+    if to_root:
+        cli.append("--to-root")
+    elif parent_id is not None:
+        cli.append(f"--parent-id={int(parent_id)}")
+    if args.get("authorization_confirmed"):
+        cli.append("--confirm-cross-group")
+    cli.extend(["--", str(int(args["folder_id"]))])
+    return cli, None
+
+
+def _build_folder_delete_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    return ["folder", "delete", "--", str(int(args["folder_id"]))], None
+
+
+def _build_folder_restore_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["folder", "restore"]
+    if args.get("to_root"):
+        cli.append("--to-root")
+    elif args.get("parent_id") is not None:
+        cli.append(f"--parent-id={int(args['parent_id'])}")
+    if args.get("name") is not None:
+        cli.append(f"--name={args['name']}")
+    cli.extend(["--", str(int(args["folder_id"]))])
+    return cli, None
+
+
+def _build_folder_download_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    output = args.get("output")
+    if output == "-":
+        raise ValueError("output cannot be '-' in MCP mode; provide a file path.")
+    cli = ["folder", "download"]
+    if output is not None:
+        cli.append(f"--output={output}")
+    if args.get("force"):
+        cli.append("--force")
+    cli.extend(["--", str(int(args["folder_id"]))])
+    return cli, None
+
+
+def _build_version_replace_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["replace", f"--expected-updated-at={args['expected_updated_at']}"]
+    if args.get("change_note") is not None:
+        cli.append(f"--change-note={args['change_note']}")
+    if args.get("version_label") is not None:
+        cli.append(f"--version-label={args['version_label']}")
+    cli.extend(["--", str(int(args["material_id"])), str(args["file"])])
+    return cli, None
+
+
+def _build_version_restore_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["version-restore", f"--expected-updated-at={args['expected_updated_at']}"]
+    if args.get("change_note") is not None:
+        cli.append(f"--change-note={args['change_note']}")
+    if args.get("version_label") is not None:
+        cli.append(f"--version-label={args['version_label']}")
+    cli.extend(["--", str(int(args["material_id"])), str(int(args["version_id"]))])
+    return cli, None
+
+
+def _build_version_retry_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    return ["version-retry", "--", str(int(args["material_id"])), str(int(args["version_id"]))], None
+
+
+def _build_batch_status_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    return ["batch-status", "--", str(int(args["batch_id"]))], None
+
+
+def _build_deleted_list_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["deleted-list"]
+    for key, flag in (("q", "--q"), ("fields", "--fields")):
+        if args.get(key) is not None:
+            cli.append(f"{flag}={args[key]}")
+    for key, flag in (("page", "--page"), ("page_size", "--page-size")):
+        if args.get(key) is not None:
+            cli.append(f"{flag}={int(args[key])}")
+    return cli, None
+
+
+def _build_annotate_delete_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    return ["annotate", "delete", "--", str(int(args["annotation_id"]))], None
+
+
+def _build_relate_delete_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    return ["relate", "remove", "--", str(int(args["material_id"])), str(int(args["relation_id"]))], None
+
+
 TOOL_SPECS: dict[str, dict[str, Any]] = {
     "teaminfo_whoami": {
         "description": "Show active profile, server URL, current user, and token scopes via /api/v1/me/.",
@@ -392,6 +545,8 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "issue": {"type": "string"},
                 "doi": {"type": "string"},
                 "starred": {"type": "boolean"},
+                "has_file": {"type": "boolean"},
+                "status": {"type": "string", "enum": ["pending", "processing", "ready", "failed"]},
                 "sort": {"type": "string"},
                 "page": {"type": "integer", "minimum": 1},
                 "page_size": {"type": "integer", "minimum": 1, "maximum": 100},
@@ -523,6 +678,8 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "description": {"type": "string"},
                 "tags": {"type": "string"},
                 "document_date": {"type": "string"},
+                "change_note": {"type": "string"},
+                "version_label": {"type": "string"},
                 "extra_metadata_json": {"type": "string"},
                 "preserve_tree": {"type": "boolean"},
                 "relative_paths": {"type": "array", "items": {"type": "string"}},
@@ -591,6 +748,11 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "add_tags": {"type": "array", "items": {"type": "string"}},
                 "remove_tags": {"type": "array", "items": {"type": "string"}},
                 "set_tags": {"type": "array", "items": {"type": "string"}},
+                "tags_mode": {"type": "string", "enum": ["add", "remove", "overwrite"]},
+                "tags": {"type": "array", "items": {"type": "string"}},
+                "record_type": {"type": "string"},
+                "document_date": {"type": "string"},
+                "clear_document_date": {"type": "boolean"},
                 "dry_run": {"type": "boolean", "default": True},
                 "authorization_confirmed": {"type": "boolean"},
                 "confirm_public": {"type": "boolean"},
@@ -678,6 +840,219 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
             "additionalProperties": False,
         },
         "builder": _build_restore_args,
+    },
+    "teaminfo_download": {
+        "description": "Download a material or specific version binary to a local output path.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["material_id"],
+            "properties": {
+                "material_id": {"type": "integer"},
+                "output": {"type": "string"},
+                "version_id": {"type": "integer"},
+                "force": {"type": "boolean"},
+                "range": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_download_args,
+    },
+    "teaminfo_star": {
+        "description": "Star an accessible material.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["material_id"],
+            "properties": {"material_id": {"type": "integer"}},
+            "additionalProperties": False,
+        },
+        "builder": _build_star_args,
+    },
+    "teaminfo_unstar": {
+        "description": "Unstar an accessible material.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["material_id"],
+            "properties": {"material_id": {"type": "integer"}},
+            "additionalProperties": False,
+        },
+        "builder": _build_unstar_args,
+    },
+    "teaminfo_folder_create": {
+        "description": "Create a folder inside an ArchiveGroup.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["group_id", "name"],
+            "properties": {
+                "group_id": {"type": "integer"},
+                "name": {"type": "string"},
+                "parent_id": {"type": "integer"},
+                "description": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_folder_create_args,
+    },
+    "teaminfo_folder_rename": {
+        "description": "Rename an existing folder with mandatory optimistic lock expected_updated_at.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["folder_id", "name", "expected_updated_at"],
+            "properties": {
+                "folder_id": {"type": "integer"},
+                "name": {"type": "string"},
+                "expected_updated_at": {"type": "string"},
+                "description": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_folder_rename_args,
+    },
+    "teaminfo_folder_move": {
+        "description": "Move a folder to another parent folder or project root with optimistic lock.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["folder_id", "expected_updated_at"],
+            "properties": {
+                "folder_id": {"type": "integer"},
+                "expected_updated_at": {"type": "string"},
+                "parent_id": {"type": "integer"},
+                "to_root": {"type": "boolean"},
+                "authorization_confirmed": {"type": "boolean"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_folder_move_args,
+    },
+    "teaminfo_folder_delete": {
+        "description": "Soft-delete a folder subtree into the recycle bin.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["folder_id"],
+            "properties": {"folder_id": {"type": "integer"}},
+            "additionalProperties": False,
+        },
+        "builder": _build_folder_delete_args,
+    },
+    "teaminfo_folder_restore": {
+        "description": "Restore a soft-deleted folder subtree from the recycle bin.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["folder_id"],
+            "properties": {
+                "folder_id": {"type": "integer"},
+                "parent_id": {"type": "integer"},
+                "to_root": {"type": "boolean"},
+                "name": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_folder_restore_args,
+    },
+    "teaminfo_folder_download": {
+        "description": "Download accessible materials in a folder and its descendants as a ZIP file.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["folder_id"],
+            "properties": {
+                "folder_id": {"type": "integer"},
+                "output": {"type": "string"},
+                "force": {"type": "boolean"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_folder_download_args,
+    },
+    "teaminfo_version_replace": {
+        "description": "Upload a replacement file to create a new material version with optimistic lock.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["material_id", "file", "expected_updated_at"],
+            "properties": {
+                "material_id": {"type": "integer"},
+                "file": {"type": "string"},
+                "expected_updated_at": {"type": "string"},
+                "change_note": {"type": "string"},
+                "version_label": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_version_replace_args,
+    },
+    "teaminfo_version_restore": {
+        "description": "Restore an earlier material version as the new active version with optimistic lock.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["material_id", "version_id", "expected_updated_at"],
+            "properties": {
+                "material_id": {"type": "integer"},
+                "version_id": {"type": "integer"},
+                "expected_updated_at": {"type": "string"},
+                "change_note": {"type": "string"},
+                "version_label": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_version_restore_args,
+    },
+    "teaminfo_version_retry": {
+        "description": "Retry failed or stale file processing for a material version.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["material_id", "version_id"],
+            "properties": {
+                "material_id": {"type": "integer"},
+                "version_id": {"type": "integer"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_version_retry_args,
+    },
+    "teaminfo_batch_status": {
+        "description": "Poll upload batch status counts and per-item processing results.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["batch_id"],
+            "properties": {"batch_id": {"type": "integer"}},
+            "additionalProperties": False,
+        },
+        "builder": _build_batch_status_args,
+    },
+    "teaminfo_deleted_list": {
+        "description": "List soft-deleted materials in the recycle bin accessible to the caller.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "q": {"type": "string"},
+                "page": {"type": "integer", "minimum": 1},
+                "page_size": {"type": "integer", "minimum": 1, "maximum": 100},
+                "fields": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_deleted_list_args,
+    },
+    "teaminfo_annotate_delete": {
+        "description": "Delete an annotation by ID.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["annotation_id"],
+            "properties": {"annotation_id": {"type": "integer"}},
+            "additionalProperties": False,
+        },
+        "builder": _build_annotate_delete_args,
+    },
+    "teaminfo_relate_delete": {
+        "description": "Delete a material relation link by material_id and relation_id.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["material_id", "relation_id"],
+            "properties": {
+                "material_id": {"type": "integer"},
+                "relation_id": {"type": "integer"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_relate_delete_args,
     },
 }
 

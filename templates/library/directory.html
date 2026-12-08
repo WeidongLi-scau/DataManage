@@ -130,16 +130,28 @@
           <option value="all" {% if scope == 'all' %}selected{% endif %}>全部授权资料</option>
         </select>
       </label>
+      <label for="directory-sort">排序方式
+        <select id="directory-sort" name="sort">
+          <option value="-updated_at" {% if sort_key == '-updated_at' %}selected{% endif %}>最近更新</option>
+          <option value="updated_at" {% if sort_key == 'updated_at' %}selected{% endif %}>较早更新</option>
+          <option value="original_name" {% if sort_key == 'original_name' %}selected{% endif %}>文件名 A–Z</option>
+          <option value="-original_name" {% if sort_key == '-original_name' %}selected{% endif %}>文件名 Z–A</option>
+          <option value="-file_size" {% if sort_key == '-file_size' %}selected{% endif %}>文件从大到小</option>
+          <option value="file_size" {% if sort_key == 'file_size' %}selected{% endif %}>文件从小到大</option>
+          <option value="-document_date" {% if sort_key == '-document_date' %}selected{% endif %}>资料日期较新</option>
+          <option value="document_date" {% if sort_key == 'document_date' %}selected{% endif %}>资料日期较早</option>
+        </select>
+      </label>
       <button class="button secondary" type="submit">搜索</button>
     </form>
 
     {% if query %}
-      <p role="status" class="muted">匹配 <strong class="tabular">{{ page_obj.paginator.count }}</strong> 份资料及 <strong class="tabular">{{ folders.count }}</strong> 个文件夹。</p>
+      <p role="status" class="muted">匹配 <strong class="tabular">{{ page_obj.paginator.count }}</strong> 份资料及 <strong class="tabular">{{ folder_page_obj.paginator.count }}</strong> 个文件夹。</p>
     {% endif %}
 
     <form method="post" action="{% url 'batch_folders' %}" class="folder-select-form">
       {% csrf_token %}
-      {% if folders %}
+      {% if folder_page_obj.object_list %}
         <div class="directory-toolbar folder-batch-toolbar" data-folder-batch-toolbar>
           <span class="batch-selection-count" data-folder-selection-count role="status">已选 0 个文件夹</span>
           <button class="button sm secondary" name="operation" value="download" type="submit">下载所选</button>
@@ -148,22 +160,34 @@
         </div>
       {% endif %}
       <ul class="directory-folders">
-        {% for child in folders %}
+        {% for child in folder_page_obj %}
           <li>
             <label class="folder-select"><input type="checkbox" name="folders" value="{{ child.pk }}"><span class="visually-hidden">选择文件夹 {{ child.name }}</span></label>
             <a href="{% url 'folder_browse' child.group_id child.pk %}">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z"/></svg>
               <span>{{ child.name }}</span>
+              <span class="folder-count-badge tabular" title="直接资料 {{ child.direct_material_count|default:0 }} 项，含子目录共 {{ child.subtree_material_count|default:0 }} 项">{{ child.subtree_material_count|default:0 }} 项{% if child.direct_material_count != child.subtree_material_count %}（含子目录，直属 {{ child.direct_material_count|default:0 }}）{% endif %}</span>
             </a>
             {% if child.description %}<small>{{ child.description }}</small>{% endif %}
           </li>
         {% empty %}
-          {% if not page_obj.object_list %}
+          {% if not page_obj.object_list and not unfiled_count %}
             <li class="muted">{% if query %}没有匹配内容，请调整关键词或范围。{% elif can_create and can_publish and folder %}当前目录为空，可新建文件夹或拖拽文件到此处上传。{% elif can_create %}当前目录为空，可新建文件夹。{% elif can_publish and folder %}当前目录为空，可点击“上传到此目录”或拖拽文件到此处上传。{% else %}当前目录为空。{% endif %}</li>
           {% endif %}
         {% endfor %}
       </ul>
     </form>
+    {% if folder_page_obj.paginator.num_pages > 1 %}
+      <nav class="pagination" aria-label="子文件夹分页">
+        {% if folder_page_obj.has_previous %}
+          <a href="{% if folder_page_base_query %}?{{ folder_page_base_query }}&amp;folder_page={{ folder_page_obj.previous_page_number }}{% else %}?folder_page={{ folder_page_obj.previous_page_number }}{% endif %}">← 上一页</a>
+        {% endif %}
+        <span class="tabular">目录第 {{ folder_page_obj.number }} / {{ folder_page_obj.paginator.num_pages }} 页</span>
+        {% if folder_page_obj.has_next %}
+          <a href="{% if folder_page_base_query %}?{{ folder_page_base_query }}&amp;folder_page={{ folder_page_obj.next_page_number }}{% else %}?folder_page={{ folder_page_obj.next_page_number }}{% endif %}">下一页 →</a>
+        {% endif %}
+      </nav>
+    {% endif %}
 
     {% if page_obj.object_list %}
       <form method="post" action="{% url 'bulk_materials' %}" class="bulk-select-form" id="directory-materials-form">
@@ -201,6 +225,11 @@
                     <a class="table-action" href="{% url 'folder_browse' material.folder.group_id material.folder_id %}">打开所在文件夹</a>
                   {% endif %}
                 {% endif %}
+                {% if material.tag_list %}
+                  <div class="tag-row">
+                    {% for tag in material.tag_list %}<a class="tag tag-link" href="{% url 'home' %}?tags={{ tag|urlencode }}">{{ tag }}</a>{% endfor %}
+                  </div>
+                {% endif %}
               </div>
               <div class="directory-file-actions">
                 {% if material.is_previewable %}
@@ -223,12 +252,81 @@
       {% include 'library/simple_pagination.html' %}
     {% endif %}
 
+    {% if unfiled_page_obj and unfiled_page_obj.paginator.count %}
+      <section class="directory-unfiled-section" aria-labelledby="unfiled-heading">
+        <div class="directory-unfiled-head">
+          <h2 id="unfiled-heading">待整理资料 <span class="badge-count tabular">{{ unfiled_count }}</span></h2>
+          <p class="muted">这些资料已归属当前项目但尚未指定归档文件夹，请勾选后批量移入对应目录。</p>
+        </div>
+        <form method="post" action="{% url 'move_materials' %}" class="unfiled-triage-form">
+          {% csrf_token %}
+          <input type="hidden" name="confirmed" value="yes">
+          {% if folder_targets %}
+            <div class="unfiled-triage-bar">
+              <label for="unfiled-target-folder">移入目标文件夹
+                <select id="unfiled-target-folder" name="folder" required data-searchable="true">
+                  <option value="">请选择目标文件夹</option>
+                  {% for target in folder_targets %}
+                    <option value="{{ target.pk }}">{{ target.display_path }}</option>
+                  {% endfor %}
+                </select>
+              </label>
+              <button type="submit" class="button sm primary">批量移入所选目录</button>
+            </div>
+          {% else %}
+            <p class="muted">当前项目尚未创建任何文件夹，请先在上方“新建文件夹”后再归档待整理资料。</p>
+          {% endif %}
+          <ul class="directory-files" data-quick-preview-scope>
+            {% for material in unfiled_page_obj %}
+              <li>
+                <label class="material-select"><input type="checkbox" name="materials" value="{{ material.pk }}"><span class="visually-hidden">选择 {{ material.title }}</span></label>
+                {% with thumb_url=material|thumbnail_url %}<span class="file-badge{% if thumb_url %} has-thumb{% endif %}" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{% if thumb_url %}<img class="file-badge-thumb" src="{{ thumb_url }}" alt="" loading="lazy" decoding="async" width="44" height="32">{% else %}{{ material|ext_badge_label }}{% endif %}</span>{% endwith %}
+                <div>
+                  <div class="dir-title-row">
+                    <a href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
+                    {% if material.record_type == 'publication' and material.publication %}
+                      {% for badge in material.publication.author_role_badges %}<span class="author-role-badge {{ badge.css_class }}">{{ badge.label }}</span>{% endfor %}
+                    {% endif %}
+                  </div>
+                  <small>{{ material.original_name|default:'仅书目记录' }}{% if material.current_version_id %} · <span class="tabular">{{ material.current_version.file_size|filesizeformat }}</span>{% endif %} · <time datetime="{{ material.updated_at|date:'c' }}">{{ material.updated_at|date:'Y-m-d H:i' }}</time></small>
+                  {% if material.tag_list %}
+                    <div class="tag-row">
+                      {% for tag in material.tag_list %}<a class="tag-link" href="{% url 'home' %}?tags={{ tag|urlencode }}"><span class="tag">{{ tag }}</span></a>{% endfor %}
+                    </div>
+                  {% endif %}
+                </div>
+                <div class="directory-file-actions">
+                  {% if material.is_previewable %}
+                    <a class="icon-button card-quick-btn" href="{% url 'preview_material' material.pk %}" data-quick-preview data-preview-title="{{ material.title }}" data-detail-url="{% url 'material_detail' material.pk %}" data-download-url="{% url 'download_material' material.pk %}" aria-label="在线预览：{{ material.title }}" title="在线预览">
+                      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+                    </a>
+                  {% endif %}
+                  <a class="table-action" href="{% url 'download_material' material.pk %}">下载<span class="visually-hidden"> {{ material.title }}</span></a>
+                </div>
+              </li>
+            {% endfor %}
+          </ul>
+        </form>
+        {% if unfiled_page_obj.paginator.num_pages > 1 %}
+          <nav class="pagination" aria-label="待整理资料分页">
+            {% if unfiled_page_obj.has_previous %}
+              <a href="{% if unfiled_page_base_query %}?{{ unfiled_page_base_query }}&amp;unfiled_page={{ unfiled_page_obj.previous_page_number }}{% else %}?unfiled_page={{ unfiled_page_obj.previous_page_number }}{% endif %}">← 上一页</a>
+            {% endif %}
+            <span class="tabular">待整理第 {{ unfiled_page_obj.number }} / {{ unfiled_page_obj.paginator.num_pages }} 页</span>
+            {% if unfiled_page_obj.has_next %}
+              <a href="{% if unfiled_page_base_query %}?{{ unfiled_page_base_query }}&amp;unfiled_page={{ unfiled_page_obj.next_page_number }}{% else %}?unfiled_page={{ unfiled_page_obj.next_page_number }}{% endif %}">下一页 →</a>
+            {% endif %}
+          </nav>
+        {% endif %}
+      </section>
+    {% endif %}
+
     {% if cross_materials %}
-      <h2>跨项目资料</h2>
-      <p class="muted">这些旧资料保留本项目授权，其唯一归档位置在其他项目。</p>
+      <h2>跨项目共享资料</h2>
+      <p class="muted">这些资料已归档在其他项目的目录中，并同时授权给本项目成员查阅。</p>
       <ul class="workflow-material-list">
         {% for material in cross_materials %}
-          <li><a href="{% url 'material_detail' material.pk %}">{{ material.title }}</a></li>
+          <li><a href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>{% if material.folder %} <small class="muted">（所在目录：{{ material.folder.group.name }} / {{ material.folder.display_path }}）</small>{% endif %}</li>
         {% endfor %}
       </ul>
     {% endif %}

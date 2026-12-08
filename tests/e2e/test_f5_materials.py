@@ -810,7 +810,7 @@ class F5MaterialsTests(unittest.TestCase):
                 csrf_from="/",
             )
             self.assertEqual(guard_resp.status_code, 200)
-            self.assertIn("移除后会有资料失去全部项目归属，或集合与项目不再匹配", guard_resp.text)
+            self.assertIn("移除后会有资料失去全部项目归属", guard_resp.text)
         finally:
             staff_client.close()
 

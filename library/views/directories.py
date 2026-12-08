@@ -27,22 +27,29 @@ from ..permissions import (
 )
 from ..services.audit import build_audit_diff
 from ..services.folders import (
+    annotate_folder_material_counts,
     build_folder_path_map,
     can_create,
     can_manage_folder,
     clean_name,
     create_folder,
     descendants,
+    validate_subtree_depth_and_path,
     visible_folders,
 )
 from ..services.folders import (
     folder_choices as choices,
 )
 from ..services.material_ops import restore_folder_batch, soft_delete_folder_subtree
-from ..services.material_query import annotate_material_display_flags
+from ..services.material_query import (
+    annotate_material_display_flags,
+    apply_material_queryset_sort,
+    map_sort_to_meili,
+)
 from ..services.search import search_materials_page
 from ..services.validation import parse_ascii_int as _parse_ascii_int
 from ..services.validation import strip_nul
+from ..templatetags.library_extras import split_tags
 from . import search as search_views
 from ._helpers import (
     _call_enqueue_index_materials,
@@ -115,6 +122,18 @@ def browse(request, group_id, folder_id=None):
     scope = strip_nul(request.GET.get("scope", "subtree"))
     if scope not in {"current", "subtree", "all"}:
         scope = "subtree"
+    allowed_sorts = {
+        "-updated_at",
+        "updated_at",
+        "original_name",
+        "-original_name",
+        "file_size",
+        "-file_size",
+        "document_date",
+        "-document_date",
+    }
+    raw_sort = strip_nul(request.GET.get("sort", "-updated_at")).strip()
+    sort_key = raw_sort if raw_sort in allowed_sorts else "-updated_at"
 
     # Compute descendants in-memory (zero extra DB queries)
     if folder:
@@ -135,7 +154,7 @@ def browse(request, group_id, folder_id=None):
         allowed_group_ids = list(accessible_groups(request.user).values_list("pk", flat=True))
 
     materials = accessible_materials(request.user, allowed_group_ids=allowed_group_ids).select_related(
-        "folder__group", "category", "publication", "publication__journal"
+        "folder__group", "category", "publication", "publication__journal", "current_version"
     )
     ordered_materials = None
     requested_page = _parse_ascii_int(request.GET.get("page"), min_value=1) or 1
@@ -163,7 +182,7 @@ def browse(request, group_id, folder_id=None):
                     page=requested_page,
                     page_size=30,
                     meili_filters=meili_filters,
-                    meili_sort=["updated_at:desc"],
+                    meili_sort=map_sort_to_meili(sort_key, has_query=False),
                     allowed_group_ids=allowed_group_ids,
                     folder_map=(None if scope == "all" else by_id),
                     include_snippets=False,
@@ -196,7 +215,7 @@ def browse(request, group_id, folder_id=None):
                 ids = [item.pk for item in scoped]
                 if len(ids) <= 900:
                     materials = materials.filter(pk__in=ids)
-                else:
+                elif sort_key == "-updated_at":
                     acl_rows = []
                     acl_qs = materials.select_related(None).prefetch_related(None).defer(None)
                     for idx in range(0, len(ids), 900):
@@ -212,6 +231,11 @@ def browse(request, group_id, folder_id=None):
                         list(materials.filter(pk__in=page_ids).order_by("-updated_at", "pk")) if page_ids else []
                     )
                     page_obj = _PagedSearchPage(page_items, clamped_page, _PagedSearchPaginator(total_count, 30))
+                else:
+                    pk_q = Q()
+                    for idx in range(0, len(ids), 900):
+                        pk_q |= Q(pk__in=ids[idx : idx + 900])
+                    materials = materials.filter(pk_q)
             elif results is not None:
                 ids = results.values("pk")
                 materials = materials.filter(pk__in=ids)
@@ -270,9 +294,23 @@ def browse(request, group_id, folder_id=None):
         page_obj
         if page_obj is not None
         else Paginator(
-            ordered_materials if ordered_materials is not None else materials.order_by("-updated_at", "pk"),
+            ordered_materials if ordered_materials is not None else apply_material_queryset_sort(materials, sort_key),
             30,
         ).get_page(requested_page)
+    )
+    requested_folder_page = _parse_ascii_int(request.GET.get("folder_page"), min_value=1) or 1
+    folder_page_obj = Paginator(found_folders, 30).get_page(requested_folder_page)
+    folder_count_targets = list(all_folders)
+    seen_count_ids = {item.pk for item in folder_count_targets}
+    for item in folder_page_obj.object_list:
+        if item.pk not in seen_count_ids:
+            folder_count_targets.append(item)
+            seen_count_ids.add(item.pk)
+    annotate_folder_material_counts(
+        request.user,
+        folder_count_targets,
+        all_folders=(None if (query and scope == "all") else all_folders),
+        allowed_group_ids=allowed_group_ids,
     )
 
     if allowed_group_ids is None:
@@ -299,6 +337,8 @@ def browse(request, group_id, folder_id=None):
         managed_ids=managed_ids,
         folder_path_map=folder_path_map,
     )
+    for item in page_items:
+        item.tag_list = split_tags(item.tags)
 
     if is_admin:
         user_can_create = True
@@ -316,15 +356,56 @@ def browse(request, group_id, folder_id=None):
     chunk_max_files = max(1, min(int(getattr(settings, "UPLOAD_CHUNK_MAX_FILES", 50)), max_files_cap))
     chunk_max_size_mb = max(1, min(int(getattr(settings, "UPLOAD_CHUNK_MAX_SIZE_MB", 200)), max_batch_mb_cap))
 
-    cross = (
-        accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
-        .filter(groups=group)
-        .exclude(folder__group=group)
-        if not folder and not query
-        else Material.objects.none()
-    )
+    unfiled_page_obj = None
+    unfiled_count = 0
+    if not folder and not query:
+        unfiled_qs = apply_material_queryset_sort(
+            accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
+            .filter(groups=group, folder__isnull=True)
+            .select_related("folder__group", "category", "publication", "publication__journal", "current_version"),
+            sort_key,
+        )
+        requested_unfiled_page = _parse_ascii_int(request.GET.get("unfiled_page"), min_value=1) or 1
+        unfiled_page_obj = Paginator(unfiled_qs, 20).get_page(requested_unfiled_page)
+        unfiled_items = list(unfiled_page_obj.object_list)
+        unfiled_count = unfiled_page_obj.paginator.count
+        annotate_material_display_flags(
+            unfiled_items,
+            request.user,
+            allowed_group_id_set=allowed_group_id_set,
+            managed_ids=managed_ids,
+            folder_path_map=folder_path_map,
+        )
+        for item in unfiled_items:
+            item.tag_list = split_tags(item.tags)
+        cross = (
+            accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
+            .filter(groups=group, folder__isnull=False)
+            .exclude(folder__group=group)
+            .select_related("folder__group", "current_version")
+            .order_by("-updated_at", "-pk")
+        )
+    else:
+        cross = Material.objects.none()
     folder_move_targets = [item for item in all_folders if item.pk not in folder_ids] if folder else []
     folder_updated_token = str(int(folder.updated_at.timestamp() * 1_000_000)) if folder and folder.updated_at else ""
+    base_filter_pairs = [("q", query), ("scope", scope), ("sort", sort_key)]
+    folder_page_param = request.GET.get("folder_page", "")
+    unfiled_page_param = request.GET.get("unfiled_page", "")
+    page_param = request.GET.get("page", "")
+    material_filter_query = urlencode(
+        [
+            (k, v)
+            for k, v in (*base_filter_pairs, ("folder_page", folder_page_param), ("unfiled_page", unfiled_page_param))
+            if v
+        ]
+    )
+    folder_page_base_query = urlencode(
+        [(k, v) for k, v in (*base_filter_pairs, ("page", page_param), ("unfiled_page", unfiled_page_param)) if v]
+    )
+    unfiled_page_base_query = urlencode(
+        [(k, v) for k, v in (*base_filter_pairs, ("page", page_param), ("folder_page", folder_page_param)) if v]
+    )
     return render(
         request,
         "library/directory.html",
@@ -334,10 +415,14 @@ def browse(request, group_id, folder_id=None):
             "breadcrumbs": breadcrumbs,
             "tree_nodes": tree_nodes,
             "folders": found_folders,
+            "folder_page_obj": folder_page_obj,
             "page_obj": page,
             "query": query,
             "scope": scope,
-            "filter_query": urlencode({"q": query, "scope": scope}),
+            "sort_key": sort_key,
+            "filter_query": material_filter_query,
+            "folder_page_base_query": folder_page_base_query,
+            "unfiled_page_base_query": unfiled_page_base_query,
             "can_create": user_can_create,
             "can_publish": user_can_publish,
             "can_manage_folder": user_can_manage_folder,
@@ -345,6 +430,8 @@ def browse(request, group_id, folder_id=None):
             "public_confirm_required": public_confirm_required,
             "chunk_max_files": chunk_max_files,
             "chunk_max_size_mb": chunk_max_size_mb,
+            "unfiled_page_obj": unfiled_page_obj,
+            "unfiled_count": unfiled_count,
             "cross_materials": cross,
             "folder_targets": all_folders,
             "folder_move_targets": folder_move_targets,
@@ -526,6 +613,7 @@ def folder_action(request, group_id, folder_id=None, action="create"):
                                 )
                             )
                         folder.group = target_group
+                    validate_subtree_depth_and_path(folder, parent, name)
                     folder.name, folder.parent = name, parent
                     if action == "rename":
                         folder.description = strip_nul(request.POST.get("description", ""))[:500]
@@ -633,11 +721,15 @@ def move_materials(request):
     public_group_names = []
     if request.POST.get("confirmed") == "yes":
         target_id = request.POST.get("folder", "")
-        target_pk = _parse_ascii_int(target_id)
-        if target_pk is None:
-            raise Http404
-        selected_folder_id = target_pk
-        target_preview = get_object_or_404(visible_folders(request.user), pk=target_pk)
+        if not str(target_id).strip():
+            error = "请选择目标文件夹。"
+        else:
+            target_pk = _parse_ascii_int(target_id)
+            if target_pk is None:
+                raise Http404
+            selected_folder_id = target_pk
+            target_preview = get_object_or_404(visible_folders(request.user), pk=target_pk)
+    if request.POST.get("confirmed") == "yes" and not error:
         try:
             if not (request.user.is_staff or request.user.is_superuser) and not can_publish_to_group(
                 request.user, target_preview.group
@@ -1114,6 +1206,8 @@ def batch_folders(request):
                         if item.normalized_name in names or item.normalized_name in existing_names:
                             raise ValidationError("目标位置存在同名目录，请重命名后再移动。")
                         names.add(item.normalized_name)
+                    for item in locked_roots:
+                        validate_subtree_depth_and_path(item, target, item.name)
                     for item in locked_roots:
                         before_parent_id = item.parent_id
                         item.parent = target

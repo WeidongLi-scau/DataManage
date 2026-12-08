@@ -727,8 +727,12 @@ class F6IsolationTests(unittest.TestCase):
         member_client = self.server.make_client()
         try:
             member_client.login(self.owner_a.username, DEFAULT_E2E_PASSWORD, expect_success=True)
+            rb_member = member_client.get("/recycle-bin/")
+            self.assertEqual(rb_member.status_code, 200)
+            self.assertNotIn('value="purge_materials"', rb_member.text)
+            self.assertNotIn('value="purge_folder"', rb_member.text)
+
             admin_get_routes = [
-                "/recycle-bin/",
                 f"/folders/{folder_a.pk}/restore/",
                 "/system/",
                 "/manage/",

@@ -5,26 +5,34 @@ from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.core.paginator import Paginator
-from django.db.models import Case, Exists, F, IntegerField, OrderBy, OuterRef, Value, When
+from django.db.models import Case, IntegerField, Value, When
 from django.shortcuts import render
 from django.template.defaultfilters import date as django_date
 from django.template.defaultfilters import filesizeformat as django_filesizeformat
 from django.template.defaultfilters import urlencode as django_urlencode
 from django.urls import reverse
-from django.utils import timezone
 
 from ..models import ArchiveGroup, Material, MaterialCategory, MaterialVersion, SavedFilter, StarredMaterial
-from ..permissions import accessible_collections, accessible_materials
+from ..permissions import accessible_collections, accessible_materials, can_access_recycle_bin
 from ..services.bibliography import (
     AUTHOR_ROLE_FILTER_CHOICES,
     AUTHOR_ROLE_FILTER_LABELS,
     AUTHOR_ROLE_FILTER_VALUES,
-    matched_journals_for_query,
-    publication_matches_author,
-    publication_matches_author_role,
-    publication_matches_journal,
 )
 from ..services.folders import folder_choices
+from ..services.material_query import (
+    MATERIAL_SORT_KEYS,
+    VALID_MATERIAL_STATUS_FILTERS,
+    apply_material_list_filters,
+    apply_material_list_sort,
+    apply_material_queryset_filters,
+    apply_material_queryset_sort,
+    build_meili_material_filters,
+    map_sort_to_meili,
+    parse_optional_bool_param,
+    parse_tag_filter_values,
+    resolve_folder_filter_ids,
+)
 from ..services.material_query import (
     SAFE_EXTENSION_RE as _SAFE_EXTENSION_RE,
 )
@@ -34,12 +42,6 @@ from ..services.material_query import (
 from ..services.material_query import (
     PagedSearchPaginator as _PagedSearchPaginator,
 )
-from ..services.material_query import (
-    apply_material_queryset_filters,
-    build_meili_material_filters,
-    map_sort_to_meili,
-)
-from ..services.metadata_schemas import material_matches_year
 from ..services.search import (
     build_search_snippet,
     fetch_extracted_text_windows,
@@ -169,28 +171,8 @@ def _remove_filter_url(request, keys_to_remove):
 @login_required
 def home(request):
     groups_qs = _call_group_queryset(_group_queryset, request.user)
-    annotated_mgr = False
-    if (
-        not (request.user.is_staff or request.user.is_superuser)
-        and hasattr(groups_qs, "model")
-        and groups_qs.model is ArchiveGroup
-    ):
-        groups_qs = groups_qs.annotate(
-            _is_group_manager=Exists(
-                ArchiveGroup.managers.through.objects.filter(
-                    archivegroup_id=OuterRef("pk"),
-                    user_id=request.user.pk,
-                )
-            )
-        )
-        annotated_mgr = True
     allowed_groups = list(groups_qs)
-    if request.user.is_staff or request.user.is_superuser:
-        request._cached_can_access_recycle_bin = True
-    elif annotated_mgr:
-        request._cached_can_access_recycle_bin = any(
-            getattr(group, "_is_group_manager", False) for group in allowed_groups
-        )
+    request._cached_can_access_recycle_bin = can_access_recycle_bin(request.user)
     allowed_group_ids = [group.pk for group in allowed_groups]
     allowed_group_id_set = set(allowed_group_ids)
     group_obj_map = (
@@ -209,6 +191,9 @@ def home(request):
     category = strip_nul(request.GET.get("category", "")).strip()[:120]
     group_id = strip_nul(request.GET.get("group", "")).strip()
     folder_id = strip_nul(request.GET.get("folder", "")).strip()
+    recursive_raw = strip_nul(request.GET.get("recursive", "")).strip()
+    recursive_bool = parse_optional_bool_param(recursive_raw)
+    recursive = True if recursive_bool is None else recursive_bool
     category_pk = _parse_ascii_int(category)
     group_pk = _parse_ascii_int(group_id)
     folder_pk = _parse_ascii_int(folder_id)
@@ -221,16 +206,7 @@ def home(request):
             if candidate_folder and (group_pk is None or candidate_folder.group_id == group_pk):
                 selected_folder = candidate_folder
         if selected_folder:
-            children_map = {}
-            for folder in folder_options:
-                children_map.setdefault(folder.parent_id, []).append(folder.pk)
-            pending = [selected_folder.pk]
-            while pending:
-                pk = pending.pop()
-                if pk in folder_ids:
-                    continue
-                folder_ids.add(pk)
-                pending.extend(children_map.get(pk, []))
+            folder_ids = resolve_folder_filter_ids(selected_folder.pk, folder_options, recursive=recursive) or set()
         else:
             folder_error = "所选文件夹不属于当前项目或已不可访问，请重新选择。"
 
@@ -253,9 +229,29 @@ def home(request):
     volume_filter = strip_nul(request.GET.get("volume", "")).strip()[:80]
     issue_filter = strip_nul(request.GET.get("issue", "")).strip()[:80]
     doi_filter = strip_nul(request.GET.get("doi", "")).strip()[:255]
+
+    raw_tags_inputs = [*request.GET.getlist("tag"), *request.GET.getlist("tags")]
+    tag_filters = parse_tag_filter_values(raw_tags_inputs)
+    display_tags = []
+    seen_display_tags = set()
+    for raw_tag_str in raw_tags_inputs:
+        for t in split_tags(strip_nul(str(raw_tag_str or ""))):
+            k = t.casefold()
+            if k and k not in seen_display_tags:
+                seen_display_tags.add(k)
+                display_tags.append(t)
+    tags_filter = ", ".join(display_tags)
+
+    starred_filter = parse_optional_bool_param(strip_nul(request.GET.get("starred", "")).strip())
+    starred_param = "1" if starred_filter is True else ("0" if starred_filter is False else "")
+    has_file = parse_optional_bool_param(strip_nul(request.GET.get("has_file", "")).strip())
+    has_file_param = "1" if has_file is True else ("0" if has_file is False else "")
+    status_filter = strip_nul(request.GET.get("status", "")).strip().lower()
+    if status_filter not in VALID_MATERIAL_STATUS_FILTERS:
+        status_filter = ""
+
     raw_sort = strip_nul(request.GET.get("sort", "")).strip()
-    filters = ("relevance", "-created_at", "created_at", "-updated_at", "updated_at", "-document_date", "document_date")
-    if raw_sort in filters:
+    if raw_sort in MATERIAL_SORT_KEYS:
         sort = "-created_at" if (raw_sort == "relevance" and not query) else raw_sort
     else:
         sort = "relevance" if query else "-created_at"
@@ -276,11 +272,16 @@ def home(request):
         document_before=document_before,
         year_int=year_int,
         author_role_filter=author_role_filter,
+        has_file=has_file,
+        status_filter=status_filter,
+        tag_filters=tag_filters,
     )
     meili_sort = map_sort_to_meili(sort, has_query=bool(query))
 
-    has_db_only_filters = any((author_filter, journal_filter, volume_filter, issue_filter, doi_filter)) or (
-        bool(extension) and not _SAFE_EXTENSION_RE.fullmatch(extension)
+    has_db_only_filters = (
+        any((author_filter, journal_filter, volume_filter, issue_filter, doi_filter))
+        or (starred_filter is not None)
+        or (bool(extension) and not _SAFE_EXTENSION_RE.fullmatch(extension))
     )
     requested_page = _parse_ascii_int(request.GET.get("page"), min_value=1) or 1
     page_obj = None
@@ -329,107 +330,13 @@ def home(request):
             search_kwargs["allowed_group_ids"] = allowed_group_ids
         results = _call_search_materials(request.user, query, **search_kwargs)
 
-    def item_document_date(item):
-        if item.record_type == Material.RecordType.PUBLICATION:
-            if hasattr(item, "publication"):
-                return item.publication.publication_date
-            return None
-        return item.document_date
-
+    valid_record_type = record_type if record_type in dict(Material.RecordType.choices) else ""
     if page_obj is None and isinstance(results, list):
-        if folder_id:
-            results = [item for item in results if item.folder_id in folder_ids]
-        if extension:
-            results = [item for item in results if item.extension.lstrip(".").lower() == extension]
-        if category_pk is not None:
-            results = [item for item in results if item.category_id == category_pk]
-        if group_pk is not None:
-            results = [item for item in results if any(g.pk == group_pk for g in item.groups.all())]
-        if uploader_pk is not None:
-            results = [item for item in results if item.uploaded_by_id == uploader_pk]
-        if uploaded_after:
-            results = [item for item in results if timezone.localdate(item.created_at) >= uploaded_after]
-        if uploaded_before:
-            results = [item for item in results if timezone.localdate(item.created_at) <= uploaded_before]
-        if collection_pk is not None:
-            results = [item for item in results if any(c.pk == collection_pk for c in item.collections.all())]
-        if record_type in dict(Material.RecordType.choices):
-            results = [item for item in results if item.record_type == record_type]
-        if document_after:
-            results = [
-                item for item in results if item_document_date(item) and item_document_date(item) >= document_after
-            ]
-        if document_before:
-            results = [
-                item for item in results if item_document_date(item) and item_document_date(item) <= document_before
-            ]
-        if author_filter:
-            results = [
-                item
-                for item in results
-                if item.record_type == Material.RecordType.PUBLICATION
-                and hasattr(item, "publication")
-                and publication_matches_author(item.publication, author_filter)
-            ]
-        if author_role_filter:
-            results = [
-                item
-                for item in results
-                if item.record_type == Material.RecordType.PUBLICATION
-                and hasattr(item, "publication")
-                and publication_matches_author_role(item.publication, author_role_filter)
-            ]
-        if journal_filter:
-            matched_journals = matched_journals_for_query(journal_filter)
-            results = [
-                item
-                for item in results
-                if item.record_type == Material.RecordType.PUBLICATION
-                and hasattr(item, "publication")
-                and publication_matches_journal(item.publication, journal_filter, matched_journals=matched_journals)
-            ]
-        if year_int is not None:
-            results = [item for item in results if material_matches_year(item, year_int)]
-        if volume_filter:
-            results = [
-                item
-                for item in results
-                if item.record_type == Material.RecordType.PUBLICATION
-                and hasattr(item, "publication")
-                and volume_filter.casefold() in item.publication.volume.casefold()
-            ]
-        if issue_filter:
-            results = [
-                item
-                for item in results
-                if item.record_type == Material.RecordType.PUBLICATION
-                and hasattr(item, "publication")
-                and issue_filter.casefold() in item.publication.issue.casefold()
-            ]
-        if doi_filter:
-            results = [
-                item
-                for item in results
-                if item.record_type == Material.RecordType.PUBLICATION
-                and hasattr(item, "publication")
-                and doi_filter.casefold() in item.publication.doi.casefold()
-            ]
-        if sort in filters and sort != "relevance":
-            sort_descending = sort.startswith("-")
-            sort_field = sort.lstrip("-")
-            if sort_field == "document_date":
-                dated = [item for item in results if item_document_date(item) is not None]
-                undated = [item for item in results if item_document_date(item) is None]
-                dated.sort(key=lambda item: item.created_at, reverse=True)
-                dated.sort(key=item_document_date, reverse=sort_descending)
-                undated.sort(key=lambda item: item.created_at, reverse=True)
-                results = dated + undated
-            else:
-                results.sort(key=lambda item: getattr(item, sort_field), reverse=sort_descending)
-    elif page_obj is None:
-        results = apply_material_queryset_filters(
+        results = apply_material_list_filters(
             results,
+            user=request.user,
             folder_ids=(folder_ids if folder_id else None),
+            recursive=recursive,
             raw_ext=extension,
             category_pk=category_pk,
             group_pk=group_pk,
@@ -437,7 +344,7 @@ def home(request):
             uploaded_after=uploaded_after,
             uploaded_before=uploaded_before,
             collection_pk=collection_pk,
-            record_type=(record_type if record_type in dict(Material.RecordType.choices) else ""),
+            record_type=valid_record_type,
             document_after=document_after,
             document_before=document_before,
             year_int=year_int,
@@ -447,6 +354,40 @@ def home(request):
             volume_filter=volume_filter,
             issue_filter=issue_filter,
             doi_filter=doi_filter,
+            starred_filter=starred_filter,
+            has_file=has_file,
+            status_filter=status_filter,
+            tag_filters=tag_filters,
+        )
+        if sort != "relevance":
+            results = apply_material_list_sort(results, sort)
+    elif page_obj is None:
+        results = apply_material_queryset_filters(
+            results,
+            user=request.user,
+            folder_ids=(folder_ids if folder_id else None),
+            recursive=recursive,
+            raw_ext=extension,
+            category_pk=category_pk,
+            group_pk=group_pk,
+            uploader_pk=uploader_pk,
+            uploaded_after=uploaded_after,
+            uploaded_before=uploaded_before,
+            collection_pk=collection_pk,
+            record_type=valid_record_type,
+            document_after=document_after,
+            document_before=document_before,
+            year_int=year_int,
+            author_filter=author_filter,
+            author_role_filter=author_role_filter,
+            journal_filter=journal_filter,
+            volume_filter=volume_filter,
+            issue_filter=issue_filter,
+            doi_filter=doi_filter,
+            starred_filter=starred_filter,
+            has_file=has_file,
+            status_filter=status_filter,
+            tag_filters=tag_filters,
         )
         if sort == "relevance" and query:
             results = results.annotate(
@@ -459,18 +400,8 @@ def home(request):
                     output_field=IntegerField(),
                 )
             ).order_by("_rel_rank", "-updated_at", "-pk")
-        elif sort in filters and sort != "relevance":
-            if sort.lstrip("-") == "document_date":
-                effective_expr = Case(
-                    When(record_type=Material.RecordType.PUBLICATION, then=F("publication__publication_date")),
-                    default=F("document_date"),
-                )
-                results = results.annotate(effective_date=effective_expr).order_by(
-                    OrderBy(F("effective_date"), descending=sort.startswith("-"), nulls_last=True),
-                    "-created_at",
-                )
-            else:
-                results = results.order_by(sort)
+        elif sort != "relevance":
+            results = apply_material_queryset_sort(results, sort)
 
     if page_obj is None:
         if isinstance(results, list):
@@ -765,6 +696,52 @@ def home(request):
             active_filter_chips.append(
                 {"key": key, "label": label, "value": value, "remove_url": _remove_filter_url(request, [key])}
             )
+    if tags_filter:
+        active_filter_chips.append(
+            {
+                "key": "tags",
+                "label": "标签",
+                "value": tags_filter,
+                "remove_url": _remove_filter_url(request, ["tag", "tags"]),
+            }
+        )
+    if starred_param:
+        active_filter_chips.append(
+            {
+                "key": "starred",
+                "label": "星标",
+                "value": "已星标" if starred_filter else "未星标",
+                "remove_url": _remove_filter_url(request, ["starred"]),
+            }
+        )
+    if selected_folder and not recursive:
+        active_filter_chips.append(
+            {
+                "key": "recursive",
+                "label": "目录范围",
+                "value": "仅当前目录",
+                "remove_url": _remove_filter_url(request, ["recursive"]),
+            }
+        )
+    if has_file_param:
+        active_filter_chips.append(
+            {
+                "key": "has_file",
+                "label": "附件",
+                "value": "含附件文件" if has_file else "无附件记录",
+                "remove_url": _remove_filter_url(request, ["has_file"]),
+            }
+        )
+    if status_filter:
+        status_display_map = {**dict(MaterialVersion.Status.choices), "none": "无附件"}
+        active_filter_chips.append(
+            {
+                "key": "status",
+                "label": "解析状态",
+                "value": status_display_map.get(status_filter, status_filter),
+                "remove_url": _remove_filter_url(request, ["status"]),
+            }
+        )
 
     clean_filter_qs, clean_filter_params = sanitize_filter_query(request.GET.urlencode())
     user_saved_filters = list(SavedFilter.objects.filter(user=request.user).order_by("-updated_at", "-pk"))
@@ -784,6 +761,7 @@ def home(request):
                 "category",
                 "group",
                 "folder",
+                "recursive",
                 "uploader",
                 "after",
                 "before",
@@ -798,6 +776,11 @@ def home(request):
                 "volume",
                 "issue",
                 "doi",
+                "tag",
+                "tags",
+                "starred",
+                "has_file",
+                "status",
             )
         ),
         "active_filter_chips": active_filter_chips,
@@ -809,6 +792,7 @@ def home(request):
         "group_pk": group_pk,
         "folder_filter": folder_id,
         "folder_pk": folder_pk,
+        "recursive_filter": "0" if not recursive else "1",
         "folder_error": folder_error,
         "selected_folder": selected_folder,
         "folder_options": folder_options,
@@ -835,6 +819,10 @@ def home(request):
         "volume_filter": volume_filter,
         "issue_filter": issue_filter,
         "doi_filter": doi_filter,
+        "tags_filter": tags_filter,
+        "starred_filter": starred_param,
+        "has_file_filter": has_file_param,
+        "status_filter": status_filter,
         "pagination_query": pagination_params.urlencode(),
         "groups": allowed_groups,
         "collections": collections,

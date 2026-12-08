@@ -1,11 +1,12 @@
 from datetime import date, datetime, time, timedelta
 import re
 
-from django.db.models import Case, Exists, F, OrderBy, OuterRef, Q, When
+from django.db.models import BigIntegerField, Case, CharField, Exists, F, OrderBy, OuterRef, Q, Value, When
+from django.db.models.functions import Lower
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
-from ..models import ArchiveGroup, Material, MaterialVersion, StarredMaterial
+from ..models import ArchiveGroup, Folder, Material, MaterialVersion, StarredMaterial
 from ..permissions import _UNSET, accessible_groups, accessible_materials, can_manage_material, managed_group_id_set
 from ..templatetags.library_extras import can_preview_version, split_tags
 from .bibliography import (
@@ -18,7 +19,7 @@ from .bibliography import (
     publication_matches_author_role,
     publication_matches_journal,
 )
-from .folders import build_folder_path_map, folder_path
+from .folders import build_folder_path_map, descendants, folder_path
 from .metadata_schemas import material_matches_year
 from .search import (
     build_search_snippet,
@@ -26,8 +27,28 @@ from .search import (
     needs_extracted_text_for_snippet,
 )
 from .validation import parse_ascii_int as _parse_ascii_int
+from .validation import strip_nul
 
 SAFE_EXTENSION_RE = re.compile(r"[a-z0-9][a-z0-9._+-]{0,19}")
+_TAG_REGEX_META_RE = re.compile(r"([.^$*+?{}\[\]()|\\])")
+VALID_MATERIAL_STATUS_FILTERS = frozenset({*MaterialVersion.Status.values, "none"})
+MATERIAL_SORT_KEYS = frozenset(
+    {
+        "relevance",
+        "-created_at",
+        "created_at",
+        "-updated_at",
+        "updated_at",
+        "-document_date",
+        "document_date",
+        "title",
+        "-title",
+        "original_name",
+        "-original_name",
+        "file_size",
+        "-file_size",
+    }
+)
 PUBLICATION_SORT_KEYS = frozenset({"-year", "year", "-created_at", "title"})
 PUBLICATION_SORT_CHOICES = (
     ("-year", "按发表年份降序"),
@@ -35,6 +56,74 @@ PUBLICATION_SORT_CHOICES = (
     ("-created_at", "按入库时间降序"),
     ("title", "按标题 A–Z"),
 )
+
+
+def parse_optional_bool_param(raw_val) -> bool | None:
+    if isinstance(raw_val, bool):
+        return raw_val
+    if raw_val is None:
+        return None
+    lowered = strip_nul(str(raw_val)).strip().lower()
+    if not lowered:
+        return None
+    if lowered in {"1", "true", "yes", "on"}:
+        return True
+    if lowered in {"0", "false", "no", "off"}:
+        return False
+    return None
+
+
+def parse_tag_filter_values(raw_values) -> list[str]:
+    if raw_values is None:
+        return []
+    if isinstance(raw_values, str):
+        values = [raw_values]
+    else:
+        values = list(raw_values)
+    parsed: list[str] = []
+    seen: set[str] = set()
+    for raw in values:
+        if raw is None:
+            continue
+        for tag in split_tags(strip_nul(str(raw))):
+            key = tag.casefold()
+            if key and key not in seen:
+                seen.add(key)
+                parsed.append(key)
+    return parsed
+
+
+def resolve_folder_filter_ids(
+    folder_pk: int | None,
+    folders_iterable=None,
+    *,
+    recursive: bool = True,
+) -> set[int] | None:
+    if folder_pk is None:
+        return None
+    if not recursive:
+        return {folder_pk}
+    if folders_iterable is not None:
+        children_map: dict[int | None, list[int]] = {}
+        known_ids: set[int] = set()
+        for folder in folders_iterable:
+            known_ids.add(folder.pk)
+            children_map.setdefault(folder.parent_id, []).append(folder.pk)
+        if folder_pk not in known_ids:
+            return {folder_pk}
+        result: set[int] = set()
+        pending = [folder_pk]
+        while pending:
+            pk = pending.pop()
+            if pk in result:
+                continue
+            result.add(pk)
+            pending.extend(children_map.get(pk, []))
+        return result
+    folder_obj = Folder.objects.filter(pk=folder_pk, deleted_at__isnull=True).first()
+    if folder_obj is None:
+        return {folder_pk}
+    return descendants(folder_obj)
 
 
 class PagedSearchPaginator:
@@ -132,6 +221,14 @@ def map_sort_to_meili(sort_key: str, *, has_query: bool = False):
         return ["title:asc"]
     if sort_key == "-title":
         return ["title:desc"]
+    if sort_key == "original_name":
+        return ["original_name_sort:asc", "uploaded_at:desc"]
+    if sort_key == "-original_name":
+        return ["original_name_sort:desc", "uploaded_at:desc"]
+    if sort_key == "file_size":
+        return ["file_size:asc", "uploaded_at:desc"]
+    if sort_key == "-file_size":
+        return ["file_size:desc", "uploaded_at:desc"]
     if sort_key == "" and has_query:
         return None
     return None
@@ -152,6 +249,9 @@ def build_meili_material_filters(
     document_before=None,
     year_int: int | None = None,
     author_role_filter: str = "",
+    has_file: bool | None = None,
+    status_filter: str = "",
+    tag_filters: list[str] | tuple[str, ...] = (),
 ) -> list[str]:
     meili_filters = []
     if folder_ids:
@@ -184,6 +284,18 @@ def build_meili_material_filters(
         role_values = ", ".join(f'"{r}"' for r in AUTHOR_ROLE_FILTER_VALUES[author_role_filter])
         meili_filters.append(f'record_type = "{Material.RecordType.PUBLICATION}"')
         meili_filters.append(f"author_role IN [{role_values}]")
+    if has_file is True:
+        meili_filters.append("has_file = true")
+    elif has_file is False:
+        meili_filters.append("has_file = false")
+    cleaned_status = strip_nul(status_filter).strip().lower()
+    if cleaned_status in VALID_MATERIAL_STATUS_FILTERS:
+        meili_filters.append(f'status = "{cleaned_status}"')
+    for tf in tag_filters or ():
+        cleaned_tf = strip_nul(tf).strip()
+        if cleaned_tf:
+            safe_tf = cleaned_tf.replace("\\", "\\\\").replace('"', '\\"')
+            meili_filters.append(f'tags = "{safe_tf}"')
     return meili_filters
 
 
@@ -192,6 +304,8 @@ def apply_material_queryset_filters(
     *,
     user=None,
     folder_ids=None,
+    folder_pk: int | None = None,
+    recursive: bool = True,
     raw_ext: str = "",
     category_pk: int | None = None,
     group_pk: int | None = None,
@@ -210,8 +324,12 @@ def apply_material_queryset_filters(
     issue_filter: str = "",
     doi_filter: str = "",
     starred_filter: bool | None = None,
+    has_file: bool | None = None,
+    status_filter: str = "",
     tag_filters: list[str] | tuple[str, ...] = (),
 ):
+    if folder_ids is None and folder_pk is not None:
+        folder_ids = resolve_folder_filter_ids(folder_pk, recursive=recursive)
     if folder_ids is not None:
         qs = qs.filter(folder_id__in=folder_ids)
     if raw_ext:
@@ -276,13 +394,28 @@ def apply_material_queryset_filters(
         qs = qs.filter(record_type=Material.RecordType.PUBLICATION, publication__issue__icontains=issue_filter)
     if doi_filter:
         qs = qs.filter(record_type=Material.RecordType.PUBLICATION, publication__doi__icontains=doi_filter)
-    if user is not None:
-        if starred_filter is True:
-            qs = qs.filter(starred_by__user=user)
-        elif starred_filter is False:
-            qs = qs.exclude(starred_by__user=user)
-    for tf in tag_filters:
-        qs = qs.filter(tags__icontains=tf)
+    if has_file is True:
+        qs = qs.filter(current_version__isnull=False)
+    elif has_file is False:
+        qs = qs.filter(current_version__isnull=True)
+    cleaned_status = strip_nul(status_filter).strip().lower()
+    if cleaned_status == "none":
+        qs = qs.filter(current_version__isnull=True)
+    elif cleaned_status in MaterialVersion.Status.values:
+        qs = qs.filter(current_version__status=cleaned_status)
+    if starred_filter is not None:
+        if user is not None and getattr(user, "is_authenticated", False) and getattr(user, "is_active", False):
+            if starred_filter is True:
+                qs = qs.filter(starred_by__user=user)
+            elif starred_filter is False:
+                qs = qs.exclude(starred_by__user=user)
+        elif starred_filter is True:
+            qs = qs.none()
+    for tf in tag_filters or ():
+        cleaned_tf = strip_nul(tf).strip()
+        if cleaned_tf:
+            escaped_tf = _TAG_REGEX_META_RE.sub(r"\\\1", cleaned_tf)
+            qs = qs.filter(tags__iregex=rf"(^|[,，])\s*{escaped_tf}\s*([,，]|$)")
     if group_pk is not None or collection_pk is not None:
         qs = qs.distinct()
     return qs
@@ -299,6 +432,33 @@ def apply_material_queryset_sort(qs, db_sort: str):
             "-created_at",
             "-pk",
         )
+    if db_sort.lstrip("-") == "original_name":
+        is_desc = db_sort.startswith("-")
+        name_expr = Case(
+            When(
+                Q(current_version__isnull=False) & ~Q(current_version__original_name=""),
+                then=Lower("current_version__original_name"),
+            ),
+            default=Value(None),
+            output_field=CharField(),
+        )
+        return qs.annotate(_sort_original_name=name_expr).order_by(
+            OrderBy(F("_sort_original_name"), descending=is_desc, nulls_last=True),
+            "-created_at",
+            "-pk",
+        )
+    if db_sort.lstrip("-") == "file_size":
+        is_desc = db_sort.startswith("-")
+        size_expr = Case(
+            When(current_version__isnull=False, then=F("current_version__file_size")),
+            default=Value(None),
+            output_field=BigIntegerField(),
+        )
+        return qs.annotate(_sort_file_size=size_expr).order_by(
+            OrderBy(F("_sort_file_size"), descending=is_desc, nulls_last=True),
+            "-created_at",
+            "-pk",
+        )
     return qs.order_by(db_sort, "-pk")
 
 
@@ -307,6 +467,8 @@ def apply_material_list_filters(
     *,
     user=None,
     folder_ids=None,
+    folder_pk: int | None = None,
+    recursive: bool = True,
     raw_ext: str = "",
     category_pk: int | None = None,
     group_pk: int | None = None,
@@ -325,8 +487,12 @@ def apply_material_list_filters(
     issue_filter: str = "",
     doi_filter: str = "",
     starred_filter: bool | None = None,
+    has_file: bool | None = None,
+    status_filter: str = "",
     tag_filters: list[str] | tuple[str, ...] = (),
 ) -> list:
+    if folder_ids is None and folder_pk is not None:
+        folder_ids = resolve_folder_filter_ids(folder_pk, recursive=recursive)
     if folder_ids is not None:
         results = [item for item in results if item.folder_id in folder_ids]
     if raw_ext:
@@ -413,20 +579,41 @@ def apply_material_list_filters(
             and hasattr(item, "publication")
             and doi_filter.casefold() in item.publication.doi.casefold()
         ]
-    if tag_filters:
+    if has_file is True:
+        results = [item for item in results if item.current_version_id is not None]
+    elif has_file is False:
+        results = [item for item in results if item.current_version_id is None]
+    cleaned_status = strip_nul(status_filter).strip().lower()
+    if cleaned_status == "none":
+        results = [item for item in results if item.current_version_id is None]
+    elif cleaned_status in MaterialVersion.Status.values:
         results = [
-            item for item in results if all(tf in {t.casefold() for t in split_tags(item.tags)} for tf in tag_filters)
+            item
+            for item in results
+            if item.current_version_id is not None and item.current_version.status == cleaned_status
         ]
-    if starred_filter is not None and results and user is not None:
-        starred_set = set(
-            StarredMaterial.objects.filter(user=user, material_id__in=[item.pk for item in results]).values_list(
-                "material_id", flat=True
-            )
-        )
-        if starred_filter:
-            results = [item for item in results if item.pk in starred_set]
+    if tag_filters:
+        normalized_tfs = [strip_nul(tf).strip().casefold() for tf in tag_filters if strip_nul(tf).strip()]
+        if normalized_tfs:
+            results = [
+                item
+                for item in results
+                if all(tf in {t.casefold() for t in split_tags(item.tags)} for tf in normalized_tfs)
+            ]
+    if starred_filter is not None and results:
+        if user is None or not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", False):
+            if starred_filter is True:
+                return []
         else:
-            results = [item for item in results if item.pk not in starred_set]
+            starred_set = set(
+                StarredMaterial.objects.filter(user=user, material_id__in=[item.pk for item in results]).values_list(
+                    "material_id", flat=True
+                )
+            )
+            if starred_filter:
+                results = [item for item in results if item.pk in starred_set]
+            else:
+                results = [item for item in results if item.pk not in starred_set]
     return results
 
 
@@ -442,6 +629,26 @@ def apply_material_list_sort(results: list, sort_key: str) -> list:
         dated.sort(key=effective_document_date, reverse=reverse)
         undated.sort(key=lambda item: item.created_at, reverse=True)
         return dated + undated
+    if field == "original_name":
+        with_name = [
+            item for item in results if item.current_version_id and (item.current_version.original_name or "").strip()
+        ]
+        without_name = [
+            item
+            for item in results
+            if not (item.current_version_id and (item.current_version.original_name or "").strip())
+        ]
+        with_name.sort(key=lambda item: (item.created_at, item.pk), reverse=True)
+        with_name.sort(key=lambda item: item.current_version.original_name.casefold(), reverse=reverse)
+        without_name.sort(key=lambda item: (item.created_at, item.pk), reverse=True)
+        return with_name + without_name
+    if field == "file_size":
+        with_file = [item for item in results if item.current_version_id is not None]
+        without_file = [item for item in results if item.current_version_id is None]
+        with_file.sort(key=lambda item: (item.created_at, item.pk), reverse=True)
+        with_file.sort(key=lambda item: item.current_version.file_size, reverse=reverse)
+        without_file.sort(key=lambda item: (item.created_at, item.pk), reverse=True)
+        return with_file + without_file
     if field == "title":
         return sorted(results, key=lambda item: (item.title.casefold(), item.pk), reverse=reverse)
     return sorted(results, key=lambda item: (getattr(item, field), item.pk), reverse=reverse)
@@ -562,12 +769,34 @@ def build_publication_queryset(user, params: dict, *, search_fn=None):
         .defer("current_version__extracted_text")
         .prefetch_related("groups")
     )
+    raw_tags_list = []
+    if hasattr(params, "getlist"):
+        raw_tags_list.extend(params.getlist("tag"))
+        raw_tags_list.extend(params.getlist("tags"))
+    else:
+        if params.get("tag"):
+            raw_tags_list.append(params.get("tag"))
+        if params.get("tags"):
+            raw_tags_list.append(params.get("tags"))
+    tag_filters = parse_tag_filter_values(raw_tags_list)
+    starred_filter = parse_optional_bool_param(params.get("starred"))
+    has_file = parse_optional_bool_param(params.get("has_file"))
+    status_filter = strip_nul(params.get("status") or "").strip().lower()
+    if status_filter not in VALID_MATERIAL_STATUS_FILTERS:
+        status_filter = ""
+
     query = (params.get("q") or "").strip()
     if query:
+        meili_filters = build_meili_material_filters(
+            record_type=Material.RecordType.PUBLICATION,
+            has_file=has_file,
+            status_filter=status_filter,
+            tag_filters=tag_filters,
+        )
         search_res = search_fn(
             user,
             query,
-            meili_filters=[f'record_type = "{Material.RecordType.PUBLICATION}"'],
+            meili_filters=meili_filters,
         )
         if isinstance(search_res, list):
             matched_ids = [item.pk for item in search_res if item.record_type == Material.RecordType.PUBLICATION]
@@ -604,6 +833,15 @@ def build_publication_queryset(user, params: dict, *, search_fn=None):
     if group_pk is not None:
         group = get_object_or_404(accessible_groups(user), pk=group_pk)
         items = items.filter(groups=group)
+    if tag_filters or starred_filter is not None or has_file is not None or status_filter:
+        items = apply_material_queryset_filters(
+            items,
+            user=user,
+            starred_filter=starred_filter,
+            has_file=has_file,
+            status_filter=status_filter,
+            tag_filters=tag_filters,
+        )
 
     sort_key = params.get("sort") or "-year"
     if sort_key not in PUBLICATION_SORT_KEYS:

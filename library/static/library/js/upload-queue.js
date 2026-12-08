@@ -41,6 +41,16 @@
       const retryBtn = document.querySelector("#retry-failed-uploads");
       const groupSet = document.querySelector("#upload-groups");
       const submitBtn = document.querySelector("#upload-submit-btn") || form.querySelector('button[type="submit"]');
+      const duplicatePanel = document.querySelector("#upload-duplicate-panel");
+      const duplicateList = document.querySelector("#upload-duplicate-list");
+      const checkHashUrl = (form.dataset?.checkHashUrl || "").trim();
+      const canClientHash = Boolean(
+        typeof window !== "undefined" &&
+          window.isSecureContext &&
+          window.crypto &&
+          window.crypto.subtle &&
+          typeof window.crypto.subtle.digest === "function"
+      );
 
       const canChunkXhr = Boolean(window.XMLHttpRequest && window.FormData);
       const getLimits = () => {
@@ -222,6 +232,8 @@
         if (queue.length === 0) {
           currentBatchId = null;
           currentBatchUrl = "";
+          if (duplicatePanel) duplicatePanel.hidden = true;
+          if (duplicateList) duplicateList.replaceChildren();
           if (batchStatus) {
             batchStatus.hidden = true;
             batchStatus.textContent = "";
@@ -738,6 +750,177 @@
         alertBox.focus();
       };
 
+      const clearDuplicatePanel = () => {
+        if (duplicatePanel) duplicatePanel.hidden = true;
+        if (duplicateList) duplicateList.replaceChildren();
+      };
+
+      const renderDuplicateChoices = (duplicateItems) => {
+        if (!duplicatePanel || !duplicateList || !duplicateItems.length) return false;
+        duplicateList.replaceChildren();
+        duplicateItems.forEach(({ entry, matches, filename, sha256 }) => {
+          const itemEl = document.createElement("article");
+          itemEl.className = "upload-duplicate-item";
+
+          const head = document.createElement("div");
+          head.className = "upload-duplicate-head";
+          const titleEl = document.createElement("strong");
+          titleEl.textContent = filename || entry?.path || entry?.file?.name || "重复文件";
+          head.append(titleEl);
+          if (sha256) {
+            const hashEl = document.createElement("code");
+            hashEl.className = "tabular";
+            hashEl.textContent = `${sha256.slice(0, 12)}…`;
+            head.append(hashEl);
+          }
+          itemEl.append(head);
+
+          const linksWrap = document.createElement("ul");
+          linksWrap.className = "upload-duplicate-match-links";
+          matches.forEach((m) => {
+            const li = document.createElement("li");
+            const link = document.createElement("a");
+            link.className = "table-action";
+            link.href = m.detail_url || `/materials/${m.material_id}/`;
+            link.target = "_blank";
+            link.rel = "noopener";
+            link.textContent = `查看现有资料：${m.title}（v${m.version_number}）`;
+            li.append(link);
+            linksWrap.append(li);
+          });
+          itemEl.append(linksWrap);
+
+          const fieldset = document.createElement("fieldset");
+          fieldset.className = "upload-duplicate-choices";
+          const legend = document.createElement("legend");
+          legend.textContent = `选择处理方式（${titleEl.textContent}）`;
+          fieldset.append(legend);
+
+          const radioGroupName = `dup_choice_${nextFileId}_${Math.random().toString(36).slice(2, 7)}`;
+          const manageableMatches = matches.filter((m) => Boolean(m.can_manage));
+          if (!entry.duplicateResolution) {
+            entry.duplicateResolution = manageableMatches.length
+              ? `new_version:${manageableMatches[0].material_id}`
+              : "separate";
+          }
+
+          manageableMatches.forEach((m) => {
+            const val = `new_version:${m.material_id}`;
+            const label = document.createElement("label");
+            label.className = "radio-choice";
+            const radio = document.createElement("input");
+            radio.type = "radio";
+            radio.name = radioGroupName;
+            radio.value = val;
+            radio.checked = entry.duplicateResolution === val;
+            radio.addEventListener("change", () => {
+              if (radio.checked) entry.duplicateResolution = val;
+            });
+            const span = document.createElement("span");
+            span.textContent = `作为新版本上传 (v+1) → ${m.title}（当前 v${m.version_number}，将升级为 v${m.version_number + 1}）`;
+            label.append(radio, span);
+            fieldset.append(label);
+          });
+
+          const sepLabel = document.createElement("label");
+          sepLabel.className = "radio-choice";
+          const sepRadio = document.createElement("input");
+          sepRadio.type = "radio";
+          sepRadio.name = radioGroupName;
+          sepRadio.value = "separate";
+          sepRadio.checked = entry.duplicateResolution === "separate";
+          sepRadio.addEventListener("change", () => {
+            if (sepRadio.checked) entry.duplicateResolution = "separate";
+          });
+          const sepSpan = document.createElement("span");
+          sepSpan.textContent = "创建独立条目（仍保留为新的资料记录）";
+          sepLabel.append(sepRadio, sepSpan);
+          fieldset.append(sepLabel);
+
+          itemEl.append(fieldset);
+          duplicateList.append(itemEl);
+        });
+        duplicatePanel.hidden = false;
+        duplicatePanel.tabIndex = -1;
+        duplicatePanel.focus?.();
+        window.TeamInfoUI?.announce?.("检测到内容相同的已有资料，请选择处理方式后重新点击开始上传。");
+        return true;
+      };
+
+      const computeFileSha256 = async (file) => {
+        if (!canClientHash || typeof file?.arrayBuffer !== "function") return "";
+        const buf = await file.arrayBuffer();
+        const digestBuf = await window.crypto.subtle.digest("SHA-256", buf);
+        return Array.from(new Uint8Array(digestBuf))
+          .map((b) => b.toString(16).padStart(2, "0"))
+          .join("");
+      };
+
+      const precheckDuplicatesIfSecure = async (entriesToCheck) => {
+        if (!canClientHash || !checkHashUrl || typeof window.fetch !== "function") {
+          return false;
+        }
+        const unchecked = entriesToCheck.filter(
+          (entry) => !entry.duplicateChecked && !entry.duplicateResolution
+        );
+        if (!unchecked.length) return false;
+        const csrfToken =
+          window.TeamInfoCore?.getCsrfToken?.() ||
+          form.querySelector('input[name="csrfmiddlewaretoken"]')?.value ||
+          "";
+        const hashes = [];
+        const entryByIndex = [];
+        for (const entry of unchecked) {
+          try {
+            const hex = entry.sha256 || (await computeFileSha256(entry.file));
+            if (hex) {
+              entry.sha256 = hex;
+              hashes.push(hex);
+              entryByIndex.push(entry);
+            } else {
+              entry.duplicateChecked = true;
+            }
+          } catch {
+            entry.duplicateChecked = true;
+          }
+        }
+        if (!hashes.length) return false;
+        try {
+          const resp = await window.fetch(checkHashUrl, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Accept": "application/json",
+              "X-Requested-With": "XMLHttpRequest",
+              ...(csrfToken ? { "X-CSRFToken": csrfToken } : {}),
+            },
+            body: JSON.stringify({ hashes }),
+          });
+          if (!resp.ok) return false;
+          const data = await resp.json();
+          const dupItems = [];
+          entryByIndex.forEach((entry, idx) => {
+            entry.duplicateChecked = true;
+            const res = Array.isArray(data?.results) ? data.results[idx] : null;
+            const hits = res?.matches || data?.matches?.[entry.sha256] || [];
+            if (Array.isArray(hits) && hits.length > 0) {
+              dupItems.push({
+                entry,
+                matches: hits,
+                filename: entry.path || entry.file.name,
+                sha256: entry.sha256,
+              });
+            }
+          });
+          if (dupItems.length > 0) {
+            return renderDuplicateChoices(dupItems);
+          }
+        } catch {
+          return false;
+        }
+        return false;
+      };
+
       const sendUpload = (entriesToSend) => {
         if (!canChunkXhr || !progressWrap || !progressEl || !progressLabel) {
           return false;
@@ -870,6 +1053,9 @@
               entry.row.querySelectorAll("[data-file-field]").forEach((ctrl) => {
                 fd.set(`file_${idx}_${ctrl.dataset.fileField}`, ctrl.value);
               });
+              if (entry.duplicateResolution) {
+                fd.set(`file_${idx}_duplicate_resolution`, entry.duplicateResolution);
+              }
               entry.status = "uploading";
               entry.row.classList.remove("is-failed", "is-done", "is-paused");
               if (entry.statusEl) entry.statusEl.textContent = "上传中…";
@@ -956,6 +1142,35 @@
             if (payload && payload.batch_id) {
               currentBatchId = payload.batch_id;
               if (payload.batch_url) currentBatchUrl = payload.batch_url;
+            } else if (payload && (payload.redirect_url || payload.batch_url)) {
+              currentBatchUrl = payload.redirect_url || payload.batch_url;
+            }
+
+            if (status === 409 && payload && payload.duplicate_confirmation_required && Array.isArray(payload.duplicates)) {
+              const dupItems = [];
+              payload.duplicates.forEach((dup) => {
+                const entry = chunkEntries[dup.index];
+                if (!entry) return;
+                entry.status = "queued";
+                entry.row.classList.remove("is-failed", "is-done", "is-paused");
+                if (entry.statusEl) entry.statusEl.textContent = "待确认重复项";
+                dupItems.push({
+                  entry,
+                  matches: dup.matches || [],
+                  filename: dup.filename || entry.file.name,
+                  sha256: dup.sha256 || "",
+                });
+              });
+              chunkEntries.forEach((entry) => {
+                if (entry.status === "uploading") {
+                  entry.status = "queued";
+                  entry.row.classList.remove("is-failed", "is-done", "is-paused");
+                  if (entry.statusEl) entry.statusEl.textContent = "待上传";
+                }
+              });
+              lastErrorMeta = { status, payload, duplicateItems: dupItems };
+              haltedReason = "duplicate";
+              return;
             }
 
             if (payload && Array.isArray(payload.items) && payload.items.length) {
@@ -1029,7 +1244,11 @@
             for (let idx = nextChunkIdx; idx < totalChunks; idx += 1) {
               chunks[idx].forEach((entry) => {
                 if (entry.status === "done" || entry.status === "failed") return;
-                if (haltedReason === "user") {
+                if (haltedReason === "duplicate") {
+                  entry.status = "queued";
+                  entry.row.classList.remove("is-failed", "is-paused");
+                  if (entry.statusEl) entry.statusEl.textContent = "待上传";
+                } else if (haltedReason === "user") {
                   entry.status = "queued";
                   entry.row.classList.remove("is-failed", "is-paused");
                   if (entry.statusEl) entry.statusEl.textContent = "已取消";
@@ -1043,6 +1262,17 @@
                 }
               });
             }
+          }
+
+          if (haltedReason === "duplicate") {
+            finishUi(false);
+            if (lastErrorMeta?.duplicateItems?.length) {
+              renderDuplicateChoices(lastErrorMeta.duplicateItems);
+            }
+            showBanner("检测到内容相同的已有资料，请在下方选择处理方式后重新点击“开始上传”。", {
+              level: "warning",
+            });
+            return;
           }
 
           if (haltedReason === "user") {
@@ -1158,6 +1388,23 @@
         const targetEntries = pendingEntries.length ? pendingEntries : queue;
         if (!validateBeforeUpload(targetEntries)) {
           event.preventDefault();
+          return;
+        }
+        if (canClientHash && checkHashUrl && canChunkXhr && targetEntries.some((e) => !e.duplicateChecked && !e.duplicateResolution)) {
+          event.preventDefault();
+          (async () => {
+            setUploadingState(true);
+            let blockedByDup = false;
+            try {
+              blockedByDup = await precheckDuplicatesIfSecure(targetEntries);
+            } finally {
+              setUploadingState(false);
+            }
+            if (!blockedByDup) {
+              clearDuplicatePanel();
+              sendUpload(targetEntries);
+            }
+          })();
           return;
         }
         if (sendUpload(targetEntries)) {

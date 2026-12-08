@@ -6,7 +6,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Q
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -15,7 +15,7 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
-from ..forms import MaterialMetadataForm
+from ..forms import MaterialMetadataForm, VersionNotesForm
 from ..models import (
     ArchiveGroup,
     Folder,
@@ -32,16 +32,19 @@ from ..models import (
 from ..permissions import (
     accessible_collections,
     accessible_materials,
+    accessible_recycle_bin_folders,
+    accessible_recycle_bin_materials,
     can_access_recycle_bin,
     can_manage_material,
     can_publish_to_group,
+    can_purge_recycle_bin,
+    can_restore_deleted_material,
     managed_group_id_set,
     requires_public_exposure_confirmation,
 )
-from ..services import uploads as uploads_service
-from ..services.audit import build_audit_diff
+from ..services.audit import build_audit_diff, get_material_audit_history
 from ..services.folders import build_folder_path_map
-from ..services.material_ops import can_retry_material_version, restore_single_material
+from ..services.material_ops import can_retry_material_version, replace_material_version, restore_single_material
 from ..services.metadata_schemas import (
     build_extra_metadata_display,
     build_extra_metadata_form_groups,
@@ -394,6 +397,8 @@ def _build_material_detail_context(
         "relation_types": MaterialRelation.RelationType.choices,
         "extra_metadata_rows": build_extra_metadata_display(material),
         "folder_path_map": folder_path_map,
+        "audit_history": get_material_audit_history(material) if can_manage else [],
+        "version_notes_form": VersionNotesForm(),
         "download_url": reverse("download_material", args=[material.pk]) if current_version else "",
         "expected_updated_at": (
             expected_updated_at if expected_updated_at is not None else _version_token(material.updated_at)
@@ -662,10 +667,14 @@ def replace_material(request, material_id):
         messages.error(request, "只有上传者或管理员可以替换文件。")
         return redirect("material_detail", material_id=material.pk)
     uploaded = request.FILES.get("file")
+    notes_form = VersionNotesForm(request.POST)
     if not uploaded:
         messages.error(request, "请选择要替换的新文件。")
     elif uploaded.size > settings.MAX_UPLOAD_SIZE:
         messages.error(request, "单个文件不能超过 100 MB。")
+    elif not notes_form.is_valid():
+        first_err = next((errs[0] for errs in notes_form.errors.values() if errs), "版本标签或说明无效。")
+        messages.error(request, first_err)
     else:
         try:
             with rollback_blob_cleanup(), transaction.atomic():
@@ -691,21 +700,23 @@ def replace_material(request, material_id):
                     and submitted_token != _version_token(locked.updated_at)
                 ):
                     raise _ConcurrencyConflict(locked)
-                version = uploads_service.create_version(
-                    material=locked,
+                version = replace_material_version(
+                    locked,
                     uploaded_file=uploaded,
                     user=request.user,
-                    version_number=(
-                        locked.versions.order_by("-version_number").values_list("version_number", flat=True).first()
-                        or 0
-                    )
-                    + 1,
+                    change_note=notes_form.cleaned_data.get("change_note", ""),
+                    version_label=notes_form.cleaned_data.get("version_label", ""),
                 )
-                locked.current_version = version
-                locked.save(update_fields=["current_version", "updated_at"])
-                _call_audit(_audit, request, "material.replace", locked, version=version.version_number)
+                audit_extra = {"version": version.version_number}
+                if version.version_label:
+                    audit_extra["version_label"] = version.version_label
+                if version.change_note:
+                    audit_extra["change_note"] = version.change_note
+                _call_audit(_audit, request, "material.replace", locked, **audit_extra)
                 transaction.on_commit(lambda version_id=version.pk: _call_enqueue_processing(version_id))
             messages.success(request, "已接收新版本，旧版本仍保留。")
+        except ValidationError as exc:
+            messages.error(request, "；".join(exc.messages))
         except _ConcurrencyConflict as exc:
             latest_material = get_object_or_404(
                 accessible_materials(request.user)
@@ -799,48 +810,33 @@ def _cleanup_previews(preview_names):
 @login_required
 @never_cache
 def recycle_bin(request):
+    if not can_access_recycle_bin(request.user):
+        raise Http404
     is_admin = request.user.is_staff or request.user.is_superuser
     managed_ids = set() if is_admin else managed_group_id_set(request.user)
-    if not is_admin and not managed_ids:
-        raise Http404
+    can_purge = can_purge_recycle_bin(request.user)
+    has_manageable_folders = is_admin or bool(managed_ids)
     active_type = strip_nul(request.GET.get("type", "all")).strip().lower()
     if active_type not in {"all", "materials", "folders"}:
         active_type = "all"
+    if not has_manageable_folders and active_type == "folders":
+        active_type = "materials"
     query = strip_nul(request.GET.get("q", "")).strip()[:120]
 
-    if is_admin:
-        materials_qs = (
-            accessible_materials(request.user, include_deleted=True)
-            .filter(deleted_at__isnull=False)
-            .select_related("deleted_by", "folder", "folder__group")
-            .order_by("-deleted_at", "-pk")
-        )
-        all_folders = list(
-            Folder.objects.filter(deleted_at__isnull=False)
+    materials_qs = (
+        accessible_recycle_bin_materials(request.user, managed_group_ids=managed_ids)
+        .select_related("deleted_by", "folder", "folder__group")
+        .order_by("-deleted_at", "-pk")
+    )
+    all_folders = (
+        list(
+            accessible_recycle_bin_folders(request.user, managed_group_ids=managed_ids)
             .select_related("group", "parent")
             .order_by("-deleted_at", "-pk")
         )
-    else:
-        materials_qs = (
-            accessible_materials(request.user, include_deleted=True, allowed_group_ids=managed_ids)
-            .filter(deleted_at__isnull=False)
-            .filter(Q(folder__isnull=True) | Q(folder__group_id__in=managed_ids))
-            .exclude(
-                Exists(
-                    Material.groups.through.objects.filter(
-                        material_id=OuterRef("pk"),
-                        archivegroup__is_active=True,
-                    ).exclude(archivegroup_id__in=managed_ids)
-                )
-            )
-            .select_related("deleted_by", "folder", "folder__group")
-            .order_by("-deleted_at", "-pk")
-        )
-        all_folders = list(
-            Folder.objects.filter(deleted_at__isnull=False, group_id__in=managed_ids)
-            .select_related("group", "parent")
-            .order_by("-deleted_at", "-pk")
-        )
+        if has_manageable_folders
+        else []
+    )
     root_folders = [
         folder
         for folder in all_folders
@@ -913,8 +909,9 @@ def recycle_bin(request):
             "page_obj": page_obj,
             "filter_query": filter_query,
             "extra_folders_count": extra_folders_count,
-            "show_folders_section": show_folders_section,
-            "can_purge": is_admin,
+            "show_folders_section": show_folders_section and has_manageable_folders,
+            "has_manageable_folders": has_manageable_folders,
+            "can_purge": can_purge,
         },
     )
 
@@ -922,10 +919,10 @@ def recycle_bin(request):
 @login_required
 @require_POST
 def recycle_bin_batch(request):
+    if not can_access_recycle_bin(request.user):
+        raise Http404
     is_admin = request.user.is_staff or request.user.is_superuser
     managed_ids = set() if is_admin else managed_group_id_set(request.user)
-    if not is_admin and not managed_ids:
-        raise Http404
     operation = strip_nul(request.POST.get("operation", "")).strip()
     if operation == "restore_materials":
         raw_ids = request.POST.getlist("materials")
@@ -965,16 +962,14 @@ def recycle_bin_batch(request):
             )
             if not is_admin:
                 visible_ids = set(
-                    accessible_materials(request.user, include_deleted=True, allowed_group_ids=managed_ids)
+                    accessible_recycle_bin_materials(request.user, managed_group_ids=managed_ids)
                     .filter(pk__in=unique_ids)
                     .values_list("pk", flat=True)
                 )
                 if len(locked_items) != len(unique_ids) or len(visible_ids) != len(unique_ids):
                     raise Http404
                 for item in locked_items:
-                    if not can_manage_material(request.user, item, managed_group_ids=managed_ids):
-                        raise Http404
-                    if item.folder_id and item.folder.group_id not in managed_ids:
+                    if not can_restore_deleted_material(request.user, item, managed_group_ids=managed_ids):
                         raise Http404
             for item in locked_items:
                 locked_folder = locked_folders.get(item.folder_id) if item.folder_id else None
@@ -1018,7 +1013,7 @@ def recycle_bin_batch(request):
         return redirect("recycle_bin")
 
     if operation == "purge_materials":
-        if not is_admin:
+        if not can_purge_recycle_bin(request.user):
             raise Http404
         if request.POST.get("confirmed") != "yes":
             messages.error(request, "请先二次确认彻底清理操作。")
@@ -1055,7 +1050,7 @@ def recycle_bin_batch(request):
         return redirect("recycle_bin")
 
     if operation == "purge_folder":
-        if not is_admin:
+        if not can_purge_recycle_bin(request.user):
             raise Http404
         if request.POST.get("confirmed") != "yes":
             messages.error(request, "请先二次确认彻底清理文件夹操作。")
@@ -1141,11 +1136,11 @@ def recycle_bin_batch(request):
 @login_required
 @require_POST
 def restore_material(request, material_id):
-    material = get_object_or_404(
-        accessible_materials(request.user, include_deleted=True), pk=material_id, deleted_at__isnull=False
-    )
     managed_ids = managed_group_id_set(request.user)
-    if not can_manage_material(request.user, material, managed_group_ids=managed_ids):
+    material = get_object_or_404(
+        accessible_recycle_bin_materials(request.user, managed_group_ids=managed_ids), pk=material_id
+    )
+    if not can_restore_deleted_material(request.user, material, managed_group_ids=managed_ids):
         raise Http404
     with transaction.atomic():
         if material.folder_id:
@@ -1159,7 +1154,7 @@ def restore_material(request, material_id):
         )
         if not locked or not accessible_materials(request.user, include_deleted=True).filter(pk=locked.pk).exists():
             raise Http404
-        if not can_manage_material(request.user, locked, managed_group_ids=managed_ids):
+        if not can_restore_deleted_material(request.user, locked, managed_group_ids=managed_ids):
             raise Http404
         if locked.folder and locked.folder.deleted_at:
             messages.error(request, "请先从回收站恢复所属文件夹。")

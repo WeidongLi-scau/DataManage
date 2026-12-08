@@ -171,8 +171,21 @@ class Batch2GovernanceE2ETests(unittest.TestCase):
             self.assertFalse(opt1_g.members.filter(pk=self.mgr_only.pk).exists())
             self.assertTrue(opt1_g.managers.filter(pk=self.mgr_only.pk).exists())
 
-            # 3) Manager recycle-bin + folder_restore + cross-group isolation
-            self.assertNotIn('href="/recycle-bin/"', member_client.get("/").text)
+            # 3) Regular member & manager recycle-bin + folder_restore + cross-group isolation
+            self.assertIn('href="/recycle-bin/"', member_client.get("/").text)
+            rb_member = member_client.get("/recycle-bin/")
+            self.assertEqual(rb_member.status_code, 200)
+            self.assertNotIn('value="purge_folder"', rb_member.text)
+            self.assertNotIn('value="purge_materials"', rb_member.text)
+            self.assertEqual(
+                member_client.post(
+                    "/recycle-bin/batch/",
+                    data={"operation": "purge_materials", "materials": [str(self.mat_same.pk)]},
+                    allow_redirects=False,
+                    csrf_from="/recycle-bin/",
+                ).status_code,
+                404,
+            )
             self.assertIn('href="/recycle-bin/"', mgr_client.get("/").text)
 
             del_folder = mgr_client.post(
@@ -238,6 +251,8 @@ class Batch2GovernanceE2ETests(unittest.TestCase):
         self.addCleanup(tmp_dir.cleanup)
         tmp_pdf = Path(tmp_dir.name) / "b2_e2e_queue.pdf"
         tmp_pdf.write_bytes(make_pdf_bytes("Playwright Batch2 Queue Upload"))
+        tmp_js_pdf = Path(tmp_dir.name) / "b2_e2e_js_queue.pdf"
+        tmp_js_pdf.write_bytes(make_pdf_bytes("Playwright Batch2 JS Queue Upload Unique"))
         mat_bulk_nojs, _ = SeedFactory.create_material_with_version(
             title="B2 E2E Bulk Private NoJS",
             uploaded_by=self.mgr_only,
@@ -346,11 +361,11 @@ if (!noJsPage.url().includes(`/materials/${payload.privMatId}/`)) {
 await noJsPage.goto(`${payload.baseUrl}/?q=B2+E2E+Bulk+Private+NoJS`, { waitUntil: "load" });
 await noJsPage.check(`input[name="materials"][value="${payload.bulkNoJsMatId}"]`);
 await Promise.all([noJsPage.waitForNavigation({ waitUntil: "load" }), noJsPage.click('form.bulk-select-form button[type="submit"]')]);
-await noJsPage.selectOption("#group-action", "add_group");
-await noJsPage.selectOption("#bulk-group", String(payload.pubGroupId));
+await noJsPage.selectOption("#id_groups_mode", "add");
+await noJsPage.check(`input[name="group_ids"][value="${payload.pubGroupId}"]`);
 await Promise.all([
   noJsPage.waitForNavigation({ waitUntil: "load" }),
-  noJsPage.click('form:has(#bulk-group) button[type="submit"]'),
+  noJsPage.click('form.bulk-organize-form button[type="submit"]'),
 ]);
 if (!(await noJsPage.locator("#id_confirm_public").isVisible())) {
   throw new Error("No-JS bulk_materials confirm screen did not render #id_confirm_public");
@@ -378,7 +393,7 @@ await mgrPage.fill("#id_password", payload.password);
 await Promise.all([mgrPage.waitForNavigation({ waitUntil: "load" }), mgrPage.click('button[type="submit"]')]);
 
 await mgrPage.goto(`${payload.baseUrl}/upload/`, { waitUntil: "load" });
-await mgrPage.setInputFiles("#id_files", payload.pdfPath);
+await mgrPage.setInputFiles("#id_files", payload.jsPdfPath);
 await mgrPage.waitForSelector('.file-metadata-row [data-file-field="title"]');
 await mgrPage.fill('.file-metadata-row [data-file-field="title"]', "B2 JS Queue Public Upload");
 await mgrPage.check(`input[name="groups"][value="${payload.pubGroupId}"]`);
@@ -407,11 +422,11 @@ await runChecks(mgrPage, "recycle-bin-manager-desktop");
 await mgrPage.goto(`${payload.baseUrl}/?q=B2+E2E+Bulk+Private+Axe`, { waitUntil: "load" });
 await mgrPage.check(`input[name="materials"][value="${payload.bulkAxeMatId}"]`);
 await Promise.all([mgrPage.waitForNavigation({ waitUntil: "load" }), mgrPage.click('form.bulk-select-form button[type="submit"]')]);
-await mgrPage.selectOption("#group-action", "add_group");
-await mgrPage.selectOption("#bulk-group", String(payload.pubGroupId));
+await mgrPage.selectOption("#id_groups_mode", "add");
+await mgrPage.check(`input[name="group_ids"][value="${payload.pubGroupId}"]`);
 await Promise.all([
   mgrPage.waitForNavigation({ waitUntil: "load" }),
-  mgrPage.click('form:has(#bulk-group) button[type="submit"]'),
+  mgrPage.click('form.bulk-organize-form button[type="submit"]'),
 ]);
 await mgrPage.waitForSelector("#id_confirm_public");
 await runChecks(mgrPage, "bulk-public-confirm-desktop");
@@ -470,6 +485,7 @@ return { ok: true };
                 "bulkNoJsMatId": mat_bulk_nojs.pk,
                 "bulkAxeMatId": mat_bulk_axe.pk,
                 "pdfPath": str(tmp_pdf),
+                "jsPdfPath": str(tmp_js_pdf),
                 "axePath": str(AXE_MIN_JS_PATH),
             },
             timeout=180,

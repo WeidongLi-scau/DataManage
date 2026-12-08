@@ -280,7 +280,7 @@ try {
     const activeId = trig?.getAttribute("aria-activedescendant");
     return activeId ? document.getElementById(activeId)?.dataset.value : null;
   });
-  if (endActive !== "document_date") {
+  if (endActive !== "file_size") {
     throw new Error(`Expected End to activate last sort option, got ${endActive}`);
   }
   await page.keyboard.press("Home");

@@ -536,11 +536,14 @@ if ((await page.locator(".csv-preview-table td", { hasText: "0.42" }).count()) =
   throw new Error("CSV preview table missing cell 0.42");
 }
 await helpers.gotoReady(page, `${payload.baseUrl}/materials/${payload.webpId}/`);
-const imgLoaded = await page.evaluate(() => {
-  const img = document.querySelector("[data-preview-img]");
-  return Boolean(img && img.complete && img.naturalWidth > 0);
-});
-if (!imgLoaded) throw new Error("WebP preview failed to load");
+await page.waitForFunction(
+  () => {
+    const img = document.querySelector("[data-preview-img]");
+    return Boolean(img && img.complete && img.naturalWidth > 0);
+  },
+  null,
+  { timeout: 10000 }
+);
 
 await helpers.gotoReady(page, `${payload.baseUrl}/materials/${payload.pyId}/`);
 const pyCode = await page.locator(".code-preview").textContent();

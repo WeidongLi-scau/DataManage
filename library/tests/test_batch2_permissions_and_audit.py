@@ -125,7 +125,7 @@ class Batch2ManagerOption1AndAdminTests(TestCase):
         self.assertFalse(can_create(self.mgr_only, self.inactive_group))
         self.assertTrue(can_manage_folder(self.mgr_only, self.folder_a))
         self.assertTrue(can_access_recycle_bin(self.mgr_only))
-        self.assertFalse(can_access_recycle_bin(self.member_only))
+        self.assertTrue(can_access_recycle_bin(self.member_only))
 
         # Inactive user denied everywhere even if still attached as manager/member/uploader
         self.assertEqual(accessible_groups(self.inactive_mgr).count(), 0)
@@ -333,11 +333,22 @@ class Batch2ManagerBoundariesAndRecycleBinTests(TestCase):
         mat_same, _ = _make_material("SameDoc", self.member_a, [self.group_a], folder=sub_same)
         mat_cross, _ = _make_material("CrossDoc", self.member_a, [self.group_a, self.group_b], folder=sub_cross)
 
-        # Non-manager member sees no 回收站 link and gets 404 on /recycle-bin/
+        # Regular member sees 回收站 link and can access /recycle-bin/ for own deleted items only (no folders/purge)
         self.client.force_login(self.member_a)
         home_member = self.client.get(reverse("home")).content.decode()
-        self.assertNotIn('href="/recycle-bin/"', home_member)
-        self.assertEqual(self.client.get(reverse("recycle_bin")).status_code, 404)
+        self.assertIn('href="/recycle-bin/"', home_member)
+        rb_member = self.client.get(reverse("recycle_bin"))
+        self.assertEqual(rb_member.status_code, 200)
+        rb_member_html = rb_member.content.decode()
+        self.assertNotIn('value="purge_folder"', rb_member_html)
+        self.assertNotIn('value="purge_materials"', rb_member_html)
+        self.assertNotIn("已删除文件夹", rb_member_html)
+        self.assertEqual(
+            self.client.post(
+                reverse("recycle_bin_batch"), {"operation": "purge_materials", "materials": [str(mat_same.pk)]}
+            ).status_code,
+            404,
+        )
 
         # Manager sees 回收站 link; can delete/restore same-group folder & material; blocked on cross-group
         self.client.force_login(self.mgr_a)

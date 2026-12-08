@@ -304,9 +304,14 @@ await Promise.all([
 const pressedAfter = await mobPage.locator(`[data-no-js-only][formaction*="/materials/${payload.pdfMatId}/star/"]`).getAttribute("aria-pressed");
 if (pressedAfter !== "true") throw new Error(`No-JS home star failed, aria-pressed=${pressedAfter}`);
 
-// Member 3-tier nav hides 系统治理
+// Member 3-tier nav shows 回收站 under 系统治理 but hides staff-only 系统状态/系统管理
 const navText = await mobPage.locator("nav.main-nav").textContent();
-if (!navText.includes("协作与工具") || navText.includes("系统治理")) {
+if (
+  !navText.includes("协作与工具") ||
+  !navText.includes("回收站") ||
+  navText.includes("系统状态") ||
+  navText.includes("系统管理")
+) {
   throw new Error(`Member nav tiers incorrect: ${navText}`);
 }
 await mobCtx.close();

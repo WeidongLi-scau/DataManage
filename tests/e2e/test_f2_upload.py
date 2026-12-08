@@ -324,7 +324,12 @@ class F2UploadAndBibtexTests(unittest.TestCase):
             )
             r2 = client.upload_files(
                 files=[("files", ("copy_two.pdf", shared_bytes, "application/pdf"))],
-                data={"record_type": "material", "groups": [str(self.group.pk)], "title": "Dedup Two"},
+                data={
+                    "record_type": "material",
+                    "groups": [str(self.group.pk)],
+                    "title": "Dedup Two",
+                    "duplicate_resolution": "separate",
+                },
                 allow_redirects=False,
             )
             self.assertEqual(r1.status_code, 302)
@@ -541,12 +546,12 @@ class F2UploadAndBibtexTests(unittest.TestCase):
             self.assertEqual(Folder.objects.count(), before_folders)
             self.assertEqual(StoredFile.objects.count(), before_stored)
 
-            # Exact 20-level nested directory (21 parts) succeeds
-            deep_20 = "/".join(f"lvl{i}" for i in range(20)) + "/ok_leaf.txt"
+            # Exact depth-20 nested directory under root (depth 1 + 19 levels = MAX_FOLDER_DEPTH 20) succeeds
+            deep_19 = "/".join(f"lvl{i}" for i in range(19)) + "/ok_leaf.txt"
             ok_20 = client.upload_files(
                 files=[("directory_files", ("ok_leaf.txt", b"ok-20-levels", "text/plain"))],
                 folder_id=root.pk,
-                relative_paths=[deep_20],
+                relative_paths=[deep_19],
                 data={
                     "folder": str(root.pk),
                     "record_type": "material",
@@ -555,7 +560,7 @@ class F2UploadAndBibtexTests(unittest.TestCase):
                 allow_redirects=False,
             )
             self.assertEqual(ok_20.status_code, 302)
-            self.assertEqual(Folder.objects.count(), before_folders + 20)
+            self.assertEqual(Folder.objects.count(), before_folders + 19)
         finally:
             client.close()
 

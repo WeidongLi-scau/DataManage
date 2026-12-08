@@ -1,6 +1,7 @@
 from django.urls import path
 
 from . import views
+from .views.uploads import upload_check_hash
 
 urlpatterns = [
     path("folders/batch/", views.batch_folders, name="batch_folders"),
@@ -55,6 +56,7 @@ urlpatterns = [
     path("password/change/", views.first_password_change, name="first_password_change"),
     path("", views.home, name="home"),
     path("upload/", views.upload, name="upload"),
+    path("upload/check-hash/", upload_check_hash, name="upload_check_hash"),
     path("batches/<int:batch_id>/", views.upload_batch_detail, name="upload_batch_detail"),
     path("batches/<int:batch_id>/status/", views.upload_batch_status, name="upload_batch_status"),
     path("materials/<int:material_id>/", views.material_detail, name="material_detail"),
