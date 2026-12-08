@@ -26,7 +26,7 @@ from tests.e2e.harness import (
     make_png_bytes,
     make_text_bytes,
 )
-from tests.e2e.test_f8_ui_playwright import _run_chromium_scenario
+from tests.e2e.playwright_runner import run_playwright_script
 
 ensure_e2e_django()
 
@@ -1032,19 +1032,17 @@ function contrastRatio(c1, c2) {
 const errors = [];
 
 // 1) Desktop 1280x800 Light Mode User Journey
-const lightCtx = await browser.newContext({ colorScheme: "light", viewport: { width: 1280, height: 800 } });
+const lightCtx = await browser.newContext({
+  colorScheme: "light",
+  viewport: { width: 1280, height: 800 },
+  storageState: helpers.storageState || undefined,
+});
 const page = await lightCtx.newPage();
 const cdp = await lightCtx.newCDPSession(page);
 page.on("pageerror", (e) => errors.push(`light pageerror: ${e.message}`));
 page.on("console", (m) => { if (m.type() === "error") errors.push(`light console: ${m.text()}`); });
 
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
-  page.click('button[type="submit"]'),
-]);
+await helpers.gotoReady(page, `${payload.baseUrl}/`);
 
 // Skip-link keyboard focus transfer
 await page.keyboard.press("Tab");
@@ -1056,7 +1054,7 @@ if (focusedId !== "main-content") {
 const lightBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
 
 // Navigate to /upload/, test IME guard on #id_tags, select PDF, parse BibTeX, submit XHR upload
-await page.goto(`${payload.baseUrl}/upload/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/upload/`);
 let uploadPrematureSubmit = false;
 await page.exposeFunction("__t4s6UploadSubmit", () => { uploadPrematureSubmit = true; });
 await page.evaluate(() => {
@@ -1107,7 +1105,7 @@ if (!batchBody.includes("已完成")) {
 }
 
 // Search on / with IME guard before committing search query
-await page.goto(`${payload.baseUrl}/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/`);
 await page.focus("#search-query");
 await cdp.send("Input.imeSetComposition", { text: "T4S6", selectionStart: 4, selectionEnd: 4 });
 await cdp.send("Input.dispatchKeyEvent", {
@@ -1122,14 +1120,16 @@ if (new URL(page.url()).search.includes("q=T4S6")) {
 }
 await cdp.send("Input.insertText", { text: "T4S6 Journey Publication" });
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
+  page.waitForNavigation({ waitUntil: "load" }),
   page.keyboard.press("Enter"),
 ]);
+await helpers.waitForPageReady(page);
 const matLink = page.locator('a.material-title', { hasText: "T4S6 Journey Publication" }).first();
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
+  page.waitForNavigation({ waitUntil: "load" }),
   matLink.click(),
 ]);
+await helpers.waitForPageReady(page);
 const detailText = await page.textContent("main");
 if (!detailText.includes("在线预览") || !detailText.includes("张明")) {
   throw new Error(`Detail page missing preview or CJK display_name: ${detailText}`);
@@ -1141,18 +1141,15 @@ await page.click('#delete-material-dialog button[value="cancel"]');
 await lightCtx.close();
 
 // 2) Desktop 1280x800 Dark Mode Contrast & Theme Shift
-const darkCtx = await browser.newContext({ colorScheme: "dark", viewport: { width: 1280, height: 800 } });
+const darkCtx = await browser.newContext({
+  colorScheme: "dark",
+  viewport: { width: 1280, height: 800 },
+  storageState: helpers.storageState || undefined,
+});
 const darkPage = await darkCtx.newPage();
 darkPage.on("pageerror", (e) => errors.push(`dark pageerror: ${e.message}`));
 darkPage.on("console", (m) => { if (m.type() === "error") errors.push(`dark console: ${m.text()}`); });
-await darkPage.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await darkPage.fill('input[name="username"]', payload.username);
-await darkPage.fill('input[name="password"]', payload.password);
-await Promise.all([
-  darkPage.waitForNavigation({ waitUntil: "networkidle" }),
-  darkPage.click('button[type="submit"]'),
-]);
-await darkPage.goto(`${payload.baseUrl}/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(darkPage, `${payload.baseUrl}/`);
 const darkStyles = await darkPage.evaluate(() => {
   const resolveBg = (el) => {
     let cur = el;
@@ -1185,19 +1182,15 @@ if (darkH1Ratio < 4.5 || darkTitleRatio < 4.5) {
 }
 
 // 3) Mobile 390x844 Overflow & Stacked .manage-table
-const mobCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+const mobCtx = await browser.newContext({
+  viewport: { width: 390, height: 844 },
+  storageState: helpers.storageState || undefined,
+});
 const mobPage = await mobCtx.newPage();
 mobPage.on("pageerror", (e) => errors.push(`mobile pageerror: ${e.message}`));
 mobPage.on("console", (m) => { if (m.type() === "error") errors.push(`mobile console: ${m.text()}`); });
-await mobPage.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await mobPage.fill('input[name="username"]', payload.username);
-await mobPage.fill('input[name="password"]', payload.password);
-await Promise.all([
-  mobPage.waitForNavigation({ waitUntil: "networkidle" }),
-  mobPage.click('button[type="submit"]'),
-]);
 for (const route of ["/", "/upload/", "/manage/users/"]) {
-  await mobPage.goto(`${payload.baseUrl}${route}`, { waitUntil: "networkidle" });
+  await helpers.gotoReady(mobPage, `${payload.baseUrl}${route}`);
   const layout = await mobPage.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,
     innerWidth: window.innerWidth,
@@ -1226,18 +1219,19 @@ if (errors.length) {
 return { lightBg, darkBg: darkStyles.bodyBg, darkH1Ratio, darkTitleRatio, tableCheck };
 """
 
-            data = _run_chromium_scenario(
+            data = run_playwright_script(
                 self,
                 scenario_js,
                 {
                     "baseUrl": srv.base_url,
-                    "username": staff.username,
-                    "password": DEFAULT_E2E_PASSWORD,
                     "groupId": str(group.pk),
                     "pdfBase64": pdf_b64,
                     "bibtex": bibtex,
                 },
                 timeout=120.0,
+                skip_if_unavailable=True,
+                credentials=(staff.username, DEFAULT_E2E_PASSWORD),
+                base_url=srv.base_url,
             )
             self.assertNotEqual(data["lightBg"], data["darkBg"])
             self.assertGreaterEqual(data["darkH1Ratio"], 4.5)

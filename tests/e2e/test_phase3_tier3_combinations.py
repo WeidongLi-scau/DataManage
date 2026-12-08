@@ -32,9 +32,9 @@ from tests.e2e.harness import (
     make_pptx_bytes,
     make_text_bytes,
     make_webp_bytes,
-    run_node_playwright,
     seed_in_subprocess_db,
 )
+from tests.e2e.playwright_runner import run_playwright_script
 
 ensure_e2e_django()
 
@@ -558,14 +558,13 @@ class Phase3Tier3CombinationsTests(unittest.TestCase):
         self.assertIn("T3P302_PPTX_TOKEN", nojs_text.text)
 
         scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+const ctx = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }), page.click('button[type="submit"]')]);
 
-await page.goto(`${payload.baseUrl}/workspace/starred/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/workspace/starred/`);
 const starredLinks = await page.locator(".workspace-material-card .material-title").allTextContents();
 if (!starredLinks.includes("notes") || !starredLinks.includes("slides")) {
   throw new Error(`Expected starred .md and .pptx on /workspace/starred/, got ${JSON.stringify(starredLinks)}`);
@@ -573,9 +572,10 @@ if (!starredLinks.includes("notes") || !starredLinks.includes("slides")) {
 
 // Open .md from /workspace/starred/
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
+  page.waitForNavigation({ waitUntil: "load" }),
   page.click(`.workspace-material-card a.material-title[href="/materials/${payload.mdId}/"]`),
 ]);
+await helpers.waitForPageReady(page);
 const mdPreviewText = await page.locator(".markdown-preview").textContent();
 if (!mdPreviewText.includes("T3P302_MD_TOKEN")) {
   throw new Error(`Markdown preview missing token: ${mdPreviewText}`);
@@ -589,11 +589,12 @@ if (!mdExtractedVisible || !mdExtractedText.includes("T3P302_MD_TOKEN")) {
 }
 
 // Open .pptx from /workspace/starred/
-await page.goto(`${payload.baseUrl}/workspace/starred/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/workspace/starred/`);
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
+  page.waitForNavigation({ waitUntil: "load" }),
   page.click(`.workspace-material-card a.material-title[href="/materials/${payload.pptxId}/"]`),
 ]);
+await helpers.waitForPageReady(page);
 const hasPdfFrame = (await page.locator('[data-preview-panel="original"] iframe').count()) === 1;
 if (!hasPdfFrame) {
   throw new Error("Expected PDF iframe preview for .pptx");
@@ -608,16 +609,17 @@ if (!pptxTextVisible || !pptxExtracted.includes("T3P302_PPTX_TOKEN")) {
 await ctx.close();
 return { ok: true };
 """
-        run_node_playwright(
+        run_playwright_script(
             self,
             scenario_js,
             {
                 "baseUrl": self.server.base_url,
-                "username": user.username,
-                "password": DEFAULT_E2E_PASSWORD,
                 "mdId": md_mat.pk,
                 "pptxId": pptx_mat.pk,
             },
+            credentials=(user.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=False,
         )
 
     # T3-03: F6 x F13
@@ -655,16 +657,17 @@ return { ok: true };
         self.assertEqual(create_sf.status_code, 201)
 
         scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+const ctx = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }), page.click('button[type="submit"]')]);
+await helpers.gotoReady(page, `${payload.baseUrl}/`);
 
 const presetLink = page.locator('.preset-chip a', { hasText: "Scale Preset" });
 await presetLink.waitFor({ state: "visible" });
-await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }), presetLink.click()]);
+await Promise.all([page.waitForNavigation({ waitUntil: "load" }), presetLink.click()]);
+await helpers.waitForPageReady(page);
 
 const p1Titles = await page.locator("#material-results-list .material-title").allTextContents();
 const countBadge = await page.locator(".results-head .result-count").textContent();
@@ -676,7 +679,8 @@ if (p1Titles.some((t) => t.includes("Noise"))) {
 }
 
 const nextLink = page.locator("nav.pagination a", { hasText: "下一页" });
-await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }), nextLink.click()]);
+await Promise.all([page.waitForNavigation({ waitUntil: "load" }), nextLink.click()]);
+await helpers.waitForPageReady(page);
 
 const p2Url = new URL(page.url());
 if (p2Url.searchParams.get("q") !== "ScalePresetToken" || p2Url.searchParams.get("sort") !== "created_at" || p2Url.searchParams.get("page") !== "2") {
@@ -689,10 +693,13 @@ if (p2Titles.length !== 5 || p2Titles.some((t) => p1Titles.includes(t)) || p2Tit
 await ctx.close();
 return { p1Count: p1Titles.length, p2Count: p2Titles.length };
 """
-        run_node_playwright(
+        run_playwright_script(
             self,
             scenario_js,
-            {"baseUrl": self.server.base_url, "username": user.username, "password": DEFAULT_E2E_PASSWORD},
+            {"baseUrl": self.server.base_url},
+            credentials=(user.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=False,
         )
 
     # T3-04: F6 x F17
@@ -710,31 +717,33 @@ return { p1Count: p1Titles.length, p2Count: p2Titles.length };
 
         scenario_js = r"""
 // 1) Mobile 390x844 with javaScriptEnabled: false -> create, apply, and delete SavedFilter via pure HTML forms
-const noJsCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, javaScriptEnabled: false });
+const noJsCtx = await browser.newContext({
+  viewport: { width: 390, height: 844 },
+  hasTouch: true,
+  javaScriptEnabled: false,
+  storageState: helpers.storageState || undefined,
+});
 const noJsPage = await noJsCtx.newPage();
-await noJsPage.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await noJsPage.fill('input[name="username"]', payload.username);
-await noJsPage.fill('input[name="password"]', payload.password);
-await Promise.all([noJsPage.waitForNavigation({ waitUntil: "networkidle" }), noJsPage.click('button[type="submit"]')]);
-
-await noJsPage.goto(`${payload.baseUrl}/?q=T3P304_MOBILE_TOKEN`, { waitUntil: "networkidle" });
+await helpers.gotoReady(noJsPage, `${payload.baseUrl}/?q=T3P304_MOBILE_TOKEN`);
 const hasJs = await noJsPage.evaluate(() => document.documentElement.classList.contains("has-js"));
 if (hasJs) throw new Error("Expected html:not(.has-js) when JS is disabled");
 
 await noJsPage.click("details.save-filter-disclosure summary");
 await noJsPage.fill("#save-filter-name", "Mobile NoJS Preset");
 await Promise.all([
-  noJsPage.waitForNavigation({ waitUntil: "networkidle" }),
+  noJsPage.waitForNavigation({ waitUntil: "load" }),
   noJsPage.click('details.save-filter-disclosure button[type="submit"]'),
 ]);
+await helpers.waitForPageReady(noJsPage);
 
 const presetChip = noJsPage.locator(".preset-chip a", { hasText: "Mobile NoJS Preset" });
 if ((await presetChip.count()) !== 1) {
   throw new Error("Expected Mobile NoJS Preset to render after no-JS form POST");
 }
 
-await noJsPage.goto(`${payload.baseUrl}/`, { waitUntil: "networkidle" });
-await Promise.all([noJsPage.waitForNavigation({ waitUntil: "networkidle" }), noJsPage.click('.preset-chip a:has-text("Mobile NoJS Preset")')]);
+await helpers.gotoReady(noJsPage, `${payload.baseUrl}/`);
+await Promise.all([noJsPage.waitForNavigation({ waitUntil: "load" }), noJsPage.click('.preset-chip a:has-text("Mobile NoJS Preset")')]);
+await helpers.waitForPageReady(noJsPage);
 const filteredTitles = await noJsPage.locator("#material-results-list .material-title").allTextContents();
 if (!filteredTitles.includes("T3P304 Mobile Filter Item")) {
   throw new Error(`Saved filter apply failed in no-JS mode: ${JSON.stringify(filteredTitles)}`);
@@ -742,23 +751,34 @@ if (!filteredTitles.includes("T3P304 Mobile Filter Item")) {
 
 // Delete via no-JS form POST
 await Promise.all([
-  noJsPage.waitForNavigation({ waitUntil: "networkidle" }),
+  noJsPage.waitForNavigation({ waitUntil: "load" }),
   noJsPage.click('.preset-chip[data-label="Mobile NoJS Preset"] .preset-delete-form button[type="submit"]'),
 ]);
+await helpers.waitForPageReady(noJsPage);
 if ((await noJsPage.locator('.preset-chip[data-label="Mobile NoJS Preset"]').count()) !== 0) {
   throw new Error("Saved filter still present after no-JS delete");
 }
 await noJsCtx.close();
 
 // 2) Mobile 390x844 with JS enabled -> secondary filters start collapsed, results visible above fold, disclosure toggles cleanly
-const jsCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, javaScriptEnabled: true });
+const jsCtx = await browser.newContext({
+  viewport: { width: 390, height: 844 },
+  hasTouch: true,
+  javaScriptEnabled: true,
+  storageState: helpers.storageState || undefined,
+});
 const jsPage = await jsCtx.newPage();
-await jsPage.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await jsPage.fill('input[name="username"]', payload.username);
-await jsPage.fill('input[name="password"]', payload.password);
-await Promise.all([jsPage.waitForNavigation({ waitUntil: "networkidle" }), jsPage.click('button[type="submit"]')]);
-
-await jsPage.goto(`${payload.baseUrl}/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(jsPage, `${payload.baseUrl}/`, {
+  selector: '[data-mobile-filters][data-filters-ready="1"]',
+});
+await jsPage.waitForFunction(
+  () => {
+    const d = document.querySelector("[data-mobile-filters]");
+    return Boolean(d && !d.open && d.getBoundingClientRect().height <= 60);
+  },
+  null,
+  { timeout: 5000 }
+);
 const mobileState = await jsPage.evaluate(() => {
   const details = document.querySelector("[data-mobile-filters]");
   const firstCard = document.querySelector("#material-results-list .material-card");
@@ -779,10 +799,13 @@ if (!isNowOpen) throw new Error("Mobile filter disclosure did not open on click"
 await jsCtx.close();
 return { ok: true };
 """
-        run_node_playwright(
+        run_playwright_script(
             self,
             scenario_js,
-            {"baseUrl": self.server.base_url, "username": user.username, "password": DEFAULT_E2E_PASSWORD},
+            {"baseUrl": self.server.base_url},
+            credentials=(user.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=False,
         )
 
     # T3-05: F7 x F15
@@ -831,7 +854,11 @@ return { ok: true };
             self.assertEqual(content_resp.headers.get("Cache-Control"), "private, no-store")
 
         scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, bypassCSP: false });
+const ctx = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  bypassCSP: false,
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
 const cspViolations = [];
 const pageErrors = [];
@@ -843,12 +870,7 @@ await page.addInitScript(() => {
 });
 page.on("pageerror", (e) => pageErrors.push(e.message));
 
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }), page.click('button[type="submit"]')]);
-
-await page.goto(`${payload.baseUrl}/materials/${payload.mdId}/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/materials/${payload.mdId}/`);
 const mdAudit = await page.evaluate(() => {
   const md = document.querySelector(".markdown-preview");
   return {
@@ -873,7 +895,7 @@ if (
   throw new Error(`Markdown CSP/XSS check failed: ${JSON.stringify(mdAudit)}`);
 }
 
-await page.goto(`${payload.baseUrl}/materials/${payload.webpId}/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/materials/${payload.webpId}/`);
 const webpAudit = await page.evaluate(() => {
   const img = document.querySelector("[data-preview-img]");
   return {
@@ -888,16 +910,17 @@ if (!webpAudit.complete || webpAudit.naturalWidth <= 0 || webpAudit.violations.l
 }
 return { ok: true };
 """
-        run_node_playwright(
+        run_playwright_script(
             self,
             scenario_js,
             {
                 "baseUrl": self.server.base_url,
-                "username": user.username,
-                "password": DEFAULT_E2E_PASSWORD,
                 "mdId": md_mat.pk,
                 "webpId": webp_mat.pk,
             },
+            credentials=(user.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=False,
         )
 
     # T3-06: F7 x F9
@@ -919,14 +942,13 @@ return { ok: true };
         mat = Material.objects.get(title="T3_P3_06 Theorem")
 
         scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+const ctx = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }), page.click('button[type="submit"]')]);
 
-await page.goto(`${payload.baseUrl}/materials/${payload.matId}/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/materials/${payload.matId}/`);
 await page.click('[data-preview-mode="text"]');
 await page.waitForSelector('#panel-preview-text[data-text-loaded="1"]');
 const v1Text = await page.locator("#extracted-text-body").textContent();
@@ -936,9 +958,10 @@ if (!v1Text.includes("T3P306_TEX_V1_TOKEN")) {
 
 await page.fill("#ann-body-input", "Comment referencing T3P306_TEX_V1_TOKEN");
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
+  page.waitForNavigation({ waitUntil: "load" }),
   page.click('.annotation-create-form button[type="submit"]'),
 ]);
+await helpers.waitForPageReady(page);
 const annText = await page.locator(".annotation-list").textContent();
 if (!annText.includes("Comment referencing T3P306_TEX_V1_TOKEN") || !annText.includes("v1")) {
   throw new Error(`Annotation v1 not rendered: ${annText}`);
@@ -946,15 +969,16 @@ if (!annText.includes("Comment referencing T3P306_TEX_V1_TOKEN") || !annText.inc
 await ctx.close();
 return { ok: true };
 """
-        run_node_playwright(
+        run_playwright_script(
             self,
             scenario_js,
             {
                 "baseUrl": self.server.base_url,
-                "username": user.username,
-                "password": DEFAULT_E2E_PASSWORD,
                 "matId": mat.pk,
             },
+            credentials=(user.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=False,
         )
 
         # Replace with v2
@@ -1107,9 +1131,12 @@ return { ok: true };
             )
 
         scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, bypassCSP: false });
+const ctx = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  bypassCSP: false,
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
-const cspViolations = [];
 const pageErrors = [];
 await page.addInitScript(() => {
   window.__cspViolations = [];
@@ -1133,12 +1160,7 @@ await page.addInitScript(() => {
 });
 page.on("pageerror", (e) => pageErrors.push(e.message));
 
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }), page.click('button[type="submit"]')]);
-
-await page.goto(`${payload.baseUrl}/publications/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/publications/`);
 const inlineCheck = await page.evaluate(() => {
   const bad = [];
   for (const el of document.querySelectorAll("*")) {
@@ -1179,10 +1201,13 @@ if (!copied.payloads[2].includes("@article") || !copied.payloads[0].includes("T3
 }
 return { ok: true };
 """
-        run_node_playwright(
+        run_playwright_script(
             self,
             scenario_js,
-            {"baseUrl": self.server.base_url, "username": user.username, "password": DEFAULT_E2E_PASSWORD},
+            {"baseUrl": self.server.base_url},
+            credentials=(user.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=False,
         )
 
     # T3-09: F9 x F11
@@ -1728,9 +1753,12 @@ print(json.dumps({"username": staff.username, "group_id": grp.pk, "cat_id": cat.
             ]
 
             scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, bypassCSP: false });
+const ctx = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  bypassCSP: false,
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
-const cspViolations = [];
 const pageErrors = [];
 const consoleErrors = [];
 await page.addInitScript(() => {
@@ -1744,12 +1772,7 @@ page.on("console", (msg) => {
   if (msg.type() === "error") consoleErrors.push(msg.text());
 });
 
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }), page.click('button[type="submit"]')]);
-
-await page.goto(`${payload.baseUrl}/upload/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/upload/`);
 await page.setInputFiles(
   "#id_files",
   payload.files.map((f) => ({
@@ -1783,7 +1806,7 @@ await page.route("**/upload/", async (route) => {
   await route.continue();
 });
 
-const navPromise = page.waitForNavigation({ waitUntil: "networkidle", timeout: 20000 });
+const navPromise = page.waitForNavigation({ waitUntil: "load", timeout: 20000 });
 await page.click("#upload-submit-btn");
 await page.waitForSelector("#upload-progress-meta:not([hidden])", { timeout: 5000 });
 observedMeta = await page.evaluate(() => ({
@@ -1793,6 +1816,7 @@ observedMeta = await page.evaluate(() => ({
   eta: document.querySelector("#upload-eta")?.textContent || "",
 }));
 await navPromise;
+await helpers.waitForPageReady(page);
 
 const batchUrl = page.url();
 const batchBody = await page.locator("main").textContent();
@@ -1819,16 +1843,17 @@ if (violations.length || pageErrors.length || consoleErrors.length) {
 }
 return { batchUrl, observedMeta };
 """
-            run_node_playwright(
+            run_playwright_script(
                 self,
                 scenario_js,
                 {
                     "baseUrl": srv.base_url,
-                    "username": seeded["username"],
-                    "password": DEFAULT_E2E_PASSWORD,
                     "catId": seeded["cat_id"],
                     "files": files_payload,
                 },
+                credentials=(seeded["username"], DEFAULT_E2E_PASSWORD),
+                base_url=srv.base_url,
+                skip_if_unavailable=False,
             )
 
             counts = json.loads(
@@ -1888,14 +1913,13 @@ print(json.dumps({"username": user.username, "group_id": grp.pk}))
                 },
             ]
             scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+const ctx = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }), page.click('button[type="submit"]')]);
 
-await page.goto(`${payload.baseUrl}/upload/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/upload/`);
 await page.setInputFiles(
   "#id_files",
   payload.files.map((f) => ({
@@ -1906,9 +1930,10 @@ await page.setInputFiles(
 );
 await page.waitForSelector("#per-file-metadata .file-metadata-row", { timeout: 5000 });
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle", timeout: 20000 }),
+  page.waitForNavigation({ waitUntil: "load", timeout: 20000 }),
   page.click("#upload-submit-btn"),
 ]);
+await helpers.waitForPageReady(page);
 const url = page.url();
 await ctx.close();
 if (!/\/batches\/\d+\/$/.test(new URL(url).pathname)) {
@@ -1916,15 +1941,16 @@ if (!/\/batches\/\d+\/$/.test(new URL(url).pathname)) {
 }
 return { url };
 """
-            run_node_playwright(
+            run_playwright_script(
                 self,
                 scenario_js,
                 {
                     "baseUrl": accel_srv.base_url,
-                    "username": seeded["username"],
-                    "password": DEFAULT_E2E_PASSWORD,
                     "files": files_payload,
                 },
+                credentials=(seeded["username"], DEFAULT_E2E_PASSWORD),
+                base_url=accel_srv.base_url,
+                skip_if_unavailable=False,
             )
 
             db_info = json.loads(
@@ -2006,42 +2032,16 @@ print(json.dumps({"username": user.username, "mat_id": mat.pk}))
             pub_kwargs={"authors": "Lin, Wei", "publication_year": 2026, "doi": "10.1000/t3p317"},
         )
 
-        # 1) Mobile 390x844 & 320x640 expanded filters + 390x844/1280x800 shortcut modal under light/dark via axe-core
+        # 1) Mobile 390x844 expanded filters + shortcut modal under light via axe-core
+        # (home-mobile-collapsed and 1280x800-dark shortcut-dialog are covered by a11y_axe.run_canonical_a11y_audit)
         reports = run_axe_audit_batch(
             base_url=self.server.base_url,
             routes=[
-                {"path": "/", "label": "home-mobile-collapsed"},
                 {
                     "path": "/",
                     "label": "home-mobile-expanded",
                     "actionJs": "document.querySelector('.search-filters-summary')?.click();",
                 },
-            ],
-            contexts=[
-                {
-                    "viewport": {"width": 390, "height": 844},
-                    "colorScheme": "light",
-                    "forcedColors": "none",
-                    "hasTouch": True,
-                    "label": "390x844-light",
-                },
-                {
-                    "viewport": {"width": 320, "height": 640},
-                    "colorScheme": "dark",
-                    "forcedColors": "none",
-                    "hasTouch": True,
-                    "label": "320x640-dark",
-                },
-            ],
-            credentials=(user.username, DEFAULT_E2E_PASSWORD),
-            bypass_csp=False,
-            test_case=self,
-        )
-        assert_no_a11y_violations(reports, test_case=self)
-
-        shortcut_reports = run_axe_audit_batch(
-            base_url=self.server.base_url,
-            routes=[
                 {
                     "path": "/",
                     "label": "home-shortcut-dialog-open",
@@ -2056,31 +2056,26 @@ print(json.dumps({"username": user.username, "mat_id": mat.pk}))
                     "hasTouch": True,
                     "label": "390x844-light",
                 },
-                {
-                    "viewport": {"width": 1280, "height": 800},
-                    "colorScheme": "dark",
-                    "forcedColors": "none",
-                    "label": "1280x800-dark",
-                },
             ],
             credentials=(user.username, DEFAULT_E2E_PASSWORD),
             bypass_csp=False,
             test_case=self,
         )
-        assert_no_a11y_violations(shortcut_reports, test_case=self)
+        assert_no_a11y_violations(reports, test_case=self)
 
         # 2) javaScriptEnabled: false DOM/CSS fallback verification on mobile 390x844
         #    + axe-core WCAG 2.2 AA scan of the `html:not(.has-js)` fallback layout
         scenario_js = r"""
-const noJsCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, javaScriptEnabled: false });
+const noJsCtx = await browser.newContext({
+  viewport: { width: 390, height: 844 },
+  hasTouch: true,
+  javaScriptEnabled: false,
+  storageState: helpers.storageState || undefined,
+});
 const noJsPage = await noJsCtx.newPage();
-await noJsPage.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await noJsPage.fill('input[name="username"]', payload.username);
-await noJsPage.fill('input[name="password"]', payload.password);
-await Promise.all([noJsPage.waitForNavigation({ waitUntil: "networkidle" }), noJsPage.click('button[type="submit"]')]);
 
 for (const route of ["/upload/", `/materials/${payload.pubId}/`, "/publications/"]) {
-  await noJsPage.goto(`${payload.baseUrl}${route}`, { waitUntil: "networkidle" });
+  await helpers.gotoReady(noJsPage, `${payload.baseUrl}${route}`);
   const state = await noJsPage.evaluate(() => ({
     overflow: document.documentElement.scrollWidth > window.innerWidth,
     hasJs: document.documentElement.classList.contains("has-js"),
@@ -2101,15 +2096,16 @@ for (const route of ["/upload/", `/materials/${payload.pubId}/`, "/publications/
 await noJsCtx.close();
 
 // Run axe-core with `html:not(.has-js)` CSS rules active (timers enabled so axe.run completes)
-const axeCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, bypassCSP: false });
+const axeCtx = await browser.newContext({
+  viewport: { width: 390, height: 844 },
+  hasTouch: true,
+  bypassCSP: false,
+  storageState: helpers.storageState || undefined,
+});
 const axePage = await axeCtx.newPage();
-await axePage.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await axePage.fill('input[name="username"]', payload.username);
-await axePage.fill('input[name="password"]', payload.password);
-await Promise.all([axePage.waitForNavigation({ waitUntil: "networkidle" }), axePage.click('button[type="submit"]')]);
 
 for (const route of ["/upload/", `/materials/${payload.pubId}/`, "/publications/"]) {
-  await axePage.goto(`${payload.baseUrl}${route}`, { waitUntil: "networkidle" });
+  await helpers.gotoReady(axePage, `${payload.baseUrl}${route}`);
   await axePage.evaluate(helpers.axeSrc);
   const res = await axePage.evaluate(async () => {
     document.documentElement.classList.remove("has-js");
@@ -2130,14 +2126,15 @@ for (const route of ["/upload/", `/materials/${payload.pubId}/`, "/publications/
 await axeCtx.close();
 return { ok: true };
 """.replace("__WAIT_FOR_SETTLED_ANIMATIONS_JS__", WAIT_FOR_SETTLED_ANIMATIONS_JS)
-        run_node_playwright(
+        run_playwright_script(
             self,
             scenario_js,
             {
                 "baseUrl": self.server.base_url,
-                "username": user.username,
-                "password": DEFAULT_E2E_PASSWORD,
                 "pubId": pub.pk,
             },
             include_axe=True,
+            credentials=(user.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=False,
         )

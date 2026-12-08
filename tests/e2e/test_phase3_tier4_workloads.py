@@ -37,9 +37,9 @@ from tests.e2e.harness import (
     make_pptx_bytes,
     make_text_bytes,
     make_webp_bytes,
-    run_node_playwright,
     seed_in_subprocess_db,
 )
+from tests.e2e.playwright_runner import run_playwright_script
 
 ensure_e2e_django()
 
@@ -403,14 +403,13 @@ class Phase3Tier4WorkloadsTests(unittest.TestCase):
 
             scenario_js = r"""
 // Context A (Device 1): Search -> save server-synced filter -> star both papers
-const ctxA = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+const ctxA = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  storageState: helpers.storageState || undefined,
+});
 const pageA = await ctxA.newPage();
-await pageA.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await pageA.fill('input[name="username"]', payload.username);
-await pageA.fill('input[name="password"]', payload.password);
-await Promise.all([pageA.waitForNavigation({ waitUntil: "networkidle" }), pageA.click('button[type="submit"]')]);
 
-await pageA.goto(`${payload.baseUrl}/?q=W1Wave`, { waitUntil: "networkidle" });
+await helpers.gotoReady(pageA, `${payload.baseUrl}/?q=W1Wave`);
 await pageA.click("[data-save-preset]");
 await pageA.waitForSelector("#save-filter-name");
 await Promise.all([
@@ -419,7 +418,7 @@ await Promise.all([
 ]);
 
 for (const matId of [payload.p1Id, payload.p2Id]) {
-  await pageA.goto(`${payload.baseUrl}/materials/${matId}/`, { waitUntil: "networkidle" });
+  await helpers.gotoReady(pageA, `${payload.baseUrl}/materials/${matId}/`);
   await Promise.all([
     pageA.waitForResponse((r) => r.url().includes(`/materials/${matId}/star/`) && r.status() === 200),
     pageA.click("[data-star-toggle]"),
@@ -428,22 +427,23 @@ for (const matId of [payload.p1Id, payload.p2Id]) {
 await ctxA.close();
 
 // Context B (Device 2, clean localStorage): verify synced SavedFilter, starred list, recent list, then unstar legacy item
-const ctxB = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+const ctxB = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  storageState: helpers.storageState || undefined,
+});
 const pageB = await ctxB.newPage();
-await pageB.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await pageB.fill('input[name="username"]', payload.username);
-await pageB.fill('input[name="password"]', payload.password);
-await Promise.all([pageB.waitForNavigation({ waitUntil: "networkidle" }), pageB.click('button[type="submit"]')]);
+await helpers.gotoReady(pageB, `${payload.baseUrl}/`);
 
 const chip = pageB.locator(".preset-chip a");
 await chip.first().waitFor({ state: "visible" });
-await Promise.all([pageB.waitForNavigation({ waitUntil: "networkidle" }), chip.first().click()]);
+await Promise.all([pageB.waitForNavigation({ waitUntil: "load" }), chip.first().click()]);
+await helpers.waitForPageReady(pageB);
 const homeTitles = await pageB.locator("#material-results-list .material-title").allTextContents();
 if (!homeTitles.includes("W1 Quantum Optics Survey") || !homeTitles.includes("W1 Legacy Baseline Note")) {
   throw new Error(`Device B saved filter apply failed: ${JSON.stringify(homeTitles)}`);
 }
 
-await pageB.goto(`${payload.baseUrl}/workspace/starred/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(pageB, `${payload.baseUrl}/workspace/starred/`);
 const starredBefore = await pageB.locator(".workspace-material-card .material-title").allTextContents();
 if (starredBefore.length !== 2) {
   throw new Error(`Expected 2 starred materials on Device B, got ${JSON.stringify(starredBefore)}`);
@@ -451,18 +451,19 @@ if (starredBefore.length !== 2) {
 
 // Unstar legacy item from /workspace/starred/
 await Promise.all([
-  pageB.waitForNavigation({ waitUntil: "networkidle" }),
+  pageB.waitForNavigation({ waitUntil: "load" }),
   pageB.click(`.workspace-material-card:has-text("W1 Legacy Baseline Note") form[action="/materials/${payload.p2Id}/star/"] button`),
 ]);
+await helpers.waitForPageReady(pageB);
 const starredAfter = await pageB.locator(".workspace-material-card .material-title").allTextContents();
 if (starredAfter.length !== 1 || starredAfter[0] !== "W1 Quantum Optics Survey") {
   throw new Error(`Unstar on Device B failed: ${JSON.stringify(starredAfter)}`);
 }
 
 // Check /workspace/recent/ personal & team tabs
-await pageB.goto(`${payload.baseUrl}/workspace/recent/?tab=personal`, { waitUntil: "networkidle" });
+await helpers.gotoReady(pageB, `${payload.baseUrl}/workspace/recent/?tab=personal`);
 const personalRecent = await pageB.locator("main").textContent();
-await pageB.goto(`${payload.baseUrl}/workspace/recent/?tab=team`, { waitUntil: "networkidle" });
+await helpers.gotoReady(pageB, `${payload.baseUrl}/workspace/recent/?tab=team`);
 const teamRecent = await pageB.locator("main").textContent();
 await ctxB.close();
 
@@ -471,16 +472,17 @@ if (!personalRecent.includes("W1 Quantum Optics Survey") || !teamRecent.includes
 }
 return { ok: true };
 """
-            run_node_playwright(
+            run_playwright_script(
                 self,
                 scenario_js,
                 {
                     "baseUrl": srv.base_url,
-                    "username": researcher.username,
-                    "password": DEFAULT_E2E_PASSWORD,
                     "p1Id": paper1.pk,
                     "p2Id": paper2.pk,
                 },
+                credentials=(researcher.username, DEFAULT_E2E_PASSWORD),
+                base_url=srv.base_url,
+                skip_if_unavailable=False,
             )
 
     # W2
@@ -522,36 +524,35 @@ return { ok: true };
             pptx_mat = Material.objects.get(title="slides", uploaded_by=lead)
 
             scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+const ctx = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.reviewer);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }), page.click('button[type="submit"]')]);
 
 // Verify .csv, .webp, .py, .pptx previews
-await page.goto(`${payload.baseUrl}/materials/${payload.csvId}/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/materials/${payload.csvId}/`);
 if ((await page.locator(".csv-preview-table td", { hasText: "0.42" }).count()) === 0) {
   throw new Error("CSV preview table missing cell 0.42");
 }
-await page.goto(`${payload.baseUrl}/materials/${payload.webpId}/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/materials/${payload.webpId}/`);
 const imgLoaded = await page.evaluate(() => {
   const img = document.querySelector("[data-preview-img]");
   return Boolean(img && img.complete && img.naturalWidth > 0);
 });
 if (!imgLoaded) throw new Error("WebP preview failed to load");
 
-await page.goto(`${payload.baseUrl}/materials/${payload.pyId}/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/materials/${payload.pyId}/`);
 const pyCode = await page.locator(".code-preview").textContent();
 if (!pyCode.includes("W2_PY_TOKEN")) throw new Error("Python preview missing token");
 
-await page.goto(`${payload.baseUrl}/materials/${payload.pptxId}/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/materials/${payload.pptxId}/`);
 if ((await page.locator('[data-preview-panel="original"] iframe').count()) !== 1) {
   throw new Error("PPTX PDF preview iframe missing");
 }
 
 // On .md: toggle original <-> text, drag resizer and verify persistence across reload, post v1 annotation
-await page.goto(`${payload.baseUrl}/materials/${payload.mdId}/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/materials/${payload.mdId}/`);
 await page.click('[data-preview-mode="text"]');
 await page.waitForSelector('#panel-preview-text[data-text-loaded="1"]');
 const mdExtracted = await page.locator("#extracted-text-body").textContent();
@@ -570,7 +571,8 @@ const storedVal = await page.evaluate(() => localStorage.getItem("teaminfo:detai
 if (!storedVal || storedVal !== draggedVal || Number(draggedVal) <= 344) {
   throw new Error(`Resizer drag did not persist wider width: dragged=${draggedVal}, stored=${storedVal}`);
 }
-await page.reload({ waitUntil: "networkidle" });
+await page.reload({ waitUntil: "load" });
+await helpers.waitForPageReady(page);
 const reloadedVal = await page.locator("[data-detail-resizer]").getAttribute("aria-valuenow");
 if (reloadedVal !== draggedVal) {
   throw new Error(`Resizer width did not persist across reload: ${reloadedVal} != ${draggedVal}`);
@@ -578,25 +580,27 @@ if (reloadedVal !== draggedVal) {
 
 await page.fill("#ann-body-input", "W2 Review Note for v1");
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
+  page.waitForNavigation({ waitUntil: "load" }),
   page.click('.annotation-create-form button[type="submit"]'),
 ]);
+await helpers.waitForPageReady(page);
 await ctx.close();
 return { ok: true };
 """
-            run_node_playwright(
+            run_playwright_script(
                 self,
                 scenario_js,
                 {
                     "baseUrl": srv.base_url,
-                    "reviewer": reviewer.username,
-                    "password": DEFAULT_E2E_PASSWORD,
                     "mdId": md_mat.pk,
                     "csvId": csv_mat.pk,
                     "webpId": webp_mat.pk,
                     "pyId": py_mat.pk,
                     "pptxId": pptx_mat.pk,
                 },
+                credentials=(reviewer.username, DEFAULT_E2E_PASSWORD),
+                base_url=srv.base_url,
+                skip_if_unavailable=False,
             )
 
             # Lead uploads v2 of README.md, reviewer posts v2 annotation and checks v1 vs v2 history
@@ -690,7 +694,10 @@ return { ok: true };
             bib_b64 = base64.b64encode("\n".join(bib_entries).encode("utf-8")).decode("ascii")
 
             scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+const ctx = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
 await page.addInitScript(() => {
   window.__copiedText = "";
@@ -700,22 +707,18 @@ await page.addInitScript(() => {
   });
 });
 
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }), page.click('button[type="submit"]')]);
-
 // 1) Batch .bib upload -> preview with 1 duplicate warning -> confirm import 4 new papers
-await page.goto(`${payload.baseUrl}/publications/import-bib/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/publications/import-bib/`);
 await page.setInputFiles("#bib-file-input", {
   name: "survey5.bib",
   mimeType: "text/plain",
   buffer: Buffer.from(payload.bibB64, "base64"),
 });
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
+  page.waitForNavigation({ waitUntil: "load" }),
   page.click('main form button[type="submit"]'),
 ]);
+await helpers.waitForPageReady(page);
 
 const dupRows = await page.locator("tr.bib-row-duplicate").count();
 const checkedCount = await page.locator('input[name="selected_entries"]:checked').count();
@@ -725,9 +728,10 @@ if (dupRows !== 1 || checkedCount !== 4 || !dupAlertText.includes("DOI")) {
 }
 
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
+  page.waitForNavigation({ waitUntil: "load" }),
   page.click('button[type="submit"]:has-text("确认导入勾选文献")'),
 ]);
+await helpers.waitForPageReady(page);
 
 // 2) Inspect /publications/ overview strip and multi-select bulk copy GB/T 7714 & APA
 const stripText = await page.locator(".pub-overview-strip").textContent();
@@ -749,7 +753,7 @@ if (!gbtCopied || !apaCopied || gbtCopied === apaCopied) {
 
 // 3) Link imported paper <-> dataset and paper <-> code via relation autocomplete
 const firstPubHref = await page.locator('.pub-list > li a[href^="/materials/"]').first().getAttribute("href");
-await page.goto(`${payload.baseUrl}${firstPubHref}`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}${firstPubHref}`);
 
 for (const rel of [
   { query: "W3 Benchmark Dataset", relType: "paper_dataset", expectedTitle: "W3 Benchmark Dataset" },
@@ -761,9 +765,10 @@ for (const rel of [
   await opt.waitFor({ state: "visible", timeout: 5000 });
   await opt.click();
   await Promise.all([
-    page.waitForNavigation({ waitUntil: "networkidle" }),
+    page.waitForNavigation({ waitUntil: "load" }),
     page.click('.relation-add-form button[type="submit"]'),
   ]);
+  await helpers.waitForPageReady(page);
 }
 const relText = await page.locator("[data-relation-list]").textContent();
 await ctx.close();
@@ -773,15 +778,16 @@ if (!relText.includes("W3 Benchmark Dataset") || !relText.includes("W3 Eval Scri
 }
 return { firstPubHref };
 """
-            res = run_node_playwright(
+            res = run_playwright_script(
                 self,
                 scenario_js,
                 {
                     "baseUrl": srv.base_url,
-                    "username": researcher.username,
-                    "password": DEFAULT_E2E_PASSWORD,
                     "bibB64": bib_b64,
                 },
+                credentials=(researcher.username, DEFAULT_E2E_PASSWORD),
+                base_url=srv.base_url,
+                skip_if_unavailable=False,
             )
             # Verify bidirectional reverse links on dataset & code detail pages
             imported_pub = Material.objects.get(pk=int(re.search(r"/materials/(\d+)/", res["firstPubHref"]).group(1)))
@@ -1245,14 +1251,13 @@ print(json.dumps({"username": user.username, "group_id": grp.pk, "folder_id": fo
             ]
 
             scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+const ctx = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }), page.click('button[type="submit"]')]);
 
-await page.goto(`${payload.baseUrl}/upload/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/upload/`);
 await page.selectOption("#upload-folder", String(payload.folderId));
 await page.setInputFiles(
   "#id_files",
@@ -1294,9 +1299,10 @@ if (doneCount !== 2 || failedCount !== 2) {
 // Recover network & retry failed chunk -> completes into same UploadBatch and navigates to /batches/<id>/
 await page.unroute("**/upload/");
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle", timeout: 20000 }),
+  page.waitForNavigation({ waitUntil: "load", timeout: 20000 }),
   page.click("#retry-failed-uploads"),
 ]);
+await helpers.waitForPageReady(page);
 
 const finalUrl = page.url();
 const batchText = await page.locator("main").textContent();
@@ -1306,17 +1312,18 @@ if (!/\/batches\/\d+\/$/.test(new URL(finalUrl).pathname)) {
 }
 return { finalUrl, batchText };
 """
-            res = run_node_playwright(
+            res = run_playwright_script(
                 self,
                 scenario_js,
                 {
                     "baseUrl": srv.base_url,
-                    "username": seeded["username"],
-                    "password": DEFAULT_E2E_PASSWORD,
                     "folderId": seeded["folder_id"],
                     "catId": seeded["cat_id"],
                     "files": files_payload,
                 },
+                credentials=(seeded["username"], DEFAULT_E2E_PASSWORD),
+                base_url=srv.base_url,
+                skip_if_unavailable=False,
             )
             self.assertIn("w7_file_3.txt", res["batchText"])
 
@@ -1360,16 +1367,16 @@ print(json.dumps({
             pdf_b64 = base64.b64encode(make_pdf_bytes("W8 Field Publication PDF")).decode("ascii")
 
             scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, javaScriptEnabled: false });
+const ctx = await browser.newContext({
+  viewport: { width: 390, height: 844 },
+  hasTouch: true,
+  javaScriptEnabled: false,
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
 
-// 1) Login on 390x844 mobile without JS
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }), page.click('button[type="submit"]')]);
-
-// 2) Home: verify html:not(.has-js), mobile filter disclosure works, search query works, no overflow
+// 1) Home: verify html:not(.has-js), mobile filter disclosure works, search query works, no overflow
+await helpers.gotoReady(page, `${payload.baseUrl}/`);
 const homeState = await page.evaluate(() => ({
   hasJs: document.documentElement.classList.contains("has-js"),
   overflow: document.documentElement.scrollWidth > window.innerWidth,
@@ -1378,14 +1385,15 @@ if (homeState.hasJs || homeState.overflow) {
   throw new Error(`No-JS mobile home failed: ${JSON.stringify(homeState)}`);
 }
 await page.fill("#search-query", "W8FieldSearchToken");
-await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }), page.click('.search-box button[type="submit"]')]);
+await Promise.all([page.waitForNavigation({ waitUntil: "load" }), page.click('.search-box button[type="submit"]')]);
+await helpers.waitForPageReady(page);
 const searchTitles = await page.locator("#material-results-list .material-title").allTextContents();
 if (!searchTitles.includes("W8 Preseeded Field Note")) {
   throw new Error(`No-JS search failed: ${JSON.stringify(searchTitles)}`);
 }
 
-// 3) Upload publication without JS: #publication-fields must be visible immediately
-await page.goto(`${payload.baseUrl}/upload/`, { waitUntil: "networkidle" });
+// 2) Upload publication without JS: #publication-fields must be visible immediately
+await helpers.gotoReady(page, `${payload.baseUrl}/upload/`);
 const pubVisible = await page.locator("#publication-fields").isVisible();
 if (!pubVisible) throw new Error("#publication-fields hidden in no-JS mode");
 
@@ -1402,16 +1410,18 @@ await page.setInputFiles("#id_files", {
   mimeType: "application/pdf",
   buffer: Buffer.from(payload.pdfB64, "base64"),
 });
-await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }), page.click("#upload-submit-btn")]);
+await Promise.all([page.waitForNavigation({ waitUntil: "load" }), page.click("#upload-submit-btn")]);
+await helpers.waitForPageReady(page);
 
 // Follow batch -> detail page
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
+  page.waitForNavigation({ waitUntil: "load" }),
   page.click('main a[href^="/materials/"]'),
 ]);
+await helpers.waitForPageReady(page);
 const detailUrl = page.url();
 
-// 4) Inspect all 3 citation panels visible without JS
+// 3) Inspect all 3 citation panels visible without JS
 const citeVisibility = await page.evaluate(() => ({
   bibtex: getComputedStyle(document.querySelector('[data-cite-panel="bibtex"]')).display !== "none",
   gbt: getComputedStyle(document.querySelector('[data-cite-panel="gbt"]')).display !== "none",
@@ -1422,23 +1432,25 @@ if (!citeVisibility.bibtex || !citeVisibility.gbt || !citeVisibility.apa || cite
   throw new Error(`No-JS citations/overflow failed: ${JSON.stringify(citeVisibility)}`);
 }
 
-// 5) Post annotation via standard POST + toggle star via standard POST -> check /workspace/starred/
+// 4) Post annotation via standard POST + toggle star via standard POST -> check /workspace/starred/
 await page.fill("#ann-body-input", "W8 NoJS Mobile Annotation");
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
+  page.waitForNavigation({ waitUntil: "load" }),
   page.click('.annotation-create-form button[type="submit"]'),
 ]);
+await helpers.waitForPageReady(page);
 const annRendered = await page.locator(".annotation-list").textContent();
 if (!annRendered.includes("W8 NoJS Mobile Annotation")) {
   throw new Error("No-JS annotation failed to persist");
 }
 
 await Promise.all([
-  page.waitForNavigation({ waitUntil: "networkidle" }),
+  page.waitForNavigation({ waitUntil: "load" }),
   page.click('[data-star-form] button[type="submit"]'),
 ]);
+await helpers.waitForPageReady(page);
 
-await page.goto(`${payload.baseUrl}/workspace/starred/`, { waitUntil: "networkidle" });
+await helpers.gotoReady(page, `${payload.baseUrl}/workspace/starred/`);
 const starredText = await page.locator("main").textContent();
 const starredOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
 await ctx.close();
@@ -1447,15 +1459,16 @@ if (!starredText.includes("W8 Mobile NoJS Paper") || starredOverflow) {
 }
 return { detailUrl };
 """
-            run_node_playwright(
+            run_playwright_script(
                 self,
                 scenario_js,
                 {
                     "baseUrl": srv.base_url,
-                    "username": researcher.username,
-                    "password": DEFAULT_E2E_PASSWORD,
                     "pdfB64": pdf_b64,
                 },
+                credentials=(researcher.username, DEFAULT_E2E_PASSWORD),
+                base_url=srv.base_url,
+                skip_if_unavailable=False,
             )
 
     # W9
@@ -1555,9 +1568,12 @@ print(json.dumps({"staff": staff.username, "group_id": grp.pk, "pub_id": pub.pk,
 
                 # 4) Chromium strict CSP + ? shortcut modal + theme toggle (0 violations, 0 external requests)
                 scenario_js = r"""
-const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, bypassCSP: false });
+const ctx = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+  bypassCSP: false,
+  storageState: helpers.storageState || undefined,
+});
 const page = await ctx.newPage();
-const cspViolations = [];
 const pageErrors = [];
 const externalReqs = [];
 await page.addInitScript(() => {
@@ -1572,10 +1588,7 @@ page.on("request", (req) => {
   if (!helpers.isAllowedOrigin(req.url(), baseOrigin)) externalReqs.push(req.url());
 });
 
-await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
-await page.fill('input[name="username"]', payload.username);
-await page.fill('input[name="password"]', payload.password);
-await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }), page.click('button[type="submit"]')]);
+await helpers.gotoReady(page, `${payload.baseUrl}/`);
 
 await page.focus("a.button.primary");
 await page.keyboard.press("?");
@@ -1594,14 +1607,13 @@ if (violations.length || pageErrors.length || externalReqs.length) {
 }
 return { ok: true };
 """
-                run_node_playwright(
+                run_playwright_script(
                     self,
                     scenario_js,
-                    {
-                        "baseUrl": srv.base_url,
-                        "username": seeded["staff"],
-                        "password": DEFAULT_E2E_PASSWORD,
-                    },
+                    {"baseUrl": srv.base_url},
+                    credentials=(seeded["staff"], DEFAULT_E2E_PASSWORD),
+                    base_url=srv.base_url,
+                    skip_if_unavailable=False,
                 )
 
                 # 5) axe-core WCAG 2.2 AA audit across light, dark, and forced-colors under DEBUG=0 strict CSP
