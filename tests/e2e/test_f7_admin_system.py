@@ -399,7 +399,7 @@ class F7AdminSystemTests(unittest.TestCase):
             pub_get = client.get(f"/manage/groups/{pub_group.pk}/")
             self.assertEqual(pub_get.status_code, 200)
             self.assertIn(
-                "公共资料组对所有启用成员默认开放，成员关系与启用状态由系统维护；仅可修改分组名称与说明。",
+                "公共资料组对所有启用成员默认开放，成员关系与启用状态由系统维护；可在此切换“公开组写入策略”或修改名称与说明。",
                 pub_get.text,
             )
             self.assertIn('class="manage-form"', pub_get.text)

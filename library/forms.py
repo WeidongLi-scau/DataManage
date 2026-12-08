@@ -10,6 +10,8 @@ from django.utils.html import format_html
 from .models import (
     ArchiveGroup,
     Folder,
+    FolderTemplate,
+    GroupMembership,
     Journal,
     Material,
     MaterialCategory,
@@ -18,6 +20,7 @@ from .models import (
     PublicationMetadata,
 )
 from .permissions import accessible_groups
+from .services.folders import _parse_template_nodes
 from .services.material_ops import (
     MAX_VERSION_CHANGE_NOTE_LENGTH,
     MAX_VERSION_LABEL_LENGTH,
@@ -494,6 +497,10 @@ class MaterialCollectionForm(forms.Form):
     description = forms.CharField(
         label="合集说明", max_length=500, required=False, widget=forms.Textarea(attrs={"rows": 3})
     )
+    is_personal = forms.BooleanField(
+        label="设为个人私密阅读清单（仅自己可见，不关联项目组）",
+        required=False,
+    )
     groups = BoundedModelMultipleChoiceField(
         label="所属项目/课题组",
         queryset=ArchiveGroup.objects.none(),
@@ -803,3 +810,184 @@ class TeamInfoPasswordChangeForm(PasswordChangeForm):
         initial=True,
         help_text="修改密码后立即吊销名下所有有效 PAT；如确认当前客户端可信且需继续使用，可取消勾选。",
     )
+
+
+class GroupMembershipAddForm(forms.Form):
+    user = BoundedModelChoiceField(
+        label="选择用户",
+        queryset=None,
+    )
+    role = forms.ChoiceField(
+        label="分配角色",
+        choices=GroupMembership.Role.choices,
+        initial=GroupMembership.Role.CONTRIBUTOR,
+    )
+
+    def __init__(self, *args, user_queryset=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        user_model = get_user_model()
+        self.fields["user"].queryset = (
+            user_queryset
+            if user_queryset is not None
+            else user_model.objects.filter(is_active=True, is_superuser=False).order_by("username", "pk")
+        )
+
+
+class GroupOwnershipTransferForm(forms.Form):
+    from_user = BoundedModelChoiceField(label="原上传者（转出）", queryset=None)
+    to_user = BoundedModelChoiceField(label="目标接收人（转入）", queryset=None)
+
+    def __init__(self, *args, from_queryset=None, to_queryset=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        user_model = get_user_model()
+        empty = user_model.objects.none()
+        self.fields["from_user"].queryset = from_queryset if from_queryset is not None else empty
+        self.fields["to_user"].queryset = to_queryset if to_queryset is not None else empty
+
+    def clean(self):
+        cleaned = _strip_cleaned_strings(super().clean())
+        from_user = cleaned.get("from_user")
+        to_user = cleaned.get("to_user")
+        if from_user and to_user and from_user.pk == to_user.pk:
+            raise forms.ValidationError("原上传者与目标接收人不能为同一账号。")
+        return cleaned
+
+
+def _template_nodes_to_lines(nodes, prefix="") -> list[str]:
+    lines = []
+    if not isinstance(nodes, list):
+        return lines
+    for node in nodes:
+        if isinstance(node, str):
+            path = f"{prefix}/{node}" if prefix else node
+            lines.append(path)
+        elif isinstance(node, dict):
+            name = str(node.get("name") or "").strip()
+            if not name:
+                continue
+            path = f"{prefix}/{name}" if prefix else name
+            children = node.get("children") or []
+            if children:
+                lines.extend(_template_nodes_to_lines(children, prefix=path))
+            else:
+                lines.append(path)
+    return lines
+
+
+def _lines_to_template_nodes(text: str) -> list[dict]:
+    import json
+
+    stripped = strip_nul(text or "").strip()
+    if not stripped:
+        raise forms.ValidationError("请至少填写一条目录路径或有效的模板 JSON 结构。")
+    if stripped.startswith("["):
+        try:
+            parsed = json.loads(stripped)
+        except json.JSONDecodeError as exc:
+            raise forms.ValidationError(f"模板 JSON 格式错误：{exc.msg}") from exc
+        if not isinstance(parsed, list) or not parsed:
+            raise forms.ValidationError("模板 JSON 必须是非空数组。")
+        return parsed
+
+    root_nodes: list[dict] = []
+    root_index: dict[str, dict] = {}
+    for raw_line in stripped.splitlines():
+        line = raw_line.strip().strip("/")
+        if not line:
+            continue
+        segments = [seg.strip() for seg in line.split("/") if seg.strip()]
+        if not segments:
+            continue
+        curr_list = root_nodes
+        curr_map = root_index
+        for seg in segments:
+            if seg not in curr_map:
+                node = {"name": seg, "children": []}
+                curr_list.append(node)
+                curr_map[seg] = node
+            parent_node = curr_map[seg]
+            curr_list = parent_node["children"]
+            curr_map = {child["name"]: child for child in curr_list if isinstance(child, dict) and "name" in child}
+    if not root_nodes:
+        raise forms.ValidationError("请至少填写一条有效目录路径。")
+    return root_nodes
+
+
+class FolderTemplateForm(forms.ModelForm):
+    paths_text = forms.CharField(
+        label="目录结构（每行一条路径，用 / 分隔多级目录，或粘贴 JSON 数组）",
+        widget=forms.Textarea(
+            attrs={
+                "rows": 6,
+                "placeholder": "01_立项材料\n02_实验数据/原始记录\n02_实验数据/处理脚本\n03_结题归档",
+            }
+        ),
+        help_text="支持每行一条相对路径（如 01_文献/原始PDF），也支持直接粘贴 structure_json 数组。",
+    )
+
+    class Meta:
+        model = FolderTemplate
+        fields = ["name", "description", "group", "is_active"]
+        labels = {
+            "name": "模板名称",
+            "description": "模板说明",
+            "group": "适用项目/课题组（留空表示全局可用）",
+            "is_active": "启用",
+        }
+
+    def __init__(self, *args, group_queryset=None, allow_global=True, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.allow_global = bool(allow_global)
+        qs = group_queryset if group_queryset is not None else ArchiveGroup.objects.none()
+        self.fields["group"].queryset = qs
+        self.fields["group"].required = not allow_global
+        if not allow_global:
+            self.fields["group"].label = "适用项目/课题组"
+            self.fields["group"].empty_label = None
+        if self.instance.pk and "paths_text" not in self.data:
+            self.fields["paths_text"].initial = "\n".join(_template_nodes_to_lines(self.instance.structure_json))
+
+    def clean_name(self):
+        name = " ".join(strip_nul(self.cleaned_data.get("name") or "").split())
+        if not name:
+            raise forms.ValidationError("模板名称不能为空。")
+        return name
+
+    def clean_group(self):
+        group = self.cleaned_data.get("group")
+        if not self.allow_global and group is None:
+            raise forms.ValidationError("请选择有管理权限的项目/课题组。")
+        return group
+
+    def clean_paths_text(self):
+        raw = self.cleaned_data.get("paths_text") or ""
+        nodes = _lines_to_template_nodes(raw)
+        try:
+            _parse_template_nodes(nodes, base_depth=0, base_rel="")
+        except Exception as exc:
+            msg = getattr(exc, "message", None) or (exc.messages[0] if getattr(exc, "messages", None) else str(exc))
+            raise forms.ValidationError(msg) from exc
+        self._parsed_structure = nodes
+        return raw
+
+    def save(self, commit=True):
+        obj = super().save(commit=False)
+        obj.structure_json = getattr(self, "_parsed_structure", [])
+        if commit:
+            obj.save()
+        return obj
+
+
+class TagRenameMergeForm(forms.Form):
+    source_tag_id = forms.IntegerField(min_value=1, widget=forms.HiddenInput)
+    target_name = forms.CharField(
+        label="重命名 / 合并至目标标签",
+        max_length=80,
+        widget=forms.TextInput(attrs={"placeholder": "输入新标签名称或已有标签名"}),
+    )
+
+    def clean_target_name(self):
+        name = strip_nul(self.cleaned_data.get("target_name") or "").strip().lstrip("#")
+        if not name:
+            raise forms.ValidationError("目标标签名称不能为空。")
+        return name

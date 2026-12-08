@@ -1659,10 +1659,6 @@
     overflow: hidden;
     flex-direction: column;
     opacity: 0;
-    transition-property: opacity, transform, display, overlay;
-    transition-duration: 150ms;
-    transition-timing-function: var(--ease-out-expo);
-    transition-behavior: allow-discrete;
   }
 
   .ui-select-popover[popover]:not(:popover-open) {
@@ -1673,12 +1669,14 @@
     display: flex;
     opacity: 1;
     transform: translateY(0);
+    transition: opacity 150ms var(--ease-out-expo), transform 150ms var(--ease-out-expo);
   }
 
   .ui-select-popover.is-popover-open {
     display: flex;
     opacity: 1;
     transform: translateY(0);
+    transition: opacity 150ms var(--ease-out-expo), transform 150ms var(--ease-out-expo);
   }
 
   @starting-style {

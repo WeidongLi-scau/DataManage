@@ -609,7 +609,7 @@ class Phase3BackendServicesAndWorkflowsTests(TestCase):
         with override_settings(PUBLICATION_EXPORT_MAX_ROWS=1):
             capped = self.client.get(
                 reverse("publications"),
-                {"year": "", "q": "Paper", "sort": "title", "format": "csv"},
+                {"year": "", "q": "Second Paper", "sort": "title", "format": "csv"},
             )
             # Only 1 match for q=Paper succeeds
             self.assertEqual(capped.status_code, 200)

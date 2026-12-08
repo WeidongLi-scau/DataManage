@@ -19,7 +19,12 @@
     </div>
     <p>项目组控制授权边界，多级文件夹用于日常资料归档与协作。</p>
   </div>
-  <a class="button ghost" href="{% url 'projects' %}">返回项目列表</a>
+  <div class="heading-actions">
+    {% if can_manage_group %}
+      <a class="button secondary" href="{% url 'group_membership_manage' group.pk %}">成员与权限管理</a>
+    {% endif %}
+    <a class="button ghost" href="{% url 'projects' %}">返回项目列表</a>
+  </div>
 </div>
 <nav class="directory-breadcrumb" aria-label="当前位置">
   <a href="{% url 'folder_root' group.pk %}">{{ group.name }}</a>
@@ -75,9 +80,14 @@
 
     <div class="directory-main-head">
       <div>
-        <h2>{{ folder.name|default:'项目根目录' }}</h2>
+        <div class="directory-heading-title">
+          <h2>{{ folder.name|default:'项目根目录' }}</h2>
+          {% if folder.is_locked %}<span class="lock-badge">已锁定</span>{% endif %}
+        </div>
         {% if folder.description %}
           <p class="muted">{{ folder.description }}</p>
+        {% elif folder.is_locked %}
+          <p class="muted">此目录处于锁定状态，仅项目负责人或系统管理员可上传、修改或移入资料。</p>
         {% elif can_publish and folder %}
           <p class="muted">支持直接拖拽文件或文件夹至此区域快速上传。</p>
         {% endif %}
@@ -95,8 +105,42 @@
             <button type="button" class="button primary" command="show-modal" commandfor="new-folder-dialog" data-modal-open="new-folder-dialog" data-modal-replaces="[data-fallback-new-folder]" data-js-only>新建文件夹</button>
           {% endif %}
         {% endif %}
+        {% if can_apply_templates and folder_templates %}
+          <details class="toolbar-disclosure">
+            <summary class="button ghost">套用目录模板</summary>
+            <div class="toolbar-disclosure-menu toolbar-template-menu">
+              <form method="post" action="{% if folder %}{% url 'apply_folder_template' group.pk folder.pk %}{% else %}{% url 'apply_group_folder_template' group.pk %}{% endif %}" class="inline-template-form">
+                {% csrf_token %}
+                <label for="dir-folder-template">选择模板</label>
+                <select id="dir-folder-template" name="template_id" required>
+                  {% for tpl in folder_templates %}
+                    <option value="{{ tpl.pk }}">{{ tpl.name }}{% if not tpl.group_id %}（全局）{% endif %}</option>
+                  {% endfor %}
+                </select>
+                <button type="submit" class="button sm primary">生成目录结构</button>
+              </form>
+            </div>
+          </details>
+        {% endif %}
         {% if folder %}
           <a class="button secondary" href="{% url 'folder_download' folder.pk %}">下载整个文件夹</a>
+          <details class="toolbar-disclosure">
+            <summary class="button ghost">归档导出选项</summary>
+            <div class="toolbar-disclosure-menu">
+              <form method="get" action="{% url 'folder_download' folder.pk %}" class="archive-export-form">
+                <label class="archive-export-check"><input type="checkbox" name="include_manifest" value="1" checked> 包含 MANIFEST.json 清单</label>
+                <label class="archive-export-check"><input type="checkbox" name="include_bib" value="1" checked> 包含 references.bib 文献库</label>
+                <button type="submit" class="button sm primary">打包归档 ZIP</button>
+              </form>
+            </div>
+          </details>
+        {% endif %}
+        {% if can_lock_folder and folder %}
+          <form method="post" action="{% url 'folder_lock_toggle' group.pk folder.pk %}" class="inline-action-form">
+            {% csrf_token %}
+            <input type="hidden" name="is_locked" value="{% if folder.is_locked %}0{% else %}1{% endif %}">
+            <button type="submit" class="button ghost">{% if folder.is_locked %}解锁目录{% else %}锁定目录{% endif %}</button>
+          </form>
         {% endif %}
         {% if can_manage_folder %}
           <details class="toolbar-disclosure">
@@ -154,6 +198,8 @@
       {% if folder_page_obj.object_list %}
         <div class="directory-toolbar folder-batch-toolbar" data-folder-batch-toolbar>
           <span class="batch-selection-count" data-folder-selection-count role="status">已选 0 个文件夹</span>
+          <label class="archive-export-inline"><input type="checkbox" name="include_manifest" value="1"> MANIFEST.json</label>
+          <label class="archive-export-inline"><input type="checkbox" name="include_bib" value="1"> references.bib</label>
           <button class="button sm secondary" name="operation" value="download" type="submit">下载所选</button>
           <button class="button sm ghost" name="operation" value="move" type="submit">移动所选</button>
           <button class="button sm danger" name="operation" value="delete" type="submit">删除所选</button>
@@ -166,6 +212,7 @@
             <a href="{% url 'folder_browse' child.group_id child.pk %}">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z"/></svg>
               <span>{{ child.name }}</span>
+              {% if child.is_locked %}<span class="lock-badge">锁定</span>{% endif %}
               <span class="folder-count-badge tabular" title="直接资料 {{ child.direct_material_count|default:0 }} 项，含子目录共 {{ child.subtree_material_count|default:0 }} 项">{{ child.subtree_material_count|default:0 }} 项{% if child.direct_material_count != child.subtree_material_count %}（含子目录，直属 {{ child.direct_material_count|default:0 }}）{% endif %}</span>
             </a>
             {% if child.description %}<small>{{ child.description }}</small>{% endif %}
@@ -212,6 +259,8 @@
               <div>
                 <div class="dir-title-row">
                   <a href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
+                  {% if material.is_locked %}<span class="lock-badge">已锁定</span>{% endif %}
+                  {% if material.lifecycle_status and material.lifecycle_status != 'approved' %}<span class="lifecycle-badge is-{{ material.lifecycle_status }}">{{ material.get_lifecycle_status_display }}</span>{% endif %}
                   {% if material.record_type == 'publication' and material.publication %}
                     {% for badge in material.publication.author_role_badges %}<span class="author-role-badge {{ badge.css_class }}">{{ badge.label }}</span>{% endfor %}
                   {% endif %}

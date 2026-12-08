@@ -2,6 +2,7 @@ import secrets
 
 from django.contrib import messages
 from django.contrib.auth import get_user_model
+from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Count, Exists, OuterRef, Prefetch, Q
@@ -15,23 +16,37 @@ from django.views.decorators.http import require_http_methods, require_POST
 
 from ..forms import (
     ArchiveGroupForm,
+    FolderTemplateForm,
+    GroupMembershipAddForm,
+    GroupOwnershipTransferForm,
     JournalForm,
     ManagedUserCreateForm,
     ManagedUserEditForm,
     MaterialCategoryForm,
     MaterialCollectionForm,
+    TagRenameMergeForm,
 )
 from ..models import (
     ArchiveGroup,
     AuditLog,
+    FolderTemplate,
+    GroupMembership,
     Journal,
     Material,
     MaterialCategory,
     MaterialCollection,
     PersonalAccessToken,
+    Tag,
     UserAccountState,
 )
-from ..permissions import can_manage_collection, manageable_groups
+from ..permissions import (
+    can_manage_collection,
+    can_manage_group_membership,
+    can_transfer_group_ownership,
+    manageable_groups,
+    managed_group_id_set,
+    sync_group_membership_from_m2ms,
+)
 from ..services.audit import (
     AUDIT_ACTION_GROUP_LABELS,
     AUDIT_ACTION_GROUPS,
@@ -44,8 +59,16 @@ from ..services.audit import (
     format_audit_details,
     scrub_sensitive_audit_value,
 )
+from ..services.material_ops import (
+    BulkOrganizeError,
+    batch_transfer_material_ownership,
+    manage_group_membership,
+    rename_or_merge_tag,
+)
+from ..services.material_query import accessible_tag_counts
 from ..services.validation import MAX_DB_INT32, parse_ascii_int, strip_nul
 from ._helpers import _audit, _call_audit, _call_enqueue_index_materials, collection_manager_view, staff_view
+from .search import bump_facet_catalog_version
 
 
 def _clean_query(request):
@@ -437,6 +460,31 @@ def revoke_member_tokens(request, user_id):
 @require_http_methods(["GET", "POST"])
 def manage_groups(request, group_id=None):
     group = get_object_or_404(ArchiveGroup, pk=group_id) if group_id else None
+    if request.method == "POST" and request.POST.get("action") == "toggle_public_write":
+        target_pk = (
+            group.pk if group else parse_ascii_int(request.POST.get("group_id"), min_value=1, max_value=MAX_DB_INT32)
+        )
+        target_group = get_object_or_404(ArchiveGroup, pk=target_pk)
+        with transaction.atomic():
+            locked_group = ArchiveGroup.objects.select_for_update().get(pk=target_group.pk)
+            before_val = bool(locked_group.allow_public_write)
+            locked_group.allow_public_write = not before_val
+            locked_group.save(update_fields=["allow_public_write"])
+            AuditLog.objects.create(
+                actor=request.user,
+                action="group.public_write.update",
+                object_type="ArchiveGroup",
+                object_id=str(locked_group.pk),
+                details={
+                    "group_name": locked_group.name,
+                    **build_audit_diff(
+                        {"allow_public_write": before_val}, {"allow_public_write": locked_group.allow_public_write}
+                    ),
+                },
+            )
+        state_text = "允许所有活跃成员写入" if locked_group.allow_public_write else "仅管理员/员工可写入"
+        messages.success(request, f"分组「{locked_group.name}」写入策略已更新为：{state_text}。")
+        return redirect("manage_groups")
     before_meta = _group_meta_snapshot(group) if (request.method == "POST" and group) else {}
     before_member_ids, before_member_names = (
         _group_role_snapshot(group.members) if (request.method == "POST" and group) else ([], [])
@@ -454,6 +502,7 @@ def manage_groups(request, group_id=None):
             item.save()
             if not (group and group.is_public):
                 form.save_m2m()
+                sync_group_membership_from_m2ms(item)
             after_meta = _group_meta_snapshot(item)
             after_member_ids, after_member_names = _group_role_snapshot(item.members)
             after_manager_ids, after_manager_names = _group_role_snapshot(item.managers)
@@ -562,6 +611,167 @@ def manage_groups(request, group_id=None):
     )
 
 
+@login_required
+@never_cache
+@require_http_methods(["GET", "POST"])
+def group_membership_manage(request, group_id):
+    group = get_object_or_404(ArchiveGroup, pk=group_id)
+    if not can_manage_group_membership(request.user, group):
+        raise Http404
+
+    user_model = get_user_model()
+    can_transfer = can_transfer_group_ownership(request.user, group)
+    existing_user_ids = list(GroupMembership.objects.filter(group=group).values_list("user_id", flat=True))
+    add_candidates = (
+        user_model.objects.filter(is_active=True, is_superuser=False)
+        .exclude(pk__in=existing_user_ids)
+        .order_by("username", "pk")
+    )
+    from_candidates = (
+        user_model.objects.filter(
+            Q(pk__in=existing_user_ids)
+            | Q(uploaded_materials__deleted_at__isnull=True, uploaded_materials__groups=group)
+        )
+        .distinct()
+        .order_by("username", "pk")
+    )
+    to_candidates = (
+        user_model.objects.filter(
+            Q(is_active=True)
+            & (
+                Q(
+                    group_memberships__group=group,
+                    group_memberships__role__in=[
+                        GroupMembership.Role.CONTRIBUTOR,
+                        GroupMembership.Role.EDITOR,
+                        GroupMembership.Role.MANAGER,
+                    ],
+                )
+                | Q(is_staff=True)
+                | Q(is_superuser=True)
+            )
+        )
+        .distinct()
+        .order_by("username", "pk")
+    )
+
+    add_form = GroupMembershipAddForm(
+        request.POST if (request.method == "POST" and request.POST.get("action") == "add_member") else None,
+        user_queryset=add_candidates,
+    )
+    transfer_form = GroupOwnershipTransferForm(
+        request.POST if (request.method == "POST" and request.POST.get("action") == "transfer_ownership") else None,
+        from_queryset=from_candidates,
+        to_queryset=to_candidates,
+    )
+
+    if request.method == "POST":
+        action = (request.POST.get("action") or "").strip()
+        if action == "toggle_public_write":
+            with transaction.atomic():
+                locked_group = ArchiveGroup.objects.select_for_update().get(pk=group.pk)
+                before_val = bool(locked_group.allow_public_write)
+                locked_group.allow_public_write = not before_val
+                locked_group.save(update_fields=["allow_public_write"])
+                AuditLog.objects.create(
+                    actor=request.user,
+                    action="group.public_write.update",
+                    object_type="ArchiveGroup",
+                    object_id=str(locked_group.pk),
+                    details={
+                        "group_name": locked_group.name,
+                        **build_audit_diff(
+                            {"allow_public_write": before_val},
+                            {"allow_public_write": locked_group.allow_public_write},
+                        ),
+                    },
+                )
+            state_text = "允许所有活跃成员写入" if locked_group.allow_public_write else "仅管理员/员工可写入"
+            messages.success(request, f"分组「{locked_group.name}」写入策略已更新为：{state_text}。")
+            return redirect("group_membership_manage", group_id=group.pk)
+        if action == "add_member":
+            if add_form.is_valid():
+                try:
+                    manage_group_membership(
+                        request.user,
+                        group,
+                        add_form.cleaned_data["user"],
+                        add_form.cleaned_data["role"],
+                    )
+                    messages.success(request, f"已更新成员 {add_form.cleaned_data['user'].username} 的分组角色。")
+                    return redirect("group_membership_manage", group_id=group.pk)
+                except BulkOrganizeError as exc:
+                    messages.error(request, str(exc))
+        elif action in {"set_role", "remove_member"}:
+            target_uid = parse_ascii_int(request.POST.get("user_id"), min_value=1, max_value=MAX_DB_INT32)
+            target_user = user_model.objects.filter(pk=target_uid).first() if target_uid else None
+            if target_user is None:
+                messages.error(request, "未找到指定的成员账号。")
+            else:
+                role_val = None if action == "remove_member" else (request.POST.get("role") or "").strip()
+                try:
+                    result = manage_group_membership(request.user, group, target_user, role_val)
+                    if result.get("after_role") is None:
+                        messages.success(request, f"已将 {target_user.username} 移出分组。")
+                    else:
+                        messages.success(
+                            request,
+                            f"已将 {target_user.username} 的角色更新为 {result['after_role']}。",
+                        )
+                    return redirect("group_membership_manage", group_id=group.pk)
+                except BulkOrganizeError as exc:
+                    messages.error(request, str(exc))
+        elif action == "transfer_ownership":
+            if not can_transfer:
+                messages.error(request, "当前账户无权执行组内所有权批量移交。")
+            elif transfer_form.is_valid():
+                try:
+                    result = batch_transfer_material_ownership(
+                        request.user,
+                        group,
+                        transfer_form.cleaned_data["from_user"],
+                        transfer_form.cleaned_data["to_user"],
+                        enqueue_index_fn=_call_enqueue_index_materials,
+                    )
+                    messages.success(
+                        request,
+                        f"已将 {transfer_form.cleaned_data['from_user'].username} 在本组的 {result['transferred_count']} 份资料所有权移交给 {transfer_form.cleaned_data['to_user'].username}。",
+                    )
+                    return redirect("group_membership_manage", group_id=group.pk)
+                except BulkOrganizeError as exc:
+                    messages.error(request, str(exc))
+
+    memberships = list(
+        GroupMembership.objects.filter(group=group).select_related("user").order_by("role", "user__username")
+    )
+    upload_counts = {
+        row["uploaded_by_id"]: row["total"]
+        for row in Material.objects.filter(
+            deleted_at__isnull=True,
+            groups=group,
+            uploaded_by_id__isnull=False,
+        )
+        .values("uploaded_by_id")
+        .annotate(total=Count("pk"))
+    }
+    for membership in memberships:
+        membership.material_count = upload_counts.get(membership.user_id, 0)
+
+    return render(
+        request,
+        "library/group_members.html",
+        {
+            "group": group,
+            "memberships": memberships,
+            "role_choices": GroupMembership.Role.choices,
+            "add_form": add_form,
+            "transfer_form": transfer_form,
+            "can_transfer": can_transfer,
+            "total_group_materials": sum(upload_counts.values()),
+        },
+    )
+
+
 @collection_manager_view
 @never_cache
 @require_http_methods(["GET", "POST"])
@@ -579,29 +789,44 @@ def manage_collections(request, collection_id=None):
                 ArchiveGroup.objects.filter(Q(is_active=True) | Q(collections=collection)).distinct().order_by("name")
             )
         else:
+            managed_ids = managed_group_id_set(request.user) or set()
             form_groups = (
                 ArchiveGroup.objects.filter(
-                    Q(is_active=True, managers=request.user)
-                    | Q(pk__in=collection.groups.filter(managers=request.user).values("pk"))
+                    Q(is_active=True, pk__in=managed_ids)
+                    | Q(pk__in=collection.groups.filter(pk__in=managed_ids).values("pk"))
                 )
                 .distinct()
                 .order_by("name")
             )
     else:
         form_groups = groups
+    initial_data = None
+    if collection:
+        initial_data = {
+            "name": collection.name,
+            "description": collection.description,
+            "is_personal": not collection.groups.exists(),
+            "groups": collection.groups.filter(pk__in=form_groups.values("pk")),
+        }
     form = MaterialCollectionForm(
         request.POST if request.method == "POST" else None,
         group_queryset=form_groups,
-        initial={"groups": collection.groups.filter(pk__in=form_groups.values("pk"))} if collection else None,
+        initial=initial_data,
     )
     if request.method == "POST" and form.is_valid():
+        is_personal = bool(form.cleaned_data.get("is_personal"))
         selected_groups = list(form.cleaned_data["groups"])
         unmanaged_groups = (
             [] if (is_admin or not collection) else list(collection.groups.exclude(pk__in=form_groups.values("pk")))
         )
-        final_groups = selected_groups + unmanaged_groups
-        if not final_groups:
-            form.add_error("groups", "集合至少需要关联一个项目/课题组。")
+        final_groups = [] if (is_personal and not unmanaged_groups) else (selected_groups + unmanaged_groups)
+        if is_personal and unmanaged_groups:
+            form.add_error("is_personal", "该合集仍包含其他负责人管理的项目组，无法转为个人私密阅读清单。")
+        elif not is_personal and not final_groups:
+            form.add_error(
+                "groups",
+                "集合至少需要关联一个项目/课题组；如需创建仅自己可见的个人阅读清单，请勾选“个人私密阅读清单”。",
+            )
         else:
             with transaction.atomic():
                 if collection:
@@ -609,34 +834,46 @@ def manage_collections(request, collection_id=None):
                     before_col = _collection_audit_snapshot(item)
                     if not is_admin:
                         unmanaged_groups = list(item.groups.exclude(pk__in=form_groups.values("pk")))
-                        final_groups = selected_groups + unmanaged_groups
+                        if is_personal and unmanaged_groups:
+                            form.add_error(
+                                "is_personal", "该合集仍包含其他负责人管理的项目组，无法转为个人私密阅读清单。"
+                            )
+                            final_groups = None
+                        else:
+                            final_groups = [] if is_personal else (selected_groups + unmanaged_groups)
                 else:
                     item = MaterialCollection(created_by=request.user)
                     before_col = {}
-                item.name = form.cleaned_data["name"]
-                item.description = form.cleaned_data["description"]
-                item.save()
-                item.groups.set(final_groups)
-                after_col = _collection_audit_snapshot(item)
-                col_details = (
-                    {"name": item.name, **build_audit_diff(before_col, after_col)}
-                    if collection
-                    else {"before": {}, "after": after_col}
-                )
-                AuditLog.objects.create(
-                    actor=request.user,
-                    action="collection.update" if collection else "collection.create",
-                    object_type="MaterialCollection",
-                    object_id=str(item.pk),
-                    details=scrub_sensitive_audit_value(col_details),
-                )
-            messages.success(request, "资料集合已保存。")
-            return redirect("manage_collections")
+                if final_groups is not None:
+                    item.name = form.cleaned_data["name"]
+                    item.description = form.cleaned_data["description"]
+                    item.save()
+                    item.groups.set(final_groups)
+                    after_col = _collection_audit_snapshot(item)
+                    col_details = (
+                        {"name": item.name, **build_audit_diff(before_col, after_col)}
+                        if collection
+                        else {"before": {}, "after": after_col}
+                    )
+                    AuditLog.objects.create(
+                        actor=request.user,
+                        action="collection.update" if collection else "collection.create",
+                        object_type="MaterialCollection",
+                        object_id=str(item.pk),
+                        details=scrub_sensitive_audit_value(col_details),
+                    )
+            if not form.errors:
+                messages.success(request, "资料集合 / 阅读清单已保存。")
+                return redirect("manage_collections")
     query = _clean_query(request)
     collections_qs = (
-        MaterialCollection.objects.all()
+        MaterialCollection.objects.filter(
+            Q(groups__isnull=False) | Q(groups__isnull=True, created_by=request.user)
+        ).distinct()
         if is_admin
-        else MaterialCollection.objects.filter(groups__in=groups).distinct()
+        else MaterialCollection.objects.filter(
+            Q(groups__in=groups) | Q(groups__isnull=True, created_by=request.user)
+        ).distinct()
     )
     if query:
         col_group_match = MaterialCollection.groups.through.objects.filter(
@@ -835,5 +1072,139 @@ def manage_audit(request):
             "actor_choices": actor_choices,
             "action_groups": action_groups,
             "extra_actions": extra_actions,
+        },
+    )
+
+
+@login_required
+@never_cache
+@require_http_methods(["GET", "POST"])
+def manage_tags(request):
+    is_admin = bool(request.user.is_staff or request.user.is_superuser)
+    managed = manageable_groups(request.user)
+    if not (is_admin or managed.exists()):
+        raise Http404
+
+    if request.method == "POST":
+        form = TagRenameMergeForm(request.POST)
+        if form.is_valid():
+            source_tag = Tag.objects.filter(pk=form.cleaned_data["source_tag_id"]).first()
+            if source_tag is None:
+                messages.error(request, "未找到源标签。")
+            else:
+                try:
+                    result = rename_or_merge_tag(
+                        request.user,
+                        source_tag,
+                        form.cleaned_data["target_name"],
+                        enqueue_index_fn=_call_enqueue_index_materials,
+                    )
+                    if result["updated_count"]:
+                        bump_facet_catalog_version()
+                    messages.success(
+                        request,
+                        f"已将标签「{result['source_tag']}」重命名/合并为「{result['target_tag']}」，共更新 {result['updated_count']} 份资料。",
+                    )
+                    return redirect("manage_tags")
+                except BulkOrganizeError as exc:
+                    messages.error(request, str(exc))
+        else:
+            for errs in form.errors.values():
+                for err in errs:
+                    messages.error(request, err)
+
+    query = _clean_query(request)
+    tags = accessible_tag_counts(request.user, query=query, limit=120)
+    return render(
+        request,
+        "library/manage_tags.html",
+        {
+            "tags": tags,
+            "query": query,
+            "is_admin": is_admin,
+        },
+    )
+
+
+@login_required
+@never_cache
+@require_http_methods(["GET", "POST"])
+def manage_folder_templates(request, template_id=None):
+    is_admin = bool(request.user.is_staff or request.user.is_superuser)
+    managed = manageable_groups(request.user)
+    if not (is_admin or managed.exists()):
+        raise Http404
+
+    managed_ids = set(managed.values_list("pk", flat=True))
+    tpl = get_object_or_404(FolderTemplate, pk=template_id) if template_id else None
+    if tpl is not None and not is_admin and tpl.group_id not in managed_ids:
+        raise Http404
+
+    group_qs = (
+        ArchiveGroup.objects.filter(is_active=True).order_by("name")
+        if is_admin
+        else ArchiveGroup.objects.filter(pk__in=managed_ids, is_active=True).order_by("name")
+    )
+
+    if request.method == "POST" and request.POST.get("action") == "delete":
+        target_id = parse_ascii_int(request.POST.get("template_id"), min_value=1, max_value=MAX_DB_INT32)
+        target_tpl = get_object_or_404(FolderTemplate, pk=target_id)
+        if not is_admin and target_tpl.group_id not in managed_ids:
+            raise Http404
+        with transaction.atomic():
+            AuditLog.objects.create(
+                actor=request.user,
+                action="folder_template.delete",
+                object_type="FolderTemplate",
+                object_id=str(target_tpl.pk),
+                details={"name": target_tpl.name, "group_id": target_tpl.group_id},
+            )
+            target_tpl.delete()
+        messages.success(request, f"目录模板「{target_tpl.name}」已删除。")
+        return redirect("manage_folder_templates")
+
+    form = FolderTemplateForm(
+        request.POST if request.method == "POST" else None,
+        instance=tpl,
+        group_queryset=group_qs,
+        allow_global=is_admin,
+    )
+    if request.method == "POST" and form.is_valid():
+        with transaction.atomic():
+            item = form.save(commit=False)
+            if not tpl:
+                item.created_by = request.user
+            item.save()
+            AuditLog.objects.create(
+                actor=request.user,
+                action="folder_template.update" if tpl else "folder_template.create",
+                object_type="FolderTemplate",
+                object_id=str(item.pk),
+                details={
+                    "name": item.name,
+                    "group_id": item.group_id,
+                    "is_active": bool(item.is_active),
+                },
+            )
+        messages.success(request, f"目录模板「{item.name}」已保存。")
+        return redirect("manage_folder_templates")
+
+    templates_qs = (
+        FolderTemplate.objects.select_related("group", "created_by")
+        .filter(Q(group__isnull=True) | Q(group__in=group_qs))
+        .order_by("group__name", "name", "pk")
+    )
+    query = _clean_query(request)
+    if query:
+        templates_qs = templates_qs.filter(Q(name__icontains=query) | Q(description__icontains=query))
+    return render(
+        request,
+        "library/manage_folder_templates.html",
+        {
+            "form": form,
+            "templates": list(templates_qs),
+            "editing": tpl,
+            "query": query,
+            "is_admin": is_admin,
         },
     )

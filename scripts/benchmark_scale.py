@@ -356,6 +356,7 @@ def seed_benchmark_data(
         ArchiveGroup,
         AuditLog,
         Folder,
+        GroupMembership,
         Journal,
         Material,
         MaterialAnnotation,
@@ -462,6 +463,15 @@ def seed_benchmark_data(
                 member_links.append(member_through(archivegroup_id=grp.id, user_id=u.id))
         member_through.objects.bulk_create(member_links, ignore_conflicts=True, batch_size=500)
         manager_through.objects.bulk_create(manager_links, ignore_conflicts=True, batch_size=500)
+        manager_pairs = {(row.archivegroup_id, row.user_id) for row in manager_links}
+        membership_rows = [
+            GroupMembership(group_id=gid, user_id=uid, role=GroupMembership.Role.MANAGER)
+            for gid, uid in sorted(manager_pairs)
+        ] + [
+            GroupMembership(group_id=gid, user_id=uid, role=GroupMembership.Role.CONTRIBUTOR)
+            for gid, uid in sorted({(row.archivegroup_id, row.user_id) for row in member_links} - manager_pairs)
+        ]
+        GroupMembership.objects.bulk_create(membership_rows, ignore_conflicts=True, batch_size=500)
 
         # 3. Categories (15), Journals (300), Collections (20)
         categories = MaterialCategory.objects.bulk_create(
@@ -677,7 +687,7 @@ def seed_benchmark_data(
 
         mat_coll_through = Material.collections.through
         mat_coll_rows = [
-            mat_coll_through(material_id=mat.id, materialcollection_id=collections[idx % len(collections)].id)
+            mat_coll_through(material_id=mat.id, collection_id=collections[idx % len(collections)].id)
             for idx, mat in enumerate(materials)
             if idx % 3 == 0
         ]

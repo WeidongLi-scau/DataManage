@@ -275,7 +275,7 @@ class F6IsolationTests(unittest.TestCase):
             self.assertEqual(edit_get.status_code, 302)
             self.assertEqual(edit_get.headers.get("Location"), f"/materials/{mat.pk}/")
             self.assertIn(
-                "只有上传者或管理员可以编辑该资料。",
+                "只有上传者、分组编辑者或管理员可以编辑该资料。",
                 peer_client.get(f"/materials/{mat.pk}/").text,
             )
 
@@ -297,7 +297,7 @@ class F6IsolationTests(unittest.TestCase):
             )
             self.assertEqual(rep_post.status_code, 302)
             self.assertIn(
-                "只有上传者或管理员可以替换文件。",
+                "只有上传者、分组编辑者或管理员可以替换文件。",
                 peer_client.get(f"/materials/{mat.pk}/").text,
             )
 

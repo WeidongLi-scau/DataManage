@@ -572,11 +572,16 @@ class F4FoldersAndProjectsTests(unittest.TestCase):
 
     def test_f4_t2_cross_project_folder_and_material_move_gates(self) -> None:
         dual_manager = SeedFactory.create_user("f4_dual_mgr", is_staff=False, must_change_password=False)
+        single_mgr_a = SeedFactory.create_user("f4_single_mgr_a", is_staff=False, must_change_password=False)
         member_a = SeedFactory.create_user("f4_only_a", is_staff=False, must_change_password=False)
         member_b = SeedFactory.create_user("f4_only_b", is_staff=False, must_change_password=False)
 
-        grp_a = SeedFactory.create_group("F4 Cross A", members=[member_a, dual_manager], managers=[dual_manager])
-        grp_b = SeedFactory.create_group("F4 Cross B", members=[member_b, dual_manager], managers=[dual_manager])
+        grp_a = SeedFactory.create_group(
+            "F4 Cross A", members=[member_a, dual_manager, single_mgr_a], managers=[dual_manager, single_mgr_a]
+        )
+        grp_b = SeedFactory.create_group(
+            "F4 Cross B", members=[member_b, dual_manager, single_mgr_a], managers=[dual_manager]
+        )
 
         folder_a = SeedFactory.create_folder(grp_a, "CrossSrcFolder", created_by=dual_manager)
         folder_b = SeedFactory.create_folder(grp_b, "CrossDstFolder", created_by=dual_manager)
@@ -603,13 +608,14 @@ class F4FoldersAndProjectsTests(unittest.TestCase):
         )
 
         mgr_client = self.server.make_client()
+        dual_mgr_client = self.server.make_client()
         staff_client = self.server.make_client()
         a_client = self.server.make_client()
         b_client = self.server.make_client()
         try:
-            mgr_client.login(dual_manager.username, DEFAULT_E2E_PASSWORD, expect_success=True)
+            mgr_client.login(single_mgr_a.username, DEFAULT_E2E_PASSWORD, expect_success=True)
 
-            # Non-staff dual manager cannot cross-project move materials or folders
+            # Single-group manager (not manager of target grp_b) cannot cross-project move materials or folders
             mgr_mat = mgr_client.post(
                 "/materials/move/",
                 data={
@@ -621,14 +627,24 @@ class F4FoldersAndProjectsTests(unittest.TestCase):
                 csrf_from=f"/projects/{grp_a.pk}/files/{folder_a.pk}/",
             )
             self.assertEqual(mgr_mat.status_code, 200)
-            self.assertIn("跨项目移动需要管理员操作", mgr_mat.text)
+            self.assertIn("跨项目移动需要同时具备源项目与目标项目负责人权限，或由系统管理员操作", mgr_mat.text)
 
             mgr_fld = mgr_client.post(
                 f"/projects/{grp_a.pk}/folders/{folder_subtree.pk}/move/",
                 data={"name": "CrossSubtreeFolder", "parent": str(folder_b.pk), "authorization_confirmed": "yes"},
             )
             self.assertEqual(mgr_fld.status_code, 200)
-            self.assertIn("跨项目移动需要管理员明确确认授权变化", mgr_fld.text)
+            self.assertIn("跨项目移动需要管理员或双方项目负责人明确确认授权变化", mgr_fld.text)
+
+            # Dual manager without authorization_confirmed="yes" is also rejected
+            dual_mgr_client.login(dual_manager.username, DEFAULT_E2E_PASSWORD, expect_success=True)
+            dual_no_auth = dual_mgr_client.post(
+                "/materials/move/",
+                data={"materials": [str(mat_direct.pk)], "folder": str(folder_b.pk), "confirmed": "yes"},
+                csrf_from=f"/projects/{grp_a.pk}/files/{folder_a.pk}/",
+            )
+            self.assertEqual(dual_no_auth.status_code, 200)
+            self.assertIn("请明确确认后再操作", dual_no_auth.text)
 
             # Staff without authorization_confirmed="yes" rejected
             staff_client.login(self.staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
@@ -645,7 +661,7 @@ class F4FoldersAndProjectsTests(unittest.TestCase):
                 data={"name": "CrossSubtreeFolder", "parent": str(folder_b.pk)},
             )
             self.assertEqual(no_auth_fld.status_code, 200)
-            self.assertIn("需要管理员明确确认授权变化", no_auth_fld.text)
+            self.assertIn("需要管理员或双方项目负责人明确确认授权变化", no_auth_fld.text)
 
             # Batch folder cross-project move always rejected even for staff
             batch_cross = staff_client.post(
@@ -707,6 +723,7 @@ class F4FoldersAndProjectsTests(unittest.TestCase):
             self.assertIn(mat_in_folder.title, b_folder.text)
         finally:
             mgr_client.close()
+            dual_mgr_client.close()
             staff_client.close()
             a_client.close()
             b_client.close()

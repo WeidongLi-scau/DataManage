@@ -77,6 +77,7 @@
             <th scope="col">包内路径</th>
             <th scope="col">原始大小</th>
             <th scope="col">压缩大小</th>
+            {% if preview_version %}<th scope="col">操作</th>{% endif %}
           </tr>
         </thead>
         <tbody>
@@ -85,6 +86,12 @@
               <td class="zip-entry-path">{{ entry.path }}</td>
               <td class="tabular">{{ entry.size|filesizeformat }}</td>
               <td class="tabular">{{ entry.compress_size|filesizeformat }}</td>
+              {% if preview_version %}
+                <td class="zip-entry-actions">
+                  <a class="table-action" href="{% url 'version_zip_entry_action' material.pk preview_version.pk %}?member={{ entry.path|urlencode }}" target="_blank" rel="noopener">预览</a>
+                  <a class="table-action" href="{% url 'version_zip_entry_action' material.pk preview_version.pk %}?member={{ entry.path|urlencode }}&amp;download=1">下载</a>
+                </td>
+              {% endif %}
             </tr>
           {% endfor %}
         </tbody>

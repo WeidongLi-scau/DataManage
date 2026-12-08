@@ -31,11 +31,15 @@
         {% endfor %}
       </select>
     </div>
-    {% if request.user.is_staff or request.user.is_superuser %}
-      <label class="checkbox-field"><input type="checkbox" name="authorization_confirmed" value="yes"{% if authorization_confirmed %} checked{% endif %}> <span>如跨项目移动，我确认将原项目授权替换为目标项目，并清除不兼容的专题合集关联。</span></label>
-    {% else %}
-      <p class="muted">仅支持同项目移动（或将未归档资料移入公共资料组目录），跨项目移动请联系管理员。</p>
-    {% endif %}
+    <div class="field">
+      <label for="move-shared-group-mode">跨项目移动时的分组授权模式</label>
+      <select id="move-shared-group-mode" name="shared_group_mode">
+        <option value="replace"{% if shared_group_mode == 'replace' or not shared_group_mode %} selected{% endif %}>替换原项目授权（仅归属目标项目，推荐）</option>
+        <option value="preserve"{% if shared_group_mode == 'preserve' %} selected{% endif %}>替换原目录项目，保留其他共享项目授权</option>
+        <option value="append_source"{% if shared_group_mode == 'append_source' %} selected{% endif %}>保留原项目授权并追加目标项目</option>
+      </select>
+    </div>
+    <label class="checkbox-field"><input type="checkbox" name="authorization_confirmed" value="yes"{% if authorization_confirmed %} checked{% endif %}> <span>如跨项目移动，我确认调整项目授权边界（仅系统管理员或同时具备源/目标项目负责人权限可操作）。</span></label>
     {% if public_confirm_required %}
       <div class="alert warning" role="alert">
         <p>目标目录所属分组（{{ public_group_names|join:"、" }}）为<strong>公共资料组</strong>，移动后所选私有资料将对全站成员公开可见。</p>

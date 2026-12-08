@@ -6,6 +6,7 @@ from ...models import ArchiveGroup, Folder, Material
 from ...permissions import (
     accessible_groups,
     can_manage_material,
+    can_write_folder,
     managed_group_id_set,
 )
 from ...services.audit import audit_agent_api, build_audit_diff
@@ -19,11 +20,16 @@ from ...services.folders import (
     visible_folders,
 )
 from ...services.material_ops import (
+    BulkOrganizeNotFoundError,
+    BulkOrganizePermissionError,
+    BulkOrganizeValidationError,
     restore_folder_batch,
+    set_object_lock,
     soft_delete_folder_subtree,
 )
 from ...views._helpers import _call_enqueue_index_materials
 from ..auth import (
+    agent_method_dispatch,
     api_error,
     api_json_response,
     matches_expected_updated_at,
@@ -100,6 +106,12 @@ def _project_folders_create_view(request, group_id: int):
         parent = group_folders.filter(pk=parent_pk).first()
         if parent is None:
             return api_error("NOT_FOUND", "Parent folder not found in this project group.", status=404)
+        if not can_write_folder(user, parent, token=token):
+            return api_error(
+                "PERMISSION_DENIED",
+                "You do not have permission to create subfolders in this locked folder.",
+                status=403,
+            )
 
     depth, rel_path = depth_path_fn(parent, cleaned_name)
     if depth > _MAX_FOLDER_DEPTH or len(rel_path) > _MAX_FOLDER_PATH_LEN:
@@ -115,8 +127,10 @@ def _project_folders_create_view(request, group_id: int):
         return api_error("VALIDATION_ERROR", "; ".join(exc.messages), details={"field": "name"})
 
     audit_fn(request, "folder.create", new_folder, details={"group_id": group.pk, "parent_id": new_folder.parent_id})
+    created_payload = serialize_folder(new_folder, display_path=folder_path_fn(new_folder), material_count=0)
+    created_payload["is_locked"] = bool(new_folder.is_locked)
     return api_json_response(
-        serialize_folder(new_folder, display_path=folder_path_fn(new_folder), material_count=0),
+        created_payload,
         status=201,
     )
 
@@ -633,11 +647,66 @@ def _folder_restore_view(request, folder_id: int):
         )
 
     folder.refresh_from_db()
+    restored_folder_payload = serialize_folder(folder, display_path=folder_path_fn(folder))
+    restored_folder_payload["is_locked"] = bool(folder.is_locked)
     return api_json_response(
         {
             "restored": True,
-            "folder": serialize_folder(folder, display_path=folder_path_fn(folder)),
+            "folder": restored_folder_payload,
             "restored_folders_count": len(batch_folder_ids),
             "restored_materials_count": len(locked_materials),
         }
     )
+
+
+def _folder_lock_view(request, folder_id: int):
+    user = request.agent_user
+    token = request.agent_token
+    visible_folders_fn = _pkg_attr("visible_folders", visible_folders)
+    folder = visible_folders_fn(user, token=token).select_related("group").filter(pk=folder_id).first()
+    if folder is None:
+        return api_error("NOT_FOUND", "Folder not found.", status=404)
+
+    payload, err = parse_json_body(request, required=True)
+    if err is not None:
+        return err
+
+    target_locked, err = parse_bool_value(payload.get("is_locked"), field_name="is_locked")
+    if err is not None:
+        return err
+    if target_locked is None:
+        return api_error("VALIDATION_ERROR", "is_locked must be a boolean.", details={"field": "is_locked"})
+
+    if "expected_updated_at" in payload and payload["expected_updated_at"] is not None:
+        matched, reason = matches_expected_updated_at(payload.get("expected_updated_at"), folder.updated_at)
+        if not matched:
+            latest = serialize_folder(folder, display_path=folder_path(folder))
+            latest["is_locked"] = bool(folder.is_locked)
+            return optimistic_lock_error(
+                payload.get("expected_updated_at"),
+                folder.updated_at,
+                latest_snapshot=latest,
+                reason=reason,
+            )
+
+    try:
+        updated = set_object_lock(user, folder, is_locked=bool(target_locked), token=token)
+    except BulkOrganizePermissionError as exc:
+        return api_error("PERMISSION_DENIED", str(exc), status=403)
+    except BulkOrganizeNotFoundError as exc:
+        return api_error("NOT_FOUND", str(exc), status=404)
+    except BulkOrganizeValidationError as exc:
+        return api_error("VALIDATION_ERROR", str(exc), status=400)
+
+    _pkg_attr("audit_agent_api", audit_agent_api)(
+        request,
+        "folder.lock" if updated.is_locked else "folder.unlock",
+        updated,
+        details={"folder_id": updated.pk, "is_locked": bool(updated.is_locked)},
+    )
+    folder_payload = serialize_folder(updated, display_path=folder_path(updated))
+    folder_payload["is_locked"] = bool(updated.is_locked)
+    return api_json_response(folder_payload)
+
+
+folder_lock = agent_method_dispatch({"POST": ("write", _folder_lock_view)})

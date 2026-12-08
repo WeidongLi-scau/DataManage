@@ -23,6 +23,8 @@ from ..permissions import (
     accessible_collections,
     accessible_groups,
     accessible_materials,
+    can_edit_material,
+    can_manage_group_membership,
     can_manage_material,
     can_publish_to_group,
     managed_group_id_set,
@@ -69,6 +71,8 @@ from ._helpers import (
 @login_required
 def projects(request, group_id=None):
     groups = accessible_groups(request.user).prefetch_related("managers")
+    is_admin = bool(request.user.is_staff or request.user.is_superuser)
+    managed_ids = None if is_admin else (managed_group_id_set(request.user) or set())
     if group_id is None:
         counts = dict(
             accessible_materials(request.user)
@@ -78,6 +82,7 @@ def projects(request, group_id=None):
         )
         for group in groups:
             group.visible_material_count = counts.get(group.pk, 0)
+            group.can_manage_group = bool(is_admin or (managed_ids and group.pk in managed_ids))
         return render(request, "library/projects.html", {"groups": groups})
     group = get_object_or_404(groups, pk=group_id)
     materials = (
@@ -96,6 +101,7 @@ def projects(request, group_id=None):
             "collections": collections,
             "page_obj": page_obj,
             "material_count": page_obj.paginator.count,
+            "can_manage_group": can_manage_group_membership(request.user, group),
         },
     )
 
@@ -103,7 +109,7 @@ def projects(request, group_id=None):
 @login_required
 def restore_version(request, material_id, version_id):
     material = get_object_or_404(accessible_materials(request.user), pk=material_id)
-    if not can_manage_material(request.user, material):
+    if not can_edit_material(request.user, material):
         raise Http404
     source = get_object_or_404(material.versions.defer("extracted_text"), pk=version_id)
     form = VersionNotesForm(request.POST if request.method == "POST" else None)
@@ -123,7 +129,7 @@ def restore_version(request, material_id, version_id):
                 not locked
                 or (locked.folder_id and locked.folder.deleted_at is not None)
                 or not accessible_materials(request.user).filter(pk=locked.pk).exists()
-                or not can_manage_material(request.user, locked)
+                or not can_edit_material(request.user, locked)
             ):
                 raise Http404
             source = get_object_or_404(locked.versions.select_for_update(), pk=version_id)

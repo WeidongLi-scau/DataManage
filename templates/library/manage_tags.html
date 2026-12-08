@@ -1,0 +1,62 @@
+{% extends 'library/base.html' %}{% load static %}
+{% block title %}标签治理与合并 · 系统管理{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <h1>标签治理与同义合并</h1>
+    <p>重命名规范化标签，或将重复/拼写差异的同义标签批量合并至目标标签并自动重建全文索引。</p>
+  </div>
+  <div class="heading-actions">
+    <a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a>
+  </div>
+</div>
+
+<section class="manage-panel">
+  <div class="table-toolbar">
+    <div>
+      <h2>可见标签库</h2>
+      <span class="muted tabular">共 {{ tags|length }} 个在用标签</span>
+    </div>
+    <form method="get" action="{% url 'manage_tags' %}" class="table-filter-box" role="search">
+      <label class="visually-hidden" for="filter-tags">筛选标签</label>
+      <input id="filter-tags" name="q" type="search" value="{{ query }}" placeholder="搜索标签名…">
+      <button type="submit" class="button sm secondary">筛选</button>
+      {% if query %}<a class="button sm ghost" href="{% url 'manage_tags' %}">重置</a>{% endif %}
+    </form>
+  </div>
+  <div class="table-wrap" tabindex="0" role="region" aria-label="标签列表">
+    <table class="manage-table">
+      <caption>授权范围内的规范化标签</caption>
+      <thead>
+        <tr>
+          <th scope="col">当前标签</th>
+          <th scope="col">关联资料数</th>
+          <th scope="col">重命名 / 合并至目标标签</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for tag in tags %}
+          <tr>
+            <th scope="row"><a class="tag tag-link" href="{% url 'home' %}?tags={{ tag.name|urlencode }}">{{ tag.name }}</a></th>
+            <td data-label="关联资料数" class="tabular">{{ tag.count }}</td>
+            <td data-label="重命名或合并">
+              <form method="post" action="{% url 'manage_tags' %}" class="inline-action-form">
+                {% csrf_token %}
+                <input type="hidden" name="source_tag_id" value="{{ tag.id }}">
+                <label for="merge-target-{{ tag.id }}" class="visually-hidden">将 {{ tag.name }} 合并或重命名为</label>
+                <input id="merge-target-{{ tag.id }}" type="text" name="target_name" maxlength="80" required placeholder="输入新名或已有标签名">
+                <button type="submit" class="button sm secondary">重命名 / 合并</button>
+              </form>
+            </td>
+          </tr>
+        {% empty %}
+          <tr>
+            <td colspan="3" class="muted">{% if query %}未找到匹配“{{ query }}”的标签。{% else %}暂无可管理的标签记录。{% endif %}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

@@ -6,14 +6,21 @@ from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.core.paginator import Paginator
 from django.db.models import Case, IntegerField, Value, When
+from django.http import JsonResponse
 from django.shortcuts import render
 from django.template.defaultfilters import date as django_date
 from django.template.defaultfilters import filesizeformat as django_filesizeformat
 from django.template.defaultfilters import urlencode as django_urlencode
 from django.urls import reverse
+from django.views.decorators.cache import never_cache
 
 from ..models import ArchiveGroup, Material, MaterialCategory, MaterialVersion, SavedFilter, StarredMaterial
-from ..permissions import accessible_collections, accessible_materials, can_access_recycle_bin
+from ..permissions import (
+    accessible_collections,
+    accessible_materials,
+    can_access_recycle_bin,
+    visible_group_id_set,
+)
 from ..services.bibliography import (
     AUTHOR_ROLE_FILTER_CHOICES,
     AUTHOR_ROLE_FILTER_LABELS,
@@ -22,12 +29,15 @@ from ..services.bibliography import (
 from ..services.folders import folder_choices
 from ..services.material_query import (
     MATERIAL_SORT_KEYS,
+    VALID_LIFECYCLE_STATUS_FILTERS,
     VALID_MATERIAL_STATUS_FILTERS,
+    accessible_tag_counts,
     apply_material_list_filters,
     apply_material_list_sort,
     apply_material_queryset_filters,
     apply_material_queryset_sort,
     build_meili_material_filters,
+    compute_contextual_facets,
     map_sort_to_meili,
     parse_optional_bool_param,
     parse_tag_filter_values,
@@ -91,7 +101,7 @@ def _home_facets(request, allowed_group_ids):
         version = get_facet_catalog_version()
         group_sig = ",".join(str(gid) for gid in sorted(allowed_group_ids))
         digest = hashlib.sha256(f"{db_name}:{group_sig}".encode()).hexdigest()[:16]
-        cache_key = f"teaminfo:home_facets:v{version}:{digest}"
+        cache_key = f"teaminfo:home_facets_v2:v{version}:{digest}"
         try:
             cached = cache.get(cache_key)
             if cached is not None:
@@ -104,17 +114,24 @@ def _home_facets(request, allowed_group_ids):
         base_materials.select_related(None)
         .defer(None)
         .values_list(
+            "pk",
             "uploaded_by_id",
             "uploaded_by__username",
             "uploaded_by__first_name",
             "uploaded_by__last_name",
             "current_version__extension",
+            "lifecycle_status",
+            "tag_items__id",
+            "tag_items__name",
+            "tag_items__slug",
         )
-        .distinct()
     )
     uploader_map = {}
     ext_set = set()
-    for uid, uname, fname, lname, ext in facet_rows:
+    lifecycle_sets: dict[str, set[int]] = {}
+    tag_meta: dict[int, tuple[str, str]] = {}
+    tag_mat_sets: dict[int, set[int]] = {}
+    for mid, uid, uname, fname, lname, ext, lc_status, tid, tname, tslug in facet_rows:
         if uid is not None and uid not in uploader_map:
             uploader_map[uid] = {
                 "uploaded_by_id": uid,
@@ -124,15 +141,102 @@ def _home_facets(request, allowed_group_ids):
             }
         if ext:
             ext_set.add(ext)
+        if lc_status:
+            lifecycle_sets.setdefault(lc_status, set()).add(mid)
+        if tid is not None and tname:
+            tag_meta[tid] = (tname, tslug or "")
+            tag_mat_sets.setdefault(tid, set()).add(mid)
+
     uploaders = sorted(uploader_map.values(), key=lambda row: row["uploaded_by__username"])
     extensions = sorted(ext_set)
-    result = (uploaders, extensions)
+    lifecycle_statuses = [
+        {"value": value, "label": label, "count": len(lifecycle_sets.get(value, ()))}
+        for value, label in Material.LifecycleStatus.choices
+        if lifecycle_sets.get(value)
+    ]
+    tags = sorted(
+        (
+            {
+                "id": tid,
+                "name": tag_meta[tid][0],
+                "slug": tag_meta[tid][1],
+                "count": len(mids),
+            }
+            for tid, mids in tag_mat_sets.items()
+        ),
+        key=lambda row: (-row["count"], row["name"], row["id"]),
+    )[:24]
+    default_facets = {
+        "record_type": "",
+        "contextual_key": "",
+        "contextual_label": "",
+        "contextual_options": [],
+        "lifecycle_statuses": lifecycle_statuses,
+        "tags": tags,
+    }
+    result = (uploaders, extensions, default_facets)
     if use_cache and cache_key:
         try:
             cache.set(cache_key, result, timeout=30)
         except Exception:
             pass
     return result
+
+
+def _home_contextual_facets(
+    request,
+    *,
+    allowed_group_ids,
+    group_pk: int | None,
+    unauthorized_group: bool,
+    valid_record_type: str,
+    default_facets: dict,
+) -> dict:
+    if group_pk is None and not valid_record_type:
+        return default_facets
+    if unauthorized_group:
+        return {
+            "record_type": valid_record_type,
+            "contextual_key": "",
+            "contextual_label": "",
+            "contextual_options": [],
+            "lifecycle_statuses": [],
+            "tags": [],
+        }
+
+    use_cache = not getattr(settings, "TESTING", False)
+    cache_key = None
+    if use_cache:
+        db_name = str(settings.DATABASES["default"].get("NAME", ""))
+        version = get_facet_catalog_version()
+        group_sig = ",".join(str(gid) for gid in sorted(allowed_group_ids))
+        digest = hashlib.sha256(
+            f"{db_name}:{group_sig}:{group_pk or 'all'}:{valid_record_type or 'all'}".encode()
+        ).hexdigest()[:16]
+        cache_key = f"teaminfo:home_ctx_facets:v{version}:{digest}"
+        try:
+            cached = cache.get(cache_key)
+            if cached is not None:
+                return cached
+        except Exception:
+            pass
+
+    facet_base_qs = accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
+    if group_pk is not None:
+        facet_base_qs = facet_base_qs.filter(groups__pk=group_pk)
+    facets = compute_contextual_facets(
+        request.user,
+        base_queryset=facet_base_qs,
+        record_type=valid_record_type,
+        allowed_group_ids=allowed_group_ids,
+        tag_limit=24,
+    )
+    if use_cache and cache_key:
+        try:
+            cache.set(cache_key, facets, timeout=30)
+        except Exception:
+            pass
+    return facets
 
 
 def _hydrate_material_rows(page_rows, *, folder_map=None):
@@ -250,6 +354,14 @@ def home(request):
     if status_filter not in VALID_MATERIAL_STATUS_FILTERS:
         status_filter = ""
 
+    lifecycle_status = strip_nul(request.GET.get("lifecycle_status", "")).strip().lower()
+    if lifecycle_status not in VALID_LIFECYCLE_STATUS_FILTERS:
+        lifecycle_status = ""
+    legal_status = strip_nul(request.GET.get("legal_status", "")).strip()[:100]
+    project_stage = strip_nul(request.GET.get("project_stage", "")).strip()[:100]
+    degree_level = strip_nul(request.GET.get("degree_level", "")).strip()[:100]
+    semester = strip_nul(request.GET.get("semester", "")).strip()[:100]
+
     raw_sort = strip_nul(request.GET.get("sort", "")).strip()
     if raw_sort in MATERIAL_SORT_KEYS:
         sort = "-created_at" if (raw_sort == "relevance" and not query) else raw_sort
@@ -275,6 +387,11 @@ def home(request):
         has_file=has_file,
         status_filter=status_filter,
         tag_filters=tag_filters,
+        lifecycle_status=lifecycle_status,
+        legal_status=legal_status,
+        project_stage=project_stage,
+        degree_level=degree_level,
+        semester=semester,
     )
     meili_sort = map_sort_to_meili(sort, has_query=bool(query))
 
@@ -358,6 +475,11 @@ def home(request):
             has_file=has_file,
             status_filter=status_filter,
             tag_filters=tag_filters,
+            lifecycle_status=lifecycle_status,
+            legal_status=legal_status,
+            project_stage=project_stage,
+            degree_level=degree_level,
+            semester=semester,
         )
         if sort != "relevance":
             results = apply_material_list_sort(results, sort)
@@ -388,6 +510,11 @@ def home(request):
             has_file=has_file,
             status_filter=status_filter,
             tag_filters=tag_filters,
+            lifecycle_status=lifecycle_status,
+            legal_status=legal_status,
+            project_stage=project_stage,
+            degree_level=degree_level,
+            semester=semester,
         )
         if sort == "relevance" and query:
             results = results.annotate(
@@ -565,7 +692,7 @@ def home(request):
     pagination_params = request.GET.copy()
     pagination_params.pop("page", None)
     categories = list(MaterialCategory.objects.filter(is_active=True))
-    uploaders, extensions = _home_facets(request, allowed_group_ids)
+    uploaders, extensions, default_contextual_facets = _home_facets(request, allowed_group_ids)
 
     folder_groups = []
     current_group_id = object()
@@ -742,6 +869,42 @@ def home(request):
                 "remove_url": _remove_filter_url(request, ["status"]),
             }
         )
+    if lifecycle_status:
+        lifecycle_display_map = dict(Material.LifecycleStatus.choices)
+        active_filter_chips.append(
+            {
+                "key": "lifecycle_status",
+                "label": "生命周期",
+                "value": lifecycle_display_map.get(lifecycle_status, lifecycle_status),
+                "remove_url": _remove_filter_url(request, ["lifecycle_status"]),
+            }
+        )
+    for key, label, value in (
+        ("legal_status", "法律状态", legal_status),
+        ("project_stage", "项目阶段", project_stage),
+        ("degree_level", "学位层次", degree_level),
+        ("semester", "学期", semester),
+    ):
+        if value:
+            active_filter_chips.append(
+                {"key": key, "label": label, "value": value, "remove_url": _remove_filter_url(request, [key])}
+            )
+
+    contextual_facets = _home_contextual_facets(
+        request,
+        allowed_group_ids=allowed_group_ids,
+        group_pk=group_pk,
+        unauthorized_group=unauthorized_group,
+        valid_record_type=valid_record_type,
+        default_facets=default_contextual_facets,
+    )
+    contextual_values = {
+        "legal_status": legal_status,
+        "project_stage": project_stage,
+        "degree_level": degree_level,
+        "semester": semester,
+    }
+    active_contextual_value = contextual_values.get(contextual_facets.get("contextual_key") or "", "")
 
     clean_filter_qs, clean_filter_params = sanitize_filter_query(request.GET.urlencode())
     user_saved_filters = list(SavedFilter.objects.filter(user=request.user).order_by("-updated_at", "-pk"))
@@ -781,6 +944,11 @@ def home(request):
                 "starred",
                 "has_file",
                 "status",
+                "lifecycle_status",
+                "legal_status",
+                "project_stage",
+                "degree_level",
+                "semester",
             )
         ),
         "active_filter_chips": active_filter_chips,
@@ -823,6 +991,15 @@ def home(request):
         "starred_filter": starred_param,
         "has_file_filter": has_file_param,
         "status_filter": status_filter,
+        "lifecycle_status_filter": lifecycle_status,
+        "lifecycle_choices": Material.LifecycleStatus.choices,
+        "legal_status_filter": legal_status,
+        "project_stage_filter": project_stage,
+        "degree_level_filter": degree_level,
+        "semester_filter": semester,
+        "contextual_facets": contextual_facets,
+        "contextual_values": contextual_values,
+        "active_contextual_value": active_contextual_value,
         "pagination_query": pagination_params.urlencode(),
         "groups": allowed_groups,
         "collections": collections,
@@ -837,3 +1014,41 @@ def home(request):
         "default_filter_name": _default_filter_name(clean_filter_params) if clean_filter_qs else "",
     }
     return render(request, "library/home.html", context)
+
+
+@login_required
+@never_cache
+def tags_suggest(request):
+    query = strip_nul(request.GET.get("q") or "").strip()[:80]
+    group_pk = _parse_ascii_int(request.GET.get("group"), min_value=1, max_value=MAX_DB_INT32)
+    limit = _parse_ascii_int(request.GET.get("limit"), min_value=1, max_value=50) or 20
+    tags = accessible_tag_counts(request.user, query=query, limit=limit, group_pk=group_pk)
+    response = JsonResponse({"ok": True, "tags": tags})
+    response["Cache-Control"] = "private, no-store"
+    return response
+
+
+@login_required
+@never_cache
+def search_contextual_facets(request):
+    record_type = strip_nul(request.GET.get("record_type") or "").strip()
+    if record_type not in dict(Material.RecordType.choices):
+        record_type = ""
+    group_pk = _parse_ascii_int(request.GET.get("group"), min_value=1, max_value=MAX_DB_INT32)
+    allowed_group_ids = visible_group_id_set(request.user)
+    base_qs = accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
+    if group_pk is not None:
+        if allowed_group_ids is not None and group_pk not in allowed_group_ids:
+            base_qs = base_qs.none()
+        else:
+            base_qs = base_qs.filter(groups__pk=group_pk)
+    facets = compute_contextual_facets(
+        request.user,
+        base_queryset=base_qs,
+        record_type=record_type,
+        allowed_group_ids=allowed_group_ids,
+        tag_limit=24,
+    )
+    response = JsonResponse({"ok": True, **facets})
+    response["Cache-Control"] = "private, no-store"
+    return response

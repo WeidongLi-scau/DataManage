@@ -390,3 +390,34 @@ def serialize_extra_metadata_schemas() -> dict:
             rt: [_serialize_spec(spec) for spec in specs] for rt, specs in RECORD_TYPE_FIELD_SPECS.items()
         },
     }
+
+
+CONTEXTUAL_FACET_KEYS: dict[str, str] = {
+    Material.RecordType.PATENT: "legal_status",
+    Material.RecordType.PROJECT: "project_stage",
+    Material.RecordType.THESIS: "degree_level",
+    Material.RecordType.TEACHING: "semester",
+}
+
+SEARCH_INDEXED_EXTRA_KEYS: tuple[str, ...] = ("legal_status", "project_stage", "degree_level", "semester")
+
+
+def contextual_facet_spec(record_type: str) -> MetadataFieldSpec | None:
+    key = CONTEXTUAL_FACET_KEYS.get(record_type or "")
+    if not key:
+        return None
+    return ALL_FIELD_SPECS.get(key)
+
+
+def extract_contextual_search_fields(material) -> dict[str, str]:
+    extra = getattr(material, "extra_metadata", None)
+    extra_dict = extra if isinstance(extra, dict) else {}
+    active_key = CONTEXTUAL_FACET_KEYS.get(getattr(material, "record_type", "") or "")
+    result: dict[str, str] = {}
+    for key in SEARCH_INDEXED_EXTRA_KEYS:
+        if key == active_key:
+            raw = extra_dict.get(key)
+            result[key] = str(raw).strip() if raw is not None else ""
+        else:
+            result[key] = ""
+    return result

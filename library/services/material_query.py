@@ -1,12 +1,13 @@
+from collections import Counter
 from datetime import date, datetime, time, timedelta
 import re
 
-from django.db.models import BigIntegerField, Case, CharField, Exists, F, OrderBy, OuterRef, Q, Value, When
+from django.db.models import BigIntegerField, Case, CharField, Count, Exists, F, OrderBy, OuterRef, Q, Value, When
 from django.db.models.functions import Lower
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
-from ..models import ArchiveGroup, Folder, Material, MaterialVersion, StarredMaterial
+from ..models import ArchiveGroup, Folder, GroupMembership, Material, MaterialVersion, StarredMaterial
 from ..permissions import _UNSET, accessible_groups, accessible_materials, can_manage_material, managed_group_id_set
 from ..templatetags.library_extras import can_preview_version, split_tags
 from .bibliography import (
@@ -20,7 +21,7 @@ from .bibliography import (
     publication_matches_journal,
 )
 from .folders import build_folder_path_map, descendants, folder_path
-from .metadata_schemas import material_matches_year
+from .metadata_schemas import CONTEXTUAL_FACET_KEYS, contextual_facet_spec, material_matches_year
 from .search import (
     build_search_snippet,
     fetch_extracted_text_windows,
@@ -32,6 +33,7 @@ from .validation import strip_nul
 SAFE_EXTENSION_RE = re.compile(r"[a-z0-9][a-z0-9._+-]{0,19}")
 _TAG_REGEX_META_RE = re.compile(r"([.^$*+?{}\[\]()|\\])")
 VALID_MATERIAL_STATUS_FILTERS = frozenset({*MaterialVersion.Status.values, "none"})
+VALID_LIFECYCLE_STATUS_FILTERS = frozenset(Material.LifecycleStatus.values)
 MATERIAL_SORT_KEYS = frozenset(
     {
         "relevance",
@@ -234,6 +236,10 @@ def map_sort_to_meili(sort_key: str, *, has_query: bool = False):
     return None
 
 
+def _escape_meili_filter_value(val: str) -> str:
+    return val.replace("\\", "\\\\").replace('"', '\\"')
+
+
 def build_meili_material_filters(
     *,
     folder_ids=None,
@@ -252,6 +258,11 @@ def build_meili_material_filters(
     has_file: bool | None = None,
     status_filter: str = "",
     tag_filters: list[str] | tuple[str, ...] = (),
+    lifecycle_status: str = "",
+    legal_status: str = "",
+    project_stage: str = "",
+    degree_level: str = "",
+    semester: str = "",
 ) -> list[str]:
     meili_filters = []
     if folder_ids:
@@ -273,7 +284,7 @@ def build_meili_material_filters(
     if collection_pk is not None:
         meili_filters.append(f"collection_ids = {collection_pk}")
     if record_type:
-        meili_filters.append(f'record_type = "{record_type}"')
+        meili_filters.append(f'record_type = "{_escape_meili_filter_value(record_type)}"')
     if document_after:
         meili_filters.append(f'document_date >= "{document_after.isoformat()}"')
     if document_before:
@@ -291,11 +302,22 @@ def build_meili_material_filters(
     cleaned_status = strip_nul(status_filter).strip().lower()
     if cleaned_status in VALID_MATERIAL_STATUS_FILTERS:
         meili_filters.append(f'status = "{cleaned_status}"')
+    cleaned_lifecycle = strip_nul(lifecycle_status).strip().lower()
+    if cleaned_lifecycle in VALID_LIFECYCLE_STATUS_FILTERS:
+        meili_filters.append(f'lifecycle_status = "{cleaned_lifecycle}"')
+    for field_name, raw_val in (
+        ("legal_status", legal_status),
+        ("project_stage", project_stage),
+        ("degree_level", degree_level),
+        ("semester", semester),
+    ):
+        cleaned_val = strip_nul(raw_val).strip()
+        if cleaned_val:
+            meili_filters.append(f'{field_name} = "{_escape_meili_filter_value(cleaned_val)}"')
     for tf in tag_filters or ():
         cleaned_tf = strip_nul(tf).strip()
         if cleaned_tf:
-            safe_tf = cleaned_tf.replace("\\", "\\\\").replace('"', '\\"')
-            meili_filters.append(f'tags = "{safe_tf}"')
+            meili_filters.append(f'tags = "{_escape_meili_filter_value(cleaned_tf)}"')
     return meili_filters
 
 
@@ -327,6 +349,11 @@ def apply_material_queryset_filters(
     has_file: bool | None = None,
     status_filter: str = "",
     tag_filters: list[str] | tuple[str, ...] = (),
+    lifecycle_status: str = "",
+    legal_status: str = "",
+    project_stage: str = "",
+    degree_level: str = "",
+    semester: str = "",
 ):
     if folder_ids is None and folder_pk is not None:
         folder_ids = resolve_folder_filter_ids(folder_pk, recursive=recursive)
@@ -411,6 +438,18 @@ def apply_material_queryset_filters(
                 qs = qs.exclude(starred_by__user=user)
         elif starred_filter is True:
             qs = qs.none()
+    cleaned_lifecycle = strip_nul(lifecycle_status).strip().lower()
+    if cleaned_lifecycle in VALID_LIFECYCLE_STATUS_FILTERS:
+        qs = qs.filter(lifecycle_status=cleaned_lifecycle)
+    for rt_type, extra_key, raw_val in (
+        (Material.RecordType.PATENT, "legal_status", legal_status),
+        (Material.RecordType.PROJECT, "project_stage", project_stage),
+        (Material.RecordType.THESIS, "degree_level", degree_level),
+        (Material.RecordType.TEACHING, "semester", semester),
+    ):
+        cleaned_val = strip_nul(raw_val).strip()
+        if cleaned_val:
+            qs = qs.filter(record_type=rt_type, **{f"extra_metadata__{extra_key}": cleaned_val})
     for tf in tag_filters or ():
         cleaned_tf = strip_nul(tf).strip()
         if cleaned_tf:
@@ -490,6 +529,11 @@ def apply_material_list_filters(
     has_file: bool | None = None,
     status_filter: str = "",
     tag_filters: list[str] | tuple[str, ...] = (),
+    lifecycle_status: str = "",
+    legal_status: str = "",
+    project_stage: str = "",
+    degree_level: str = "",
+    semester: str = "",
 ) -> list:
     if folder_ids is None and folder_pk is not None:
         folder_ids = resolve_folder_filter_ids(folder_pk, recursive=recursive)
@@ -592,6 +636,24 @@ def apply_material_list_filters(
             for item in results
             if item.current_version_id is not None and item.current_version.status == cleaned_status
         ]
+    cleaned_lifecycle = strip_nul(lifecycle_status).strip().lower()
+    if cleaned_lifecycle in VALID_LIFECYCLE_STATUS_FILTERS:
+        results = [item for item in results if getattr(item, "lifecycle_status", "") == cleaned_lifecycle]
+    for rt_type, extra_key, raw_val in (
+        (Material.RecordType.PATENT, "legal_status", legal_status),
+        (Material.RecordType.PROJECT, "project_stage", project_stage),
+        (Material.RecordType.THESIS, "degree_level", degree_level),
+        (Material.RecordType.TEACHING, "semester", semester),
+    ):
+        cleaned_val = strip_nul(raw_val).strip()
+        if cleaned_val:
+            results = [
+                item
+                for item in results
+                if item.record_type == rt_type
+                and isinstance(getattr(item, "extra_metadata", None), dict)
+                and str(item.extra_metadata.get(extra_key, "")).strip() == cleaned_val
+            ]
     if tag_filters:
         normalized_tfs = [strip_nul(tf).strip().casefold() for tf in tag_filters if strip_nul(tf).strip()]
         if normalized_tfs:
@@ -684,14 +746,33 @@ def annotate_material_display_flags(
             allowed_group_id_set = set(accessible_groups(user).values_list("pk", flat=True))
             managed_ids = None
         else:
+            non_manager_override = GroupMembership.objects.filter(
+                group_id=OuterRef("pk"),
+                user=user,
+            ).exclude(role=GroupMembership.Role.MANAGER)
+            manager_membership = GroupMembership.objects.filter(
+                group_id=OuterRef("pk"),
+                user=user,
+                role=GroupMembership.Role.MANAGER,
+            )
             rows = list(
                 accessible_groups(user)
                 .annotate(
-                    _is_managed=Exists(
-                        ArchiveGroup.managers.through.objects.filter(
-                            archivegroup_id=OuterRef("pk"),
-                            user=user,
-                        )
+                    _is_managed=Case(
+                        When(
+                            Exists(manager_membership)
+                            | (
+                                Exists(
+                                    ArchiveGroup.managers.through.objects.filter(
+                                        archivegroup_id=OuterRef("pk"),
+                                        user=user,
+                                    )
+                                )
+                                & ~Exists(non_manager_override)
+                            ),
+                            then=Value(True),
+                        ),
+                        default=Value(False),
                     )
                 )
                 .values_list("pk", "_is_managed")
@@ -865,3 +946,106 @@ def build_publication_queryset(user, params: dict, *, search_fn=None):
             "-pk",
         )
     return items
+
+
+def accessible_tag_counts(
+    user,
+    *,
+    query: str = "",
+    limit: int = 50,
+    group_pk: int | None = None,
+    base_queryset=None,
+    allowed_group_ids=None,
+    token=None,
+) -> list[dict]:
+    if base_queryset is None:
+        base_qs = accessible_materials(user, allowed_group_ids=allowed_group_ids, token=token)
+    else:
+        base_qs = base_queryset
+    if group_pk is not None:
+        base_qs = base_qs.filter(groups__id=group_pk)
+    base_pks = base_qs.select_related(None).prefetch_related(None).defer(None).values("pk")
+    through_qs = Material.tag_items.through.objects.filter(material_id__in=base_pks)
+    cleaned_q = strip_nul(query or "").strip()
+    if cleaned_q:
+        through_qs = through_qs.filter(tag__name__icontains=cleaned_q)
+    max_rows = max(1, min(int(limit or 50), 200))
+    rows = (
+        through_qs.values("tag_id", "tag__name", "tag__slug")
+        .annotate(material_count=Count("material_id", distinct=True))
+        .order_by("-material_count", "tag__name", "tag_id")[:max_rows]
+    )
+    return [
+        {
+            "id": row["tag_id"],
+            "name": row["tag__name"],
+            "slug": row["tag__slug"],
+            "count": int(row["material_count"]),
+        }
+        for row in rows
+    ]
+
+
+def compute_contextual_facets(
+    user,
+    *,
+    base_queryset=None,
+    record_type: str = "",
+    allowed_group_ids=None,
+    token=None,
+    tag_limit: int = 30,
+) -> dict:
+    if base_queryset is None:
+        base_qs = accessible_materials(user, allowed_group_ids=allowed_group_ids, token=token)
+    else:
+        base_qs = base_queryset
+    clean_qs = base_qs.select_related(None).prefetch_related(None).defer(None)
+
+    lifecycle_raw = dict(
+        clean_qs.values("lifecycle_status")
+        .annotate(total=Count("pk", distinct=True))
+        .values_list("lifecycle_status", "total")
+    )
+    lifecycle_statuses = [
+        {"value": value, "label": label, "count": int(lifecycle_raw.get(value, 0))}
+        for value, label in Material.LifecycleStatus.choices
+        if lifecycle_raw.get(value, 0) > 0
+    ]
+
+    cleaned_rt = strip_nul(record_type or "").strip()
+    contextual_key = CONTEXTUAL_FACET_KEYS.get(cleaned_rt, "")
+    contextual_spec = contextual_facet_spec(cleaned_rt) if contextual_key else None
+    contextual_options: list[dict] = []
+    if contextual_key and contextual_spec is not None:
+        counter: Counter[str] = Counter()
+        contextual_qs = Material.objects.filter(
+            pk__in=clean_qs.filter(record_type=cleaned_rt).values("pk")
+        ).values_list("extra_metadata", flat=True)
+        for extra in contextual_qs:
+            if not isinstance(extra, dict):
+                continue
+            raw_val = extra.get(contextual_key)
+            if raw_val is None:
+                continue
+            val = str(raw_val).strip()
+            if val:
+                counter[val] += 1
+        contextual_options = [
+            {"value": val, "label": val, "count": cnt}
+            for val, cnt in sorted(counter.items(), key=lambda pair: (-pair[1], pair[0]))
+        ]
+
+    tags = accessible_tag_counts(
+        user,
+        base_queryset=clean_qs,
+        limit=tag_limit,
+        token=token,
+    )
+    return {
+        "record_type": cleaned_rt,
+        "contextual_key": contextual_key,
+        "contextual_label": contextual_spec.label if contextual_spec is not None else "",
+        "contextual_options": contextual_options,
+        "lifecycle_statuses": lifecycle_statuses,
+        "tags": tags,
+    }

@@ -67,6 +67,11 @@ def _build_search_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
         ("issue", "--issue"),
         ("doi", "--doi"),
         ("status", "--status"),
+        ("lifecycle_status", "--lifecycle-status"),
+        ("legal_status", "--legal-status"),
+        ("project_stage", "--project-stage"),
+        ("degree_level", "--degree-level"),
+        ("semester", "--semester"),
         ("sort", "--sort"),
         ("fields", "--fields"),
     )
@@ -96,6 +101,8 @@ def _build_search_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
         cli.append("--has-file")
     elif args.get("has_file") is False:
         cli.append("--no-has-file")
+    if args.get("include_facets"):
+        cli.append("--include-facets")
     for tag in args.get("tag") or []:
         cli.append(f"--tag={tag}")
     return cli, None
@@ -346,6 +353,10 @@ def _build_annotate_add_args(args: dict[str, Any]) -> tuple[list[str], str | Non
         cli.append(f"--version-id={int(args['version_id'])}")
     if args.get("version_number") is not None:
         cli.append(f"--version-number={int(args['version_number'])}")
+    if args.get("parent_id") is not None:
+        cli.append(f"--parent-id={int(args['parent_id'])}")
+    if args.get("location_hint") is not None:
+        cli.append(f"--location-hint={args['location_hint']}")
     cli.extend(["--", str(int(args["material_id"])), str(args["body"])])
     return cli, None
 
@@ -456,6 +467,10 @@ def _build_folder_download_args(args: dict[str, Any]) -> tuple[list[str], str | 
         cli.append(f"--output={output}")
     if args.get("force"):
         cli.append("--force")
+    if args.get("include_manifest"):
+        cli.append("--include-manifest")
+    if args.get("include_bib"):
+        cli.append("--include-bib")
     cli.extend(["--", str(int(args["folder_id"]))])
     return cli, None
 
@@ -507,6 +522,274 @@ def _build_relate_delete_args(args: dict[str, Any]) -> tuple[list[str], str | No
     return ["relate", "remove", "--", str(int(args["material_id"])), str(int(args["relation_id"]))], None
 
 
+def _build_folder_lock_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["folder", "lock", "--lock" if args["is_locked"] else "--unlock"]
+    if args.get("expected_updated_at") is not None:
+        cli.append(f"--expected-updated-at={args['expected_updated_at']}")
+    cli.extend(["--", str(int(args["folder_id"]))])
+    return cli, None
+
+
+def _build_material_lock_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["lock", "--lock" if args["is_locked"] else "--unlock"]
+    if args.get("expected_updated_at") is not None:
+        cli.append(f"--expected-updated-at={args['expected_updated_at']}")
+    cli.extend(["--", str(int(args["material_id"]))])
+    return cli, None
+
+
+def _build_lifecycle_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = [
+        "lifecycle",
+        f"--expected-updated-at={args['expected_updated_at']}",
+        "--",
+        str(int(args["material_id"])),
+        str(args["lifecycle_status"]),
+    ]
+    return cli, None
+
+
+def _build_cross_group_move_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["cross-group-move", f"--expected-updated-at={args['expected_updated_at']}"]
+    if args.get("target_folder_id") is not None:
+        cli.append(f"--target-folder-id={int(args['target_folder_id'])}")
+    if args.get("shared_group_mode") is not None:
+        cli.append(f"--shared-group-mode={args['shared_group_mode']}")
+    if args.get("confirm_public"):
+        cli.append("--confirm-public")
+    cli.extend(["--", str(int(args["material_id"])), str(int(args["target_group_id"]))])
+    return cli, None
+
+
+def _build_diff_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["diff"]
+    if args.get("v1") is not None:
+        cli.append(f"--v1={int(args['v1'])}")
+    if args.get("v2") is not None:
+        cli.append(f"--v2={int(args['v2'])}")
+    if args.get("context") is not None:
+        cli.append(f"--context={int(args['context'])}")
+    cli.extend(["--", str(int(args["material_id"]))])
+    return cli, None
+
+
+def _build_zip_entries_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    return ["zip-entries", "--", str(int(args["material_id"]))], None
+
+
+def _build_zip_download_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    output = args.get("output")
+    if output == "-":
+        raise ValueError("output cannot be '-' in MCP mode; provide a file path.")
+    cli = ["zip-download", f"--path={args['member_path']}"]
+    if output is not None:
+        cli.append(f"--output={output}")
+    if args.get("force"):
+        cli.append("--force")
+    cli.extend(["--", str(int(args["material_id"]))])
+    return cli, None
+
+
+def _build_extract_zip_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["extract-zip"]
+    for key, flag in (
+        ("tags", "--tags"),
+        ("record_type", "--record-type"),
+        ("lifecycle_status", "--lifecycle-status"),
+        ("title_prefix", "--title-prefix"),
+    ):
+        if args.get(key) is not None:
+            cli.append(f"{flag}={args[key]}")
+    for key, flag in (
+        ("group_id", "--group-id"),
+        ("target_folder_id", "--target-folder-id"),
+        ("category_id", "--category-id"),
+    ):
+        if args.get(key) is not None:
+            cli.append(f"{flag}={int(args[key])}")
+    cli.extend(["--", str(int(args["material_id"]))])
+    return cli, None
+
+
+def _build_annotate_resolve_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["annotate", "resolve"]
+    if args.get("reopen"):
+        cli.append("--reopen")
+    if args.get("expected_updated_at") is not None:
+        cli.append(f"--expected-updated-at={args['expected_updated_at']}")
+    cli.extend(["--", str(int(args["annotation_id"]))])
+    return cli, None
+
+
+def _build_folder_template_list_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["folder-template", "list"]
+    if args.get("group") is not None:
+        cli.append(f"--group={int(args['group'])}")
+    return cli, None
+
+
+def _build_folder_template_create_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["folder-template", "create", f"--structure-json={args['structure_json']}"]
+    if args.get("description") is not None:
+        cli.append(f"--description={args['description']}")
+    if args.get("group_id") is not None:
+        cli.append(f"--group-id={int(args['group_id'])}")
+    cli.extend(["--", str(args["name"])])
+    return cli, None
+
+
+def _build_folder_template_apply_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["folder-template", "apply"]
+    if args.get("parent_folder_id") is not None:
+        cli.append(f"--parent-folder-id={int(args['parent_folder_id'])}")
+    cli.extend(["--", str(int(args["group_id"])), str(int(args["template_id"]))])
+    return cli, None
+
+
+def _build_collection_create_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["collection", "create"]
+    if args.get("description") is not None:
+        cli.append(f"--description={args['description']}")
+    for gid in args.get("group_ids") or []:
+        cli.append(f"--group-id={int(gid)}")
+    cli.extend(["--", str(args["name"])])
+    return cli, None
+
+
+def _build_collection_get_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    return ["collection", "get", "--", str(int(args["collection_id"]))], None
+
+
+def _build_collection_add_item_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["collection", "add-item"]
+    if args.get("position") is not None:
+        cli.append(f"--position={int(args['position'])}")
+    if args.get("curator_note") is not None:
+        cli.append(f"--curator-note={args['curator_note']}")
+    cli.extend(["--", str(int(args["collection_id"])), str(int(args["material_id"]))])
+    return cli, None
+
+
+def _build_collection_reorder_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = [
+        "collection",
+        "reorder",
+        *_csv_int_arg("--material-ids", args["material_ids"]),
+        "--",
+        str(int(args["collection_id"])),
+    ]
+    return cli, None
+
+
+def _build_collection_remove_item_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    return ["collection", "remove-item", "--", str(int(args["collection_id"])), str(int(args["material_id"]))], None
+
+
+def _build_collection_delete_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    return ["collection", "delete", "--", str(int(args["collection_id"]))], None
+
+
+def _build_tag_list_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["tag", "list"]
+    if args.get("q") is not None:
+        cli.append(f"--q={args['q']}")
+    if args.get("limit") is not None:
+        cli.append(f"--limit={int(args['limit'])}")
+    if args.get("group") is not None:
+        cli.append(f"--group={int(args['group'])}")
+    return cli, None
+
+
+def _build_tag_merge_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    return ["tag", "merge", "--", str(args["source"]), str(args["target_name"])], None
+
+
+def _build_group_memberships_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    return ["group", "memberships", "--", str(int(args["group_id"]))], None
+
+
+def _build_group_set_role_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    if args.get("user_id") is None and not args.get("username"):
+        raise ValueError("Provide either user_id or username.")
+    if args.get("user_id") is not None and args.get("username"):
+        raise ValueError("Provide either user_id or username, not both.")
+    cli = ["group", "set-role", f"--role={args['role']}"]
+    if args.get("user_id") is not None:
+        cli.append(f"--user-id={int(args['user_id'])}")
+    else:
+        cli.append(f"--username={args['username']}")
+    cli.extend(["--", str(int(args["group_id"]))])
+    return cli, None
+
+
+def _build_group_remove_member_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    if args.get("user_id") is None and not args.get("username"):
+        raise ValueError("Provide either user_id or username.")
+    if args.get("user_id") is not None and args.get("username"):
+        raise ValueError("Provide either user_id or username, not both.")
+    cli = ["group", "remove-member"]
+    if args.get("user_id") is not None:
+        cli.append(f"--user-id={int(args['user_id'])}")
+    else:
+        cli.append(f"--username={args['username']}")
+    cli.extend(["--", str(int(args["group_id"]))])
+    return cli, None
+
+
+def _build_group_settings_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    if args.get("allow_public_write") is None and args.get("description") is None:
+        raise ValueError("Provide allow_public_write or description.")
+    cli = ["group", "settings"]
+    if args.get("allow_public_write") is True:
+        cli.append("--allow-public-write")
+    elif args.get("allow_public_write") is False:
+        cli.append("--no-allow-public-write")
+    if args.get("description") is not None:
+        cli.append(f"--description={args['description']}")
+    cli.extend(["--", str(int(args["group_id"]))])
+    return cli, None
+
+
+def _build_group_transfer_ownership_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    if args.get("from_user_id") is None and not args.get("from_username"):
+        raise ValueError("Provide from_user_id or from_username.")
+    if args.get("to_user_id") is None and not args.get("to_username"):
+        raise ValueError("Provide to_user_id or to_username.")
+    cli = ["group", "transfer-ownership"]
+    if args.get("from_user_id") is not None:
+        cli.append(f"--from-user-id={int(args['from_user_id'])}")
+    else:
+        cli.append(f"--from-username={args['from_username']}")
+    if args.get("to_user_id") is not None:
+        cli.append(f"--to-user-id={int(args['to_user_id'])}")
+    else:
+        cli.append(f"--to-username={args['to_username']}")
+    if args.get("material_ids"):
+        cli.extend(_csv_int_arg("--material-ids", args["material_ids"]))
+    cli.extend(["--", str(int(args["group_id"]))])
+    return cli, None
+
+
+def _build_sync_push_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["sync", "push", f"--folder={int(args['folder_id'])}"]
+    if args.get("dry_run"):
+        cli.append("--dry-run")
+    if args.get("change_note") is not None:
+        cli.append(f"--change-note={args['change_note']}")
+    if args.get("on_conflict") is not None:
+        cli.append(f"--on-conflict={args['on_conflict']}")
+    cli.extend(["--", str(args["local_dir"])])
+    return cli, None
+
+
+def _build_sync_pull_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["sync", "pull"]
+    if args.get("dry_run"):
+        cli.append("--dry-run")
+    cli.extend(["--", str(int(args["folder_id"])), str(args["local_dir"])])
+    return cli, None
+
+
 TOOL_SPECS: dict[str, dict[str, Any]] = {
     "teaminfo_whoami": {
         "description": "Show active profile, server URL, current user, and token scopes via /api/v1/me/.",
@@ -547,6 +830,15 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "starred": {"type": "boolean"},
                 "has_file": {"type": "boolean"},
                 "status": {"type": "string", "enum": ["pending", "processing", "ready", "failed"]},
+                "lifecycle_status": {
+                    "type": "string",
+                    "enum": ["draft", "in_review", "approved", "final", "archived"],
+                },
+                "legal_status": {"type": "string"},
+                "project_stage": {"type": "string"},
+                "degree_level": {"type": "string"},
+                "semester": {"type": "string"},
+                "include_facets": {"type": "boolean"},
                 "sort": {"type": "string"},
                 "page": {"type": "integer", "minimum": 1},
                 "page_size": {"type": "integer", "minimum": 1, "maximum": 100},
@@ -797,6 +1089,8 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "body": {"type": "string"},
                 "version_id": {"type": "integer"},
                 "version_number": {"type": "integer"},
+                "parent_id": {"type": "integer"},
+                "location_hint": {"type": "string"},
             },
             "additionalProperties": False,
         },
@@ -957,6 +1251,8 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "folder_id": {"type": "integer"},
                 "output": {"type": "string"},
                 "force": {"type": "boolean"},
+                "include_manifest": {"type": "boolean"},
+                "include_bib": {"type": "boolean"},
             },
             "additionalProperties": False,
         },
@@ -1053,6 +1349,385 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
             "additionalProperties": False,
         },
         "builder": _build_relate_delete_args,
+    },
+    "teaminfo_folder_lock": {
+        "description": "Lock or unlock a folder (group managers or staff).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["folder_id", "is_locked"],
+            "properties": {
+                "folder_id": {"type": "integer"},
+                "is_locked": {"type": "boolean"},
+                "expected_updated_at": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_folder_lock_args,
+    },
+    "teaminfo_material_lock": {
+        "description": "Lock or unlock a material (group managers or staff).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["material_id", "is_locked"],
+            "properties": {
+                "material_id": {"type": "integer"},
+                "is_locked": {"type": "boolean"},
+                "expected_updated_at": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_material_lock_args,
+    },
+    "teaminfo_lifecycle_transition": {
+        "description": "Transition a material lifecycle_status with mandatory optimistic lock.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["material_id", "lifecycle_status", "expected_updated_at"],
+            "properties": {
+                "material_id": {"type": "integer"},
+                "lifecycle_status": {
+                    "type": "string",
+                    "enum": ["draft", "in_review", "approved", "final", "archived"],
+                },
+                "expected_updated_at": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_lifecycle_args,
+    },
+    "teaminfo_cross_group_move": {
+        "description": "Move a material across project groups with mandatory optimistic lock.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["material_id", "target_group_id", "expected_updated_at"],
+            "properties": {
+                "material_id": {"type": "integer"},
+                "target_group_id": {"type": "integer"},
+                "expected_updated_at": {"type": "string"},
+                "target_folder_id": {"type": "integer"},
+                "shared_group_mode": {"type": "string", "enum": ["replace", "preserve", "append_source"]},
+                "confirm_public": {"type": "boolean"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_cross_group_move_args,
+    },
+    "teaminfo_diff_versions": {
+        "description": "Compute unified and side-by-side text diff between two versions of a material.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["material_id"],
+            "properties": {
+                "material_id": {"type": "integer"},
+                "v1": {"type": "integer"},
+                "v2": {"type": "integer"},
+                "context": {"type": "integer", "minimum": 0, "maximum": 20},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_diff_args,
+    },
+    "teaminfo_zip_entries": {
+        "description": "List members inside a ZIP material archive without extracting.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["material_id"],
+            "properties": {"material_id": {"type": "integer"}},
+            "additionalProperties": False,
+        },
+        "builder": _build_zip_entries_args,
+    },
+    "teaminfo_zip_member_download": {
+        "description": "Download a single member from a ZIP material archive to a local path.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["material_id", "member_path"],
+            "properties": {
+                "material_id": {"type": "integer"},
+                "member_path": {"type": "string"},
+                "output": {"type": "string"},
+                "force": {"type": "boolean"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_zip_download_args,
+    },
+    "teaminfo_extract_zip": {
+        "description": "Atomically preflight and extract a ZIP material into a folder tree.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["material_id"],
+            "properties": {
+                "material_id": {"type": "integer"},
+                "group_id": {"type": "integer"},
+                "target_folder_id": {"type": "integer"},
+                "tags": {"type": "string"},
+                "category_id": {"type": "integer"},
+                "record_type": {"type": "string"},
+                "lifecycle_status": {"type": "string"},
+                "title_prefix": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_extract_zip_args,
+    },
+    "teaminfo_annotate_resolve": {
+        "description": "Resolve or reopen a material annotation thread.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["annotation_id"],
+            "properties": {
+                "annotation_id": {"type": "integer"},
+                "reopen": {"type": "boolean"},
+                "expected_updated_at": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_annotate_resolve_args,
+    },
+    "teaminfo_folder_template_list": {
+        "description": "List active folder templates (global and accessible group templates).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"group": {"type": "integer"}},
+            "additionalProperties": False,
+        },
+        "builder": _build_folder_template_list_args,
+    },
+    "teaminfo_folder_template_create": {
+        "description": "Create a folder structure template from a JSON node list.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name", "structure_json"],
+            "properties": {
+                "name": {"type": "string"},
+                "structure_json": {"type": "string"},
+                "description": {"type": "string"},
+                "group_id": {"type": "integer"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_folder_template_create_args,
+    },
+    "teaminfo_folder_template_apply": {
+        "description": "Apply a folder template into a project group or target parent folder.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["group_id", "template_id"],
+            "properties": {
+                "group_id": {"type": "integer"},
+                "template_id": {"type": "integer"},
+                "parent_folder_id": {"type": "integer"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_folder_template_apply_args,
+    },
+    "teaminfo_collection_list": {
+        "description": "List accessible personal and group reading lists / collections.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "builder": lambda _args: (["collection", "list"], None),
+    },
+    "teaminfo_collection_create": {
+        "description": "Create a personal or group-scoped reading list / collection.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+                "name": {"type": "string"},
+                "description": {"type": "string"},
+                "group_ids": {"type": "array", "items": {"type": "integer"}},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_collection_create_args,
+    },
+    "teaminfo_collection_get": {
+        "description": "Get collection details and ordered reading list items.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["collection_id"],
+            "properties": {"collection_id": {"type": "integer"}},
+            "additionalProperties": False,
+        },
+        "builder": _build_collection_get_args,
+    },
+    "teaminfo_collection_add_item": {
+        "description": "Upsert a material into a reading list / collection.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["collection_id", "material_id"],
+            "properties": {
+                "collection_id": {"type": "integer"},
+                "material_id": {"type": "integer"},
+                "position": {"type": "integer", "minimum": 0},
+                "curator_note": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_collection_add_item_args,
+    },
+    "teaminfo_collection_reorder": {
+        "description": "Reorder materials inside a reading list / collection.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["collection_id", "material_ids"],
+            "properties": {
+                "collection_id": {"type": "integer"},
+                "material_ids": {"type": "array", "items": {"type": "integer"}, "minItems": 1},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_collection_reorder_args,
+    },
+    "teaminfo_collection_remove_item": {
+        "description": "Remove a material from a reading list / collection.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["collection_id", "material_id"],
+            "properties": {
+                "collection_id": {"type": "integer"},
+                "material_id": {"type": "integer"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_collection_remove_item_args,
+    },
+    "teaminfo_collection_delete": {
+        "description": "Delete/deactivate a reading list / collection.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["collection_id"],
+            "properties": {"collection_id": {"type": "integer"}},
+            "additionalProperties": False,
+        },
+        "builder": _build_collection_delete_args,
+    },
+    "teaminfo_tag_list": {
+        "description": "List normalized tags and accessible material counts.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "q": {"type": "string"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+                "group": {"type": "integer"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_tag_list_args,
+    },
+    "teaminfo_tag_merge": {
+        "description": "Rename or merge a tag across manageable materials (managers/staff).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["source", "target_name"],
+            "properties": {
+                "source": {"type": "string"},
+                "target_name": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_tag_merge_args,
+    },
+    "teaminfo_group_memberships": {
+        "description": "List role memberships and allow_public_write for a project group.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["group_id"],
+            "properties": {"group_id": {"type": "integer"}},
+            "additionalProperties": False,
+        },
+        "builder": _build_group_memberships_args,
+    },
+    "teaminfo_group_set_role": {
+        "description": "Assign or update a user role in a project group.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["group_id", "role"],
+            "properties": {
+                "group_id": {"type": "integer"},
+                "user_id": {"type": "integer"},
+                "username": {"type": "string"},
+                "role": {"type": "string", "enum": ["viewer", "contributor", "editor", "manager"]},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_group_set_role_args,
+    },
+    "teaminfo_group_remove_member": {
+        "description": "Remove a member from a project group.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["group_id"],
+            "properties": {
+                "group_id": {"type": "integer"},
+                "user_id": {"type": "integer"},
+                "username": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_group_remove_member_args,
+    },
+    "teaminfo_group_settings": {
+        "description": "Update project group settings (allow_public_write, description).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["group_id"],
+            "properties": {
+                "group_id": {"type": "integer"},
+                "allow_public_write": {"type": "boolean"},
+                "description": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_group_settings_args,
+    },
+    "teaminfo_group_transfer_ownership": {
+        "description": "Batch transfer material ownership inside a project group.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["group_id"],
+            "properties": {
+                "group_id": {"type": "integer"},
+                "from_user_id": {"type": "integer"},
+                "from_username": {"type": "string"},
+                "to_user_id": {"type": "integer"},
+                "to_username": {"type": "string"},
+                "material_ids": {"type": "array", "items": {"type": "integer"}},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_group_transfer_ownership_args,
+    },
+    "teaminfo_sync_push": {
+        "description": "Incrementally push a local directory into a TeamInfo folder using SHA-256 diffing (supports dry_run).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["local_dir", "folder_id"],
+            "properties": {
+                "local_dir": {"type": "string"},
+                "folder_id": {"type": "integer"},
+                "dry_run": {"type": "boolean"},
+                "change_note": {"type": "string"},
+                "on_conflict": {"type": "string", "enum": ["retry", "fail", "skip"]},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_sync_push_args,
+    },
+    "teaminfo_sync_pull": {
+        "description": "Incrementally pull a TeamInfo folder tree into a local directory using SHA-256 diffing (supports dry_run).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["folder_id", "local_dir"],
+            "properties": {
+                "folder_id": {"type": "integer"},
+                "local_dir": {"type": "string"},
+                "dry_run": {"type": "boolean"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_sync_pull_args,
     },
 }
 

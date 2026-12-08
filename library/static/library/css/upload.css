@@ -663,4 +663,49 @@
       transition: none;
     }
   }
+
+  .upload-extract-zip-field {
+    margin-block-start: 0.5rem;
+  }
+
+  .tag-suggest-host {
+    position: relative;
+  }
+
+  .tag-suggest-dropdown {
+    position: absolute;
+    inset-inline: 0;
+    inset-block-start: 100%;
+    z-index: 30;
+    margin: 0.25rem 0 0;
+    padding: 0.25rem;
+    list-style: none;
+    max-block-size: 14rem;
+    overflow: auto;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    box-shadow: var(--shadow-md, 0 8px 20px rgba(0, 0, 0, 0.12));
+  }
+
+  .tag-suggest-option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.4375rem 0.625rem;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    font-size: 0.875rem;
+  }
+
+  .tag-suggest-option:hover,
+  .tag-suggest-option.is-active {
+    background: var(--surface-subtle);
+  }
+
+  .tag-suggest-count {
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
 }

@@ -29,6 +29,17 @@ urlpatterns = [
     ),
     path("folders/<int:folder_id>/download/", views.folder_download, name="folder_download"),
     path("folders/<int:folder_id>/restore/", views.folder_restore, name="folder_restore"),
+    path("projects/<int:group_id>/folders/<int:folder_id>/lock/", views.folder_lock_toggle, name="folder_lock_toggle"),
+    path(
+        "projects/<int:group_id>/templates/apply/",
+        views.apply_group_folder_template,
+        name="apply_group_folder_template",
+    ),
+    path(
+        "projects/<int:group_id>/folders/<int:folder_id>/templates/apply/",
+        views.apply_group_folder_template,
+        name="apply_folder_template",
+    ),
     path("materials/move/", views.move_materials, name="move_materials"),
     path("account/", views.personal_settings, name="personal_settings"),
     path("account/agent-skill/", views.agent_skill, name="agent_skill"),
@@ -39,6 +50,9 @@ urlpatterns = [
     path("guide/<slug:slug>/", views.user_guide, name="user_guide_chapter"),
     path("projects/", views.projects, name="projects"),
     path("projects/<int:group_id>/", views.projects, name="project_detail"),
+    path("projects/<int:group_id>/members/", views.group_membership_manage, name="group_membership_manage"),
+    path("collections/", views.collections_index, name="collections_index"),
+    path("collections/<int:collection_id>/", views.collection_detail, name="collection_detail"),
     path("my/uploads/", views.my_upload_batches, name="my_upload_batches"),
     path("materials/bulk/", views.bulk_materials, name="bulk_materials"),
     path("publications/", views.publications, name="publications"),
@@ -55,6 +69,8 @@ urlpatterns = [
     path("logout/", views.logout_view, name="logout"),
     path("password/change/", views.first_password_change, name="first_password_change"),
     path("", views.home, name="home"),
+    path("tags/suggest/", views.tags_suggest, name="tags_suggest"),
+    path("search/facets/", views.search_contextual_facets, name="search_contextual_facets"),
     path("upload/", views.upload, name="upload"),
     path("upload/check-hash/", upload_check_hash, name="upload_check_hash"),
     path("batches/<int:batch_id>/", views.upload_batch_detail, name="upload_batch_detail"),
@@ -63,6 +79,16 @@ urlpatterns = [
     path("materials/<int:material_id>/status/", views.material_processing_status, name="material_processing_status"),
     path("materials/<int:material_id>/edit/", views.edit_material, name="edit_material"),
     path("materials/<int:material_id>/replace/", views.replace_material, name="replace_material"),
+    path("materials/<int:material_id>/lock/", views.material_lock_toggle, name="material_lock_toggle"),
+    path(
+        "materials/<int:material_id>/lifecycle/",
+        views.material_lifecycle_transition,
+        name="material_lifecycle_transition",
+    ),
+    path("materials/<int:material_id>/extract-zip/", views.extract_material_zip, name="extract_material_zip"),
+    path(
+        "materials/<int:material_id>/collections/", views.material_add_to_collection, name="material_add_to_collection"
+    ),
     path(
         "materials/<int:material_id>/versions/<int:version_id>/retry/", views.retry_processing, name="retry_processing"
     ),
@@ -87,6 +113,12 @@ urlpatterns = [
     path("materials/<int:material_id>/preview/", views.preview_material, name="preview_material"),
     path("materials/<int:material_id>/preview/content/", views.preview_content, name="preview_content"),
     path("materials/<int:material_id>/preview/text/", views.material_extracted_text, name="material_extracted_text"),
+    path("materials/<int:material_id>/zip-entry/", views.zip_entry_action, name="zip_entry_action"),
+    path(
+        "materials/<int:material_id>/versions/<int:version_id>/zip-entry/",
+        views.zip_entry_action,
+        name="version_zip_entry_action",
+    ),
     path("materials/<int:material_id>/delete/", views.delete_material, name="delete_material"),
     path("materials/<int:material_id>/restore/", views.restore_material, name="restore_material"),
     path("materials/<int:material_id>/star/", views.material_star_toggle, name="material_star_toggle"),
@@ -94,6 +126,11 @@ urlpatterns = [
         "materials/<int:material_id>/annotations/", views.material_annotation_create, name="material_annotation_create"
     ),
     path("annotations/<int:annotation_id>/edit/", views.material_annotation_edit, name="material_annotation_edit"),
+    path(
+        "annotations/<int:annotation_id>/resolve/",
+        views.material_annotation_resolve,
+        name="material_annotation_resolve",
+    ),
     path(
         "annotations/<int:annotation_id>/delete/", views.material_annotation_delete, name="material_annotation_delete"
     ),
@@ -124,6 +161,9 @@ urlpatterns = [
     path("manage/categories/<int:category_id>/", views.manage_categories, name="edit_category"),
     path("manage/journals/", views.manage_journals, name="manage_journals"),
     path("manage/journals/<int:journal_id>/", views.manage_journals, name="edit_journal"),
+    path("manage/tags/", views.manage_tags, name="manage_tags"),
+    path("manage/folder-templates/", views.manage_folder_templates, name="manage_folder_templates"),
+    path("manage/folder-templates/<int:template_id>/", views.manage_folder_templates, name="edit_folder_template"),
     path("favicon.ico", views.favicon_ico, name="favicon_ico"),
     path("health/", views.health, name="health"),
 ]

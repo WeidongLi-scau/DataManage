@@ -2,14 +2,21 @@
 
 import csv
 import io
+import json
+from pathlib import Path
 import re
+import tempfile
+import uuid
 from xml.etree.ElementTree import Element, SubElement, tostring
 import zipfile
 
 from django.http import HttpResponse
+from django.utils import timezone
 
-from ..permissions import _UNSET, visible_group_id_set, visible_material_groups
+from ..models import Folder, Material
+from ..permissions import _UNSET, accessible_materials, visible_group_id_set, visible_material_groups
 from .bibliography import parse_author_list
+from .folders import descendants, visible_folders
 
 HEADERS = [
     "标题",
@@ -280,3 +287,189 @@ def export_response(items, format, *, user=None, allowed_group_ids=_UNSET):
     response["Cache-Control"] = "no-store"
     response["X-Content-Type-Options"] = "nosniff"
     return response
+
+
+def build_folder_bibtex(items) -> str:
+    """Build deterministic BibTeX entries for publication materials in a folder export."""
+    pub_items = sorted(
+        (
+            item
+            for item in items
+            if item.record_type == Material.RecordType.PUBLICATION or getattr(item, "publication", None) is not None
+        ),
+        key=lambda item: item.pk,
+    )
+    if not pub_items:
+        return ""
+    return "\n".join(bibliography(item) for item in pub_items)
+
+
+def build_folder_manifest(
+    folder,
+    items,
+    folders_by_id: dict[int, Folder],
+    *,
+    archive_paths: dict[int, str] | None = None,
+    user=None,
+    allowed_group_ids=_UNSET,
+) -> dict:
+    """Build deterministic archival MANIFEST.json payload scoped to visible groups."""
+    if allowed_group_ids is _UNSET and user is not None:
+        allowed_group_ids = visible_group_id_set(user)
+
+    def _rel_folder_path(fid: int | None) -> str:
+        if not fid or fid not in folders_by_id:
+            return ""
+        names: list[str] = []
+        seen: set[int] = set()
+        curr = folders_by_id.get(fid)
+        while curr is not None and curr.pk not in seen:
+            seen.add(curr.pk)
+            names.append(curr.name)
+            curr = folders_by_id.get(curr.parent_id)
+        return "/".join(reversed(names))
+
+    entries: list[dict] = []
+    for item in items:
+        ver = item.current_version if getattr(item, "current_version_id", None) else None
+        if user is None and allowed_group_ids is _UNSET:
+            groups = sorted(item.groups.all(), key=lambda g: (g.name.casefold(), g.pk))
+        else:
+            groups = visible_material_groups(user, item, allowed_group_ids=allowed_group_ids)
+        rel_folder = _rel_folder_path(item.folder_id)
+        arch_path = (archive_paths or {}).get(item.pk, "")
+        doc_date = None
+        if item.record_type == Material.RecordType.PUBLICATION:
+            pub = getattr(item, "publication", None)
+            if pub and pub.publication_date:
+                doc_date = pub.publication_date.isoformat()
+        elif item.document_date:
+            doc_date = item.document_date.isoformat()
+
+        entries.append(
+            {
+                "id": item.pk,
+                "title": item.title,
+                "archive_path": arch_path,
+                "folder_path": rel_folder,
+                "record_type": item.record_type,
+                "lifecycle_status": getattr(item, "lifecycle_status", Material.LifecycleStatus.APPROVED),
+                "tags": [part.strip() for part in re.split(r"[,，]+", str(item.tags or "")) if part.strip()],
+                "document_date": doc_date,
+                "version_number": ver.version_number if ver is not None else None,
+                "version_label": ver.version_label if ver is not None else "",
+                "original_name": ver.original_name if ver is not None else "",
+                "file_size": int(ver.file_size) if ver is not None else None,
+                "sha256": ver.sha256 if ver is not None else "",
+                "extra_metadata": dict(item.extra_metadata or {}),
+                "groups": [{"id": g.pk, "name": g.name} for g in groups],
+            }
+        )
+
+    entries.sort(key=lambda row: (row["archive_path"].casefold(), row["id"]))
+    return {
+        "schema_version": "1.0",
+        "generated_at": timezone.now().isoformat(),
+        "root_folder": {"id": folder.pk, "name": folder.name},
+        "material_count": len(entries),
+        "materials": entries,
+    }
+
+
+def build_folder_archive_zip(
+    user,
+    folder: Folder,
+    *,
+    selected_roots=None,
+    include_manifest: bool = False,
+    include_bib: bool = False,
+    token=None,
+) -> tuple[tempfile.SpooledTemporaryFile | object, list[Material]]:
+    """Build an ACL-scoped folder ZIP archive with optional MANIFEST.json and references.bib."""
+    roots = list(selected_roots) if selected_roots else [folder]
+    folder_ids = set().union(*(descendants(root) for root in roots))
+    items = list(
+        accessible_materials(user, token=token)
+        .filter(folder_id__in=folder_ids)
+        .select_related("folder", "folder__group", "current_version", "category", "publication", "publication__journal")
+        .prefetch_related("groups")
+        .order_by("pk")
+    )
+    total_bytes = sum(item.current_version.file_size for item in items if item.current_version_id)
+    if len(items) > 2000 or total_bytes > 1024**3:
+        raise ValueError("目录打包超过 2000 份或 1 GB 限制。")
+
+    folders = {item.pk: item for item in visible_folders(user, token=token).filter(pk__in=folder_ids)}
+
+    def _relative(node: Folder) -> str:
+        names: list[str] = []
+        seen: set[int] = set()
+        root_id = node.pk
+        curr: Folder | None = node
+        while curr is not None and curr.pk not in seen:
+            seen.add(curr.pk)
+            root_id = curr.pk
+            names.append(curr.name)
+            curr = folders.get(curr.parent_id)
+        path = "/".join(reversed(names))
+        if len(roots) > 1:
+            path = f"目录{root_id}/{path}" if path else f"目录{root_id}"
+        return path
+
+    output = tempfile.TemporaryFile()
+    archive_paths: dict[int, str] = {}
+    allowed_group_ids = visible_group_id_set(user, token=token)
+    try:
+        with zipfile.ZipFile(output, "w", zipfile.ZIP_STORED, allowZip64=True) as archive:
+            for node in folders.values():
+                rel_dir = _relative(node)
+                if rel_dir:
+                    archive.writestr(rel_dir + "/", b"")
+            used: set[str] = set()
+            if include_manifest:
+                used.add("manifest.json")
+            if include_bib:
+                used.add("references.bib")
+
+            for item in items:
+                version = item.current_version
+                if not version or not version.original_file or item.folder_id not in folders:
+                    continue
+                leaf_name = Path(version.original_name.replace("\\", "/")).name or f"material_{item.pk}"
+                rel_dir = _relative(folders[item.folder_id])
+                archive_name = f"{rel_dir}/{leaf_name}" if rel_dir else leaf_name
+                if archive_name.casefold() in used:
+                    archive_name = f"{rel_dir}/{item.pk}-{leaf_name}" if rel_dir else f"{item.pk}-{leaf_name}"
+                while archive_name.casefold() in used:
+                    suffix = f"{item.pk}-{uuid.uuid4().hex[:8]}-{leaf_name}"
+                    archive_name = f"{rel_dir}/{suffix}" if rel_dir else suffix
+                used.add(archive_name.casefold())
+                archive_paths[item.pk] = archive_name
+                with (
+                    version.original_file.open("rb") as source,
+                    archive.open(archive_name, "w", force_zip64=True) as destination,
+                ):
+                    while chunk := source.read(1024 * 1024):
+                        destination.write(chunk)
+
+            if include_manifest:
+                manifest_payload = build_folder_manifest(
+                    folder,
+                    items,
+                    folders,
+                    archive_paths=archive_paths,
+                    user=user,
+                    allowed_group_ids=allowed_group_ids,
+                )
+                archive.writestr(
+                    "MANIFEST.json",
+                    json.dumps(manifest_payload, ensure_ascii=False, indent=2, sort_keys=True),
+                )
+            if include_bib:
+                bib_text = build_folder_bibtex(items)
+                archive.writestr("references.bib", bib_text.encode("utf-8"))
+        output.seek(0)
+        return output, items
+    except Exception:
+        output.close()
+        raise

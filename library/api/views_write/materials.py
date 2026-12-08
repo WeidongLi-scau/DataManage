@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 from django.conf import settings
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.utils import timezone
 
@@ -19,8 +19,10 @@ from ...permissions import (
     accessible_collections,
     accessible_groups,
     accessible_materials,
+    can_edit_material,
     can_manage_material,
     can_publish_to_group,
+    can_write_folder,
     requires_public_exposure_confirmation,
     requires_public_upload_confirmation,
 )
@@ -35,14 +37,23 @@ from ...services.folders import (
     visible_folders,
 )
 from ...services.material_ops import (
+    BulkOrganizeConflictError,
+    BulkOrganizeNotFoundError,
+    BulkOrganizePermissionError,
+    BulkOrganizePublicConfirmationError,
+    BulkOrganizeValidationError,
     apply_material_star,
     can_retry_material_version,
+    cross_group_move_material,
     normalize_version_notes,
     restore_material_version,
     restore_single_material,
+    set_object_lock,
     soft_delete_material,
+    transition_material_lifecycle,
 )
 from ...services.metadata_schemas import normalize_extra_metadata
+from ...services.preview import extract_zip_to_folder
 from ...services.uploads import clean_upload_filename, rollback_blob_cleanup
 from ...services.validation import parse_safe_date
 from ...views._helpers import _call_enqueue_index_materials, _call_enqueue_processing, _compat
@@ -115,6 +126,8 @@ def _enrich_detail_payload(detail_payload: dict, material) -> dict:
             ver_dict["version_label"] = label
     detail_payload["has_file"] = detail_payload.get("current_version_id") is not None
     detail_payload["status"] = cur_ver.get("status", "none") if isinstance(cur_ver, dict) else "none"
+    detail_payload["lifecycle_status"] = material.lifecycle_status
+    detail_payload["is_locked"] = bool(material.is_locked)
     return detail_payload
 
 
@@ -494,6 +507,7 @@ def _materials_upload_view(request):
     accessible_collections_fn = _pkg_attr("accessible_collections", accessible_collections)
     accessible_materials_fn = _pkg_attr("accessible_materials", accessible_materials)
     can_publish_to_group_fn = _pkg_attr("can_publish_to_group", can_publish_to_group)
+    can_write_folder_fn = _pkg_attr("can_write_folder", can_write_folder)
 
     raw_folder_id = _get_param("folder_id")
     selected_folder = None
@@ -504,7 +518,9 @@ def _materials_upload_view(request):
         selected_folder = visible_folders_fn(user, token=token).filter(pk=folder_pk).first()
         if selected_folder is None:
             return api_error("NOT_FOUND", "Target folder not found.", status=404)
-        if not can_publish_to_group_fn(user, selected_folder.group, token=token):
+        if not can_publish_to_group_fn(user, selected_folder.group, token=token) or not can_write_folder_fn(
+            user, selected_folder, token=token
+        ):
             return api_error(
                 "PERMISSION_DENIED",
                 "You do not have permission to upload into this folder.",
@@ -584,7 +600,8 @@ def _materials_upload_view(request):
             return api_error("NOT_FOUND", "One or more collections not found.", status=404)
         selected_collections = [cols_by_id[pk] for pk in parsed_col_ids]
         for col in selected_collections:
-            if not any(g.pk in selected_group_id_set for g in col.groups.all()):
+            col_groups = list(col.groups.all())
+            if col_groups and not any(g.pk in selected_group_id_set for g in col_groups):
                 return api_error(
                     "VALIDATION_ERROR",
                     f"Collection {col.pk} does not belong to any selected project group.",
@@ -1031,14 +1048,26 @@ def _material_replace_view(request, material_id: int):
 
     accessible_materials_fn = _pkg_attr("accessible_materials", accessible_materials)
     can_manage_material_fn = _pkg_attr("can_manage_material", can_manage_material)
+    can_edit_material_fn = _pkg_attr("can_edit_material", can_edit_material)
     uploads_mod = _pkg_attr("uploads_service", uploads_service)
     audit_fn = _pkg_attr("audit_agent_api", audit_agent_api)
     enqueue_proc_fn = _pkg_attr("_call_enqueue_processing", _call_enqueue_processing)
 
-    preview = accessible_materials_fn(user, token=token).select_related("folder").filter(pk=material_id).first()
+    preview = (
+        accessible_materials_fn(user, token=token)
+        .select_related("folder", "folder__group")
+        .prefetch_related("groups")
+        .filter(pk=material_id)
+        .first()
+    )
     if preview is None:
         return api_error("NOT_FOUND", "Material not found.", status=404)
-    if not can_manage_material_fn(user, preview, token=token):
+    can_replace = (
+        can_manage_material_fn(user, preview, token=token)
+        if can_manage_material_fn is not can_manage_material
+        else can_edit_material_fn(user, preview, token=token)
+    )
+    if not can_replace:
         return api_error("PERMISSION_DENIED", "You do not have permission to replace this material.", status=403)
 
     raw_expected = post_data.get("expected_updated_at")
@@ -1051,7 +1080,7 @@ def _material_replace_view(request, material_id: int):
             Folder.objects.select_for_update().filter(pk=preview.folder_id, deleted_at__isnull=True).first()
         locked = (
             Material.objects.select_for_update(of=("self",))
-            .select_related("folder")
+            .select_related("folder", "folder__group")
             .prefetch_related("groups")
             .filter(pk=material_id, deleted_at__isnull=True)
             .first()
@@ -1062,7 +1091,12 @@ def _material_replace_view(request, material_id: int):
             or not accessible_materials_fn(user, token=token).filter(pk=locked.pk).exists()
         ):
             return api_error("NOT_FOUND", "Material not found.", status=404)
-        if not can_manage_material_fn(user, locked, token=token):
+        can_replace_locked = (
+            can_manage_material_fn(user, locked, token=token)
+            if can_manage_material_fn is not can_manage_material
+            else can_edit_material_fn(user, locked, token=token)
+        )
+        if not can_replace_locked:
             return api_error("PERMISSION_DENIED", "You do not have permission to replace this material.", status=403)
 
         matched, reason = matches_expected_updated_at(raw_expected, locked.updated_at)
@@ -1129,18 +1163,24 @@ def _material_update_view(request, material_id: int):
     accessible_groups_fn = _pkg_attr("accessible_groups", accessible_groups)
     accessible_collections_fn = _pkg_attr("accessible_collections", accessible_collections)
     can_manage_material_fn = _pkg_attr("can_manage_material", can_manage_material)
+    can_edit_material_fn = _pkg_attr("can_edit_material", can_edit_material)
     can_publish_to_group_fn = _pkg_attr("can_publish_to_group", can_publish_to_group)
 
     preview = (
         accessible_materials_fn(user, token=token)
-        .select_related("folder", "publication")
+        .select_related("folder", "folder__group", "publication")
         .prefetch_related("groups", "collections")
         .filter(pk=material_id)
         .first()
     )
     if preview is None:
         return api_error("NOT_FOUND", "Material not found.", status=404)
-    if not can_manage_material_fn(user, preview, token=token):
+    can_edit_preview = (
+        can_manage_material_fn(user, preview, token=token)
+        if can_manage_material_fn is not can_manage_material
+        else can_edit_material_fn(user, preview, token=token)
+    )
+    if not can_edit_preview:
         return api_error("PERMISSION_DENIED", "You do not have permission to update this material.", status=403)
 
     is_admin, allowed_group_id_set, allowed_collection_id_set = _pkg_attr("_user_access_sets", _user_access_sets)(
@@ -1305,7 +1345,7 @@ def _material_update_view(request, material_id: int):
             Folder.objects.select_for_update().filter(pk=preview.folder_id, deleted_at__isnull=True).first()
         locked = (
             Material.objects.select_for_update(of=("self",))
-            .select_related("folder", "publication")
+            .select_related("folder", "folder__group", "publication")
             .prefetch_related("groups", "collections")
             .filter(pk=material_id, deleted_at__isnull=True)
             .first()
@@ -1316,7 +1356,12 @@ def _material_update_view(request, material_id: int):
             or not accessible_materials_fn(user, token=token).filter(pk=locked.pk).exists()
         ):
             return api_error("NOT_FOUND", "Material not found.", status=404)
-        if not can_manage_material_fn(user, locked, token=token):
+        can_edit_locked = (
+            can_manage_material_fn(user, locked, token=token)
+            if can_manage_material_fn is not can_manage_material
+            else can_edit_material_fn(user, locked, token=token)
+        )
+        if not can_edit_locked:
             return api_error("PERMISSION_DENIED", "You do not have permission to update this material.", status=403)
         if requested_group_ids is not None and not is_admin:
             existing_group_ids = set(locked.groups.values_list("pk", flat=True))
@@ -1367,7 +1412,7 @@ def _material_update_view(request, material_id: int):
                 details={"field": "group_ids", "folder_group_id": locked.folder.group_id},
             )
         for col in selected_collections:
-            if not col.groups.filter(pk__in=selected_group_id_set).exists():
+            if col.groups.exists() and not col.groups.filter(pk__in=selected_group_id_set).exists():
                 return api_error(
                     "VALIDATION_ERROR",
                     f"Collection {col.pk} does not belong to any selected group.",
@@ -1932,3 +1977,476 @@ def _material_version_retry_view(request, material_id: int, version_id: int):
 
 material_version_restore = agent_method_dispatch({"POST": ("write", _material_version_restore_view)})
 material_version_retry = agent_method_dispatch({"POST": ("write", _material_version_retry_view)})
+
+
+def _material_lock_view(request, material_id: int):
+    user = request.agent_user
+    token = request.agent_token
+    accessible_materials_fn = _pkg_attr("accessible_materials", accessible_materials)
+    material = (
+        accessible_materials_fn(user, token=token)
+        .select_related("folder", "folder__group")
+        .prefetch_related("groups")
+        .filter(pk=material_id)
+        .first()
+    )
+    if material is None:
+        return api_error("NOT_FOUND", "Material not found.", status=404)
+
+    payload, err = parse_json_body(request, required=True)
+    if err is not None:
+        return err
+
+    target_locked, err = parse_bool_value(payload.get("is_locked"), field_name="is_locked")
+    if err is not None:
+        return err
+    if target_locked is None:
+        return api_error("VALIDATION_ERROR", "is_locked must be a boolean.", details={"field": "is_locked"})
+
+    if "expected_updated_at" in payload and payload["expected_updated_at"] is not None:
+        matched, reason = matches_expected_updated_at(payload.get("expected_updated_at"), material.updated_at)
+        if not matched:
+            return optimistic_lock_error(
+                payload.get("expected_updated_at"),
+                material.updated_at,
+                latest_snapshot={
+                    "id": material.pk,
+                    "is_locked": bool(material.is_locked),
+                    "updated_at": material.updated_at.isoformat() if material.updated_at else None,
+                },
+                reason=reason,
+            )
+
+    try:
+        updated = set_object_lock(user, material, is_locked=bool(target_locked), token=token)
+    except BulkOrganizePermissionError as exc:
+        return api_error("PERMISSION_DENIED", str(exc), status=403)
+    except BulkOrganizeNotFoundError as exc:
+        return api_error("NOT_FOUND", str(exc), status=404)
+    except BulkOrganizeValidationError as exc:
+        return api_error("VALIDATION_ERROR", str(exc), status=400)
+
+    _pkg_attr("audit_agent_api", audit_agent_api)(
+        request,
+        "material.lock" if updated.is_locked else "material.unlock",
+        updated,
+        details={"material_id": updated.pk, "is_locked": bool(updated.is_locked)},
+    )
+    return api_json_response(
+        {
+            "id": updated.pk,
+            "is_locked": bool(updated.is_locked),
+            "lifecycle_status": updated.lifecycle_status,
+            "updated_at": updated.updated_at.isoformat() if updated.updated_at else None,
+        }
+    )
+
+
+def _material_lifecycle_view(request, material_id: int):
+    user = request.agent_user
+    token = request.agent_token
+    accessible_materials_fn = _pkg_attr("accessible_materials", accessible_materials)
+    material = (
+        accessible_materials_fn(user, token=token)
+        .select_related("folder", "folder__group")
+        .prefetch_related("groups")
+        .filter(pk=material_id)
+        .first()
+    )
+    if material is None:
+        return api_error("NOT_FOUND", "Material not found.", status=404)
+
+    payload, err = parse_json_body(request, required=True)
+    if err is not None:
+        return err
+
+    new_status = payload.get("lifecycle_status")
+    if new_status is None:
+        new_status = payload.get("status")
+    if not isinstance(new_status, str) or new_status.strip() not in Material.LifecycleStatus.values:
+        return api_error(
+            "VALIDATION_ERROR",
+            "Invalid lifecycle_status.",
+            details={"field": "lifecycle_status", "allowed": list(Material.LifecycleStatus.values)},
+        )
+    new_status = new_status.strip()
+
+    if not can_edit_material(user, material, token=token):
+        return api_error(
+            "PERMISSION_DENIED",
+            "You do not have permission to update this material's lifecycle.",
+            status=403,
+        )
+
+    raw_expected = payload.get("expected_updated_at")
+    _, allowed_group_id_set, allowed_collection_id_set = _pkg_attr("_user_access_sets", _user_access_sets)(
+        user, token=token
+    )
+    matched, reason = matches_expected_updated_at(raw_expected, material.updated_at)
+    if not matched:
+        latest = serialize_material_detail_for_user(
+            material,
+            user=user,
+            allowed_group_id_set=allowed_group_id_set,
+            allowed_collection_id_set=allowed_collection_id_set,
+            token=token,
+        )
+        return optimistic_lock_error(
+            raw_expected,
+            material.updated_at,
+            latest_snapshot=_enrich_detail_payload(latest, material),
+            reason=reason,
+        )
+
+    try:
+        updated = transition_material_lifecycle(
+            user,
+            material,
+            new_status,
+            expected_updated_at=raw_expected,
+            token=token,
+            enqueue_index_fn=_pkg_attr("_call_enqueue_index_materials", _call_enqueue_index_materials),
+        )
+    except BulkOrganizeConflictError:
+        material.refresh_from_db()
+        latest = serialize_material_detail_for_user(
+            material,
+            user=user,
+            allowed_group_id_set=allowed_group_id_set,
+            allowed_collection_id_set=allowed_collection_id_set,
+            token=token,
+        )
+        return optimistic_lock_error(
+            raw_expected,
+            material.updated_at,
+            latest_snapshot=_enrich_detail_payload(latest, material),
+            reason="mismatch",
+        )
+    except BulkOrganizePermissionError as exc:
+        return api_error("PERMISSION_DENIED", str(exc), status=403)
+    except BulkOrganizeNotFoundError as exc:
+        return api_error("NOT_FOUND", str(exc), status=404)
+    except BulkOrganizeValidationError as exc:
+        return api_error("VALIDATION_ERROR", str(exc), status=400)
+
+    _pkg_attr("audit_agent_api", audit_agent_api)(
+        request,
+        "material.lifecycle.api",
+        updated,
+        details={"material_id": updated.pk, "lifecycle_status": updated.lifecycle_status},
+    )
+    return api_json_response(
+        _enrich_detail_payload(
+            serialize_material_detail_for_user(
+                updated,
+                user=user,
+                allowed_group_id_set=allowed_group_id_set,
+                allowed_collection_id_set=allowed_collection_id_set,
+                token=token,
+            ),
+            updated,
+        )
+    )
+
+
+def _material_cross_group_move_view(request, material_id: int):
+    user = request.agent_user
+    token = request.agent_token
+    accessible_materials_fn = _pkg_attr("accessible_materials", accessible_materials)
+    material = (
+        accessible_materials_fn(user, token=token)
+        .select_related("folder", "folder__group")
+        .prefetch_related("groups")
+        .filter(pk=material_id)
+        .first()
+    )
+    if material is None:
+        return api_error("NOT_FOUND", "Material not found.", status=404)
+
+    payload, err = parse_json_body(request, required=True)
+    if err is not None:
+        return err
+
+    target_group_id, err = _parse_int_value(payload.get("target_group_id"), field_name="target_group_id")
+    if err is not None:
+        return err
+
+    target_group = (
+        _pkg_attr("accessible_groups", accessible_groups)(user, token=token).filter(pk=target_group_id).first()
+    )
+    if target_group is None:
+        return api_error("NOT_FOUND", "Target project group not found.", status=404)
+
+    target_folder = None
+    if payload.get("target_folder_id") is not None:
+        target_folder_id, err = _parse_int_value(payload.get("target_folder_id"), field_name="target_folder_id")
+        if err is not None:
+            return err
+        target_folder = (
+            _pkg_attr("visible_folders", visible_folders)(user, token=token)
+            .filter(group=target_group, pk=target_folder_id)
+            .first()
+        )
+        if target_folder is None:
+            return api_error("NOT_FOUND", "Target folder not found in target group.", status=404)
+
+    shared_group_mode = str(payload.get("shared_group_mode") or "replace").strip()
+    confirm_public, err = parse_bool_value(
+        payload.get("confirm_public"),
+        field_name="confirm_public",
+        default=False,
+    )
+    if err is not None:
+        return err
+
+    raw_expected = payload.get("expected_updated_at")
+    _, allowed_group_id_set, allowed_collection_id_set = _pkg_attr("_user_access_sets", _user_access_sets)(
+        user, token=token
+    )
+    matched, reason = matches_expected_updated_at(raw_expected, material.updated_at)
+    if not matched:
+        latest = serialize_material_detail_for_user(
+            material,
+            user=user,
+            allowed_group_id_set=allowed_group_id_set,
+            allowed_collection_id_set=allowed_collection_id_set,
+            token=token,
+        )
+        return optimistic_lock_error(
+            raw_expected,
+            material.updated_at,
+            latest_snapshot=_enrich_detail_payload(latest, material),
+            reason=reason,
+        )
+
+    try:
+        result = cross_group_move_material(
+            user,
+            material,
+            target_group,
+            target_folder=target_folder,
+            shared_group_mode=shared_group_mode,
+            expected_updated_at=raw_expected,
+            confirm_public=bool(confirm_public),
+            token=token,
+            enqueue_index_fn=_pkg_attr("_call_enqueue_index_materials", _call_enqueue_index_materials),
+        )
+    except BulkOrganizeConflictError:
+        material.refresh_from_db()
+        latest = serialize_material_detail_for_user(
+            material,
+            user=user,
+            allowed_group_id_set=allowed_group_id_set,
+            allowed_collection_id_set=allowed_collection_id_set,
+            token=token,
+        )
+        return optimistic_lock_error(
+            raw_expected,
+            material.updated_at,
+            latest_snapshot=_enrich_detail_payload(latest, material),
+            reason="mismatch",
+        )
+    except BulkOrganizePublicConfirmationError as exc:
+        return api_error(
+            "VALIDATION_ERROR",
+            str(exc),
+            status=400,
+            details={"reason": "public_exposure_confirmation_required", **getattr(exc, "details", {})},
+        )
+    except BulkOrganizePermissionError as exc:
+        return api_error("PERMISSION_DENIED", str(exc), status=403)
+    except BulkOrganizeNotFoundError as exc:
+        return api_error("NOT_FOUND", str(exc), status=404)
+    except BulkOrganizeValidationError as exc:
+        return api_error("VALIDATION_ERROR", str(exc), status=400, details=getattr(exc, "details", None))
+
+    moved_material = result.pop("material", material)
+    audit_details = {
+        "material_id": moved_material.pk,
+        "source_group_id": result.get("source_group_id"),
+        "target_group_id": result.get("target_group_id"),
+        "shared_group_mode": result.get("shared_group_mode"),
+        "group_ids": result.get("group_ids"),
+        "folder_id": result.get("folder_id"),
+    }
+    _pkg_attr("audit_agent_api", audit_agent_api)(
+        request,
+        "material.cross_group_move",
+        moved_material,
+        details=audit_details,
+    )
+    payload_out = dict(audit_details)
+    payload_out["material"] = _enrich_detail_payload(
+        serialize_material_detail_for_user(
+            moved_material,
+            user=user,
+            allowed_group_id_set=allowed_group_id_set,
+            allowed_collection_id_set=allowed_collection_id_set,
+            token=token,
+        ),
+        moved_material,
+    )
+    return api_json_response(payload_out)
+
+
+def _material_extract_zip_view(request, material_id: int):
+    user = request.agent_user
+    token = request.agent_token
+    accessible_materials_fn = _pkg_attr("accessible_materials", accessible_materials)
+    material = (
+        accessible_materials_fn(user, token=token)
+        .select_related("folder", "folder__group", "current_version")
+        .prefetch_related("groups")
+        .filter(pk=material_id)
+        .first()
+    )
+    if material is None:
+        return api_error("NOT_FOUND", "Material not found.", status=404)
+
+    version = material.current_version
+    if version is None or not version.original_file:
+        return api_error(
+            "VALIDATION_ERROR", "Material has no attached archive file.", details={"material_id": material.pk}
+        )
+
+    payload = {}
+    if request.body:
+        payload, err = parse_json_body(request, required=False)
+        if err is not None:
+            return err
+
+    accessible_grp_qs = _pkg_attr("accessible_groups", accessible_groups)(user, token=token)
+    visible_folders_fn = _pkg_attr("visible_folders", visible_folders)
+
+    group = None
+    target_folder = None
+    if payload.get("target_folder_id") is not None:
+        tf_id, err = _parse_int_value(payload.get("target_folder_id"), field_name="target_folder_id")
+        if err is not None:
+            return err
+        target_folder = visible_folders_fn(user, token=token).select_related("group").filter(pk=tf_id).first()
+        if target_folder is None:
+            return api_error("NOT_FOUND", "Target folder not found.", status=404)
+        group = target_folder.group
+
+    if payload.get("group_id") is not None:
+        gid, err = _parse_int_value(payload.get("group_id"), field_name="group_id")
+        if err is not None:
+            return err
+        explicit_group = accessible_grp_qs.filter(pk=gid).first()
+        if explicit_group is None:
+            return api_error("NOT_FOUND", "Target project group not found.", status=404)
+        if target_folder is not None and target_folder.group_id != explicit_group.pk:
+            return api_error(
+                "VALIDATION_ERROR",
+                "target_folder_id does not belong to group_id.",
+                details={"fields": ["group_id", "target_folder_id"]},
+            )
+        group = explicit_group
+    elif group is None:
+        if material.folder_id and material.folder is not None:
+            group = accessible_grp_qs.filter(pk=material.folder.group_id).first()
+            target_folder = material.folder
+        else:
+            mat_groups = list(accessible_grp_qs.filter(pk__in=material.groups.values_list("pk", flat=True)))
+            if len(mat_groups) == 1:
+                group = mat_groups[0]
+            else:
+                return api_error(
+                    "VALIDATION_ERROR",
+                    "group_id is required when extracting an archive shared across multiple groups.",
+                    details={"field": "group_id"},
+                )
+
+    if group is None:
+        return api_error("NOT_FOUND", "Target project group not found.", status=404)
+
+    tags_str, err = _normalize_tags_input(payload.get("tags", ""), field_name="tags")
+    if err is not None:
+        return err
+
+    selected_category = None
+    if payload.get("category_id") is not None:
+        cat_id, err = _parse_int_value(payload.get("category_id"), field_name="category_id")
+        if err is not None:
+            return err
+        selected_category = MaterialCategory.objects.filter(pk=cat_id, is_active=True).first()
+        if selected_category is None:
+            return api_error(
+                "VALIDATION_ERROR", "Category does not exist or is inactive.", details={"field": "category_id"}
+            )
+
+    record_type = str(payload.get("record_type") or "").strip()
+    if record_type and record_type not in Material.RecordType.values:
+        return api_error(
+            "VALIDATION_ERROR",
+            f"Invalid record_type: {record_type}.",
+            details={"field": "record_type", "allowed": list(Material.RecordType.values)},
+        )
+
+    lifecycle_status = str(payload.get("lifecycle_status") or "").strip()
+    if lifecycle_status and lifecycle_status not in Material.LifecycleStatus.values:
+        return api_error(
+            "VALIDATION_ERROR",
+            f"Invalid lifecycle_status: {lifecycle_status}.",
+            details={"field": "lifecycle_status", "allowed": list(Material.LifecycleStatus.values)},
+        )
+
+    title_prefix = payload.get("title_prefix", "")
+    if title_prefix is None:
+        title_prefix = ""
+    if not isinstance(title_prefix, str):
+        return api_error("VALIDATION_ERROR", "title_prefix must be a string.", details={"field": "title_prefix"})
+
+    try:
+        result = extract_zip_to_folder(
+            user,
+            version.original_file,
+            group=group,
+            target_folder=target_folder,
+            tags=tags_str,
+            category=selected_category,
+            record_type=record_type,
+            lifecycle_status=lifecycle_status,
+            title_prefix=title_prefix.strip(),
+            token=token,
+            enqueue_index_fn=_pkg_attr("_call_enqueue_index_materials", _call_enqueue_index_materials),
+        )
+    except PermissionDenied as exc:
+        return api_error("PERMISSION_DENIED", str(exc) or "Permission denied.", status=403)
+    except ValidationError as exc:
+        return api_error("VALIDATION_ERROR", "; ".join(exc.messages), status=400)
+
+    created_materials = result["created_materials"]
+    created_folders = result["created_folders"]
+    _pkg_attr("audit_agent_api", audit_agent_api)(
+        request,
+        "material.zip.extract",
+        material,
+        details={
+            "material_id": material.pk,
+            "group_id": group.pk,
+            "target_folder_id": target_folder.pk if target_folder else None,
+            "file_count": result["file_count"],
+            "folders_created_count": len(created_folders),
+        },
+    )
+    return api_json_response(
+        {
+            "source_material_id": material.pk,
+            "group_id": group.pk,
+            "target_folder_id": target_folder.pk if target_folder else None,
+            "created_count": result["file_count"],
+            "folders_created_count": len(created_folders),
+            "total_bytes": result["total_bytes"],
+            "created_material_ids": [m.pk for m in created_materials],
+            "created_folder_ids": [f.pk for f in created_folders],
+        },
+        status=201,
+    )
+
+
+material_lock = agent_method_dispatch({"POST": ("write", _material_lock_view)})
+material_lifecycle = agent_method_dispatch({"POST": ("write", _material_lifecycle_view)})
+material_cross_group_move = agent_method_dispatch({"POST": ("write", _material_cross_group_move_view)})
+material_extract_zip = agent_method_dispatch({"POST": ("write", _material_extract_zip_view)})

@@ -1,9 +1,7 @@
 from datetime import date
-from pathlib import Path
-import tempfile
-import zipfile
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.db.models import F, Q, prefetch_related_objects
 from django.db.models.functions import Length, Substr
@@ -39,23 +37,25 @@ from ..services.bibliography import (
     publication_matches_author_role,
     publication_matches_journal,
 )
-from ..services.exports import bibliography, format_citation_apa, format_citation_gbt7714
+from ..services.diff import diff_material_versions
+from ..services.exports import bibliography, build_folder_archive_zip, format_citation_apa, format_citation_gbt7714
 from ..services.folders import (
     build_folder_path_map,
     can_create,
-    descendants,
     folder_choices,
     folder_material_counts,
     visible_folders,
 )
 from ..services.material_query import (
     MATERIAL_SORT_KEYS,
+    VALID_LIFECYCLE_STATUS_FILTERS,
     VALID_MATERIAL_STATUS_FILTERS,
     apply_material_list_filters,
     apply_material_list_sort,
     apply_material_queryset_filters,
     apply_material_queryset_sort,
     build_meili_material_filters,
+    compute_contextual_facets,
     effective_document_date,
     map_sort_to_meili,
     resolve_material_snippets,
@@ -65,7 +65,12 @@ from ..services.material_query import (
 from ..services.material_query import (
     SAFE_EXTENSION_RE as _SAFE_EXTENSION_RE,
 )
-from ..services.preview import TEXT_PREVIEW_EXTENSIONS, read_bounded_text
+from ..services.preview import (
+    TEXT_PREVIEW_EXTENSIONS,
+    build_zip_member_response,
+    list_zip_entries,
+    read_bounded_text,
+)
 from ..services.search import (
     search_materials,
     search_materials_page,
@@ -94,7 +99,7 @@ from .serializers import (
 _MATERIAL_ALLOWED_SORTS = MATERIAL_SORT_KEYS - {"relevance"}
 _PUBLICATION_EXPORT_FORMATS = frozenset({"json", "bibtex", "gbt7714", "apa"})
 _RECENT_TABS = frozenset({"all", "personal", "team"})
-_MATERIAL_LIST_FIELDS = MATERIAL_SUMMARY_FIELDS | frozenset({"has_file", "status"})
+_MATERIAL_LIST_FIELDS = MATERIAL_SUMMARY_FIELDS | frozenset({"has_file", "status", "lifecycle_status", "is_locked"})
 _DELETED_MATERIAL_FIELDS = _MATERIAL_LIST_FIELDS | frozenset({"deleted_at", "deleted_by", "can_restore"})
 
 
@@ -284,6 +289,22 @@ def _materials_list_view(request):
             "Invalid status filter.",
             details={"field": "status", "allowed_values": sorted(VALID_MATERIAL_STATUS_FILTERS)},
         )
+    lifecycle_status = strip_nul(request.GET.get("lifecycle_status", "")).strip().lower()
+    if lifecycle_status and lifecycle_status not in VALID_LIFECYCLE_STATUS_FILTERS:
+        return api_error(
+            "VALIDATION_ERROR",
+            "Invalid lifecycle_status filter.",
+            details={"field": "lifecycle_status", "allowed_values": sorted(VALID_LIFECYCLE_STATUS_FILTERS)},
+        )
+    legal_status = strip_nul(request.GET.get("legal_status", "")).strip()[:80]
+    project_stage = strip_nul(request.GET.get("project_stage", "")).strip()[:80]
+    degree_level = strip_nul(request.GET.get("degree_level", "")).strip()[:80]
+    semester = strip_nul(request.GET.get("semester", "")).strip()[:80]
+    include_facets, err = _parse_optional_bool(
+        request.GET.get("include_facets"), field_name="include_facets", default=False
+    )
+    if err is not None:
+        return err
 
     group_pk, err = _parse_optional_int(request, "group")
     if err is not None:
@@ -391,6 +412,11 @@ def _materials_list_view(request):
         author_role_filter=author_role_filter,
         has_file=has_file,
         status_filter=raw_status,
+        lifecycle_status=lifecycle_status,
+        legal_status=legal_status,
+        project_stage=project_stage,
+        degree_level=degree_level,
+        semester=semester,
         tag_filters=tag_filters,
     )
     meili_sort = map_sort_to_meili(effective_sort, has_query=bool(query))
@@ -476,6 +502,11 @@ def _materials_list_view(request):
             starred_filter=starred_filter,
             has_file=has_file,
             status_filter=raw_status,
+            lifecycle_status=lifecycle_status,
+            legal_status=legal_status,
+            project_stage=project_stage,
+            degree_level=degree_level,
+            semester=semester,
             tag_filters=tag_filters,
         )
         if effective_sort:
@@ -505,6 +536,11 @@ def _materials_list_view(request):
             starred_filter=starred_filter,
             has_file=has_file,
             status_filter=raw_status,
+            lifecycle_status=lifecycle_status,
+            legal_status=legal_status,
+            project_stage=project_stage,
+            degree_level=degree_level,
+            semester=semester,
             tag_filters=tag_filters,
         )
         db_sort = effective_sort or "-created_at"
@@ -555,13 +591,23 @@ def _materials_list_view(request):
             extra_fields={
                 "has_file": item.current_version_id is not None,
                 "status": _material_status_value(item),
+                "lifecycle_status": item.lifecycle_status,
+                "is_locked": bool(item.is_locked),
             },
         )
         if "current_version" in entry:
             _enrich_version_payload(entry["current_version"], item.current_version)
         serialized_items.append(entry)
 
-    return api_json_response({"items": serialized_items, "pagination": pagination})
+    payload = {"items": serialized_items, "pagination": pagination}
+    if include_facets:
+        payload["facets"] = compute_contextual_facets(
+            user,
+            record_type=raw_record_type,
+            allowed_group_ids=allowed_group_ids,
+            token=token,
+        )
+    return api_json_response(payload)
 
 
 def _material_detail_view(request, material_id: int):
@@ -602,7 +648,7 @@ def _material_detail_view(request, material_id: int):
     star_count = StarredMaterial.objects.filter(material=material).count()
 
     annotations_qs = (
-        material.annotations.select_related("author", "edited_by", "version")
+        material.annotations.select_related("author", "edited_by", "resolved_by", "version")
         .defer("version__extracted_text")
         .order_by("created_at", "pk")
     )
@@ -626,6 +672,14 @@ def _material_detail_view(request, material_id: int):
     )
     detail_payload["has_file"] = material.current_version_id is not None
     detail_payload["status"] = _material_status_value(material)
+    detail_payload["lifecycle_status"] = material.lifecycle_status
+    detail_payload["is_locked"] = bool(material.is_locked)
+    for ann_dict, ann_obj in zip(detail_payload.get("annotations", []), annotations, strict=False):
+        ann_dict["parent_id"] = ann_obj.parent_id
+        ann_dict["location_hint"] = ann_obj.location_hint or ""
+        ann_dict["is_resolved"] = bool(ann_obj.is_resolved)
+        ann_dict["resolved_by"] = serialize_user_summary(ann_obj.resolved_by) if ann_obj.resolved_by_id else None
+        ann_dict["resolved_at"] = iso_dt(ann_obj.resolved_at)
     _enrich_version_payload(detail_payload.get("current_version"), material.current_version)
     for ver_dict, ver_obj in zip(detail_payload.get("versions", []), versions, strict=False):
         _enrich_version_payload(ver_dict, ver_obj)
@@ -783,6 +837,7 @@ def _project_tree_view(request, group_id: int):
         )
         node["direct_material_count"] = direct_counts.get(folder.pk, 0)
         node["subtree_material_count"] = subtree_counts.get(folder.pk, 0)
+        node["is_locked"] = bool(folder.is_locked)
         return node
 
     if root_folder_pk is not None:
@@ -791,9 +846,11 @@ def _project_tree_view(request, group_id: int):
         seen_roots = set()
         tree = [_build_node(root, seen_roots) for root in children_by_parent.get(None, [])]
 
+    group_summary = serialize_group_summary(group)
+    group_summary["allow_public_write"] = bool(group.allow_public_write)
     return api_json_response(
         {
-            "group": serialize_group_summary(group),
+            "group": group_summary,
             "can_create_folder": can_create(user, group, token=token),
             "root_folder_id": root_folder_pk,
             "total_folders": len(all_folders),
@@ -1376,6 +1433,8 @@ def _materials_deleted_view(request):
             extra_fields={
                 "has_file": item.current_version_id is not None,
                 "status": _material_status_value(item),
+                "lifecycle_status": item.lifecycle_status,
+                "is_locked": bool(item.is_locked),
                 "deleted_at": iso_dt(item.deleted_at),
                 "deleted_by": serialize_user_summary(item.deleted_by),
                 "can_restore": can_restore_deleted_material(user, item, managed_group_ids=managed_ids, token=token),
@@ -1479,73 +1538,162 @@ def _folder_download_view(request, folder_id: int):
     if folder is None:
         return api_error("NOT_FOUND", "Folder not found.", status=404)
 
-    folder_ids = descendants(folder)
-    items = list(
-        accessible_materials(user, token=token)
-        .filter(folder_id__in=folder_ids)
-        .select_related("folder", "current_version")
+    include_manifest, err = _parse_optional_bool(
+        request.GET.get("include_manifest"), field_name="include_manifest", default=False
     )
-    total_bytes = sum(item.current_version.file_size for item in items if item.current_version_id)
-    if len(items) > 2000 or total_bytes > 1024**3:
-        return api_error(
-            "PAYLOAD_TOO_LARGE",
-            "Folder ZIP export exceeds 2000 files or 1 GB limit; download a subfolder instead.",
-            status=413,
-            details={"file_count": len(items), "total_bytes": total_bytes},
-        )
+    if err is not None:
+        return err
+    include_bib, err = _parse_optional_bool(request.GET.get("include_bib"), field_name="include_bib", default=False)
+    if err is not None:
+        return err
 
-    output = tempfile.TemporaryFile()
     try:
-        folders = {item.pk: item for item in visible_folders(user, token=token).filter(pk__in=folder_ids)}
-        if folder.pk not in folders:
-            output.close()
-            return api_error("NOT_FOUND", "Folder not found.", status=404)
-
-        def _relative(node):
-            names = []
-            seen = set()
-            curr = node
-            while curr is not None and curr.pk not in seen:
-                seen.add(curr.pk)
-                names.append(curr.name)
-                curr = folders.get(curr.parent_id)
-            return "/".join(reversed(names))
-
-        with zipfile.ZipFile(output, "w", zipfile.ZIP_STORED, allowZip64=True) as archive:
-            for node in folders.values():
-                rel_dir = _relative(node)
-                if rel_dir:
-                    archive.writestr(rel_dir + "/", b"")
-            used: set[str] = set()
-            for item in items:
-                version = item.current_version
-                if not version or not version.original_file or item.folder_id not in folders:
-                    continue
-                leaf_name = Path(version.original_name.replace("\\", "/")).name or f"material_{item.pk}"
-                rel_dir = _relative(folders[item.folder_id])
-                archive_name = f"{rel_dir}/{leaf_name}" if rel_dir else leaf_name
-                if archive_name.casefold() in used:
-                    archive_name = f"{rel_dir}/{item.pk}-{leaf_name}" if rel_dir else f"{item.pk}-{leaf_name}"
-                while archive_name.casefold() in used:
-                    suffix = f"{item.pk}-{len(used)}-{leaf_name}"
-                    archive_name = f"{rel_dir}/{suffix}" if rel_dir else suffix
-                used.add(archive_name.casefold())
-                with (
-                    version.original_file.open("rb") as source,
-                    archive.open(archive_name, "w", force_zip64=True) as destination,
-                ):
-                    while chunk := source.read(1024 * 1024):
-                        destination.write(chunk)
-        output.seek(0)
+        output, items = build_folder_archive_zip(
+            user,
+            folder,
+            include_manifest=bool(include_manifest),
+            include_bib=bool(include_bib),
+            token=token,
+        )
+    except ValueError as exc:
+        return api_error("PAYLOAD_TOO_LARGE", str(exc), status=413)
     except OSError:
-        output.close()
         return api_error("NOT_FOUND", "One or more source files are unavailable.", status=404)
 
-    audit_agent_api(request, "folder.download", folder, details={"count": len(items)})
+    audit_agent_api(
+        request,
+        "folder.download",
+        folder,
+        details={
+            "count": len(items),
+            "include_manifest": bool(include_manifest),
+            "include_bib": bool(include_bib),
+        },
+    )
     response = FileResponse(output, as_attachment=True, filename=f"{folder.name}.zip", content_type="application/zip")
     response["Cache-Control"] = "private, no-store"
     response["X-Content-Type-Options"] = "nosniff"
     return response
+
+
+def _material_zip_entries_view(request, material_id: int):
+    user = request.agent_user
+    token = request.agent_token
+    material = accessible_materials(user, token=token).select_related("current_version").filter(pk=material_id).first()
+    if material is None:
+        return api_error("NOT_FOUND", "Material not found.", status=404)
+
+    version = material.current_version
+    if version is None or not version.original_file:
+        return api_error("VALIDATION_ERROR", "Material has no attached file.", details={"material_id": material.pk})
+
+    try:
+        listing = list_zip_entries(version.original_file)
+    except ValueError as exc:
+        return api_error("VALIDATION_ERROR", str(exc), details={"material_id": material.pk})
+    except OSError:
+        return api_error("NOT_FOUND", "Material file is unavailable.", status=404)
+
+    return api_json_response(
+        {
+            "material_id": material.pk,
+            "version_id": version.pk,
+            "version_number": version.version_number,
+            **listing,
+        }
+    )
+
+
+def _material_zip_entry_download_view(request, material_id: int):
+    user = request.agent_user
+    token = request.agent_token
+    material = accessible_materials(user, token=token).select_related("current_version").filter(pk=material_id).first()
+    if material is None:
+        return api_error("NOT_FOUND", "Material not found.", status=404)
+
+    version = material.current_version
+    if version is None or not version.original_file:
+        return api_error("VALIDATION_ERROR", "Material has no attached file.", details={"material_id": material.pk})
+
+    raw_path = strip_nul(request.GET.get("path", "")).strip()
+    if not raw_path:
+        return api_error("VALIDATION_ERROR", "Query parameter 'path' is required.", details={"field": "path"})
+
+    as_download, err = _parse_optional_bool(request.GET.get("download"), field_name="download", default=True)
+    if err is not None:
+        return err
+
+    try:
+        response = build_zip_member_response(version.original_file, raw_path, download=bool(as_download))
+    except FileNotFoundError:
+        return api_error("NOT_FOUND", "Archive member not found.", status=404)
+    except ValueError as exc:
+        return api_error("VALIDATION_ERROR", str(exc), details={"field": "path"})
+    except OSError:
+        return api_error("NOT_FOUND", "Material file is unavailable.", status=404)
+
+    audit_agent_api(
+        request,
+        "material.zip.member_download",
+        material,
+        details={"material_id": material.pk, "version_id": version.pk, "path": raw_path},
+    )
+    response["Cache-Control"] = "private, no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+def _material_diff_view(request, material_id: int):
+    user = request.agent_user
+    token = request.agent_token
+    material = accessible_materials(user, token=token).select_related("current_version").filter(pk=material_id).first()
+    if material is None:
+        return api_error("NOT_FOUND", "Material not found.", status=404)
+
+    versions = list(material.versions.defer("extracted_text").order_by("version_number", "pk"))
+    by_num = {v.version_number: v for v in versions}
+
+    v1_num, err = _parse_optional_int(request, "v1", min_value=1, max_value=100000)
+    if err is not None:
+        return err
+    v2_num, err = _parse_optional_int(request, "v2", min_value=1, max_value=100000)
+    if err is not None:
+        return err
+    context_lines, err = _parse_optional_int(request, "context", min_value=0, max_value=20)
+    if err is not None:
+        return err
+    if context_lines is None:
+        context_lines = 3
+
+    if v1_num is None and v2_num is None:
+        if len(versions) < 2:
+            return api_error(
+                "VALIDATION_ERROR",
+                "At least two versions are required to diff, or pass v1 and v2.",
+                details={"material_id": material.pk},
+            )
+        left_version = versions[-2]
+        right_version = versions[-1]
+    elif v1_num is None or v2_num is None:
+        return api_error(
+            "VALIDATION_ERROR",
+            "Both v1 and v2 version numbers must be provided together.",
+            details={"fields": ["v1", "v2"]},
+        )
+    else:
+        left_version = by_num.get(v1_num)
+        right_version = by_num.get(v2_num)
+        if left_version is None or right_version is None:
+            return api_error("NOT_FOUND", "Requested material version not found.", status=404)
+
+    try:
+        diff_payload = diff_material_versions(material, left_version, right_version, context_lines=context_lines)
+    except ValidationError as exc:
+        return api_error("VALIDATION_ERROR", "; ".join(exc.messages), status=400)
+    except OSError:
+        return api_error("NOT_FOUND", "One or more version files are unavailable.", status=404)
+
+    return api_json_response({"material_id": material.pk, **diff_payload})
 
 
 materials_list = agent_method_dispatch({"GET": ("read", _materials_list_view)})
@@ -1553,6 +1701,9 @@ materials_deleted = agent_method_dispatch({"GET": ("read", _materials_deleted_vi
 material_detail = agent_method_dispatch({"GET": ("read", _material_detail_view)})
 material_text = agent_method_dispatch({"GET": ("read", _material_text_view)})
 material_download = agent_method_dispatch({"GET": ("read", _material_download_view)})
+material_zip_entries = agent_method_dispatch({"GET": ("read", _material_zip_entries_view)})
+material_zip_entry_download = agent_method_dispatch({"GET": ("read", _material_zip_entry_download_view)})
+material_diff = agent_method_dispatch({"GET": ("read", _material_diff_view)})
 batch_detail = agent_method_dispatch({"GET": ("read", _batch_status_view)})
 batch_status = agent_method_dispatch({"GET": ("read", _batch_status_view)})
 project_tree = agent_method_dispatch({"GET": ("read", _project_tree_view)})

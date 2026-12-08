@@ -1,0 +1,104 @@
+{% extends 'library/base.html' %}{% load static library_extras %}
+{% block title %}目录结构模板 · 系统管理{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <h1>目录结构模板（Folder Scaffolding）</h1>
+    <p>预定义标准化科研项目目录结构，项目负责人可在目录页一键创建全套子文件夹。</p>
+  </div>
+  <div class="heading-actions">
+    <a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a>
+  </div>
+</div>
+
+<div class="manage-workspace-stack">
+  {% if editing %}
+    <section class="manage-panel manage-edit-panel">
+      <div class="manage-edit-head">
+        <h2>编辑模板：{{ editing.name }}</h2>
+      </div>
+      <form method="post" action="{% url 'edit_folder_template' editing.pk %}" class="manage-form">
+        {% csrf_token %}
+        {% include 'library/manage_form_fields.html' %}
+        <div class="form-actions">
+          <a class="button ghost" href="{% url 'manage_folder_templates' %}">取消编辑</a>
+          <button type="submit" class="button primary">保存模板</button>
+        </div>
+      </form>
+    </section>
+  {% else %}
+    <details class="manage-create-disclosure"{% if form.errors %} open{% endif %}>
+      <summary class="manage-create-summary">
+        <span class="manage-create-trigger">新建目录结构模板</span>
+        <span class="muted manage-create-hint">每行一条目录路径（用 / 表示嵌套子目录）</span>
+      </summary>
+      <div class="manage-create-body">
+        <form method="post" action="{% url 'manage_folder_templates' %}" class="manage-form">
+          {% csrf_token %}
+          {% include 'library/manage_form_fields.html' %}
+          <div class="form-actions">
+            <button type="submit" class="button primary">保存模板</button>
+          </div>
+        </form>
+      </div>
+    </details>
+  {% endif %}
+
+  <section class="manage-panel">
+    <div class="table-toolbar">
+      <div>
+        <h2>可用模板</h2>
+        <span class="muted tabular">共 {{ templates|length }} 个模板</span>
+      </div>
+      <form method="get" action="{% url 'manage_folder_templates' %}" class="table-filter-box" role="search">
+        <label class="visually-hidden" for="filter-templates">搜索模板</label>
+        <input id="filter-templates" name="q" type="search" value="{{ query }}" placeholder="搜索模板名称…">
+        <button type="submit" class="button sm secondary">筛选</button>
+        {% if query %}<a class="button sm ghost" href="{% url 'manage_folder_templates' %}">重置</a>{% endif %}
+      </form>
+    </div>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="目录模板列表">
+      <table class="manage-table">
+        <caption>科研目录结构模板清单</caption>
+        <thead>
+          <tr>
+            <th scope="col">模板名称</th>
+            <th scope="col">适用范围</th>
+            <th scope="col">说明</th>
+            <th scope="col">状态</th>
+            <th scope="col">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for tpl in templates %}
+            <tr>
+              <th scope="row">{{ tpl.name }}</th>
+              <td data-label="适用范围">{% if tpl.group %}{{ tpl.group.name }}{% else %}<span class="tag">全局模板</span>{% endif %}</td>
+              <td data-label="说明">{{ tpl.description|default:'—' }}</td>
+              <td data-label="状态"><span class="status-dot-label {% if tpl.is_active %}is-active{% else %}is-inactive{% endif %}">{% if tpl.is_active %}启用{% else %}停用{% endif %}</span></td>
+              <td data-label="操作">
+                {% if is_admin or tpl.group_id %}
+                  <a class="table-action" href="{% url 'edit_folder_template' tpl.pk %}">编辑</a>
+                  <form method="post" action="{% url 'manage_folder_templates' %}" class="inline-action-form">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="delete">
+                    <input type="hidden" name="template_id" value="{{ tpl.pk }}">
+                    <button type="submit" class="link-button danger">删除</button>
+                  </form>
+                {% else %}
+                  <span class="muted">全局只读</span>
+                {% endif %}
+              </td>
+            </tr>
+          {% empty %}
+            <tr>
+              <td colspan="5" class="muted">暂无目录结构模板。</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+{% endblock %}

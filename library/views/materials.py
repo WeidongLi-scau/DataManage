@@ -6,7 +6,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Count, Exists, OuterRef, Q
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -35,16 +35,32 @@ from ..permissions import (
     accessible_recycle_bin_folders,
     accessible_recycle_bin_materials,
     can_access_recycle_bin,
+    can_annotate_material,
+    can_edit_material,
+    can_lock_object,
+    can_manage_collection,
     can_manage_material,
     can_publish_to_group,
     can_purge_recycle_bin,
     can_restore_deleted_material,
+    can_write_folder,
     managed_group_id_set,
     requires_public_exposure_confirmation,
 )
 from ..services.audit import build_audit_diff, get_material_audit_history
-from ..services.folders import build_folder_path_map
-from ..services.material_ops import can_retry_material_version, replace_material_version, restore_single_material
+from ..services.diff import diff_material_versions
+from ..services.folders import build_folder_path_map, visible_folders
+from ..services.material_ops import (
+    BulkOrganizeConflictError,
+    BulkOrganizeError,
+    BulkOrganizeNotFoundError,
+    can_retry_material_version,
+    replace_material_version,
+    restore_single_material,
+    set_object_lock,
+    transition_material_lifecycle,
+    upsert_collection_item,
+)
 from ..services.metadata_schemas import (
     build_extra_metadata_display,
     build_extra_metadata_form_groups,
@@ -57,6 +73,7 @@ from ..services.preview import (
     _extract_version_text,
     build_detail_preview_context,
     check_preview_rate_limit,
+    extract_zip_to_folder,
     get_extracted_text_summary,
 )
 from ..services.uploads import rollback_blob_cleanup
@@ -230,32 +247,71 @@ def _build_material_detail_context(
     material,
     *,
     replace_conflict: bool = False,
+    lifecycle_conflict: bool = False,
     expected_updated_at: str | None = None,
 ) -> dict:
-    can_manage = can_manage_material(request.user, material)
+    is_admin = bool(request.user.is_staff or request.user.is_superuser)
+    managed_ids = None if is_admin else (managed_group_id_set(request.user) or set())
+    active_gids = {g.pk for g in material.groups.all() if g.is_active}
+    can_manage = can_manage_material(request.user, material, managed_group_ids=managed_ids)
+    can_edit = True if is_admin else can_edit_material(request.user, material, managed_group_ids=managed_ids)
+    can_lock_material = True if is_admin else bool(active_gids and active_gids.issubset(managed_ids))
+    can_annotate = True if is_admin else can_annotate_material(request.user, material)
+    can_archive = bool(is_admin or (active_gids and active_gids.issubset(managed_ids)))
     now = timezone.now()
     versions = list(material.versions.select_related("created_by").defer("extracted_text").all())
+    versions_by_pk = {v.pk: v for v in versions}
     for version in versions:
         version.can_preview = can_preview_version(version)
         version.can_retry = _compat("_can_retry_version", _can_retry_version, _ORIG_CAN_RETRY_VERSION, "library.views")(
             request.user, material, version, now=now
         )
 
-    is_starred = StarredMaterial.objects.filter(user=request.user, material=material).exists()
-    star_count = StarredMaterial.objects.filter(material=material).count()
+    star_agg = StarredMaterial.objects.filter(material=material).aggregate(
+        total=Count("pk"),
+        mine=Count("pk", filter=Q(user=request.user)),
+    )
+    star_count = int(star_agg["total"] or 0)
+    is_starred = bool(star_agg["mine"])
 
     ann_version_raw = strip_nul(request.GET.get("ann_version") or "").strip()
     ann_version_filter = _parse_ascii_int(ann_version_raw, min_value=1, max_value=10000) if ann_version_raw else None
     annotations_qs = (
-        material.annotations.select_related("author", "edited_by", "version")
+        material.annotations.select_related("author", "edited_by", "resolved_by", "version", "parent")
         .defer("version__extracted_text")
         .order_by("created_at", "pk")
     )
     if ann_version_filter is not None:
         annotations_qs = annotations_qs.filter(version_number=ann_version_filter)
     annotations = list(annotations_qs)
+    root_annotations = []
+    root_ids = set()
+    replies_by_parent: dict[int, list] = {}
     for ann in annotations:
-        ann.can_modify = request.user.is_staff or request.user.is_superuser or ann.author_id == request.user.id
+        ann.can_modify = bool(can_annotate and (is_admin or ann.author_id == request.user.id))
+        ann.can_resolve = bool(can_annotate and (is_admin or ann.author_id == request.user.id or can_edit))
+        ann.reply_list = []
+        if ann.parent_id is None:
+            root_annotations.append(ann)
+            root_ids.add(ann.pk)
+        else:
+            replies_by_parent.setdefault(ann.parent_id, []).append(ann)
+    for root in root_annotations:
+        root.reply_list = replies_by_parent.get(root.pk, [])
+    for parent_id, reply_items in replies_by_parent.items():
+        if parent_id not in root_ids:
+            root_annotations.extend(reply_items)
+
+    v1_id = _parse_ascii_int(request.GET.get("v1"), min_value=1) if request.GET.get("v1") else None
+    v2_id = _parse_ascii_int(request.GET.get("v2"), min_value=1) if request.GET.get("v2") else None
+    version_diff = None
+    diff_v1_id = v1_id
+    diff_v2_id = v2_id
+    if v1_id is not None and v2_id is not None and v1_id in versions_by_pk and v2_id in versions_by_pk:
+        version_diff = diff_material_versions(material, versions_by_pk[v1_id], versions_by_pk[v2_id])
+    elif len(versions) >= 2:
+        diff_v1_id = diff_v1_id or versions[1].pk
+        diff_v2_id = diff_v2_id or versions[0].pk
 
     accessible_qs = accessible_materials(request.user)
     raw_relation_pairs = MaterialRelation.relation_pairs_for(material, accessible_qs)
@@ -382,28 +438,77 @@ def _build_material_detail_context(
     ]
     folder_path_map = build_folder_path_map(folder_ids_for_paths) if folder_ids_for_paths else {}
 
+    has_any_group_subq = MaterialCollection.groups.through.objects.filter(materialcollection_id=OuterRef("pk"))
+    if is_admin:
+        group_col_q = (
+            Exists(has_any_group_subq.filter(archivegroup_id__in=active_gids)) if active_gids else Q(pk__in=[])
+        )
+    else:
+        group_col_q = (
+            Exists(has_any_group_subq.filter(archivegroup_id__in=active_gids))
+            & Exists(has_any_group_subq.filter(archivegroup_id__in=managed_ids))
+            if (active_gids and managed_ids)
+            else Q(pk__in=[])
+        )
+    personal_col_q = ~Exists(has_any_group_subq) & Q(created_by=request.user)
+    manageable_reading_lists = list(
+        MaterialCollection.objects.filter(is_active=True)
+        .filter(personal_col_q | group_col_q)
+        .annotate(_has_groups=Exists(has_any_group_subq))
+        .order_by("name", "pk")
+    )
+    for col in manageable_reading_lists:
+        col.is_personal = not col._has_groups
+    current_collection_ids = {c.pk for c in material.collections.all()}
+
+    zip_extract_groups = []
+    zip_extract_folders = []
+    if preview_ctx.get("preview_kind") == "zip":
+        zip_extract_groups = [g for g in material.groups.all() if g.is_active and can_publish_to_group(request.user, g)]
+        if zip_extract_groups:
+            zip_extract_folders = [
+                f
+                for f in visible_folders(request.user).filter(group__in=zip_extract_groups)
+                if can_write_folder(request.user, f)
+            ]
+
     return {
         "material": material,
         "versions": versions,
+        "preview_version": current_version,
         "can_manage": can_manage,
+        "can_edit": can_edit,
+        "can_lock_material": can_lock_material,
+        "can_annotate": can_annotate,
+        "can_archive": can_archive,
+        "lifecycle_choices": Material.LifecycleStatus.choices,
         "can_preview": can_preview,
         "is_starred": is_starred,
         "star_count": star_count,
         "annotations": annotations,
+        "root_annotations": root_annotations,
         "ann_version_filter": ann_version_filter,
+        "version_diff": version_diff,
+        "diff_v1_id": diff_v1_id,
+        "diff_v2_id": diff_v2_id,
+        "manageable_reading_lists": manageable_reading_lists,
+        "current_collection_ids": current_collection_ids,
+        "zip_extract_groups": zip_extract_groups,
+        "zip_extract_folders": zip_extract_folders,
         "relation_pairs": relation_pairs,
         "relation_candidates": relation_candidates,
         "rel_q": rel_q,
         "relation_types": MaterialRelation.RelationType.choices,
         "extra_metadata_rows": build_extra_metadata_display(material),
         "folder_path_map": folder_path_map,
-        "audit_history": get_material_audit_history(material) if can_manage else [],
+        "audit_history": get_material_audit_history(material) if (can_manage or can_edit) else [],
         "version_notes_form": VersionNotesForm(),
         "download_url": reverse("download_material", args=[material.pk]) if current_version else "",
         "expected_updated_at": (
             expected_updated_at if expected_updated_at is not None else _version_token(material.updated_at)
         ),
         "replace_conflict": replace_conflict,
+        "lifecycle_conflict": lifecycle_conflict,
         **preview_ctx,
     }
 
@@ -427,8 +532,11 @@ def edit_material(request, material_id):
         accessible_materials(request.user).select_related("folder", "publication", "publication__journal"),
         pk=material_id,
     )
-    if not can_manage_material(request.user, material):
-        messages.error(request, "只有上传者或管理员可以编辑该资料。")
+    if not can_edit_material(request.user, material):
+        if material.is_locked or (material.folder_id and material.folder and material.folder.is_locked):
+            messages.error(request, "该资料或所在目录已锁定，仅项目负责人或管理员可编辑。")
+        else:
+            messages.error(request, "只有上传者、分组编辑者或管理员可以编辑该资料。")
         return redirect("material_detail", material_id=material.pk)
     include_groups = True
     allowed_groups = (
@@ -511,7 +619,7 @@ def edit_material(request, material_id):
                     not locked
                     or (locked.folder_id and locked.folder.deleted_at is not None)
                     or not accessible_materials(request.user).filter(pk=locked.pk).exists()
-                    or not can_manage_material(request.user, locked)
+                    or not can_edit_material(request.user, locked)
                 ):
                     raise Http404
                 submitted_token = request.POST.get("expected_updated_at", "").strip()
@@ -538,13 +646,25 @@ def edit_material(request, material_id):
                         raise ValidationError("groups")
                 selected_collection_ids = [collection.pk for collection in selected_collections]
                 if selected_collection_ids:
-                    valid_collection_ids = set(
+                    group_linked_collection_ids = set(
                         MaterialCollection.groups.through.objects.filter(
                             materialcollection_id__in=selected_collection_ids,
-                            archivegroup_id__in=selected_group_ids,
                         ).values_list("materialcollection_id", flat=True)
                     )
-                    invalid_collection = any(cid not in valid_collection_ids for cid in selected_collection_ids)
+                    valid_group_collection_ids = (
+                        set(
+                            MaterialCollection.groups.through.objects.filter(
+                                materialcollection_id__in=group_linked_collection_ids,
+                                archivegroup_id__in=selected_group_ids,
+                            ).values_list("materialcollection_id", flat=True)
+                        )
+                        if group_linked_collection_ids
+                        else set()
+                    )
+                    invalid_collection = any(
+                        cid in group_linked_collection_ids and cid not in valid_group_collection_ids
+                        for cid in selected_collection_ids
+                    )
                 else:
                     invalid_collection = False
                 if not selected_groups:
@@ -662,9 +782,12 @@ def edit_material(request, material_id):
 @login_required
 @require_POST
 def replace_material(request, material_id):
-    material = get_object_or_404(accessible_materials(request.user), pk=material_id)
-    if not can_manage_material(request.user, material):
-        messages.error(request, "只有上传者或管理员可以替换文件。")
+    material = get_object_or_404(accessible_materials(request.user).select_related("folder"), pk=material_id)
+    if not can_edit_material(request.user, material):
+        if material.is_locked or (material.folder_id and material.folder and material.folder.is_locked):
+            messages.error(request, "该资料或所在目录已锁定，仅项目负责人或管理员可替换文件。")
+        else:
+            messages.error(request, "只有上传者、分组编辑者或管理员可以替换文件。")
         return redirect("material_detail", material_id=material.pk)
     uploaded = request.FILES.get("file")
     notes_form = VersionNotesForm(request.POST)
@@ -690,7 +813,7 @@ def replace_material(request, material_id):
                     not locked
                     or (locked.folder_id and locked.folder.deleted_at is not None)
                     or not accessible_materials(request.user).filter(pk=locked.pk).exists()
-                    or not can_manage_material(request.user, locked)
+                    or not can_edit_material(request.user, locked)
                 ):
                     raise Http404
                 submitted_token = request.POST.get("expected_updated_at", "").strip()
@@ -1191,6 +1314,11 @@ def _is_json_request(request):
 def material_annotation_create(request, material_id):
     material = get_object_or_404(accessible_materials(request.user), pk=material_id)
     is_json = _is_json_request(request)
+    if not can_annotate_material(request.user, material):
+        if is_json:
+            return JsonResponse({"ok": False, "error": "当前账户无权对该资料添加批注。"}, status=403)
+        raise PermissionDenied("当前账户无权对该资料添加批注。")
+
     body = strip_nul(request.POST.get("body") or "").strip()[:5000]
     if not body:
         if is_json:
@@ -1198,21 +1326,40 @@ def material_annotation_create(request, material_id):
         messages.error(request, "批注内容不能为空。")
         return redirect(f"{reverse('material_detail', args=[material.pk])}#annotations-section")
 
+    parent = None
+    raw_parent_id = (request.POST.get("parent_id") or "").strip()
+    if raw_parent_id:
+        parent_pk = _parse_ascii_int(raw_parent_id, min_value=1)
+        if parent_pk is None:
+            raise Http404
+        parent = get_object_or_404(MaterialAnnotation.objects.filter(material=material), pk=parent_pk)
+        if parent.parent_id is not None:
+            if is_json:
+                return JsonResponse({"ok": False, "error": "仅支持一级回复，无法嵌套回复。"}, status=400)
+            messages.error(request, "仅支持一级回复，无法对已有回复再次嵌套回复。")
+            return redirect(f"{reverse('material_detail', args=[material.pk])}#annotations-section")
+
+    location_hint = strip_nul(request.POST.get("location_hint") or "").strip()[:120]
+
     raw_version_id = (request.POST.get("version_id") or "").strip()
     if raw_version_id:
         version_id = _parse_ascii_int(raw_version_id)
         if version_id is None:
             raise Http404
         version = get_object_or_404(material.versions.defer("extracted_text"), pk=version_id)
+    elif parent is not None and parent.version_id:
+        version = parent.version
     else:
         version = material.current_version
-    version_number = version.version_number if version else 1
+    version_number = version.version_number if version else (parent.version_number if parent is not None else 1)
 
     annotation = MaterialAnnotation(
         material=material,
         version=version,
         version_number=version_number,
         author=request.user,
+        parent=parent,
+        location_hint=location_hint,
         body=body,
     )
     annotation.full_clean()
@@ -1224,6 +1371,8 @@ def material_annotation_create(request, material_id):
         material,
         annotation_id=annotation.pk,
         version_number=annotation.version_number,
+        parent_id=annotation.parent_id,
+        location_hint=annotation.location_hint,
     )
     if is_json:
         return JsonResponse(
@@ -1233,12 +1382,15 @@ def material_annotation_create(request, material_id):
                     "id": annotation.pk,
                     "version_id": annotation.version_id,
                     "version_number": annotation.version_number,
+                    "parent_id": annotation.parent_id,
+                    "location_hint": annotation.location_hint,
+                    "is_resolved": annotation.is_resolved,
                     "body": annotation.body,
                 },
             },
             status=201,
         )
-    messages.success(request, "已添加版本批注。")
+    messages.success(request, "已添加回复。" if parent else "已添加版本批注。")
     return redirect(f"{reverse('material_detail', args=[material.pk])}#annotations-section")
 
 
@@ -1252,7 +1404,9 @@ def material_annotation_edit(request, annotation_id):
     if not accessible_materials(request.user).filter(pk=annotation.material_id).exists():
         raise Http404
     is_json = _is_json_request(request)
-    if not (request.user.is_staff or request.user.is_superuser or annotation.author_id == request.user.id):
+    if not can_annotate_material(request.user, annotation.material) or not (
+        request.user.is_staff or request.user.is_superuser or annotation.author_id == request.user.id
+    ):
         if is_json:
             return JsonResponse({"ok": False, "error": "只有批注作者或管理员可以编辑该批注。"}, status=403)
         raise PermissionDenied("只有批注作者或管理员可以编辑该批注。")
@@ -1273,6 +1427,9 @@ def material_annotation_edit(request, annotation_id):
         annotation.version = version
         annotation.version_number = version.version_number
 
+    if "location_hint" in request.POST:
+        annotation.location_hint = strip_nul(request.POST.get("location_hint") or "").strip()[:120]
+
     annotation.body = body
     annotation.edited_by = request.user
     annotation.full_clean()
@@ -1284,6 +1441,7 @@ def material_annotation_edit(request, annotation_id):
         annotation.material,
         annotation_id=annotation.pk,
         version_number=annotation.version_number,
+        location_hint=annotation.location_hint,
     )
     if is_json:
         return JsonResponse(
@@ -1293,11 +1451,67 @@ def material_annotation_edit(request, annotation_id):
                     "id": annotation.pk,
                     "version_id": annotation.version_id,
                     "version_number": annotation.version_number,
+                    "parent_id": annotation.parent_id,
+                    "location_hint": annotation.location_hint,
+                    "is_resolved": annotation.is_resolved,
                     "body": annotation.body,
                 },
             }
         )
     messages.success(request, "批注已更新。")
+    return redirect(f"{reverse('material_detail', args=[annotation.material_id])}#annotations-section")
+
+
+@login_required
+@require_POST
+def material_annotation_resolve(request, annotation_id):
+    annotation = get_object_or_404(
+        MaterialAnnotation.objects.select_related("material", "material__folder"),
+        pk=annotation_id,
+    )
+    if not accessible_materials(request.user).filter(pk=annotation.material_id).exists():
+        raise Http404
+    is_json = _is_json_request(request)
+    is_admin = bool(request.user.is_staff or request.user.is_superuser)
+    can_resolve = can_annotate_material(request.user, annotation.material) and (
+        is_admin or annotation.author_id == request.user.id or can_edit_material(request.user, annotation.material)
+    )
+    if not can_resolve:
+        if is_json:
+            return JsonResponse({"ok": False, "error": "无权切换该批注的解决状态。"}, status=403)
+        raise PermissionDenied("无权切换该批注的解决状态。")
+
+    if "is_resolved" in request.POST:
+        target_resolved = request.POST.get("is_resolved") in {"1", "true", "on", "yes"}
+    else:
+        target_resolved = not annotation.is_resolved
+
+    annotation.is_resolved = target_resolved
+    if target_resolved:
+        annotation.resolved_by = request.user
+        annotation.resolved_at = timezone.now()
+    else:
+        annotation.resolved_by = None
+        annotation.resolved_at = None
+    annotation.save(update_fields=["is_resolved", "resolved_by", "resolved_at", "updated_at"])
+    _call_audit(
+        _audit,
+        request,
+        "material.annotation.resolve",
+        annotation.material,
+        annotation_id=annotation.pk,
+        is_resolved=annotation.is_resolved,
+    )
+    if is_json:
+        return JsonResponse(
+            {
+                "ok": True,
+                "annotation_id": annotation.pk,
+                "is_resolved": annotation.is_resolved,
+                "resolved_at": annotation.resolved_at.isoformat() if annotation.resolved_at else None,
+            }
+        )
+    messages.success(request, "批注已标记为已解决。" if annotation.is_resolved else "批注已重新打开。")
     return redirect(f"{reverse('material_detail', args=[annotation.material_id])}#annotations-section")
 
 
@@ -1311,7 +1525,9 @@ def material_annotation_delete(request, annotation_id):
     if not accessible_materials(request.user).filter(pk=annotation.material_id).exists():
         raise Http404
     is_json = _is_json_request(request)
-    if not (request.user.is_staff or request.user.is_superuser or annotation.author_id == request.user.id):
+    if not can_annotate_material(request.user, annotation.material) or not (
+        request.user.is_staff or request.user.is_superuser or annotation.author_id == request.user.id
+    ):
         if is_json:
             return JsonResponse({"ok": False, "error": "只有批注作者或管理员可以删除该批注。"}, status=403)
         raise PermissionDenied("只有批注作者或管理员可以删除该批注。")
@@ -1473,3 +1689,197 @@ def material_relation_delete(request, material_id, relation_id):
         return JsonResponse({"ok": True, "deleted_id": rel_pk})
     messages.success(request, "已移除资料关联。")
     return redirect(f"{reverse('material_detail', args=[material.pk])}#relations-section")
+
+
+@login_required
+@require_POST
+def material_lock_toggle(request, material_id):
+    material = get_object_or_404(accessible_materials(request.user).select_related("folder"), pk=material_id)
+    if not can_lock_object(request.user, material):
+        raise Http404
+    target_locked = request.POST.get("is_locked") in {"1", "true", "on", "yes"}
+    try:
+        updated = set_object_lock(request.user, material, is_locked=target_locked)
+        messages.success(request, "资料已锁定（仅管理员/负责人可修改）。" if updated.is_locked else "资料已解锁。")
+    except BulkOrganizeError as exc:
+        messages.error(request, str(exc))
+    return redirect("material_detail", material_id=material.pk)
+
+
+@login_required
+@require_POST
+def material_lifecycle_transition(request, material_id):
+    material = get_object_or_404(
+        accessible_materials(request.user)
+        .select_related("folder", "folder__group", "folder__parent", "category", "publication", "publication__journal")
+        .prefetch_related("collections", "groups"),
+        pk=material_id,
+    )
+    new_status = (request.POST.get("lifecycle_status") or "").strip()
+    force_overwrite = request.POST.get("force_overwrite") == "1"
+    expected_token = None if force_overwrite else ((request.POST.get("expected_updated_at") or "").strip() or None)
+    try:
+        updated = transition_material_lifecycle(
+            request.user,
+            material,
+            new_status,
+            expected_updated_at=expected_token,
+            enqueue_index_fn=_call_enqueue_index_materials,
+        )
+        from . import search as search_views
+
+        search_views.bump_facet_catalog_version()
+        messages.success(request, f"资料生命周期状态已更新为「{updated.get_lifecycle_status_display()}」。")
+        return redirect("material_detail", material_id=material.pk)
+    except BulkOrganizeConflictError:
+        latest_material = get_object_or_404(
+            accessible_materials(request.user)
+            .select_related(
+                "folder", "folder__group", "folder__parent", "category", "publication", "publication__journal"
+            )
+            .prefetch_related("collections", "groups"),
+            pk=material.pk,
+        )
+        return render(
+            request,
+            "library/detail.html",
+            _build_material_detail_context(
+                request,
+                latest_material,
+                lifecycle_conflict=True,
+                expected_updated_at=_version_token(latest_material.updated_at),
+            ),
+            status=409,
+        )
+    except BulkOrganizeNotFoundError as exc:
+        raise Http404 from exc
+    except BulkOrganizeError as exc:
+        messages.error(request, str(exc))
+        return redirect("material_detail", material_id=material.pk)
+
+
+@login_required
+@require_POST
+def extract_material_zip(request, material_id):
+    material = get_object_or_404(
+        accessible_materials(request.user)
+        .select_related("folder", "folder__group", "current_version", "category")
+        .prefetch_related("groups"),
+        pk=material_id,
+    )
+    version = material.current_version
+    if not version or not version.original_file or (version.extension or "").lower() != ".zip":
+        raise Http404
+
+    folder_raw = (request.POST.get("target_folder_id") or "").strip()
+    target_folder = None
+    target_group = None
+    if folder_raw:
+        folder_pk = _parse_ascii_int(folder_raw, min_value=1)
+        if folder_pk is None:
+            raise Http404
+        target_folder = get_object_or_404(visible_folders(request.user), pk=folder_pk)
+        target_group = target_folder.group
+    else:
+        group_raw = (request.POST.get("target_group_id") or "").strip()
+        if group_raw:
+            group_pk = _parse_ascii_int(group_raw, min_value=1)
+            if group_pk is None:
+                raise Http404
+            target_group = get_object_or_404(_group_queryset(request.user), pk=group_pk)
+        elif material.folder_id and material.folder:
+            target_folder = material.folder
+            target_group = material.folder.group
+        else:
+            target_group = next((g for g in material.groups.all() if g.is_active), None)
+
+    if target_group is None:
+        messages.error(request, "请选择可写入的目标项目/课题组。")
+        return redirect("material_detail", material_id=material.pk)
+
+    try:
+        result = extract_zip_to_folder(
+            request.user,
+            version.original_file,
+            group=target_group,
+            target_folder=target_folder,
+            tags=material.tags,
+            category=material.category,
+            record_type=material.record_type,
+            enqueue_index_fn=_call_enqueue_index_materials,
+        )
+        for vid in result["version_ids"]:
+            _call_enqueue_processing(vid)
+        from . import search as search_views
+
+        search_views.bump_facet_catalog_version()
+        messages.success(
+            request,
+            f"已解压归档文件并导入 {result['file_count']} 份资料（新建 {len(result['created_folders'])} 个目录）。",
+        )
+        if target_folder:
+            return redirect("folder_browse", group_id=target_group.pk, folder_id=target_folder.pk)
+        if result["created_folders"]:
+            return redirect("folder_browse", group_id=target_group.pk, folder_id=result["created_folders"][0].pk)
+        return redirect("group_browse", group_id=target_group.pk)
+    except (ValidationError, PermissionDenied, ValueError, OSError) as exc:
+        err_msg = "；".join(exc.messages) if isinstance(exc, ValidationError) else (str(exc) or "ZIP 压缩包解压失败。")
+        messages.error(request, err_msg)
+        return redirect("material_detail", material_id=material.pk)
+
+
+@login_required
+@require_POST
+def material_add_to_collection(request, material_id):
+    material = get_object_or_404(
+        accessible_materials(request.user).prefetch_related("groups"),
+        pk=material_id,
+    )
+    collection_id = _parse_ascii_int(request.POST.get("collection_id"), min_value=1)
+    if collection_id is None:
+        messages.error(request, "请选择有效的专题合集或阅读清单。")
+        return redirect("material_detail", material_id=material.pk)
+
+    collection = get_object_or_404(
+        accessible_collections(request.user).prefetch_related("groups"),
+        pk=collection_id,
+    )
+    if not can_manage_collection(request.user, collection):
+        raise Http404
+
+    col_gids = {g.pk for g in collection.groups.all()}
+    mat_gids = {g.pk for g in material.groups.all()}
+    if col_gids and not (col_gids & mat_gids):
+        messages.error(request, "该资料不属于此专题合集关联的项目组，无法加入。")
+        return redirect("material_detail", material_id=material.pk)
+
+    raw_pos = (request.POST.get("position") or "").strip()
+    pos = None
+    if raw_pos:
+        pos = _parse_ascii_int(raw_pos, min_value=0)
+        if pos is None:
+            messages.error(request, "排序序号须为非负整数。")
+            return redirect("material_detail", material_id=material.pk)
+    note = strip_nul(request.POST.get("curator_note") or "").strip()[:1000]
+    try:
+        with transaction.atomic():
+            item = upsert_collection_item(
+                collection,
+                material,
+                added_by=request.user,
+                position=pos,
+                curator_note=note if note or "curator_note" in request.POST else None,
+            )
+            _call_audit(
+                _audit,
+                request,
+                "collection.item.upsert",
+                collection,
+                collection_name=collection.name,
+                material_id=material.pk,
+                position=item.position,
+            )
+        messages.success(request, f"已将资料加入「{collection.name}」。")
+    except BulkOrganizeError as exc:
+        messages.error(request, str(exc))
+    return redirect("material_detail", material_id=material.pk)

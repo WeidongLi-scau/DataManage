@@ -980,4 +980,159 @@
       border: 1px solid CanvasText;
     }
   }
+
+  .inline-grid-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem 1rem;
+    align-items: flex-end;
+  }
+
+  .inline-grid-form .field {
+    flex: 1 1 14rem;
+    min-inline-size: 0;
+  }
+
+  .member-role-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: center;
+  }
+
+  .role-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.125rem 0.5rem;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+  }
+
+  .role-badge.is-manager {
+    background: var(--ok-bg);
+    color: var(--ok-ink);
+  }
+
+  .role-badge.is-viewer {
+    color: var(--muted);
+  }
+
+  .collection-card-grid {
+    list-style: none;
+    padding: 0;
+    margin: 0.75rem 0 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
+    gap: 0.75rem;
+  }
+
+  .collection-card-item {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.875rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--surface-subtle);
+  }
+
+  .collection-card-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0.375rem;
+  }
+
+  .collection-card-title {
+    font-weight: 650;
+    text-decoration: none;
+  }
+
+  .collection-card-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-block-start: auto;
+    font-size: 0.8125rem;
+    color: var(--muted);
+  }
+
+  .reading-items-list {
+    list-style: none;
+    padding: 0;
+    margin: 0.75rem 0 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+  }
+
+  .reading-item-card {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.75rem 0.875rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--surface-subtle);
+  }
+
+  .reading-item-main {
+    flex: 1 1 18rem;
+    min-inline-size: 0;
+  }
+
+  .reading-item-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .reading-item-title {
+    font-weight: 650;
+  }
+
+  .curator-note-box {
+    margin: 0.375rem 0 0;
+    padding: 0.375rem 0.625rem;
+    border-inline-start: 3px solid var(--accent);
+    background: var(--surface);
+    border-radius: var(--radius-xs);
+    font-size: 0.875rem;
+  }
+
+  .reading-item-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .reading-item-edit-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem;
+  }
+
+  .reading-pos-input {
+    inline-size: 4.5rem;
+  }
+
+  .reading-note-input {
+    inline-size: 13rem;
+    max-inline-size: 100%;
+  }
+
+  .checkbox-field-row {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 0.5rem;
+  }
 }

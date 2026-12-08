@@ -1,8 +1,27 @@
 from django.db.models import Exists, OuterRef, Q
 
-from .models import ArchiveGroup, Folder, Material, MaterialCollection, MaterialVersion
+from .models import (
+    ArchiveGroup,
+    Folder,
+    GroupMembership,
+    Material,
+    MaterialCollection,
+    MaterialVersion,
+)
 
 _UNSET = object()
+
+ROLE_VIEWER = GroupMembership.Role.VIEWER
+ROLE_CONTRIBUTOR = GroupMembership.Role.CONTRIBUTOR
+ROLE_EDITOR = GroupMembership.Role.EDITOR
+ROLE_MANAGER = GroupMembership.Role.MANAGER
+
+ROLE_HIERARCHY = {
+    ROLE_VIEWER: 1,
+    ROLE_CONTRIBUTOR: 2,
+    ROLE_EDITOR: 3,
+    ROLE_MANAGER: 4,
+}
 
 
 def _is_active_user(user) -> bool:
@@ -23,13 +42,91 @@ def accessible_groups(user, *, token=None):
         return ArchiveGroup.objects.none()
     groups = ArchiveGroup.objects.filter(is_active=True)
     if not (user.is_superuser or user.is_staff):
-        groups = groups.filter(Q(members=user) | Q(managers=user) | Q(is_public=True)).distinct()
+        groups = groups.filter(
+            Q(members=user) | Q(managers=user) | Q(memberships__user=user) | Q(is_public=True)
+        ).distinct()
     if token is not None and token.is_group_scoped:
         scoped_ids = token.configured_allowed_group_ids()
         if not scoped_ids:
             return ArchiveGroup.objects.none()
         groups = groups.filter(pk__in=scoped_ids)
     return groups
+
+
+def user_group_role(user, group, *, token=None) -> str | None:
+    """Return effective role ('viewer', 'contributor', 'editor', 'manager') or None.
+
+    When a GroupMembership row exists for (user, group), its role strictly overrides
+    legacy group.members / group.managers M2Ms so a 'viewer' never inherits write rights.
+    """
+    if not _is_active_user(user) or group is None or not group.is_active:
+        return None
+    if token is not None and token.is_group_scoped:
+        if group.pk not in token.configured_allowed_group_ids():
+            return None
+    if user.is_superuser or user.is_staff:
+        return ROLE_MANAGER
+    membership_role = (
+        GroupMembership.objects.filter(user_id=user.pk, group_id=group.pk).values_list("role", flat=True).first()
+    )
+    if membership_role is not None:
+        return membership_role
+    if group.managers.filter(pk=user.pk).exists():
+        return ROLE_MANAGER
+    if group.members.filter(pk=user.pk).exists():
+        return ROLE_CONTRIBUTOR
+    return None
+
+
+def user_has_group_role(user, group, min_role: str, *, token=None) -> bool:
+    role = user_group_role(user, group, token=token)
+    if role is None:
+        return False
+    return ROLE_HIERARCHY.get(role, 0) >= ROLE_HIERARCHY.get(min_role, 999)
+
+
+def sync_group_membership_m2ms(group: ArchiveGroup) -> None:
+    """Keep legacy ArchiveGroup.members and ArchiveGroup.managers synchronized from GroupMembership."""
+    if group is None or not group.pk:
+        return
+    rows = list(GroupMembership.objects.filter(group_id=group.pk).values_list("user_id", "role"))
+    manager_ids = [uid for uid, role in rows if role == ROLE_MANAGER]
+    member_ids = [uid for uid, role in rows if role in {ROLE_VIEWER, ROLE_CONTRIBUTOR, ROLE_EDITOR}]
+    group.managers.set(manager_ids)
+    group.members.set(member_ids)
+
+
+def sync_group_membership_from_m2ms(group: ArchiveGroup) -> None:
+    """Reverse-sync GroupMembership rows when legacy group.members/managers M2Ms are modified."""
+    if group is None or not group.pk:
+        return
+    manager_ids = set(group.managers.values_list("pk", flat=True))
+    member_ids = set(group.members.values_list("pk", flat=True)) - manager_ids
+    all_ids = manager_ids | member_ids
+
+    existing = {
+        uid: role for uid, role in GroupMembership.objects.filter(group_id=group.pk).values_list("user_id", "role")
+    }
+    if all_ids:
+        GroupMembership.objects.filter(group_id=group.pk).exclude(user_id__in=all_ids).delete()
+    else:
+        GroupMembership.objects.filter(group_id=group.pk).delete()
+
+    to_create = []
+    for uid in sorted(manager_ids):
+        if uid not in existing:
+            to_create.append(GroupMembership(group_id=group.pk, user_id=uid, role=ROLE_MANAGER))
+        elif existing[uid] != ROLE_MANAGER:
+            GroupMembership.objects.filter(group_id=group.pk, user_id=uid).update(role=ROLE_MANAGER)
+
+    for uid in sorted(member_ids):
+        if uid not in existing:
+            to_create.append(GroupMembership(group_id=group.pk, user_id=uid, role=ROLE_CONTRIBUTOR))
+        elif existing[uid] == ROLE_MANAGER:
+            GroupMembership.objects.filter(group_id=group.pk, user_id=uid).update(role=ROLE_CONTRIBUTOR)
+
+    if to_create:
+        GroupMembership.objects.bulk_create(to_create, ignore_conflicts=True)
 
 
 def accessible_materials(
@@ -72,35 +169,234 @@ def can_publish_to_group(user, group, *, token=None) -> bool:
     if token is not None and token.is_group_scoped:
         if group.pk not in token.configured_allowed_group_ids():
             return False
-    return bool(
-        user.is_staff
-        or user.is_superuser
-        or group.is_public
-        or group.members.filter(pk=user.pk).exists()
-        or group.managers.filter(pk=user.pk).exists()
+    if user.is_staff or user.is_superuser:
+        return True
+    role = user_group_role(user, group, token=token)
+    if role is not None:
+        return role in {ROLE_CONTRIBUTOR, ROLE_EDITOR, ROLE_MANAGER}
+    return bool(group.is_public and getattr(group, "allow_public_write", True))
+
+
+def can_write_folder(user, folder, *, token=None) -> bool:
+    if not _is_active_user(user) or folder is None or folder.deleted_at is not None:
+        return False
+    if not folder.group.is_active:
+        return False
+    if token is not None and token.is_group_scoped:
+        if folder.group_id not in token.configured_allowed_group_ids():
+            return False
+    if user.is_staff or user.is_superuser:
+        return True
+    if getattr(folder, "is_locked", False):
+        return user_group_role(user, folder.group, token=token) == ROLE_MANAGER
+    return can_publish_to_group(user, folder.group, token=token)
+
+
+def _material_is_locked(material) -> bool:
+    if getattr(material, "is_locked", False):
+        return True
+    if material.folder_id and material.folder is not None and getattr(material.folder, "is_locked", False):
+        return True
+    return False
+
+
+def _user_role_map_for_groups(user, group_ids: set[int]) -> dict[int, str]:
+    if not group_ids or not _is_active_user(user):
+        return {}
+    if user.is_superuser or user.is_staff:
+        return {gid: ROLE_MANAGER for gid in group_ids}
+    role_map = dict(
+        GroupMembership.objects.filter(user_id=user.pk, group_id__in=group_ids).values_list("group_id", "role")
     )
+    missing_ids = group_ids - set(role_map.keys())
+    if missing_ids:
+        mgr_ids = set(
+            ArchiveGroup.managers.through.objects.filter(user_id=user.pk, archivegroup_id__in=missing_ids).values_list(
+                "archivegroup_id", flat=True
+            )
+        )
+        for gid in mgr_ids:
+            role_map[gid] = ROLE_MANAGER
+        rem_ids = missing_ids - mgr_ids
+        if rem_ids:
+            mem_ids = set(
+                ArchiveGroup.members.through.objects.filter(user_id=user.pk, archivegroup_id__in=rem_ids).values_list(
+                    "archivegroup_id", flat=True
+                )
+            )
+            for gid in mem_ids:
+                role_map[gid] = ROLE_CONTRIBUTOR
+    return role_map
 
 
 def can_manage_material(user, material, *, managed_group_ids=_UNSET, token=None):
-    if not _is_active_user(user):
+    if not _is_active_user(user) or material is None:
         return False
-    active_group_ids = None
+    active_groups = [group for group in material.groups.all() if group.is_active]
+    active_group_ids = {group.pk for group in active_groups}
     if token is not None and token.is_group_scoped:
         token_allowed_ids = token_allowed_group_id_set(user, token)
-        active_group_ids = {group.pk for group in material.groups.all() if group.is_active}
         if not active_group_ids or not active_group_ids.issubset(token_allowed_ids):
             return False
     if user.is_superuser or user.is_staff:
         return True
-    if material.uploaded_by_id == user.pk:
-        return True
     if managed_group_ids is _UNSET:
         managed_group_ids = managed_group_id_set(user, token=token)
-    if not managed_group_ids:
+    is_full_manager = (
+        bool(active_group_ids) and bool(managed_group_ids) and active_group_ids.issubset(managed_group_ids)
+    )
+    if is_full_manager and material.folder_id and material.folder is not None:
+        if getattr(material.folder, "is_locked", False) and (
+            not managed_group_ids or material.folder.group_id not in managed_group_ids
+        ):
+            is_full_manager = False
+    if _material_is_locked(material):
+        return is_full_manager
+    if is_full_manager:
+        return True
+    if material.uploaded_by_id == user.pk:
+        check_group_ids = set(active_group_ids)
+        if material.folder_id and material.folder is not None and material.folder.group.is_active:
+            check_group_ids.add(material.folder.group_id)
+        role_map = _user_role_map_for_groups(user, check_group_ids)
+        if any(role_map.get(gid) == ROLE_VIEWER for gid in check_group_ids):
+            return False
+        if material.folder_id and material.folder is not None:
+            f_group = material.folder.group
+            if not f_group.is_active:
+                return False
+            f_role = role_map.get(f_group.pk)
+            if f_role is not None:
+                return f_role in {ROLE_CONTRIBUTOR, ROLE_EDITOR, ROLE_MANAGER}
+            return bool(f_group.is_public and getattr(f_group, "allow_public_write", True))
+        if not active_groups:
+            return False
+        for grp in active_groups:
+            g_role = role_map.get(grp.pk)
+            if g_role is not None and g_role in {ROLE_CONTRIBUTOR, ROLE_EDITOR, ROLE_MANAGER}:
+                return True
+            if g_role is None and grp.is_public and getattr(grp, "allow_public_write", True):
+                return True
         return False
-    if active_group_ids is None:
-        active_group_ids = {group.pk for group in material.groups.all() if group.is_active}
-    return bool(active_group_ids) and active_group_ids.issubset(managed_group_ids)
+    return False
+
+
+def can_edit_material(user, material, *, managed_group_ids=_UNSET, token=None) -> bool:
+    if can_manage_material(user, material, managed_group_ids=managed_group_ids, token=token):
+        return True
+    if not _is_active_user(user) or material is None:
+        return False
+    if _material_is_locked(material):
+        return False
+    active_groups = [group for group in material.groups.all() if group.is_active]
+    active_group_ids = {group.pk for group in active_groups}
+    if not active_group_ids:
+        return False
+    if token is not None and token.is_group_scoped:
+        token_allowed_ids = token_allowed_group_id_set(user, token)
+        if not active_group_ids.issubset(token_allowed_ids):
+            return False
+    check_ids = set(active_group_ids)
+    if material.folder_id and material.folder is not None:
+        if not material.folder.group.is_active:
+            return False
+        check_ids.add(material.folder.group_id)
+    role_map = _user_role_map_for_groups(user, check_ids)
+    return all(role_map.get(gid) in {ROLE_EDITOR, ROLE_MANAGER} for gid in check_ids)
+
+
+def can_delete_material(user, material, *, managed_group_ids=_UNSET, token=None) -> bool:
+    return bool(can_manage_material(user, material, managed_group_ids=managed_group_ids, token=token))
+
+
+def can_annotate_material(user, material, *, token=None) -> bool:
+    if not _is_active_user(user) or material is None:
+        return False
+    active_groups = [group for group in material.groups.all() if group.is_active]
+    active_group_ids = {group.pk for group in active_groups}
+    if not active_group_ids:
+        return False
+    if token is not None and token.is_group_scoped:
+        token_allowed_ids = token_allowed_group_id_set(user, token)
+        if not active_group_ids.issubset(token_allowed_ids):
+            return False
+    if user.is_superuser or user.is_staff:
+        return True
+    role_map = _user_role_map_for_groups(user, active_group_ids)
+    for grp in active_groups:
+        role = role_map.get(grp.pk)
+        if role is not None and role in {ROLE_CONTRIBUTOR, ROLE_EDITOR, ROLE_MANAGER}:
+            return True
+        if role is None and grp.is_public and getattr(grp, "allow_public_write", True):
+            return True
+    return False
+
+
+def can_lock_object(user, obj, *, token=None) -> bool:
+    if not _is_active_user(user) or obj is None:
+        return False
+    if isinstance(obj, ArchiveGroup):
+        return can_manage_group_membership(user, obj, token=token)
+    if isinstance(obj, Folder):
+        if not obj.group.is_active:
+            return False
+        if token is not None and token.is_group_scoped and obj.group_id not in token.configured_allowed_group_ids():
+            return False
+        return bool(user.is_staff or user.is_superuser or user_group_role(user, obj.group, token=token) == ROLE_MANAGER)
+    if isinstance(obj, Material):
+        active_groups = [group for group in obj.groups.all() if group.is_active]
+        active_group_ids = {group.pk for group in active_groups}
+        if token is not None and token.is_group_scoped:
+            token_allowed_ids = token_allowed_group_id_set(user, token)
+            if not active_group_ids or not active_group_ids.issubset(token_allowed_ids):
+                return False
+        if user.is_staff or user.is_superuser:
+            return True
+        managed_ids = managed_group_id_set(user, token=token)
+        if not active_group_ids or not managed_ids or not active_group_ids.issubset(managed_ids):
+            return False
+        if obj.folder_id and obj.folder is not None and obj.folder.group_id not in managed_ids:
+            return False
+        return True
+    return False
+
+
+def can_manage_group_membership(user, group, *, token=None) -> bool:
+    if not _is_active_user(user) or group is None or not group.is_active:
+        return False
+    if token is not None and token.is_group_scoped and group.pk not in token.configured_allowed_group_ids():
+        return False
+    return bool(user.is_staff or user.is_superuser or user_group_role(user, group, token=token) == ROLE_MANAGER)
+
+
+def can_cross_group_move(user, source_group, target_group, *, token=None) -> bool:
+    if not _is_active_user(user) or source_group is None or target_group is None:
+        return False
+    if not source_group.is_active or not target_group.is_active:
+        return False
+    if token is not None and token.is_group_scoped:
+        allowed_ids = token.configured_allowed_group_ids()
+        if source_group.pk not in allowed_ids or target_group.pk not in allowed_ids:
+            return False
+    if user.is_staff or user.is_superuser:
+        return True
+    return bool(
+        user_group_role(user, source_group, token=token) == ROLE_MANAGER
+        and user_group_role(user, target_group, token=token) == ROLE_MANAGER
+    )
+
+
+def can_transfer_group_ownership(user, group, *, token=None) -> bool:
+    return can_manage_group_membership(user, group, token=token)
+
+
+def can_apply_folder_template(user, group, *, target_folder=None, token=None) -> bool:
+    if not can_manage_group_membership(user, group, token=token):
+        return False
+    if target_folder is not None:
+        if target_folder.deleted_at is not None or target_folder.group_id != group.pk:
+            return False
+    return True
 
 
 def manageable_groups(user, *, token=None):
@@ -108,7 +404,18 @@ def manageable_groups(user, *, token=None):
         return ArchiveGroup.objects.none()
     groups = ArchiveGroup.objects.filter(is_active=True)
     if not (user.is_superuser or user.is_staff):
-        groups = groups.filter(managers=user).distinct()
+        non_manager_override = GroupMembership.objects.filter(
+            group_id=OuterRef("pk"),
+            user=user,
+        ).exclude(role=ROLE_MANAGER)
+        manager_membership = GroupMembership.objects.filter(
+            group_id=OuterRef("pk"),
+            user=user,
+            role=ROLE_MANAGER,
+        )
+        groups = groups.filter(
+            Exists(manager_membership) | (Q(managers=user) & ~Exists(non_manager_override))
+        ).distinct()
     if token is not None and token.is_group_scoped:
         scoped_ids = token.configured_allowed_group_ids()
         if not scoped_ids:
@@ -149,7 +456,15 @@ def accessible_recycle_bin_materials(user, *, managed_group_ids=_UNSET, token=No
         managed_ids = managed_group_ids
     if managed_ids is None:
         return base_qs
-    own_q = Q(uploaded_by=user)
+    own_q = Q(uploaded_by=user) & Q(is_locked=False) & (Q(folder__isnull=True) | Q(folder__is_locked=False))
+    # Also ensure downgraded viewer cannot restore own items in recycle bin
+    viewer_groups = GroupMembership.objects.filter(user=user, role=ROLE_VIEWER).values("group_id")
+    own_q &= ~Exists(
+        Material.groups.through.objects.filter(
+            material_id=OuterRef("pk"),
+            archivegroup_id__in=viewer_groups,
+        )
+    )
     if not managed_ids:
         return base_qs.filter(own_q)
     managed_q = (
@@ -207,6 +522,8 @@ def can_restore_deleted_material(user, material, *, managed_group_ids=_UNSET, to
 
 
 def accessible_collections(user, *, allowed_group_ids=None, token=None):
+    if not _is_active_user(user):
+        return MaterialCollection.objects.none()
     qs = MaterialCollection.objects.filter(is_active=True)
     through = MaterialCollection.groups.through.objects.filter(materialcollection_id=OuterRef("pk"))
     if token is not None and token.is_group_scoped:
@@ -216,19 +533,37 @@ def accessible_collections(user, *, allowed_group_ids=None, token=None):
         if not effective_ids:
             return qs.none()
         return qs.filter(Exists(through.filter(archivegroup_id__in=effective_ids)))
+
+    personal_q = ~Exists(through) & Q(created_by=user)
     if allowed_group_ids is not None:
-        if not allowed_group_ids:
-            return qs.none()
-        return qs.filter(Exists(through.filter(archivegroup_id__in=allowed_group_ids)))
-    if not _is_active_user(user):
-        return qs.none()
-    return qs.filter(Exists(through.filter(archivegroup_id__in=accessible_groups(user).values("pk"))))
+        allowed_list = list(allowed_group_ids)
+        if not allowed_list:
+            return qs.filter(personal_q)
+        return qs.filter(Exists(through.filter(archivegroup_id__in=allowed_list)) | personal_q)
+    return qs.filter(Exists(through.filter(archivegroup_id__in=accessible_groups(user).values("pk"))) | personal_q)
 
 
 def can_manage_collection(user, collection):
-    if not _is_active_user(user):
+    if not _is_active_user(user) or collection is None or not collection.is_active:
         return False
-    return user.is_superuser or user.is_staff or collection.groups.filter(is_active=True, managers=user).exists()
+    if "groups" in getattr(collection, "_prefetched_objects_cache", {}):
+        groups_list = list(collection.groups.all())
+        if not groups_list:
+            return collection.created_by_id == user.pk
+        if user.is_superuser or user.is_staff:
+            return True
+        managed_ids = managed_group_id_set(user)
+        if not managed_ids:
+            return False
+        return any(g.is_active and g.pk in managed_ids for g in groups_list)
+    if not collection.groups.exists():
+        return collection.created_by_id == user.pk
+    if user.is_superuser or user.is_staff:
+        return True
+    managed_ids = managed_group_id_set(user)
+    if not managed_ids:
+        return False
+    return collection.groups.filter(is_active=True, pk__in=managed_ids).exists()
 
 
 def visible_group_id_set(user, *, token=None):
@@ -293,11 +628,19 @@ def visible_material_collections(user, material, *, allowed_collection_ids=_UNSE
     if allowed_collection_ids is _UNSET:
         allowed_collection_ids = visible_collection_id_set(user)
     collections = sorted(material.collections.all(), key=lambda item: (item.name.casefold(), item.pk))
-    return [
-        collection
-        for collection in collections
-        if collection.is_active and (allowed_collection_ids is None or collection.pk in allowed_collection_ids)
-    ]
+    result = []
+    for collection in collections:
+        if not collection.is_active:
+            continue
+        if allowed_collection_ids is not None:
+            if collection.pk in allowed_collection_ids:
+                result.append(collection)
+            continue
+        # When allowed_collection_ids is None (staff/superuser), still hide personal collections owned by others
+        if user is not None and collection.created_by_id != user.pk and not collection.groups.exists():
+            continue
+        result.append(collection)
+    return result
 
 
 def visible_collection_groups(user, collection, *, allowed_group_ids=_UNSET):
