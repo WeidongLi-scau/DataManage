@@ -398,22 +398,52 @@ class UiPolishUpgradeTests(TestCase):
                     )
 
         app_css = (css_dir / "app.css").read_text(encoding="utf-8")
+        search_css = (css_dir / "search.css").read_text(encoding="utf-8")
+
+        # Design tokens: core CSS custom properties declared in app.css
+        for token in (
+            "--canvas",
+            "--surface",
+            "--text",
+            "--muted",
+            "--border",
+            "--accent",
+            "--focus-ring",
+            "--font-sans",
+            "--font-mono",
+        ):
+            self.assertRegex(app_css, rf"{re.escape(token)}\s*:")
+
+        # Focus ring, dark mode, forced-colors, and responsive breakpoint rules exist
+        self.assertRegex(app_css, r":focus-visible\s*\{[^}]*outline:\s*[^;}]*var\(--focus-ring\)")
+        self.assertRegex(app_css, r"@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)")
+        self.assertRegex(app_css, r':root\[data-theme="dark"\]')
+        self.assertRegex(app_css, r"@media\s*\(\s*forced-colors\s*:\s*active\s*\)")
+        self.assertRegex(app_css, r"@media\s*\(\s*(?:min|max)-width\s*:\s*\d+(?:\.\d+)?(?:rem|px|em)\s*\)")
+
         # Safari safety: keep [hidden] { display: none !important; } intact and only
         # revert [hidden="until-found"] when JS feature-detects html.has-until-found.
-        self.assertIn("[hidden] { display: none !important; }", app_css)
-        self.assertIn('html.has-until-found [hidden="until-found"] { display: revert !important; }', app_css)
+        self.assertRegex(app_css, r"\[hidden\]\s*\{[^}]*display:\s*none\s*!important\s*[;}]")
+        self.assertRegex(
+            app_css,
+            r'html\.has-until-found\s+\[hidden="until-found"\]\s*\{[^}]*display:\s*revert\s*!important\s*[;}]',
+        )
         self.assertNotRegex(app_css, r'(?m)^\s*\[hidden="until-found"\]\s*\{')
-        # Confirm dialog must retain its padding (not beaten by dialog.confirm-dialog { padding: 0; })
-        self.assertIn("dialog.confirm-dialog {\n    padding: 1.25rem;", app_css)
+        # Confirm dialog must retain non-zero padding (not beaten by dialog.confirm-dialog { padding: 0; })
+        self.assertRegex(
+            app_css,
+            r"dialog\.confirm-dialog\s*\{[^}]*padding:\s*(?!0(?:\s|;|}))[0-9.]+(?:rem|em|px)",
+        )
         # Collapsed sidebar sticky bar selector must target :root.has-js[data-sidebar="collapsed"]
-        self.assertNotIn(':root[data-sidebar="collapsed"] .has-js', app_css)
-        self.assertIn(':root.has-js[data-sidebar="collapsed"]', app_css)
+        self.assertNotRegex(app_css, r':root\[data-sidebar="collapsed"\]\s+\.has-js')
+        self.assertRegex(app_css, r':root\.has-js\[data-sidebar="collapsed"\]')
         # Saved-filter rename/delete actions must keep WCAG AA contrast (never dimmed by opacity < 1)
         self.assertNotRegex(app_css, r"\.preset-chip-action\s*\{[^}]*opacity:\s*0\.")
+        self.assertNotRegex(search_css, r"\.preset-chip-action\s*\{[^}]*opacity:\s*0\.")
         # Scrollable table wrappers must trap position:absolute .visually-hidden descendants
-        self.assertRegex(app_css, r"\.table-wrap\s*\{[^}]*position:\s*relative;")
+        self.assertRegex(app_css, r"\.table-wrap\s*\{[^}]*position:\s*relative\s*[;}]")
         # Sidebar nav-top-block must separate command trigger from navigation groups
-        self.assertRegex(app_css, r"\.nav-top-block\s*\{[^}]*gap:\s*1rem;")
+        self.assertRegex(app_css, r"\.nav-top-block\s*\{[^}]*gap:\s*[0-9.]+(?:rem|em|px)\s*[;}]")
 
     def test_site_icons_manifest_and_auth_shell_completeness(self):
         # /favicon.ico works unauthenticated and even while must_change_password is active

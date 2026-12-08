@@ -1489,16 +1489,108 @@ class Phase4BenchmarkAndCiRegressionTests(TestCase):
         self.assertIsInstance(ci_doc, dict)
         self.assertIn("jobs", ci_doc)
 
-        # R6.3 CI checks
-        self.assertIn("node --check", ci_text)
-        self.assertIn("teaminfo_mcp.py", ci_text)
-        self.assertEqual(ci_text.count("npx --yes skills add . --list"), 1)
-        self.assertIn("--fail-under=80", ci_text)
-        self.assertIn("restore-check.sh", ci_text)
-        self.assertIn('MEILI_ENABLED: "0"', ci_text.replace("'", '"'))
-        self.assertIn('DEV_SYNC_FILE_PROCESSING: "1"', ci_text.replace("'", '"'))
-        self.assertIn("benchmark_scale.py", ci_text)
-        self.assertIn("--assert-sql-budget", ci_text)
+        triggers = ci_doc.get("on") if "on" in ci_doc else ci_doc.get(True)
+        self.assertIsInstance(triggers, dict)
+        self.assertEqual(triggers["push"]["branches"], ["main"])
+        self.assertEqual(triggers["pull_request"]["branches"], ["main"])
+        self.assertTrue(triggers.get("schedule"))
+        self.assertIn("workflow_dispatch", triggers)
+
+        concurrency = ci_doc.get("concurrency", {})
+        self.assertIn("github.workflow", str(concurrency.get("group", "")))
+        self.assertIn("pull_request", str(concurrency.get("cancel-in-progress", "")))
+        self.assertIsNot(concurrency.get("cancel-in-progress"), True)
+
+        jobs = ci_doc["jobs"]
+        for required_job in (
+            "changes",
+            "lint-and-checks",
+            "unit-tests",
+            "e2e-tests",
+            "docker-validate",
+            "postgres-topology-integration",
+        ):
+            self.assertIn(required_job, jobs)
+
+        changes_outputs = jobs["changes"].get("outputs", {})
+        for out_key in ("code_changed", "docker_changed", "full_matrix"):
+            self.assertIn(out_key, changes_outputs)
+
+        for gated_job in ("unit-tests", "e2e-tests", "docker-validate", "postgres-topology-integration"):
+            needs = jobs[gated_job].get("needs", [])
+            if isinstance(needs, str):
+                needs = [needs]
+            self.assertIn("changes", needs)
+            self.assertIn("needs.changes.outputs.", str(jobs[gated_job].get("if", "")))
+
+        def _job_runs(job_name: str) -> str:
+            return "\n".join(str(step.get("run", "")) for step in jobs[job_name].get("steps", []))
+
+        def _job_uses(job_name: str) -> list[str]:
+            return [str(step["uses"]) for step in jobs[job_name].get("steps", []) if "uses" in step]
+
+        # lint-and-checks gates
+        lint_runs = _job_runs("lint-and-checks")
+        self.assertIn("ruff check", lint_runs)
+        self.assertIn("ruff format --check", lint_runs)
+        self.assertIn("node --check", lint_runs)
+        self.assertIn("teaminfo_mcp.py", lint_runs)
+        self.assertIn("makemigrations --check --dry-run", lint_runs)
+        self.assertIn("check --deploy", lint_runs)
+        self.assertIn("TemplateCSPStaticHygieneTests", lint_runs)
+        self.assertNotIn("npx --yes skills add . --list", lint_runs)
+
+        # unit-tests parallel coverage + fast DEBUG=1 verification
+        unit_runs = _job_runs("unit-tests")
+        self.assertIn("coverage run", unit_runs)
+        self.assertIn("--parallel-mode", unit_runs)
+        self.assertIn("--parallel=auto", unit_runs)
+        self.assertIn("coverage combine", unit_runs)
+        self.assertIn("--fail-under=80", unit_runs)
+        self.assertIn("test_debug_static_handler", unit_runs)
+
+        # e2e-tests weighted shards, Playwright cache, LibreOffice, DEBUG=0 only
+        e2e_job = jobs["e2e-tests"]
+        e2e_matrix = e2e_job.get("strategy", {}).get("matrix", {})
+        self.assertNotIn("debug_flag", e2e_matrix)
+        self.assertIn(len(e2e_matrix.get("shard", [])), (3, 4))
+        self.assertTrue(any(u.startswith("actions/cache@") for u in _job_uses("e2e-tests")))
+        e2e_runs = _job_runs("e2e-tests")
+        self.assertIn("libreoffice-writer", e2e_runs)
+        self.assertIn("tests/e2e/run_e2e.py", e2e_runs)
+        self.assertIn("--shard", e2e_runs)
+        self.assertIn("--full-a11y", e2e_runs)
+        self.assertNotIn("a11y_axe.py --smoke", e2e_runs)
+        e2e_run_step = next(step for step in e2e_job["steps"] if "tests/e2e/run_e2e.py" in str(step.get("run", "")))
+        self.assertEqual(str(e2e_run_step.get("env", {}).get("DJANGO_DEBUG")), "0")
+
+        # docker-validate Buildx + GHA cache
+        docker_uses = _job_uses("docker-validate")
+        self.assertTrue(any(u.startswith("docker/setup-buildx-action@") for u in docker_uses))
+        build_steps = [
+            step
+            for step in jobs["docker-validate"]["steps"]
+            if str(step.get("uses", "")).startswith("docker/build-push-action@")
+        ]
+        self.assertEqual({s["with"]["target"] for s in build_steps}, {"web", "worker"})
+        for step in build_steps:
+            self.assertIn("type=gha", str(step["with"].get("cache-from", "")))
+            self.assertIn("type=gha", str(step["with"].get("cache-to", "")))
+
+        # postgres-topology-integration services, Nginx/DR/Scale, no LibreOffice, no duplicate SQLite bench
+        pg_job = jobs["postgres-topology-integration"]
+        self.assertEqual(set(pg_job.get("services", {}).keys()), {"postgres", "redis", "meilisearch"})
+        pg_runs = _job_runs("postgres-topology-integration")
+        self.assertNotIn("libreoffice", pg_runs)
+        self.assertIn("PostgresAndServicesTopologyTests", pg_runs)
+        self.assertIn("NginxEdgeConfigTests", pg_runs)
+        self.assertIn("LiveNginxEdgeTopologyTests", pg_runs)
+        self.assertIn("restore-check.sh", pg_runs)
+        self.assertIn("restore.sh", pg_runs)
+        bench_lines = [line.strip() for line in pg_runs.splitlines() if "benchmark_scale.py" in line]
+        self.assertEqual(len(bench_lines), 1)
+        self.assertIn("--db-engine postgres", bench_lines[0])
+        self.assertIn("--assert-sql-budget", bench_lines[0])
 
         # R1/R6 SKILL.md word-count guard (< 500 words)
         skill_md = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
@@ -1552,23 +1644,41 @@ class Phase4BenchmarkAndCiRegressionTests(TestCase):
         ci_text = CI_YML.read_text(encoding="utf-8")
         ci_doc = yaml.safe_load(ci_text)
         lint_steps = ci_doc["jobs"]["lint-and-checks"]["steps"]
-        lint_runs = "\n".join(str(step.get("run", "")) for step in lint_steps)
-        self.assertIn("shellcheck -S warning", lint_runs)
-        for script_rel in (
-            "run-local.sh",
-            "scripts/_archive_verify.sh",
-            "scripts/backup.sh",
-            "scripts/restore.sh",
-            "scripts/restore-check.sh",
-            "scripts/verify_topology.sh",
-            "skills/teaminfo-library/scripts/install.sh",
-        ):
-            self.assertIn(script_rel, lint_runs)
+        shellcheck_runs = "\n".join(
+            str(step.get("run", "")) for step in lint_steps if "shellcheck -S warning" in str(step.get("run", ""))
+        )
+        self.assertTrue(shellcheck_runs, "lint-and-checks must run shellcheck -S warning")
+        repo_scripts = sorted(
+            p.relative_to(REPO_ROOT).as_posix()
+            for p in REPO_ROOT.rglob("*.sh")
+            if not any(part.startswith(".") for part in p.relative_to(REPO_ROOT).parts)
+        )
+        self.assertTrue(repo_scripts)
+        for script_rel in repo_scripts:
+            self.assertIn(script_rel, shellcheck_runs)
 
         pg_steps = ci_doc["jobs"]["postgres-topology-integration"]["steps"]
-        pg_runs = "\n".join(str(step.get("run", "")) for step in pg_steps)
-        self.assertIn("pub_date_idx", pg_runs)
-        self.assertIn("MAX_DB_INT32", pg_runs)
+        topo_step = next(
+            (
+                step
+                for step in pg_steps
+                if "tests.integration.test_topology.PostgresAndServicesTopologyTests" in str(step.get("run", ""))
+            ),
+            None,
+        )
+        self.assertIsNotNone(topo_step, "postgres-topology-integration must run PostgresAndServicesTopologyTests")
+        assert topo_step is not None
+        self.assertEqual(str(topo_step.get("env", {}).get("RUN_TOPOLOGY_TESTS")), "1")
+
+        from tests.integration.test_topology import PostgresAndServicesTopologyTests
+
+        self.assertTrue(
+            hasattr(
+                PostgresAndServicesTopologyTests,
+                "test_postgres_0018_pub_date_idx_and_max_db_int32_text_offset_boundary",
+            ),
+            "PostgresAndServicesTopologyTests must own the 0018 pub_date_idx and MAX_DB_INT32 contract test",
+        )
 
 
 class Phase4McpHardeningTests(TestCase):

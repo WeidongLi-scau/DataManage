@@ -426,7 +426,15 @@ class M2FrontendRegressionTests(TestCase):
 
     def test_app_css_hidden_cascade_button_contrast_and_overflow_rules(self):
         css = Path(__file__).resolve().parent.parent.joinpath("static/library/css/app.css").read_text(encoding="utf-8")
-        self.assertIn("[hidden] { display: none !important; }", css)
-        self.assertIn(".button.secondary { border-color: var(--border-control);", css)
-        self.assertIn(".button.ghost { border-color: var(--border-control);", css)
-        self.assertRegex(css, r"\.manage-panel h2\s*\{[^}]*overflow-wrap:\s*anywhere;")
+        self.assertRegex(css, r"\[hidden\]\s*\{[^}]*display:\s*none\s*!important\s*[;}]")
+        self.assertRegex(css, r"\.button\.secondary\s*\{[^}]*border-color:\s*var\(--border-control\)\s*[;}]")
+        self.assertRegex(css, r"\.button\.ghost\s*\{[^}]*border-color:\s*var\(--border-control\)\s*[;}]")
+        self.assertRegex(css, r"\.manage-panel\s+h2\s*\{[^}]*overflow-wrap:\s*anywhere\s*[;}]")
+
+        # Design tokens, focus rings, dark/forced-colors, and responsive rules
+        for token in ("--border-control", "--focus-ring", "--surface", "--text"):
+            self.assertRegex(css, rf"{re.escape(token)}\s*:")
+        self.assertRegex(css, r":focus-visible\s*\{[^}]*outline:\s*[^;}]*var\(--focus-ring\)")
+        self.assertRegex(css, r"@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)")
+        self.assertRegex(css, r"@media\s*\(\s*forced-colors\s*:\s*active\s*\)")
+        self.assertRegex(css, r"@media\s*\(\s*(?:min|max)-width\s*:\s*\d+(?:\.\d+)?(?:rem|px|em)\s*\)")

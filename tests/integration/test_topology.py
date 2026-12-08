@@ -485,6 +485,50 @@ class PostgresAndServicesTopologyTests(TransactionTestCase):
                 self.assertEqual(sys_resp.status_code, 200)
                 self.assertIn("连接异常（数据库回退模式）", sys_resp.content.decode())
 
+    def test_postgres_0018_pub_date_idx_and_max_db_int32_text_offset_boundary(self):
+        from library.api.views_read import MAX_DB_INT32
+        from library.models import Material, MaterialVersion, PersonalAccessToken, UserAccountState
+
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'pub_date_idx';"
+            )
+            row = cursor.fetchone()
+        self.assertIsNotNone(row, "Missing PostgreSQL 0018 index pub_date_idx")
+        self.assertIn("using btree", row[0].lower(), f"Expected B-tree pub_date_idx, got: {row[0]}")
+
+        UserAccountState.objects.update_or_create(user=self.member, defaults={"must_change_password": False})
+        mat = Material.objects.create(title="PG Boundary Mat", uploaded_by=self.member, folder=self.folder)
+        mat.groups.add(self.group_a)
+        ver = MaterialVersion.objects.create(
+            material=mat,
+            version_number=1,
+            original_file=SimpleUploadedFile("b.txt", b"hello", content_type="text/plain"),
+            original_name="b.txt",
+            extension=".txt",
+            content_type="text/plain",
+            file_size=5,
+            extracted_text="hello",
+            status=MaterialVersion.Status.READY,
+            created_by=self.member,
+        )
+        mat.current_version = ver
+        mat.save(update_fields=["current_version"])
+        _, pat = PersonalAccessToken.create_token(user=self.member, name="topo-pg-boundary", scopes=["read"])
+
+        resp_bad = self.client.get(
+            f"/api/v1/materials/{mat.pk}/text/?offset={MAX_DB_INT32}&limit=10",
+            HTTP_AUTHORIZATION=f"Bearer {pat}",
+        )
+        self.assertEqual(resp_bad.status_code, 400, f"Expected 400 at MAX_DB_INT32, got {resp_bad.status_code}")
+        self.assertEqual(resp_bad.json()["error"]["code"], "VALIDATION_ERROR")
+
+        resp_ok = self.client.get(
+            f"/api/v1/materials/{mat.pk}/text/?offset={MAX_DB_INT32 - 1}&limit=10",
+            HTTP_AUTHORIZATION=f"Bearer {pat}",
+        )
+        self.assertEqual(resp_ok.status_code, 200, f"Expected 200 at MAX_DB_INT32 - 1, got {resp_ok.status_code}")
+
 
 def load_tests(loader, standard_tests, pattern):
     suite = unittest.TestSuite()
