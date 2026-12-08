@@ -58,6 +58,7 @@ from ..services.preview import (
 )
 from ..services.uploads import rollback_blob_cleanup
 from ..services.validation import parse_ascii_int as _parse_ascii_int
+from ..services.validation import strip_nul
 from ..templatetags.library_extras import can_preview_version
 from ._helpers import (
     _audit,
@@ -125,7 +126,7 @@ _ORIG_CAN_RETRY_VERSION = _can_retry_version
 
 
 def _safe_retry_redirect(request, material_id: int):
-    next_url = (request.POST.get("next") or request.GET.get("next") or "").strip()
+    next_url = strip_nul(request.POST.get("next") or request.GET.get("next") or "").strip()
     if next_url and url_has_allowed_host_and_scheme(
         next_url,
         allowed_hosts={request.get_host()},
@@ -157,7 +158,9 @@ def retry_processing(request, material_id, version_id):
             or not can_manage_material(request.user, locked)
         ):
             raise Http404
-        version = get_object_or_404(MaterialVersion.objects.select_for_update(), pk=version_id, material=locked)
+        version = get_object_or_404(
+            MaterialVersion.objects.select_for_update().defer("extracted_text"), pk=version_id, material=locked
+        )
         if not _compat("_can_retry_version", _can_retry_version, _ORIG_CAN_RETRY_VERSION, "library.views")(
             request.user, locked, version
         ):
@@ -238,7 +241,7 @@ def _build_material_detail_context(
     is_starred = StarredMaterial.objects.filter(user=request.user, material=material).exists()
     star_count = StarredMaterial.objects.filter(material=material).count()
 
-    ann_version_raw = (request.GET.get("ann_version") or "").strip()
+    ann_version_raw = strip_nul(request.GET.get("ann_version") or "").strip()
     ann_version_filter = _parse_ascii_int(ann_version_raw, min_value=1, max_value=10000) if ann_version_raw else None
     annotations_qs = (
         material.annotations.select_related("author", "edited_by", "version")
@@ -262,7 +265,7 @@ def _build_material_detail_context(
         )
         relation_pairs.append({"relation": rel, "target": target, "can_delete": can_delete_rel})
 
-    rel_q = (request.GET.get("rel_q") or "").strip()[:120]
+    rel_q = strip_nul(request.GET.get("rel_q") or "").strip()[:120]
     is_js_client = request.COOKIES.get("teaminfo_has_js") == "1"
     if is_js_client and not rel_q:
         relation_candidates = []
@@ -284,7 +287,7 @@ def _build_material_detail_context(
             .order_by("-updated_at", "-pk")[:30]
         )
 
-    view_mode = "text" if request.GET.get("view", "").strip().lower() == "text" else "original"
+    view_mode = "text" if strip_nul(request.GET.get("view", "")).strip().lower() == "text" else "original"
     current_version = material.current_version
     can_preview = can_preview_version(current_version)
     if current_version is not None:
@@ -361,7 +364,7 @@ def _build_material_detail_context(
                 }
             )
         else:
-            stored_text = (current_version.extracted_text or "").replace("\x00", "")
+            stored_text = strip_nul(current_version.extracted_text or "")
             preview_ctx.update(
                 {
                     "extracted_text": stored_text,
@@ -800,10 +803,10 @@ def recycle_bin(request):
     managed_ids = set() if is_admin else managed_group_id_set(request.user)
     if not is_admin and not managed_ids:
         raise Http404
-    active_type = request.GET.get("type", "all").strip().lower()
+    active_type = strip_nul(request.GET.get("type", "all")).strip().lower()
     if active_type not in {"all", "materials", "folders"}:
         active_type = "all"
-    query = request.GET.get("q", "").replace("\x00", "").strip()[:120]
+    query = strip_nul(request.GET.get("q", "")).strip()[:120]
 
     if is_admin:
         materials_qs = (
@@ -839,7 +842,9 @@ def recycle_bin(request):
             .order_by("-deleted_at", "-pk")
         )
     root_folders = [
-        folder for folder in all_folders if not folder.parent or folder.parent.deletion_batch != folder.deletion_batch
+        folder
+        for folder in all_folders
+        if not folder.parent or folder.deletion_batch is None or folder.parent.deletion_batch != folder.deletion_batch
     ]
 
     all_material_count = materials_qs.count()
@@ -921,7 +926,7 @@ def recycle_bin_batch(request):
     managed_ids = set() if is_admin else managed_group_id_set(request.user)
     if not is_admin and not managed_ids:
         raise Http404
-    operation = request.POST.get("operation", "").strip()
+    operation = strip_nul(request.POST.get("operation", "")).strip()
     if operation == "restore_materials":
         raw_ids = request.POST.getlist("materials")
         parsed_ids = [_parse_ascii_int(value) for value in raw_ids]
@@ -1083,7 +1088,12 @@ def recycle_bin_batch(request):
             root = locked_map.get(folder_pk)
             if root is None:
                 raise Http404
-            if root.parent_id and root.parent and root.parent.deletion_batch == root.deletion_batch:
+            if (
+                root.parent_id
+                and root.parent
+                and root.deletion_batch is not None
+                and root.parent.deletion_batch == root.deletion_batch
+            ):
                 messages.error(request, "请从该批次最上层文件夹执行清理。")
                 return redirect("recycle_bin")
             folder_ids = [f.pk for f in locked_folders]
@@ -1186,7 +1196,7 @@ def _is_json_request(request):
 def material_annotation_create(request, material_id):
     material = get_object_or_404(accessible_materials(request.user), pk=material_id)
     is_json = _is_json_request(request)
-    body = (request.POST.get("body") or "").strip()[:5000]
+    body = strip_nul(request.POST.get("body") or "").strip()[:5000]
     if not body:
         if is_json:
             return JsonResponse({"ok": False, "error": "批注内容不能为空。"}, status=400)
@@ -1198,7 +1208,7 @@ def material_annotation_create(request, material_id):
         version_id = _parse_ascii_int(raw_version_id)
         if version_id is None:
             raise Http404
-        version = get_object_or_404(material.versions, pk=version_id)
+        version = get_object_or_404(material.versions.defer("extracted_text"), pk=version_id)
     else:
         version = material.current_version
     version_number = version.version_number if version else 1
@@ -1240,7 +1250,10 @@ def material_annotation_create(request, material_id):
 @login_required
 @require_POST
 def material_annotation_edit(request, annotation_id):
-    annotation = get_object_or_404(MaterialAnnotation.objects.select_related("material"), pk=annotation_id)
+    annotation = get_object_or_404(
+        MaterialAnnotation.objects.select_related("material", "version").defer("version__extracted_text"),
+        pk=annotation_id,
+    )
     if not accessible_materials(request.user).filter(pk=annotation.material_id).exists():
         raise Http404
     is_json = _is_json_request(request)
@@ -1249,7 +1262,7 @@ def material_annotation_edit(request, annotation_id):
             return JsonResponse({"ok": False, "error": "只有批注作者或管理员可以编辑该批注。"}, status=403)
         raise PermissionDenied("只有批注作者或管理员可以编辑该批注。")
 
-    body = (request.POST.get("body") or "").strip()[:5000]
+    body = strip_nul(request.POST.get("body") or "").strip()[:5000]
     if not body:
         if is_json:
             return JsonResponse({"ok": False, "error": "批注内容不能为空。"}, status=400)
@@ -1261,7 +1274,7 @@ def material_annotation_edit(request, annotation_id):
         version_id = _parse_ascii_int(raw_version_id)
         if version_id is None:
             raise Http404
-        version = get_object_or_404(annotation.material.versions, pk=version_id)
+        version = get_object_or_404(annotation.material.versions.defer("extracted_text"), pk=version_id)
         annotation.version = version
         annotation.version_number = version.version_number
 
@@ -1296,7 +1309,10 @@ def material_annotation_edit(request, annotation_id):
 @login_required
 @require_POST
 def material_annotation_delete(request, annotation_id):
-    annotation = get_object_or_404(MaterialAnnotation.objects.select_related("material"), pk=annotation_id)
+    annotation = get_object_or_404(
+        MaterialAnnotation.objects.select_related("material", "version").defer("version__extracted_text"),
+        pk=annotation_id,
+    )
     if not accessible_materials(request.user).filter(pk=annotation.material_id).exists():
         raise Http404
     is_json = _is_json_request(request)
@@ -1327,8 +1343,8 @@ def material_annotation_delete(request, annotation_id):
 @never_cache
 def material_relation_search(request, material_id):
     accessible_qs = accessible_materials(request.user)
-    material = get_object_or_404(accessible_qs, pk=material_id)
-    q = (request.GET.get("q") or "").strip()[:120]
+    material = get_object_or_404(accessible_qs.prefetch_related(None), pk=material_id)
+    q = strip_nul(request.GET.get("q") or "").strip()[:120]
     if not (_is_json_request(request) or request.GET.get("format") == "json"):
         base_url = reverse("material_detail", args=[material.pk])
         return redirect(
@@ -1336,7 +1352,14 @@ def material_relation_search(request, material_id):
         )
 
     existing_ids = MaterialRelation.related_materials_for(material, accessible_qs).values("pk")
-    candidates = accessible_qs.exclude(pk=material.pk).exclude(pk__in=existing_ids)
+    candidates = (
+        accessible_qs.exclude(pk=material.pk)
+        .exclude(pk__in=existing_ids)
+        .select_related(None)
+        .select_related("current_version")
+        .prefetch_related(None)
+        .only("id", "title", "record_type", "current_version__extension", "current_version__original_name")
+    )
     if q:
         candidates = candidates.filter(
             Q(title__icontains=q) | Q(current_version__original_name__icontains=q) | Q(tags__icontains=q)
@@ -1358,7 +1381,7 @@ def material_relation_search(request, material_id):
 @require_POST
 def material_relation_add(request, material_id):
     accessible_qs = accessible_materials(request.user)
-    material = get_object_or_404(accessible_qs, pk=material_id)
+    material = get_object_or_404(accessible_qs.prefetch_related(None), pk=material_id)
     is_json = _is_json_request(request)
     target_id = _parse_ascii_int(request.POST.get("target_material_id", ""))
     if target_id is None:
@@ -1368,7 +1391,7 @@ def material_relation_add(request, material_id):
         return redirect(f"{reverse('material_detail', args=[material.pk])}#relations-section")
 
     target = get_object_or_404(accessible_qs, pk=target_id)
-    relation_type = (request.POST.get("relation_type") or MaterialRelation.RelationType.RELATED).strip()
+    relation_type = strip_nul(request.POST.get("relation_type") or MaterialRelation.RelationType.RELATED).strip()
     if relation_type not in MaterialRelation.RelationType.values:
         relation_type = MaterialRelation.RelationType.RELATED
 
@@ -1424,7 +1447,7 @@ def material_relation_add(request, material_id):
 @require_POST
 def material_relation_delete(request, material_id, relation_id):
     accessible_qs = accessible_materials(request.user)
-    material = get_object_or_404(accessible_qs, pk=material_id)
+    material = get_object_or_404(accessible_qs.prefetch_related(None), pk=material_id)
     relation = get_object_or_404(MaterialRelation.objects.for_material(material), pk=relation_id)
     other_id = relation.to_material_id if relation.from_material_id == material.pk else relation.from_material_id
     if not accessible_qs.filter(pk=other_id).exists():

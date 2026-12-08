@@ -55,6 +55,10 @@
 
   <section
     class="manage-panel directory-main"
+    data-group-is-public="{% if group.is_public %}1{% else %}0{% endif %}"
+    data-has-private-groups="{% if has_private_groups %}1{% else %}0{% endif %}"
+    data-chunk-max-files="{{ chunk_max_files }}"
+    data-chunk-max-size-mb="{{ chunk_max_size_mb }}"
     {% if can_publish and folder %}
       data-drop-upload-url="{% url 'upload' %}"
       data-drop-folder-id="{{ folder.pk }}"
@@ -353,6 +357,30 @@
       <div class="dialog-actions">
         <button type="button" class="button ghost" data-dialog-close>取消</button>
         <button type="submit" class="button primary">确认移动</button>
+      </div>
+    </form>
+  </dialog>
+{% endif %}
+{% if can_publish and folder %}
+  <dialog id="drop-public-confirm-dialog" class="modal-dialog drop-public-confirm-dialog" closedby="any" aria-labelledby="drop-public-confirm-title">
+    <div class="dialog-head">
+      <h1 id="drop-public-confirm-title">确认上传至公共资料组</h1>
+      <button type="button" class="icon-button" data-dialog-close aria-label="关闭"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    </div>
+    <form method="dialog" data-drop-public-form>
+      <div class="dialog-body drop-public-confirm-body">
+        <div class="alert warning">
+          <p>当前目录所属分组“<strong>{{ group.name }}</strong>”为公共资料组，直接拖拽上传的资料将对全站所有启用成员公开。</p>
+        </div>
+        <label class="checkbox-field" for="drop-public-confirm-checkbox">
+          <input id="drop-public-confirm-checkbox" type="checkbox" data-drop-public-checkbox required>
+          <span>我确认将所选文件上传至公共资料组（全站成员可见）</span>
+        </label>
+        <p id="drop-public-confirm-error" class="field-error" data-drop-public-error role="alert" hidden>请先勾选确认框后再继续上传。</p>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="button ghost" data-dialog-close autofocus>取消</button>
+        <button type="submit" class="button primary" value="confirm" data-drop-public-confirm>确认公开并上传</button>
       </div>
     </form>
   </dialog>

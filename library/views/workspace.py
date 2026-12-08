@@ -25,6 +25,7 @@ from ..services.bibliography import (
 from ..services.folders import build_folder_path_map, folder_path
 from ..services.preview import can_preview_version
 from ..services.search import search_materials_page
+from ..services.validation import strip_nul
 from ._helpers import _audit, _call_audit
 
 
@@ -86,14 +87,14 @@ def _request_payload(request):
 def sanitize_filter_query(raw_query):
     if not isinstance(raw_query, str):
         return "", {}
-    cleaned_raw = raw_query.strip().lstrip("?")
+    cleaned_raw = strip_nul(raw_query).strip().lstrip("?")
     if not cleaned_raw:
         return "", {}
     parsed = QueryDict(cleaned_raw, mutable=False)
     output = QueryDict(mutable=True)
     params = {}
     for key in SAVED_FILTER_KEYS:
-        val = (parsed.get(key) or "").strip()
+        val = strip_nul(parsed.get(key) or "").strip()
         if not val:
             continue
         output[key] = val[:255]
@@ -153,7 +154,7 @@ def material_star_toggle(request, material_id):
 @login_required
 @never_cache
 def workspace_starred(request):
-    query = request.GET.get("q", "").strip()[:120]
+    query = strip_nul(request.GET.get("q", "")).strip()[:120]
     qs = (
         accessible_materials(request.user)
         .filter(starred_by__user=request.user)
@@ -190,7 +191,7 @@ def workspace_starred(request):
 @login_required
 @never_cache
 def workspace_recent(request):
-    active_tab = request.GET.get("tab", "all").strip().lower()
+    active_tab = strip_nul(request.GET.get("tab", "all")).strip().lower()
     if active_tab not in {"all", "personal", "team"}:
         active_tab = "all"
 
@@ -318,7 +319,7 @@ def _quick_search_item(material, allowed_group_ids, *, folder_path_map=None):
 @login_required
 @never_cache
 def workspace_quick_search(request):
-    query = request.GET.get("q", "").strip()[:120]
+    query = strip_nul(request.GET.get("q", "")).strip()[:120]
     allowed_group_ids = visible_group_id_set(request.user)
 
     if allowed_group_ids is not None and not allowed_group_ids:
@@ -375,6 +376,7 @@ def workspace_quick_search(request):
             accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
             .select_related("current_version", "folder", "folder__group", "publication", "publication__journal")
             .defer("current_version__extracted_text")
+            .prefetch_related(None)
             .filter(
                 Q(title__icontains=query)
                 | Q(current_version__original_name__icontains=query)
@@ -409,8 +411,8 @@ def saved_filters(request):
             messages.error(request, "筛选条件不能为空，请先设置条件后再保存。")
             return redirect(next_url)
 
-        mode = str(payload.get("mode") or "").strip().lower()
-        name = " ".join(str(payload.get("name") or "").split())[:80]
+        mode = strip_nul(str(payload.get("mode") or "")).strip().lower()
+        name = " ".join(strip_nul(str(payload.get("name") or "")).split())[:80]
 
         if mode == "quick":
             existing_same = (
@@ -478,17 +480,11 @@ def saved_filter_edit(request, filter_id):
     payload = _request_payload(request)
     next_url = _safe_redirect_url(request, payload.get("next"), reverse("saved_filters"))
 
-    name = " ".join(str(payload.get("name") or "").split())[:80]
+    name = " ".join(strip_nul(str(payload.get("name") or "")).split())[:80]
     if not name:
         if is_json:
             return JsonResponse({"ok": False, "error": "筛选组合名称不能为空。"}, status=400)
         messages.error(request, "筛选组合名称不能为空。")
-        return redirect(next_url)
-
-    if SavedFilter.objects.filter(user=request.user, name=name).exclude(pk=sf.pk).exists():
-        if is_json:
-            return JsonResponse({"ok": False, "error": "已存在同名筛选组合，请使用其他名称。"}, status=400)
-        messages.error(request, "已存在同名筛选组合，请使用其他名称。")
         return redirect(next_url)
 
     update_fields = ["name", "updated_at"]
@@ -503,8 +499,20 @@ def saved_filter_edit(request, filter_id):
         sf.query_params = clean_params
         update_fields.extend(["query_string", "query_params"])
 
-    sf.name = name
-    sf.save(update_fields=update_fields)
+    try:
+        with transaction.atomic():
+            if SavedFilter.objects.filter(user=request.user, name=name).exclude(pk=sf.pk).exists():
+                if is_json:
+                    return JsonResponse({"ok": False, "error": "已存在同名筛选组合，请使用其他名称。"}, status=400)
+                messages.error(request, "已存在同名筛选组合，请使用其他名称。")
+                return redirect(next_url)
+            sf.name = name
+            sf.save(update_fields=update_fields)
+    except IntegrityError:
+        if is_json:
+            return JsonResponse({"ok": False, "error": "已存在同名筛选组合，请使用其他名称。"}, status=400)
+        messages.error(request, "已存在同名筛选组合，请使用其他名称。")
+        return redirect(next_url)
     if is_json:
         return JsonResponse({"ok": True, "filter": _serialize_saved_filter(sf)})
     messages.success(request, f"已更新筛选组合“{sf.name}”。")

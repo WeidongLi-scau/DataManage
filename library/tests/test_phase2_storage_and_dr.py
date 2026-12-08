@@ -1,5 +1,6 @@
 from datetime import timedelta
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -9,6 +10,7 @@ import sqlite3
 import subprocess
 import tarfile
 import tempfile
+import time
 from unittest.mock import patch
 
 from django.conf import settings
@@ -31,7 +33,7 @@ from ..models import (
     UploadBatchItem,
     UserAccountState,
 )
-from ..services.storage_governance import estimate_orphan_storage, run_storage_gc
+from ..services.storage_governance import _iter_files_under, estimate_orphan_storage, run_storage_gc
 
 
 def _build_tar(
@@ -933,3 +935,242 @@ class Phase2ContainerBuildTests(TestCase):
         self.assertEqual(worker_build.get("target"), "worker")
         self.assertIn("APT_MIRROR", worker_build.get("args", {}))
         self.assertIn("PIP_INDEX_URL", worker_build.get("args", {}))
+
+
+class Phase2HardeningRegressionTests(TestCase):
+    @property
+    def repo_root(self) -> Path:
+        return Path(settings.BASE_DIR)
+
+    def _run_script(self, script_name: str, args: list[str], *, env: dict[str, str] | None = None):
+        cmd = ["bash", str(self.repo_root / "scripts" / script_name), *args]
+        return subprocess.run(
+            cmd,
+            cwd=self.repo_root,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_p2_1_sqlite_backup_restore_single_quote_path_and_static_guards(self):
+        backup_sh = (self.repo_root / "scripts" / "backup.sh").read_text(encoding="utf-8")
+        restore_sh = (self.repo_root / "scripts" / "restore.sh").read_text(encoding="utf-8")
+
+        # Static checks for P2-1 hardening (preserving Contract #18)
+        self.assertIn(".timeout 15000", backup_sh)
+        self.assertIn("sqlite_quote_dot_arg", backup_sh)
+        self.assertIn("TMP_ARCHIVE", backup_sh)
+        self.assertIn("TMP_SHA256", backup_sh)
+        self.assertNotIn("export PGPASSWORD", backup_sh)
+        self.assertNotRegex(backup_sh, r'-e\s+PGPASSWORD="\$DATABASE_PASSWORD"')
+        self.assertRegex(backup_sh, r'PGPASSWORD="\$DATABASE_PASSWORD"\s+docker\s+compose')
+
+        self.assertIn(".timeout 15000", restore_sh)
+        self.assertIn("sqlite_quote_dot_arg", restore_sh)
+        self.assertIn("--no-same-owner", restore_sh)
+        self.assertIn("--no-same-permissions", restore_sh)
+        self.assertIn("PRE_RESTORE_MEDIA", restore_sh)
+        self.assertNotIn("export PGPASSWORD", restore_sh)
+        self.assertNotRegex(restore_sh, r'-e\s+PGPASSWORD="\$DATABASE_PASSWORD"')
+        self.assertRegex(restore_sh, r'PGPASSWORD="\$DATABASE_PASSWORD"\s+docker\s+compose')
+
+        # Single-quote path end-to-end SQLite backup + restore
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            src_dir = tmp / "lab's src"
+            src_data = src_dir / "data"
+            blob_path = src_data / "files" / "objects" / "ab" / "abcdef"
+            blob_path.parent.mkdir(parents=True, exist_ok=True)
+            blob_path.write_bytes(b"quote-blob-payload")
+
+            src_db = src_dir / "teaminfo's.sqlite3"
+            conn = sqlite3.connect(src_db)
+            conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT)")
+            conn.execute("INSERT INTO items (label) VALUES ('quote-ok')")
+            conn.commit()
+            conn.close()
+
+            out_dir = tmp / "out's dir"
+            res_bk = self._run_script(
+                "backup.sh",
+                [
+                    "--mode",
+                    "sqlite",
+                    "--sqlite-path",
+                    str(src_db),
+                    "--data-root",
+                    str(src_data),
+                    "--output-dir",
+                    str(out_dir),
+                ],
+            )
+            self.assertEqual(res_bk.returncode, 0, res_bk.stderr)
+            archives = list(out_dir.glob("teaminfo-backup-sqlite-*.tar.gz"))
+            self.assertEqual(len(archives), 1)
+            self.assertEqual(list(out_dir.glob("*.tmp")), [])
+
+            dst_dir = tmp / "lab's dst"
+            dst_db = dst_dir / "restored's.sqlite3"
+            dst_data = dst_dir / "data"
+            res_rs = self._run_script(
+                "restore.sh",
+                [
+                    "--mode",
+                    "sqlite",
+                    "--archive",
+                    str(archives[0]),
+                    "--sqlite-path",
+                    str(dst_db),
+                    "--data-root",
+                    str(dst_data),
+                    "--yes",
+                ],
+            )
+            self.assertEqual(res_rs.returncode, 0, res_rs.stderr)
+            r_conn = sqlite3.connect(dst_db)
+            row = r_conn.execute("SELECT label FROM items WHERE id = 1").fetchone()
+            r_conn.close()
+            self.assertEqual(row, ("quote-ok",))
+            self.assertEqual((dst_data / "files" / "objects" / "ab" / "abcdef").read_bytes(), b"quote-blob-payload")
+
+            # Rollback test: restore.sh restores PRE_RESTORE_MEDIA if post-move chown fails
+            env_file = tmp / ".env"
+            env_file.write_text(
+                "DATABASE_NAME=teaminfo_prod\nDATABASE_USER=teaminfo_u\nDATABASE_PASSWORD=secret-pg-pass\n",
+                encoding="utf-8",
+            )
+            compose_file = tmp / "compose.yaml"
+            compose_file.write_text("services:\n  db:\n    image: postgres:18-alpine\n", encoding="utf-8")
+
+            pg_data = tmp / "pg_rollback_data"
+            pg_media = pg_data / "files"
+            pg_media.mkdir(parents=True)
+            (pg_media / "stale.txt").write_text("preserved-old", encoding="utf-8")
+
+            inner_tar = tmp / "pg_files.tar"
+            _build_tar(
+                inner_tar,
+                [("files", "", "dir"), ("files/restored.txt", "new-body", "file")],
+                gzip_compress=False,
+            )
+            inner_bytes = inner_tar.read_bytes()
+            pg_meta = b"format=2\ncreated_at=2026-12-07T00:00:00Z\nmode=postgres\ngit_sha=test\n"
+            pg_dump = b"PGDMP\x01\x0e\x00dummy"
+            pg_sums = (
+                f"{hashlib.sha256(pg_meta).hexdigest()}  metadata.txt\n"
+                f"{hashlib.sha256(pg_dump).hexdigest()}  db.dump\n"
+                f"{hashlib.sha256(inner_bytes).hexdigest()}  files.tar\n"
+            )
+            pg_bundle = tmp / "pg-rollback.tar.gz"
+            _build_tar(
+                pg_bundle,
+                [
+                    ("b/metadata.txt", pg_meta, "file"),
+                    ("b/db.dump", pg_dump, "file"),
+                    ("b/files.tar", inner_bytes, "file"),
+                    ("b/SHA256SUMS", pg_sums, "file"),
+                ],
+                gzip_compress=True,
+            )
+
+            stub_bin = tmp / "bin"
+            stub_bin.mkdir()
+            docker_stub = stub_bin / "docker"
+            docker_stub.write_text(
+                '#!/usr/bin/env bash\nif [[ "$*" == *"chown"* ]]; then exit 1; fi\nexit 0\n',
+                encoding="utf-8",
+            )
+            docker_stub.chmod(0o755)
+            chown_stub = stub_bin / "chown"
+            chown_stub.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+            chown_stub.chmod(0o755)
+
+            res_fail = self._run_script(
+                "restore.sh",
+                [
+                    "--mode",
+                    "postgres",
+                    "--archive",
+                    str(pg_bundle),
+                    "--env-file",
+                    str(env_file),
+                    "--data-root",
+                    str(pg_data),
+                    "--compose-file",
+                    str(compose_file),
+                    "--yes",
+                ],
+                env={**os.environ, "PATH": f"{stub_bin}:{os.environ['PATH']}"},
+            )
+            self.assertNotEqual(res_fail.returncode, 0)
+            self.assertEqual((pg_media / "stale.txt").read_text(encoding="utf-8"), "preserved-old")
+            self.assertFalse((pg_media / "restored.txt").exists())
+            self.assertEqual(list(pg_data.glob("files.pre-restore-*")), [])
+
+    def test_p2_2_storage_gc_streaming_walk_and_pre_unlink_mtime_recheck(self):
+        walk_src = inspect.getsource(_iter_files_under)
+        gc_src = inspect.getsource(run_storage_gc)
+        self.assertIn("os.walk", walk_src)
+        self.assertNotIn("rglob", walk_src)
+        self.assertNotIn("list(_iter_files_under", gc_src)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            media_root = Path(tmpdir) / "files"
+            obj_file = media_root / "objects" / "cd" / ("c" * 64)
+            prev_file = media_root / "previews" / "1" / "1" / "old.pdf"
+            thumb_file = media_root / "thumbnails" / "aa" / f"{'a' * 64}_480x300.png"
+            for p, content in [
+                (obj_file, b"obj"),
+                (prev_file, b"prev"),
+                (thumb_file, b"thumb"),
+            ]:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(content)
+                old_ts = time.time() - 72 * 3600
+                os.utime(p, (old_ts, old_ts))
+
+            self.assertTrue(inspect.isgenerator(_iter_files_under(media_root)))
+
+            real_filter = MaterialVersion.objects.filter
+            touched = {"obj": False, "prev": False, "thumb": False}
+
+            def _touch_before_unlink(*args, **kwargs):
+                if "original_file" in kwargs and not touched["obj"]:
+                    touched["obj"] = True
+                    os.utime(obj_file, None)
+                elif "preview_file" in kwargs and not touched["prev"]:
+                    touched["prev"] = True
+                    os.utime(prev_file, None)
+                elif "sha256" in kwargs and not touched["thumb"]:
+                    touched["thumb"] = True
+                    os.utime(thumb_file, None)
+                return real_filter(*args, **kwargs)
+
+            with (
+                override_settings(MEDIA_ROOT=media_root),
+                patch.object(MaterialVersion.objects, "filter", side_effect=_touch_before_unlink),
+            ):
+                stats = run_storage_gc(dry_run=False, grace_hours=24.0)
+
+            self.assertTrue(obj_file.is_file(), "Obj rewritten after scan must not be unlinked")
+            self.assertTrue(prev_file.is_file(), "Preview rewritten after scan must not be unlinked")
+            self.assertTrue(thumb_file.is_file(), "Thumbnail rewritten after scan must not be unlinked")
+            self.assertEqual(stats["orphan_objects_deleted"], 0)
+            self.assertEqual(stats["orphan_previews_deleted"], 0)
+            self.assertEqual(stats["orphan_thumbnails_deleted"], 0)
+            self.assertGreaterEqual(stats["skipped_grace"], 3)
+
+    def test_p2_3_verify_topology_and_compose_log_rotation(self):
+        topo_text = (self.repo_root / "scripts" / "verify_topology.sh").read_text(encoding="utf-8")
+        self.assertRegex(topo_text, r"TRUSTED_PROXY_CIDRS=[^\n]*10\.250\.10\.0/24")
+        self.assertIn("./tests/integration:/app/tests/integration:ro", topo_text)
+
+        compose_data = yaml.safe_load((self.repo_root / "compose.yaml").read_text(encoding="utf-8"))
+        for svc_name in ("db", "redis", "meilisearch", "web", "worker", "nginx"):
+            svc = compose_data["services"][svc_name]
+            self.assertIn("logging", svc, f"Service {svc_name} missing logging configuration")
+            self.assertEqual(svc["logging"].get("driver"), "json-file")
+            opts = svc["logging"].get("options", {})
+            self.assertEqual(opts.get("max-size"), "20m")
+            self.assertEqual(opts.get("max-file"), "5")

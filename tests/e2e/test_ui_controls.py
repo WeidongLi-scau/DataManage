@@ -1263,3 +1263,212 @@ return { ok: true };
                 "password": DEFAULT_E2E_PASSWORD,
             },
         )
+
+    def test_p3_2_select_destroy_aborts_listeners_and_raf_focus_guard(self) -> None:
+        scenario_js = r"""
+const pageErrors = [];
+const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, bypassCSP: false });
+const page = await ctx.newPage();
+page.on("pageerror", (err) => pageErrors.push(err.message));
+
+try {
+  await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
+  await page.fill('input[name="username"]', payload.username);
+  await page.fill('input[name="password"]', payload.password);
+  await Promise.all([
+    page.waitForNavigation({ waitUntil: "networkidle" }),
+    page.click('button[type="submit"]'),
+  ]);
+
+  await page.goto(`${payload.baseUrl}/upload/`, { waitUntil: "networkidle" });
+  await page.waitForSelector('select#upload-folder[data-ui-select-ready="1"]');
+
+  const result = await page.evaluate(async () => {
+    const host = document.createElement("div");
+    host.id = "p3-ephemeral-host";
+    const sel = document.createElement("select");
+    sel.id = "p3-ephemeral-select";
+    sel.dataset.searchable = "true";
+    for (let i = 0; i < 4; i += 1) {
+      const opt = document.createElement("option");
+      opt.value = `v${i}`;
+      opt.textContent = `Choice ${i}`;
+      sel.append(opt);
+    }
+    host.append(sel);
+    document.body.append(host);
+
+    const attachedSignals = [];
+    const origAdd = EventTarget.prototype.addEventListener;
+    EventTarget.prototype.addEventListener = function(type, fn, opts) {
+      if (opts && typeof opts === "object" && opts.signal) {
+        attachedSignals.push(opts.signal);
+      }
+      return origAdd.call(this, type, fn, opts);
+    };
+
+    let inst = null;
+    try {
+      inst = window.TeamInfoUIControls.enhanceSelect(sel);
+      if (!inst) throw new Error("enhanceSelect returned null");
+
+      // Open once to create popover & searchInput, then close, then spy focus and test closed-rAF guard
+      inst.trigger.click();
+      const listboxId = inst.trigger.getAttribute("aria-controls");
+      const listbox = listboxId ? document.getElementById(listboxId) : null;
+      const popover = listbox ? listbox.closest(".ui-select-popover") : null;
+      const searchInput = popover ? popover.querySelector(".ui-select-search-input") : null;
+      if (!searchInput) throw new Error("Missing .ui-select-search-input in popover");
+
+      let focusCallsAfterClose = 0;
+      const origFocus = searchInput.focus.bind(searchInput);
+      searchInput.focus = (...args) => {
+        if (inst.trigger.getAttribute("aria-expanded") !== "true") {
+          focusCallsAfterClose += 1;
+        }
+        return origFocus(...args);
+      };
+
+      inst.close();
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+      // Re-open then synchronously close BEFORE rAF fires
+      inst.trigger.click();
+      inst.close();
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+      const signalsCount = attachedSignals.length;
+      const anyAbortedBeforeRemove = attachedSignals.some((s) => s.aborted);
+
+      // Remove host so MutationObserver removedNodes calls destroy()
+      host.remove();
+      await new Promise((r) => setTimeout(r, 30));
+
+      const allAbortedAfterRemove = attachedSignals.length > 0 && attachedSignals.every((s) => s.aborted);
+
+      // Clicking orphaned trigger after destroy() must not re-open
+      inst.trigger.click();
+      const expandedAfterDestroy = inst.trigger.getAttribute("aria-expanded");
+
+      return {
+        focusCallsAfterClose,
+        signalsCount,
+        anyAbortedBeforeRemove,
+        allAbortedAfterRemove,
+        expandedAfterDestroy,
+      };
+    } finally {
+      EventTarget.prototype.addEventListener = origAdd;
+    }
+  });
+
+  if (
+    result.focusCallsAfterClose !== 0 ||
+    result.signalsCount < 4 ||
+    result.anyAbortedBeforeRemove !== false ||
+    result.allAbortedAfterRemove !== true ||
+    result.expandedAfterDestroy !== "false"
+  ) {
+    throw new Error(`P3-2 AbortController / rAF guard failed: ${JSON.stringify(result)}`);
+  }
+} finally {
+  await ctx.close();
+}
+
+if (pageErrors.length) {
+  throw new Error(`Unexpected pageerrors: ${JSON.stringify(pageErrors)}`);
+}
+return { ok: true };
+"""
+        run_node_playwright(
+            self,
+            scenario_js,
+            {
+                "baseUrl": self.server.base_url,
+                "username": self.staff.username,
+                "password": DEFAULT_E2E_PASSWORD,
+            },
+        )
+
+    def test_p3_3_saved_presets_isolated_per_user_and_ignores_legacy_key(self) -> None:
+        other_user = SeedFactory.create_user(
+            "ui_e2e_other_user",
+            password=DEFAULT_E2E_PASSWORD,
+            must_change_password=False,
+        )
+        self.group_a.members.add(other_user)
+
+        scenario_js = r"""
+const pageErrors = [];
+const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, bypassCSP: false });
+const page = await ctx.newPage();
+page.on("pageerror", (err) => pageErrors.push(err.message));
+
+const postedFilterRequests = [];
+await page.route("**/filters/saved/**", async (route) => {
+  if (route.request().method() === "POST") {
+    postedFilterRequests.push(route.request().postData() || "");
+  }
+  await route.continue();
+});
+
+try {
+  await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
+  await page.evaluate(({ otherUserId }) => {
+    localStorage.setItem(
+      "teaminfo:saved-filters",
+      JSON.stringify([{ label: "Legacy Leak Preset", query: "q=legacy_leak" }])
+    );
+    localStorage.setItem(
+      `teaminfo:saved-filters:u${otherUserId}`,
+      JSON.stringify([{ label: "Other User Preset", query: "q=other_user" }])
+    );
+  }, { otherUserId: payload.otherUserId });
+
+  await page.fill('input[name="username"]', payload.username);
+  await page.fill('input[name="password"]', payload.password);
+  await Promise.all([
+    page.waitForNavigation({ waitUntil: "networkidle" }),
+    page.click('button[type="submit"]'),
+  ]);
+
+  await page.waitForSelector("[data-saved-presets]");
+  const state = await page.evaluate(({ staffId }) => {
+    const bar = document.querySelector("[data-saved-presets]");
+    const list = document.querySelector("[data-preset-list]");
+    return {
+      userIdAttr: bar ? bar.getAttribute("data-user-id") : null,
+      listText: list ? list.textContent : "",
+      scopedValue: localStorage.getItem(`teaminfo:saved-filters:u${staffId}`),
+    };
+  }, { staffId: payload.staffId });
+
+  if (
+    state.userIdAttr !== String(payload.staffId) ||
+    postedFilterRequests.length > 0 ||
+    state.listText.includes("Legacy Leak Preset") ||
+    state.listText.includes("Other User Preset") ||
+    (state.scopedValue && state.scopedValue.includes("Legacy Leak Preset"))
+  ) {
+    throw new Error(`P3-3 saved presets isolation failed: ${JSON.stringify({ state, postedFilterRequests })}`);
+  }
+} finally {
+  await ctx.close();
+}
+
+if (pageErrors.length) {
+  throw new Error(`Unexpected pageerrors: ${JSON.stringify(pageErrors)}`);
+}
+return { ok: true };
+"""
+        run_node_playwright(
+            self,
+            scenario_js,
+            {
+                "baseUrl": self.server.base_url,
+                "username": self.staff.username,
+                "password": DEFAULT_E2E_PASSWORD,
+                "staffId": self.staff.pk,
+                "otherUserId": other_user.pk,
+            },
+        )

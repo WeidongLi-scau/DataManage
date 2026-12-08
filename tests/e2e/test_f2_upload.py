@@ -18,6 +18,7 @@ from tests.e2e.harness import (
     make_pdf_bytes,
     make_png_bytes,
     make_text_bytes,
+    run_node_playwright,
 )
 
 ensure_e2e_django()
@@ -620,6 +621,338 @@ class F2UploadAndBibtexTests(unittest.TestCase):
                 self.assertEqual(prev_content.status_code, 404)
         finally:
             client.close()
+
+
+class P3UploadAndDirectoryPlaywrightTests(unittest.TestCase):
+    """Playwright E2E tests for P3-1 (upload queue hardening) and P3-4 (directory drag-drop)."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.server = LiveE2EServer(isolated=True).start()
+        cls.member = SeedFactory.create_user(
+            "p3_upload_member",
+            password=DEFAULT_E2E_PASSWORD,
+            must_change_password=False,
+        )
+        cls.private_group = SeedFactory.create_group(
+            "P3 Private Group",
+            members=[cls.member],
+            managers=[cls.member],
+            is_public=False,
+        )
+        cls.public_group = SeedFactory.create_group(
+            "P3 Public Group",
+            members=[cls.member],
+            managers=[cls.member],
+            is_public=True,
+        )
+        cls.public_folder = SeedFactory.create_folder(
+            cls.public_group,
+            "P3 Public Drop Folder",
+            created_by=cls.member,
+        )
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.stop()
+        super().tearDownClass()
+
+    def test_p3_1_upload_queue_multichunk_halt_paused_public_confirm_and_retry(self) -> None:
+        scenario_js = r"""
+const pageErrors = [];
+const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, bypassCSP: false });
+const page = await ctx.newPage();
+page.on("pageerror", (err) => pageErrors.push(err.message));
+await page.addInitScript(() => {
+  window.__cspViolations = [];
+  document.addEventListener("securitypolicyviolation", (e) => {
+    window.__cspViolations.push(`${e.violatedDirective}:${e.blockedURI}`);
+  });
+});
+
+let uploadCallCount = 0;
+await page.route("**/upload/", async (route) => {
+  if (route.request().method() !== "POST") {
+    await route.continue();
+    return;
+  }
+  uploadCallCount += 1;
+  if (uploadCallCount === 1) {
+    await route.fulfill({
+      status: 500,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: false, errors: ["temporary server error"] }),
+    });
+  } else if (uploadCallCount === 2) {
+    await route.fulfill({
+      status: 400,
+      contentType: "application/json",
+      body: JSON.stringify({
+        ok: false,
+        batch_id: 701,
+        batch_url: "/batches/701/",
+        field_errors: { confirm_public: ["请确认公开可见性"] },
+        errors: ["请确认公开可见性"],
+      }),
+    });
+  } else {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        ok: true,
+        batch_id: 701,
+        batch_url: "/batches/701/",
+        items: [{ index: 0, ok: true }],
+      }),
+    });
+  }
+});
+
+// Intercept redirect to /batches/701/ cleanly on final success
+await page.route("**/batches/701/", async (route) => {
+  await route.fulfill({ status: 200, contentType: "text/html", body: "<html><body>Batch 701 Done</body></html>" });
+});
+
+try {
+  await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
+  await page.fill('input[name="username"]', payload.username);
+  await page.fill('input[name="password"]', payload.password);
+  await Promise.all([
+    page.waitForNavigation({ waitUntil: "networkidle" }),
+    page.click('button[type="submit"]'),
+  ]);
+
+  await page.goto(`${payload.baseUrl}/upload/`, { waitUntil: "networkidle" });
+  await page.waitForSelector("#upload-drop-zone");
+
+  // Force 1 file per chunk so 3 files trigger 3 chunks
+  await page.evaluate(() => {
+    const dz = document.getElementById("upload-drop-zone");
+    dz.dataset.chunkMaxFiles = "1";
+    dz.dataset.chunkConcurrency = "1";
+  });
+
+  await page.setInputFiles("#id_files", [
+    { name: "p3_a.txt", mimeType: "text/plain", buffer: Buffer.from("aaaaaaaaaa", "utf-8") },
+    { name: "p3_b.txt", mimeType: "text/plain", buffer: Buffer.from("bbbbbbbbbb", "utf-8") },
+    { name: "p3_c.txt", mimeType: "text/plain", buffer: Buffer.from("cccccccccc", "utf-8") },
+  ]);
+
+  // Select private group initially so client validation passes and hits server chunk 1 & 2
+  await page.locator(`#upload-groups input[type="checkbox"][value="${payload.privateGroupId}"]`).check();
+  await page.click("#upload-submit-btn");
+
+  // Wait for retry button to appear after multi-chunk halt on chunk 2
+  await page.waitForSelector("#retry-failed-uploads:not([hidden])");
+
+  const haltState = await page.evaluate(() => {
+    const confirmBox = document.getElementById("public-confirm-box");
+    const rows = Array.from(document.querySelectorAll("#per-file-metadata .file-metadata-row"));
+    const thirdRow = rows[2];
+    return {
+      confirmBoxHidden: confirmBox ? confirmBox.hidden : null,
+      confirmErrCount: confirmBox ? confirmBox.querySelectorAll("[data-server-field-error]").length : 0,
+      thirdPaused: thirdRow ? thirdRow.classList.contains("is-paused") : false,
+      thirdText: thirdRow ? thirdRow.textContent : "",
+      rowCount: rows.length,
+    };
+  });
+
+  if (
+    haltState.rowCount !== 3 ||
+    haltState.confirmBoxHidden !== false ||
+    haltState.confirmErrCount < 1 ||
+    haltState.thirdPaused !== true ||
+    haltState.thirdText.includes("已取消")
+  ) {
+    throw new Error(`P3-1 halt state invalid: ${JSON.stringify(haltState)}`);
+  }
+
+  // Select public group WITHOUT checking confirm_public, then click retry -> validateBeforeUpload must block XHR
+  await page.locator(`#upload-groups input[type="checkbox"][value="${payload.publicGroupId}"]`).check();
+  const callsBeforeRetry = uploadCallCount;
+  await page.click("#retry-failed-uploads");
+  await page.waitForTimeout(100);
+  if (uploadCallCount !== callsBeforeRetry) {
+    throw new Error(`Retry fired ${uploadCallCount - callsBeforeRetry} XHRs despite missing confirm_public validation`);
+  }
+
+  // Now check #id_confirm_public and retry -> should complete and navigate to /batches/701/
+  await page.check("#id_confirm_public");
+  await Promise.all([
+    page.waitForNavigation({ waitUntil: "domcontentloaded" }),
+    page.click("#retry-failed-uploads"),
+  ]);
+
+  const violations = await page.evaluate(() => window.__cspViolations || []);
+  if (violations.length) {
+    throw new Error(`Strict CSP violations: ${JSON.stringify(violations)}`);
+  }
+} finally {
+  await ctx.close();
+}
+
+if (pageErrors.length) {
+  throw new Error(`Unexpected pageerrors: ${JSON.stringify(pageErrors)}`);
+}
+return { ok: true };
+"""
+        run_node_playwright(
+            self,
+            scenario_js,
+            {
+                "baseUrl": self.server.base_url,
+                "username": self.member.username,
+                "password": DEFAULT_E2E_PASSWORD,
+                "privateGroupId": self.private_group.pk,
+                "publicGroupId": self.public_group.pk,
+            },
+        )
+
+    def test_p3_4_directory_drag_drop_public_dialog_chunking_and_batch_link(self) -> None:
+        scenario_js = r"""
+const pageErrors = [];
+const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, bypassCSP: false });
+const page = await ctx.newPage();
+page.on("pageerror", (err) => pageErrors.push(err.message));
+await page.addInitScript(() => {
+  window.__cspViolations = [];
+  document.addEventListener("securitypolicyviolation", (e) => {
+    window.__cspViolations.push(`${e.violatedDirective}:${e.blockedURI}`);
+  });
+});
+
+const uploadRequests = [];
+await page.route("**/upload/", async (route) => {
+  if (route.request().method() !== "POST") {
+    await route.continue();
+    return;
+  }
+  const body = route.request().postData() || "";
+  uploadRequests.push(body);
+  if (uploadRequests.length === 1) {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        ok: true,
+        batch_id: 801,
+        batch_url: "/batches/801/",
+        success_count: 2,
+        failed_count: 0,
+      }),
+    });
+  } else {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        ok: true,
+        batch_id: 801,
+        batch_url: "/batches/801/",
+        success_count: 0,
+        failed_count: 1,
+      }),
+    });
+  }
+});
+
+try {
+  await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "networkidle" });
+  await page.fill('input[name="username"]', payload.username);
+  await page.fill('input[name="password"]', payload.password);
+  await Promise.all([
+    page.waitForNavigation({ waitUntil: "networkidle" }),
+    page.click('button[type="submit"]'),
+  ]);
+
+  await page.goto(`${payload.baseUrl}${payload.folderUrl}`, { waitUntil: "networkidle" });
+  const domAttrs = await page.evaluate(() => {
+    const sec = document.querySelector("section.directory-main");
+    const dlg = document.getElementById("drop-public-confirm-dialog");
+    return {
+      hasSection: Boolean(sec),
+      groupIsPublic: sec?.dataset.groupIsPublic || null,
+      hasPrivateGroups: sec?.dataset.hasPrivateGroups || null,
+      chunkMaxFiles: sec?.dataset.chunkMaxFiles || null,
+      chunkMaxSizeMb: sec?.dataset.chunkMaxSizeMb || null,
+      hasDialog: Boolean(dlg),
+    };
+  });
+  if (
+    !domAttrs.hasSection ||
+    domAttrs.groupIsPublic !== "1" ||
+    domAttrs.hasPrivateGroups !== "1" ||
+    domAttrs.chunkMaxFiles !== "50" ||
+    domAttrs.chunkMaxSizeMb !== "200" ||
+    !domAttrs.hasDialog
+  ) {
+    throw new Error(`P3-4 directory DOM attributes/dialog missing: ${JSON.stringify(domAttrs)}`);
+  }
+
+  // Override chunkMaxFiles to 2 and dispatch synthetic drop of 3 files
+  await page.evaluate(() => {
+    const sec = document.querySelector("section.directory-main");
+    sec.dataset.chunkMaxFiles = "2";
+    const dt = new DataTransfer();
+    dt.items.add(new File(["one"], "d1.txt", { type: "text/plain" }));
+    dt.items.add(new File(["two"], "d2.txt", { type: "text/plain" }));
+    dt.items.add(new File(["three"], "d3.txt", { type: "text/plain" }));
+    sec.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }));
+  });
+
+  await page.waitForSelector("#drop-public-confirm-dialog[open]");
+  if (uploadRequests.length !== 0) {
+    throw new Error(`Expected 0 upload requests before dialog confirmation, got ${uploadRequests.length}`);
+  }
+
+  // Check optional checkbox inside dialog if present, then click confirm button
+  const checkbox = page.locator('#drop-public-confirm-dialog input[type="checkbox"]');
+  if ((await checkbox.count()) > 0) {
+    await checkbox.first().check();
+  }
+  const confirmBtn = page.locator(
+    '#drop-public-confirm-dialog [data-drop-public-confirm], #drop-public-confirm-dialog button.primary, #drop-public-confirm-dialog button[type="submit"]'
+  );
+  await confirmBtn.first().click();
+
+  await page.waitForSelector('[data-drop-progress] a[href="/batches/801/"]');
+
+  if (uploadRequests.length !== 2) {
+    throw new Error(`Expected 2 sequential chunk requests, got ${uploadRequests.length}`);
+  }
+  if (!uploadRequests[0].includes('name="confirm_public"') || !uploadRequests[0].includes("yes")) {
+    throw new Error("Chunk 1 missing confirm_public=yes");
+  }
+  if (!uploadRequests[1].includes('name="batch_id"') || !uploadRequests[1].includes("801")) {
+    throw new Error("Chunk 2 missing batch_id=801");
+  }
+
+  const violations = await page.evaluate(() => window.__cspViolations || []);
+  if (violations.length) {
+    throw new Error(`Strict CSP violations: ${JSON.stringify(violations)}`);
+  }
+} finally {
+  await ctx.close();
+}
+
+if (pageErrors.length) {
+  throw new Error(`Unexpected pageerrors: ${JSON.stringify(pageErrors)}`);
+}
+return { ok: true };
+"""
+        run_node_playwright(
+            self,
+            scenario_js,
+            {
+                "baseUrl": self.server.base_url,
+                "username": self.member.username,
+                "password": DEFAULT_E2E_PASSWORD,
+                "folderUrl": f"/projects/{self.public_group.pk}/files/{self.public_folder.pk}/",
+            },
+        )
 
 
 if __name__ == "__main__":

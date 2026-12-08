@@ -23,6 +23,7 @@ from ..permissions import (
     can_publish_to_group,
     managed_group_id_set,
     requires_public_exposure_confirmation,
+    requires_public_upload_confirmation,
 )
 from ..services.audit import build_audit_diff
 from ..services.folders import (
@@ -41,6 +42,8 @@ from ..services.material_ops import restore_folder_batch, soft_delete_folder_sub
 from ..services.material_query import annotate_material_display_flags
 from ..services.search import search_materials_page
 from ..services.validation import parse_ascii_int as _parse_ascii_int
+from ..services.validation import strip_nul
+from . import search as search_views
 from ._helpers import (
     _call_enqueue_index_materials,
     _call_public_audit,
@@ -108,8 +111,8 @@ def browse(request, group_id, folder_id=None):
         else:
             tree_nodes.append(nodes[item.pk])
 
-    query = request.GET.get("q", "").replace("\x00", "").strip()[:200]
-    scope = request.GET.get("scope", "subtree")
+    query = strip_nul(request.GET.get("q", "")).strip()[:200]
+    scope = strip_nul(request.GET.get("scope", "subtree"))
     if scope not in {"current", "subtree", "all"}:
         scope = "subtree"
 
@@ -305,6 +308,13 @@ def browse(request, group_id, folder_id=None):
         user_can_create = is_group_manager or group.members.filter(pk=request.user.pk).exists()
         user_can_manage_folder = bool(folder and (folder.created_by_id == request.user.pk or is_group_manager))
     user_can_publish = can_publish_to_group(request.user, group)
+    allowed_groups_qs = accessible_groups(request.user)
+    has_private_groups = allowed_groups_qs.filter(is_public=False).exists()
+    public_confirm_required = requires_public_upload_confirmation(allowed_groups_qs, [group])
+    max_files_cap = max(1, int(getattr(settings, "MAX_UPLOAD_FILES", 500)))
+    max_batch_mb_cap = max(1, int(getattr(settings, "MAX_BATCH_UPLOAD_SIZE", 1024 * 1024 * 1024)) // (1024 * 1024))
+    chunk_max_files = max(1, min(int(getattr(settings, "UPLOAD_CHUNK_MAX_FILES", 50)), max_files_cap))
+    chunk_max_size_mb = max(1, min(int(getattr(settings, "UPLOAD_CHUNK_MAX_SIZE_MB", 200)), max_batch_mb_cap))
 
     cross = (
         accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
@@ -331,6 +341,10 @@ def browse(request, group_id, folder_id=None):
             "can_create": user_can_create,
             "can_publish": user_can_publish,
             "can_manage_folder": user_can_manage_folder,
+            "has_private_groups": has_private_groups,
+            "public_confirm_required": public_confirm_required,
+            "chunk_max_files": chunk_max_files,
+            "chunk_max_size_mb": chunk_max_size_mb,
             "cross_materials": cross,
             "folder_targets": all_folders,
             "folder_move_targets": folder_move_targets,
@@ -407,7 +421,7 @@ def folder_action(request, group_id, folder_id=None, action="create"):
                         folder,
                         request.POST.get("name", ""),
                         request.user,
-                        request.POST.get("description", "")[:500],
+                        strip_nul(request.POST.get("description", ""))[:500],
                     )
                     _call_public_audit(audit, request.user, "folder.create", new_folder)
                     return redirect("folder_browse", group_id=group.pk, folder_id=new_folder.pk)
@@ -514,7 +528,7 @@ def folder_action(request, group_id, folder_id=None, action="create"):
                         folder.group = target_group
                     folder.name, folder.parent = name, parent
                     if action == "rename":
-                        folder.description = request.POST.get("description", "")[:500]
+                        folder.description = strip_nul(request.POST.get("description", ""))[:500]
                     folder.save()
                     after_folder = {
                         "name": folder.name,
@@ -541,6 +555,7 @@ def folder_action(request, group_id, folder_id=None, action="create"):
                                 mids, version_ids=vids
                             )
                         )
+                    transaction.on_commit(lambda: search_views.bump_facet_catalog_version())
                     _call_public_audit(
                         audit,
                         request.user,
@@ -548,7 +563,7 @@ def folder_action(request, group_id, folder_id=None, action="create"):
                         folder,
                         name=folder.name,
                         group_id=folder.group_id,
-                        deletion_batch=str(token),
+                        deletion_batch=(str(token) if token else None),
                         folders=len(affected_ids),
                         materials=len(locked_records),
                         before={"deleted_at": None},
@@ -734,6 +749,8 @@ def move_materials(request):
                             mids, version_ids=vids
                         )
                     )
+                if locked_items:
+                    transaction.on_commit(lambda: search_views.bump_facet_catalog_version())
             messages.success(request, f"已移动 {len(items)} 份资料，历史版本保留。")
             return redirect("folder_browse", group_id=target.group_id, folder_id=target.pk)
         except _PublicConfirmRequired as exc:
@@ -826,7 +843,7 @@ def folder_restore(request, folder_id):
     )
     if not is_admin and (not managed_ids or folder.group_id not in managed_ids):
         raise Http404
-    if folder.parent and folder.parent.deletion_batch == folder.deletion_batch:
+    if folder.parent and folder.deletion_batch is not None and folder.parent.deletion_batch == folder.deletion_batch:
         messages.error(request, "请先恢复本批次的最上层文件夹。")
         return redirect("recycle_bin")
     error = None
@@ -839,11 +856,14 @@ def folder_restore(request, folder_id):
             with transaction.atomic():
                 ArchiveGroup.objects.select_for_update().get(pk=folder.group_id)
                 token = folder.deletion_batch
-                if not token:
-                    raise ValidationError("目录缺少恢复批次，请联系管理员检查。")
-                batch_folder_ids = set(
-                    Folder.objects.filter(deletion_batch=token, deleted_at__isnull=False).values_list("pk", flat=True)
-                )
+                if token is not None:
+                    batch_folder_ids = set(
+                        Folder.objects.filter(deletion_batch=token, deleted_at__isnull=False).values_list(
+                            "pk", flat=True
+                        )
+                    )
+                else:
+                    batch_folder_ids = {folder.pk}
                 lock_folder_ids = sorted(
                     batch_folder_ids | {folder.pk} | ({parent_pk} if parent_pk is not None else set())
                 )
@@ -868,11 +888,15 @@ def folder_restore(request, folder_id):
                     group_id=folder.group_id, parent=parent, normalized_name=name.casefold(), deleted_at__isnull=True
                 ).exists():
                     raise ValidationError("恢复位置已有同名目录，请修改名称或选择其他位置。")
-                locked_materials = list(
-                    Material.objects.select_for_update(of=("self",))
-                    .prefetch_related("groups")
-                    .filter(folder_deletion_batch=token)
-                    .order_by("pk")
+                locked_materials = (
+                    list(
+                        Material.objects.select_for_update(of=("self",))
+                        .prefetch_related("groups")
+                        .filter(folder_deletion_batch=token)
+                        .order_by("pk")
+                    )
+                    if token is not None
+                    else []
                 )
                 if not is_admin and any(
                     not can_manage_material(request.user, item, managed_group_ids=managed_ids)
@@ -908,7 +932,7 @@ def folder_restore(request, folder_id):
                     folder,
                     name=folder.name,
                     group_id=folder.group_id,
-                    deletion_batch=str(token),
+                    deletion_batch=(str(token) if token else None),
                     folders=len(batch_folder_ids),
                     materials=len(locked_materials),
                     before=before_restore,
@@ -954,7 +978,7 @@ def batch_folders(request):
         return False
 
     roots = [item for item in selected if not _has_selected_ancestor(item)]
-    operation = request.POST.get("operation", "")
+    operation = strip_nul(request.POST.get("operation", ""))
     if operation == "download":
         return folder_download(request, roots[0].pk, roots)
 
@@ -1103,6 +1127,7 @@ def batch_folders(request):
                             before={"parent_id": before_parent_id},
                             after={"parent_id": target.pk},
                         )
+                    transaction.on_commit(lambda: search_views.bump_facet_catalog_version())
                 elif operation == "delete":
                     now = timezone.now()
                     by_folder_id = {}
@@ -1147,7 +1172,7 @@ def batch_folders(request):
                             item,
                             name=item.name,
                             group_id=item.group_id,
-                            deletion_batch=str(token),
+                            deletion_batch=(str(token) if token else None),
                             folders=len(ids),
                             before={"deleted_at": None},
                             after={"deleted_at": now.isoformat()},
@@ -1163,6 +1188,7 @@ def batch_folders(request):
                                 mids, version_ids=vids
                             )
                         )
+                    transaction.on_commit(lambda: search_views.bump_facet_catalog_version())
                 else:
                     raise ValidationError("请选择移动、删除或下载操作。")
             messages.success(request, f"已处理 {len(roots)} 个文件夹，子目录和资料一起处理。")

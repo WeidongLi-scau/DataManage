@@ -1,15 +1,17 @@
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 import hashlib
 import importlib
 from io import BytesIO
 import json
 from pathlib import Path
+import re
 import tempfile
 from unittest.mock import MagicMock, patch
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.db import connection
@@ -21,6 +23,7 @@ from pypdf import PdfWriter
 
 from library.models import (
     ArchiveGroup,
+    AuditLog,
     Folder,
     Journal,
     Material,
@@ -38,6 +41,11 @@ from library.models import (
     UserAccountState,
 )
 from library.services import search as search_service
+from library.services.material_query import (
+    apply_material_queryset_filters,
+    build_publication_queryset,
+    map_sort_to_meili,
+)
 from library.services.preview import PreviewRateLimitError, build_detail_preview_context, build_preview_context
 from library.services.search import (
     _iter_json_batches,
@@ -47,6 +55,7 @@ from library.services.search import (
     update_index_settings,
 )
 from library.services.tasks import process_version
+from library.views._helpers import _enqueue_processing
 
 User = get_user_model()
 
@@ -248,7 +257,10 @@ class R31MeilisearchLifecycleTests(TestCase):
         # 3. manage_categories rename syncs linked materials (including current_version=None)
         web_mat.category = self.cat
         web_mat.save(update_fields=["category"])
-        with patch("library.views.management._call_enqueue_index_materials") as cat_sync:
+        with (
+            patch("library.views.management._call_enqueue_index_materials") as cat_sync,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
             resp_cat = self.client.post(
                 reverse("edit_category", args=[self.cat.pk]),
                 {"name": "RenamedCategory", "description": "", "sort_order": "1", "is_active": "on"},
@@ -1179,3 +1191,737 @@ class R33ExtractedTextDietAndPerfTests(TestCase):
         pdf_ver.refresh_from_db()
         self.assertEqual(pdf_ver.status, MaterialVersion.Status.READY)
         self.assertEqual(len(pdf_ver.extracted_text), 1_000_000)
+
+
+class Phase1SearchAndPerfRegressionTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+        self._media = override_settings(
+            MEDIA_ROOT=Path(self.tmpdir.name),
+            DEV_SYNC_FILE_PROCESSING=True,
+            MEILI_ENABLED=False,
+        )
+        self._media.enable()
+        self.addCleanup(self._media.disable)
+        self.staff = _create_user("p1_staff", is_staff=True)
+        self.member = _create_user("p1_member")
+        self.group = ArchiveGroup.objects.create(name="P1 Group", is_active=True)
+        self.group_b = ArchiveGroup.objects.create(name="P1 Group B", is_active=True)
+        self.group.members.add(self.staff, self.member)
+        self.group.managers.add(self.member)
+        self.group_b.members.add(self.staff, self.member)
+        self.folder = Folder.objects.create(group=self.group, name="P1 Root", created_by=self.staff)
+        _, self.pat_rw = PersonalAccessToken.create_token(
+            user=self.member, name="P1 RW", scopes=["read", "write", "delete"]
+        )
+        self.auth_headers = {"HTTP_AUTHORIZATION": f"Bearer {self.pat_rw}"}
+
+    def _assert_no_extracted_text_select(self, ctx):
+        leaks = [
+            q["sql"]
+            for q in ctx.captured_queries
+            if q["sql"].lstrip().upper().startswith("SELECT")
+            and "library_materialversion" in q["sql"]
+            and "extracted_text" in q["sql"]
+            and "SUBSTR(" not in q["sql"].upper()
+            and "LENGTH(" not in q["sql"].upper()
+        ]
+        self.assertFalse(leaks, f"Unexpected extracted_text SELECT(s): {leaks}")
+
+    def _assert_no_non_sargable_date_sql(self, ctx):
+        for q in ctx.captured_queries:
+            sql_up = q["sql"].upper()
+            self.assertIsNone(
+                re.search(r"(?<![A-Z0-9_])EXTRACT\(", sql_up),
+                f"Non-SARGable EXTRACT in SQL: {q['sql']}",
+            )
+            self.assertIsNone(
+                re.search(r"CAST\([^)]+AS\s+DATE\)", sql_up),
+                f"Non-SARGable CAST(... AS DATE) in SQL: {q['sql']}",
+            )
+            self.assertNotIn("DJANGO_DATE_TRUNC", sql_up, f"Non-SARGable django_date_trunc in SQL: {q['sql']}")
+            self.assertNotIn(
+                "DJANGO_DATETIME_CAST_DATE", sql_up, f"Non-SARGable django_datetime_cast_date in SQL: {q['sql']}"
+            )
+
+    def test_p1_1_seven_extracted_text_leak_paths_eliminated(self):
+        heavy_text = "HEAVY_BODY_" * 500
+        m1, v1 = _make_material(
+            title="Leak Mat 1",
+            uploaded_by=self.member,
+            groups=[self.group, self.group_b],
+            folder=self.folder,
+            extracted_text=heavy_text,
+        )
+        v2 = MaterialVersion.objects.create(
+            material=m1,
+            version_number=2,
+            original_file=SimpleUploadedFile("v2.txt", b"v2 payload", content_type="text/plain"),
+            original_name="v2.txt",
+            extension=".txt",
+            content_type="text/plain",
+            file_size=10,
+            sha256="b" * 64,
+            extracted_text=heavy_text,
+            status=MaterialVersion.Status.READY,
+            created_by=self.member,
+        )
+        m1.current_version = v2
+        m1.save(update_fields=["current_version"])
+        m2, _ = _make_material(
+            title="Leak Mat 2",
+            uploaded_by=self.member,
+            groups=[self.group, self.group_b],
+            folder=self.folder,
+            extracted_text=heavy_text,
+        )
+        batch = UploadBatch.objects.create(created_by=self.member, title="P1 Batch")
+        UploadBatchItem.objects.create(
+            batch=batch, material=m1, original_name="v2.txt", status=MaterialVersion.Status.READY
+        )
+        UploadBatchItem.objects.create(
+            batch=batch, material=m2, original_name="sample.txt", status=MaterialVersion.Status.READY
+        )
+
+        # 1. upload_batch_detail: zero extracted_text + no material__groups N+1
+        self.client.force_login(self.member)
+        with CaptureQueriesContext(connection) as ctx_bd:
+            r_bd = self.client.get(reverse("upload_batch_detail", args=[batch.pk]))
+        self.assertEqual(r_bd.status_code, 200)
+        self._assert_no_extracted_text_select(ctx_bd)
+        mg_q = [q["sql"] for q in ctx_bd.captured_queries if "library_material_groups" in q["sql"]]
+        self.assertLessEqual(len(mg_q), 1, f"material__groups N+1 in upload_batch_detail: {mg_q}")
+
+        # 2. upload_batch_status: zero extracted_text + no material__groups N+1
+        with CaptureQueriesContext(connection) as ctx_bs:
+            r_bs = self.client.get(reverse("upload_batch_status", args=[batch.pk]))
+        self.assertEqual(r_bs.status_code, 200)
+        self._assert_no_extracted_text_select(ctx_bs)
+        mg_q_s = [q["sql"] for q in ctx_bs.captured_queries if "library_material_groups" in q["sql"]]
+        self.assertLessEqual(len(mg_q_s), 1, f"material__groups N+1 in upload_batch_status: {mg_q_s}")
+
+        # 3. API POST /api/v1/materials/upload/ response hydration
+        with patch("library.api.views_write.materials._call_enqueue_processing"):
+            with CaptureQueriesContext(connection) as ctx_api_up:
+                r_up = self.client.post(
+                    "/api/v1/materials/upload/",
+                    {
+                        "group_ids": str(self.group.pk),
+                        "folder_id": str(self.folder.pk),
+                        "files": SimpleUploadedFile("api_up.txt", b"api body", content_type="text/plain"),
+                    },
+                    **self.auth_headers,
+                )
+        self.assertEqual(r_up.status_code, 201, r_up.content)
+        self._assert_no_extracted_text_select(ctx_api_up)
+
+        # 4. API annotation endpoints (POST / GET / PATCH / DELETE)
+        with CaptureQueriesContext(connection) as ctx_ann_post:
+            r_ann_post = self.client.post(
+                f"/api/v1/materials/{m1.pk}/annotations/",
+                data=json.dumps({"body": "P1 note", "version_number": 1}),
+                content_type="application/json",
+                **self.auth_headers,
+            )
+        self.assertEqual(r_ann_post.status_code, 201, r_ann_post.content)
+        self._assert_no_extracted_text_select(ctx_ann_post)
+        ann_data = r_ann_post.json()
+
+        with CaptureQueriesContext(connection) as ctx_ann_get:
+            r_ann_get = self.client.get(f"/api/v1/materials/{m1.pk}/annotations/", **self.auth_headers)
+        self.assertEqual(r_ann_get.status_code, 200)
+        self._assert_no_extracted_text_select(ctx_ann_get)
+
+        with CaptureQueriesContext(connection) as ctx_ann_patch:
+            r_ann_patch = self.client.patch(
+                f"/api/v1/annotations/{ann_data['id']}/",
+                data=json.dumps(
+                    {
+                        "body": "P1 note v2",
+                        "version_id": v2.pk,
+                        "expected_updated_at": ann_data["version_token"],
+                    }
+                ),
+                content_type="application/json",
+                **self.auth_headers,
+            )
+        self.assertEqual(r_ann_patch.status_code, 200, r_ann_patch.content)
+        self._assert_no_extracted_text_select(ctx_ann_patch)
+
+        with CaptureQueriesContext(connection) as ctx_ann_null_ver:
+            r_ann_null = self.client.patch(
+                f"/api/v1/annotations/{ann_data['id']}/",
+                data=json.dumps(
+                    {
+                        "version_id": None,
+                        "expected_updated_at": r_ann_patch.json()["version_token"],
+                    }
+                ),
+                content_type="application/json",
+                **self.auth_headers,
+            )
+        self.assertEqual(r_ann_null.status_code, 200, r_ann_null.content)
+        self._assert_no_extracted_text_select(ctx_ann_null_ver)
+
+        with CaptureQueriesContext(connection) as ctx_ann_del:
+            r_ann_del = self.client.delete(f"/api/v1/annotations/{ann_data['id']}/", **self.auth_headers)
+        self.assertEqual(r_ann_del.status_code, 200)
+        self._assert_no_extracted_text_select(ctx_ann_del)
+
+        # 5. Web material_annotation_create & material_annotation_edit
+        with CaptureQueriesContext(connection) as ctx_w_ann_c:
+            r_w_c = self.client.post(
+                reverse("material_annotation_create", args=[m1.pk]),
+                {"body": "Web ann 1", "version_id": str(v1.pk)},
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            )
+        self.assertEqual(r_w_c.status_code, 201)
+        self._assert_no_extracted_text_select(ctx_w_ann_c)
+        web_ann_id = r_w_c.json()["annotation"]["id"]
+
+        with CaptureQueriesContext(connection) as ctx_w_ann_e:
+            r_w_e = self.client.post(
+                reverse("material_annotation_edit", args=[web_ann_id]),
+                {"body": "Web ann 2", "version_id": str(v2.pk)},
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            )
+        self.assertEqual(r_w_e.status_code, 200)
+        self._assert_no_extracted_text_select(ctx_w_ann_e)
+
+        # 6. Web restore_version GET defers extracted_text; POST still copies it
+        with CaptureQueriesContext(connection) as ctx_rv_get:
+            r_rv_get = self.client.get(reverse("restore_version", args=[m1.pk, v1.pk]))
+        self.assertEqual(r_rv_get.status_code, 200)
+        self._assert_no_extracted_text_select(ctx_rv_get)
+
+        with patch("library.views.workflows._call_enqueue_processing"):
+            r_rv_post = self.client.post(reverse("restore_version", args=[m1.pk, v1.pk]))
+        self.assertEqual(r_rv_post.status_code, 302)
+        m1.refresh_from_db()
+        self.assertEqual(m1.current_version.extracted_text, heavy_text)
+
+        # 7. _enqueue_processing backpressure & enqueue-error paths defer extracted_text
+        v_bp = MaterialVersion.objects.create(
+            material=m2,
+            version_number=2,
+            original_file=SimpleUploadedFile("bp.txt", b"bp", content_type="text/plain"),
+            original_name="bp.txt",
+            extension=".txt",
+            content_type="text/plain",
+            file_size=2,
+            sha256="c" * 64,
+            extracted_text=heavy_text,
+            status=MaterialVersion.Status.PENDING,
+            created_by=self.member,
+        )
+        m2.current_version = v_bp
+        m2.save(update_fields=["current_version"])
+        with override_settings(DEV_SYNC_FILE_PROCESSING=False, RQ_MAX_QUEUE_DEPTH=1):
+            with (
+                patch("library.views._helpers._rq_queue_depth", return_value=5),
+                patch("library.services.search.index_version"),
+                CaptureQueriesContext(connection) as ctx_bp,
+            ):
+                _enqueue_processing(v_bp.pk)
+            self._assert_no_extracted_text_select(ctx_bp)
+            v_bp.refresh_from_db()
+            self.assertEqual(v_bp.status, MaterialVersion.Status.FAILED)
+
+            with (
+                patch("library.views._helpers._rq_queue_depth", return_value=0),
+                patch("django_rq.enqueue", side_effect=RuntimeError("redis down")),
+                patch("library.services.search.index_version"),
+                CaptureQueriesContext(connection) as ctx_rq_err,
+            ):
+                _enqueue_processing(v_bp.pk)
+            self._assert_no_extracted_text_select(ctx_rq_err)
+
+    def test_p1_1_n_plus_one_hotspots_bounded_queries(self):
+        cats = [MaterialCategory.objects.create(name=f"P1 Cat {i}", sort_order=i, is_active=True) for i in range(4)]
+        cols = [MaterialCollection.objects.create(name=f"P1 Col {i}", created_by=self.staff) for i in range(3)]
+        for col in cols:
+            col.groups.add(self.group)
+
+        mats = []
+        for idx in range(4):
+            m, _ = _make_material(
+                title=f"Sample N+1 Mat {idx}",
+                uploaded_by=self.member,
+                groups=[self.group],
+                folder=self.folder,
+                category=cats[idx],
+            )
+            mats.append(m)
+
+        # A. POST /api/v1/materials/batch-organize/ with 4 items x 3 collections -> no MaterialCollection.groups N+1
+        with CaptureQueriesContext(connection) as ctx_batch:
+            r_batch = self.client.post(
+                "/api/v1/materials/batch-organize/",
+                data=json.dumps(
+                    {
+                        "items": [{"material_id": m.pk, "expected_updated_at": m.updated_at.isoformat()} for m in mats],
+                        "operations": {"add_collection_ids": [c.pk for c in cols]},
+                    }
+                ),
+                content_type="application/json",
+                **self.auth_headers,
+            )
+        self.assertEqual(r_batch.status_code, 200, r_batch.content)
+        self._assert_no_extracted_text_select(ctx_batch)
+        col_grp_queries = [
+            q["sql"] for q in ctx_batch.captured_queries if "library_materialcollection_groups" in q["sql"]
+        ]
+        self.assertLessEqual(
+            len(col_grp_queries), 2, f"MaterialCollection.groups N+1 in batch-organize: {len(col_grp_queries)}"
+        )
+
+        # B. Web upload with 4 files & distinct categories -> no per-file MaterialCategory N+1
+        self.client.force_login(self.member)
+        upload_payload = {
+            "folder": str(self.folder.pk),
+            "groups": [str(self.group.pk)],
+            "record_type": Material.RecordType.MATERIAL,
+            "files": [
+                SimpleUploadedFile(f"f{i}.txt", f"body {i}".encode(), content_type="text/plain") for i in range(4)
+            ],
+        }
+        for i in range(4):
+            upload_payload[f"file_{i}_category"] = str(cats[i].pk)
+
+        with patch("library.views.uploads._call_enqueue_processing"):
+            with CaptureQueriesContext(connection) as ctx_wup:
+                r_wup = self.client.post(
+                    reverse("upload"),
+                    upload_payload,
+                    HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+                )
+        self.assertEqual(r_wup.status_code, 200, r_wup.content)
+        cat_where_queries = [
+            q["sql"]
+            for q in ctx_wup.captured_queries
+            if "library_materialcategory" in q["sql"] and "WHERE" in q["sql"].upper()
+        ]
+        self.assertLessEqual(len(cat_where_queries), 2, f"MaterialCategory N+1 in Web upload: {cat_where_queries}")
+
+        # C. workspace_quick_search (<= 10 queries, zero extracted_text)
+        with CaptureQueriesContext(connection) as ctx_qs:
+            r_qs = self.client.get(reverse("workspace_quick_search"), {"q": "Sample"})
+        self.assertEqual(r_qs.status_code, 200)
+        self.assertLessEqual(len(ctx_qs.captured_queries), 10, f"Too many queries in quick_search: {len(ctx_qs)}")
+        self._assert_no_extracted_text_select(ctx_qs)
+
+        # D. material_relation_search (no unused Material.groups prefetch, zero extracted_text)
+        with CaptureQueriesContext(connection) as ctx_rs:
+            r_rs = self.client.get(
+                reverse("material_relation_search", args=[mats[0].pk]),
+                {"format": "json", "q": "Sample"},
+            )
+        self.assertEqual(r_rs.status_code, 200)
+        self._assert_no_extracted_text_select(ctx_rs)
+        rel_grp_prefetch = [
+            q["sql"]
+            for q in ctx_rs.captured_queries
+            if '"library_material_groups"."material_id" IN' in q["sql"] and "EXISTS" not in q["sql"].upper()
+        ]
+        self.assertEqual(
+            rel_grp_prefetch, [], f"Unused Material.groups prefetch in relation_search: {rel_grp_prefetch}"
+        )
+
+        # E. build_publication_queryset bounded queries + zero extracted_text
+        journal = Journal.objects.create(name="P1 Journal", abbreviation="P1J", is_active=True)
+        for i in range(4):
+            pm, _ = _make_material(
+                title=f"Pub {i}",
+                uploaded_by=self.member,
+                groups=[self.group],
+                record_type=Material.RecordType.PUBLICATION,
+                extracted_text="PUB_HEAVY" * 100,
+            )
+            PublicationMetadata.objects.create(
+                material=pm,
+                authors="Alice",
+                journal=journal,
+                publication_year=2024,
+                publication_date=date(2024, 6, i + 1),
+            )
+        with self.assertNumQueries(2):
+            with CaptureQueriesContext(connection) as ctx_pub:
+                pubs = list(build_publication_queryset(self.member, {"year": "2024", "sort": "-year"}))
+        self.assertEqual(len(pubs), 4)
+        self._assert_no_extracted_text_select(ctx_pub)
+
+    def test_p1_2_search_queue_rebuild_lock_replay_highlight_sort_and_facet_bump(self):
+        _, ver = _make_material(title="Queue Mat", uploaded_by=self.staff, groups=[self.group])
+
+        # 1. enqueue_index_versions & system_reindex_search use "search" queue when configured
+        mock_search_q = MagicMock()
+        with override_settings(
+            MEILI_ENABLED=True,
+            DEV_SYNC_FILE_PROCESSING=False,
+            RQ_QUEUES={"default": {}, "search": {}},
+        ):
+            with (
+                patch("django_rq.get_queue", return_value=mock_search_q) as mock_get_q,
+                patch("django_rq.enqueue", side_effect=RuntimeError("must use search queue")),
+                patch("library.services.search.index_versions"),
+            ):
+                search_service.enqueue_index_versions([ver.pk])
+            mock_get_q.assert_called_with("search")
+            mock_search_q.enqueue.assert_called_with("library.tasks.index_versions_task", [ver.pk], job_timeout=300)
+
+            mock_search_q.reset_mock()
+            self.client.force_login(self.staff)
+            with patch("django_rq.get_queue", return_value=mock_search_q) as mock_get_q2:
+                r_reidx = self.client.post(reverse("system_reindex_search"))
+            self.assertEqual(r_reidx.status_code, 302)
+            mock_get_q2.assert_called_with("search")
+            mock_search_q.enqueue.assert_called_once()
+            self.assertEqual(mock_search_q.enqueue.call_args.args[0], "library.tasks.rebuild_search_index_task")
+
+        # 2. rebuild_search_index_all lock skip when already held
+        cache.set("teaminfo:search:rebuild_lock", "other-worker", timeout=60)
+        with patch("library.services.search.requests.post") as mock_post:
+            skipped = rebuild_search_index_all(ignore_disabled=True)
+        self.assertEqual(skipped, 0)
+        mock_post.assert_not_called()
+        cache.delete("teaminfo:search:rebuild_lock")
+
+        # 3. rebuild_search_index_all replays window updates & deletes before /swap-indexes and releases lock
+        mat_keep, _ = _make_material(title="Window Keep", uploaded_by=self.staff, groups=[self.group])
+        mat_del, _ = _make_material(title="Window Delete", uploaded_by=self.staff, groups=[self.group])
+        mat_late_holder = {"mat": None}
+        calls = []
+
+        def _fake_meili_req(method, req_mod, url, **kwargs):
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.raise_for_status = MagicMock()
+            calls.append((method.upper(), url, kwargs.get("data"), kwargs.get("json")))
+            if method.lower() == "put" and "/documents" in url and mat_late_holder["mat"] is None:
+                # Simulate concurrent create & delete during rebuild window
+                mat_late, _ = _make_material(title="Window Late", uploaded_by=self.staff, groups=[self.group])
+                mat_late_holder["mat"] = mat_late
+                mat_del.deleted_at = timezone.now()
+                mat_del.save(update_fields=["deleted_at"])
+            resp.json.return_value = {"taskUid": 1}
+            return resp
+
+        with override_settings(MEILI_ENABLED=True):
+            with (
+                patch("library.services.search._ensure_index_cached"),
+                patch("library.services.search.update_index_settings", return_value=None),
+                patch("library.services.search._wait_for_task"),
+                patch("library.services.search._meili_request", side_effect=_fake_meili_req),
+            ):
+                rebuild_search_index_all(chunk_size=10)
+
+        self.assertIsNone(cache.get("teaminfo:search:rebuild_lock"))
+        swap_idx = next(i for i, c in enumerate(calls) if "/swap-indexes" in c[1])
+        pre_swap_calls = calls[:swap_idx]
+        self.assertTrue(
+            any(
+                m == "PUT"
+                and "/documents" in u
+                and f'"id": {mat_late_holder["mat"].pk}' in (d.decode() if isinstance(d, bytes) else str(d))
+                for m, u, d, _ in pre_swap_calls
+            ),
+            "Late-updated material was not replayed before swap-indexes",
+        )
+        self.assertTrue(
+            any(
+                (m == "POST" and "/documents/delete-batch" in u and mat_del.pk in (j or []))
+                or (m == "DELETE" and f"/documents/{mat_del.pk}" in u)
+                for m, u, _, j in pre_swap_calls
+            ),
+            "Window-deleted material was not deleted from temp index before swap-indexes",
+        )
+
+        # 4. highlight_meili_formatted produces balanced <mark> tags & XSS escapes
+        hl = search_service.highlight_meili_formatted(
+            "__TI_HL_CLOSE__orphan<script>alert(1)</script> __TI_HL_OPEN__unclosed"
+        )
+        self.assertNotIn("<script>", hl)
+        self.assertIn("&lt;script&gt;", hl)
+        self.assertEqual(hl.count('<mark class="search-hl">'), 1)
+        self.assertEqual(hl.count("</mark>"), 1)
+        self.assertTrue(hl.index('<mark class="search-hl">') < hl.index("</mark>"))
+
+        # 5. map_sort_to_meili("updated_at") & Web/API updated_at sort
+        self.assertEqual(map_sort_to_meili("updated_at"), ["updated_at:asc"])
+        self.client.force_login(self.member)
+        r_sort = self.client.get(reverse("home"), {"sort": "updated_at"})
+        self.assertEqual(r_sort.status_code, 200)
+        self.assertEqual(r_sort.context["sort"], "updated_at")
+        self.assertEqual(self.client.get("/api/v1/materials/?sort=updated_at", **self.auth_headers).status_code, 200)
+
+        # 6. soft_delete_folder_subtree, move_materials, batch_folders trigger bump_facet_catalog_version on commit
+        f_del = Folder.objects.create(group=self.group, name="BumpDel", created_by=self.staff)
+        f_dst = Folder.objects.create(group=self.group, name="BumpDst", created_by=self.staff)
+        f_bdel = Folder.objects.create(group=self.group, name="BumpBatchDel", created_by=self.staff)
+        m_move, _ = _make_material(title="Bump Move", uploaded_by=self.staff, groups=[self.group], folder=self.folder)
+
+        self.client.force_login(self.staff)
+        with (
+            patch("library.views.search.bump_facet_catalog_version") as mock_bump_f,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            r_fd = self.client.post(reverse("folder_delete", args=[self.group.pk, f_del.pk]))
+        self.assertEqual(r_fd.status_code, 302)
+        self.assertGreaterEqual(mock_bump_f.call_count, 1)
+
+        with (
+            patch("library.views.search.bump_facet_catalog_version") as mock_bump_m,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            r_mv = self.client.post(
+                reverse("move_materials"),
+                {"materials": [str(m_move.pk)], "folder": str(f_dst.pk), "confirmed": "yes"},
+            )
+        self.assertEqual(r_mv.status_code, 302)
+        self.assertGreaterEqual(mock_bump_m.call_count, 1)
+
+        with (
+            patch("library.views.search.bump_facet_catalog_version") as mock_bump_b,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            r_bd = self.client.post(
+                reverse("batch_folders"),
+                {"operation": "delete", "folders": [str(f_bdel.pk)], "confirmed": "yes"},
+            )
+        self.assertEqual(r_bd.status_code, 302)
+        self.assertGreaterEqual(mock_bump_b.call_count, 1)
+
+    def test_p1_3_sargable_date_queries_and_0018_index(self):
+        journal = Journal.objects.create(name="Sargable Journal", abbreviation="SJ", is_active=True)
+        pub_mat, _ = _make_material(
+            title="Sargable Pub",
+            uploaded_by=self.member,
+            groups=[self.group],
+            record_type=Material.RecordType.PUBLICATION,
+        )
+        PublicationMetadata.objects.create(
+            material=pub_mat,
+            authors="Bob",
+            journal=journal,
+            publication_year=2024,
+            publication_date=date(2024, 5, 15),
+        )
+        doc_mat, _ = _make_material(
+            title="Sargable Doc",
+            uploaded_by=self.member,
+            groups=[self.group],
+        )
+        doc_mat.document_date = date(2024, 4, 1)
+        doc_mat.save(update_fields=["document_date"])
+
+        # 1. Web search queries (after/before, year, publications?year)
+        self.client.force_login(self.member)
+        with CaptureQueriesContext(connection) as ctx_web_1:
+            self.assertEqual(
+                self.client.get(reverse("home"), {"after": "2024-01-01", "before": "2024-12-31"}).status_code, 200
+            )
+        self._assert_no_non_sargable_date_sql(ctx_web_1)
+
+        with CaptureQueriesContext(connection) as ctx_web_2:
+            self.assertEqual(self.client.get(reverse("home"), {"year": "2024"}).status_code, 200)
+        self._assert_no_non_sargable_date_sql(ctx_web_2)
+
+        with CaptureQueriesContext(connection) as ctx_web_3:
+            self.assertEqual(self.client.get(reverse("publications"), {"year": "2024"}).status_code, 200)
+        self._assert_no_non_sargable_date_sql(ctx_web_3)
+
+        # 2. apply_material_queryset_filters
+        with CaptureQueriesContext(connection) as ctx_mq:
+            list(
+                apply_material_queryset_filters(
+                    Material.objects.all(),
+                    uploaded_after=date(2024, 1, 1),
+                    uploaded_before=date(2024, 12, 31),
+                    year_int=2024,
+                )
+            )
+        self._assert_no_non_sargable_date_sql(ctx_mq)
+
+        # 3. build_publication_queryset(year=...)
+        with CaptureQueriesContext(connection) as ctx_bpq:
+            list(build_publication_queryset(self.member, {"year": "2024"}))
+        self._assert_no_non_sargable_date_sql(ctx_bpq)
+
+        # 4. API /api/v1/publications/?year=... (including year=9999 upper boundary)
+        with CaptureQueriesContext(connection) as ctx_api_pub:
+            self.assertEqual(self.client.get("/api/v1/publications/?year=2024", **self.auth_headers).status_code, 200)
+        self._assert_no_non_sargable_date_sql(ctx_api_pub)
+
+        pub_9999, _ = _make_material(
+            title="Year 9999 Pub",
+            uploaded_by=self.member,
+            groups=[self.group],
+            record_type=Material.RecordType.PUBLICATION,
+        )
+        PublicationMetadata.objects.create(
+            material=pub_9999,
+            authors="Future Author",
+            journal=journal,
+            publication_year=9999,
+            publication_date=date(9999, 12, 31),
+        )
+        with CaptureQueriesContext(connection) as ctx_api_9999:
+            r_9999 = self.client.get("/api/v1/publications/?year=9999", **self.auth_headers)
+        self.assertEqual(r_9999.status_code, 200, r_9999.content)
+        self.assertEqual([item["id"] for item in r_9999.json()["items"]], [pub_9999.pk])
+        self._assert_no_non_sargable_date_sql(ctx_api_9999)
+
+        # 5. PublicationMetadata._meta.indexes & 0018 migration
+        self.assertTrue(
+            any(
+                idx.name == "pub_date_idx" and list(idx.fields) == ["publication_date"]
+                for idx in PublicationMetadata._meta.indexes
+            )
+        )
+        mig_0018 = importlib.import_module("library.migrations.0018_publication_date_index")
+        self.assertIn(("library", "0017_search_and_storage_indexes"), mig_0018.Migration.dependencies)
+
+    @override_settings(
+        CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "p1-4-range"}}
+    )
+    def test_p1_4_range_resume_audit_quota_and_force_preview_cleanup(self):
+        pdf_payload = _make_pdf_bytes(["page1"]) + (b"%" + b"0123456789" * 30)
+        mat, ver = _make_material(
+            title="Range PDF",
+            uploaded_by=self.member,
+            groups=[self.group],
+            filename="range.pdf",
+            content=pdf_payload,
+            extension=".pdf",
+        )
+
+        # Part A: Range resume audit & quota across download_material, preview_content, and API download
+        self.client.force_login(self.member)
+        endpoints = [
+            ("web_dl", reverse("download_material", args=[mat.pk]), "material.download", {}),
+            ("web_pv", reverse("preview_content", args=[mat.pk]), "material.preview.content", {}),
+            ("api_dl", f"/api/v1/materials/{mat.pk}/download/", "material.download", self.auth_headers),
+        ]
+        for label, url, action_name, hdrs in endpoints:
+            with self.subTest(endpoint=label):
+                cache.clear()
+                AuditLog.objects.filter(action=action_name).delete()
+                RecentMaterialAccess.objects.filter(user=self.member, material=mat).delete()
+
+                # 1. Unprimed Range: bytes=1-10 MUST audit (and record recent for downloads)
+                r_unprimed = self.client.get(url, HTTP_RANGE="bytes=1-10", **hdrs)
+                self.assertEqual(r_unprimed.status_code, 206)
+                self.assertEqual(AuditLog.objects.filter(action=action_name).count(), 1)
+                if label in {"web_dl", "api_dl"}:
+                    self.assertTrue(RecentMaterialAccess.objects.filter(user=self.member, material=mat).exists())
+
+                # 2. Prime with bytes=0-9 (audits +1 -> 2), then 304 and 416 skip audit
+                cache.clear()
+                RecentMaterialAccess.objects.filter(user=self.member, material=mat).delete()
+                r_prime = self.client.get(url, HTTP_RANGE="bytes=0-9", **hdrs)
+                self.assertEqual(r_prime.status_code, 206)
+                etag = r_prime["ETag"]
+                self.assertEqual(AuditLog.objects.filter(action=action_name).count(), 2)
+
+                r_304 = self.client.get(url, HTTP_IF_NONE_MATCH=etag, **hdrs)
+                self.assertEqual(r_304.status_code, 304)
+                r_416 = self.client.get(url, HTTP_RANGE="bytes=999999-1000000", **hdrs)
+                self.assertEqual(r_416.status_code, 416)
+                self.assertEqual(AuditLog.objects.filter(action=action_name).count(), 2)
+
+                # 3. Primed continuation bytes=10-19 skips audit up to quota 60, resumes at 61st
+                RecentMaterialAccess.objects.filter(user=self.member, material=mat).delete()
+                for _ in range(60):
+                    r_cont = self.client.get(url, HTTP_RANGE="bytes=10-19", **hdrs)
+                    self.assertEqual(r_cont.status_code, 206)
+                self.assertEqual(AuditLog.objects.filter(action=action_name).count(), 2)
+                if label in {"web_dl", "api_dl"}:
+                    self.assertFalse(RecentMaterialAccess.objects.filter(user=self.member, material=mat).exists())
+
+                r_over = self.client.get(url, HTTP_RANGE="bytes=10-19", **hdrs)
+                self.assertEqual(r_over.status_code, 206)
+                self.assertEqual(AuditLog.objects.filter(action=action_name).count(), 3)
+
+        # Part B: process_version(..., force=True) old preview cleanup
+        old_rel = "previews/p1_old_preview.pdf"
+        new_rel = "previews/p1_new_preview.pdf"
+        shared_rel = "previews/p1_shared_preview.pdf"
+        keep_fail_rel = "previews/p1_fail_preview.pdf"
+        default_storage.save(old_rel, BytesIO(b"old"))
+        default_storage.save(shared_rel, BytesIO(b"shared"))
+        default_storage.save(keep_fail_rel, BytesIO(b"keep"))
+
+        docx_mat, docx_ver = _make_material(
+            title="Preview Cleanup DOCX",
+            uploaded_by=self.staff,
+            groups=[self.group],
+            filename="p1.docx",
+            content=b"PK\x03\x04dummy",
+            extension=".docx",
+        )
+        docx_ver.preview_file.name = old_rel
+        docx_ver.save(update_fields=["preview_file"])
+
+        def _fake_docx_preview(version, path):
+            default_storage.save(new_rel, BytesIO(b"new"))
+            version.preview_file.name = new_rel
+
+        import library.tasks  # noqa: F401
+
+        with (
+            patch("library.tasks.index_version"),
+            patch("library.services.tasks._is_docx", return_value=True),
+            patch("library.services.tasks._extract_docx_text", return_value="hello", create=True),
+            patch("library.services.tasks._extract_word_xml_text", return_value="hello"),
+            patch("library.services.tasks._create_docx_preview", side_effect=_fake_docx_preview),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            process_version(docx_ver.pk, force=True)
+
+        self.assertFalse(default_storage.exists(old_rel), "Unreferenced old preview_file was not deleted")
+        self.assertTrue(default_storage.exists(new_rel))
+
+        # Shared preview referenced by another MaterialVersion must NOT be deleted
+        other_mat, other_ver = _make_material(
+            title="Shared Preview Holder",
+            uploaded_by=self.staff,
+            groups=[self.group],
+            filename="other.docx",
+            content=b"PK\x03\x04other",
+            extension=".docx",
+        )
+        other_ver.preview_file.name = shared_rel
+        other_ver.save(update_fields=["preview_file"])
+        docx_ver.preview_file.name = shared_rel
+        docx_ver.save(update_fields=["preview_file"])
+
+        new_rel_2 = "previews/p1_new_preview_2.pdf"
+
+        def _fake_docx_preview_2(version, path):
+            default_storage.save(new_rel_2, BytesIO(b"new2"))
+            version.preview_file.name = new_rel_2
+
+        with (
+            patch("library.tasks.index_version"),
+            patch("library.services.tasks._is_docx", return_value=True),
+            patch("library.services.tasks._extract_docx_text", return_value="hello", create=True),
+            patch("library.services.tasks._extract_word_xml_text", return_value="hello"),
+            patch("library.services.tasks._create_docx_preview", side_effect=_fake_docx_preview_2),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            process_version(docx_ver.pk, force=True)
+
+        self.assertTrue(default_storage.exists(shared_rel), "Shared preview_file must NOT be deleted")
+
+        # Failed process_version must NOT delete existing preview_file
+        docx_ver.preview_file.name = keep_fail_rel
+        docx_ver.save(update_fields=["preview_file"])
+        with (
+            patch("library.tasks.index_version"),
+            patch("library.services.tasks._is_docx", side_effect=RuntimeError("parse boom")),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            process_version(docx_ver.pk, force=True)
+        self.assertTrue(default_storage.exists(keep_fail_rel), "Preview must NOT be deleted when processing fails")

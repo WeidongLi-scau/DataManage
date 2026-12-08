@@ -904,10 +904,23 @@ class M1PerformanceSearchOpsTests(TestCase):
                 )
                 self.assertEqual(len(sent_docs), 3)
 
-            # Async mode enqueues library.tasks.index_versions_task
-            with override_settings(DEV_SYNC_FILE_PROCESSING=False), patch("django_rq.enqueue") as rq_mock:
+            # Async mode dispatches to "search" RQ queue when configured, with default-queue fallback
+            search_queue_mock = MagicMock()
+            with (
+                override_settings(DEV_SYNC_FILE_PROCESSING=False, RQ_QUEUES={"default": {}, "search": {}}),
+                patch("django_rq.get_queue", return_value=search_queue_mock) as get_q_mock,
+            ):
                 from ..search import enqueue_index_versions
 
+                enqueue_index_versions([m.current_version_id for m in items])
+                get_q_mock.assert_called_once_with("search")
+                search_queue_mock.enqueue.assert_called_once()
+                self.assertEqual(search_queue_mock.enqueue.call_args.args[0], "library.tasks.index_versions_task")
+
+            with (
+                override_settings(DEV_SYNC_FILE_PROCESSING=False, RQ_QUEUES={"default": {}}),
+                patch("django_rq.enqueue") as rq_mock,
+            ):
                 enqueue_index_versions([m.current_version_id for m in items])
                 rq_mock.assert_called_once()
                 self.assertEqual(rq_mock.call_args.args[0], "library.tasks.index_versions_task")

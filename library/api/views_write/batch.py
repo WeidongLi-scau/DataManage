@@ -1,6 +1,6 @@
 from django.db import transaction
 
-from ...models import ArchiveGroup, Folder, Material, MaterialCategory
+from ...models import ArchiveGroup, Folder, Material, MaterialCategory, MaterialCollection
 from ...permissions import (
     accessible_collections,
     accessible_groups,
@@ -232,9 +232,19 @@ def _materials_batch_organize_view(request):
     all_op_col_ids = list(dict.fromkeys(add_col_ids + remove_col_ids))
     op_cols_by_id = {}
     if all_op_col_ids:
-        op_cols_by_id = {
-            c.pk: c for c in allowed_collections_qs.filter(pk__in=all_op_col_ids).prefetch_related("groups")
-        }
+        if (
+            allowed_collection_id_set is not None
+            and accessible_collections_fn is accessible_collections
+            and accessible_groups_fn is accessible_groups
+        ):
+            allowed_op_col_ids = [pk for pk in all_op_col_ids if pk in allowed_collection_id_set]
+            op_cols_by_id = (
+                {c.pk: c for c in MaterialCollection.objects.filter(is_active=True, pk__in=allowed_op_col_ids)}
+                if allowed_op_col_ids
+                else {}
+            )
+        else:
+            op_cols_by_id = {c.pk: c for c in allowed_collections_qs.filter(pk__in=all_op_col_ids)}
         if len(op_cols_by_id) != len(all_op_col_ids):
             return api_error("NOT_FOUND", "One or more collections not found.", status=404)
 
@@ -375,6 +385,14 @@ def _materials_batch_organize_view(request):
                         details={"reason": "authorization_confirmation_required"},
                     )
 
+        all_candidate_col_ids = set(add_col_ids) | {c.pk for item in locked_items for c in item.collections.all()}
+        col_group_map: dict[int, set[int]] = {}
+        if all_candidate_col_ids:
+            for col_id, grp_id in MaterialCollection.groups.through.objects.filter(
+                materialcollection_id__in=all_candidate_col_ids
+            ).values_list("materialcollection_id", "archivegroup_id"):
+                col_group_map.setdefault(col_id, set()).add(grp_id)
+
         planned = []
         for mat_id, _ in parsed_items:
             item = locked_by_pk[mat_id]
@@ -445,7 +463,7 @@ def _materials_batch_organize_view(request):
 
             final_group_id_set = set(final_groups.keys())
             for col in final_cols.values():
-                if not col.groups.filter(pk__in=final_group_id_set).exists():
+                if not (col_group_map.get(col.pk, set()) & final_group_id_set):
                     return api_error(
                         "VALIDATION_ERROR",
                         f"Collection {col.pk} is incompatible with final groups for material {item.pk}.",

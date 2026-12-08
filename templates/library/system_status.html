@@ -47,7 +47,7 @@
         <span class="processing-pill failed">{{ failed_count }} 个解析失败</span>
       {% endif %}
     </div>
-    <span>排队或处理中{% if not failed_count %} · 0 个解析失败{% endif %}{% if queue_mode == 'async' and redis_available %} · 队列积压 {{ rq_queue_depth }}{% endif %}</span>
+    <span>排队或处理中{% if not failed_count %} · 0 个解析失败{% endif %}{% if queue_mode == 'async' and redis_available %} · 队列积压 {{ rq_queue_depth }}（检索 {{ rq_search_queue_depth }} · 失败 {{ rq_failed_job_count }}）{% endif %}</span>
     {% if failed_count %}
       <a class="table-action" href="#failed-versions">查看失败记录</a>
     {% endif %}
@@ -110,6 +110,13 @@
         当前为 RQ 异步队列模式，支持幂等校验、背压保护与僵死任务释放。
       {% endif %}
     </p>
+    {% if queue_mode == 'async' %}
+      <div class="service-telemetry">
+        <span>处理队列 (default) <strong class="tabular">{{ rq_queue_depth }}</strong></span>
+        <span>索引队列 (search) <strong class="tabular">{{ rq_search_queue_depth }}</strong></span>
+        <span>失败任务 (failed) <strong class="tabular">{{ rq_failed_job_count }}</strong></span>
+      </div>
+    {% endif %}
   </article>
 </section>
 
@@ -125,7 +132,7 @@
   <div class="storage-summary-strip">
     <span>总对象存储 <strong class="tabular">{{ stored_bytes|filesizeformat }}</strong></span>
     <span>有效引用 <strong class="tabular">{{ referenced_bytes|filesizeformat }}</strong></span>
-    <span>孤儿待回收 <strong class="tabular">{{ orphan_reclaimable_bytes|filesizeformat }}</strong>（<span class="tabular">{{ orphan_file_count }}</span> 项：数据库孤儿 <span class="tabular">{{ orphan_stored_file_count }}</span> · 孤儿预览 <span class="tabular">{{ orphan_preview_count }}</span> · 未追踪对象 <span class="tabular">{{ untracked_object_count }}</span>）</span>
+    <span>孤儿待回收 <strong class="tabular">{{ orphan_reclaimable_bytes|filesizeformat }}</strong>（<span class="tabular">{{ orphan_file_count }}</span> 项：数据库孤儿 <span class="tabular">{{ orphan_stored_file_count }}</span> / {{ orphan_stored_file_bytes|filesizeformat }} · 孤儿预览 <span class="tabular">{{ orphan_preview_count }}</span> / {{ orphan_preview_bytes|filesizeformat }} · 未追踪对象 <span class="tabular">{{ untracked_object_count }}</span> / {{ untracked_object_bytes|filesizeformat }} · 孤儿原件 <span class="tabular">{{ orphan_original_count }}</span> / {{ orphan_original_bytes|filesizeformat }} · 孤儿缩略图 <span class="tabular">{{ orphan_thumbnail_count }}</span> / {{ orphan_thumbnail_bytes|filesizeformat }}）</span>
   </div>
   {% if group_storage_rows %}
     <div class="table-wrap" tabindex="0" role="region" aria-labelledby="group-storage-caption">

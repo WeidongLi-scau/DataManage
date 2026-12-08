@@ -7,6 +7,7 @@ from ...permissions import (
     accessible_collections,
     accessible_groups,
     can_publish_to_group,
+    requires_public_upload_confirmation,
 )
 from ...services.audit import audit_agent_api
 from ...services.bib_import import (
@@ -339,6 +340,28 @@ def _publications_import_bib_view(request):
             )
             if len(locked_groups) != len(selected_group_ids):
                 return api_error("NOT_FOUND", "One or more target groups are unavailable.", status=404)
+            for grp in locked_groups:
+                if not can_publish_to_group_fn(user, grp, token=token):
+                    return api_error(
+                        "PERMISSION_DENIED",
+                        f"You do not have permission to import into group {grp.pk}.",
+                        status=403,
+                    )
+            if (
+                _pkg_attr("requires_public_upload_confirmation", requires_public_upload_confirmation)(
+                    accessible_groups_fn(user, token=token), locked_groups
+                )
+                and not confirm_public
+            ):
+                return api_error(
+                    "VALIDATION_ERROR",
+                    "Importing into a public group exposes materials to all active users; set confirm_public=true.",
+                    details={
+                        "field": "confirm_public",
+                        "reason": "public_exposure_confirmation_required",
+                        "public_group_ids": [g.pk for g in locked_groups if g.is_public],
+                    },
+                )
 
             created_materials = create_imported_publications(
                 rows_to_create,

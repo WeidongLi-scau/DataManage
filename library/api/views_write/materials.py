@@ -800,12 +800,37 @@ def _materials_upload_view(request):
         )
         if len(locked_groups) != len(selected_group_ids):
             return api_error("NOT_FOUND", "One or more target groups are unavailable.", status=404)
+        for grp in locked_groups:
+            if not can_publish_to_group_fn(user, grp, token=token):
+                return api_error(
+                    "PERMISSION_DENIED",
+                    f"You do not have permission to create materials in group {grp.pk}.",
+                    status=403,
+                )
+        if (
+            _pkg_attr("requires_public_upload_confirmation", requires_public_upload_confirmation)(
+                accessible_groups_fn(user, token=token), locked_groups
+            )
+            and not confirm_public
+        ):
+            return api_error(
+                "VALIDATION_ERROR",
+                "Uploading into a public group exposes materials to all active users; set confirm_public=true.",
+                details={
+                    "field": "confirm_public",
+                    "reason": "public_exposure_confirmation_required",
+                    "public_group_ids": [g.pk for g in locked_groups if g.is_public],
+                },
+            )
 
         if selected_folder is not None:
             locked_folder = (
-                Folder.objects.select_for_update().filter(pk=selected_folder.pk, deleted_at__isnull=True).first()
+                Folder.objects.select_for_update(of=("self",))
+                .select_related("group")
+                .filter(pk=selected_folder.pk, deleted_at__isnull=True)
+                .first()
             )
-            if locked_folder is None:
+            if locked_folder is None or not locked_folder.group.is_active:
                 return api_error("NOT_FOUND", "Target folder was deleted or is unavailable.", status=404)
             if locked_folder.group_id != selected_folder.group_id:
                 return optimistic_lock_error(
@@ -813,6 +838,12 @@ def _materials_upload_view(request):
                     locked_folder.updated_at,
                     latest_snapshot=serialize_folder(locked_folder, display_path=folder_path(locked_folder)),
                     reason="target_folder_group_changed",
+                )
+            if not can_publish_to_group_fn(user, locked_folder.group, token=token):
+                return api_error(
+                    "PERMISSION_DENIED",
+                    "You do not have permission to upload into this folder.",
+                    status=403,
                 )
         else:
             primary = sorted(locked_groups, key=lambda g: (g.is_public, g.pk))[0]
@@ -883,6 +914,7 @@ def _materials_upload_view(request):
             "publication",
             "publication__journal",
         )
+        .defer("current_version__extracted_text")
         .prefetch_related("groups", "collections")
     )
     by_pk = {m.pk: m for m in refreshed}

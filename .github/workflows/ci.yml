@@ -36,6 +36,8 @@ jobs:
         run: python -m compileall -q config library tests skills
       - name: Shell syntax check
         run: bash -n run-local.sh scripts/_archive_verify.sh scripts/backup.sh scripts/restore.sh scripts/restore-check.sh scripts/verify_topology.sh skills/teaminfo-library/scripts/install.sh
+      - name: Shellcheck lint
+        run: shellcheck -S warning run-local.sh scripts/_archive_verify.sh scripts/backup.sh scripts/restore.sh scripts/restore-check.sh scripts/verify_topology.sh skills/teaminfo-library/scripts/install.sh
       - name: Check frontend JS syntax
         run: |
           for f in library/static/library/js/*.js; do
@@ -358,6 +360,87 @@ jobs:
           python manage.py makemigrations --check --dry-run
           python manage.py migrate --noinput
           python manage.py test tests.integration.test_topology.PostgresAndServicesTopologyTests -v 2
+      - name: Verify PostgreSQL 0018 pub_date_idx and MAX_DB_INT32 offset boundary
+        env:
+          DJANGO_DEBUG: "0"
+          DJANGO_SECRET_KEY: ci-topology-secret-key-must-exceed-fifty-characters-1234567890
+          DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,testserver
+          DB_ENGINE: postgres
+          DATABASE_NAME: teaminfo
+          DATABASE_USER: teaminfo
+          DATABASE_PASSWORD: ci-postgres-password
+          DATABASE_HOST: 127.0.0.1
+          DATABASE_PORT: "5432"
+          REDIS_URL: redis://127.0.0.1:6379/0
+          MEILI_ENABLED: "0"
+          DEV_SYNC_FILE_PROCESSING: "1"
+          DATA_ROOT: /tmp/ci-topo-data
+          STATIC_ROOT: /tmp/ci-topo-static
+        run: |
+          python - <<'PY'
+          import os
+          import django
+
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+          django.setup()
+
+          from django.contrib.auth import get_user_model
+          from django.core.files.uploadedfile import SimpleUploadedFile
+          from django.db import connection
+          from django.test import Client
+          from library.api.views_read import MAX_DB_INT32
+          from library.models import ArchiveGroup, Material, MaterialVersion, PersonalAccessToken, UserAccountState
+
+          with connection.cursor() as cur:
+              cur.execute(
+                  "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'pub_date_idx';"
+              )
+              row = cur.fetchone()
+          assert row is not None, "Missing PostgreSQL 0018 index pub_date_idx"
+          assert "USING btree" in row[0].lower(), f"Expected B-tree pub_date_idx, got: {row[0]}"
+
+          User = get_user_model()
+          u, _ = User.objects.get_or_create(username="ci_pg_boundary_user", defaults={"is_active": True})
+          UserAccountState.objects.update_or_create(user=u, defaults={"must_change_password": False})
+          grp, _ = ArchiveGroup.objects.get_or_create(name="CI PG Boundary Group", defaults={"is_active": True})
+          grp.members.add(u)
+          mat = Material.objects.create(title="PG Boundary Mat", uploaded_by=u)
+          mat.groups.add(grp)
+          ver = MaterialVersion.objects.create(
+              material=mat,
+              version_number=1,
+              original_file=SimpleUploadedFile("b.txt", b"hello", content_type="text/plain"),
+              original_name="b.txt",
+              extension=".txt",
+              content_type="text/plain",
+              file_size=5,
+              extracted_text="hello",
+              status=MaterialVersion.Status.READY,
+              created_by=u,
+          )
+          mat.current_version = ver
+          mat.save(update_fields=["current_version"])
+          _, pat = PersonalAccessToken.create_token(user=u, name="ci-pg-boundary", scopes=["read"])
+
+          client = Client()
+          resp_bad = client.get(
+              f"/api/v1/materials/{mat.pk}/text/?offset={MAX_DB_INT32}&limit=10",
+              HTTP_AUTHORIZATION=f"Bearer {pat}",
+          )
+          assert resp_bad.status_code == 400, (
+              f"Expected 400 at MAX_DB_INT32, got {resp_bad.status_code}: {resp_bad.content}"
+          )
+          assert resp_bad.json()["error"]["code"] == "VALIDATION_ERROR", resp_bad.json()
+
+          resp_ok = client.get(
+              f"/api/v1/materials/{mat.pk}/text/?offset={MAX_DB_INT32 - 1}&limit=10",
+              HTTP_AUTHORIZATION=f"Bearer {pat}",
+          )
+          assert resp_ok.status_code == 200, (
+              f"Expected 200 at MAX_DB_INT32 - 1, got {resp_ok.status_code}: {resp_ok.content}"
+          )
+          print("PostgreSQL 0018 pub_date_idx and MAX_DB_INT32 boundary checks passed.")
+          PY
       - name: Run Live Nginx X-Accel-Redirect and Range edge tests
         env:
           DJANGO_DEBUG: "0"

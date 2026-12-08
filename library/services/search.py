@@ -1,4 +1,5 @@
 from collections import deque
+from datetime import timedelta
 import json
 import logging
 import re
@@ -8,6 +9,7 @@ import time
 import uuid
 
 from django.conf import settings
+from django.core.cache import cache
 from django.db import connection, transaction
 from django.db.models import (
     BooleanField,
@@ -22,6 +24,7 @@ from django.db.models import (
 )
 from django.db.models.expressions import RawSQL
 from django.db.models.functions import Greatest, Lower, StrIndex, Substr
+from django.utils import timezone
 from django.utils.html import escape
 from django.utils.safestring import mark_safe
 import requests
@@ -52,6 +55,9 @@ TEXT_CHUNK_SIZE = 1600
 TEXT_CHUNK_STEP = 1400
 _ASCII_WORD_RE = re.compile(r"[a-z0-9]{2,}")
 _CJK_RUN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+")
+_HL_TOKEN_RE = re.compile(r"(__TI_HL_OPEN__|__TI_HL_CLOSE__)")
+_REBUILD_LOCK_KEY = "teaminfo:search:rebuild_lock"
+_REBUILD_LOCK_TIMEOUT = 1800
 
 
 def iter_text_chunks(text, *, chunk_size=TEXT_CHUNK_SIZE, step=TEXT_CHUNK_STEP):
@@ -180,9 +186,23 @@ def highlight_text(text, query):
 def highlight_meili_formatted(raw_formatted: str) -> str:
     if not raw_formatted:
         return ""
-    escaped = escape(str(raw_formatted))
-    rendered = escaped.replace("__TI_HL_OPEN__", '<mark class="search-hl">').replace("__TI_HL_CLOSE__", "</mark>")
-    return mark_safe(rendered)
+    escaped = str(escape(str(raw_formatted)))
+    pieces = []
+    open_depth = 0
+    for token in _HL_TOKEN_RE.split(escaped):
+        if token == "__TI_HL_OPEN__":
+            pieces.append('<mark class="search-hl">')
+            open_depth += 1
+        elif token == "__TI_HL_CLOSE__":
+            if open_depth > 0:
+                pieces.append("</mark>")
+                open_depth -= 1
+        elif token:
+            pieces.append(token)
+    while open_depth > 0:
+        pieces.append("</mark>")
+        open_depth -= 1
+    return mark_safe("".join(pieces))
 
 
 def build_search_snippet(material, query, *, extracted_text="", max_len=180):
@@ -635,12 +655,16 @@ def enqueue_index_versions(version_ids):
     if settings.DEV_SYNC_FILE_PROCESSING:
         _compat("index_versions", index_versions, _ORIG_INDEX_VERSIONS)(ids)
         return
-    from django_rq import enqueue
+    import django_rq
 
+    use_search_queue = "search" in getattr(settings, "RQ_QUEUES", {})
     for i in range(0, len(ids), 200):
         chunk = ids[i : i + 200]
         try:
-            enqueue("library.tasks.index_versions_task", chunk, job_timeout=300)
+            if use_search_queue:
+                django_rq.get_queue("search").enqueue("library.tasks.index_versions_task", chunk, job_timeout=300)
+            else:
+                django_rq.enqueue("library.tasks.index_versions_task", chunk, job_timeout=300)
         except Exception:
             logger.warning("Could not enqueue batch search indexing; falling back to sync", exc_info=True)
             _compat("index_versions", index_versions, _ORIG_INDEX_VERSIONS)(chunk)
@@ -1286,6 +1310,16 @@ def get_index_stats():
 def rebuild_search_index_all(chunk_size=50, *, ignore_disabled=False):
     if not settings.MEILI_ENABLED and not ignore_disabled:
         return 0
+    lock_token = uuid.uuid4().hex
+    acquired = False
+    try:
+        acquired = bool(cache.add(_REBUILD_LOCK_KEY, lock_token, timeout=_REBUILD_LOCK_TIMEOUT))
+    except Exception:
+        acquired = True
+    if not acquired:
+        logger.info("Skipping search index rebuild because rebuild lock is already held")
+        return 0
+
     chunk_size = max(1, int(chunk_size or 50))
     req_mod = _compat("requests", requests, _ORIG_REQUESTS)
     headers_fn = _compat("_headers", _headers, _ORIG_HEADERS)
@@ -1302,10 +1336,10 @@ def rebuild_search_index_all(chunk_size=50, *, ignore_disabled=False):
             return sd_fn(mat.current_version)
         return mat_doc_fn(mat)
 
-    _ensure_index_cached(force_check=True)
     temp_uid = f"{settings.MEILI_INDEX}__rebuild_{int(time.time())}_{uuid.uuid4().hex[:8]}"
     temp_created = False
     try:
+        _ensure_index_cached(force_check=True)
         create_resp = _meili_request(
             "post",
             req_mod,
@@ -1326,6 +1360,7 @@ def rebuild_search_index_all(chunk_size=50, *, ignore_disabled=False):
         if settings_task is not None:
             wait_fn(settings_task)
 
+        rebuild_started_at = timezone.now() - timedelta(seconds=5)
         base_qs = (
             Material.objects.filter(deleted_at__isnull=True)
             .filter(Q(folder__isnull=True) | Q(folder__deleted_at__isnull=True))
@@ -1333,16 +1368,20 @@ def rebuild_search_index_all(chunk_size=50, *, ignore_disabled=False):
             .prefetch_related("groups", "collections")
             .order_by("id")
         )
+        snapshot_max_id = base_qs.order_by("-id").values_list("id", flat=True).first() or 0
         put_url = f"{settings.MEILI_URL}/indexes/{temp_uid}/documents?primaryKey=id"
         pending_tasks = deque()
+        scanned_versions: dict[int, tuple] = {}
         count = 0
         last_id = 0
         page_limit = max(chunk_size, 200)
-        while True:
-            chunk_materials = list(base_qs.filter(id__gt=last_id)[:page_limit])
+        while last_id < snapshot_max_id:
+            chunk_materials = list(base_qs.filter(id__gt=last_id, id__lte=snapshot_max_id)[:page_limit])
             if not chunk_materials:
                 break
             last_id = chunk_materials[-1].pk
+            for mat in chunk_materials:
+                scanned_versions[mat.pk] = (mat.updated_at, mat.current_version_id)
             for payload_bytes in _iter_json_batches(
                 chunk_materials,
                 _doc_builder,
@@ -1365,6 +1404,76 @@ def rebuild_search_index_all(chunk_size=50, *, ignore_disabled=False):
                     while len(pending_tasks) >= 4:
                         wait_fn(pending_tasks.popleft())
             count += len(chunk_materials)
+        while pending_tasks:
+            wait_fn(pending_tasks.popleft())
+
+        window_qs = (
+            Material.objects.filter(
+                Q(updated_at__gte=rebuild_started_at) | Q(folder__deleted_at__gte=rebuild_started_at)
+            )
+            .select_related("current_version", "folder", "category", "publication", "publication__journal")
+            .prefetch_related("groups", "collections")
+            .order_by("id")
+        )
+        window_last_id = 0
+        deleted_replay_ids = []
+        while True:
+            window_chunk = list(window_qs.filter(id__gt=window_last_id)[:page_limit])
+            if not window_chunk:
+                break
+            window_last_id = window_chunk[-1].pk
+            active_replay = []
+            for mat in window_chunk:
+                folder_deleted = bool(mat.folder_id and mat.folder is not None and mat.folder.deleted_at is not None)
+                if mat.deleted_at is not None or folder_deleted:
+                    if mat.pk in scanned_versions:
+                        deleted_replay_ids.append(mat.pk)
+                elif mat.pk not in scanned_versions or scanned_versions[mat.pk] != (
+                    mat.updated_at,
+                    mat.current_version_id,
+                ):
+                    active_replay.append(mat)
+            if active_replay:
+                for docs_batch in _iter_json_batches(
+                    active_replay,
+                    _doc_builder,
+                    max_count=chunk_size,
+                    return_bytes=False,
+                ):
+                    replay_bytes = json.dumps(docs_batch, ensure_ascii=False).encode("utf-8")
+                    put_resp = _meili_request(
+                        "put",
+                        req_mod,
+                        put_url,
+                        data=replay_bytes,
+                        headers=headers_fn(),
+                        timeout=60,
+                    )
+                    put_resp.raise_for_status()
+                    put_json = put_resp.json()
+                    task_uid = put_json.get("taskUid") if isinstance(put_json, dict) else None
+                    if task_uid is not None:
+                        pending_tasks.append(task_uid)
+                        while len(pending_tasks) >= 4:
+                            wait_fn(pending_tasks.popleft())
+        if deleted_replay_ids:
+            del_batch_url = f"{settings.MEILI_URL}/indexes/{temp_uid}/documents/delete-batch"
+            for idx in range(0, len(deleted_replay_ids), 1000):
+                del_batch_resp = _meili_request(
+                    "post",
+                    req_mod,
+                    del_batch_url,
+                    json=deleted_replay_ids[idx : idx + 1000],
+                    headers=headers_fn(),
+                    timeout=30,
+                )
+                del_batch_resp.raise_for_status()
+                del_batch_json = del_batch_resp.json()
+                task_uid = del_batch_json.get("taskUid") if isinstance(del_batch_json, dict) else None
+                if task_uid is not None:
+                    pending_tasks.append(task_uid)
+                    while len(pending_tasks) >= 4:
+                        wait_fn(pending_tasks.popleft())
         while pending_tasks:
             wait_fn(pending_tasks.popleft())
 
@@ -1399,6 +1508,12 @@ def rebuild_search_index_all(chunk_size=50, *, ignore_disabled=False):
                         wait_fn(del_json["taskUid"])
             except Exception:
                 logger.warning("Could not delete temporary Meilisearch index %s", temp_uid, exc_info=True)
+        if acquired:
+            try:
+                if cache.get(_REBUILD_LOCK_KEY) == lock_token:
+                    cache.delete(_REBUILD_LOCK_KEY)
+            except Exception:
+                pass
 
 
 _ORIG_REQUESTS = requests

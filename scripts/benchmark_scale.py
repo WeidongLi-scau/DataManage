@@ -25,6 +25,7 @@ import math
 import mimetypes
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import socketserver
@@ -61,7 +62,15 @@ SQL_QUERY_BUDGETS: dict[str, int] = {
     "quick_search": 10,
     "api_materials": 15,
     "api_workspace_recent": 15,
+    "upload_batch_detail": 15,
+    "upload_batch_status": 15,
+    "home_date_filter": 20,
+    "home_year_filter": 20,
+    "publications_year_filter": 20,
 }
+
+_EXTRACT_SQL_RE = re.compile(r"(?<![A-Z0-9_])EXTRACT\(")
+_CAST_DATE_SQL_RE = re.compile(r"CAST\([^)]+AS\s+DATE\)")
 
 
 class _CsrfParser(HTMLParser):
@@ -360,6 +369,8 @@ def seed_benchmark_data(
         RecentMaterialAccess,
         StarredMaterial,
         StoredFile,
+        UploadBatch,
+        UploadBatchItem,
         UserAccountState,
     )
 
@@ -812,6 +823,26 @@ def seed_benchmark_data(
             batch_size=100,
         )
 
+        # 12. UploadBatch (20 items)
+        bench_batch = UploadBatch.objects.create(
+            created_by=staff_user,
+            title="Benchmark Upload Batch",
+        )
+        UploadBatchItem.objects.bulk_create(
+            [
+                UploadBatchItem(
+                    batch=bench_batch,
+                    material=mat,
+                    original_name=(
+                        mat.current_version.original_name if mat.current_version_id else f"batch_item_{idx:02d}.txt"
+                    ),
+                    status=MaterialVersion.Status.READY,
+                )
+                for idx, mat in enumerate(active_materials[:20])
+            ],
+            batch_size=100,
+        )
+
     seed_elapsed_s = time.perf_counter() - t0
     return {
         "staff_username": "bench_staff",
@@ -821,6 +852,7 @@ def seed_benchmark_data(
         "sample_material_id": sample_material_id,
         "sample_group_id": sample_group_id,
         "sample_folder_id": sample_folder_id,
+        "sample_batch_id": bench_batch.pk,
         "seed_elapsed_s": round(seed_elapsed_s, 3),
         "counts": {
             "materials_total": Material.objects.count(),
@@ -840,11 +872,39 @@ def seed_benchmark_data(
             "stored_files": StoredFile.objects.count(),
             "text_chunks": MaterialTextChunk.objects.count(),
             "audit_logs": AuditLog.objects.count(),
+            "upload_batches": UploadBatch.objects.count(),
+            "upload_batch_items": UploadBatchItem.objects.count(),
         },
     }
 
 
-def measure_sql_queries(seed_info: dict[str, Any]) -> list[dict[str, Any]]:
+def check_sql_hygiene(label: str, path: str, captured_queries: list[dict[str, Any]]) -> list[str]:
+    """Assert no full extracted_text SELECT leaks and no non-SARGable date/year SQL."""
+    violations: list[str] = []
+    for q in captured_queries:
+        sql = str(q.get("sql") or "")
+        upper = sql.upper()
+        stripped_upper = upper.lstrip()
+        if stripped_upper.startswith("SELECT"):
+            select_clause = re.split(r"\bFROM\b", stripped_upper, maxsplit=1)[0]
+            if "EXTRACTED_TEXT" in select_clause and "SUBSTR(" not in select_clause and "LENGTH(" not in select_clause:
+                violations.append(
+                    f"Route '{label}' ({path}) selected full extracted_text without SUBSTR/LENGTH: {sql[:240]}"
+                )
+        if _EXTRACT_SQL_RE.search(upper):
+            violations.append(f"Route '{label}' ({path}) emitted non-SARGable EXTRACT(...): {sql[:240]}")
+        if _CAST_DATE_SQL_RE.search(upper):
+            violations.append(f"Route '{label}' ({path}) emitted non-SARGable CAST(... AS DATE): {sql[:240]}")
+        if "DJANGO_DATE_TRUNC" in upper or "DJANGO_DATETIME_CAST_DATE" in upper:
+            violations.append(f"Route '{label}' ({path}) emitted non-SARGable django_date_trunc/cast_date: {sql[:240]}")
+    return violations
+
+
+def measure_sql_queries(
+    seed_info: dict[str, Any],
+    *,
+    hygiene_violations_out: list[str] | None = None,
+) -> list[dict[str, Any]]:
     """Measure SQL query count and DB time per target route via CaptureQueriesContext."""
     from django.contrib.auth import get_user_model
     from django.db import connection
@@ -859,6 +919,8 @@ def measure_sql_queries(seed_info: dict[str, Any]) -> list[dict[str, Any]]:
     routes: list[tuple[str, str, Any, dict[str, str] | None]] = [
         ("home_staff", "/", staff_user, None),
         ("home_search_staff", "/?q=tactile", staff_user, None),
+        ("home_date_filter", "/?after=2024-01-01&before=2024-12-31", staff_user, None),
+        ("home_year_filter", "/?year=2023", staff_user, None),
         ("home_member", "/", member_user, None),
         ("recycle_bin", "/recycle-bin/", staff_user, None),
         ("manage_users", "/manage/users/", staff_user, None),
@@ -868,6 +930,9 @@ def measure_sql_queries(seed_info: dict[str, Any]) -> list[dict[str, Any]]:
         ("workspace_recent", "/workspace/recent/", staff_user, None),
         ("system_status", "/system/", staff_user, None),
         ("publications", "/publications/", staff_user, None),
+        ("publications_year_filter", "/publications/?year=2023", staff_user, None),
+        ("upload_batch_detail", f"/batches/{seed_info['sample_batch_id']}/", staff_user, None),
+        ("upload_batch_status", f"/batches/{seed_info['sample_batch_id']}/status/", staff_user, None),
         ("material_detail", f"/materials/{seed_info['sample_material_id']}/", staff_user, None),
         (
             "folder_browse",
@@ -889,6 +954,8 @@ def measure_sql_queries(seed_info: dict[str, Any]) -> list[dict[str, Any]]:
             resp = client.get(path, headers=req_headers) if req_headers else client.get(path)
         if resp.status_code != 200:
             raise RuntimeError(f"SQL benchmark route {path} ({label}) returned status {resp.status_code}")
+        if hygiene_violations_out is not None:
+            hygiene_violations_out.extend(check_sql_hygiene(label, path, ctx.captured_queries))
         sql_ms = sum(float(q.get("time") or 0.0) * 1000.0 for q in ctx.captured_queries)
         results.append(
             {
@@ -974,6 +1041,8 @@ def measure_http_latencies(base_url: str, seed_info: dict[str, Any], runs: int) 
     targets = [
         ("home_staff", "/", staff_sess),
         ("home_search_staff", "/?q=tactile", staff_sess),
+        ("home_date_filter", "/?after=2024-01-01&before=2024-12-31", staff_sess),
+        ("home_year_filter", "/?year=2023", staff_sess),
         ("home_member", "/", member_sess),
         ("recycle_bin", "/recycle-bin/", staff_sess),
         ("manage_users", "/manage/users/", staff_sess),
@@ -983,6 +1052,9 @@ def measure_http_latencies(base_url: str, seed_info: dict[str, Any], runs: int) 
         ("workspace_recent", "/workspace/recent/", staff_sess),
         ("system_status", "/system/", staff_sess),
         ("publications", "/publications/", staff_sess),
+        ("publications_year_filter", "/publications/?year=2023", staff_sess),
+        ("upload_batch_detail", f"/batches/{seed_info['sample_batch_id']}/", staff_sess),
+        ("upload_batch_status", f"/batches/{seed_info['sample_batch_id']}/status/", staff_sess),
         ("material_detail", f"/materials/{seed_info['sample_material_id']}/", staff_sess),
         (
             "folder_browse",
@@ -1419,7 +1491,8 @@ def main(argv: list[str] | None = None) -> int:
             realistic_text_kb=args.realistic_text_kb,
             stored_files_count=args.stored_files,
         )
-        sql_metrics = measure_sql_queries(seed_info)
+        sql_hygiene_violations: list[str] = []
+        sql_metrics = measure_sql_queries(seed_info, hygiene_violations_out=sql_hygiene_violations)
         with _BenchServer() as server:
             http_metrics = measure_http_latencies(server.base_url, seed_info, runs=max(1, args.runs))
             if args.skip_cwv:
@@ -1444,7 +1517,7 @@ def main(argv: list[str] | None = None) -> int:
 
         sys.stdout.write(format_markdown_report(report))
         if args.assert_sql_budget:
-            violations = check_sql_budgets(sql_metrics)
+            violations = [*check_sql_budgets(sql_metrics), *sql_hygiene_violations]
             if violations:
                 sys.stderr.write("SQL budget assertion failed:\n")
                 for v in violations:

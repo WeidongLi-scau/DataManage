@@ -1154,20 +1154,37 @@ class SystemObservabilityTests(TestCase):
                 self.assertEqual(log_sync.details.get("mode"), "sync")
                 self.assertEqual(log_sync.details.get("count"), 1)
 
+            search_q_mock = MagicMock()
             with (
-                override_settings(MEILI_ENABLED=True, DEV_SYNC_FILE_PROCESSING=False),
-                patch("django_rq.enqueue") as enqueue_mock,
+                override_settings(
+                    MEILI_ENABLED=True, DEV_SYNC_FILE_PROCESSING=False, RQ_QUEUES={"default": {}, "search": {}}
+                ),
+                patch("django_rq.get_queue", return_value=search_q_mock) as get_q_mock,
             ):
                 resp_async = self.client.post(reindex_url)
                 self.assertRedirects(resp_async, reverse("system_status"))
-                enqueue_mock.assert_called_once()
-                self.assertEqual(enqueue_mock.call_args.args[0], "library.tasks.rebuild_search_index_task")
+                get_q_mock.assert_called_once_with("search")
+                search_q_mock.enqueue.assert_called_once()
+                self.assertEqual(search_q_mock.enqueue.call_args.args[0], "library.tasks.rebuild_search_index_task")
                 log_async = AuditLog.objects.filter(action="system.search.reindex").latest("pk")
                 self.assertEqual(log_async.details.get("mode"), "async")
 
             with (
-                override_settings(MEILI_ENABLED=True, DEV_SYNC_FILE_PROCESSING=False),
-                patch("django_rq.enqueue", side_effect=RuntimeError("redis offline")),
+                override_settings(MEILI_ENABLED=True, DEV_SYNC_FILE_PROCESSING=False, RQ_QUEUES={"default": {}}),
+                patch("django_rq.enqueue") as enqueue_mock,
+            ):
+                resp_async_default = self.client.post(reindex_url)
+                self.assertRedirects(resp_async_default, reverse("system_status"))
+                enqueue_mock.assert_called_once()
+                self.assertEqual(enqueue_mock.call_args.args[0], "library.tasks.rebuild_search_index_task")
+
+            failing_q = MagicMock()
+            failing_q.enqueue.side_effect = RuntimeError("redis offline")
+            with (
+                override_settings(
+                    MEILI_ENABLED=True, DEV_SYNC_FILE_PROCESSING=False, RQ_QUEUES={"default": {}, "search": {}}
+                ),
+                patch("django_rq.get_queue", return_value=failing_q),
                 patch.object(search_shim, "rebuild_search_index_all", return_value=4) as fallback_mock,
             ):
                 resp_fb = self.client.post(reindex_url)

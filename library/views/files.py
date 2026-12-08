@@ -7,6 +7,7 @@ from urllib.parse import quote
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.core.cache import cache
 from django.http import (
     FileResponse,
     Http404,
@@ -47,6 +48,35 @@ logger = logging.getLogger(__name__)
 
 _BYTE_RANGE_RE = re.compile(r"^bytes=(\d{0,18})-(\d{0,18})$", re.IGNORECASE)
 _RANGE_CHUNK_SIZE = 65536
+_RESUME_WINDOW_SECONDS = 120
+_RESUME_MAX_CONTINUATIONS = 60
+
+
+def _should_record_file_access(response, *, user_id: int, version_id: int, kind: str) -> bool:
+    if response.status_code in (304, 416):
+        return False
+    prime_key = f"teaminfo:file_prime:{user_id}:{version_id}:{kind}"
+    count_key = f"teaminfo:file_resume_cnt:{user_id}:{version_id}:{kind}"
+    if getattr(response, "_is_resume_range", False):
+        try:
+            if not cache.get(prime_key):
+                return True
+            try:
+                count = cache.incr(count_key)
+            except ValueError:
+                if cache.add(count_key, 1, timeout=_RESUME_WINDOW_SECONDS):
+                    count = 1
+                else:
+                    count = cache.incr(count_key)
+            return count > _RESUME_MAX_CONTINUATIONS
+        except Exception:
+            return True
+    try:
+        cache.set(prime_key, 1, timeout=_RESUME_WINDOW_SECONDS)
+        cache.set(count_key, 0, timeout=_RESUME_WINDOW_SECONDS)
+    except Exception:
+        pass
+    return True
 
 
 class _RangedFileIterator:
@@ -178,6 +208,7 @@ def _build_file_response(
 
     if _etag_matches(request.META.get("HTTP_IF_NONE_MATCH", ""), etag):
         response = HttpResponseNotModified()
+        response._is_resume_range = False
         response["ETag"] = etag
         if last_modified:
             response["Last-Modified"] = last_modified
@@ -193,8 +224,10 @@ def _build_file_response(
         range_allowed = (if_range == etag) or (last_modified is not None and if_range == last_modified)
 
     parsed_range = _parse_byte_range(request.META.get("HTTP_RANGE", ""), file_size) if range_allowed else None
+    is_resume_range = bool(isinstance(parsed_range, tuple) and parsed_range[0] > 0)
     if parsed_range == "invalid":
         response = HttpResponse(status=416)
+        response._is_resume_range = False
         response["Content-Range"] = f"bytes */{file_size}"
         response["Accept-Ranges"] = "bytes"
         response["X-Content-Type-Options"] = "nosniff"
@@ -211,6 +244,7 @@ def _build_file_response(
             if not file_field.storage.exists(file_field.name):
                 raise OSError("Stored file not found") from None
         response = HttpResponse(b"", content_type=content_type)
+        response._is_resume_range = is_resume_range
         response["X-Accel-Redirect"] = accel_uri
         response["Content-Disposition"] = content_disposition_header(as_attachment, filename)
         response["Accept-Ranges"] = "bytes"
@@ -257,6 +291,7 @@ def _build_file_response(
     response["Cache-Control"] = "private, no-store"
     if csp:
         response["Content-Security-Policy"] = csp
+    response._is_resume_range = is_resume_range
     return response
 
 
@@ -333,8 +368,9 @@ def download_material(request, material_id, version_id=None):
         logger.warning("Missing or unreadable file for material %s version %s", material.pk, version.pk, exc_info=True)
         messages.error(request, "原文件暂时无法读取，请联系管理员检查存储。")
         return redirect("material_detail", material_id=material.pk)
-    RecentMaterialAccess.record(request.user, material)
-    _call_audit(_audit, request, "material.download", material, version=version.version_number)
+    if _should_record_file_access(response, user_id=request.user.pk, version_id=version.pk, kind="download"):
+        RecentMaterialAccess.record(request.user, material)
+        _call_audit(_audit, request, "material.download", material, version=version.version_number)
     return response
 
 
@@ -514,7 +550,8 @@ def preview_content(request, material_id, version_id=None):
         )
     except OSError as exc:
         raise Http404 from exc
-    _call_audit(_audit, request, "material.preview.content", material, version=version.version_number)
+    if _should_record_file_access(response, user_id=request.user.pk, version_id=version.pk, kind="preview"):
+        _call_audit(_audit, request, "material.preview.content", material, version=version.version_number)
     return response
 
 

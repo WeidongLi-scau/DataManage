@@ -64,7 +64,7 @@
 
   // 2. Compact List vs Card View Switcher
   const viewToggle = document.querySelector("[data-view-toggle]");
-  const materialList = document.getElementById("material-results-list");
+  const materialList = document.getElementById?.("material-results-list");
   if (viewToggle && materialList) {
     viewToggle.hidden = false;
     const buttons = Array.from(viewToggle.querySelectorAll("[data-view-mode]"));
@@ -101,6 +101,8 @@
   if (presetBar && presetList) {
     const saveUrl = presetBar.dataset.saveUrl || "/filters/saved/";
     const isServerSynced = presetBar.dataset.serverSynced === "1";
+    const userId = presetBar.dataset.userId || "";
+    const presetStorageKey = userId ? `${PRESET_KEY}:u${userId}` : PRESET_KEY;
 
     const SAVED_FILTER_KEYS = [
       "q",
@@ -155,8 +157,9 @@
         .filter((item) => item.label && item.query);
 
     const loadLocalPresets = () => {
+      if (isServerSynced && !userId) return [];
       try {
-        const parsed = JSON.parse(localStorage.getItem(PRESET_KEY) || "[]");
+        const parsed = JSON.parse(localStorage.getItem(presetStorageKey) || "[]");
         return Array.isArray(parsed)
           ? parsed
               .filter((item) => item && typeof item.label === "string" && typeof item.query === "string")
@@ -176,19 +179,20 @@
     };
 
     const saveLocalPresets = (items) => {
+      if (isServerSynced && !userId) return;
       try {
-        localStorage.setItem(PRESET_KEY, JSON.stringify(items.slice(0, 20)));
+        localStorage.setItem(presetStorageKey, JSON.stringify(items.slice(0, 20)));
       } catch {}
     };
 
     let currentPresets = (() => {
       const ssr = readSsrPresets();
-      const local = loadLocalPresets();
-      if (!isServerSynced) return local;
+      if (!isServerSynced) return loadLocalPresets();
+      const local = userId ? loadLocalPresets() : [];
       const ssrQueries = new Set(ssr.map((item) => item.query));
       const unsyncedLocal = local.filter((item) => !item.synced && !ssrQueries.has(item.query));
       const merged = [...ssr, ...unsyncedLocal];
-      saveLocalPresets(merged);
+      if (userId) saveLocalPresets(merged);
       return merged;
     })();
 
@@ -237,7 +241,7 @@
         if (preset.id) chip.dataset.filterId = String(preset.id);
 
         const link = document.createElement("a");
-        link.href = `${window.location.pathname}?${preset.query}`;
+        link.href = `${window.location?.pathname || "/"}?${preset.query}`;
         link.textContent = preset.label;
 
         const renameBtn = document.createElement("button");
@@ -461,8 +465,8 @@
 
   // 4. Home Results Header Sort Control (instant submit on pointer option click; explicit apply button on keyboard change)
   const sortSelect = document.querySelector("select[data-sort-autosubmit]");
-  if (sortSelect instanceof HTMLSelectElement) {
-    const sortForm = sortSelect.form || document.getElementById("home-search-form");
+  if (typeof HTMLSelectElement !== "undefined" && sortSelect instanceof HTMLSelectElement) {
+    const sortForm = sortSelect.form || document.getElementById?.("home-search-form");
     const sortApplyBtn = document.querySelector("[data-sort-apply]");
     const initialSortValue = sortSelect.value;
     let lastPointerOptionAt = 0;

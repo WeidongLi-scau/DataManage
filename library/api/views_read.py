@@ -1,3 +1,5 @@
+from datetime import date
+
 from django.conf import settings
 from django.core.paginator import Paginator
 from django.db.models import Count, F, Q, prefetch_related_objects
@@ -45,16 +47,17 @@ from ..services.material_query import (
     map_sort_to_meili,
     resolve_material_snippets,
     resolve_starred_ids,
+    year_date_bounds,
 )
 from ..services.preview import TEXT_PREVIEW_EXTENSIONS, read_bounded_text
 from ..services.search import (
     search_materials,
     search_materials_page,
 )
-from ..services.validation import MAX_DB_INT32, parse_ascii_int, parse_safe_date
+from ..services.validation import MAX_DB_INT32, parse_ascii_int, parse_safe_date, strip_nul
 from ..templatetags.library_extras import split_tags
 from ..views._helpers import _is_search_materials_patched
-from ..views.files import _build_file_response
+from ..views.files import _build_file_response, _should_record_file_access
 from .auth import agent_method_dispatch, api_error, api_json_response
 from .serializers import (
     MATERIAL_SUMMARY_FIELDS,
@@ -159,8 +162,11 @@ def _paginate_sequence(items, page: int, page_size: int):
 
 
 def _parse_fields_or_error(request, *, allowed_fields=MATERIAL_SUMMARY_FIELDS):
+    raw_fields = request.GET.get("fields")
+    if raw_fields is not None:
+        raw_fields = strip_nul(raw_fields)
     try:
-        return parse_fields_param(request.GET.get("fields"), allowed_fields=allowed_fields), None
+        return parse_fields_param(raw_fields, allowed_fields=allowed_fields), None
     except FieldsValidationError as exc:
         return None, api_error(
             "VALIDATION_ERROR",
@@ -185,7 +191,7 @@ _item_document_date = effective_document_date
 
 
 def _parse_tag_filters(request) -> list[str]:
-    raw_values = request.GET.getlist("tag") + request.GET.getlist("tags")
+    raw_values = [strip_nul(v) for v in (request.GET.getlist("tag") + request.GET.getlist("tags"))]
     parsed = []
     seen = set()
     for raw in raw_values:
@@ -216,17 +222,17 @@ def _materials_list_view(request):
     if err is not None:
         return err
 
-    query = request.GET.get("q", "").strip()[:200]
-    raw_type_param = request.GET.get("type", "").strip().lower()
+    query = strip_nul(request.GET.get("q", "")).strip()[:200]
+    raw_type_param = strip_nul(request.GET.get("type", "")).strip().lower()
     raw_ext = raw_type_param.lstrip(".")
     if raw_type_param and (not raw_ext or not _SAFE_EXTENSION_RE.fullmatch(raw_ext)):
         return api_error("VALIDATION_ERROR", "Invalid file extension filter.", status=400, details={"field": "type"})
 
-    raw_record_type = request.GET.get("record_type", "").strip()
+    raw_record_type = strip_nul(request.GET.get("record_type", "")).strip()
     if raw_record_type and raw_record_type not in dict(Material.RecordType.choices):
         return api_error("VALIDATION_ERROR", "Invalid record_type filter.", details={"field": "record_type"})
 
-    raw_sort = request.GET.get("sort", "").strip()
+    raw_sort = strip_nul(request.GET.get("sort", "")).strip()
     if raw_sort and raw_sort not in _MATERIAL_ALLOWED_SORTS:
         return api_error(
             "VALIDATION_ERROR",
@@ -274,18 +280,18 @@ def _materials_list_view(request):
     if err is not None:
         return err
 
-    author_filter = request.GET.get("author", "").strip()[:200]
-    author_role_filter = request.GET.get("author_role", "").strip()
+    author_filter = strip_nul(request.GET.get("author", "")).strip()[:200]
+    author_role_filter = strip_nul(request.GET.get("author_role", "")).strip()
     if author_role_filter and author_role_filter not in AUTHOR_ROLE_FILTER_VALUES:
         return api_error(
             "VALIDATION_ERROR",
             "Invalid author_role filter.",
             details={"field": "author_role", "allowed_values": sorted(AUTHOR_ROLE_FILTER_VALUES)},
         )
-    journal_filter = request.GET.get("journal", "").strip()[:200]
-    volume_filter = request.GET.get("volume", "").strip()[:80]
-    issue_filter = request.GET.get("issue", "").strip()[:80]
-    doi_filter = request.GET.get("doi", "").strip()[:255]
+    journal_filter = strip_nul(request.GET.get("journal", "")).strip()[:200]
+    volume_filter = strip_nul(request.GET.get("volume", "")).strip()[:80]
+    issue_filter = strip_nul(request.GET.get("issue", "")).strip()[:80]
+    doi_filter = strip_nul(request.GET.get("doi", "")).strip()[:255]
     tag_filters = _parse_tag_filters(request)
 
     if group_pk is not None:
@@ -597,7 +603,7 @@ def _material_text_view(request, material_id: int):
         return api_error("NOT_FOUND", "Material version not found.", status=404)
 
     max_slice = max(1, int(getattr(settings, "AGENT_API_MAX_TEXT_SLICE", 50000)))
-    offset, err = _parse_optional_int(request, "offset", min_value=0, max_value=MAX_DB_INT32)
+    offset, err = _parse_optional_int(request, "offset", min_value=0, max_value=MAX_DB_INT32 - 1)
     if err is not None:
         return err
     if offset is None:
@@ -675,7 +681,7 @@ def _material_download_view(request, material_id: int, version_id: int | None = 
     except OSError:
         return api_error("NOT_FOUND", "Material file is unavailable.", status=404)
 
-    if response.status_code != 416:
+    if _should_record_file_access(response, user_id=user.pk, version_id=version.pk, kind="api_download"):
         RecentMaterialAccess.record(user, material)
         audit_agent_api(
             request,
@@ -760,7 +766,7 @@ def _workspace_starred_view(request):
     if err is not None:
         return err
 
-    query = request.GET.get("q", "").strip()[:120]
+    query = strip_nul(request.GET.get("q", "")).strip()[:120]
     qs = (
         accessible_materials(user, token=token)
         .filter(starred_by__user=user)
@@ -817,7 +823,7 @@ def _workspace_recent_view(request):
     token = request.agent_token
     _, allowed_group_ids, allowed_group_id_set, allowed_collection_id_set = _user_access_context(user, token=token)
 
-    tab = request.GET.get("tab", "all").strip().lower()
+    tab = strip_nul(request.GET.get("tab", "all")).strip().lower()
     if tab not in _RECENT_TABS:
         return api_error(
             "VALIDATION_ERROR",
@@ -1036,7 +1042,7 @@ def _publications_list_view(request):
         user, token=token
     )
 
-    fmt = (request.GET.get("format") or "json").strip().lower()
+    fmt = strip_nul(request.GET.get("format") or "json").strip().lower()
     if fmt not in _PUBLICATION_EXPORT_FORMATS:
         return api_error(
             "VALIDATION_ERROR",
@@ -1120,16 +1126,16 @@ def _publications_list_view(request):
         if not group_ok:
             return api_error("NOT_FOUND", "Project group not found.", status=404)
 
-    author_filter = request.GET.get("author", "").strip()[:200]
-    author_role_filter = request.GET.get("author_role", "").strip()
+    author_filter = strip_nul(request.GET.get("author", "")).strip()[:200]
+    author_role_filter = strip_nul(request.GET.get("author_role", "")).strip()
     if author_role_filter and author_role_filter not in AUTHOR_ROLE_FILTER_VALUES:
         return api_error(
             "VALIDATION_ERROR",
             "Invalid author_role filter.",
             details={"field": "author_role", "allowed_values": sorted(AUTHOR_ROLE_FILTER_VALUES)},
         )
-    journal_filter = request.GET.get("journal", "").strip()[:200]
-    query = request.GET.get("q", "").strip()[:200]
+    journal_filter = strip_nul(request.GET.get("journal", "")).strip()[:200]
+    query = strip_nul(request.GET.get("q", "")).strip()[:200]
 
     if query:
         meili_filters = [f'record_type = "{Material.RecordType.PUBLICATION}"']
@@ -1189,9 +1195,18 @@ def _publications_list_view(request):
         if group_pk is not None:
             results = results.filter(groups__id=group_pk).distinct()
         if year_int is not None:
-            results = results.filter(
-                Q(publication__publication_year=year_int) | Q(publication__publication_date__year=year_int)
-            )
+            if year_int < 9999:
+                year_start, year_end = year_date_bounds(year_int)
+                pub_date_q = Q(
+                    publication__publication_date__gte=year_start,
+                    publication__publication_date__lt=year_end,
+                )
+            else:
+                pub_date_q = Q(
+                    publication__publication_date__gte=date(9999, 1, 1),
+                    publication__publication_date__lte=date(9999, 12, 31),
+                )
+            results = results.filter(Q(publication__publication_year=year_int) | pub_date_q)
         if author_filter:
             results = results.filter(build_author_filter_q(author_filter))
         if author_role_filter:

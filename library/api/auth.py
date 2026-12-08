@@ -321,13 +321,6 @@ def _authenticate_agent_request(request):
 
 
 def _enforce_scope_and_rate_limit(request, token, client_ip: str, now, scope: str | None):
-    if scope is not None and not token.has_scope(scope):
-        return api_error(
-            "SCOPE_INSUFFICIENT",
-            f"Token lacks required scope: {scope}.",
-            details={"required_scope": scope},
-        )
-
     retry_after = _check_agent_rate_limit(token.pk)
     if retry_after is not None:
         return api_error(
@@ -335,6 +328,13 @@ def _enforce_scope_and_rate_limit(request, token, client_ip: str, now, scope: st
             "Agent API rate limit exceeded.",
             details={"retry_after": retry_after},
             headers={"Retry-After": str(retry_after)},
+        )
+
+    if scope is not None and not token.has_scope(scope):
+        return api_error(
+            "SCOPE_INSUFFICIENT",
+            f"Token lacks required scope: {scope}.",
+            details={"required_scope": scope},
         )
 
     parsed_ip = auth_views._parse_ip(client_ip)
@@ -417,6 +417,14 @@ def agent_method_dispatch(handlers: dict, *, allow_head: bool = True):
         lookup_method = "GET" if (method == "HEAD" and allow_head and "HEAD" not in normalized_handlers) else method
         target = normalized_handlers.get(lookup_method)
         if target is None:
+            retry_after = _check_agent_rate_limit(token.pk)
+            if retry_after is not None:
+                return api_error(
+                    "RATE_LIMITED",
+                    "Agent API rate limit exceeded.",
+                    details={"retry_after": retry_after},
+                    headers={"Retry-After": str(retry_after)},
+                )
             return api_error(
                 "METHOD_NOT_ALLOWED",
                 f"Method {method or 'UNKNOWN'} not allowed.",

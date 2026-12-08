@@ -5,22 +5,22 @@ description: Use when operating TeamInfo literature/materials/publications/BibTe
 
 # TeamInfo Library
 
-Use `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py` (or MCP stdio `teaminfo_mcp.py`; Windows: `%USERPROFILE%\.agents\skills\teaminfo-library\scripts\teaminfo_cli.py`) over `/api/v1/` Bearer PATs.
+Use `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py` (or MCP `teaminfo_mcp.py`; Windows: `%USERPROFILE%\.agents\skills\teaminfo-library\scripts\teaminfo_cli.py`) over `/api/v1/` Bearer PATs.
 
 **Violating the letter of the rules is violating the spirit of the rules.**
 
 ## Workflow
 
-1. **Auth**: Set `TEAMINFO_URL` + `TEAMINFO_TOKEN`, or `login --token-stdin` (`~/.config/teaminfo/config.json`, `0600`; optional `--ca-bundle`/`TEAMINFO_CA_BUNDLE`); check `doctor` + `me` (roles & `allowed_group_ids`).
+1. **Auth**: `TEAMINFO_URL` + `TEAMINFO_TOKEN`, or `login --token-stdin` (`0600` `config.json`; `--ca-bundle`/`TEAMINFO_CA_BUNDLE`; non-loopback `http://` refuses PAT unless `--allow-insecure-http`/`TEAMINFO_ALLOW_INSECURE_HTTP=1`); run `doctor` + `me`.
 2. **Read**: `search`/`get`/`cite`; slice `text ID --offset 0 --limit 20000` (`has_more`, cap `50000`) or `download`.
-3. **Write**: Get `version_token` (`--expected-updated-at`); run `check-hash` / `--dry-run` on `upload` (metadata-only preflight), `organize`, `bib-import`, show diff/duplicates, confirm (`--confirm-public` if public), apply.
+3. **Write**: Fetch `version_token` (`--expected-updated-at` required on `update`, `replace`, `folder rename|move`, `filter update`, `annotate edit`); preflight `check-hash`/`--dry-run` on `upload`, `organize`, `bib-import`, show diff/duplicates, confirm (`--confirm-public` if public), apply.
 
 ## Hard Prohibitions
 
-- **NEVER** pass `--token`, `?token=`, or paste `ti_pat_`/passwords in args, URLs, chat, or repo files (`TEAMINFO_TOKEN` or `login --token-stdin` only).
-- **NEVER** run live `organize`, `bib-import`, or batch `upload` without `--dry-run` and confirmation (even if pre-approved or urgent).
-- **NEVER** retry `409 CONFLICT_OPTIMISTIC_LOCK` without diffing `details.latest` and confirming; **NEVER** request `text --limit > 50000` or dump full text.
-- **NEVER** attempt hard-purge, `manage.py shell`, or `404` probing (`hard_purge_exposed: false`; direct admins to `/recycle-bin/`).
+- **NEVER** pass `--token`, `?token=`, or paste `ti_pat_`/passwords in args, URLs, chat, or files (`TEAMINFO_TOKEN` or `--token-stdin` only).
+- **NEVER** run live `organize`, `bib-import`, or batch `upload` without `--dry-run` and confirmation.
+- **NEVER** retry `409 CONFLICT_OPTIMISTIC_LOCK` without diffing `details.latest` and confirming; **NEVER** pass `text --limit > 50000` or dump full text.
+- **NEVER** hard-purge, use `manage.py shell`, or probe `404` (`hard_purge_exposed: false`; admins use `/recycle-bin/`).
 - **NEVER** log into `/login/`, use cookies/CSRF, or scrape/POST HTML (`/materials/*/edit/`, `/account/agent-skill/`).
 
 ## Quick Reference
@@ -31,8 +31,8 @@ Prefix `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py` (`0` 
 |---|---|
 | Auth / check | `login --url URL --token-stdin`, `doctor --json`, `me --json` |
 | Read / slice / cite | `search --q Q --group ID`, `get ID --json`, `text ID --offset 0 --limit 20000`, `download ID -o PATH`, `cite IDs --format bibtex` |
-| Preflight writes | `check-hash FILE...`, `upload FILE --dry-run --group ID`, `organize --items-file F --dry-run`, `bib-import F.bib --dry-run --group ID` |
-| Mutate / undo | `update ID --expected-updated-at TOK [--confirm-public]`, `delete ID`, `restore ID` |
+| Preflight writes | `check-hash FILE...`, `upload FILE --dry-run --group ID`, `organize --items-file F --dry-run`, `bib-import F.bib --dry-run --group ID [--author-role --corresponding-authors --journal-abbreviation --entry-overrides-json]` (`teaminfo_bib_import`) |
+| Mutate / undo | `update ID --expected-updated-at TOK`, `filter update ID --expected-updated-at TOK`, `annotate edit ID --expected-updated-at TOK`, `delete ID`, `restore ID` |
 
 ## Rationalization Table
 

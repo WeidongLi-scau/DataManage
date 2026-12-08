@@ -5,6 +5,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/_archive_verify.sh
 source "${SCRIPT_DIR}/_archive_verify.sh"
 
+sqlite_quote_dot_arg() {
+  local value="$1"
+  value="${value//\\/\\\\}"
+  value="${value//\"/\\\"}"
+  printf '"%s"' "$value"
+}
+
 usage() {
   cat <<'EOF'
 Usage: scripts/restore.sh --archive PATH [OPTIONS]
@@ -109,8 +116,21 @@ check_tar_safety "$ARCHIVE" "gz"
 
 EXTRACT_DIR="$(mktemp -d -- "${TMPDIR:-/tmp}/teaminfo-restore.XXXXXX")"
 MEDIA_STAGE_ROOT=""
+PRE_RESTORE_MEDIA=""
+TARGET_MEDIA_DIR=""
 chmod 700 "$EXTRACT_DIR"
-trap 'rm -rf -- "$EXTRACT_DIR" ${MEDIA_STAGE_ROOT:+"$MEDIA_STAGE_ROOT"}' EXIT
+cleanup() {
+  local exit_code=$?
+  if [[ -n "${PRE_RESTORE_MEDIA:-}" && -d "${PRE_RESTORE_MEDIA:-}" && -n "${TARGET_MEDIA_DIR:-}" ]]; then
+    if [[ -e "$TARGET_MEDIA_DIR" ]]; then
+      rm -rf -- "$TARGET_MEDIA_DIR" || true
+    fi
+    mv -- "$PRE_RESTORE_MEDIA" "$TARGET_MEDIA_DIR" || true
+  fi
+  rm -rf -- "${EXTRACT_DIR:-}" ${MEDIA_STAGE_ROOT:+"$MEDIA_STAGE_ROOT"}
+  exit "$exit_code"
+}
+trap cleanup EXIT
 
 tar -C "$EXTRACT_DIR" -xzf "$ARCHIVE"
 
@@ -251,9 +271,9 @@ mkdir -p "$STAGE_BASE"
 MEDIA_STAGE_ROOT="$(mktemp -d -- "${STAGE_BASE%/}/teaminfo-restore-media.XXXXXX")"
 chmod 700 "$MEDIA_STAGE_ROOT"
 if [[ "$ARCHIVE_FORMAT" == "1" ]]; then
-  tar -C "$MEDIA_STAGE_ROOT" -xzf "$BUNDLE_DIR/$MEDIA_MEMBER"
+  tar --no-same-owner --no-same-permissions -C "$MEDIA_STAGE_ROOT" -xzf "$BUNDLE_DIR/$MEDIA_MEMBER"
 else
-  tar -C "$MEDIA_STAGE_ROOT" -xf "$BUNDLE_DIR/$MEDIA_MEMBER"
+  tar --no-same-owner --no-same-permissions -C "$MEDIA_STAGE_ROOT" -xf "$BUNDLE_DIR/$MEDIA_MEMBER"
 fi
 if [[ ! -d "$MEDIA_STAGE_ROOT/files" ]]; then
   echo "Unexpected ${MEDIA_MEMBER} layout: expected top-level 'files/' directory." >&2
@@ -265,14 +285,16 @@ STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 if [[ "$MODE" == "sqlite" ]]; then
   mkdir -p "$(dirname "$SQLITE_PATH_RESOLVED")" "$DATA_ROOT_RESOLVED"
   if [[ -f "$SQLITE_PATH_RESOLVED" ]]; then
-    sqlite3 "$SQLITE_PATH_RESOLVED" ".timeout 15000" ".backup '${SQLITE_PATH_RESOLVED}.pre-restore-${STAMP}.bak'"
+    sqlite3 "$SQLITE_PATH_RESOLVED" ".timeout 15000" ".backup $(sqlite_quote_dot_arg "${SQLITE_PATH_RESOLVED}.pre-restore-${STAMP}.bak")"
   fi
   rm -f "${SQLITE_PATH_RESOLVED}-wal" "${SQLITE_PATH_RESOLVED}-shm"
-  sqlite3 "$SQLITE_PATH_RESOLVED" ".timeout 15000" ".restore '$BUNDLE_DIR/db.sqlite3'"
+  sqlite3 "$SQLITE_PATH_RESOLVED" ".timeout 15000" ".restore $(sqlite_quote_dot_arg "$BUNDLE_DIR/db.sqlite3")"
   if [[ -d "$TARGET_MEDIA_DIR" ]]; then
-    mv "$TARGET_MEDIA_DIR" "${TARGET_MEDIA_DIR}.pre-restore-${STAMP}"
+    PRE_RESTORE_MEDIA="${TARGET_MEDIA_DIR}.pre-restore-${STAMP}"
+    mv "$TARGET_MEDIA_DIR" "$PRE_RESTORE_MEDIA"
   fi
   mv "$MEDIA_STAGE_ROOT/files" "$TARGET_MEDIA_DIR"
+  PRE_RESTORE_MEDIA=""
   echo "SQLite restore complete: ${SQLITE_PATH_RESOLVED} and ${TARGET_MEDIA_DIR}"
 else
   if ! command -v docker >/dev/null 2>&1; then
@@ -290,16 +312,16 @@ else
     exit 1
   fi
   docker compose "${COMPOSE_ARGS[@]}" stop web worker nginx >/dev/null 2>&1 || true
-  docker compose "${COMPOSE_ARGS[@]}" exec -T \
-    -e PGPASSWORD="$DATABASE_PASSWORD" \
+  PGPASSWORD="$DATABASE_PASSWORD" docker compose "${COMPOSE_ARGS[@]}" exec -T \
+    -e PGPASSWORD \
     "$DB_SERVICE" \
     psql -v ON_ERROR_STOP=1 -v dbname="$TARGET_DB" -U "${DATABASE_USER:-teaminfo}" -d postgres <<'SQL'
 SELECT pg_terminate_backend(pid)
 FROM pg_stat_activity
 WHERE datname = :'dbname' AND pid <> pg_backend_pid();
 SQL
-  docker compose "${COMPOSE_ARGS[@]}" exec -T \
-    -e PGPASSWORD="$DATABASE_PASSWORD" \
+  PGPASSWORD="$DATABASE_PASSWORD" docker compose "${COMPOSE_ARGS[@]}" exec -T \
+    -e PGPASSWORD \
     "$DB_SERVICE" \
     pg_restore -U "${DATABASE_USER:-teaminfo}" -d "$TARGET_DB" \
     --clean --if-exists --no-owner --no-privileges --single-transaction --exit-on-error \
@@ -307,7 +329,8 @@ SQL
   mkdir -p "$DATA_ROOT_RESOLVED"
   DATA_ROOT_CANONICAL="$(cd -P "$DATA_ROOT_RESOLVED" && pwd)"
   if [[ -d "$TARGET_MEDIA_DIR" ]]; then
-    mv "$TARGET_MEDIA_DIR" "${TARGET_MEDIA_DIR}.pre-restore-${STAMP}"
+    PRE_RESTORE_MEDIA="${TARGET_MEDIA_DIR}.pre-restore-${STAMP}"
+    mv "$TARGET_MEDIA_DIR" "$PRE_RESTORE_MEDIA"
   fi
   mv "$MEDIA_STAGE_ROOT/files" "$TARGET_MEDIA_DIR"
   if [[ "$(id -u)" == "0" ]]; then
@@ -315,6 +338,7 @@ SQL
   else
     HOST_DATA_ROOT="$DATA_ROOT_CANONICAL" docker compose "${COMPOSE_ARGS[@]}" run --rm --no-deps -T --user 0:0 --entrypoint sh web -c 'chown -R 10001:10001 /app/data/files'
   fi
+  PRE_RESTORE_MEDIA=""
   docker compose "${COMPOSE_ARGS[@]}" up -d
   echo "PostgreSQL restore complete."
   echo "Next steps:"

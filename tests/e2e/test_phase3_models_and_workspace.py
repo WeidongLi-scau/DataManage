@@ -2020,9 +2020,12 @@ await page.waitForSelector("#save-filter-name");
 await page.click('.save-filter-form button[type="submit"]');
 await page.waitForSelector('[data-preset-chip][data-query*="q=Optical"]');
 
-const lsRaw = await page.evaluate(() => localStorage.getItem("teaminfo:saved-filters"));
-if (!lsRaw || !lsRaw.includes("q=Optical")) {
-  throw new Error(`Expected localStorage fallback to retain preset, got: ${lsRaw}`);
+const lsState = await page.evaluate((userId) => ({
+  scoped: localStorage.getItem(`teaminfo:saved-filters:u${userId}`),
+  legacy: localStorage.getItem("teaminfo:saved-filters"),
+}), payload.userId);
+if (!lsState.scoped || !lsState.scoped.includes("q=Optical") || lsState.legacy !== null) {
+  throw new Error(`Expected user-scoped localStorage fallback to retain preset and keep legacy null, got: ${JSON.stringify(lsState)}`);
 }
 
 await page.reload({ waitUntil: "networkidle" });
@@ -2043,6 +2046,7 @@ return { ok: true };
                 "baseUrl": self.server.base_url,
                 "username": self.user_a.username,
                 "password": DEFAULT_E2E_PASSWORD,
+                "userId": self.user_a.pk,
             },
         )
 

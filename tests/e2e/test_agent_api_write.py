@@ -640,7 +640,7 @@ class AgentApiFoldersWorkspaceCollabAndSoftDeleteTests(unittest.TestCase):
             code="NOT_FOUND",
         )
 
-        # 2) SavedFilter CRUD + cross-user 404 isolation
+        # 2) SavedFilter CRUD + cross-user 404 isolation + Decision 2 mandatory optimistic lock
         sf = requests.post(
             f"{base}/api/v1/filters/saved/",
             headers=h_alice,
@@ -649,26 +649,49 @@ class AgentApiFoldersWorkspaceCollabAndSoftDeleteTests(unittest.TestCase):
         )
         self.assertEqual(sf.status_code, 201)
         sf_id = sf.json()["id"]
+        sf_tok = sf.json()["version_token"]
         _assert_error(
             self,
             requests.patch(f"{base}/api/v1/filters/saved/{sf_id}/", headers=h_bob, json={"name": "Stolen"}, timeout=10),
             status=404,
             code="NOT_FOUND",
         )
-        self.assertEqual(
+        err_sf_missing = _assert_error(
+            self,
             requests.patch(
                 f"{base}/api/v1/filters/saved/{sf_id}/",
                 headers=h_alice,
-                json={"name": "Agent Filter v2"},
+                json={"name": "Missing Lock"},
                 timeout=10,
-            ).status_code,
-            200,
+            ),
+            status=409,
+            code="CONFLICT_OPTIMISTIC_LOCK",
         )
+        self.assertEqual(err_sf_missing["error"]["details"]["latest"]["version_token"], sf_tok)
+        _assert_error(
+            self,
+            requests.patch(
+                f"{base}/api/v1/filters/saved/{sf_id}/",
+                headers=h_alice,
+                json={"name": "Stale Lock", "expected_updated_at": "0"},
+                timeout=10,
+            ),
+            status=409,
+            code="CONFLICT_OPTIMISTIC_LOCK",
+        )
+        sf_upd = requests.patch(
+            f"{base}/api/v1/filters/saved/{sf_id}/",
+            headers=h_alice,
+            json={"name": "Agent Filter v2", "expected_updated_at": sf_tok},
+            timeout=10,
+        )
+        self.assertEqual(sf_upd.status_code, 200)
+        self.assertNotEqual(sf_upd.json()["version_token"], sf_tok)
         self.assertEqual(
             requests.delete(f"{base}/api/v1/filters/saved/{sf_id}/", headers=h_alice, timeout=10).status_code, 200
         )
 
-        # 3) Version-bound MaterialAnnotation CRUD
+        # 3) Version-bound MaterialAnnotation CRUD + Decision 2 mandatory optimistic lock
         ann = requests.post(
             f"{base}/api/v1/materials/{self.mat1.pk}/annotations/",
             headers=h_alice,
@@ -677,6 +700,7 @@ class AgentApiFoldersWorkspaceCollabAndSoftDeleteTests(unittest.TestCase):
         )
         self.assertEqual(ann.status_code, 201)
         ann_id = ann.json()["id"]
+        ann_tok = ann.json()["version_token"]
         self.assertEqual(ann.json()["version_number"], 1)
 
         # Cross-material version mismatch -> 404 NOT_FOUND (prevents cross-material version existence oracle)
@@ -691,15 +715,37 @@ class AgentApiFoldersWorkspaceCollabAndSoftDeleteTests(unittest.TestCase):
             status=404,
             code="NOT_FOUND",
         )
-        self.assertEqual(
+        err_ann_missing = _assert_error(
+            self,
             requests.patch(
                 f"{base}/api/v1/annotations/{ann_id}/",
                 headers=h_alice,
-                json={"body": "Edited v1 note"},
+                json={"body": "Missing Lock"},
                 timeout=10,
-            ).status_code,
-            200,
+            ),
+            status=409,
+            code="CONFLICT_OPTIMISTIC_LOCK",
         )
+        self.assertEqual(err_ann_missing["error"]["details"]["latest"]["version_token"], ann_tok)
+        _assert_error(
+            self,
+            requests.patch(
+                f"{base}/api/v1/annotations/{ann_id}/",
+                headers=h_alice,
+                json={"body": "Stale Lock", "expected_updated_at": "0"},
+                timeout=10,
+            ),
+            status=409,
+            code="CONFLICT_OPTIMISTIC_LOCK",
+        )
+        ann_upd = requests.patch(
+            f"{base}/api/v1/annotations/{ann_id}/",
+            headers=h_alice,
+            json={"body": "Edited v1 note", "expected_updated_at": ann_tok},
+            timeout=10,
+        )
+        self.assertEqual(ann_upd.status_code, 200)
+        self.assertNotEqual(ann_upd.json()["version_token"], ann_tok)
         self.assertEqual(
             requests.delete(f"{base}/api/v1/annotations/{ann_id}/", headers=h_alice, timeout=10).status_code, 200
         )

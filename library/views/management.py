@@ -44,12 +44,12 @@ from ..services.audit import (
     format_audit_details,
     scrub_sensitive_audit_value,
 )
-from ..services.validation import MAX_DB_INT32, parse_ascii_int
+from ..services.validation import MAX_DB_INT32, parse_ascii_int, strip_nul
 from ._helpers import _audit, _call_audit, _call_enqueue_index_materials, collection_manager_view, staff_view
 
 
 def _clean_query(request):
-    return (request.GET.get("q") or "").replace("\x00", "").strip()[:120]
+    return strip_nul(request.GET.get("q") or "").strip()[:120]
 
 
 def _user_audit_snapshot(target_user) -> dict:
@@ -213,10 +213,10 @@ def manage_users(request, user_id=None):
             else ManagedUserCreateForm(group_queryset=groups, group_choices=private_groups)
         )
     query = _clean_query(request)
-    role_filter = (request.GET.get("role") or "").strip().lower()
+    role_filter = strip_nul(request.GET.get("role") or "").strip().lower()
     if role_filter not in {"", "staff", "manager", "member"}:
         role_filter = ""
-    status_filter = (request.GET.get("status") or "").strip().lower()
+    status_filter = strip_nul(request.GET.get("status") or "").strip().lower()
     if status_filter not in {"", "active", "inactive", "has_pat"}:
         status_filter = ""
     now = timezone.now()
@@ -673,26 +673,27 @@ def manage_categories(request, category_id=None):
     before_cat = _category_audit_snapshot(category) if (request.method == "POST" and category) else {}
     form = MaterialCategoryForm(request.POST or None, instance=category)
     if request.method == "POST" and form.is_valid():
-        item = form.save()
-        after_cat = _category_audit_snapshot(item)
-        cat_details = (
-            {"name": item.name, **build_audit_diff(before_cat, after_cat)}
-            if category
-            else {"before": {}, "after": after_cat}
-        )
-        AuditLog.objects.create(
-            actor=request.user,
-            action="category.update" if category else "category.create",
-            object_type="MaterialCategory",
-            object_id=str(item.pk),
-            details=scrub_sensitive_audit_value(cat_details),
-        )
-        if category and before_cat.get("name") != after_cat.get("name"):
-            material_ids = list(
-                Material.objects.filter(deleted_at__isnull=True, category=item).values_list("pk", flat=True)
+        with transaction.atomic():
+            item = form.save()
+            after_cat = _category_audit_snapshot(item)
+            cat_details = (
+                {"name": item.name, **build_audit_diff(before_cat, after_cat)}
+                if category
+                else {"before": {}, "after": after_cat}
             )
-            if material_ids:
-                _call_enqueue_index_materials(material_ids)
+            AuditLog.objects.create(
+                actor=request.user,
+                action="category.update" if category else "category.create",
+                object_type="MaterialCategory",
+                object_id=str(item.pk),
+                details=scrub_sensitive_audit_value(cat_details),
+            )
+            if category and before_cat.get("name") != after_cat.get("name"):
+                material_ids = list(
+                    Material.objects.filter(deleted_at__isnull=True, category=item).values_list("pk", flat=True)
+                )
+                if material_ids:
+                    transaction.on_commit(lambda ids=list(material_ids): _call_enqueue_index_materials(ids))
         messages.success(request, "资料分类已保存。")
         return redirect("manage_categories")
     query = _clean_query(request)
@@ -723,34 +724,35 @@ def manage_journals(request, journal_id=None):
     before_journal = _journal_audit_snapshot(journal) if (request.method == "POST" and journal) else {}
     form = JournalForm(request.POST or None, instance=journal)
     if request.method == "POST" and form.is_valid():
-        item = form.save()
-        after_journal = _journal_audit_snapshot(item)
-        journal_details = (
-            {"name": item.name, **build_audit_diff(before_journal, after_journal)}
-            if journal
-            else {"before": {}, "after": after_journal}
-        )
-        AuditLog.objects.create(
-            actor=request.user,
-            action="journal.update" if journal else "journal.create",
-            object_type="Journal",
-            object_id=str(item.pk),
-            details=scrub_sensitive_audit_value(journal_details),
-        )
-        if journal and (
-            before_journal.get("name") != after_journal.get("name")
-            or before_journal.get("abbreviation") != after_journal.get("abbreviation")
-            or before_journal.get("is_active") != after_journal.get("is_active")
-        ):
-            material_ids = list(
-                Material.objects.filter(
-                    deleted_at__isnull=True,
-                    record_type=Material.RecordType.PUBLICATION,
-                    publication__journal=item,
-                ).values_list("pk", flat=True)
+        with transaction.atomic():
+            item = form.save()
+            after_journal = _journal_audit_snapshot(item)
+            journal_details = (
+                {"name": item.name, **build_audit_diff(before_journal, after_journal)}
+                if journal
+                else {"before": {}, "after": after_journal}
             )
-            if material_ids:
-                _call_enqueue_index_materials(material_ids)
+            AuditLog.objects.create(
+                actor=request.user,
+                action="journal.update" if journal else "journal.create",
+                object_type="Journal",
+                object_id=str(item.pk),
+                details=scrub_sensitive_audit_value(journal_details),
+            )
+            if journal and (
+                before_journal.get("name") != after_journal.get("name")
+                or before_journal.get("abbreviation") != after_journal.get("abbreviation")
+                or before_journal.get("is_active") != after_journal.get("is_active")
+            ):
+                material_ids = list(
+                    Material.objects.filter(
+                        deleted_at__isnull=True,
+                        record_type=Material.RecordType.PUBLICATION,
+                        publication__journal=item,
+                    ).values_list("pk", flat=True)
+                )
+                if material_ids:
+                    transaction.on_commit(lambda ids=list(material_ids): _call_enqueue_index_materials(ids))
         messages.success(request, "期刊目录已保存。")
         return redirect("manage_journals")
     query = _clean_query(request)
@@ -779,11 +781,11 @@ def manage_journals(request, journal_id=None):
 def manage_audit(request):
     queryset = filter_audit_logs(request.GET)
     active_filters = {
-        "actor": request.GET.get("actor", "").replace("\x00", "").strip(),
-        "action": request.GET.get("action", "").replace("\x00", "").strip(),
-        "date_from": request.GET.get("date_from", "").replace("\x00", "").strip(),
-        "date_to": request.GET.get("date_to", "").replace("\x00", "").strip(),
-        "q": request.GET.get("q", "").replace("\x00", "").strip(),
+        "actor": strip_nul(request.GET.get("actor", "")).strip(),
+        "action": strip_nul(request.GET.get("action", "")).strip(),
+        "date_from": strip_nul(request.GET.get("date_from", "")).strip(),
+        "date_to": strip_nul(request.GET.get("date_to", "")).strip(),
+        "q": strip_nul(request.GET.get("q", "")).strip(),
     }
 
     if request.GET.get("export") == "csv":

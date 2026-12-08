@@ -1,5 +1,6 @@
 import hashlib
 import http.server
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -11,12 +12,13 @@ import sys
 import tempfile
 import threading
 import time
+from unittest import mock
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import LiveServerTestCase, override_settings
+from django.test import LiveServerTestCase, TestCase, override_settings
 
 from library.models import (
     ArchiveGroup,
@@ -356,8 +358,8 @@ class AgentCLIIntegrationTests(LiveServerTestCase):
         self.assertEqual(doc_incompat.returncode, 2)
         self.assertIn("SKILL_VERSION_INCOMPATIBLE", doc_incompat.stderr)
 
-        # Non-loopback http:// warning emitted on stderr
-        doc_http = self._run_cli(["doctor", "--url", "http://teaminfo.internal:8000"])
+        # Non-loopback http:// warning emitted on stderr when --allow-insecure-http permits connecting
+        doc_http = self._run_cli(["doctor", "--allow-insecure-http", "--url", "http://teaminfo.internal:8000"])
         self.assertEqual(doc_http.returncode, 6)
         self.assertIn("plain http://", doc_http.stderr)
 
@@ -654,21 +656,55 @@ class AgentCLIIntegrationTests(LiveServerTestCase):
         # filter save/list/update/delete
         fl_save = self._run_cli(["filter", "save", "Transformers", "--query-string", "q=Transformer", "--json"])
         self.assertEqual(fl_save.returncode, 0, fl_save.stderr)
-        fl_id = json.loads(fl_save.stdout)["id"]
+        fl_data = json.loads(fl_save.stdout)
+        fl_id = fl_data["id"]
+        fl_tok = fl_data["version_token"]
         self.assertEqual(self._run_cli(["filter", "list", "--table"]).returncode, 0)
         self.assertEqual(
-            self._run_cli(["filter", "update", str(fl_id), "--name", "TransformersV2", "--json"]).returncode, 0
+            self._run_cli(
+                [
+                    "filter",
+                    "update",
+                    str(fl_id),
+                    "--name",
+                    "TransformersV2",
+                    "--expected-updated-at",
+                    fl_tok,
+                    "--json",
+                ]
+            ).returncode,
+            0,
         )
+        fl_missing = self._run_cli(["filter", "update", str(fl_id), "--name", "TransformersNoLock", "--json"])
+        self.assertEqual(fl_missing.returncode, 2, fl_missing.stderr)
+        self.assertIn("MISSING_EXPECTED_UPDATED_AT", fl_missing.stderr)
         self.assertEqual(self._run_cli(["filter", "delete", str(fl_id), "--json"]).returncode, 0)
 
         # annotate add/list/edit/delete
         an_add = self._run_cli(["annotate", "add", str(self.mat1.pk), "Check method section", "--json"])
         self.assertEqual(an_add.returncode, 0, an_add.stderr)
-        an_id = json.loads(an_add.stdout)["id"]
+        an_data = json.loads(an_add.stdout)
+        an_id = an_data["id"]
+        an_tok = an_data["version_token"]
         self.assertEqual(self._run_cli(["annotate", "list", str(self.mat1.pk), "--json"]).returncode, 0)
         self.assertEqual(
-            self._run_cli(["annotate", "edit", str(an_id), "--body", "Verified method", "--json"]).returncode, 0
+            self._run_cli(
+                [
+                    "annotate",
+                    "edit",
+                    str(an_id),
+                    "--body",
+                    "Verified method",
+                    "--expected-updated-at",
+                    an_tok,
+                    "--json",
+                ]
+            ).returncode,
+            0,
         )
+        an_missing = self._run_cli(["annotate", "edit", str(an_id), "--body", "VerifiedNoLock", "--json"])
+        self.assertEqual(an_missing.returncode, 2, an_missing.stderr)
+        self.assertIn("MISSING_EXPECTED_UPDATED_AT", an_missing.stderr)
         self.assertEqual(self._run_cli(["annotate", "delete", str(an_id), "--json"]).returncode, 0)
 
         # relate add/list/remove
@@ -846,7 +882,9 @@ class AgentCLIIntegrationTests(LiveServerTestCase):
         self.assertEqual(err_obj["error"]["code"], "AUTH_INVALID")
 
         # Non-loopback http:// + failing doctor --json must emit pure JSON on stderr
-        doc_fail = self._run_cli(["doctor", "--url", "http://teaminfo.internal:8000", "--json"])
+        doc_fail = self._run_cli(
+            ["doctor", "--allow-insecure-http", "--url", "http://teaminfo.internal:8000", "--json"]
+        )
         self.assertEqual(doc_fail.returncode, 6)
         self.assertEqual(doc_fail.stdout, "")
         self.assertNotIn("WARNING:", doc_fail.stderr)
@@ -854,7 +892,7 @@ class AgentCLIIntegrationTests(LiveServerTestCase):
         self.assertEqual(doc_err["error"]["code"], "NETWORK_ERROR")
 
         # Non-loopback http:// without --json still emits WARNING on stderr
-        doc_plain_fail = self._run_cli(["doctor", "--url", "http://teaminfo.internal:8000"])
+        doc_plain_fail = self._run_cli(["doctor", "--allow-insecure-http", "--url", "http://teaminfo.internal:8000"])
         self.assertEqual(doc_plain_fail.returncode, 6)
         self.assertIn("WARNING:", doc_plain_fail.stderr)
         self.assertIn("plain http://", doc_plain_fail.stderr)
@@ -1842,3 +1880,210 @@ class AgentCLIIntegrationTests(LiveServerTestCase):
                 self.assertEqual(json.loads(res_json.stdout)["text"], "hello\ufffdworld")
             finally:
                 srv.shutdown()
+
+
+class Phase4CliP4HardeningTests(TestCase):
+    """P4-1 regressions: connection-reset retry safety, Decision 3 plaintext HTTP rejection, and bib-import flags."""
+
+    def _load_cli_module(self, name: str):
+        spec = importlib.util.spec_from_file_location(name, CLI_PATH)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_p4_1_connection_reset_retries_get_only_never_post(self):
+        cli_mod = self._load_cli_module("teaminfo_cli_p4_retry")
+        token = "ti_pat_12345678_aaaaaaaaaaaaaaaaaaaaaaaa"
+
+        def _run_stale_pool_server(accept_log: list[int]):
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(4)
+            port = srv.getsockname()[1]
+
+            def _serve():
+                # Accept 1st connection: serve 1 request keep-alive, then immediately close on 2nd request
+                conn1, _ = srv.accept()
+                accept_log.append(1)
+                conn1.recv(4096)
+                conn1.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n{}")
+                # Wait briefly for client's 2nd request on pooled conn1, then drop socket without replying
+                conn1.settimeout(2.0)
+                try:
+                    conn1.recv(4096)
+                except OSError:
+                    pass
+                conn1.close()
+
+                # Accept 2nd connection (only reached if client retries!)
+                srv.settimeout(1.5)
+                try:
+                    conn2, _ = srv.accept()
+                except OSError:
+                    srv.close()
+                    return
+                accept_log.append(2)
+                conn2.recv(4096)
+                conn2.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{"ok":true}')
+                conn2.close()
+                srv.close()
+
+            t = threading.Thread(target=_serve, daemon=True)
+            t.start()
+            return port, t
+
+        # 1) GET on stale pooled connection retries ONCE and succeeds
+        get_accepts: list[int] = []
+        port_get, t_get = _run_stale_pool_server(get_accepts)
+        base_get = f"http://127.0.0.1:{port_get}"
+        try:
+            with cli_mod._open_request(method="GET", url=f"{base_get}/api/v1/me/", token=token, timeout=5.0) as r1:
+                self.assertEqual(r1.read(), b"{}")
+            with cli_mod._open_request(method="GET", url=f"{base_get}/api/v1/me/", token=token, timeout=5.0) as r2:
+                self.assertEqual(r2.read(), b'{"ok":true}')
+            self.assertEqual(get_accepts, [1, 2])
+        finally:
+            t_get.join(timeout=3.0)
+
+        # 2) POST with in-memory bytes body on stale pooled connection NEVER retries
+        post_accepts: list[int] = []
+        port_post, t_post = _run_stale_pool_server(post_accepts)
+        base_post = f"http://127.0.0.1:{port_post}"
+        try:
+            with cli_mod._open_request(method="GET", url=f"{base_post}/api/v1/me/", token=token, timeout=5.0) as r1:
+                self.assertEqual(r1.read(), b"{}")
+            with self.assertRaises(cli_mod.CLIError) as ctx:
+                cli_mod._open_request(
+                    method="POST",
+                    url=f"{base_post}/api/v1/materials/1/",
+                    token=token,
+                    timeout=5.0,
+                    body=b'{"title":"no-retry"}',
+                    headers={"Content-Type": "application/json"},
+                )
+            self.assertEqual(ctx.exception.code, "NETWORK_ERROR")
+            self.assertEqual(post_accepts, [1], "POST must NEVER retry on connection reset")
+        finally:
+            t_post.join(timeout=3.0)
+
+    def test_p4_1_plaintext_http_rejected_for_non_loopback_with_token_and_allow_override(self):
+        token = "ti_pat_12345678_aaaaaaaaaaaaaaaaaaaaaaaa"
+        with tempfile.TemporaryDirectory() as tmp:
+            env = os.environ.copy()
+            env["TEAMINFO_TOKEN"] = token
+            env["TEAMINFO_CONFIG"] = str(Path(tmp) / "cfg.json")
+            env["PYTHONIOENCODING"] = "utf-8"
+            env.pop("TEAMINFO_ALLOW_INSECURE_HTTP", None)
+
+            res = subprocess.run(
+                [sys.executable, str(CLI_PATH), "me", "--url", "http://example.invalid", "--json"],
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=15,
+            )
+            self.assertEqual(res.returncode, 2, res.stderr)
+            self.assertEqual(res.stdout, "")
+            self.assertEqual(json.loads(res.stderr)["error"]["code"], "INSECURE_HTTP_WITH_TOKEN")
+
+        cli_mod = self._load_cli_module("teaminfo_cli_p4_http")
+        parser = cli_mod.build_parser()
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = str(Path(tmp) / "cfg.json")
+            with mock.patch.dict(
+                os.environ,
+                {"TEAMINFO_TOKEN": token, "TEAMINFO_CONFIG": cfg_path},
+                clear=False,
+            ):
+                os.environ.pop("TEAMINFO_ALLOW_INSECURE_HTTP", None)
+                # 1) --allow-insecure-http flag permits non-loopback http://
+                args_flag = parser.parse_args(["--allow-insecure-http", "me", "--url", "http://example.invalid"])
+                creds_flag = cli_mod._resolve_credentials(args_flag)
+                self.assertEqual(creds_flag["base_url"], "http://example.invalid")
+
+                # 2) Loopback http://127.0.0.1 and http://localhost are allowed without override
+                for loop_url in ("http://127.0.0.1:8000", "http://localhost:8000"):
+                    args_loop = parser.parse_args(["me", "--url", loop_url])
+                    creds_loop = cli_mod._resolve_credentials(args_loop)
+                    self.assertEqual(creds_loop["base_url"], loop_url)
+
+            # 3) TEAMINFO_ALLOW_INSECURE_HTTP=1 env var permits non-loopback http://
+            with mock.patch.dict(
+                os.environ,
+                {"TEAMINFO_TOKEN": token, "TEAMINFO_CONFIG": cfg_path, "TEAMINFO_ALLOW_INSECURE_HTTP": "1"},
+                clear=False,
+            ):
+                args_env = parser.parse_args(["me", "--url", "http://example.invalid"])
+                creds_env = cli_mod._resolve_credentials(args_env)
+                self.assertEqual(creds_env["base_url"], "http://example.invalid")
+
+    def test_p4_1_bib_import_new_flags_parsed_and_forwarded(self):
+        captured: list[dict] = []
+
+        class MockBibHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length)
+                captured.append(json.loads(raw.decode("utf-8")))
+                resp = json.dumps({"dry_run": True, "entries": [], "created_count": 0}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+
+            def log_message(self, format, *args):
+                return
+
+        class ReusableTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        with ReusableTCPServer(("127.0.0.1", 0), MockBibHandler) as srv:
+            base_url = f"http://127.0.0.1:{srv.server_address[1]}"
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                with tempfile.TemporaryDirectory() as tmp:
+                    env = os.environ.copy()
+                    env["TEAMINFO_TOKEN"] = "ti_pat_12345678_aaaaaaaaaaaaaaaaaaaaaaaa"
+                    env["TEAMINFO_CONFIG"] = str(Path(tmp) / "cfg.json")
+                    env["PYTHONIOENCODING"] = "utf-8"
+                    res = subprocess.run(
+                        [
+                            sys.executable,
+                            str(CLI_PATH),
+                            "bib-import",
+                            "--bibtex-stdin",
+                            "--dry-run",
+                            "--author-role",
+                            "corresponding",
+                            "--corresponding-authors",
+                            "Alice, Bob",
+                            "--journal-abbreviation",
+                            "IEEE IoT J",
+                            "--entry-overrides-json",
+                            '{"0":{"year":2024}}',
+                            "--url",
+                            base_url,
+                            "--json",
+                        ],
+                        input="@article{k2024, title={Demo}, author={Alice and Bob}, journal={IEEE IoT}, year={2024}}\n",
+                        capture_output=True,
+                        text=True,
+                        env=env,
+                        timeout=15,
+                    )
+                    self.assertEqual(res.returncode, 0, res.stderr)
+            finally:
+                srv.shutdown()
+
+        self.assertEqual(len(captured), 1)
+        payload = captured[0]
+        self.assertEqual(payload.get("author_role"), "corresponding")
+        self.assertEqual(payload.get("corresponding_authors"), "Alice, Bob")
+        self.assertEqual(payload.get("journal_abbreviation"), "IEEE IoT J")
+        self.assertEqual(payload.get("entry_overrides"), {"0": {"year": 2024}})

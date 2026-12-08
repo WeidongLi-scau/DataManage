@@ -647,7 +647,7 @@ class AgentCliFullSubcommandAndWorkflowTests(unittest.TestCase):
             )
             self.assertEqual(org_ok.returncode, 0, org_ok.stderr)
 
-            # 4) star / starred / recent / filter save/list/delete
+            # 4) star / starred / recent / filter save/list/update/delete
             self.assertEqual(_run_cli(["star", str(mat_id)], home_dir=home, env_overrides=env).returncode, 0)
             starred = _run_cli(["starred", "--json"], home_dir=home, env_overrides=env)
             self.assertEqual(starred.returncode, 0, starred.stderr)
@@ -663,7 +663,35 @@ class AgentCliFullSubcommandAndWorkflowTests(unittest.TestCase):
                 env_overrides=env,
             )
             self.assertEqual(f_save.returncode, 0, f_save.stderr)
-            sf_id = json.loads(f_save.stdout)["id"]
+            sf_data = json.loads(f_save.stdout)
+            sf_id = sf_data["id"]
+            sf_tok = sf_data["version_token"]
+            f_upd_missing = _run_cli(
+                ["filter", "update", str(sf_id), "--name", "CLI Filter Missing Lock", "--json"],
+                home_dir=home,
+                env_overrides=env,
+            )
+            self.assertEqual(f_upd_missing.returncode, 2, f_upd_missing.stderr)
+            self.assertIn(
+                json.loads(f_upd_missing.stderr)["error"]["code"],
+                ("MISSING_EXPECTED_UPDATED_AT", "CLI_USAGE_ERROR"),
+            )
+            f_upd = _run_cli(
+                [
+                    "filter",
+                    "update",
+                    str(sf_id),
+                    "--name",
+                    "CLI Filter v2",
+                    "--expected-updated-at",
+                    sf_tok,
+                    "--json",
+                ],
+                home_dir=home,
+                env_overrides=env,
+            )
+            self.assertEqual(f_upd.returncode, 0, f_upd.stderr)
+            self.assertEqual(json.loads(f_upd.stdout)["name"], "CLI Filter v2")
             self.assertEqual(_run_cli(["filter", "list", "--table"], home_dir=home, env_overrides=env).returncode, 0)
             self.assertEqual(_run_cli(["filter", "delete", str(sf_id)], home_dir=home, env_overrides=env).returncode, 0)
 
@@ -674,18 +702,38 @@ class AgentCliFullSubcommandAndWorkflowTests(unittest.TestCase):
                 env_overrides=env,
             )
             self.assertEqual(ann_add.returncode, 0, ann_add.stderr)
-            ann_id = json.loads(ann_add.stdout)["id"]
+            ann_data = json.loads(ann_add.stdout)
+            ann_id = ann_data["id"]
+            ann_tok = ann_data["version_token"]
             self.assertEqual(
                 _run_cli(["annotate", "list", str(mat_id), "--table"], home_dir=home, env_overrides=env).returncode, 0
             )
-            self.assertEqual(
-                _run_cli(
-                    ["annotate", "edit", str(ann_id), "--body", "CLI v2 edited note"],
-                    home_dir=home,
-                    env_overrides=env,
-                ).returncode,
-                0,
+            ann_edit_missing = _run_cli(
+                ["annotate", "edit", str(ann_id), "--body", "CLI v2 missing lock", "--json"],
+                home_dir=home,
+                env_overrides=env,
             )
+            self.assertEqual(ann_edit_missing.returncode, 2, ann_edit_missing.stderr)
+            self.assertIn(
+                json.loads(ann_edit_missing.stderr)["error"]["code"],
+                ("MISSING_EXPECTED_UPDATED_AT", "CLI_USAGE_ERROR"),
+            )
+            ann_edit = _run_cli(
+                [
+                    "annotate",
+                    "edit",
+                    str(ann_id),
+                    "--body",
+                    "CLI v2 edited note",
+                    "--expected-updated-at",
+                    ann_tok,
+                    "--json",
+                ],
+                home_dir=home,
+                env_overrides=env,
+            )
+            self.assertEqual(ann_edit.returncode, 0, ann_edit.stderr)
+            self.assertEqual(json.loads(ann_edit.stdout)["body"], "CLI v2 edited note")
             self.assertEqual(
                 _run_cli(["annotate", "delete", str(ann_id)], home_dir=home, env_overrides=env).returncode, 0
             )

@@ -1,12 +1,12 @@
-from datetime import datetime, time
+from datetime import date, datetime, time, timedelta
 import re
 
-from django.db.models import Case, F, OrderBy, Q, When
+from django.db.models import Case, Exists, F, OrderBy, OuterRef, Q, When
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
-from ..models import Material, MaterialVersion, StarredMaterial
-from ..permissions import accessible_groups, accessible_materials, can_manage_material
+from ..models import ArchiveGroup, Material, MaterialVersion, StarredMaterial
+from ..permissions import _UNSET, accessible_groups, accessible_materials, can_manage_material, managed_group_id_set
 from ..templatetags.library_extras import can_preview_version, split_tags
 from .bibliography import (
     AUTHOR_ROLE_FILTER_VALUES,
@@ -95,6 +95,18 @@ class PagedSearchPage:
         return min(self.paginator.count, self.number * self.paginator.per_page)
 
 
+def local_date_range_bounds(start_date=None, end_date=None):
+    start_dt = timezone.make_aware(datetime.combine(start_date, time.min)) if start_date is not None else None
+    end_dt_exclusive = (
+        timezone.make_aware(datetime.combine(end_date + timedelta(days=1), time.min)) if end_date is not None else None
+    )
+    return start_dt, end_dt_exclusive
+
+
+def year_date_bounds(year: int) -> tuple[date, date]:
+    return date(year, 1, 1), date(year + 1, 1, 1)
+
+
 def effective_document_date(item):
     if item.record_type == Material.RecordType.PUBLICATION:
         if hasattr(item, "publication"):
@@ -110,6 +122,8 @@ def map_sort_to_meili(sort_key: str, *, has_query: bool = False):
         return ["uploaded_at:asc"]
     if sort_key == "-updated_at":
         return ["updated_at:desc"]
+    if sort_key == "updated_at":
+        return ["updated_at:asc"]
     if sort_key == "-document_date":
         return ["document_date:desc", "uploaded_at:desc"]
     if sort_key == "document_date":
@@ -208,10 +222,17 @@ def apply_material_queryset_filters(
         qs = qs.filter(groups__id=group_pk)
     if uploader_pk is not None:
         qs = qs.filter(uploaded_by_id=uploader_pk)
-    if uploaded_after:
-        qs = qs.filter(created_at__date__gte=uploaded_after)
-    if uploaded_before:
-        qs = qs.filter(created_at__date__lte=uploaded_before)
+    if uploaded_after or uploaded_before:
+        start_dt, end_dt_exclusive = local_date_range_bounds(
+            uploaded_after,
+            None if uploaded_before == date.max else uploaded_before,
+        )
+        if start_dt is not None:
+            qs = qs.filter(created_at__gte=start_dt)
+        if end_dt_exclusive is not None:
+            qs = qs.filter(created_at__lt=end_dt_exclusive)
+        elif uploaded_before == date.max:
+            qs = qs.filter(created_at__lte=timezone.make_aware(datetime.combine(date.max, time.max)))
     if collection_pk is not None:
         qs = qs.filter(collections__id=collection_pk)
     if record_type:
@@ -233,12 +254,19 @@ def apply_material_queryset_filters(
     if journal_filter:
         qs = qs.filter(Q(record_type=Material.RecordType.PUBLICATION) & build_journal_filter_q(journal_filter))
     if year_int is not None:
-        qs = qs.filter(
-            (
-                Q(record_type=Material.RecordType.PUBLICATION)
-                & (Q(publication__publication_year=year_int) | Q(publication__publication_date__year=year_int))
+        if year_int < 9999:
+            year_start, year_end = year_date_bounds(year_int)
+            pub_date_q = Q(publication__publication_date__gte=year_start, publication__publication_date__lt=year_end)
+            doc_date_q = Q(document_date__gte=year_start, document_date__lt=year_end)
+        else:
+            pub_date_q = Q(
+                publication__publication_date__gte=date(9999, 1, 1),
+                publication__publication_date__lte=date(9999, 12, 31),
             )
-            | (~Q(record_type=Material.RecordType.PUBLICATION) & Q(document_date__year=year_int))
+            doc_date_q = Q(document_date__gte=date(9999, 1, 1), document_date__lte=date(9999, 12, 31))
+        qs = qs.filter(
+            (Q(record_type=Material.RecordType.PUBLICATION) & (Q(publication__publication_year=year_int) | pub_date_q))
+            | (~Q(record_type=Material.RecordType.PUBLICATION) & doc_date_q)
             | (Q(record_type=Material.RecordType.PROJECT) & Q(extra_metadata__project_year=str(year_int)))
             | (Q(record_type=Material.RecordType.THESIS) & Q(extra_metadata__graduation_year=str(year_int)))
         )
@@ -435,14 +463,39 @@ def annotate_material_display_flags(
     user,
     *,
     allowed_group_id_set=None,
-    managed_ids=None,
+    managed_ids=_UNSET,
     folder_path_map=None,
     starred_ids=None,
 ):
     if not items:
         return []
-    if allowed_group_id_set is None:
-        allowed_group_id_set = set(accessible_groups(user).values_list("pk", flat=True))
+    if allowed_group_id_set is None and managed_ids is _UNSET:
+        if user is None or not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", False):
+            allowed_group_id_set = set()
+            managed_ids = set()
+        elif user.is_superuser or user.is_staff:
+            allowed_group_id_set = set(accessible_groups(user).values_list("pk", flat=True))
+            managed_ids = None
+        else:
+            rows = list(
+                accessible_groups(user)
+                .annotate(
+                    _is_managed=Exists(
+                        ArchiveGroup.managers.through.objects.filter(
+                            archivegroup_id=OuterRef("pk"),
+                            user=user,
+                        )
+                    )
+                )
+                .values_list("pk", "_is_managed")
+            )
+            allowed_group_id_set = {pk for pk, _ in rows}
+            managed_ids = {pk for pk, is_managed in rows if is_managed}
+    else:
+        if allowed_group_id_set is None:
+            allowed_group_id_set = set(accessible_groups(user).values_list("pk", flat=True))
+        if managed_ids is _UNSET:
+            managed_ids = managed_group_id_set(user)
     if folder_path_map is None:
         folder_path_map = build_folder_path_map([item.folder_id for item in items if item.folder_id])
     if starred_ids is None:
@@ -506,6 +559,7 @@ def build_publication_queryset(user, params: dict, *, search_fn=None):
         accessible_materials(user)
         .filter(record_type=Material.RecordType.PUBLICATION)
         .select_related("publication", "publication__journal", "category", "current_version")
+        .defer("current_version__extracted_text")
         .prefetch_related("groups")
     )
     query = (params.get("q") or "").strip()
@@ -531,9 +585,15 @@ def build_publication_queryset(user, params: dict, *, search_fn=None):
 
     target_year = _parse_ascii_int(params.get("year", ""), min_value=1, max_value=9999)
     if target_year is not None:
-        items = items.filter(
-            Q(publication__publication_year=target_year) | Q(publication__publication_date__year=target_year)
-        )
+        if target_year < 9999:
+            year_start, year_end = year_date_bounds(target_year)
+            pub_date_q = Q(publication__publication_date__gte=year_start, publication__publication_date__lt=year_end)
+        else:
+            pub_date_q = Q(
+                publication__publication_date__gte=date(9999, 1, 1),
+                publication__publication_date__lte=date(9999, 12, 31),
+            )
+        items = items.filter(Q(publication__publication_year=target_year) | pub_date_q)
     if params.get("author"):
         items = items.filter(build_author_filter_q(params["author"]))
     if params.get("journal"):

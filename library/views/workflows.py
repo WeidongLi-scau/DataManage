@@ -37,6 +37,7 @@ from ..services.material_query import (
 )
 from ..services.search import sync_version_text_chunks
 from ..services.validation import parse_ascii_int as _parse_ascii_int
+from ..services.validation import strip_nul
 from ..templatetags.library_extras import can_preview_version
 from ._helpers import (
     _call_enqueue_index_materials,
@@ -88,7 +89,7 @@ def restore_version(request, material_id, version_id):
     material = get_object_or_404(accessible_materials(request.user), pk=material_id)
     if not can_manage_material(request.user, material):
         raise Http404
-    source = get_object_or_404(material.versions, pk=version_id)
+    source = get_object_or_404(material.versions.defer("extracted_text"), pk=version_id)
     if request.method == "POST":
         with transaction.atomic():
             if material.folder_id:
@@ -155,7 +156,7 @@ def bulk_materials(request):
     if materials is None:
         messages.error(request, "请先选择 1–200 份资料。")
         return redirect("home")
-    action = request.POST.get("action", "")
+    action = strip_nul(request.POST.get("action", "")).strip()
     managed_ids = managed_group_id_set(request.user)
     editable = all(can_manage_material(request.user, item, managed_group_ids=managed_ids) for item in materials)
     context = {
@@ -407,7 +408,7 @@ _PUBLICATION_EXPORT_FORMATS = frozenset({"csv", "xlsx", "bib", "gbt7714", "apa"}
 @login_required
 def publications(request):
     params = {
-        key: request.GET.get(key, "").replace("\x00", "").strip()[:200]
+        key: strip_nul(request.GET.get(key, "")).strip()[:200]
         for key in ("q", "year", "author", "journal", "group", "author_role", "sort")
     }
     if params["author_role"] not in AUTHOR_ROLE_FILTER_VALUES:
@@ -417,7 +418,7 @@ def publications(request):
 
     items = build_publication_queryset(request.user, params, search_fn=_call_search_materials)
 
-    export_format = (request.GET.get("format") or "").strip().lower()
+    export_format = strip_nul(request.GET.get("format") or "").strip().lower()
     if export_format in _PUBLICATION_EXPORT_FORMATS:
         max_rows = max(1, int(getattr(settings, "PUBLICATION_EXPORT_MAX_ROWS", 2000)))
         export_qs = (

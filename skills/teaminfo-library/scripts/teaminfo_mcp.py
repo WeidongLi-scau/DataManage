@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -15,6 +17,7 @@ CLI_VERSION = "1.0.0"
 PROTOCOL_VERSION = "2024-11-05"
 CLI_PATH = Path(__file__).resolve().with_name("teaminfo_cli.py")
 PAT_LITERAL_RE = re.compile(r"ti_pat_[A-Za-z0-9_\-\u0080-\uffff]+")
+_DEFAULT_MCP_TIMEOUT = 120.0
 
 
 def _scrub_pat_literals(value: Any) -> Any:
@@ -306,6 +309,14 @@ def _build_bib_import_args(args: dict[str, Any]) -> tuple[list[str], str | None]
     cli.extend(_csv_int_arg("--selected-indices", args.get("selected_indices")))
     if args.get("confirm_public"):
         cli.append("--confirm-public")
+    for key, flag in (
+        ("author_role", "--author-role"),
+        ("corresponding_authors", "--corresponding-authors"),
+        ("journal_abbreviation", "--journal-abbreviation"),
+        ("entry_overrides_json", "--entry-overrides-json"),
+    ):
+        if args.get(key) is not None:
+            cli.append(f"{flag}={args[key]}")
     if bibtex is not None:
         cli.append("--bibtex-stdin")
         return cli, str(bibtex)
@@ -602,6 +613,13 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "skip_duplicates": {"type": "boolean", "default": True},
                 "selected_indices": {"type": "array", "items": {"type": "integer"}},
                 "confirm_public": {"type": "boolean"},
+                "author_role": {
+                    "type": "string",
+                    "enum": ["first", "corresponding", "first_corresponding", "co_first"],
+                },
+                "corresponding_authors": {"type": "string"},
+                "journal_abbreviation": {"type": "string"},
+                "entry_overrides_json": {"type": "string"},
             },
             "additionalProperties": False,
         },
@@ -711,6 +729,33 @@ def _validate_tool_arguments(spec: dict[str, Any], arguments: Any) -> None:
                 if any(not isinstance(item, str) for item in val):
                     raise ValueError(f"Argument '{key}' items must be strings.")
 
+        if "enum" in prop_schema and val not in prop_schema["enum"]:
+            allowed = ", ".join(repr(x) for x in prop_schema["enum"])
+            raise ValueError(f"Argument '{key}' must be one of: {allowed}.")
+        if "minimum" in prop_schema:
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                raise ValueError(f"Argument '{key}' must be a number.")
+            if val < prop_schema["minimum"]:
+                raise ValueError(f"Argument '{key}' must be >= {prop_schema['minimum']}.")
+        if "maximum" in prop_schema:
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                raise ValueError(f"Argument '{key}' must be a number.")
+            if val > prop_schema["maximum"]:
+                raise ValueError(f"Argument '{key}' must be <= {prop_schema['maximum']}.")
+
+
+def _resolve_mcp_timeout() -> float:
+    raw = os.environ.get("TEAMINFO_MCP_TIMEOUT", "").strip()
+    if not raw:
+        return _DEFAULT_MCP_TIMEOUT
+    try:
+        parsed = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return _DEFAULT_MCP_TIMEOUT
+    if not math.isfinite(parsed) or parsed <= 0:
+        return _DEFAULT_MCP_TIMEOUT
+    return parsed
+
 
 def _call_tool(name: str, arguments: Any) -> dict[str, Any]:
     spec = TOOL_SPECS.get(name)
@@ -724,12 +769,43 @@ def _call_tool(name: str, arguments: Any) -> dict[str, Any]:
     else:
         final_args = [*cli_args, "--json"]
     cmd = [sys.executable, str(CLI_PATH), *final_args]
-    proc = subprocess.run(
-        cmd,
-        input=stdin_text,
-        capture_output=True,
-        text=True,
-    )
+    timeout = _resolve_mcp_timeout()
+    sub_env = os.environ.copy()
+    try:
+        proc = subprocess.run(
+            cmd,
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=sub_env,
+        )
+    except subprocess.TimeoutExpired as exc:
+        err_msg = f"CLI command timed out after {timeout}s"
+        raw_err = exc.stderr
+        if isinstance(raw_err, bytes):
+            raw_err = raw_err.decode("utf-8", errors="replace")
+        if isinstance(raw_err, str) and raw_err.strip():
+            err_msg = f"{err_msg}: {raw_err.strip()}"
+        err_payload = {
+            "code": "CLI_TIMEOUT",
+            "message": _scrub_pat_literals(err_msg),
+            "details": {"timeout_seconds": timeout},
+        }
+        return {
+            "content": [{"type": "text", "text": json.dumps(err_payload, ensure_ascii=False)}],
+            "isError": True,
+        }
+    except OSError as exc:
+        err_payload = {
+            "code": "CLI_EXEC_ERROR",
+            "message": _scrub_pat_literals(f"Failed to execute CLI command: {exc}"),
+            "details": {},
+        }
+        return {
+            "content": [{"type": "text", "text": json.dumps(err_payload, ensure_ascii=False)}],
+            "isError": True,
+        }
     if proc.returncode == 0:
         out_text = _scrub_pat_literals((proc.stdout or "").strip() or "{}")
         return {"content": [{"type": "text", "text": out_text}], "isError": False}
