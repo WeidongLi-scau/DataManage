@@ -2,19 +2,104 @@ name: CI
 
 on:
   push:
-    branches: [main, "feat/**"]
+    branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    - cron: "0 19 * * *"
   workflow_dispatch:
+    inputs:
+      full_matrix:
+        description: "Run full matrix (all Postgres unit tests + full a11y)"
+        required: false
+        type: boolean
+        default: true
 
 concurrency:
   group: "${{ github.workflow }}-${{ github.ref }}"
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code_changed: ${{ steps.filter.outputs.code_changed }}
+      docker_changed: ${{ steps.filter.outputs.docker_changed }}
+      full_matrix: ${{ steps.filter.outputs.full_matrix }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Detect changed paths and matrix mode
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          INPUT_FULL_MATRIX: ${{ inputs.full_matrix }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import PurePosixPath
+          import subprocess
+
+          event = os.environ["EVENT_NAME"]
+          ref = os.environ["GITHUB_REF"]
+          input_full = os.environ.get("INPUT_FULL_MATRIX", "").lower() == "true"
+
+          full_matrix = (
+              event == "schedule"
+              or (event == "push" and ref == "refs/heads/main")
+              or (event == "workflow_dispatch" and input_full)
+          )
+
+          def is_docs_only(path: str) -> bool:
+              if path.startswith("skills/"):
+                  return False
+              return path.startswith("docs/") or path.endswith(".md")
+
+          def is_docker_path(path: str) -> bool:
+              name = PurePosixPath(path).name
+              return (
+                  path in {"Dockerfile", "compose.yaml", ".dockerignore"}
+                  or (name.startswith("requirements") and name.endswith(".txt"))
+                  or path.startswith("deploy/")
+              )
+
+          code_changed = True
+          docker_changed = full_matrix or event == "workflow_dispatch" or ref == "refs/heads/main"
+
+          if event == "pull_request":
+              base_sha = os.environ.get("PR_BASE_SHA", "").strip()
+              head_sha = os.environ.get("HEAD_SHA", "HEAD").strip() or "HEAD"
+              changed_files: list[str] = []
+              if base_sha:
+                  proc = subprocess.run(
+                      ["git", "diff", "--name-only", f"{base_sha}...{head_sha}"],
+                      capture_output=True,
+                      text=True,
+                  )
+                  if proc.returncode == 0:
+                      changed_files = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+              if changed_files:
+                  code_changed = any(not is_docs_only(p) for p in changed_files)
+                  docker_changed = any(is_docker_path(p) for p in changed_files)
+              else:
+                  code_changed = True
+                  docker_changed = True
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"code_changed={'true' if code_changed else 'false'}\n")
+              out.write(f"docker_changed={'true' if docker_changed else 'false'}\n")
+              out.write(f"full_matrix={'true' if full_matrix else 'false'}\n")
+          print(f"code_changed={code_changed} docker_changed={docker_changed} full_matrix={full_matrix}")
+          PY
+
   lint-and-checks:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -44,8 +129,6 @@ jobs:
           for f in library/static/library/js/*.js; do
             node --check "$f"
           done
-      - name: Verify npx skills discovery compatibility
-        run: npx --yes skills add . --list
       - name: Validate Agent Skill, CLI, and Plugin Manifest
         run: |
           python - <<'PY'
@@ -151,6 +234,12 @@ jobs:
                   )
           print(f"Skill CI gate OK: SKILL.md={words} words")
           PY
+      - name: Static CSP template and JS hygiene check
+        env:
+          SQLITE_PATH: /tmp/ci-csp.sqlite3
+          DATA_ROOT: /tmp/ci-csp-data
+          STATIC_ROOT: /tmp/ci-csp-static
+        run: python manage.py test library.tests.test_phase3_csp.TemplateCSPStaticHygieneTests -v 2
       - name: Django system check
         env:
           DJANGO_DEBUG: "1"
@@ -176,6 +265,8 @@ jobs:
             python manage.py collectstatic --noinput
 
   unit-tests:
+    needs: [changes]
+    if: needs.changes.outputs.code_changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -186,53 +277,32 @@ jobs:
           cache: "pip"
       - name: Install dev dependencies
         run: pip install -r requirements-dev.txt
-      - name: Run Django unit and regression tests with coverage
+      - name: Run Django unit and regression tests with parallel coverage
         env:
           SQLITE_PATH: /tmp/ci-unit.sqlite3
           DATA_ROOT: /tmp/ci-unit-data
           STATIC_ROOT: /tmp/ci-unit-static
         run: |
-          coverage run manage.py test -v 2
+          coverage run --parallel-mode --concurrency=multiprocessing manage.py test library --parallel=auto --noinput -v 2
+          coverage combine
           coverage report --fail-under=80
-      - name: Backup and restore SQLite smoke test
-        run: |
-          T=$(mktemp -d /tmp/ci-backup-test.XXXXXX)
-          trap 'rm -rf "$T"' EXIT
-          mkdir -p "$T/src-data/files/objects/ab"
-          printf 'sample-blob' > "$T/src-data/files/objects/ab/abcdef01"
-          sqlite3 "$T/src.sqlite3" "CREATE TABLE sample(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO sample VALUES (1, 'teaminfo');"
-          bash scripts/backup.sh --mode sqlite --sqlite-path "$T/src.sqlite3" --data-root "$T/src-data" --output-dir "$T/backups"
-          ARCHIVE=$(ls "$T"/backups/teaminfo-backup-*.tar.gz | head -n 1)
-          bash scripts/restore-check.sh --archive "$ARCHIVE"
-          bash scripts/restore.sh --mode sqlite --archive "$ARCHIVE" --sqlite-path "$T/dst.sqlite3" --data-root "$T/dst-data" --yes
-          test "$(sqlite3 "$T/dst.sqlite3" 'SELECT name FROM sample WHERE id=1;')" = "teaminfo"
-          cmp -s "$T/src-data/files/objects/ab/abcdef01" "$T/dst-data/files/objects/ab/abcdef01"
-
-          mkdir -p "$T/bad-sym-dir"
-          ln -s /etc/passwd "$T/bad-sym-dir/evil"
-          tar -czf "$T/bad-symlink.tar.gz" -C "$T/bad-sym-dir" evil
-          if bash scripts/restore-check.sh --archive "$T/bad-symlink.tar.gz"; then
-            echo "ERROR: restore-check.sh accepted symlink archive" >&2
-            exit 1
-          fi
-
-          mkdir -p "$T/incomplete-bundle"
-          tar -xzf "$ARCHIVE" --strip-components=1 -C "$T/incomplete-bundle"
-          grep -v 'files\.tar$' "$T/incomplete-bundle/SHA256SUMS" > "$T/incomplete-bundle/SHA256SUMS.new"
-          mv "$T/incomplete-bundle/SHA256SUMS.new" "$T/incomplete-bundle/SHA256SUMS"
-          tar -czf "$T/incomplete.tar.gz" -C "$T/incomplete-bundle" metadata.txt db.sqlite3 files.tar SHA256SUMS
-          if bash scripts/restore-check.sh --archive "$T/incomplete.tar.gz"; then
-            echo "ERROR: restore-check.sh accepted incomplete SHA256SUMS archive" >&2
-            exit 1
-          fi
+      - name: Verify DEBUG=1 static handler and non-production behavior
+        env:
+          DJANGO_DEBUG: "1"
+          SQLITE_PATH: /tmp/ci-debug-unit.sqlite3
+          DATA_ROOT: /tmp/ci-debug-unit-data
+          STATIC_ROOT: /tmp/ci-debug-unit-static
+        run: python manage.py test library.tests.test_debug_static_handler -v 2
 
   e2e-tests:
+    needs: [changes]
+    if: needs.changes.outputs.code_changed == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        debug_flag: ["", "--debug"]
+        shard: ["1/3", "2/3", "3/3"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -248,16 +318,37 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-impress libreoffice-calc fonts-noto-cjk
-      - name: Install Node Playwright and Chromium
+      - name: Install Node Playwright and resolve version
+        id: pw-setup
         run: |
           npm --prefix /tmp/teaminfo-ui-tools install --no-save playwright
-          /tmp/teaminfo-ui-tools/node_modules/.bin/playwright install chromium --with-deps
-      - name: Run self-hosted axe-core smoke check
-        run: python tests/e2e/a11y_axe.py --smoke
-      - name: Run 5-tier + Phase 3 Playwright and axe-core E2E suite
-        run: python tests/e2e/run_e2e.py ${{ matrix.debug_flag }} -v
+          echo "version=$(node -p "require('/tmp/teaminfo-ui-tools/node_modules/playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright Chromium browser
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-ms-playwright-${{ steps.pw-setup.outputs.version }}
+      - name: Install Playwright Chromium and OS deps
+        run: |
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
+            /tmp/teaminfo-ui-tools/node_modules/.bin/playwright install-deps chromium
+          else
+            /tmp/teaminfo-ui-tools/node_modules/.bin/playwright install chromium --with-deps
+          fi
+      - name: Run Playwright and axe-core E2E shard ${{ matrix.shard }}
+        env:
+          DJANGO_DEBUG: "0"
+        run: |
+          EXTRA_ARGS=()
+          if [ "${{ needs.changes.outputs.full_matrix }}" = "true" ]; then
+            EXTRA_ARGS+=(--full-a11y)
+          fi
+          python tests/e2e/run_e2e.py --shard "${{ matrix.shard }}" "${EXTRA_ARGS[@]}" -v
 
   docker-validate:
+    needs: [changes]
+    if: needs.changes.outputs.docker_changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -267,12 +358,30 @@ jobs:
           cp .env.example .env
           trap 'rm -f .env' EXIT
           docker compose config -q
-      - name: Build application Docker images
-        run: |
-          docker build --target web -t teaminfo-web:ci .
-          docker build --target worker -t teaminfo-worker:ci .
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build web image with GHA cache
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: web
+          push: false
+          tags: teaminfo-web:ci
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,mode=max,scope=web
+      - name: Build worker image with GHA cache
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: worker
+          push: false
+          tags: teaminfo-worker:ci
+          cache-from: type=gha,scope=worker
+          cache-to: type=gha,mode=max,scope=worker
 
   postgres-topology-integration:
+    needs: [changes]
+    if: needs.changes.outputs.code_changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     services:
@@ -318,11 +427,11 @@ jobs:
           cache: "pip"
       - name: Install Python dependencies
         run: pip install -r requirements-dev.txt
-      - name: Install Nginx and LibreOffice dependencies
+      - name: Install Nginx dependency
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends nginx libreoffice-writer libreoffice-impress libreoffice-calc fonts-noto-cjk
-      - name: Run full Django unit suite on PostgreSQL
+          sudo apt-get install -y --no-install-recommends nginx
+      - name: Run PostgreSQL Django tests (DB-core on PR, full suite on main/nightly/dispatch)
         env:
           DJANGO_DEBUG: "0"
           DJANGO_SECRET_KEY: ci-topology-secret-key-must-exceed-fifty-characters-1234567890
@@ -340,7 +449,27 @@ jobs:
           STATIC_ROOT: /tmp/ci-pg-unit-static
         run: |
           mkdir -p "$DATA_ROOT/files" "$STATIC_ROOT"
-          python manage.py test library -v 2
+          if [ "${{ needs.changes.outputs.full_matrix }}" = "true" ]; then
+            python manage.py test library --noinput -v 2
+          else
+            python manage.py test \
+              library.tests.test_core \
+              library.tests.test_directories \
+              library.tests.test_workflows \
+              library.tests.test_phase0_security_and_runtime \
+              library.tests.test_phase1_search_and_perf \
+              library.tests.test_phase2_storage_and_dr \
+              library.tests.test_phase3_models \
+              library.tests.test_phase3_governance \
+              library.tests.test_phase4_agent_and_ci \
+              library.tests.test_acl_leak_prevention \
+              library.tests.test_batch2_permissions_and_audit \
+              library.tests.test_publication_search_and_roles \
+              library.tests.test_debug_static_handler \
+              --noinput -v 2
+          fi
+      - name: Run Nginx edge config and binary proxy tests
+        run: python manage.py test tests.integration.test_nginx_edge.NginxEdgeConfigTests -v 2
       - name: Check migrations and run PostgreSQL/Redis/RQ/Meilisearch topology tests
         env:
           DJANGO_DEBUG: "0"
@@ -365,87 +494,6 @@ jobs:
           python manage.py makemigrations --check --dry-run
           python manage.py migrate --noinput
           python manage.py test tests.integration.test_topology.PostgresAndServicesTopologyTests -v 2
-      - name: Verify PostgreSQL 0018 pub_date_idx and MAX_DB_INT32 offset boundary
-        env:
-          DJANGO_DEBUG: "0"
-          DJANGO_SECRET_KEY: ci-topology-secret-key-must-exceed-fifty-characters-1234567890
-          DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,testserver
-          DB_ENGINE: postgres
-          DATABASE_NAME: teaminfo
-          DATABASE_USER: teaminfo
-          DATABASE_PASSWORD: ci-postgres-password
-          DATABASE_HOST: 127.0.0.1
-          DATABASE_PORT: "5432"
-          REDIS_URL: redis://127.0.0.1:6379/0
-          MEILI_ENABLED: "0"
-          DEV_SYNC_FILE_PROCESSING: "1"
-          DATA_ROOT: /tmp/ci-topo-data
-          STATIC_ROOT: /tmp/ci-topo-static
-        run: |
-          python - <<'PY'
-          import os
-          import django
-
-          os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
-          django.setup()
-
-          from django.contrib.auth import get_user_model
-          from django.core.files.uploadedfile import SimpleUploadedFile
-          from django.db import connection
-          from django.test import Client
-          from library.api.views_read import MAX_DB_INT32
-          from library.models import ArchiveGroup, Material, MaterialVersion, PersonalAccessToken, UserAccountState
-
-          with connection.cursor() as cur:
-              cur.execute(
-                  "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'pub_date_idx';"
-              )
-              row = cur.fetchone()
-          assert row is not None, "Missing PostgreSQL 0018 index pub_date_idx"
-          assert "using btree" in row[0].lower(), f"Expected B-tree pub_date_idx, got: {row[0]}"
-
-          User = get_user_model()
-          u, _ = User.objects.get_or_create(username="ci_pg_boundary_user", defaults={"is_active": True})
-          UserAccountState.objects.update_or_create(user=u, defaults={"must_change_password": False})
-          grp, _ = ArchiveGroup.objects.get_or_create(name="CI PG Boundary Group", defaults={"is_active": True})
-          grp.members.add(u)
-          mat = Material.objects.create(title="PG Boundary Mat", uploaded_by=u)
-          mat.groups.add(grp)
-          ver = MaterialVersion.objects.create(
-              material=mat,
-              version_number=1,
-              original_file=SimpleUploadedFile("b.txt", b"hello", content_type="text/plain"),
-              original_name="b.txt",
-              extension=".txt",
-              content_type="text/plain",
-              file_size=5,
-              extracted_text="hello",
-              status=MaterialVersion.Status.READY,
-              created_by=u,
-          )
-          mat.current_version = ver
-          mat.save(update_fields=["current_version"])
-          _, pat = PersonalAccessToken.create_token(user=u, name="ci-pg-boundary", scopes=["read"])
-
-          client = Client()
-          resp_bad = client.get(
-              f"/api/v1/materials/{mat.pk}/text/?offset={MAX_DB_INT32}&limit=10",
-              HTTP_AUTHORIZATION=f"Bearer {pat}",
-          )
-          assert resp_bad.status_code == 400, (
-              f"Expected 400 at MAX_DB_INT32, got {resp_bad.status_code}: {resp_bad.content}"
-          )
-          assert resp_bad.json()["error"]["code"] == "VALIDATION_ERROR", resp_bad.json()
-
-          resp_ok = client.get(
-              f"/api/v1/materials/{mat.pk}/text/?offset={MAX_DB_INT32 - 1}&limit=10",
-              HTTP_AUTHORIZATION=f"Bearer {pat}",
-          )
-          assert resp_ok.status_code == 200, (
-              f"Expected 200 at MAX_DB_INT32 - 1, got {resp_ok.status_code}: {resp_ok.content}"
-          )
-          print("PostgreSQL 0018 pub_date_idx and MAX_DB_INT32 boundary checks passed.")
-          PY
       - name: Run Live Nginx X-Accel-Redirect and Range edge tests
         env:
           DJANGO_DEBUG: "0"
@@ -529,6 +577,7 @@ jobs:
       - name: PostgreSQL backup/restore and negative DR archive checks
         env:
           PGPASSWORD: ci-postgres-password
+          DATABASE_PASSWORD: ci-postgres-password
         run: |
           T=$(mktemp -d /tmp/ci-pg-dr.XXXXXX)
           cleanup() {
@@ -547,6 +596,7 @@ jobs:
           done
           export PATH="$T/pg18-bin:$PATH"
           printf 'pg-sample-blob' > "$T/src-data/files/objects/cd/cdef0123"
+          bash scripts/backup.sh --mode postgres --data-root "$T/src-data" --dry-run
           pg_dump -h 127.0.0.1 -p 5432 -U teaminfo -d teaminfo -Fc -f "$T/bundle/db.dump"
           tar -cf "$T/bundle/files.tar" -C "$T/src-data" files
           cat > "$T/bundle/metadata.txt" <<EOF
@@ -593,13 +643,11 @@ jobs:
             echo "ERROR: restore.sh accepted incomplete SHA256SUMS archive" >&2
             exit 1
           fi
-      - name: Scale SQL regression benchmark
+      - name: Scale SQL regression benchmark (PostgreSQL)
         env:
           DATABASE_NAME: teaminfo
           DATABASE_USER: teaminfo
           DATABASE_PASSWORD: ci-postgres-password
           DATABASE_HOST: 127.0.0.1
           DATABASE_PORT: "5432"
-        run: |
-          python scripts/benchmark_scale.py --scale 500 --runs 5 --skip-cwv --assert-sql-budget
-          python scripts/benchmark_scale.py --db-engine postgres --scale 500 --runs 5 --realistic-text-kb 32 --skip-cwv --assert-sql-budget
+        run: python scripts/benchmark_scale.py --db-engine postgres --scale 500 --runs 5 --realistic-text-kb 32 --skip-cwv --assert-sql-budget

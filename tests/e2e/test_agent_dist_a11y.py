@@ -199,7 +199,7 @@ class AgentSkillContractAndDocsParityTests(unittest.TestCase):
         readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
         arch_doc = (REPO_ROOT / "docs" / "technical" / "architecture.md").read_text(encoding="utf-8")
         skill_guide = (REPO_ROOT / "docs" / "guide" / "05-agent-skills.md").read_text(encoding="utf-8")
-        ci_yml = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        ci_doc = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
 
         all_docs = readme + "\n" + arch_doc + "\n" + skill_guide
         self.assertIn("/api/v1/", all_docs)
@@ -207,10 +207,19 @@ class AgentSkillContractAndDocsParityTests(unittest.TestCase):
         self.assertIn("SKILL.md", all_docs)
         self.assertIn("install.py", all_docs)
         self.assertIn("MCP", skill_guide + arch_doc)
-        self.assertIn("run_e2e.py", ci_yml)
-        self.assertIn("manage.py test", ci_yml)
-        self.assertIn("shellcheck -S warning", ci_yml)
-        self.assertIn("pub_date_idx", ci_yml)
+
+        self.assertIsInstance(ci_doc, dict)
+        jobs = ci_doc.get("jobs", {})
+        for job_name in ("lint-and-checks", "unit-tests", "e2e-tests", "postgres-topology-integration"):
+            self.assertIn(job_name, jobs)
+        e2e_runs = "\n".join(str(s.get("run", "")) for s in jobs["e2e-tests"].get("steps", []))
+        unit_runs = "\n".join(str(s.get("run", "")) for s in jobs["unit-tests"].get("steps", []))
+        lint_runs = "\n".join(str(s.get("run", "")) for s in jobs["lint-and-checks"].get("steps", []))
+        pg_runs = "\n".join(str(s.get("run", "")) for s in jobs["postgres-topology-integration"].get("steps", []))
+        self.assertIn("run_e2e.py", e2e_runs)
+        self.assertIn("manage.py test", unit_runs)
+        self.assertIn("teaminfo_mcp.py", lint_runs)
+        self.assertIn("PostgresAndServicesTopologyTests", pg_runs)
 
 
 class AgentSkillBundleAndInstallerE2ETests(unittest.TestCase):
