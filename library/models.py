@@ -23,7 +23,21 @@ def stored_file_path(instance, filename):
     return f"objects/{instance.sha256[:2]}/{instance.sha256}"
 
 
+class MaterialLifecycleStatus(models.TextChoices):
+    DRAFT = "draft", "草稿"
+    IN_REVIEW = "in_review", "待审阅"
+    APPROVED = "approved", "已审定"
+    FINAL = "final", "定稿"
+    ARCHIVED = "archived", "已归档"
+
+
 class ArchiveGroup(models.Model):
+    class Sensitivity(models.TextChoices):
+        NORMAL = "normal", "普通"
+        INTERNAL = "internal", "内部"
+        CONFIDENTIAL = "confidential", "机密"
+        SECRET = "secret", "绝密"
+
     name = models.CharField(max_length=120, unique=True)
     description = models.CharField(max_length=500, blank=True)
     members = models.ManyToManyField(settings.AUTH_USER_MODEL, blank=True, related_name="archive_groups")
@@ -31,6 +45,18 @@ class ArchiveGroup(models.Model):
     is_public = models.BooleanField(default=False)
     allow_public_write = models.BooleanField(default=True)
     is_active = models.BooleanField(default=True)
+    sensitivity = models.CharField(
+        max_length=16,
+        choices=Sensitivity.choices,
+        default=Sensitivity.NORMAL,
+    )
+    allow_external_share = models.BooleanField(default=True)
+    default_lifecycle_status = models.CharField(
+        max_length=24,
+        choices=MaterialLifecycleStatus.choices,
+        blank=True,
+        default="",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -98,6 +124,10 @@ class Journal(models.Model):
     name = models.CharField(max_length=255)
     normalized_name = models.CharField(max_length=255, unique=True)
     abbreviation = models.CharField(max_length=80, blank=True)
+    cas_partition = models.CharField(max_length=32, blank=True, default="")
+    ccf_rank = models.CharField(max_length=16, blank=True, default="")
+    impact_factor = models.DecimalField(max_digits=7, decimal_places=3, null=True, blank=True)
+    issn = models.CharField(max_length=32, blank=True, default="")
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -153,6 +183,13 @@ class StoredFile(models.Model):
 class Folder(models.Model):
     group = models.ForeignKey(ArchiveGroup, on_delete=models.PROTECT, related_name="folders")
     parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT, related_name="children")
+    template = models.ForeignKey(
+        "FolderTemplate",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="applied_folders",
+    )
     name = models.CharField(max_length=160)
     normalized_name = models.CharField(max_length=160)
     description = models.CharField(max_length=500, blank=True)
@@ -304,7 +341,7 @@ class CollectionItem(models.Model):
     collection = models.ForeignKey(MaterialCollection, on_delete=models.CASCADE, related_name="items")
     material = models.ForeignKey("Material", on_delete=models.CASCADE, related_name="collection_items")
     position = models.PositiveIntegerField(default=0)
-    curator_note = models.CharField(max_length=300, blank=True, default="")
+    curator_note = models.CharField(max_length=1000, blank=True, default="")
     added_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         null=True,
@@ -381,12 +418,7 @@ class Material(models.Model):
         CODE_DATA = "code_data", "代码与数据"
         TEACHING = "teaching", "教学材料"
 
-    class LifecycleStatus(models.TextChoices):
-        DRAFT = "draft", "草稿"
-        IN_REVIEW = "in_review", "待审阅"
-        APPROVED = "approved", "已审定"
-        FINAL = "final", "定稿"
-        ARCHIVED = "archived", "已归档"
+    LifecycleStatus = MaterialLifecycleStatus
 
     title = models.CharField(max_length=255)
     folder = models.ForeignKey(Folder, null=True, blank=True, on_delete=models.PROTECT, related_name="materials")
@@ -416,6 +448,15 @@ class Material(models.Model):
     )
     is_locked = models.BooleanField(default=False)
     document_date = models.DateField(null=True, blank=True)
+    due_date = models.DateField(null=True, blank=True)
+    due_note = models.CharField(max_length=255, blank=True, default="")
+    assigned_reviewer = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="assigned_review_materials",
+    )
     extra_metadata = models.JSONField(default=dict, blank=True)
     uploaded_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="uploaded_materials"
@@ -443,6 +484,8 @@ class Material(models.Model):
             models.Index(fields=["deleted_at", "record_type", "document_date"], name="mat_del_type_docdate_idx"),
             models.Index(fields=["deleted_at", "category"], name="mat_del_cat_idx"),
             models.Index(fields=["deleted_at", "uploaded_by"], name="mat_del_uploader_idx"),
+            models.Index(fields=["due_date"], name="mat_due_date_idx"),
+            models.Index(fields=["assigned_reviewer"], name="mat_reviewer_idx"),
         ]
 
     def __str__(self):
@@ -507,6 +550,9 @@ class MaterialVersion(models.Model):
     error_message = models.CharField(max_length=500, blank=True)
     change_note = models.CharField(max_length=300, blank=True, default="")
     version_label = models.CharField(max_length=64, blank=True, default="")
+    suggested_metadata = models.JSONField(default=dict, blank=True)
+    extraction_meta = models.JSONField(default=dict, blank=True)
+    security_flags = models.JSONField(default=dict, blank=True)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -546,6 +592,9 @@ class MaterialVersion(models.Model):
 class MaterialTextChunk(models.Model):
     version = models.ForeignKey(MaterialVersion, on_delete=models.CASCADE, related_name="text_chunks")
     seq = models.PositiveIntegerField()
+    page_number = models.PositiveIntegerField(null=True, blank=True)
+    char_start = models.PositiveIntegerField(null=True, blank=True)
+    char_end = models.PositiveIntegerField(null=True, blank=True)
     content = models.TextField()
     search_tokens = models.TextField(blank=True)
 
@@ -553,6 +602,7 @@ class MaterialTextChunk(models.Model):
         ordering = ["version_id", "seq"]
         indexes = [
             models.Index(fields=["version", "seq"], name="mtc_ver_seq_idx"),
+            models.Index(fields=["version", "page_number"], name="mtc_ver_page_idx"),
         ]
 
     def __str__(self):
@@ -586,6 +636,8 @@ class PublicationMetadata(models.Model):
         CO_FIRST = "co_first", "共同第一作者"
 
     material = models.OneToOneField(Material, on_delete=models.CASCADE, related_name="publication")
+    entry_type = models.CharField(max_length=64, blank=True, default="")
+    citation_key = models.CharField(max_length=120, blank=True, default="")
     bibtex_raw = models.TextField(blank=True)
     authors = models.TextField(blank=True)
     authors_search = models.TextField(blank=True, default="")
@@ -602,6 +654,8 @@ class PublicationMetadata(models.Model):
     publication_month = models.PositiveSmallIntegerField(null=True, blank=True)
     journal = models.ForeignKey(Journal, null=True, blank=True, on_delete=models.SET_NULL, related_name="publications")
     journal_name = models.CharField(max_length=255, blank=True)
+    booktitle = models.CharField(max_length=255, blank=True, default="")
+    publisher = models.CharField(max_length=255, blank=True, default="")
     volume = models.CharField(max_length=80, blank=True)
     issue = models.CharField(max_length=80, blank=True)
     pages = models.CharField(max_length=120, blank=True)
@@ -664,8 +718,19 @@ class PublicationMetadata(models.Model):
 
 
 class UserAccountState(models.Model):
+    class SecurityRole(models.TextChoices):
+        STANDARD = "standard", "标准用户"
+        OPS_ADMIN = "ops_admin", "系统运维员"
+        AUDITOR = "auditor", "安全审计员"
+
     user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="account_state")
     must_change_password = models.BooleanField(default=True)
+    onboarding_dismissed = models.BooleanField(default=False)
+    security_role = models.CharField(
+        max_length=16,
+        choices=SecurityRole.choices,
+        default=SecurityRole.STANDARD,
+    )
 
 
 class AuditLog(models.Model):
@@ -675,6 +740,9 @@ class AuditLog(models.Model):
     action = models.CharField(max_length=80)
     object_type = models.CharField(max_length=80, blank=True)
     object_id = models.CharField(max_length=80, blank=True)
+    source = models.CharField(max_length=24, blank=True, default="", db_index=True)
+    token_prefix = models.CharField(max_length=24, blank=True, default="", db_index=True)
+    remote_ip = models.CharField(max_length=64, blank=True, default="", db_index=True)
     details = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(default=timezone.now, db_index=True)
 
@@ -683,7 +751,34 @@ class AuditLog(models.Model):
         indexes = [
             models.Index(fields=["action", "-created_at"], name="audit_action_created_idx"),
             models.Index(fields=["actor", "-created_at"], name="audit_actor_created_idx"),
+            models.Index(fields=["object_type", "object_id", "-created_at"], name="audit_obj_created_idx"),
         ]
+
+    def save(self, *args, **kwargs):
+        if isinstance(self.details, dict):
+            update_fields = kwargs.get("update_fields")
+            update_fields_set = set(update_fields) if update_fields is not None else None
+            if not self.source:
+                raw_source = self.details.get("source")
+                if raw_source:
+                    self.source = str(raw_source).replace("\x00", "").strip()[:24]
+                    if update_fields_set is not None and "details" in update_fields_set:
+                        update_fields_set.add("source")
+            if not self.token_prefix:
+                raw_prefix = self.details.get("token_prefix")
+                if raw_prefix:
+                    self.token_prefix = str(raw_prefix).replace("\x00", "").strip()[:24]
+                    if update_fields_set is not None and "details" in update_fields_set:
+                        update_fields_set.add("token_prefix")
+            if not self.remote_ip:
+                raw_ip = self.details.get("remote_ip") or self.details.get("ip")
+                if raw_ip:
+                    self.remote_ip = str(raw_ip).replace("\x00", "").strip()[:64]
+                    if update_fields_set is not None and "details" in update_fields_set:
+                        update_fields_set.add("remote_ip")
+            if update_fields_set is not None:
+                kwargs["update_fields"] = list(update_fields_set)
+        super().save(*args, **kwargs)
 
 
 class StarredMaterial(models.Model):
@@ -846,6 +941,10 @@ class MaterialRelation(models.Model):
         PATENT_PAPER = "patent_paper", "专利 ↔ 论文/交底书"
         PATENT_TRANSFER = "patent_transfer", "专利 ↔ 转让/代理合同"
         COURSE_MATERIAL = "course_material", "课程 ↔ 考核/归档材料"
+        CITES = "cites", "引用"
+        EXTENDS = "extends", "扩展"
+        REBUTTAL = "rebuttal", "反驳/回应"
+        SUPERSEDES = "supersedes", "替代"
         RELATED = "related", "相关资料"
 
     from_material = models.ForeignKey(Material, on_delete=models.CASCADE, related_name="outgoing_relations")
@@ -1031,6 +1130,7 @@ class PersonalAccessToken(models.Model):
         related_name="scoped_tokens",
         verbose_name="授权项目组",
     )
+    allowed_cidrs = models.JSONField(default=list, blank=True)
     expires_at = models.DateTimeField(null=True, blank=True)
     revoked_at = models.DateTimeField(null=True, blank=True)
     last_used_at = models.DateTimeField(null=True, blank=True)
@@ -1116,6 +1216,7 @@ class PersonalAccessToken(models.Model):
         scopes=None,
         expires_at=None,
         allowed_groups=None,
+        allowed_cidrs=None,
     ) -> tuple["PersonalAccessToken", str]:
         from django.contrib.auth import get_user_model
 
@@ -1124,6 +1225,7 @@ class PersonalAccessToken(models.Model):
             raise ValidationError({"name": "令牌名称不能为空。"})
         normalized_scopes = normalize_pat_scopes(list(PAT_DEFAULT_SCOPES) if scopes is None else list(scopes))
         groups_list = list(allowed_groups) if allowed_groups is not None else []
+        cidrs_list = list(allowed_cidrs) if allowed_cidrs is not None else []
         limit = max(1, int(getattr(settings, "MAX_ACTIVE_PATS_PER_USER", 50)))
         user_model = get_user_model()
         for _ in range(5):
@@ -1147,6 +1249,7 @@ class PersonalAccessToken(models.Model):
                         prefix=prefix,
                         token_hash=token_hash,
                         scopes=normalized_scopes,
+                        allowed_cidrs=cidrs_list,
                         expires_at=expires_at,
                     )
                     if groups_list:
@@ -1155,6 +1258,261 @@ class PersonalAccessToken(models.Model):
             except IntegrityError:
                 continue
         raise IntegrityError("Could not generate unique PersonalAccessToken prefix.")
+
+
+class Notification(models.Model):
+    class Kind(models.TextChoices):
+        MENTION = "mention", "提及"
+        ANNOTATION_REPLY = "annotation_reply", "批注回复"
+        REVIEW_ASSIGNED = "review_assigned", "指派审阅"
+        LIFECYCLE_CHANGED = "lifecycle_changed", "状态变更"
+        OWNERSHIP_TRANSFERRED = "ownership_transferred", "所有权移交"
+        PROCESSING_FAILED = "processing_failed", "解析失败"
+
+    recipient = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="notifications",
+    )
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="triggered_notifications",
+    )
+    group = models.ForeignKey(
+        ArchiveGroup,
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        related_name="notifications",
+    )
+    material = models.ForeignKey(
+        Material,
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        related_name="notifications",
+    )
+    kind = models.CharField(max_length=48)
+    title = models.CharField(max_length=200)
+    body = models.TextField(blank=True, default="")
+    link_url = models.CharField(max_length=500, blank=True, default="")
+    metadata = models.JSONField(default=dict, blank=True)
+    is_read = models.BooleanField(default=False)
+    read_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        indexes = [
+            models.Index(fields=["recipient", "is_read", "-created_at"], name="notif_recip_read_idx"),
+        ]
+
+    def __str__(self):
+        return f"Notification(recipient={self.recipient_id}, kind={self.kind}, read={self.is_read})"
+
+
+class NotificationWebhook(models.Model):
+    class Provider(models.TextChoices):
+        GENERIC_JSON = "generic_json", "Generic JSON"
+        WECOM = "wecom", "WeCom"
+        FEISHU = "feishu", "Feishu"
+        DINGTALK = "dingtalk", "DingTalk"
+
+    name = models.CharField(max_length=120)
+    provider = models.CharField(
+        max_length=24,
+        choices=Provider.choices,
+        default=Provider.GENERIC_JSON,
+    )
+    url = models.URLField(max_length=500)
+    secret = models.CharField(max_length=255, blank=True, default="")
+    group = models.ForeignKey(
+        ArchiveGroup,
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+    )
+    event_types = models.JSONField(default=list, blank=True)
+    is_active = models.BooleanField(default=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    last_dispatched_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.CharField(max_length=500, blank=True, default="")
+
+    class Meta:
+        ordering = ["name", "pk"]
+
+    def __str__(self):
+        return f"{self.name} ({self.provider})"
+
+
+class SearchSynonym(models.Model):
+    term = models.CharField(max_length=120, unique=True)
+    synonyms = models.JSONField(default=list, blank=True)
+    is_active = models.BooleanField(default=True)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["term", "pk"]
+
+    def __str__(self):
+        return self.term
+
+
+class UserSession(models.Model):
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="active_sessions",
+    )
+    session_key = models.CharField(max_length=64, unique=True)
+    user_agent = models.CharField(max_length=255, blank=True, default="")
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    device_label = models.CharField(max_length=120, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_seen_at = models.DateTimeField(auto_now=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-last_seen_at", "-pk"]
+        indexes = [
+            models.Index(fields=["user", "-last_seen_at"], name="usess_user_seen_idx"),
+        ]
+
+    def __str__(self):
+        return f"UserSession(user={self.user_id}, key={self.session_key[:8]})"
+
+
+class UserTOTPDevice(models.Model):
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="totp_device",
+    )
+    secret_encrypted = models.CharField(max_length=255)
+    is_confirmed = models.BooleanField(default=False)
+    recovery_codes_hashes = models.JSONField(default=list, blank=True)
+    last_verified_step = models.BigIntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+    last_used_at = models.DateTimeField(null=True, blank=True)
+
+    def __str__(self):
+        return f"UserTOTPDevice(user={self.user_id}, confirmed={self.is_confirmed})"
+
+
+class ExternalShareLink(models.Model):
+    token_hash = models.CharField(max_length=64, unique=True)
+    token_prefix = models.CharField(max_length=16, blank=True, default="")
+    material = models.ForeignKey(
+        Material,
+        on_delete=models.CASCADE,
+        related_name="external_share_links",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        on_delete=models.SET_NULL,
+        related_name="created_share_links",
+    )
+    label = models.CharField(max_length=120, blank=True, default="")
+    passcode_hash = models.CharField(max_length=255, blank=True, default="")
+    expires_at = models.DateTimeField()
+    max_views = models.PositiveIntegerField(null=True, blank=True)
+    view_count = models.PositiveIntegerField(default=0)
+    allow_download = models.BooleanField(default=True)
+    is_revoked = models.BooleanField(default=False)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    revoked_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="revoked_share_links",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_accessed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        indexes = [
+            models.Index(fields=["token_hash"], name="share_tok_hash_idx"),
+            models.Index(fields=["material", "is_revoked"], name="share_mat_rev_idx"),
+        ]
+
+    def __str__(self):
+        return f"ExternalShareLink(material={self.material_id}, prefix={self.token_prefix})"
+
+
+class ChunkedUploadSession(models.Model):
+    class Status(models.TextChoices):
+        ACTIVE = "active", "进行中"
+        COMPLETED = "completed", "已完成"
+        ABORTED = "aborted", "已中止"
+        EXPIRED = "expired", "已过期"
+
+    upload_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="chunked_upload_sessions",
+    )
+    group = models.ForeignKey(
+        ArchiveGroup,
+        on_delete=models.CASCADE,
+        related_name="chunked_upload_sessions",
+    )
+    folder = models.ForeignKey(
+        Folder,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    material = models.ForeignKey(
+        Material,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    filename = models.CharField(max_length=255)
+    total_size = models.BigIntegerField()
+    chunk_size = models.PositiveIntegerField()
+    total_chunks = models.PositiveIntegerField()
+    expected_sha256 = models.CharField(max_length=64, blank=True, default="")
+    received_chunks = models.JSONField(default=list, blank=True)
+    metadata = models.JSONField(default=dict, blank=True)
+    status = models.CharField(
+        max_length=24,
+        choices=Status.choices,
+        default=Status.ACTIVE,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    expires_at = models.DateTimeField()
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        indexes = [
+            models.Index(fields=["user", "status", "-created_at"], name="chunkup_user_stat_idx"),
+        ]
+
+    def __str__(self):
+        return f"ChunkedUploadSession({self.upload_id}, {self.filename}, {self.status})"
 
 
 def _on_material_annotation_changed(sender, instance, **kwargs):

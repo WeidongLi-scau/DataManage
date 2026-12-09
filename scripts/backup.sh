@@ -201,10 +201,13 @@ if [[ "$DRY_RUN" == "1" ]]; then
   exit 0
 fi
 
+umask 077
+
 STAGE_PARENT=""
 TMP_ARCHIVE=""
 TMP_SHA256=""
-trap 'rm -rf -- "${STAGE_PARENT:-}" "${TMP_ARCHIVE:-}" "${TMP_SHA256:-}"' EXIT
+TMP_STATUS=""
+trap 'rm -rf -- "${STAGE_PARENT:-}" "${TMP_ARCHIVE:-}" "${TMP_SHA256:-}" "${TMP_STATUS:-}"' EXIT
 
 STAGE_PARENT="$(mktemp -d -- "${TMPDIR:-/tmp}/teaminfo-backup.XXXXXX")"
 chmod 700 "$STAGE_PARENT"
@@ -263,15 +266,39 @@ tar "${TAR_MEDIA_ARGS[@]}" -cf "$STAGE/files.tar" "$(basename "$MEDIA_DIR")"
 )
 
 mkdir -p "$OUTPUT_DIR"
+chmod 700 "$OUTPUT_DIR" || true
 TMP_ARCHIVE="${OUT_ARCHIVE}.$$.tmp"
 TMP_SHA256="${OUT_ARCHIVE}.sha256.$$.tmp"
 tar -C "$STAGE_PARENT" -czf "$TMP_ARCHIVE" "$BUNDLE_NAME"
+chmod 600 "$TMP_ARCHIVE"
 ARCHIVE_SHA="$(sha256sum "$TMP_ARCHIVE" | awk '{print $1}')"
+ARCHIVE_BYTES="$(wc -c < "$TMP_ARCHIVE" | tr -d ' ')"
 printf '%s  %s\n' "$ARCHIVE_SHA" "$(basename "$OUT_ARCHIVE")" > "$TMP_SHA256"
+chmod 600 "$TMP_SHA256"
 mv -f -- "$TMP_ARCHIVE" "$OUT_ARCHIVE"
 TMP_ARCHIVE=""
 mv -f -- "$TMP_SHA256" "${OUT_ARCHIVE}.sha256"
 TMP_SHA256=""
+chmod 600 "$OUT_ARCHIVE" "${OUT_ARCHIVE}.sha256"
+
+STATUS_DIR="${BACKUP_STATUS_DIR:-${DATA_ROOT_RESOLVED%/}/backup-status}"
+if mkdir -p "$STATUS_DIR" 2>/dev/null; then
+  chmod 755 "$STATUS_DIR" 2>/dev/null || true
+  TMP_STATUS="${STATUS_DIR}/status.json.$$.tmp"
+  cat > "$TMP_STATUS" <<EOF
+{
+  "ok": true,
+  "timestamp": "${UTC_ISO}",
+  "mode": "${MODE}",
+  "sha256": "${ARCHIVE_SHA}",
+  "bytes": ${ARCHIVE_BYTES},
+  "archive_name": "$(basename "$OUT_ARCHIVE")"
+}
+EOF
+  chmod 644 "$TMP_STATUS"
+  mv -f -- "$TMP_STATUS" "${STATUS_DIR}/status.json"
+  TMP_STATUS=""
+fi
 
 if [[ "$KEEP_COUNT" -gt 0 ]]; then
   mapfile -t MODE_ARCHIVES < <(

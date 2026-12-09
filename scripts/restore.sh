@@ -279,6 +279,11 @@ if [[ ! -d "$MEDIA_STAGE_ROOT/files" ]]; then
   echo "Unexpected ${MEDIA_MEMBER} layout: expected top-level 'files/' directory." >&2
   exit 1
 fi
+if command -v setfacl >/dev/null 2>&1; then
+  setfacl -b -R "$MEDIA_STAGE_ROOT/files" >/dev/null 2>&1 || true
+fi
+find "$MEDIA_STAGE_ROOT/files" -type d -exec chmod 755 {} +
+find "$MEDIA_STAGE_ROOT/files" -type f -exec chmod 644 {} +
 
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 
@@ -335,8 +340,9 @@ SQL
   mv "$MEDIA_STAGE_ROOT/files" "$TARGET_MEDIA_DIR"
   if [[ "$(id -u)" == "0" ]]; then
     chown -R 10001:10001 "$TARGET_MEDIA_DIR"
+    chmod -R u+rwX,go+rX,go-w "$TARGET_MEDIA_DIR"
   else
-    HOST_DATA_ROOT="$DATA_ROOT_CANONICAL" docker compose "${COMPOSE_ARGS[@]}" run --rm --no-deps -T --user 0:0 --entrypoint sh web -c 'chown -R 10001:10001 /app/data/files'
+    HOST_DATA_ROOT="$DATA_ROOT_CANONICAL" docker compose "${COMPOSE_ARGS[@]}" run --rm --no-deps -T --user 0:0 --entrypoint sh web -c 'chown -R 10001:10001 /app/data/files && chmod -R u+rwX,go+rX,go-w /app/data/files'
   fi
   PRE_RESTORE_MEDIA=""
   docker compose "${COMPOSE_ARGS[@]}" up -d

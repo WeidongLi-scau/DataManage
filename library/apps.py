@@ -134,6 +134,34 @@ def _connect_facet_cache_signals():
         )
 
 
+def _connect_notification_cache_signals():
+    from django.db import transaction
+    from django.db.models.signals import post_delete, post_save
+
+    from .context_processors import invalidate_unread_notification_cache
+    from .models import Notification
+
+    def _invalidate_recipient(sender, instance, **kwargs):
+        recipient_id = getattr(instance, "recipient_id", None)
+        if not recipient_id:
+            return
+        invalidate_unread_notification_cache(recipient_id)
+        transaction.on_commit(lambda uid=recipient_id: invalidate_unread_notification_cache(uid))
+
+    post_save.connect(
+        _invalidate_recipient,
+        sender=Notification,
+        weak=False,
+        dispatch_uid="teaminfo_notif_unread_cache_save",
+    )
+    post_delete.connect(
+        _invalidate_recipient,
+        sender=Notification,
+        weak=False,
+        dispatch_uid="teaminfo_notif_unread_cache_delete",
+    )
+
+
 class LibraryConfig(AppConfig):
     default_auto_field = "django.db.models.BigAutoField"
     name = "library"
@@ -142,3 +170,4 @@ class LibraryConfig(AppConfig):
         _connect_sqlite_connection_signals()
         _connect_account_state_signals()
         _connect_facet_cache_signals()
+        _connect_notification_cache_signals()

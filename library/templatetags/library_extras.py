@@ -211,3 +211,41 @@ def visible_collection_groups(context, collection):
         user = getattr(request, "user", None)
         context.render_context[cache_key] = managed_group_id_set(user)
     return _visible_collection_groups(None, collection, allowed_group_ids=context.render_context[cache_key])
+
+
+_PAGE_HINT_PATTERNS = (
+    re.compile(r"(?:^|[\s(,;:/])第\s*(\d{1,5})\s*页", re.IGNORECASE),
+    re.compile(r"(?:^|[\s(,;:/])(?:page|pg)\s*[:.#-]?\s*(\d{1,5})\b", re.IGNORECASE),
+    re.compile(r"(?:^|[\s(,;:/])p\.?\s*(\d{1,5})\b", re.IGNORECASE),
+    re.compile(r"^#?page=(\d{1,5})$", re.IGNORECASE),
+)
+_LINE_HINT_PATTERNS = (
+    re.compile(r"(?:^|[\s(,;:/])第\s*(\d{1,5})\s*行", re.IGNORECASE),
+    re.compile(r"(?:^|[\s(,;:/])(?:line|ln)\s*[:.#-]?\s*(\d{1,5})\b", re.IGNORECASE),
+    re.compile(r"(?:^|[\s(,;:/])L\s*[:.#-]?\s*(\d{1,5})\b"),
+    re.compile(r"^#?line-(\d{1,5})$", re.IGNORECASE),
+)
+
+
+def parse_location_hint(value) -> dict | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    for pat in _PAGE_HINT_PATTERNS:
+        m = pat.search(text)
+        if m:
+            num = int(m.group(1))
+            if num >= 1:
+                return {"kind": "page", "num": num, "href": f"#page={num}"}
+    for pat in _LINE_HINT_PATTERNS:
+        m = pat.search(text)
+        if m:
+            num = int(m.group(1))
+            if num >= 1:
+                return {"kind": "line", "num": num, "href": f"#line-{num}"}
+    return None
+
+
+@register.filter(name="location_hint_target")
+def location_hint_target(value):
+    return parse_location_hint(value)

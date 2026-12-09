@@ -26,11 +26,17 @@ services:
   redis:
     image: redis:7.4-alpine
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1000"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-}
+    command:
+      - sh
+      - -c
+      - 'if [ -n "$$REDIS_PASSWORD" ]; then exec redis-server --appendonly yes --save 60 1000 --maxmemory 256mb --maxmemory-policy noeviction --requirepass "$$REDIS_PASSWORD"; else exec redis-server --appendonly yes --save 60 1000 --maxmemory 256mb --maxmemory-policy noeviction; fi'
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", 'if [ -n "$${REDIS_PASSWORD:-}" ]; then REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping; else redis-cli ping; fi']
       interval: 10s
       timeout: 3s
       retries: 10
@@ -73,6 +79,7 @@ services:
       context: .
       target: web
       args:
+        APT_MIRROR: ${APT_MIRROR:-}
         PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
     restart: unless-stopped
     env_file:
@@ -81,7 +88,7 @@ services:
     environment:
       DB_ENGINE: postgres
       DATABASE_HOST: db
-      REDIS_URL: redis://redis:6379/0
+      REDIS_URL: ${REDIS_URL:-redis://${REDIS_PASSWORD:+:${REDIS_PASSWORD}@}redis:6379/0}
       MEILI_URL: http://meilisearch:7700
       DATA_ROOT: /app/data
       NGINX_X_ACCEL_REDIRECT_PREFIX: ${NGINX_X_ACCEL_REDIRECT_PREFIX:-/internal-files}
@@ -93,6 +100,7 @@ services:
       exec gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 3 --worker-class gthread --threads 4 --timeout 180 --graceful-timeout 30 --max-requests 1000 --max-requests-jitter 100 --worker-tmp-dir /dev/shm"
     volumes:
       - ${HOST_DATA_ROOT:-/srv/teaminfo/data}/files:/app/data/files
+      - ${HOST_DATA_ROOT:-/srv/teaminfo/data}/backup-status:/app/data/backup-status:ro
       - static_data:/app/staticfiles
     depends_on:
       db:
@@ -131,7 +139,7 @@ services:
     environment:
       DB_ENGINE: postgres
       DATABASE_HOST: db
-      REDIS_URL: redis://redis:6379/0
+      REDIS_URL: ${REDIS_URL:-redis://${REDIS_PASSWORD:+:${REDIS_PASSWORD}@}redis:6379/0}
       MEILI_URL: http://meilisearch:7700
       DATA_ROOT: /app/data
     command: ["python", "manage.py", "rqworker", "search", "default"]
@@ -182,6 +190,44 @@ services:
     mem_limit: ${NGINX_MEM_LIMIT:-512m}
     cpus: ${NGINX_CPUS:-1.0}
     pids_limit: ${NGINX_PIDS_LIMIT:-128}
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  maintenance:
+    build:
+      context: .
+      target: web
+      args:
+        APT_MIRROR: ${APT_MIRROR:-}
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+    profiles: ["maintenance"]
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DB_ENGINE: postgres
+      DATABASE_HOST: db
+      REDIS_URL: ${REDIS_URL:-redis://${REDIS_PASSWORD:+:${REDIS_PASSWORD}@}redis:6379/0}
+      MEILI_URL: http://meilisearch:7700
+      DATA_ROOT: /app/data
+    command: >
+      sh -c "while true; do python manage.py run_maintenance; sleep $${MAINTENANCE_INTERVAL_SECONDS:-3600}; done"
+    volumes:
+      - ${HOST_DATA_ROOT:-/srv/teaminfo/data}/files:/app/data/files
+      - ${HOST_DATA_ROOT:-/srv/teaminfo/data}/backup-status:/app/data/backup-status:ro
+    depends_on:
+      web:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks: [backend]
+    mem_limit: ${MAINTENANCE_MEM_LIMIT:-512m}
+    cpus: ${MAINTENANCE_CPUS:-0.5}
+    pids_limit: ${MAINTENANCE_PIDS_LIMIT:-128}
     logging:
       driver: json-file
       options:
