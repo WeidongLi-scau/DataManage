@@ -428,7 +428,7 @@ class F2UploadAndBibtexTests(unittest.TestCase):
                     data={"record_type": "material", "groups": [str(grp.pk)]},
                 )
                 self.assertEqual(over_resp.status_code, 200)
-                self.assertIn("超过 100 MB 上限", over_resp.text)
+                self.assertIn("超过单请求 1 KB 上限", over_resp.text)
                 self.assertIn("big.bin", over_resp.text)
                 self.assertEqual(Material.objects.count(), 1)
                 self.assertEqual(UploadBatch.objects.count(), 1)

@@ -398,7 +398,7 @@ class F1AuthAndProfileTests(unittest.TestCase):
 
             anon_manage = client.get("/manage/", allow_redirects=False)
             self.assertEqual(anon_manage.status_code, 302)
-            self.assertEqual(anon_manage.headers.get("Location"), "/login/")
+            self.assertEqual(anon_manage.headers.get("Location"), "/login/?next=/manage/")
 
             # Safe internal next=
             safe_resp = client.login(

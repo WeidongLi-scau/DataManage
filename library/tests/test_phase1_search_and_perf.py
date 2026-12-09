@@ -1569,7 +1569,16 @@ class Phase1SearchAndPerfRegressionTests(TestCase):
             ):
                 search_service.enqueue_index_versions([ver.pk])
             mock_get_q.assert_called_with("search")
-            mock_search_q.enqueue.assert_called_with("library.tasks.index_versions_task", [ver.pk], job_timeout=300)
+            mock_search_q.enqueue.assert_called_once()
+            self.assertEqual(
+                mock_search_q.enqueue.call_args.args,
+                ("library.tasks.index_versions_task", [ver.pk]),
+            )
+            self.assertEqual(mock_search_q.enqueue.call_args.kwargs.get("job_timeout"), 300)
+            retry_arg = mock_search_q.enqueue.call_args.kwargs.get("retry")
+            self.assertIsNotNone(retry_arg)
+            self.assertEqual(retry_arg.max, 3)
+            self.assertEqual(list(retry_arg.intervals), [10, 60, 300])
 
             mock_search_q.reset_mock()
             self.client.force_login(self.staff)

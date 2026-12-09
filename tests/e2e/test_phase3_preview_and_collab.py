@@ -276,25 +276,34 @@ return { ok: true };
             self.assertIn("F7 Deck Title", pptx_mat.current_version.extracted_text)
             self.assertIn("F7Accuracy", xlsx_mat.current_version.extracted_text)
 
-            for mat in (pptx_mat, xlsx_mat):
-                detail = client.get(f"/materials/{mat.pk}/")
-                self.assertEqual(detail.status_code, 200)
-                self.assertIn("<iframe", detail.text)
-                self.assertIn(f"/materials/{mat.pk}/preview/content/", detail.text)
+            # .pptx keeps sandboxed LibreOffice PDF iframe preview; .xlsx renders native bounded HTML sheet table (R6 C2.3).
+            detail_pptx = client.get(f"/materials/{pptx_mat.pk}/")
+            self.assertEqual(detail_pptx.status_code, 200)
+            self.assertIn("<iframe", detail_pptx.text)
+            self.assertIn(f"/materials/{pptx_mat.pk}/preview/content/", detail_pptx.text)
 
-                preview_page = client.get(f"/materials/{mat.pk}/preview/")
-                self.assertEqual(preview_page.status_code, 200)
-                self.assertIn("<iframe", preview_page.text)
+            preview_pptx = client.get(f"/materials/{pptx_mat.pk}/preview/")
+            self.assertEqual(preview_pptx.status_code, 200)
+            self.assertIn("<iframe", preview_pptx.text)
 
-                pdf_resp = client.get(f"/materials/{mat.pk}/preview/content/")
-                self.assertEqual(pdf_resp.status_code, 200)
-                self.assertEqual(pdf_resp.headers.get("Content-Type"), "application/pdf")
-                self.assertEqual(pdf_resp.headers.get("X-Content-Type-Options"), "nosniff")
-                self.assertEqual(pdf_resp.headers.get("Cache-Control"), "private, no-store")
-                csp = pdf_resp.headers.get("Content-Security-Policy", "")
-                self.assertIn("default-src 'none'", csp)
-                self.assertIn("frame-ancestors 'self'", csp)
-                self.assertTrue(pdf_resp.content.startswith(b"%PDF-"))
+            pdf_resp = client.get(f"/materials/{pptx_mat.pk}/preview/content/")
+            self.assertEqual(pdf_resp.status_code, 200)
+            self.assertEqual(pdf_resp.headers.get("Content-Type"), "application/pdf")
+            self.assertEqual(pdf_resp.headers.get("X-Content-Type-Options"), "nosniff")
+            self.assertEqual(pdf_resp.headers.get("Cache-Control"), "private, no-store")
+            csp = pdf_resp.headers.get("Content-Security-Policy", "")
+            self.assertIn("default-src 'none'", csp)
+            self.assertIn("frame-ancestors 'self'", csp)
+            self.assertTrue(pdf_resp.content.startswith(b"%PDF-"))
+
+            detail_xlsx = client.get(f"/materials/{xlsx_mat.pk}/")
+            self.assertEqual(detail_xlsx.status_code, 200)
+            self.assertIn("xlsx-preview-shell", detail_xlsx.text)
+            self.assertIn("F7Accuracy", detail_xlsx.text)
+            preview_xlsx = client.get(f"/materials/{xlsx_mat.pk}/preview/")
+            self.assertEqual(preview_xlsx.status_code, 200)
+            self.assertIn("xlsx-preview-shell", preview_xlsx.text)
+            self.assertIn("F7Accuracy", preview_xlsx.text)
         finally:
             client.close()
 
@@ -371,7 +380,7 @@ const resizer = page.locator("[data-detail-resizer]");
 const box = await resizer.boundingBox();
 if (!box) throw new Error("Expected desktop resizer to have a bounding box at 1280x800");
 const startX = box.x + box.width / 2;
-const startY = box.y + box.height / 2;
+const startY = Math.min(box.y + box.height / 2, box.y + 200, 700);
 await page.mouse.move(startX, startY);
 await page.mouse.down();
 await page.mouse.move(startX - 90, startY, { steps: 5 });
@@ -564,9 +573,17 @@ return { ok: true };
             table_start = csv_detail.text.index('<table class="csv-preview-table">')
             table_end = csv_detail.text.index("</table>", table_start)
             csv_table_html = csv_detail.text[table_start:table_end]
-            self.assertIn(f"row_{max_rows}", csv_table_html)
-            self.assertNotIn(f"row_{max_rows + 1}", csv_table_html)
-            self.assertEqual(csv_table_html.count("<tr>"), max_rows + 1)
+            self.assertIn("row_100", csv_table_html)
+            self.assertEqual(csv_table_html.count("<tr>"), 101)
+            # Last paginated page (5 x 100 = 500) contains row_500 and still truncates row_501+
+            csv_last_page = client.get(f"/materials/{csv_mat.pk}/?tpage=5")
+            self.assertEqual(csv_last_page.status_code, 200)
+            last_start = csv_last_page.text.index('<table class="csv-preview-table">')
+            last_end = csv_last_page.text.index("</table>", last_start)
+            last_table_html = csv_last_page.text[last_start:last_end]
+            self.assertIn(f"row_{max_rows}", last_table_html)
+            self.assertNotIn(f"row_{max_rows + 1}", last_table_html)
+            self.assertEqual(last_table_html.count("<tr>"), 101)
             self.assertEqual(client.get(f"/materials/{csv_mat.pk}/download/").content, csv_bytes)
         finally:
             client.close()
@@ -1700,6 +1717,7 @@ if (!(await page.locator("[data-relation-list]").textContent()).includes("F9 NoJ
   throw new Error("No-JS relation add failed");
 }
 
+await page.locator(".relation-item details.confirm-inline-fallback summary").first().click();
 await Promise.all([
   page.waitForNavigation({ waitUntil: "load" }),
   page.locator('.relation-item form button[type="submit"]').first().click(),

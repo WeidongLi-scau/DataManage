@@ -171,9 +171,9 @@ class Batch2ManagerOption1AndAdminTests(TestCase):
         self.assertIn(self.inactive_mgr.pk, existing_mgr_pks)
         self.assertNotIn(self.superuser.pk, existing_mgr_pks)
 
-        # Public group form exposes ONLY name & description
+        # Public group form exposes ONLY name, description & default_lifecycle_status (no membership/active flags)
         pub_form = ArchiveGroupForm(instance=self.pub_group)
-        self.assertEqual(list(pub_form.fields.keys()), ["name", "description"])
+        self.assertEqual(list(pub_form.fields.keys()), ["name", "description", "default_lifecycle_status"])
 
         self.client.force_login(self.staff)
         resp = self.client.post(
@@ -210,6 +210,7 @@ class Batch2ManagerOption1AndAdminTests(TestCase):
             data={
                 "name": self.group_a.name,
                 "description": self.group_a.description,
+                "sensitivity": self.group_a.sensitivity,
                 "members": [str(self.member_only.pk)],
                 "managers": [str(self.mgr_only.pk)],
                 "is_active": "on",

@@ -381,10 +381,16 @@ class AgentCLIIntegrationTests(LiveServerTestCase):
         self.assertIn("Week1", tree_res.stdout)
 
     def test_search_get_text_and_download(self):
-        # Global --json BEFORE and AFTER subcommand
+        # Global --json BEFORE and AFTER subcommand; "Transformer" intentionally expands via
+        # DEFAULT_ACADEMIC_SYNONYMS ("attention" <-> "transformer") to also match pub1 ("Attention Is All You Need").
         s_before = self._run_cli(["--json", "search", "--q", "Transformer"])
         self.assertEqual(s_before.returncode, 0, s_before.stderr)
-        self.assertEqual(len(json.loads(s_before.stdout)["items"]), 1)
+        s_ids = [item["id"] for item in json.loads(s_before.stdout)["items"]]
+        self.assertEqual(set(s_ids), {self.mat1.pk, self.pub1.pk})
+
+        s_exact = self._run_cli(["--json", "search", "--q", "Alpha Transformer"])
+        self.assertEqual(s_exact.returncode, 0, s_exact.stderr)
+        self.assertEqual([item["id"] for item in json.loads(s_exact.stdout)["items"]], [self.mat1.pk])
 
         s_after = self._run_cli(["search", "--tag", "ml", "--group", str(self.group_a.pk), "--json"])
         self.assertEqual(s_after.returncode, 0, s_after.stderr)

@@ -640,7 +640,7 @@ class Tier5AdversarialBackendTests(TestCase):
                     },
                 )
                 self.assertEqual(cap_up.status_code, 200)
-                self.assertIn("1 GB 上限", cap_up.content.decode())
+                self.assertIn("2 B 上限", cap_up.content.decode())
 
             # bulk_materials: no-version, 1 GB cap, missing-blob OSError
             m_nover = Material.objects.create(title="无版本", uploaded_by=self.staff, folder=self.f1)

@@ -596,7 +596,10 @@ class SystemAdaptationM1ToM6Tests(TestCase):
         self.assertIn(".doc", caps["supported_formats"]["office_extensions"])
         self.assertIn(".docm", caps["supported_formats"]["office_extensions"])
         self.assertEqual(len(caps["record_types"]), 7)
-        self.assertEqual(len(caps["relation_types"]), 10)
+        self.assertEqual(len(caps["relation_types"]), 14)
+        rel_values = {item["value"] for item in caps["relation_types"]}
+        for academic_rel in ("cites", "extends", "rebuttal", "supersedes"):
+            self.assertIn(academic_rel, rel_values)
 
     def test_m5_m6_manage_groups_acl_badges_material_count_and_collection_copy(self):
         self._make_material(title="活跃私有资料", group=self.private_group, folder=self.folder)

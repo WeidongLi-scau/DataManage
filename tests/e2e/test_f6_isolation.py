@@ -181,7 +181,9 @@ class F6IsolationTests(unittest.TestCase):
             home = b_client.get("/", params={"q": "F6 Private A Secret Doc"})
             self.assertEqual(home.status_code, 200)
             self.assertIn("0 项资料", home.text)
-            self.assertNotIn("F6 Private A Secret Doc", home.text.split('class="results-section"')[1])
+            self.assertNotIn('class="material-card"', home.text)
+            results_before_relax = home.text.split('class="results-section"')[1].split('class="empty-relax-row"')[0]
+            self.assertNotIn("F6 Private A Secret Doc", results_before_relax)
 
             projects = b_client.get("/projects/")
             self.assertEqual(projects.status_code, 200)
@@ -542,10 +544,11 @@ class F6IsolationTests(unittest.TestCase):
             self.assertEqual(client.get(f"/projects/{ephemeral_group.pk}/files/").status_code, 404)
             inactive_search = client.get("/", params={"q": "F6 Deactivated Group Doc"})
             self.assertIn("0 项资料", inactive_search.text)
-            self.assertNotIn(
-                "F6 Deactivated Group Doc",
-                inactive_search.text.split('class="results-section"')[1],
-            )
+            self.assertNotIn('class="material-card"', inactive_search.text)
+            inactive_before_relax = inactive_search.text.split('class="results-section"')[1].split(
+                'class="empty-relax-row"'
+            )[0]
+            self.assertNotIn("F6 Deactivated Group Doc", inactive_before_relax)
         finally:
             client.close()
 

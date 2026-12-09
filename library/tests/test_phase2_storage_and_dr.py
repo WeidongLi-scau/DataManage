@@ -922,14 +922,15 @@ class Phase2ContainerBuildTests(TestCase):
         self.assertNotIn("libreoffice", web_sec.lower())
         self.assertNotIn("fonts-noto-cjk", web_sec)
 
+        self.assertIn("fonts-noto-cjk", base_sec)
         self.assertIn("ARG APT_MIRROR", worker_sec)
-        for pkg in ("libreoffice-writer", "libreoffice-impress", "libreoffice-calc", "fonts-noto-cjk"):
+        for pkg in ("libreoffice-writer", "libreoffice-impress", "libreoffice-calc"):
             self.assertIn(pkg, worker_sec)
 
         web_build = compose_data["services"]["web"]["build"]
         worker_build = compose_data["services"]["worker"]["build"]
         self.assertEqual(web_build.get("target"), "web")
-        self.assertNotIn("APT_MIRROR", web_build.get("args", {}))
+        self.assertIn("APT_MIRROR", web_build.get("args", {}))
         self.assertIn("PIP_INDEX_URL", web_build.get("args", {}))
 
         self.assertEqual(worker_build.get("target"), "worker")
