@@ -746,12 +746,19 @@ class B2TemplatesLifecycleDiffCollectionsAndThreadsTests(TestCase):
         self.assertIn("line two updated", detail_diff.content.decode())
 
         api_diff = self.client.get(
-            f"/api/v1/materials/{self.mat.pk}/diff/?v1={self.v1.pk}&v2={self.v2.pk}",
+            f"/api/v1/materials/{self.mat.pk}/diff/?v1={self.v1.version_number}&v2={self.v2.version_number}",
             HTTP_AUTHORIZATION=f"Bearer {self.tok_mgr}",
         )
         self.assertEqual(api_diff.status_code, 200)
         self.assertTrue(api_diff.json()["comparable"])
         self.assertEqual(api_diff.json()["stats"]["added_lines"], 2)
+
+        api_diff_pk = self.client.get(
+            f"/api/v1/materials/{self.mat.pk}/diff/?v1={self.v1.pk}&v2={self.v2.pk}",
+            HTTP_AUTHORIZATION=f"Bearer {self.tok_mgr}",
+        )
+        self.assertEqual(api_diff_pk.status_code, 200)
+        self.assertTrue(api_diff_pk.json()["comparable"])
 
         # 4) Personal private MaterialCollection (groups empty -> 404 to peer/other) + CollectionItem ordering
         create_col = self.client.post(
@@ -1196,11 +1203,18 @@ class B2WebAndApiCoverageCompletionTests(TestCase):
             200,
         )
         diff_same = self.client.get(
-            f"/api/v1/materials/{self.mat1.pk}/diff/?v1={self.v1.pk}&v2={self.v1.pk}",
+            f"/api/v1/materials/{self.mat1.pk}/diff/?v1={self.v1.version_number}&v2={self.v1.version_number}",
             **headers,
         )
         self.assertEqual(diff_same.status_code, 200)
         self.assertTrue(diff_same.json()["is_identical"])
+
+        diff_same_pk = self.client.get(
+            f"/api/v1/materials/{self.mat1.pk}/diff/?v1={self.v1.pk}&v2={self.v1.pk}",
+            **headers,
+        )
+        self.assertEqual(diff_same_pk.status_code, 200)
+        self.assertTrue(diff_same_pk.json()["is_identical"])
 
         # API annotations create, reply, patch, resolve, delete
         a_root = self.client.post(

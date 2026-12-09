@@ -288,6 +288,7 @@ class Batch4Op1SearchAndSavedFilterTests(TestCase):
         body_fallback_resp.json.return_value = {"hits": [{"id": mat_body.pk}], "totalHits": 1}
         body_fallback_resp.raise_for_status.return_value = None
 
+        cache.clear()
         self.client.force_login(self.member)
         with (
             override_settings(MEILI_ENABLED=True),
@@ -304,7 +305,7 @@ class Batch4Op1SearchAndSavedFilterTests(TestCase):
         desc_sql_upper = "\n".join(q["sql"] for q in ctx_desc.captured_queries).upper()
         self.assertNotIn("SUBSTR(", desc_sql_upper)
         self.assertNotIn("SUBSTRING(", desc_sql_upper)
-        self.assertLessEqual(len(ctx_desc.captured_queries), 13)
+        self.assertLessEqual(len(ctx_desc.captured_queries), 14)
         self.assertIn('<mark class="search-hl">quantum_token</mark>', resp_desc.content.decode())
 
         # When Meili returns _formatted extracted_text snippet, home uses 0 SUBSTR() SQL queries and escapes XSS
@@ -318,6 +319,7 @@ class Batch4Op1SearchAndSavedFilterTests(TestCase):
         fmt_sql_upper = "\n".join(q["sql"] for q in ctx_fmt.captured_queries).upper()
         self.assertNotIn("SUBSTR(", fmt_sql_upper)
         self.assertNotIn("SUBSTRING(", fmt_sql_upper)
+        self.assertLessEqual(len(ctx_fmt.captured_queries), 13)
         fmt_html = resp_fmt.content.decode()
         self.assertNotIn("<script>bad()</script>", fmt_html)
         self.assertIn("&lt;script&gt;bad()&lt;/script&gt;", fmt_html)

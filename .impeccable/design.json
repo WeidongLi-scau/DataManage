@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-08T17:00:00+08:00",
+  "generatedAt": "2026-12-10T00:24:30+08:00",
   "title": "Design System: TeamInfo Research Workspace",
   "extensions": {
     "colorMeta": {
@@ -160,7 +160,7 @@
       }
     ],
     "dos": [
-      "Do use CSS @layer reset, tokens, base, layout, components, pages, utilities; without @import, splitting page-specific styles into css/{account,directory,detail,guide,upload,manage}.css, using single-source light-dark() tokens with @supports not fallback, and declaring @view-transition { navigation: auto; } inside @media (prefers-reduced-motion: no-preference) with reduce override.",
+      "Do use CSS @layer reset, tokens, base, layout, components, pages, utilities; without @import, splitting page-specific styles into css/{account,auth,directory,detail,guide,manage,publications,search,upload,workbench}.css, using single-source light-dark() tokens with @supports not fallback, and declaring @view-transition { navigation: auto; } inside @media (prefers-reduced-motion: no-preference) with reduce override.",
       "Do mark JS-only progressive controls with data-js-only (revealed synchronously by the <head> html.has-js script before first paint), use hidden=\"until-found\" + beforematch for workspace tabs, and keep all core workflows 100% functional without JavaScript.",
       "Do guard every keyboard shortcut (Enter, /, ?, ⌘K, j/k/p/s, Esc) against active IME composition (event.isComposing || event.keyCode === 229) and editable inputs.",
       "Do enforce --target-size: 2.75rem under @media (pointer: coarse), 0.75rem (12px) minimum readable UI font size, and font-size: max(1rem, 1em) on mobile/coarse form controls.",

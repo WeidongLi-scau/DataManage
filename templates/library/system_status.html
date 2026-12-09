@@ -187,7 +187,7 @@
     {% if orphan_file_count %}
       <span>孤儿待回收 <strong class="tabular">{{ orphan_reclaimable_bytes|filesizeformat }}</strong>（<span class="tabular">{{ orphan_file_count }}</span> 项：数据库孤儿 <span class="tabular">{{ orphan_stored_file_count }}</span> / {{ orphan_stored_file_bytes|filesizeformat }} · 孤儿预览 <span class="tabular">{{ orphan_preview_count }}</span> / {{ orphan_preview_bytes|filesizeformat }} · 未追踪对象 <span class="tabular">{{ untracked_object_count }}</span> / {{ untracked_object_bytes|filesizeformat }} · 孤儿原件 <span class="tabular">{{ orphan_original_count }}</span> / {{ orphan_original_bytes|filesizeformat }} · 孤儿缩略图 <span class="tabular">{{ orphan_thumbnail_count }}</span> / {{ orphan_thumbnail_bytes|filesizeformat }} · 过期暂存/分片 <span class="tabular">{{ orphan_pending_upload_count }}</span> / {{ orphan_pending_upload_bytes|filesizeformat }}）</span>
     {% else %}
-      <span>孤儿待回收 <strong class="tabular">0 字节</strong>（无待清理对象）</span>
+      <span>孤儿待回收 <strong class="tabular">{{ orphan_reclaimable_bytes|filesizeformat }}</strong>（<span class="tabular">0</span> 项 · 无待清理对象）</span>
     {% endif %}
   </div>
   {% if group_storage_rows %}
