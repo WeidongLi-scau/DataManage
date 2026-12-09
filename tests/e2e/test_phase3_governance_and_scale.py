@@ -3070,15 +3070,16 @@ await Promise.all([
 await ctx.close();
 return { errText, rowCount };
 """
-        res = run_node_playwright(
-            self,
-            scenario_js,
-            {
-                "baseUrl": self.server.base_url,
-                "username": self.member.username,
-                "password": DEFAULT_E2E_PASSWORD,
-            },
-        )
+        with override_settings(MAX_CHUNKED_FILE_SIZE=1024 * 1024):
+            res = run_node_playwright(
+                self,
+                scenario_js,
+                {
+                    "baseUrl": self.server.base_url,
+                    "username": self.member.username,
+                    "password": DEFAULT_E2E_PASSWORD,
+                },
+            )
         self.assertEqual(res["rowCount"], 1)
 
     # F14-T2-5

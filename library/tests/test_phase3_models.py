@@ -476,6 +476,7 @@ class Phase3ModelsTestCase(TestCase):
             {
                 "audit_action_created_idx": ["action", "-created_at"],
                 "audit_actor_created_idx": ["actor", "-created_at"],
+                "audit_obj_created_idx": ["object_type", "object_id", "-created_at"],
             },
         )
         log = AuditLog.objects.create(

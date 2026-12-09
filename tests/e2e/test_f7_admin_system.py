@@ -218,7 +218,8 @@ class F7AdminSystemTests(unittest.TestCase):
             group.refresh_from_db()
             self.assertEqual(group.name, "F7 新建课题组-更新")
             self.assertEqual(group.description, "Updated group desc")
-            self.assertEqual(list(group.members.values_list("pk", flat=True)), [self.member.pk])
+            self.assertEqual(list(group.managers.values_list("pk", flat=True)), [self.member.pk])
+            self.assertEqual(list(group.members.values_list("pk", flat=True)), [])
         finally:
             client.close()
 

@@ -2081,7 +2081,7 @@ print(json.dumps({"group_id": grp.pk}))
                     },
                 )
                 self.assertEqual(oversize.status_code, 200)
-                self.assertIn("超过 1 GB 上限", oversize.text)
+                self.assertIn("超过 64 B 上限", oversize.text)
 
                 # Server remains healthy after 429 and upload rejection
                 health = c.get("/health/")

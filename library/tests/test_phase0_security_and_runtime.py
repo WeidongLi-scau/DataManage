@@ -1089,7 +1089,11 @@ class Phase0SentinelAndSecurityTests(TestCase):
             r"map\s+\$http_x_forwarded_proto\s+\$teaminfo_forwarded_proto\s*\{[^}]*"
             r"default\s+\$scheme;\s*https\s+https;\s*http\s+http;\s*\}",
         )
-        self.assertEqual(conf.count("proxy_set_header X-Forwarded-Proto $teaminfo_forwarded_proto;"), 7)
+        self.assertEqual(conf.count("proxy_set_header X-Forwarded-Proto $teaminfo_forwarded_proto;"), 8)
+        self.assertIn("location ^~ /api/v1/uploads/chunked/", conf)
+        chunked_block = conf.split("location ^~ /api/v1/uploads/chunked/", 1)[1].split("location ", 1)[0]
+        self.assertIn("proxy_set_header X-Forwarded-Proto $teaminfo_forwarded_proto;", chunked_block)
+        self.assertIn("proxy_set_header X-Request-ID $request_id;", chunked_block)
         self.assertNotIn("proxy_set_header X-Forwarded-Proto $scheme;", conf)
         self.assertIn("include /etc/nginx/realip*.conf;", conf)
         self.assertNotIn("/etc/nginx/conf.d/realip", conf)

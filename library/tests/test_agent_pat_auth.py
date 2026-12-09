@@ -371,13 +371,30 @@ class AgentAPICidrAndRateLimitTests(TestCase):
         with override_settings(AGENT_API_ALLOWED_CIDRS=["10.20.0.0/16"], TRUSTED_PROXY_CIDRS=["127.0.0.1/32"]):
             for label, extra_headers in cases:
                 with self.subTest(case=label):
-                    with self.assertNumQueries(0):
+                    before_audit_count = AuditLog.objects.filter(action="api.auth.denied").count()
+                    with CaptureQueriesContext(connection) as queries:
                         resp = self.client.get(me_url, REMOTE_ADDR="198.51.100.42", **extra_headers)
                     self.assertEqual(resp.status_code, 401)
                     self.assertEqual(resp["Cache-Control"], "private, no-store")
                     self.assertEqual(resp["X-Content-Type-Options"], "nosniff")
                     self.assertEqual(resp.json()["error"]["code"], "AUTH_INVALID")
                     self.assertEqual(resp.json()["error"]["details"], {"reason": "cidr_not_allowed"})
+                    lookup_queries = [
+                        q["sql"]
+                        for q in queries
+                        if "library_personalaccesstoken" in q["sql"].lower() or "auth_user" in q["sql"].lower()
+                    ]
+                    self.assertEqual(lookup_queries, [])
+                    self.assertEqual(len(queries), 1)
+                    self.assertIn("library_auditlog", queries[0]["sql"].lower())
+                    self.assertEqual(AuditLog.objects.filter(action="api.auth.denied").count(), before_audit_count + 1)
+                    latest_log = AuditLog.objects.filter(action="api.auth.denied").order_by("-pk").first()
+                    self.assertIsNotNone(latest_log)
+                    self.assertIsNone(latest_log.actor)
+                    self.assertEqual(latest_log.details.get("reason"), "cidr_not_allowed")
+                    serialized_details = str(latest_log.details)
+                    for secret in (self.raw1, revoked_raw, expired_raw, invalid_raw):
+                        self.assertNotIn(secret, serialized_details)
 
         self.token1.refresh_from_db()
         self.assertIsNone(self.token1.last_used_at)
@@ -534,7 +551,7 @@ class PatWebUITests(TestCase):
         acc_html = acc_get.content.decode("utf-8")
         self.assertEqual(acc_html.count("app-core.js"), 1)
         self.assertNotIn("workflows.js", acc_html)
-        self._assert_nav_aria_current_unique(acc_html, reverse("home"))
+        self._assert_nav_aria_current_unique(acc_html, reverse("personal_settings"))
         self.assertIn('value="read" id="id_scopes_0" checked', acc_html)
         self.assertNotIn('value="write" id="id_scopes_1" checked', acc_html)
         self.assertNotIn('value="delete" id="id_scopes_2" checked', acc_html)

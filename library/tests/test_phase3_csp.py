@@ -123,8 +123,16 @@ class TemplateCSPStaticHygieneTests(TestCase):
 
     def test_all_js_files_have_zero_inline_style_writes(self):
         js_dir = BASE_DIR / "library" / "static" / "library" / "js"
-        js_files = sorted(js_dir.glob("*.js"))
-        self.assertGreaterEqual(len(js_files), 8)
+        vendor_wrappers = [
+            BASE_DIR / "library" / "static" / "library" / "vendor" / "pdfjs" / "teaminfo-pdf-viewer.mjs",
+            BASE_DIR / "library" / "static" / "library" / "vendor" / "katex" / "katex-render.js",
+            BASE_DIR / "library" / "static" / "library" / "vendor" / "mermaid" / "mermaid-frame.js",
+        ]
+        app_js_files = sorted(js_dir.glob("*.js"))
+        self.assertGreaterEqual(len(app_js_files), 8)
+        for wrapper in vendor_wrappers:
+            self.assertTrue(wrapper.is_file(), f"Missing vendor wrapper script: {wrapper}")
+        js_files = [*app_js_files, *vendor_wrappers]
         string_or_comment_re = re.compile(
             r'("(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`)|//[^\n]*|/\*[\s\S]*?\*/'
         )
@@ -357,7 +365,9 @@ class StrictCSPMiddlewareAndHeadersTests(TestCase):
         conf_text = NGINX_CONF_PATH.read_text(encoding="utf-8")
         blocks = _extract_nginx_location_blocks(conf_text)
 
-        immutable_static_loc = r'~ "^/static/(.+\.[0-9a-f]{12}\.(?:css|js|svg|png|ico|webmanifest))$"'
+        immutable_static_loc = (
+            r'~ "^/static/(.+\.[0-9a-f]{12}\.(?:css|js|mjs|wasm|woff2?|ttf|eot|svg|png|ico|webmanifest))$"'
+        )
         proxied_locations = {
             "/",
             "= /login/",
@@ -400,6 +410,7 @@ class StrictCSPMiddlewareAndHeadersTests(TestCase):
         self.assertIn("limit_req_zone $binary_remote_addr zone=api_limit:10m rate=120r/m;", conf_text)
         self.assertIn("text/csv", conf_text)
         self.assertIn("application/x-bibtex", conf_text)
+        self.assertIn("application/javascript mjs;", conf_text)
 
         for loc in expected_locations:
             self.assertIn(loc, blocks, f"Missing Nginx location block: {loc}")

@@ -1889,6 +1889,7 @@ if (!(await page.locator("main").textContent()).includes("F6 NoJS Preset")) {
 }
 
 const row = page.locator(".saved-filter-manage-row", { hasText: "F6 NoJS Preset" });
+await row.locator("details.confirm-inline-fallback summary").click();
 await Promise.all([
   page.waitForNavigation({ waitUntil: "load" }),
   row.locator("form.inline-action-form button[type='submit']").click(),

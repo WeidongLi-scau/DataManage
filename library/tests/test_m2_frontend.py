@@ -192,7 +192,7 @@ class M2FrontendRegressionTests(TestCase):
             nav_html = nav_match.group(1)
             self.assertEqual(nav_html.count('aria-current="page"'), 1, f"Failed uniqueness for {url_name}")
             if url_name == "manage_collections":
-                self.assertIn('href="/manage/collections/" aria-current="page"', nav_html)
+                self.assertIn('href="/collections/" aria-current="page"', nav_html)
             else:
                 self.assertIn('href="/manage/" aria-current="page"', nav_html)
 

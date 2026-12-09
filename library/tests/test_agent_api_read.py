@@ -288,7 +288,7 @@ class AgentAPIDiscoveryTests(TestCase):
         self.assertFalse(data["features"]["hard_purge_exposed"])
         self.assertIn(".pdf", data["supported_formats"]["previewable_extensions"])
         self.assertEqual(data["scopes"], ["read", "write", "delete"])
-        self.assertEqual(data["citation_formats"], ["bibtex", "gbt7714", "apa"])
+        self.assertEqual(data["citation_formats"], ["bibtex", "gbt7714", "apa", "ris", "csljson", "ieee"])
 
     def test_me_returns_accessible_groups_collections_categories_and_journals(self):
         resp = self.client.get(reverse("agent_api:me"), HTTP_AUTHORIZATION=f"Bearer {self.read_raw}")
@@ -1062,6 +1062,11 @@ class AgentAPIProjectTreeWorkspaceAndPublicationsTests(TestCase):
             self.assertEqual(miss.status_code, 404)
             self.assertEqual(miss.json()["error"]["code"], "NOT_FOUND")
 
+        # RIS export now supported -> 200; invalid format -> 400
+        ris_resp = self.client.get(f"{url}?ids={self.pub1.pk}&format=ris", **headers)
+        self.assertEqual(ris_resp.status_code, 200)
+        self.assertIn("TY  -", ris_resp.content.decode("utf-8"))
+
         # Invalid ids / format -> 400
         self.assertEqual(self.client.get(f"{url}?ids=1,,2", **headers).status_code, 400)
-        self.assertEqual(self.client.get(f"{url}?ids={self.pub1.pk}&format=ris", **headers).status_code, 400)
+        self.assertEqual(self.client.get(f"{url}?ids={self.pub1.pk}&format=invalid_fmt", **headers).status_code, 400)
