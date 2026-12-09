@@ -1,10 +1,24 @@
 FROM python:3.13-slim-bookworm AS base
 
 ARG PIP_INDEX_URL="https://pypi.org/simple"
+ARG APT_MIRROR=""
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1
+
+RUN if [ -n "${APT_MIRROR}" ] && [ "${APT_MIRROR}" != "deb.debian.org" ]; then \
+        sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources; \
+    fi \
+    && apt-get -o Acquire::Retries=5 update && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+    poppler-utils \
+    7zip \
+    libarchive-tools \
+    tesseract-ocr \
+    tesseract-ocr-chi-sim \
+    tesseract-ocr-eng \
+    fonts-noto-cjk \
+    && rm -rf /var/lib/apt/lists/*
 
 RUN useradd --system --uid 10001 --create-home appuser
 
@@ -36,7 +50,6 @@ RUN if [ -n "${APT_MIRROR}" ] && [ "${APT_MIRROR}" != "deb.debian.org" ]; then \
     libreoffice-writer \
     libreoffice-impress \
     libreoffice-calc \
-    fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --chown=appuser:appuser . /app

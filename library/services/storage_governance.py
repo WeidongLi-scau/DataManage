@@ -13,10 +13,11 @@ from django.db import transaction
 from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 
-from library.models import MaterialVersion, StoredFile, UploadBatchItem
+from library.models import ChunkedUploadSession, MaterialVersion, StoredFile, UploadBatchItem
 
 logger = logging.getLogger(__name__)
 _THUMBNAIL_NAME_RE = re.compile(r"^([0-9a-f]{64})_\d+x\d+\.(?:png|jpg)$", re.IGNORECASE)
+ORPHAN_STORAGE_CACHE_TTL = 3600
 
 
 class StorageGCLockError(RuntimeError):
@@ -27,6 +28,35 @@ def orphan_storage_cache_key() -> str:
     db_name = str(settings.DATABASES["default"].get("NAME", ""))
     media_sig = hashlib.sha256(f"{db_name}:{settings.MEDIA_ROOT}".encode()).hexdigest()[:16]
     return f"teaminfo:system_orphan_storage:{media_sig}"
+
+
+def _active_chunk_upload_ids(now: datetime) -> set[str]:
+    try:
+        return {
+            str(uid)
+            for uid in ChunkedUploadSession.objects.filter(
+                status=ChunkedUploadSession.Status.ACTIVE,
+                expires_at__gt=now,
+            ).values_list("upload_id", flat=True)
+        }
+    except Exception:
+        return set()
+
+
+def _is_active_chunk_staging_path(staging_root: Path, path: Path, active_ids: set[str]) -> bool:
+    if not active_ids:
+        return False
+    try:
+        rel_parts = path.relative_to(staging_root).parts
+    except ValueError:
+        return False
+    if not rel_parts:
+        return False
+    head = rel_parts[0]
+    for uid in active_ids:
+        if head == uid or head.startswith(f"{uid}."):
+            return True
+    return False
 
 
 def _safe_media_path(media_root: Path, rel_name: str) -> Path | None:
@@ -64,8 +94,27 @@ def _iter_files_under(directory: Path):
                 yield path
 
 
+def _prune_stale_empty_dirs(root_dir: Path, cutoff: datetime) -> None:
+    if not root_dir.is_dir():
+        return
+    root_resolved = root_dir.resolve()
+    for current, dirnames, filenames in os.walk(root_resolved, topdown=False, followlinks=False):
+        current_path = Path(current)
+        if current_path == root_resolved or current_path.is_symlink():
+            continue
+        if dirnames or filenames:
+            continue
+        try:
+            st = current_path.stat()
+            if datetime.fromtimestamp(st.st_mtime, tz=UTC) > cutoff:
+                continue
+            current_path.rmdir()
+        except OSError:
+            continue
+
+
 def estimate_orphan_storage(*, grace_hours: float | None = None) -> dict:
-    """Estimate reclaimable orphan storage across unreferenced StoredFiles, untracked objects, originals, previews, and thumbnails."""
+    """Estimate reclaimable orphan storage across unreferenced StoredFiles, untracked objects, originals, previews, thumbnails, and expired pending uploads."""
     if grace_hours is not None and grace_hours < 0:
         raise ValueError("grace_hours must be >= 0")
 
@@ -168,6 +217,27 @@ def estimate_orphan_storage(*, grace_hours: float | None = None) -> dict:
         orphan_thumbnail_count += 1
         orphan_thumbnail_bytes += stat.st_size
 
+    orphan_pending_count = 0
+    orphan_pending_bytes = 0
+    pending_ttl_seconds = max(0.0, float(getattr(settings, "PENDING_UPLOAD_TTL_SECONDS", 86400)))
+    if grace_hours is not None:
+        pending_ttl_seconds = max(float(grace_hours) * 3600.0, pending_ttl_seconds)
+    pending_cutoff = now - timedelta(seconds=pending_ttl_seconds)
+    active_chunk_ids = _active_chunk_upload_ids(now)
+    for staging_name in ("_pending_uploads", "_chunk_uploads"):
+        staging_root = media_root / staging_name
+        for path in _iter_files_under(staging_root):
+            if staging_name == "_chunk_uploads" and _is_active_chunk_staging_path(staging_root, path, active_chunk_ids):
+                continue
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            if datetime.fromtimestamp(stat.st_mtime, tz=UTC) > pending_cutoff:
+                continue
+            orphan_pending_count += 1
+            orphan_pending_bytes += stat.st_size
+
     return {
         "orphan_stored_file_count": orphan_sf_count,
         "orphan_stored_file_bytes": orphan_sf_bytes,
@@ -179,12 +249,15 @@ def estimate_orphan_storage(*, grace_hours: float | None = None) -> dict:
         "orphan_preview_bytes": orphan_preview_bytes,
         "orphan_thumbnail_count": orphan_thumbnail_count,
         "orphan_thumbnail_bytes": orphan_thumbnail_bytes,
+        "orphan_pending_upload_count": orphan_pending_count,
+        "orphan_pending_upload_bytes": orphan_pending_bytes,
         "orphan_file_count": (
             orphan_sf_count
             + untracked_object_count
             + orphan_original_count
             + orphan_preview_count
             + orphan_thumbnail_count
+            + orphan_pending_count
         ),
         "orphan_reclaimable_bytes": (
             orphan_sf_bytes
@@ -192,6 +265,7 @@ def estimate_orphan_storage(*, grace_hours: float | None = None) -> dict:
             + orphan_original_bytes
             + orphan_preview_bytes
             + orphan_thumbnail_bytes
+            + orphan_pending_bytes
         ),
     }
 
@@ -245,6 +319,7 @@ def run_storage_gc(*, dry_run: bool = False, grace_hours: float = 24.0) -> dict:
             "orphan_originals_deleted": 0,
             "orphan_previews_deleted": 0,
             "orphan_thumbnails_deleted": 0,
+            "orphan_pending_uploads_deleted": 0,
             "reclaimed_bytes": 0,
         }
 
@@ -475,6 +550,49 @@ def run_storage_gc(*, dry_run: bool = False, grace_hours: float = 24.0) -> dict:
                 except OSError:
                     logger.warning("Failed to unlink orphan thumbnail %s", path.name, exc_info=True)
 
+        # Phase 5: Expired staging files under MEDIA_ROOT/_pending_uploads/ (and _chunk_uploads/ if present)
+        pending_ttl_seconds = max(
+            float(grace_hours) * 3600.0,
+            max(0.0, float(getattr(settings, "PENDING_UPLOAD_TTL_SECONDS", 86400))),
+        )
+        pending_cutoff = now - timedelta(seconds=pending_ttl_seconds)
+        active_chunk_ids = _active_chunk_upload_ids(now)
+        for staging_name in ("_pending_uploads", "_chunk_uploads"):
+            staging_root = media_root / staging_name
+            for path in _iter_files_under(staging_root):
+                if staging_name == "_chunk_uploads" and _is_active_chunk_staging_path(
+                    staging_root, path, active_chunk_ids
+                ):
+                    stats["skipped_grace"] += 1
+                    continue
+                try:
+                    stat = path.stat()
+                except OSError:
+                    continue
+                if datetime.fromtimestamp(stat.st_mtime, tz=UTC) > pending_cutoff:
+                    stats["skipped_grace"] += 1
+                    continue
+                if dry_run:
+                    stats["orphan_pending_uploads_deleted"] += 1
+                    stats["reclaimed_bytes"] += stat.st_size
+                    continue
+                try:
+                    st = path.stat()
+                    if datetime.fromtimestamp(st.st_mtime, tz=UTC) > pending_cutoff:
+                        stats["skipped_grace"] += 1
+                        continue
+                    size = st.st_size
+                    path.unlink()
+                    stats["orphan_pending_uploads_deleted"] += 1
+                    stats["reclaimed_bytes"] += size
+                    _prune_empty_dirs(path.parent, staging_root)
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    logger.warning("Failed to unlink expired staging file %s", path.name, exc_info=True)
+            if not dry_run:
+                _prune_stale_empty_dirs(staging_root, pending_cutoff)
+
         if not dry_run:
             try:
                 cache.delete(orphan_storage_cache_key())
@@ -488,3 +606,46 @@ def run_storage_gc(*, dry_run: bool = False, grace_hours: float = 24.0) -> dict:
         except OSError:
             pass
         lock_handle.close()
+
+
+def refresh_orphan_storage_cache(
+    *,
+    grace_hours: float | None = None,
+    ttl_seconds: int = ORPHAN_STORAGE_CACHE_TTL,
+    use_cache: bool = True,
+    estimator=None,
+) -> dict:
+    """Compute orphan storage estimate and store it in Django cache."""
+    fn = estimator or estimate_orphan_storage
+    raw_stats = fn(grace_hours=grace_hours)
+    stats = dict(raw_stats) if isinstance(raw_stats, dict) else {}
+    stats.setdefault("cached_at", timezone.now().isoformat())
+    if use_cache:
+        try:
+            cache.set(orphan_storage_cache_key(), stats, timeout=max(1, int(ttl_seconds)))
+        except Exception:
+            logger.warning("Failed to write orphan storage cache", exc_info=True)
+    return stats
+
+
+def get_cached_orphan_storage(
+    *,
+    grace_hours: float | None = None,
+    ttl_seconds: int = ORPHAN_STORAGE_CACHE_TTL,
+    use_cache: bool = True,
+    estimator=None,
+) -> dict:
+    """Return cached orphan storage estimate, refreshing it on cache miss."""
+    if use_cache:
+        try:
+            cached = cache.get(orphan_storage_cache_key())
+            if isinstance(cached, dict):
+                return cached
+        except Exception:
+            pass
+    return refresh_orphan_storage_cache(
+        grace_hours=grace_hours,
+        ttl_seconds=ttl_seconds,
+        use_cache=use_cache,
+        estimator=estimator,
+    )

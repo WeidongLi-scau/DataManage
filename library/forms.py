@@ -1,7 +1,11 @@
+import ipaddress
+import re
+
 from django import forms
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.forms import PasswordChangeForm, UsernameField
+from django.db import transaction
 from django.db.models import Q
 from django.forms.models import ModelChoiceIteratorValue
 from django.utils import timezone
@@ -16,11 +20,12 @@ from .models import (
     Material,
     MaterialCategory,
     MaterialCollection,
+    MaterialLifecycleStatus,
     PersonalAccessToken,
     PublicationMetadata,
 )
-from .permissions import accessible_groups
-from .services.folders import _parse_template_nodes
+from .permissions import accessible_groups, sync_user_group_memberships
+from .services.folders import _parse_template_node_name, _parse_template_nodes
 from .services.material_ops import (
     MAX_VERSION_CHANGE_NOTE_LENGTH,
     MAX_VERSION_LABEL_LENGTH,
@@ -545,10 +550,59 @@ class MaterialCategoryForm(forms.ModelForm):
 
 
 class JournalForm(forms.ModelForm):
+    CAS_PARTITION_CHOICES = (
+        ("", "未标注"),
+        ("1区", "1区"),
+        ("1区 Top", "1区 Top"),
+        ("2区", "2区"),
+        ("3区", "3区"),
+        ("4区", "4区"),
+    )
+    CCF_RANK_CHOICES = (
+        ("", "未标注"),
+        ("A", "CCF A"),
+        ("B", "CCF B"),
+        ("C", "CCF C"),
+    )
+
+    cas_partition = forms.CharField(
+        label="中科院分区",
+        max_length=32,
+        required=False,
+        widget=forms.TextInput(attrs={"list": "cas-partition-options", "placeholder": "如：1区、1区 Top、2区"}),
+    )
+    ccf_rank = forms.ChoiceField(
+        label="CCF 等级",
+        choices=CCF_RANK_CHOICES,
+        required=False,
+    )
+    impact_factor = forms.DecimalField(
+        label="影响因子 (IF)",
+        required=False,
+        min_value=0,
+        max_digits=7,
+        decimal_places=3,
+        widget=forms.NumberInput(attrs={"step": "0.001", "min": "0", "placeholder": "如：14.300"}),
+    )
+    issn = forms.CharField(
+        label="ISSN",
+        max_length=32,
+        required=False,
+        widget=forms.TextInput(attrs={"placeholder": "如：1089-778X"}),
+    )
+
     class Meta:
         model = Journal
-        fields = ["name", "abbreviation", "is_active"]
-        labels = {"name": "期刊名称", "abbreviation": "缩写", "is_active": "启用"}
+        fields = ["name", "abbreviation", "cas_partition", "ccf_rank", "impact_factor", "issn", "is_active"]
+        labels = {
+            "name": "期刊名称",
+            "abbreviation": "缩写",
+            "cas_partition": "中科院分区",
+            "ccf_rank": "CCF 等级",
+            "impact_factor": "影响因子 (IF)",
+            "issn": "ISSN",
+            "is_active": "启用",
+        }
 
     def clean_name(self):
         name = " ".join(strip_nul(self.cleaned_data["name"]).split())
@@ -559,6 +613,15 @@ class JournalForm(forms.ModelForm):
         if matches.exists():
             raise forms.ValidationError("目录中已有相同名称的期刊，请选择现有条目或调整名称。")
         return name
+
+    def clean_cas_partition(self):
+        return " ".join(strip_nul(self.cleaned_data.get("cas_partition") or "").split())
+
+    def clean_ccf_rank(self):
+        return strip_nul(self.cleaned_data.get("ccf_rank") or "").strip().upper()
+
+    def clean_issn(self):
+        return " ".join(strip_nul(self.cleaned_data.get("issn") or "").split()).upper()
 
     def clean(self):
         return _strip_cleaned_strings(super().clean())
@@ -595,6 +658,13 @@ class ManagedUserCreateForm(forms.ModelForm):
                 (ModelChoiceIteratorValue(group.pk, group), str(group)) for group in group_choices
             ]
 
+    def save(self, commit=True):
+        user = super().save(commit=commit)
+        if commit:
+            with transaction.atomic():
+                sync_user_group_memberships(user, self.cleaned_data.get("archive_groups") or [])
+        return user
+
 
 class ManagedUserEditForm(forms.ModelForm):
     archive_groups = BoundedModelMultipleChoiceField(
@@ -623,15 +693,31 @@ class ManagedUserEditForm(forms.ModelForm):
             self.fields["archive_groups"].choices = [
                 (ModelChoiceIteratorValue(group.pk, group), str(group)) for group in group_choices
             ]
-        self.fields["archive_groups"].initial = self.instance.archive_groups.filter(pk__in=groups.values("pk"))
-        self._preserved_groups = (
-            list(self.instance.archive_groups.exclude(pk__in=groups.values("pk"))) if self.instance.pk else []
-        )
-        self.managed_groups = (
-            list(self.instance.managed_archive_groups.filter(is_active=True).order_by("name", "pk"))
-            if self.instance.pk
-            else []
-        )
+        if self.instance.pk:
+            visible_ids = set(groups.values_list("pk", flat=True))
+            gm_rows = list(GroupMembership.objects.filter(user=self.instance).values_list("group_id", "role"))
+            gm_role_by_gid = {gid: role for gid, role in gm_rows}
+            member_role_gids = {gid for gid, role in gm_role_by_gid.items() if role != GroupMembership.Role.MANAGER}
+            manager_role_gids = {gid for gid, role in gm_role_by_gid.items() if role == GroupMembership.Role.MANAGER}
+            legacy_member_gids = set(self.instance.archive_groups.values_list("pk", flat=True)) - set(
+                gm_role_by_gid.keys()
+            )
+            legacy_manager_gids = set(
+                self.instance.managed_archive_groups.filter(is_active=True).values_list("pk", flat=True)
+            ) - set(gm_role_by_gid.keys())
+            effective_member_gids = member_role_gids | legacy_member_gids
+            effective_manager_gids = manager_role_gids | legacy_manager_gids
+            self.fields["archive_groups"].initial = ArchiveGroup.objects.filter(
+                pk__in=(effective_member_gids & visible_ids)
+            )
+            self._preserved_groups = list(ArchiveGroup.objects.filter(pk__in=(effective_member_gids - visible_ids)))
+            self.managed_groups = list(
+                ArchiveGroup.objects.filter(is_active=True, pk__in=effective_manager_gids).order_by("name", "pk")
+            )
+        else:
+            self.fields["archive_groups"].initial = ArchiveGroup.objects.none()
+            self._preserved_groups = []
+            self.managed_groups = []
         if self.actor and not self.actor.is_superuser:
             self.fields["is_staff"].disabled = True
 
@@ -672,7 +758,11 @@ class ManagedUserEditForm(forms.ModelForm):
     def save(self, commit=True):
         user = super().save(commit=commit)
         if commit:
-            user.archive_groups.set(list(self.cleaned_data["archive_groups"]) + self._preserved_groups)
+            with transaction.atomic():
+                selected_groups = (
+                    list(self.cleaned_data["archive_groups"]) + self._preserved_groups + self.managed_groups
+                )
+                sync_user_group_memberships(user, selected_groups)
         return user
 
 
@@ -701,10 +791,11 @@ class PersonalProfileForm(forms.ModelForm):
 class ArchiveGroupForm(forms.ModelForm):
     class Meta:
         model = ArchiveGroup
-        fields = ["name", "description", "members", "managers", "is_active"]
+        fields = ["name", "description", "default_lifecycle_status", "members", "managers", "is_active"]
         labels = {
             "name": "分组名称",
             "description": "分组说明",
+            "default_lifecycle_status": "上传默认生命周期状态",
             "members": "成员",
             "managers": "项目负责人/集合管理员",
             "is_active": "启用",
@@ -714,6 +805,12 @@ class ArchiveGroupForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        if "default_lifecycle_status" in self.fields:
+            self.fields["default_lifecycle_status"].required = False
+            self.fields["default_lifecycle_status"].choices = [
+                ("", "未指定（上传默认为草稿）"),
+                *MaterialLifecycleStatus.choices,
+            ]
         if self.instance.pk and self.instance.is_public:
             for field_name in ("members", "managers", "is_active"):
                 self.fields.pop(field_name, None)
@@ -721,8 +818,11 @@ class ArchiveGroupForm(forms.ModelForm):
         user_model = get_user_model()
         base_q = Q(is_active=True, is_superuser=False)
         if self.instance.pk:
-            existing_member_ids = list(self.instance.members.values_list("pk", flat=True))
-            existing_manager_ids = list(self.instance.managers.values_list("pk", flat=True))
+            gm_rows = list(GroupMembership.objects.filter(group=self.instance).values_list("user_id", "role"))
+            gm_member_ids = [uid for uid, role in gm_rows if role != GroupMembership.Role.MANAGER]
+            gm_manager_ids = [uid for uid, role in gm_rows if role == GroupMembership.Role.MANAGER]
+            existing_member_ids = list(set(self.instance.members.values_list("pk", flat=True)) | set(gm_member_ids))
+            existing_manager_ids = list(set(self.instance.managers.values_list("pk", flat=True)) | set(gm_manager_ids))
             self.fields["members"].queryset = (
                 user_model.objects.filter(base_q | Q(pk__in=existing_member_ids)).distinct().order_by("username", "pk")
             )
@@ -735,7 +835,61 @@ class ArchiveGroupForm(forms.ModelForm):
             self.fields["managers"].queryset = candidate_qs
 
     def clean(self):
-        return _strip_cleaned_strings(super().clean())
+        cleaned = _strip_cleaned_strings(super().clean())
+        if self.instance.pk and not self.instance.is_public and self.instance.is_active:
+            will_be_active = cleaned.get("is_active", True)
+            if will_be_active and "managers" in cleaned:
+                non_mgr_gm_uids = (
+                    GroupMembership.objects.filter(group=self.instance)
+                    .exclude(role=GroupMembership.Role.MANAGER)
+                    .values("user_id")
+                )
+                had_active_managers = (
+                    GroupMembership.objects.filter(
+                        group=self.instance,
+                        role=GroupMembership.Role.MANAGER,
+                        user__is_active=True,
+                    ).exists()
+                    or self.instance.managers.filter(is_active=True).exclude(pk__in=non_mgr_gm_uids).exists()
+                )
+                had_any_managers = (
+                    had_active_managers
+                    or GroupMembership.objects.filter(
+                        group=self.instance,
+                        role=GroupMembership.Role.MANAGER,
+                    ).exists()
+                    or self.instance.managers.exclude(pk__in=non_mgr_gm_uids).exists()
+                )
+                selected_managers = list(cleaned.get("managers") or [])
+                if had_active_managers and not any(u.is_active for u in selected_managers):
+                    self.add_error("managers", "项目组至少需要保留一名有效负责人，无法移除最后一位负责人。")
+                elif had_any_managers and not selected_managers:
+                    self.add_error("managers", "项目组至少需要保留一名负责人，无法移除最后一位负责人。")
+        return cleaned
+
+
+def parse_allowed_cidrs(raw_value) -> list[str]:
+    if raw_value is None:
+        return []
+    if isinstance(raw_value, (list, tuple)):
+        candidates = [strip_nul(str(item)).strip() for item in raw_value]
+    else:
+        text = strip_nul(str(raw_value)).strip()
+        candidates = [part.strip() for part in re.split(r"[\s,;]+", text) if part.strip()]
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for entry in candidates:
+        if not entry:
+            continue
+        try:
+            net = ipaddress.ip_network(entry, strict=False)
+        except ValueError as exc:
+            raise forms.ValidationError(f"无效的 IP 或 CIDR 网段：{entry}") from exc
+        cidr_str = str(net)
+        if cidr_str not in seen:
+            seen.add(cidr_str)
+            normalized.append(cidr_str)
+    return normalized
 
 
 class PersonalAccessTokenCreateForm(forms.Form):
@@ -772,8 +926,22 @@ class PersonalAccessTokenCreateForm(forms.Form):
         required=False,
         min_value=1,
         max_value=3650,
-        help_text="留空表示长期有效；建议为 Agent 令牌设置 30–90 天。",
+        help_text="留空表示按系统策略上限自动设置；建议为 Agent 令牌设置 30–90 天。",
         widget=forms.NumberInput(attrs={"min": 1, "max": 3650, "placeholder": "例如：90"}),
+    )
+    allowed_cidrs = forms.CharField(
+        label="IP / CIDR 白名单（可选）",
+        required=False,
+        help_text="每行或逗号分隔一个 IP/CIDR（如 10.20.0.0/16 或 192.168.1.10）；留空表示不限制来源 IP。",
+        widget=forms.Textarea(
+            attrs={
+                "rows": 2,
+                "placeholder": "例如：10.20.0.0/16, 192.168.1.10（留空不限制）",
+                "spellcheck": "false",
+                "autocorrect": "off",
+                "autocapitalize": "none",
+            }
+        ),
     )
 
     def __init__(self, *args, user=None, **kwargs):
@@ -781,12 +949,30 @@ class PersonalAccessTokenCreateForm(forms.Form):
         self.user = user
         if user is not None:
             self.fields["allowed_groups"].queryset = accessible_groups(user).order_by("name", "pk")
+        max_ttl = max(0, int(getattr(settings, "MAX_PAT_TTL_DAYS", 365)))
+        if max_ttl > 0:
+            self.fields["expires_in_days"].widget.attrs["max"] = max_ttl
+            self.fields[
+                "expires_in_days"
+            ].help_text = f"最长 {max_ttl} 天；留空将默认设为 {max_ttl} 天。建议为 Agent 令牌设置 30–90 天。"
+        else:
+            self.fields["expires_in_days"].help_text = "留空表示长期有效；建议为 Agent 令牌设置 30–90 天。"
 
     def clean_name(self):
         name = strip_nul(self.cleaned_data.get("name") or "").strip()
         if not name:
             raise forms.ValidationError("令牌名称不能为空。")
         return name
+
+    def clean_expires_in_days(self):
+        val = self.cleaned_data.get("expires_in_days")
+        max_ttl = max(0, int(getattr(settings, "MAX_PAT_TTL_DAYS", 365)))
+        if val is not None and max_ttl > 0 and val > max_ttl:
+            raise forms.ValidationError(f"令牌有效期不能超过系统上限 {max_ttl} 天。")
+        return val
+
+    def clean_allowed_cidrs(self):
+        return parse_allowed_cidrs(self.cleaned_data.get("allowed_cidrs") or "")
 
     def clean(self):
         cleaned = _strip_cleaned_strings(super().clean())
@@ -859,18 +1045,25 @@ def _template_nodes_to_lines(nodes, prefix="") -> list[str]:
         return lines
     for node in nodes:
         if isinstance(node, str):
-            path = f"{prefix}/{node}" if prefix else node
-            lines.append(path)
+            clean_node, is_req = _parse_template_node_name(node)
+            if not clean_node:
+                continue
+            path = f"{prefix}/{clean_node}" if prefix else clean_node
+            lines.append(f"*{path}" if is_req else path)
         elif isinstance(node, dict):
-            name = str(node.get("name") or "").strip()
+            raw_name = str(node.get("name") or "").strip()
+            name, name_req = _parse_template_node_name(raw_name)
             if not name:
                 continue
+            is_req = bool(node.get("required")) or name_req
             path = f"{prefix}/{name}" if prefix else name
             children = node.get("children") or []
             if children:
+                if is_req:
+                    lines.append(f"*{path}")
                 lines.extend(_template_nodes_to_lines(children, prefix=path))
             else:
-                lines.append(path)
+                lines.append(f"*{path}" if is_req else path)
     return lines
 
 
@@ -892,20 +1085,30 @@ def _lines_to_template_nodes(text: str) -> list[dict]:
     root_nodes: list[dict] = []
     root_index: dict[str, dict] = {}
     for raw_line in stripped.splitlines():
-        line = raw_line.strip().strip("/")
-        if not line:
+        raw_trimmed = raw_line.strip().strip("/")
+        if not raw_trimmed:
             continue
-        segments = [seg.strip() for seg in line.split("/") if seg.strip()]
+        line_body, line_required = _parse_template_node_name(raw_trimmed)
+        line_body = line_body.strip("/")
+        segments = [seg.strip() for seg in line_body.split("/") if seg.strip()]
         if not segments:
             continue
         curr_list = root_nodes
         curr_map = root_index
-        for seg in segments:
-            if seg not in curr_map:
-                node = {"name": seg, "children": []}
+        for idx, raw_seg in enumerate(segments):
+            seg_name, seg_required = _parse_template_node_name(raw_seg)
+            if not seg_name:
+                raise forms.ValidationError("目录名称不能为空。")
+            is_req = seg_required or (line_required and idx == len(segments) - 1)
+            if seg_name not in curr_map:
+                node: dict = {"name": seg_name, "children": []}
+                if is_req:
+                    node["required"] = True
                 curr_list.append(node)
-                curr_map[seg] = node
-            parent_node = curr_map[seg]
+                curr_map[seg_name] = node
+            elif is_req:
+                curr_map[seg_name]["required"] = True
+            parent_node = curr_map[seg_name]
             curr_list = parent_node["children"]
             curr_map = {child["name"]: child for child in curr_list if isinstance(child, dict) and "name" in child}
     if not root_nodes:
@@ -919,10 +1122,10 @@ class FolderTemplateForm(forms.ModelForm):
         widget=forms.Textarea(
             attrs={
                 "rows": 6,
-                "placeholder": "01_立项材料\n02_实验数据/原始记录\n02_实验数据/处理脚本\n03_结题归档",
+                "placeholder": "*01_立项材料\n02_实验数据/原始记录 [必交]\n02_实验数据/处理脚本\n03_结题归档",
             }
         ),
-        help_text="支持每行一条相对路径（如 01_文献/原始PDF），也支持直接粘贴 structure_json 数组。",
+        help_text='支持每行一条相对路径（如 01_文献/原始PDF），在行首加 * 或行尾加 [必交] 可标记为必交交付目录；也支持直接粘贴含 "required": true 的 JSON 数组。',
     )
 
     class Meta:

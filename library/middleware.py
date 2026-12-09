@@ -1,5 +1,10 @@
+from contextvars import ContextVar
+from datetime import UTC, datetime
+import json
 import logging
+import re
 import secrets
+import uuid
 
 from django.conf import settings
 from django.core.cache import cache
@@ -15,6 +20,63 @@ from django.http import Http404, RawPostDataException, UnreadablePostError
 from django.http.multipartparser import MultiPartParserError
 
 logger = logging.getLogger(__name__)
+
+_REQUEST_ID_CTX: ContextVar[str] = ContextVar("teaminfo_request_id", default="")
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{8,128}$")
+
+
+def get_current_request_id() -> str:
+    return _REQUEST_ID_CTX.get() or ""
+
+
+def _sanitize_request_id(raw_value: str | None) -> str:
+    candidate = (raw_value or "").strip()
+    if candidate and _REQUEST_ID_RE.fullmatch(candidate):
+        return candidate
+    return uuid.uuid4().hex
+
+
+class RequestIDLogFilter(logging.Filter):
+    """Attach the active request_id from contextvar to every log record."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not getattr(record, "request_id", None):
+            record.request_id = get_current_request_id() or "-"
+        return True
+
+
+class JsonLogFormatter(logging.Formatter):
+    """Structured single-line JSON log formatter for LOG_FORMAT=json deployments."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        payload: dict[str, object] = {
+            "ts": datetime.fromtimestamp(record.created, tz=UTC).isoformat(),
+            "level": record.levelname,
+            "logger": record.name,
+            "request_id": getattr(record, "request_id", None) or get_current_request_id() or "-",
+            "message": record.getMessage(),
+        }
+        if record.exc_info:
+            payload["exc_info"] = self.formatException(record.exc_info)
+        return json.dumps(payload, ensure_ascii=False)
+
+
+class RequestIDMiddleware:
+    """Propagate validated X-Request-ID from Nginx or mint a UUID4 hex, binding logging context."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        req_id = _sanitize_request_id(request.META.get("HTTP_X_REQUEST_ID"))
+        request.request_id = req_id
+        token = _REQUEST_ID_CTX.set(req_id)
+        try:
+            response = self.get_response(request)
+        finally:
+            _REQUEST_ID_CTX.reset(token)
+        response["X-Request-ID"] = req_id
+        return response
 
 
 class StrictCSPMiddleware:
@@ -53,45 +115,117 @@ def _is_agent_api_path(path: str) -> bool:
     return path == "/api/v1" or path.startswith("/api/v1/")
 
 
+def _matches_exempt_prefix(path: str, prefixes: tuple[str, ...]) -> bool:
+    for prefix in prefixes:
+        bare = prefix.rstrip("/")
+        if path == bare or path.startswith(f"{bare}/"):
+            return True
+    return False
+
+
 class PasswordChangeRequiredMiddleware:
-    allowed_paths = {"/password/change/", "/logout/", "/health/", "/favicon.ico"}
+    _no_account_query_paths = frozenset(
+        {
+            "/health/",
+            "/health/live",
+            "/health/live/",
+            "/health/ready",
+            "/health/ready/",
+            "/metrics",
+            "/metrics/",
+            "/favicon.ico",
+        }
+    )
+    _exempt_prefixes = ("/login/2fa/", "/login/oidc/", "/s/")
+    allowed_paths = {
+        "/password/change/",
+        "/logout/",
+        "/health/",
+        "/health/live",
+        "/health/live/",
+        "/health/ready",
+        "/health/ready/",
+        "/metrics",
+        "/metrics/",
+        "/favicon.ico",
+    }
 
     def __init__(self, get_response):
         self.get_response = get_response
 
     def __call__(self, request):
-        if request.path in {"/health/", "/favicon.ico"} or _is_agent_api_path(request.path):
+        path = request.path
+        if (
+            path in self._no_account_query_paths
+            or _is_agent_api_path(path)
+            or _matches_exempt_prefix(path, self._exempt_prefixes)
+        ):
             request.must_change_password = False
             return self.get_response(request)
 
         from .models import UserAccountState
 
         must_change = False
+        onboarding_dismissed = False
+        security_role = "standard"
         user = getattr(request, "user", None)
         if user is not None and getattr(user, "is_authenticated", False):
             session = getattr(request, "session", None)
-            if session and session.get("must_change_password"):
-                must_change = True
+            use_cache = not getattr(settings, "TESTING", False)
+            cache_key = f"must_change_pw:v1:{user.pk}"
+            cached = None
+            if use_cache:
+                try:
+                    cached = cache.get(cache_key)
+                except Exception:
+                    cached = None
+            if (
+                isinstance(cached, dict)
+                and "must_change_password" in cached
+                and "onboarding_dismissed" in cached
+                and "security_role" in cached
+            ):
+                must_change = bool(cached["must_change_password"])
+                onboarding_dismissed = bool(cached["onboarding_dismissed"])
+                security_role = cached["security_role"] or "standard"
             else:
-                use_cache = not getattr(settings, "TESTING", False)
-                cache_key = f"must_change_pw:v1:{user.pk}"
-                cached = None
+                row = (
+                    UserAccountState.objects.filter(user=user)
+                    .values_list("must_change_password", "onboarding_dismissed", "security_role")
+                    .first()
+                )
+                if row is not None:
+                    must_change = bool(row[0])
+                    onboarding_dismissed = bool(row[1])
+                    security_role = row[2] or "standard"
                 if use_cache:
                     try:
-                        cached = cache.get(cache_key)
+                        cache.set(
+                            cache_key,
+                            {
+                                "must_change_password": must_change,
+                                "onboarding_dismissed": onboarding_dismissed,
+                                "security_role": security_role,
+                            },
+                            timeout=60,
+                        )
                     except Exception:
-                        cached = None
-                if cached is not None:
-                    must_change = bool(cached)
-                else:
-                    must_change = UserAccountState.objects.filter(user=user, must_change_password=True).exists()
-                    if use_cache:
-                        try:
-                            cache.set(cache_key, must_change, timeout=60)
-                        except Exception:
-                            pass
+                        pass
+            if session and session.get("must_change_password"):
+                must_change = True
+            user._cached_security_role = security_role
         request.must_change_password = must_change
-        if must_change and request.path not in self.allowed_paths and not _is_agent_api_path(request.path):
+        request._account_state_flags = {
+            "must_change_password": must_change,
+            "onboarding_dismissed": onboarding_dismissed,
+            "security_role": security_role,
+        }
+        if (
+            must_change
+            and path not in self.allowed_paths
+            and not _is_agent_api_path(path)
+            and not _matches_exempt_prefix(path, self._exempt_prefixes)
+        ):
             from django.shortcuts import redirect
 
             return redirect("first_password_change")

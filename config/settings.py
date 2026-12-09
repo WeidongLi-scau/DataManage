@@ -31,6 +31,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "library.middleware.RequestIDMiddleware",
     "library.middleware.StrictCSPMiddleware",
     "library.middleware.AgentAPIMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
@@ -153,6 +154,8 @@ DATA_UPLOAD_MAX_NUMBER_FIELDS = int(os.environ.get("DATA_UPLOAD_MAX_NUMBER_FIELD
 MAX_UPLOAD_FILES = int(os.environ.get("MAX_UPLOAD_FILES", 500))
 MAX_UPLOAD_SIZE = int(os.environ.get("MAX_UPLOAD_SIZE", 100 * 1024 * 1024))
 MAX_BATCH_UPLOAD_SIZE = int(os.environ.get("MAX_BATCH_UPLOAD_SIZE", 1024 * 1024 * 1024))
+MAX_CHUNKED_FILE_SIZE = max(1, int(os.environ.get("MAX_CHUNKED_FILE_SIZE", 2 * 1024 * 1024 * 1024)))
+UPLOAD_CHUNKED_PART_SIZE = max(1, int(os.environ.get("UPLOAD_CHUNKED_PART_SIZE", 20 * 1024 * 1024)))
 UPLOAD_CHUNK_MAX_FILES = max(1, int(os.environ.get("UPLOAD_CHUNK_MAX_FILES", 50)))
 UPLOAD_CHUNK_MAX_SIZE_MB = max(1, int(os.environ.get("UPLOAD_CHUNK_MAX_SIZE_MB", 200)))
 PREVIEW_TEXT_MAX_BYTES = int(os.environ.get("PREVIEW_TEXT_MAX_BYTES", 2 * 1024 * 1024))
@@ -171,6 +174,7 @@ AGENT_API_MAX_TEXT_SLICE = max(1, int(os.environ.get("AGENT_API_MAX_TEXT_SLICE",
 AGENT_API_IP_FAIL_LIMIT = max(1, int(os.environ.get("AGENT_API_IP_FAIL_LIMIT", "30")))
 AGENT_API_IP_FAIL_WINDOW_SECONDS = max(1, int(os.environ.get("AGENT_API_IP_FAIL_WINDOW_SECONDS", "60")))
 MAX_ACTIVE_PATS_PER_USER = max(1, int(os.environ.get("MAX_ACTIVE_PATS_PER_USER", "50")))
+MAX_PAT_TTL_DAYS = max(0, int(os.environ.get("MAX_PAT_TTL_DAYS", "365")))
 TEAMINFO_SERVER_VERSION = os.environ.get("TEAMINFO_SERVER_VERSION", "1.0.0").strip() or "1.0.0"
 TEAMINFO_SKILL_VERSION = os.environ.get("TEAMINFO_SKILL_VERSION", "1.0.0").strip() or "1.0.0"
 TEAMINFO_MIN_SKILL_VERSION = os.environ.get("TEAMINFO_MIN_SKILL_VERSION", "1.0.0").strip() or "1.0.0"
@@ -189,7 +193,47 @@ DEV_SYNC_FILE_PROCESSING = (
 RQ_PROCESS_TIMEOUT = int(os.environ.get("RQ_PROCESS_TIMEOUT", "600"))
 RQ_MAX_QUEUE_DEPTH = int(os.environ.get("RQ_MAX_QUEUE_DEPTH", "500"))
 STALE_PROCESSING_MINUTES = int(os.environ.get("STALE_PROCESSING_MINUTES", "15"))
+OCR_ENABLED = os.environ.get("OCR_ENABLED", "1").strip().lower() in {"1", "true", "yes"}
+OCR_BACKEND = os.environ.get("OCR_BACKEND", "auto").strip().lower() or "auto"
+OCR_HTTP_URL = os.environ.get("OCR_HTTP_URL", "").strip()
+OCR_HTTP_TOKEN = os.environ.get("OCR_HTTP_TOKEN", "").strip()
+OCR_TIMEOUT_SECONDS = max(1, int(os.environ.get("OCR_TIMEOUT_SECONDS", "120")))
+OCR_MIN_CHARS_PER_PAGE = max(1, int(os.environ.get("OCR_MIN_CHARS_PER_PAGE", "30")))
+OCR_MAX_PAGES = max(1, int(os.environ.get("OCR_MAX_PAGES", "100")))
+SEMANTIC_SEARCH_ENABLED = os.environ.get("SEMANTIC_SEARCH_ENABLED", "0").strip().lower() in {"1", "true", "yes"}
+EMBEDDING_API_URL = os.environ.get("EMBEDDING_API_URL", "").strip()
+EMBEDDING_API_KEY = os.environ.get("EMBEDDING_API_KEY", "").strip()
+EMBEDDING_MODEL = os.environ.get("EMBEDDING_MODEL", "").strip()
+EMBEDDING_DIMENSIONS = max(1, int(os.environ.get("EMBEDDING_DIMENSIONS", "1024")))
+EMBEDDING_TIMEOUT_SECONDS = max(1, int(os.environ.get("EMBEDDING_TIMEOUT_SECONDS", "10")))
+NOTIFICATION_WEBHOOK_ENABLED = os.environ.get("NOTIFICATION_WEBHOOK_ENABLED", "0").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+}
+NOTIFICATION_EMAIL_ENABLED = os.environ.get("NOTIFICATION_EMAIL_ENABLED", "0").strip().lower() in {"1", "true", "yes"}
 NGINX_X_ACCEL_REDIRECT_PREFIX = os.environ.get("NGINX_X_ACCEL_REDIRECT_PREFIX", "").strip().rstrip("/")
+LOG_FORMAT = os.environ.get("LOG_FORMAT", "text").strip().lower() or "text"
+METRICS_BEARER_TOKEN = os.environ.get("METRICS_BEARER_TOKEN", "").strip()
+METRICS_ALLOWLIST = [entry.strip() for entry in os.environ.get("METRICS_ALLOWLIST", "").split(",") if entry.strip()]
+MEDIA_MIN_FREE_BYTES = max(0, int(os.environ.get("MEDIA_MIN_FREE_BYTES", 100 * 1024 * 1024)))
+BACKUP_STATUS_FILE = Path(os.environ.get("BACKUP_STATUS_FILE") or (DATA_ROOT / "backup-status" / "status.json"))
+AUTH_OIDC_ENABLED = os.environ.get("AUTH_OIDC_ENABLED", "0").strip().lower() in {"1", "true", "yes"}
+OIDC_CLIENT_ID = os.environ.get("OIDC_CLIENT_ID", "").strip()
+OIDC_CLIENT_SECRET = os.environ.get("OIDC_CLIENT_SECRET", "").strip()
+OIDC_ISSUER = os.environ.get("OIDC_ISSUER", "").strip()
+OIDC_AUTHORIZE_URL = os.environ.get("OIDC_AUTHORIZE_URL", "").strip()
+OIDC_TOKEN_URL = os.environ.get("OIDC_TOKEN_URL", "").strip()
+OIDC_USERINFO_URL = os.environ.get("OIDC_USERINFO_URL", "").strip()
+OIDC_REDIRECT_URI = os.environ.get("OIDC_REDIRECT_URI", "").strip()
+AUTH_LDAP_ENABLED = os.environ.get("AUTH_LDAP_ENABLED", "0").strip().lower() in {"1", "true", "yes"}
+LDAP_SERVER_URL = os.environ.get("LDAP_SERVER_URL", "").strip()
+LDAP_BIND_DN_TEMPLATE = os.environ.get("LDAP_BIND_DN_TEMPLATE", "").strip()
+LDAP_USER_ATTR = os.environ.get("LDAP_USER_ATTR", "uid").strip() or "uid"
+CLAMAV_HOST = os.environ.get("CLAMAV_HOST", "").strip()
+CLAMAV_PORT = max(1, int(os.environ.get("CLAMAV_PORT", "3310")))
+UPLOAD_BLOCK_MACROS = os.environ.get("UPLOAD_BLOCK_MACROS", "0").strip().lower() in {"1", "true", "yes"}
+UPLOAD_BLOCK_MALWARE = os.environ.get("UPLOAD_BLOCK_MALWARE", "1").strip().lower() in {"1", "true", "yes"}
 _REDIS_URL = os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0")
 RQ_QUEUES = {
     "default": {
@@ -254,15 +298,24 @@ if TESTING or (os.environ.get("TEAMINFO_TEST_FAST_HASHERS") == "1" and not _IS_P
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
+    "filters": {
+        "request_id": {
+            "()": "library.middleware.RequestIDLogFilter",
+        },
+    },
     "formatters": {
         "standard": {
-            "format": "%(asctime)s %(levelname)s [%(name)s] %(message)s",
+            "format": "%(asctime)s %(levelname)s [%(name)s] [%(request_id)s] %(message)s",
+        },
+        "json": {
+            "()": "library.middleware.JsonLogFormatter",
         },
     },
     "handlers": {
         "console": {
             "class": "logging.StreamHandler",
-            "formatter": "standard",
+            "filters": ["request_id"],
+            "formatter": "json" if LOG_FORMAT == "json" else "standard",
         },
     },
     "root": {

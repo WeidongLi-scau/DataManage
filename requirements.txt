@@ -10,5 +10,7 @@ Pillow==12.3.0
 bibtexparser==2.1.0
 Markdown==3.11.4
 nh3==0.3.8
+openpyxl==3.1.5
+Pygments==2.21.0
 PyYAML==6.0.4
 
