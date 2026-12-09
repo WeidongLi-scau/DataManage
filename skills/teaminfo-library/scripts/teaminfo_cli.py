@@ -40,6 +40,7 @@ EXIT_NETWORK = 6
 
 _DEFAULT_TIMEOUT = 30.0
 _DOWNLOAD_CHUNK_SIZE = 65536
+_DEFAULT_CHUNKED_PART_SIZE = 20 * 1024 * 1024
 _CHECK_HASH_BATCH_SIZE = 200
 _MAX_RETRY_WAIT_SECONDS = 5.0
 _MAX_TOTAL_RETRY_SLEEP = 5.0
@@ -62,6 +63,10 @@ _RELATION_TYPE_CHOICES = (
     "patent_paper",
     "patent_transfer",
     "course_material",
+    "cites",
+    "extends",
+    "rebuttal",
+    "supersedes",
     "related",
 )
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -866,7 +871,7 @@ def _open_request(
             raise CLIError(EXIT_NETWORK, "NETWORK_ERROR", f"SSL initialization failed: {exc}") from exc
 
     pool_key = (scheme, host, port, resolved_ca)
-    is_idempotent = method.upper() in ("GET", "HEAD")
+    is_idempotent = method.upper() in ("GET", "HEAD", "PUT")
     can_retry_body = body is None or isinstance(body, (bytes, bytearray))
 
     if isinstance(body, _StreamingMultipartBody):
@@ -979,6 +984,9 @@ def _api_request_json(
     timeout: float,
     query_items: list[tuple[str, str]] | None = None,
     json_body: dict[str, Any] | None = None,
+    raw_bytes: bytes | None = None,
+    raw_content_type: str = "application/octet-stream",
+    extra_headers: dict[str, str] | None = None,
     multipart: tuple[list[tuple[str, str]], list[tuple[str, str, bytes, str]]] | None = None,
     streaming_body: _StreamingMultipartBody | None = None,
     ca_bundle: str | None = None,
@@ -986,6 +994,9 @@ def _api_request_json(
     url = _build_api_url(base_url, path, query_items=query_items)
     body_payload: bytes | _StreamingMultipartBody | None = None
     headers: dict[str, str] = {"Accept": "application/json"}
+    if extra_headers:
+        for hk, hv in extra_headers.items():
+            headers[hk] = hv
 
     if json_body is not None:
         _validate_no_surrogates(json_body, label="JSON request body")
@@ -998,6 +1009,10 @@ def _api_request_json(
                 f"Invalid UTF-8 encoding in JSON request body: {exc}",
             ) from exc
         headers["Content-Type"] = "application/json; charset=utf-8"
+    elif raw_bytes is not None:
+        body_payload = raw_bytes
+        headers.setdefault("Content-Type", raw_content_type)
+        headers["Content-Length"] = str(len(raw_bytes))
     elif streaming_body is not None:
         body_payload = streaming_body
         headers["Content-Type"] = streaming_body.content_type
@@ -1317,6 +1332,32 @@ def _extract_table_from_payload(command: str, data: Any) -> tuple[list[str], lis
             for item in data["items"]
         ]
         return headers, rows
+    if command == "upload-chunked" and isinstance(data, dict):
+        if data.get("dry_run"):
+            headers = ["FILENAME", "TOTAL_SIZE", "CHUNK_SIZE", "TOTAL_CHUNKS", "DUPLICATE", "SHA256"]
+            rows = [
+                [
+                    data.get("filename"),
+                    data.get("total_size"),
+                    data.get("chunk_size"),
+                    data.get("total_chunks"),
+                    data.get("duplicate"),
+                    data.get("sha256"),
+                ]
+            ]
+            return headers, rows
+        headers = ["UPLOAD_ID", "STATUS", "MATERIAL_ID", "VERSION_ID", "FILE_SIZE", "SHA256"]
+        rows = [
+            [
+                data.get("upload_id"),
+                data.get("status"),
+                data.get("material_id"),
+                data.get("version_id"),
+                data.get("file_size"),
+                data.get("sha256"),
+            ]
+        ]
+        return headers, rows
     if command == "bib-import" and isinstance(data.get("entries"), list):
         headers = ["INDEX", "TITLE", "YEAR", "DOI", "DUPLICATE"]
         rows = [
@@ -1328,6 +1369,56 @@ def _extract_table_from_payload(command: str, data: Any) -> tuple[list[str], lis
                 item.get("has_duplicate"),
             ]
             for item in data["entries"]
+        ]
+        return headers, rows
+    if command == "search-passages" and isinstance(data.get("items"), list):
+        headers = ["MATERIAL_ID", "PAGE", "SCORE", "TITLE", "SNIPPET"]
+        rows = [
+            [
+                item.get("material_id"),
+                item.get("page_number"),
+                item.get("score"),
+                item.get("title"),
+                item.get("snippet"),
+            ]
+            for item in data["items"]
+        ]
+        return headers, rows
+    if command == "notifications" and isinstance(data.get("items"), list):
+        headers = ["ID", "READ", "KIND", "TITLE", "CREATED_AT"]
+        rows = [
+            [
+                item.get("id"),
+                item.get("is_read"),
+                item.get("kind"),
+                item.get("title"),
+                item.get("created_at"),
+            ]
+            for item in data["items"]
+        ]
+        return headers, rows
+    if command == "similar-materials" and isinstance(data.get("items"), list):
+        headers = ["ID", "TYPE", "TITLE", "LIFECYCLE"]
+        rows = [
+            [
+                item.get("id"),
+                item.get("record_type"),
+                item.get("title"),
+                item.get("lifecycle_status"),
+            ]
+            for item in data["items"]
+        ]
+        return headers, rows
+    if command == "material-graph" and isinstance(data.get("nodes"), list):
+        headers = ["ID", "HOP", "TYPE", "TITLE"]
+        rows = [
+            [
+                node.get("id"),
+                node.get("hop"),
+                node.get("record_type"),
+                node.get("title"),
+            ]
+            for node in data["nodes"]
         ]
         return headers, rows
     return None
@@ -1637,11 +1728,8 @@ def _cmd_capabilities(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _cmd_search(args: argparse.Namespace) -> int:
-    creds = _resolve_credentials(args)
-    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+def _collect_search_query_items(args: argparse.Namespace) -> list[tuple[str, str]]:
     query_items: list[tuple[str, str]] = []
-
     simple_map = [
         ("q", "q"),
         ("group", "group"),
@@ -1695,6 +1783,13 @@ def _cmd_search(args: argparse.Namespace) -> int:
 
     for tag in getattr(args, "tag", None) or []:
         query_items.append(("tag", tag))
+    return query_items
+
+
+def _cmd_search(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    query_items = _collect_search_query_items(args)
 
     data = _api_request_json(
         base_url=creds["base_url"],
@@ -1706,6 +1801,20 @@ def _cmd_search(args: argparse.Namespace) -> int:
     )
     _emit_output(args, "search", data)
     return EXIT_OK
+
+
+def _cmd_materials_export(args: argparse.Namespace) -> int:
+    fmt = str(getattr(args, "format", None) or "csv").strip().lower()
+    query_items = _collect_search_query_items(args)
+    query_items.insert(0, ("format", fmt))
+    return _download_stream(
+        args,
+        path="/api/v1/materials/export/",
+        fallback_filename=f"search-results.{fmt}",
+        command="materials-export",
+        summary_extra={"format": fmt},
+        query_items=query_items,
+    )
 
 
 def _cmd_get(args: argparse.Namespace) -> int:
@@ -2058,6 +2167,224 @@ def _cmd_check_hash(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _build_chunked_metadata(args: argparse.Namespace) -> dict[str, Any]:
+    metadata: dict[str, Any] = {}
+    collection_ids = _parse_int_tokens(getattr(args, "collection_id", None), flag_name="--collection")
+    if collection_ids:
+        metadata["collection_ids"] = collection_ids
+    if getattr(args, "category_id", None) is not None:
+        metadata["category_id"] = int(args.category_id)
+    for attr_name, key in (
+        ("record_type", "record_type"),
+        ("title", "title"),
+        ("description", "description"),
+        ("tags", "tags"),
+        ("document_date", "document_date"),
+        ("change_note", "change_note"),
+        ("version_label", "version_label"),
+        ("expected_updated_at", "expected_updated_at"),
+    ):
+        val = getattr(args, attr_name, None)
+        if val is not None:
+            metadata[key] = str(val)
+    if getattr(args, "extra_metadata_json", None) is not None:
+        metadata["extra_metadata"] = _parse_json_object_arg(args.extra_metadata_json, flag_name="--extra-metadata-json")
+    pub_obj: dict[str, Any] = {}
+    for attr_name, api_key in (
+        ("authors", "authors"),
+        ("author_role", "author_role"),
+        ("corresponding_authors", "corresponding_authors"),
+        ("journal_id", "journal_id"),
+        ("journal_name", "journal_name"),
+        ("year", "publication_year"),
+        ("month", "publication_month"),
+        ("pub_date", "publication_date"),
+        ("volume", "volume"),
+        ("issue", "issue"),
+        ("pages", "pages"),
+        ("doi", "doi"),
+        ("pub_url", "url"),
+        ("bibtex_raw", "bibtex_raw"),
+    ):
+        val = getattr(args, attr_name, None)
+        if val is not None:
+            pub_obj[api_key] = val
+    if pub_obj:
+        metadata["publication"] = pub_obj
+    return metadata
+
+
+def _run_chunked_upload(
+    args: argparse.Namespace,
+    *,
+    file_path: Path,
+    creds: dict[str, str],
+    timeout: float,
+    relative_path: str | None = None,
+) -> dict[str, Any]:
+    if not _safe_path_exists(file_path, code="FILE_READ_ERROR", label="file") or not _safe_path_is_file(
+        file_path, code="FILE_READ_ERROR", label="file"
+    ):
+        raise CLIError(EXIT_USAGE, "FILE_NOT_FOUND", f"Local file not found or not a regular file: '{file_path}'.")
+
+    st = _safe_path_stat(file_path, code="FILE_READ_ERROR", label="file")
+    total_size = int(st.st_size)
+    req_chunk_size = getattr(args, "chunk_size", None)
+    if req_chunk_size is not None and req_chunk_size < 1:
+        raise CLIError(EXIT_USAGE, "INVALID_ARGUMENT", "--chunk-size must be a positive integer.")
+
+    expected_sha256 = _compute_file_sha256(file_path)
+    dry_run = bool(getattr(args, "dry_run", False))
+    allow_duplicate = bool(getattr(args, "allow_duplicate", False))
+    confirm_public = bool(getattr(args, "confirm_public", False))
+    resume_upload_id = (getattr(args, "resume_upload_id", None) or "").strip()
+
+    if dry_run:
+        eff_chunk_size = int(req_chunk_size) if req_chunk_size is not None else _DEFAULT_CHUNKED_PART_SIZE
+        total_chunks = 1 if total_size == 0 else (total_size + eff_chunk_size - 1) // eff_chunk_size
+        chk = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path="/api/v1/materials/check-hash/",
+            timeout=timeout,
+            json_body={"hashes": [expected_sha256]},
+        )
+        matches: list[Any] = []
+        duplicate = False
+        if isinstance(chk, dict):
+            results = chk.get("results") or []
+            if results and isinstance(results[0], dict):
+                duplicate = bool(results[0].get("duplicate"))
+                matches = list(results[0].get("matches") or [])
+        return {
+            "dry_run": True,
+            "chunked": True,
+            "filename": file_path.name,
+            "total_size": total_size,
+            "chunk_size": eff_chunk_size,
+            "total_chunks": total_chunks,
+            "sha256": expected_sha256,
+            "duplicate": duplicate,
+            "matches": matches,
+            "resume_upload_id": resume_upload_id or None,
+        }
+
+    if resume_upload_id:
+        session_info = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="GET",
+            path=f"/api/v1/uploads/chunked/{urllib.parse.quote(resume_upload_id, safe='')}/status/",
+            timeout=timeout,
+        )
+    else:
+        init_payload: dict[str, Any] = {
+            "filename": file_path.name,
+            "total_size": total_size,
+            "expected_sha256": expected_sha256,
+        }
+        if req_chunk_size is not None:
+            init_payload["chunk_size"] = int(req_chunk_size)
+        if confirm_public:
+            init_payload["confirm_public"] = True
+        material_id = getattr(args, "material_id", None)
+        if material_id is not None:
+            init_payload["material_id"] = int(material_id)
+        folder_id = getattr(args, "folder_id", None)
+        if folder_id is not None:
+            init_payload["folder_id"] = int(folder_id)
+        group_ids = _parse_int_tokens(getattr(args, "group_id", None), flag_name="--group")
+        if group_ids:
+            init_payload["group_ids"] = group_ids
+        metadata = _build_chunked_metadata(args)
+        if relative_path:
+            metadata["relative_path"] = relative_path
+        if metadata:
+            init_payload["metadata"] = metadata
+
+        session_info = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path="/api/v1/uploads/chunked/init/",
+            timeout=timeout,
+            json_body=init_payload,
+        )
+
+    if not isinstance(session_info, dict) or not session_info.get("upload_id"):
+        raise CLIError(EXIT_NETWORK, "INVALID_RESPONSE", "Chunked upload session response missing upload_id.")
+
+    upload_id = str(session_info["upload_id"])
+    if session_info.get("status") == "completed":
+        return session_info
+
+    chunk_size = int(session_info.get("chunk_size") or req_chunk_size or _DEFAULT_CHUNKED_PART_SIZE)
+    missing_chunks = list(session_info.get("missing_chunks") or [])
+
+    if missing_chunks:
+        try:
+            with file_path.open("rb") as fh:
+                for chunk_idx in missing_chunks:
+                    idx_int = int(chunk_idx)
+                    offset = idx_int * chunk_size
+                    read_len = max(0, min(chunk_size, total_size - offset)) if total_size > 0 else 0
+                    fh.seek(offset)
+                    chunk_bytes = fh.read(read_len) if read_len > 0 else b""
+                    chunk_sha256 = hashlib.sha256(chunk_bytes).hexdigest()
+                    session_info = _api_request_json(
+                        base_url=creds["base_url"],
+                        token=creds["token"],
+                        method="PUT",
+                        path=f"/api/v1/uploads/chunked/{urllib.parse.quote(upload_id, safe='')}/chunk/{idx_int}/",
+                        timeout=timeout,
+                        raw_bytes=chunk_bytes,
+                        raw_content_type="application/octet-stream",
+                        extra_headers={"X-Chunk-Sha256": chunk_sha256},
+                    )
+        except OSError as exc:
+            raise CLIError(EXIT_USAGE, "FILE_READ_ERROR", f"Failed reading chunk from '{file_path}': {exc}") from exc
+
+    complete_payload: dict[str, Any] = {
+        "expected_sha256": expected_sha256,
+    }
+    if allow_duplicate:
+        complete_payload["allow_duplicate"] = True
+    if confirm_public:
+        complete_payload["confirm_public"] = True
+    dup_res = getattr(args, "duplicate_resolution", None)
+    if dup_res:
+        complete_payload["duplicate_resolution"] = str(dup_res)
+    dup_target = getattr(args, "duplicate_target_material_id", None)
+    if dup_target is not None:
+        complete_payload["duplicate_target_material_id"] = int(dup_target)
+
+    return _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="POST",
+        path=f"/api/v1/uploads/chunked/{urllib.parse.quote(upload_id, safe='')}/complete/",
+        timeout=timeout,
+        json_body=complete_payload,
+    )
+
+
+def _cmd_upload_chunked(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    file_path = Path(args.file)
+    rel_path = getattr(args, "relative_path", None)
+    data = _run_chunked_upload(
+        args,
+        file_path=file_path,
+        creds=creds,
+        timeout=timeout,
+        relative_path=rel_path.replace("\\", "/") if isinstance(rel_path, str) and rel_path else None,
+    )
+    _emit_output(args, "upload-chunked", data)
+    return EXIT_OK
+
+
 def _cmd_upload(args: argparse.Namespace) -> int:
     raw_paths: list[str] = list(args.paths)
     local_files: list[Path] = []
@@ -2098,6 +2425,23 @@ def _cmd_upload(args: argparse.Namespace) -> int:
 
     creds = _resolve_credentials(args)
     timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+
+    if getattr(args, "chunked", False) or getattr(args, "resume_upload_id", None):
+        if len(local_files) != 1:
+            raise CLIError(
+                EXIT_USAGE,
+                "INVALID_ARGUMENT",
+                "--chunked supports exactly one file at a time; run upload-chunked per file.",
+            )
+        data = _run_chunked_upload(
+            args,
+            file_path=local_files[0],
+            creds=creds,
+            timeout=timeout,
+            relative_path=relative_paths[0] if relative_paths else None,
+        )
+        _emit_output(args, "upload-chunked", data)
+        return EXIT_OK
 
     hashes = [_compute_file_sha256(p) for p in local_files]
     dry_run = bool(getattr(args, "dry_run", False))
@@ -3017,6 +3361,25 @@ def _cmd_cite(args: argparse.Namespace) -> int:
             query_items=query_items,
         )
         _emit_output(args, "cite", data)
+    elif fmt == "xlsx" or getattr(args, "output", None):
+        ext_map = {
+            "bibtex": "publications.bib",
+            "ris": "publications.ris",
+            "csljson": "publications.csl.json",
+            "ieee": "publications-ieee.txt",
+            "gbt7714": "publications-gbt7714.txt",
+            "apa": "publications-apa.txt",
+            "csv": "publications.csv",
+            "xlsx": "publications.xlsx",
+        }
+        return _download_stream(
+            args,
+            path="/api/v1/publications/",
+            fallback_filename=ext_map.get(fmt, f"publications.{fmt}"),
+            command="cite",
+            summary_extra={"format": fmt},
+            query_items=query_items,
+        )
     else:
         text, _ = _api_request_text(
             base_url=creds["base_url"],
@@ -3033,6 +3396,42 @@ def _cmd_cite(args: argparse.Namespace) -> int:
             if safe_text and not safe_text.endswith("\n"):
                 sys.stdout.write("\n")
     return EXIT_OK
+
+
+def _cmd_publications_compile(args: argparse.Namespace) -> int:
+    combined_ids: list[int] = list(getattr(args, "pos_ids", None) or [])
+    combined_ids.extend(_parse_int_tokens(getattr(args, "ids", None), flag_name="--ids"))
+    unique_ids = list(dict.fromkeys(combined_ids))
+
+    query_items: list[tuple[str, str]] = []
+    if getattr(args, "title", None):
+        query_items.append(("title", str(args.title)))
+    if unique_ids:
+        query_items.append(("ids", ",".join(str(i) for i in unique_ids)))
+    else:
+        for key in ("year", "author", "author_role", "journal", "group", "q", "status"):
+            val = getattr(args, key, None)
+            if val is not None and val != "":
+                query_items.append((key, str(val)))
+        if getattr(args, "starred", None) is True:
+            query_items.append(("starred", "true"))
+        elif getattr(args, "starred", None) is False:
+            query_items.append(("starred", "false"))
+        if getattr(args, "has_file", None) is True:
+            query_items.append(("has_file", "true"))
+        elif getattr(args, "has_file", None) is False:
+            query_items.append(("has_file", "false"))
+        for tag in getattr(args, "tag", None) or []:
+            query_items.append(("tag", tag))
+
+    return _download_stream(
+        args,
+        path="/api/v1/publications/compile/",
+        fallback_filename="publications-compilation.zip",
+        command="publications-compile",
+        summary_extra={"ids": unique_ids},
+        query_items=query_items or None,
+    )
 
 
 def _cmd_bib_import(args: argparse.Namespace) -> int:
@@ -3073,6 +3472,8 @@ def _cmd_bib_import(args: argparse.Namespace) -> int:
     group_ids = _parse_int_tokens(getattr(args, "group_id", None), flag_name="--group")
     if group_ids:
         payload["group_ids"] = group_ids
+    if getattr(args, "folder_id", None) is not None:
+        payload["folder_id"] = args.folder_id
     if getattr(args, "category_id", None) is not None:
         payload["category_id"] = args.category_id
     collection_ids = _parse_int_tokens(getattr(args, "collection_id", None), flag_name="--collection")
@@ -3106,16 +3507,58 @@ def _cmd_bib_import(args: argparse.Namespace) -> int:
             )
         payload["entry_overrides"] = parsed_overrides
 
+    raw_pdf_paths = list(getattr(args, "pdf_files", None) or [])
     creds = _resolve_credentials(args)
     timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
-    data = _api_request_json(
-        base_url=creds["base_url"],
-        token=creds["token"],
-        method="POST",
-        path="/api/v1/publications/import-bib/",
-        timeout=timeout,
-        json_body=payload,
-    )
+    if raw_pdf_paths:
+        pdf_paths: list[Path] = []
+        for raw_p in raw_pdf_paths:
+            p = Path(str(raw_p))
+            if not _safe_path_exists(p, code="FILE_READ_ERROR", label="PDF file") or not _safe_path_is_file(
+                p, code="FILE_READ_ERROR", label="PDF file"
+            ):
+                raise CLIError(EXIT_USAGE, "FILE_NOT_FOUND", f"PDF file not found: '{raw_p}'.")
+            pdf_paths.append(p)
+        fields: list[tuple[str, str]] = [
+            ("bibtex", bibtex_text),
+            ("dry_run", "true" if payload["dry_run"] else "false"),
+            ("skip_duplicates", "true" if payload["skip_duplicates"] else "false"),
+        ]
+        if group_ids:
+            fields.append(("group_ids", json.dumps(group_ids)))
+        if getattr(args, "folder_id", None) is not None:
+            fields.append(("folder_id", str(args.folder_id)))
+        if getattr(args, "category_id", None) is not None:
+            fields.append(("category_id", str(args.category_id)))
+        if collection_ids:
+            fields.append(("collection_ids", json.dumps(collection_ids)))
+        if selected_indices:
+            fields.append(("selected_indices", json.dumps(selected_indices)))
+        if payload.get("confirm_public"):
+            fields.append(("confirm_public", "true"))
+        for key in ("author_role", "corresponding_authors", "journal_abbreviation"):
+            if payload.get(key) is not None:
+                fields.append((key, str(payload[key])))
+        if "entry_overrides" in payload:
+            fields.append(("entry_overrides", json.dumps(payload["entry_overrides"], ensure_ascii=False)))
+        file_specs: list[tuple[str, Path, str, str]] = [("files", p, p.name, "application/pdf") for p in pdf_paths]
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path="/api/v1/publications/import-bib/",
+            timeout=timeout,
+            streaming_body=_StreamingMultipartBody(fields, file_specs),
+        )
+    else:
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path="/api/v1/publications/import-bib/",
+            timeout=timeout,
+            json_body=payload,
+        )
     _emit_output(args, "bib-import", data)
     return EXIT_OK
 
@@ -3279,6 +3722,189 @@ def _cmd_lifecycle(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_review(args: argparse.Namespace) -> int:
+    payload: dict[str, Any] = {}
+    if getattr(args, "clear_due_date", False):
+        payload["due_date"] = None
+    elif getattr(args, "due_date", None) is not None:
+        payload["due_date"] = str(args.due_date)
+    if getattr(args, "clear_due_note", False):
+        payload["due_note"] = None
+    elif getattr(args, "due_note", None) is not None:
+        payload["due_note"] = str(args.due_note)
+    if getattr(args, "clear_reviewer", False):
+        payload["assigned_reviewer"] = None
+    elif getattr(args, "assigned_reviewer", None) is not None:
+        raw_rev = str(args.assigned_reviewer).strip()
+        try:
+            payload["assigned_reviewer"] = int(raw_rev)
+        except ValueError:
+            payload["assigned_reviewer"] = raw_rev
+
+    if not payload:
+        raise CLIError(
+            EXIT_USAGE,
+            "MISSING_INPUT",
+            "Provide at least one of --due-date/--clear-due-date, --due-note/--clear-due-note, or --assigned-reviewer/--clear-reviewer.",
+        )
+
+    expected = (getattr(args, "expected_updated_at", None) or "").strip()
+    if expected:
+        payload["expected_updated_at"] = expected
+
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="POST",
+        path=f"/api/v1/materials/{args.material_id}/review/",
+        timeout=timeout,
+        json_body=payload,
+    )
+    _emit_output(args, "review", data)
+    return EXIT_OK
+
+
+def _cmd_search_passages(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    params: dict[str, Any] = {}
+    if getattr(args, "q", None) is not None:
+        params["q"] = args.q
+    if getattr(args, "group", None) is not None:
+        params["group"] = args.group
+    if getattr(args, "record_type", None) is not None:
+        params["record_type"] = args.record_type
+    if getattr(args, "material_id", None) is not None:
+        params["material_id"] = args.material_id
+    if getattr(args, "page", None) is not None:
+        params["page"] = args.page
+    if getattr(args, "page_size", None) is not None:
+        params["page_size"] = args.page_size
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="GET",
+        path="/api/v1/search/passages/",
+        query=params or None,
+        timeout=timeout,
+    )
+    _emit_output(args, "search-passages", data)
+    return EXIT_OK
+
+
+def _cmd_notifications(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    params: dict[str, Any] = {}
+    if getattr(args, "unread_only", False):
+        params["unread_only"] = "true"
+    if getattr(args, "page", None) is not None:
+        params["page"] = args.page
+    if getattr(args, "page_size", None) is not None:
+        params["page_size"] = args.page_size
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="GET",
+        path="/api/v1/notifications/",
+        query=params or None,
+        timeout=timeout,
+    )
+    _emit_output(args, "notifications", data)
+    return EXIT_OK
+
+
+def _cmd_notification_read(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    mark_all = bool(getattr(args, "all", False))
+    notif_id = getattr(args, "notification_id", None)
+    if mark_all and notif_id is not None:
+        raise CLIError(EXIT_USAGE, "INVALID_ARGUMENT", "Specify either notification_id or --all, not both.")
+    if not mark_all and notif_id is None:
+        raise CLIError(EXIT_USAGE, "INVALID_ARGUMENT", "Either notification_id or --all is required.")
+    path = "/api/v1/notifications/read-all/" if mark_all else f"/api/v1/notifications/{int(notif_id)}/read/"
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="POST",
+        path=path,
+        timeout=timeout,
+        json_body={},
+    )
+    _emit_output(args, "notification-read", data)
+    return EXIT_OK
+
+
+def _cmd_similar_materials(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    params: dict[str, Any] = {}
+    if getattr(args, "limit", None) is not None:
+        params["limit"] = int(args.limit)
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="GET",
+        path=f"/api/v1/materials/{int(args.material_id)}/similar/",
+        query=params or None,
+        timeout=timeout,
+    )
+    _emit_output(args, "similar-materials", data)
+    return EXIT_OK
+
+
+def _cmd_material_graph(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    params: dict[str, Any] = {}
+    if getattr(args, "hops", None) is not None:
+        params["hops"] = int(args.hops)
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="GET",
+        path=f"/api/v1/materials/{int(args.material_id)}/graph/",
+        query=params or None,
+        timeout=timeout,
+    )
+    _emit_output(args, "material-graph", data)
+    return EXIT_OK
+
+
+def _cmd_bulk_lifecycle(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    payload: dict[str, Any] = {"lifecycle_status": args.lifecycle_status}
+    items_file = getattr(args, "items_file", None)
+    raw_ids = _parse_int_tokens(getattr(args, "material_ids", None), flag_name="--material-ids")
+    if items_file:
+        try:
+            loaded = json.loads(Path(items_file).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise CLIError(EXIT_USAGE, "INVALID_ITEMS_FILE", f"Failed to read --items-file: {exc}") from exc
+        if not isinstance(loaded, list) or not loaded:
+            raise CLIError(EXIT_USAGE, "INVALID_ITEMS_FILE", "--items-file must contain a non-empty JSON list.")
+        payload["items"] = loaded
+    elif raw_ids:
+        payload["material_ids"] = raw_ids
+    else:
+        raise CLIError(EXIT_USAGE, "INVALID_ARGUMENT", "Either --material-ids or --items-file is required.")
+
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="POST",
+        path="/api/v1/materials/bulk/lifecycle/",
+        timeout=timeout,
+        json_body=payload,
+    )
+    _emit_output(args, "bulk-lifecycle", data)
+    return EXIT_OK
+
+
 def _cmd_cross_group_move(args: argparse.Namespace) -> int:
     expected = (getattr(args, "expected_updated_at", None) or "").strip()
     if not expected:
@@ -3391,6 +4017,108 @@ def _cmd_extract_zip(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_adopt_metadata(args: argparse.Namespace) -> int:
+    expected = (getattr(args, "expected_updated_at", None) or "").strip()
+    if not expected:
+        raise CLIError(
+            EXIT_USAGE,
+            "MISSING_EXPECTED_UPDATED_AT",
+            "--expected-updated-at is required for adopt-metadata.",
+        )
+    payload: dict[str, Any] = {"expected_updated_at": expected}
+    if getattr(args, "overwrite", False):
+        payload["overwrite"] = True
+    if getattr(args, "mode", None) is not None:
+        payload["mode"] = str(args.mode)
+    fields = _parse_str_tokens(getattr(args, "fields", None))
+    if fields:
+        payload["fields"] = fields
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="POST",
+        path=f"/api/v1/materials/{args.material_id}/adopt-metadata/",
+        timeout=timeout,
+        json_body=payload,
+    )
+    _emit_output(args, "adopt-metadata", data)
+    return EXIT_OK
+
+
+def _cmd_convert_to_zip(args: argparse.Namespace) -> int:
+    expected = (getattr(args, "expected_updated_at", None) or "").strip()
+    if not expected:
+        raise CLIError(
+            EXIT_USAGE,
+            "MISSING_EXPECTED_UPDATED_AT",
+            "--expected-updated-at is required for convert-to-zip.",
+        )
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="POST",
+        path=f"/api/v1/materials/{args.material_id}/convert-to-zip/",
+        timeout=timeout,
+        json_body={"expected_updated_at": expected},
+    )
+    _emit_output(args, "convert-to-zip", data)
+    return EXIT_OK
+
+
+def _cmd_bulk_metadata(args: argparse.Namespace) -> int:
+    file_arg = getattr(args, "file", None)
+    rows_json_arg = getattr(args, "rows_json", None)
+    if bool(file_arg) == bool(rows_json_arg):
+        raise CLIError(
+            EXIT_USAGE,
+            "CLI_USAGE_ERROR",
+            "Specify either --file <csv|xlsx> or --rows-json <json>, not both.",
+        )
+    dry_run = bool(getattr(args, "dry_run", False))
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    if file_arg:
+        path = Path(str(file_arg))
+        if not _safe_path_exists(path, code="FILE_READ_ERROR", label="metadata file") or not _safe_path_is_file(
+            path, code="FILE_READ_ERROR", label="metadata file"
+        ):
+            raise CLIError(EXIT_USAGE, "FILE_NOT_FOUND", f"Metadata file not found: '{file_arg}'.")
+        guessed_type, _ = mimetypes.guess_type(path.name)
+        streaming_body = _StreamingMultipartBody(
+            [("dry_run", "true" if dry_run else "false")],
+            [("metadata_file", path, path.name, guessed_type or "application/octet-stream")],
+        )
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path="/api/v1/materials/bulk-metadata/",
+            timeout=timeout,
+            streaming_body=streaming_body,
+        )
+    else:
+        try:
+            parsed_rows = json.loads(str(rows_json_arg))
+        except json.JSONDecodeError as exc:
+            raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", f"--rows-json is not valid JSON: {exc}") from exc
+        if not isinstance(parsed_rows, list) or not parsed_rows:
+            raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", "--rows-json must be a non-empty JSON array.")
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path="/api/v1/materials/bulk-metadata/",
+            timeout=timeout,
+            json_body={"dry_run": dry_run, "rows": parsed_rows},
+        )
+    _emit_output(args, "bulk-metadata", data)
+    return EXIT_OK
+
+
 def _cmd_collection(args: argparse.Namespace) -> int:
     creds = _resolve_credentials(args)
     timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
@@ -3485,6 +4213,14 @@ def _cmd_collection(args: argparse.Namespace) -> int:
             method="DELETE",
             path=f"/api/v1/collections/{args.collection_id}/items/{args.material_id}/",
             timeout=timeout,
+        )
+    elif sub == "export":
+        return _download_stream(
+            args,
+            path=f"/api/v1/collections/{args.collection_id}/export/",
+            fallback_filename=f"collection-{args.collection_id}.zip",
+            command="collection-export",
+            summary_extra={"collection_id": args.collection_id},
         )
     else:
         raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", f"Unknown collection action: {sub}")
@@ -4609,7 +5345,85 @@ def build_parser() -> _CLIArgumentParser:
     p_up.add_argument("--doi", help="Publication DOI")
     p_up.add_argument("--pub-url", help="Publication URL")
     p_up.add_argument("--bibtex-raw", help="Raw BibTeX string")
+    p_up.add_argument(
+        "--chunked",
+        action="store_true",
+        help="Use resumable chunked upload API for a single large file (up to 2 GiB)",
+    )
+    p_up.add_argument("--chunk-size", type=int, help="Chunk size in bytes when using --chunked")
+    p_up.add_argument("--resume-upload-id", help="Resume an existing chunked upload session UUID")
+    p_up.add_argument(
+        "--duplicate-resolution",
+        choices=("separate", "new_version"),
+        help="Duplicate resolution mode when completing chunked upload",
+    )
+    p_up.add_argument(
+        "--duplicate-target-material-id",
+        type=int,
+        help="Target material ID when --duplicate-resolution new_version",
+    )
     p_up.set_defaults(handler=_cmd_upload)
+
+    # upload-chunked
+    p_upc = subparsers.add_parser(
+        "upload-chunked",
+        parents=[sub_parent],
+        help="Resumable chunked upload for a large file (create or replace)",
+    )
+    p_upc.add_argument("file", help="Local file path to upload")
+    p_upc.add_argument("--dry-run", action="store_true", help="Compute SHA-256 and check duplicates without uploading")
+    p_upc.add_argument("--chunk-size", type=int, help="Optional chunk size in bytes")
+    p_upc.add_argument("--resume-upload-id", help="Resume an existing chunked upload session UUID")
+    p_upc.add_argument("--allow-duplicate", action="store_true", help="Upload even if matching SHA-256 exists")
+    p_upc.add_argument("--confirm-public", action="store_true", help="Confirm exposing material into a public group")
+    p_upc.add_argument(
+        "--duplicate-resolution",
+        choices=("separate", "new_version"),
+        help="Duplicate resolution mode on complete",
+    )
+    p_upc.add_argument(
+        "--duplicate-target-material-id",
+        type=int,
+        help="Target material ID when --duplicate-resolution new_version",
+    )
+    p_upc.add_argument("--material-id", type=int, help="Optional target Material ID to replace via chunked upload")
+    p_upc.add_argument("--expected-updated-at", help="Optimistic lock token when replacing --material-id")
+    p_upc.add_argument(
+        "--group", "--group-id", dest="group_id", action="append", help="Target group ID (repeatable/CSV)"
+    )
+    p_upc.add_argument("--folder", "--folder-id", dest="folder_id", type=int, help="Target folder ID")
+    p_upc.add_argument("--category", "--category-id", dest="category_id", type=int, help="Category ID")
+    p_upc.add_argument(
+        "--collection", "--collection-id", dest="collection_id", action="append", help="Collection ID (repeatable/CSV)"
+    )
+    p_upc.add_argument("--record-type", choices=_RECORD_TYPE_CHOICES, help="Record type")
+    p_upc.add_argument("--title", help="Title override")
+    p_upc.add_argument("--description", help="Description")
+    p_upc.add_argument("--tags", help="Comma-separated tags")
+    p_upc.add_argument("--document-date", help="Document date YYYY-MM-DD")
+    p_upc.add_argument("--change-note", help="Version change note (max 300 chars)")
+    p_upc.add_argument("--version-label", help="Version short label (max 64 chars)")
+    p_upc.add_argument("--extra-metadata-json", help="JSON object with extra_metadata fields")
+    p_upc.add_argument("--relative-path", help="Optional relative path metadata")
+    p_upc.add_argument("--authors", help="Publication authors")
+    p_upc.add_argument(
+        "--author-role",
+        choices=("first", "corresponding", "first_corresponding", "co_first"),
+        help="Publication authorship role badge",
+    )
+    p_upc.add_argument("--corresponding-authors", help="Publication corresponding author(s)")
+    p_upc.add_argument("--journal-id", type=int, help="Publication journal ID")
+    p_upc.add_argument("--journal-name", help="Publication journal name")
+    p_upc.add_argument("--year", type=int, help="Publication year")
+    p_upc.add_argument("--month", type=int, help="Publication month")
+    p_upc.add_argument("--pub-date", help="Publication date YYYY-MM-DD")
+    p_upc.add_argument("--volume", help="Publication volume")
+    p_upc.add_argument("--issue", help="Publication issue")
+    p_upc.add_argument("--pages", help="Publication pages")
+    p_upc.add_argument("--doi", help="Publication DOI")
+    p_upc.add_argument("--pub-url", help="Publication URL")
+    p_upc.add_argument("--bibtex-raw", help="Raw BibTeX string")
+    p_upc.set_defaults(handler=_cmd_upload_chunked)
 
     # replace
     p_rep = subparsers.add_parser("replace", parents=[sub_parent], help="Replace material file (creates new version)")
@@ -4897,27 +5711,67 @@ def build_parser() -> _CLIArgumentParser:
     p_rl_rem.add_argument("relation_id", type=int, help="Relation ID")
     p_rl_rem.set_defaults(handler=_cmd_relate)
 
-    # cite
-    p_cite = subparsers.add_parser(
-        "cite", parents=[sub_parent], help="Export publication citations or query publications"
+    # cite / publications
+    for cmd_name in ("cite", "publications"):
+        p_cite = subparsers.add_parser(
+            cmd_name, parents=[sub_parent], help="Export publication citations/tables or query publications"
+        )
+        p_cite.add_argument("pos_ids", nargs="*", type=int, help="Publication material ID(s)")
+        p_cite.add_argument("--ids", action="append", help="Publication ID(s) (repeatable/CSV)")
+        p_cite.add_argument(
+            "--format",
+            choices=("gbt7714", "apa", "bibtex", "json", "ris", "csljson", "ieee", "csv", "xlsx"),
+            help="Citation or table export format",
+        )
+        p_cite.add_argument("--year", type=int, help="Filter by publication year")
+        p_cite.add_argument("--author", help="Filter by author (format-agnostic)")
+        p_cite.add_argument(
+            "--author-role",
+            choices=("first", "corresponding", "first_corresponding", "co_first", "first_or_corresponding"),
+            help="Filter by authorship role",
+        )
+        p_cite.add_argument("--journal", help="Filter by journal name or abbreviation")
+        p_cite.add_argument("--group", type=int, help="Filter by ArchiveGroup ID")
+        p_cite.add_argument("--q", help="Search query")
+        p_cite.add_argument("--page", type=int, help="Page number")
+        p_cite.add_argument("--page-size", type=int, help="Page size")
+        p_cite.add_argument("--fields", help="Comma-separated fields")
+        p_cite.add_argument("-o", "--output", help="Output file path for exported citations/XLSX (or '-' for stdout)")
+        p_cite.add_argument("--force", action="store_true", help="Overwrite existing output file")
+        p_cite.set_defaults(handler=_cmd_cite)
+
+    # publications-compile
+    p_pcomp = subparsers.add_parser(
+        "publications-compile",
+        parents=[sub_parent],
+        help="Compile filtered publications into an annual/grant ZIP bundle",
     )
-    p_cite.add_argument("pos_ids", nargs="*", type=int, help="Publication material ID(s)")
-    p_cite.add_argument("--ids", action="append", help="Publication ID(s) (repeatable/CSV)")
-    p_cite.add_argument("--format", choices=("gbt7714", "apa", "bibtex", "json"), help="Citation export format")
-    p_cite.add_argument("--year", type=int, help="Filter by publication year")
-    p_cite.add_argument("--author", help="Filter by author (format-agnostic)")
-    p_cite.add_argument(
+    p_pcomp.add_argument("pos_ids", nargs="*", type=int, help="Publication material ID(s)")
+    p_pcomp.add_argument("--ids", action="append", help="Publication ID(s) (repeatable/CSV)")
+    p_pcomp.add_argument("--title", help="Compilation report title inside REPORT.md")
+    p_pcomp.add_argument("--year", type=int, help="Filter by publication year")
+    p_pcomp.add_argument("--author", help="Filter by author")
+    p_pcomp.add_argument(
         "--author-role",
         choices=("first", "corresponding", "first_corresponding", "co_first", "first_or_corresponding"),
         help="Filter by authorship role",
     )
-    p_cite.add_argument("--journal", help="Filter by journal name or abbreviation")
-    p_cite.add_argument("--group", type=int, help="Filter by ArchiveGroup ID")
-    p_cite.add_argument("--q", help="Search query")
-    p_cite.add_argument("--page", type=int, help="Page number")
-    p_cite.add_argument("--page-size", type=int, help="Page size")
-    p_cite.add_argument("--fields", help="Comma-separated fields")
-    p_cite.set_defaults(handler=_cmd_cite)
+    p_pcomp.add_argument("--journal", help="Filter by journal name or abbreviation")
+    p_pcomp.add_argument("--group", type=int, help="Filter by ArchiveGroup ID")
+    p_pcomp.add_argument("--q", help="Search query")
+    p_pcomp.add_argument("--tag", "--tags", dest="tag", action="append", help="Filter by tag (repeatable)")
+    pc_star = p_pcomp.add_mutually_exclusive_group()
+    pc_star.add_argument("--starred", dest="starred", action="store_const", const=True, help="Only starred")
+    pc_star.add_argument("--no-starred", dest="starred", action="store_const", const=False, help="Exclude starred")
+    pc_hf = p_pcomp.add_mutually_exclusive_group()
+    pc_hf.add_argument("--has-file", dest="has_file", action="store_const", const=True, help="Only with attached file")
+    pc_hf.add_argument("--no-has-file", dest="has_file", action="store_const", const=False, help="Only without file")
+    p_pcomp.add_argument(
+        "--status", choices=("pending", "processing", "ready", "failed"), help="Filter by processing status"
+    )
+    p_pcomp.add_argument("-o", "--output", help="Output ZIP file path (or '-' for raw stdout)")
+    p_pcomp.add_argument("--force", action="store_true", help="Overwrite existing output file")
+    p_pcomp.set_defaults(handler=_cmd_publications_compile)
 
     # bib-import
     p_bib = subparsers.add_parser(
@@ -4931,9 +5785,13 @@ def build_parser() -> _CLIArgumentParser:
     p_bib.add_argument(
         "--group", "--group-id", dest="group_id", action="append", help="Target group ID (repeatable/CSV)"
     )
+    p_bib.add_argument("--folder", "--folder-id", dest="folder_id", type=int, help="Target Folder ID")
     p_bib.add_argument("--category", "--category-id", dest="category_id", type=int, help="Category ID")
     p_bib.add_argument(
         "--collection", "--collection-id", dest="collection_id", action="append", help="Collection ID (repeatable/CSV)"
+    )
+    p_bib.add_argument(
+        "--pdf", dest="pdf_files", action="append", help="Local PDF path for DOI/title auto-match (repeatable)"
     )
     p_bib.add_argument("--no-skip-duplicates", action="store_true", help="Import duplicate entries as well")
     p_bib.add_argument(
@@ -5117,7 +5975,7 @@ def build_parser() -> _CLIArgumentParser:
         "--type",
         dest="relation_type",
         default="related",
-        choices=("related", "cites", "supplement_to", "supersedes"),
+        choices=_RELATION_TYPE_CHOICES,
         help="Relation type (default: related)",
     )
     p_ra.set_defaults(handler=_cmd_relate, relate_action="add")
@@ -5187,7 +6045,7 @@ def build_parser() -> _CLIArgumentParser:
     p_zd.set_defaults(handler=_cmd_zip_download)
 
     p_xz = subparsers.add_parser(
-        "extract-zip", parents=[sub_parent], help="Atomically extract a ZIP material into a folder tree"
+        "extract-zip", parents=[sub_parent], help="Atomically extract a ZIP/TAR.GZ/TGZ/7Z material into a folder tree"
     )
     p_xz.add_argument("material_id", type=int, help="Material ID")
     p_xz.add_argument("--group-id", type=int, help="Target ArchiveGroup ID")
@@ -5198,6 +6056,85 @@ def build_parser() -> _CLIArgumentParser:
     p_xz.add_argument("--lifecycle-status", help="Initial lifecycle status")
     p_xz.add_argument("--title-prefix", help="Prefix for extracted material titles")
     p_xz.set_defaults(handler=_cmd_extract_zip)
+
+    p_mexp = subparsers.add_parser(
+        "materials-export", parents=[sub_parent], help="Export filtered global search results as CSV or XLSX"
+    )
+    p_mexp.add_argument("--format", choices=("csv", "xlsx"), default="csv", help="Export format (default: csv)")
+    p_mexp.add_argument("--q", help="Search query string")
+    p_mexp.add_argument("--group", type=int, help="Filter by ArchiveGroup ID")
+    p_mexp.add_argument("--folder", type=int, help="Filter by Folder ID")
+    p_mexp.add_argument("--no-recursive", action="store_true", help="Restrict --folder to direct children only")
+    p_mexp.add_argument("--category", type=int, help="Filter by MaterialCategory ID")
+    p_mexp.add_argument("--collection", type=int, help="Filter by MaterialCollection ID")
+    p_mexp.add_argument("--uploader", type=int, help="Filter by uploader User ID")
+    p_mexp.add_argument("--tag", "--tags", dest="tag", action="append", help="Filter by tag (repeatable)")
+    p_mexp.add_argument("--record-type", choices=_RECORD_TYPE_CHOICES, help="Filter by record_type")
+    p_mexp.add_argument("--type", help="Filter by file extension")
+    p_mexp.add_argument("--year", type=int, help="Filter by year")
+    p_mexp.add_argument("--after", help="Created after YYYY-MM-DD")
+    p_mexp.add_argument("--before", help="Created before YYYY-MM-DD")
+    p_mexp.add_argument("--document-after", help="Document date after YYYY-MM-DD")
+    p_mexp.add_argument("--document-before", help="Document date before YYYY-MM-DD")
+    p_mexp.add_argument("--author", help="Filter by publication author")
+    p_mexp.add_argument(
+        "--author-role",
+        choices=("first", "corresponding", "first_corresponding", "co_first", "first_or_corresponding"),
+        help="Filter by authorship role",
+    )
+    p_mexp.add_argument("--journal", help="Filter by journal")
+    p_mexp.add_argument("--volume", help="Filter by volume")
+    p_mexp.add_argument("--issue", help="Filter by issue")
+    p_mexp.add_argument("--doi", help="Filter by DOI")
+    mexp_star = p_mexp.add_mutually_exclusive_group()
+    mexp_star.add_argument("--starred", dest="starred", action="store_const", const=True, help="Only starred")
+    mexp_star.add_argument("--no-starred", dest="starred", action="store_const", const=False, help="Exclude starred")
+    mexp_hf = p_mexp.add_mutually_exclusive_group()
+    mexp_hf.add_argument("--has-file", dest="has_file", action="store_const", const=True, help="Only with file")
+    mexp_hf.add_argument("--no-has-file", dest="has_file", action="store_const", const=False, help="Only without file")
+    p_mexp.add_argument("--status", choices=("pending", "processing", "ready", "failed"), help="Processing status")
+    p_mexp.add_argument(
+        "--lifecycle-status", choices=("draft", "in_review", "approved", "final", "archived"), help="Lifecycle status"
+    )
+    p_mexp.add_argument("--legal-status", help="Filter patent legal_status")
+    p_mexp.add_argument("--project-stage", help="Filter project_stage")
+    p_mexp.add_argument("--degree-level", help="Filter degree_level")
+    p_mexp.add_argument("--semester", help="Filter semester")
+    p_mexp.add_argument("--sort", help="Sort order")
+    p_mexp.add_argument("-o", "--output", help="Output CSV/XLSX file path (or '-' for raw stdout)")
+    p_mexp.add_argument("--force", action="store_true", help="Overwrite existing output file")
+    p_mexp.set_defaults(handler=_cmd_materials_export)
+
+    p_adopt = subparsers.add_parser(
+        "adopt-metadata",
+        parents=[sub_parent],
+        help="Adopt suggested metadata extracted for a material (requires optimistic lock)",
+    )
+    p_adopt.add_argument("material_id", type=int, help="Material ID")
+    p_adopt.add_argument("--expected-updated-at", help="Optimistic lock version_token or ISO updated_at (required)")
+    p_adopt.add_argument("--fields", action="append", help="Suggested field key(s) to adopt (repeatable/CSV)")
+    p_adopt.add_argument("--overwrite", action="store_true", help="Overwrite non-empty existing metadata fields")
+    p_adopt.add_argument("--mode", choices=("blank_only", "selected"), help="Adoption selection mode")
+    p_adopt.set_defaults(handler=_cmd_adopt_metadata)
+
+    p_conv = subparsers.add_parser(
+        "convert-to-zip",
+        parents=[sub_parent],
+        help="Convert a .rar/.7z/.tar* archive material into a standard .zip new version (requires optimistic lock)",
+    )
+    p_conv.add_argument("material_id", type=int, help="Material ID")
+    p_conv.add_argument("--expected-updated-at", help="Optimistic lock version_token or ISO updated_at (required)")
+    p_conv.set_defaults(handler=_cmd_convert_to_zip)
+
+    p_bmeta = subparsers.add_parser(
+        "bulk-metadata",
+        parents=[sub_parent],
+        help="Preview or apply bulk metadata updates via CSV/XLSX file or JSON rows",
+    )
+    p_bmeta.add_argument("--file", help="Path to CSV/XLSX bulk metadata file")
+    p_bmeta.add_argument("--rows-json", help="JSON array of bulk metadata update objects")
+    p_bmeta.add_argument("--dry-run", action="store_true", help="Preview diffs/conflicts without saving changes")
+    p_bmeta.set_defaults(handler=_cmd_bulk_metadata)
 
     p_col = subparsers.add_parser("collection", parents=[sub_parent], help="Manage reading lists and collections")
     col_subs = p_col.add_subparsers(dest="collection_action", required=True, metavar="<action>")
@@ -5244,6 +6181,20 @@ def build_parser() -> _CLIArgumentParser:
     p_col_ri.add_argument("collection_id", type=int, help="Collection ID")
     p_col_ri.add_argument("material_id", type=int, help="Material ID")
     p_col_ri.set_defaults(handler=_cmd_collection)
+
+    p_col_ex = col_subs.add_parser("export", parents=[sub_parent], help="Export a collection as an ACL-filtered ZIP")
+    p_col_ex.add_argument("collection_id", type=int, help="Collection ID")
+    p_col_ex.add_argument("-o", "--output", help="Output ZIP file path (or '-' for raw stdout)")
+    p_col_ex.add_argument("--force", action="store_true", help="Overwrite existing output file")
+    p_col_ex.set_defaults(handler=_cmd_collection)
+
+    p_col_ex_flat = subparsers.add_parser(
+        "collection-export", parents=[sub_parent], help="Export a collection as an ACL-filtered ZIP"
+    )
+    p_col_ex_flat.add_argument("collection_id", type=int, help="Collection ID")
+    p_col_ex_flat.add_argument("-o", "--output", help="Output ZIP file path (or '-' for raw stdout)")
+    p_col_ex_flat.add_argument("--force", action="store_true", help="Overwrite existing output file")
+    p_col_ex_flat.set_defaults(handler=_cmd_collection, collection_action="export")
 
     p_tag = subparsers.add_parser("tag", parents=[sub_parent], help="List or merge normalized tags")
     tag_subs = p_tag.add_subparsers(dest="tag_action", required=True, metavar="<action>")
@@ -5356,6 +6307,70 @@ def build_parser() -> _CLIArgumentParser:
     p_sync_pull.add_argument("local_dir", help="Local target directory path")
     p_sync_pull.add_argument("--dry-run", action="store_true", help="Preview downloads without writing local files")
     p_sync_pull.set_defaults(handler=_cmd_sync)
+
+    p_sp = subparsers.add_parser(
+        "search-passages", parents=[sub_parent], help="Search document passages with page/offset hits"
+    )
+    p_sp.add_argument("--q", default="", help="Passage search query")
+    p_sp.add_argument("--group", type=int, help="Filter by ArchiveGroup ID")
+    p_sp.add_argument("--record-type", choices=_RECORD_TYPE_CHOICES, help="Filter by record type")
+    p_sp.add_argument("--material-id", type=int, help="Restrict search to a single material ID")
+    p_sp.add_argument("--page", type=int, help="Page number")
+    p_sp.add_argument("--page-size", type=int, help="Page size (1-100)")
+    p_sp.set_defaults(handler=_cmd_search_passages)
+
+    p_notifs = subparsers.add_parser("notifications", parents=[sub_parent], help="List ACL-filtered notifications")
+    p_notifs.add_argument("--unread-only", action="store_true", help="Only return unread notifications")
+    p_notifs.add_argument("--page", type=int, help="Page number")
+    p_notifs.add_argument("--page-size", type=int, help="Page size (1-100)")
+    p_notifs.set_defaults(handler=_cmd_notifications)
+
+    p_nread = subparsers.add_parser("notification-read", parents=[sub_parent], help="Mark notification(s) as read")
+    p_nread.add_argument("notification_id", nargs="?", type=int, help="Notification ID")
+    p_nread.add_argument("--all", action="store_true", help="Mark all accessible unread notifications as read")
+    p_nread.set_defaults(handler=_cmd_notification_read)
+
+    p_sim = subparsers.add_parser(
+        "similar-materials", parents=[sub_parent], help="Recommend similar accessible materials"
+    )
+    p_sim.add_argument("material_id", type=int, help="Source Material ID")
+    p_sim.add_argument("--limit", type=int, help="Maximum similar items (1-20)")
+    p_sim.set_defaults(handler=_cmd_similar_materials)
+
+    p_graph = subparsers.add_parser(
+        "material-graph", parents=[sub_parent], help="Inspect 1-hop or 2-hop relation graph"
+    )
+    p_graph.add_argument("material_id", type=int, help="Center Material ID")
+    p_graph.add_argument("--hops", type=int, choices=(1, 2), default=1, help="Traversal depth (1 or 2)")
+    p_graph.set_defaults(handler=_cmd_material_graph)
+
+    p_bl = subparsers.add_parser(
+        "bulk-lifecycle", parents=[sub_parent], help="Bulk transition lifecycle_status across accessible materials"
+    )
+    p_bl.add_argument(
+        "lifecycle_status",
+        choices=("draft", "in_review", "approved", "final", "archived"),
+        help="Target lifecycle status",
+    )
+    p_bl.add_argument("--material-ids", action="append", help="Material IDs (repeatable or comma-separated)")
+    p_bl.add_argument("--items-file", help="JSON file of {material_id, expected_updated_at} entries")
+    p_bl.set_defaults(handler=_cmd_bulk_lifecycle)
+
+    p_rev = subparsers.add_parser(
+        "review", parents=[sub_parent], help="Assign review due_date, due_note, or assigned_reviewer"
+    )
+    p_rev.add_argument("material_id", type=int, help="Material ID")
+    rev_date_group = p_rev.add_mutually_exclusive_group()
+    rev_date_group.add_argument("--due-date", help="Review due date (YYYY-MM-DD)")
+    rev_date_group.add_argument("--clear-due-date", action="store_true", help="Clear review due_date")
+    rev_note_group = p_rev.add_mutually_exclusive_group()
+    rev_note_group.add_argument("--due-note", help="Review note (max 200 chars)")
+    rev_note_group.add_argument("--clear-due-note", action="store_true", help="Clear review due_note")
+    rev_user_group = p_rev.add_mutually_exclusive_group()
+    rev_user_group.add_argument("--assigned-reviewer", help="Reviewer user ID or username")
+    rev_user_group.add_argument("--clear-reviewer", action="store_true", help="Unassign reviewer")
+    p_rev.add_argument("--expected-updated-at", help="Optional optimistic lock version_token or ISO updated_at")
+    p_rev.set_defaults(handler=_cmd_review)
 
     return parser
 

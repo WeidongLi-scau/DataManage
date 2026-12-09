@@ -32,7 +32,7 @@ Global options (accepted before or after `<command>`):
 - `--table`: Output aligned ASCII/UTF-8 table to stdout (mutually exclusive with `--json`).
 - `--version`: Print `teaminfo_cli 1.0.0` and exit.
 
-Transport guards: the CLI uses a bounded keep-alive pool (`_MAX_POOL_PER_HOST = 4`, `_MAX_POOL_KEYS = 16`), retries stale keep-alive socket resets strictly for idempotent `GET`/`HEAD` requests (never mutating `POST`/`PATCH`/`DELETE`), refuses HTTP `301`/`302`/`303`/`307`/`308` redirects (`UNSAFE_REDIRECT`, exit `6`) to prevent Authorization header leakage, refuses non-loopback plain `http://` PAT requests by default (`INSECURE_HTTP_WITH_TOKEN`, exit `2`), and caps `429 RATE_LIMITED` retries at `_MAX_RETRIES = 3` / `5.0s` total sleep.
+Transport guards: the CLI uses a bounded keep-alive pool (`_MAX_POOL_PER_HOST = 4`, `_MAX_POOL_KEYS = 16`), retries stale keep-alive socket resets strictly for idempotent `GET`/`HEAD`/`PUT` requests (never mutating `POST`/`PATCH`/`DELETE`), refuses HTTP `301`/`302`/`303`/`307`/`308` redirects (`UNSAFE_REDIRECT`, exit `6`) to prevent Authorization header leakage, refuses non-loopback plain `http://` PAT requests by default (`INSECURE_HTTP_WITH_TOKEN`, exit `2`), and caps `429 RATE_LIMITED` retries at `_MAX_RETRIES = 3` / `5.0s` total sleep.
 
 ## Configuration and Credential Precedence
 
@@ -127,9 +127,20 @@ Fetches the folder hierarchy (with `version_token` and `material_count`) for an 
 
 ### `cite`
 
-`python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py cite [pos_ids ...] [--ids IDS] [--format {gbt7714,apa,bibtex,json}] [--year YEAR] [--author AUTHOR] [--author-role ROLE] [--journal JOURNAL] [--group GROUP] [--q Q] [--page PAGE] [--page-size PAGE_SIZE] [--fields FIELDS]`
+`python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py cite [pos_ids ...] [--ids IDS] [--format {gbt7714,apa,bibtex,json,ris,csljson,ieee,csv,xlsx}] [--year YEAR] [--author AUTHOR] [--author-role ROLE] [--journal JOURNAL] [--group GROUP] [--q Q] [--page PAGE] [--page-size PAGE_SIZE] [--fields FIELDS] [-o/--output OUTPUT]`
 
-Exports publication citations (`bibtex` default, or `json` when `--json` is passed without `--format`).
+Exports publication citations or tables (`bibtex` default, or `json` when `--json` is passed without `--format`).
+
+### R6 Discovery, Export & Graph Commands
+
+- `search-passages [--q Q] [--group GROUP] [--record-type TYPE] [--material-id ID] [--page PAGE] [--page-size PAGE_SIZE]`: Search chunked OCR/extracted text passages with page numbers and character offsets.
+- `similar-materials <material_id> [--limit 1..20]`: Recommend ACL-filtered similar materials.
+- `material-graph <material_id> [--hops {1,2}]`: Inspect 1-hop or 2-hop typed relation graph around a material.
+- `notifications [--unread-only] [--page PAGE] [--page-size PAGE_SIZE]` & `notification-read [notification_id | --all]`: List or mark ACL-sanitized notifications as read.
+- `materials-export [--q Q] [--group GROUP] [--format {csv,xlsx}] [-o/--output OUTPUT]`: Export ACL-filtered search results as CSV or Excel.
+- `publications-compile [pos_ids ...] [--ids IDS] [--title TITLE] [--year YEAR] ... [-o/--output OUTPUT]`: Compile filtered publications into a ZIP report bundle (`REPORT.md` + `references.bib`).
+- `collection-export <collection_id> [-o/--output OUTPUT]`: Export an accessible collection as an ACL-filtered ZIP.
+- `batch-status <batch_id>`, `deleted-list`, `diff <material_id> [--v1 ID] [--v2 ID]`, `version-retry <material_id> [--version-id ID]`, `version-restore <material_id> <version_id> --expected-updated-at TOKEN`.
 
 ## Upload, Update, and Batch Commands
 
@@ -146,8 +157,14 @@ Computes local SHA-256 digests and/or checks explicit 64-char hex digests (chunk
 Automatically computes local SHA-256 hashes. With `--dry-run`, sends a metadata-only JSON pre-flight (`file_manifests` containing `filename`, `size`, and `sha256` — no file bytes transferred) to `POST /api/v1/materials/upload/`. Without `--dry-run`, calls `/api/v1/materials/check-hash/` first and exits `5` (`HASH_DUPLICATE`) if any hash already exists unless `--allow-duplicate` is passed.
 
 - Safety & tree: `--dry-run`, `--allow-duplicate`, `--confirm-public`, `--preserve-tree`, `--relative-path RELATIVE_PATH` (repeatable, must match file count; mutually exclusive with `--preserve-tree`).
-- Material metadata: `--group/--group-id GROUP_ID` (repeatable/CSV), `--folder/--folder-id FOLDER_ID`, `--category/--category-id CATEGORY_ID`, `--collection/--collection-id COLLECTION_ID` (repeatable/CSV), `--record-type {material,publication,patent,project,thesis,code_data,teaching}`, `--title TITLE`, `--description DESCRIPTION`, `--tags TAGS`, `--document-date YYYY-MM-DD`, `--extra-metadata-json JSON_OBJ`.
+- Material metadata: `--group/--group-id GROUP_ID` (repeatable/CSV), `--folder/--folder-id FOLDER_ID`, `--category/--category-id CATEGORY_ID`, `--collection/--collection-id COLLECTION_ID` (repeatable/CSV), `--record-type {material,publication,patent,project,thesis,code_data,teaching}`, `--title TITLE`, `--description DESCRIPTION`, `--tags TAGS`, `--document-date YYYY-MM-DD`, `--extra-metadata-json JSON_OBJ`, `--chunked`, `--chunk-size BYTES`, `--resume-upload-id UUID`.
 - Publication metadata: `--authors AUTHORS`, `--author-role {first,corresponding,first_corresponding,co_first}`, `--corresponding-authors AUTHORS`, `--journal-id ID`, `--journal-name NAME`, `--year YEAR`, `--month MONTH`, `--pub-date YYYY-MM-DD`, `--volume VOLUME`, `--issue ISSUE`, `--pages PAGES`, `--doi DOI`, `--pub-url URL`, `--bibtex-raw BIBTEX`.
+
+### `upload-chunked`
+
+`python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py upload-chunked <file> [--dry-run] [--chunk-size BYTES] [--resume-upload-id UUID] [--material-id ID] [--expected-updated-at TOKEN] [--allow-duplicate] [--confirm-public] [--duplicate-resolution {separate,new_version}] [--duplicate-target-material-id ID] [METADATA_OPTIONS]`
+
+Resumable chunked upload for large files (up to 2 GiB) using `init` -> `PUT chunk` (with `X-Chunk-Sha256`) -> `complete`, or `--resume-upload-id` to upload only `missing_chunks`.
 
 ### `replace`
 
@@ -162,6 +179,15 @@ Uploads a replacement file creating a new material version. `--expected-updated-
 Updates metadata (`PATCH /api/v1/materials/<id>/`). `--expected-updated-at` is required.
 
 - Fields: `--title TITLE`, `--description DESCRIPTION`, `--category/--category-id ID | --clear-category`, `--tags TAGS` (replaces existing tags), `--record-type {material,publication,patent,project,thesis,code_data,teaching}`, `--document-date YYYY-MM-DD | --clear-document-date`, `--group/--group-id ID` (repeatable/CSV), `--collection/--collection-id ID | --clear-collections`, `--publication-json JSON_OBJ`, `--extra-metadata-json JSON_OBJ`, `--confirm-public`.
+
+### `review`, `lifecycle`, `bulk-lifecycle`, `adopt-metadata`, `convert-to-zip`, `bulk-metadata`, `lock`
+
+- `review <material_id> (--due-date YYYY-MM-DD | --clear-due-date) (--due-note TEXT | --clear-due-note) (--assigned-reviewer USER | --clear-reviewer) [--expected-updated-at TOKEN]`: Assign or clear review deadline, note, and reviewer.
+- `lifecycle <material_id> <status> --expected-updated-at TOKEN` & `bulk-lifecycle <status> (--material-ids IDS | --items-file PATH)`: Transition `draft` / `in_review` / `approved` / `final` / `archived`.
+- `adopt-metadata <material_id> --expected-updated-at TOKEN [--fields FIELD] [--overwrite] [--mode {fill_empty,overwrite}]`: Adopt extracted metadata fields.
+- `convert-to-zip <material_id> --expected-updated-at TOKEN`: Safely convert `.tar.gz`/`.tgz`/`.7z`/`.rar` into a sanitized `.zip` version.
+- `bulk-metadata (--file PATH | --rows-json JSON) [--dry-run]`: Batch-update structured metadata rows.
+- `lock <material_id> (--lock | --unlock) [--expected-updated-at TOKEN]` & `folder-lock <folder_id> (--lock | --unlock)`: Lock or unlock materials and folders.
 
 ### `organize`
 
@@ -217,9 +243,10 @@ python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py
 - **Credential & Secret Boundary**: Inherits `TEAMINFO_URL`, `TEAMINFO_TOKEN`, `TEAMINFO_CA_BUNDLE`, `TEAMINFO_ALLOW_INSECURE_HTTP`, or `~/.config/teaminfo/config.json` (`0600`). No tool schema defines `token`, `cookie`, or `hard_purge` (`additionalProperties: false`), and any `ti_pat_*` literals are scrubbed to `ti_pat_[REDACTED]` across tool outputs, timeouts, and error payloads.
 - **Pre-Spawn Validation & Subprocess Timeout**: `_validate_tool_arguments` enforces `enum`, `minimum`, and `maximum` constraints (explicitly rejecting `bool` for integer fields) and returns JSON-RPC `-32602` without spawning `teaminfo_cli.py`. Subprocess execution enforces `TEAMINFO_MCP_TIMEOUT` (default `120.0` seconds; invalid/non-positive/`NaN`/`Inf` values fall back to `120.0`), mapping timeouts to `CLI_TIMEOUT` and spawn failures to `CLI_EXEC_ERROR` (`isError: true`, PAT-scrubbed).
 - **Error Mapping**: Non-zero CLI exits (`2`/`3`/`4`/`5`/`6`) return MCP `isError: true` with JSON text `{"code", "message", "details", "exit_code"}`.
-- **Exposed Tools (18)**:
-  - Discovery & read: `teaminfo_whoami`, `teaminfo_capabilities`, `teaminfo_search`, `teaminfo_get_material`, `teaminfo_read_text`, `teaminfo_list_tree`, `teaminfo_cite`, `teaminfo_recent`, `teaminfo_starred`
-  - Write & organize: `teaminfo_check_hash`, `teaminfo_upload` (`dry_run` defaults `true`), `teaminfo_update_material`, `teaminfo_organize_materials` (`dry_run` defaults `true`), `teaminfo_bib_import` (`dry_run` defaults `true`; accepts `author_role`, `corresponding_authors`, `journal_abbreviation`, `entry_overrides_json`), `teaminfo_annotate_add`, `teaminfo_relate_add`
+- **Exposed Tools (76)**:
+  - Discovery, read & graph: `teaminfo_whoami`, `teaminfo_me`, `teaminfo_capabilities`, `teaminfo_search`, `teaminfo_search_passages`, `teaminfo_get_material`, `teaminfo_read_text`, `teaminfo_list_tree`, `teaminfo_cite`, `teaminfo_recent`, `teaminfo_starred`, `teaminfo_similar_materials`, `teaminfo_material_graph`, `teaminfo_diff`, `teaminfo_zip_entries`, `teaminfo_batch_status`, `teaminfo_deleted_list`, `teaminfo_notifications`, `teaminfo_notification_read`
+  - Write, upload & organize: `teaminfo_check_hash`, `teaminfo_upload` (`dry_run` defaults `true`), `teaminfo_upload_chunked` (`dry_run` defaults `true`), `teaminfo_replace_material`, `teaminfo_update_material`, `teaminfo_review`, `teaminfo_lifecycle_transition`, `teaminfo_bulk_lifecycle`, `teaminfo_cross_group_move`, `teaminfo_adopt_metadata`, `teaminfo_convert_to_zip`, `teaminfo_bulk_metadata` (`dry_run` defaults `true`), `teaminfo_organize_materials` (`dry_run` defaults `true`), `teaminfo_bib_import` (`dry_run` defaults `true`; accepts `author_role`, `corresponding_authors`, `journal_abbreviation`, `entry_overrides_json`), `teaminfo_extract_zip`, `teaminfo_version_retry`, `teaminfo_version_restore`, `teaminfo_sync_push` (`dry_run` defaults `true`), `teaminfo_sync_pull` (`dry_run` defaults `true`)
+  - Governance, collaboration & export: `teaminfo_download`, `teaminfo_zip_download`, `teaminfo_folder_download`, `teaminfo_materials_export`, `teaminfo_publications_compile`, `teaminfo_collection_export`, `teaminfo_star`, `teaminfo_unstar`, `teaminfo_lock_material`, `teaminfo_folder_create`, `teaminfo_folder_rename`, `teaminfo_folder_move`, `teaminfo_folder_delete`, `teaminfo_folder_restore`, `teaminfo_folder_lock`, `teaminfo_filter_list`, `teaminfo_filter_save`, `teaminfo_filter_update`, `teaminfo_filter_delete`, `teaminfo_annotate_list`, `teaminfo_annotate_add`, `teaminfo_annotate_edit`, `teaminfo_annotate_resolve`, `teaminfo_annotate_delete`, `teaminfo_relate_list`, `teaminfo_relate_add`, `teaminfo_relate_remove`, `teaminfo_collection_list`, `teaminfo_collection_create`, `teaminfo_collection_add_item`, `teaminfo_collection_remove_item`, `teaminfo_tag_list`, `teaminfo_tag_merge`, `teaminfo_group_memberships`, `teaminfo_group_set_role`, `teaminfo_group_remove_member`, `teaminfo_group_settings`, `teaminfo_group_transfer_ownership`, `teaminfo_folder_template_list`, `teaminfo_folder_template_create`, `teaminfo_folder_template_apply`
   - Soft-delete & restore: `teaminfo_soft_delete`, `teaminfo_restore`
 
 ## Installer Options (`install.py`)

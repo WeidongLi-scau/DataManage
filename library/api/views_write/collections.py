@@ -16,6 +16,7 @@ from ...services.material_ops import (
     BulkOrganizeValidationError,
     upsert_collection_item,
 )
+from ...services.validation import COLLECTION_CURATOR_NOTE_MAX_LENGTH, strip_nul
 from ..auth import (
     api_error,
     api_json_response,
@@ -413,7 +414,14 @@ def _collection_items_mutate_view(request, collection_id: int):
         elif not isinstance(raw_note, str):
             return api_error("VALIDATION_ERROR", "curator_note must be a string.", details={"field": "curator_note"})
         else:
-            curator_note = raw_note
+            cleaned_note = strip_nul(raw_note).strip()
+            if len(cleaned_note) > COLLECTION_CURATOR_NOTE_MAX_LENGTH:
+                return api_error(
+                    "VALIDATION_ERROR",
+                    f"curator_note exceeds {COLLECTION_CURATOR_NOTE_MAX_LENGTH} characters.",
+                    details={"field": "curator_note", "max_length": COLLECTION_CURATOR_NOTE_MAX_LENGTH},
+                )
+            curator_note = cleaned_note
 
     try:
         with transaction.atomic():

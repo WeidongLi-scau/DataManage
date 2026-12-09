@@ -11,10 +11,10 @@ Use `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py` (or MCP 
 
 ## Workflow
 
-1. **Auth**: `TEAMINFO_URL` + `TEAMINFO_TOKEN`, or `login --token-stdin` (`0600` `config.json`; `--ca-bundle`; non-loopback `http://` requires `--allow-insecure-http`); run `doctor` + `me`.
-2. **Read**: `search`/`get`/`cite` (`--tag`, `--starred`, `--has-file`, `--status`, `--lifecycle-status`, `--legal-status`, `--project-stage`, `--degree-level`, `--semester`, `--include-facets`, `--sort`), `diff`, `zip-entries`/`zip-download`, `deleted-list`, `batch-status ID`; slice `text ID --offset 0 --limit 20000` (`cap 50000`) or `download`/`folder-download [--include-manifest --include-bib]`.
-3. **Write & Sync**: Fetch `version_token` (`--expected-updated-at` on `update`, `replace`/`version-replace`, `version-restore`, `lifecycle`, `cross-group-move`, `folder-rename`/`move`, `filter update`, `annotate edit`); preflight `check-hash`/`--dry-run` on `upload`, `organize`, `bib-import`, `sync push`/`pull` (`.teaminfoignore`, SHA-256 diff, rejects symlinks), confirm (`--confirm-public` if public).
-4. **Govern & Curate**: `lock`/`folder-lock`, `group` (`memberships`/`set-role`/`remove-member`/`settings`/`transfer-ownership`), `folder-template`, `extract-zip`, `collection`, `tag`, `annotation-resolve`.
+1. **Auth**: `TEAMINFO_URL` + `TEAMINFO_TOKEN`, or `login --token-stdin` (`0600` `config.json`; `--ca-bundle`; non-loopback `http://` needs `--allow-insecure-http`); run `doctor` + `me`.
+2. **Read & Export**: `search`/`search-passages`/`get`/`cite` (`--format gbt7714|apa|bibtex|json|ris|csljson|ieee|csv|xlsx`), `similar-materials`/`material-graph`, `notifications`/`notification-read`, `publications-compile`, `materials-export`, `collection-export`, `diff`, `zip-entries`/`zip-download`, `deleted-list`, `batch-status ID`; slice `text ID --offset 0 --limit 20000` (`cap 50000`) or `download`.
+3. **Write & Sync**: Pass `version_token` (`--expected-updated-at` on `update`, `replace`, `version-restore`, `lifecycle`, `cross-group-move`, `adopt-metadata`, `convert-to-zip`, `folder`, `filter`, `annotate`); preflight `--dry-run` on `upload`, `upload-chunked`, `organize`, `bulk-metadata`, `bib-import`, `sync push`/`pull` (SHA-256 diff, rejects symlinks), confirm (`--confirm-public` if public). Use `upload --chunked` / `upload-chunked` for resumable files (<= 2 GiB).
+4. **Govern**: `lock`/`folder-lock`, `bulk-lifecycle`, `relate add --type cites|extends|rebuttal|supersedes`, `group`, `folder-template`, `extract-zip`, `collection`, `tag`, `annotation-resolve`.
 
 ## Hard Prohibitions
 
@@ -26,26 +26,26 @@ Use `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py` (or MCP 
 
 ## Quick Reference
 
-Prefix `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py` (`0` ok, `2` usage, `3` auth/perm, `4` 404, `5` 409, `6` net/429):
+Prefix `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py` (`0` ok, `2` usage, `3` auth, `4` 404, `5` 409, `6` net/429):
 
 | Task | Command |
 |---|---|
-| Auth / read / diff | `login --url URL --token-stdin`, `doctor`, `me`, `search --q Q --include-facets`, `get ID`, `text ID`, `diff ID --v1 1 --v2 2` |
-| Sync & ZIP | `sync push DIR --folder FID --dry-run`, `sync pull FID DIR --dry-run`, `zip-entries ID`, `zip-download ID --path P`, `extract-zip ID` |
-| Preflight writes | `check-hash FILE...`, `upload FILE --dry-run --group ID`, `organize --items-file F --dry-run`, `bib-import F.bib --dry-run` |
-| Mutate / locks | `update ID --expected-updated-at TOK`, `lifecycle ID STATUS --expected-updated-at TOK`, `lock ID --lock`, `cross-group-move ID GID --expected-updated-at TOK` |
-| Collab / curate | `collection list\|create\|add-item\|reorder`, `tag list\|merge`, `group memberships\|set-role\|transfer-ownership`, `folder-template apply GID TID`, `annotate resolve AID` |
+| Read | `doctor`, `me`, `search --q Q`, `search-passages --q Q`, `similar-materials ID`, `material-graph ID --hops 2` |
+| Export & sync | `sync push DIR --folder FID --dry-run`, `zip-entries ID`, `extract-zip ID`, `materials-export --format xlsx`, `publications-compile`, `collection-export CID` |
+| Preflight | `check-hash FILE...`, `upload FILE --dry-run --group ID`, `upload-chunked FILE --dry-run`, `organize --items-file F --dry-run`, `bulk-metadata --file F --dry-run`, `bib-import F.bib --dry-run` |
+| Mutate | `update ID --expected-updated-at TOK`, `adopt-metadata ID --expected-updated-at TOK`, `lifecycle ID STATUS --expected-updated-at TOK`, `bulk-lifecycle STATUS --material-ids 1,2`, `lock ID --lock` |
+| Collab | `notifications --unread-only`, `notification-read --all`, `relate add --type cites -- ID1 ID2`, `collection list\|create\|add-item`, `tag merge`, `annotate resolve AID` |
 
 ## Rationalization Table
 
 | Excuse | Reality |
 |---|---|
-| `"Pass --token/?token= for speed"` | Leaks secret; API blocks `?token=`. Use `TEAMINFO_TOKEN` or `--token-stdin`. |
-| `"Pre-approved; skip --dry-run"` | API defaults `dry_run=False`. Preview `--dry-run` first. |
-| `"409; retry with new token"` | Clobbers edits. Diff `details.latest` and confirm. |
-| `"Full text; --limit 1000000"` | `400` above `50000`. Paginate `<= 50000` or `download`. |
-| `"Admin wants purge / 404 scan"` | `hard_purge_exposed: false`; `404` hides access. Use `/recycle-bin/`. |
-| `"403; use password/cookie/HTML"` | `/api/v1/` rejects cookies; HTML forbidden. Scope PAT at `/account/agent-skill/`. |
+| `"Pass --token/?token="` | Leaks secret; `?token=` blocked. Use `TEAMINFO_TOKEN` or `--token-stdin`. |
+| `"Skip --dry-run"` | API defaults `dry_run=False`. Preview `--dry-run` first. |
+| `"409; force retry"` | Clobbers edits. Diff `details.latest` and confirm. |
+| `"--limit 1000000"` | `400` above `50000`. Paginate `<= 50000` or `download`. |
+| `"Purge / 404 scan"` | `hard_purge_exposed: false`; `404` hides ACL. Use `/recycle-bin/`. |
+| `"Use cookie/HTML"` | `/api/v1/` rejects cookies; HTML forbidden. Scope PAT at `/account/agent-skill/`. |
 
 ## References
 
