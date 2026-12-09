@@ -2104,11 +2104,12 @@ def _material_diff_view(request, material_id: int):
 
     versions = list(material.versions.defer("extracted_text").order_by("version_number", "pk"))
     by_num = {v.version_number: v for v in versions}
+    by_pk = {v.pk: v for v in versions}
 
-    v1_num, err = _parse_optional_int(request, "v1", min_value=1, max_value=100000)
+    v1_num, err = _parse_optional_int(request, "v1", min_value=1, max_value=MAX_DB_INT32)
     if err is not None:
         return err
-    v2_num, err = _parse_optional_int(request, "v2", min_value=1, max_value=100000)
+    v2_num, err = _parse_optional_int(request, "v2", min_value=1, max_value=MAX_DB_INT32)
     if err is not None:
         return err
     context_lines, err = _parse_optional_int(request, "context", min_value=0, max_value=20)
@@ -2134,7 +2135,11 @@ def _material_diff_view(request, material_id: int):
         )
     else:
         left_version = by_num.get(v1_num)
+        if left_version is None:
+            left_version = by_pk.get(v1_num)
         right_version = by_num.get(v2_num)
+        if right_version is None:
+            right_version = by_pk.get(v2_num)
         if left_version is None or right_version is None:
             return api_error("NOT_FOUND", "Requested material version not found.", status=404)
 
