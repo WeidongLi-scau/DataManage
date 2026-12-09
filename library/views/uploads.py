@@ -11,17 +11,16 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.core.files.base import File
 from django.core.files.storage import default_storage
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Count, Prefetch, Q
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
-from django.urls import reverse
+from django.urls import NoReverseMatch, reverse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_http_methods, require_POST
 
 from ..forms import UploadMetadataForm
 from ..models import (
@@ -44,12 +43,17 @@ from ..permissions import (
     can_publish_to_group,
     can_write_folder,
     find_accessible_hash_matches,
+    is_restricted_security_role,
     managed_group_id_set,
     requires_public_upload_confirmation,
+    visible_group_id_set,
 )
 from ..services import uploads as uploads_service
+from ..services.archives import detect_archive_format, extract_archive_to_folder
 from ..services.bib_import import (
     create_imported_publications,
+    extract_pdf_match_signals,
+    match_pdfs_to_bib_entries,
     prepare_bibtex_preview_entries,
 )
 from ..services.bibliography import (
@@ -71,8 +75,30 @@ from ..services.folders import (
 )
 from ..services.material_ops import create_material_version_with_notes, normalize_version_notes
 from ..services.metadata_schemas import build_extra_metadata_form_groups, extract_extra_metadata_from_post
-from ..services.preview import extract_zip_to_folder
-from ..services.uploads import checksum, clean_upload_filename, rollback_blob_cleanup
+from ..services.uploads import (
+    PENDING_UPLOAD_PREFIX as _PENDING_UPLOAD_PREFIX,
+)
+from ..services.uploads import (
+    ChunkUploadError,
+    ContentSecurityBlockedError,
+    StagedUploadedFile,
+    abort_chunked_upload,
+    checksum,
+    clean_upload_filename,
+    cleanup_expired_pending_uploads,
+    complete_chunked_upload,
+    create_material_with_initial_version,
+    format_size_limit,
+    get_chunked_upload_status,
+    has_valid_upload_signature,
+    init_chunked_upload,
+    parse_duplicate_resolution,
+    record_security_flag_audit,
+    resolve_upload_lifecycle_status,
+    rollback_blob_cleanup,
+    scan_upload_content_security,
+    store_chunk,
+)
 from ..services.validation import parse_ascii_int as _parse_ascii_int
 from ..services.validation import parse_safe_date, strip_nul
 from ._helpers import (
@@ -81,7 +107,7 @@ from ._helpers import (
     _call_enqueue_index_materials,
     _call_enqueue_processing,
     _call_group_queryset,
-    _compat,
+    _call_save_publication,
     _group_queryset,
 )
 
@@ -99,105 +125,20 @@ def _save_publication(material, values):
 
 
 _ORIG_SAVE_PUBLICATION = _save_publication
-_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
-_PENDING_UPLOAD_PREFIX = "pending_upload:"
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _PENDING_UPLOAD_TTL_SECONDS = 1800
-_ZIP_SIGS = (b"PK\x03\x04", b"PK\x05\x06")
-_OLE2_SIG = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+_StagedUploadedFile = StagedUploadedFile
+_has_valid_upload_signature_for_duplicate_check = has_valid_upload_signature
+_cleanup_expired_pending_uploads = cleanup_expired_pending_uploads
+_parse_duplicate_resolution = parse_duplicate_resolution
+_resolve_upload_lifecycle_status = resolve_upload_lifecycle_status
 
 
-def _has_valid_upload_signature_for_duplicate_check(uploaded_file) -> bool:
-    ext = Path(clean_upload_filename(getattr(uploaded_file, "name", ""))).suffix.lower()
-    if ext not in {
-        ".pdf",
-        ".docx",
-        ".pptx",
-        ".xlsx",
-        ".docm",
-        ".zip",
-        ".doc",
-        ".ppt",
-        ".xls",
-        ".png",
-        ".jpg",
-        ".jpeg",
-        ".webp",
-    }:
-        return True
-    pos = None
+def _safe_reverse_upload(viewname: str, *args, fallback: str = "") -> str:
     try:
-        if hasattr(uploaded_file, "tell"):
-            pos = uploaded_file.tell()
-        if hasattr(uploaded_file, "seek"):
-            uploaded_file.seek(0)
-        sig = uploaded_file.read(12) or b""
-    except Exception:
-        return False
-    finally:
-        try:
-            if hasattr(uploaded_file, "seek"):
-                uploaded_file.seek(0 if pos is None else pos)
-        except Exception:
-            pass
-    if ext == ".pdf":
-        return sig.startswith(b"%PDF-")
-    if ext in {".docx", ".pptx", ".xlsx", ".docm", ".zip"}:
-        return sig[:4] in _ZIP_SIGS
-    if ext in {".doc", ".ppt", ".xls"}:
-        return sig[:8] == _OLE2_SIG
-    if ext == ".png":
-        return sig[:8] == b"\x89PNG\r\n\x1a\n"
-    if ext in {".jpg", ".jpeg"}:
-        return sig[:3] == b"\xff\xd8\xff"
-    if ext == ".webp":
-        return len(sig) >= 12 and sig[:4] == b"RIFF" and sig[8:12] == b"WEBP"
-    return True
-
-
-class _StagedUploadedFile(File):
-    def __init__(self, file_obj, *, name: str, size: int, content_type: str):
-        super().__init__(file_obj, name=name)
-        self._size = size
-        self.content_type = content_type or "application/octet-stream"
-
-
-def _cleanup_expired_pending_uploads(session) -> None:
-    now_ts = time_mod.time()
-    expired_keys = []
-    for key, val in list(session.items()):
-        if not isinstance(key, str) or not key.startswith(_PENDING_UPLOAD_PREFIX):
-            continue
-        if not isinstance(val, dict) or (now_ts - float(val.get("created_at", 0))) > _PENDING_UPLOAD_TTL_SECONDS:
-            expired_keys.append(key)
-    for key in expired_keys:
-        entry = session.pop(key, None)
-        if isinstance(entry, dict):
-            for item in entry.get("items", []):
-                staged_path = item.get("staged_path")
-                if staged_path:
-                    try:
-                        default_storage.delete(staged_path)
-                    except Exception:
-                        pass
-
-
-def _parse_duplicate_resolution(raw_value: str, fallback_target_raw: str = "") -> tuple[str | None, int | None, bool]:
-    cleaned = strip_nul(raw_value or "").strip()
-    if not cleaned:
-        return None, None, True
-    if cleaned in {"separate", "create_separate"}:
-        return "separate", None, True
-    if cleaned == "new_version":
-        target_pk = _parse_ascii_int(strip_nul(fallback_target_raw or "").strip(), min_value=1)
-        if target_pk is None:
-            return None, None, False
-        return "new_version", target_pk, True
-    if cleaned.startswith("new_version:"):
-        target_pk = _parse_ascii_int(cleaned.split(":", 1)[1].strip(), min_value=1)
-        if target_pk is None:
-            return None, None, False
-        return "new_version", target_pk, True
-    return None, None, False
+        return reverse(viewname, args=args)
+    except NoReverseMatch:
+        return fallback
 
 
 @login_required
@@ -236,7 +177,7 @@ def upload_check_hash(request):
         if not isinstance(raw_h, str):
             return JsonResponse({"ok": False, "error": "哈希值必须是 64 位十六进制字符串。"}, status=400)
         cleaned = strip_nul(raw_h).strip().lower()
-        if not _SHA256_HEX_RE.fullmatch(cleaned):
+        if not _SHA256_RE.fullmatch(cleaned):
             return JsonResponse({"ok": False, "error": "存在无效的 SHA-256 哈希格式。"}, status=400)
         normalized_hashes.append(cleaned)
 
@@ -285,8 +226,12 @@ def upload(request):
     )
     if request.method == "GET":
         private_groups = [group for group in allowed_group_list if not group.is_public][:2]
+        requested_group_pk = _parse_ascii_int(request.GET.get("group")) if not selected_folder else None
+        allowed_group_pk_set = {group.pk for group in allowed_group_list}
         if selected_folder:
             form.initial["groups"] = [selected_folder.group_id]
+        elif requested_group_pk is not None and requested_group_pk in allowed_group_pk_set:
+            form.initial["groups"] = [requested_group_pk]
         elif len(private_groups) == 1:
             form.initial["groups"] = [private_groups[0].pk]
     extra_metadata_values = {}
@@ -396,10 +341,6 @@ def upload(request):
                     confirm_public_flag = bool(staged_payload.get("confirm_public"))
                     record_type_val = staged_payload.get("record_type") or Material.RecordType.MATERIAL
 
-                    if selected_folder is None and any(mode == "separate" for mode, _ in file_resolutions):
-                        primary = sorted(locked_groups_check, key=lambda g: (g.is_public, g.pk))[0]
-                        selected_folder, _ = get_or_create_folder(primary, None, "待整理资料", request.user)
-
                     for item_meta, (mode, target_pk) in zip(staged_items, file_resolutions, strict=True):
                         staged_path = item_meta.get("staged_path")
                         if staged_path:
@@ -433,6 +374,34 @@ def upload(request):
                         rel_parts = item_meta.get("relative_parts") or []
                         created_new_batch_in_tx = False
                         try:
+                            sec_flags = scan_upload_content_security(
+                                uploaded,
+                                filename=clean_name,
+                                content_type=uploaded.content_type or "",
+                            )
+                        except ContentSecurityBlockedError as exc:
+                            record_security_flag_audit(
+                                actor=request.user,
+                                flags=exc.flags,
+                                filename=clean_name,
+                            )
+                            failed_count += 1
+                            if batch is not None or len(staged_items) > 1:
+                                if batch is None:
+                                    batch = UploadBatch.objects.create(
+                                        created_by=request.user,
+                                        title=f"批量上传 {timezone.localtime():%Y-%m-%d %H:%M}",
+                                    )
+                                UploadBatchItem.objects.create(
+                                    batch=batch,
+                                    original_name=clean_name,
+                                    status=MaterialVersion.Status.FAILED,
+                                    error_message=exc.detail_message,
+                                )
+                            else:
+                                messages.error(request, f"文件“{clean_name}”：{exc.detail_message}")
+                            continue
+                        try:
                             with rollback_blob_cleanup(), transaction.atomic():
                                 if mode == "new_version":
                                     target_mat = (
@@ -457,6 +426,17 @@ def upload(request):
                                         version_label=item_version_label,
                                         set_as_current=True,
                                     )
+                                    if sec_flags.get("risk_level") == "warning":
+                                        version.security_flags = dict(sec_flags)
+                                        version.save(update_fields=["security_flags", "updated_at"])
+                                        record_security_flag_audit(
+                                            actor=request.user,
+                                            obj=version,
+                                            flags=sec_flags,
+                                            filename=clean_name,
+                                            material_id=target_mat.pk,
+                                            version_number=version.version_number,
+                                        )
                                     audit_kwargs = {"version": version.version_number}
                                     if item_change_note:
                                         audit_kwargs["change_note"] = item_change_note
@@ -486,59 +466,59 @@ def upload(request):
                                         raise _PublicConfirmRequired(
                                             [grp.name for grp in locked_groups if grp.is_public]
                                         )
-                                    locked_folder = (
-                                        Folder.objects.select_for_update()
-                                        .filter(pk=selected_folder.pk, deleted_at__isnull=True)
-                                        .first()
-                                    )
-                                    if locked_folder is None:
-                                        raise ValidationError("目标文件夹已删除或不可用。")
+                                    if selected_folder is not None:
+                                        locked_folder = (
+                                            Folder.objects.select_for_update()
+                                            .filter(pk=selected_folder.pk, deleted_at__isnull=True)
+                                            .first()
+                                        )
+                                        if locked_folder is None:
+                                            raise ValidationError("目标文件夹已删除或不可用。")
+                                        target_folder = resolve_upload_folder(locked_folder, rel_parts, request.user)
+                                    else:
+                                        primary_group = sorted(locked_groups, key=lambda g: (g.is_public, g.pk))[0]
+                                        if len(rel_parts) > 1:
+                                            curr_parent = None
+                                            for part in rel_parts[:-1]:
+                                                curr_parent, _ = get_or_create_folder(
+                                                    primary_group, curr_parent, part, request.user
+                                                )
+                                            target_folder = curr_parent
+                                        else:
+                                            target_folder, _ = get_or_create_folder(
+                                                primary_group, None, "待整理资料", request.user
+                                            )
+                                    if target_folder is not None and not can_write_folder(request.user, target_folder):
+                                        raise ValidationError("目标文件夹已锁定，仅项目组负责人或管理员可写入。")
                                     if batch is None:
                                         batch = UploadBatch.objects.create(
                                             created_by=request.user,
                                             title=f"批量上传 {timezone.localtime():%Y-%m-%d %H:%M}",
                                         )
                                         created_new_batch_in_tx = True
-                                    target_folder = resolve_upload_folder(locked_folder, rel_parts, request.user)
-                                    material = Material.objects.create(
+                                    material, version = create_material_with_initial_version(
+                                        user=request.user,
+                                        locked_groups=locked_groups,
+                                        target_folder=target_folder,
+                                        collections=staged_collections,
+                                        batch=batch,
                                         title=item_values["title"],
                                         description=item_values["description"],
                                         category=item_values["category"],
                                         tags=item_values["tags"],
                                         record_type=item_values["record_type"],
-                                        document_date=(
-                                            item_values["document_date"]
-                                            if item_values["record_type"] != Material.RecordType.PUBLICATION
-                                            else None
-                                        ),
-                                        extra_metadata=dict(extra_metadata_values),
-                                        uploaded_by=request.user,
-                                        upload_batch=batch,
-                                        folder=target_folder,
-                                    )
-                                    material.groups.set(locked_groups)
-                                    material.collections.set(staged_collections)
-                                    version = uploads_service.create_version(
-                                        material=material,
+                                        lifecycle_status=staged_payload.get("lifecycle_status", ""),
+                                        document_date=item_values["document_date"],
+                                        extra_metadata=extra_metadata_values,
                                         uploaded_file=uploaded,
-                                        user=request.user,
-                                        version_number=1,
-                                    )
-                                    if item_change_note or item_version_label:
-                                        version.change_note = item_change_note
-                                        version.version_label = item_version_label
-                                        version.save(update_fields=["change_note", "version_label"])
-                                    material.current_version = version
-                                    material.save(update_fields=["current_version", "updated_at"])
-                                    if record_type_val == Material.RecordType.PUBLICATION:
-                                        _compat(
-                                            "_save_publication",
-                                            _save_publication,
-                                            _ORIG_SAVE_PUBLICATION,
-                                            "library.views",
-                                        )(material, item_values)
-                                    UploadBatchItem.objects.create(
-                                        batch=batch, material=material, original_name=version.original_name
+                                        security_flags=sec_flags,
+                                        change_note=item_change_note,
+                                        version_label=item_version_label,
+                                        publication_values=(
+                                            item_values if record_type_val == Material.RecordType.PUBLICATION else None
+                                        ),
+                                        save_publication_fn=_call_save_publication,
+                                        create_version_fn=uploads_service.create_version,
                                     )
                                     audit_kwargs = {
                                         "file_name": clean_name,
@@ -701,10 +681,20 @@ def upload(request):
                         form.add_error("collections", f"资料集合“{collection.name}”与所选项目组不匹配。")
                 oversized = [item.name for item in files if item.size > settings.MAX_UPLOAD_SIZE]
                 if oversized:
-                    form.add_error(None, f"以下文件超过 100 MB 上限：{', '.join(oversized[:5])}")
+                    single_limit_label = format_size_limit(settings.MAX_UPLOAD_SIZE)
+                    chunked_limit_label = format_size_limit(
+                        getattr(settings, "MAX_CHUNKED_FILE_SIZE", 2 * 1024 * 1024 * 1024)
+                    )
+                    form.add_error(
+                        None,
+                        f"以下文件超过单请求 {single_limit_label} 上限（大文件请使用浏览器分片续传，最高支持 {chunked_limit_label}）：{', '.join(oversized[:5])}",
+                    )
                 max_batch_size = getattr(settings, "MAX_BATCH_UPLOAD_SIZE", 1024 * 1024 * 1024)
                 if sum(item.size for item in files) > max_batch_size:
-                    form.add_error(None, "本次批量上传总量超过 1 GB 上限，请分批上传。")
+                    form.add_error(
+                        None,
+                        f"本次批量上传总量超过 {format_size_limit(max_batch_size)} 上限，请分批上传。",
+                    )
             if form.is_valid() and files and not form.errors:
                 selected_group_objs = list(form.cleaned_data["groups"])
                 if not all(can_publish_to_group(request.user, g) for g in selected_group_objs):
@@ -728,19 +718,35 @@ def upload(request):
             extract_zip_requested = request.POST.get("extract_zip") in {"1", "true", "on", "yes"}
             if form.is_valid() and files and not form.errors and extract_zip_requested:
                 selected_group_objs = list(form.cleaned_data["groups"])
-                if len(files) != 1 or Path(files[0].name).suffix.lower() != ".zip":
-                    form.add_error(None, "启用“解压并保留目录结构”时，请仅上传 1 个 .zip 压缩包。")
+                archive_ext = ""
+                archive_fmt = None
+                if len(files) == 1:
+                    lower_archive_name = (files[0].name or "").strip().lower()
+                    if lower_archive_name.endswith(".tar.gz"):
+                        archive_ext = ".tar.gz"
+                    elif lower_archive_name.endswith(".tgz"):
+                        archive_ext = ".tgz"
+                    else:
+                        archive_ext = Path(lower_archive_name).suffix
+                    detected_fmt = detect_archive_format(files[0].name, extension=archive_ext)
+                    if detected_fmt in {"zip", "tar.gz", "7z"}:
+                        archive_fmt = detected_fmt
+                if len(files) != 1 or archive_fmt is None:
+                    form.add_error(
+                        None,
+                        "启用“解压并保留目录结构”时，请仅上传 1 个 .zip / .tar.gz / .tgz / .7z 压缩包。",
+                    )
                 elif len(selected_group_objs) != 1:
-                    form.add_error("groups", "解压 ZIP 并保留目录结构时仅支持选择 1 个目标项目/课题组。")
+                    form.add_error("groups", "解压压缩包并保留目录结构时仅支持选择 1 个目标项目/课题组。")
                 else:
                     target_group = selected_group_objs[0]
                     try:
-                        with tempfile.NamedTemporaryFile(suffix=".zip") as tmp_zip:
+                        with tempfile.NamedTemporaryFile(suffix=archive_ext or ".zip") as tmp_archive:
                             for chunk in files[0].chunks():
-                                tmp_zip.write(chunk)
-                            tmp_zip.flush()
+                                tmp_archive.write(chunk)
+                            tmp_archive.flush()
 
-                            class _ReopenableZipFile:
+                            class _ReopenableArchiveFile:
                                 def __init__(self, path: str, name: str, size: int):
                                     self._path = path
                                     self.name = name
@@ -749,10 +755,12 @@ def upload(request):
                                 def open(self, mode="rb"):
                                     return open(self._path, mode)
 
-                            zip_source = _ReopenableZipFile(tmp_zip.name, files[0].name, files[0].size)
-                            extract_result = extract_zip_to_folder(
+                            archive_source = _ReopenableArchiveFile(tmp_archive.name, files[0].name, files[0].size)
+                            extract_result = extract_archive_to_folder(
                                 request.user,
-                                zip_source,
+                                archive_source,
+                                filename=files[0].name,
+                                extension=archive_ext,
                                 group=target_group,
                                 target_folder=selected_folder,
                                 tags=form.cleaned_data.get("tags", ""),
@@ -777,11 +785,12 @@ def upload(request):
                                     "folder_browse", args=[target_group.pk, extract_result["created_folders"][0].pk]
                                 )
                                 if extract_result["created_folders"]
-                                else reverse("group_browse", args=[target_group.pk])
+                                else reverse("folder_root", args=[target_group.pk])
                             )
                         )
+                        archive_label = archive_fmt.upper() if archive_fmt else "ZIP"
                         msg = (
-                            f"已解压 ZIP 并导入 {extract_result['file_count']} 份资料"
+                            f"已解压 {archive_label} 并导入 {extract_result['file_count']} 份资料"
                             f"（新建 {len(extract_result['created_folders'])} 个目录）。"
                         )
                         if is_ajax:
@@ -986,6 +995,9 @@ def upload(request):
                             },
                         }
                     )
+                explicit_lifecycle = strip_nul(request.POST.get("lifecycle_status") or "").strip().lower()
+                if explicit_lifecycle not in Material.LifecycleStatus.values:
+                    explicit_lifecycle = ""
                 request.session[f"{_PENDING_UPLOAD_PREFIX}{pending_upload_token}"] = {
                     "user_id": request.user.pk,
                     "created_at": time_mod.time(),
@@ -994,15 +1006,16 @@ def upload(request):
                     "collection_ids": [c.pk for c in form.cleaned_data["collections"]],
                     "confirm_public": request.POST.get("confirm_public") == "yes",
                     "record_type": form.cleaned_data["record_type"],
+                    "lifecycle_status": explicit_lifecycle,
                     "extra_metadata": dict(extra_metadata_values),
                     "batch_id": existing_batch.pk if existing_batch else None,
                     "items": staged_items,
                 }
                 duplicate_confirmation_items = unresolved_duplicates
             elif form.is_valid() and files and not form.errors:
-                if selected_folder is None and any(mode == "separate" for mode, _ in file_resolutions):
-                    primary = form.cleaned_data["groups"].order_by("is_public", "pk").first()
-                    selected_folder, _ = get_or_create_folder(primary, None, "待整理资料", request.user)
+                explicit_lifecycle = strip_nul(request.POST.get("lifecycle_status") or "").strip().lower()
+                if explicit_lifecycle not in Material.LifecycleStatus.values:
+                    explicit_lifecycle = ""
                 batch = existing_batch
                 failed_count = 0
                 item_results = []
@@ -1053,7 +1066,30 @@ def upload(request):
                     item_note, item_label = parsed_file_notes[file_index]
                     mode, target_pk = file_resolutions[file_index]
                     created_new_batch_in_tx = False
+                    security_blocked_single = False
                     try:
+                        try:
+                            sec_flags = scan_upload_content_security(
+                                uploaded,
+                                filename=clean_name,
+                                content_type=uploaded.content_type or "application/octet-stream",
+                            )
+                        except ContentSecurityBlockedError as sec_exc:
+                            record_security_flag_audit(
+                                actor=request.user,
+                                flags=sec_exc.flags,
+                                filename=clean_name,
+                            )
+                            if (
+                                len(files) == 1
+                                and existing_batch is None
+                                and not upgraded_targets
+                                and not created_materials
+                            ):
+                                form.add_error(None, sec_exc.detail_message)
+                                security_blocked_single = True
+                                break
+                            raise
                         with rollback_blob_cleanup(), transaction.atomic():
                             if mode == "new_version":
                                 target_mat = (
@@ -1078,6 +1114,17 @@ def upload(request):
                                     version_label=item_label,
                                     set_as_current=True,
                                 )
+                                if isinstance(sec_flags, dict) and sec_flags.get("risk_level") == "warning":
+                                    version.security_flags = dict(sec_flags)
+                                    version.save(update_fields=["security_flags", "updated_at"])
+                                    record_security_flag_audit(
+                                        actor=request.user,
+                                        obj=version,
+                                        flags=sec_flags,
+                                        filename=clean_name,
+                                        material_id=target_mat.pk,
+                                        version_number=version.version_number,
+                                    )
                                 audit_kwargs = {"version": version.version_number}
                                 if item_note:
                                     audit_kwargs["change_note"] = item_note
@@ -1113,54 +1160,59 @@ def upload(request):
                                     and request.POST.get("confirm_public") != "yes"
                                 ):
                                     raise _PublicConfirmRequired([grp.name for grp in locked_groups if grp.is_public])
-                                locked_folder = (
-                                    Folder.objects.select_for_update()
-                                    .filter(pk=selected_folder.pk, deleted_at__isnull=True)
-                                    .first()
-                                )
-                                if locked_folder is None:
-                                    raise ValidationError("目标文件夹已删除或不可用。")
+                                if selected_folder is not None:
+                                    locked_folder = (
+                                        Folder.objects.select_for_update()
+                                        .filter(pk=selected_folder.pk, deleted_at__isnull=True)
+                                        .first()
+                                    )
+                                    if locked_folder is None:
+                                        raise ValidationError("目标文件夹已删除或不可用。")
+                                    target_folder = resolve_upload_folder(
+                                        locked_folder, relative_paths[file_index], request.user
+                                    )
+                                else:
+                                    primary_group = sorted(locked_groups, key=lambda g: (g.is_public, g.pk))[0]
+                                    rel_parts = relative_paths[file_index]
+                                    if len(rel_parts) > 1:
+                                        curr_parent = None
+                                        for part in rel_parts[:-1]:
+                                            curr_parent, _ = get_or_create_folder(
+                                                primary_group, curr_parent, part, request.user
+                                            )
+                                        target_folder = curr_parent
+                                    else:
+                                        target_folder, _ = get_or_create_folder(
+                                            primary_group, None, "待整理资料", request.user
+                                        )
+                                if target_folder is not None and not can_write_folder(request.user, target_folder):
+                                    raise ValidationError("目标文件夹已锁定，仅项目组负责人或管理员可写入。")
                                 if batch is None:
                                     batch = UploadBatch.objects.create(
                                         created_by=request.user, title=f"批量上传 {timezone.localtime():%Y-%m-%d %H:%M}"
                                     )
                                     created_new_batch_in_tx = True
-                                target_folder = resolve_upload_folder(
-                                    locked_folder, relative_paths[file_index], request.user
-                                )
-                                material = Material.objects.create(
+                                material, version = create_material_with_initial_version(
+                                    user=request.user,
+                                    locked_groups=locked_groups,
+                                    target_folder=target_folder,
+                                    collections=list(form.cleaned_data["collections"]),
+                                    batch=batch,
                                     title=item_values["title"],
                                     description=item_values["description"],
                                     category=item_values["category"],
                                     tags=item_values["tags"],
                                     record_type=item_values["record_type"],
-                                    document_date=(
-                                        item_values["document_date"]
-                                        if item_values["record_type"] != Material.RecordType.PUBLICATION
-                                        else None
-                                    ),
+                                    lifecycle_status=explicit_lifecycle,
+                                    document_date=item_values["document_date"],
                                     extra_metadata=dict(extra_metadata_values),
-                                    uploaded_by=request.user,
-                                    upload_batch=batch,
-                                    folder=target_folder,
-                                )
-                                material.groups.set(locked_groups)
-                                material.collections.set(form.cleaned_data["collections"])
-                                version = uploads_service.create_version(
-                                    material=material, uploaded_file=uploaded, user=request.user, version_number=1
-                                )
-                                if item_note or item_label:
-                                    version.change_note = item_note
-                                    version.version_label = item_label
-                                    version.save(update_fields=["change_note", "version_label"])
-                                material.current_version = version
-                                material.save(update_fields=["current_version", "updated_at"])
-                                if form.cleaned_data["record_type"] == Material.RecordType.PUBLICATION:
-                                    _compat(
-                                        "_save_publication", _save_publication, _ORIG_SAVE_PUBLICATION, "library.views"
-                                    )(material, item_values)
-                                UploadBatchItem.objects.create(
-                                    batch=batch, material=material, original_name=version.original_name
+                                    uploaded_file=uploaded,
+                                    security_flags=sec_flags,
+                                    change_note=item_note,
+                                    version_label=item_label,
+                                    publication_values=item_values,
+                                    save_publication_fn=_call_save_publication,
+                                    create_version_fn=uploads_service.create_version,
                                 )
                                 audit_kwargs = {
                                     "file_name": clean_name,
@@ -1207,6 +1259,26 @@ def upload(request):
                             "所选分组包含公共资料组，上传后将对全站成员可见；请勾选下方确认框后再提交。",
                         )
                         break
+                    except ContentSecurityBlockedError as sec_exc:
+                        if batch is None or created_new_batch_in_tx:
+                            batch = UploadBatch.objects.create(
+                                created_by=request.user, title=f"批量上传 {timezone.localtime():%Y-%m-%d %H:%M}"
+                            )
+                        UploadBatchItem.objects.create(
+                            batch=batch,
+                            original_name=clean_name,
+                            status=MaterialVersion.Status.FAILED,
+                            error_message=sec_exc.detail_message[:255],
+                        )
+                        failed_count += 1
+                        item_results.append(
+                            {
+                                "index": file_index,
+                                "name": clean_name,
+                                "ok": False,
+                                "error": sec_exc.detail_message,
+                            }
+                        )
                     except Exception as exc:
                         if batch is None or created_new_batch_in_tx:
                             batch = UploadBatch.objects.create(
@@ -1236,7 +1308,7 @@ def upload(request):
                                 "error": "资料记录创建失败；请检查文件后重试。",
                             }
                         )
-                if not public_confirm_required:
+                if not public_confirm_required and not security_blocked_single:
                     success_count = len(files) - failed_count
                     if upgraded_targets and not created_materials and failed_count == 0 and batch is None:
                         target_mat, new_ver = upgraded_targets[0]
@@ -1301,8 +1373,12 @@ def upload(request):
                 payload["confirm_public_required"] = True
                 payload["field_errors"]["confirm_public"] = ["请勾选确认框后再上传至公共资料组。"]
             return JsonResponse(payload, status=400)
+    max_upload_size_bytes = max(1, int(getattr(settings, "MAX_UPLOAD_SIZE", 100 * 1024 * 1024)))
+    max_chunked_file_size = max(1, int(getattr(settings, "MAX_CHUNKED_FILE_SIZE", 2 * 1024 * 1024 * 1024)))
+    chunked_part_size_bytes = max(1, int(getattr(settings, "UPLOAD_CHUNKED_PART_SIZE", 20 * 1024 * 1024)))
+    max_batch_size_bytes = max(1, int(getattr(settings, "MAX_BATCH_UPLOAD_SIZE", 1024 * 1024 * 1024)))
     max_files_cap = max(1, int(getattr(settings, "MAX_UPLOAD_FILES", 500)))
-    max_batch_mb_cap = max(1, int(getattr(settings, "MAX_BATCH_UPLOAD_SIZE", 1024 * 1024 * 1024)) // (1024 * 1024))
+    max_batch_mb_cap = max(1, max_batch_size_bytes // (1024 * 1024))
     chunk_max_files = max(1, min(int(getattr(settings, "UPLOAD_CHUNK_MAX_FILES", 50)), max_files_cap))
     chunk_max_size_mb = max(1, min(int(getattr(settings, "UPLOAD_CHUNK_MAX_SIZE_MB", 200)), max_batch_mb_cap))
     active_record_type = (
@@ -1321,7 +1397,15 @@ def upload(request):
                 else MaterialCategory.objects.filter(is_active=True)
             ),
             "journals": Journal.objects.filter(is_active=True),
-            "max_size_mb": settings.MAX_UPLOAD_SIZE // (1024 * 1024),
+            "max_size_mb": max_upload_size_bytes // (1024 * 1024),
+            "max_upload_size_bytes": max_upload_size_bytes,
+            "single_request_limit_label": format_size_limit(max_upload_size_bytes),
+            "max_chunked_file_size": max_chunked_file_size,
+            "chunked_limit_label": format_size_limit(max_chunked_file_size),
+            "chunked_part_size_bytes": chunked_part_size_bytes,
+            "max_files_cap": max_files_cap,
+            "max_batch_limit_label": format_size_limit(max_batch_size_bytes),
+            "chunked_init_url": _safe_reverse_upload("chunked_upload_init", fallback="/upload/chunked/init/"),
             "chunk_max_files": chunk_max_files,
             "chunk_max_size_mb": chunk_max_size_mb,
             "selected_folder": selected_folder,
@@ -1344,6 +1428,28 @@ def upload(request):
     )
 
 
+def _ensure_batch_items_accessible(user, items) -> None:
+    active_mats = [item.material for item in items if item.material_id and item.material.deleted_at is None]
+    if not active_mats:
+        return
+    restricted = is_restricted_security_role(user)
+    allowed_ids = visible_group_id_set(user)
+    for mat in active_mats:
+        if mat.folder_id and mat.folder is not None:
+            if mat.folder.deleted_at is not None:
+                raise Http404
+            f_group = getattr(mat.folder, "group", None)
+            if f_group is not None and restricted and f_group.sensitivity == ArchiveGroup.Sensitivity.SECRET:
+                raise Http404
+            if allowed_ids is not None and mat.folder.group_id not in allowed_ids:
+                raise Http404
+        mat_groups = list(mat.groups.all())
+        if restricted and any(g.sensitivity == ArchiveGroup.Sensitivity.SECRET for g in mat_groups):
+            raise Http404
+        if allowed_ids is not None and not any(g.is_active and g.pk in allowed_ids for g in mat_groups):
+            raise Http404
+
+
 @login_required
 @never_cache
 def upload_batch_detail(request, batch_id):
@@ -1354,6 +1460,7 @@ def upload_batch_detail(request, batch_id):
                 queryset=UploadBatchItem.objects.select_related(
                     "material",
                     "material__folder",
+                    "material__folder__group",
                     "material__current_version",
                 )
                 .defer("material__current_version__extracted_text")
@@ -1362,11 +1469,15 @@ def upload_batch_detail(request, batch_id):
         ),
         pk=batch_id,
     )
-    if not (request.user.is_staff or request.user.is_superuser or batch.created_by_id == request.user.id):
+    is_admin = bool(
+        (request.user.is_staff or request.user.is_superuser) and not is_restricted_security_role(request.user)
+    )
+    if not (is_admin or batch.created_by_id == request.user.id):
         raise Http404
-    is_admin = bool(request.user.is_staff or request.user.is_superuser)
     managed_ids = None if is_admin else managed_group_id_set(request.user)
     all_items = list(batch.items.all())
+    if not is_admin:
+        _ensure_batch_items_accessible(request.user, all_items)
     for item in all_items:
         ver = item.material.current_version if item.material_id and item.material.current_version_id else None
         if ver is not None:
@@ -1429,15 +1540,24 @@ def upload_batch_detail(request, batch_id):
 @login_required
 def upload_batch_status(request, batch_id):
     batch = get_object_or_404(UploadBatch.objects.select_related("created_by"), pk=batch_id)
-    if not (request.user.is_staff or request.user.is_superuser or batch.created_by_id == request.user.id):
+    is_admin = bool(
+        (request.user.is_staff or request.user.is_superuser) and not is_restricted_security_role(request.user)
+    )
+    if not (is_admin or batch.created_by_id == request.user.id):
         raise Http404
     items = list(
-        batch.items.select_related("material", "material__current_version")
+        batch.items.select_related(
+            "material",
+            "material__folder",
+            "material__folder__group",
+            "material__current_version",
+        )
         .defer("material__current_version__extracted_text")
         .prefetch_related("material__groups")
         .order_by("id")
     )
-    is_admin = bool(request.user.is_staff or request.user.is_superuser)
+    if not is_admin:
+        _ensure_batch_items_accessible(request.user, items)
     managed_ids = None if is_admin else managed_group_id_set(request.user)
     status_labels = dict(MaterialVersion.Status.choices)
     ready_count = 0
@@ -1535,6 +1655,51 @@ def parse_bibtex(request):
 _decode_bib_bytes = decode_bib_bytes
 _build_publication_duplicate_maps = build_publication_duplicate_maps
 _annotate_bib_duplicates = annotate_bib_duplicates
+_PENDING_BIB_PDF_PREFIX = "pending_bib_pdfs:"
+
+
+def _cleanup_expired_pending_bib_pdfs(session) -> None:
+    now_ts = time_mod.time()
+    expired_keys = []
+    for key, val in list(session.items()):
+        if not isinstance(key, str) or not key.startswith(_PENDING_BIB_PDF_PREFIX):
+            continue
+        if not isinstance(val, dict) or (now_ts - float(val.get("created_at", 0))) > _PENDING_UPLOAD_TTL_SECONDS:
+            expired_keys.append(key)
+    for key in expired_keys:
+        entry = session.pop(key, None)
+        if isinstance(entry, dict):
+            for item in entry.get("items", []):
+                staged_path = item.get("staged_path")
+                if staged_path:
+                    try:
+                        default_storage.delete(staged_path)
+                    except Exception:
+                        pass
+
+
+def _validate_bib_pdf_uploads(pdf_files) -> list[str]:
+    errors = []
+    max_files = min(200, max(1, int(getattr(settings, "MAX_UPLOAD_FILES", 500))))
+    if len(pdf_files) > max_files:
+        errors.append(f"单次最多附带上传 {max_files} 份 PDF 文件。")
+        return errors
+    max_batch_size = getattr(settings, "MAX_BATCH_UPLOAD_SIZE", 1024 * 1024 * 1024)
+    if sum(item.size for item in pdf_files) > max_batch_size:
+        errors.append("附带 PDF 文件总大小超过批量上传上限。")
+        return errors
+    max_size = settings.MAX_UPLOAD_SIZE
+    for uploaded in pdf_files:
+        clean_name = clean_upload_filename(uploaded.name)
+        if Path(clean_name).suffix.lower() != ".pdf":
+            errors.append(f"附带文件“{clean_name}”不是 .pdf 格式。")
+            continue
+        if uploaded.size > max_size:
+            errors.append(f"附带 PDF“{clean_name}”超过单文件大小上限。")
+            continue
+        if not _has_valid_upload_signature_for_duplicate_check(uploaded):
+            errors.append(f"附带 PDF“{clean_name}”文件头签名无效。")
+    return errors
 
 
 @login_required
@@ -1546,6 +1711,7 @@ def publications_import_bib(request):
     allowed_collection_map = {col.pk: col for col in allowed_collections}
     categories = list(MaterialCategory.objects.filter(is_active=True))
     category_map = {cat.pk: cat for cat in categories}
+    writable_folders = [folder for folder in folder_choices(request.user) if can_write_folder(request.user, folder)]
 
     private_groups = [group.pk for group in allowed_groups if not group.is_public]
     default_group_ids = [private_groups[0]] if len(private_groups) == 1 else []
@@ -1555,9 +1721,11 @@ def publications_import_bib(request):
         "groups": allowed_groups,
         "collections": allowed_collections,
         "categories": categories,
+        "writable_folders": writable_folders,
         "selected_group_ids": set(default_group_ids),
         "selected_collection_ids": set(),
         "selected_category_id": "",
+        "selected_folder_id": "",
         "bibtex_text": "",
         "entries": [],
         "failed_count": 0,
@@ -1565,11 +1733,16 @@ def publications_import_bib(request):
         "public_confirm_required": False,
         "public_group_names": [],
         "author_role_choices": PublicationMetadata.AuthorRole.choices,
+        "pending_pdf_token": "",
+        "staged_pdfs": [],
+        "unmatched_pdfs": [],
+        "matched_pdf_count": 0,
     }
 
     if request.method != "POST":
         return render(request, "library/publications_import_bib.html", context)
 
+    _cleanup_expired_pending_bib_pdfs(request.session)
     step = strip_nul(request.POST.get("step") or "preview").strip().lower()
     raw_group_ids = request.POST.getlist("groups")
     parsed_group_ids = [_parse_ascii_int(val) for val in raw_group_ids]
@@ -1577,6 +1750,22 @@ def publications_import_bib(request):
     if raw_group_ids and len(selected_group_ids) != len(raw_group_ids):
         context["errors"].append("包含无权限或无效的项目分组。")
     context["selected_group_ids"] = set(selected_group_ids) if raw_group_ids else set(default_group_ids)
+
+    raw_folder_id = strip_nul(request.POST.get("folder_id") or "").strip()
+    selected_folder = None
+    if raw_folder_id:
+        folder_pk = _parse_ascii_int(raw_folder_id, min_value=1)
+        if folder_pk is None:
+            raise Http404
+        selected_folder = get_object_or_404(visible_folders(request.user), pk=folder_pk)
+        if not can_write_folder(request.user, selected_folder):
+            raise Http404
+        if not raw_group_ids:
+            selected_group_ids = [selected_folder.group_id]
+            context["selected_group_ids"] = {selected_folder.group_id}
+        elif selected_folder.group_id not in selected_group_ids:
+            context["errors"].append("所选目标文件夹不属于已选项目/课题组。")
+    context["selected_folder_id"] = str(selected_folder.pk) if selected_folder else ""
 
     raw_cat_id = (request.POST.get("category") or "").strip()
     cat_pk = _parse_ascii_int(raw_cat_id) if raw_cat_id else None
@@ -1611,9 +1800,28 @@ def publications_import_bib(request):
         if len(selected_set) > 200:
             context["errors"].append("单次最多导入 200 条文献。")
 
+        pending_pdf_token = strip_nul(request.POST.get("pending_pdf_token") or "").strip()
+        staged_pdf_items: list[dict] = []
+        direct_pdf_files = request.FILES.getlist("pdf_files")
+        if pending_pdf_token:
+            raw_pdf_session = request.session.get(f"{_PENDING_BIB_PDF_PREFIX}{pending_pdf_token}")
+            if not isinstance(raw_pdf_session, dict) or raw_pdf_session.get("user_id") != request.user.pk:
+                context["errors"].append("待匹配的 PDF 上传会话已过期或无效，请重新上传。")
+            else:
+                staged_pdf_items = list(raw_pdf_session.get("items") or [])
+        elif direct_pdf_files:
+            pdf_errs = _validate_bib_pdf_uploads(direct_pdf_files)
+            if pdf_errs:
+                context["errors"].extend(pdf_errs)
+        staged_pdf_by_idx = {int(item["pdf_index"]): item for item in staged_pdf_items}
+        context["pending_pdf_token"] = pending_pdf_token
+        context["staged_pdfs"] = staged_pdf_items
+
         url_validator = forms.URLField(required=False, max_length=500, assume_scheme="https")
         entries_for_render = []
         rows_to_create = []
+        chosen_pdf_map: dict[int, int] = {}
+        used_pdf_indices: set[int] = set()
         for idx in all_indices:
             prefix = f"entry_{idx}_"
             title = strip_nul(request.POST.get(f"{prefix}title") or "").strip()
@@ -1633,6 +1841,39 @@ def publications_import_bib(request):
             url_raw = strip_nul(request.POST.get(f"{prefix}url") or "").strip()
             citation_key = strip_nul(request.POST.get(f"{prefix}citation_key") or "").strip()[:120]
             bibtex_raw = strip_nul(request.POST.get(f"{prefix}bibtex_raw") or "").strip()
+            entry_type = strip_nul(request.POST.get(f"{prefix}entry_type") or "").strip().lower()[:64]
+            booktitle = strip_nul(request.POST.get(f"{prefix}booktitle") or "").strip()[:255]
+            publisher = strip_nul(request.POST.get(f"{prefix}publisher") or "").strip()[:255]
+            abstract = strip_nul(request.POST.get(f"{prefix}abstract") or "").strip()
+            keywords = strip_nul(request.POST.get(f"{prefix}keywords") or "").strip()
+            raw_pdf_idx = strip_nul(request.POST.get(f"{prefix}pdf_index") or "").strip()
+            matched_pdf_idx = None
+            if raw_pdf_idx and staged_pdf_by_idx:
+                parsed_pdf_idx = _parse_ascii_int(raw_pdf_idx, min_value=0, max_value=199)
+                if parsed_pdf_idx is None or parsed_pdf_idx not in staged_pdf_by_idx:
+                    context["errors"].append(f"第 {idx + 1} 条文献关联的 PDF 索引无效。")
+                else:
+                    matched_pdf_idx = parsed_pdf_idx
+
+            if bibtex_raw and not (entry_type and booktitle and publisher and abstract and keywords):
+                try:
+                    raw_parsed = parse_entry(bibtex_raw)
+                except Exception:
+                    raw_parsed = {}
+                if not entry_type:
+                    entry_type = (raw_parsed.get("entry_type") or "").strip().lower()[:64]
+                if not citation_key:
+                    citation_key = (raw_parsed.get("citation_key") or "").strip()[:120]
+                if not booktitle:
+                    booktitle = (raw_parsed.get("booktitle") or "").strip()[:255]
+                if not publisher:
+                    publisher = (
+                        raw_parsed.get("publisher") or raw_parsed.get("school") or raw_parsed.get("institution") or ""
+                    ).strip()[:255]
+                if not abstract:
+                    abstract = (raw_parsed.get("abstract") or "").strip()
+                if not keywords:
+                    keywords = (raw_parsed.get("keywords") or "").strip()
 
             row_errors = []
             pub_year = None
@@ -1663,6 +1904,12 @@ def publications_import_bib(request):
                     row_errors.append("标题不能为空。")
                 elif len(title) > 255:
                     row_errors.append("标题不能超过 255 个字符。")
+                if matched_pdf_idx is not None:
+                    if matched_pdf_idx in used_pdf_indices:
+                        row_errors.append("同一份 PDF 不能同时挂载到多条文献。")
+                    else:
+                        used_pdf_indices.add(matched_pdf_idx)
+                        chosen_pdf_map[idx] = matched_pdf_idx
 
             entry_obj = {
                 "index": idx,
@@ -1683,6 +1930,8 @@ def publications_import_bib(request):
                 "bibtex_raw": bibtex_raw,
                 "row_errors": row_errors,
                 "selected": is_checked,
+                "matched_pdf_index": matched_pdf_idx,
+                "matched_pdf": staged_pdf_by_idx.get(matched_pdf_idx) if matched_pdf_idx is not None else None,
             }
             entries_for_render.append(entry_obj)
             if is_checked and row_errors:
@@ -1690,6 +1939,7 @@ def publications_import_bib(request):
             elif is_checked:
                 rows_to_create.append(
                     {
+                        "index": idx,
                         "title": title,
                         "authors": authors,
                         "author_role": author_role,
@@ -1703,7 +1953,12 @@ def publications_import_bib(request):
                         "pages": pages,
                         "doi": doi,
                         "url": cleaned_url,
+                        "entry_type": entry_type,
                         "citation_key": citation_key,
+                        "booktitle": booktitle,
+                        "publisher": publisher,
+                        "abstract": abstract,
+                        "keywords": keywords,
                         "bibtex_raw": bibtex_raw,
                     }
                 )
@@ -1719,61 +1974,149 @@ def publications_import_bib(request):
                 context["public_confirm_required"] = True
                 context["public_group_names"] = [group.name for group in selected_group_objs if group.is_public]
                 context["errors"].append("所选分组包含公共资料组，导入后将对全站成员可见；请勾选下方确认框后再提交。")
+
         if not context["errors"] and rows_to_create:
             created_materials = []
-            with transaction.atomic():
-                locked_groups = list(
-                    ArchiveGroup.objects.select_for_update()
-                    .filter(pk__in=sorted(selected_group_ids), is_active=True)
-                    .order_by("pk")
-                )
-                if len(locked_groups) != len(selected_group_ids) or any(
-                    not can_publish_to_group(request.user, grp) for grp in locked_groups
-                ):
-                    context["errors"].append("所选项目分组已停用或不可用。")
-                elif (
-                    requires_public_upload_confirmation(accessible_groups(request.user), locked_groups)
-                    and request.POST.get("confirm_public") != "yes"
-                ):
-                    context["public_confirm_required"] = True
-                    context["public_group_names"] = [group.name for group in locked_groups if group.is_public]
-                    context["errors"].append(
-                        "所选分组包含公共资料组，导入后将对全站成员可见；请勾选下方确认框后再提交。"
+            attached_pdf_count = 0
+            opened_handles = []
+            cleanup_paths = []
+            matched_pdf_files: dict[int, object] = {}
+            try:
+                if staged_pdf_by_idx and chosen_pdf_map:
+                    for entry_idx, pdf_idx in chosen_pdf_map.items():
+                        pdf_item = staged_pdf_by_idx[pdf_idx]
+                        spath = pdf_item.get("staged_path") or ""
+                        if not spath or not default_storage.exists(spath):
+                            raise ValidationError("暂存的 PDF 文件已失效，请重新上传。")
+                        fh = default_storage.open(spath, "rb")
+                        opened_handles.append(fh)
+                        matched_pdf_files[entry_idx] = _StagedUploadedFile(
+                            fh,
+                            name=pdf_item["original_name"],
+                            size=int(pdf_item["file_size"]),
+                            content_type="application/pdf",
+                        )
+                elif direct_pdf_files:
+                    direct_signals = [
+                        extract_pdf_match_signals(f, filename=clean_upload_filename(f.name)) for f in direct_pdf_files
+                    ]
+                    direct_match = match_pdfs_to_bib_entries(rows_to_create, direct_signals)
+                    for entry_idx, minfo in direct_match["entry_matches"].items():
+                        matched_pdf_files[entry_idx] = direct_pdf_files[minfo["pdf_index"]]
+
+                attached_pdf_count = len(matched_pdf_files)
+                with transaction.atomic():
+                    locked_groups = list(
+                        ArchiveGroup.objects.select_for_update()
+                        .filter(pk__in=sorted(selected_group_ids), is_active=True)
+                        .order_by("pk")
+                    )
+                    if len(locked_groups) != len(selected_group_ids) or any(
+                        not can_publish_to_group(request.user, grp) for grp in locked_groups
+                    ):
+                        context["errors"].append("所选项目分组已停用或不可用。")
+                    elif (
+                        requires_public_upload_confirmation(accessible_groups(request.user), locked_groups)
+                        and request.POST.get("confirm_public") != "yes"
+                    ):
+                        context["public_confirm_required"] = True
+                        context["public_group_names"] = [group.name for group in locked_groups if group.is_public]
+                        context["errors"].append(
+                            "所选分组包含公共资料组，导入后将对全站成员可见；请勾选下方确认框后再提交。"
+                        )
+                    else:
+                        locked_folder = None
+                        if selected_folder is not None:
+                            locked_folder = (
+                                Folder.objects.select_for_update()
+                                .filter(pk=selected_folder.pk, deleted_at__isnull=True)
+                                .first()
+                            )
+                            if locked_folder is None or not can_write_folder(request.user, locked_folder):
+                                context["errors"].append("目标文件夹已锁定、已删除或无写入权限。")
+                        if not context["errors"]:
+
+                            def _on_version_created(version, _row, material):
+                                transaction.on_commit(lambda vid=version.pk: _call_enqueue_processing(vid))
+                                _call_audit(
+                                    _audit,
+                                    request,
+                                    "material.upload",
+                                    material,
+                                    file_name=version.original_name,
+                                    size=version.file_size,
+                                    source="bib_import",
+                                )
+
+                            created_materials = create_imported_publications(
+                                rows_to_create,
+                                user=request.user,
+                                locked_groups=locked_groups,
+                                selected_category=selected_category,
+                                selected_collections=selected_collections,
+                                target_folder=locked_folder,
+                                matched_pdf_files=matched_pdf_files,
+                                save_publication_fn=_save_publication,
+                                orig_save_publication_fn=_ORIG_SAVE_PUBLICATION,
+                                on_version_created=_on_version_created,
+                                on_created=lambda row, material: _call_audit(
+                                    _audit,
+                                    request,
+                                    "publication.import_bib",
+                                    material,
+                                    citation_key=row["citation_key"],
+                                    doi=row["doi"],
+                                    folder_id=locked_folder.pk if locked_folder else None,
+                                    has_pdf=row.get("index") in matched_pdf_files,
+                                ),
+                            )
+                            created_ids = [m.pk for m in created_materials]
+                            if created_ids:
+                                transaction.on_commit(lambda ids=list(created_ids): _call_enqueue_index_materials(ids))
+                if not context["errors"]:
+                    if pending_pdf_token:
+                        request.session.pop(f"{_PENDING_BIB_PDF_PREFIX}{pending_pdf_token}", None)
+                    cleanup_paths.extend(item["staged_path"] for item in staged_pdf_items if item.get("staged_path"))
+            except ValidationError as exc:
+                context["errors"].extend(exc.messages)
+            finally:
+                for fh in opened_handles:
+                    try:
+                        fh.close()
+                    except Exception:
+                        pass
+                for spath in cleanup_paths:
+                    try:
+                        default_storage.delete(spath)
+                    except Exception:
+                        pass
+
+            if not context["errors"]:
+                if attached_pdf_count:
+                    messages.success(
+                        request,
+                        f"已成功导入 {len(created_materials)} 条学术成果（其中 {attached_pdf_count} 条已挂载匹配 PDF）。",
                     )
                 else:
-                    created_materials = create_imported_publications(
-                        rows_to_create,
-                        user=request.user,
-                        locked_groups=locked_groups,
-                        selected_category=selected_category,
-                        selected_collections=selected_collections,
-                        save_publication_fn=_save_publication,
-                        orig_save_publication_fn=_ORIG_SAVE_PUBLICATION,
-                        on_created=lambda row, material: _call_audit(
-                            _audit,
-                            request,
-                            "publication.import_bib",
-                            material,
-                            citation_key=row["citation_key"],
-                            doi=row["doi"],
-                        ),
-                    )
-                    created_ids = [m.pk for m in created_materials]
-                    if created_ids:
-                        transaction.on_commit(lambda ids=list(created_ids): _call_enqueue_index_materials(ids))
-            if not context["errors"]:
-                messages.success(request, f"已成功导入 {len(created_materials)} 条学术成果。")
+                    messages.success(request, f"已成功导入 {len(created_materials)} 条学术成果。")
                 return redirect("publications")
 
         doi_map, title_map = _build_publication_duplicate_maps(request.user)
         _annotate_bib_duplicates(entries_for_render, doi_map, title_map)
         for entry_obj in entries_for_render:
             entry_obj["selected"] = entry_obj["index"] in selected_set
+        used_render_pdfs = {
+            entry_obj["matched_pdf_index"]
+            for entry_obj in entries_for_render
+            if entry_obj.get("matched_pdf_index") is not None
+        }
+        context["unmatched_pdfs"] = [item for item in staged_pdf_items if item.get("pdf_index") not in used_render_pdfs]
+        context["matched_pdf_count"] = len(used_render_pdfs)
         context["step"] = "preview"
         context["entries"] = entries_for_render
         return render(request, "library/publications_import_bib.html", context)
 
-    # Preview step (upload .bib or paste BibTeX text)
+    # Preview step (upload .bib or paste BibTeX text + optional PDF files)
     bibtex_text = strip_nul(request.POST.get("bibtex_text") or "").strip()
     bib_file = request.FILES.get("bib_file")
     if bib_file is not None:
@@ -1788,6 +2131,13 @@ def publications_import_bib(request):
     if not bibtex_text:
         context["errors"].append("请上传 .bib 文件或粘贴 BibTeX 内容。")
         return render(request, "library/publications_import_bib.html", context)
+
+    pdf_files = request.FILES.getlist("pdf_files")
+    if pdf_files:
+        pdf_errors = _validate_bib_pdf_uploads(pdf_files)
+        if pdf_errors:
+            context["errors"].extend(pdf_errors)
+            return render(request, "library/publications_import_bib.html", context)
 
     try:
         parsed_batch = prepare_bibtex_preview_entries(
@@ -1805,7 +2155,268 @@ def publications_import_bib(request):
         context["errors"].append("BibTeX 内容解析失败，请检查条目语法是否完整。")
         return render(request, "library/publications_import_bib.html", context)
 
+    if pdf_files:
+        pending_pdf_token = uuid.uuid4().hex
+        pdf_signals = []
+        staged_pdf_items = []
+        for pdf_idx, uploaded_pdf in enumerate(pdf_files):
+            clean_name = clean_upload_filename(uploaded_pdf.name)
+            signals = extract_pdf_match_signals(uploaded_pdf, filename=clean_name)
+            uploaded_pdf.seek(0)
+            staged_path = default_storage.save(
+                f"_pending_uploads/{request.user.pk}/bib_{pending_pdf_token}/{pdf_idx}.pdf",
+                uploaded_pdf,
+            )
+            uploaded_pdf.seek(0)
+            pdf_signals.append(signals)
+            staged_pdf_items.append(
+                {
+                    "pdf_index": pdf_idx,
+                    "original_name": clean_name,
+                    "file_size": uploaded_pdf.size,
+                    "staged_path": staged_path,
+                    "doi": signals.get("raw_doi", ""),
+                    "title": signals.get("title", ""),
+                }
+            )
+        match_result = match_pdfs_to_bib_entries(parsed_batch["entries"], pdf_signals)
+        entry_matches = match_result["entry_matches"]
+        for entry in parsed_batch["entries"]:
+            matched = entry_matches.get(entry["index"])
+            entry["matched_pdf"] = matched
+            entry["matched_pdf_index"] = matched["pdf_index"] if matched else None
+        request.session[f"{_PENDING_BIB_PDF_PREFIX}{pending_pdf_token}"] = {
+            "user_id": request.user.pk,
+            "created_at": time_mod.time(),
+            "items": staged_pdf_items,
+        }
+        context["pending_pdf_token"] = pending_pdf_token
+        context["staged_pdfs"] = staged_pdf_items
+        context["unmatched_pdfs"] = match_result["unmatched_pdfs"]
+        context["matched_pdf_count"] = match_result["matched_count"]
+
     context["step"] = "preview"
     context["entries"] = parsed_batch["entries"]
     context["failed_count"] = parsed_batch["failed_count"]
     return render(request, "library/publications_import_bib.html", context)
+
+
+def _chunk_json_body(request) -> tuple[dict, bool]:
+    ctype = (request.content_type or "").split(";")[0].strip().lower()
+    if ctype == "application/json":
+        try:
+            raw = request.body.decode("utf-8") if request.body else "{}"
+            parsed = json.loads(raw or "{}")
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return {}, False
+        if not isinstance(parsed, dict):
+            return {}, False
+        return parsed, True
+    return {}, True
+
+
+def _chunk_error_json(exc: ChunkUploadError) -> JsonResponse:
+    payload = {"ok": False, "error": exc.message, "code": exc.code}
+    if exc.details:
+        payload.update(exc.details)
+    return JsonResponse(payload, status=exc.status)
+
+
+@login_required
+@require_POST
+def chunked_upload_init(request):
+    payload, valid_json = _chunk_json_body(request)
+    if not valid_json:
+        return JsonResponse({"ok": False, "error": "请求体 JSON 格式无效。"}, status=400)
+    data = payload if payload else request.POST
+
+    filename = strip_nul(str(data.get("filename") or "")).strip()
+    total_size = _parse_ascii_int(data.get("total_size"), min_value=0)
+    if total_size is None:
+        return JsonResponse({"ok": False, "error": "total_size 必须是非负整数。"}, status=400)
+    raw_chunk_size = data.get("chunk_size")
+    chunk_size = None
+    if raw_chunk_size not in (None, ""):
+        chunk_size = _parse_ascii_int(raw_chunk_size, min_value=1)
+        if chunk_size is None:
+            return JsonResponse({"ok": False, "error": "chunk_size 必须是正整数。"}, status=400)
+
+    expected_sha256 = strip_nul(str(data.get("expected_sha256") or "")).strip()
+
+    target_material = None
+    raw_material_id = data.get("material_id")
+    if raw_material_id not in (None, ""):
+        mat_pk = _parse_ascii_int(raw_material_id, min_value=1)
+        if mat_pk is None:
+            return JsonResponse({"ok": False, "error": "material_id 参数无效。"}, status=400)
+        target_material = Material.objects.filter(pk=mat_pk, deleted_at__isnull=True).first()
+        if target_material is None:
+            return JsonResponse({"ok": False, "error": "目标资料不存在。"}, status=404)
+
+    target_folder = None
+    raw_folder_id = data.get("folder_id")
+    if raw_folder_id not in (None, ""):
+        fld_pk = _parse_ascii_int(raw_folder_id, min_value=1)
+        if fld_pk is None:
+            return JsonResponse({"ok": False, "error": "folder_id 参数无效。"}, status=400)
+        target_folder = Folder.objects.filter(pk=fld_pk, deleted_at__isnull=True).first()
+        if target_folder is None:
+            return JsonResponse({"ok": False, "error": "目标文件夹不存在。"}, status=404)
+
+    target_group = None
+    raw_group_id = data.get("group_id")
+    if raw_group_id not in (None, ""):
+        grp_pk = _parse_ascii_int(raw_group_id, min_value=1)
+        if grp_pk is None:
+            return JsonResponse({"ok": False, "error": "group_id 参数无效。"}, status=400)
+        target_group = ArchiveGroup.objects.filter(pk=grp_pk, is_active=True).first()
+        if target_group is None:
+            return JsonResponse({"ok": False, "error": "目标项目分组不存在。"}, status=404)
+
+    group_ids: list[int] | None = None
+    raw_group_ids = payload.get("group_ids") if payload else request.POST.getlist("group_ids")
+    if raw_group_ids not in (None, "", []):
+        if not isinstance(raw_group_ids, list):
+            return JsonResponse({"ok": False, "error": "group_ids 必须是列表。"}, status=400)
+        group_ids = []
+        for raw_gid in raw_group_ids:
+            gid = _parse_ascii_int(raw_gid, min_value=1)
+            if gid is None:
+                return JsonResponse({"ok": False, "error": "group_ids 包含无效 ID。"}, status=400)
+            if gid not in group_ids:
+                group_ids.append(gid)
+
+    raw_meta = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+    metadata = dict(raw_meta)
+    for meta_key in (
+        "title",
+        "description",
+        "tags",
+        "record_type",
+        "lifecycle_status",
+        "category_id",
+        "document_date",
+        "extra_metadata",
+        "change_note",
+        "version_label",
+        "relative_path",
+        "content_type",
+        "batch_id",
+        "collection_ids",
+        "publication",
+        "expected_updated_at",
+    ):
+        if meta_key not in metadata and data.get(meta_key) not in (None, ""):
+            metadata[meta_key] = data.get(meta_key)
+
+    confirm_public = bool(
+        data.get("confirm_public") in {True, "true", "True", "1", "yes", "on"} or metadata.get("confirm_public")
+    )
+
+    try:
+        session = init_chunked_upload(
+            request.user,
+            filename=filename,
+            total_size=total_size,
+            group=target_group,
+            group_ids=group_ids,
+            folder=target_folder,
+            material=target_material,
+            chunk_size=chunk_size,
+            expected_sha256=expected_sha256,
+            metadata=metadata,
+            confirm_public=confirm_public,
+        )
+    except ChunkUploadError as exc:
+        return _chunk_error_json(exc)
+    return JsonResponse(
+        {"ok": True, **uploads_service.serialize_chunked_session_status(session, is_api=False)},
+        status=201,
+    )
+
+
+@login_required
+@require_http_methods(["PUT", "POST"])
+def chunked_upload_part(request, upload_id, chunk_index):
+    parsed_idx = _parse_ascii_int(chunk_index, min_value=0)
+    if parsed_idx is None:
+        return JsonResponse({"ok": False, "error": "chunk_index 必须是非负整数。"}, status=400)
+    chunk_sha256 = strip_nul(
+        request.META.get("HTTP_X_CHUNK_SHA256")
+        or request.GET.get("chunk_sha256")
+        or request.POST.get("chunk_sha256")
+        or ""
+    ).strip()
+    chunk_file = request.FILES.get("chunk") or request.FILES.get("file")
+    chunk_data = chunk_file if chunk_file is not None else request.body
+    try:
+        status_payload = store_chunk(
+            request.user,
+            upload_id,
+            parsed_idx,
+            chunk_data,
+            chunk_sha256=chunk_sha256,
+            is_api=False,
+        )
+    except ChunkUploadError as exc:
+        return _chunk_error_json(exc)
+    return JsonResponse({"ok": True, **status_payload}, status=200)
+
+
+@login_required
+@require_http_methods(["GET"])
+@never_cache
+def chunked_upload_status(request, upload_id):
+    try:
+        status_payload = get_chunked_upload_status(request.user, upload_id, is_api=False)
+    except ChunkUploadError as exc:
+        return _chunk_error_json(exc)
+    return JsonResponse({"ok": True, **status_payload}, status=200)
+
+
+@login_required
+@require_POST
+def chunked_upload_complete(request, upload_id):
+    payload, valid_json = _chunk_json_body(request)
+    if not valid_json:
+        return JsonResponse({"ok": False, "error": "请求体 JSON 格式无效。"}, status=400)
+    data = payload if payload else request.POST
+
+    expected_sha256 = strip_nul(str(data.get("expected_sha256") or "")).strip()
+    allow_duplicate = data.get("allow_duplicate") in {True, "true", "True", "1", "yes", "on"}
+    duplicate_resolution = strip_nul(str(data.get("duplicate_resolution") or "")).strip()
+    raw_target = data.get("duplicate_target_material_id")
+    duplicate_target_material_id = None
+    if raw_target not in (None, ""):
+        duplicate_target_material_id = _parse_ascii_int(raw_target, min_value=1)
+        if duplicate_target_material_id is None:
+            return JsonResponse({"ok": False, "error": "duplicate_target_material_id 参数无效。"}, status=400)
+    confirm_public = data.get("confirm_public") in {True, "true", "True", "1", "yes", "on"}
+
+    try:
+        result = complete_chunked_upload(
+            request.user,
+            upload_id,
+            expected_sha256=expected_sha256,
+            allow_duplicate=allow_duplicate,
+            duplicate_resolution=duplicate_resolution,
+            duplicate_target_material_id=duplicate_target_material_id,
+            confirm_public=confirm_public,
+            enqueue_processing_fn=_call_enqueue_processing,
+            save_publication_fn=_call_save_publication,
+            is_api=False,
+        )
+    except ChunkUploadError as exc:
+        return _chunk_error_json(exc)
+    response_payload = {k: v for k, v in result.items() if k not in {"material", "version", "session"}}
+    return JsonResponse({"ok": True, **response_payload}, status=200)
+
+
+@login_required
+@require_http_methods(["POST", "DELETE"])
+def chunked_upload_abort(request, upload_id):
+    try:
+        status_payload = abort_chunked_upload(request.user, upload_id, is_api=False)
+    except ChunkUploadError as exc:
+        return _chunk_error_json(exc)
+    return JsonResponse({"ok": True, **status_payload}, status=200)

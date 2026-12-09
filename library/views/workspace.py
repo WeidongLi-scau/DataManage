@@ -1,4 +1,6 @@
+from datetime import timedelta
 import json
+import re
 from urllib.parse import urlencode
 
 from django.conf import settings
@@ -6,15 +8,27 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
-from django.db.models import Exists, F, OuterRef, Prefetch, Q
+from django.db.models import Count, Exists, F, OuterRef, Prefetch, Q
 from django.http import JsonResponse, QueryDict
 from django.shortcuts import get_object_or_404, redirect, render
-from django.urls import reverse
+from django.urls import NoReverseMatch, reverse
+from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
-from ..models import ArchiveGroup, Material, MaterialVersion, RecentMaterialAccess, SavedFilter, StarredMaterial
+from ..models import (
+    ArchiveGroup,
+    Material,
+    MaterialAnnotation,
+    MaterialVersion,
+    Notification,
+    PersonalAccessToken,
+    RecentMaterialAccess,
+    SavedFilter,
+    StarredMaterial,
+    UploadBatch,
+)
 from ..permissions import _UNSET, accessible_materials, visible_group_id_set
 from ..services.bibliography import (
     AUTHOR_ROLE_FILTER_LABELS,
@@ -38,20 +52,27 @@ def _is_version_previewable(version) -> bool:
 SAVED_FILTER_KEYS = (
     "q",
     "type",
-    "category",
     "group",
     "folder",
+    "recursive",
+    "category",
+    "collection",
     "uploader",
+    "tag",
+    "tags",
+    "record_type",
+    "year",
     "after",
     "before",
     "document_after",
     "document_before",
-    "collection",
-    "record_type",
+    "ext",
+    "status",
+    "has_file",
+    "starred",
     "author",
     "author_role",
     "journal",
-    "year",
     "volume",
     "issue",
     "doi",
@@ -60,7 +81,9 @@ SAVED_FILTER_KEYS = (
     "project_stage",
     "degree_level",
     "semester",
-    "tags",
+    "cas_partition",
+    "ccf_rank",
+    "view",
     "sort",
 )
 
@@ -398,6 +421,181 @@ def workspace_quick_search(request):
     folder_path_map = build_folder_path_map([mat.folder_id for mat in mats if mat.folder_id])
     items = [_quick_search_item(mat, allowed_group_ids, folder_path_map=folder_path_map) for mat in mats]
     return JsonResponse({"ok": True, "mode": "search", "query": query, "items": items})
+
+
+def _safe_reverse(viewname: str, *args) -> str:
+    try:
+        return reverse(viewname, args=args)
+    except NoReverseMatch:
+        return ""
+
+
+@login_required
+@never_cache
+def workbench(request):
+    today = timezone.localdate()
+    now = timezone.now()
+    deadline_cutoff = today + timedelta(days=14)
+    pat_cutoff = now + timedelta(days=14)
+
+    allowed_group_ids = visible_group_id_set(request.user)
+    base_materials = (
+        accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
+        .select_related("folder", "folder__group", "current_version", "uploaded_by", "assigned_reviewer", "category")
+        .prefetch_related(None)
+        .defer("current_version__extracted_text")
+    )
+
+    assigned_reviews = list(
+        base_materials.filter(
+            assigned_reviewer=request.user,
+            lifecycle_status=Material.LifecycleStatus.IN_REVIEW,
+        ).order_by("due_date", "-updated_at", "-pk")[:12]
+    )
+    for item in assigned_reviews:
+        item.is_overdue = bool(item.due_date and item.due_date < today)
+
+    my_drafts = list(
+        base_materials.filter(
+            uploaded_by=request.user,
+            lifecycle_status=Material.LifecycleStatus.DRAFT,
+        ).order_by("-updated_at", "-pk")[:12]
+    )
+
+    upcoming_deadlines = list(
+        base_materials.filter(
+            due_date__isnull=False,
+            due_date__lte=deadline_cutoff,
+        ).order_by("due_date", "-updated_at", "-pk")[:15]
+    )
+    for item in upcoming_deadlines:
+        item.is_overdue = item.due_date < today
+        item.days_remaining = (item.due_date - today).days
+
+    accessible_mat_pks = (
+        accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
+        .select_related(None)
+        .prefetch_related(None)
+        .defer(None)
+        .values("pk")
+    )
+    mention_token = f"@{request.user.username}"
+    mention_re = re.compile(
+        rf"(?<![A-Za-z0-9_@.-])@{re.escape(request.user.username)}(?![A-Za-z0-9_.-])",
+        re.IGNORECASE,
+    )
+    raw_annotations = list(
+        MaterialAnnotation.objects.filter(
+            is_resolved=False,
+            parent__isnull=True,
+            material_id__in=accessible_mat_pks,
+        )
+        .filter(
+            Q(material__uploaded_by=request.user)
+            | Q(material__assigned_reviewer=request.user)
+            | Q(author=request.user)
+            | Q(replies__author=request.user)
+            | Q(body__icontains=mention_token)
+            | Q(replies__body__icontains=mention_token)
+        )
+        .distinct()
+        .select_related("material", "material__folder", "material__folder__group", "author")
+        .prefetch_related(
+            Prefetch(
+                "replies",
+                queryset=MaterialAnnotation.objects.select_related("author").order_by("created_at", "pk"),
+            )
+        )
+        .order_by("-updated_at", "-pk")[:24]
+    )
+    unresolved_annotations = []
+    for ann in raw_annotations:
+        is_direct = (
+            ann.author_id == request.user.pk
+            or ann.material.uploaded_by_id == request.user.pk
+            or ann.material.assigned_reviewer_id == request.user.pk
+            or any(rep.author_id == request.user.pk for rep in ann.replies.all())
+        )
+        if not is_direct:
+            is_mentioned = bool(
+                mention_re.search(ann.body or "") or any(mention_re.search(rep.body or "") for rep in ann.replies.all())
+            )
+            if not is_mentioned:
+                continue
+        ann.reply_count = len(ann.replies.all())
+        unresolved_annotations.append(ann)
+        if len(unresolved_annotations) >= 12:
+            break
+
+    notif_qs = Notification.objects.filter(recipient=request.user, is_read=False).filter(
+        Q(material__isnull=True) | Q(material_id__in=accessible_mat_pks)
+    )
+    if allowed_group_ids is not None:
+        if allowed_group_ids:
+            notif_qs = notif_qs.filter(Q(group__isnull=True) | Q(group_id__in=allowed_group_ids))
+        else:
+            notif_qs = notif_qs.filter(group__isnull=True)
+    unread_notifications = list(
+        notif_qs.select_related("actor", "material", "group").order_by("-created_at", "-pk")[:10]
+    )
+
+    expiring_pats = list(
+        PersonalAccessToken.objects.filter(
+            user=request.user,
+            revoked_at__isnull=True,
+            expires_at__isnull=False,
+            expires_at__gt=now,
+            expires_at__lte=pat_cutoff,
+        ).order_by("expires_at", "-pk")[:10]
+    )
+    for tok in expiring_pats:
+        tok.days_remaining = max(0, (tok.expires_at - now).days)
+
+    pending_batches = list(
+        UploadBatch.objects.filter(created_by=request.user)
+        .annotate(
+            total_count=Count("items"),
+            failed_count=Count(
+                "items",
+                filter=Q(items__material__current_version__status=MaterialVersion.Status.FAILED)
+                | (Q(items__material__isnull=True) & Q(items__status=MaterialVersion.Status.FAILED)),
+            ),
+            pending_count=Count(
+                "items",
+                filter=Q(
+                    items__material__current_version__status__in=[
+                        MaterialVersion.Status.PENDING,
+                        MaterialVersion.Status.PROCESSING,
+                    ]
+                )
+                | (
+                    Q(items__material__isnull=True)
+                    & Q(items__status__in=[MaterialVersion.Status.PENDING, MaterialVersion.Status.PROCESSING])
+                ),
+            ),
+        )
+        .filter(Q(failed_count__gt=0) | Q(pending_count__gt=0))
+        .order_by("-created_at", "-pk")[:10]
+    )
+
+    notifications_url = _safe_reverse("notifications")
+    return render(
+        request,
+        "library/workbench.html",
+        {
+            "today": today,
+            "now": now,
+            "assigned_reviews": assigned_reviews,
+            "my_drafts": my_drafts,
+            "upcoming_deadlines": upcoming_deadlines,
+            "unresolved_annotations": unresolved_annotations,
+            "unread_notifications": unread_notifications,
+            "expiring_pats": expiring_pats,
+            "pending_batches": pending_batches,
+            "notifications_url": notifications_url,
+            "workbench_url": _safe_reverse("workbench"),
+        },
+    )
 
 
 @login_required

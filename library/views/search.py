@@ -2,25 +2,41 @@ import hashlib
 import time as time_mod
 
 from django.conf import settings
+from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.core.paginator import Paginator
-from django.db.models import Case, IntegerField, Value, When
-from django.http import JsonResponse
-from django.shortcuts import render
+from django.db import transaction
+from django.db.models import Case, Exists, IntegerField, OuterRef, Q, TextField, Value, When
+from django.db.models.functions import Cast
+from django.http import Http404, JsonResponse
+from django.shortcuts import redirect, render
 from django.template.defaultfilters import date as django_date
 from django.template.defaultfilters import filesizeformat as django_filesizeformat
 from django.template.defaultfilters import urlencode as django_urlencode
-from django.urls import reverse
+from django.urls import NoReverseMatch, reverse
+from django.utils.http import urlencode
 from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_http_methods
 
-from ..models import ArchiveGroup, Material, MaterialCategory, MaterialVersion, SavedFilter, StarredMaterial
+from ..models import (
+    ArchiveGroup,
+    AuditLog,
+    GroupMembership,
+    Material,
+    MaterialCategory,
+    MaterialVersion,
+    SavedFilter,
+    SearchSynonym,
+    StarredMaterial,
+)
 from ..permissions import (
     accessible_collections,
     accessible_materials,
     can_access_recycle_bin,
     visible_group_id_set,
 )
+from ..services.audit import scrub_sensitive_audit_value
 from ..services.bibliography import (
     AUTHOR_ROLE_FILTER_CHOICES,
     AUTHOR_ROLE_FILTER_LABELS,
@@ -53,17 +69,28 @@ from ..services.material_query import (
     PagedSearchPaginator as _PagedSearchPaginator,
 )
 from ..services.search import (
+    DEFAULT_ACADEMIC_SYNONYMS,
     build_search_snippet,
     fetch_extracted_text_windows,
     highlight_text,
+    invalidate_synonym_cache,
     needs_extracted_text_for_snippet,
+    normalize_synonym_list,
     search_materials_page,
+    seed_default_synonyms,
+    sync_search_settings_safe,
 )
 from ..services.validation import MAX_DB_INT32, parse_safe_date, strip_nul
 from ..services.validation import parse_ascii_int as _parse_ascii_int
 from ..templatetags.library_extras import can_preview_version, ext_badge_key, ext_badge_label, split_tags, thumbnail_url
 from ..templatetags.library_extras import display_name as format_display_name
-from ._helpers import _call_group_queryset, _call_search_materials, _group_queryset, _is_search_materials_patched
+from ._helpers import (
+    _call_group_queryset,
+    _call_search_materials,
+    _group_queryset,
+    _is_search_materials_patched,
+    staff_view,
+)
 from .workspace import _default_filter_name, sanitize_filter_query
 
 _FACET_VERSION_KEY = "teaminfo:home_facet_catalog_version"
@@ -272,10 +299,74 @@ def _remove_filter_url(request, keys_to_remove):
     return f"{base}?{encoded}" if encoded else base
 
 
+def _toggle_tag_url(request, tag_name: str, active_display_tags: list[str], *, base_url: str) -> str:
+    params = request.GET.copy()
+    params.pop("page", None)
+    params.pop("tag", None)
+    params.pop("tags", None)
+    target_cf = tag_name.casefold()
+    already_active = any(t.casefold() == target_cf for t in active_display_tags)
+    if already_active:
+        next_tags = [t for t in active_display_tags if t.casefold() != target_cf]
+    else:
+        next_tags = [*active_display_tags, tag_name]
+    if next_tags:
+        params["tags"] = ", ".join(next_tags)
+    encoded = params.urlencode()
+    return f"{base_url}?{encoded}" if encoded else base_url
+
+
+def _build_view_url(request, target_view: str, *, base_url: str) -> str:
+    params = request.GET.copy()
+    params.pop("page", None)
+    if target_view == "list":
+        params.pop("view", None)
+    else:
+        params["view"] = target_view
+    encoded = params.urlencode()
+    return f"{base_url}?{encoded}" if encoded else base_url
+
+
 @login_required
 def home(request):
     groups_qs = _call_group_queryset(_group_queryset, request.user)
+    annotate_managed = (
+        request.user.is_authenticated
+        and not (request.user.is_staff or request.user.is_superuser)
+        and getattr(groups_qs, "model", None) is ArchiveGroup
+        and hasattr(groups_qs, "annotate")
+    )
+    if annotate_managed:
+        non_manager_override = GroupMembership.objects.filter(
+            group_id=OuterRef("pk"),
+            user=request.user,
+        ).exclude(role=GroupMembership.Role.MANAGER)
+        manager_membership = GroupMembership.objects.filter(
+            group_id=OuterRef("pk"),
+            user=request.user,
+            role=GroupMembership.Role.MANAGER,
+        )
+        groups_qs = groups_qs.annotate(
+            _is_managed=Case(
+                When(
+                    Exists(manager_membership)
+                    | (
+                        Exists(
+                            ArchiveGroup.managers.through.objects.filter(
+                                archivegroup_id=OuterRef("pk"),
+                                user=request.user,
+                            )
+                        )
+                        & ~Exists(non_manager_override)
+                    ),
+                    then=Value(True),
+                ),
+                default=Value(False),
+            )
+        )
     allowed_groups = list(groups_qs)
+    if annotate_managed:
+        request._cached_can_manage_any_group = any(bool(getattr(g, "_is_managed", False)) for g in allowed_groups)
     request._cached_can_access_recycle_bin = can_access_recycle_bin(request.user)
     allowed_group_ids = [group.pk for group in allowed_groups]
     allowed_group_id_set = set(allowed_group_ids)
@@ -367,6 +458,14 @@ def home(request):
         sort = "-created_at" if (raw_sort == "relevance" and not query) else raw_sort
     else:
         sort = "relevance" if query else "-created_at"
+
+    raw_view = strip_nul(request.GET.get("view", "")).strip().lower()
+    if raw_view in ("card", "cards"):
+        view_mode = "card"
+    elif raw_view == "table":
+        view_mode = "table"
+    else:
+        view_mode = "list"
 
     unauthorized_group = group_pk is not None and group_pk not in allowed_group_id_set
     unauthorized_collection = collection_pk is not None and collection_pk not in allowed_collection_id_set
@@ -682,8 +781,17 @@ def home(request):
         extra_group_count = max(0, len(item.visible_group_list) - 1)
         item.pub_journal_display = pub.displayed_journal_with_abbr if pub is not None else ""
         item.pub_author_role_badges = pub.author_role_badges if pub is not None else []
+        active_tag_key_set = set(tag_filters)
         all_tags = split_tags(item.tags)
         item.tag_list = all_tags[:3]
+        item.tag_links = [
+            {
+                "name": tag,
+                "url": _toggle_tag_url(request, tag, display_tags, base_url=home_url),
+                "is_active": tag.casefold() in active_tag_key_set,
+            }
+            for tag in item.tag_list
+        ]
         item.overflow_tag_count = extra_group_count + max(0, len(all_tags) - 3)
         item.has_tag_row = bool(
             item.primary_group_list or item.tag_list or item.pub_journal_display or item.overflow_tag_count
@@ -890,14 +998,25 @@ def home(request):
                 {"key": key, "label": label, "value": value, "remove_url": _remove_filter_url(request, [key])}
             )
 
-    contextual_facets = _home_contextual_facets(
-        request,
-        allowed_group_ids=allowed_group_ids,
-        group_pk=group_pk,
-        unauthorized_group=unauthorized_group,
-        valid_record_type=valid_record_type,
-        default_facets=default_contextual_facets,
+    contextual_facets = dict(
+        _home_contextual_facets(
+            request,
+            allowed_group_ids=allowed_group_ids,
+            group_pk=group_pk,
+            unauthorized_group=unauthorized_group,
+            valid_record_type=valid_record_type,
+            default_facets=default_contextual_facets,
+        )
     )
+    active_tag_key_set = set(tag_filters)
+    contextual_facets["tags"] = [
+        {
+            **tag_item,
+            "toggle_url": _toggle_tag_url(request, tag_item["name"], display_tags, base_url=home_url),
+            "is_active": tag_item["name"].casefold() in active_tag_key_set,
+        }
+        for tag_item in (contextual_facets.get("tags") or ())
+    ]
     contextual_values = {
         "legal_status": legal_status,
         "project_stage": project_stage,
@@ -911,6 +1030,11 @@ def home(request):
     for sf in user_saved_filters:
         sf.edit_url = reverse("saved_filter_edit", args=[sf.pk])
         sf.delete_url = reverse("saved_filter_delete", args=[sf.pk])
+
+    empty_relax_links = [
+        {"label": chip["label"], "value": chip["value"], "url": chip["remove_url"]} for chip in active_filter_chips
+    ]
+    recycle_bin_url = reverse("recycle_bin") if request._cached_can_access_recycle_bin else ""
 
     context = {
         "page_obj": page_obj,
@@ -979,6 +1103,12 @@ def home(request):
         "record_type_choices": Material.RecordType.choices,
         "sort": sort,
         "sort_filter": sort,
+        "view_mode": view_mode,
+        "view_list_url": _build_view_url(request, "list", base_url=home_url),
+        "view_card_url": _build_view_url(request, "card", base_url=home_url),
+        "view_table_url": _build_view_url(request, "table", base_url=home_url),
+        "empty_relax_links": empty_relax_links,
+        "recycle_bin_url": recycle_bin_url,
         "author_filter": author_filter,
         "author_role_filter": author_role_filter,
         "author_role_choices": AUTHOR_ROLE_FILTER_CHOICES,
@@ -1052,3 +1182,192 @@ def search_contextual_facets(request):
     response = JsonResponse({"ok": True, **facets})
     response["Cache-Control"] = "private, no-store"
     return response
+
+
+def _safe_reverse(name: str, fallback: str) -> str:
+    try:
+        return reverse(name)
+    except NoReverseMatch:
+        return fallback
+
+
+@staff_view
+@never_cache
+@require_http_methods(["GET", "POST"])
+def manage_synonyms(request):
+    manage_synonyms_url = _safe_reverse("manage_synonyms", request.path or "/manage/synonyms/")
+    management_home_url = _safe_reverse("management_home", "/manage/")
+
+    edit_id = _parse_ascii_int(
+        request.POST.get("synonym_id") if request.method == "POST" else request.GET.get("edit"),
+        min_value=1,
+        max_value=MAX_DB_INT32,
+    )
+    editing = SearchSynonym.objects.filter(pk=edit_id).first() if edit_id else None
+    form_errors: list[str] = []
+    form_values = {
+        "term": editing.term if editing else "",
+        "synonyms": ", ".join(editing.synonyms or []) if editing else "",
+        "is_active": editing.is_active if editing else True,
+    }
+
+    if request.method == "POST":
+        action = strip_nul(request.POST.get("action") or "save").strip().lower()
+        if action == "seed":
+            with transaction.atomic():
+                created_count = seed_default_synonyms(actor=request.user)
+                if created_count > 0:
+                    AuditLog.objects.create(
+                        actor=request.user,
+                        action="synonym.create",
+                        object_type="SearchSynonym",
+                        object_id="seed",
+                        details={"seeded_count": created_count},
+                    )
+                transaction.on_commit(sync_search_settings_safe)
+            invalidate_synonym_cache()
+            if created_count > 0:
+                messages.success(request, f"已导入 {created_count} 条内置中英学术同义词并同步检索词典。")
+            else:
+                messages.info(request, "内置中英学术同义词均已存在，并已同步检索词典。")
+            return redirect(manage_synonyms_url)
+
+        if action == "delete":
+            target_id = _parse_ascii_int(request.POST.get("synonym_id"), min_value=1, max_value=MAX_DB_INT32)
+            target = SearchSynonym.objects.filter(pk=target_id).first() if target_id else None
+            if target is None:
+                raise Http404
+            term_label = target.term
+            with transaction.atomic():
+                AuditLog.objects.create(
+                    actor=request.user,
+                    action="synonym.delete",
+                    object_type="SearchSynonym",
+                    object_id=str(target.pk),
+                    details=scrub_sensitive_audit_value({"term": target.term, "synonyms": list(target.synonyms or [])}),
+                )
+                target.delete()
+                transaction.on_commit(sync_search_settings_safe)
+            invalidate_synonym_cache()
+            messages.success(request, f"已删除检索同义词「{term_label}」。")
+            return redirect(manage_synonyms_url)
+
+        if action == "toggle":
+            target_id = _parse_ascii_int(request.POST.get("synonym_id"), min_value=1, max_value=MAX_DB_INT32)
+            target = SearchSynonym.objects.filter(pk=target_id).first() if target_id else None
+            if target is None:
+                raise Http404
+            with transaction.atomic():
+                target.is_active = not target.is_active
+                target.updated_by = request.user
+                target.save(update_fields=["is_active", "updated_by", "updated_at"])
+                AuditLog.objects.create(
+                    actor=request.user,
+                    action="synonym.update",
+                    object_type="SearchSynonym",
+                    object_id=str(target.pk),
+                    details={"term": target.term, "is_active": target.is_active},
+                )
+                transaction.on_commit(sync_search_settings_safe)
+            invalidate_synonym_cache()
+            messages.success(request, f"已{'启用' if target.is_active else '停用'}同义词词条「{target.term}」。")
+            return redirect(manage_synonyms_url)
+
+        if edit_id is not None and editing is None:
+            raise Http404
+        term = " ".join(strip_nul(request.POST.get("term") or "").split()).strip()[:120]
+        synonyms_raw = strip_nul(request.POST.get("synonyms") or "")
+        synonyms_list = normalize_synonym_list(synonyms_raw, exclude_term=term)
+        is_active = request.POST.get("is_active") in {"1", "true", "on", "yes"}
+        form_values = {
+            "term": term,
+            "synonyms": synonyms_raw.strip(),
+            "is_active": is_active,
+        }
+        if not term:
+            form_errors.append("请输入主词条（中文或英文关键词）。")
+        if not synonyms_list:
+            form_errors.append("请至少填写一个有效同义词（多个同义词可用逗号或换行分隔）。")
+        if term:
+            dup_qs = SearchSynonym.objects.filter(term__iexact=term)
+            if editing is not None:
+                dup_qs = dup_qs.exclude(pk=editing.pk)
+            if dup_qs.exists():
+                form_errors.append(f"主词条「{term}」已存在，请在下方列表中编辑。")
+
+        if not form_errors:
+            with transaction.atomic():
+                if editing is not None:
+                    before_map = {
+                        "term": editing.term,
+                        "synonyms": list(editing.synonyms or []),
+                        "is_active": editing.is_active,
+                    }
+                    editing.term = term
+                    editing.synonyms = synonyms_list
+                    editing.is_active = is_active
+                    editing.updated_by = request.user
+                    editing.save()
+                    AuditLog.objects.create(
+                        actor=request.user,
+                        action="synonym.update",
+                        object_type="SearchSynonym",
+                        object_id=str(editing.pk),
+                        details=scrub_sensitive_audit_value(
+                            {
+                                "before": before_map,
+                                "after": {"term": term, "synonyms": synonyms_list, "is_active": is_active},
+                            }
+                        ),
+                    )
+                else:
+                    created_obj = SearchSynonym.objects.create(
+                        term=term,
+                        synonyms=synonyms_list,
+                        is_active=is_active,
+                        updated_by=request.user,
+                    )
+                    AuditLog.objects.create(
+                        actor=request.user,
+                        action="synonym.create",
+                        object_type="SearchSynonym",
+                        object_id=str(created_obj.pk),
+                        details=scrub_sensitive_audit_value(
+                            {"term": term, "synonyms": synonyms_list, "is_active": is_active}
+                        ),
+                    )
+                transaction.on_commit(sync_search_settings_safe)
+            invalidate_synonym_cache()
+            messages.success(request, f"检索同义词「{term}」已保存并同步至搜索引擎。")
+            return redirect(manage_synonyms_url)
+
+    query = strip_nul(request.GET.get("q") or "").strip()[:120]
+    synonyms_qs = SearchSynonym.objects.select_related("updated_by").order_by("term", "pk")
+    if query:
+        synonyms_qs = synonyms_qs.annotate(_syn_text=Cast("synonyms", TextField())).filter(
+            Q(term__icontains=query) | Q(_syn_text__icontains=query)
+        )
+    paginator = Paginator(synonyms_qs, 50)
+    page_obj = paginator.get_page(request.GET.get("page"))
+    for row in page_obj.object_list:
+        row.synonyms_display = ", ".join(str(item) for item in (row.synonyms or []))
+    filter_query = urlencode({"q": query}) if query else ""
+
+    return render(
+        request,
+        "library/manage_synonyms.html",
+        {
+            "manage_synonyms_url": manage_synonyms_url,
+            "management_home_url": management_home_url,
+            "synonyms_page": page_obj,
+            "page_obj": page_obj,
+            "total_count": paginator.count,
+            "active_count": SearchSynonym.objects.filter(is_active=True).count(),
+            "default_synonym_count": len(DEFAULT_ACADEMIC_SYNONYMS),
+            "editing": editing,
+            "form_values": form_values,
+            "form_errors": form_errors,
+            "query": query,
+            "filter_query": filter_query,
+        },
+    )
