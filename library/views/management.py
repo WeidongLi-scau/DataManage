@@ -1,3 +1,4 @@
+import json
 import secrets
 
 from django.contrib import messages
@@ -5,10 +6,11 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Count, Exists, OuterRef, Prefetch, Q
+from django.db.models import Count, Exists, OuterRef, Prefetch, Q, Value
 from django.db.models.functions import Concat
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import NoReverseMatch, reverse
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme, urlencode
 from django.views.decorators.cache import never_cache
@@ -40,12 +42,22 @@ from ..models import (
     UserAccountState,
 )
 from ..permissions import (
+    RESTRICTED_SECURITY_ROLES,
+    SENSITIVITY_SECRET,
+    accessible_materials,
+    can_assign_security_role,
     can_manage_collection,
     can_manage_group_membership,
     can_transfer_group_ownership,
+    can_view_audit_logs,
+    get_security_role,
+    is_auditor,
+    is_restricted_security_role,
     manageable_groups,
     managed_group_id_set,
     sync_group_membership_from_m2ms,
+    sync_group_membership_m2ms,
+    sync_user_group_memberships,
 )
 from ..services.audit import (
     AUDIT_ACTION_GROUP_LABELS,
@@ -55,9 +67,15 @@ from ..services.audit import (
     audit_csv_response,
     build_audit_diff,
     describe_audit_action,
+    export_audit_logs_jsonl,
     filter_audit_logs,
     format_audit_details,
     scrub_sensitive_audit_value,
+)
+from ..services.exports import (
+    bulk_metadata_template_response,
+    parse_bulk_metadata_upload,
+    preview_and_apply_bulk_metadata,
 )
 from ..services.material_ops import (
     BulkOrganizeError,
@@ -75,6 +93,13 @@ def _clean_query(request):
     return strip_nul(request.GET.get("q") or "").strip()[:120]
 
 
+def _safe_reverse(viewname: str, fallback: str) -> str:
+    try:
+        return reverse(viewname)
+    except NoReverseMatch:
+        return fallback
+
+
 def _user_audit_snapshot(target_user) -> dict:
     groups = list(target_user.archive_groups.order_by("pk").values_list("pk", "name"))
     return {
@@ -84,6 +109,7 @@ def _user_audit_snapshot(target_user) -> dict:
         "email": target_user.email,
         "is_active": bool(target_user.is_active),
         "is_staff": bool(target_user.is_staff),
+        "security_role": get_security_role(target_user),
         "archive_group_ids": [pk for pk, _ in groups],
         "archive_group_names": [name for _, name in groups],
     }
@@ -93,6 +119,9 @@ def _group_meta_snapshot(group_obj) -> dict:
     return {
         "name": group_obj.name,
         "description": group_obj.description,
+        "default_lifecycle_status": group_obj.default_lifecycle_status or "",
+        "sensitivity": getattr(group_obj, "sensitivity", ArchiveGroup.Sensitivity.NORMAL),
+        "allow_external_share": bool(getattr(group_obj, "allow_external_share", True)),
         "is_public": bool(group_obj.is_public),
         "is_active": bool(group_obj.is_active),
     }
@@ -127,20 +156,60 @@ def _journal_audit_snapshot(journal_obj) -> dict:
     return {
         "name": journal_obj.name,
         "abbreviation": journal_obj.abbreviation,
+        "cas_partition": journal_obj.cas_partition,
+        "ccf_rank": journal_obj.ccf_rank,
+        "impact_factor": str(journal_obj.impact_factor) if journal_obj.impact_factor is not None else "",
+        "issn": journal_obj.issn,
         "is_active": bool(journal_obj.is_active),
     }
 
 
-@staff_view
+@login_required
 @never_cache
 def management_home(request):
-    context = {
-        "user_count": get_user_model().objects.filter(is_active=True).count(),
-        "group_count": ArchiveGroup.objects.filter(is_active=True).count(),
-        "collection_count": MaterialCollection.objects.filter(is_active=True).count(),
-        "category_count": MaterialCategory.objects.filter(is_active=True).count(),
-        "journal_count": Journal.objects.filter(is_active=True).count(),
-    }
+    is_admin = bool(
+        (request.user.is_staff or request.user.is_superuser) and not is_restricted_security_role(request.user)
+    )
+    managed_qs = ArchiveGroup.objects.none() if is_admin else manageable_groups(request.user)
+    managed_group_count = 0 if is_admin else managed_qs.count()
+    if not is_admin and managed_group_count == 0:
+        raise Http404
+    if is_admin:
+        tag_count = (
+            Material.tag_items.through.objects.filter(material__deleted_at__isnull=True)
+            .values("tag_id")
+            .distinct()
+            .count()
+        )
+        folder_template_count = FolderTemplate.objects.filter(is_active=True).count()
+        context = {
+            "is_admin": True,
+            "user_count": get_user_model().objects.filter(is_active=True).count(),
+            "group_count": ArchiveGroup.objects.filter(is_active=True).count(),
+            "collection_count": MaterialCollection.objects.filter(is_active=True).count(),
+            "category_count": MaterialCategory.objects.filter(is_active=True).count(),
+            "journal_count": Journal.objects.filter(is_active=True).count(),
+            "tag_count": tag_count,
+            "folder_template_count": folder_template_count,
+        }
+    else:
+        base_pks = (
+            accessible_materials(request.user).select_related(None).prefetch_related(None).defer(None).values("pk")
+        )
+        tag_count = (
+            Material.tag_items.through.objects.filter(material_id__in=base_pks).values("tag_id").distinct().count()
+        )
+        folder_template_count = (
+            FolderTemplate.objects.filter(is_active=True)
+            .filter(Q(group__isnull=True) | Q(group__in=managed_qs))
+            .count()
+        )
+        context = {
+            "is_admin": False,
+            "managed_group_count": managed_group_count,
+            "tag_count": tag_count,
+            "folder_template_count": folder_template_count,
+        }
     return render(request, "library/manage_home.html", context)
 
 
@@ -152,21 +221,51 @@ def manage_users(request, user_id=None):
     user = get_object_or_404(user_model, pk=user_id) if user_id else None
     if user and not request.user.is_superuser and (user.is_superuser or (user.is_staff and user.pk != request.user.pk)):
         raise Http404
-    all_active_groups = list(ArchiveGroup.objects.filter(is_active=True).order_by("name", "pk"))
+    actor_can_assign_role = can_assign_security_role(request.user)
+    actor_restricted = is_restricted_security_role(request.user)
+    all_active_groups_qs = ArchiveGroup.objects.filter(is_active=True).order_by("name", "pk")
+    all_active_groups = list(all_active_groups_qs)
     public_groups = [g for g in all_active_groups if g.is_public]
-    private_groups = [g for g in all_active_groups if not g.is_public]
-    groups = ArchiveGroup.objects.filter(is_active=True, is_public=False).order_by("name")
+    if actor_restricted:
+        private_groups = [g for g in all_active_groups if not g.is_public and g.sensitivity != SENSITIVITY_SECRET]
+        groups = (
+            ArchiveGroup.objects.filter(is_active=True, is_public=False)
+            .exclude(sensitivity=SENSITIVITY_SECRET)
+            .order_by("name")
+        )
+    else:
+        private_groups = [g for g in all_active_groups if not g.is_public]
+        groups = ArchiveGroup.objects.filter(is_active=True, is_public=False).order_by("name")
     credentials = None
+    current_security_role = get_security_role(user) if user is not None else UserAccountState.SecurityRole.STANDARD
+    submitted_security_role = current_security_role
     if request.method == "POST":
         before_user_map = _user_audit_snapshot(user) if user is not None else {}
-        old_member_group_ids = (
-            set(user.archive_groups.filter(is_active=True, is_public=False).values_list("pk", flat=True))
-            if user is not None
-            else set()
-        )
-        managed_group_objs = (
-            list(user.managed_archive_groups.filter(is_active=True).order_by("name", "pk")) if user is not None else []
-        )
+        if user is not None:
+            user_gms = list(
+                GroupMembership.objects.filter(user=user, group__is_active=True)
+                .select_related("group")
+                .order_by("group__name", "group_id")
+            )
+            gm_by_gid = {gm.group_id: gm for gm in user_gms}
+            old_member_group_ids = {
+                gm.group_id for gm in user_gms if not gm.group.is_public and gm.role != GroupMembership.Role.MANAGER
+            } | (
+                set(user.archive_groups.filter(is_active=True, is_public=False).values_list("pk", flat=True))
+                - set(gm_by_gid.keys())
+            )
+            mgr_gids = {gm.group_id for gm in user_gms if gm.role == GroupMembership.Role.MANAGER} | (
+                set(user.managed_archive_groups.filter(is_active=True).values_list("pk", flat=True))
+                - set(gm_by_gid.keys())
+            )
+            managed_group_objs = (
+                list(ArchiveGroup.objects.filter(is_active=True, pk__in=mgr_gids).order_by("name", "pk"))
+                if mgr_gids
+                else []
+            )
+        else:
+            old_member_group_ids = set()
+            managed_group_objs = []
         form = (
             ManagedUserEditForm(
                 request.POST, instance=user, group_queryset=groups, group_choices=private_groups, actor=request.user
@@ -174,11 +273,37 @@ def manage_users(request, user_id=None):
             if user
             else ManagedUserCreateForm(request.POST, group_queryset=groups, group_choices=private_groups)
         )
+        raw_sec_role = strip_nul(request.POST.get("security_role") or "").strip()
+        effective_security_role = current_security_role
+        if "security_role" in request.POST and raw_sec_role != current_security_role:
+            if not actor_can_assign_role:
+                form.add_error(None, "只有标准超级管理员可以分配或修改安全职责角色。")
+            elif raw_sec_role not in UserAccountState.SecurityRole.values:
+                form.add_error(None, "无效的安全职责角色。")
+            else:
+                effective_security_role = raw_sec_role
+        submitted_security_role = effective_security_role
+
+        if form.is_valid():
+            selected_groups_all = list(form.cleaned_data.get("archive_groups") or [])
+            if user is not None:
+                selected_groups_all += list(getattr(form, "_preserved_groups", []) or []) + managed_group_objs
+            if effective_security_role in RESTRICTED_SECURITY_ROLES:
+                if user is not None and user.is_superuser:
+                    form.add_error(None, "职责分离限制：系统运维员或安全审计员不能持有超级管理员权限。")
+                elif any(getattr(grp, "sensitivity", None) == SENSITIVITY_SECRET for grp in selected_groups_all):
+                    form.add_error(None, "职责分离限制：系统运维员或安全审计员不能加入或负责绝密分组。")
+
         if form.is_valid():
             retained_managed_names = []
             was_active = before_user_map.get("is_active", True) if user_id else True
             with transaction.atomic():
                 if user_id:
+                    UserAccountState.objects.update_or_create(
+                        user=user,
+                        defaults={"security_role": effective_security_role},
+                    )
+                    user._cached_security_role = effective_security_role
                     user = form.save()
                     after_user_map = _user_audit_snapshot(user)
                     audit_details = {"username": user.username, **build_audit_diff(before_user_map, after_user_map)}
@@ -207,8 +332,9 @@ def manage_users(request, user_id=None):
                     initial_password = secrets.token_urlsafe(18)
                     user.set_password(initial_password)
                     user.save()
-                    user.archive_groups.set(form.cleaned_data["archive_groups"])
-                    UserAccountState.objects.create(user=user)
+                    UserAccountState.objects.create(user=user, security_role=effective_security_role)
+                    user._cached_security_role = effective_security_role
+                    sync_user_group_memberships(user, form.cleaned_data["archive_groups"])
                     credentials = {"username": user.username, "password": initial_password}
                     audit_details = scrub_sensitive_audit_value({"before": {}, "after": _user_audit_snapshot(user)})
                 AuditLog.objects.create(
@@ -228,6 +354,7 @@ def manage_users(request, user_id=None):
                     )
                 return redirect("manage_users")
             user = None
+            submitted_security_role = UserAccountState.SecurityRole.STANDARD
             form = ManagedUserCreateForm(group_queryset=groups, group_choices=private_groups)
     else:
         form = (
@@ -249,23 +376,35 @@ def manage_users(request, user_id=None):
         .prefetch_related(Prefetch("allowed_groups", queryset=ArchiveGroup.objects.order_by("name", "pk")))
         .order_by("-created_at", "-pk")
     )
-    active_group_qs = ArchiveGroup.objects.filter(is_active=True).order_by("name", "pk")
-    users_qs = user_model.objects.prefetch_related(
-        Prefetch("archive_groups", queryset=active_group_qs, to_attr="active_member_groups"),
-        Prefetch("managed_archive_groups", queryset=active_group_qs, to_attr="active_managed_groups"),
-        Prefetch("personal_access_tokens", queryset=active_pat_qs, to_attr="active_pat_list"),
-    ).order_by("username", "pk")
+    users_qs = (
+        user_model.objects.select_related("account_state")
+        .prefetch_related(
+            Prefetch("personal_access_tokens", queryset=active_pat_qs, to_attr="active_pat_list"),
+        )
+        .order_by("username", "pk")
+    )
     if not request.user.is_superuser:
         users_qs = users_qs.filter(is_superuser=False)
     if role_filter == "staff":
         users_qs = users_qs.filter(Q(is_staff=True) | Q(is_superuser=True))
     elif role_filter == "manager":
+        non_mgr_gm = GroupMembership.objects.filter(
+            user_id=OuterRef("user_id"),
+            group_id=OuterRef("archivegroup_id"),
+        ).exclude(role=GroupMembership.Role.MANAGER)
         users_qs = users_qs.filter(
             Exists(
+                GroupMembership.objects.filter(
+                    user_id=OuterRef("pk"),
+                    group__is_active=True,
+                    role=GroupMembership.Role.MANAGER,
+                )
+            )
+            | Exists(
                 ArchiveGroup.managers.through.objects.filter(
                     user_id=OuterRef("pk"),
                     archivegroup__is_active=True,
-                )
+                ).exclude(Exists(non_mgr_gm))
             )
         )
     elif role_filter == "member":
@@ -283,6 +422,11 @@ def manage_users(request, user_id=None):
             )
         )
     if query:
+        gm_group_match = GroupMembership.objects.filter(
+            user_id=OuterRef("pk"),
+            group__is_active=True,
+            group__name__icontains=query,
+        )
         member_group_match = ArchiveGroup.members.through.objects.filter(
             user_id=OuterRef("pk"),
             archivegroup__is_active=True,
@@ -299,32 +443,100 @@ def manage_users(request, user_id=None):
             | Q(last_name__icontains=query)
             | Q(email__icontains=query)
             | Q(full_name_zh__icontains=query)
+            | Exists(gm_group_match)
             | Exists(member_group_match)
             | Exists(manager_group_match)
         )
     page_obj = Paginator(users_qs, 50).get_page(request.GET.get("page"))
-    all_active_group_ids = {g.pk for g in all_active_groups}
+    active_group_by_id = {g.pk: g for g in all_active_groups}
+    all_active_group_ids = set(active_group_by_id.keys())
+    listed_users = list(page_obj.object_list)
+    listed_user_ids = [u.pk for u in listed_users]
+    user_group_roles: dict[int, dict[int, str]] = {uid: {} for uid in listed_user_ids}
+    if listed_user_ids and all_active_group_ids:
+        legacy_mem_pairs: dict[int, set[int]] = {uid: set() for uid in listed_user_ids}
+        legacy_mgr_pairs: dict[int, set[int]] = {uid: set() for uid in listed_user_ids}
+        gm_qs = (
+            GroupMembership.objects.filter(user_id__in=listed_user_ids, group_id__in=all_active_group_ids)
+            .order_by()
+            .values_list("user_id", "group_id", "role")
+        )
+        mem_qs = (
+            ArchiveGroup.members.through.objects.filter(
+                user_id__in=listed_user_ids, archivegroup_id__in=all_active_group_ids
+            )
+            .order_by()
+            .annotate(_kind=Value("__m2m_member__"))
+            .values_list("user_id", "archivegroup_id", "_kind")
+        )
+        mgr_qs = (
+            ArchiveGroup.managers.through.objects.filter(
+                user_id__in=listed_user_ids, archivegroup_id__in=all_active_group_ids
+            )
+            .order_by()
+            .annotate(_kind=Value("__m2m_manager__"))
+            .values_list("user_id", "archivegroup_id", "_kind")
+        )
+        for uid, gid, kind_or_role in gm_qs.union(mem_qs, mgr_qs, all=True):
+            if kind_or_role == "__m2m_member__":
+                legacy_mem_pairs[uid].add(gid)
+            elif kind_or_role == "__m2m_manager__":
+                legacy_mgr_pairs[uid].add(gid)
+            else:
+                user_group_roles[uid][gid] = kind_or_role
+        for uid in listed_user_ids:
+            roles_map = user_group_roles[uid]
+            for gid in legacy_mgr_pairs[uid]:
+                roles_map.setdefault(gid, GroupMembership.Role.MANAGER)
+            for gid in legacy_mem_pairs[uid]:
+                roles_map.setdefault(gid, GroupMembership.Role.CONTRIBUTOR)
+    security_role_labels = dict(UserAccountState.SecurityRole.choices)
+    non_secret_active_group_ids = {g.pk for g in all_active_groups if g.sensitivity != SENSITIVITY_SECRET}
     listed_by_pk = {}
-    for listed_user in page_obj.object_list:
+    for listed_user in listed_users:
         listed_by_pk[listed_user.pk] = listed_user
-        managed_map = {g.pk: g for g in listed_user.active_managed_groups}
-        member_map = {g.pk: g for g in listed_user.active_member_groups}
+        try:
+            acct_state = listed_user.account_state
+        except UserAccountState.DoesNotExist:
+            acct_state = None
+        listed_sec_role = acct_state.security_role if acct_state is not None else UserAccountState.SecurityRole.STANDARD
+        listed_user.security_role = listed_sec_role
+        listed_user.security_role_label = security_role_labels.get(listed_sec_role, "标准用户")
+        roles_map = user_group_roles.get(listed_user.pk, {})
+        managed_map = {
+            gid: active_group_by_id[gid]
+            for gid, role in roles_map.items()
+            if role == GroupMembership.Role.MANAGER and gid in active_group_by_id
+        }
+        member_map = {
+            gid: active_group_by_id[gid]
+            for gid, role in roles_map.items()
+            if role != GroupMembership.Role.MANAGER and gid in active_group_by_id
+        }
+        listed_user.active_managed_groups = sorted(managed_map.values(), key=lambda g: (g.name.casefold(), g.pk))
+        listed_user.active_member_groups = sorted(member_map.values(), key=lambda g: (g.name.casefold(), g.pk))
         if not listed_user.is_active:
             listed_user.effective_access_status = "inactive"
             listed_user.effective_group_entries = []
             user_accessible_ids = set()
         elif listed_user.is_superuser or listed_user.is_staff:
-            listed_user.effective_access_status = "staff"
+            listed_user.effective_access_status = (
+                "staff_restricted" if listed_sec_role in RESTRICTED_SECURITY_ROLES else "staff"
+            )
             listed_user.effective_group_entries = [
                 {"name": g.name, "is_manager": True, "is_public": g.is_public}
                 for g in sorted(managed_map.values(), key=lambda g: (not g.is_public, g.name.casefold(), g.pk))
             ]
-            user_accessible_ids = all_active_group_ids
+            user_accessible_ids = (
+                non_secret_active_group_ids if listed_sec_role in RESTRICTED_SECURITY_ROLES else all_active_group_ids
+            )
         else:
             listed_user.effective_access_status = "regular"
             combined = {g.pk: g for g in public_groups}
             combined.update(member_map)
             combined.update(managed_map)
+            if listed_sec_role in RESTRICTED_SECURITY_ROLES:
+                combined = {gid: g for gid, g in combined.items() if g.sensitivity != SENSITIVITY_SECRET}
             listed_user.effective_group_entries = [
                 {
                     "name": g.name,
@@ -357,12 +569,21 @@ def manage_users(request, user_id=None):
                 set()
                 if not user.is_active
                 else (
-                    all_active_group_ids
-                    if (user.is_staff or user.is_superuser)
+                    non_secret_active_group_ids
+                    if (user.is_staff or user.is_superuser) and current_security_role in RESTRICTED_SECURITY_ROLES
                     else (
-                        {g.pk for g in public_groups}
-                        | set(user.archive_groups.filter(is_active=True).values_list("pk", flat=True))
-                        | set(user.managed_archive_groups.filter(is_active=True).values_list("pk", flat=True))
+                        all_active_group_ids
+                        if (user.is_staff or user.is_superuser)
+                        else (
+                            {g.pk for g in public_groups}
+                            | set(
+                                GroupMembership.objects.filter(user=user, group__is_active=True).values_list(
+                                    "group_id", flat=True
+                                )
+                            )
+                            | set(user.archive_groups.filter(is_active=True).values_list("pk", flat=True))
+                            | set(user.managed_archive_groups.filter(is_active=True).values_list("pk", flat=True))
+                        )
                     )
                 )
             )
@@ -388,6 +609,9 @@ def manage_users(request, user_id=None):
             "editing_managed_groups": editing_managed_groups,
             "public_groups": public_groups,
             "credentials": credentials,
+            "can_assign_security_role": actor_can_assign_role,
+            "security_role_choices": UserAccountState.SecurityRole.choices,
+            "editing_security_role": submitted_security_role,
         },
     )
 
@@ -459,12 +683,19 @@ def revoke_member_tokens(request, user_id):
 @never_cache
 @require_http_methods(["GET", "POST"])
 def manage_groups(request, group_id=None):
+    if is_auditor(request.user):
+        raise Http404
+    actor_restricted = is_restricted_security_role(request.user)
     group = get_object_or_404(ArchiveGroup, pk=group_id) if group_id else None
+    if group is not None and actor_restricted and getattr(group, "sensitivity", None) == SENSITIVITY_SECRET:
+        raise Http404
     if request.method == "POST" and request.POST.get("action") == "toggle_public_write":
         target_pk = (
             group.pk if group else parse_ascii_int(request.POST.get("group_id"), min_value=1, max_value=MAX_DB_INT32)
         )
         target_group = get_object_or_404(ArchiveGroup, pk=target_pk)
+        if actor_restricted and getattr(target_group, "sensitivity", None) == SENSITIVITY_SECRET:
+            raise Http404
         with transaction.atomic():
             locked_group = ArchiveGroup.objects.select_for_update().get(pk=target_group.pk)
             before_val = bool(locked_group.allow_public_write)
@@ -493,9 +724,53 @@ def manage_groups(request, group_id=None):
         _group_role_snapshot(group.managers) if (request.method == "POST" and group) else ([], [])
     )
     form = ArchiveGroupForm(request.POST or None, instance=group)
+    current_sensitivity = (
+        getattr(group, "sensitivity", ArchiveGroup.Sensitivity.NORMAL)
+        if group is not None
+        else ArchiveGroup.Sensitivity.NORMAL
+    )
+    current_allow_external_share = bool(getattr(group, "allow_external_share", True)) if group is not None else True
+    if request.method == "POST":
+        if "sensitivity" in request.POST:
+            raw_sensitivity = strip_nul(request.POST.get("sensitivity") or "").strip()
+            if raw_sensitivity in ArchiveGroup.Sensitivity.values:
+                current_sensitivity = raw_sensitivity
+            else:
+                form.add_error(None, "无效的分组密级设置。")
+        if "allow_external_share_present" in request.POST or "allow_external_share" in request.POST:
+            current_allow_external_share = request.POST.get("allow_external_share") in {"on", "true", "1", "yes"}
+        if current_sensitivity == SENSITIVITY_SECRET:
+            current_allow_external_share = False
+            if actor_restricted:
+                form.add_error(None, "职责分离限制：系统运维员或安全审计员不能创建或管理绝密分组。")
+
+        if form.is_valid() and current_sensitivity == SENSITIVITY_SECRET and not (group and group.is_public):
+            selected_uids = {u.pk for u in form.cleaned_data.get("members") or []} | {
+                u.pk for u in form.cleaned_data.get("managers") or []
+            }
+            if selected_uids:
+                restricted_states = list(
+                    UserAccountState.objects.filter(
+                        user_id__in=selected_uids,
+                        security_role__in=RESTRICTED_SECURITY_ROLES,
+                    )
+                    .select_related("user")
+                    .order_by("user__username")
+                )
+                if restricted_states:
+                    bad_names = "、".join(st.user.username for st in restricted_states)
+                    form.add_error(
+                        None,
+                        f"职责分离限制：系统运维员或安全审计员（{bad_names}）不能加入或负责绝密分组。",
+                    )
+
     if request.method == "POST" and form.is_valid():
         with transaction.atomic():
             item = form.save(commit=False)
+            item.sensitivity = current_sensitivity
+            item.allow_external_share = (
+                False if current_sensitivity == SENSITIVITY_SECRET else current_allow_external_share
+            )
             if group and group.is_public:
                 item.is_public = True
                 item.is_active = True
@@ -503,6 +778,7 @@ def manage_groups(request, group_id=None):
             if not (group and group.is_public):
                 form.save_m2m()
                 sync_group_membership_from_m2ms(item)
+                sync_group_membership_m2ms(item)
             after_meta = _group_meta_snapshot(item)
             after_member_ids, after_member_names = _group_role_snapshot(item.members)
             after_manager_ids, after_manager_names = _group_role_snapshot(item.managers)
@@ -582,6 +858,8 @@ def manage_groups(request, group_id=None):
         .prefetch_related("managers")
         .order_by("-is_public", "name", "pk")
     )
+    if actor_restricted:
+        groups_qs = groups_qs.exclude(sensitivity=SENSITIVITY_SECRET)
     if query:
         manager_match = ArchiveGroup.managers.through.objects.annotate(
             mgr_full_name_zh=Concat("user__last_name", "user__first_name")
@@ -597,6 +875,11 @@ def manage_groups(request, group_id=None):
         groups_qs = groups_qs.filter(Q(name__icontains=query) | Q(description__icontains=query) | Exists(manager_match))
     page_obj = Paginator(groups_qs, 50).get_page(request.GET.get("page"))
     filter_query = urlencode({"q": query}) if query else ""
+    sensitivity_labels = dict(ArchiveGroup.Sensitivity.choices)
+    for grp_item in page_obj.object_list:
+        grp_item.sensitivity_label = sensitivity_labels.get(
+            getattr(grp_item, "sensitivity", ArchiveGroup.Sensitivity.NORMAL), "普通"
+        )
     return render(
         request,
         "library/manage_groups.html",
@@ -607,6 +890,13 @@ def manage_groups(request, group_id=None):
             "query": query,
             "filter_query": filter_query,
             "editing": group,
+            "sensitivity_choices": [
+                choice
+                for choice in ArchiveGroup.Sensitivity.choices
+                if not (actor_restricted and choice[0] == SENSITIVITY_SECRET)
+            ],
+            "current_sensitivity": current_sensitivity,
+            "current_allow_external_share": current_allow_external_share,
         },
     )
 
@@ -627,6 +917,8 @@ def group_membership_manage(request, group_id):
         .exclude(pk__in=existing_user_ids)
         .order_by("username", "pk")
     )
+    if group.sensitivity == SENSITIVITY_SECRET:
+        add_candidates = add_candidates.exclude(account_state__security_role__in=RESTRICTED_SECURITY_ROLES)
     from_candidates = (
         user_model.objects.filter(
             Q(pk__in=existing_user_ids)
@@ -654,6 +946,8 @@ def group_membership_manage(request, group_id):
         .distinct()
         .order_by("username", "pk")
     )
+    if group.sensitivity == SENSITIVITY_SECRET:
+        to_candidates = to_candidates.exclude(account_state__security_role__in=RESTRICTED_SECURITY_ROLES)
 
     add_form = GroupMembershipAddForm(
         request.POST if (request.method == "POST" and request.POST.get("action") == "add_member") else None,
@@ -691,17 +985,21 @@ def group_membership_manage(request, group_id):
             return redirect("group_membership_manage", group_id=group.pk)
         if action == "add_member":
             if add_form.is_valid():
-                try:
-                    manage_group_membership(
-                        request.user,
-                        group,
-                        add_form.cleaned_data["user"],
-                        add_form.cleaned_data["role"],
-                    )
-                    messages.success(request, f"已更新成员 {add_form.cleaned_data['user'].username} 的分组角色。")
-                    return redirect("group_membership_manage", group_id=group.pk)
-                except BulkOrganizeError as exc:
-                    messages.error(request, str(exc))
+                target_member = add_form.cleaned_data["user"]
+                if group.sensitivity == SENSITIVITY_SECRET and is_restricted_security_role(target_member):
+                    messages.error(request, "职责分离限制：系统运维员或安全审计员不能加入绝密分组。")
+                else:
+                    try:
+                        manage_group_membership(
+                            request.user,
+                            group,
+                            target_member,
+                            add_form.cleaned_data["role"],
+                        )
+                        messages.success(request, f"已更新成员 {target_member.username} 的分组角色。")
+                        return redirect("group_membership_manage", group_id=group.pk)
+                    except BulkOrganizeError as exc:
+                        messages.error(request, str(exc))
         elif action in {"set_role", "remove_member"}:
             target_uid = parse_ascii_int(request.POST.get("user_id"), min_value=1, max_value=MAX_DB_INT32)
             target_user = user_model.objects.filter(pk=target_uid).first() if target_uid else None
@@ -709,18 +1007,25 @@ def group_membership_manage(request, group_id):
                 messages.error(request, "未找到指定的成员账号。")
             else:
                 role_val = None if action == "remove_member" else (request.POST.get("role") or "").strip()
-                try:
-                    result = manage_group_membership(request.user, group, target_user, role_val)
-                    if result.get("after_role") is None:
-                        messages.success(request, f"已将 {target_user.username} 移出分组。")
-                    else:
-                        messages.success(
-                            request,
-                            f"已将 {target_user.username} 的角色更新为 {result['after_role']}。",
-                        )
-                    return redirect("group_membership_manage", group_id=group.pk)
-                except BulkOrganizeError as exc:
-                    messages.error(request, str(exc))
+                if (
+                    role_val is not None
+                    and group.sensitivity == SENSITIVITY_SECRET
+                    and is_restricted_security_role(target_user)
+                ):
+                    messages.error(request, "职责分离限制：系统运维员或安全审计员不能加入绝密分组。")
+                else:
+                    try:
+                        result = manage_group_membership(request.user, group, target_user, role_val)
+                        if result.get("after_role") is None:
+                            messages.success(request, f"已将 {target_user.username} 移出分组。")
+                        else:
+                            messages.success(
+                                request,
+                                f"已将 {target_user.username} 的角色更新为 {result['after_role']}。",
+                            )
+                        return redirect("group_membership_manage", group_id=group.pk)
+                    except BulkOrganizeError as exc:
+                        messages.error(request, str(exc))
         elif action == "transfer_ownership":
             if not can_transfer:
                 messages.error(request, "当前账户无权执行组内所有权批量移交。")
@@ -776,12 +1081,17 @@ def group_membership_manage(request, group_id):
 @never_cache
 @require_http_methods(["GET", "POST"])
 def manage_collections(request, collection_id=None):
-    is_admin = request.user.is_superuser or request.user.is_staff
+    actor_restricted = is_restricted_security_role(request.user)
+    is_admin = bool((request.user.is_superuser or request.user.is_staff) and not actor_restricted)
     groups = manageable_groups(request.user)
+    if actor_restricted:
+        groups = groups.exclude(sensitivity=SENSITIVITY_SECRET)
     collection = None
     if collection_id:
         collection = get_object_or_404(MaterialCollection, pk=collection_id)
         if not can_manage_collection(request.user, collection):
+            raise Http404
+        if actor_restricted and collection.groups.filter(sensitivity=SENSITIVITY_SECRET).exists():
             raise Http404
     if collection:
         if is_admin:
@@ -800,6 +1110,8 @@ def manage_collections(request, collection_id=None):
             )
     else:
         form_groups = groups
+    if actor_restricted:
+        form_groups = form_groups.exclude(sensitivity=SENSITIVITY_SECRET)
     initial_data = None
     if collection:
         initial_data = {
@@ -875,6 +1187,8 @@ def manage_collections(request, collection_id=None):
             Q(groups__in=groups) | Q(groups__isnull=True, created_by=request.user)
         ).distinct()
     )
+    if actor_restricted:
+        collections_qs = collections_qs.exclude(groups__sensitivity=SENSITIVITY_SECRET)
     if query:
         col_group_match = MaterialCollection.groups.through.objects.filter(
             materialcollection_id=OuterRef("pk"),
@@ -979,6 +1293,10 @@ def manage_journals(request, journal_id=None):
             if journal and (
                 before_journal.get("name") != after_journal.get("name")
                 or before_journal.get("abbreviation") != after_journal.get("abbreviation")
+                or before_journal.get("cas_partition") != after_journal.get("cas_partition")
+                or before_journal.get("ccf_rank") != after_journal.get("ccf_rank")
+                or before_journal.get("impact_factor") != after_journal.get("impact_factor")
+                or before_journal.get("issn") != after_journal.get("issn")
                 or before_journal.get("is_active") != after_journal.get("is_active")
             ):
                 material_ids = list(
@@ -995,7 +1313,13 @@ def manage_journals(request, journal_id=None):
     query = _clean_query(request)
     journals_qs = Journal.objects.order_by("name", "pk")
     if query:
-        journals_qs = journals_qs.filter(Q(name__icontains=query) | Q(abbreviation__icontains=query))
+        journals_qs = journals_qs.filter(
+            Q(name__icontains=query)
+            | Q(abbreviation__icontains=query)
+            | Q(cas_partition__icontains=query)
+            | Q(ccf_rank__icontains=query)
+            | Q(issn__icontains=query)
+        )
     page_obj = Paginator(journals_qs, 50).get_page(request.GET.get("page"))
     filter_query = urlencode({"q": query}) if query else ""
     return render(
@@ -1012,32 +1336,55 @@ def manage_journals(request, journal_id=None):
     )
 
 
-@staff_view
-@never_cache
-@require_http_methods(["GET"])
-def manage_audit(request):
-    queryset = filter_audit_logs(request.GET)
-    active_filters = {
+def _extract_audit_filters(request) -> dict[str, str]:
+    return {
         "actor": strip_nul(request.GET.get("actor", "")).strip(),
         "action": strip_nul(request.GET.get("action", "")).strip(),
+        "source": strip_nul(request.GET.get("source", "")).strip(),
+        "token_prefix": strip_nul(request.GET.get("token_prefix", "")).strip(),
+        "remote_ip": strip_nul(request.GET.get("remote_ip", "")).strip(),
+        "object_type": strip_nul(request.GET.get("object_type", "")).strip(),
+        "object_id": strip_nul(request.GET.get("object_id", "")).strip(),
         "date_from": strip_nul(request.GET.get("date_from", "")).strip(),
         "date_to": strip_nul(request.GET.get("date_to", "")).strip(),
         "q": strip_nul(request.GET.get("q", "")).strip(),
     }
 
-    if request.GET.get("export") == "csv":
-        max_pk = AuditLog.objects.order_by("-pk").values_list("pk", flat=True).first()
-        export_qs = queryset.filter(pk__lte=max_pk) if max_pk is not None else queryset.none()
-        export_count = export_qs[:AUDIT_EXPORT_MAX_ROWS].count()
-        _call_audit(
-            _audit,
-            request,
-            "audit.export",
-            None,
-            count=export_count,
-            filters={k: v for k, v in active_filters.items() if v},
-        )
-        return audit_csv_response(export_qs)
+
+def _build_audit_export_response(request, queryset, active_filters, *, fmt: str):
+    max_pk = AuditLog.objects.order_by("-pk").values_list("pk", flat=True).first()
+    export_qs = queryset.filter(pk__lte=max_pk) if max_pk is not None else queryset.none()
+    total_matching = export_qs.count()
+    truncated = total_matching > AUDIT_EXPORT_MAX_ROWS
+    export_count = min(total_matching, AUDIT_EXPORT_MAX_ROWS)
+    _call_audit(
+        _audit,
+        request,
+        "audit.export",
+        None,
+        format=fmt,
+        count=export_count,
+        total_matching=total_matching,
+        truncated=truncated,
+        filters={k: v for k, v in active_filters.items() if v},
+    )
+    if fmt == "jsonl":
+        return export_audit_logs_jsonl(export_qs, truncated=truncated)
+    return audit_csv_response(export_qs, truncated=truncated)
+
+
+@login_required
+@never_cache
+@require_http_methods(["GET"])
+def manage_audit(request):
+    if not can_view_audit_logs(request.user):
+        raise Http404
+    queryset = filter_audit_logs(request.GET)
+    active_filters = _extract_audit_filters(request)
+
+    export_fmt = strip_nul(request.GET.get("format") or request.GET.get("export") or "").strip().lower()
+    if export_fmt in {"csv", "jsonl"}:
+        return _build_audit_export_response(request, queryset, active_filters, fmt=export_fmt)
 
     paginator = Paginator(queryset, 50)
     page_obj = paginator.get_page(request.GET.get("page"))
@@ -1050,6 +1397,9 @@ def manage_audit(request):
     filter_pairs = [(k, v) for k, v in active_filters.items() if v]
     filter_query = urlencode(filter_pairs)
     csv_export_query = urlencode([*filter_pairs, ("export", "csv")])
+    jsonl_export_query = urlencode([*filter_pairs, ("format", "jsonl")])
+    export_base_url = _safe_reverse("manage_audit_export", "/manage/audit/export/")
+    jsonl_export_url = f"?{jsonl_export_query}"
 
     actor_choices = get_user_model().objects.order_by("username").only("id", "username", "first_name", "last_name")
     db_actions = set(AuditLog.objects.order_by().values_list("action", flat=True).distinct())
@@ -1058,6 +1408,7 @@ def manage_audit(request):
         for key, actions in AUDIT_ACTION_GROUPS.items()
     ]
     extra_actions = sorted(db_actions - set(AUDIT_ACTION_LABELS))
+    export_truncated = paginator.count > AUDIT_EXPORT_MAX_ROWS
 
     return render(
         request,
@@ -1069,6 +1420,11 @@ def manage_audit(request):
             "has_filters": bool(filter_pairs),
             "filter_query": filter_query,
             "csv_export_query": csv_export_query,
+            "jsonl_export_query": jsonl_export_query,
+            "jsonl_export_url": jsonl_export_url,
+            "export_base_url": export_base_url,
+            "export_truncated": export_truncated,
+            "export_max_rows": AUDIT_EXPORT_MAX_ROWS,
             "actor_choices": actor_choices,
             "action_groups": action_groups,
             "extra_actions": extra_actions,
@@ -1078,9 +1434,24 @@ def manage_audit(request):
 
 @login_required
 @never_cache
+@require_http_methods(["GET"])
+def manage_audit_export(request):
+    if not can_view_audit_logs(request.user):
+        raise Http404
+    queryset = filter_audit_logs(request.GET)
+    active_filters = _extract_audit_filters(request)
+    raw_fmt = strip_nul(request.GET.get("format") or request.GET.get("export") or "jsonl").strip().lower()
+    fmt = raw_fmt if raw_fmt in {"csv", "jsonl"} else "jsonl"
+    return _build_audit_export_response(request, queryset, active_filters, fmt=fmt)
+
+
+@login_required
+@never_cache
 @require_http_methods(["GET", "POST"])
 def manage_tags(request):
-    is_admin = bool(request.user.is_staff or request.user.is_superuser)
+    is_admin = bool(
+        (request.user.is_staff or request.user.is_superuser) and not is_restricted_security_role(request.user)
+    )
     managed = manageable_groups(request.user)
     if not (is_admin or managed.exists()):
         raise Http404
@@ -1126,11 +1497,28 @@ def manage_tags(request):
     )
 
 
+def _count_required_template_nodes(nodes) -> int:
+    if not isinstance(nodes, list):
+        return 0
+    total = 0
+    for entry in nodes:
+        if isinstance(entry, dict):
+            if entry.get("required"):
+                total += 1
+            total += _count_required_template_nodes(entry.get("children"))
+        elif isinstance(entry, str):
+            stripped = entry.strip()
+            if stripped.startswith("*") or stripped.casefold().endswith(("[必交]", "[required]")):
+                total += 1
+    return total
+
+
 @login_required
 @never_cache
 @require_http_methods(["GET", "POST"])
 def manage_folder_templates(request, template_id=None):
-    is_admin = bool(request.user.is_staff or request.user.is_superuser)
+    actor_restricted = is_restricted_security_role(request.user)
+    is_admin = bool((request.user.is_staff or request.user.is_superuser) and not actor_restricted)
     managed = manageable_groups(request.user)
     if not (is_admin or managed.exists()):
         raise Http404
@@ -1145,6 +1533,8 @@ def manage_folder_templates(request, template_id=None):
         if is_admin
         else ArchiveGroup.objects.filter(pk__in=managed_ids, is_active=True).order_by("name")
     )
+    if actor_restricted:
+        group_qs = group_qs.exclude(sensitivity=SENSITIVITY_SECRET)
 
     if request.method == "POST" and request.POST.get("action") == "delete":
         target_id = parse_ascii_int(request.POST.get("template_id"), min_value=1, max_value=MAX_DB_INT32)
@@ -1197,14 +1587,136 @@ def manage_folder_templates(request, template_id=None):
     query = _clean_query(request)
     if query:
         templates_qs = templates_qs.filter(Q(name__icontains=query) | Q(description__icontains=query))
+    template_list = list(templates_qs)
+    for tpl_item in template_list:
+        tpl_item.required_count = _count_required_template_nodes(tpl_item.structure_json)
     return render(
         request,
         "library/manage_folder_templates.html",
         {
             "form": form,
-            "templates": list(templates_qs),
+            "templates": template_list,
             "editing": tpl,
             "query": query,
             "is_admin": is_admin,
         },
     )
+
+
+@login_required
+@never_cache
+@require_http_methods(["GET", "POST"])
+def manage_bulk_metadata(request):
+    is_admin = bool(
+        (request.user.is_staff or request.user.is_superuser) and not is_restricted_security_role(request.user)
+    )
+    managed = manageable_groups(request.user)
+    if not (is_admin or managed.exists()):
+        raise Http404
+
+    managed_ids = None if is_admin else set(managed.values_list("pk", flat=True))
+
+    download_fmt = strip_nul(request.GET.get("download_template") or "").strip().lower()
+    if download_fmt in {"csv", "xlsx"}:
+        sample_qs = (
+            accessible_materials(request.user)
+            .select_related("category", "publication", "publication__journal")
+            .prefetch_related("groups")
+            .order_by("-updated_at", "-pk")
+        )
+        if not is_admin:
+            sample_qs = sample_qs.filter(groups__id__in=managed_ids).distinct()
+        return bulk_metadata_template_response(list(sample_qs[:200]), fmt=download_fmt)
+
+    try:
+        bulk_metadata_url = reverse("manage_bulk_metadata")
+    except NoReverseMatch:
+        bulk_metadata_url = "/manage/bulk-metadata/"
+
+    context = {
+        "is_admin": is_admin,
+        "bulk_metadata_url": bulk_metadata_url,
+        "result": None,
+        "error": "",
+        "preview_payload_json": "",
+        "uploaded_headers": [],
+    }
+    response_status = 200
+
+    if request.method == "POST":
+        action = strip_nul(request.POST.get("action") or "").strip().lower()
+        dry_run_raw = strip_nul(request.POST.get("dry_run") or "").strip().lower()
+        is_confirm = action == "confirm"
+        dry_run = False if (is_confirm or action == "apply" or dry_run_raw in {"0", "false", "no"}) else True
+
+        rows = None
+        if is_confirm:
+            raw_payload = request.POST.get("payload_json") or ""
+            try:
+                loaded = json.loads(raw_payload)
+                if not isinstance(loaded, list) or not loaded:
+                    raise ValueError("待提交数据为空，请重新上传文件预检。")
+                rows = loaded
+            except (json.JSONDecodeError, ValueError) as exc:
+                context["error"] = str(exc) if isinstance(exc, ValueError) else "预检数据格式无效，请重新上传。"
+                response_status = 400
+        else:
+            uploaded_file = request.FILES.get("metadata_file")
+            try:
+                used_headers, rows = parse_bulk_metadata_upload(uploaded_file)
+                context["uploaded_headers"] = used_headers
+            except ValueError as exc:
+                context["error"] = str(exc)
+                response_status = 400
+
+        if rows is not None:
+
+            def _reindex(mids, version_ids=None):
+                transaction.on_commit(
+                    lambda m=list(mids), v=list(version_ids or []): _call_enqueue_index_materials(m, version_ids=v)
+                )
+
+            result = preview_and_apply_bulk_metadata(
+                request.user,
+                rows,
+                dry_run=dry_run,
+                enqueue_index_fn=_reindex,
+                scope_group_ids=managed_ids,
+            )
+            context["result"] = result
+
+            if dry_run:
+                # Preserve original uploaded row inputs + captured expected_updated_at tokens for no-JS confirm
+                token_by_row_num = {
+                    r["row_num"]: r["expected_updated_at"] for r in result["rows"] if r.get("expected_updated_at")
+                }
+                confirm_rows = []
+                for idx, orig in enumerate(rows, start=1):
+                    rnum = int(orig.get("_row_num") or idx + 1)
+                    row_copy = dict(orig)
+                    if (
+                        not strip_nul(str(row_copy.get("expected_updated_at") or "")).strip()
+                        and rnum in token_by_row_num
+                    ):
+                        row_copy["expected_updated_at"] = token_by_row_num[rnum]
+                    confirm_rows.append(row_copy)
+                if any(r["status"] == "ready" for r in result["rows"]):
+                    context["preview_payload_json"] = json.dumps(confirm_rows, ensure_ascii=False)
+            else:
+                if result["updated_count"] > 0:
+                    bump_facet_catalog_version()
+                if result["has_conflicts"]:
+                    response_status = 409
+                    messages.warning(
+                        request,
+                        f"已更新 {result['updated_count']} 份资料，但有 {result['conflict_count']} 份因并发冲突未更新。",
+                    )
+                elif result["error_count"] or result["acl_error_count"]:
+                    messages.warning(
+                        request,
+                        f"已完成批量更新：成功 {result['updated_count']} 份，错误/受限 {result['error_count'] + result['acl_error_count']} 份。",
+                    )
+                else:
+                    messages.success(request, f"已完成批量元数据更新，共更新 {result['updated_count']} 份资料。")
+
+    return render(request, "library/manage_bulk_metadata.html", context, status=response_status)

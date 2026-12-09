@@ -2,8 +2,9 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
 from django.db.models import Count, Q
-from django.http import Http404
+from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import NoReverseMatch, reverse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
@@ -11,8 +12,9 @@ from ..forms import MaterialCollectionForm
 from ..models import AuditLog, CollectionItem, MaterialCollection
 from ..permissions import accessible_collections, accessible_materials, can_manage_collection, manageable_groups
 from ..services.audit import scrub_sensitive_audit_value
+from ..services.exports import build_collection_zip
 from ..services.material_ops import BulkOrganizeError, upsert_collection_item
-from ..services.validation import MAX_DB_INT32, parse_ascii_int, strip_nul
+from ..services.validation import COLLECTION_CURATOR_NOTE_MAX_LENGTH, MAX_DB_INT32, parse_ascii_int, strip_nul
 from ._helpers import _audit
 
 
@@ -133,7 +135,7 @@ def collection_detail(request, collection_id):
                 if pos is None:
                     messages.error(request, "排序序号必须为非负整数。")
                     return redirect("collection_detail", collection_id=collection.pk)
-            note = strip_nul(request.POST.get("curator_note") or "").strip()[:1000]
+            note = strip_nul(request.POST.get("curator_note") or "").strip()[:COLLECTION_CURATOR_NOTE_MAX_LENGTH]
             try:
                 with transaction.atomic():
                     item = upsert_collection_item(
@@ -206,6 +208,11 @@ def collection_detail(request, collection_id):
                 candidates_qs = candidates_qs.filter(groups__in=col_groups).distinct()
         addable_materials = list(candidates_qs.order_by("-updated_at", "-pk")[:50])
 
+    try:
+        export_collection_url = reverse("collection_export", args=[collection.pk])
+    except NoReverseMatch:
+        export_collection_url = f"/collections/{collection.pk}/export/"
+
     return render(
         request,
         "library/collection_detail.html",
@@ -216,5 +223,35 @@ def collection_detail(request, collection_id):
             "items": items,
             "legacy_materials": legacy_only,
             "addable_materials": addable_materials,
+            "export_collection_url": export_collection_url,
         },
     )
+
+
+@login_required
+@never_cache
+@require_http_methods(["GET"])
+def export_collection(request, collection_id=None, pk=None):
+    target_id = collection_id if collection_id is not None else pk
+    collection = _visible_collection_for_user(request.user, target_id)
+    try:
+        output, exported_items = build_collection_zip(collection, request.user)
+    except ValueError as exc:
+        messages.error(request, str(exc))
+        return redirect("collection_detail", collection_id=collection.pk)
+    _audit(
+        request,
+        "collection.export",
+        collection,
+        collection_name=collection.name,
+        item_count=len(exported_items),
+    )
+    response = FileResponse(
+        output,
+        as_attachment=True,
+        filename=f"collection-{collection.pk}.zip",
+        content_type="application/zip",
+    )
+    response["Cache-Control"] = "private, no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response

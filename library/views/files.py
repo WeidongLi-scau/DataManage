@@ -18,19 +18,32 @@ from django.http import (
 )
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
-from django.urls import reverse
+from django.urls import NoReverseMatch, reverse
 from django.utils.http import content_disposition_header, http_date
 from django.views.decorators.cache import never_cache
 
 from ..models import MaterialVersion, RecentMaterialAccess
 from ..permissions import accessible_materials
+from ..services.archives import (
+    ARCHIVE_MIME_TYPES as ALL_ARCHIVE_MIME_TYPES,
+)
+from ..services.archives import (
+    build_archive_member_response,
+    detect_archive_format,
+    inspect_archive,
+    is_supported_archive,
+)
 from ..services.preview import (
     ARCHIVE_PREVIEW_EXTENSIONS,
     ARCHIVE_PREVIEW_MIME_TYPES,
     IMAGE_PREVIEW_FORMATS,
+    IPYNB_PREVIEW_EXTENSIONS,
+    MEDIA_PREVIEW_EXTENSIONS,
     OFFICE_PREVIEW_EXTENSIONS,
     TEXT_PREVIEW_EXTENSIONS,
     TEXT_PREVIEW_MIME_TYPES,
+    TIFF_PREVIEW_EXTENSIONS,
+    XLSX_PREVIEW_EXTENSIONS,
     PreviewRateLimitError,
     _extract_version_text,
     build_preview_context,
@@ -39,8 +52,12 @@ from ..services.preview import (
     inspect_zip_archive,
     read_bounded_text,
     render_image_thumbnail,
+    render_tiff_page_png,
     validate_image_stream,
+    validate_media_stream,
 )
+from ..services.validation import parse_ascii_int
+from ..services.watermark import apply_pdf_watermark, is_watermark_required_for_material
 from ._helpers import _audit, _call_audit, _compat
 
 _PREVIEW_SANDBOX_CSP = "default-src 'none'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'"
@@ -296,6 +313,47 @@ def _build_file_response(
     return response
 
 
+def _build_watermarked_pdf_response(
+    request,
+    file_field,
+    *,
+    filename,
+    as_attachment,
+    csp=None,
+):
+    with file_field.open("rb") as source:
+        raw_bytes = source.read()
+    request_id = getattr(request, "request_id", "") or request.META.get("HTTP_X_REQUEST_ID", "")
+    username = getattr(getattr(request, "user", None), "username", "") or getattr(
+        getattr(request, "agent_user", None), "username", ""
+    )
+    try:
+        watermarked_bytes = apply_pdf_watermark(
+            raw_bytes,
+            username=username,
+            request_id=request_id,
+        )
+    except ValueError as exc:
+        raise OSError("Unable to watermark PDF payload") from exc
+    response = HttpResponse(watermarked_bytes, content_type="application/pdf")
+    response["Content-Disposition"] = content_disposition_header(as_attachment, filename)
+    response["Content-Length"] = str(len(watermarked_bytes))
+    response["X-Content-Type-Options"] = "nosniff"
+    response["Cache-Control"] = "private, no-store"
+    response["X-Watermark-Applied"] = "1"
+    if csp:
+        response["Content-Security-Policy"] = csp
+    response._is_resume_range = False
+    return response
+
+
+def _safe_diagram_frame_url(material_id: int) -> str:
+    try:
+        return reverse("material_preview_diagram_frame", args=[material_id])
+    except NoReverseMatch:
+        return f"/materials/{material_id}/preview/diagram-frame/"
+
+
 def _preview_asset(version):
     if not version or not version.original_file:
         raise Http404
@@ -309,6 +367,18 @@ def _preview_asset(version):
     elif extension in IMAGE_PREVIEW_FORMATS:
         file_field = version.original_file
         filename = version.original_name
+    elif extension in MEDIA_PREVIEW_EXTENSIONS:
+        file_field = version.original_file
+        filename = version.original_name
+        with file_field.open("rb") as source:
+            mime_type = validate_media_stream(source, extension)
+        return file_field, filename, mime_type
+    elif extension in IPYNB_PREVIEW_EXTENSIONS:
+        file_field = version.original_file
+        filename = version.original_name
+        with file_field.open("rb") as source:
+            source.read(1)
+        return file_field, filename, "application/x-ipynb+json"
     elif extension in TEXT_PREVIEW_EXTENSIONS:
         file_field = version.original_file
         filename = version.original_name
@@ -347,7 +417,7 @@ def _rate_limit_response(message="预览请求过于频繁，请稍后再试。"
 
 @login_required
 def download_material(request, material_id, version_id=None):
-    material = get_object_or_404(accessible_materials(request.user), pk=material_id)
+    material = get_object_or_404(accessible_materials(request.user).select_related("folder__group"), pk=material_id)
     version = (
         get_object_or_404(material.versions.defer("extracted_text"), pk=version_id)
         if version_id
@@ -356,15 +426,23 @@ def download_material(request, material_id, version_id=None):
     if not version or not version.original_file:
         raise Http404
     try:
-        response = _build_file_response(
-            request,
-            version.original_file,
-            version=version,
-            filename=version.original_name,
-            content_type="application/octet-stream",
-            as_attachment=True,
-            is_preview=False,
-        )
+        if (version.extension or "").lower() == ".pdf" and is_watermark_required_for_material(material):
+            response = _build_watermarked_pdf_response(
+                request,
+                version.original_file,
+                filename=version.original_name,
+                as_attachment=True,
+            )
+        else:
+            response = _build_file_response(
+                request,
+                version.original_file,
+                version=version,
+                filename=version.original_name,
+                content_type="application/octet-stream",
+                as_attachment=True,
+                is_preview=False,
+            )
     except OSError:
         logger.warning("Missing or unreadable file for material %s version %s", material.pk, version.pk, exc_info=True)
         messages.error(request, "原文件暂时无法读取，请联系管理员检查存储。")
@@ -421,16 +499,33 @@ def preview_material(request, material_id, version_id=None):
         resp["Cache-Control"] = "private, no-store"
         return resp
     extension = (version.extension or "").lower() if version else ""
+    archive_fmt = (
+        detect_archive_format(getattr(version, "original_name", "") or "", extension)
+        if (version and version.original_file)
+        else None
+    )
     precomputed_zip = None
-    if version and version.original_file and extension in ARCHIVE_PREVIEW_EXTENSIONS:
+    if version and version.original_file and (extension in ARCHIVE_PREVIEW_EXTENSIONS or archive_fmt is not None):
         try:
-            precomputed_zip = inspect_zip_archive(version.original_file)
-        except (OSError, ValueError):
+            if archive_fmt == "zip" or extension in ARCHIVE_PREVIEW_EXTENSIONS:
+                precomputed_zip = inspect_zip_archive(version.original_file)
+            else:
+                precomputed_zip = inspect_archive(
+                    version.original_file,
+                    filename=version.original_name,
+                    extension=extension,
+                )
+        except (OSError, ValueError) as exc:
+            err_msg = (
+                str(exc)
+                if ("RAR" in str(exc) or "7z" in str(exc) or "工具" in str(exc))
+                else "该文件类型暂不支持在线预览，请下载查看。"
+            )
             if is_fragment:
                 resp = JsonResponse(
                     {
                         "ok": False,
-                        "error": "该文件类型暂不支持在线预览，请下载查看。",
+                        "error": err_msg,
                         "detail_url": detail_url,
                         "download_url": download_url,
                     },
@@ -438,10 +533,15 @@ def preview_material(request, material_id, version_id=None):
                 )
                 resp["Cache-Control"] = "private, no-store"
                 return resp
-            messages.info(request, "该文件类型暂不支持在线预览，请下载查看。")
+            messages.info(request, err_msg)
             return redirect("material_detail", material_id=material.pk)
         filename = version.original_name
-        content_type = ARCHIVE_PREVIEW_MIME_TYPES[extension]
+        content_type = ARCHIVE_PREVIEW_MIME_TYPES.get(extension) or ALL_ARCHIVE_MIME_TYPES.get(
+            archive_fmt or "", "application/octet-stream"
+        )
+    elif version and version.original_file and extension in XLSX_PREVIEW_EXTENSIONS:
+        filename = version.original_name
+        content_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     else:
         try:
             _, filename, content_type = _compat("_preview_asset", _preview_asset, _ORIG_PREVIEW_ASSET, "library.views")(
@@ -469,12 +569,19 @@ def preview_material(request, material_id, version_id=None):
         if version_id
         else reverse("preview_content", args=[material.pk])
     )
+    sheet_index = parse_ascii_int(request.GET.get("sheet"), min_value=0, max_value=100) or 0
+    table_page = parse_ascii_int(request.GET.get("tpage"), min_value=1, max_value=1000) or 1
+    tiff_page = parse_ascii_int(request.GET.get("tiff_page"), min_value=1, max_value=1000) or 1
     preview_ctx = build_preview_context(
         version,
         content_type=content_type,
         preview_url=preview_url,
         precomputed_zip=precomputed_zip,
         include_extracted_text=not is_fragment,
+        sheet_index=sheet_index,
+        table_page=table_page,
+        tiff_page=tiff_page,
+        diagram_frame_url=_safe_diagram_frame_url(material.pk),
     )
     context = {
         "material": material,
@@ -510,7 +617,7 @@ def preview_material(request, material_id, version_id=None):
 
 @login_required
 def preview_content(request, material_id, version_id=None):
-    material = get_object_or_404(accessible_materials(request.user), pk=material_id)
+    material = get_object_or_404(accessible_materials(request.user).select_related("folder__group"), pk=material_id)
     version = (
         get_object_or_404(material.versions.defer("extracted_text"), pk=version_id)
         if version_id
@@ -526,7 +633,7 @@ def preview_content(request, material_id, version_id=None):
         )(version)
     except (Http404, OSError, ValueError) as exc:
         raise Http404 from exc
-    if content_type in TEXT_PREVIEW_MIME_TYPES.values():
+    if content_type in TEXT_PREVIEW_MIME_TYPES.values() or content_type == "application/x-ipynb+json":
         try:
             text, _, _ = read_bounded_text(file_field)
         except OSError as exc:
@@ -538,17 +645,43 @@ def preview_content(request, material_id, version_id=None):
         response["Content-Security-Policy"] = _PREVIEW_SANDBOX_CSP
         _call_audit(_audit, request, "material.preview.content", material, version=version.version_number)
         return response
+    if version and (version.extension or "").lower() in TIFF_PREVIEW_EXTENSIONS and request.GET.get("raw") != "1":
+        page_num = parse_ascii_int(request.GET.get("page"), min_value=1, max_value=1000) or 1
+        try:
+            png_bytes = render_tiff_page_png(
+                version.original_file,
+                page_num,
+                sha256=getattr(version, "sha256", "") or "",
+            )
+        except (OSError, ValueError) as exc:
+            raise Http404 from exc
+        response = HttpResponse(png_bytes, content_type="image/png")
+        response["Content-Disposition"] = content_disposition_header(False, f"{Path(filename).stem}_p{page_num}.png")
+        response["X-Content-Type-Options"] = "nosniff"
+        response["Cache-Control"] = "private, no-store"
+        response["Content-Security-Policy"] = _PREVIEW_SANDBOX_CSP
+        _call_audit(_audit, request, "material.preview.content", material, version=version.version_number)
+        return response
     try:
-        response = _build_file_response(
-            request,
-            file_field,
-            version=version,
-            filename=filename,
-            content_type=content_type,
-            as_attachment=False,
-            is_preview=True,
-            csp=_PREVIEW_SANDBOX_CSP,
-        )
+        if content_type == "application/pdf" and is_watermark_required_for_material(material):
+            response = _build_watermarked_pdf_response(
+                request,
+                file_field,
+                filename=filename,
+                as_attachment=False,
+                csp=_PREVIEW_SANDBOX_CSP,
+            )
+        else:
+            response = _build_file_response(
+                request,
+                file_field,
+                version=version,
+                filename=filename,
+                content_type=content_type,
+                as_attachment=False,
+                is_preview=True,
+                csp=_PREVIEW_SANDBOX_CSP,
+            )
     except OSError as exc:
         raise Http404 from exc
     if _should_record_file_access(response, user_id=request.user.pk, version_id=version.pk, kind="preview"):
@@ -641,7 +774,7 @@ def zip_entry_action(request, material_id, version_id=None):
         if version_id
         else material.current_version
     )
-    if not version or not version.original_file or (version.extension or "").lower() != ".zip":
+    if not version or not version.original_file or not is_supported_archive(version):
         raise Http404
     try:
         check_preview_rate_limit(request.user.pk)
@@ -652,8 +785,18 @@ def zip_entry_action(request, material_id, version_id=None):
     if not member_path:
         raise Http404
     as_download = request.GET.get("download") in {"1", "true", "yes"}
+    fmt = detect_archive_format(version.original_name or "", version.extension or "")
     try:
-        response = build_zip_member_response(version.original_file, member_path, download=as_download)
+        if fmt == "zip":
+            response = build_zip_member_response(version.original_file, member_path, download=as_download)
+        else:
+            response = build_archive_member_response(
+                version.original_file,
+                member_path,
+                filename=version.original_name or "",
+                extension=version.extension or "",
+                download=as_download,
+            )
     except FileNotFoundError as exc:
         raise Http404 from exc
     except (ValueError, OSError) as exc:

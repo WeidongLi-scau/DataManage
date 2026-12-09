@@ -127,7 +127,14 @@ def _enqueue_processing(version_id):
         return
 
     try:
-        enqueue("library.tasks.process_version", version_id, job_timeout=getattr(settings, "RQ_PROCESS_TIMEOUT", 600))
+        from ..services.tasks import build_rq_retry
+
+        enqueue(
+            "library.tasks.process_version",
+            version_id,
+            job_timeout=getattr(settings, "RQ_PROCESS_TIMEOUT", 600),
+            retry=build_rq_retry(),
+        )
     except Exception:
         logger.exception("Could not enqueue material processing job %s", version_id)
         version = MaterialVersion.objects.defer("extracted_text").get(pk=version_id)
@@ -231,12 +238,25 @@ def _call_enqueue_processing(version_id):
     )(version_id)
 
 
+def _call_save_publication(material, values):
+    from . import uploads as upload_views
+
+    return _compat(
+        "_save_publication",
+        upload_views._save_publication,
+        upload_views._ORIG_SAVE_PUBLICATION,
+        "library.views",
+        "library.views.uploads",
+        "library.api.views_write",
+    )(material, values)
+
+
 def _call_enqueue_index_versions(version_ids):
     from ..services import search as search_service
 
     return _compat(
         "enqueue_index_versions",
-        search_service._ORIG_ENQUEUE_INDEX_VERSIONS,
+        search_service.enqueue_index_versions,
         search_service._ORIG_ENQUEUE_INDEX_VERSIONS,
         "library.views",
         "library.search",
@@ -303,16 +323,21 @@ def _call_delete_index_materials(material_ids):
         return resolved_del(mids)
     import django_rq
 
+    from ..services.tasks import build_rq_retry
+
     use_search_queue = "search" in getattr(settings, "RQ_QUEUES", {})
     for i in range(0, len(mids), 200):
         chunk = mids[i : i + 200]
         try:
+            retry_cfg = build_rq_retry()
             if use_search_queue:
                 django_rq.get_queue("search").enqueue(
-                    "library.tasks.delete_materials_from_index_task", chunk, job_timeout=300
+                    "library.tasks.delete_materials_from_index_task", chunk, job_timeout=300, retry=retry_cfg
                 )
             else:
-                django_rq.enqueue("library.tasks.delete_materials_from_index_task", chunk, job_timeout=300)
+                django_rq.enqueue(
+                    "library.tasks.delete_materials_from_index_task", chunk, job_timeout=300, retry=retry_cfg
+                )
         except Exception:
             logger.warning("Could not enqueue batch search deletion; falling back to sync", exc_info=True)
             resolved_del(chunk)

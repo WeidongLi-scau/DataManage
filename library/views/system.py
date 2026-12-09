@@ -1,7 +1,12 @@
 from datetime import timedelta
+import hmac
+import ipaddress
+import json
 import logging
 from pathlib import Path
+import re
 import shutil
+import tempfile
 from urllib.parse import urlsplit
 
 from django.conf import settings
@@ -9,7 +14,6 @@ from django.contrib import messages
 from django.contrib.auth import get_user, get_user_model
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import AnonymousUser
-from django.core.cache import cache
 from django.db import connection
 from django.db.models import Count, Q, Sum
 from django.http import Http404, HttpResponse, JsonResponse
@@ -22,14 +26,142 @@ import requests
 
 import library.views as views_pkg
 
-from ..models import ArchiveGroup, Material, MaterialVersion, StoredFile
-from ..services.storage_governance import estimate_orphan_storage, orphan_storage_cache_key
-from ._helpers import _audit, _call_audit, _compat, staff_view
+from ..models import (
+    ArchiveGroup,
+    ChunkedUploadSession,
+    ExternalShareLink,
+    Material,
+    MaterialVersion,
+    StoredFile,
+    UserAccountState,
+)
+from ..permissions import accessible_materials
+from ..services.search.meili import get_meili_circuit_state, reset_meili_circuit
+from ..services.storage_governance import (
+    ORPHAN_STORAGE_CACHE_TTL,
+    estimate_orphan_storage,
+    get_cached_orphan_storage,
+    refresh_orphan_storage_cache,
+)
+from ._helpers import _audit, _call_audit, _compat
+from .auth import _get_client_ip
 
 logger = logging.getLogger(__name__)
 
 _FAVICON_PATH = Path(__file__).resolve().parents[1] / "static" / "library" / "icons" / "favicon.ico"
 _FAVICON_BYTES = None
+
+_SECRET_URL_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^:\s/@]+:)([^@\s]+)(@)")
+_SECRET_KV_RE = re.compile(
+    r"(?i)\b(password|passwd|secret|token|authorization|bearer|api_key)\b(\s*[:=]\s*)([^\s,;'\"]+)"
+)
+_PAT_RE = re.compile(r"ti_pat_[0-9a-fA-F]+_[A-Za-z0-9_-]+")
+_ALLOWED_DLQ_QUEUES = ("default", "search")
+
+
+def _scrub_traceback(raw_exc: str | None, max_len: int = 1200) -> str:
+    text = str(raw_exc or "").replace("\x00", "").strip()
+    if not text:
+        return ""
+    text = _SECRET_URL_RE.sub(r"\1***\3", text)
+    text = _SECRET_KV_RE.sub(r"\1\2***", text)
+    text = _PAT_RE.sub("ti_pat_***", text)
+    if len(text) > max_len:
+        text = text[-max_len:]
+        if "\n" in text:
+            text = "...\n" + text.split("\n", 1)[1]
+    return text
+
+
+def _system_access_flags(user) -> tuple[bool, bool, bool]:
+    """Return (can_view_system, can_manage_system, is_auditor) enforcing Separation of Duties."""
+    if user is None or not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", False):
+        return False, False, False
+    role = getattr(user, "_cached_security_role", None)
+    if role not in {
+        UserAccountState.SecurityRole.STANDARD,
+        UserAccountState.SecurityRole.OPS_ADMIN,
+        UserAccountState.SecurityRole.AUDITOR,
+    }:
+        role = (
+            UserAccountState.objects.filter(user_id=user.pk).values_list("security_role", flat=True).first()
+        ) or UserAccountState.SecurityRole.STANDARD
+        user._cached_security_role = role
+    is_auditor = role == UserAccountState.SecurityRole.AUDITOR
+    can_view = bool(
+        user.is_superuser
+        or user.is_staff
+        or role in {UserAccountState.SecurityRole.OPS_ADMIN, UserAccountState.SecurityRole.AUDITOR}
+    )
+    can_manage = bool(
+        not is_auditor and (user.is_superuser or user.is_staff or role == UserAccountState.SecurityRole.OPS_ADMIN)
+    )
+    return can_view, can_manage, is_auditor
+
+
+def _valid_redis_url() -> str:
+    redis_url = (settings.RQ_QUEUES["default"]["URL"] or "").strip()
+    parsed = urlsplit(redis_url) if redis_url else None
+    if parsed is None or not parsed.hostname or parsed.port == 0:
+        return ""
+    return redis_url
+
+
+def _read_backup_status() -> dict | None:
+    status_path = getattr(settings, "BACKUP_STATUS_FILE", None)
+    if not status_path:
+        return None
+    path = Path(status_path)
+    try:
+        if not path.is_file():
+            return None
+        raw = path.read_text(encoding="utf-8")
+        data = json.loads(raw)
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    sha_full = str(data.get("sha256") or "")
+    return {
+        "ok": bool(data.get("ok", True)),
+        "timestamp": str(data.get("timestamp") or data.get("created_at") or ""),
+        "mode": str(data.get("mode") or ""),
+        "sha256": sha_full,
+        "sha256_short": sha_full[:16] if sha_full else "",
+        "bytes": int(data.get("bytes") or data.get("size_bytes") or 0),
+        "archive_name": str(data.get("archive_name") or ""),
+    }
+
+
+def _is_metrics_authorized(request) -> bool:
+    configured_token = (getattr(settings, "METRICS_BEARER_TOKEN", "") or "").strip()
+    allowlist = [entry.strip() for entry in getattr(settings, "METRICS_ALLOWLIST", ()) if entry and entry.strip()]
+    if not configured_token and not allowlist:
+        return False
+
+    auth_header = (request.META.get("HTTP_AUTHORIZATION") or "").strip()
+    if configured_token and auth_header.lower().startswith("bearer "):
+        supplied = auth_header[7:].strip()
+        if supplied and hmac.compare_digest(supplied, configured_token):
+            return True
+
+    if allowlist:
+        raw_ip = (_get_client_ip(request) or "").strip()
+        try:
+            client_ip = ipaddress.ip_address(raw_ip)
+            if isinstance(client_ip, ipaddress.IPv6Address) and client_ip.ipv4_mapped:
+                client_ip = client_ip.ipv4_mapped
+        except ValueError:
+            client_ip = None
+        if client_ip is not None:
+            for entry in allowlist:
+                try:
+                    network = ipaddress.ip_network(entry, strict=False)
+                except ValueError:
+                    continue
+                if client_ip in network:
+                    return True
+    return False
 
 
 @require_GET
@@ -58,6 +190,272 @@ def health(request):
     return JsonResponse({"status": "ok", "database": "ok"})
 
 
+@require_GET
+@never_cache
+def health_live(request):
+    """DB-free liveness probe."""
+    return JsonResponse({"status": "ok"})
+
+
+@require_GET
+@never_cache
+def health_ready(request):
+    """Full readiness probe checking database, Redis, RQ workers, Meilisearch/circuit, and MEDIA_ROOT."""
+    healthy = True
+    checks: dict[str, dict] = {}
+
+    # 1. Database (critical)
+    try:
+        with views_pkg.connections["default"].cursor() as cursor:
+            cursor.execute("SELECT 1")
+            cursor.fetchone()
+        checks["database"] = {"ok": True, "status": "ok"}
+    except Exception:
+        logger.exception("Readiness database check failed")
+        healthy = False
+        checks["database"] = {"ok": False, "status": "unavailable"}
+
+    # 2. Redis & RQ workers (critical when async processing is active)
+    if settings.DEV_SYNC_FILE_PROCESSING:
+        checks["redis"] = {"ok": True, "status": "skipped_sync_mode"}
+        checks["rq_worker"] = {"ok": True, "status": "skipped_sync_mode", "workers": 0}
+    else:
+        redis_url = _valid_redis_url()
+        conn = None
+        redis_ok = False
+        worker_count = 0
+        if redis_url:
+            try:
+                import redis
+                from rq import Worker
+
+                conn = redis.from_url(redis_url, socket_connect_timeout=2, socket_timeout=2)
+                redis_ok = bool(conn.ping())
+                if redis_ok:
+                    worker_count = len(Worker.all(connection=conn))
+            except Exception:
+                logger.warning("Readiness Redis/RQ check failed", exc_info=True)
+                redis_ok = False
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+        if not redis_ok:
+            healthy = False
+            checks["redis"] = {"ok": False, "status": "unavailable"}
+            checks["rq_worker"] = {"ok": False, "status": "redis_unavailable", "workers": 0}
+        else:
+            checks["redis"] = {"ok": True, "status": "ok"}
+            min_workers = max(0, int(getattr(settings, "RQ_MIN_WORKERS", 0)))
+            workers_ok = worker_count >= min_workers
+            if not workers_ok:
+                healthy = False
+            checks["rq_worker"] = {
+                "ok": workers_ok,
+                "status": "ok" if worker_count > 0 else ("insufficient" if min_workers > 0 else "idle"),
+                "workers": worker_count,
+            }
+
+    # 3. Meilisearch + Circuit Breaker (degraded is non-fatal unless MEILI_REQUIRED_FOR_READY=True)
+    circuit_state = get_meili_circuit_state()
+    if not settings.MEILI_ENABLED:
+        checks["meilisearch"] = {"ok": True, "status": "disabled", "circuit": circuit_state["state"]}
+    elif circuit_state["is_open"]:
+        meili_required = bool(getattr(settings, "MEILI_REQUIRED_FOR_READY", False))
+        if meili_required:
+            healthy = False
+        checks["meilisearch"] = {
+            "ok": not meili_required,
+            "status": "circuit_open",
+            "circuit": "open",
+            "retry_after_seconds": circuit_state["retry_after_seconds"],
+        }
+    else:
+        from ..services import search as search_service
+
+        meili_ok = False
+        try:
+            resp = search_service._meili_request("get", requests, f"{settings.MEILI_URL}/health", timeout=2)
+            meili_ok = bool(getattr(resp, "ok", False))
+        except requests.RequestException:
+            meili_ok = False
+        meili_required = bool(getattr(settings, "MEILI_REQUIRED_FOR_READY", False))
+        if meili_required and not meili_ok:
+            healthy = False
+        checks["meilisearch"] = {
+            "ok": meili_ok or not meili_required,
+            "status": "ok" if meili_ok else "degraded",
+            "circuit": get_meili_circuit_state()["state"],
+        }
+
+    # 4. MEDIA_ROOT writable & free disk threshold (critical)
+    min_free = max(0, int(getattr(settings, "MEDIA_MIN_FREE_BYTES", 100 * 1024 * 1024)))
+    media_root = Path(settings.MEDIA_ROOT)
+    writable = False
+    free_bytes = 0
+    try:
+        media_root.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=media_root, prefix=".ready-", delete=True):
+            writable = True
+        free_bytes = int(shutil.disk_usage(media_root).free)
+    except OSError:
+        writable = False
+    media_ok = writable and free_bytes >= min_free
+    if not media_ok:
+        healthy = False
+    checks["media_root"] = {
+        "ok": media_ok,
+        "status": "ok" if media_ok else ("low_disk" if writable else "not_writable"),
+        "writable": writable,
+        "free_bytes": free_bytes,
+        "min_free_bytes": min_free,
+    }
+
+    return JsonResponse({"status": "ok" if healthy else "error", "checks": checks}, status=200 if healthy else 503)
+
+
+@require_GET
+@never_cache
+def metrics_view(request):
+    """Prometheus/OpenMetrics 0.0.4 text endpoint protected by Bearer token or IP allowlist (fail-closed)."""
+    if not _is_metrics_authorized(request):
+        resp = HttpResponse("Forbidden", status=403, content_type="text/plain; charset=utf-8")
+        resp["Cache-Control"] = "no-store"
+        resp["X-Content-Type-Options"] = "nosniff"
+        return resp
+
+    materials_total = Material.objects.filter(deleted_at__isnull=True).count()
+    versions_total = MaterialVersion.objects.count()
+    status_counts_raw = dict(
+        MaterialVersion.objects.values("status").annotate(c=Count("pk")).values_list("status", "c")
+    )
+    users_active = get_user_model().objects.filter(is_active=True).count()
+    groups_active = ArchiveGroup.objects.filter(is_active=True).count()
+    stored_bytes = int(StoredFile.objects.aggregate(total=Sum("file_size"))["total"] or 0)
+
+    root = Path(settings.DATA_ROOT)
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        disk_usage = shutil.disk_usage(root)
+        disk_free = int(disk_usage.free)
+        disk_total = int(disk_usage.total)
+    except OSError:
+        disk_free = 0
+        disk_total = 0
+
+    rq_default_depth = 0
+    rq_search_depth = 0
+    rq_workers_active = 0
+    rq_failed_jobs = 0
+    if not settings.DEV_SYNC_FILE_PROCESSING:
+        redis_url = _valid_redis_url()
+        if redis_url:
+            conn = None
+            try:
+                import redis
+                from rq import Queue, Worker
+                from rq.registry import FailedJobRegistry
+
+                conn = redis.from_url(redis_url, socket_connect_timeout=2, socket_timeout=2)
+                if conn.ping():
+                    rq_workers_active = len(Worker.all(connection=conn))
+                    d_cnt = Queue("default", connection=conn).count
+                    s_cnt = Queue("search", connection=conn).count
+                    rq_default_depth = d_cnt if isinstance(d_cnt, int) else 0
+                    rq_search_depth = s_cnt if isinstance(s_cnt, int) else 0
+                    df_cnt = FailedJobRegistry("default", connection=conn).count
+                    sf_cnt = FailedJobRegistry("search", connection=conn).count
+                    rq_failed_jobs = (df_cnt if isinstance(df_cnt, int) else 0) + (
+                        sf_cnt if isinstance(sf_cnt, int) else 0
+                    )
+            except Exception:
+                logger.warning("Metrics Redis/RQ collection failed", exc_info=True)
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+
+    circuit = get_meili_circuit_state()
+    orphan_stats = get_cached_orphan_storage(
+        grace_hours=None,
+        ttl_seconds=ORPHAN_STORAGE_CACHE_TTL,
+        use_cache=not getattr(settings, "TESTING", False),
+        estimator=estimate_orphan_storage,
+    )
+    orphan_bytes = int(orphan_stats.get("orphan_reclaimable_bytes") or 0)
+    now = timezone.now()
+    active_shares = ExternalShareLink.objects.filter(is_revoked=False, expires_at__gt=now).count()
+    active_chunk_uploads = ChunkedUploadSession.objects.filter(
+        status=ChunkedUploadSession.Status.ACTIVE,
+        expires_at__gt=now,
+    ).count()
+
+    lines = [
+        "# HELP teaminfo_materials_total Active non-deleted materials.",
+        "# TYPE teaminfo_materials_total gauge",
+        f"teaminfo_materials_total {materials_total}",
+        "# HELP teaminfo_versions_total Total material versions.",
+        "# TYPE teaminfo_versions_total gauge",
+        f"teaminfo_versions_total {versions_total}",
+        "# HELP teaminfo_versions_by_status Material versions grouped by processing status.",
+        "# TYPE teaminfo_versions_by_status gauge",
+    ]
+    for st_val, _ in MaterialVersion.Status.choices:
+        lines.append(f'teaminfo_versions_by_status{{status="{st_val}"}} {int(status_counts_raw.get(st_val, 0))}')
+    lines.extend(
+        [
+            "# HELP teaminfo_users_active_total Active user accounts.",
+            "# TYPE teaminfo_users_active_total gauge",
+            f"teaminfo_users_active_total {users_active}",
+            "# HELP teaminfo_groups_active_total Active archive groups.",
+            "# TYPE teaminfo_groups_active_total gauge",
+            f"teaminfo_groups_active_total {groups_active}",
+            "# HELP teaminfo_stored_bytes Total deduplicated stored file bytes.",
+            "# TYPE teaminfo_stored_bytes gauge",
+            f"teaminfo_stored_bytes {stored_bytes}",
+            "# HELP teaminfo_disk_free_bytes Free bytes on DATA_ROOT filesystem.",
+            "# TYPE teaminfo_disk_free_bytes gauge",
+            f"teaminfo_disk_free_bytes {disk_free}",
+            "# HELP teaminfo_disk_total_bytes Total bytes on DATA_ROOT filesystem.",
+            "# TYPE teaminfo_disk_total_bytes gauge",
+            f"teaminfo_disk_total_bytes {disk_total}",
+            "# HELP teaminfo_rq_queue_depth Queued RQ jobs per queue.",
+            "# TYPE teaminfo_rq_queue_depth gauge",
+            f'teaminfo_rq_queue_depth{{queue="default"}} {rq_default_depth}',
+            f'teaminfo_rq_queue_depth{{queue="search"}} {rq_search_depth}',
+            "# HELP teaminfo_rq_workers_active Active RQ workers.",
+            "# TYPE teaminfo_rq_workers_active gauge",
+            f"teaminfo_rq_workers_active {rq_workers_active}",
+            "# HELP teaminfo_rq_failed_jobs Total jobs in RQ FailedJobRegistry.",
+            "# TYPE teaminfo_rq_failed_jobs gauge",
+            f"teaminfo_rq_failed_jobs {rq_failed_jobs}",
+            "# HELP teaminfo_meili_circuit_open Whether Meilisearch circuit breaker is open (1) or closed (0).",
+            "# TYPE teaminfo_meili_circuit_open gauge",
+            f"teaminfo_meili_circuit_open {1 if circuit['is_open'] else 0}",
+            "# HELP teaminfo_meili_circuit_failures Current Meilisearch consecutive failure count.",
+            "# TYPE teaminfo_meili_circuit_failures gauge",
+            f"teaminfo_meili_circuit_failures {int(circuit['failure_count'])}",
+            "# HELP teaminfo_orphan_storage_bytes Cached reclaimable orphan storage bytes.",
+            "# TYPE teaminfo_orphan_storage_bytes gauge",
+            f"teaminfo_orphan_storage_bytes {orphan_bytes}",
+            "# HELP teaminfo_external_shares_active Active non-revoked external share links.",
+            "# TYPE teaminfo_external_shares_active gauge",
+            f"teaminfo_external_shares_active {active_shares}",
+            "# HELP teaminfo_chunked_uploads_active Active resumable chunked upload sessions.",
+            "# TYPE teaminfo_chunked_uploads_active gauge",
+            f"teaminfo_chunked_uploads_active {active_chunk_uploads}",
+        ]
+    )
+    response = HttpResponse("\n".join(lines) + "\n", content_type="text/plain; version=0.0.4; charset=utf-8")
+    response["Cache-Control"] = "no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
 def server_error(request):
     """Zero-DB, zero-StaticFilesManifest 500 handler passing request CSP nonce."""
     template = loader.get_template("500.html")
@@ -80,23 +478,62 @@ def csrf_failure(request, reason=""):
 @never_cache
 @require_http_methods(["GET", "POST"])
 def system_status(request):
-    if not (request.user.is_staff or request.user.is_superuser):
+    can_view, can_manage, is_auditor = _system_access_flags(request.user)
+    if not can_view:
         raise Http404
 
-    orphan_cache_key = orphan_storage_cache_key()
     use_orphan_cache = not getattr(settings, "TESTING", False)
 
     if request.method == "POST":
+        if not can_manage:
+            raise Http404
         action = (request.POST.get("action") or "").strip()
         if action == "refresh_storage":
-            orphan_stats = estimate_orphan_storage(grace_hours=None)
-            if use_orphan_cache:
-                try:
-                    cache.set(orphan_cache_key, orphan_stats, timeout=300)
-                except Exception:
-                    pass
+            refresh_orphan_storage_cache(
+                grace_hours=None,
+                ttl_seconds=ORPHAN_STORAGE_CACHE_TTL,
+                use_cache=use_orphan_cache,
+                estimator=estimate_orphan_storage,
+            )
             _call_audit(_audit, request, "system.storage.refresh")
             messages.success(request, "已重新扫描并刷新孤儿存储统计。")
+        elif action in {"dlq_retry", "dlq_discard"}:
+            job_id = (request.POST.get("job_id") or "").strip()[:128]
+            queue_name = (request.POST.get("queue_name") or "").strip()
+            if queue_name not in _ALLOWED_DLQ_QUEUES or not job_id or settings.DEV_SYNC_FILE_PROCESSING:
+                messages.warning(request, "无效的死信队列任务参数或当前为同步模式。")
+                return redirect("system_status")
+            redis_url = _valid_redis_url()
+            if not redis_url:
+                messages.error(request, "Redis 连接不可用，无法操作死信队列。")
+                return redirect("system_status")
+            conn = None
+            try:
+                import redis
+                from rq.registry import FailedJobRegistry
+
+                conn = redis.from_url(redis_url, socket_connect_timeout=2, socket_timeout=2)
+                reg = FailedJobRegistry(queue_name, connection=conn)
+                if action == "dlq_retry":
+                    reg.requeue(job_id)
+                    _call_audit(_audit, request, "system.dlq.retry", queue=queue_name, job_id=job_id)
+                    messages.success(request, f"已将死信任务 {job_id[:16]} 重新入队（{queue_name}）。")
+                else:
+                    try:
+                        reg.remove(job_id, delete_job=True)
+                    except TypeError:
+                        reg.remove(job_id)
+                    _call_audit(_audit, request, "system.dlq.discard", queue=queue_name, job_id=job_id)
+                    messages.success(request, f"已从死信队列清理任务 {job_id[:16]}（{queue_name}）。")
+            except Exception:
+                logger.warning("DLQ action %s failed for job %s", action, job_id, exc_info=True)
+                messages.error(request, "操作死信队列任务失败，任务可能已过期或不存在。")
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
         return redirect("system_status")
 
     from ..services import search as search_service
@@ -107,12 +544,14 @@ def system_status(request):
 
     storage_bytes = StoredFile.objects.aggregate(total=Sum("file_size"))["total"] or 0
     search_enabled = settings.MEILI_ENABLED
+    meili_circuit = get_meili_circuit_state()
     if search_enabled:
         try:
             response = search_service._meili_request("get", requests, f"{settings.MEILI_URL}/health", timeout=2)
             search_available = bool(getattr(response, "ok", False))
         except requests.RequestException:
             search_available = False
+        meili_circuit = get_meili_circuit_state()
     else:
         search_available = False
 
@@ -122,16 +561,16 @@ def system_status(request):
     rq_queue_depth = 0
     rq_search_queue_depth = 0
     rq_failed_job_count = 0
+    rq_dlq_jobs: list[dict] = []
     if not settings.DEV_SYNC_FILE_PROCESSING:
         conn = None
         try:
             import redis
             from rq import Queue, Worker
+            from rq.job import Job
+            from rq.registry import FailedJobRegistry
 
-            redis_url = (settings.RQ_QUEUES["default"]["URL"] or "").strip()
-            parsed_redis = urlsplit(redis_url) if redis_url else None
-            if parsed_redis is None or not parsed_redis.hostname or parsed_redis.port == 0:
-                redis_url = ""
+            redis_url = _valid_redis_url()
             if redis_url:
                 conn = redis.from_url(redis_url, socket_connect_timeout=2, socket_timeout=2)
                 redis_available = bool(conn.ping())
@@ -147,13 +586,47 @@ def system_status(request):
                 except Exception:
                     rq_search_queue_depth = 0
                 try:
-                    from rq.registry import FailedJobRegistry
-
-                    default_failed = FailedJobRegistry("default", connection=conn).count
-                    search_failed = FailedJobRegistry("search", connection=conn).count
+                    default_reg = FailedJobRegistry("default", connection=conn)
+                    search_reg = FailedJobRegistry("search", connection=conn)
+                    default_failed = default_reg.count
+                    search_failed = search_reg.count
                     rq_failed_job_count = (default_failed if isinstance(default_failed, int) else 0) + (
                         search_failed if isinstance(search_failed, int) else 0
                     )
+                    for qname, reg in (("default", default_reg), ("search", search_reg)):
+                        if len(rq_dlq_jobs) >= 20:
+                            break
+                        try:
+                            job_ids = list(reg.get_job_ids(0, 19 - len(rq_dlq_jobs)) or [])
+                        except Exception:
+                            job_ids = []
+                        if not job_ids:
+                            continue
+                        try:
+                            jobs = Job.fetch_many(job_ids, connection=conn)
+                        except Exception:
+                            jobs = []
+                        for jid, job in zip(job_ids, jobs, strict=False):
+                            if job is None:
+                                rq_dlq_jobs.append(
+                                    {
+                                        "job_id": str(jid),
+                                        "queue_name": qname,
+                                        "func_name": "—",
+                                        "ended_at": None,
+                                        "exc_summary": "",
+                                    }
+                                )
+                                continue
+                            rq_dlq_jobs.append(
+                                {
+                                    "job_id": str(getattr(job, "id", jid)),
+                                    "queue_name": qname,
+                                    "func_name": str(getattr(job, "func_name", "") or "—"),
+                                    "ended_at": getattr(job, "ended_at", None) or getattr(job, "created_at", None),
+                                    "exc_summary": _scrub_traceback(getattr(job, "exc_info", "")),
+                                }
+                            )
                 except Exception:
                     rq_failed_job_count = 0
         except Exception:
@@ -202,19 +675,12 @@ def system_status(request):
             index_drift = meili_doc_count - active_indexable_count
             index_drift_abs = abs(index_drift)
 
-    orphan_stats = None
-    if use_orphan_cache:
-        try:
-            orphan_stats = cache.get(orphan_cache_key)
-        except Exception:
-            orphan_stats = None
-    if orphan_stats is None:
-        orphan_stats = estimate_orphan_storage(grace_hours=None)
-        if use_orphan_cache:
-            try:
-                cache.set(orphan_cache_key, orphan_stats, timeout=300)
-            except Exception:
-                pass
+    orphan_stats = get_cached_orphan_storage(
+        grace_hours=None,
+        ttl_seconds=ORPHAN_STORAGE_CACHE_TTL,
+        use_cache=use_orphan_cache,
+        estimator=estimate_orphan_storage,
+    )
     orphan_stored_file_count = orphan_stats.get("orphan_stored_file_count", 0)
     orphan_stored_file_bytes = orphan_stats.get("orphan_stored_file_bytes", 0)
     orphan_preview_count = orphan_stats.get("orphan_preview_count", 0)
@@ -225,8 +691,11 @@ def system_status(request):
     orphan_original_bytes = orphan_stats.get("orphan_original_bytes", 0)
     orphan_thumbnail_count = orphan_stats.get("orphan_thumbnail_count", 0)
     orphan_thumbnail_bytes = orphan_stats.get("orphan_thumbnail_bytes", 0)
+    orphan_pending_upload_count = orphan_stats.get("orphan_pending_upload_count", 0)
+    orphan_pending_upload_bytes = orphan_stats.get("orphan_pending_upload_bytes", 0)
     orphan_file_count = orphan_stats.get("orphan_file_count", 0)
     orphan_reclaimable_bytes = orphan_stats.get("orphan_reclaimable_bytes", 0)
+    orphan_cached_at = orphan_stats.get("cached_at", "")
     referenced_bytes = max(0, storage_bytes - orphan_stored_file_bytes)
 
     q = connection.ops.quote_name
@@ -292,9 +761,16 @@ def system_status(request):
     failed_count = version_stats["failed_count"] or 0
     pending_count = version_stats["pending_count"] or 0
     stale_processing_count = version_stats["stale_processing_count"] or 0
+    accessible_failed_material_ids = (
+        accessible_materials(request.user).select_related(None).prefetch_related(None).defer(None).values("pk")
+    )
     failed_versions = (
         list(
-            MaterialVersion.objects.filter(visible_version_q, status=MaterialVersion.Status.FAILED)
+            MaterialVersion.objects.filter(
+                visible_version_q,
+                material_id__in=accessible_failed_material_ids,
+                status=MaterialVersion.Status.FAILED,
+            )
             .select_related("material")
             .defer("extracted_text")
             .order_by("-created_at")[:15]
@@ -304,6 +780,8 @@ def system_status(request):
     )
 
     context = {
+        "can_manage_system": can_manage,
+        "is_auditor": is_auditor,
         "disk_total": usage.total,
         "disk_used": usage.used,
         "disk_free": usage.free,
@@ -322,6 +800,9 @@ def system_status(request):
         "orphan_original_bytes": orphan_original_bytes,
         "orphan_thumbnail_count": orphan_thumbnail_count,
         "orphan_thumbnail_bytes": orphan_thumbnail_bytes,
+        "orphan_pending_upload_count": orphan_pending_upload_count,
+        "orphan_pending_upload_bytes": orphan_pending_upload_bytes,
+        "orphan_cached_at": orphan_cached_at,
         "group_storage_rows": group_storage_rows,
         "storage_progress_max": storage_progress_max,
         "material_count": Material.objects.filter(deleted_at__isnull=True).count(),
@@ -334,6 +815,7 @@ def system_status(request):
         "group_count": ArchiveGroup.objects.filter(is_active=True).count(),
         "search_enabled": search_enabled,
         "search_available": search_available,
+        "meili_circuit": meili_circuit,
         "active_indexable_count": active_indexable_count,
         "meili_stats_available": meili_stats_available,
         "meili_index_exists": meili_index_exists,
@@ -348,18 +830,24 @@ def system_status(request):
         "rq_queue_depth": rq_queue_depth,
         "rq_search_queue_depth": rq_search_queue_depth,
         "rq_failed_job_count": rq_failed_job_count,
+        "rq_dlq_jobs": rq_dlq_jobs,
+        "backup_status": _read_backup_status(),
         "low_disk": usage.free < 2 * 1024 * 1024 * 1024,
     }
     return render(request, "library/system_status.html", context)
 
 
-@staff_view
+@login_required
 @require_POST
 def system_reindex_search(request):
+    _, can_manage, _ = _system_access_flags(request.user)
+    if not can_manage:
+        raise Http404
     if not settings.MEILI_ENABLED:
         messages.info(request, "全文搜索引擎当前已关闭（MEILI_ENABLED=0），无需重建索引。")
         return redirect("system_status")
 
+    reset_meili_circuit()
     from ..services import search as search_service
 
     rebuild_fn = _compat(
@@ -412,7 +900,8 @@ def system_reindex_search(request):
 @login_required
 @require_POST
 def recover_stale_tasks(request):
-    if not (request.user.is_staff or request.user.is_superuser):
+    _, can_manage, _ = _system_access_flags(request.user)
+    if not can_manage:
         raise Http404
     from ..services import tasks as tasks_service
 

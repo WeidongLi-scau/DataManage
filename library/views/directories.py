@@ -11,8 +11,9 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
 from django.db.models import Q
-from django.http import FileResponse, Http404
+from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 
@@ -27,6 +28,7 @@ from ..permissions import (
     can_manage_material,
     can_publish_to_group,
     can_write_folder,
+    is_restricted_security_role,
     managed_group_id_set,
     requires_public_exposure_confirmation,
     requires_public_upload_confirmation,
@@ -40,6 +42,7 @@ from ..services.folders import (
     can_create,
     can_manage_folder,
     clean_name,
+    compute_deliverable_checklist,
     create_folder,
     descendants,
     validate_subtree_depth_and_path,
@@ -64,6 +67,7 @@ from ..services.material_query import (
 from ..services.search import search_materials_page
 from ..services.validation import parse_ascii_int as _parse_ascii_int
 from ..services.validation import strip_nul
+from ..services.watermark import apply_pdf_watermark, is_watermark_required_for_material
 from ..templatetags.library_extras import split_tags
 from . import search as search_views
 from ._helpers import (
@@ -90,6 +94,12 @@ class _PublicConfirmRequired(Exception):
     def __init__(self, group_names):
         super().__init__("public_confirm_required")
         self.group_names = group_names
+
+
+class _MaterialMoveConflict(Exception):
+    def __init__(self, latest):
+        super().__init__("material_move_conflict")
+        self.latest = latest
 
 
 @login_required
@@ -321,10 +331,19 @@ def browse(request, group_id, folder_id=None):
         if item.pk not in seen_count_ids:
             folder_count_targets.append(item)
             seen_count_ids.add(item.pk)
-    annotate_folder_material_counts(
+    direct_counts, subtree_counts = annotate_folder_material_counts(
         request.user,
         folder_count_targets,
         all_folders=(None if (query and scope == "all") else all_folders),
+        allowed_group_ids=allowed_group_ids,
+    )
+    deliverable_progress = compute_deliverable_checklist(
+        request.user,
+        group,
+        all_folders=all_folders,
+        direct_counts=direct_counts,
+        subtree_counts=subtree_counts,
+        parent_folder=folder,
         allowed_group_ids=allowed_group_ids,
     )
 
@@ -354,10 +373,21 @@ def browse(request, group_id, folder_id=None):
     )
     for item in page_items:
         item.tag_list = split_tags(item.tags)
+        item.expected_updated_token = _version_token(item.updated_at)
 
     user_can_create = can_create(request.user, group, parent=folder)
     user_can_manage_folder = bool(folder and can_manage_folder(request.user, folder))
     user_can_publish = can_write_folder(request.user, folder) if folder else can_publish_to_group(request.user, group)
+    is_group_mgr = bool(
+        request.user.is_staff or request.user.is_superuser or (managed_ids is not None and group.pk in managed_ids)
+    )
+    can_publish_group = (
+        True
+        if (is_group_mgr or user_can_publish)
+        else (False if folder is None else can_publish_to_group(request.user, group))
+    )
+    for node in nodes.values():
+        node["can_write"] = is_group_mgr or (can_publish_group and not node["folder"].is_locked)
     user_can_lock_folder = bool(folder and can_lock_object(request.user, folder))
     user_can_manage_group = can_manage_group_membership(request.user, group)
     user_can_apply_templates = can_apply_folder_template(request.user, group, target_folder=folder)
@@ -400,6 +430,7 @@ def browse(request, group_id, folder_id=None):
         )
         for item in unfiled_items:
             item.tag_list = split_tags(item.tags)
+            item.expected_updated_token = _version_token(item.updated_at)
         cross = (
             accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
             .filter(groups=group, folder__isnull=False)
@@ -462,6 +493,7 @@ def browse(request, group_id, folder_id=None):
             "folder_targets": all_folders,
             "folder_move_targets": folder_move_targets,
             "folder_updated_token": folder_updated_token,
+            "deliverable_progress": deliverable_progress,
         },
     )
 
@@ -735,9 +767,14 @@ def folder_action(request, group_id, folder_id=None, action="create"):
 
 @login_required
 def move_materials(request):
+    is_ajax = request.headers.get("X-Requested-With") == "XMLHttpRequest" or "application/json" in request.headers.get(
+        "Accept", ""
+    )
     items = _call_selected_materials(selected_materials, request) if request.method == "POST" else None
     managed_ids = managed_group_id_set(request.user)
     if not items or any(not can_manage_material(request.user, item, managed_group_ids=managed_ids) for item in items):
+        if is_ajax:
+            return JsonResponse({"ok": False, "error": "资料不存在或无移动权限。"}, status=404)
         raise Http404
     targets = choices(request.user)
     error = None
@@ -748,6 +785,8 @@ def move_materials(request):
         shared_group_mode = "replace"
     public_confirm_required = False
     public_group_names = []
+    expected_updated_at = strip_nul(request.POST.get("expected_updated_at", "")).strip()
+    force_overwrite = request.POST.get("force_overwrite") == "1"
     if request.POST.get("confirmed") == "yes":
         target_id = request.POST.get("folder", "")
         if not str(target_id).strip():
@@ -755,6 +794,8 @@ def move_materials(request):
         else:
             target_pk = _parse_ascii_int(target_id)
             if target_pk is None:
+                if is_ajax:
+                    return JsonResponse({"ok": False, "error": "目标文件夹无效。"}, status=404)
                 raise Http404
             selected_folder_id = target_pk
             target_preview = get_object_or_404(visible_folders(request.user), pk=target_pk)
@@ -803,6 +844,9 @@ def move_materials(request):
                     or any(locked.folder_id and locked.folder.deleted_at is not None for locked in locked_items)
                 ):
                     raise Http404
+                if expected_updated_at and not force_overwrite and len(locked_items) == 1:
+                    if expected_updated_at != _version_token(locked_items[0].updated_at):
+                        raise _MaterialMoveConflict(locked_items[0])
                 cross_items = [
                     locked for locked in locked_items if locked.folder_id and locked.folder.group_id != target.group_id
                 ]
@@ -890,14 +934,51 @@ def move_materials(request):
                     )
                 if locked_items:
                     transaction.on_commit(lambda: search_views.bump_facet_catalog_version())
+            if is_ajax:
+                return JsonResponse(
+                    {
+                        "ok": True,
+                        "moved_count": len(items),
+                        "target_folder_id": target.pk,
+                        "target_folder_name": target.name,
+                        "target_url": reverse("folder_browse", args=[target.group_id, target.pk]),
+                        "expected_updated_at": _version_token(now),
+                    }
+                )
             messages.success(request, f"已移动 {len(items)} 份资料，历史版本保留。")
             return redirect("folder_browse", group_id=target.group_id, folder_id=target.pk)
+        except _MaterialMoveConflict as exc:
+            if is_ajax:
+                return JsonResponse(
+                    {
+                        "ok": False,
+                        "conflict": True,
+                        "error": "资料状态已变更（可能被他人编辑或移动），请刷新页面后重试。",
+                        "expected_updated_at": _version_token(exc.latest.updated_at),
+                    },
+                    status=409,
+                )
+            error = "资料状态已变更，请刷新后重试。"
         except _PublicConfirmRequired as exc:
             public_confirm_required = True
             public_group_names = exc.group_names
             error = "所选资料将从私有状态加入公共资料组并向全站成员公开，请勾选下方公开访问确认框后再提交。"
+            if is_ajax:
+                return JsonResponse(
+                    {
+                        "ok": False,
+                        "confirm_public_required": True,
+                        "public_group_names": public_group_names,
+                        "error": error,
+                    },
+                    status=409,
+                )
         except ValidationError as exc:
             error = "；".join(exc.messages)
+            if is_ajax:
+                return JsonResponse({"ok": False, "error": error}, status=400)
+    if is_ajax and error:
+        return JsonResponse({"ok": False, "error": error}, status=400)
     return render(
         request,
         "library/move_materials.html",
@@ -952,7 +1033,9 @@ def folder_download(request, folder_id, selected_roots=None):
 
     folder_ids = set().union(*(descendants(root) for root in (selected_roots or [folder])))
     items = list(
-        accessible_materials(request.user).filter(folder_id__in=folder_ids).select_related("folder", "current_version")
+        accessible_materials(request.user)
+        .filter(folder_id__in=folder_ids)
+        .select_related("folder", "folder__group", "current_version")
     )
     if len(items) > 2000 or sum(item.current_version.file_size for item in items if item.current_version_id) > 1024**3:
         messages.error(request, "目录打包超过 2000 份或 1 GB，请选择子目录分批下载。")
@@ -988,12 +1071,23 @@ def folder_download(request, folder_id, selected_roots=None):
                 while archive_name.casefold() in used:
                     archive_name = relative(folders[item.folder_id]) + f"/{uuid.uuid4().hex[:8]}-" + name
                 used.add(archive_name.casefold())
-                with (
-                    version.original_file.open("rb") as source,
-                    archive.open(archive_name, "w", force_zip64=True) as destination,
-                ):
-                    while chunk := source.read(1024 * 1024):
-                        destination.write(chunk)
+                if (version.extension or "").lower() == ".pdf" and is_watermark_required_for_material(item):
+                    with version.original_file.open("rb") as source:
+                        raw_bytes = source.read()
+                    watermarked = apply_pdf_watermark(
+                        raw_bytes,
+                        username=request.user.username,
+                        request_id=getattr(request, "request_id", "") or request.META.get("HTTP_X_REQUEST_ID", ""),
+                    )
+                    with archive.open(archive_name, "w", force_zip64=True) as destination:
+                        destination.write(watermarked)
+                else:
+                    with (
+                        version.original_file.open("rb") as source,
+                        archive.open(archive_name, "w", force_zip64=True) as destination,
+                    ):
+                        while chunk := source.read(1024 * 1024):
+                            destination.write(chunk)
         output.seek(0)
     except OSError:
         output.close()
@@ -1045,18 +1139,22 @@ def apply_group_folder_template(request, group_id, folder_id=None):
             messages.error(request, err_msg)
     if folder:
         return redirect("folder_browse", group_id=group.pk, folder_id=folder.pk)
-    return redirect("group_browse", group_id=group.pk)
+    return redirect("folder_root", group_id=group.pk)
 
 
 @login_required
 def folder_restore(request, folder_id):
-    is_admin = request.user.is_staff or request.user.is_superuser
+    is_admin = bool(
+        (request.user.is_staff or request.user.is_superuser) and not is_restricted_security_role(request.user)
+    )
     managed_ids = None if is_admin else managed_group_id_set(request.user)
     folder = get_object_or_404(
         Folder.objects.select_related("group", "parent"),
         pk=folder_id,
         deleted_at__isnull=False,
     )
+    if not accessible_groups(request.user).filter(pk=folder.group_id).exists():
+        raise Http404
     if not is_admin and (not managed_ids or folder.group_id not in managed_ids):
         raise Http404
     if folder.parent and folder.deletion_batch is not None and folder.parent.deletion_batch == folder.deletion_batch:
@@ -1198,7 +1296,9 @@ def batch_folders(request):
     if operation == "download":
         return folder_download(request, roots[0].pk, roots)
 
-    is_admin = request.user.is_staff or request.user.is_superuser
+    is_admin = bool(
+        (request.user.is_staff or request.user.is_superuser) and not is_restricted_security_role(request.user)
+    )
     managed_group_ids = None if is_admin else managed_group_id_set(request.user)
     if not is_admin:
         if any(item.created_by_id != request.user.pk and item.group_id not in managed_group_ids for item in roots):
