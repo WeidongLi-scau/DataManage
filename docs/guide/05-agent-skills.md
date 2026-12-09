@@ -6,8 +6,8 @@
 
 系统不建议让 AI 助手抓取网页或复用浏览器 Cookie，而是通过三部分协同完成安全接入：
 
-- **个人访问接口（`/api/v1/`）**：仅接受个人访问令牌（PAT），与网页端共用同一套四级项目组角色、404 隐匿、乐观锁并发保护和审计日志，并通过 `/api/v1/capabilities/` 自发现服务端版本、限制、支持预览的源码/文档扩展名、`author_roles` 与 `extra_metadata_schemas`，且**不提供永久彻底清理接口**（`/api/v1/recycle-bin/*` 恒返 404）。
-- **本地零依赖命令行工具与 MCP 适配层（`teaminfo_cli.py` / `teaminfo_mcp.py`）**：纯 Python 3.9+ 标准库实现，无需安装第三方包或 Node.js。`teaminfo_cli.py` 内置 `--ca-bundle` 私有 CA 校验、默认拒绝非回环明文 `http://` 携带令牌（`INSECURE_HTTP_WITH_TOKEN`，仅显式传入 `--allow-insecure-http` 或设置 `TEAMINFO_ALLOW_INSECURE_HTTP=1` 放行）、仅对幂等 `GET`/`HEAD` 重试连接重置、上传前查重与纯元数据 `--dry-run` 预检、正文分页切片、`.teaminfoignore` 双向文件夹增量同步（`sync push` / `sync pull`）、重定向拦截（`UNSAFE_REDIRECT`）及稳定退出码；`teaminfo_mcp.py` 提供基于 `stdin`/`stdout` JSON-RPC 2.0（`2024-11-05`）的薄 MCP stdio 适配层，在拉起子进程前先执行枚举/范围/非布尔整型校验（不合法直接返回 `-32602`），按 `TEAMINFO_MCP_TIMEOUT`（默认 `120` 秒）限超时并透传 `TEAMINFO_ALLOW_INSECURE_HTTP`，严格委托 `teaminfo_cli.py --json` 执行并对响应、超时与执行异常中的 `ti_pat_*` 字面量统一脱敏为 `ti_pat_[REDACTED]`。
+- **个人访问接口（`/api/v1/`）**：仅接受个人访问令牌（PAT，支持最有效期限制与 **CIDR 网段白名单**），与网页端共用同一套四级项目组角色、敏感度保护、404 隐匿、乐观锁并发保护和审计日志，并通过 `/api/v1/capabilities/` 自发现服务端版本、限制、支持预览的源码/文档扩展名、`author_roles` 与 `extra_metadata_schemas`，且**不提供永久彻底清理接口**（`/api/v1/recycle-bin/*` 恒返 404）。
+- **本地零依赖命令行工具与 MCP 适配层（`teaminfo_cli.py` / `teaminfo_mcp.py`）**：纯 Python 3.9+ 标准库实现，无需安装第三方包或 Node.js。`teaminfo_cli.py` 内置 `--ca-bundle` 私有 CA 校验、默认拒绝非回环明文 `http://` 携带令牌（`INSECURE_HTTP_WITH_TOKEN`，仅显式传入 `--allow-insecure-http` 或设置 `TEAMINFO_ALLOW_INSECURE_HTTP=1` 放行）、仅对幂等 `GET`/`HEAD`/`PUT` 重试连接重置、支持大文件断点分片上传（`upload --chunked` / `upload-chunked`）、段落块检索（`search-passages`）、推荐与关系图谱（`similar-materials` / `material-graph`）、站内通知（`notifications` / `notification-read`）、智能元数据采纳（`adopt-metadata`）、安全转 ZIP（`convert-to-zip`）、批量元数据与生命周期流转（`bulk-metadata` / `bulk-lifecycle`）、清单与成果导出（`materials-export` / `publications-compile` / `collection-export`）、上传前查重与纯元数据 `--dry-run` 预检、正文分页切片、`.teaminfoignore` 双向文件夹增量同步（`sync push` / `sync pull`）、重定向拦截（`UNSAFE_REDIRECT`）及稳定退出码；`teaminfo_mcp.py` 提供基于 `stdin`/`stdout` JSON-RPC 2.0（`2024-11-05`）的薄 MCP stdio 适配层，在拉起子进程前先执行枚举/范围/非布尔整型校验（不合法直接返回 `-32602`），按 `TEAMINFO_MCP_TIMEOUT`（默认 `120` 秒）限超时并透传 `TEAMINFO_ALLOW_INSECURE_HTTP`，严格委托 `teaminfo_cli.py --json` 执行并对响应、超时与执行异常中的 `ti_pat_*` 字面量统一脱敏为 `ti_pat_[REDACTED]`。
 - **跨平台 Skill 规范（`teaminfo-library`）**：通过 `SKILL.md` 及参考文档向 AI 助手明确安全边界与标准流程——先查合法 ID、批量写操作与文件夹同步前必须 `--dry-run` 预检并等待你确认、遇并发冲突不盲目覆盖、严禁泄露令牌。
 
 ## 2. 第一步：申请最小权限个人访问令牌
@@ -20,8 +20,8 @@
    - `read`（默认勾选）：检索资料、读取元数据与目录树、分片阅读正文、下载原件与导出引用。**日常检索与写论文引用仅勾选 `read` 即可。**
    - `write`（按需勾选）：上传文件、替换新版本、修改元数据、批量整理目录、添加批注/关联与导入 `.bib`。
    - `delete`（谨慎勾选）：将资料或目录软删除至回收站及恢复。即使勾选此项，AI 助手也无法永久粉碎文件。
-4. **按需限定项目组范围（可选）**：勾选只允许该令牌访问的项目组（例如仅限「公共资料」或某个课题组）；留空则沿用账号全部可访问分组。一旦指定分组，该令牌在所有接口中都严格受限于所选范围（包括不会自动包含未勾选的公开组）。
-5. 建议为临时或共享环境设置过期天数（例如 30–180 天）。每个账号默认最多同时保有 **50 个有效访问令牌**（已吊销或已过期的令牌不计入上限），如达到上限请先吊销不再使用的旧令牌。
+4. **按需限定项目组与来源网段（可选）**：勾选只允许该令牌访问的项目组（留空则沿用账号全部可访问分组，一旦指定则严格收窄）；如部署在固定科研主机或跳板机，可额外配置 **CIDR IP 白名单**（如 `10.10.0.0/16`）进一步锁死调用来源。
+5. 建议为临时或共享环境设置过期天数（例如 30–180 天，不超过系统允许的最高 PAT 有效期上限）。每个账号默认最多同时保有 **50 个有效访问令牌**（已吊销或已过期的令牌不计入上限），如达到上限请先吊销不再使用的旧令牌。
 6. 点击**生成访问令牌**后，完整令牌（格式为 `ti_pat_<前缀>_<随机密钥>`）**仅本次展示一次**，请立即复制保存。之后服务端只保留前缀与哈希，无法再次查看明文。
 
 > **安全红线**：切勿将完整令牌粘贴到 AI 对话框、提示词、群聊记录、个人笔记或 Git 仓库，也不要在命令行参数中直接传入明文令牌。修改个人密码时默认勾选同时吊销名下所有现有令牌，管理员重置密码或停用账号时也会自动吊销全部有效令牌。如需在自动化脚本或共用服务器上长期调用，请联系管理员单独建立最小权限的专用非管理员账号。
@@ -130,7 +130,7 @@ python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py me
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py
 ```
 
-该适配层仅通过 `stdin`/`stdout` 收发 JSON-RPC 2.0，日志全部输出至 `stderr`，暴露 **62 个**与 CLI 对齐的只读/受控写入/软删除/治理与同步工具（均不接受 `token`、`cookie` 或 `hard_purge` 入参，`teaminfo_upload`、`teaminfo_organize_materials`、`teaminfo_bib_import`、`teaminfo_sync_push` 与 `teaminfo_sync_pull` 等批量或同步写工具默认 `dry_run=true`）；调用子进程前先执行 `enum`/`minimum`/`maximum`/非布尔整型静态校验（失败直接返 `-32602`），通过 `TEAMINFO_MCP_TIMEOUT`（默认 `120` 秒，非法/非正数/`NaN`/`Inf` 自动安全回退默认值）控制超时并将超时或启动失败映射为 `CLI_TIMEOUT` / `CLI_EXEC_ERROR`（所有输出与报错均将 `ti_pat_*` 脱敏为 `ti_pat_[REDACTED]`），同时透传 `TEAMINFO_ALLOW_INSECURE_HTTP` 与 `0600` 的 `config.json` 凭证。
+该适配层仅通过 `stdin`/`stdout` 收发 JSON-RPC 2.0，日志全部输出至 `stderr`，暴露 **76 个**与 CLI 对齐的只读/受控写入/软删除/治理与同步工具（含 `teaminfo_upload_chunked`、`teaminfo_review`、`teaminfo_search_passages`、`teaminfo_similar_materials`、`teaminfo_material_graph`、`teaminfo_notifications`、`teaminfo_adopt_metadata`、`teaminfo_convert_to_zip`、`teaminfo_bulk_metadata`、`teaminfo_bulk_lifecycle`、`teaminfo_materials_export`、`teaminfo_publications_compile`、`teaminfo_collection_export` 等；均不接受 `token`、`cookie` 或 `hard_purge` 入参，批量或同步写工具默认 `dry_run=true`）；调用子进程前先执行 `enum`/`minimum`/`maximum`/非布尔整型静态校验（失败直接返 `-32602`），通过 `TEAMINFO_MCP_TIMEOUT`（默认 `120` 秒，非法/非正数/`NaN`/`Inf` 自动安全回退默认值）控制超时并将超时或启动失败映射为 `CLI_TIMEOUT` / `CLI_EXEC_ERROR`（所有输出与报错均将 `ti_pat_*` 脱敏为 `ti_pat_[REDACTED]`），同时透传 `TEAMINFO_ALLOW_INSECURE_HTTP` 与 `0600` 的 `config.json` 凭证。
 
 ## 5. 常用科研协作与增量同步场景
 
@@ -140,13 +140,13 @@ python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py
 
 > **对话示例**：“帮我在课题组资料库里检索 2024–2026 年关于钙钛矿电池稳定性的论文，读取相关度最高的两篇的核心结论，然后按 GB/T 7714 和 BibTeX 格式整理参考文献。”
 
-助手会先通过 `search`（支持 `--tag`、`--starred`、`--has-file`、`--status`、`--lifecycle-status`、`--include-facets` 等筛选与分面返回）与 `get` 定位资料，再用 `text <id> --offset 0 --limit 20000` 分段阅读长文（单次上限 50,000 字符），最后输出可直接粘贴的标准引文；如需对比同一资料两版全文改动，可直接运行 `diff <id> --v1 <v1_id> --v2 <v2_id>`。
+助手会先通过 `search`（支持 `--tag`、`--starred`、`--has-file`、`--status`、`--lifecycle-status`、`--include-facets` 等筛选与分面返回）、`search-passages`（按段落页码与字符偏移直达原文）、`similar-materials` 与 `material-graph`（1–2 跳关系图谱）定位资料，再用 `text <id> --offset 0 --limit 20000` 分段阅读长文（单次上限 50,000 字符），最后按 `gbt7714` / `apa` / `bibtex` / `ris` / `csljson` / `ieee` 输出引文或用 `publications-compile` / `materials-export` 生成汇编与清单；如需对比同一资料两版全文改动，可直接运行 `diff <id> --v1 <v1_id> --v2 <v2_id>`。
 
-### 场景二：本地论文查重与批量归档
+### 场景二：本地论文查重、大文件分片续传与批量归档
 
-> **对话示例**：“把当前 `papers/` 目录下的 12 篇 PDF 上传到‘光电器件组’的‘2026 参考文献’目录，打上 `perovskite,review` 标签。”
+> **对话示例**：“把当前 `papers/` 目录下的 12 篇 PDF 上传到‘光电器件组’的‘2026 参考文献’目录，打上 `perovskite,review` 标签；再把 800 MB 的实验数据集以断点分片方式上传。”
 
-助手会先通过 `me` 与 `tree` 查清合法的项目组与目录 ID，运行 `check-hash` 与 `upload --dry-run`（仅提交 `file_manifests` 元数据预检，不上传文件字节）汇报重复文件及是否涉及公共组公开确认（`--confirm-public`），待你确认后再正式上传（支持 `--version-label` 与 `--change-note`）；处理中或超时可通过 `batch-status <id>` 与 `version-retry` 追踪重试。
+助手会先通过 `me` 与 `tree` 查清合法的项目组与目录 ID，运行 `check-hash` 与 `upload --dry-run`（仅提交 `file_manifests` 元数据预检，不上传文件字节）汇报重复文件及是否涉及公共组公开确认（`--confirm-public`），待你确认后再正式上传；超过 100 MB 的大文件可通过 `upload --chunked` 或 `upload-chunked`（支持 `--resume-upload-id` 断点续传与逐片 SHA-256 校验，上限 2 GB）；上传完成可调用 `adopt-metadata` 采纳后台提取元数据，处理中或超时可通过 `batch-status <id>` 与 `version-retry` 追踪重试。
 
 ### 场景三：本地与云端目录双向增量同步（`sync push` / `sync pull`）
 
