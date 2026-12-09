@@ -1,13 +1,19 @@
+import base64
 from collections import Counter
 import csv
+import datetime as _dt
+import html as _html
 import io
+import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import secrets
 import stat
 import struct
 import tempfile
 import time
+from urllib.parse import urlencode
 import warnings
 import zipfile
 import zlib
@@ -24,13 +30,21 @@ from django.utils.safestring import mark_safe
 import markdown
 import nh3
 from PIL import Image, ImageFile, ImageOps
+from pygments.lexers import get_lexer_by_name, get_lexer_for_filename
+from pygments.token import STANDARD_TYPES
+from pygments.util import ClassNotFound
 
 IMAGE_PREVIEW_FORMATS = {
     ".png": ("PNG", "image/png"),
     ".jpg": ("JPEG", "image/jpeg"),
     ".jpeg": ("JPEG", "image/jpeg"),
     ".webp": ("WEBP", "image/webp"),
+    ".gif": ("GIF", "image/gif"),
+    ".tif": ("TIFF", "image/tiff"),
+    ".tiff": ("TIFF", "image/tiff"),
 }
+TIFF_PREVIEW_EXTENSIONS = {".tif", ".tiff"}
+TIFF_MAX_PAGES = 50
 MAX_IMAGE_PIXELS = 25_000_000
 
 LEGACY_OFFICE_PREVIEW_EXTENSIONS = {".doc", ".xls", ".ppt"}
@@ -45,8 +59,29 @@ OFFICE_MIME_TYPES = {
     ".ppt": "application/vnd.ms-powerpoint",
 }
 
-MARKDOWN_PREVIEW_EXTENSIONS = {".md"}
+MARKDOWN_PREVIEW_EXTENSIONS = {".md", ".markdown"}
 CSV_PREVIEW_EXTENSIONS = {".csv"}
+TSV_PREVIEW_EXTENSIONS = {".tsv"}
+XLSX_PREVIEW_EXTENSIONS = {".xlsx"}
+IPYNB_PREVIEW_EXTENSIONS = {".ipynb"}
+VIDEO_PREVIEW_EXTENSIONS = {".mp4", ".webm", ".mov"}
+AUDIO_PREVIEW_EXTENSIONS = {".mp3", ".wav", ".ogg", ".flac", ".m4a"}
+MEDIA_PREVIEW_EXTENSIONS = VIDEO_PREVIEW_EXTENSIONS | AUDIO_PREVIEW_EXTENSIONS
+MEDIA_PREVIEW_MIME_TYPES = {
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".flac": "audio/flac",
+    ".m4a": "audio/mp4",
+}
+PREVIEW_XLSX_MAX_SHEETS = 10
+PREVIEW_TABLE_PAGE_SIZE = 100
+PREVIEW_IPYNB_MAX_CELLS = 200
+PREVIEW_IPYNB_MAX_OUTPUTS = 20
+PREVIEW_IPYNB_MAX_IMAGE_BYTES = 512 * 1024
 CODE_TEXT_PREVIEW_EXTENSIONS = {
     ".txt",
     ".md",
@@ -94,7 +129,9 @@ CODE_TEXT_PREVIEW_EXTENSIONS = {
     ".gitignore",
 }
 PREVIEW_CODE_MAX_LINES = 5000
-TEXT_PREVIEW_EXTENSIONS = MARKDOWN_PREVIEW_EXTENSIONS | CSV_PREVIEW_EXTENSIONS | CODE_TEXT_PREVIEW_EXTENSIONS
+TEXT_PREVIEW_EXTENSIONS = (
+    MARKDOWN_PREVIEW_EXTENSIONS | CSV_PREVIEW_EXTENSIONS | TSV_PREVIEW_EXTENSIONS | CODE_TEXT_PREVIEW_EXTENSIONS
+)
 
 TEXT_PREVIEW_MIME_TYPES = {
     ".md": "text/markdown",
@@ -153,7 +190,10 @@ PREVIEWABLE_EXTENSIONS = (
     | set(IMAGE_PREVIEW_FORMATS)
     | OFFICE_PREVIEW_EXTENSIONS
     | TEXT_PREVIEW_EXTENSIONS
+    | IPYNB_PREVIEW_EXTENSIONS
+    | MEDIA_PREVIEW_EXTENSIONS
     | ARCHIVE_PREVIEW_EXTENSIONS
+    | {".tar", ".tgz", ".tar.gz", ".tbz2", ".tar.bz2", ".txz", ".tar.xz", ".7z", ".rar"}
 )
 
 _SAFE_MD_TAGS = {
@@ -218,11 +258,21 @@ def can_preview_version(version) -> bool:
     extension = (version.extension or "").lower()
     if extension == ".pdf":
         return True
+    if extension in XLSX_PREVIEW_EXTENSIONS:
+        return True
     if extension in IMAGE_PREVIEW_FORMATS:
         return True
     if extension in TEXT_PREVIEW_EXTENSIONS:
         return True
+    if extension in IPYNB_PREVIEW_EXTENSIONS:
+        return True
+    if extension in MEDIA_PREVIEW_EXTENSIONS:
+        return True
     if extension in ARCHIVE_PREVIEW_EXTENSIONS:
+        return True
+    from .archives import is_supported_archive
+
+    if is_supported_archive(version):
         return True
     if extension in OFFICE_PREVIEW_EXTENSIONS:
         return bool(version.preview_file)
@@ -631,7 +681,7 @@ def extract_zip_to_folder(
     final_record_type = record_type or Material.RecordType.MATERIAL
     if final_record_type not in Material.RecordType.values:
         raise ValidationError("无效的资料类型。")
-    final_lifecycle = lifecycle_status or Material.LifecycleStatus.APPROVED
+    final_lifecycle = lifecycle_status or (group.default_lifecycle_status or Material.LifecycleStatus.DRAFT)
     if final_lifecycle not in Material.LifecycleStatus.values:
         raise ValidationError("无效的生命周期状态。")
 
@@ -775,6 +825,12 @@ def validate_image_stream(stream, extension: str, *, full_decode: bool = True) -
     elif ext == ".webp":
         if len(signature) < 12 or signature[:4] != b"RIFF" or signature[8:12] != b"WEBP":
             raise ValueError("File signature does not match WEBP")
+    elif ext == ".gif":
+        if signature[:6] not in {b"GIF87a", b"GIF89a"}:
+            raise ValueError("File signature does not match GIF")
+    elif ext in {".tif", ".tiff"}:
+        if signature[:4] not in {b"II*\x00", b"MM\x00*"}:
+            raise ValueError("File signature does not match TIFF")
 
     try:
         with warnings.catch_warnings():
@@ -843,7 +899,9 @@ def render_image_thumbnail(file_field, extension: str, *, sha256: str = "", max_
                     img = ImageOps.exif_transpose(img)
                     _check_image_pixel_limit(img, max_pixels)
                     has_alpha = img.mode in {"RGBA", "LA"} or (img.mode == "P" and "transparency" in img.info)
-                    if has_alpha:
+                    if img.mode.startswith("I;16"):
+                        img = img.point(lambda val: val * (1.0 / 256.0)).convert("RGB")
+                    elif has_alpha:
                         img = img.convert("RGBA")
                     elif img.mode != "RGB":
                         img = img.convert("RGB")
@@ -959,8 +1017,307 @@ def read_bounded_text(file_field, max_bytes: int | None = None) -> tuple[str, bo
     return text, truncated, total_size
 
 
-def render_safe_markdown(text: str) -> str:
-    raw_html = markdown.markdown(text or "", extensions=["fenced_code", "tables", "sane_lists"])
+def inspect_tiff_pages(file_field, *, sha256: str = "") -> dict:
+    """Inspect multi-page TIFF frame count safely without rendering every page."""
+    _ = sha256
+    max_pages = max(1, int(getattr(settings, "PREVIEW_TIFF_MAX_PAGES", TIFF_MAX_PAGES)))
+    max_pixels = _max_image_pixels()
+    with file_field.open("rb") as source:
+        validate_image_stream(source, ".tiff", full_decode=False)
+        source.seek(0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(source) as img:
+                _check_image_pixel_limit(img, max_pixels)
+                n_frames = max(1, int(getattr(img, "n_frames", 1) or 1))
+    return {
+        "page_count": min(n_frames, max_pages),
+        "total_pages": n_frames,
+        "truncated": n_frames > max_pages,
+        "max_pages": max_pages,
+    }
+
+
+def render_tiff_page_png(file_field, page_index: int = 1, *, sha256: str = "") -> bytes:
+    """Render and cache a single 1-based page of a TIFF file as PNG bytes."""
+    max_pages = max(1, int(getattr(settings, "PREVIEW_TIFF_MAX_PAGES", TIFF_MAX_PAGES)))
+    page_num = max(1, int(page_index or 1))
+    if page_num > max_pages:
+        raise ValueError("TIFF page index exceeds limit")
+
+    norm_sha = (sha256 or "").strip().lower()
+    valid_sha = norm_sha if _SHA256_HEX_RE.fullmatch(norm_sha) else ""
+    cache_dir = None
+    if valid_sha:
+        cache_dir = Path(settings.MEDIA_ROOT) / "tiff_pages" / valid_sha[:2]
+        cached = cache_dir / f"{valid_sha}_p{page_num}.png"
+        try:
+            if cached.is_file():
+                return cached.read_bytes()
+        except OSError:
+            pass
+
+    max_pixels = _max_image_pixels()
+    with file_field.open("rb") as source:
+        validate_image_stream(source, ".tiff", full_decode=False)
+        source.seek(0)
+        try:
+            ImageFile.LOAD_TRUNCATED_IMAGES = False
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", Image.DecompressionBombWarning)
+                with Image.open(source) as img:
+                    n_frames = max(1, int(getattr(img, "n_frames", 1) or 1))
+                    if page_num > n_frames:
+                        raise ValueError("TIFF page out of range")
+                    img.seek(page_num - 1)
+                    _check_image_pixel_limit(img, max_pixels)
+                    frame = ImageOps.exif_transpose(img)
+                    _check_image_pixel_limit(frame, max_pixels)
+                    if frame.mode.startswith("I;16"):
+                        frame = frame.point(lambda val: val * (1.0 / 256.0)).convert("RGB")
+                    elif frame.mode in {"RGBA", "LA"} or (frame.mode == "P" and "transparency" in frame.info):
+                        frame = frame.convert("RGBA")
+                    elif frame.mode != "RGB":
+                        frame = frame.convert("RGB")
+                    buf = io.BytesIO()
+                    frame.save(buf, format="PNG", optimize=True)
+                    payload = buf.getvalue()
+        except (
+            OSError,
+            ValueError,
+            SyntaxError,
+            EOFError,
+            zlib.error,
+            struct.error,
+            Image.DecompressionBombError,
+            Image.DecompressionBombWarning,
+        ) as exc:
+            raise ValueError("Invalid TIFF page payload") from exc
+
+    if cache_dir is not None:
+        tmp_path = None
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            target_path = cache_dir / f"{valid_sha}_p{page_num}.png"
+            with tempfile.NamedTemporaryFile(
+                dir=cache_dir,
+                prefix=f".{valid_sha}_p{page_num}_",
+                suffix=".png.tmp",
+                delete=False,
+            ) as tmp_file:
+                tmp_path = Path(tmp_file.name)
+                tmp_file.write(payload)
+                tmp_file.flush()
+            os.chmod(tmp_path, 0o644)
+            os.replace(tmp_path, target_path)
+            tmp_path = None
+        except OSError:
+            pass
+        finally:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+    return payload
+
+
+def validate_media_stream(stream, extension: str) -> str:
+    """Validate basic container magic bytes for audio/video preview streams."""
+    ext = (extension or "").lower()
+    mime_type = MEDIA_PREVIEW_MIME_TYPES.get(ext)
+    if not mime_type:
+        raise ValueError("Unsupported media format")
+    stream.seek(0)
+    sig = stream.read(16)
+    stream.seek(0)
+    if not sig:
+        raise ValueError("Empty media payload")
+    sig_lower = sig.lstrip().lower()
+    if sig_lower.startswith((b"<html", b"<!doctype", b"<script", b"<svg", b"<?xml")):
+        raise ValueError("Invalid media signature")
+    if ext in {".mp4", ".m4a", ".mov"}:
+        if len(sig) < 8 or sig[4:8] not in {b"ftyp", b"moov", b"mdat", b"wide", b"free"}:
+            raise ValueError("File signature does not match MP4/MOV/M4A")
+    elif ext == ".webm":
+        if not sig.startswith(b"\x1a\x45\xdf\xa3"):
+            raise ValueError("File signature does not match WebM")
+    elif ext == ".wav":
+        if len(sig) < 12 or sig[:4] != b"RIFF" or sig[8:12] != b"WAVE":
+            raise ValueError("File signature does not match WAV")
+    elif ext == ".ogg":
+        if not sig.startswith(b"OggS"):
+            raise ValueError("File signature does not match OGG")
+    elif ext == ".flac":
+        if not sig.startswith(b"fLaC"):
+            raise ValueError("File signature does not match FLAC")
+    elif ext == ".mp3":
+        if not (sig.startswith(b"ID3") or (len(sig) >= 2 and sig[0] == 0xFF and (sig[1] & 0xE0) == 0xE0)):
+            raise ValueError("File signature does not match MP3")
+    return mime_type
+
+
+_FENCE_START_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})(.*)$")
+_INLINE_CODE_RE = re.compile(r"(`+)([^`]|[^`].*?[^`])\1", re.S)
+_DISPLAY_DOLLAR_RE = re.compile(r"\$\$(.+?)\$\$", re.S)
+_DISPLAY_BRACKET_RE = re.compile(r"\\\[(.+?)\\\]", re.S)
+_INLINE_DOLLAR_RE = re.compile(r"(?<![\\$\w])\$(?!\s)([^\n$]+?)(?<!\s)(?<!\\)\$(?![\w$])")
+_INLINE_PAREN_RE = re.compile(r"\\\((.+?)\\\)")
+
+
+def _extract_fenced_blocks_and_math(text: str, *, token: str) -> tuple[str, list[str], list[tuple[bool, str]]]:
+    """Protect fenced code blocks (extracting mermaid blocks) and inline/display TeX math outside code."""
+    lines = (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    out_chunks: list[str] = []
+    mermaid_blocks: list[str] = []
+    text_buf: list[str] = []
+
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    fence_is_mermaid = False
+    fence_lines: list[str] = []
+
+    def _flush_text_buf() -> None:
+        if text_buf:
+            out_chunks.append("\n".join(text_buf))
+            text_buf.clear()
+
+    for line in lines:
+        if not in_fence:
+            m = _FENCE_START_RE.match(line)
+            if m:
+                ticks, info = m.groups()
+                info_lang = (info.strip().split() or [""])[0].lower()
+                # Backtick info strings cannot contain backticks per CommonMark
+                if ticks[0] == "`" and "`" in info:
+                    text_buf.append(line)
+                    continue
+                in_fence = True
+                fence_char = ticks[0]
+                fence_len = len(ticks)
+                fence_is_mermaid = info_lang == "mermaid"
+                fence_lines = [] if fence_is_mermaid else [line]
+                if fence_is_mermaid:
+                    _flush_text_buf()
+                continue
+            text_buf.append(line)
+        else:
+            stripped = line.strip()
+            is_closing = (
+                len(stripped) >= fence_len and set(stripped) == {fence_char} and (len(line) - len(line.lstrip())) <= 3
+            )
+            if is_closing:
+                if fence_is_mermaid:
+                    idx = len(mermaid_blocks)
+                    mermaid_blocks.append("\n".join(fence_lines).strip())
+                    out_chunks.append(f"\n\n@@TI_MERMAID_{token}_{idx}@@\n\n")
+                else:
+                    fence_lines.append(line)
+                    text_buf.extend(fence_lines)
+                in_fence = False
+                fence_is_mermaid = False
+                fence_lines = []
+            else:
+                fence_lines.append(line)
+
+    if in_fence:
+        if fence_is_mermaid:
+            idx = len(mermaid_blocks)
+            mermaid_blocks.append("\n".join(fence_lines).strip())
+            out_chunks.append(f"\n\n@@TI_MERMAID_{token}_{idx}@@\n\n")
+        else:
+            text_buf.extend(fence_lines)
+    _flush_text_buf()
+
+    math_items: list[tuple[bool, str]] = []
+    # Now scan non-code-fence segments? Wait: non-mermaid fenced blocks were kept in text_buf,
+    # so protect all fenced code blocks & inline code spans while extracting math!
+    combined = "\n".join(out_chunks)
+    code_placeholders: list[str] = []
+
+    def _mask_code(segment: str) -> str:
+        # Mask fenced code blocks first, then inline code spans
+        def _keep_fence(match):
+            idx = len(code_placeholders)
+            code_placeholders.append(match.group(0))
+            return f"@@TI_CODE_{token}_{idx}@@"
+
+        def _keep_inline(match):
+            idx = len(code_placeholders)
+            code_placeholders.append(match.group(0))
+            return f"@@TI_CODE_{token}_{idx}@@"
+
+        masked = re.sub(r"(?m)^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]{0,3}\1[ \t]*$", _keep_fence, segment)
+        masked = _INLINE_CODE_RE.sub(_keep_inline, masked)
+        return masked
+
+    masked = _mask_code(combined)
+
+    def _add_math(is_display: bool, tex: str) -> str:
+        cleaned_tex = tex.strip()
+        if not cleaned_tex:
+            return ""
+        idx = len(math_items)
+        math_items.append((is_display, cleaned_tex))
+        return f"@@TI_MATH_{token}_{idx}@@"
+
+    masked = _DISPLAY_DOLLAR_RE.sub(lambda m: _add_math(True, m.group(1)), masked)
+    masked = _DISPLAY_BRACKET_RE.sub(lambda m: _add_math(True, m.group(1)), masked)
+    masked = _INLINE_DOLLAR_RE.sub(lambda m: _add_math(False, m.group(1)), masked)
+    masked = _INLINE_PAREN_RE.sub(lambda m: _add_math(False, m.group(1)), masked)
+
+    for idx, original_code in enumerate(code_placeholders):
+        masked = masked.replace(f"@@TI_CODE_{token}_{idx}@@", original_code)
+
+    return masked, mermaid_blocks, math_items
+
+
+def extract_markdown_mermaid_blocks(text: str) -> list[str]:
+    """Return ordered list of Mermaid diagram sources from fenced ```mermaid blocks in Markdown."""
+    token = secrets.token_hex(8)
+    _, mermaid_blocks, _ = _extract_fenced_blocks_and_math(text or "", token=token)
+    return mermaid_blocks
+
+
+def extract_version_mermaid_blocks(version) -> list[str]:
+    """Extract ordered Mermaid diagram sources from a Markdown or Jupyter Notebook version."""
+    if not version or not getattr(version, "original_file", None):
+        return []
+    ext = (getattr(version, "extension", "") or "").lower()
+    raw_text, _, _ = read_bounded_text(version.original_file)
+    if ext in MARKDOWN_PREVIEW_EXTENSIONS:
+        return extract_markdown_mermaid_blocks(raw_text)
+    if ext in IPYNB_PREVIEW_EXTENSIONS:
+        try:
+            nb = json.loads(raw_text)
+        except (json.JSONDecodeError, ValueError):
+            return []
+        cells = nb.get("cells") if isinstance(nb, dict) else None
+        if not isinstance(cells, list):
+            return []
+        blocks: list[str] = []
+        for cell in cells[:PREVIEW_IPYNB_MAX_CELLS]:
+            if not isinstance(cell, dict) or cell.get("cell_type") != "markdown":
+                continue
+            src = cell.get("source")
+            cell_text = "".join(str(x) for x in src) if isinstance(src, list) else str(src or "")
+            blocks.extend(extract_markdown_mermaid_blocks(cell_text))
+        return blocks
+    return []
+
+
+def render_markdown_preview(
+    text: str,
+    *,
+    diagram_frame_url: str = "",
+    version_id: int | None = None,
+    mermaid_offset: int = 0,
+) -> dict:
+    """Render Markdown safely via nh3 while preserving KaTeX math and sandboxed Mermaid iframes."""
+    token = secrets.token_hex(10)
+    prepared, mermaid_blocks, math_items = _extract_fenced_blocks_and_math(text or "", token=token)
+    raw_html = markdown.markdown(prepared, extensions=["fenced_code", "tables", "sane_lists"])
     cleaned = nh3.clean(
         raw_html,
         tags=_SAFE_MD_TAGS,
@@ -970,10 +1327,127 @@ def render_safe_markdown(text: str) -> str:
         link_rel="noopener noreferrer",
         strip_comments=True,
     )
-    return mark_safe(cleaned)
+
+    for idx, (is_display, raw_tex) in enumerate(math_items):
+        esc_tex = _html.escape(raw_tex, quote=True)
+        if is_display:
+            node = (
+                f'<div class="math-display" data-katex="display" data-tex="{esc_tex}"><code>$${esc_tex}$$</code></div>'
+            )
+            cleaned = cleaned.replace(f"<p>@@TI_MATH_{token}_{idx}@@</p>", node)
+        else:
+            node = f'<code class="math-inline" data-katex="inline" data-tex="{esc_tex}">${esc_tex}$</code>'
+        cleaned = cleaned.replace(f"@@TI_MATH_{token}_{idx}@@", node)
+
+    for local_idx, m_src in enumerate(mermaid_blocks):
+        global_idx = mermaid_offset + local_idx
+        esc_src = _html.escape(m_src, quote=True)
+        if diagram_frame_url:
+            params = {"idx": global_idx}
+            if version_id:
+                params["version_id"] = version_id
+            frame_src = _html.escape(f"{diagram_frame_url}?{urlencode(params)}", quote=True)
+            diagram_html = (
+                '<figure class="mermaid-diagram-figure" data-mermaid-figure>'
+                f'<iframe class="mermaid-diagram-frame" sandbox="allow-scripts" src="{frame_src}" '
+                f'title="Mermaid 图表 #{global_idx + 1}" loading="lazy"></iframe>'
+                f'<noscript><pre class="mermaid-fallback-code"><code>{esc_src}</code></pre></noscript>'
+                f'<details class="mermaid-source-details"><summary>查看 Mermaid 源码</summary><pre><code>{esc_src}</code></pre></details>'
+                "</figure>"
+            )
+        else:
+            diagram_html = f'<pre class="mermaid-fallback-code"><code class="language-mermaid">{esc_src}</code></pre>'
+        marker = f"@@TI_MERMAID_{token}_{local_idx}@@"
+        cleaned = cleaned.replace(f"<p>{marker}</p>", diagram_html)
+        cleaned = cleaned.replace(marker, diagram_html)
+
+    return {
+        "html": mark_safe(cleaned),
+        "has_math": bool(math_items),
+        "mermaid_count": len(mermaid_blocks),
+    }
 
 
-def parse_bounded_csv(text: str, max_rows: int | None = None, max_cols: int | None = None) -> dict:
+def render_safe_markdown(text: str) -> str:
+    return render_markdown_preview(text)["html"]
+
+
+_PLAIN_NO_HIGHLIGHT_EXTS = frozenset({".txt", ".log", ".env", ".gitignore", ".csv", ".tsv", ".html", ".htm"})
+_PYGMENTS_MAX_BYTES = 512 * 1024
+
+
+def highlight_code_lines(text: str, *, extension: str = "", filename: str = "") -> list[str] | None:
+    """Return per-line Pygments HTML spans using CSS classes (zero inline styles), or None to fall back."""
+    normalized = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    raw_lines = normalized.split("\n")
+    if (
+        len(raw_lines) > PREVIEW_CODE_MAX_LINES
+        or len(normalized.encode("utf-8", errors="ignore")) > _PYGMENTS_MAX_BYTES
+    ):
+        return None
+    ext = (extension or "").lower()
+    if ext in _PLAIN_NO_HIGHLIGHT_EXTS:
+        return None
+
+    lexer = None
+    probe_name = filename or (f"source{ext}" if ext else "")
+    if probe_name:
+        try:
+            lexer = get_lexer_for_filename(probe_name, stripnl=False, ensurenl=False)
+        except ClassNotFound:
+            lexer = None
+    if lexer is None and ext:
+        alias = ext.lstrip(".")
+        try:
+            lexer = get_lexer_by_name(alias, stripnl=False, ensurenl=False)
+        except ClassNotFound:
+            lexer = None
+    if lexer is None:
+        return None
+
+    lines_parts: list[list[tuple[str, str]]] = [[]]
+    for ttype, value in lexer.get_tokens(normalized):
+        t = ttype
+        while t not in STANDARD_TYPES and t.parent is not None:
+            t = t.parent
+        cls = STANDARD_TYPES.get(t, "")
+        segments = value.split("\n")
+        for seg_idx, seg in enumerate(segments):
+            if seg_idx > 0:
+                lines_parts.append([])
+            if seg:
+                current = lines_parts[-1]
+                if current and current[-1][0] == cls:
+                    current[-1] = (cls, current[-1][1] + seg)
+                else:
+                    current.append((cls, seg))
+
+    rendered: list[str] = []
+    for parts in lines_parts:
+        buf = []
+        for cls, chunk in parts:
+            esc = _html.escape(chunk, quote=False)
+            if cls:
+                buf.append(f'<span class="{cls}">{esc}</span>')
+            else:
+                buf.append(esc)
+        rendered.append(mark_safe("".join(buf)))
+
+    # Ensure exact 1:1 line count parity with raw_lines
+    if len(rendered) > len(raw_lines):
+        rendered = rendered[: len(raw_lines)]
+    elif len(rendered) < len(raw_lines):
+        rendered.extend(mark_safe(_html.escape(line, quote=False)) for line in raw_lines[len(rendered) :])
+    return rendered
+
+
+def parse_bounded_csv(
+    text: str,
+    max_rows: int | None = None,
+    max_cols: int | None = None,
+    *,
+    delimiter: str = ",",
+) -> dict:
     row_limit = max(1, int(max_rows if max_rows is not None else getattr(settings, "PREVIEW_CSV_MAX_ROWS", 500)))
     col_limit = max(1, int(max_cols if max_cols is not None else getattr(settings, "PREVIEW_CSV_MAX_COLS", 100)))
 
@@ -983,7 +1457,7 @@ def parse_bounded_csv(text: str, max_rows: int | None = None, max_cols: int | No
     cols_truncated = False
 
     try:
-        reader = csv.reader(io.StringIO(cleaned_text, newline=""))
+        reader = csv.reader(io.StringIO(cleaned_text, newline=""), delimiter=delimiter)
         for idx, row in enumerate(reader):
             if idx == 0:
                 if len(row) > col_limit:
@@ -1001,7 +1475,7 @@ def parse_bounded_csv(text: str, max_rows: int | None = None, max_cols: int | No
         rows_truncated = False
         cols_truncated = False
         for idx, line in enumerate(cleaned_text.splitlines()):
-            cells = line.split(",")
+            cells = line.split(delimiter)
             if idx > 0 and len(parsed_rows) > row_limit:
                 rows_truncated = True
                 break
@@ -1035,6 +1509,350 @@ def parse_bounded_csv(text: str, max_rows: int | None = None, max_cols: int | No
         "col_count": col_count,
         "max_rows": row_limit,
         "max_cols": col_limit,
+    }
+
+
+def paginate_table_rows(table_data: dict, *, page: int = 1, page_size: int = PREVIEW_TABLE_PAGE_SIZE) -> dict:
+    """Slice bounded table rows into pages when row count exceeds page_size."""
+    rows = table_data.get("rows") or []
+    total_rows = len(rows)
+    size = max(1, int(page_size))
+    num_pages = max(1, (total_rows + size - 1) // size)
+    cur_page = max(1, min(num_pages, int(page or 1)))
+    start = (cur_page - 1) * size
+    end = start + size
+    return {
+        **table_data,
+        "rows": rows[start:end],
+        "total_rows": total_rows,
+        "page": cur_page,
+        "num_pages": num_pages,
+        "page_size": size,
+        "has_prev": cur_page > 1,
+        "has_next": cur_page < num_pages,
+        "prev_page": cur_page - 1,
+        "next_page": cur_page + 1,
+        "page_range": list(range(1, num_pages + 1)),
+    }
+
+
+def _format_xlsx_cell(val) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, bool):
+        return "TRUE" if val else "FALSE"
+    if isinstance(val, (_dt.datetime, _dt.date, _dt.time)):
+        return val.isoformat()
+    return str(val).replace("\x00", "")
+
+
+def parse_bounded_xlsx(
+    file_field,
+    *,
+    sheet_index: int = 0,
+    page: int = 1,
+    max_rows: int | None = None,
+    max_cols: int | None = None,
+    max_sheets: int | None = None,
+) -> dict:
+    """Parse an .xlsx workbook safely in read_only mode with strict sheet/row/col/zip-bomb bounds."""
+    import openpyxl
+
+    row_limit = max(1, int(max_rows if max_rows is not None else getattr(settings, "PREVIEW_CSV_MAX_ROWS", 500)))
+    col_limit = max(1, int(max_cols if max_cols is not None else getattr(settings, "PREVIEW_CSV_MAX_COLS", 100)))
+    sheet_limit = max(
+        1,
+        int(
+            max_sheets
+            if max_sheets is not None
+            else getattr(settings, "PREVIEW_XLSX_MAX_SHEETS", PREVIEW_XLSX_MAX_SHEETS)
+        ),
+    )
+    _, max_single_size, max_total_size, max_ratio = _zip_limits()
+
+    with file_field.open("rb") as source:
+        sig = source.read(4)
+        if sig != b"PK\x03\x04":
+            raise ValueError("Invalid XLSX signature")
+        source.seek(0)
+        with zipfile.ZipFile(source, "r") as zf:
+            infos = zf.infolist()
+            if len(infos) > 5000:
+                raise ValueError("XLSX archive entry count exceeds limit")
+            total_uncomp = sum(max(0, int(i.file_size or 0)) for i in infos)
+            total_comp = sum(max(0, int(i.compress_size or 0)) for i in infos)
+            if total_uncomp > max_total_size:
+                raise ValueError("XLSX uncompressed size exceeds limit")
+            for info in infos:
+                _check_zip_bomb_entry(info, max_single_size=max_single_size, max_ratio=max_ratio)
+            if total_uncomp > 64 * 1024 and total_comp > 0 and (total_uncomp / total_comp) > max_ratio:
+                raise ValueError("XLSX compression ratio exceeds limit")
+
+        source.seek(0)
+        wb = openpyxl.load_workbook(source, read_only=True, data_only=True)
+        try:
+            all_names = list(wb.sheetnames)
+            sheets_truncated = len(all_names) > sheet_limit
+            selected_names = all_names[:sheet_limit]
+            sheets: list[dict] = []
+            for idx, name in enumerate(selected_names):
+                ws = wb[name]
+                raw_rows: list[list[str]] = []
+                rows_truncated = False
+                cols_truncated = False
+                for r_idx, row in enumerate(ws.iter_rows(values_only=True)):
+                    if r_idx == 0:
+                        if len(row) > col_limit:
+                            cols_truncated = True
+                        raw_rows.append([_format_xlsx_cell(c) for c in row[:col_limit]])
+                        continue
+                    if len(raw_rows) > row_limit:
+                        rows_truncated = True
+                        break
+                    if len(row) > col_limit:
+                        cols_truncated = True
+                    raw_rows.append([_format_xlsx_cell(c) for c in row[:col_limit]])
+
+                # Trim trailing empty columns if any? Keep consistent col_count across rows
+                if not raw_rows:
+                    sheet_payload = {
+                        "index": idx,
+                        "title": name,
+                        "headers": [],
+                        "rows": [],
+                        "total_rows": 0,
+                        "col_count": 0,
+                        "rows_truncated": False,
+                        "cols_truncated": False,
+                    }
+                else:
+                    col_count = min(col_limit, max(len(r) for r in raw_rows))
+                    headers = raw_rows[0]
+                    if len(headers) < col_count:
+                        headers = headers + [""] * (col_count - len(headers))
+                    data_rows = [r + [""] * (col_count - len(r)) if len(r) < col_count else r for r in raw_rows[1:]]
+                    sheet_payload = {
+                        "index": idx,
+                        "title": name,
+                        "headers": headers,
+                        "rows": data_rows,
+                        "total_rows": len(data_rows),
+                        "col_count": col_count,
+                        "rows_truncated": rows_truncated,
+                        "cols_truncated": cols_truncated,
+                    }
+                sheets.append(sheet_payload)
+        finally:
+            wb.close()
+
+    if not sheets:
+        return {
+            "sheets": [],
+            "active_sheet": 0,
+            "sheet_count": 0,
+            "total_sheets": 0,
+            "sheets_truncated": False,
+            "max_rows": row_limit,
+            "max_cols": col_limit,
+            "max_sheets": sheet_limit,
+        }
+
+    active_idx = max(0, min(len(sheets) - 1, int(sheet_index or 0)))
+    # Paginate active sheet; keep other sheets bounded for instant JS tab switching
+    paginated_sheets: list[dict] = []
+    for s in sheets:
+        if s["index"] == active_idx:
+            paginated = paginate_table_rows(s, page=page, page_size=PREVIEW_TABLE_PAGE_SIZE)
+        else:
+            paginated = paginate_table_rows(s, page=1, page_size=PREVIEW_TABLE_PAGE_SIZE)
+        paginated_sheets.append(paginated)
+
+    return {
+        "sheets": paginated_sheets,
+        "active_sheet": active_idx,
+        "sheet_count": len(paginated_sheets),
+        "total_sheets": len(all_names),
+        "sheets_truncated": sheets_truncated,
+        "max_rows": row_limit,
+        "max_cols": col_limit,
+        "max_sheets": sheet_limit,
+        "active_payload": paginated_sheets[active_idx],
+    }
+
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def _sanitize_ipynb_html(raw_html: str) -> str:
+    cleaned = nh3.clean(
+        raw_html or "",
+        tags=_SAFE_MD_TAGS,
+        clean_content_tags=_SAFE_MD_CLEAN_CONTENT_TAGS,
+        attributes=_SAFE_MD_ATTRIBUTES,
+        url_schemes=_SAFE_MD_URL_SCHEMES,
+        link_rel="noopener noreferrer",
+        strip_comments=True,
+    )
+    return mark_safe(cleaned)
+
+
+def _validate_ipynb_image_b64(raw_b64, expected_sig: bytes, mime: str) -> str | None:
+    if isinstance(raw_b64, list):
+        raw_b64 = "".join(str(x) for x in raw_b64)
+    if not isinstance(raw_b64, str) or not raw_b64.strip():
+        return None
+    compact = "".join(raw_b64.split())
+    if len(compact) > (PREVIEW_IPYNB_MAX_IMAGE_BYTES * 4) // 3 + 16:
+        return None
+    try:
+        decoded = base64.b64decode(compact, validate=True)
+    except (ValueError, TypeError):
+        return None
+    if len(decoded) > PREVIEW_IPYNB_MAX_IMAGE_BYTES or not decoded.startswith(expected_sig):
+        return None
+    clean_b64 = base64.b64encode(decoded).decode("ascii")
+    return f"data:{mime};base64,{clean_b64}"
+
+
+def parse_bounded_ipynb(
+    raw_text: str,
+    *,
+    diagram_frame_url: str = "",
+    version_id: int | None = None,
+) -> dict:
+    """Parse a Jupyter Notebook (.ipynb) safely with sanitized Markdown, Pygments code, and bounded outputs."""
+    data = json.loads(raw_text)
+    if not isinstance(data, dict) or not isinstance(data.get("cells"), list):
+        raise ValueError("Invalid Jupyter Notebook structure")
+
+    meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+    kernelspec = meta.get("kernelspec") if isinstance(meta.get("kernelspec"), dict) else {}
+    lang_info = meta.get("language_info") if isinstance(meta.get("language_info"), dict) else {}
+    language = str(kernelspec.get("language") or lang_info.get("name") or "python").strip().lower() or "python"
+    lang_ext = {
+        "python": ".py",
+        "r": ".r",
+        "julia": ".jl",
+        "javascript": ".js",
+        "typescript": ".ts",
+        "bash": ".sh",
+        "sh": ".sh",
+        "sql": ".sql",
+        "c++": ".cpp",
+        "c": ".c",
+        "rust": ".rs",
+        "go": ".go",
+    }.get(language, f".{language}" if language.isalnum() else ".py")
+
+    raw_cells = data["cells"]
+    cells_truncated = len(raw_cells) > PREVIEW_IPYNB_MAX_CELLS
+    cells: list[dict] = []
+    mermaid_offset = 0
+
+    for idx, cell in enumerate(raw_cells[:PREVIEW_IPYNB_MAX_CELLS]):
+        if not isinstance(cell, dict):
+            continue
+        cell_type = str(cell.get("cell_type") or "raw").strip().lower()
+        src_raw = cell.get("source")
+        source_text = ("".join(str(x) for x in src_raw) if isinstance(src_raw, list) else str(src_raw or "")).replace(
+            "\x00", ""
+        )
+
+        if cell_type == "markdown":
+            md_res = render_markdown_preview(
+                source_text,
+                diagram_frame_url=diagram_frame_url,
+                version_id=version_id,
+                mermaid_offset=mermaid_offset,
+            )
+            mermaid_offset += md_res["mermaid_count"]
+            cells.append(
+                {
+                    "index": idx + 1,
+                    "cell_type": "markdown",
+                    "html": md_res["html"],
+                }
+            )
+        elif cell_type == "code":
+            exec_count = cell.get("execution_count")
+            normalized_code = source_text.replace("\r\n", "\n").replace("\r", "\n")
+            code_lines = normalized_code.split("\n")
+            highlighted = highlight_code_lines(normalized_code, extension=lang_ext)
+            outputs_out: list[dict] = []
+            raw_outputs = cell.get("outputs") if isinstance(cell.get("outputs"), list) else []
+            for out in raw_outputs[:PREVIEW_IPYNB_MAX_OUTPUTS]:
+                if not isinstance(out, dict):
+                    continue
+                out_type = str(out.get("output_type") or "")
+                if out_type == "stream":
+                    txt = out.get("text")
+                    stream_text = ("".join(str(x) for x in txt) if isinstance(txt, list) else str(txt or "")).replace(
+                        "\x00", ""
+                    )
+                    if stream_text:
+                        outputs_out.append({"kind": "text", "text": stream_text[:50_000]})
+                elif out_type == "error":
+                    ename = str(out.get("ename") or "Error")
+                    evalue = str(out.get("evalue") or "")
+                    tb_list = out.get("traceback") if isinstance(out.get("traceback"), list) else []
+                    tb_text = _ANSI_ESCAPE_RE.sub("", "\n".join(str(x) for x in tb_list))
+                    err_body = f"{ename}: {evalue}".strip()
+                    if tb_text:
+                        err_body = f"{err_body}\n{tb_text}" if err_body else tb_text
+                    outputs_out.append({"kind": "error", "text": err_body[:20_000]})
+                elif out_type in {"execute_result", "display_data"}:
+                    bundle = out.get("data") if isinstance(out.get("data"), dict) else {}
+                    png_uri = _validate_ipynb_image_b64(bundle.get("image/png"), b"\x89PNG\r\n\x1a\n", "image/png")
+                    if png_uri:
+                        outputs_out.append({"kind": "image", "src": png_uri})
+                        continue
+                    jpg_uri = _validate_ipynb_image_b64(bundle.get("image/jpeg"), b"\xff\xd8\xff", "image/jpeg")
+                    if jpg_uri:
+                        outputs_out.append({"kind": "image", "src": jpg_uri})
+                        continue
+                    if "text/html" in bundle:
+                        raw_out_html = bundle["text/html"]
+                        html_str = (
+                            "".join(str(x) for x in raw_out_html)
+                            if isinstance(raw_out_html, list)
+                            else str(raw_out_html or "")
+                        )
+                        outputs_out.append({"kind": "html", "html": _sanitize_ipynb_html(html_str[:100_000])})
+                        continue
+                    if "text/plain" in bundle:
+                        raw_plain = bundle["text/plain"]
+                        plain_str = (
+                            "".join(str(x) for x in raw_plain) if isinstance(raw_plain, list) else str(raw_plain or "")
+                        ).replace("\x00", "")
+                        if plain_str:
+                            outputs_out.append({"kind": "text", "text": plain_str[:50_000]})
+            cells.append(
+                {
+                    "index": idx + 1,
+                    "cell_type": "code",
+                    "execution_count": exec_count,
+                    "language": language,
+                    "text": source_text,
+                    "lines": code_lines if len(code_lines) <= PREVIEW_CODE_MAX_LINES else None,
+                    "highlighted_lines": highlighted,
+                    "outputs": outputs_out,
+                }
+            )
+        else:
+            cells.append(
+                {
+                    "index": idx + 1,
+                    "cell_type": "raw",
+                    "text": source_text[:50_000],
+                }
+            )
+
+    return {
+        "language": language,
+        "cell_count": len(raw_cells),
+        "cells": cells,
+        "cells_truncated": cells_truncated,
+        "max_cells": PREVIEW_IPYNB_MAX_CELLS,
     }
 
 
@@ -1078,7 +1896,13 @@ def build_preview_context(
     preview_url: str = "",
     precomputed_zip: dict | None = None,
     include_extracted_text: bool = True,
+    sheet_index: int = 0,
+    table_page: int = 1,
+    tiff_page: int = 1,
+    diagram_frame_url: str = "",
 ) -> dict:
+    from .archives import detect_archive_format, inspect_archive
+
     if not version or not version.original_file:
         return {
             "preview_kind": "unavailable",
@@ -1090,6 +1914,7 @@ def build_preview_context(
         }
 
     extension = (version.extension or "").lower()
+    archive_fmt = detect_archive_format(getattr(version, "original_name", "") or "", extension)
     extracted_text = ""
     extracted_truncated = False
     if include_extracted_text and extension not in TEXT_PREVIEW_EXTENSIONS:
@@ -1097,7 +1922,47 @@ def build_preview_context(
     max_bytes = int(getattr(settings, "PREVIEW_TEXT_MAX_BYTES", 2 * 1024 * 1024))
     max_bytes_mb = max(1, round(max_bytes / (1024 * 1024)))
 
-    if content_type == "application/pdf":
+    if extension in TIFF_PREVIEW_EXTENSIONS:
+        try:
+            tiff_info = inspect_tiff_pages(version.original_file, sha256=getattr(version, "sha256", "") or "")
+            page_count = tiff_info["page_count"]
+            cur_page = max(1, min(page_count, int(tiff_page or 1)))
+            preview_kind = "tiff"
+            preview_payload = {
+                **tiff_info,
+                "current_page": cur_page,
+                "pages": list(range(1, page_count + 1)),
+                "has_prev": cur_page > 1,
+                "has_next": cur_page < page_count,
+                "prev_page": cur_page - 1,
+                "next_page": cur_page + 1,
+            }
+        except (OSError, ValueError):
+            preview_kind = "unavailable"
+            preview_payload = {"error": "TIFF 图像文件无法解析或已损坏，请直接下载原件查看。"}
+    elif extension in XLSX_PREVIEW_EXTENSIONS:
+        try:
+            xlsx_data = parse_bounded_xlsx(
+                version.original_file,
+                sheet_index=sheet_index,
+                page=table_page,
+            )
+            preview_kind = "xlsx"
+            preview_payload = {
+                **xlsx_data,
+                "max_bytes_mb": max_bytes_mb,
+            }
+        except (OSError, ValueError):
+            if version.preview_file:
+                preview_kind = "pdf"
+                preview_payload = {
+                    "content_type": "application/pdf",
+                    "is_office_converted": True,
+                }
+            else:
+                preview_kind = "unavailable"
+                preview_payload = {"error": "工作簿暂时无法解析，请直接下载原件查看。"}
+    elif content_type == "application/pdf":
         preview_kind = "pdf"
         preview_payload = {
             "content_type": "application/pdf",
@@ -1109,6 +1974,12 @@ def build_preview_context(
     elif extension in IMAGE_PREVIEW_FORMATS:
         preview_kind = "image"
         preview_payload = {"content_type": IMAGE_PREVIEW_FORMATS[extension][1]}
+    elif extension in VIDEO_PREVIEW_EXTENSIONS:
+        preview_kind = "video"
+        preview_payload = {"content_type": MEDIA_PREVIEW_MIME_TYPES[extension]}
+    elif extension in AUDIO_PREVIEW_EXTENSIONS:
+        preview_kind = "audio"
+        preview_payload = {"content_type": MEDIA_PREVIEW_MIME_TYPES[extension]}
     elif extension == ".pdf" or (extension in OFFICE_PREVIEW_EXTENSIONS and bool(version.preview_file)):
         preview_kind = "pdf"
         preview_payload = {
@@ -1118,9 +1989,16 @@ def build_preview_context(
     elif extension in MARKDOWN_PREVIEW_EXTENSIONS:
         try:
             raw_text, truncated, total_size = read_bounded_text(version.original_file)
+            md_rendered = render_markdown_preview(
+                raw_text,
+                diagram_frame_url=diagram_frame_url,
+                version_id=getattr(version, "pk", None),
+            )
             preview_kind = "markdown"
             preview_payload = {
-                "html": render_safe_markdown(raw_text),
+                "html": md_rendered["html"],
+                "has_math": md_rendered["has_math"],
+                "mermaid_count": md_rendered["mermaid_count"],
                 "truncated": truncated,
                 "total_size": total_size,
                 "max_bytes_mb": max_bytes_mb,
@@ -1141,13 +2019,35 @@ def build_preview_context(
                 if stored_text:
                     extracted_text = stored_text
                     extracted_truncated = len(stored_text) >= 1_000_000
-    elif extension in CSV_PREVIEW_EXTENSIONS:
+    elif extension in IPYNB_PREVIEW_EXTENSIONS:
         try:
             raw_text, truncated, total_size = read_bounded_text(version.original_file)
-            csv_data = parse_bounded_csv(raw_text)
+            nb_data = parse_bounded_ipynb(
+                raw_text,
+                diagram_frame_url=diagram_frame_url,
+                version_id=getattr(version, "pk", None),
+            )
+            preview_kind = "ipynb"
+            preview_payload = {
+                **nb_data,
+                "truncated": truncated,
+                "total_size": total_size,
+                "max_bytes_mb": max_bytes_mb,
+            }
+        except (OSError, ValueError, json.JSONDecodeError):
+            preview_kind = "unavailable"
+            preview_payload = {"error": "Jupyter Notebook 文件格式无效或暂时无法读取，请下载原件查看。"}
+    elif extension in (CSV_PREVIEW_EXTENSIONS | TSV_PREVIEW_EXTENSIONS):
+        is_tsv = extension in TSV_PREVIEW_EXTENSIONS
+        try:
+            raw_text, truncated, total_size = read_bounded_text(version.original_file)
+            csv_data = parse_bounded_csv(raw_text, delimiter="\t" if is_tsv else ",")
+            csv_data = paginate_table_rows(csv_data, page=table_page, page_size=PREVIEW_TABLE_PAGE_SIZE)
             preview_kind = "csv"
             preview_payload = {
                 **csv_data,
+                "is_tsv": is_tsv,
+                "format_label": "TSV" if is_tsv else "CSV",
                 "truncated": truncated,
                 "total_size": total_size,
                 "max_bytes_mb": max_bytes_mb,
@@ -1173,10 +2073,16 @@ def build_preview_context(
             raw_text, truncated, total_size = read_bounded_text(version.original_file)
             normalized_text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
             raw_lines = normalized_text.split("\n")
+            highlighted = highlight_code_lines(
+                normalized_text,
+                extension=extension,
+                filename=getattr(version, "original_name", "") or "",
+            )
             preview_kind = "text"
             preview_payload = {
                 "text": raw_text,
                 "lines": raw_lines if len(raw_lines) <= PREVIEW_CODE_MAX_LINES else None,
+                "highlighted_lines": highlighted,
                 "truncated": truncated,
                 "total_size": total_size,
                 "max_bytes_mb": max_bytes_mb,
@@ -1198,14 +2104,33 @@ def build_preview_context(
                 if stored_text:
                     extracted_text = stored_text
                     extracted_truncated = len(stored_text) >= 1_000_000
-    elif extension in ARCHIVE_PREVIEW_EXTENSIONS:
+    elif extension in ARCHIVE_PREVIEW_EXTENSIONS or archive_fmt is not None:
         try:
-            zip_data = precomputed_zip if precomputed_zip is not None else inspect_zip_archive(version.original_file)
+            if precomputed_zip is not None:
+                zip_data = precomputed_zip
+            elif archive_fmt == "zip":
+                zip_data = inspect_zip_archive(version.original_file)
+            else:
+                zip_data = inspect_archive(
+                    version.original_file,
+                    filename=getattr(version, "original_name", "") or "",
+                    extension=extension,
+                )
+            zip_data.setdefault("archive_format", archive_fmt or "zip")
+            zip_data.setdefault(
+                "can_extract", (archive_fmt or "zip") in {"zip", "tar", "tar.gz", "tar.bz2", "tar.xz", "7z"}
+            )
+            zip_data.setdefault("can_convert_to_zip", (archive_fmt or "zip") != "zip")
             preview_kind = "zip"
             preview_payload = zip_data
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
             preview_kind = "unavailable"
-            preview_payload = {"error": "压缩包无法解析或已损坏，请直接下载原件检查。"}
+            msg = (
+                str(exc)
+                if ("RAR" in str(exc) or "7z" in str(exc) or "工具" in str(exc))
+                else "压缩包无法解析或已损坏，请直接下载原件检查。"
+            )
+            preview_payload = {"error": msg}
     else:
         preview_kind = "unavailable"
         preview_payload = {}
@@ -1220,10 +2145,27 @@ def build_preview_context(
     }
 
 
-def build_detail_preview_context(version, *, view_mode: str = "original", preview_url: str = "") -> dict:
+def build_detail_preview_context(
+    version,
+    *,
+    view_mode: str = "original",
+    preview_url: str = "",
+    sheet_index: int = 0,
+    table_page: int = 1,
+    tiff_page: int = 1,
+    diagram_frame_url: str = "",
+) -> dict:
     active_mode = "text" if view_mode == "text" else "original"
     include_text = active_mode == "text"
-    context = build_preview_context(version, preview_url=preview_url, include_extracted_text=include_text)
+    context = build_preview_context(
+        version,
+        preview_url=preview_url,
+        include_extracted_text=include_text,
+        sheet_index=sheet_index,
+        table_page=table_page,
+        tiff_page=tiff_page,
+        diagram_frame_url=diagram_frame_url,
+    )
     context["active_preview_mode"] = active_mode
     if include_text:
         context["extracted_text_length"] = len(context["extracted_text"])

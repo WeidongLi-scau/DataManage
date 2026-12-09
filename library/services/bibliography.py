@@ -5,7 +5,7 @@ import unicodedata
 import bibtexparser
 from django.db.models import Q
 
-from ..models import Journal, Material, PublicationMetadata
+from ..models import Journal, Material, PublicationMetadata, normalize_tag_name
 from ..permissions import accessible_materials
 from .validation import parse_ascii_int, parse_safe_date
 
@@ -131,7 +131,15 @@ def _entry_to_dict(entry, *, total_entries=1, include_raw=False):
 
     title = fields.get("title", "")
     authors = fields.get("author", fields.get("editor", ""))
-    journal_name = fields.get("journal", fields.get("journaltitle", fields.get("booktitle", "")))
+    booktitle = fields.get("booktitle", "")
+    publisher = fields.get("publisher", "")
+    institution = fields.get("institution", "")
+    school = fields.get("school", "")
+    journal_name = fields.get("journal", fields.get("journaltitle", booktitle))
+    abstract = fields.get("abstract", "")
+    keywords = fields.get("keywords", fields.get("keyword", ""))
+    entry_type = (getattr(entry, "entry_type", "article") or "article").strip().lower()
+    citation_key = (getattr(entry, "key", "") or "").strip()
     warnings = []
     if total_entries > 1:
         warnings.append(f"检测到 {total_entries} 条 BibTeX 文献，已默认解析第 1 条。")
@@ -152,13 +160,19 @@ def _entry_to_dict(entry, *, total_entries=1, include_raw=False):
         "publication_month": month,
         "publication_day": publication_date.day if publication_date else None,
         "journal_name": journal_name,
+        "booktitle": booktitle,
+        "publisher": publisher,
+        "institution": institution,
+        "school": school,
+        "abstract": abstract,
+        "keywords": keywords,
         "volume": fields.get("volume", ""),
         "issue": fields.get("number", fields.get("issue", "")),
         "pages": fields.get("pages", ""),
         "doi": fields.get("doi", ""),
         "url": fields.get("url", ""),
-        "entry_type": getattr(entry, "entry_type", "article") or "article",
-        "citation_key": getattr(entry, "key", "") or "",
+        "entry_type": entry_type,
+        "citation_key": citation_key,
         "warnings": warnings,
     }
     if include_raw:
@@ -488,6 +502,31 @@ def match_active_journal(journal_name: str, *, journal_lookup=None):
     ).first()
 
 
+def normalize_bib_keywords(raw_keywords: str, existing_tags: str = "", *, max_length: int = 500) -> str:
+    """Merge existing Material tags and BibTeX keywords without case-insensitive duplicates."""
+    tokens: list[str] = []
+    seen: set[str] = set()
+    for source, pattern in ((existing_tags, r"[,，]+"), (raw_keywords, r"[,，;；]+")):
+        for raw_part in re.split(pattern, str(source or "")):
+            cleaned = normalize_tag_name(raw_part)[:80]
+            if not cleaned:
+                continue
+            key = cleaned.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            tokens.append(cleaned)
+    selected: list[str] = []
+    current_len = 0
+    for token in tokens:
+        sep_len = 2 if selected else 0
+        if current_len + sep_len + len(token) > max_length:
+            break
+        selected.append(token)
+        current_len += sep_len + len(token)
+    return ", ".join(selected)
+
+
 def save_publication(material, values, *, journal_lookup=None):
     journal = values.get("journal")
     journal_name = (values.get("journal_name") or "").strip()
@@ -503,25 +542,36 @@ def save_publication(material, values, *, journal_lookup=None):
     if author_role not in set(PublicationMetadata.AuthorRole.values):
         author_role = ""
     corresponding_authors = (values.get("corresponding_authors") or "").strip()[:500]
+    defaults = {
+        "bibtex_raw": values.get("bibtex_raw", ""),
+        "authors": authors,
+        "authors_search": build_authors_search_text(authors),
+        "author_role": author_role,
+        "corresponding_authors": corresponding_authors,
+        "publication_date": publication_date,
+        "publication_year": publication_date.year if publication_date else publication_year,
+        "publication_month": publication_date.month if publication_date else publication_month,
+        "journal": journal,
+        "journal_name": journal_name,
+        "volume": values.get("volume", ""),
+        "issue": values.get("issue", ""),
+        "pages": values.get("pages", ""),
+        "doi": values.get("doi", ""),
+        "url": values.get("url", ""),
+    }
+    if "entry_type" in values:
+        defaults["entry_type"] = (values.get("entry_type") or "").strip().lower()[:64]
+    if "citation_key" in values:
+        defaults["citation_key"] = (values.get("citation_key") or "").strip()[:120]
+    if "booktitle" in values:
+        defaults["booktitle"] = (values.get("booktitle") or "").strip()[:255]
+    if any(k in values for k in ("publisher", "school", "institution")):
+        defaults["publisher"] = (
+            values.get("publisher") or values.get("school") or values.get("institution") or ""
+        ).strip()[:255]
     publication, _ = PublicationMetadata.objects.update_or_create(
         material=material,
-        defaults={
-            "bibtex_raw": values.get("bibtex_raw", ""),
-            "authors": authors,
-            "authors_search": build_authors_search_text(authors),
-            "author_role": author_role,
-            "corresponding_authors": corresponding_authors,
-            "publication_date": publication_date,
-            "publication_year": publication_date.year if publication_date else publication_year,
-            "publication_month": publication_date.month if publication_date else publication_month,
-            "journal": journal,
-            "journal_name": journal_name,
-            "volume": values.get("volume", ""),
-            "issue": values.get("issue", ""),
-            "pages": values.get("pages", ""),
-            "doi": values.get("doi", ""),
-            "url": values.get("url", ""),
-        },
+        defaults=defaults,
     )
     return publication
 
