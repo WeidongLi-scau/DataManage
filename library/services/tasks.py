@@ -20,9 +20,19 @@ from django.core.files.storage import default_storage
 from django.db import transaction
 from django.utils import timezone
 from docx import Document as DocxDocument  # noqa: F401
+from PIL import Image
 from pypdf import PdfReader
+from rq import Retry, get_current_job
 
-from ..models import MaterialVersion, UploadBatchItem
+try:
+    import openpyxl
+except ImportError:  # pragma: no cover
+    openpyxl = None
+
+from ..models import AuditLog, MaterialVersion, UploadBatchItem
+from .content_security import scan_file_content_security
+from .metadata_extract import extract_ooxml_metadata, extract_pdf_metadata
+from .ocr import OCR_IMAGE_EXTENSIONS, PAGE_BREAK_SEPARATOR, effective_char_count, run_ocr, should_run_ocr
 from .preview import (
     ARCHIVE_PREVIEW_EXTENSIONS,
     ARCHIVE_PREVIEW_MIME_TYPES,
@@ -52,6 +62,26 @@ _LOG_CTRL_RE = re.compile(r"[\r\n\t\x00-\x1f\x7f]")
 def _sanitize_log(value, max_len=64):
     cleaned = _LOG_CTRL_RE.sub(" ", str(value or "")).strip()
     return cleaned[:max_len]
+
+
+def _notify_processing_failed_safe(version, error_message: str = "") -> None:
+    if version is None or not getattr(version, "pk", None):
+        return
+    material = getattr(version, "material", None)
+    if material is None:
+        return
+    try:
+        from . import notifications as notifications_service
+
+        fn = getattr(notifications_service, "notify_processing_failed", None)
+        if not callable(fn):
+            return
+        try:
+            fn(material, version, error_message)
+        except TypeError:
+            fn(material, version)
+    except Exception:
+        logger.debug("notify_processing_failed skipped", exc_info=True)
 
 
 def _sanitize_extracted_text(text, *, max_chars=1_000_000):
@@ -92,6 +122,8 @@ _ZIP_README_NAMES = {"archive_readme.md", "readme.md"}
 _PPTX_SLIDE_RE = re.compile(r"^ppt/slides/slide(\d+)\.xml$")
 _PPTX_NOTES_RE = re.compile(r"^ppt/notesSlides/notesSlide(\d+)\.xml$")
 _XLSX_SHEET_RE = re.compile(r"^xl/worksheets/sheet(\d+)\.xml$")
+_DOCX_HEADER_RE = re.compile(r"^word/header(\d*)\.xml$")
+_DOCX_FOOTER_RE = re.compile(r"^word/footer(\d*)\.xml$")
 
 
 _OFFICE_ZIP_MAX_ENTRIES = 5000
@@ -384,6 +416,27 @@ def _validate_docx_xml_parts(path, *, max_xml_bytes=_DOCX_XML_MAX_BYTES, max_rat
                 raise ValueError("XML DOCTYPE/ENTITY declarations are not allowed")
 
 
+def _word_xml_part_order(archive_names):
+    names_set = set(archive_names)
+    parts = []
+    if "word/document.xml" in names_set:
+        parts.append("word/document.xml")
+    headers = sorted(
+        ((int(m.group(1) or 0), name) for name in names_set if (m := _DOCX_HEADER_RE.match(name))),
+        key=lambda item: (item[0], item[1]),
+    )
+    footers = sorted(
+        ((int(m.group(1) or 0), name) for name in names_set if (m := _DOCX_FOOTER_RE.match(name))),
+        key=lambda item: (item[0], item[1]),
+    )
+    parts.extend(name for _, name in headers)
+    parts.extend(name for _, name in footers)
+    for extra_part in ("word/footnotes.xml", "word/comments.xml"):
+        if extra_part in names_set:
+            parts.append(extra_part)
+    return parts
+
+
 def _extract_docx_text(
     path,
     *,
@@ -391,7 +444,7 @@ def _extract_docx_text(
     max_ratio=_DOCX_XML_MAX_RATIO,
     max_chars=1_000_000,
 ):
-    """Validate .docx XML entries and stream-extract paragraph text with a 1M-char early stop."""
+    """Validate .docx XML entries and stream-extract body, headers, footers, footnotes, and comments."""
     _validate_docx_xml_parts(path, max_xml_bytes=max_xml_bytes, max_ratio=max_ratio)
     lines = []
     total_chars = 0
@@ -413,33 +466,37 @@ def _extract_docx_text(
     with zipfile.ZipFile(path) as archive:
         if "word/document.xml" not in archive.namelist():
             return ""
-        with archive.open("word/document.xml", "r") as xml_stream:
-            for _, elem in ET.iterparse(xml_stream, events=("end",)):
-                tag = elem.tag
-                if tag.endswith("}p") or tag == "p":
-                    parts = []
-                    _collect_paragraph_text(elem, parts)
-                    elem.clear()
-                    cleaned = "".join(parts).replace("\x00", "").strip()
-                    if not cleaned:
-                        continue
-                    sep = 1 if lines else 0
-                    remaining = max_chars - total_chars - sep
-                    if remaining <= 0:
-                        break
-                    if len(cleaned) > remaining:
-                        cleaned = cleaned[:remaining]
-                    lines.append(cleaned)
-                    total_chars += sep + len(cleaned)
-                    if total_chars >= max_chars:
-                        break
-                elif tag.endswith("}tbl") or tag == "tbl" or tag.endswith("}body") or tag == "body":
-                    elem.clear()
+        for part_name in _word_xml_part_order(archive.namelist()):
+            if total_chars >= max_chars:
+                break
+            with archive.open(part_name, "r") as xml_stream:
+                for _, elem in ET.iterparse(xml_stream, events=("end",)):
+                    tag = elem.tag
+                    if tag.endswith("}p") or tag == "p":
+                        parts = []
+                        _collect_paragraph_text(elem, parts)
+                        elem.clear()
+                        cleaned = "".join(parts).replace("\x00", "").strip()
+                        if not cleaned:
+                            continue
+                        sep = 1 if lines else 0
+                        remaining = max_chars - total_chars - sep
+                        if remaining <= 0:
+                            total_chars = max_chars
+                            break
+                        if len(cleaned) > remaining:
+                            cleaned = cleaned[:remaining]
+                        lines.append(cleaned)
+                        total_chars += sep + len(cleaned)
+                        if total_chars >= max_chars:
+                            break
+                    elif tag.endswith("}tbl") or tag == "tbl" or tag.endswith("}body") or tag == "body":
+                        elem.clear()
     return "\n".join(lines)[:max_chars]
 
 
 def _extract_word_xml_text(path, *, max_xml_bytes=20 * 1024 * 1024, max_chars=1_000_000):
-    """Extract paragraph and table text directly from word/document.xml (supports real .docm packages)."""
+    """Extract paragraph, table, header, footer, footnote, and comment text (supports .docm packages)."""
     lines = []
     total_chars = 0
     budget = max_xml_bytes
@@ -461,26 +518,30 @@ def _extract_word_xml_text(path, *, max_xml_bytes=20 * 1024 * 1024, max_chars=1_
     with zipfile.ZipFile(path) as archive:
         if "word/document.xml" not in archive.namelist():
             return ""
-        root, _ = _read_zip_xml_root(archive, "word/document.xml", budget)
-        for elem in root.iter():
-            tag = elem.tag
-            if tag.endswith("}p") or tag == "p":
-                parts = []
-                _collect_paragraph_text(elem, parts)
-                cleaned = "".join(parts).replace("\x00", "").strip()
-                if not cleaned:
-                    continue
-                sep = 1 if lines else 0
-                remaining = max_chars - total_chars - sep
-                if remaining <= 0:
-                    break
-                if len(cleaned) > remaining:
-                    cleaned = cleaned[:remaining]
-                lines.append(cleaned)
-                total_chars += sep + len(cleaned)
-                if total_chars >= max_chars:
-                    break
-        root.clear()
+        for part_name in _word_xml_part_order(archive.namelist()):
+            if budget <= 0 or total_chars >= max_chars:
+                break
+            root, budget = _read_zip_xml_root(archive, part_name, budget)
+            for elem in root.iter():
+                tag = elem.tag
+                if tag.endswith("}p") or tag == "p":
+                    parts = []
+                    _collect_paragraph_text(elem, parts)
+                    cleaned = "".join(parts).replace("\x00", "").strip()
+                    if not cleaned:
+                        continue
+                    sep = 1 if lines else 0
+                    remaining = max_chars - total_chars - sep
+                    if remaining <= 0:
+                        total_chars = max_chars
+                        break
+                    if len(cleaned) > remaining:
+                        cleaned = cleaned[:remaining]
+                    lines.append(cleaned)
+                    total_chars += sep + len(cleaned)
+                    if total_chars >= max_chars:
+                        break
+            root.clear()
     return "\n".join(lines)[:max_chars]
 
 
@@ -522,13 +583,40 @@ def _extract_pptx_text(path, *, max_xml_bytes=20 * 1024 * 1024, max_chars=1_000_
     return "\n".join(chunks)[:max_chars]
 
 
-def _extract_xlsx_text(path, *, max_xml_bytes=20 * 1024 * 1024, max_chars=1_000_000):
+def _resolve_xlsx_sheet_names(archive, names, budget):
+    sheet_names_by_path = {}
+    rels_by_id = {}
+    if "xl/_rels/workbook.xml.rels" in names and budget > 0:
+        rels_root, budget = _read_zip_xml_root(archive, "xl/_rels/workbook.xml.rels", budget)
+        for rel in rels_root:
+            rid = rel.attrib.get("Id", "")
+            target = (rel.attrib.get("Target", "") or "").lstrip("/")
+            if rid and target:
+                if not target.startswith("xl/"):
+                    target = f"xl/{target}"
+                rels_by_id[rid] = target
+        rels_root.clear()
+    if "xl/workbook.xml" in names and budget > 0:
+        wb_root, budget = _read_zip_xml_root(archive, "xl/workbook.xml", budget)
+        for elem in wb_root.iter():
+            if elem.tag.endswith("}sheet") or elem.tag == "sheet":
+                name = (elem.attrib.get("name") or "").replace("\x00", "").strip()
+                rid = next((val for key, val in elem.attrib.items() if key.endswith("}id") or key == "r:id"), "")
+                target = rels_by_id.get(rid, "")
+                if name and target:
+                    sheet_names_by_path[target] = name
+        wb_root.clear()
+    return sheet_names_by_path, budget
+
+
+def _extract_xlsx_text_xml(path, *, max_xml_bytes=20 * 1024 * 1024, max_chars=1_000_000):
     lines = []
     total_chars = 0
     budget = max_xml_bytes
     shared_strings = []
     with zipfile.ZipFile(path) as archive:
         names = set(archive.namelist())
+        sheet_names_by_path, budget = _resolve_xlsx_sheet_names(archive, names, budget)
         if "xl/sharedStrings.xml" in names and budget > 0:
             ss_root, budget = _read_zip_xml_root(archive, "xl/sharedStrings.xml", budget)
             for si in ss_root:
@@ -557,9 +645,19 @@ def _extract_xlsx_text(path, *, max_xml_bytes=20 * 1024 * 1024, max_chars=1_000_
             ((int(m.group(1)), name) for name in names if (m := _XLSX_SHEET_RE.match(name))),
             key=lambda item: item[0],
         )
-        for _, name in sheets:
+        for sheet_idx, name in sheets:
             if budget <= 0 or total_chars >= max_chars:
                 break
+            sheet_title = sheet_names_by_path.get(name, f"Sheet{sheet_idx}")
+            if sheet_title:
+                title_sep = 1 if lines else 0
+                title_rem = max_chars - total_chars - title_sep
+                if title_rem <= 0:
+                    total_chars = max_chars
+                    break
+                title_piece = sheet_title[:title_rem]
+                lines.append(title_piece)
+                total_chars += title_sep + len(title_piece)
             sheet_root, budget = _read_zip_xml_root(archive, name, budget)
             for row in sheet_root.iter():
                 if total_chars >= max_chars:
@@ -635,6 +733,97 @@ def _extract_xlsx_text(path, *, max_xml_bytes=20 * 1024 * 1024, max_chars=1_000_
     return "\n".join(lines)[:max_chars]
 
 
+def _validate_office_xml_safety(path, *, max_xml_bytes=_DOCX_XML_MAX_BYTES):
+    """Validate XML entries inside an OOXML package against XXE/DOCTYPE and total size budget."""
+    total_xml_bytes = 0
+    with zipfile.ZipFile(path) as archive:
+        for info in archive.infolist():
+            lower_name = (info.filename or "").lower()
+            if not (lower_name.endswith(".xml") or lower_name.endswith(".rels")):
+                continue
+            declared_size = max(0, int(info.file_size or 0))
+            if total_xml_bytes + declared_size > max_xml_bytes:
+                raise ValueError("OOXML XML payload exceeds safety budget")
+            chunks = []
+            entry_actual = 0
+            remaining_total = max_xml_bytes - total_xml_bytes
+            with archive.open(info, "r") as source:
+                while entry_actual <= remaining_total:
+                    chunk = source.read(min(65536, remaining_total - entry_actual + 1))
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    entry_actual += len(chunk)
+            if entry_actual > remaining_total:
+                raise ValueError("OOXML XML payload exceeds safety budget")
+            total_xml_bytes += entry_actual
+            decoded_lower = _decode_xml_for_guard(b"".join(chunks)).lower()
+            if "<!entity" in decoded_lower or "<!doctype" in decoded_lower:
+                raise ValueError("XML DOCTYPE/ENTITY declarations are not allowed")
+
+
+def _extract_xlsx_text(path, *, max_xml_bytes=20 * 1024 * 1024, max_chars=1_000_000):
+    _validate_office_xml_safety(path, max_xml_bytes=max_xml_bytes)
+    if openpyxl is not None:
+        wb = None
+        try:
+            wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+            lines = []
+            total_chars = 0
+            for sheet in wb.worksheets:
+                if total_chars >= max_chars:
+                    break
+                sheet_title = (sheet.title or "").replace("\x00", "").strip()
+                if sheet_title:
+                    sep = 1 if lines else 0
+                    rem = max_chars - total_chars - sep
+                    if rem <= 0:
+                        break
+                    piece = sheet_title[:rem]
+                    lines.append(piece)
+                    total_chars += sep + len(piece)
+                for row in sheet.iter_rows(values_only=True):
+                    if total_chars >= max_chars:
+                        break
+                    line_sep = 1 if lines else 0
+                    if total_chars + line_sep >= max_chars:
+                        total_chars = max_chars
+                        break
+                    row_budget = max_chars - total_chars - line_sep
+                    row_cells = []
+                    row_chars = 0
+                    for val in row:
+                        if val is None:
+                            continue
+                        cell_text = str(val).replace("\x00", "").strip()
+                        if not cell_text:
+                            continue
+                        cell_sep = 1 if row_cells else 0
+                        remaining = row_budget - row_chars - cell_sep
+                        if remaining <= 0:
+                            break
+                        if len(cell_text) > remaining:
+                            cell_text = cell_text[:remaining]
+                        row_cells.append(cell_text)
+                        row_chars += cell_sep + len(cell_text)
+                        if row_chars >= row_budget:
+                            break
+                    if row_cells:
+                        lines.append("\t".join(row_cells))
+                        total_chars += line_sep + row_chars
+            if lines:
+                return "\n".join(lines)[:max_chars]
+        except Exception as exc:
+            logger.debug("task.xlsx_openpyxl_fallback err=%s", type(exc).__name__)
+        finally:
+            if wb is not None:
+                try:
+                    wb.close()
+                except Exception:
+                    pass
+    return _extract_xlsx_text_xml(path, max_xml_bytes=max_xml_bytes, max_chars=max_chars)
+
+
 def recover_stale_processing_versions(*, stale_minutes=None, now=None):
     """Self-heal zombie PROCESSING tasks that timed out or whose worker died."""
     minutes = stale_minutes if stale_minutes is not None else getattr(settings, "STALE_PROCESSING_MINUTES", 15)
@@ -660,6 +849,7 @@ def recover_stale_processing_versions(*, stale_minutes=None, now=None):
                 status=MaterialVersion.Status.FAILED,
                 error_message=message,
             )
+            transaction.on_commit(lambda ver=version, msg=message: _notify_processing_failed_safe(ver, msg))
             recovered += 1
     if recovered:
         logger.warning("Recovered stale processing tasks count=%s cutoff_minutes=%s", recovered, minutes)
@@ -668,55 +858,172 @@ def recover_stale_processing_versions(*, stale_minutes=None, now=None):
 
 _ORIG_RECOVER_STALE_PROCESSING_VERSIONS = recover_stale_processing_versions
 
+RQ_RETRY_INTERVALS = [10, 60, 300]
+DEFAULT_RQ_RETRY = Retry(max=3, interval=RQ_RETRY_INTERVALS)
+
+
+def _is_in_rq_worker() -> bool:
+    try:
+        return get_current_job() is not None
+    except Exception:
+        return False
+
+
+def build_rq_retry(*, max_retries: int = 3, intervals=None) -> Retry:
+    return Retry(max=max_retries, interval=list(intervals or RQ_RETRY_INTERVALS))
+
+
+def enqueue_with_retry(
+    func_or_path,
+    *args,
+    queue_name: str = "default",
+    retry: Retry | None = None,
+    job_timeout: int | None = None,
+    **kwargs,
+):
+    import django_rq
+
+    queue = django_rq.get_queue(queue_name)
+    enqueue_kwargs = dict(kwargs)
+    enqueue_kwargs["retry"] = retry if retry is not None else build_rq_retry()
+    if job_timeout is not None:
+        enqueue_kwargs["job_timeout"] = job_timeout
+    return queue.enqueue(func_or_path, *args, **enqueue_kwargs)
+
+
+def enqueue_process_version(version_id: int, *, retry: Retry | None = None):
+    return enqueue_with_retry(
+        "library.tasks.process_version",
+        version_id,
+        queue_name="default",
+        retry=retry,
+        job_timeout=getattr(settings, "RQ_PROCESS_TIMEOUT", 600),
+    )
+
+
+enqueue_processing = enqueue_process_version
+
+
+def enqueue_index_versions_rq(version_ids, *, retry: Retry | None = None):
+    queue_name = "search" if "search" in getattr(settings, "RQ_QUEUES", {}) else "default"
+    return enqueue_with_retry(
+        "library.tasks.index_versions_task",
+        list(version_ids),
+        queue_name=queue_name,
+        retry=retry,
+        job_timeout=300,
+    )
+
+
+def enqueue_index_materials_rq(material_ids, *, retry: Retry | None = None):
+    queue_name = "search" if "search" in getattr(settings, "RQ_QUEUES", {}) else "default"
+    return enqueue_with_retry(
+        "library.tasks.index_materials_task",
+        list(material_ids),
+        queue_name=queue_name,
+        retry=retry,
+        job_timeout=300,
+    )
+
 
 def index_versions_task(version_ids):
-    _compat("index_versions", index_versions, _ORIG_INDEX_VERSIONS, ("library.search", "library.services.search"))(
-        version_ids
-    )
+    fn = _compat("index_versions", index_versions, _ORIG_INDEX_VERSIONS, ("library.search", "library.services.search"))
+    try:
+        return fn(version_ids)
+    except Exception:
+        if _is_in_rq_worker():
+            raise
+        logger.warning("task.index_versions_task failed outside RQ worker", exc_info=True)
+        return None
 
 
 def index_materials_task(material_ids):
-    _compat("index_materials", index_materials, _ORIG_INDEX_MATERIALS, ("library.search", "library.services.search"))(
-        material_ids
+    fn = _compat(
+        "index_materials", index_materials, _ORIG_INDEX_MATERIALS, ("library.search", "library.services.search")
     )
+    try:
+        return fn(material_ids)
+    except Exception:
+        if _is_in_rq_worker():
+            raise
+        logger.warning("task.index_materials_task failed outside RQ worker", exc_info=True)
+        return None
 
 
 def delete_materials_from_index_task(material_ids):
-    _compat(
+    fn = _compat(
         "delete_materials_from_index",
         delete_materials_from_index,
         _ORIG_DELETE_MATERIALS_FROM_INDEX,
         ("library.search", "library.services.search"),
-    )(material_ids)
+    )
+    try:
+        return fn(material_ids)
+    except Exception:
+        if _is_in_rq_worker():
+            raise
+        logger.warning("task.delete_materials_from_index_task failed outside RQ worker", exc_info=True)
+        return None
 
 
-def _extract_pdf_text_bounded(reader, *, max_chars=1_000_000) -> str:
+def _extract_pdf_pages_bounded(reader, *, max_chars=1_000_000) -> tuple[str, int, str]:
+    pages = list(getattr(reader, "pages", None) or [])
+    page_count = len(pages)
+    if page_count == 0:
+        return "", 0, ""
+    if page_count == 1:
+        single_text = (pages[0].extract_text() or "").replace("\x00", "")[:max_chars]
+        return single_text, 1, single_text[:16_000]
+
     chunks = []
+    first_two = []
     total = 0
-    for page in reader.pages:
+    has_non_empty = False
+    sep_len = len(PAGE_BREAK_SEPARATOR)
+    for idx, page in enumerate(pages):
         page_text = (page.extract_text() or "").replace("\x00", "")
-        if not page_text:
-            continue
-        sep = 1 if chunks else 0
-        remaining = max_chars - total - sep
+        if idx < 2 and page_text:
+            first_two.append(page_text)
+        if page_text.strip():
+            has_non_empty = True
+        prefix = PAGE_BREAK_SEPARATOR if idx > 0 else ""
+        remaining = max_chars - total - len(prefix)
         if remaining <= 0:
             break
         if len(page_text) > remaining:
             page_text = page_text[:remaining]
+        if prefix:
+            chunks.append(prefix)
+            total += sep_len
         chunks.append(page_text)
-        total += sep + len(page_text)
+        total += len(page_text)
         if total >= max_chars:
             break
-    return "\n".join(chunks)[:max_chars]
+    if not has_non_empty:
+        return "", page_count, ""
+    combined = "".join(chunks)[:max_chars]
+    return combined, page_count, "\n".join(first_two)[:16_000]
+
+
+def _extract_pdf_text_bounded(reader, *, max_chars=1_000_000) -> str:
+    combined, _, _ = _extract_pdf_pages_bounded(reader, max_chars=max_chars)
+    return combined
 
 
 def rebuild_search_index_task():
-    return _compat(
+    fn = _compat(
         "rebuild_search_index_all",
         rebuild_search_index_all,
         _ORIG_REBUILD_SEARCH_INDEX_ALL,
         ("library.search", "library.services.search"),
-    )()
+    )
+    try:
+        return fn()
+    except Exception:
+        if _is_in_rq_worker():
+            raise
+        logger.warning("task.rebuild_search_index_task failed outside RQ worker", exc_info=True)
+        return 0
 
 
 def _schedule_old_preview_cleanup(old_preview_name: str, new_preview_name: str) -> None:
@@ -786,11 +1093,20 @@ def process_version(version_id, *, force=False):
     if already_processing:
         return version.status
     if already_ready:
-        _compat("index_version", index_version, _ORIG_INDEX_VERSION, ("library.search", "library.services.search"))(
-            version
+        idx_fn = _compat(
+            "index_version", index_version, _ORIG_INDEX_VERSION, ("library.search", "library.services.search")
         )
+        try:
+            idx_fn(version)
+        except Exception:
+            if _is_in_rq_worker():
+                raise
+            logger.warning("task.process_version.index_failed version_id=%s", version.pk, exc_info=True)
         return version.status
     version.extracted_text = ""
+    version.extraction_meta = {}
+    version.suggested_metadata = {}
+    version.security_flags = {}
     old_preview_name = version.preview_file.name or ""
     try:
         path = _compat("Path", Path, _ORIG_PATH)(version.original_file.path)
@@ -806,6 +1122,29 @@ def process_version(version_id, *, force=False):
             version.sha256 = digest.hexdigest()
 
         ext = (version.extension or "").lower()
+        sec_flags = scan_file_content_security(
+            path,
+            filename=version.original_name or "",
+            extension=ext,
+            content_type=version.content_type or "",
+        )
+        version.security_flags = sec_flags
+        if sec_flags.get("risk_level") in {"warning", "blocked"}:
+            AuditLog.objects.create(
+                actor=version.created_by,
+                action="material.security.flagged",
+                object_type="MaterialVersion",
+                object_id=str(version.pk),
+                details={
+                    "material_id": version.material_id,
+                    "version_number": version.version_number,
+                    "filename": version.original_name,
+                    **sec_flags,
+                },
+            )
+        if sec_flags.get("risk_level") == "blocked":
+            raise ValueError("SECURITY_BLOCKED: 文件包含受限的高风险内容，已被安全策略拦截。")
+
         donor = None
         if not force and version.stored_file_id and path.is_file():
             candidate_donor = (
@@ -824,9 +1163,31 @@ def process_version(version_id, *, force=False):
                     bool(candidate_donor.preview_file) and default_storage.exists(candidate_donor.preview_file.name)
                 ):
                     donor = candidate_donor
+            if donor is not None and bool(getattr(settings, "OCR_ENABLED", True)):
+                donor_meta = donor.extraction_meta if isinstance(donor.extraction_meta, dict) else {}
+                if not donor_meta.get("ocr_applied"):
+                    if ext in OCR_IMAGE_EXTENSIONS:
+                        donor = None
+                    elif ext == ".pdf":
+                        donor_pages = donor_meta.get("page_count")
+                        if not donor_pages:
+                            min_cpp = max(1, int(getattr(settings, "OCR_MIN_CHARS_PER_PAGE", 30)))
+                            if effective_char_count(donor.extracted_text or "") < min_cpp * 1000:
+                                try:
+                                    donor_pages = len(PdfReader(str(path), strict=False).pages)
+                                except Exception:
+                                    donor_pages = 1
+                            else:
+                                donor_pages = 1
+                        if should_run_ocr(".pdf", donor.extracted_text or "", max(1, int(donor_pages))):
+                            donor = None
         if donor is not None:
             version.extracted_text = _sanitize_extracted_text(donor.extracted_text)
             version.content_type = donor.content_type or "application/octet-stream"
+            version.extraction_meta = dict(donor.extraction_meta) if isinstance(donor.extraction_meta, dict) else {}
+            version.suggested_metadata = (
+                dict(donor.suggested_metadata) if isinstance(donor.suggested_metadata, dict) else {}
+            )
             if ext in OFFICE_PREVIEW_EXTENSIONS and donor.preview_file:
                 version.preview_file.name = donor.preview_file.name
             version.status = MaterialVersion.Status.READY
@@ -838,6 +1199,9 @@ def process_version(version_id, *, force=False):
                         "sha256",
                         "extracted_text",
                         "content_type",
+                        "extraction_meta",
+                        "suggested_metadata",
+                        "security_flags",
                         "status",
                         "error_message",
                         "preview_file",
@@ -874,7 +1238,28 @@ def process_version(version_id, *, force=False):
             version.content_type = "application/pdf"
             try:
                 reader = PdfReader(str(path), strict=False)
-                version.extracted_text = _extract_pdf_text_bounded(reader)
+                extracted_text, page_count, first_pages_text = _extract_pdf_pages_bounded(reader)
+                if should_run_ocr(ext, extracted_text, page_count):
+                    ocr_res = run_ocr(path, ext)
+                    if ocr_res.ocr_applied and ocr_res.combined_text.strip():
+                        extracted_text = ocr_res.combined_text
+                        if not first_pages_text.strip():
+                            first_pages_text = ocr_res.combined_text[:16_000]
+                    meta_dict = ocr_res.to_extraction_meta()
+                    meta_dict["page_count"] = max(1, page_count) if page_count else ocr_res.page_count
+                    version.extraction_meta = meta_dict
+                else:
+                    version.extraction_meta = {
+                        "ocr_applied": False,
+                        "ocr_backend": "none",
+                        "ocr_status": "skipped_sufficient_text"
+                        if getattr(settings, "OCR_ENABLED", True)
+                        else "disabled",
+                        "page_count": max(1, page_count) if page_count else 0,
+                        "avg_chars_per_page": round(effective_char_count(extracted_text) / max(1, page_count), 2),
+                    }
+                version.extracted_text = extracted_text
+                version.suggested_metadata = extract_pdf_metadata(reader, text=first_pages_text)
             except Exception as exc:
                 logger.warning(
                     "task.process_version.pdf_extract_failed version_id=%s err=%s",
@@ -886,6 +1271,8 @@ def process_version(version_id, *, force=False):
         elif ext == ".docx" and _compat("_is_docx", _is_docx, _ORIG_IS_DOCX)(path):
             version.extracted_text = _extract_docx_text(path)
             version.content_type = OFFICE_MIME_TYPES[".docx"]
+            version.suggested_metadata = extract_ooxml_metadata(path)
+            version.extraction_meta = {"ocr_applied": False, "extractor": "docx"}
             try:
                 _compat("_create_docx_preview", _create_docx_preview, _ORIG_CREATE_DOCX_PREVIEW)(version, path)
             except Exception as exc:
@@ -899,6 +1286,8 @@ def process_version(version_id, *, force=False):
             "_is_office_archive", _is_office_archive, _ORIG_IS_OFFICE_ARCHIVE
         )(path, ext):
             version.content_type = OFFICE_MIME_TYPES[ext]
+            version.suggested_metadata = extract_ooxml_metadata(path)
+            version.extraction_meta = {"ocr_applied": False, "extractor": ext.lstrip(".")}
             try:
                 if ext == ".pptx":
                     version.extracted_text = _extract_pptx_text(path)
@@ -937,6 +1326,7 @@ def process_version(version_id, *, force=False):
         )(path, ext):
             version.content_type = OFFICE_MIME_TYPES[ext]
             version.extracted_text = ""
+            version.extraction_meta = {"ocr_applied": False, "extractor": ext.lstrip(".")}
             try:
                 _compat("_create_office_preview", _create_office_preview, _ORIG_CREATE_OFFICE_PREVIEW)(
                     version, path, ext
@@ -958,9 +1348,22 @@ def process_version(version_id, *, force=False):
         elif ext in ARCHIVE_PREVIEW_EXTENSIONS:
             version.extracted_text = _extract_zip_index_text(path)
             version.content_type = ARCHIVE_PREVIEW_MIME_TYPES[ext]
-        elif ext in IMAGE_PREVIEW_FORMATS:
-            with path.open("rb") as img_stream:
-                version.content_type = validate_image_stream(img_stream, ext)
+            version.extraction_meta = {"ocr_applied": False, "extractor": "zip"}
+        elif ext in IMAGE_PREVIEW_FORMATS or ext in OCR_IMAGE_EXTENSIONS:
+            if ext in IMAGE_PREVIEW_FORMATS:
+                with path.open("rb") as img_stream:
+                    version.content_type = validate_image_stream(img_stream, ext)
+            else:
+                with Image.open(path) as img:
+                    img.verify()
+                version.content_type = "image/tiff" if ext in {".tif", ".tiff"} else "image/bmp"
+            if should_run_ocr(ext, "", 1):
+                ocr_res = run_ocr(path, ext)
+                if ocr_res.ocr_applied and ocr_res.combined_text.strip():
+                    version.extracted_text = ocr_res.combined_text
+                version.extraction_meta = ocr_res.to_extraction_meta()
+            else:
+                version.extraction_meta = {"ocr_applied": False, "ocr_backend": "none", "ocr_status": "disabled"}
         elif ext in TEXT_PREVIEW_EXTENSIONS:
             max_bytes = max(1, int(getattr(settings, "PREVIEW_TEXT_MAX_BYTES", 2 * 1024 * 1024)))
             with path.open("rb") as text_stream:
@@ -970,8 +1373,9 @@ def process_version(version_id, *, force=False):
                 raw_text = raw_text[:max_bytes]
             version.extracted_text = decode_text_bytes(raw_text, truncated=truncated)[:1_000_000]
             version.content_type = TEXT_PREVIEW_MIME_TYPES[ext]
+            version.extraction_meta = {"ocr_applied": False, "extractor": "text"}
         else:
-            if ext in {".pdf"} | OFFICE_PREVIEW_EXTENSIONS | set(IMAGE_PREVIEW_FORMATS):
+            if ext in {".pdf"} | OFFICE_PREVIEW_EXTENSIONS | set(IMAGE_PREVIEW_FORMATS) | set(OCR_IMAGE_EXTENSIONS):
                 raise ValueError("File signature does not match its extension")
         version.status = MaterialVersion.Status.READY
     except Exception as exc:
@@ -984,7 +1388,12 @@ def process_version(version_id, *, force=False):
         )
         version.status = MaterialVersion.Status.FAILED
         version.extracted_text = ""
-        version.error_message = f"文件解析失败：{type(exc).__name__}"[:500]
+        version.extraction_meta = {}
+        version.suggested_metadata = {}
+        if str(exc).startswith("SECURITY_BLOCKED:"):
+            version.error_message = str(exc).split("SECURITY_BLOCKED:", 1)[1].strip()[:500]
+        else:
+            version.error_message = f"文件解析失败：{type(exc).__name__}"[:500]
     version.extracted_text = _sanitize_extracted_text(version.extracted_text)
     version.error_message = _sanitize_extracted_text(version.error_message, max_chars=500)
     version._skip_text_chunk_sync = True
@@ -994,6 +1403,9 @@ def process_version(version_id, *, force=False):
                 "sha256",
                 "extracted_text",
                 "content_type",
+                "extraction_meta",
+                "suggested_metadata",
+                "security_flags",
                 "status",
                 "error_message",
                 "preview_file",
@@ -1010,7 +1422,15 @@ def process_version(version_id, *, force=False):
         material_id=version.material_id,
         material__current_version_id=version.pk,
     ).update(status=version.status, error_message=version.error_message)
-    _compat("index_version", index_version, _ORIG_INDEX_VERSION, ("library.search", "library.services.search"))(version)
+    if version.status == MaterialVersion.Status.FAILED:
+        _notify_processing_failed_safe(version, version.error_message)
+    idx_fn = _compat("index_version", index_version, _ORIG_INDEX_VERSION, ("library.search", "library.services.search"))
+    try:
+        idx_fn(version)
+    except Exception:
+        if _is_in_rq_worker():
+            raise
+        logger.warning("task.process_version.index_failed version_id=%s", version.pk, exc_info=True)
     elapsed_ms = int((time.monotonic() - started) * 1000)
     logger.info(
         "task.process_version.done version_id=%s material_id=%s ext=%s status=%s elapsed_ms=%s",

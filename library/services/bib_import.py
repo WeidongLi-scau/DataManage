@@ -1,18 +1,26 @@
+import difflib
+from pathlib import Path
 import re
 
 from django import forms
+from pypdf import PdfReader
 
 from ..models import ArchiveGroup, Material, PublicationMetadata
 from ..permissions import accessible_groups, requires_public_upload_confirmation
 from ..views._helpers import _compat
+from . import uploads as uploads_service
 from .bibliography import (
     annotate_bib_duplicates,
     build_active_journal_lookup,
     build_publication_duplicate_maps,
     match_active_journal,
+    normalize_bib_keywords,
+    normalize_doi,
+    normalize_title,
     parse_bibtex_batch,
     save_publication,
 )
+from .metadata_extract import extract_pdf_metadata
 from .validation import parse_ascii_int
 
 _BIB_FIELD_RE = re.compile(
@@ -278,6 +286,12 @@ def format_bib_preview_entries(entries: list[dict]) -> list[dict]:
             "url": e["url"],
             "entry_type": e["entry_type"],
             "citation_key": e["citation_key"],
+            "booktitle": e.get("booktitle", ""),
+            "publisher": e.get("publisher", "") or e.get("school", "") or e.get("institution", ""),
+            "institution": e.get("institution", ""),
+            "school": e.get("school", ""),
+            "abstract": e.get("abstract", ""),
+            "keywords": e.get("keywords", ""),
             "warnings": e["warnings"],
             "has_duplicate": e["has_duplicate"],
             "duplicate_matches": e["duplicate_matches"],
@@ -363,11 +377,122 @@ def validate_bib_import_rows(
                 "pages": (entry.get("pages") or "")[:120],
                 "doi": (entry.get("doi") or "")[:255],
                 "url": cleaned_url,
+                "entry_type": (entry.get("entry_type") or "").strip().lower()[:64],
                 "citation_key": (entry.get("citation_key") or "")[:120],
+                "booktitle": (entry.get("booktitle") or "")[:255],
+                "publisher": (entry.get("publisher") or entry.get("school") or entry.get("institution") or "")[:255],
+                "abstract": (entry.get("abstract") or "").strip(),
+                "keywords": (entry.get("keywords") or "").strip(),
                 "bibtex_raw": entry.get("bibtex_raw", ""),
             }
         )
     return rows_to_create, skipped, None
+
+
+def extract_pdf_match_signals(file_obj, *, filename: str = "") -> dict:
+    clean_name = uploads_service.clean_upload_filename(filename or getattr(file_obj, "name", ""))
+    raw_stem = Path(clean_name).stem.replace("_", " ").replace("-", " ")
+    stem_clean = " ".join(raw_stem.split())
+    meta: dict = {}
+    pos = None
+    try:
+        if hasattr(file_obj, "tell"):
+            pos = file_obj.tell()
+        if hasattr(file_obj, "seek"):
+            file_obj.seek(0)
+        reader = PdfReader(file_obj, strict=False)
+        meta = extract_pdf_metadata(reader)
+    except Exception:
+        meta = {}
+    finally:
+        try:
+            if hasattr(file_obj, "seek"):
+                file_obj.seek(0 if pos is None else pos)
+        except Exception:
+            pass
+
+    pdf_title = (meta.get("title") or "").strip()
+    return {
+        "original_name": clean_name,
+        "doi": normalize_doi(meta.get("doi", "")),
+        "raw_doi": meta.get("doi", ""),
+        "title": pdf_title or stem_clean,
+        "norm_title": normalize_title(pdf_title),
+        "filename_title": normalize_title(stem_clean),
+        "publication_year": meta.get("publication_year"),
+    }
+
+
+def match_pdfs_to_bib_entries(
+    entries: list[dict],
+    pdf_signals: list[dict],
+    *,
+    title_threshold: float = 0.88,
+) -> dict:
+    entry_matches: dict[int, dict] = {}
+    used_pdfs: set[int] = set()
+
+    # Pass 1: exact normalized DOI match
+    for entry in entries:
+        entry_idx = entry["index"]
+        entry_doi = normalize_doi(entry.get("doi", ""))
+        if not entry_doi:
+            continue
+        for pdf_idx, pdf in enumerate(pdf_signals):
+            if pdf_idx in used_pdfs:
+                continue
+            if pdf.get("doi") and pdf["doi"] == entry_doi:
+                match_info = {
+                    "pdf_index": pdf_idx,
+                    "original_name": pdf["original_name"],
+                    "method": "doi",
+                    "score": 1.0,
+                }
+                entry_matches[entry_idx] = match_info
+                used_pdfs.add(pdf_idx)
+                break
+
+    # Pass 2: normalized title similarity >= title_threshold (greedy highest score first)
+    candidates: list[tuple[float, int, int]] = []
+    for entry in entries:
+        entry_idx = entry["index"]
+        if entry_idx in entry_matches:
+            continue
+        entry_norm = normalize_title(entry.get("title", ""))
+        if not entry_norm:
+            continue
+        for pdf_idx, pdf in enumerate(pdf_signals):
+            if pdf_idx in used_pdfs:
+                continue
+            best_score = 0.0
+            for candidate_title in (pdf.get("norm_title", ""), pdf.get("filename_title", "")):
+                if not candidate_title:
+                    continue
+                ratio = difflib.SequenceMatcher(None, entry_norm, candidate_title).ratio()
+                if ratio > best_score:
+                    best_score = ratio
+            if best_score >= title_threshold:
+                candidates.append((best_score, entry_idx, pdf_idx))
+
+    candidates.sort(key=lambda item: (-item[0], item[1], item[2]))
+    for score, entry_idx, pdf_idx in candidates:
+        if entry_idx in entry_matches or pdf_idx in used_pdfs:
+            continue
+        pdf = pdf_signals[pdf_idx]
+        entry_matches[entry_idx] = {
+            "pdf_index": pdf_idx,
+            "original_name": pdf["original_name"],
+            "method": "title",
+            "score": round(score, 4),
+        }
+        used_pdfs.add(pdf_idx)
+
+    unmatched_pdfs = [{"pdf_index": idx, **pdf} for idx, pdf in enumerate(pdf_signals) if idx not in used_pdfs]
+    return {
+        "entry_matches": entry_matches,
+        "unmatched_pdfs": unmatched_pdfs,
+        "matched_count": len(entry_matches),
+    }
 
 
 def create_imported_publications(
@@ -377,9 +502,12 @@ def create_imported_publications(
     locked_groups: list[ArchiveGroup],
     selected_category=None,
     selected_collections=(),
+    target_folder=None,
+    matched_pdf_files: dict[int, object] | None = None,
     save_publication_fn,
     orig_save_publication_fn,
     on_created=None,
+    on_version_created=None,
 ) -> list[Material]:
     save_fn = _compat(
         "_save_publication",
@@ -390,24 +518,44 @@ def create_imported_publications(
         "library.api.views_write",
     )
     journal_lookup = build_active_journal_lookup() if save_fn is orig_save_publication_fn else None
+    pdf_map = matched_pdf_files or {}
     created_materials = []
-    for row in rows_to_create:
-        material = Material.objects.create(
-            title=row["title"],
-            record_type=Material.RecordType.PUBLICATION,
-            category=selected_category,
-            uploaded_by=user,
-        )
-        material.groups.set(locked_groups)
-        if selected_collections:
-            material.collections.set(selected_collections)
-        if journal_lookup is not None and row.get("journal") is None:
-            save_publication(material, row, journal_lookup=journal_lookup)
-        else:
-            save_fn(material, row)
-        if on_created is not None:
-            on_created(row, material)
-        created_materials.append(material)
+    with uploads_service.rollback_blob_cleanup():
+        for idx, row in enumerate(rows_to_create):
+            row_key = row.get("index", idx)
+            pdf_file = pdf_map.get(row_key)
+            description = (row.get("description") or "").strip() or (row.get("abstract") or "").strip()
+            tags = normalize_bib_keywords(row.get("keywords", ""), row.get("tags", ""))
+            material = Material.objects.create(
+                title=row["title"],
+                description=description,
+                tags=tags,
+                record_type=Material.RecordType.PUBLICATION,
+                category=selected_category,
+                folder=target_folder,
+                uploaded_by=user,
+            )
+            material.groups.set(locked_groups)
+            if selected_collections:
+                material.collections.set(selected_collections)
+            if pdf_file is not None:
+                version = uploads_service.create_version(
+                    material=material,
+                    uploaded_file=pdf_file,
+                    user=user,
+                    version_number=1,
+                )
+                material.current_version = version
+                material.save(update_fields=["current_version", "updated_at"])
+                if on_version_created is not None:
+                    on_version_created(version, row, material)
+            if journal_lookup is not None and row.get("journal") is None:
+                save_publication(material, row, journal_lookup=journal_lookup)
+            else:
+                save_fn(material, row)
+            if on_created is not None:
+                on_created(row, material)
+            created_materials.append(material)
     return created_materials
 
 

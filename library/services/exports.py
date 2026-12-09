@@ -6,17 +6,41 @@ import json
 from pathlib import Path
 import re
 import tempfile
+import unicodedata
 import uuid
-from xml.etree.ElementTree import Element, SubElement, tostring
 import zipfile
 
-from django.http import HttpResponse
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.http import Http404, HttpResponse
 from django.utils import timezone
+from openpyxl import Workbook, load_workbook
+from openpyxl.cell import WriteOnlyCell
+from openpyxl.styles import Font, PatternFill
+from openpyxl.utils import get_column_letter
 
-from ..models import Folder, Material
-from ..permissions import _UNSET, accessible_materials, visible_group_id_set, visible_material_groups
-from .bibliography import parse_author_list
+from ..models import (
+    AuditLog,
+    CollectionItem,
+    Folder,
+    Material,
+    MaterialCategory,
+    PublicationMetadata,
+)
+from ..permissions import (
+    _UNSET,
+    accessible_collections,
+    accessible_materials,
+    can_edit_material,
+    is_restricted_security_role,
+    managed_group_id_set,
+    visible_group_id_set,
+    visible_material_groups,
+)
+from .bibliography import build_active_journal_lookup, decode_bib_bytes, match_active_journal, parse_author_list
 from .folders import descendants, visible_folders
+from .validation import MAX_DB_INT32, parse_ascii_int, parse_safe_date, strip_nul
+from .watermark import apply_pdf_watermark, is_watermark_required_for_material
 
 HEADERS = [
     "标题",
@@ -85,15 +109,71 @@ def publication_row(material, *, user=None, allowed_group_ids=_UNSET):
     ]
 
 
+_CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+_GBT7714_TYPE_CODES = {
+    "article": "[J]",
+    "inproceedings": "[C]",
+    "conference": "[C]",
+    "proceedings": "[C]",
+    "book": "[M]",
+    "inbook": "[M]",
+    "incollection": "[M]",
+    "phdthesis": "[D]",
+    "mastersthesis": "[D]",
+    "patent": "[P]",
+    "techreport": "[R]",
+    "online": "[EB/OL]",
+    "misc": "[EB/OL]",
+    "electronic": "[EB/OL]",
+    "www": "[EB/OL]",
+}
+_APA_SURNAME_PARTICLES = frozenset(
+    {"van", "von", "de", "del", "della", "der", "la", "le", "du", "di", "da", "dos", "das", "st", "st."}
+)
+
+
 def bibliography(material):
-    bib_fields = _publication_bib_fields(material)
-    values = dict(
-        zip(
-            ["title", "author", "year", "month", "date", "journal", "volume", "number", "pages", "doi", "url"],
-            bib_fields,
-            strict=True,
-        )
-    )
+    pub = getattr(material, "publication", None)
+    entry_type_raw = (getattr(pub, "entry_type", "") or "").strip().lower() if pub else ""
+    entry_type = re.sub(r"[^a-z0-9_-]", "", entry_type_raw) or "article"
+    raw_key = (getattr(pub, "citation_key", "") or "").strip() if pub else ""
+    citation_key = re.sub(r"[\s{},]+", "_", raw_key).strip("_") or f"material{material.pk}"
+
+    title = material.title
+    authors = pub.authors if pub else ""
+    year = (pub.publication_year or (pub.publication_date.year if pub and pub.publication_date else "")) if pub else ""
+    month = (pub.publication_month or "") if pub else ""
+    pub_date = pub.publication_date.isoformat() if pub and pub.publication_date else ""
+    displayed_journal = (pub.displayed_journal or "").strip() if pub else ""
+    booktitle_val = (getattr(pub, "booktitle", "") or "").strip() if pub else ""
+    publisher_val = (getattr(pub, "publisher", "") or "").strip() if pub else ""
+
+    values: dict[str, object] = {
+        "title": title,
+        "author": authors,
+        "year": year,
+        "month": month,
+        "date": pub_date,
+    }
+    if entry_type in {"inproceedings", "incollection", "conference"}:
+        values["booktitle"] = booktitle_val or displayed_journal
+    else:
+        values["journal"] = displayed_journal
+        if booktitle_val and booktitle_val != displayed_journal:
+            values["booktitle"] = booktitle_val
+    if publisher_val:
+        if entry_type in {"phdthesis", "mastersthesis"}:
+            values["school"] = publisher_val
+        elif entry_type == "techreport":
+            values["institution"] = publisher_val
+        else:
+            values["publisher"] = publisher_val
+
+    values["volume"] = pub.volume if pub else ""
+    values["number"] = pub.issue if pub else ""
+    values["pages"] = pub.pages if pub else ""
+    values["doi"] = pub.doi if pub else ""
+    values["url"] = pub.url if pub else ""
 
     def escape(value):
         return (
@@ -105,7 +185,7 @@ def bibliography(material):
         )
 
     fields = [f"  {key} = {{{escape(value)}}}" for key, value in values.items() if value != ""]
-    return f"@article{{material{material.pk},\n" + ",\n".join(fields) + "\n}\n"
+    return f"@{entry_type}{{{citation_key},\n" + ",\n".join(fields) + "\n}\n"
 
 
 _split_authors = parse_author_list
@@ -114,15 +194,25 @@ _split_authors = parse_author_list
 def format_citation_gbt7714(material):
     """Format a GB/T 7714-2015 bibliographic reference string."""
     pub = getattr(material, "publication", None)
-    authors = _split_authors(pub.authors if pub else "")
+    raw_authors = pub.authors if pub else ""
+    authors = _split_authors(raw_authors)
+    has_cjk = bool(_CJK_CHAR_RE.search(raw_authors) or _CJK_CHAR_RE.search(material.title or ""))
     if len(authors) > 3:
-        author_str = ", ".join(authors[:3]) + ", 等"
+        author_str = ", ".join(authors[:3]) + (", 等" if has_cjk else ", et al.")
     elif authors:
         author_str = ", ".join(authors)
     else:
         author_str = ""
+    entry_type = (getattr(pub, "entry_type", "") or "").strip().lower() if pub else ""
+    type_code = _GBT7714_TYPE_CODES.get(entry_type, "[J]")
     title = (material.title or "").strip().rstrip(".")
-    journal = (pub.displayed_journal if pub else "").strip()
+    displayed_journal = (pub.displayed_journal if pub else "").strip()
+    booktitle = (getattr(pub, "booktitle", "") or "").strip() if pub else ""
+    if entry_type in {"inproceedings", "conference", "incollection"}:
+        venue = booktitle or displayed_journal
+    else:
+        venue = displayed_journal or booktitle
+    publisher = (getattr(pub, "publisher", "") or "").strip() if pub else ""
     year = (
         str(pub.publication_year or (pub.publication_date.year if pub and pub.publication_date else "")) if pub else ""
     )
@@ -132,10 +222,12 @@ def format_citation_gbt7714(material):
     doi = (pub.doi if pub else "").strip()
 
     prefix = f"{author_str}. " if author_str else ""
-    body = f"{prefix}{title}[J]."
+    body = f"{prefix}{title}{type_code}."
     tail_parts = []
-    if journal:
-        tail_parts.append(journal)
+    if venue:
+        tail_parts.append(venue)
+    if publisher and publisher.casefold() not in venue.casefold():
+        tail_parts.append(publisher)
     if year:
         tail_parts.append(year)
     vol_issue = ""
@@ -157,11 +249,58 @@ def format_citation_gbt7714(material):
     return body
 
 
+def _abbreviate_given_tokens(given_tokens: list[str]) -> str:
+    initials: list[str] = []
+    for tok in given_tokens:
+        cleaned = tok.strip().strip(",")
+        if not cleaned:
+            continue
+        if "-" in cleaned:
+            sub_initials = []
+            for part in cleaned.split("-"):
+                part_clean = part.strip(".")
+                if part_clean:
+                    sub_initials.append(f"{part_clean[0].upper()}.")
+            if sub_initials:
+                initials.append("-".join(sub_initials))
+        else:
+            bare = cleaned.strip(".")
+            if bare:
+                initials.append(f"{bare[0].upper()}.")
+    return " ".join(initials)
+
+
+def _format_apa_author(raw_author: str) -> str:
+    name = " ".join(str(raw_author or "").split()).strip()
+    if not name:
+        return ""
+    if _CJK_CHAR_RE.search(name):
+        return name.rstrip(".")
+    if "," in name:
+        last_part, given_part = [part.strip() for part in name.split(",", 1)]
+        if not given_part:
+            return last_part
+        initials = _abbreviate_given_tokens(given_part.split())
+        return f"{last_part}, {initials}" if initials else last_part
+    tokens = name.split()
+    if len(tokens) <= 1:
+        return name
+    split_idx = len(tokens) - 1
+    while split_idx > 1 and tokens[split_idx - 1].lower() in _APA_SURNAME_PARTICLES:
+        split_idx -= 1
+    given_tokens = tokens[:split_idx]
+    last_part = " ".join(tokens[split_idx:])
+    initials = _abbreviate_given_tokens(given_tokens)
+    return f"{last_part}, {initials}" if initials else last_part
+
+
 def format_citation_apa(material):
     """Format an APA 7th bibliographic reference string."""
     pub = getattr(material, "publication", None)
-    authors = _split_authors(pub.authors if pub else "")
-    if len(authors) > 1:
+    authors = [_format_apa_author(a) for a in _split_authors(pub.authors if pub else "") if a.strip()]
+    if len(authors) > 20:
+        author_str = ", ".join(authors[:19]) + ", ... " + authors[-1]
+    elif len(authors) > 1:
         author_str = ", ".join(authors[:-1]) + ", & " + authors[-1]
     elif authors:
         author_str = authors[0]
@@ -171,8 +310,15 @@ def format_citation_apa(material):
         str(pub.publication_year or (pub.publication_date.year if pub and pub.publication_date else "")) if pub else ""
     )
     year_str = f"({year})" if year else "(n.d.)"
+    entry_type = (getattr(pub, "entry_type", "") or "").strip().lower() if pub else ""
     title = (material.title or "").strip().rstrip(".")
-    journal = (pub.displayed_journal if pub else "").strip()
+    displayed_journal = (pub.displayed_journal if pub else "").strip()
+    booktitle = (getattr(pub, "booktitle", "") or "").strip() if pub else ""
+    if entry_type in {"inproceedings", "conference", "incollection"}:
+        venue = booktitle or displayed_journal
+    else:
+        venue = displayed_journal or booktitle
+    publisher = (getattr(pub, "publisher", "") or "").strip() if pub else ""
     volume = (pub.volume if pub else "").strip()
     issue = (pub.issue if pub else "").strip()
     pages = re.sub(r"--+", "–", (pub.pages if pub else "").strip())
@@ -187,8 +333,8 @@ def format_citation_apa(material):
     if author_str:
         parts.append(f"{title}.")
     venue_bits = []
-    if journal:
-        venue_bits.append(journal)
+    if venue:
+        venue_bits.append(venue)
     if volume and issue:
         venue_bits.append(f"{volume}({issue})")
     elif volume:
@@ -197,6 +343,8 @@ def format_citation_apa(material):
         venue_bits.append(pages)
     if venue_bits:
         parts.append(", ".join(venue_bits) + ".")
+    if publisher and publisher.casefold() not in venue.casefold():
+        parts.append(f"{publisher}.")
     if doi:
         doi_link = doi if doi.startswith(("http://", "https://")) else f"https://doi.org/{doi}"
         parts.append(doi_link)
@@ -205,36 +353,370 @@ def format_citation_apa(material):
     return " ".join(parts)
 
 
-def spreadsheet(rows):
-    # Inline strings preserve DOI/page formatting and never become Excel formulas.
-    ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-    sheet = Element("worksheet", xmlns=ns)
-    data = SubElement(sheet, "sheetData")
+_RIS_TYPE_MAP = {
+    "article": "JOUR",
+    "inproceedings": "CONF",
+    "conference": "CONF",
+    "proceedings": "CONF",
+    "book": "BOOK",
+    "inbook": "CHAP",
+    "incollection": "CHAP",
+    "phdthesis": "THES",
+    "mastersthesis": "THES",
+    "patent": "PAT",
+    "techreport": "RPRT",
+    "online": "ELEC",
+    "misc": "ELEC",
+    "electronic": "ELEC",
+    "www": "ELEC",
+}
+
+_CSL_TYPE_MAP = {
+    "article": "article-journal",
+    "inproceedings": "paper-conference",
+    "conference": "paper-conference",
+    "proceedings": "paper-conference",
+    "book": "book",
+    "inbook": "chapter",
+    "incollection": "chapter",
+    "phdthesis": "thesis",
+    "mastersthesis": "thesis",
+    "patent": "patent",
+    "techreport": "report",
+    "online": "webpage",
+    "misc": "webpage",
+    "electronic": "webpage",
+    "www": "webpage",
+}
+
+_IEEE_MONTH_ABBR = {
+    1: "Jan.",
+    2: "Feb.",
+    3: "Mar.",
+    4: "Apr.",
+    5: "May",
+    6: "Jun.",
+    7: "Jul.",
+    8: "Aug.",
+    9: "Sep.",
+    10: "Oct.",
+    11: "Nov.",
+    12: "Dec.",
+}
+
+
+def _clean_single_line(value: object) -> str:
+    return re.sub(r"[\r\n\x00-\x1f]+", " ", str(value or "")).strip()
+
+
+def _format_ieee_author(raw_author: str) -> str:
+    name = " ".join(str(raw_author or "").split()).strip()
+    if not name:
+        return ""
+    if _CJK_CHAR_RE.search(name):
+        return name.rstrip(".")
+    if "," in name:
+        last_part, given_part = [part.strip() for part in name.split(",", 1)]
+        if not given_part:
+            return last_part
+        initials = _abbreviate_given_tokens(given_part.split())
+        return f"{initials} {last_part}" if initials else last_part
+    tokens = name.split()
+    if len(tokens) <= 1:
+        return name
+    split_idx = len(tokens) - 1
+    while split_idx > 1 and tokens[split_idx - 1].lower() in _APA_SURNAME_PARTICLES:
+        split_idx -= 1
+    given_tokens = tokens[:split_idx]
+    last_part = " ".join(tokens[split_idx:])
+    initials = _abbreviate_given_tokens(given_tokens)
+    return f"{initials} {last_part}" if initials else last_part
+
+
+def _to_csl_author(raw_author: str) -> dict[str, str]:
+    name = " ".join(str(raw_author or "").split()).strip()
+    if not name:
+        return {}
+    if _CJK_CHAR_RE.search(name):
+        return {"literal": name}
+    if "," in name:
+        family, given = [part.strip() for part in name.split(",", 1)]
+        if family and given:
+            return {"family": family, "given": given}
+        return {"literal": name}
+    tokens = name.split()
+    if len(tokens) <= 1:
+        return {"literal": name}
+    split_idx = len(tokens) - 1
+    while split_idx > 1 and tokens[split_idx - 1].lower() in _APA_SURNAME_PARTICLES:
+        split_idx -= 1
+    return {"family": " ".join(tokens[split_idx:]), "given": " ".join(tokens[:split_idx])}
+
+
+def format_citation_ris(material) -> str:
+    """Format an RIS (.ris) bibliographic entry."""
+    pub = getattr(material, "publication", None)
+    entry_type = (getattr(pub, "entry_type", "") or "").strip().lower() if pub else ""
+    ris_type = _RIS_TYPE_MAP.get(entry_type, "JOUR")
+    lines = [f"TY  - {ris_type}"]
+
+    title = _clean_single_line(material.title)
+    if title:
+        lines.append(f"TI  - {title}")
+
+    raw_authors = pub.authors if pub else ""
+    for author in _split_authors(raw_authors):
+        cleaned_author = _clean_single_line(author)
+        if cleaned_author:
+            lines.append(f"AU  - {cleaned_author}")
+
+    year = (pub.publication_year or (pub.publication_date.year if pub and pub.publication_date else "")) if pub else ""
+    if year:
+        lines.append(f"PY  - {year}")
+    if pub and pub.publication_date:
+        lines.append(f"DA  - {pub.publication_date.strftime('%Y/%m/%d')}")
+
+    displayed_journal = _clean_single_line(pub.displayed_journal if pub else "")
+    journal_abbr = _clean_single_line(pub.journal_abbreviation if pub else "")
+    booktitle = _clean_single_line(getattr(pub, "booktitle", "") if pub else "")
+    if ris_type == "JOUR":
+        if displayed_journal:
+            lines.append(f"JO  - {displayed_journal}")
+        if journal_abbr:
+            lines.append(f"JA  - {journal_abbr}")
+        if booktitle and booktitle != displayed_journal:
+            lines.append(f"T2  - {booktitle}")
+    else:
+        venue = booktitle or displayed_journal
+        if venue:
+            lines.append(f"T2  - {venue}")
+
+    publisher = _clean_single_line(getattr(pub, "publisher", "") if pub else "")
+    if publisher:
+        lines.append(f"PB  - {publisher}")
+
+    volume = _clean_single_line(pub.volume if pub else "")
+    issue = _clean_single_line(pub.issue if pub else "")
+    pages = _clean_single_line(pub.pages if pub else "")
+    doi = _clean_single_line(pub.doi if pub else "")
+    url = _clean_single_line(pub.url if pub else "")
+    journal_obj = getattr(pub, "journal", None) if pub and getattr(pub, "journal_id", None) else None
+    issn = _clean_single_line(getattr(journal_obj, "issn", "") if journal_obj else "")
+
+    if volume:
+        lines.append(f"VL  - {volume}")
+    if issue:
+        lines.append(f"IS  - {issue}")
+    if pages:
+        page_match = re.match(r"^\s*([A-Za-z0-9]+)\s*(?:-|–|—|--)\s*([A-Za-z0-9]+)\s*$", pages)
+        if page_match:
+            lines.append(f"SP  - {page_match.group(1)}")
+            lines.append(f"EP  - {page_match.group(2)}")
+        else:
+            lines.append(f"SP  - {pages}")
+    if issn:
+        lines.append(f"SN  - {issn}")
+    if doi:
+        lines.append(f"DO  - {doi}")
+    if url:
+        lines.append(f"UR  - {url}")
+
+    abstract = _clean_single_line(getattr(material, "description", ""))
+    if abstract:
+        lines.append(f"AB  - {abstract}")
+    for tag in re.split(r"[,，]+", str(getattr(material, "tags", "") or "")):
+        cleaned_tag = _clean_single_line(tag)
+        if cleaned_tag:
+            lines.append(f"KW  - {cleaned_tag}")
+    lines.append("ER  - ")
+    return "\n".join(lines) + "\n"
+
+
+def format_citation_csljson(material) -> dict:
+    """Return a CSL-JSON item dictionary for a publication material."""
+    pub = getattr(material, "publication", None)
+    entry_type = (getattr(pub, "entry_type", "") or "").strip().lower() if pub else ""
+    raw_key = (getattr(pub, "citation_key", "") or "").strip() if pub else ""
+    item_id = re.sub(r"[\s{},]+", "_", raw_key).strip("_") or f"material{material.pk}"
+    csl_type = _CSL_TYPE_MAP.get(entry_type, "article-journal")
+
+    csl_item: dict[str, object] = {
+        "id": item_id,
+        "type": csl_type,
+        "title": (material.title or "").strip(),
+    }
+
+    authors = []
+    for raw_author in _split_authors(pub.authors if pub else ""):
+        parsed_author = _to_csl_author(raw_author)
+        if parsed_author:
+            authors.append(parsed_author)
+    if authors:
+        csl_item["author"] = authors
+
+    if pub and pub.publication_date:
+        csl_item["issued"] = {
+            "date-parts": [[pub.publication_date.year, pub.publication_date.month, pub.publication_date.day]]
+        }
+    elif pub and pub.publication_year:
+        parts = [pub.publication_year]
+        if pub.publication_month:
+            parts.append(pub.publication_month)
+        csl_item["issued"] = {"date-parts": [parts]}
+
+    displayed_journal = (pub.displayed_journal or "").strip() if pub else ""
+    booktitle = (getattr(pub, "booktitle", "") or "").strip() if pub else ""
+    venue = (
+        (booktitle or displayed_journal)
+        if entry_type in {"inproceedings", "conference", "incollection"}
+        else (displayed_journal or booktitle)
+    )
+    if venue:
+        csl_item["container-title"] = venue
+    journal_abbr = (pub.journal_abbreviation or "").strip() if pub else ""
+    if journal_abbr:
+        csl_item["container-title-short"] = journal_abbr
+    publisher = (getattr(pub, "publisher", "") or "").strip() if pub else ""
+    if publisher:
+        csl_item["publisher"] = publisher
+    if pub:
+        if (pub.volume or "").strip():
+            csl_item["volume"] = pub.volume.strip()
+        if (pub.issue or "").strip():
+            csl_item["issue"] = pub.issue.strip()
+        if (pub.pages or "").strip():
+            csl_item["page"] = re.sub(r"--+", "-", pub.pages.strip())
+        if (pub.doi or "").strip():
+            csl_item["DOI"] = pub.doi.strip()
+        if (pub.url or "").strip():
+            csl_item["URL"] = pub.url.strip()
+        journal_obj = getattr(pub, "journal", None) if getattr(pub, "journal_id", None) else None
+        if journal_obj and (getattr(journal_obj, "issn", "") or "").strip():
+            csl_item["ISSN"] = journal_obj.issn.strip()
+    if (getattr(material, "description", "") or "").strip():
+        csl_item["abstract"] = material.description.strip()
+    return csl_item
+
+
+def format_citation_ieee(material, *, index: int | None = None) -> str:
+    """Format an IEEE bibliographic reference string."""
+    pub = getattr(material, "publication", None)
+    raw_authors = pub.authors if pub else ""
+    authors = [_format_ieee_author(a) for a in _split_authors(raw_authors) if a.strip()]
+    has_cjk = bool(_CJK_CHAR_RE.search(raw_authors) or _CJK_CHAR_RE.search(material.title or ""))
+    if len(authors) > 6:
+        author_str = f"{authors[0]} 等" if has_cjk else f"{authors[0]} et al."
+    elif len(authors) > 2:
+        author_str = ", ".join(authors[:-1]) + f", and {authors[-1]}"
+    elif len(authors) == 2:
+        author_str = f"{authors[0]} and {authors[1]}"
+    elif authors:
+        author_str = authors[0]
+    else:
+        author_str = ""
+
+    entry_type = (getattr(pub, "entry_type", "") or "").strip().lower() if pub else ""
+    title = (material.title or "").strip().rstrip(".")
+    displayed_journal = (pub.displayed_journal if pub else "").strip()
+    booktitle = (getattr(pub, "booktitle", "") or "").strip() if pub else ""
+    if entry_type in {"inproceedings", "conference", "incollection"}:
+        venue = booktitle or displayed_journal
+    else:
+        venue = displayed_journal or booktitle
+    publisher = (getattr(pub, "publisher", "") or "").strip() if pub else ""
+    volume = (pub.volume if pub else "").strip()
+    issue = (pub.issue if pub else "").strip()
+    pages = re.sub(r"--+", "–", (pub.pages if pub else "").strip())
+    year = (
+        str(pub.publication_year or (pub.publication_date.year if pub and pub.publication_date else "")) if pub else ""
+    )
+    month = (
+        (pub.publication_month or (pub.publication_date.month if pub and pub.publication_date else None))
+        if pub
+        else None
+    )
+    doi = (pub.doi if pub else "").strip()
+
+    tail_bits = []
+    if venue:
+        if entry_type in {"inproceedings", "conference", "incollection"}:
+            tail_bits.append(f"in {venue}")
+        else:
+            tail_bits.append(venue)
+    if publisher and publisher.casefold() not in venue.casefold():
+        tail_bits.append(publisher)
+    if volume:
+        tail_bits.append(f"vol. {volume}")
+    if issue:
+        tail_bits.append(f"no. {issue}")
+    if pages:
+        tail_bits.append(f"pp. {pages}")
+    if month and year and int(month) in _IEEE_MONTH_ABBR:
+        tail_bits.append(f"{_IEEE_MONTH_ABBR[int(month)]} {year}")
+    elif year:
+        tail_bits.append(year)
+
+    prefix = f"[{index}] " if index is not None else ""
+    author_part = f"{author_str}, " if author_str else ""
+    if tail_bits:
+        body = f'{prefix}{author_part}"{title}," ' + ", ".join(tail_bits) + "."
+    else:
+        body = f'{prefix}{author_part}"{title}."'
+    if doi:
+        body += f" doi: {doi}."
+    return body
+
+
+def _sanitize_spreadsheet_text(value: object, *, sanitize_formulas: bool = True) -> str:
+    cleaned = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", "" if value is None else str(value))
+    if sanitize_formulas:
+        sanitized = sanitize_csv_cell(cleaned)
+        return "" if sanitized is None else str(sanitized)
+    return cleaned
+
+
+def _write_sheet_rows(ws, rows, *, styled: bool = True, sanitize_formulas: bool = True) -> None:
+    if not rows:
+        return
+    num_cols = max(len(r) for r in rows)
+    col_widths = [12] * num_cols
     for row in rows:
-        output_row = SubElement(data, "row")
+        for idx, val in enumerate(row):
+            text = _sanitize_spreadsheet_text(val, sanitize_formulas=False)
+            # Approximate display width (CJK counts as ~1.8)
+            width_est = sum(2 if ord(ch) > 127 else 1 for ch in text[:60]) + 4
+            if width_est > col_widths[idx]:
+                col_widths[idx] = min(width_est, 48)
+    for idx, width in enumerate(col_widths, start=1):
+        ws.column_dimensions[get_column_letter(idx)].width = width
+    if len(rows) > 1:
+        ws.freeze_panes = "A2"
+
+    header_font = Font(bold=True)
+    header_fill = PatternFill(start_color="EEF2F6", end_color="EEF2F6", fill_type="solid")
+    for row_idx, row in enumerate(rows):
+        cells = []
+        is_header = styled and row_idx == 0
         for value in row:
-            cell = SubElement(output_row, "c", t="inlineStr")
-            text = SubElement(SubElement(cell, "is"), "t", {"{http://www.w3.org/XML/1998/namespace}space": "preserve"})
-            text.text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", str(value))
+            text = _sanitize_spreadsheet_text(value, sanitize_formulas=(sanitize_formulas and not is_header))
+            cell = WriteOnlyCell(ws, value=text)
+            cell.data_type = "s"
+            cell.number_format = "@"
+            if is_header:
+                cell.font = header_font
+                cell.fill = header_fill
+            cells.append(cell)
+        ws.append(cells)
+
+
+def spreadsheet(rows, *, sheet_name: str = "成果清单", styled: bool = True):
+    # Write-only openpyxl emits inlineStr (<c t="inlineStr">) with zero <f> formula nodes.
+    wb = Workbook(write_only=True)
+    safe_title = re.sub(r"[\\/*?:\[\]]+", "_", str(sheet_name or "Sheet1"))[:31] or "Sheet1"
+    ws = wb.create_sheet(title=safe_title)
+    _write_sheet_rows(ws, rows, styled=styled, sanitize_formulas=True)
     output = io.BytesIO()
-    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr(
-            "[Content_Types].xml",
-            '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
-        )
-        archive.writestr(
-            "_rels/.rels",
-            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
-        )
-        archive.writestr(
-            "xl/workbook.xml",
-            f'<workbook xmlns="{ns}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="成果清单" sheetId="1" r:id="rId1"/></sheets></workbook>',
-        )
-        archive.writestr(
-            "xl/_rels/workbook.xml.rels",
-            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
-        )
-        archive.writestr("xl/worksheets/sheet1.xml", tostring(sheet, encoding="utf-8", xml_declaration=True))
+    wb.save(output)
     return output.getvalue()
 
 
@@ -254,6 +736,18 @@ def export_response(items, format, *, user=None, allowed_group_ids=_UNSET):
         content = "\n".join(bibliography(item) for item in items)
         content_type = "application/x-bibtex; charset=utf-8"
         filename = "publications.bib"
+    elif format == "ris":
+        content = "\n".join(format_citation_ris(item) for item in items)
+        content_type = "application/x-research-info-systems; charset=utf-8"
+        filename = "publications.ris"
+    elif format == "csljson":
+        content = json.dumps([format_citation_csljson(item) for item in items], ensure_ascii=False, indent=2)
+        content_type = "application/vnd.citationstyles.csl+json; charset=utf-8"
+        filename = "publications.csl.json"
+    elif format == "ieee":
+        content = "\n".join(format_citation_ieee(item, index=i) for i, item in enumerate(items, start=1))
+        content_type = "text/plain; charset=utf-8"
+        filename = "publications-ieee.txt"
     elif format == "gbt7714":
         content = "\n".join(format_citation_gbt7714(item) for item in items)
         content_type = "text/plain; charset=utf-8"
@@ -376,6 +870,26 @@ def build_folder_manifest(
     }
 
 
+def _write_archive_material_file(
+    archive: zipfile.ZipFile, archive_path: str, material: Material, version, *, user=None
+):
+    is_pdf = (getattr(version, "extension", "") or "").lower() == ".pdf"
+    if is_pdf and is_watermark_required_for_material(material):
+        with version.original_file.open("rb") as source:
+            raw_bytes = source.read()
+        wm_user = (getattr(user, "username", "") or "export") if user is not None else "export"
+        watermarked = apply_pdf_watermark(raw_bytes, username=wm_user)
+        with archive.open(archive_path, "w", force_zip64=True) as destination:
+            destination.write(watermarked)
+        return
+    with (
+        version.original_file.open("rb") as source,
+        archive.open(archive_path, "w", force_zip64=True) as destination,
+    ):
+        while chunk := source.read(1024 * 1024):
+            destination.write(chunk)
+
+
 def build_folder_archive_zip(
     user,
     folder: Folder,
@@ -445,12 +959,7 @@ def build_folder_archive_zip(
                     archive_name = f"{rel_dir}/{suffix}" if rel_dir else suffix
                 used.add(archive_name.casefold())
                 archive_paths[item.pk] = archive_name
-                with (
-                    version.original_file.open("rb") as source,
-                    archive.open(archive_name, "w", force_zip64=True) as destination,
-                ):
-                    while chunk := source.read(1024 * 1024):
-                        destination.write(chunk)
+                _write_archive_material_file(archive, archive_name, item, version, user=user)
 
             if include_manifest:
                 manifest_payload = build_folder_manifest(
@@ -470,6 +979,1350 @@ def build_folder_archive_zip(
                 archive.writestr("references.bib", bib_text.encode("utf-8"))
         output.seek(0)
         return output, items
+    except Exception:
+        output.close()
+        raise
+
+
+MAX_COLLECTION_EXPORT_ITEMS = 200
+MAX_COLLECTION_EXPORT_BYTES = 1024**3
+
+
+def _safe_archive_leaf(raw_name: str, fallback: str) -> str:
+    cleaned = str(raw_name or "").replace("\\", "/")
+    leaf = Path(cleaned).name
+    leaf = re.sub(r"[\x00-\x1f/\\]+", "_", leaf).strip().lstrip(".")
+    while ".." in leaf:
+        leaf = leaf.replace("..", "_")
+    if not leaf:
+        leaf = fallback
+    if len(leaf) > 140:
+        stem = Path(leaf).stem[:100]
+        suffix = Path(leaf).suffix[:30]
+        leaf = f"{stem}{suffix}" or fallback
+    return leaf
+
+
+def build_collection_zip(collection, user, token=None) -> tuple[object, list[Material]]:
+    """Build an ACL-filtered ZIP package for a MaterialCollection (INDEX.md + MANIFEST.json + references.bib + files/)."""
+    if (
+        collection is None
+        or not getattr(collection, "pk", None)
+        or not accessible_collections(user, token=token).filter(pk=collection.pk).exists()
+    ):
+        raise Http404("合集不存在或无权访问。")
+
+    accessible_qs = accessible_materials(user, token=token)
+    col_items = list(
+        CollectionItem.objects.filter(collection=collection, material__in=accessible_qs)
+        .select_related(
+            "material",
+            "material__folder",
+            "material__folder__group",
+            "material__current_version",
+            "material__category",
+            "material__publication",
+            "material__publication__journal",
+            "added_by",
+        )
+        .prefetch_related("material__groups")
+        .order_by("position", "added_at", "pk")
+    )
+    ordered_entries: list[tuple[Material, int | None, str]] = [
+        (ci.material, ci.position, ci.curator_note) for ci in col_items if ci.material_id
+    ]
+    existing_ids = {mat.pk for mat, _, _ in ordered_entries}
+    legacy_items = list(
+        collection.materials.filter(pk__in=accessible_qs.values("pk"))
+        .exclude(pk__in=existing_ids)
+        .select_related(
+            "folder",
+            "folder__group",
+            "current_version",
+            "category",
+            "publication",
+            "publication__journal",
+        )
+        .prefetch_related("groups")
+        .order_by("title", "pk")
+    )
+    for mat in legacy_items:
+        ordered_entries.append((mat, None, ""))
+
+    materials = [mat for mat, _, _ in ordered_entries]
+    total_bytes = sum(mat.current_version.file_size for mat in materials if mat.current_version_id)
+    if len(materials) > MAX_COLLECTION_EXPORT_ITEMS or total_bytes > MAX_COLLECTION_EXPORT_BYTES:
+        raise ValueError(f"合集档案包超出安全上限（最多 {MAX_COLLECTION_EXPORT_ITEMS} 份资料、总大小不超过 1 GB）。")
+
+    allowed_group_ids = visible_group_id_set(user, token=token)
+    is_personal = not collection.groups.exists()
+    visible_col_groups = (
+        []
+        if is_personal
+        else [
+            {"id": g.pk, "name": g.name}
+            for g in sorted(collection.groups.all(), key=lambda g: (g.name.casefold(), g.pk))
+            if g.is_active and (allowed_group_ids is None or g.pk in allowed_group_ids)
+        ]
+    )
+
+    output = tempfile.TemporaryFile()
+    try:
+        used_names: set[str] = {"index.md", "manifest.json", "references.bib"}
+        manifest_entries: list[dict] = []
+        index_lines: list[str] = [
+            f"# {collection.name}",
+            "",
+        ]
+        if (collection.description or "").strip():
+            index_lines.extend([collection.description.strip(), ""])
+        index_lines.extend(
+            [
+                f"- 导出时间：{timezone.localtime(timezone.now()).strftime('%Y-%m-%d %H:%M:%S')}",
+                f"- 清单类型：{'个人私密清单' if is_personal else '项目专题合集'}",
+                f"- 可访问条目数：{len(ordered_entries)}",
+                "",
+                "## 条目清单",
+                "",
+                "| # | 排序 | 标题 | 类型 | 归档路径 | 策展备注 |",
+                "|---|---|---|---|---|---|",
+            ]
+        )
+
+        with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
+            for idx, (mat, position, curator_note) in enumerate(ordered_entries, start=1):
+                ver = mat.current_version if mat.current_version_id else None
+                archive_path = ""
+                if ver and ver.original_file:
+                    leaf = _safe_archive_leaf(ver.original_name, f"material_{mat.pk}")
+                    candidate = f"files/{idx:03d}_{mat.pk}_{leaf}"
+                    if candidate.casefold() in used_names:
+                        candidate = f"files/{idx:03d}_{mat.pk}_{uuid.uuid4().hex[:6]}_{leaf}"
+                    try:
+                        _write_archive_material_file(archive, candidate, mat, ver, user=user)
+                        used_names.add(candidate.casefold())
+                        archive_path = candidate
+                    except OSError:
+                        archive_path = ""
+
+                groups = visible_material_groups(user, mat, allowed_group_ids=allowed_group_ids)
+                doc_date = None
+                if mat.record_type == Material.RecordType.PUBLICATION:
+                    pub = getattr(mat, "publication", None)
+                    if pub and pub.publication_date:
+                        doc_date = pub.publication_date.isoformat()
+                elif mat.document_date:
+                    doc_date = mat.document_date.isoformat()
+
+                manifest_entries.append(
+                    {
+                        "order": idx,
+                        "position": position,
+                        "curator_note": curator_note,
+                        "material_id": mat.pk,
+                        "title": mat.title,
+                        "record_type": mat.record_type,
+                        "lifecycle_status": mat.lifecycle_status,
+                        "tags": [part.strip() for part in re.split(r"[,，]+", str(mat.tags or "")) if part.strip()],
+                        "document_date": doc_date,
+                        "archive_path": archive_path,
+                        "version_number": ver.version_number if ver else None,
+                        "original_name": ver.original_name if ver else "",
+                        "file_size": int(ver.file_size) if ver else None,
+                        "sha256": ver.sha256 if ver else "",
+                        "groups": [{"id": g.pk, "name": g.name} for g in groups],
+                    }
+                )
+                safe_title = mat.title.replace("|", "\\|").replace("\n", " ")
+                safe_note = (curator_note or "").replace("|", "\\|").replace("\n", " ")
+                pos_display = str(position) if position is not None else "—"
+                path_display = f"`{archive_path}`" if archive_path else "（无附件）"
+                index_lines.append(
+                    f"| {idx} | {pos_display} | {safe_title} | {mat.get_record_type_display()} | {path_display} | {safe_note} |"
+                )
+
+            manifest_payload = {
+                "schema_version": "1.0",
+                "generated_at": timezone.now().isoformat(),
+                "collection": {
+                    "id": collection.pk,
+                    "name": collection.name,
+                    "description": collection.description,
+                    "is_personal": is_personal,
+                    "groups": visible_col_groups,
+                },
+                "material_count": len(manifest_entries),
+                "materials": manifest_entries,
+            }
+            archive.writestr("INDEX.md", ("\n".join(index_lines) + "\n").encode("utf-8"))
+            archive.writestr(
+                "MANIFEST.json",
+                json.dumps(manifest_payload, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8"),
+            )
+            archive.writestr("references.bib", build_folder_bibtex(materials).encode("utf-8"))
+        output.seek(0)
+        return output, materials
+    except Exception:
+        output.close()
+        raise
+
+
+SEARCH_EXPORT_HEADERS = [
+    "ID",
+    "标题",
+    "资料类型",
+    "生命周期状态",
+    "分类",
+    "标签",
+    "项目组",
+    "所属目录",
+    "资料/发表日期",
+    "上传者",
+    "文件名",
+    "文件大小(B)",
+    "作者",
+    "期刊/来源",
+    "DOI",
+    "扩展属性",
+    "更新时间",
+]
+
+
+def _format_extra_metadata_cell(material) -> str:
+    extra = getattr(material, "extra_metadata", None)
+    if not isinstance(extra, dict) or not extra:
+        return ""
+    parts = [f"{k}={v}" for k, v in sorted(extra.items()) if v not in (None, "")]
+    return "; ".join(parts)
+
+
+def search_result_row(material, *, user=None, allowed_group_ids=_UNSET, folder_path_map=None) -> list:
+    if user is None and allowed_group_ids is _UNSET:
+        groups = sorted(material.groups.all(), key=lambda item: (item.name.casefold(), item.pk))
+    else:
+        groups = visible_material_groups(user, material, allowed_group_ids=allowed_group_ids)
+
+    folder_display = ""
+    if material.folder_id:
+        if folder_path_map is not None:
+            folder_display = folder_path_map.get(material.folder_id, "")
+        elif material.folder and material.folder.deleted_at is None:
+            if allowed_group_ids is None or (
+                isinstance(allowed_group_ids, (set, frozenset)) and material.folder.group_id in allowed_group_ids
+            ):
+                folder_display = f"{material.folder.group.name} / {material.folder.name}"
+
+    pub = getattr(material, "publication", None) if material.record_type == Material.RecordType.PUBLICATION else None
+    if pub and pub.publication_date:
+        doc_date_val = pub.publication_date.isoformat()
+    elif pub and pub.publication_year:
+        doc_date_val = str(pub.publication_year)
+    elif material.document_date:
+        doc_date_val = material.document_date.isoformat()
+    else:
+        doc_date_val = ""
+
+    uploader = getattr(material, "uploaded_by", None)
+    if uploader is not None:
+        full_raw = f"{(uploader.last_name or '').strip()}{(uploader.first_name or '').strip()}"
+        if full_raw:
+            uploader_display = (
+                full_raw
+                if _CJK_CHAR_RE.search(full_raw)
+                else " ".join(p for p in ((uploader.first_name or "").strip(), (uploader.last_name or "").strip()) if p)
+            )
+        else:
+            uploader_display = uploader.username
+    else:
+        uploader_display = ""
+
+    ver = material.current_version if material.current_version_id else None
+    updated_str = timezone.localtime(material.updated_at).strftime("%Y-%m-%d %H:%M:%S") if material.updated_at else ""
+    return [
+        material.pk,
+        material.title,
+        material.get_record_type_display(),
+        material.get_lifecycle_status_display(),
+        material.category.name if material.category_id and material.category else "",
+        material.tags or "",
+        "、".join(g.name for g in groups),
+        folder_display,
+        doc_date_val,
+        uploader_display,
+        ver.original_name if ver else "",
+        ver.file_size if ver else "",
+        pub.authors if pub else "",
+        pub.displayed_journal if pub else "",
+        pub.doi if pub else "",
+        _format_extra_metadata_cell(material),
+        updated_str,
+    ]
+
+
+def search_export_response(
+    items,
+    fmt: str,
+    *,
+    user=None,
+    allowed_group_ids=_UNSET,
+    folder_path_map=None,
+) -> HttpResponse:
+    if allowed_group_ids is _UNSET and user is not None:
+        allowed_group_ids = visible_group_id_set(user)
+    normalized_fmt = "xlsx" if (fmt or "").strip().lower() == "xlsx" else "csv"
+    rows = [
+        search_result_row(item, user=user, allowed_group_ids=allowed_group_ids, folder_path_map=folder_path_map)
+        for item in items
+    ]
+    if normalized_fmt == "xlsx":
+        content = spreadsheet([SEARCH_EXPORT_HEADERS, *rows], sheet_name="检索结果")
+        content_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        filename = "search-results.xlsx"
+    else:
+        output = io.StringIO(newline="")
+        writer = csv.writer(output)
+        writer.writerow(SEARCH_EXPORT_HEADERS)
+        for row in rows:
+            writer.writerow([sanitize_csv_cell(val) for val in row])
+        content = "\ufeff" + output.getvalue()
+        content_type = "text/csv; charset=utf-8"
+        filename = "search-results.csv"
+    response = HttpResponse(content, content_type=content_type)
+    response["Content-Disposition"] = f'attachment; filename="{filename}"'
+    response["Cache-Control"] = "no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+BULK_METADATA_TEMPLATE_HEADERS = [
+    "material_id",
+    "expected_updated_at",
+    "title",
+    "description",
+    "category",
+    "tags",
+    "record_type",
+    "document_date",
+    "lifecycle_status",
+    "authors",
+    "author_role",
+    "corresponding_authors",
+    "publication_year",
+    "publication_month",
+    "publication_date",
+    "journal_name",
+    "volume",
+    "issue",
+    "pages",
+    "doi",
+    "url",
+]
+
+_BULK_COL_ALIASES: dict[str, str] = {
+    "material_id": "material_id",
+    "id": "material_id",
+    "资料id": "material_id",
+    "expected_updated_at": "expected_updated_at",
+    "updated_at": "expected_updated_at",
+    "版本令牌": "expected_updated_at",
+    "更新时间": "expected_updated_at",
+    "title": "title",
+    "标题": "title",
+    "description": "description",
+    "资料说明": "description",
+    "摘要": "description",
+    "category": "category",
+    "category_id": "category",
+    "分类": "category",
+    "tags": "tags",
+    "标签": "tags",
+    "record_type": "record_type",
+    "资料类型": "record_type",
+    "document_date": "document_date",
+    "资料日期": "document_date",
+    "lifecycle_status": "lifecycle_status",
+    "生命周期": "lifecycle_status",
+    "生命周期状态": "lifecycle_status",
+    "authors": "authors",
+    "作者": "authors",
+    "author_role": "author_role",
+    "署名角色": "author_role",
+    "corresponding_authors": "corresponding_authors",
+    "通讯作者": "corresponding_authors",
+    "publication_year": "publication_year",
+    "发表年份": "publication_year",
+    "publication_month": "publication_month",
+    "发表月份": "publication_month",
+    "publication_date": "publication_date",
+    "发表日期": "publication_date",
+    "journal_name": "journal_name",
+    "journal": "journal_name",
+    "期刊": "journal_name",
+    "期刊/来源": "journal_name",
+    "期刊名称": "journal_name",
+    "volume": "volume",
+    "卷": "volume",
+    "issue": "issue",
+    "期": "issue",
+    "pages": "pages",
+    "页码": "pages",
+    "doi": "doi",
+    "url": "url",
+    "链接": "url",
+}
+
+MAX_BULK_METADATA_UPLOAD_BYTES = 10 * 1024 * 1024
+MAX_BULK_METADATA_ROWS = 500
+
+
+def _canonicalize_bulk_header(raw_header: object) -> str:
+    cleaned = unicodedata.normalize("NFKC", strip_nul(str(raw_header or ""))).strip()
+    key = re.sub(r"\s+", "", cleaned).casefold()
+    return _BULK_COL_ALIASES.get(key, _BULK_COL_ALIASES.get(cleaned.casefold(), ""))
+
+
+def _cell_to_str(value: object) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if value.is_integer():
+            return str(int(value))
+        return strip_nul(str(value)).strip()
+    if hasattr(value, "isoformat") and callable(value.isoformat):
+        return value.isoformat()[:10] if type(value).__name__ == "date" else value.isoformat()
+    return strip_nul(str(value)).strip()
+
+
+def parse_bulk_metadata_upload(
+    uploaded_file, *, max_rows: int = MAX_BULK_METADATA_ROWS
+) -> tuple[list[str], list[dict]]:
+    """Parse an uploaded CSV or XLSX file for bulk metadata updates."""
+    if uploaded_file is None:
+        raise ValueError("请选择要上传的 CSV 或 XLSX 文件。")
+    file_size = getattr(uploaded_file, "size", None)
+    if file_size is not None and file_size > MAX_BULK_METADATA_UPLOAD_BYTES:
+        raise ValueError("上传文件不能超过 10 MB。")
+    name = (getattr(uploaded_file, "name", "") or "").lower()
+    ext = Path(name).suffix.lower()
+    if ext not in {".csv", ".xlsx"}:
+        raise ValueError("仅支持 .csv 或 .xlsx 格式文件。")
+
+    uploaded_file.seek(0)
+    raw_bytes = uploaded_file.read(MAX_BULK_METADATA_UPLOAD_BYTES + 1)
+    if len(raw_bytes) > MAX_BULK_METADATA_UPLOAD_BYTES:
+        raise ValueError("上传文件不能超过 10 MB。")
+
+    raw_rows: list[list[str]] = []
+    if ext == ".csv":
+        text = decode_bib_bytes(raw_bytes)
+        reader = csv.reader(io.StringIO(text))
+        for row in reader:
+            raw_rows.append([_cell_to_str(c) for c in row])
+    else:
+        try:
+            wb = load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+        except Exception as exc:
+            raise ValueError("无法读取 XLSX 文件，请检查文件是否损坏。") from exc
+        try:
+            ws = wb.active
+            for idx, row in enumerate(ws.iter_rows(values_only=True), start=1):
+                if idx > max_rows + 2:
+                    raise ValueError(f"单次最多导入 {max_rows} 行数据，请分批处理。")
+                raw_rows.append([_cell_to_str(c) for c in row])
+        finally:
+            wb.close()
+
+    non_empty_rows = [r for r in raw_rows if any(cell != "" for cell in r)]
+    if not non_empty_rows:
+        raise ValueError("上传文件为空，未检测到表头和数据行。")
+
+    header_row = non_empty_rows[0]
+    canonical_cols = [_canonicalize_bulk_header(h) for h in header_row]
+    if "material_id" not in canonical_cols:
+        raise ValueError("表头必须包含 material_id（或 ID）列。")
+
+    data_rows = non_empty_rows[1:]
+    if len(data_rows) > max_rows:
+        raise ValueError(f"单次最多导入 {max_rows} 行数据，请分批处理。")
+
+    parsed_rows: list[dict] = []
+    for row_offset, raw_row in enumerate(data_rows, start=2):
+        entry: dict[str, object] = {"_row_num": row_offset}
+        for col_idx, col_key in enumerate(canonical_cols):
+            if not col_key:
+                continue
+            val = raw_row[col_idx] if col_idx < len(raw_row) else ""
+            if col_key not in entry or (entry[col_key] == "" and val != ""):
+                entry[col_key] = val
+        parsed_rows.append(entry)
+
+    used_headers = list(dict.fromkeys(c for c in canonical_cols if c))
+    return used_headers, parsed_rows
+
+
+def _parse_choice_value(raw_val: str, choices) -> str | None:
+    cleaned = strip_nul(raw_val).strip()
+    if not cleaned:
+        return None
+    val_map = {str(v).casefold(): str(v) for v, _ in choices}
+    label_map = {str(lbl).casefold(): str(v) for v, lbl in choices}
+    return val_map.get(cleaned.casefold()) or label_map.get(cleaned.casefold())
+
+
+def preview_and_apply_bulk_metadata(
+    user,
+    rows: list[dict],
+    *,
+    dry_run: bool = True,
+    token=None,
+    enqueue_index_fn=None,
+    scope_group_ids: set[int] | None = None,
+) -> dict:
+    """Validate, preview diffs, and optionally atomically apply bulk metadata CSV/XLSX updates."""
+    from .audit import build_audit_diff
+    from .material_ops import (
+        matches_version_token,
+        normalize_tags_value,
+        version_token_for_datetime,
+    )
+
+    is_admin = bool(
+        (user.is_staff or user.is_superuser)
+        and not is_restricted_security_role(user)
+        and not (token is not None and token.is_group_scoped)
+    )
+    managed_ids = None if is_admin else (managed_group_id_set(user, token=token) or set())
+
+    active_categories = list(MaterialCategory.objects.filter(is_active=True))
+    cat_by_id = {c.pk: c for c in active_categories}
+    cat_by_name = {c.name.strip().casefold(): c for c in active_categories}
+    journal_lookup = build_active_journal_lookup()
+
+    parsed_ids: list[int] = []
+    for row in rows:
+        mid = parse_ascii_int(row.get("material_id"), min_value=1, max_value=MAX_DB_INT32)
+        if mid is not None:
+            parsed_ids.append(mid)
+
+    accessible_qs = accessible_materials(user, token=token)
+    if scope_group_ids is not None:
+        if not scope_group_ids:
+            accessible_qs = accessible_qs.none()
+        else:
+            accessible_qs = accessible_qs.filter(groups__id__in=scope_group_ids).distinct()
+    accessible_map = {
+        m.pk: m
+        for m in accessible_qs.filter(pk__in=set(parsed_ids))
+        .select_related("folder", "folder__group", "category", "publication", "publication__journal")
+        .prefetch_related("groups")
+    }
+
+    pub_field_keys = (
+        "authors",
+        "author_role",
+        "corresponding_authors",
+        "publication_year",
+        "publication_month",
+        "publication_date",
+        "journal_name",
+        "volume",
+        "issue",
+        "pages",
+        "doi",
+        "url",
+    )
+
+    results: list[dict] = []
+    valid_count = 0
+    updated_count = 0
+    error_count = 0
+    conflict_count = 0
+    acl_error_count = 0
+    reindexed_mids: list[int] = []
+    reindexed_vids: list[int] = []
+
+    def _plan_row(row: dict, locked: Material) -> tuple[dict, dict, list[str], list[str], dict]:
+        """Validate proposed changes against `locked`; return (mat_updates, pub_updates, errors, acl_errors, diffs)."""
+        errs: list[str] = []
+        acl_errs: list[str] = []
+        mat_updates: dict[str, object] = {}
+        pub_updates: dict[str, object] = {}
+        before_snap: dict[str, object] = {}
+        after_snap: dict[str, object] = {}
+
+        def _val(key: str) -> str:
+            return strip_nul(str(row.get(key) or "")).strip()
+
+        raw_title = _val("title")
+        if raw_title:
+            if len(raw_title) > 255:
+                errs.append("标题长度不能超过 255 字符。")
+            elif raw_title != locked.title:
+                mat_updates["title"] = raw_title
+                before_snap["title"] = locked.title
+                after_snap["title"] = raw_title
+
+        raw_desc = _val("description")
+        if raw_desc:
+            new_desc = "" if raw_desc == "__CLEAR__" else raw_desc
+            if new_desc != (locked.description or ""):
+                mat_updates["description"] = new_desc
+                before_snap["description"] = locked.description or ""
+                after_snap["description"] = new_desc
+
+        raw_cat = _val("category")
+        if raw_cat:
+            if raw_cat == "__CLEAR__":
+                if locked.category_id is not None:
+                    mat_updates["category"] = None
+                    before_snap["category"] = locked.category.name if locked.category else ""
+                    after_snap["category"] = ""
+            else:
+                cat_pk = parse_ascii_int(raw_cat, min_value=1, max_value=MAX_DB_INT32)
+                cat_obj = cat_by_id.get(cat_pk) if cat_pk is not None else cat_by_name.get(raw_cat.casefold())
+                if cat_obj is None:
+                    errs.append(f"分类不存在或已停用：{raw_cat}")
+                elif locked.category_id != cat_obj.pk:
+                    mat_updates["category"] = cat_obj
+                    before_snap["category"] = locked.category.name if locked.category else ""
+                    after_snap["category"] = cat_obj.name
+
+        raw_tags = _val("tags")
+        if raw_tags:
+            if raw_tags == "__CLEAR__":
+                if locked.tags:
+                    mat_updates["tags"] = ""
+                    before_snap["tags"] = locked.tags
+                    after_snap["tags"] = ""
+            else:
+                try:
+                    norm_tags = normalize_tags_value(raw_tags)
+                except ValidationError as exc:
+                    errs.append("; ".join(exc.messages))
+                else:
+                    if norm_tags != (locked.tags or ""):
+                        mat_updates["tags"] = norm_tags
+                        before_snap["tags"] = locked.tags or ""
+                        after_snap["tags"] = norm_tags
+
+        raw_rt = _val("record_type")
+        target_rt = locked.record_type
+        if raw_rt:
+            parsed_rt = _parse_choice_value(raw_rt, Material.RecordType.choices)
+            if parsed_rt is None:
+                errs.append(f"无效的资料类型：{raw_rt}")
+            else:
+                target_rt = parsed_rt
+                if parsed_rt != locked.record_type:
+                    mat_updates["record_type"] = parsed_rt
+                    before_snap["record_type"] = locked.record_type
+                    after_snap["record_type"] = parsed_rt
+
+        raw_doc_date = _val("document_date")
+        if raw_doc_date:
+            if raw_doc_date == "__CLEAR__":
+                if locked.document_date is not None:
+                    mat_updates["document_date"] = None
+                    before_snap["document_date"] = locked.document_date.isoformat()
+                    after_snap["document_date"] = ""
+            else:
+                parsed_dd = parse_safe_date(raw_doc_date)
+                if parsed_dd is None:
+                    errs.append(f"资料日期格式无效（需 YYYY-MM-DD）：{raw_doc_date}")
+                elif target_rt == Material.RecordType.PUBLICATION:
+                    errs.append("已发表成果请使用 publication_date 而非 document_date。")
+                elif locked.document_date != parsed_dd:
+                    mat_updates["document_date"] = parsed_dd
+                    before_snap["document_date"] = locked.document_date.isoformat() if locked.document_date else ""
+                    after_snap["document_date"] = parsed_dd.isoformat()
+
+        raw_lc = _val("lifecycle_status")
+        if raw_lc:
+            parsed_lc = _parse_choice_value(raw_lc, Material.LifecycleStatus.choices)
+            if parsed_lc is None:
+                errs.append(f"无效的生命周期状态：{raw_lc}")
+            elif parsed_lc != locked.lifecycle_status:
+                involves_archive = (
+                    parsed_lc == Material.LifecycleStatus.ARCHIVED
+                    or locked.lifecycle_status == Material.LifecycleStatus.ARCHIVED
+                )
+                if involves_archive and not is_admin:
+                    active_gids = {g.pk for g in locked.groups.all() if g.is_active}
+                    if not active_gids or not active_gids.issubset(managed_ids or set()):
+                        acl_errs.append("仅项目负责人或管理员可归档或解除归档资料。")
+                mat_updates["lifecycle_status"] = parsed_lc
+                before_snap["lifecycle_status"] = locked.lifecycle_status
+                after_snap["lifecycle_status"] = parsed_lc
+
+        has_pub_input = any(_val(k) for k in pub_field_keys)
+        if has_pub_input:
+            if target_rt != Material.RecordType.PUBLICATION:
+                errs.append("仅“已发表成果”支持更新作者/期刊/DOI 等书目字段。")
+            else:
+                existing_pub = getattr(locked, "publication", None)
+                if _val("authors"):
+                    val = "" if _val("authors") == "__CLEAR__" else _val("authors")
+                    cur = existing_pub.authors if existing_pub else ""
+                    if val != cur:
+                        pub_updates["authors"] = val
+                        before_snap["authors"] = cur
+                        after_snap["authors"] = val
+                if _val("author_role"):
+                    raw_role = _val("author_role")
+                    if raw_role == "__CLEAR__":
+                        cur = existing_pub.author_role if existing_pub else ""
+                        if cur != "":
+                            pub_updates["author_role"] = ""
+                            before_snap["author_role"] = cur
+                            after_snap["author_role"] = ""
+                    else:
+                        parsed_role = _parse_choice_value(raw_role, PublicationMetadata.AuthorRole.choices)
+                        if parsed_role is None:
+                            errs.append(f"无效的署名角色：{raw_role}")
+                        else:
+                            cur = existing_pub.author_role if existing_pub else ""
+                            if parsed_role != cur:
+                                pub_updates["author_role"] = parsed_role
+                                before_snap["author_role"] = cur
+                                after_snap["author_role"] = parsed_role
+                if _val("corresponding_authors"):
+                    val = "" if _val("corresponding_authors") == "__CLEAR__" else _val("corresponding_authors")[:500]
+                    cur = existing_pub.corresponding_authors if existing_pub else ""
+                    if val != cur:
+                        pub_updates["corresponding_authors"] = val
+                        before_snap["corresponding_authors"] = cur
+                        after_snap["corresponding_authors"] = val
+                if _val("publication_year"):
+                    yr = parse_ascii_int(_val("publication_year"), min_value=1500, max_value=2200)
+                    if yr is None:
+                        errs.append(f"无效的发表年份（需 1500–2200）：{_val('publication_year')}")
+                    else:
+                        cur = existing_pub.publication_year if existing_pub else None
+                        if yr != cur:
+                            pub_updates["publication_year"] = yr
+                            before_snap["publication_year"] = cur
+                            after_snap["publication_year"] = yr
+                if _val("publication_month"):
+                    mo = parse_ascii_int(_val("publication_month"), min_value=1, max_value=12)
+                    if mo is None:
+                        errs.append(f"无效的发表月份（需 1–12）：{_val('publication_month')}")
+                    else:
+                        cur = existing_pub.publication_month if existing_pub else None
+                        if mo != cur:
+                            pub_updates["publication_month"] = mo
+                            before_snap["publication_month"] = cur
+                            after_snap["publication_month"] = mo
+                if _val("publication_date"):
+                    pdate = parse_safe_date(_val("publication_date"))
+                    if pdate is None:
+                        errs.append(f"发表日期格式无效（需 YYYY-MM-DD）：{_val('publication_date')}")
+                    else:
+                        cur = existing_pub.publication_date if existing_pub else None
+                        if pdate != cur:
+                            pub_updates["publication_date"] = pdate
+                            pub_updates["publication_year"] = pdate.year
+                            pub_updates["publication_month"] = pdate.month
+                            before_snap["publication_date"] = cur.isoformat() if cur else ""
+                            after_snap["publication_date"] = pdate.isoformat()
+                if _val("journal_name"):
+                    j_val = _val("journal_name")[:255]
+                    cur_j = existing_pub.displayed_journal if existing_pub else ""
+                    matched_j = match_active_journal(j_val, journal_lookup=journal_lookup)
+                    resolved_jname = matched_j.name if matched_j else j_val
+                    if resolved_jname != cur_j or (
+                        matched_j and getattr(existing_pub, "journal_id", None) != matched_j.pk
+                    ):
+                        pub_updates["journal"] = matched_j
+                        pub_updates["journal_name"] = resolved_jname
+                        before_snap["journal_name"] = cur_j
+                        after_snap["journal_name"] = resolved_jname
+                for simple_key, max_len in (
+                    ("volume", 80),
+                    ("issue", 80),
+                    ("pages", 120),
+                    ("doi", 255),
+                    ("url", 500),
+                ):
+                    raw_simple = _val(simple_key)
+                    if raw_simple:
+                        val = "" if raw_simple == "__CLEAR__" else raw_simple[:max_len]
+                        cur = getattr(existing_pub, simple_key, "") if existing_pub else ""
+                        if val != cur:
+                            pub_updates[simple_key] = val
+                            before_snap[simple_key] = cur
+                            after_snap[simple_key] = val
+
+        diff_map = build_audit_diff(before_snap, after_snap)
+        return mat_updates, pub_updates, errs, acl_errs, diff_map
+
+    for idx, row in enumerate(rows, start=1):
+        row_num = int(row.get("_row_num") or idx + 1)
+        raw_mid = strip_nul(str(row.get("material_id") or "")).strip()
+        mid = parse_ascii_int(raw_mid, min_value=1, max_value=MAX_DB_INT32)
+        if mid is None:
+            error_count += 1
+            results.append(
+                {
+                    "row_num": row_num,
+                    "material_id": raw_mid,
+                    "title": "",
+                    "status": "error",
+                    "status_label": "参数错误",
+                    "errors": [f"无效的资料 ID：{raw_mid or '（空）'}"],
+                    "changes": [],
+                    "expected_updated_at": "",
+                }
+            )
+            continue
+
+        mat = accessible_map.get(mid)
+        if mat is None:
+            acl_error_count += 1
+            results.append(
+                {
+                    "row_num": row_num,
+                    "material_id": mid,
+                    "title": "",
+                    "status": "acl_error",
+                    "status_label": "无权限或不存在",
+                    "errors": ["资料不存在或当前账户无访问权限。"],
+                    "changes": [],
+                    "expected_updated_at": "",
+                }
+            )
+            continue
+
+        if not can_edit_material(user, mat, managed_group_ids=managed_ids, token=token):
+            acl_error_count += 1
+            results.append(
+                {
+                    "row_num": row_num,
+                    "material_id": mid,
+                    "title": mat.title,
+                    "status": "acl_error",
+                    "status_label": "无编辑权限",
+                    "errors": ["当前账户无权编辑该资料（或资料/目录已锁定）。"],
+                    "changes": [],
+                    "expected_updated_at": "",
+                }
+            )
+            continue
+
+        raw_expected = strip_nul(str(row.get("expected_updated_at") or "")).strip()
+        current_token = version_token_for_datetime(mat.updated_at)
+        if raw_expected:
+            matched, _ = matches_version_token(raw_expected, mat.updated_at)
+            if not matched:
+                conflict_count += 1
+                results.append(
+                    {
+                        "row_num": row_num,
+                        "material_id": mid,
+                        "title": mat.title,
+                        "status": "conflict",
+                        "status_label": "版本冲突 (409)",
+                        "errors": ["该资料已被他人更新，请重新导出最新数据后再修改。"],
+                        "changes": [],
+                        "expected_updated_at": current_token,
+                    }
+                )
+                continue
+
+        mat_updates, pub_updates, errs, acl_errs, diff_map = _plan_row(row, mat)
+        if acl_errs:
+            acl_error_count += 1
+            results.append(
+                {
+                    "row_num": row_num,
+                    "material_id": mid,
+                    "title": mat.title,
+                    "status": "acl_error",
+                    "status_label": "权限受限",
+                    "errors": acl_errs + errs,
+                    "changes": [],
+                    "expected_updated_at": current_token,
+                }
+            )
+            continue
+        if errs:
+            error_count += 1
+            results.append(
+                {
+                    "row_num": row_num,
+                    "material_id": mid,
+                    "title": mat.title,
+                    "status": "error",
+                    "status_label": "校验失败",
+                    "errors": errs,
+                    "changes": [],
+                    "expected_updated_at": current_token,
+                }
+            )
+            continue
+
+        changes = [
+            {
+                "field": f,
+                "before": diff_map["before"].get(f),
+                "after": diff_map["after"].get(f),
+            }
+            for f in diff_map.get("changed_fields", [])
+        ]
+
+        if not changes:
+            valid_count += 1
+            results.append(
+                {
+                    "row_num": row_num,
+                    "material_id": mid,
+                    "title": mat.title,
+                    "status": "unchanged",
+                    "status_label": "无变更",
+                    "errors": [],
+                    "changes": [],
+                    "expected_updated_at": current_token,
+                }
+            )
+            continue
+
+        if dry_run:
+            valid_count += 1
+            results.append(
+                {
+                    "row_num": row_num,
+                    "material_id": mid,
+                    "title": mat.title,
+                    "status": "ready",
+                    "status_label": "待更新",
+                    "errors": [],
+                    "changes": changes,
+                    "expected_updated_at": raw_expected or current_token,
+                }
+            )
+            continue
+
+        # Confirm mode: apply each valid row inside its own transaction.atomic() with select_for_update + optimistic lock
+        with transaction.atomic():
+            locked_qs = (
+                Material.objects.select_for_update(of=("self",))
+                .select_related("folder", "folder__group", "category", "publication", "publication__journal")
+                .prefetch_related("groups")
+                .filter(pk=mid, deleted_at__isnull=True)
+            )
+            locked = locked_qs.first()
+            in_scope = True
+            if scope_group_ids is not None and locked is not None:
+                in_scope = any(g.pk in scope_group_ids for g in locked.groups.all() if g.is_active)
+            if (
+                locked is None
+                or not in_scope
+                or (locked.folder_id and locked.folder.deleted_at is not None)
+                or not accessible_materials(user, token=token).filter(pk=locked.pk).exists()
+            ):
+                acl_error_count += 1
+                results.append(
+                    {
+                        "row_num": row_num,
+                        "material_id": mid,
+                        "title": "",
+                        "status": "acl_error",
+                        "status_label": "无权限或不存在",
+                        "errors": ["资料不存在或当前账户无访问权限。"],
+                        "changes": [],
+                        "expected_updated_at": "",
+                    }
+                )
+                continue
+
+            if not can_edit_material(user, locked, managed_group_ids=managed_ids, token=token):
+                acl_error_count += 1
+                results.append(
+                    {
+                        "row_num": row_num,
+                        "material_id": mid,
+                        "title": locked.title,
+                        "status": "acl_error",
+                        "status_label": "无编辑权限",
+                        "errors": ["当前账户无权编辑该资料（或资料/目录已锁定）。"],
+                        "changes": [],
+                        "expected_updated_at": "",
+                    }
+                )
+                continue
+
+            locked_token = version_token_for_datetime(locked.updated_at)
+            if raw_expected:
+                matched, _ = matches_version_token(raw_expected, locked.updated_at)
+                if not matched:
+                    conflict_count += 1
+                    results.append(
+                        {
+                            "row_num": row_num,
+                            "material_id": mid,
+                            "title": locked.title,
+                            "status": "conflict",
+                            "status_label": "版本冲突 (409)",
+                            "errors": ["检测到并发修改冲突：该资料在预检后已被他人更新。"],
+                            "changes": [],
+                            "expected_updated_at": locked_token,
+                        }
+                    )
+                    continue
+
+            mat_updates, pub_updates, errs, acl_errs, diff_map = _plan_row(row, locked)
+            if acl_errs:
+                acl_error_count += 1
+                results.append(
+                    {
+                        "row_num": row_num,
+                        "material_id": mid,
+                        "title": locked.title,
+                        "status": "acl_error",
+                        "status_label": "权限受限",
+                        "errors": acl_errs + errs,
+                        "changes": [],
+                        "expected_updated_at": locked_token,
+                    }
+                )
+                continue
+            if errs:
+                error_count += 1
+                results.append(
+                    {
+                        "row_num": row_num,
+                        "material_id": mid,
+                        "title": locked.title,
+                        "status": "error",
+                        "status_label": "校验失败",
+                        "errors": errs,
+                        "changes": [],
+                        "expected_updated_at": locked_token,
+                    }
+                )
+                continue
+
+            if not diff_map.get("changed_fields"):
+                valid_count += 1
+                results.append(
+                    {
+                        "row_num": row_num,
+                        "material_id": mid,
+                        "title": locked.title,
+                        "status": "unchanged",
+                        "status_label": "无变更",
+                        "errors": [],
+                        "changes": [],
+                        "expected_updated_at": locked_token,
+                    }
+                )
+                continue
+
+            update_fields = list(mat_updates.keys())
+            for field_name, field_val in mat_updates.items():
+                setattr(locked, field_name, field_val)
+            if locked.record_type == Material.RecordType.PUBLICATION and locked.document_date is not None:
+                locked.document_date = None
+                if "document_date" not in update_fields:
+                    update_fields.append("document_date")
+            update_fields.append("updated_at")
+            locked.save(update_fields=update_fields)
+
+            if pub_updates:
+                pub_obj, _ = PublicationMetadata.objects.get_or_create(material=locked)
+                pub_update_fields = list(pub_updates.keys())
+                for k, v in pub_updates.items():
+                    setattr(pub_obj, k, v)
+                pub_obj.save(update_fields=pub_update_fields)
+
+            AuditLog.objects.create(
+                actor=user,
+                action="material.bulk_metadata.update",
+                object_type="Material",
+                object_id=str(locked.pk),
+                details={
+                    "title": locked.title[:120],
+                    **diff_map,
+                },
+            )
+            reindexed_mids.append(locked.pk)
+            if locked.current_version_id:
+                reindexed_vids.append(locked.current_version_id)
+
+            updated_count += 1
+            valid_count += 1
+            results.append(
+                {
+                    "row_num": row_num,
+                    "material_id": mid,
+                    "title": locked.title,
+                    "status": "updated",
+                    "status_label": "已更新",
+                    "errors": [],
+                    "changes": [
+                        {
+                            "field": f,
+                            "before": diff_map["before"].get(f),
+                            "after": diff_map["after"].get(f),
+                        }
+                        for f in diff_map.get("changed_fields", [])
+                    ],
+                    "expected_updated_at": version_token_for_datetime(locked.updated_at),
+                }
+            )
+
+    if reindexed_mids and enqueue_index_fn is not None:
+        enqueue_index_fn(reindexed_mids, version_ids=reindexed_vids)
+
+    return {
+        "dry_run": dry_run,
+        "total_rows": len(rows),
+        "valid_count": valid_count,
+        "updated_count": updated_count,
+        "error_count": error_count,
+        "conflict_count": conflict_count,
+        "acl_error_count": acl_error_count,
+        "has_conflicts": conflict_count > 0,
+        "updated_material_ids": reindexed_mids,
+        "rows": results,
+    }
+
+
+def bulk_metadata_template_response(materials, fmt: str = "xlsx") -> HttpResponse:
+    from .material_ops import version_token_for_datetime
+
+    rows = []
+    for mat in materials:
+        pub = getattr(mat, "publication", None) if mat.record_type == Material.RecordType.PUBLICATION else None
+        rows.append(
+            [
+                mat.pk,
+                version_token_for_datetime(mat.updated_at),
+                mat.title,
+                mat.description or "",
+                mat.category.name if mat.category_id and mat.category else "",
+                mat.tags or "",
+                mat.record_type,
+                mat.document_date.isoformat() if mat.document_date else "",
+                mat.lifecycle_status,
+                pub.authors if pub else "",
+                pub.author_role if pub else "",
+                pub.corresponding_authors if pub else "",
+                pub.publication_year if pub and pub.publication_year else "",
+                pub.publication_month if pub and pub.publication_month else "",
+                pub.publication_date.isoformat() if pub and pub.publication_date else "",
+                pub.displayed_journal if pub else "",
+                pub.volume if pub else "",
+                pub.issue if pub else "",
+                pub.pages if pub else "",
+                pub.doi if pub else "",
+                pub.url if pub else "",
+            ]
+        )
+    normalized_fmt = "csv" if (fmt or "").strip().lower() == "csv" else "xlsx"
+    if normalized_fmt == "xlsx":
+        content = spreadsheet([BULK_METADATA_TEMPLATE_HEADERS, *rows], sheet_name="批量元数据模板")
+        content_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        filename = "bulk-metadata-template.xlsx"
+    else:
+        output = io.StringIO(newline="")
+        writer = csv.writer(output)
+        writer.writerow(BULK_METADATA_TEMPLATE_HEADERS)
+        for row in rows:
+            writer.writerow([sanitize_csv_cell(val) for val in row])
+        content = "\ufeff" + output.getvalue()
+        content_type = "text/csv; charset=utf-8"
+        filename = "bulk-metadata-template.csv"
+    response = HttpResponse(content, content_type=content_type)
+    response["Content-Disposition"] = f'attachment; filename="{filename}"'
+    response["Cache-Control"] = "no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+MAX_COMPILATION_ITEMS = 200
+MAX_COMPILATION_BYTES = 1024**3
+
+
+def build_compilation_bundle(
+    items,
+    *,
+    user=None,
+    title: str = "年度 / 基金科研成果汇编",
+    filters: dict | None = None,
+    token=None,
+) -> tuple[object, dict]:
+    """Compile ACL-filtered publications into a ZIP bundle (summary.xlsx + REPORT.md + references.bib + attachments/)."""
+    raw_items = list(items)
+    if user is not None:
+        raw_ids = [m.pk for m in raw_items if getattr(m, "pk", None)]
+        if raw_ids:
+            accessible_by_id = {
+                m.pk: m
+                for m in accessible_materials(user, token=token)
+                .filter(pk__in=raw_ids)
+                .select_related(
+                    "folder", "folder__group", "publication", "publication__journal", "category", "current_version"
+                )
+                .prefetch_related("groups")
+            }
+            compiled_items = [accessible_by_id[mid] for mid in raw_ids if mid in accessible_by_id]
+        else:
+            compiled_items = []
+    else:
+        compiled_items = raw_items
+
+    total_bytes = sum(m.current_version.file_size for m in compiled_items if m.current_version_id)
+    if len(compiled_items) > MAX_COMPILATION_ITEMS or total_bytes > MAX_COMPILATION_BYTES:
+        raise ValueError(
+            f"成果汇编超出安全上限（单次最多 {MAX_COMPILATION_ITEMS} 项、佐证附件总大小不超过 1 GB），请先缩小筛选范围。"
+        )
+
+    allowed_group_ids = visible_group_id_set(user, token=token) if user is not None else _UNSET
+    summary_headers = [
+        *HEADERS,
+        "中科院分区",
+        "CCF等级",
+        "影响因子",
+        "ISSN",
+        "佐证附件",
+    ]
+
+    output = tempfile.TemporaryFile()
+    attachment_count = 0
+    year_counts: dict[str, int] = {}
+    cas_counts: dict[str, int] = {}
+    ccf_counts: dict[str, int] = {}
+    role_counts: dict[str, int] = {}
+
+    try:
+        used_names: set[str] = {"summary.xlsx", "report.md", "references.bib"}
+        detail_rows: list[list] = []
+        report_entries: list[str] = []
+
+        with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
+            for idx, item in enumerate(compiled_items, start=1):
+                pub = getattr(item, "publication", None)
+                journal_obj = getattr(pub, "journal", None) if pub and getattr(pub, "journal_id", None) else None
+                cas_val = (getattr(journal_obj, "cas_partition", "") or "").strip() if journal_obj else ""
+                ccf_val = (getattr(journal_obj, "ccf_rank", "") or "").strip() if journal_obj else ""
+                if_val = (
+                    str(journal_obj.impact_factor)
+                    if (journal_obj and getattr(journal_obj, "impact_factor", None) is not None)
+                    else ""
+                )
+                issn_val = (getattr(journal_obj, "issn", "") or "").strip() if journal_obj else ""
+
+                yr_key = str(pub.publication_year) if (pub and pub.publication_year) else "未标注年份"
+                year_counts[yr_key] = year_counts.get(yr_key, 0) + 1
+                cas_key = cas_val or "未标注"
+                cas_counts[cas_key] = cas_counts.get(cas_key, 0) + 1
+                ccf_key = f"CCF {ccf_val}" if ccf_val else "未标注"
+                ccf_counts[ccf_key] = ccf_counts.get(ccf_key, 0) + 1
+                role_key = (pub.author_role_label if pub else "") or "未标注"
+                role_counts[role_key] = role_counts.get(role_key, 0) + 1
+
+                ver = item.current_version if item.current_version_id else None
+                att_path = ""
+                if ver and ver.original_file:
+                    leaf = _safe_archive_leaf(ver.original_name, f"evidence_{item.pk}")
+                    candidate = f"attachments/{idx:03d}_{item.pk}_{leaf}"
+                    if candidate.casefold() in used_names:
+                        candidate = f"attachments/{idx:03d}_{item.pk}_{uuid.uuid4().hex[:6]}_{leaf}"
+                    try:
+                        _write_archive_material_file(archive, candidate, item, ver, user=user)
+                        used_names.add(candidate.casefold())
+                        att_path = candidate
+                        attachment_count += 1
+                    except OSError:
+                        att_path = ""
+
+                base_row = publication_row(item, user=user, allowed_group_ids=allowed_group_ids)
+                detail_rows.append([*base_row, cas_val, ccf_val, if_val, issn_val, att_path])
+
+                metrics_parts = []
+                if cas_val:
+                    metrics_parts.append(f"中科院 {cas_val}")
+                if ccf_val:
+                    metrics_parts.append(f"CCF {ccf_val}")
+                if if_val:
+                    metrics_parts.append(f"IF {if_val}")
+                if pub and pub.author_role_label:
+                    metrics_parts.append(pub.author_role_label)
+                metrics_str = " · ".join(metrics_parts)
+                report_entries.append(
+                    "\n".join(
+                        [
+                            f"### {idx}. {item.title}",
+                            f"- **GB/T 7714**：{format_citation_gbt7714(item)}",
+                            f"- **IEEE**：{format_citation_ieee(item, index=idx)}",
+                            f"- **期刊指标 / 署名**：{metrics_str or '—'}",
+                            f"- **佐证附件**：{f'`{att_path}`' if att_path else '无附件'}",
+                            "",
+                        ]
+                    )
+                )
+
+            # Build multi-sheet Excel workbook (成果明细 + 统计汇总)
+            wb = Workbook(write_only=True)
+            ws_detail = wb.create_sheet(title="成果明细")
+            _write_sheet_rows(ws_detail, [summary_headers, *detail_rows], styled=True, sanitize_formulas=True)
+
+            ws_stats = wb.create_sheet(title="统计汇总")
+            stat_rows: list[list] = [
+                ["统计维度", "分类项", "篇数"],
+                ["总计", "全部成果", len(compiled_items)],
+                ["总计", "含佐证附件", attachment_count],
+            ]
+            for yr_k, cnt in sorted(year_counts.items(), key=lambda kv: kv[0], reverse=True):
+                stat_rows.append(["发表年份", yr_k, cnt])
+            for cas_k, cnt in sorted(cas_counts.items()):
+                stat_rows.append(["中科院分区", cas_k, cnt])
+            for ccf_k, cnt in sorted(ccf_counts.items()):
+                stat_rows.append(["CCF等级", ccf_k, cnt])
+            for role_k, cnt in sorted(role_counts.items()):
+                stat_rows.append(["署名角色", role_k, cnt])
+            _write_sheet_rows(ws_stats, stat_rows, styled=True, sanitize_formulas=True)
+
+            xlsx_buf = io.BytesIO()
+            wb.save(xlsx_buf)
+            archive.writestr("summary.xlsx", xlsx_buf.getvalue())
+
+            # Build Markdown report
+            filter_desc = ", ".join(f"{k}={v}" for k, v in (filters or {}).items() if v) or "全部可访问成果"
+            report_lines = [
+                f"# {title or '年度 / 基金科研成果汇编'}",
+                "",
+                f"- 编制时间：{timezone.localtime(timezone.now()).strftime('%Y-%m-%d %H:%M:%S')}",
+                f"- 筛选条件：{filter_desc}",
+                f"- 收录成果总数：{len(compiled_items)}",
+                f"- 附带佐证原件：{attachment_count}",
+                "",
+                "## 分类统计概览",
+                "",
+                "| 维度 | 类别 | 数量 |",
+                "|---|---|---|",
+            ]
+            for dim, cat_label, cnt in stat_rows[1:]:
+                report_lines.append(f"| {dim} | {cat_label} | {cnt} |")
+            report_lines.extend(["", "## 成果目录与标准引文", "", *report_entries])
+
+            archive.writestr("REPORT.md", ("\n".join(report_lines)).encode("utf-8"))
+            archive.writestr("references.bib", build_folder_bibtex(compiled_items).encode("utf-8"))
+
+        output.seek(0)
+        stats = {
+            "item_count": len(compiled_items),
+            "attachment_count": attachment_count,
+            "year_counts": year_counts,
+            "cas_counts": cas_counts,
+            "ccf_counts": ccf_counts,
+            "role_counts": role_counts,
+        }
+        return output, stats
     except Exception:
         output.close()
         raise

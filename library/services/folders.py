@@ -3,6 +3,7 @@ import unicodedata
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Count
+from django.urls import reverse
 
 from library.models import ArchiveGroup, AuditLog, Folder, FolderTemplate
 from library.permissions import (
@@ -11,6 +12,7 @@ from library.permissions import (
     accessible_groups,
     accessible_materials,
     can_apply_folder_template,
+    is_restricted_security_role,
     token_allowed_group_id_set,
     user_group_role,
     user_has_group_role,
@@ -89,7 +91,7 @@ def can_create(user, group, *, parent=None, token=None):
     if token is not None and token.is_group_scoped:
         if group.pk not in token.configured_allowed_group_ids():
             return False
-    if user.is_staff or user.is_superuser:
+    if (user.is_staff or user.is_superuser) and not is_restricted_security_role(user):
         return True
     if parent is not None and getattr(parent, "is_locked", False):
         return user_group_role(user, group, token=token) == ROLE_MANAGER
@@ -104,7 +106,7 @@ def can_manage_folder(user, folder, *, token=None):
     if token is not None and token.is_group_scoped:
         if folder.group_id not in token.configured_allowed_group_ids():
             return False
-    if user.is_staff or user.is_superuser:
+    if (user.is_staff or user.is_superuser) and not is_restricted_security_role(user):
         return True
     role = user_group_role(user, folder.group, token=token)
     if role == ROLE_MANAGER:
@@ -365,7 +367,7 @@ def create_folder(group, parent, name, user, description=""):
             if (
                 locked_parent.is_locked
                 and user is not None
-                and not (user.is_staff or user.is_superuser)
+                and not ((user.is_staff or user.is_superuser) and not is_restricted_security_role(user))
                 and user_group_role(user, group) != ROLE_MANAGER
             ):
                 raise ValidationError("上级目录已锁定，仅项目组负责人或管理员可创建子目录。")
@@ -462,6 +464,21 @@ def resolve_upload_folder(base, parts, user):
         return parent
 
 
+def _parse_template_node_name(raw_value: str) -> tuple[str, bool]:
+    text = str(raw_value or "").strip()
+    is_required = False
+    if text.startswith("*"):
+        is_required = True
+        text = text[1:].strip()
+    lowered = text.casefold()
+    for suffix in ("[必交]", "[required]"):
+        if lowered.endswith(suffix):
+            is_required = True
+            text = text[: -len(suffix)].strip()
+            break
+    return text, is_required
+
+
 def _parse_template_nodes(
     raw_nodes,
     *,
@@ -478,11 +495,12 @@ def _parse_template_nodes(
         seen_names: set[str] = set()
         for entry in nodes:
             if isinstance(entry, str):
-                raw_name = entry
+                raw_name, is_required = _parse_template_node_name(entry)
                 desc = ""
                 children_raw = []
             elif isinstance(entry, dict):
-                raw_name = entry.get("name", "")
+                raw_name, name_required = _parse_template_node_name(entry.get("name", ""))
+                is_required = bool(entry.get("required")) or name_required
                 desc = str(entry.get("description") or "").replace("\x00", "").strip()[:500]
                 children_raw = entry.get("children") or []
                 if not isinstance(children_raw, list):
@@ -502,7 +520,14 @@ def _parse_template_nodes(
                     f"模板目录层级（最多 {max_depth} 层）或路径长度（最多 {max_path_length} 字符）超出限制。"
                 )
             parsed_children = _walk(children_raw, node_depth, node_rel) if children_raw else []
-            parsed.append({"name": cleaned, "description": desc, "children": parsed_children})
+            parsed.append(
+                {
+                    "name": cleaned,
+                    "description": desc,
+                    "required": is_required,
+                    "children": parsed_children,
+                }
+            )
         return parsed
 
     return _walk(raw_nodes, base_depth, base_rel)
@@ -563,6 +588,9 @@ def apply_folder_template(
                     user,
                     description=node["description"],
                 )
+                if folder_obj.template_id != template.pk:
+                    folder_obj.template = template
+                    folder_obj.save(update_fields=["template"])
                 if was_created:
                     created_count += 1
                 else:
@@ -595,4 +623,194 @@ def apply_folder_template(
         "created_count": created_count,
         "reused_count": reused_count,
         "folders": applied_folders,
+    }
+
+
+def _extract_required_template_tree(raw_nodes) -> tuple[list[dict], bool]:
+    if not isinstance(raw_nodes, list) or not raw_nodes:
+        return [], False
+    has_required = False
+
+    def _walk(nodes) -> list[dict]:
+        nonlocal has_required
+        out: list[dict] = []
+        for entry in nodes:
+            if isinstance(entry, str):
+                raw_name, is_required = _parse_template_node_name(entry)
+                children_raw = []
+            elif isinstance(entry, dict):
+                raw_name, name_req = _parse_template_node_name(entry.get("name", ""))
+                is_required = bool(entry.get("required")) or name_req
+                children_raw = entry.get("children") or []
+                if not isinstance(children_raw, list):
+                    children_raw = []
+            else:
+                continue
+            cleaned = unicodedata.normalize("NFC", str(raw_name)).strip()
+            if not cleaned:
+                continue
+            if is_required:
+                has_required = True
+            children = _walk(children_raw) if children_raw else []
+            out.append(
+                {
+                    "name": cleaned,
+                    "normalized_name": cleaned.casefold(),
+                    "required": is_required,
+                    "children": children,
+                }
+            )
+        return out
+
+    return _walk(raw_nodes), has_required
+
+
+def compute_deliverable_checklist(
+    user,
+    group: ArchiveGroup,
+    *,
+    all_folders=None,
+    direct_counts: dict[int, int] | None = None,
+    subtree_counts: dict[int, int] | None = None,
+    parent_folder: Folder | None = None,
+    allowed_group_ids=None,
+    token=None,
+) -> dict | None:
+    """Compute batched FolderTemplate deliverable checklist & completion progress (<= 1-2 SQL queries)."""
+    if group is None or not getattr(group, "pk", None):
+        return None
+    if all_folders is not None:
+        folders_list = [f for f in all_folders if getattr(f, "group_id", None) == group.pk]
+    else:
+        folders_list = list(
+            Folder.objects.filter(group=group, deleted_at__isnull=True)
+            .only("id", "group_id", "parent_id", "name", "normalized_name", "template_id")
+            .order_by("name", "pk")
+        )
+    if not folders_list:
+        return None
+
+    template_ids = {f.template_id for f in folders_list if getattr(f, "template_id", None)}
+    if not template_ids:
+        return None
+
+    templates = {t.pk: t for t in FolderTemplate.objects.filter(pk__in=template_ids, is_active=True)}
+    if not templates:
+        return None
+
+    parsed_templates: dict[int, tuple[FolderTemplate, list[dict]]] = {}
+    for tpl_id, tpl in templates.items():
+        tree, has_req = _extract_required_template_tree(tpl.structure_json)
+        if has_req and tree:
+            parsed_templates[tpl_id] = (tpl, tree)
+    if not parsed_templates:
+        return None
+
+    if subtree_counts is None:
+        direct_counts, subtree_counts = folder_material_counts(
+            user,
+            folders_list,
+            all_folders=folders_list,
+            allowed_group_ids=allowed_group_ids,
+            token=token,
+        )
+
+    by_id = {f.pk: f for f in folders_list}
+    by_parent_norm: dict[tuple[int | None, str], Folder] = {}
+    for f in folders_list:
+        norm = (f.normalized_name or f.name.strip().casefold()).casefold()
+        by_parent_norm[(f.parent_id, norm)] = f
+
+    subtree_filter_ids: set[int] | None = None
+    if parent_folder is not None and parent_folder.group_id == group.pk:
+        children_map: dict[int | None, list[int]] = {}
+        for f in folders_list:
+            children_map.setdefault(f.parent_id, []).append(f.pk)
+        subtree_filter_ids = set()
+        stack = [parent_folder.pk]
+        while stack:
+            curr = stack.pop()
+            if curr in subtree_filter_ids:
+                continue
+            subtree_filter_ids.add(curr)
+            stack.extend(children_map.get(curr, []))
+
+    items: list[dict] = []
+    seen_keys: set[tuple] = set()
+
+    for tpl_id, (tpl, tree) in sorted(parsed_templates.items(), key=lambda kv: (kv[1][0].name.casefold(), kv[0])):
+        top_norm_names = {node["normalized_name"] for node in tree}
+        app_parent_ids: list[int | None] = []
+        seen_app_parents: set[int | None] = set()
+        for f in folders_list:
+            if f.template_id != tpl_id:
+                continue
+            parent_obj = by_id.get(f.parent_id) if f.parent_id is not None else None
+            norm = (f.normalized_name or f.name.strip().casefold()).casefold()
+            if (parent_obj is None or parent_obj.template_id != tpl_id) and norm in top_norm_names:
+                if f.parent_id not in seen_app_parents:
+                    seen_app_parents.add(f.parent_id)
+                    app_parent_ids.append(f.parent_id)
+
+        if subtree_filter_ids is not None:
+            scoped_parents = [pid for pid in app_parent_ids if pid in subtree_filter_ids]
+            if scoped_parents:
+                app_parent_ids = scoped_parents
+
+        for app_parent_id in app_parent_ids:
+            prefix_parts: list[str] = []
+            curr_anc = by_id.get(app_parent_id) if app_parent_id is not None else None
+            seen_anc: set[int] = set()
+            while curr_anc is not None and curr_anc.pk not in seen_anc:
+                seen_anc.add(curr_anc.pk)
+                prefix_parts.append(curr_anc.name)
+                curr_anc = by_id.get(curr_anc.parent_id) if curr_anc.parent_id is not None else None
+            prefix_parts.reverse()
+
+            def _collect(
+                nodes: list[dict], curr_parent_id: int | None, rel_parts: list[str], *, _tpl=tpl, _prefix=prefix_parts
+            ):
+                for node in nodes:
+                    matched = (
+                        by_parent_norm.get((curr_parent_id, node["normalized_name"])) if curr_parent_id != -1 else None
+                    )
+                    next_parts = [*rel_parts, matched.name if matched else node["name"]]
+                    if node["required"]:
+                        mat_count = int(subtree_counts.get(matched.pk, 0)) if matched is not None else 0
+                        dedup_key = (
+                            ("folder", matched.pk) if matched is not None else ("missing", _tpl.pk, tuple(next_parts))
+                        )
+                        if dedup_key not in seen_keys:
+                            seen_keys.add(dedup_key)
+                            full_parts = [*_prefix, *next_parts]
+                            items.append(
+                                {
+                                    "name": matched.name if matched else node["name"],
+                                    "path": " / ".join(full_parts),
+                                    "template_id": _tpl.pk,
+                                    "template_name": _tpl.name,
+                                    "folder_id": matched.pk if matched is not None else None,
+                                    "folder_url": reverse("folder_browse", args=[group.pk, matched.pk])
+                                    if matched is not None
+                                    else "",
+                                    "material_count": mat_count,
+                                    "completed": bool(matched is not None and mat_count > 0),
+                                    "missing": matched is None,
+                                }
+                            )
+                    if node["children"]:
+                        _collect(node["children"], matched.pk if matched is not None else -1, next_parts)
+
+            _collect(tree, app_parent_id, [])
+
+    total_required = len(items)
+    if total_required == 0:
+        return None
+    completed_required = sum(1 for item in items if item["completed"])
+    percent = round(completed_required * 100 / total_required)
+    return {
+        "total_required": total_required,
+        "completed_required": completed_required,
+        "percent": percent,
+        "items": items,
     }
