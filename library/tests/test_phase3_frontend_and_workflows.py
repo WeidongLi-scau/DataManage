@@ -1593,10 +1593,21 @@ fileInput.files = [
 ];
 fileInput.dispatchEvent({ type: "change" });
 
+const waitUntil = async (pred, timeoutMs = 2000) => {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (pred()) return true;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  return Boolean(pred());
+};
+
 (async () => {
-  await new Promise((r) => setTimeout(r, 20));
+  await waitUntil(() => fileMetadata.children.length === 3);
   form.dispatchEvent({ type: "submit" });
-  await new Promise((r) => setTimeout(r, 80));
+  await waitUntil(
+    () => !submitBtn.disabled && !publicConfirmBox.hidden && fileMetadata.children[2]?.classList.contains("is-paused")
+  );
 
   const rows = fileMetadata.children;
   const statusesAfterHalt = rows.map((row) => ({
@@ -1614,13 +1625,13 @@ fileInput.dispatchEvent({ type: "change" });
   publicConfirmInput.checked = false;
   const beforeRetryCount = xhrLog.length;
   retryBtn.click();
-  await new Promise((r) => setTimeout(r, 20));
+  await new Promise((r) => setTimeout(r, 40));
   const afterBlockedRetryCount = xhrLog.length;
 
   // Now check confirm_public and click retry -> all 3 failed/paused files should upload
   publicConfirmInput.checked = true;
   retryBtn.click();
-  await new Promise((r) => setTimeout(r, 80));
+  await waitUntil(() => windowObj._assigned === "/batches/501/");
 
   console.log(JSON.stringify({
     xhrLog,
