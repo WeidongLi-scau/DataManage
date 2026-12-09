@@ -90,6 +90,7 @@ class Batch4PolishE2ETests(unittest.TestCase):
         scenario_js = r"""
 const fs = require("fs");
 const axeSource = fs.readFileSync(payload.axePath, "utf8");
+const settleAnimations = __WAIT_FOR_SETTLED_ANIMATIONS_JS__;
 
 async function checkPage(page, label) {
   const layout = await page.evaluate(() => ({
@@ -99,7 +100,7 @@ async function checkPage(page, label) {
   if (layout.scrollWidth > layout.clientWidth) {
     throw new Error(`Horizontal overflow on ${label}: ${layout.scrollWidth} > ${layout.clientWidth}`);
   }
-  await page.evaluate(payload.waitJs);
+  await page.evaluate(settleAnimations);
   await page.evaluate(axeSource);
   const results = await page.evaluate(async () => {
     return await window.axe.run(document, {
@@ -316,7 +317,7 @@ if (
 }
 await mobCtx.close();
 return { ok: true };
-"""
+""".replace("__WAIT_FOR_SETTLED_ANIMATIONS_JS__", WAIT_FOR_SETTLED_ANIMATIONS_JS)
         res = run_node_playwright(
             self,
             scenario_js,
@@ -329,7 +330,6 @@ return { ok: true };
                 "folderId": self.folder_priv.pk,
                 "pdfMatId": self.pdf_mat.pk,
                 "axePath": str(AXE_MIN_JS_PATH),
-                "waitJs": WAIT_FOR_SETTLED_ANIMATIONS_JS,
             },
         )
         self.assertTrue(res["ok"])
