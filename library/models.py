@@ -1313,6 +1313,10 @@ class Notification(models.Model):
     def __str__(self):
         return f"Notification(recipient={self.recipient_id}, kind={self.kind}, read={self.is_read})"
 
+    def get_kind_display(self) -> str:
+        """Return localized label for Notification.kind without requiring a schema migration."""
+        return dict(self.Kind.choices).get(self.kind, self.kind)
+
 
 class NotificationWebhook(models.Model):
     class Provider(models.TextChoices):

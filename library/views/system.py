@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 import hmac
 import ipaddress
 import json
@@ -696,6 +696,15 @@ def system_status(request):
     orphan_file_count = orphan_stats.get("orphan_file_count", 0)
     orphan_reclaimable_bytes = orphan_stats.get("orphan_reclaimable_bytes", 0)
     orphan_cached_at = orphan_stats.get("cached_at", "")
+    orphan_cached_at_display = ""
+    if orphan_cached_at:
+        try:
+            parsed_cached_at = datetime.fromisoformat(str(orphan_cached_at))
+            if timezone.is_aware(parsed_cached_at):
+                parsed_cached_at = timezone.localtime(parsed_cached_at)
+            orphan_cached_at_display = parsed_cached_at.strftime("%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            orphan_cached_at_display = str(orphan_cached_at)
     referenced_bytes = max(0, storage_bytes - orphan_stored_file_bytes)
 
     q = connection.ops.quote_name
@@ -803,6 +812,7 @@ def system_status(request):
         "orphan_pending_upload_count": orphan_pending_upload_count,
         "orphan_pending_upload_bytes": orphan_pending_upload_bytes,
         "orphan_cached_at": orphan_cached_at,
+        "orphan_cached_at_display": orphan_cached_at_display,
         "group_storage_rows": group_storage_rows,
         "storage_progress_max": storage_progress_max,
         "material_count": Material.objects.filter(deleted_at__isnull=True).count(),

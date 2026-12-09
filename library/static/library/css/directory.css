@@ -506,13 +506,13 @@
 
   .directory-search {
     display: grid;
-    grid-template-columns: minmax(min(12rem, 100%), 1fr) minmax(min(9rem, 100%), 12rem) auto;
+    grid-template-columns: minmax(min(12rem, 100%), 1fr) minmax(min(9rem, 100%), 12rem) auto auto;
     gap: 0.5rem;
     align-items: end;
-    padding: 0.625rem 0.75rem;
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-md);
-    background: var(--surface-subtle);
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
   }
 
   .directory-search > * {

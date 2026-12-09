@@ -254,10 +254,56 @@
     background: var(--surface-subtle);
   }
 
+  .detail-section .quick-edit-details {
+    margin-block-start: 0.625rem;
+  }
+
   .quick-edit-details > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
     cursor: pointer;
+    list-style: none;
     font-size: 0.875rem;
     font-weight: 600;
+  }
+
+  .quick-edit-details > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .quick-edit-details > summary::after {
+    content: "";
+    inline-size: 0.875rem;
+    block-size: 0.875rem;
+    flex-shrink: 0;
+    background-color: var(--muted);
+    -webkit-mask: var(--icon-chevron-down) no-repeat center / contain;
+    mask: var(--icon-chevron-down) no-repeat center / contain;
+    transition: transform 150ms ease;
+  }
+
+  .quick-edit-details[open] > summary::after {
+    transform: rotate(180deg);
+  }
+
+  .detail-taxonomy-groups {
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+  }
+
+  .detail-taxonomy-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  .detail-taxonomy-label {
+    color: var(--muted);
+    font-size: 0.75rem;
+    font-weight: 560;
   }
 
   .quick-edit-form {
@@ -943,8 +989,12 @@
 
   @media (min-width: 48rem) {
     .annotation-form-grid {
-      grid-template-columns: 14rem minmax(0, 1fr);
+      grid-template-columns: repeat(2, minmax(0, 1fr));
       align-items: start;
+    }
+
+    .annotation-body-field {
+      grid-column: 1 / -1;
     }
   }
 

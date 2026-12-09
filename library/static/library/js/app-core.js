@@ -1308,6 +1308,12 @@
         if (!text) return;
         const ok = await copyText(text, { trigger: button, silent: true });
         reportCopy(button, ok);
+        const parentPopover = button.closest("[popover]");
+        if (parentPopover && typeof parentPopover.hidePopover === "function") {
+          try {
+            parentPopover.hidePopover();
+          } catch {}
+        }
       };
 
       if ("CommandEvent" in window) {
@@ -1400,9 +1406,13 @@
       typeof CSS.supports === "function" &&
       CSS.supports("position-anchor: --a") &&
       CSS.supports("position-area: block-end");
+    const supportsAnchorScope =
+      typeof CSS !== "undefined" &&
+      typeof CSS.supports === "function" &&
+      CSS.supports("anchor-scope: --a");
 
     const positionAnchoredPopoverFallback = (popover, trigger) => {
-      if (!popover || !trigger || supportsAnchorPos) return;
+      if (!popover || !trigger) return;
       const tr = trigger.getBoundingClientRect();
       const popRect = popover.getBoundingClientRect();
       const popW = Math.max(popRect.width || 184, 184);
@@ -1425,7 +1435,9 @@
     };
 
     document.querySelectorAll("[data-anchored-popover][popover]").forEach((popover) => {
-      if (!popover.id || supportsAnchorPos) return;
+      if (!popover.id) return;
+      const usesNativeAnchor = supportsAnchorPos && (popover.id === "pub-export-popover" || supportsAnchorScope);
+      if (usesNativeAnchor) return;
       const escapedId = CSS.escape(popover.id);
       const trigger = document.querySelector(`[data-popover-trigger="${escapedId}"], [commandfor="${escapedId}"]`);
       if (!trigger) return;

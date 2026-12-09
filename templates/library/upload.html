@@ -78,7 +78,7 @@
   <section class="upload-files-section" aria-labelledby="upload-heading">
     <div class="upload-section-head">
       <h2 id="upload-heading">选择文件</h2>
-      <p class="field-help">单文件单次请求上限 {{ single_request_limit_label }}，大于 {{ single_request_limit_label }} 自动启用分片断点续传（单文件最高支持 {{ chunked_limit_label }}）；普通队列每批最多 {{ max_files_cap }} 个 / {{ max_batch_limit_label }}（超出 {{ chunk_max_files }} 个或 {{ chunk_max_size_mb }} MB 自动分批）；支持拖拽、取消与失败项重试。</p>
+      <p class="field-help">单文件直传上限 {{ single_request_limit_label }}，更大文件自动分片续传（最高 {{ chunked_limit_label }}）；每批最多 {{ max_files_cap }} 个 / {{ max_batch_limit_label }}。</p>
     </div>
     <div class="drop-zone" id="upload-drop-zone" data-max-file-size="{{ max_size_mb }}" data-single-request-max-bytes="{{ max_upload_size_bytes }}" data-max-chunked-file-bytes="{{ max_chunked_file_size }}" data-max-chunked-size-label="{{ chunked_limit_label }}" data-chunked-part-size="{{ chunked_part_size_bytes }}" data-max-batch-size-mb="1024" data-max-files="{{ max_files_cap }}" data-chunk-max-files="{{ chunk_max_files }}" data-chunk-max-size-mb="{{ chunk_max_size_mb }}" data-chunk-concurrency="1">
       <span class="upload-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v5h14v-5"/></svg></span>

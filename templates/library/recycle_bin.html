@@ -142,7 +142,9 @@
         </dialog>
       {% endif %}
     {% else %}
-      <h2 id="deleted-materials-heading">已删除资料</h2>
+      <div class="results-head recycle-section-head">
+        <h2 id="deleted-materials-heading">已删除资料</h2>
+      </div>
       {% if query %}
         {% url 'recycle_bin' as recycle_reset_url %}
         {% include 'library/partials/empty_state.html' with empty_class="recycle-empty-state" empty_icon="trash" empty_title="没有匹配的已删除资料" empty_description="尝试更换关键词或点击“重置”查看全部内容。" empty_secondary_url=recycle_reset_url empty_secondary_label="重置筛选" %}

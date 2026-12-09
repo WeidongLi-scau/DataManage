@@ -13,10 +13,6 @@
   </div>
 </div>
 
-{% if show_onboarding_card %}
-  {% include 'library/partials/onboarding_card.html' %}
-{% endif %}
-
 <section class="workbench-summary" aria-label="工作台待办概览">
   <div class="workbench-stat{% if assigned_reviews %} is-alert{% endif %}">
     <span class="workbench-stat-label">待我审阅</span>
@@ -178,7 +174,7 @@
               {% else %}
                 <strong class="workbench-item-title">{{ notif.title }}</strong>
               {% endif %}
-              <span class="workbench-pill">{{ notif.kind }}</span>
+              <span class="workbench-pill">{{ notif.get_kind_display }}</span>
             </div>
             {% if notif.body %}<p class="workbench-item-note">{{ notif.body|truncatechars:120 }}</p>{% endif %}
             <div class="workbench-item-meta">

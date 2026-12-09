@@ -222,6 +222,7 @@ def collection_detail(request, collection_id):
             "user_can_manage": user_can_manage,
             "items": items,
             "legacy_materials": legacy_only,
+            "total_item_count": len(items) + len(legacy_only),
             "addable_materials": addable_materials,
             "export_collection_url": export_collection_url,
         },

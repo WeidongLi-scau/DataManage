@@ -17,21 +17,23 @@
     <p>{{ collection.description|default:'按策展顺序与阅读笔记组织的资料清单。' }}</p>
   </div>
   <div class="heading-actions">
-    <a class="button secondary" href="{{ export_collection_url|default:'/collections/' }}">导出合集档案包 (.zip)</a>
+    <a class="button secondary" href="{{ export_collection_url|default:'/collections/' }}">导出档案包 (.zip)</a>
     {% if user_can_manage %}
-      <a class="button secondary" href="{% url 'edit_collection' collection.pk %}">编辑清单信息</a>
+      <a class="button secondary" href="{% url 'edit_collection' collection.pk %}">编辑信息</a>
     {% endif %}
-    <a class="button ghost" href="{% url 'collections_index' %}">返回清单列表</a>
+    <a class="button ghost" href="{% url 'collections_index' %}">返回列表</a>
   </div>
 </div>
 
 <div class="manage-workspace-stack">
-  {% if user_can_manage and addable_materials %}
-    <section class="manage-panel">
-      <div class="table-toolbar">
-        <h2>向清单添加资料</h2>
+  <section class="manage-panel">
+    <div class="table-toolbar">
+      <h2>清单条目 · <span class="tabular">{{ total_item_count }}</span> 项</h2>
+      {% if user_can_manage and addable_materials %}
         <button type="button" class="button sm primary" command="show-modal" commandfor="collection-picker-dialog" data-collection-picker-open data-collection-picker-replaces="[data-collection-fallback-form]" data-js-only hidden>检索并添加资料</button>
-      </div>
+      {% endif %}
+    </div>
+    {% if user_can_manage and addable_materials %}
       <form method="post" action="{% url 'collection_detail' collection.pk %}" class="manage-form inline-grid-form" data-collection-fallback-form>
         {% csrf_token %}
         <input type="hidden" name="action" value="add_item">
@@ -95,13 +97,7 @@
           </div>
         </form>
       </dialog>
-    </section>
-  {% endif %}
-
-  <section class="manage-panel">
-    <div class="table-toolbar">
-      <h2>清单条目 · <span class="tabular">{{ items|length|add:legacy_materials|length }}</span> 项</h2>
-    </div>
+    {% endif %}
     {% if items or legacy_materials %}
       <ol class="reading-items-list">
         {% for item in items %}
@@ -113,7 +109,7 @@
                 <span class="lifecycle-badge is-{{ item.material.lifecycle_status }}">{{ item.material.get_lifecycle_status_display }}</span>
               </div>
               <p class="muted">{{ item.material.original_name|default:item.material.get_record_type_display }} · {{ item.material.uploaded_by|display_name }}</p>
-              {% if item.curator_note %}
+              {% if item.curator_note and not user_can_manage %}
                 <p class="curator-note-box">{{ item.curator_note }}</p>
               {% endif %}
             </div>

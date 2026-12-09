@@ -24,14 +24,19 @@
       {% csrf_token %}
       <div class="field">
         <label for="id_metadata_file">选择 CSV / XLSX 元数据文件</label>
-        <input
-          id="id_metadata_file"
-          name="metadata_file"
-          type="file"
-          accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-          aria-describedby="bulk-meta-help"
-          required
-        >
+        <div class="ui-file-picker" data-file-picker>
+          <input
+            id="id_metadata_file"
+            name="metadata_file"
+            type="file"
+            accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            aria-describedby="bulk-meta-help"
+            required
+          >
+          <span class="ui-file-picker-title" data-js-only aria-hidden="true">选择或拖放 CSV / XLSX 文件</span>
+          <span class="ui-file-picker-meta" data-file-picker-status data-empty-text="支持 .csv 或 .xlsx，单次最多 500 行（10 MB）" data-js-only>支持 .csv 或 .xlsx，单次最多 500 行（10 MB）</span>
+          <button type="button" data-file-picker-clear data-js-only hidden>清除文件</button>
+        </div>
         <div id="bulk-meta-help" class="field-help">
           必填列：<code>material_id</code>（或 <code>ID</code>）；建议保留 <code>expected_updated_at</code>（或 <code>updated_at</code>）以启用乐观锁冲突校验。空白单元格保持原值不变；填写 <code>__CLEAR__</code> 可清空可选字段。单次最多 500 行（10 MB）。
         </div>

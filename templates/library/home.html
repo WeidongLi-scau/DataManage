@@ -81,12 +81,12 @@
               {% endfor %}
             </select>
           </label>
-          <button type="submit" class="button sm secondary">筛选</button>
+          <button type="submit" class="button sm secondary" data-no-js-only>筛选</button>
         </div>
         {% if contextual_facets.tags %}
           <div class="contextual-facet-tags" data-contextual-tags aria-label="热门标签分面">
             <span class="contextual-facet-title">标签分面：</span>
-            {% for tag_item in contextual_facets.tags|slice:":12" %}
+            {% for tag_item in contextual_facets.tags|slice:":8" %}
               <a class="tag tag-link facet-tag-link{% if tag_item.is_active %} is-active{% endif %}" href="{{ tag_item.toggle_url }}" data-facet-tag="{{ tag_item.name }}"{% if tag_item.is_active %} aria-current="true"{% endif %}>{{ tag_item.name }} <span class="tabular">({{ tag_item.count }})</span></a>
             {% endfor %}
           </div>
