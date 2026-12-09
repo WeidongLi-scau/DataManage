@@ -2,7 +2,7 @@
 
 DataManage（TeamInfo）是面向课题组与科研团队的内部文档资料与学术成果管理系统，基于 Django 5.2 LTS 服务端渲染架构构建，提供分级项目目录、SHA-256 去重存储、多格式在线预览、中文全文检索、多角色权限隔离以及面向 AI 助手的规范接入能力。
 
-> **开源协议状态**：本仓库尚未包含 `LICENSE` 文件，正式开源协议待维护者确认。对外发布或二次分发前请先与维护者确认授权条款（见 [`CONTRIBUTING.md`](CONTRIBUTING.md)）。
+> **开源协议**：本项目采用 [MIT License](LICENSE) 开源授权。详情请参见根目录 [`LICENSE`](LICENSE) 与 [`CONTRIBUTING.md`](CONTRIBUTING.md)。
 
 ## 核心能力
 
@@ -94,4 +94,4 @@ docker compose exec web python manage.py bootstrap_admin
 
 ## 开源协议
 
-License: Pending maintainer selection.
+Licensed under the [MIT License](LICENSE).
