@@ -1,0 +1,17 @@
+{% load static %}<!DOCTYPE html>
+<html lang="zh-CN"{% if diagram_theme %} data-theme="{{ diagram_theme }}"{% endif %}>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mermaid 图表 #{{ diagram_index|add:1 }} · {{ material.title }}</title>
+  <link rel="stylesheet" href="{% static 'library/css/detail.css' %}">
+</head>
+<body class="mermaid-frame-body">
+  {{ diagram_source|json_script:"mermaid-diagram-source" }}
+  <main id="mermaid-root" class="mermaid-frame-root" data-mermaid-container aria-label="Mermaid 图表 #{{ diagram_index|add:1 }}">
+    <pre class="mermaid-fallback-code" data-mermaid-source>{{ diagram_source }}</pre>
+  </main>
+  <script src="{% static 'library/vendor/mermaid/mermaid.min.js' %}" defer></script>
+  <script src="{% static 'library/vendor/mermaid/mermaid-frame.js' %}" defer></script>
+</body>
+</html>

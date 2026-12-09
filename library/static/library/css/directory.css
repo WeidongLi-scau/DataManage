@@ -91,14 +91,128 @@
     transform: rotate(180deg);
   }
 
-  @container directory-layout-shell (min-width: 38em) {
+  .directory-splitter {
+    display: none;
+  }
+
+  @media (min-width: 56.25rem) {
     .directory-layout {
-      grid-template-columns: 17.25rem minmax(0, 1fr);
+      grid-template-columns: 17.25rem 0.625rem minmax(0, 1fr);
+      gap: 0.375rem;
+    }
+
+    .directory-layout[data-tree-size="compact"] {
+      grid-template-columns: 13.5rem 0.625rem minmax(0, 1fr);
+    }
+
+    .directory-layout[data-tree-size="default"] {
+      grid-template-columns: 17.25rem 0.625rem minmax(0, 1fr);
+    }
+
+    .directory-layout[data-tree-size="wide"] {
+      grid-template-columns: 22rem 0.625rem minmax(0, 1fr);
+    }
+
+    .directory-layout[data-tree-size="extra"] {
+      grid-template-columns: 27rem 0.625rem minmax(0, 1fr);
     }
 
     .directory-tree-mobile-summary {
       display: none;
     }
+
+    .directory-splitter {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      align-self: stretch;
+      min-block-size: 8rem;
+      cursor: col-resize;
+      border-radius: var(--radius-sm);
+      touch-action: none;
+      user-select: none;
+      transition: background-color 140ms ease;
+    }
+
+    .directory-splitter-grip {
+      inline-size: 0.1875rem;
+      block-size: 2.5rem;
+      border-radius: 999px;
+      background: var(--border-strong);
+      transition: background-color 140ms ease, block-size 140ms ease;
+    }
+
+    .directory-splitter:hover,
+    .directory-splitter:focus-visible,
+    .directory-splitter.is-resizing {
+      background: var(--accent-soft);
+      outline: none;
+    }
+
+    .directory-splitter:hover .directory-splitter-grip,
+    .directory-splitter:focus-visible .directory-splitter-grip,
+    .directory-splitter.is-resizing .directory-splitter-grip {
+      background: var(--accent);
+      block-size: 3.5rem;
+    }
+
+    .directory-splitter:focus-visible {
+      box-shadow: 0 0 0 2px var(--accent);
+    }
+  }
+
+  .tree-filter-box {
+    margin-block: 0.5rem 0.375rem;
+  }
+
+  .tree-filter-input {
+    inline-size: 100%;
+    min-block-size: 2rem;
+    padding: 0.25rem 0.5rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 0.8125rem;
+  }
+
+  .tree-filter-status {
+    margin: 0.25rem 0 0;
+    font-size: 0.75rem;
+  }
+
+  .directory-tree-row.is-drop-over {
+    border-radius: var(--radius-sm);
+    background: var(--accent-soft);
+    outline: 2px dashed var(--accent);
+    outline-offset: -2px;
+  }
+
+  .directory-tree-row.is-drop-forbidden {
+    border-radius: var(--radius-sm);
+    background: var(--bad-bg);
+    outline: 2px dashed var(--bad-ink);
+    outline-offset: -2px;
+  }
+
+  .directory-files > li.is-dragging {
+    opacity: 0.55;
+  }
+
+  .directory-files > li.is-kbd-active {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+    border-radius: var(--radius-sm);
+  }
+
+  .folder-results-head,
+  .unfiled-results-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-block: 0.5rem;
   }
 
   .directory-sidebar-heading {
@@ -882,43 +996,5 @@
     gap: 0.375rem;
     font-size: 0.8125rem;
     cursor: pointer;
-  }
-
-  .lock-badge,
-  .lifecycle-badge {
-    display: inline-flex;
-    align-items: center;
-    padding: 0.0625rem 0.4375rem;
-    border-radius: 999px;
-    font-size: 0.75rem;
-    font-weight: 600;
-    line-height: 1.4;
-    white-space: nowrap;
-  }
-
-  .lock-badge {
-    background: var(--warn-bg);
-    color: var(--warn-ink);
-  }
-
-  .lifecycle-badge {
-    background: var(--surface-subtle);
-    color: var(--text-soft);
-    border: 1px solid var(--border);
-  }
-
-  .lifecycle-badge.is-in_review {
-    background: var(--warn-bg);
-    color: var(--warn-ink);
-  }
-
-  .lifecycle-badge.is-final {
-    background: var(--ok-bg);
-    color: var(--ok-ink);
-  }
-
-  .lifecycle-badge.is-archived {
-    background: var(--bad-bg);
-    color: var(--bad-ink);
   }
 }

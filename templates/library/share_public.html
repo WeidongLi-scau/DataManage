@@ -1,0 +1,87 @@
+{% extends 'library/base.html' %}{% load static library_extras %}
+{% block title %}{% if needs_passcode %}受保护的外部分享{% else %}{{ material.title }} · 外部分享{% endif %} · 组内资料库{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/auth.css' %}">{% endblock %}
+{% block content %}
+<section class="form-card" aria-labelledby="share-public-title">
+  {% if needs_passcode %}
+    <div class="page-heading">
+      <div>
+        <h1 id="share-public-title">{{ share_label|default:"受保护的外部分享" }}</h1>
+        <p class="muted">此资料需要验证提取码后方可查看或下载。有效期至 <time datetime="{{ expires_at|date:'c' }}">{{ expires_at|date:'Y-m-d H:i' }}</time>。</p>
+      </div>
+    </div>
+
+    {% if passcode_error %}
+      <div class="alert error" role="alert">{{ passcode_error }}</div>
+    {% endif %}
+
+    {% if not rate_limited %}
+      <form method="post" action="{{ share_url }}" class="form-grid" aria-labelledby="share-public-title">
+        {% csrf_token %}
+        <div class="field wide">
+          <label for="share-passcode">提取码 <span aria-hidden="true">*</span></label>
+          <input
+            id="share-passcode"
+            name="passcode"
+            type="password"
+            autocomplete="off"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            enterkeyhint="done"
+            required
+            aria-describedby="share-passcode-help"
+          >
+          <div id="share-passcode-help" class="field-help">请输入分享人提供的提取码。</div>
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="button primary">验证并访问</button>
+        </div>
+      </form>
+    {% endif %}
+  {% else %}
+    <div class="page-heading">
+      <div>
+        <h1 id="share-public-title">{{ material.title }}</h1>
+        <p class="muted">受控只读外部分享 · 有效期至 <time datetime="{{ expires_at|date:'c' }}">{{ expires_at|date:'Y-m-d H:i' }}</time>{% if remaining_views is not None %} · 剩余可访问 <strong class="tabular">{{ remaining_views }}</strong> 次{% endif %}</p>
+      </div>
+    </div>
+
+    {% if watermark_applied %}
+      <div class="alert info" role="status">该资料属于高密分级，在线预览与下载的 PDF 将自动嵌入追溯水印。</div>
+    {% endif %}
+
+    {% if material.description %}
+      <p>{{ material.description }}</p>
+    {% endif %}
+
+    <dl class="detail-meta-list">
+      {% if version %}
+        <div>
+          <dt>文件名</dt>
+          <dd>{{ version.original_name }}</dd>
+        </div>
+        <div>
+          <dt>版本与大小</dt>
+          <dd class="tabular">v{{ version.version_number }} · {{ version.file_size|filesizeformat }}</dd>
+        </div>
+      {% endif %}
+      <div>
+        <dt>分享标签</dt>
+        <dd>{{ link.label|default:"受控外部分享" }}（<code>{{ link.token_prefix }}</code>）</dd>
+      </div>
+    </dl>
+
+    <div class="form-actions">
+      {% if can_preview %}
+        <a class="button secondary" href="{{ share_url }}?preview=1">在线预览</a>
+      {% endif %}
+      {% if allow_download and version %}
+        <a class="button primary" href="{{ share_url }}?download=1">下载文件</a>
+      {% else %}
+        <span class="muted">此分享链接已关闭原件下载权限。</span>
+      {% endif %}
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

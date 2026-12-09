@@ -14,7 +14,7 @@
 <section class="manage-panel" aria-labelledby="saved-filters-list-heading">
   <h2 id="saved-filters-list-heading">我的筛选组合 · <span class="tabular">{{ saved_filters|length }}</span> 项</h2>
   {% if saved_filters %}
-    <ul class="saved-filter-manage-list">
+    <ul class="saved-filter-manage-list" data-kbd-list>
       {% for sf in saved_filters %}
         <li class="saved-filter-manage-row">
           <div class="saved-filter-manage-info">
@@ -34,21 +34,16 @@
                 <button type="submit" class="button sm primary">保存</button>
               </form>
             </details>
-            <form method="post" action="{% url 'saved_filter_delete' sf.pk %}" class="inline-action-form">
-              {% csrf_token %}
-              <input type="hidden" name="next" value="{% url 'saved_filters' %}">
-              <button type="submit" class="button sm danger">删除<span class="visually-hidden"> {{ sf.name }}</span></button>
-            </form>
+            {% url 'saved_filter_delete' sf.pk as sf_delete_url %}
+            {% url 'saved_filters' as sf_next_url %}
+            {% include 'library/partials/confirm_inline_fallback.html' with action_url=sf_delete_url next_url=sf_next_url trigger_label="删除" trigger_sr_suffix=sf.name confirm_title="确认删除已存筛选组合？" confirm_body="删除后该已存筛选组合将从工作台移除，无法自动恢复。" confirm_submit="确认删除" %}
           </div>
         </li>
       {% endfor %}
     </ul>
   {% else %}
-    <div class="empty-state">
-      <h3>暂无已存筛选组合</h3>
-      <p>在“资料检索”页面设置筛选条件后，点击“保存筛选组合”即可同步到您的账户。</p>
-      <a class="button primary" href="{% url 'home' %}">前往资料检索</a>
-    </div>
+    {% url 'home' as home_url %}
+    {% include 'library/partials/empty_state.html' with empty_icon="search" empty_title="暂无已存筛选组合" empty_description="在“资料检索”页面设置筛选条件后，点击“保存筛选组合”即可同步到您的账户。" empty_primary_url=home_url empty_primary_label="前往资料检索" %}
   {% endif %}
 </section>
 {% endblock %}

@@ -91,12 +91,8 @@
                     </select>
                     <button type="submit" class="button sm secondary">更新角色</button>
                   </form>
-                  <form method="post" action="{% url 'group_membership_manage' group.pk %}" class="inline-action-form">
-                    {% csrf_token %}
-                    <input type="hidden" name="action" value="remove_member">
-                    <input type="hidden" name="user_id" value="{{ membership.user_id }}">
-                    <button type="submit" class="link-button danger">移出分组</button>
-                  </form>
+                  {% url 'group_membership_manage' group.pk as gm_remove_url %}
+                  {% include 'library/partials/confirm_inline_fallback.html' with action_url=gm_remove_url field_name='action' field_value='remove_member' extra_name='user_id' extra_value=membership.user_id trigger_class='link-button danger' trigger_label='移出分组' trigger_sr_suffix=membership.user.username confirm_title='确认移出分组成员？' confirm_body='移出后该成员将失去此分组及其私有目录的访问权限，其历史上传资料仍保留。' confirm_submit='确认移出' %}
                 </div>
               </td>
             </tr>

@@ -1,6 +1,9 @@
 {% extends 'library/base.html' %}{% load static library_extras %}
 {% block title %}{{ folder.name|default:group.name }} · 项目目录{% endblock %}
-{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/directory.css' %}">{% endblock %}
+{% block extra_css %}
+  <link rel="stylesheet" href="{% static 'library/css/directory.css' %}">
+  <link rel="stylesheet" href="{% static 'library/css/workbench.css' %}">
+{% endblock %}
 {% block extra_js %}
   <script src="{% static 'library/js/quick-preview.js' %}" defer></script>
   <script src="{% static 'library/js/list-actions.js' %}" defer></script>
@@ -34,8 +37,8 @@
   {% endfor %}
 </nav>
 <div class="directory-layout-shell">
-<div class="directory-layout">
-  <aside class="directory-sidebar">
+<div class="directory-layout" data-tree-size="default">
+  <aside id="directory-sidebar-panel" class="directory-sidebar">
     <details class="directory-tree-disclosure" data-mobile-tree open>
       <summary class="directory-tree-mobile-summary">
         <span>项目目录树</span>
@@ -47,6 +50,11 @@
           <button type="button" class="tree-expand-all" aria-expanded="true" aria-controls="project-folder-tree" data-js-only>收起全部</button>
         </div>
         <p class="directory-tree-hint">点击箭头展开层级，点击名称进入目录</p>
+        <div class="tree-filter-box" data-js-only>
+          <label for="tree-filter-input" class="visually-hidden">筛选目录树文件夹</label>
+          <input id="tree-filter-input" type="search" class="tree-filter-input" placeholder="筛选文件夹…" autocomplete="off" data-tree-filter-input>
+          <p class="tree-filter-status muted" data-tree-filter-status aria-live="polite" hidden></p>
+        </div>
         <nav id="project-folder-tree" class="directory-tree" aria-label="项目文件夹树">
           <a class="directory-tree-root" href="{% url 'folder_root' group.pk %}" {% if not folder %}aria-current="page"{% endif %}>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z"/></svg>
@@ -58,23 +66,28 @@
     </details>
   </aside>
 
+  <div class="directory-splitter" role="separator" aria-orientation="vertical" aria-label="调整左侧目录树宽度（支持拖拽或按减号、加号、Home 键）" aria-controls="directory-sidebar-panel" aria-valuemin="0" aria-valuemax="3" aria-valuenow="1" aria-valuetext="默认宽度" tabindex="0" data-tree-splitter data-js-only>
+    <span class="directory-splitter-grip" aria-hidden="true"></span>
+  </div>
+
   <section
     class="manage-panel directory-main"
     data-group-is-public="{% if group.is_public %}1{% else %}0{% endif %}"
     data-has-private-groups="{% if has_private_groups %}1{% else %}0{% endif %}"
     data-chunk-max-files="{{ chunk_max_files }}"
     data-chunk-max-size-mb="{{ chunk_max_size_mb }}"
-    {% if can_publish and folder %}
+    data-move-url="{% url 'move_materials' %}"
+    data-csrf-token="{{ csrf_token }}"
+    {% if can_publish %}
       data-drop-upload-url="{% url 'upload' %}"
-      data-drop-folder-id="{{ folder.pk }}"
+      data-drop-folder-id="{{ folder.pk|default:'' }}"
       data-drop-group-id="{{ group.pk }}"
-      data-csrf-token="{{ csrf_token }}"
     {% endif %}
   >
-    {% if can_publish and folder %}
+    {% if can_publish %}
       <div class="directory-drop-overlay" data-drop-overlay hidden>
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0-4 4m4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
-        <span>释放文件或文件夹，直接上传到“{{ folder.name }}”</span>
+        <span>{% if folder %}释放文件或文件夹，直接上传到“{{ folder.name }}”{% else %}释放文件或文件夹，直接上传到项目“{{ group.name }}”{% endif %}</span>
       </div>
     {% endif %}
 
@@ -89,12 +102,22 @@
         {% elif folder.is_locked %}
           <p class="muted">此目录处于锁定状态，仅项目负责人或系统管理员可上传、修改或移入资料。</p>
         {% elif can_publish and folder %}
-          <p class="muted">支持直接拖拽文件或文件夹至此区域快速上传。</p>
+          <p class="muted">支持直接拖拽文件或文件夹至此区域快速上传，或拖拽资料条目到左侧目录树移动。</p>
+        {% elif can_publish %}
+          <p class="muted">支持直接拖拽文件或文件夹至此项目快速上传，或拖拽待整理资料到左侧目录树归档。</p>
         {% endif %}
       </div>
       <div class="directory-toolbar">
-        {% if can_publish and folder %}
-          <a class="button primary" href="{% url 'upload' %}?folder={{ folder.pk }}">上传到此目录</a>
+        {% if can_publish %}
+          {% if folder %}
+            <a class="button primary" href="{% url 'upload' %}?folder={{ folder.pk }}">上传到此目录</a>
+          {% else %}
+            <a class="button primary" href="{% url 'upload' %}?group={{ group.pk }}">上传到此项目</a>
+          {% endif %}
+          <input type="file" multiple class="visually-hidden" tabindex="-1" aria-label="选择本地文件上传" data-dir-file-input>
+          <input type="file" webkitdirectory directory multiple class="visually-hidden" tabindex="-1" aria-label="选择本地文件夹上传" data-dir-folder-input>
+          <button type="button" class="button secondary" data-dir-pick-files data-js-only>选择文件上传</button>
+          <button type="button" class="button secondary" data-dir-pick-folder data-js-only>选择文件夹上传</button>
         {% endif %}
         {% if can_create %}
           {% if folder %}
@@ -165,6 +188,37 @@
       <button type="button" class="button sm secondary" data-drop-retry hidden>重试</button>
     </div>
 
+    {% if deliverable_progress and deliverable_progress.total_required %}
+      <section class="deliverable-checklist-bar" aria-label="必交目录交付进度">
+        <div class="deliverable-checklist-head">
+          <label class="deliverable-checklist-label" for="dir-deliverable-progress">必交交付目录进度</label>
+          <span class="deliverable-checklist-stats tabular">已完成 {{ deliverable_progress.completed_required }} / {{ deliverable_progress.total_required }} 项（{{ deliverable_progress.percent }}%）</span>
+        </div>
+        <progress id="dir-deliverable-progress" class="deliverable-progress{% if deliverable_progress.completed_required == deliverable_progress.total_required %} is-complete{% endif %}" max="{{ deliverable_progress.total_required }}" value="{{ deliverable_progress.completed_required }}"></progress>
+        <details class="deliverable-checklist-details">
+          <summary class="deliverable-checklist-summary">查看必交交付项清单（{{ deliverable_progress.total_required }} 项）</summary>
+          <ul class="deliverable-checklist-list">
+            {% for d_item in deliverable_progress.items %}
+              <li class="deliverable-checklist-item">
+                {% if d_item.folder_url %}
+                  <a class="deliverable-checklist-item-path" href="{{ d_item.folder_url }}">{{ d_item.path }}</a>
+                {% else %}
+                  <span class="deliverable-checklist-item-path">{{ d_item.path }}</span>
+                {% endif %}
+                {% if d_item.completed %}
+                  <span class="workbench-pill is-ok tabular">已交付（{{ d_item.material_count }}）</span>
+                {% elif d_item.missing %}
+                  <span class="workbench-pill is-overdue">目录缺失</span>
+                {% else %}
+                  <span class="workbench-pill is-soon">待上传</span>
+                {% endif %}
+              </li>
+            {% endfor %}
+          </ul>
+        </details>
+      </section>
+    {% endif %}
+
     <form method="get" action="{% if folder %}{% url 'folder_browse' group.pk folder.pk %}{% else %}{% url 'folder_root' group.pk %}{% endif %}" class="directory-search">
       <label for="directory-query">搜索文件或文件夹<input id="directory-query" name="q" type="search" value="{{ query }}" placeholder="标题、说明、标签或正文…"></label>
       <label for="directory-scope">搜索范围
@@ -193,9 +247,12 @@
       <p role="status" class="muted">匹配 <strong class="tabular">{{ page_obj.paginator.count }}</strong> 份资料及 <strong class="tabular">{{ folder_page_obj.paginator.count }}</strong> 个文件夹。</p>
     {% endif %}
 
-    <form method="post" action="{% url 'batch_folders' %}" class="folder-select-form">
+    <form method="post" action="{% url 'batch_folders' %}" class="folder-select-form" data-selection-scope="folders">
       {% csrf_token %}
       {% if folder_page_obj.object_list %}
+        <div class="results-head folder-results-head" data-js-only>
+          <label class="select-all-inline"><input type="checkbox" data-select-folders> 全选本页文件夹（{{ folder_page_obj.paginator.count }}）</label>
+        </div>
         <div class="directory-toolbar folder-batch-toolbar" data-folder-batch-toolbar>
           <span class="batch-selection-count" data-folder-selection-count role="status">已选 0 个文件夹</span>
           <label class="archive-export-inline"><input type="checkbox" name="include_manifest" value="1"> MANIFEST.json</label>
@@ -203,6 +260,7 @@
           <button class="button sm secondary" name="operation" value="download" type="submit">下载所选</button>
           <button class="button sm ghost" name="operation" value="move" type="submit">移动所选</button>
           <button class="button sm danger" name="operation" value="delete" type="submit">删除所选</button>
+          <button type="button" class="button sm ghost" data-clear-selection data-js-only>取消选择</button>
         </div>
       {% endif %}
       <ul class="directory-folders">
@@ -251,9 +309,9 @@
             <button type="button" class="button sm ghost" data-clear-selection data-js-only>取消选择</button>
           </div>
         </div>
-        <ul class="directory-files" data-quick-preview-scope>
+        <ul class="directory-files" data-quick-preview-scope data-kbd-list>
           {% for material in page_obj %}
-            <li>
+            <li {% if material.can_manage %}draggable="true"{% endif %} data-material-id="{{ material.pk }}" data-material-title="{{ material.title }}" data-current-folder-id="{{ material.folder_id|default:'' }}" data-updated-token="{{ material.expected_updated_token }}">
               <label class="material-select"><input type="checkbox" name="materials" value="{{ material.pk }}"><span class="visually-hidden">选择 {{ material.title }}</span></label>
               {% with thumb_url=material|thumbnail_url %}<span class="file-badge{% if thumb_url %} has-thumb{% endif %}" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{% if thumb_url %}<img class="file-badge-thumb" src="{{ thumb_url }}" alt="" loading="lazy" decoding="async" width="44" height="32">{% else %}{{ material|ext_badge_label }}{% endif %}</span>{% endwith %}
               <div>
@@ -307,7 +365,7 @@
           <h2 id="unfiled-heading">待整理资料 <span class="badge-count tabular">{{ unfiled_count }}</span></h2>
           <p class="muted">这些资料已归属当前项目但尚未指定归档文件夹，请勾选后批量移入对应目录。</p>
         </div>
-        <form method="post" action="{% url 'move_materials' %}" class="unfiled-triage-form">
+        <form method="post" action="{% url 'move_materials' %}" class="unfiled-triage-form" data-selection-scope="materials">
           {% csrf_token %}
           <input type="hidden" name="confirmed" value="yes">
           {% if folder_targets %}
@@ -325,9 +383,16 @@
           {% else %}
             <p class="muted">当前项目尚未创建任何文件夹，请先在上方“新建文件夹”后再归档待整理资料。</p>
           {% endif %}
-          <ul class="directory-files" data-quick-preview-scope>
+          <div class="results-head unfiled-results-head" data-js-only>
+            <label class="select-all-inline"><input type="checkbox" data-select-page> 全选待整理资料（{{ unfiled_page_obj.paginator.count }}）</label>
+            <div class="bulk-bar-actions">
+              <span class="batch-selection-count" data-selection-count role="status">已选 0 项</span>
+              <button type="button" class="button sm ghost" data-clear-selection>取消选择</button>
+            </div>
+          </div>
+          <ul class="directory-files" data-quick-preview-scope{% if not page_obj.object_list %} data-kbd-list{% endif %}>
             {% for material in unfiled_page_obj %}
-              <li>
+              <li {% if material.can_manage %}draggable="true"{% endif %} data-material-id="{{ material.pk }}" data-material-title="{{ material.title }}" data-current-folder-id="" data-updated-token="{{ material.expected_updated_token }}">
                 <label class="material-select"><input type="checkbox" name="materials" value="{{ material.pk }}"><span class="visually-hidden">选择 {{ material.title }}</span></label>
                 {% with thumb_url=material|thumbnail_url %}<span class="file-badge{% if thumb_url %} has-thumb{% endif %}" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{% if thumb_url %}<img class="file-badge-thumb" src="{{ thumb_url }}" alt="" loading="lazy" decoding="async" width="44" height="32">{% else %}{{ material|ext_badge_label }}{% endif %}</span>{% endwith %}
                 <div>
@@ -350,6 +415,12 @@
                       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
                     </a>
                   {% endif %}
+                  <button type="button" class="icon-button card-quick-btn card-star-btn{% if material.is_starred %} is-starred{% endif %}" data-star-url="{% url 'material_star_toggle' material.pk %}" data-star-title="{{ material.title }}" aria-pressed="{{ material.is_starred|yesno:'true,false' }}" aria-label="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}：{{ material.title }}" title="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}" data-js-only>
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>
+                  </button>
+                  <button type="submit" formaction="{% url 'material_star_toggle' material.pk %}?next={{ request.get_full_path|urlencode }}" formmethod="post" formnovalidate class="icon-button card-quick-btn card-star-btn{% if material.is_starred %} is-starred{% endif %}" aria-pressed="{{ material.is_starred|yesno:'true,false' }}" aria-label="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}：{{ material.title }}" title="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}" data-no-js-only>
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>
+                  </button>
                   <a class="table-action" href="{% url 'download_material' material.pk %}">下载<span class="visually-hidden"> {{ material.title }}</span></a>
                 </div>
               </li>
@@ -508,7 +579,7 @@
     </form>
   </dialog>
 {% endif %}
-{% if can_publish and folder %}
+{% if can_publish %}
   <dialog id="drop-public-confirm-dialog" class="modal-dialog drop-public-confirm-dialog" closedby="any" aria-labelledby="drop-public-confirm-title">
     <div class="dialog-head">
       <h1 id="drop-public-confirm-title">确认上传至公共资料组</h1>

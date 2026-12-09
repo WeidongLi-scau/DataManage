@@ -1,0 +1,119 @@
+{% extends 'library/base.html' %}{% load static %}
+{% block title %}批量元数据导入与更新 · 系统管理{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <h1>批量元数据导入与增量更新</h1>
+    <p>通过 CSV / XLSX 批量修订标题、标签、分类、生命周期及成果书目字段；提交前自动预检差异、并发版本与分组权限。</p>
+  </div>
+  <div class="heading-actions">
+    <a class="button secondary" href="{{ bulk_metadata_url }}?download_template=xlsx">下载当前可编辑模板 (.xlsx)</a>
+    <a class="button secondary" href="{{ bulk_metadata_url }}?download_template=csv">下载 CSV 模板 (.csv)</a>
+    <a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a>
+  </div>
+</div>
+
+<div class="manage-workspace-stack">
+  <section class="manage-panel" aria-labelledby="bulk-meta-upload-title">
+    <h2 id="bulk-meta-upload-title">上传元数据表并预检</h2>
+    {% if error %}
+      <div class="alert error" role="alert">{{ error }}</div>
+    {% endif %}
+    <form method="post" action="{{ bulk_metadata_url }}" enctype="multipart/form-data" class="manage-form" aria-labelledby="bulk-meta-upload-title">
+      {% csrf_token %}
+      <div class="field">
+        <label for="id_metadata_file">选择 CSV / XLSX 元数据文件</label>
+        <input
+          id="id_metadata_file"
+          name="metadata_file"
+          type="file"
+          accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          aria-describedby="bulk-meta-help"
+          required
+        >
+        <div id="bulk-meta-help" class="field-help">
+          必填列：<code>material_id</code>（或 <code>ID</code>）；建议保留 <code>expected_updated_at</code>（或 <code>updated_at</code>）以启用乐观锁冲突校验。空白单元格保持原值不变；填写 <code>__CLEAR__</code> 可清空可选字段。单次最多 500 行（10 MB）。
+        </div>
+      </div>
+      <div class="form-actions">
+        <button type="submit" name="action" value="preview" class="button primary">上传并预检差异</button>
+      </div>
+    </form>
+  </section>
+
+  {% if result %}
+    <section class="manage-panel" aria-labelledby="bulk-meta-result-title">
+      <div class="table-toolbar">
+        <div>
+          <h2 id="bulk-meta-result-title">{% if result.dry_run %}预检差异结果（未写入数据库）{% else %}批量更新执行结果{% endif %}</h2>
+        </div>
+        {% if result.dry_run and preview_payload_json %}
+          <form method="post" action="{{ bulk_metadata_url }}" class="inline-action-form">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="confirm">
+            <input type="hidden" name="payload_json" value="{{ preview_payload_json }}">
+            <button type="submit" class="button primary">确认应用有效更新</button>
+          </form>
+        {% endif %}
+      </div>
+
+      <div class="manage-overview" aria-label="批量元数据统计">
+        <span>总行数 <strong>{{ result.total_rows }}</strong></span>
+        {% if result.dry_run %}
+          <span>校验通过 <strong>{{ result.valid_count }}</strong></span>
+        {% else %}
+          <span>已更新 <strong>{{ result.updated_count }}</strong></span>
+        {% endif %}
+        <span>校验错误 <strong>{{ result.error_count }}</strong></span>
+        <span>并发冲突 (409) <strong>{{ result.conflict_count }}</strong></span>
+        <span>权限受限 <strong>{{ result.acl_error_count }}</strong></span>
+      </div>
+
+      <div class="table-wrap" tabindex="0" role="region" aria-label="批量元数据变更明细">
+        <table class="manage-table">
+          <caption>逐行校验与变更明细</caption>
+          <thead>
+            <tr>
+              <th scope="col">行号</th>
+              <th scope="col">资料 ID</th>
+              <th scope="col">标题</th>
+              <th scope="col">状态</th>
+              <th scope="col">字段差异 / 说明</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in result.rows %}
+              <tr>
+                <th scope="row" class="tabular">#{{ row.row_num }}</th>
+                <td data-label="资料 ID" class="tabular"><span class="cell-value">{{ row.material_id|default:'—' }}</span></td>
+                <td data-label="标题"><span class="cell-value">{{ row.title|default:'—' }}</span></td>
+                <td data-label="状态">
+                  <span class="status-word {% if row.status == 'updated' or row.status == 'ready' %}ok{% elif row.status == 'unchanged' %}neutral{% else %}bad{% endif %}">{{ row.status_label }}</span>
+                </td>
+                <td data-label="字段差异 / 说明">
+                  <span class="cell-value">
+                    {% if row.errors %}
+                      {{ row.errors|join:'；' }}
+                    {% elif row.changes %}
+                      {% for ch in row.changes %}
+                        <code>{{ ch.field }}</code>: {{ ch.before|default:'（空）' }} → {{ ch.after|default:'（空）' }}{% if not forloop.last %}；{% endif %}
+                      {% endfor %}
+                    {% else %}
+                      无字段变更
+                    {% endif %}
+                  </span>
+                </td>
+              </tr>
+            {% empty %}
+              <tr>
+                <td colspan="5" class="muted">未解析到有效数据行。</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  {% endif %}
+</div>
+{% endblock %}

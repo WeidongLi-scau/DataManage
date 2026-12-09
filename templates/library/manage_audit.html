@@ -5,13 +5,24 @@
 <div class="page-heading">
   <div>
     <h1>审计日志中心</h1>
-    <p>按操作人、动作类型、时间区间与关键词追溯系统关键行为，支持公式安全 CSV 导出。</p>
+    <p>按操作人、动作类型、来源、IP、对象、时间区间与关键词追溯系统关键行为，支持 CSV 与 JSONL 导出。</p>
   </div>
   <div class="heading-actions">
     <a class="button secondary" href="?{{ csv_export_query }}">导出 CSV</a>
-    <a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a>
+    <a class="button secondary" href="{{ jsonl_export_url }}">导出 JSONL</a>
+    {% if request.user.is_staff or request.user.is_superuser or can_manage_any_group %}
+      <a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a>
+    {% else %}
+      <a class="button ghost" href="{% url 'home' %}">返回首页</a>
+    {% endif %}
   </div>
 </div>
+
+{% if export_truncated %}
+  <div class="alert warning manage-note-gap" role="status">
+    <span>当前筛选结果共 <strong class="tabular">{{ total_count }}</strong> 条，已超出单次导出上限（<span class="tabular">{{ export_max_rows }}</span> 条）。导出文件将截断并仅保留最新的 <span class="tabular">{{ export_max_rows }}</span> 条记录，请缩小时间或条件范围后分批导出。</span>
+  </div>
+{% endif %}
 
 <search class="manage-panel audit-filter-panel">
   <form method="get" action="{% url 'manage_audit' %}" class="audit-filter-form">
@@ -62,9 +73,34 @@
       <input id="audit-date-to" type="date" name="date_to" value="{{ filters.date_to }}">
     </div>
 
+    <div class="audit-filter-field">
+      <label for="audit-source">请求来源</label>
+      <input id="audit-source" type="text" name="source" value="{{ filters.source }}" placeholder="如 agent_api" autocorrect="off" autocapitalize="none" spellcheck="false">
+    </div>
+
+    <div class="audit-filter-field">
+      <label for="audit-token-prefix">令牌前缀</label>
+      <input id="audit-token-prefix" type="text" name="token_prefix" value="{{ filters.token_prefix }}" placeholder="如 ti_pat_..." autocorrect="off" autocapitalize="none" spellcheck="false">
+    </div>
+
+    <div class="audit-filter-field">
+      <label for="audit-remote-ip">来源 IP</label>
+      <input id="audit-remote-ip" type="text" name="remote_ip" value="{{ filters.remote_ip }}" placeholder="如 10.0.0.1" autocorrect="off" autocapitalize="none" spellcheck="false">
+    </div>
+
+    <div class="audit-filter-field">
+      <label for="audit-object-type">对象类型</label>
+      <input id="audit-object-type" type="text" name="object_type" value="{{ filters.object_type }}" placeholder="如 Material" autocorrect="off" autocapitalize="none" spellcheck="false">
+    </div>
+
+    <div class="audit-filter-field">
+      <label for="audit-object-id">对象 ID</label>
+      <input id="audit-object-id" type="text" name="object_id" value="{{ filters.object_id }}" placeholder="对象主键" autocorrect="off" autocapitalize="none" spellcheck="false">
+    </div>
+
     <div class="audit-filter-field audit-filter-query">
       <label for="audit-q">关键词</label>
-      <input id="audit-q" type="search" name="q" value="{{ filters.q }}" placeholder="检索动作、对象 ID、IP 或详情…">
+      <input id="audit-q" type="search" name="q" value="{{ filters.q }}" placeholder="检索动作、对象 ID、IP 或详情…" autocorrect="off" autocapitalize="none" spellcheck="false">
     </div>
 
     <div class="audit-filter-actions">

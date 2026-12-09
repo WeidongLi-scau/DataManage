@@ -33,6 +33,19 @@
     <form method="post" action="{% url 'publications_import_bib' %}" class="manage-form">
       {% csrf_token %}
       <input type="hidden" name="step" value="confirm">
+      <input type="hidden" name="pending_pdf_token" value="{{ pending_pdf_token }}">
+
+      {% if staged_pdfs %}
+        <div class="alert {% if unmatched_pdfs %}warning{% else %}success{% endif %}" role="status">
+          <div>
+            <strong>附带 PDF 自动匹配结果：</strong>
+            已上传 <span class="tabular">{{ staged_pdfs|length }}</span> 份 PDF，自动匹配 <span class="tabular">{{ matched_pdf_count }}</span> 条文献；可在下表核对或手动调整挂载。
+            {% if unmatched_pdfs %}
+              <p class="field-help">未自动匹配的 PDF（可在下表下拉框手动挂载，未挂载的条目将作为仅书目记录导入）：{% for updf in unmatched_pdfs %}{{ updf.original_name }}{% if not forloop.last %}、{% endif %}{% endfor %}</p>
+            {% endif %}
+          </div>
+        </div>
+      {% endif %}
 
       <div class="bib-import-meta-grid">
         <fieldset class="manage-checks">
@@ -49,6 +62,15 @@
         </fieldset>
 
         <div class="bib-import-optional-col">
+          <div class="field">
+            <label for="bib-preview-folder">目标文件夹（可选，留空仅创建书目/默认归档）</label>
+            <select id="bib-preview-folder" name="folder_id">
+              <option value="">不放入指定文件夹</option>
+              {% for folder in writable_folders %}
+                <option value="{{ folder.pk }}" {% if selected_folder_id == folder.pk|stringformat:'s' %}selected{% endif %}>{{ folder.group.name }} / {{ folder.display_path }}</option>
+              {% endfor %}
+            </select>
+          </div>
           <div class="field">
             <label for="bib-category">资料分类（可选）</label>
             <select id="bib-category" name="category">
@@ -97,6 +119,9 @@
               <th scope="col">论文标题 / 作者</th>
               <th scope="col">期刊 / 年份 / 卷期页</th>
               <th scope="col">DOI / 链接</th>
+              {% if staged_pdfs %}
+                <th scope="col">匹配 PDF</th>
+              {% endif %}
             </tr>
           </thead>
           <tbody>
@@ -175,6 +200,32 @@
                     <input id="entry-{{ entry.index }}-url" type="text" name="entry_{{ entry.index }}_url" value="{{ entry.url }}" maxlength="500" placeholder="https://...">
                   </div>
                 </td>
+                {% if staged_pdfs %}
+                  <td data-label="匹配 PDF">
+                    <div class="bib-cell-stack">
+                      <label class="visually-hidden" for="entry-{{ entry.index }}-pdf">第 {{ forloop.counter }} 条挂载 PDF</label>
+                      <select id="entry-{{ entry.index }}-pdf" name="entry_{{ entry.index }}_pdf_index" data-searchable="false">
+                        <option value="">不挂载 PDF（仅书目）</option>
+                        {% for pdf in staged_pdfs %}
+                          <option value="{{ pdf.pdf_index }}" {% if entry.matched_pdf_index == pdf.pdf_index %}selected{% endif %}>{{ pdf.original_name }}</option>
+                        {% endfor %}
+                      </select>
+                      {% if entry.matched_pdf %}
+                        <span class="processing-pill ready">
+                          {% if entry.matched_pdf.method == 'doi' %}
+                            DOI 精确匹配
+                          {% elif entry.matched_pdf.method == 'title' %}
+                            标题相似度 {{ entry.matched_pdf.score }}
+                          {% else %}
+                            已匹配
+                          {% endif %}
+                        </span>
+                      {% else %}
+                        <span class="processing-pill pending">未匹配 PDF</span>
+                      {% endif %}
+                    </div>
+                  </td>
+                {% endif %}
               </tr>
             {% endfor %}
           </tbody>
@@ -223,6 +274,24 @@
           {% endfor %}
         </div>
       </fieldset>
+
+      <div class="bib-import-meta-grid">
+        <div class="field">
+          <label for="bib-folder-select">目标文件夹（可选，用于存放同批挂载的 PDF）</label>
+          <select id="bib-folder-select" name="folder_id">
+            <option value="">不放入指定文件夹</option>
+            {% for folder in writable_folders %}
+              <option value="{{ folder.pk }}" {% if selected_folder_id == folder.pk|stringformat:'s' %}selected{% endif %}>{{ folder.group.name }} / {{ folder.display_path }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="bib-pdf-files-input">附带批量 PDF 原文（可选，按 DOI / 标题自动匹配条目）</label>
+          <input id="bib-pdf-files-input" type="file" name="pdf_files" accept=".pdf,application/pdf" multiple>
+          <span class="field-help">支持一次多选 PDF，系统将自动提取 DOI 与标题并匹配到 BibTeX 条目。</span>
+        </div>
+      </div>
 
       <div class="form-actions">
         <a class="button ghost" href="{% url 'publications' %}">取消</a>

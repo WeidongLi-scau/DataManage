@@ -1,7 +1,7 @@
 {% extends 'library/base.html' %}{% load static %}
 {% block title %}在线预览 · {{ material.title }}{% endblock %}
-{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/detail.css' %}">{% endblock %}
-{% block extra_js %}<script src="{% static 'library/js/detail-workspace.js' %}" defer></script>{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/detail.css' %}"><link rel="stylesheet" href="{% static 'library/css/pygments.css' %}">{% endblock %}
+{% block extra_js %}<script src="{% static 'library/js/detail-workspace.js' %}" defer></script>{% if preview_kind == 'markdown' or preview_kind == 'ipynb' %}<script src="{% static 'library/vendor/katex/katex.min.js' %}" defer></script><script src="{% static 'library/vendor/katex/katex-render.js' %}" defer></script>{% endif %}{% if preview_kind == 'pdf' %}<script type="module" src="{% static 'library/vendor/pdfjs/teaminfo-pdf-viewer.mjs' %}"></script>{% endif %}{% endblock %}
 {% block content %}
 <div class="preview-heading">
   <div class="preview-heading-copy">
@@ -18,7 +18,7 @@
   <div class="preview-toolbar">
     <span class="preview-toolbar-title">{{ preview_name }}</span>
     <div class="preview-toolbar-controls" data-js-only>
-      {% if preview_kind == 'image' %}
+      {% if preview_kind == 'image' or preview_kind == 'tiff' %}
         <button type="button" class="button sm ghost" data-preview-zoom-out data-js-only aria-label="缩小">−</button>
         <span class="muted tabular preview-zoom-label" data-preview-zoom-label data-js-only>100%</span>
         <button type="button" class="button sm ghost" data-preview-zoom-in data-js-only aria-label="放大">+</button>

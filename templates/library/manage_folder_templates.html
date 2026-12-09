@@ -18,6 +18,9 @@
       <div class="manage-edit-head">
         <h2>编辑模板：{{ editing.name }}</h2>
       </div>
+      <div class="alert info manage-note-gap">
+        <span>必交目录语法：在行首加 <code class="inline-code">*</code>（如 <code class="inline-code">*01_立项材料</code>）或行尾加 <code class="inline-code">[必交]</code>（如 <code class="inline-code">02_实验数据/原始记录 [必交]</code>），也可粘贴包含 <code class="inline-code">"required": true</code> 的 JSON 数组。套用模板后，项目目录与详情页会自动展示必交交付项完成度进度条。</span>
+      </div>
       <form method="post" action="{% url 'edit_folder_template' editing.pk %}" class="manage-form">
         {% csrf_token %}
         {% include 'library/manage_form_fields.html' %}
@@ -31,9 +34,12 @@
     <details class="manage-create-disclosure"{% if form.errors %} open{% endif %}>
       <summary class="manage-create-summary">
         <span class="manage-create-trigger">新建目录结构模板</span>
-        <span class="muted manage-create-hint">每行一条目录路径（用 / 表示嵌套子目录）</span>
+        <span class="muted manage-create-hint">每行一条目录路径（用 / 表示嵌套子目录，行首 * 或行尾 [必交] 标记必交项）</span>
       </summary>
       <div class="manage-create-body">
+        <div class="alert info manage-note-gap">
+          <span>必交目录语法：在行首加 <code class="inline-code">*</code>（如 <code class="inline-code">*01_立项材料</code>）或行尾加 <code class="inline-code">[必交]</code>（如 <code class="inline-code">02_实验数据/原始记录 [必交]</code>），也可在 JSON 节点中设置 <code class="inline-code">"required": true</code>。</span>
+        </div>
         <form method="post" action="{% url 'manage_folder_templates' %}" class="manage-form">
           {% csrf_token %}
           {% include 'library/manage_form_fields.html' %}
@@ -75,17 +81,16 @@
             <tr>
               <th scope="row">{{ tpl.name }}</th>
               <td data-label="适用范围">{% if tpl.group %}{{ tpl.group.name }}{% else %}<span class="tag">全局模板</span>{% endif %}</td>
-              <td data-label="说明">{{ tpl.description|default:'—' }}</td>
+              <td data-label="说明">
+                {{ tpl.description|default:'—' }}
+                {% if tpl.required_count %}<span class="tag tabular">含 {{ tpl.required_count }} 个必交目录</span>{% endif %}
+              </td>
               <td data-label="状态"><span class="status-dot-label {% if tpl.is_active %}is-active{% else %}is-inactive{% endif %}">{% if tpl.is_active %}启用{% else %}停用{% endif %}</span></td>
               <td data-label="操作">
                 {% if is_admin or tpl.group_id %}
                   <a class="table-action" href="{% url 'edit_folder_template' tpl.pk %}">编辑</a>
-                  <form method="post" action="{% url 'manage_folder_templates' %}" class="inline-action-form">
-                    {% csrf_token %}
-                    <input type="hidden" name="action" value="delete">
-                    <input type="hidden" name="template_id" value="{{ tpl.pk }}">
-                    <button type="submit" class="link-button danger">删除</button>
-                  </form>
+                  {% url 'manage_folder_templates' as tpl_del_url %}
+                  {% include 'library/partials/confirm_inline_fallback.html' with action_url=tpl_del_url field_name='action' field_value='delete' extra_name='template_id' extra_value=tpl.pk trigger_class='link-button danger' trigger_label='删除' trigger_sr_suffix=tpl.name confirm_title='确认删除目录模板？' confirm_body='删除后该目录模板将不可再套用，已基于此模板生成的目录结构不受影响。' confirm_submit='确认删除模板' %}
                 {% else %}
                   <span class="muted">全局只读</span>
                 {% endif %}

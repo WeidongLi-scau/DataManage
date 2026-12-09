@@ -8,6 +8,12 @@
     <p>账户：<span class="tabular">{{ request.user.username }}</span>。项目组与权限由管理员维护。</p>
   </div>
   <div class="heading-actions">
+    {% if account_security_url %}
+      <a class="button secondary" href="{{ account_security_url }}">双因素认证 (2FA)</a>
+    {% endif %}
+    {% if account_sessions_url %}
+      <a class="button secondary" href="{{ account_sessions_url }}">活跃会话</a>
+    {% endif %}
     <a class="button secondary" href="{% url 'agent_skill' %}">Agent Skill 接入引导</a>
     <a class="button ghost" href="{% url 'home' %}">返回资料库</a>
   </div>
@@ -66,6 +72,24 @@
         </button>
       </div>
       <p class="muted" data-no-js-only>未启用 JavaScript 时页面自动跟随操作系统浅色/深色主题。</p>
+    </section>
+
+    <section class="manage-panel" aria-labelledby="account-security-summary-heading">
+      <h2 id="account-security-summary-heading">登录安全与活跃会话</h2>
+      <div class="pat-time-stack">
+        <span>双因素认证 (TOTP 2FA)：{% if totp_enabled %}<span class="processing-pill ready">已启用</span>{% else %}<span class="processing-pill pending">未启用</span>{% endif %}</span>
+        <span>当前活跃登录会话：<strong class="tabular">{{ active_sessions_count|default:0 }}</strong></span>
+      </div>
+      {% if account_security_url or account_sessions_url %}
+        <div class="form-actions-start">
+          {% if account_security_url %}
+            <a class="button sm secondary" href="{{ account_security_url }}">{% if totp_enabled %}管理 2FA 与恢复码{% else %}配置 TOTP 2FA{% endif %}</a>
+          {% endif %}
+          {% if account_sessions_url %}
+            <a class="button sm secondary" href="{{ account_sessions_url }}">管理活跃设备会话</a>
+          {% endif %}
+        </div>
+      {% endif %}
     </section>
   </div>
 

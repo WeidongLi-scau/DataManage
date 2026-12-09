@@ -66,7 +66,7 @@
     </form>
   </section>
 {% else %}
-<form method="post" action="{% url 'upload' %}" enctype="multipart/form-data" class="form-layout upload-layout material-fields-form" aria-labelledby="upload-page-title" data-check-hash-url="{% url 'upload_check_hash' %}">
+<form method="post" action="{% url 'upload' %}" enctype="multipart/form-data" class="form-layout upload-layout material-fields-form" aria-labelledby="upload-page-title" data-check-hash-url="{% url 'upload_check_hash' %}" data-chunked-init-url="{{ chunked_init_url }}">
   {% csrf_token %}
   {% if form.non_field_errors %}
     <div class="alert error" role="alert">
@@ -78,9 +78,9 @@
   <section class="upload-files-section" aria-labelledby="upload-heading">
     <div class="upload-section-head">
       <h2 id="upload-heading">选择文件</h2>
-      <p class="field-help">单文件上限 {{ max_size_mb }} MB，每批最多 500 个 / 1 GB（超出 {{ chunk_max_files }} 个或 {{ chunk_max_size_mb }} MB 自动分片）；支持拖拽、取消与失败项重试。</p>
+      <p class="field-help">单文件单次请求上限 {{ single_request_limit_label }}，大于 {{ single_request_limit_label }} 自动启用分片断点续传（单文件最高支持 {{ chunked_limit_label }}）；普通队列每批最多 {{ max_files_cap }} 个 / {{ max_batch_limit_label }}（超出 {{ chunk_max_files }} 个或 {{ chunk_max_size_mb }} MB 自动分批）；支持拖拽、取消与失败项重试。</p>
     </div>
-    <div class="drop-zone" id="upload-drop-zone" data-max-file-size="{{ max_size_mb }}" data-max-batch-size-mb="1024" data-max-files="500" data-chunk-max-files="{{ chunk_max_files }}" data-chunk-max-size-mb="{{ chunk_max_size_mb }}" data-chunk-concurrency="1">
+    <div class="drop-zone" id="upload-drop-zone" data-max-file-size="{{ max_size_mb }}" data-single-request-max-bytes="{{ max_upload_size_bytes }}" data-max-chunked-file-bytes="{{ max_chunked_file_size }}" data-max-chunked-size-label="{{ chunked_limit_label }}" data-chunked-part-size="{{ chunked_part_size_bytes }}" data-max-batch-size-mb="1024" data-max-files="{{ max_files_cap }}" data-chunk-max-files="{{ chunk_max_files }}" data-chunk-max-size-mb="{{ chunk_max_size_mb }}" data-chunk-concurrency="1">
       <span class="upload-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v5h14v-5"/></svg></span>
       <label for="id_files"><strong>选择一个或多个文件<span data-drop-hint data-js-only>，或拖放到这里</span></strong></label>
       <small id="file-help">不限制文件类型；单文件自定义标题/标签优先于下方公共信息。</small>
@@ -141,10 +141,12 @@
         {% endfor %}
       </select>
       <p id="upload-folder-help" class="field-help upload-help-top">选择文件夹后自动沿用该项目授权；整文件夹上传会保留子目录结构，重名文件保存为独立记录。</p>
-      <label class="checkbox-field upload-extract-zip-field" for="id_extract_zip">
-        <input id="id_extract_zip" type="checkbox" name="extract_zip" value="1"{% if extract_zip_checked %} checked{% endif %}>
-        <span>解压并保留目录结构（仅上传 1 个 .zip 文件时自动按包内目录树导入，禁止路径穿越或超限包）</span>
-      </label>
+      <div class="field upload-extract-zip-wrap" data-extract-zip-wrap>
+        <label class="checkbox-field upload-extract-zip-field" for="id_extract_zip">
+          <input id="id_extract_zip" type="checkbox" name="extract_zip" value="1"{% if extract_zip_checked %} checked{% endif %}>
+          <span>解压并保留目录结构（仅上传 1 个压缩包（.zip/.tar.gz/.tgz/.7z）且仅选 1 个分组时自动按包内目录树导入，禁止路径穿越或超限包）</span>
+        </label>
+      </div>
     </div>
     <input type="hidden" name="relative_paths" id="relative-paths" value="[]">
     {% for field in form %}
@@ -296,7 +298,7 @@
       <button type="button" class="button sm danger" id="cancel-upload" hidden>取消上传</button>
     </div>
     <progress id="upload-progress" max="100" value="0">0%</progress>
-    <div id="upload-progress-meta" class="upload-progress-meta tabular" hidden>
+    <div id="upload-progress-meta" class="upload-progress-meta tabular" role="status" aria-live="polite" hidden>
       <span id="upload-chunk-status"></span>
       <span id="upload-transferred"></span>
       <span id="upload-speed"></span>
@@ -312,9 +314,12 @@
     </div>
   </section>
 
-  <div class="form-actions">
-    <a class="button ghost" href="{% url 'home' %}">取消</a>
-    <button class="button primary" type="submit" id="upload-submit-btn">开始上传</button>
+  <div class="form-actions upload-sticky-bar" data-upload-sticky-bar>
+    <span class="upload-sticky-summary muted tabular" id="upload-sticky-summary" role="status">尚未选择文件</span>
+    <div class="upload-sticky-actions">
+      <a class="button ghost" href="{% url 'home' %}">取消</a>
+      <button class="button primary" type="submit" id="upload-submit-btn">开始上传</button>
+    </div>
   </div>
 </form>
 {% endif %}

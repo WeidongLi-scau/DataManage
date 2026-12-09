@@ -1,0 +1,210 @@
+{% extends 'library/base.html' %}{% load static library_extras %}
+{% block title %}双语检索同义词 · 系统管理{% endblock %}
+{% block extra_css %}
+  <link rel="stylesheet" href="{% static 'library/css/manage.css' %}">
+{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <h1>中英双语检索同义词</h1>
+    <p>维护中英文学术术语双向映射词典，保存后自动同步至 Meilisearch 同义词配置及数据库降级检索。</p>
+  </div>
+  <div class="heading-actions">
+    <form method="post" action="{{ manage_synonyms_url }}" class="inline-action-form">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="seed">
+      <button type="submit" class="button secondary">导入内置学术词典（{{ default_synonym_count }} 组）</button>
+    </form>
+    <a class="button ghost" href="{{ management_home_url }}">返回管理首页</a>
+  </div>
+</div>
+
+<section class="manage-overview" aria-label="同义词词典概况">
+  <span>已配置词条 <strong>{{ total_count }}</strong></span>
+  <span>当前启用 <strong>{{ active_count }}</strong></span>
+  <span>内置学术映射 <strong>{{ default_synonym_count }}</strong></span>
+</section>
+
+<div class="manage-workspace-stack">
+  <details class="manage-create-disclosure"{% if editing or form_errors %} open{% endif %}>
+    <summary class="manage-create-summary">
+      <span class="manage-create-trigger">{% if editing %}编辑同义词词条：{{ editing.term }}{% else %}新增同义词映射{% endif %}</span>
+      <span class="muted manage-create-hint">支持中英文双向等价扩展，例如：论文 ↔ paper, article</span>
+    </summary>
+    <div class="manage-create-body">
+      {% if editing %}
+        <div class="manage-edit-head">
+          <h2>编辑词条「{{ editing.term }}」</h2>
+          <a class="button sm ghost" href="{{ manage_synonyms_url }}">取消编辑</a>
+        </div>
+      {% endif %}
+
+      {% if form_errors %}
+        <div class="alert error manage-note-gap" role="alert">
+          <ul>
+            {% for err in form_errors %}
+              <li>{{ err }}</li>
+            {% endfor %}
+          </ul>
+        </div>
+      {% endif %}
+
+      <form method="post" action="{{ manage_synonyms_url }}" class="manage-form">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="save">
+        {% if editing %}
+          <input type="hidden" name="synonym_id" value="{{ editing.pk }}">
+        {% endif %}
+
+        <div class="field">
+          <label for="id_synonym_term">主词条</label>
+          <input
+            id="id_synonym_term"
+            type="text"
+            name="term"
+            maxlength="120"
+            required
+            value="{{ form_values.term }}"
+            placeholder="例如：深度学习"
+          >
+        </div>
+
+        <div class="field">
+          <label for="id_synonym_list">等价同义词（逗号或换行分隔）</label>
+          <textarea
+            id="id_synonym_list"
+            name="synonyms"
+            rows="2"
+            required
+            aria-describedby="id_synonym_list_hint"
+            placeholder="例如：deep learning, dl"
+          >{{ form_values.synonyms }}</textarea>
+          <small id="id_synonym_list_hint" class="muted">支持英文逗号、中文逗号、分号或换行分隔多个等价词。</small>
+        </div>
+
+        <div class="manage-checks">
+          <label for="id_synonym_active">
+            <input
+              id="id_synonym_active"
+              type="checkbox"
+              name="is_active"
+              value="1"
+              {% if form_values.is_active %}checked{% endif %}
+            >
+            <span>启用该同义词映射</span>
+          </label>
+        </div>
+
+        <div class="form-actions">
+          <button type="submit" class="button primary">{% if editing %}保存修改并同步{% else %}添加词条并同步{% endif %}</button>
+          {% if editing %}
+            <a class="button ghost" href="{{ manage_synonyms_url }}">放弃修改</a>
+          {% endif %}
+        </div>
+      </form>
+    </div>
+  </details>
+
+  <section class="manage-panel" aria-labelledby="synonyms-list-heading">
+    <div class="table-toolbar">
+      <div>
+        <h2 id="synonyms-list-heading">同义词映射列表</h2>
+        <span class="muted tabular table-count">共 {{ total_count }} 条记录</span>
+      </div>
+      <form method="get" action="{{ manage_synonyms_url }}" class="table-filter-box" role="search">
+        <label class="visually-hidden" for="filter-synonyms">搜索同义词</label>
+        <input id="filter-synonyms" name="q" type="search" value="{{ query }}" placeholder="搜索主词条或同义词…">
+        <button type="submit" class="button sm secondary">筛选</button>
+        {% if query %}
+          <a class="button sm ghost" href="{{ manage_synonyms_url }}">重置</a>
+        {% endif %}
+      </form>
+    </div>
+
+    <div class="table-wrap" tabindex="0" role="region" aria-label="双语同义词列表">
+      <table class="manage-table">
+        <caption>已维护的中英双语同义词词典</caption>
+        <thead>
+          <tr>
+            <th scope="col">主词条</th>
+            <th scope="col">等价同义词</th>
+            <th scope="col">状态</th>
+            <th scope="col">更新人</th>
+            <th scope="col">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in synonyms_page %}
+            <tr>
+              <th scope="row">{{ row.term }}</th>
+              <td data-label="等价同义词">{{ row.synonyms_display|default:'—' }}</td>
+              <td data-label="状态">
+                <span class="status-dot-label {% if row.is_active %}is-active{% else %}is-inactive{% endif %}">
+                  {% if row.is_active %}已启用{% else %}已停用{% endif %}
+                </span>
+              </td>
+              <td data-label="更新人">{{ row.updated_by|display_name|default:'系统预置' }}</td>
+              <td data-label="操作">
+                <div class="inline-action-form">
+                  <a class="button sm ghost" href="{{ manage_synonyms_url }}?edit={{ row.pk }}">编辑</a>
+                  <form method="post" action="{{ manage_synonyms_url }}" class="inline-action-form">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="toggle">
+                    <input type="hidden" name="synonym_id" value="{{ row.pk }}">
+                    <button type="submit" class="button sm secondary">{% if row.is_active %}停用{% else %}启用{% endif %}</button>
+                  </form>
+                  <div class="confirm-action-wrap" data-confirm-wrap>
+                    <details class="confirm-inline-fallback" data-confirm-fallback>
+                      <summary class="button sm danger">删除<span class="visually-hidden"> {{ row.term }}</span></summary>
+                      <div class="confirm-inline-box">
+                        <span>确认删除词条「{{ row.term }}」？删除后将同步移除对应检索扩展。</span>
+                        <form
+                          method="post"
+                          action="{{ manage_synonyms_url }}"
+                          class="inline-action-form"
+                          data-confirm-form
+                          data-confirm-title="确认删除同义词词条？"
+                          data-confirm-body="确认删除「{{ row.term }}」吗？删除后将立即同步至检索配置。"
+                          data-confirm-submit="确认删除"
+                        >
+                          {% csrf_token %}
+                          <input type="hidden" name="action" value="delete">
+                          <input type="hidden" name="synonym_id" value="{{ row.pk }}">
+                          <button type="submit" class="button sm danger">确认删除</button>
+                        </form>
+                      </div>
+                    </details>
+                    <button type="button" class="button sm danger" data-confirm-trigger data-js-only hidden>删除<span class="visually-hidden"> {{ row.term }}</span></button>
+                  </div>
+                </div>
+              </td>
+            </tr>
+          {% empty %}
+            <tr>
+              <td colspan="5" class="muted">
+                {% if query %}
+                  未找到匹配“{{ query }}”的同义词词条。
+                {% else %}
+                  尚未配置自定义词条（系统默认内置 {{ default_synonym_count }} 组中英学术同义词已生效，可点击右上角“导入内置学术词典”入库管理）。
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    {% if page_obj.has_other_pages %}
+      <nav class="pagination" aria-label="同义词分页">
+        {% if page_obj.has_previous %}
+          <a href="?{% if filter_query %}{{ filter_query }}&amp;{% endif %}page={{ page_obj.previous_page_number }}">上一页</a>
+        {% endif %}
+        <span class="muted tabular">第 {{ page_obj.number }} / {{ page_obj.paginator.num_pages }} 页</span>
+        {% if page_obj.has_next %}
+          <a href="?{% if filter_query %}{{ filter_query }}&amp;{% endif %}page={{ page_obj.next_page_number }}">下一页</a>
+        {% endif %}
+      </nav>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

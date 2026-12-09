@@ -5,6 +5,7 @@
   <script src="{% static 'library/js/quick-preview.js' %}" defer></script>
   <script src="{% static 'library/js/list-actions.js' %}" defer></script>
   <script src="{% static 'library/js/search-filters.js' %}" defer></script>
+  <script src="{% static 'library/js/tag-autocomplete.js' %}" defer></script>
 {% endblock %}
 {% block content %}
 <section class="page-heading library-heading">
@@ -20,8 +21,13 @@
   </div>
 </section>
 
+{% if not has_filters and show_onboarding_card %}
+  {% include 'library/partials/onboarding_card.html' %}
+{% endif %}
+
 <search class="search-surface">
   <form id="home-search-form" class="search-form" aria-label="资料检索与筛选" method="get" action="{% url 'home' %}" data-facets-url="{% url 'search_contextual_facets' %}">
+    <input type="hidden" name="view" value="{{ view_mode }}" data-view-input{% if view_mode == 'list' %} disabled{% endif %}>
     <div class="search-box">
       <label class="visually-hidden" for="search-query">搜索资料</label>
       <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.2 4.2"/></svg>
@@ -81,7 +87,7 @@
           <div class="contextual-facet-tags" data-contextual-tags aria-label="热门标签分面">
             <span class="contextual-facet-title">标签分面：</span>
             {% for tag_item in contextual_facets.tags|slice:":12" %}
-              <a class="tag tag-link facet-tag-link" href="?tags={{ tag_item.name|urlencode }}">{{ tag_item.name }} <span class="tabular">({{ tag_item.count }})</span></a>
+              <a class="tag tag-link facet-tag-link{% if tag_item.is_active %} is-active{% endif %}" href="{{ tag_item.toggle_url }}" data-facet-tag="{{ tag_item.name }}"{% if tag_item.is_active %} aria-current="true"{% endif %}>{{ tag_item.name }} <span class="tabular">({{ tag_item.count }})</span></a>
             {% endfor %}
           </div>
         {% endif %}
@@ -95,10 +101,13 @@
       {% if folder_error %}<div class="alert error" role="alert"><span>{{ folder_error }}</span></div>{% endif %}
 
       <div class="filter-footer">
-        <details class="advanced-filters" {% if collection_filter or uploader_filter or uploaded_after or uploaded_before or document_after or document_before or author_filter or author_role_filter or journal_filter or year_filter or volume_filter or issue_filter or doi_filter or tags_filter or starred_filter or recursive_filter == '0' or has_file_filter or status_filter or lifecycle_status_filter or active_contextual_value %}open{% endif %}>
-          <summary>更多筛选{% if collection_filter or uploader_filter or uploaded_after or uploaded_before or document_after or document_before or author_filter or author_role_filter or journal_filter or year_filter or volume_filter or issue_filter or doi_filter or tags_filter or starred_filter or recursive_filter == '0' or has_file_filter or status_filter or lifecycle_status_filter or active_contextual_value %}<span class="filter-active">已应用</span>{% endif %}</summary>
+        <details class="advanced-filters" {% if collection_filter or uploader_filter or uploaded_after or uploaded_before or document_after or document_before or author_filter or author_role_filter or journal_filter or year_filter or volume_filter or issue_filter or doi_filter or tags_filter or starred_filter or recursive_filter == '0' or has_file_filter or status_filter %}open{% endif %}>
+          <summary>更多筛选{% if collection_filter or uploader_filter or uploaded_after or uploaded_before or document_after or document_before or author_filter or author_role_filter or journal_filter or year_filter or volume_filter or issue_filter or doi_filter or tags_filter or starred_filter or recursive_filter == '0' or has_file_filter or status_filter %}<span class="filter-active">已应用</span>{% endif %}</summary>
           <div class="advanced-filter-fields">
-            <label for="search-tags">标签<input id="search-tags" type="search" name="tags" value="{{ tags_filter }}" placeholder="多个标签逗号分隔"></label>
+            <div class="advanced-filter-field tag-suggest-host" data-tag-suggest-url="{% url 'tags_suggest' %}">
+              <label for="search-tags">标签</label>
+              <input id="search-tags" type="search" name="tags" value="{{ tags_filter }}" placeholder="多个标签逗号分隔">
+            </div>
             <label for="search-starred">我的收藏
               <select id="search-starred" name="starred" data-searchable="false">
                 <option value="">全部资料</option>
@@ -245,15 +254,19 @@
           </label>
           <button type="button" class="button sm secondary results-sort-apply" data-sort-apply hidden>应用排序</button>
           <input type="submit" form="home-search-form" class="button sm secondary" value="排序" data-no-js-only>
-          <div class="view-toggle" role="group" aria-label="列表视图切换" data-view-toggle data-js-only>
-            <button type="button" data-view-mode="list" aria-pressed="true" title="紧凑列表视图">
+          <div class="view-toggle" role="group" aria-label="列表视图切换" data-view-toggle>
+            <a class="view-toggle-link{% if view_mode == 'list' %} is-active{% endif %}" href="{{ view_list_url }}" data-view-mode="list"{% if view_mode == 'list' %} aria-current="true"{% endif %} title="紧凑列表视图">
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
               <span>列表</span>
-            </button>
-            <button type="button" data-view-mode="cards" aria-pressed="false" title="卡片视图">
+            </a>
+            <a class="view-toggle-link{% if view_mode == 'card' %} is-active{% endif %}" href="{{ view_card_url }}" data-view-mode="cards"{% if view_mode == 'card' %} aria-current="true"{% endif %} title="卡片视图">
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="1"/><rect x="14" y="4" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
               <span>卡片</span>
-            </button>
+            </a>
+            <a class="view-toggle-link{% if view_mode == 'table' %} is-active{% endif %}" href="{{ view_table_url }}" data-view-mode="table"{% if view_mode == 'table' %} aria-current="true"{% endif %} title="高密度表格视图">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16"/></svg>
+              <span>表格</span>
+            </a>
           </div>
         </div>
       </div>
@@ -267,7 +280,83 @@
         </div>
       </div>
 
-      <div class="material-list" id="material-results-list" data-kbd-list data-quick-preview-scope>
+      {% if view_mode == 'table' %}
+        <div class="table-wrap" tabindex="0" role="region" aria-label="资料检索结果表格视图">
+          <table class="material-table" id="material-results-table" data-quick-preview-scope>
+            <caption class="visually-hidden">授权资料检索结果列表</caption>
+            <thead>
+              <tr>
+                <th scope="col" class="col-select"><span class="visually-hidden">选择</span></th>
+                <th scope="col">资料标题</th>
+                <th scope="col">类型</th>
+                <th scope="col">归档位置 / 项目</th>
+                <th scope="col">标签与状态</th>
+                <th scope="col">上传者 / 日期</th>
+                <th scope="col">大小</th>
+                <th scope="col">操作</th>
+              </tr>
+            </thead>
+            <tbody data-kbd-list>
+              {% for material in page_obj.object_list %}
+                <tr data-material-id="{{ material.pk }}">
+                  <td class="col-select">
+                    <label class="material-select"><input type="checkbox" name="materials" value="{{ material.pk }}"><span class="visually-hidden">选择 {{ material.title }}</span></label>
+                  </td>
+                  <th scope="row">
+                    <div class="material-table-title-cell">
+                      <a class="material-title" href="{{ material.detail_url }}">{{ material.highlighted_title|default:material.title }}</a>
+                      {% if material.search_snippet %}<p class="material-description">{{ material.search_snippet }}</p>{% endif %}
+                    </div>
+                  </th>
+                  <td data-label="类型">
+                    <span class="card-thumb-ext" data-ext="{{ material.ext_data }}">{{ material.ext_badge }}</span>
+                  </td>
+                  <td data-label="归档位置">
+                    {% if material.location_path %}
+                      <a class="table-action" href="{{ material.location_url }}">{{ material.location_path }}</a>
+                    {% else %}
+                      {% for group in material.primary_group_list %}<span class="tag group-tag">{{ group.name }}</span>{% empty %}<span class="muted">未归档</span>{% endfor %}
+                    {% endif %}
+                  </td>
+                  <td data-label="标签与状态">
+                    <div class="tag-row">
+                      {% if material.is_locked %}<span class="lock-badge">已锁定</span>{% endif %}
+                      {% if material.lifecycle_status and material.lifecycle_status != 'approved' %}<span class="lifecycle-badge is-{{ material.lifecycle_status }}">{{ material.get_lifecycle_status_display }}</span>{% endif %}
+                      {% if material.record_type != 'material' %}<span class="record-type-label {{ material.record_type }}">{{ material.get_record_type_display }}</span>{% endif %}
+                      {% for tag_obj in material.tag_links %}
+                        <a class="tag-link{% if tag_obj.is_active %} is-active{% endif %}" href="{{ tag_obj.url }}" data-card-tag="{{ tag_obj.name }}"><span class="tag{% if tag_obj.is_active %} is-active{% endif %}">{{ tag_obj.name }}</span></a>
+                      {% endfor %}
+                      {% if material.overflow_tag_count %}<span class="tag tag-overflow">+{{ material.overflow_tag_count }}</span>{% endif %}
+                    </div>
+                  </td>
+                  <td data-label="上传者 / 日期">
+                    <span>{{ material.uploader_display }}</span>
+                    <small class="muted tabular"><time datetime="{{ material.created_iso }}">{{ material.created_ymd }}</time></small>
+                  </td>
+                  <td data-label="大小" class="tabular col-nowrap">{{ material.file_size_display|default:"—" }}</td>
+                  <td data-label="操作" class="col-nowrap">
+                    <div class="table-actions">
+                      {% if material.is_previewable %}
+                        <a class="icon-button card-quick-btn card-preview-btn" href="{{ material.preview_url }}" data-quick-preview data-preview-title="{{ material.title }}" data-detail-url="{{ material.detail_url }}" data-download-url="{{ material.download_url }}" aria-label="在线预览：{{ material.title }}" title="快速预览 (p)">
+                          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+                        </a>
+                      {% endif %}
+                      <button type="button" class="icon-button card-quick-btn card-star-btn{% if material.is_starred %} is-starred{% endif %}" data-star-url="{{ material.star_url }}" data-star-title="{{ material.title }}" aria-pressed="{{ material.is_starred|yesno:'true,false' }}" aria-label="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}：{{ material.title }}" title="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %} (s)" data-js-only>
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>
+                      </button>
+                      <button type="submit" formaction="{{ material.star_url }}?next={{ next_encoded }}" formmethod="post" formnovalidate class="icon-button card-quick-btn card-star-btn{% if material.is_starred %} is-starred{% endif %}" aria-pressed="{{ material.is_starred|yesno:'true,false' }}" aria-label="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}：{{ material.title }}" title="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}" data-no-js-only>
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>
+                      </button>
+                      <a class="table-action" href="{{ material.detail_url }}" aria-label="查看详情：{{ material.title }}">查看</a>
+                    </div>
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% else %}
+        <div class="material-list{% if view_mode == 'card' %} is-cards{% endif %}" id="material-results-list" data-kbd-list data-quick-preview-scope>
         {% for material in page_obj.object_list %}
           <article class="material-card">
             <label class="material-select"><input type="checkbox" name="materials" value="{{ material.pk }}"><span class="visually-hidden">选择 {{ material.title }}</span></label>
@@ -320,7 +409,7 @@
                 <div class="tag-row">
                   {% for group in material.primary_group_list %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
                   {% if material.pub_journal_display %}<span class="tag journal-tag">{{ material.pub_journal_display }}</span>{% endif %}
-                  {% for tag in material.tag_list %}<a class="tag-link" href="{% url 'home' %}?tags={{ tag|urlencode }}"><span class="tag">{{ tag }}</span></a>{% endfor %}
+                  {% for tag_obj in material.tag_links %}<a class="tag-link{% if tag_obj.is_active %} is-active{% endif %}" href="{{ tag_obj.url }}" data-card-tag="{{ tag_obj.name }}"><span class="tag{% if tag_obj.is_active %} is-active{% endif %}">{{ tag_obj.name }}</span></a>{% endfor %}
                   {% if material.overflow_tag_count %}<span class="tag tag-overflow" title="还有 {{ material.overflow_tag_count }} 个标签或分组">+{{ material.overflow_tag_count }}</span>{% endif %}
                 </div>
               {% endif %}
@@ -344,7 +433,8 @@
             </div>
           </article>
         {% endfor %}
-      </div>
+        </div>
+      {% endif %}
     </form>
   {% else %}
     <div class="results-head">
@@ -353,12 +443,12 @@
         <span class="result-count">0 项资料</span>
       </div>
     </div>
-    <div class="empty-state">
-      <div class="empty-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></div>
-      <h3>{% if has_filters %}没有符合条件的资料{% else %}资料库还没有内容{% endif %}</h3>
-      <p>{% if has_filters %}调整关键词或清除部分筛选条件后重试。{% else %}上传第一份资料，之后就可以在这里全文检索。{% endif %}</p>
-      {% if has_filters %}<a class="button secondary" href="{% url 'home' %}">清除搜索条件</a>{% else %}<a class="button primary" href="{% url 'upload' %}">上传第一份资料</a>{% endif %}
-    </div>
+    {% url 'upload' as upload_url %}
+    {% if has_filters %}
+      {% include 'library/partials/empty_state.html' with empty_icon="search" empty_title="没有符合条件的资料" empty_description="调整关键词、一键移除下方筛选条件后重试，或查看回收站确认资料是否已被软删除。" empty_relax_links=empty_relax_links empty_primary_url=upload_url empty_primary_label="上传资料" empty_primary_variant="secondary" empty_secondary_url=home_url empty_secondary_label="清除搜索条件" empty_recycle_url=recycle_bin_url empty_recycle_label="查看回收站" %}
+    {% else %}
+      {% include 'library/partials/empty_state.html' with empty_icon="search" empty_title="资料库还没有内容" empty_description="上传第一份资料，之后就可以在这里全文检索。" empty_primary_url=upload_url empty_primary_label="上传第一份资料" empty_recycle_url=recycle_bin_url empty_recycle_label="查看回收站" %}
+    {% endif %}
   {% endif %}
   {% if page_obj.paginator.num_pages > 1 %}<nav class="pagination" aria-label="资料列表分页">{% if page_obj.has_previous %}<a href="?{{ pagination_query }}&amp;page={{ page_obj.previous_page_number }}">← 上一页</a>{% endif %}<span>第 {{ page_obj.number }} / {{ page_obj.paginator.num_pages }} 页</span>{% if page_obj.has_next %}<a href="?{{ pagination_query }}&amp;page={{ page_obj.next_page_number }}">下一页 →</a>{% endif %}</nav>{% endif %}
 </section>

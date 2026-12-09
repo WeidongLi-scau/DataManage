@@ -1,6 +1,18 @@
 (() => {
-  const fields = document.querySelectorAll("[data-tag-suggest-url]");
-  if (!fields.length) return;
+  const core = window.TeamInfoCore || {};
+  const isImeEvent = core.isImeEvent || ((event) => Boolean(event?.isComposing || event?.keyCode === 229));
+  const debounce =
+    core.debounce ||
+    ((fn, delayMs = 140) => {
+      let timerId = null;
+      return (...args) => {
+        if (timerId !== null) clearTimeout(timerId);
+        timerId = setTimeout(() => {
+          timerId = null;
+          fn(...args);
+        }, delayMs);
+      };
+    });
 
   function splitTagTokens(raw) {
     return String(raw || "")
@@ -10,6 +22,10 @@
   }
 
   function currentSelectedGroupId() {
+    const searchGroup = document.getElementById("search-group");
+    if (searchGroup && searchGroup.value) {
+      return searchGroup.value;
+    }
     const folderSelect = document.getElementById("upload-folder");
     if (folderSelect && folderSelect.value) {
       const opt = folderSelect.selectedOptions?.[0];
@@ -23,13 +39,16 @@
     return "";
   }
 
-  fields.forEach((fieldWrap) => {
+  const initTagAutocomplete = (fieldWrap, idxSeed = 0) => {
+    if (!(fieldWrap instanceof Element) || fieldWrap.dataset.tagSuggestReady === "1") return;
     const suggestUrl = fieldWrap.dataset.tagSuggestUrl;
     const input = fieldWrap.querySelector('input[type="text"], input[type="search"]');
     if (!suggestUrl || !input) return;
+    fieldWrap.dataset.tagSuggestReady = "1";
 
+    const isSingleMode = fieldWrap.dataset.tagSingle === "true";
     fieldWrap.classList.add("tag-suggest-host");
-    const listId = `${input.id || "tags"}-suggest-list`;
+    const listId = `${input.id || `tags-${idxSeed}`}-suggest-list`;
     const listEl = document.createElement("ul");
     listEl.id = listId;
     listEl.className = "tag-suggest-dropdown";
@@ -45,29 +64,36 @@
     input.setAttribute("aria-expanded", "false");
 
     let controller = null;
-    let timer = null;
     let activeIdx = -1;
     let currentItems = [];
+    let isComposing = false;
+    let suppressNextFetch = false;
 
     function closeList() {
       listEl.hidden = true;
       input.setAttribute("aria-expanded", "false");
+      input.removeAttribute("aria-activedescendant");
       activeIdx = -1;
     }
 
     function applyTagChoice(tagName) {
-      const normalizedVal = String(input.value || "").replaceAll("，", ",");
-      const parts = normalizedVal.split(",");
-      const prefixParts = parts
-        .slice(0, -1)
-        .map((p) => p.trim())
-        .filter(Boolean);
-      const seen = new Set(prefixParts.map((p) => p.toLowerCase()));
-      if (!seen.has(tagName.toLowerCase())) {
-        prefixParts.push(tagName);
+      if (isSingleMode) {
+        input.value = tagName;
+      } else {
+        const normalizedVal = String(input.value || "").replaceAll("，", ",");
+        const parts = normalizedVal.split(",");
+        const prefixParts = parts
+          .slice(0, -1)
+          .map((p) => p.trim())
+          .filter(Boolean);
+        const seen = new Set(prefixParts.map((p) => p.toLowerCase()));
+        if (!seen.has(tagName.toLowerCase())) {
+          prefixParts.push(tagName);
+        }
+        input.value = `${prefixParts.join(", ")}, `;
       }
-      input.value = `${prefixParts.join(", ")}, `;
       closeList();
+      suppressNextFetch = isSingleMode;
       input.focus();
       input.dispatchEvent(new Event("input", { bubbles: true }));
     }
@@ -75,6 +101,7 @@
     function renderItems(items) {
       currentItems = items;
       activeIdx = -1;
+      input.removeAttribute("aria-activedescendant");
       listEl.replaceChildren();
       if (!items.length) {
         closeList();
@@ -82,6 +109,7 @@
       }
       items.forEach((item, idx) => {
         const li = document.createElement("li");
+        li.id = `${listId}-opt-${idx}`;
         li.className = "tag-suggest-option";
         li.setAttribute("role", "option");
         li.setAttribute("aria-selected", "false");
@@ -107,9 +135,16 @@
     }
 
     async function fetchSuggestions() {
-      const parts = String(input.value || "").replaceAll("，", ",").split(",");
-      const activeQuery = (parts[parts.length - 1] || "").trim();
-      const existing = new Set(splitTagTokens(parts.slice(0, -1).join(",")).map((t) => t.toLowerCase()));
+      if (isComposing) return;
+      let activeQuery = "";
+      let existing = new Set();
+      if (isSingleMode) {
+        activeQuery = String(input.value || "").trim();
+      } else {
+        const parts = String(input.value || "").replaceAll("，", ",").split(",");
+        activeQuery = (parts[parts.length - 1] || "").trim();
+        existing = new Set(splitTagTokens(parts.slice(0, -1).join(",")).map((t) => t.toLowerCase()));
+      }
 
       if (controller) controller.abort();
       controller = new AbortController();
@@ -145,17 +180,35 @@
         const selected = i === activeIdx;
         opt.classList.toggle("is-active", selected);
         opt.setAttribute("aria-selected", selected ? "true" : "false");
+        if (selected && opt.id) {
+          input.setAttribute("aria-activedescendant", opt.id);
+          opt.scrollIntoView({ block: "nearest" });
+        }
       });
     }
 
-    input.addEventListener("input", () => {
-      clearTimeout(timer);
-      timer = setTimeout(fetchSuggestions, 140);
+    const debouncedFetch = debounce(fetchSuggestions, 140);
+
+    input.addEventListener("compositionstart", () => {
+      isComposing = true;
+    });
+
+    input.addEventListener("compositionend", () => {
+      isComposing = false;
+      debouncedFetch();
+    });
+
+    input.addEventListener("input", (event) => {
+      if (suppressNextFetch) {
+        suppressNextFetch = false;
+        return;
+      }
+      if (isImeEvent(event) || isComposing) return;
+      debouncedFetch();
     });
 
     input.addEventListener("focus", () => {
-      clearTimeout(timer);
-      timer = setTimeout(fetchSuggestions, 60);
+      setTimeout(fetchSuggestions, 60);
     });
 
     input.addEventListener("blur", () => {
@@ -163,6 +216,7 @@
     });
 
     input.addEventListener("keydown", (event) => {
+      if (isImeEvent(event) || isComposing) return;
       if (listEl.hidden || !currentItems.length) return;
       if (event.key === "ArrowDown") {
         event.preventDefault();
@@ -174,8 +228,29 @@
         event.preventDefault();
         applyTagChoice(currentItems[activeIdx].name);
       } else if (event.key === "Escape") {
+        event.preventDefault();
         closeList();
       }
+    });
+  };
+
+  document.querySelectorAll("[data-tag-suggest-url]").forEach((el, idx) => initTagAutocomplete(el, idx));
+
+  // Irreversible Tag Merge / Rename Confirmation Preview (paired with #confirm-action-dialog)
+  document.querySelectorAll("[data-tag-merge-form]").forEach((form) => {
+    form.addEventListener("submit", (event) => {
+      if (!(form instanceof HTMLFormElement)) return;
+      if (form.dataset.confirmBypass === "1") return;
+      const targetInput = form.querySelector('input[name="target_name"]');
+      const targetName = targetInput instanceof HTMLInputElement ? targetInput.value.trim() : "";
+      if (!targetName) {
+        event.preventDefault();
+        targetInput?.focus();
+        return;
+      }
+      const sourceTag = form.dataset.sourceTag || "";
+      const affectedCount = form.dataset.affectedCount || "0";
+      form.dataset.confirmBody = `确认将标签「${sourceTag}」合并/重命名为「${targetName}」？此操作将影响 ${affectedCount} 份授权资料，原标签将被移除且不可自动撤销。`;
     });
   });
 })();

@@ -1,7 +1,7 @@
 {% extends 'library/base.html' %}{% load static directory_tags library_extras %}
 {% block title %}{{ material.title }} · 组内资料库{% endblock %}
-{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/detail.css' %}">{% endblock %}
-{% block extra_js %}<script src="{% static 'library/js/detail-workspace.js' %}" defer></script><script src="{% static 'library/js/list-actions.js' %}" defer></script>{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/detail.css' %}"><link rel="stylesheet" href="{% static 'library/css/pygments.css' %}">{% endblock %}
+{% block extra_js %}<script src="{% static 'library/js/detail-workspace.js' %}" defer></script><script src="{% static 'library/js/list-actions.js' %}" defer></script>{% if preview_kind == 'markdown' or preview_kind == 'ipynb' %}<script src="{% static 'library/vendor/katex/katex.min.js' %}" defer></script><script src="{% static 'library/vendor/katex/katex-render.js' %}" defer></script>{% endif %}{% if preview_kind == 'pdf' %}<script type="module" src="{% static 'library/vendor/pdfjs/teaminfo-pdf-viewer.mjs' %}"></script>{% endif %}{% endblock %}
 {% block content %}
 {% archive_location material as location %}
 <div class="detail-top">
@@ -29,6 +29,7 @@
             <span class="record-type-label {{ material.record_type }}">{{ material.get_record_type_display }}</span>
             <span class="lifecycle-badge is-{{ material.lifecycle_status }}">{{ material.get_lifecycle_status_display }}</span>
             {% if material.is_locked %}<span class="lock-badge">已锁定</span>{% endif %}
+            {% if security_warning %}<span class="tag archive-unsafe-badge" data-security-warning-badge>安全提醒：{{ security_warning.summary }}</span>{% endif %}
             {% if material.record_type == 'publication' and material.publication %}
               {% for badge in material.publication.author_role_badges %}<span class="author-role-badge {{ badge.css_class }}">{{ badge.label }}</span>{% endfor %}
             {% endif %}
@@ -92,33 +93,39 @@
           {% endif %}
         </div>
       {% endif %}
+      {% if security_warning %}
+        <div class="alert warning" role="alert" data-security-warning-banner>
+          <div class="alert-copy">
+            <strong>内容安全提示</strong>
+            <p>当前文件检测到潜在风险项：{{ security_warning.summary }}。建议仅在可信环境中打开。</p>
+          </div>
+        </div>
+      {% endif %}
 
       {% if material.description %}
         <p class="detail-description prewrap">{{ material.description }}</p>
       {% endif %}
-
-      <nav class="detail-section-nav" aria-label="资料分区导航" data-detail-section-nav>
-        {% if can_preview and material.processing_status != 'failed' %}
-          <a href="#preview-section">在线预览</a>
-        {% elif material.current_version_id and material.processing_status == 'failed' %}
-          <a href="#preview-section">预览状态</a>
-        {% elif has_extracted_text %}
-          <a href="#preview-section">已提取全文</a>
-        {% endif %}
-        {% if material.record_type == 'publication' and material.publication %}
-          <a href="#bibliography-section">书目与引用</a>
-        {% elif extra_metadata_rows %}
-          <a href="#bibliography-section">结构化属性</a>
-        {% endif %}
-        <a href="#annotations-section">版本批注 <span class="detail-nav-count tabular">{{ annotations|length }}</span></a>
-        <a href="#relations-section">关联资料 <span class="detail-nav-count tabular">{{ relation_pairs|length }}</span></a>
-        {% if can_manage %}
-          <a href="#audit-history-section">变更历史 <span class="detail-nav-count tabular">{{ audit_history|length }}</span></a>
-        {% endif %}
-      </nav>
     </section>
 
+    <nav class="detail-section-nav" aria-label="资料分区导航" data-detail-section-nav>
+      {% if can_preview and material.processing_status != 'failed' %}
+        <a href="#sec-preview">在线预览</a>
+      {% elif material.current_version_id and material.processing_status == 'failed' %}
+        <a href="#sec-preview">预览状态</a>
+      {% elif has_extracted_text %}
+        <a href="#sec-preview">已提取全文</a>
+      {% endif %}
+      <a href="#sec-metadata">元数据</a>
+      <a href="#sec-versions">版本对比</a>
+      <a href="#sec-annotations">版本批注 <span class="detail-nav-count tabular" data-nav-ann-count title="未解决批注 {{ unresolved_annotation_count }} 条">{{ unresolved_annotation_count }}</span></a>
+      <a href="#sec-relations">关联资料 <span class="detail-nav-count tabular">{{ relation_pairs|length }}</span></a>
+      {% if can_manage or can_edit %}
+        <a href="#sec-changelog">变更历史 <span class="detail-nav-count tabular">{{ audit_history|length }}</span></a>
+      {% endif %}
+    </nav>
+
     {% if can_preview and material.processing_status != 'failed' %}
+      <span id="sec-preview" class="detail-sec-anchor" aria-hidden="true"></span>
       <section id="preview-section" class="inline-preview-panel" data-preview-workspace aria-label="{{ material.title }} 协同预览工作区">
         <div class="preview-toolbar">
           <span class="preview-toolbar-title">
@@ -134,7 +141,7 @@
             <a class="preview-mode-tab{% if active_preview_mode == 'text' %} is-active{% endif %}" href="?view=text">已提取全文</a>
           </div>
           <div class="preview-toolbar-controls">
-            {% if preview_kind == 'image' %}
+            {% if preview_kind == 'image' or preview_kind == 'tiff' %}
               <span class="preview-image-controls" data-preview-original-controls data-js-only{% if active_preview_mode == 'text' %} hidden{% endif %}>
                 <button type="button" class="button sm ghost" data-preview-zoom-out data-js-only aria-label="缩小预览">−</button>
                 <span class="muted tabular preview-zoom-label" data-preview-zoom-label data-js-only>100%</span>
@@ -142,6 +149,7 @@
                 <button type="button" class="button sm ghost" data-preview-fit data-js-only>适应宽度</button>
               </span>
             {% endif %}
+            <button type="button" class="button sm ghost preview-ann-split-btn" aria-pressed="false" data-preview-ann-split-toggle data-js-only>对照批注</button>
             <button type="button" class="button sm ghost" data-preview-fullscreen data-js-only>全屏</button>
             <a class="button sm secondary" href="{% url 'preview_material' material.id %}" target="_blank" rel="noopener">独立窗口打开</a>
           </div>
@@ -150,34 +158,49 @@
           <div class="preview-stage" data-preview-stage tabindex="0" role="region" aria-label="{{ material.title }} 预览画布">
             {% include 'library/partials/preview_stage.html' %}
           </div>
-          {% if preview_kind == 'zip' and zip_extract_groups %}
-            <div class="preview-fallback-bar">
-              <details class="zip-extract-disclosure">
-                <summary class="button sm secondary">解压并保留目录结构导入</summary>
-                <form method="post" action="{% url 'extract_material_zip' material.pk %}" class="zip-extract-form">
-                  {% csrf_token %}
-                  {% if zip_extract_folders %}
+          {% if preview_kind == 'zip' and zip_extract_groups or preview_kind == 'zip' and can_convert_archive_to_zip %}
+            <div class="preview-fallback-bar archive-action-bar">
+              {% if zip_extract_groups %}
+                <details class="zip-extract-disclosure">
+                  <summary class="button sm secondary">解压并保留目录结构导入</summary>
+                  <form method="post" action="{% url 'extract_material_zip' material.pk %}" class="zip-extract-form">
+                    {% csrf_token %}
+                    {% if zip_extract_folders %}
+                      <div class="field">
+                        <label for="zip-extract-folder">目标归档文件夹（可选）</label>
+                        <select id="zip-extract-folder" name="target_folder_id">
+                          <option value="">自动导入至所属项目根目录（新建压缩包内目录）</option>
+                          {% for zf in zip_extract_folders %}
+                            <option value="{{ zf.pk }}" {% if zf.pk == material.folder_id %}selected{% endif %}>{{ zf.group.name }} / {{ zf.display_path }}</option>
+                          {% endfor %}
+                        </select>
+                      </div>
+                    {% endif %}
                     <div class="field">
-                      <label for="zip-extract-folder">目标归档文件夹（可选）</label>
-                      <select id="zip-extract-folder" name="target_folder_id">
-                        <option value="">自动导入至所属项目根目录（新建压缩包内目录）</option>
-                        {% for zf in zip_extract_folders %}
-                          <option value="{{ zf.pk }}" {% if zf.pk == material.folder_id %}selected{% endif %}>{{ zf.group.name }} / {{ zf.display_path }}</option>
+                      <label for="zip-extract-group">目标项目组</label>
+                      <select id="zip-extract-group" name="target_group_id">
+                        {% for zg in zip_extract_groups %}
+                          <option value="{{ zg.pk }}" {% if material.folder_id and zg.pk == material.folder.group_id %}selected{% endif %}>{{ zg.name }}</option>
                         {% endfor %}
                       </select>
                     </div>
+                    <button type="submit" class="button sm primary">确认解压导入</button>
+                  </form>
+                </details>
+              {% endif %}
+              {% if can_convert_archive_to_zip %}
+                <form method="post" action="{{ convert_to_zip_url }}" class="inline-action-form convert-zip-form">
+                  {% csrf_token %}
+                  <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}" data-expected-token-input>
+                  {% if convert_zip_conflict %}
+                    <label class="checkbox-field" for="id_convert_zip_force">
+                      <input id="id_convert_zip_force" type="checkbox" name="force_overwrite" value="1">
+                      <span>确认覆盖并发变更</span>
+                    </label>
                   {% endif %}
-                  <div class="field">
-                    <label for="zip-extract-group">目标项目组</label>
-                    <select id="zip-extract-group" name="target_group_id">
-                      {% for zg in zip_extract_groups %}
-                        <option value="{{ zg.pk }}" {% if material.folder_id and zg.pk == material.folder.group_id %}selected{% endif %}>{{ zg.name }}</option>
-                      {% endfor %}
-                    </select>
-                  </div>
-                  <button type="submit" class="button sm primary">确认解压导入</button>
+                  <button type="submit" class="button sm secondary">转换为安全 ZIP 新版本</button>
                 </form>
-              </details>
+              {% endif %}
             </div>
           {% endif %}
           {% if preview_kind == 'pdf' %}
@@ -204,6 +227,7 @@
         </div>
       </section>
     {% elif material.current_version_id and material.processing_status == 'failed' %}
+      <span id="sec-preview" class="detail-sec-anchor" aria-hidden="true"></span>
       <section id="preview-section" class="inline-preview-panel" aria-label="预览不可用说明">
         <div class="preview-toolbar">
           <span class="preview-toolbar-title">
@@ -218,6 +242,7 @@
         </div>
       </section>
     {% elif has_extracted_text %}
+      <span id="sec-preview" class="detail-sec-anchor" aria-hidden="true"></span>
       <section id="preview-section" class="detail-card collab-section" aria-labelledby="extracted-text-heading">
         <div class="collab-head">
           <h2 id="extracted-text-heading">已提取全文 · <span class="tabular">{{ extracted_text|length }}</span> 字符</h2>
@@ -231,6 +256,7 @@
     {% endif %}
 
     {% if material.record_type == 'publication' and material.publication or extra_metadata_rows %}
+      <span id="sec-metadata" class="detail-sec-anchor" aria-hidden="true"></span>
       <section id="bibliography-section" class="detail-card detail-bib-card">
         {% if material.record_type == 'publication' and material.publication %}
           <section class="detail-section detail-section-first">
@@ -322,6 +348,7 @@
     {% endif %}
 
     {% if versions|length >= 2 %}
+      <span id="sec-versions" class="detail-sec-anchor" aria-hidden="true"></span>
       <section id="version-diff-section" class="detail-card collab-section" aria-labelledby="version-diff-heading">
         <div class="collab-head">
           <h2 id="version-diff-heading">版本文本差异对比</h2>
@@ -370,10 +397,10 @@
                   <tbody>
                     {% for row in version_diff.side_by_side %}
                       <tr class="diff-row is-{{ row.kind }}">
-                        <td class="diff-ln tabular">{{ row.left_line|default:'' }}</td>
-                        <td class="diff-cell diff-left">{% if row.kind == 'delete' or row.kind == 'replace' %}<del>{{ row.left_text }}</del>{% else %}{{ row.left_text }}{% endif %}</td>
-                        <td class="diff-ln tabular">{{ row.right_line|default:'' }}</td>
-                        <td class="diff-cell diff-right">{% if row.kind == 'insert' or row.kind == 'replace' %}<ins>{{ row.right_text }}</ins>{% else %}{{ row.right_text }}{% endif %}</td>
+                        <td class="diff-ln tabular" data-diff-label="旧行">{{ row.left_line|default:'' }}</td>
+                        <td class="diff-cell diff-left" data-diff-label="v{{ version_diff.left.version_number }}">{% if row.kind == 'delete' or row.kind == 'replace' %}<del>{{ row.left_text }}</del>{% else %}{{ row.left_text }}{% endif %}</td>
+                        <td class="diff-ln tabular" data-diff-label="新行">{{ row.right_line|default:'' }}</td>
+                        <td class="diff-cell diff-right" data-diff-label="v{{ version_diff.right.version_number }}">{% if row.kind == 'insert' or row.kind == 'replace' %}<ins>{{ row.right_text }}</ins>{% else %}{{ row.right_text }}{% endif %}</td>
                       </tr>
                     {% endfor %}
                   </tbody>
@@ -387,17 +414,27 @@
       </section>
     {% endif %}
 
+    <span id="sec-annotations" class="detail-sec-anchor" aria-hidden="true"></span>
     <section id="annotations-section" class="detail-card collab-section" aria-labelledby="annotations-heading">
       <div class="collab-head">
         <h2 id="annotations-heading">版本批注与讨论 · <span class="tabular">{{ annotations|length }}</span> 条</h2>
-        {% if versions|length > 1 %}
-          <nav class="filter-tabs" aria-label="按版本筛选批注">
-            <a href="{% url 'material_detail' material.pk %}#annotations-section" {% if not ann_version_filter %}aria-current="page"{% endif %}>全部</a>
-            {% for ver in versions %}
-              <a href="{% url 'material_detail' material.pk %}?ann_version={{ ver.version_number }}#annotations-section" {% if ann_version_filter == ver.version_number %}aria-current="page"{% endif %}>v{{ ver.version_number }}</a>
-            {% endfor %}
-          </nav>
-        {% endif %}
+        <div class="annotation-filter-controls">
+          <a
+            class="button sm {% if ann_filter == 'unresolved' %}primary{% else %}ghost{% endif %}"
+            href="{% if ann_filter == 'unresolved' %}{% url 'material_detail' material.pk %}{% if ann_version_filter %}?ann_version={{ ann_version_filter }}{% endif %}#annotations-section{% else %}{% url 'material_detail' material.pk %}?ann_filter=unresolved{% if ann_version_filter %}&amp;ann_version={{ ann_version_filter }}{% endif %}#annotations-section{% endif %}"
+            data-ann-unresolved-toggle
+            data-active="{% if ann_filter == 'unresolved' %}1{% else %}0{% endif %}"
+            {% if ann_filter == 'unresolved' %}aria-current="true"{% endif %}
+          >仅看未解决 (<span class="tabular" data-unresolved-count>{{ unresolved_annotation_count }}</span>)</a>
+          {% if versions|length > 1 %}
+            <nav class="filter-tabs" aria-label="按版本筛选批注">
+              <a href="{% url 'material_detail' material.pk %}{% if ann_filter == 'unresolved' %}?ann_filter=unresolved{% endif %}#annotations-section" {% if not ann_version_filter %}aria-current="page"{% endif %}>全部</a>
+              {% for ver in versions %}
+                <a href="{% url 'material_detail' material.pk %}?ann_version={{ ver.version_number }}{% if ann_filter == 'unresolved' %}&amp;ann_filter=unresolved{% endif %}#annotations-section" {% if ann_version_filter == ver.version_number %}aria-current="page"{% endif %}>v{{ ver.version_number }}</a>
+              {% endfor %}
+            </nav>
+          {% endif %}
+        </div>
       </div>
 
       {% if can_annotate %}
@@ -439,7 +476,15 @@
                 <div class="annotation-item-meta">
                   <strong>{{ ann.author|display_name|default:'已注销成员' }}</strong>
                   <span class="version-number">v{{ ann.version_number }}</span>
-                  {% if ann.location_hint %}<span class="tag location-hint-badge">{{ ann.location_hint }}</span>{% endif %}
+                  {% if ann.location_hint %}
+                    {% with hint_target=ann.location_hint|location_hint_target %}
+                      {% if hint_target %}
+                        <a class="tag location-hint-badge location-hint-link" href="{{ hint_target.href }}" {% if hint_target.kind == 'page' %}data-pdf-jump-page="{{ hint_target.num }}"{% else %}data-code-jump-line="{{ hint_target.num }}"{% endif %} data-location-hint="{{ ann.location_hint }}">{{ ann.location_hint }}</a>
+                      {% else %}
+                        <span class="tag location-hint-badge">{{ ann.location_hint }}</span>
+                      {% endif %}
+                    {% endwith %}
+                  {% endif %}
                   {% if ann.is_resolved %}
                     <span class="resolved-badge">已解决{% if ann.resolved_by %} · {{ ann.resolved_by|display_name }}{% endif %}</span>
                   {% endif %}
@@ -451,17 +496,15 @@
                 {% if ann.can_resolve or ann.can_modify %}
                   <div class="annotation-item-actions">
                     {% if ann.can_resolve %}
-                      <form method="post" action="{% url 'material_annotation_resolve' ann.pk %}" class="inline-action-form">
+                      <form method="post" action="{% url 'material_annotation_resolve' ann.pk %}" class="inline-action-form" data-ann-resolve-form data-annotation-id="{{ ann.pk }}">
                         {% csrf_token %}
                         <input type="hidden" name="is_resolved" value="{% if ann.is_resolved %}0{% else %}1{% endif %}">
                         <button type="submit" class="link-button">{% if ann.is_resolved %}重新打开{% else %}标记已解决{% endif %}</button>
                       </form>
                     {% endif %}
                     {% if ann.can_modify %}
-                      <form method="post" action="{% url 'material_annotation_delete' ann.pk %}" class="inline-action-form">
-                        {% csrf_token %}
-                        <button type="submit" class="link-button danger">删除<span class="visually-hidden">批注 #{{ ann.pk }}</span></button>
-                      </form>
+                      {% url 'material_annotation_delete' ann.pk as ann_del_url %}
+                      {% include 'library/partials/confirm_inline_fallback.html' with action_url=ann_del_url trigger_class='link-button danger' trigger_label='删除' trigger_sr_suffix='批注' confirm_title='确认删除此批注？' confirm_body='删除后该批注及关联回复将被永久移除，无法自动恢复。' confirm_submit='确认删除' %}
                     {% endif %}
                   </div>
                 {% endif %}
@@ -516,15 +559,21 @@
                       <div class="annotation-item-head">
                         <div class="annotation-item-meta">
                           <strong>{{ reply.author|display_name|default:'已注销成员' }}</strong>
-                          {% if reply.location_hint %}<span class="tag location-hint-badge">{{ reply.location_hint }}</span>{% endif %}
+                          {% if reply.location_hint %}
+                            {% with hint_target=reply.location_hint|location_hint_target %}
+                              {% if hint_target %}
+                                <a class="tag location-hint-badge location-hint-link" href="{{ hint_target.href }}" {% if hint_target.kind == 'page' %}data-pdf-jump-page="{{ hint_target.num }}"{% else %}data-code-jump-line="{{ hint_target.num }}"{% endif %} data-location-hint="{{ reply.location_hint }}">{{ reply.location_hint }}</a>
+                              {% else %}
+                                <span class="tag location-hint-badge">{{ reply.location_hint }}</span>
+                              {% endif %}
+                            {% endwith %}
+                          {% endif %}
                           <span class="muted"><time datetime="{{ reply.created_at|date:'c' }}">{{ reply.created_at|date:'Y-m-d H:i' }}</time></span>
                           {% if reply.edited_by_id %}<span class="muted">· 已编辑</span>{% endif %}
                         </div>
                         {% if reply.can_modify %}
-                          <form method="post" action="{% url 'material_annotation_delete' reply.pk %}" class="inline-action-form">
-                            {% csrf_token %}
-                            <button type="submit" class="link-button danger">删除</button>
-                          </form>
+                          {% url 'material_annotation_delete' reply.pk as reply_del_url %}
+                          {% include 'library/partials/confirm_inline_fallback.html' with action_url=reply_del_url trigger_class='link-button danger' trigger_label='删除' trigger_sr_suffix='回复' confirm_title='确认删除此回复？' confirm_body='删除后该批注回复将被移除，无法撤销。' confirm_submit='确认删除' %}
                         {% endif %}
                       </div>
                       <p class="annotation-body prewrap">{{ reply.body }}</p>
@@ -553,6 +602,7 @@
       {% endif %}
     </section>
 
+    <span id="sec-relations" class="detail-sec-anchor" aria-hidden="true"></span>
     <section id="relations-section" class="detail-card collab-section" aria-labelledby="relations-heading">
       <div class="collab-head">
         <h2 id="relations-heading">关联资料 · <span class="tabular">{{ relation_pairs|length }}</span> 项</h2>
@@ -571,10 +621,8 @@
                 </div>
               </div>
               {% if item.can_delete %}
-                <form method="post" action="{% url 'material_relation_delete' material.pk item.relation.pk %}" class="inline-action-form">
-                  {% csrf_token %}
-                  <button type="submit" class="link-button danger">移除<span class="visually-hidden">关联 {{ item.target.title }}</span></button>
-                </form>
+                {% url 'material_relation_delete' material.pk item.relation.pk as rel_del_url %}
+                {% include 'library/partials/confirm_inline_fallback.html' with action_url=rel_del_url trigger_class='link-button danger' trigger_label='移除' trigger_sr_suffix=item.target.title confirm_title='确认移除关联资料？' confirm_body='将解除当前资料与目标资料的双向关联，原资料记录不会被删除。' confirm_submit='确认移除' %}
               {% endif %}
             </li>
           {% endfor %}
@@ -582,6 +630,8 @@
       {% else %}
         <p class="muted collab-empty">暂无可访问的关联资料；可将论文、实验数据集、复现脚本与组会汇报建立双向关联。</p>
       {% endif %}
+
+      {% include 'library/partials/relation_graph.html' with graph=relation_graph %}
 
       <div class="relation-add-box">
         <form method="get" action="{% url 'material_detail' material.pk %}#relations-section" class="relation-filter-form" data-no-js-only>
@@ -628,7 +678,33 @@
       </div>
     </section>
 
+    <section id="similar-materials-section" class="detail-card collab-section" aria-labelledby="similar-materials-heading">
+      <div class="collab-head">
+        <h2 id="similar-materials-heading">相似资料推荐 · <span class="tabular">{{ similar_materials|length }}</span> 项</h2>
+      </div>
+      {% if similar_materials %}
+        <ul class="relation-list">
+          {% for sim in similar_materials %}
+            <li class="relation-item">
+              <div class="relation-item-main">
+                <a href="{% url 'material_detail' sim.pk %}">{{ sim.title }}</a>
+                <div class="relation-item-meta">
+                  <span class="record-type-label">{{ sim.get_record_type_display }}</span>
+                  {% if sim.extension %}<span class="tag">{{ sim.extension|slice:'1:'|upper }}</span>{% endif %}
+                  {% if sim.category %}<span class="tag">{{ sim.category.name }}</span>{% endif %}
+                  {% for tag in sim.tags|split_tags|slice:":3" %}<span class="tag">{{ tag }}</span>{% endfor %}
+                </div>
+              </div>
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="muted collab-empty">暂无同主题或相似标签的可访问资料推荐。</p>
+      {% endif %}
+    </section>
+
     {% if can_manage or can_edit %}
+      <span id="sec-changelog" class="detail-sec-anchor" aria-hidden="true"></span>
       <section id="audit-history-section" class="detail-card collab-section" aria-labelledby="audit-history-heading">
         <div class="collab-head">
           <h2 id="audit-history-heading">变更审计历史 · <span class="tabular">{{ audit_history|length }}</span> 条</h2>
@@ -686,6 +762,57 @@
   <div class="detail-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整元数据检查器宽度（可用左右方向键调整，Home 键重置）" aria-valuemin="280" aria-valuemax="520" aria-valuenow="344" data-detail-resizer data-js-only hidden><span class="detail-resizer-grip" aria-hidden="true"></span></div>
 
   <aside class="detail-inspector">
+    {% if not material.record_type == 'publication' or not material.publication %}
+      {% if not extra_metadata_rows %}
+        <span id="sec-metadata" class="detail-sec-anchor" aria-hidden="true"></span>
+      {% endif %}
+    {% endif %}
+    {% if can_edit and suggested_metadata_card %}
+      <section class="detail-card suggested-metadata-card" aria-labelledby="suggested-metadata-heading">
+        <div class="suggested-metadata-head">
+          <h2 id="suggested-metadata-heading" class="detail-inspector-heading">建议元数据</h2>
+          <span class="tag">自动提取</span>
+        </div>
+        <p class="muted suggested-metadata-lead">以下字段从当前文件自动提取，不会覆盖你已填写的内容；可勾选或一键填充空白字段。</p>
+        <form method="post" action="{{ adopt_metadata_url }}" class="suggested-metadata-form">
+          {% csrf_token %}
+          <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}" data-expected-token-input>
+          {% if adopt_metadata_conflict %}
+            <div class="alert error" role="alert">
+              <span>该资料在你操作期间已被他人更新，请确认后再覆盖。</span>
+            </div>
+            <label class="checkbox-field" for="id_adopt_metadata_force">
+              <input id="id_adopt_metadata_force" type="checkbox" name="force_overwrite" value="1">
+              <span>确认覆盖并发变更</span>
+            </label>
+          {% endif %}
+          <ul class="suggested-metadata-list">
+            {% for field in suggested_metadata_card.fields %}
+              <li class="suggested-metadata-item">
+                <label class="checkbox-field suggested-metadata-option" for="id_adopt_field_{{ field.key }}">
+                  <input id="id_adopt_field_{{ field.key }}" type="checkbox" name="fields" value="{{ field.key }}"{% if field.checked_by_default %} checked{% endif %}>
+                  <span class="suggested-metadata-copy">
+                    <strong>{{ field.label }}</strong>
+                    <span class="suggested-metadata-val">{{ field.suggested_value }}</span>
+                    {% if not field.is_blank and field.current_value %}
+                      <small class="muted">当前：{{ field.current_value|truncatechars:60 }}</small>
+                    {% else %}
+                      <small class="muted">当前为空白</small>
+                    {% endif %}
+                  </span>
+                </label>
+              </li>
+            {% endfor %}
+          </ul>
+          <div class="suggested-metadata-actions">
+            <button type="submit" name="mode" value="selected" class="button sm primary">采纳所选建议</button>
+            {% if suggested_metadata_card.has_blank_targets %}
+              <button type="submit" name="mode" value="blank_only" class="button sm secondary">仅填充空白字段</button>
+            {% endif %}
+          </div>
+        </form>
+      </section>
+    {% endif %}
     <section class="detail-card">
       <h2 class="detail-inspector-heading">元数据与归属</h2>
       <div class="detail-meta">
@@ -703,7 +830,7 @@
         </div>
         <div>
           <small>{% if material.record_type == 'publication' %}发表日期{% else %}资料日期{% endif %}</small>
-          <span class="tabular">{% if material.record_type == 'publication' and material.publication.publication_date %}{{ material.publication.publication_date|date:'Y-m-d' }}{% elif material.document_date %}{{ material.document_date|date:'Y-m-d' }}{% elif material.record_type == 'publication' and material.publication.publication_year %}{{ material.publication.publication_year }}{% if material.publication.publication_month %}-{{ material.publication.publication_month|stringformat:'02d' }}{% endif %}{% else %}未填写{% endif %}</span>
+          <span class="tabular" data-detail-doc-date>{% if material.record_type == 'publication' and material.publication.publication_date %}{{ material.publication.publication_date|date:'Y-m-d' }}{% elif material.document_date %}{{ material.document_date|date:'Y-m-d' }}{% elif material.record_type == 'publication' and material.publication.publication_year %}{{ material.publication.publication_year }}{% if material.publication.publication_month %}-{{ material.publication.publication_month|stringformat:'02d' }}{% endif %}{% else %}未填写{% endif %}</span>
         </div>
         <div>
           <small>文件大小</small>
@@ -717,31 +844,40 @@
 
       <section class="detail-section">
         <h2>分类、项目组与标签</h2>
-        {% visible_groups material as material_groups %}
-        {% visible_collections material as material_collections %}
-        <div class="tag-row">
-          {% if material.category %}<span class="tag">{{ material.category.name }}</span>{% endif %}
-          {% for group in material_groups %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
-          {% for collection in material_collections %}<a class="tag-link" href="{% url 'collection_detail' collection.pk %}"><span class="tag">{{ collection.name }}</span></a>{% endfor %}
-          {% for tag in material.tags|split_tags %}<a class="tag-link" href="{% url 'home' %}?tags={{ tag|urlencode }}"><span class="tag">{{ tag }}</span></a>{% endfor %}
-        </div>
+        {% if is_admin_viewer %}
+          {% with material_groups=active_material_groups material_collections=active_material_collections %}
+            <div class="tag-row" data-detail-taxonomies>
+              {% if material.category %}<span class="tag" data-detail-category-tag>{{ material.category.name }}</span>{% endif %}
+              {% for group in material_groups %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
+              {% for collection in material_collections %}<a class="tag-link" href="{% url 'collection_detail' collection.pk %}"><span class="tag">{{ collection.name }}</span></a>{% endfor %}
+              {% for tag in material.tags|split_tags %}<a class="tag-link" href="{% url 'home' %}?tags={{ tag|urlencode }}"><span class="tag">{{ tag }}</span></a>{% endfor %}
+            </div>
+          {% endwith %}
+        {% else %}
+          {% visible_groups material as material_groups %}
+          {% visible_collections material as material_collections %}
+          <div class="tag-row" data-detail-taxonomies>
+            {% if material.category %}<span class="tag" data-detail-category-tag>{{ material.category.name }}</span>{% endif %}
+            {% for group in material_groups %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
+            {% for collection in material_collections %}<a class="tag-link" href="{% url 'collection_detail' collection.pk %}"><span class="tag">{{ collection.name }}</span></a>{% endfor %}
+            {% for tag in material.tags|split_tags %}<a class="tag-link" href="{% url 'home' %}?tags={{ tag|urlencode }}"><span class="tag">{{ tag }}</span></a>{% endfor %}
+          </div>
+        {% endif %}
       </section>
 
       <section class="detail-section detail-governance-section">
         <h2>生命周期、锁定与阅读清单</h2>
         {% if can_edit %}
-          <form method="post" action="{% url 'material_lifecycle_transition' material.pk %}" class="lifecycle-form">
+          <form method="post" action="{% url 'material_lifecycle_transition' material.pk %}" class="lifecycle-form" data-lifecycle-form>
             {% csrf_token %}
-            <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}">
-            {% if lifecycle_conflict %}
-              <div class="alert error" role="alert">
-                <span>该资料刚被其他成员更新，请确认后再覆盖生命周期状态。</span>
-              </div>
-              <label class="checkbox-field" for="id_lifecycle_force">
-                <input id="id_lifecycle_force" type="checkbox" name="force_overwrite" value="1">
-                <span>确认覆盖当前状态</span>
-              </label>
-            {% endif %}
+            <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}" data-expected-token-input>
+            <div class="alert error" role="alert" data-lifecycle-conflict-alert{% if not lifecycle_conflict %} hidden{% endif %}>
+              <span>该资料刚被其他成员更新，请确认后再覆盖生命周期状态。</span>
+            </div>
+            <label class="checkbox-field" for="id_lifecycle_force" data-lifecycle-force-wrap{% if not lifecycle_conflict %} hidden{% endif %}>
+              <input id="id_lifecycle_force" type="checkbox" name="force_overwrite" value="1">
+              <span>确认覆盖当前状态</span>
+            </label>
             <div class="lifecycle-control-row">
               <label for="detail-lifecycle-select" class="visually-hidden">生命周期状态</label>
               <select id="detail-lifecycle-select" name="lifecycle_status">
@@ -756,6 +892,69 @@
           </form>
         {% else %}
           <p class="muted">当前状态：<span class="lifecycle-badge is-{{ material.lifecycle_status }}">{{ material.get_lifecycle_status_display }}</span></p>
+        {% endif %}
+
+        {% if material.assigned_reviewer or material.due_date or material.due_note %}
+          <div class="detail-meta">
+            {% if material.assigned_reviewer %}
+              <div>
+                <small>指派审阅人</small>
+                <span>{{ material.assigned_reviewer|display_name }}</span>
+              </div>
+            {% endif %}
+            {% if material.due_date %}
+              <div>
+                <small>审阅截止日期</small>
+                <span class="tabular">{{ material.due_date|date:'Y-m-d' }}{% if is_review_overdue %} <strong class="tag">已逾期</strong>{% endif %}</span>
+              </div>
+            {% endif %}
+            {% if material.due_note %}
+              <div class="detail-meta-wide">
+                <small>审阅要求 / 备注</small>
+                <span>{{ material.due_note }}</span>
+              </div>
+            {% endif %}
+          </div>
+        {% endif %}
+
+        {% if can_edit %}
+          <details class="quick-edit-details"{% if review_conflict or review_error %} open{% endif %}>
+            <summary>设置审阅人 / 截止日期</summary>
+            <form method="post" action="{% url 'material_detail' material.pk %}" class="quick-edit-form">
+              {% csrf_token %}
+              <input type="hidden" name="action" value="review_metadata">
+              <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}" data-expected-token-input>
+              {% if review_conflict or review_error %}
+                <div class="alert error" role="alert">
+                  <span>{% if review_conflict %}该资料在你操作期间已被他人更新，请确认后再覆盖。{% else %}{{ review_error }}{% endif %}</span>
+                </div>
+              {% endif %}
+              {% if review_conflict %}
+                <label class="checkbox-field" for="id_review_force">
+                  <input id="id_review_force" type="checkbox" name="force_overwrite" value="1">
+                  <span>确认覆盖他人最新修改</span>
+                </label>
+              {% endif %}
+              <div class="field">
+                <label for="id_review_assignee">指派审阅人</label>
+                <select id="id_review_assignee" name="assigned_reviewer">
+                  <option value="">暂不指定</option>
+                  {% for u in reviewable_users %}
+                    <option value="{{ u.pk }}"{% if material.assigned_reviewer_id == u.pk %} selected{% endif %}>{{ u|display_name }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="field">
+                <label for="id_review_due_date">审阅截止日期</label>
+                <input id="id_review_due_date" type="date" name="due_date" value="{% if material.due_date %}{{ material.due_date|date:'Y-m-d' }}{% endif %}">
+              </div>
+              <div class="field">
+                <label for="id_review_due_note">审阅备注（选填）</label>
+                <input id="id_review_due_note" type="text" name="due_note" maxlength="200" value="{{ material.due_note }}" placeholder="例如：请核对实验参数与图 3 数据">
+              </div>
+              <button class="button sm secondary" type="submit">保存审阅设置</button>
+            </form>
+          </details>
         {% endif %}
 
         {% if can_lock_material %}
@@ -795,24 +994,149 @@
         {% endif %}
       </section>
 
+      {% if can_manage and not share_blocked %}
+        <section class="detail-card" aria-labelledby="material-shares-heading" data-material-shares-card>
+          <div class="detail-card-head">
+            <h2 id="material-shares-heading">可控外部分享链接</h2>
+          </div>
+          <form method="post" action="{{ material_shares_url }}" class="form-layout">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="create">
+            <input type="hidden" name="allow_download_present" value="1">
+            <div class="field">
+              <label for="id_share_label">链接备注（选填）</label>
+              <input id="id_share_label" type="text" name="label" maxlength="120" placeholder="例如：发给合作实验室审阅">
+            </div>
+            <div class="field">
+              <label for="id_share_ttl_hours">有效期</label>
+              <select id="id_share_ttl_hours" name="ttl_hours">
+                <option value="24">24 小时</option>
+                <option value="168" selected>7 天</option>
+                <option value="720">30 天</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="id_share_max_views">最大访问次数（选填）</label>
+              <input id="id_share_max_views" type="number" name="max_views" min="1" max="1000000" placeholder="留空为不限">
+            </div>
+            <div class="field">
+              <label for="id_share_passcode">访问提取码（选填）</label>
+              <input id="id_share_passcode" type="text" name="passcode" maxlength="64" autocomplete="off" placeholder="留空则无需提取码">
+            </div>
+            <label class="checkbox-field" for="id_share_allow_download">
+              <input id="id_share_allow_download" type="checkbox" name="allow_download" value="1" checked>
+              <span>允许下载原件（取消勾选则仅限在线预览）</span>
+            </label>
+            <button type="submit" class="button sm secondary">生成外部分享链接</button>
+          </form>
+          {% if active_share_links %}
+            <ul class="detail-meta-list" aria-label="有效外部分享链接">
+              {% for link in active_share_links %}
+                <li>
+                  <div class="meta-kv">
+                    <span>{{ link.label|default:"未命名分享" }}（{{ link.token_prefix }}…）</span>
+                    <span class="muted tabular">到期 {{ link.expires_at|date:"Y-m-d H:i" }} · 访问 {{ link.view_count }}/{% if link.max_views %}{{ link.max_views }}{% else %}不限{% endif %}{% if link.passcode_hash %} · 需提取码{% endif %}{% if not link.allow_download %} · 仅预览{% endif %}</span>
+                  </div>
+                  {% include "library/partials/confirm_inline_fallback.html" with action_url=material_shares_url field_name="action" field_value="revoke" extra_name="link_id" extra_value=link.pk trigger_label="吊销" trigger_class="button sm danger" trigger_sr_suffix=link.token_prefix confirm_title="确认吊销外部分享链接？" confirm_body="吊销后该链接将立即失效，外部访问者无法再打开。" confirm_submit="确认吊销" %}
+                </li>
+              {% endfor %}
+            </ul>
+          {% endif %}
+        </section>
+      {% endif %}
+
       {% if can_edit or can_manage %}
         <div class="detail-footer">
           <div class="detail-manage-actions">
             {% if can_edit %}<a class="button sm secondary" href="{% url 'edit_material' material.id %}">编辑资料信息</a>{% endif %}
             {% if can_manage %}
-              <form method="post" action="{% url 'move_materials' %}" class="inline-action-form">
+              <form method="post" action="{% url 'move_materials' %}" class="inline-action-form" data-fallback-move-detail>
                 {% csrf_token %}
                 <input type="hidden" name="materials" value="{{ material.pk }}">
                 <button class="button sm ghost" type="submit">移动到文件夹</button>
               </form>
+              <button type="button" class="button sm ghost" command="show-modal" commandfor="detail-move-dialog" data-modal-open="detail-move-dialog" data-modal-replaces="[data-fallback-move-detail]" data-js-only hidden>移动到文件夹</button>
+              <dialog id="detail-move-dialog" class="modal-dialog" closedby="any" aria-labelledby="detail-move-title">
+                <div class="dialog-head">
+                  <h1 id="detail-move-title">移动到文件夹</h1>
+                  <form method="dialog"><button type="submit" class="icon-button" aria-label="关闭"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></form>
+                </div>
+                <form method="post" action="{% url 'move_materials' %}">
+                  {% csrf_token %}
+                  <input type="hidden" name="confirmed" value="yes">
+                  <input type="hidden" name="materials" value="{{ material.pk }}">
+                  <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}" data-expected-token-input>
+                  <div class="dialog-body manage-form">
+                    <p class="muted">将“<strong>{{ material.title }}</strong>”移入目标文件夹，原文件及版本历史完整保留。</p>
+                    <div class="field">
+                      <label for="detail-move-folder-select">目标文件夹</label>
+                      {% if move_folder_targets %}
+                        <select id="detail-move-folder-select" name="folder" required data-searchable="true">
+                          <option value="">请选择目标文件夹</option>
+                          {% for target in move_folder_targets %}
+                            <option value="{{ target.pk }}">{{ target.group.name }} / {{ target.display_path }}</option>
+                          {% endfor %}
+                        </select>
+                      {% else %}
+                        <p class="muted">暂无可移入的其他目标文件夹。</p>
+                      {% endif %}
+                    </div>
+                  </div>
+                  <div class="dialog-actions">
+                    <button type="button" class="button ghost" data-dialog-close>取消</button>
+                    {% if move_folder_targets %}
+                      <button type="submit" class="button primary">确认移动</button>
+                    {% endif %}
+                  </div>
+                </form>
+              </dialog>
             {% endif %}
           </div>
           {% if can_edit %}
+          <details class="quick-edit-details"{% if quick_edit_conflict or quick_edit_error %} open{% endif %}>
+            <summary>快速编辑元数据</summary>
+            <form method="post" action="{% url 'material_detail' material.pk %}" class="quick-edit-form" data-quick-edit-form>
+              {% csrf_token %}
+              <input type="hidden" name="action" value="quick_edit">
+              <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}" data-expected-token-input>
+              <div class="alert error" role="alert" data-quick-edit-alert{% if not quick_edit_conflict and not quick_edit_error %} hidden{% endif %}>
+                <span data-quick-edit-error-text>{% if quick_edit_conflict %}该资料在你编辑期间已被他人更新，请确认后再覆盖。{% elif quick_edit_error %}{{ quick_edit_error }}{% endif %}</span>
+              </div>
+              <label class="checkbox-field" for="id_quick_edit_force" data-quick-edit-force-wrap{% if not quick_edit_conflict %} hidden{% endif %}>
+                <input id="id_quick_edit_force" type="checkbox" name="force_overwrite" value="1">
+                <span>确认覆盖他人最新修改</span>
+              </label>
+              <div class="field">
+                <label for="id_quick_title">资料标题</label>
+                <input id="id_quick_title" type="text" name="title" maxlength="255" required value="{{ material.title }}">
+              </div>
+              <div class="field">
+                <label for="id_quick_category">资料分类</label>
+                <select id="id_quick_category" name="category">
+                  <option value="">未分类</option>
+                  {% for cat in quick_edit_categories %}
+                    <option value="{{ cat.pk }}" {% if material.category_id == cat.pk %}selected{% endif %}>{{ cat.name }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="field">
+                <label for="id_quick_tags">标签（逗号分隔）</label>
+                <input id="id_quick_tags" type="text" name="tags" maxlength="500" value="{{ material.tags }}" placeholder="如：实验数据, 2026, 论文">
+              </div>
+              {% if material.record_type != 'publication' %}
+                <div class="field">
+                  <label for="id_quick_doc_date">资料日期</label>
+                  <input id="id_quick_doc_date" type="date" name="document_date" value="{% if material.document_date %}{{ material.document_date|date:'Y-m-d' }}{% endif %}">
+                </div>
+              {% endif %}
+              <button class="button sm primary" type="submit">保存修改</button>
+            </form>
+          </details>
           <details class="replace-details"{% if replace_conflict %} open{% endif %}>
             <summary>替换文件（上传新版本）</summary>
             <form method="post" enctype="multipart/form-data" action="{% url 'replace_material' material.id %}">
               {% csrf_token %}
-              <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}">
+              <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}" data-expected-token-input>
               {% if replace_conflict %}
                 <div class="alert error" role="alert">
                   <span>该资料在您打开页面后已被其他成员或会话更新，请确认最新状态后再决定是否覆盖当前最新版本。</span>
@@ -823,11 +1147,11 @@
                 </label>
               {% endif %}
               <div class="field">
-                <label for="replace-file-input">选择新版本文件（最大 100 MB）</label>
+                <label for="replace-file-input">选择新版本文件（单次上限 {{ max_upload_size_label }}）</label>
                 <div class="ui-file-picker" data-file-picker>
                   <input id="replace-file-input" type="file" name="file" required>
                   <span class="ui-file-picker-title" data-js-only>选择或拖放新版本文件</span>
-                  <span class="ui-file-picker-meta" data-file-picker-status data-empty-text="最大 100 MB，将作为新版本保存" data-js-only>最大 100 MB，将作为新版本保存</span>
+                  <span class="ui-file-picker-meta" data-file-picker-status data-empty-text="最大 {{ max_upload_size_label }}，将作为新版本保存" data-js-only>最大 {{ max_upload_size_label }}，将作为新版本保存</span>
                   <button type="button" data-file-picker-clear data-js-only hidden>清除文件</button>
                 </div>
               </div>
@@ -875,6 +1199,7 @@
       {% endif %}
     </section>
 
+    {% if versions|length < 2 %}<span id="sec-versions" class="detail-sec-anchor" aria-hidden="true"></span>{% endif %}
     <section class="versions-card">
       <h2>版本历史（{{ versions|length }}）</h2>
       <div class="version-list">
@@ -898,6 +1223,9 @@
               <a class="table-action" href="{% url 'version_download' material.pk version.pk %}">下载 v{{ version.version_number }}</a>
               {% if version.can_preview and version.status != 'failed' %}
                 <a class="table-action" href="{% url 'version_preview' material.pk version.pk %}">预览<span class="visually-hidden"> v{{ version.version_number }}</span></a>
+              {% endif %}
+              {% if material.current_version_id and version.pk != material.current_version_id %}
+                <a class="table-action" href="?v1={{ version.pk }}&amp;v2={{ material.current_version_id }}#version-diff-section">与当前版对比</a>
               {% endif %}
               {% if can_edit and version.pk != material.current_version_id %}
                 <a class="table-action" href="{% url 'restore_version' material.pk version.pk %}" data-fallback-restore-v="{{ version.pk }}">恢复为新版本<span class="visually-hidden">（来源 v{{ version.version_number }}）</span></a>

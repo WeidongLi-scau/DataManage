@@ -1,0 +1,97 @@
+{% extends 'library/base.html' %}{% load static %}
+{% block title %}站内通知 · 组内资料库{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <h1>
+      站内通知
+      {% if unread_count %}
+        <span class="badge-count tabular">{{ unread_count }} 未读</span>
+      {% endif %}
+    </h1>
+    <p>接收批注 @提及与回复、审阅指派、生命周期变更、所有权移交及文件解析异常提醒；所有内容严格按项目组授权实时隔离。</p>
+  </div>
+  <div class="heading-actions">
+    {% if unread_count %}
+      <form method="post" action="{{ mark_all_read_url|default:'/notifications/read-all/' }}" class="inline-action-form">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.get_full_path }}">
+        <button type="submit" class="button secondary">全部标为已读</button>
+      </form>
+    {% endif %}
+    {% if can_manage_webhooks %}
+      <a class="button ghost" href="{{ manage_webhooks_url|default:'/manage/webhooks/' }}">Webhook 推送配置</a>
+    {% endif %}
+  </div>
+</div>
+
+<nav class="filter-tabs workspace-tabs" aria-label="通知状态筛选">
+  <a href="{{ notifications_url|default:'/notifications/' }}" {% if active_filter == 'all' %}aria-current="page"{% endif %}>
+    全部通知（<span class="tabular">{{ total_count }}</span>）
+  </a>
+  <a href="{{ notifications_url|default:'/notifications/' }}?filter=unread" {% if active_filter == 'unread' %}aria-current="page"{% endif %}>
+    仅看未读（<span class="tabular">{{ unread_count }}</span>）
+  </a>
+</nav>
+
+<section class="workflow-section" aria-labelledby="notifications-list-heading">
+  <div class="results-head">
+    <h2 id="notifications-list-heading">{% if active_filter == 'unread' %}未读通知{% else %}通知列表{% endif %}</h2>
+    <span class="result-count tabular">共 {{ page_obj.paginator.count }} 条</span>
+  </div>
+
+  {% if notifications %}
+    <ul class="workflow-material-list">
+      {% for item in notifications %}
+        <li>
+          <div class="workflow-item-main">
+            <div class="workflow-item-title-row">
+              <span class="tag">{{ item.kind_label }}</span>
+              {% if not item.is_read %}
+                <span class="tag group-tag">未读</span>
+              {% else %}
+                <span class="tag">已读</span>
+              {% endif %}
+              {% if item.link_url %}
+                <a href="{{ item.link_url }}">{{ item.title }}</a>
+              {% else %}
+                <strong>{{ item.title }}</strong>
+              {% endif %}
+            </div>
+            {% if item.body %}
+              <p>{{ item.body }}</p>
+            {% endif %}
+            <small>
+              {% if item.created_at_dt %}
+                <time datetime="{{ item.created_at_dt|date:'c' }}">{{ item.created_at_dt|date:'Y-m-d H:i' }}</time>
+              {% endif %}
+              {% if item.actor_display_name %} · 触发人：{{ item.actor_display_name }}{% endif %}
+              {% if item.group_name %} · 项目组：{{ item.group_name }}{% endif %}
+            </small>
+          </div>
+          <div class="workflow-item-actions">
+            {% if item.link_url %}
+              <a class="button sm ghost" href="{{ item.link_url }}">查看关联内容</a>
+            {% endif %}
+            {% if not item.is_read %}
+              <form method="post" action="{{ item.mark_read_url }}" class="inline-action-form">
+                {% csrf_token %}
+                <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                <button type="submit" class="button sm secondary">标为已读</button>
+              </form>
+            {% endif %}
+          </div>
+        </li>
+      {% endfor %}
+    </ul>
+    {% include 'library/simple_pagination.html' %}
+  {% else %}
+    {% if active_filter == 'unread' %}
+      {% include 'library/partials/empty_state.html' with empty_icon="inbox" empty_title="暂无未读通知" empty_description="所有可访问的站内提醒均已阅读。" empty_secondary_url=notifications_url|default:'/notifications/' empty_secondary_label="查看全部通知" %}
+    {% else %}
+      {% url 'home' as home_url %}
+      {% include 'library/partials/empty_state.html' with empty_icon="inbox" empty_title="暂无站内通知" empty_description="当有成员在批注中 @提及你、回复批注或指派审阅任务时，通知将展示在此处。" empty_primary_url=home_url empty_primary_label="浏览资料库" %}
+    {% endif %}
+  {% endif %}
+</section>
+{% endblock %}

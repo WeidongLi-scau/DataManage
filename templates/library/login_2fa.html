@@ -1,0 +1,40 @@
+{% extends 'library/base.html' %}{% load static %}
+{% block title %}双因素认证 · 组内资料库{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/auth.css' %}">{% endblock %}
+{% block content %}
+<section class="login-layout" aria-labelledby="totp-page-title">
+  <div class="login-card">
+    <div class="login-card-head">
+      <h1 id="totp-page-title">双因素认证验证</h1>
+      <p>正在登录账户：<strong class="tabular">{{ pending_username }}</strong></p>
+    </div>
+    {% if error_message %}
+      <div class="alert error login-form-alert" role="alert">{{ error_message }}</div>
+    {% endif %}
+    <form method="post" class="stack-form" aria-labelledby="totp-page-title">
+      {% csrf_token %}
+      <div class="field">
+        <label for="id_totp_code">动态验证码或一次性恢复码</label>
+        <p id="totp-format-hint" class="muted">请输入认证器应用显示的 6 位数字验证码，或输入 8 位一次性恢复码（如 ABCD-EFGH）。</p>
+        <input
+          type="text"
+          id="id_totp_code"
+          name="code"
+          inputmode="numeric"
+          autocomplete="one-time-code"
+          autocorrect="off"
+          autocapitalize="none"
+          spellcheck="false"
+          enterkeyhint="done"
+          maxlength="32"
+          aria-describedby="totp-format-hint"
+          {% if error_message %}aria-invalid="true"{% endif %}
+          required
+          autofocus>
+      </div>
+      <button class="button primary full" type="submit">验证并进入资料库</button>
+      <a class="button ghost full" href="{% url 'login' %}?cancel_2fa=1">返回重新登录</a>
+    </form>
+  </div>
+</section>
+{% endblock %}

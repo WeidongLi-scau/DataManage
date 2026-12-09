@@ -2,14 +2,11 @@
   const VIEW_KEY = "teaminfo:view-mode";
   const PRESET_KEY = "teaminfo:saved-filters";
 
-  const getCsrfToken = () => {
-    const coreToken = window.TeamInfoCore?.getCsrfToken?.();
-    if (coreToken) return coreToken;
-    const metaToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content");
-    if (metaToken) return metaToken;
-    const input = document.querySelector('input[name="csrfmiddlewaretoken"]');
-    return input instanceof HTMLInputElement && input.value ? input.value : "";
-  };
+  const core = window.TeamInfoCore || {};
+  const getCsrfToken = () => window.TeamInfoCore?.getCsrfToken?.() || "";
+  const isImeEvent = core.isImeEvent || ((event) => Boolean(event?.isComposing || event?.keyCode === 229));
+  const showToast = (msg, opts) => (core.showToast || window.TeamInfoUI?.showToast)?.(msg, opts);
+  const announceMsg = (msg) => (core.announce || window.TeamInfoUI?.announce)?.(msg);
 
   // 1. Project -> Folder cascading selector
   const group = document.querySelector("#search-group");
@@ -62,31 +59,93 @@
     mobileFilters.dataset.filtersReady = "1";
   }
 
-  // 2. Compact List vs Card View Switcher
+  // 2. Compact List / Card / Table View Switcher (100% No-JS href + instant JS list/card toggle)
   const viewToggle = document.querySelector("[data-view-toggle]");
   const materialList = document.getElementById?.("material-results-list");
-  if (viewToggle && materialList) {
+  const viewInput = document.querySelector("[data-view-input]");
+  if (viewToggle) {
     viewToggle.hidden = false;
-    const buttons = Array.from(viewToggle.querySelectorAll("[data-view-mode]"));
-    const applyView = (mode, persist = true) => {
-      const resolved = mode === "cards" ? "cards" : "list";
-      materialList.classList.toggle("is-cards", resolved === "cards");
-      buttons.forEach((btn) => {
-        btn.setAttribute("aria-pressed", String(btn.dataset.viewMode === resolved));
+    const links = Array.from(viewToggle.querySelectorAll("[data-view-mode]"));
+    const urlParams = new URLSearchParams(window.location?.search || "");
+    const rawUrlView = (urlParams.get("view") || "").trim().toLowerCase();
+
+    const syncToggleUi = (mode) => {
+      const activeKey = mode === "card" || mode === "cards" ? "cards" : mode === "table" ? "table" : "list";
+      links.forEach((el) => {
+        const isCurrent = el.dataset.viewMode === activeKey;
+        el.classList.toggle("is-active", isCurrent);
+        if (isCurrent) {
+          el.setAttribute("aria-current", "true");
+        } else {
+          el.removeAttribute("aria-current");
+        }
       });
+      if (viewInput instanceof HTMLInputElement) {
+        if (activeKey === "table") {
+          viewInput.value = "table";
+          viewInput.disabled = false;
+        } else if (activeKey === "cards") {
+          viewInput.value = "card";
+          viewInput.disabled = false;
+        } else {
+          viewInput.value = "list";
+          viewInput.disabled = true;
+        }
+      }
+    };
+
+    const applyCardOrListView = (mode, { persist = true, syncUrl = false } = {}) => {
+      if (!materialList) return;
+      const resolved = mode === "card" || mode === "cards" ? "cards" : "list";
+      materialList.classList.toggle("is-cards", resolved === "cards");
+      syncToggleUi(resolved);
       if (persist) {
         try {
           localStorage.setItem(VIEW_KEY, resolved);
         } catch {}
       }
+      if (syncUrl && typeof window.history?.replaceState === "function") {
+        const nextUrl = new URL(window.location.href);
+        if (resolved === "cards") {
+          nextUrl.searchParams.set("view", "card");
+        } else {
+          nextUrl.searchParams.delete("view");
+        }
+        window.history.replaceState(null, "", nextUrl.toString());
+      }
     };
-    let initial = "list";
-    try {
-      if (localStorage.getItem(VIEW_KEY) === "cards") initial = "cards";
-    } catch {}
-    applyView(initial, false);
-    buttons.forEach((btn) => {
-      btn.addEventListener("click", () => applyView(btn.dataset.viewMode, true));
+
+    if (materialList) {
+      let initial = "list";
+      if (rawUrlView === "card" || rawUrlView === "cards") {
+        initial = "cards";
+      } else if (rawUrlView === "list") {
+        initial = "list";
+      } else {
+        try {
+          if (localStorage.getItem(VIEW_KEY) === "cards") initial = "cards";
+        } catch {}
+      }
+      applyCardOrListView(initial, { persist: Boolean(rawUrlView), syncUrl: false });
+    } else if (rawUrlView === "table") {
+      syncToggleUi("table");
+    }
+
+    links.forEach((el) => {
+      el.addEventListener("click", (event) => {
+        const mode = el.dataset.viewMode;
+        if (mode === "table") {
+          return;
+        }
+        if (materialList) {
+          event.preventDefault();
+          applyCardOrListView(mode, { persist: true, syncUrl: true });
+        } else {
+          try {
+            localStorage.setItem(VIEW_KEY, mode === "cards" ? "cards" : "list");
+          } catch {}
+        }
+      });
     });
   }
 
@@ -107,28 +166,38 @@
     const SAVED_FILTER_KEYS = [
       "q",
       "type",
-      "category",
       "group",
       "folder",
       "recursive",
+      "category",
+      "collection",
       "uploader",
+      "tag",
+      "tags",
+      "record_type",
+      "year",
       "after",
       "before",
       "document_after",
       "document_before",
-      "collection",
-      "record_type",
-      "tags",
-      "starred",
-      "has_file",
+      "ext",
       "status",
+      "has_file",
+      "starred",
       "author",
       "author_role",
       "journal",
-      "year",
       "volume",
       "issue",
       "doi",
+      "lifecycle_status",
+      "legal_status",
+      "project_stage",
+      "degree_level",
+      "semester",
+      "cas_partition",
+      "ccf_rank",
+      "view",
       "sort",
     ];
 
@@ -284,10 +353,10 @@
                 currentPresets[idx].label = data?.filter?.name || nextName;
                 saveLocalPresets(currentPresets);
                 renderPresets();
-                window.TeamInfoUI?.showToast(`已重命名为“${currentPresets[idx].label}”`, { level: "success" });
+                showToast(`已重命名为“${currentPresets[idx].label}”`, { level: "success" });
                 return;
               } catch (err) {
-                window.TeamInfoUI?.showToast(err.message || "重命名失败", { level: "error" });
+                showToast(err.message || "重命名失败", { level: "error" });
                 return;
               }
             }
@@ -299,7 +368,7 @@
           okBtn.addEventListener("click", commitRename);
           cancelBtn.addEventListener("click", closeEditor);
           input.addEventListener("keydown", (event) => {
-            if (event.isComposing || event.keyCode === 229) return;
+            if (isImeEvent(event)) return;
             if (event.key === "Enter") {
               event.preventDefault();
               commitRename();
@@ -331,7 +400,7 @@
               // Keep local state consistent even if offline
             }
           }
-          window.TeamInfoUI?.announce(`已删除筛选组合 ${target?.label || ""}`);
+          announceMsg(`已删除筛选组合 ${target?.label || ""}`);
         });
 
         chip.append(link, renameBtn, removeBtn);
@@ -387,7 +456,7 @@
       });
 
       saveDisclosure.addEventListener("keydown", (event) => {
-        if (event.isComposing || event.keyCode === 229) return;
+        if (isImeEvent(event)) return;
         if (event.key === "Escape" && saveDisclosure.open) {
           event.preventDefault();
           saveDisclosure.open = false;
@@ -434,12 +503,12 @@
             saveLocalPresets(currentPresets);
             renderPresets();
             saveDisclosure.open = false;
-            window.TeamInfoUI?.showToast(`已保存筛选组合“${savedPreset.label}”`, { level: "success" });
+            showToast(`已保存筛选组合“${savedPreset.label}”`, { level: "success" });
             saveSummary?.focus({ preventScroll: true });
           }
         } catch (err) {
           if (err && typeof err.status === "number" && err.status >= 400 && err.status < 500) {
-            window.TeamInfoUI?.showToast(err.message || "保存失败", { level: "error" });
+            showToast(err.message || "保存失败", { level: "error" });
             saveNameInput.focus();
             saveNameInput.select();
           } else {
@@ -456,7 +525,7 @@
             saveLocalPresets(currentPresets);
             renderPresets();
             saveDisclosure.open = false;
-            window.TeamInfoUI?.showToast(`已保存筛选组合“${customName}”`, { level: "success" });
+            showToast(`已保存筛选组合“${customName}”`, { level: "success" });
           }
         } finally {
           saving = false;
@@ -568,11 +637,53 @@
           titleSpan.className = "contextual-facet-title";
           titleSpan.textContent = "标签分面：";
           const children = [titleSpan];
+          const baseParams = new URLSearchParams(window.location.search);
+          baseParams.delete("page");
+          if (recordTypeSelect.value) {
+            baseParams.set("record_type", recordTypeSelect.value);
+          } else {
+            baseParams.delete("record_type");
+          }
+          if (groupSelect?.value) {
+            baseParams.set("group", groupSelect.value);
+          } else {
+            baseParams.delete("group");
+          }
+          const activeRawTags = [...baseParams.getAll("tag"), ...baseParams.getAll("tags")]
+            .flatMap((v) => String(v || "").split(/[,，]+/))
+            .map((t) => t.trim())
+            .filter(Boolean);
+          const activeTagList = [];
+          const seenActive = new Set();
+          activeRawTags.forEach((t) => {
+            const k = t.toLowerCase();
+            if (!seenActive.has(k)) {
+              seenActive.add(k);
+              activeTagList.push(t);
+            }
+          });
           data.tags.slice(0, 12).forEach((tagItem) => {
+            const linkParams = new URLSearchParams(baseParams.toString());
+            linkParams.delete("tag");
+            linkParams.delete("tags");
+            const tagCf = String(tagItem.name || "").toLowerCase();
+            const isActive = seenActive.has(tagCf);
+            const nextTags = isActive
+              ? activeTagList.filter((t) => t.toLowerCase() !== tagCf)
+              : [...activeTagList, tagItem.name];
+            if (nextTags.length) {
+              linkParams.set("tags", nextTags.join(", "));
+            }
             const link = document.createElement("a");
-            link.className = "tag tag-link facet-tag-link";
-            link.href = `?tags=${encodeURIComponent(tagItem.name)}`;
-            link.textContent = `${tagItem.name} (${tagItem.count})`;
+            link.className = `tag tag-link facet-tag-link${isActive ? " is-active" : ""}`;
+            const qs = linkParams.toString();
+            link.href = qs ? `?${qs}` : window.location.pathname;
+            link.dataset.facetTag = tagItem.name;
+            if (isActive) link.setAttribute("aria-current", "true");
+            const countSpan = document.createElement("span");
+            countSpan.className = "tabular";
+            countSpan.textContent = `(${tagItem.count})`;
+            link.append(document.createTextNode(`${tagItem.name} `), countSpan);
             children.push(link);
           });
           contextualTagsWrap.replaceChildren(...children);

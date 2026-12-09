@@ -4,6 +4,9 @@
   <link rel="stylesheet" href="{% static 'library/css/manage.css' %}">
   <link rel="stylesheet" href="{% static 'library/css/search.css' %}">
 {% endblock %}
+{% block extra_js %}
+  <script src="{% static 'library/js/list-actions.js' %}" defer></script>
+{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>
@@ -43,7 +46,7 @@
         <a class="table-action" href="{% url 'recycle_bin' %}?type=folders{% if query %}&amp;q={{ query|urlencode }}{% endif %}">仅显示前 50 个，点击查看全部 {{ filtered_folder_count }} 个</a>
       {% endif %}
     </div>
-    <ul class="workflow-material-list">
+    <ul class="workflow-material-list"{% if not materials and folders %} data-kbd-list{% endif %}>
       {% for folder in folders %}
         <li>
           <div>
@@ -53,31 +56,22 @@
           <div class="heading-actions">
             <a class="button sm secondary" href="{% url 'folder_restore' folder.pk %}">恢复文件夹<span class="visually-hidden"> {{ folder.name }}</span></a>
             {% if can_purge %}
-              <details class="delete-details recycle-delete-details" data-no-js-only>
-                <summary class="button sm danger">彻底清理</summary>
-                <form method="post" action="{% url 'recycle_bin_batch' %}" class="recycle-purge-form">
-                  {% csrf_token %}
-                  <input type="hidden" name="operation" value="purge_folder">
-                  <input type="hidden" name="folder_id" value="{{ folder.pk }}">
-                  <input type="hidden" name="confirmed" value="yes">
-                  <button class="button sm danger" type="submit">确认彻底清理</button>
-                </form>
-              </details>
-              <button type="button" class="button sm danger" command="show-modal" commandfor="purge-folder-{{ folder.pk }}" data-modal-open="purge-folder-{{ folder.pk }}" data-js-only>彻底清理</button>
-              <dialog id="purge-folder-{{ folder.pk }}" class="confirm-dialog" closedby="any" aria-labelledby="purge-folder-title-{{ folder.pk }}">
-                <h1 id="purge-folder-title-{{ folder.pk }}">确认彻底清理文件夹？</h1>
-                <p class="dialog-body">将永久删除“<strong>{{ folder.group.name }} / {{ folder.name }}</strong>”及其批次内软删除的子目录与资料记录（若共享文件内容仍被其他有效资料引用，共享存储对象不会受影响）。此操作不可撤销。</p>
-                <div class="dialog-actions">
-                  <form method="dialog"><button class="button ghost" type="submit" autofocus>取消</button></form>
-                  <form method="post" action="{% url 'recycle_bin_batch' %}">
-                    {% csrf_token %}
-                    <input type="hidden" name="operation" value="purge_folder">
-                    <input type="hidden" name="folder_id" value="{{ folder.pk }}">
-                    <input type="hidden" name="confirmed" value="yes">
-                    <button class="button danger" type="submit">确认彻底清理</button>
-                  </form>
-                </div>
-              </dialog>
+              <div class="confirm-action-wrap" data-confirm-wrap>
+                <details class="confirm-inline-fallback" data-confirm-fallback>
+                  <summary class="button sm danger">彻底清理<span class="visually-hidden"> {{ folder.name }}</span></summary>
+                  <div class="confirm-inline-box">
+                    <span>将永久删除「{{ folder.group.name }} / {{ folder.name }}」及其批次内软删除的子目录与资料记录，此操作不可撤销。</span>
+                    <form method="post" action="{% url 'recycle_bin_batch' %}" class="inline-action-form" data-confirm-form data-confirm-title="确认彻底清理文件夹？" data-confirm-body="将永久删除「{{ folder.group.name }} / {{ folder.name }}」及其批次内软删除的子目录与资料记录（若共享文件内容仍被其他有效资料引用，共享存储对象不会受影响）。此操作不可撤销。" data-confirm-submit="确认彻底清理">
+                      {% csrf_token %}
+                      <input type="hidden" name="operation" value="purge_folder">
+                      <input type="hidden" name="folder_id" value="{{ folder.pk }}">
+                      <input type="hidden" name="confirmed" value="yes">
+                      <button class="button sm danger" type="submit">确认彻底清理</button>
+                    </form>
+                  </div>
+                </details>
+                <button type="button" class="button sm danger" data-confirm-trigger data-js-only hidden>彻底清理<span class="visually-hidden"> {{ folder.name }}</span></button>
+              </div>
             {% endif %}
           </div>
         </li>
@@ -112,7 +106,7 @@
             <button type="button" class="button sm ghost" data-clear-selection data-js-only>取消选择</button>
           </div>
         </div>
-        <div class="material-list">
+        <div class="material-list" data-kbd-list>
           {% for material in materials %}
             <article class="material-card">
               <label class="material-select"><input type="checkbox" name="materials" value="{{ material.pk }}"><span class="visually-hidden">选择 {{ material.title }}</span></label>
@@ -149,10 +143,12 @@
       {% endif %}
     {% else %}
       <h2 id="deleted-materials-heading">已删除资料</h2>
-      <div class="empty-state recycle-empty-state">
-        <h3>{% if query %}没有匹配的已删除资料{% else %}回收站为空{% endif %}</h3>
-        <p>{% if query %}尝试更换关键词或点击“重置”查看全部内容。{% else %}移除的资料会显示在这里，方便随时恢复或按需清理。{% endif %}</p>
-      </div>
+      {% if query %}
+        {% url 'recycle_bin' as recycle_reset_url %}
+        {% include 'library/partials/empty_state.html' with empty_class="recycle-empty-state" empty_icon="trash" empty_title="没有匹配的已删除资料" empty_description="尝试更换关键词或点击“重置”查看全部内容。" empty_secondary_url=recycle_reset_url empty_secondary_label="重置筛选" %}
+      {% else %}
+        {% include 'library/partials/empty_state.html' with empty_class="recycle-empty-state" empty_icon="trash" empty_title="回收站为空" empty_description="移除的资料会显示在这里，方便随时恢复或按需清理。" %}
+      {% endif %}
     {% endif %}
   </section>
 {% endif %}
