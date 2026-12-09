@@ -209,6 +209,92 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
         success_status="201",
         success_desc="Created (or 200 on dry_run)",
     ),
+    ("materials_export", "GET"): {
+        "summary": "Export filtered global search results as CSV or XLSX",
+        "tags": ["Materials Read"],
+        "parameters": [
+            _qparam("format", "string", "Export format: csv (default) or xlsx"),
+            _qparam("q", "string", "Search query"),
+            _qparam("group", "integer", "Filter by ArchiveGroup ID"),
+            _qparam("folder", "integer", "Filter by Folder ID"),
+            _qparam("recursive", "boolean", "Include descendant folders when folder is set"),
+            _qparam("category", "integer", "Filter by MaterialCategory ID"),
+            _qparam("collection", "integer", "Filter by MaterialCollection ID"),
+            _qparam("uploader", "integer", "Filter by uploader user ID"),
+            _qparam("tag", "string", "Filter by tag"),
+            _qparam("tags", "string", "Filter by comma-separated tags (alias of tag)"),
+            _qparam("record_type", "string", "Filter by record type"),
+            _qparam("type", "string", "Filter by file extension"),
+            _qparam("year", "integer", "Filter by effective year"),
+            _qparam("after", "string", "Filter uploaded on or after YYYY-MM-DD"),
+            _qparam("before", "string", "Filter uploaded on or before YYYY-MM-DD"),
+            _qparam("author", "string", "Filter publications by author"),
+            _qparam("author_role", "string", "Filter publications by authorship role"),
+            _qparam("journal", "string", "Filter publications by journal"),
+            _qparam("doi", "string", "Filter publications by DOI"),
+            _qparam("starred", "boolean", "Filter starred materials"),
+            _qparam("has_file", "boolean", "Filter materials with attached file"),
+            _qparam("status", "string", "Filter by version processing status"),
+            _qparam("lifecycle_status", "string", "Filter by lifecycle status"),
+            _qparam("sort", "string", "Sort order"),
+        ],
+        "responses": {
+            "200": {"description": "CSV or XLSX attachment stream"},
+            **_COMMON_ERROR_RESPONSES,
+        },
+    },
+    ("materials_bulk_metadata", "POST"): _op(
+        "Preview (dry_run) or atomically apply bulk metadata updates from CSV/XLSX upload or JSON rows",
+        "Materials Write",
+        request_body={
+            "required": True,
+            "description": "Multipart CSV/XLSX metadata_file upload or JSON rows payload",
+            "content": {
+                "multipart/form-data": {
+                    "schema": {"type": "object"},
+                },
+                "application/json": {
+                    "schema": {
+                        "type": "object",
+                        "required": ["rows"],
+                        "properties": {
+                            "dry_run": {"type": "boolean", "default": True},
+                            "rows": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "required": ["material_id"],
+                                    "properties": {
+                                        "material_id": {"type": "integer"},
+                                        "expected_updated_at": {"type": "string"},
+                                        "title": {"type": "string"},
+                                        "description": {"type": "string"},
+                                        "category": {"type": "string"},
+                                        "tags": {"type": "string"},
+                                        "record_type": {"type": "string"},
+                                        "document_date": {"type": "string"},
+                                        "lifecycle_status": {"type": "string"},
+                                        "authors": {"type": "string"},
+                                        "author_role": {"type": "string"},
+                                        "corresponding_authors": {"type": "string"},
+                                        "publication_year": {"type": ["integer", "string"]},
+                                        "publication_month": {"type": ["integer", "string"]},
+                                        "publication_date": {"type": "string"},
+                                        "journal_name": {"type": "string"},
+                                        "volume": {"type": "string"},
+                                        "issue": {"type": "string"},
+                                        "pages": {"type": "string"},
+                                        "doi": {"type": "string"},
+                                        "url": {"type": "string"},
+                                    },
+                                },
+                            },
+                        },
+                    }
+                },
+            },
+        },
+    ),
     ("materials_batch_organize", "POST"): _op(
         "Atomically organize multiple materials with per-item optimistic locking and dry_run",
         "Materials Write",
@@ -373,7 +459,25 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
                 "required": ["target_material_id"],
                 "properties": {
                     "target_material_id": {"type": "integer"},
-                    "relation_type": {"type": "string"},
+                    "relation_type": {
+                        "type": "string",
+                        "enum": [
+                            "paper_dataset",
+                            "paper_code",
+                            "paper_slides",
+                            "thesis_code",
+                            "thesis_slides",
+                            "project_doc",
+                            "patent_paper",
+                            "patent_transfer",
+                            "course_material",
+                            "cites",
+                            "extends",
+                            "rebuttal",
+                            "supersedes",
+                            "related",
+                        ],
+                    },
                 },
             }
         ),
@@ -590,7 +694,7 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
         },
     },
     ("material_extract_zip", "POST"): _op(
-        "Atomically preflight and extract a ZIP material into a folder tree",
+        "Atomically preflight and extract a ZIP/TAR.GZ/TGZ/7Z archive material into a folder tree",
         "Materials Write",
         request_body=_json_body(
             required=False,
@@ -608,6 +712,35 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
             },
         ),
         success_status="201",
+    ),
+    ("material_adopt_metadata", "POST"): _op(
+        "Adopt extracted suggested metadata fields on a material with mandatory optimistic lock",
+        "Materials Write",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "required": ["expected_updated_at"],
+                "properties": {
+                    "expected_updated_at": {"type": "string"},
+                    "fields": {"type": "array", "items": {"type": "string"}},
+                    "overwrite": {"type": "boolean"},
+                    "mode": {"type": "string", "enum": ["blank_only", "selected"]},
+                },
+            }
+        ),
+    ),
+    ("material_convert_to_zip", "POST"): _op(
+        "Losslessly convert a .rar/.7z/.tar* archive material into a standard .zip new version with optimistic lock",
+        "Materials Write",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "required": ["expected_updated_at"],
+                "properties": {
+                    "expected_updated_at": {"type": "string"},
+                },
+            }
+        ),
     ),
     ("project_memberships", "GET"): _op(
         "List explicit role memberships for a project group (managers/staff)",
@@ -770,6 +903,14 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
         "Deactivate / delete a collection",
         "Collections",
     ),
+    ("collection_export", "GET"): {
+        "summary": "Export an accessible collection / reading list into an ACL-filtered ZIP bundle with MANIFEST.json and references.bib",
+        "tags": ["Collections"],
+        "responses": {
+            "200": {"description": "ZIP archive stream"},
+            **_COMMON_ERROR_RESPONSES,
+        },
+    },
     ("collection_items", "POST"): _op(
         "Upsert a material item or reorder items in a reading list / collection",
         "Collections",
@@ -868,11 +1009,11 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
     ),
     ("saved_filter_detail", "DELETE"): _op("Delete a saved search filter owned by the current user", "Workspace"),
     ("publications_list", "GET"): _op(
-        "List publications or export formatted citations (json, bibtex, gbt7714, apa)",
+        "List publications or export formatted citations/tables (json, bibtex, gbt7714, apa, ris, csljson, ieee, csv, xlsx)",
         "Publications",
         query_params=[
             _qparam("ids", "string", "Comma-separated publication material IDs"),
-            _qparam("format", "string", "json, bibtex, gbt7714, or apa"),
+            _qparam("format", "string", "json, bibtex, gbt7714, apa, ris, csljson, ieee, csv, or xlsx"),
             _qparam("year", "integer", "Filter by publication year"),
             _qparam("author", "string", "Filter by author (format-agnostic)"),
             _qparam(
@@ -888,43 +1029,239 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
             _qparam("fields", "string", "Comma-separated field projection"),
         ],
     ),
+    ("publications_compile", "GET"): {
+        "summary": "Compile filtered accessible publications into an annual/grant ZIP bundle (summary.xlsx, REPORT.md, references.bib, attachments)",
+        "tags": ["Publications"],
+        "parameters": [
+            _qparam("ids", "string", "Comma-separated publication material IDs"),
+            _qparam("title", "string", "Report heading inside REPORT.md"),
+            _qparam("year", "integer", "Filter by publication year"),
+            _qparam("author", "string", "Filter by author"),
+            _qparam("author_role", "string", "Filter by authorship role"),
+            _qparam("journal", "string", "Filter by journal name or abbreviation"),
+            _qparam("group", "integer", "Filter by ArchiveGroup ID"),
+            _qparam("q", "string", "Search query"),
+            _qparam("tag", "string", "Filter by tag"),
+            _qparam("tags", "string", "Filter by comma-separated tags"),
+            _qparam("starred", "boolean", "Filter starred publications"),
+            _qparam("has_file", "boolean", "Filter publications with attached evidence file"),
+            _qparam("status", "string", "Filter by version processing status"),
+        ],
+        "responses": {
+            "200": {"description": "ZIP compilation bundle stream"},
+            **_COMMON_ERROR_RESPONSES,
+        },
+    },
     ("publications_import_bib", "POST"): _op(
-        "Parse and import BibTeX publication entries with duplicate detection and dry_run",
+        "Parse and import BibTeX entries with duplicate detection, optional folder_id, PDF DOI/title auto-match, and dry_run",
         "Publications",
+        request_body={
+            "required": True,
+            "description": "JSON payload or multipart/form-data with bib_file/bibtex and optional PDF files for auto-matching",
+            "content": {
+                "multipart/form-data": {
+                    "schema": {"type": "object"},
+                },
+                "application/json": {
+                    "schema": {
+                        "type": "object",
+                        "required": ["bibtex"],
+                        "properties": {
+                            "bibtex": {"type": "string"},
+                            "group_ids": {"type": "array", "items": {"type": "integer"}},
+                            "folder_id": {"type": ["integer", "null"]},
+                            "category_id": {"type": ["integer", "null"]},
+                            "collection_ids": {"type": "array", "items": {"type": "integer"}},
+                            "dry_run": {"type": "boolean"},
+                            "skip_duplicates": {"type": "boolean"},
+                            "selected_indices": {"type": "array", "items": {"type": "integer"}},
+                            "confirm_public": {"type": "boolean"},
+                            "author_role": {
+                                "type": "string",
+                                "description": "Default authorship role (first, corresponding, first_corresponding, co_first)",
+                            },
+                            "corresponding_authors": {
+                                "type": "string",
+                                "description": "Default corresponding authors string (max 500 chars)",
+                            },
+                            "journal_abbreviation": {
+                                "type": "string",
+                                "description": "Default/fallback journal abbreviation hint (max 120 chars)",
+                            },
+                            "entry_overrides": {
+                                "type": ["array", "object"],
+                                "description": "Per-entry overrides (0-indexed list or object keyed by '0', '1', ...) supporting author_role, corresponding_authors, and journal_abbreviation",
+                            },
+                        },
+                    }
+                },
+            },
+        },
+        success_status="201",
+        success_desc="Created (or 200 on dry_run/all skipped)",
+    ),
+    ("materials_bulk_lifecycle", "POST"): _op(
+        "Bulk transition lifecycle_status across accessible materials with per-item ACL, locks, and optional optimistic lock",
+        "Materials Write",
         request_body=_json_body(
             schema={
                 "type": "object",
-                "required": ["bibtex"],
+                "required": ["lifecycle_status"],
                 "properties": {
-                    "bibtex": {"type": "string"},
-                    "group_ids": {"type": "array", "items": {"type": "integer"}},
-                    "category_id": {"type": ["integer", "null"]},
-                    "collection_ids": {"type": "array", "items": {"type": "integer"}},
-                    "dry_run": {"type": "boolean"},
-                    "skip_duplicates": {"type": "boolean"},
-                    "selected_indices": {"type": "array", "items": {"type": "integer"}},
-                    "confirm_public": {"type": "boolean"},
-                    "author_role": {
+                    "lifecycle_status": {
                         "type": "string",
-                        "description": "Default authorship role (first, corresponding, first_corresponding, co_first)",
+                        "enum": ["draft", "in_review", "approved", "final", "archived"],
                     },
-                    "corresponding_authors": {
-                        "type": "string",
-                        "description": "Default corresponding authors string (max 500 chars)",
-                    },
-                    "journal_abbreviation": {
-                        "type": "string",
-                        "description": "Default/fallback journal abbreviation hint (max 120 chars)",
-                    },
-                    "entry_overrides": {
-                        "type": ["array", "object"],
-                        "description": "Per-entry overrides (0-indexed list or object keyed by '0', '1', ...) supporting author_role, corresponding_authors, and journal_abbreviation",
+                    "material_ids": {"type": "array", "items": {"type": "integer"}},
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["material_id"],
+                            "properties": {
+                                "material_id": {"type": "integer"},
+                                "expected_updated_at": {"type": ["string", "null"]},
+                            },
+                        },
                     },
                 },
             }
         ),
-        success_status="201",
-        success_desc="Created (or 200 on dry_run/all skipped)",
+    ),
+    ("material_review", "POST"): _op(
+        "Update review metadata (due_date, due_note, assigned_reviewer) with optimistic lock",
+        "Collaboration",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "properties": {
+                    "due_date": {"type": ["string", "null"], "format": "date"},
+                    "due_note": {"type": ["string", "null"], "maxLength": 200},
+                    "assigned_reviewer": {"type": ["integer", "string", "null"]},
+                    "expected_updated_at": {"type": ["string", "null"]},
+                },
+            }
+        ),
+    ),
+    ("material_similar", "GET"): _op(
+        "Recommend ACL-filtered similar materials for a given material",
+        "Materials Read",
+        query_params=[
+            _qparam("limit", "integer", "Max similar items to return (1-20, default 5)"),
+        ],
+    ),
+    ("material_graph", "GET"): _op(
+        "Build ACL-filtered 1-hop or 2-hop typed relation graph around a material",
+        "Collaboration",
+        query_params=[
+            _qparam("hops", "integer", "Traversal depth: 1 or 2 (default 1)"),
+        ],
+    ),
+    ("collection_candidate_materials", "GET"): _op(
+        "Search ACL-filtered candidate materials eligible to add to a collection",
+        "Collections",
+        query_params=[
+            _qparam("q", "string", "Filter candidate materials by title, filename, or tags"),
+            _qparam("limit", "integer", "Max candidates to return (1-50, default 20)"),
+        ],
+    ),
+    ("search_passages", "GET"): _op(
+        "Search ACL-filtered document passages/chunks with page numbers and character offsets",
+        "Materials Read",
+        query_params=[
+            _qparam("q", "string", "Search query (supports bilingual synonym expansion)"),
+            _qparam("group", "integer", "Filter by ArchiveGroup ID"),
+            _qparam("record_type", "string", "Filter by Material record_type"),
+            _qparam("material_id", "integer", "Restrict passage search to a single material ID"),
+            _qparam("page", "integer", "Page number (>= 1)"),
+            _qparam("page_size", "integer", "Page size (1-100)"),
+        ],
+    ),
+    ("notifications_list", "GET"): _op(
+        "List ACL-sanitized notifications and unread count for the current user",
+        "Collaboration",
+        query_params=[
+            _qparam("unread_only", "boolean", "Only return unread notifications"),
+            _qparam("page", "integer", "Page number"),
+            _qparam("page_size", "integer", "Page size (1-100)"),
+        ],
+    ),
+    ("notification_mark_read", "POST"): _op(
+        "Mark a single accessible notification as read",
+        "Collaboration",
+    ),
+    ("notification_mark_all_read", "POST"): _op(
+        "Mark all accessible unread notifications for the current user as read",
+        "Collaboration",
+    ),
+    ("chunked_upload_init", "POST"): _op(
+        "Initialize a resumable chunked upload session (supports create or material version replace)",
+        "Uploads",
+        request_body=_json_body(schema={"$ref": "#/components/schemas/ChunkedUploadInitRequest"}),
+    ),
+    ("chunked_upload_part", "PUT"): _op(
+        "Upload a single chunk part by index (raw application/octet-stream or multipart, optional X-Chunk-Sha256)",
+        "Uploads",
+        query_params=[
+            _qparam("chunk_sha256", "string", "Optional SHA-256 hex digest of the uploaded chunk"),
+        ],
+        request_body={
+            "required": True,
+            "content": {
+                "application/octet-stream": {"schema": {"type": "string", "format": "binary"}},
+                "multipart/form-data": {
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "chunk": {"type": "string", "format": "binary"},
+                            "chunk_sha256": {"type": "string"},
+                        },
+                    }
+                },
+            },
+        },
+    ),
+    ("chunked_upload_part", "POST"): _op(
+        "Upload a single chunk part by index (raw application/octet-stream or multipart, optional X-Chunk-Sha256)",
+        "Uploads",
+        query_params=[
+            _qparam("chunk_sha256", "string", "Optional SHA-256 hex digest of the uploaded chunk"),
+        ],
+        request_body={
+            "required": True,
+            "content": {
+                "application/octet-stream": {"schema": {"type": "string", "format": "binary"}},
+                "multipart/form-data": {
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "chunk": {"type": "string", "format": "binary"},
+                            "chunk_sha256": {"type": "string"},
+                        },
+                    }
+                },
+            },
+        },
+    ),
+    ("chunked_upload_status", "GET"): _op(
+        "Inspect received_chunks, missing_chunks, and integrity state of a chunked upload session",
+        "Uploads",
+    ),
+    ("chunked_upload_complete", "POST"): _op(
+        "Assemble uploaded chunks, run SHA-256/content-security checks, and finalize material/version creation",
+        "Uploads",
+        request_body=_json_body(
+            required=False,
+            schema={"$ref": "#/components/schemas/ChunkedUploadCompleteRequest"},
+        ),
+    ),
+    ("chunked_upload_abort", "POST"): _op(
+        "Abort an in-progress chunked upload session and clean up staged part files",
+        "Uploads",
+    ),
+    ("chunked_upload_abort", "DELETE"): _op(
+        "Abort an in-progress chunked upload session and clean up staged part files",
+        "Uploads",
     ),
 }
 
@@ -1039,6 +1376,7 @@ def build_openapi_schema() -> dict:
                                         "VALIDATION_ERROR",
                                         "CONFLICT_OPTIMISTIC_LOCK",
                                         "HASH_DUPLICATE",
+                                        "CONTENT_SECURITY_BLOCKED",
                                         "PAYLOAD_TOO_LARGE",
                                         "RATE_LIMITED",
                                         "METHOD_NOT_ALLOWED",
@@ -1075,6 +1413,49 @@ def build_openapi_schema() -> dict:
                         "version_token": {"type": "string"},
                     },
                 },
+                "JournalSummary": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer"},
+                        "name": {"type": "string"},
+                        "abbreviation": {"type": "string"},
+                        "cas_partition": {"type": "string"},
+                        "ccf_rank": {"type": "string"},
+                        "impact_factor": {"type": ["number", "null"]},
+                        "issn": {"type": "string"},
+                    },
+                },
+                "PublicationMetadata": {
+                    "type": "object",
+                    "properties": {
+                        "authors": {"type": "string"},
+                        "authors_list": {"type": "array", "items": {"type": "string"}},
+                        "author_role": {"type": "string"},
+                        "author_role_label": {"type": "string"},
+                        "corresponding_authors": {"type": "string"},
+                        "publication_date": {"type": ["string", "null"]},
+                        "publication_year": {"type": ["integer", "null"]},
+                        "publication_month": {"type": ["integer", "null"]},
+                        "journal_id": {"type": ["integer", "null"]},
+                        "journal_name": {"type": "string"},
+                        "journal_abbreviation": {"type": "string"},
+                        "cas_partition": {"type": "string"},
+                        "ccf_rank": {"type": "string"},
+                        "impact_factor": {"type": ["number", "null"]},
+                        "issn": {"type": "string"},
+                        "journal": {"$ref": "#/components/schemas/JournalSummary"},
+                        "entry_type": {"type": "string"},
+                        "citation_key": {"type": "string"},
+                        "booktitle": {"type": "string"},
+                        "publisher": {"type": "string"},
+                        "volume": {"type": "string"},
+                        "issue": {"type": "string"},
+                        "pages": {"type": "string"},
+                        "doi": {"type": "string"},
+                        "url": {"type": "string"},
+                        "bibtex_raw": {"type": "string"},
+                    },
+                },
                 "MaterialSummary": {
                     "type": "object",
                     "properties": {
@@ -1084,6 +1465,7 @@ def build_openapi_schema() -> dict:
                         "lifecycle_status": {"type": "string"},
                         "is_locked": {"type": "boolean"},
                         "extra_metadata": {"type": "object"},
+                        "publication": {"$ref": "#/components/schemas/PublicationMetadata"},
                         "tags": {"type": "array", "items": {"type": "string"}},
                         "has_file": {"type": "boolean"},
                         "status": {"type": ["string", "null"]},
@@ -1100,6 +1482,7 @@ def build_openapi_schema() -> dict:
                         "lifecycle_status": {"type": "string"},
                         "is_locked": {"type": "boolean"},
                         "extra_metadata": {"type": "object"},
+                        "publication": {"$ref": "#/components/schemas/PublicationMetadata"},
                         "tags": {"type": "array", "items": {"type": "string"}},
                         "has_file": {"type": "boolean"},
                         "status": {"type": ["string", "null"]},
@@ -1144,6 +1527,171 @@ def build_openapi_schema() -> dict:
                         "query_params": {"type": "object"},
                         "updated_at": {"type": "string"},
                         "version_token": {"type": "string"},
+                    },
+                },
+                "Notification": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer"},
+                        "kind": {"type": "string"},
+                        "title": {"type": "string"},
+                        "body": {"type": "string"},
+                        "url": {"type": "string"},
+                        "is_read": {"type": "boolean"},
+                        "read_at": {"type": ["string", "null"]},
+                        "created_at": {"type": "string"},
+                        "material_id": {"type": ["integer", "null"]},
+                        "annotation_id": {"type": ["integer", "null"]},
+                        "actor": {"type": ["object", "null"]},
+                    },
+                },
+                "PassageHit": {
+                    "type": "object",
+                    "properties": {
+                        "material_id": {"type": "integer"},
+                        "title": {"type": "string"},
+                        "group_id": {"type": ["integer", "null"]},
+                        "group_name": {"type": "string"},
+                        "version_id": {"type": "integer"},
+                        "chunk_index": {"type": "integer"},
+                        "page_number": {"type": ["integer", "null"]},
+                        "char_start": {"type": ["integer", "null"]},
+                        "char_end": {"type": ["integer", "null"]},
+                        "snippet": {"type": "string"},
+                        "score": {"type": "number"},
+                    },
+                },
+                "RelationGraph": {
+                    "type": "object",
+                    "properties": {
+                        "center_id": {"type": ["integer", "null"]},
+                        "hops": {"type": "integer"},
+                        "node_count": {"type": "integer"},
+                        "edge_count": {"type": "integer"},
+                        "truncated": {"type": "boolean"},
+                        "nodes": {"type": "array", "items": {"type": "object"}},
+                        "edges": {"type": "array", "items": {"type": "object"}},
+                    },
+                },
+                "SecurityFlags": {
+                    "type": "object",
+                    "description": "Content security inspection results recorded on a MaterialVersion.",
+                    "properties": {
+                        "risk_level": {"type": "string", "enum": ["clean", "warning", "blocked"]},
+                        "checks": {"type": "array", "items": {"type": "string"}},
+                        "findings": {"type": "array", "items": {"type": "object"}},
+                        "clamav_status": {"type": "string"},
+                        "scanned_at": {"type": "string"},
+                    },
+                },
+                "MaterialVersionSummary": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer"},
+                        "version_number": {"type": "integer"},
+                        "original_name": {"type": "string"},
+                        "extension": {"type": "string"},
+                        "content_type": {"type": "string"},
+                        "file_size": {"type": "integer"},
+                        "sha256": {"type": "string"},
+                        "status": {"type": "string"},
+                        "security_flags": {"$ref": "#/components/schemas/SecurityFlags"},
+                        "created_at": {"type": "string"},
+                        "updated_at": {"type": "string"},
+                    },
+                },
+                "ArchiveGroupSummary": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer"},
+                        "name": {"type": "string"},
+                        "is_public": {"type": "boolean"},
+                        "sensitivity": {
+                            "type": "string",
+                            "enum": ["normal", "internal", "confidential", "secret"],
+                        },
+                        "description": {"type": "string"},
+                    },
+                },
+                "PersonalAccessTokenSummary": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer"},
+                        "name": {"type": "string"},
+                        "prefix": {"type": "string"},
+                        "scopes": {"type": "array", "items": {"type": "string"}},
+                        "is_group_scoped": {"type": "boolean"},
+                        "allowed_group_ids": {"type": "array", "items": {"type": "integer"}},
+                        "allowed_cidrs": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Optional IPv4/IPv6 CIDR allowlist enforced for Bearer authentication.",
+                        },
+                        "expires_at": {"type": ["string", "null"]},
+                        "last_used_at": {"type": ["string", "null"]},
+                    },
+                },
+                "ChunkedUploadInitRequest": {
+                    "type": "object",
+                    "required": ["filename", "total_size"],
+                    "properties": {
+                        "filename": {"type": "string"},
+                        "total_size": {"type": "integer", "minimum": 0},
+                        "chunk_size": {"type": "integer", "minimum": 1},
+                        "expected_sha256": {"type": "string"},
+                        "material_id": {"type": "integer"},
+                        "folder_id": {"type": "integer"},
+                        "group_id": {"type": "integer"},
+                        "group_ids": {"type": "array", "items": {"type": "integer"}},
+                        "metadata": {"type": "object"},
+                        "confirm_public": {"type": "boolean"},
+                    },
+                },
+                "ChunkedUploadSession": {
+                    "type": "object",
+                    "properties": {
+                        "upload_id": {"type": "string"},
+                        "status": {
+                            "type": "string",
+                            "enum": ["active", "completed", "aborted", "expired"],
+                        },
+                        "filename": {"type": "string"},
+                        "total_size": {"type": "integer"},
+                        "chunk_size": {"type": "integer"},
+                        "total_chunks": {"type": "integer"},
+                        "received_chunks": {"type": "array", "items": {"type": "integer"}},
+                        "missing_chunks": {"type": "array", "items": {"type": "integer"}},
+                        "received_bytes": {"type": "integer"},
+                        "expected_sha256": {"type": "string"},
+                        "group_id": {"type": ["integer", "null"]},
+                        "folder_id": {"type": ["integer", "null"]},
+                        "material_id": {"type": ["integer", "null"]},
+                        "expires_at": {"type": "string"},
+                        "urls": {"type": "object"},
+                    },
+                },
+                "ChunkedUploadCompleteRequest": {
+                    "type": "object",
+                    "properties": {
+                        "expected_sha256": {"type": "string"},
+                        "allow_duplicate": {"type": "boolean"},
+                        "confirm_public": {"type": "boolean"},
+                        "duplicate_resolution": {"type": "string", "enum": ["separate", "new_version"]},
+                        "duplicate_target_material_id": {"type": "integer"},
+                    },
+                },
+                "ChunkedUploadCompleteResponse": {
+                    "type": "object",
+                    "properties": {
+                        "upload_id": {"type": "string"},
+                        "status": {"type": "string"},
+                        "material_id": {"type": "integer"},
+                        "version_id": {"type": "integer"},
+                        "version_number": {"type": "integer"},
+                        "sha256": {"type": "string"},
+                        "file_size": {"type": "integer"},
+                        "security_flags": {"$ref": "#/components/schemas/SecurityFlags"},
+                        "duplicate_warnings": {"type": "array", "items": {"type": "object"}},
                     },
                 },
             },

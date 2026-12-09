@@ -116,6 +116,44 @@ def _build_get_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
     return cli, None
 
 
+def _build_adopt_metadata_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["adopt-metadata", f"--expected-updated-at={args['expected_updated_at']}"]
+    for fkey in args.get("fields") or []:
+        cli.append(f"--fields={fkey}")
+    if args.get("overwrite"):
+        cli.append("--overwrite")
+    if args.get("mode") is not None:
+        cli.append(f"--mode={args['mode']}")
+    cli.extend(["--", str(int(args["material_id"]))])
+    return cli, None
+
+
+def _build_convert_to_zip_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = [
+        "convert-to-zip",
+        f"--expected-updated-at={args['expected_updated_at']}",
+        "--",
+        str(int(args["material_id"])),
+    ]
+    return cli, None
+
+
+def _build_bulk_metadata_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    has_file = bool(args.get("file"))
+    has_rows = bool(args.get("rows_json"))
+    if has_file == has_rows:
+        raise ValueError("Provide either 'file' or 'rows_json', not both.")
+    cli = ["bulk-metadata"]
+    dry_run = True if args.get("dry_run") is None else bool(args.get("dry_run"))
+    if dry_run:
+        cli.append("--dry-run")
+    if has_file:
+        cli.append(f"--file={args['file']}")
+    else:
+        cli.append(f"--rows-json={args['rows_json']}")
+    return cli, None
+
+
 def _build_read_text_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
     cli = ["text"]
     if args.get("offset") is not None:
@@ -137,6 +175,9 @@ def _build_list_tree_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
 
 
 def _build_cite_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    output = args.get("output")
+    if output == "-":
+        raise ValueError("output cannot be '-' in MCP mode; provide a file path.")
     cli = ["cite"]
     cli.extend(_csv_int_arg("--ids", args.get("ids")))
     for key, flag in (
@@ -146,12 +187,106 @@ def _build_cite_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
         ("journal", "--journal"),
         ("q", "--q"),
         ("fields", "--fields"),
+        ("output", "--output"),
     ):
         if args.get(key) is not None:
             cli.append(f"{flag}={args[key]}")
+    if args.get("force"):
+        cli.append("--force")
     for key, flag in (("year", "--year"), ("group", "--group"), ("page", "--page"), ("page_size", "--page-size")):
         if args.get(key) is not None:
             cli.append(f"{flag}={int(args[key])}")
+    return cli, None
+
+
+def _build_publications_compile_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    output = args.get("output")
+    if output == "-":
+        raise ValueError("output cannot be '-' in MCP mode; provide a file path.")
+    cli = ["publications-compile"]
+    cli.extend(_csv_int_arg("--ids", args.get("ids")))
+    for key, flag in (
+        ("title", "--title"),
+        ("author", "--author"),
+        ("author_role", "--author-role"),
+        ("journal", "--journal"),
+        ("q", "--q"),
+        ("status", "--status"),
+        ("output", "--output"),
+    ):
+        if args.get(key) is not None:
+            cli.append(f"{flag}={args[key]}")
+    for key, flag in (("year", "--year"), ("group", "--group")):
+        if args.get(key) is not None:
+            cli.append(f"{flag}={int(args[key])}")
+    cli.extend(_str_list_arg("--tag", args.get("tags")))
+    if args.get("starred") is True:
+        cli.append("--starred")
+    elif args.get("starred") is False:
+        cli.append("--no-starred")
+    if args.get("has_file") is True:
+        cli.append("--has-file")
+    elif args.get("has_file") is False:
+        cli.append("--no-has-file")
+    if args.get("force"):
+        cli.append("--force")
+    return cli, None
+
+
+def _build_materials_export_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    output = args.get("output")
+    if output == "-":
+        raise ValueError("output cannot be '-' in MCP mode; provide a file path.")
+    cli = ["materials-export"]
+    for key, flag in (
+        ("format", "--format"),
+        ("q", "--q"),
+        ("record_type", "--record-type"),
+        ("type", "--type"),
+        ("after", "--after"),
+        ("before", "--before"),
+        ("document_after", "--document-after"),
+        ("document_before", "--document-before"),
+        ("author", "--author"),
+        ("author_role", "--author-role"),
+        ("journal", "--journal"),
+        ("volume", "--volume"),
+        ("issue", "--issue"),
+        ("doi", "--doi"),
+        ("status", "--status"),
+        ("lifecycle_status", "--lifecycle-status"),
+        ("legal_status", "--legal-status"),
+        ("project_stage", "--project-stage"),
+        ("degree_level", "--degree-level"),
+        ("semester", "--semester"),
+        ("sort", "--sort"),
+        ("output", "--output"),
+    ):
+        if args.get(key) is not None:
+            cli.append(f"{flag}={args[key]}")
+    for key, flag in (
+        ("group", "--group"),
+        ("folder", "--folder"),
+        ("category", "--category"),
+        ("collection", "--collection"),
+        ("uploader", "--uploader"),
+        ("year", "--year"),
+    ):
+        if args.get(key) is not None:
+            cli.append(f"{flag}={int(args[key])}")
+    cli.extend(_str_list_arg("--tag", args.get("tags")))
+    if args.get("recursive") is False:
+        cli.append("--no-recursive")
+    if args.get("starred") is True:
+        cli.append("--starred")
+    elif args.get("starred") is False:
+        cli.append("--no-starred")
+    if args.get("has_file") is True:
+        cli.append("--has-file")
+    elif args.get("has_file") is False:
+        cli.append("--no-has-file")
+    if args.get("force"):
+        cli.append("--force")
     return cli, None
 
 
@@ -239,9 +374,70 @@ def _build_upload_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
             cli.append(f"{flag}={args[key]}")
     if args.get("preserve_tree"):
         cli.append("--preserve-tree")
+    if args.get("chunked"):
+        cli.append("--chunked")
+    if args.get("chunk_size") is not None:
+        cli.append(f"--chunk-size={int(args['chunk_size'])}")
     cli.extend(_str_list_arg("--relative-path", args.get("relative_paths")))
     cli.append("--")
     cli.extend(str(p) for p in paths)
+    return cli, None
+
+
+def _build_upload_chunked_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    file_path = str(args.get("file") or "").strip()
+    if not file_path:
+        raise ValueError("file must be a non-empty string.")
+    cli = ["upload-chunked"]
+    dry_run = True if args.get("dry_run") is None else bool(args.get("dry_run"))
+    if dry_run:
+        cli.append("--dry-run")
+    if args.get("allow_duplicate"):
+        cli.append("--allow-duplicate")
+    if args.get("confirm_public"):
+        cli.append("--confirm-public")
+    cli.extend(_csv_int_arg("--group", args.get("group_ids")))
+    cli.extend(_csv_int_arg("--collection", args.get("collection_ids")))
+    for key, flag in (
+        ("chunk_size", "--chunk-size"),
+        ("material_id", "--material-id"),
+        ("folder_id", "--folder"),
+        ("category_id", "--category"),
+        ("duplicate_target_material_id", "--duplicate-target-material-id"),
+        ("journal_id", "--journal-id"),
+        ("year", "--year"),
+        ("month", "--month"),
+    ):
+        if args.get(key) is not None:
+            cli.append(f"{flag}={int(args[key])}")
+    for key, flag in (
+        ("resume_upload_id", "--resume-upload-id"),
+        ("expected_updated_at", "--expected-updated-at"),
+        ("duplicate_resolution", "--duplicate-resolution"),
+        ("record_type", "--record-type"),
+        ("title", "--title"),
+        ("description", "--description"),
+        ("tags", "--tags"),
+        ("document_date", "--document-date"),
+        ("change_note", "--change-note"),
+        ("version_label", "--version-label"),
+        ("extra_metadata_json", "--extra-metadata-json"),
+        ("relative_path", "--relative-path"),
+        ("authors", "--authors"),
+        ("author_role", "--author-role"),
+        ("corresponding_authors", "--corresponding-authors"),
+        ("journal_name", "--journal-name"),
+        ("pub_date", "--pub-date"),
+        ("volume", "--volume"),
+        ("issue", "--issue"),
+        ("pages", "--pages"),
+        ("doi", "--doi"),
+        ("pub_url", "--pub-url"),
+        ("bibtex_raw", "--bibtex-raw"),
+    ):
+        if args.get(key) is not None:
+            cli.append(f"{flag}={args[key]}")
+    cli.extend(["--", file_path])
     return cli, None
 
 
@@ -324,9 +520,13 @@ def _build_bib_import_args(args: dict[str, Any]) -> tuple[list[str], str | None]
     if dry_run:
         cli.append("--dry-run")
     cli.extend(_csv_int_arg("--group", args.get("group_ids")))
+    if args.get("folder_id") is not None:
+        cli.append(f"--folder={int(args['folder_id'])}")
     if args.get("category_id") is not None:
         cli.append(f"--category={int(args['category_id'])}")
     cli.extend(_csv_int_arg("--collection", args.get("collection_ids")))
+    for pdf_path in args.get("pdf_files") or []:
+        cli.append(f"--pdf={pdf_path}")
     if args.get("skip_duplicates") is False:
         cli.append("--no-skip-duplicates")
     cli.extend(_csv_int_arg("--selected-indices", args.get("selected_indices")))
@@ -538,6 +738,30 @@ def _build_material_lock_args(args: dict[str, Any]) -> tuple[list[str], str | No
     return cli, None
 
 
+def _build_review_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["review"]
+    if args.get("clear_due_date"):
+        cli.append("--clear-due-date")
+    elif args.get("due_date") is not None:
+        cli.append(f"--due-date={args['due_date']}")
+    if args.get("clear_due_note"):
+        cli.append("--clear-due-note")
+    elif args.get("due_note") is not None:
+        cli.append(f"--due-note={args['due_note']}")
+    if args.get("clear_reviewer"):
+        cli.append("--clear-reviewer")
+    elif args.get("assigned_reviewer") is not None:
+        cli.append(f"--assigned-reviewer={args['assigned_reviewer']}")
+    if len(cli) == 1:
+        raise ValueError(
+            "At least one of due_date/clear_due_date, due_note/clear_due_note, or assigned_reviewer/clear_reviewer must be provided."
+        )
+    if args.get("expected_updated_at") is not None:
+        cli.append(f"--expected-updated-at={args['expected_updated_at']}")
+    cli.extend(["--", str(int(args["material_id"]))])
+    return cli, None
+
+
 def _build_lifecycle_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
     cli = [
         "lifecycle",
@@ -689,6 +913,19 @@ def _build_collection_delete_args(args: dict[str, Any]) -> tuple[list[str], str 
     return ["collection", "delete", "--", str(int(args["collection_id"]))], None
 
 
+def _build_collection_export_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    output = args.get("output")
+    if output == "-":
+        raise ValueError("output cannot be '-' in MCP mode; provide a file path.")
+    cli = ["collection-export"]
+    if output is not None:
+        cli.append(f"--output={output}")
+    if args.get("force"):
+        cli.append("--force")
+    cli.extend(["--", str(int(args["collection_id"]))])
+    return cli, None
+
+
 def _build_tag_list_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
     cli = ["tag", "list"]
     if args.get("q") is not None:
@@ -787,6 +1024,69 @@ def _build_sync_pull_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
     if args.get("dry_run"):
         cli.append("--dry-run")
     cli.extend(["--", str(int(args["folder_id"])), str(args["local_dir"])])
+    return cli, None
+
+
+def _build_search_passages_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["search-passages"]
+    if args.get("q") is not None:
+        cli.append(f"--q={args['q']}")
+    if args.get("group") is not None:
+        cli.append(f"--group={int(args['group'])}")
+    if args.get("record_type") is not None:
+        cli.append(f"--record-type={args['record_type']}")
+    if args.get("material_id") is not None:
+        cli.append(f"--material-id={int(args['material_id'])}")
+    if args.get("page") is not None:
+        cli.append(f"--page={int(args['page'])}")
+    if args.get("page_size") is not None:
+        cli.append(f"--page-size={int(args['page_size'])}")
+    return cli, None
+
+
+def _build_notifications_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["notifications"]
+    if args.get("unread_only"):
+        cli.append("--unread-only")
+    if args.get("page") is not None:
+        cli.append(f"--page={int(args['page'])}")
+    if args.get("page_size") is not None:
+        cli.append(f"--page-size={int(args['page_size'])}")
+    return cli, None
+
+
+def _build_notification_read_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["notification-read"]
+    if args.get("mark_all"):
+        cli.append("--all")
+    elif args.get("notification_id") is not None:
+        cli.extend(["--", str(int(args["notification_id"]))])
+    else:
+        raise ValueError("Either notification_id or mark_all=true is required.")
+    return cli, None
+
+
+def _build_similar_materials_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["similar-materials"]
+    if args.get("limit") is not None:
+        cli.append(f"--limit={int(args['limit'])}")
+    cli.extend(["--", str(int(args["material_id"]))])
+    return cli, None
+
+
+def _build_material_graph_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["material-graph"]
+    if args.get("hops") is not None:
+        cli.append(f"--hops={int(args['hops'])}")
+    cli.extend(["--", str(int(args["material_id"]))])
+    return cli, None
+
+
+def _build_bulk_lifecycle_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["bulk-lifecycle", str(args["lifecycle_status"])]
+    cli.extend(_csv_int_arg("--material-ids", args.get("material_ids")))
+    if args.get("items_file") is not None:
+        cli.append(f"--items-file={args['items_file']}")
     return cli, None
 
 
@@ -890,12 +1190,15 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "builder": _build_list_tree_args,
     },
     "teaminfo_cite": {
-        "description": "Export publication citations (json, bibtex, gbt7714, apa) or query publications.",
+        "description": "Export publication citations/tables (json, bibtex, gbt7714, apa, ris, csljson, ieee, csv, xlsx) or query publications.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "ids": {"type": "array", "items": {"type": "integer"}},
-                "format": {"type": "string", "enum": ["gbt7714", "apa", "bibtex", "json"]},
+                "format": {
+                    "type": "string",
+                    "enum": ["gbt7714", "apa", "bibtex", "json", "ris", "csljson", "ieee", "csv", "xlsx"],
+                },
                 "year": {"type": "integer"},
                 "author": {"type": "string"},
                 "author_role": {"type": "string"},
@@ -905,10 +1208,79 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "page": {"type": "integer", "minimum": 1},
                 "page_size": {"type": "integer", "minimum": 1, "maximum": 100},
                 "fields": {"type": "string"},
+                "output": {"type": "string"},
+                "force": {"type": "boolean"},
             },
             "additionalProperties": False,
         },
         "builder": _build_cite_args,
+    },
+    "teaminfo_publications_compile": {
+        "description": "Compile filtered accessible publications into an annual/grant ZIP bundle (summary.xlsx, REPORT.md, references.bib, attachments).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ids": {"type": "array", "items": {"type": "integer"}},
+                "title": {"type": "string"},
+                "year": {"type": "integer"},
+                "author": {"type": "string"},
+                "author_role": {"type": "string"},
+                "journal": {"type": "string"},
+                "group": {"type": "integer"},
+                "q": {"type": "string"},
+                "tags": {"type": "array", "items": {"type": "string"}},
+                "starred": {"type": "boolean"},
+                "has_file": {"type": "boolean"},
+                "status": {"type": "string"},
+                "output": {"type": "string"},
+                "force": {"type": "boolean"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_publications_compile_args,
+    },
+    "teaminfo_materials_export": {
+        "description": "Export filtered global search results to a local CSV or XLSX file.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "format": {"type": "string", "enum": ["csv", "xlsx"], "default": "csv"},
+                "q": {"type": "string"},
+                "group": {"type": "integer"},
+                "folder": {"type": "integer"},
+                "recursive": {"type": "boolean"},
+                "category": {"type": "integer"},
+                "collection": {"type": "integer"},
+                "uploader": {"type": "integer"},
+                "tags": {"type": "array", "items": {"type": "string"}},
+                "record_type": {"type": "string"},
+                "type": {"type": "string"},
+                "year": {"type": "integer"},
+                "after": {"type": "string"},
+                "before": {"type": "string"},
+                "document_after": {"type": "string"},
+                "document_before": {"type": "string"},
+                "author": {"type": "string"},
+                "author_role": {"type": "string"},
+                "journal": {"type": "string"},
+                "volume": {"type": "string"},
+                "issue": {"type": "string"},
+                "doi": {"type": "string"},
+                "starred": {"type": "boolean"},
+                "has_file": {"type": "boolean"},
+                "status": {"type": "string"},
+                "lifecycle_status": {"type": "string"},
+                "legal_status": {"type": "string"},
+                "project_stage": {"type": "string"},
+                "degree_level": {"type": "string"},
+                "semester": {"type": "string"},
+                "sort": {"type": "string"},
+                "output": {"type": "string"},
+                "force": {"type": "boolean"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_materials_export_args,
     },
     "teaminfo_recent": {
         "description": "List recent personal and team material activity.",
@@ -974,6 +1346,8 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "version_label": {"type": "string"},
                 "extra_metadata_json": {"type": "string"},
                 "preserve_tree": {"type": "boolean"},
+                "chunked": {"type": "boolean"},
+                "chunk_size": {"type": "integer", "minimum": 1},
                 "relative_paths": {"type": "array", "items": {"type": "string"}},
                 "authors": {"type": "string"},
                 "author_role": {"type": "string"},
@@ -1062,8 +1436,10 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "bibtex": {"type": "string"},
                 "dry_run": {"type": "boolean", "default": True},
                 "group_ids": {"type": "array", "items": {"type": "integer"}},
+                "folder_id": {"type": "integer"},
                 "category_id": {"type": "integer"},
                 "collection_ids": {"type": "array", "items": {"type": "integer"}},
+                "pdf_files": {"type": "array", "items": {"type": "string"}},
                 "skip_duplicates": {"type": "boolean", "default": True},
                 "selected_indices": {"type": "array", "items": {"type": "integer"}},
                 "confirm_public": {"type": "boolean"},
@@ -1104,7 +1480,25 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
             "properties": {
                 "material_id": {"type": "integer"},
                 "target_material_id": {"type": "integer"},
-                "relation_type": {"type": "string"},
+                "relation_type": {
+                    "type": "string",
+                    "enum": [
+                        "paper_dataset",
+                        "paper_code",
+                        "paper_slides",
+                        "thesis_code",
+                        "thesis_slides",
+                        "project_doc",
+                        "patent_paper",
+                        "patent_transfer",
+                        "course_material",
+                        "cites",
+                        "extends",
+                        "rebuttal",
+                        "supersedes",
+                        "related",
+                    ],
+                },
             },
             "additionalProperties": False,
         },
@@ -1378,6 +1772,25 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         },
         "builder": _build_material_lock_args,
     },
+    "teaminfo_review": {
+        "description": "Assign or clear review due_date, due_note, and assigned_reviewer on a material.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["material_id"],
+            "properties": {
+                "material_id": {"type": "integer"},
+                "due_date": {"type": "string"},
+                "clear_due_date": {"type": "boolean"},
+                "due_note": {"type": "string"},
+                "clear_due_note": {"type": "boolean"},
+                "assigned_reviewer": {"type": "string"},
+                "clear_reviewer": {"type": "boolean"},
+                "expected_updated_at": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_review_args,
+    },
     "teaminfo_lifecycle_transition": {
         "description": "Transition a material lifecycle_status with mandatory optimistic lock.",
         "inputSchema": {
@@ -1453,7 +1866,7 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "builder": _build_zip_download_args,
     },
     "teaminfo_extract_zip": {
-        "description": "Atomically preflight and extract a ZIP material into a folder tree.",
+        "description": "Atomically preflight and extract a ZIP/TAR.GZ/TGZ/7Z material into a folder tree.",
         "inputSchema": {
             "type": "object",
             "required": ["material_id"],
@@ -1470,6 +1883,48 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
             "additionalProperties": False,
         },
         "builder": _build_extract_zip_args,
+    },
+    "teaminfo_adopt_metadata": {
+        "description": "Adopt extracted suggested metadata fields on a material with mandatory optimistic lock.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["material_id", "expected_updated_at"],
+            "properties": {
+                "material_id": {"type": "integer"},
+                "expected_updated_at": {"type": "string"},
+                "fields": {"type": "array", "items": {"type": "string"}},
+                "overwrite": {"type": "boolean"},
+                "mode": {"type": "string", "enum": ["blank_only", "selected"]},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_adopt_metadata_args,
+    },
+    "teaminfo_convert_to_zip": {
+        "description": "Losslessly convert a .rar/.7z/.tar* archive material into a standard .zip new version with optimistic lock.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["material_id", "expected_updated_at"],
+            "properties": {
+                "material_id": {"type": "integer"},
+                "expected_updated_at": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_convert_to_zip_args,
+    },
+    "teaminfo_bulk_metadata": {
+        "description": "Preview (dry_run=true default) or apply bulk metadata updates via CSV/XLSX file or JSON rows.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "file": {"type": "string"},
+                "rows_json": {"type": "string"},
+                "dry_run": {"type": "boolean", "default": True},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_bulk_metadata_args,
     },
     "teaminfo_annotate_resolve": {
         "description": "Resolve or reopen a material annotation thread.",
@@ -1603,6 +2058,20 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         },
         "builder": _build_collection_delete_args,
     },
+    "teaminfo_collection_export": {
+        "description": "Export an accessible collection as an ACL-filtered ZIP bundle with MANIFEST.json and references.bib.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["collection_id"],
+            "properties": {
+                "collection_id": {"type": "integer"},
+                "output": {"type": "string"},
+                "force": {"type": "boolean"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_collection_export_args,
+    },
     "teaminfo_tag_list": {
         "description": "List normalized tags and accessible material counts.",
         "inputSchema": {
@@ -1728,6 +2197,138 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
             "additionalProperties": False,
         },
         "builder": _build_sync_pull_args,
+    },
+    "teaminfo_search_passages": {
+        "description": "Search document passages/chunks with page numbers, character offsets, and bilingual synonyms.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "q": {"type": "string"},
+                "group": {"type": "integer"},
+                "record_type": {"type": "string"},
+                "material_id": {"type": "integer"},
+                "page": {"type": "integer"},
+                "page_size": {"type": "integer"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_search_passages_args,
+    },
+    "teaminfo_notifications": {
+        "description": "List ACL-sanitized notifications and unread count for the current user.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "unread_only": {"type": "boolean"},
+                "page": {"type": "integer"},
+                "page_size": {"type": "integer"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_notifications_args,
+    },
+    "teaminfo_notification_read": {
+        "description": "Mark one accessible notification or all unread notifications as read.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "notification_id": {"type": "integer"},
+                "mark_all": {"type": "boolean"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_notification_read_args,
+    },
+    "teaminfo_similar_materials": {
+        "description": "Recommend ACL-filtered similar materials for a given material.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["material_id"],
+            "properties": {
+                "material_id": {"type": "integer"},
+                "limit": {"type": "integer"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_similar_materials_args,
+    },
+    "teaminfo_material_graph": {
+        "description": "Inspect 1-hop or 2-hop ACL-filtered typed relation graph around a material.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["material_id"],
+            "properties": {
+                "material_id": {"type": "integer"},
+                "hops": {"type": "integer", "enum": [1, 2]},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_material_graph_args,
+    },
+    "teaminfo_bulk_lifecycle": {
+        "description": "Bulk transition lifecycle_status across accessible materials.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["lifecycle_status"],
+            "properties": {
+                "lifecycle_status": {
+                    "type": "string",
+                    "enum": ["draft", "in_review", "approved", "final", "archived"],
+                },
+                "material_ids": {"type": "array", "items": {"type": "integer"}},
+                "items_file": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_bulk_lifecycle_args,
+    },
+    "teaminfo_upload_chunked": {
+        "description": "Resumable chunked upload for a large local file (defaults to dry_run=true pre-flight).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["file"],
+            "properties": {
+                "file": {"type": "string"},
+                "dry_run": {"type": "boolean", "default": True},
+                "chunk_size": {"type": "integer", "minimum": 1},
+                "resume_upload_id": {"type": "string"},
+                "allow_duplicate": {"type": "boolean"},
+                "confirm_public": {"type": "boolean"},
+                "duplicate_resolution": {"type": "string", "enum": ["separate", "new_version"]},
+                "duplicate_target_material_id": {"type": "integer"},
+                "material_id": {"type": "integer"},
+                "expected_updated_at": {"type": "string"},
+                "group_ids": {"type": "array", "items": {"type": "integer"}},
+                "folder_id": {"type": "integer"},
+                "category_id": {"type": "integer"},
+                "collection_ids": {"type": "array", "items": {"type": "integer"}},
+                "record_type": {"type": "string"},
+                "title": {"type": "string"},
+                "description": {"type": "string"},
+                "tags": {"type": "string"},
+                "document_date": {"type": "string"},
+                "change_note": {"type": "string"},
+                "version_label": {"type": "string"},
+                "extra_metadata_json": {"type": "string"},
+                "relative_path": {"type": "string"},
+                "authors": {"type": "string"},
+                "author_role": {"type": "string"},
+                "corresponding_authors": {"type": "string"},
+                "journal_id": {"type": "integer"},
+                "journal_name": {"type": "string"},
+                "year": {"type": "integer"},
+                "month": {"type": "integer"},
+                "pub_date": {"type": "string"},
+                "volume": {"type": "string"},
+                "issue": {"type": "string"},
+                "pages": {"type": "string"},
+                "doi": {"type": "string"},
+                "pub_url": {"type": "string"},
+                "bibtex_raw": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_upload_chunked_args,
     },
 }
 

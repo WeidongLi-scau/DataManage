@@ -1,7 +1,7 @@
 from django.conf import settings
 
 from ..models import PAT_VALID_SCOPES, Journal, Material, MaterialCategory, MaterialRelation, PublicationMetadata
-from ..permissions import accessible_collections, accessible_groups
+from ..permissions import accessible_collections, accessible_groups, is_restricted_security_role
 from ..services.metadata_schemas import serialize_extra_metadata_schemas
 from ..services.preview import (
     ARCHIVE_PREVIEW_EXTENSIONS,
@@ -72,7 +72,7 @@ def _capabilities_view(request):
                 "x_accel_redirect_enabled": bool(x_accel_prefix),
             },
             "scopes": list(PAT_VALID_SCOPES),
-            "citation_formats": ["bibtex", "gbt7714", "apa"],
+            "citation_formats": ["bibtex", "gbt7714", "apa", "ris", "csljson", "ieee"],
         }
     )
 
@@ -80,7 +80,7 @@ def _capabilities_view(request):
 def _me_view(request):
     user = request.agent_user
     token = request.agent_token
-    is_admin = bool(user.is_staff or user.is_superuser)
+    is_admin = bool((user.is_staff or user.is_superuser) and not is_restricted_security_role(user))
     is_group_scoped = bool(token.is_group_scoped)
     is_unrestricted = is_admin and not is_group_scoped
     groups = list(accessible_groups(user, token=token).order_by("name", "pk"))

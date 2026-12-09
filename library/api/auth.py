@@ -20,7 +20,9 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.views.decorators.csrf import csrf_exempt
 
-from ..models import PAT_VALID_SCOPES, PersonalAccessToken, UserAccountState, parse_pat_prefix
+from ..models import PAT_VALID_SCOPES, AuditLog, PersonalAccessToken, UserAccountState, parse_pat_prefix
+from ..services.audit import scrub_sensitive_audit_value
+from ..services.validation import strip_nul
 from ..views import auth as auth_views
 from ..views._helpers import _compat, _version_token
 
@@ -93,7 +95,25 @@ def _is_ip_allowed(client_ip: str) -> bool:
         try:
             networks.append(ipaddress.ip_network(raw_cidr, strict=False))
         except ValueError:
-            logger.warning("Invalid AGENT_API_ALLOWED_CIDRS entry: %s", raw_cidr)
+            logger.warning("Ignoring invalid AGENT_API_ALLOWED_CIDRS entry: %s", raw_cidr)
+    if not networks:
+        return False
+    return any(parsed_ip in net for net in networks)
+
+
+def _is_token_ip_allowed(token: PersonalAccessToken, client_ip: str) -> bool:
+    token_cidrs = getattr(token, "allowed_cidrs", None) or []
+    if not token_cidrs:
+        return True
+    parsed_ip = auth_views._parse_ip(client_ip)
+    if parsed_ip is None:
+        return False
+    networks = []
+    for raw_cidr in token_cidrs:
+        try:
+            networks.append(ipaddress.ip_network(raw_cidr, strict=False))
+        except ValueError:
+            logger.warning("Ignoring invalid token allowed_cidrs entry for token_id=%s: %s", token.pk, raw_cidr)
     if not networks:
         return False
     return any(parsed_ip in net for net in networks)
@@ -166,6 +186,77 @@ def _check_agent_rate_limit(token_id: int) -> int | None:
     return None
 
 
+def _consume_api_audit_rate_limit(client_ip: str, reason: str) -> bool:
+    window = max(1, int(getattr(settings, "API_AUTH_AUDIT_WINDOW_SECONDS", 60)))
+    burst = max(1, int(getattr(settings, "API_AUTH_AUDIT_BURST", 10)))
+    key = f"api_audit_rl:{client_ip or 'unknown'}:{reason}"
+    try:
+        if cache.add(key, 1, timeout=window):
+            return True
+        try:
+            count = cache.incr(key)
+        except ValueError:
+            cache.set(key, 1, timeout=window)
+            return True
+        return int(count) <= burst
+    except Exception:
+        logger.warning("Agent API audit rate-limit cache error for ip=%s reason=%s", client_ip, reason, exc_info=True)
+        return False
+
+
+def _audit_api_denied(
+    request,
+    *,
+    action: str,
+    reason: str,
+    client_ip: str = "",
+    actor=None,
+    token=None,
+    token_prefix: str = "",
+    extra_details: dict | None = None,
+) -> None:
+    if not _consume_api_audit_rate_limit(client_ip, reason):
+        return
+    resolved_prefix = ""
+    if token is not None:
+        resolved_prefix = strip_nul(getattr(token, "prefix", "") or "")
+    elif token_prefix:
+        resolved_prefix = strip_nul(token_prefix)
+    request_id = strip_nul(
+        getattr(request, "request_id", "") or request.META.get("HTTP_X_REQUEST_ID", "") or ""
+    ).strip()[:64]
+    path = strip_nul(getattr(request, "path", "") or "")[:120]
+    method = strip_nul((getattr(request, "method", "") or "").upper())[:16]
+    details: dict = {
+        "source": "agent_api",
+        "reason": strip_nul(reason),
+        "method": method,
+        "path": path,
+    }
+    if client_ip:
+        details["remote_ip"] = strip_nul(client_ip)
+    if resolved_prefix:
+        details["token_prefix"] = resolved_prefix
+    if request_id:
+        details["request_id"] = request_id
+    if isinstance(extra_details, dict):
+        for k, v in extra_details.items():
+            details[k] = v
+    cleaned_details = scrub_sensitive_audit_value(details)
+    try:
+        AuditLog.objects.create(
+            actor=actor,
+            action=action,
+            object_type="PersonalAccessToken" if token is not None else "",
+            object_id=str(token.pk) if token is not None and getattr(token, "pk", None) is not None else "",
+            details=cleaned_details,
+        )
+    except Exception:
+        logger.warning(
+            "Failed to record Agent API denial AuditLog for action=%s reason=%s", action, reason, exc_info=True
+        )
+
+
 def _extract_bearer_token(request) -> tuple[str | None, str | None]:
     auth_header = (request.META.get("HTTP_AUTHORIZATION") or "").strip()
     if not auth_header:
@@ -177,10 +268,18 @@ def _extract_bearer_token(request) -> tuple[str | None, str | None]:
 
 
 def _authenticate_agent_request(request):
+    client_ip = _resolve_client_ip(request)
     if any(key.casefold() in _FORBIDDEN_QUERY_TOKEN_KEYS for key in request.GET):
+        _audit_api_denied(
+            request,
+            action="api.auth.denied",
+            reason="query_token_forbidden",
+            client_ip=client_ip,
+            actor=None,
+        )
         return (
             None,
-            "",
+            client_ip,
             None,
             api_error(
                 "AUTH_INVALID",
@@ -189,8 +288,17 @@ def _authenticate_agent_request(request):
             ),
         )
 
-    client_ip = _resolve_client_ip(request)
     if not _is_ip_allowed(client_ip):
+        raw_hdr_token, _ = _extract_bearer_token(request)
+        parsed_prefix = parse_pat_prefix(raw_hdr_token) if raw_hdr_token else None
+        _audit_api_denied(
+            request,
+            action="api.auth.denied",
+            reason="cidr_not_allowed",
+            client_ip=client_ip,
+            actor=None,
+            token_prefix=parsed_prefix or "",
+        )
         return (
             None,
             client_ip,
@@ -220,6 +328,14 @@ def _authenticate_agent_request(request):
     raw_token, header_reason = _extract_bearer_token(request)
     if header_reason is not None or raw_token is None:
         _record_agent_ip_fail(client_ip)
+        resolved_reason = header_reason or "invalid_auth_header"
+        _audit_api_denied(
+            request,
+            action="api.auth.denied",
+            reason=resolved_reason,
+            client_ip=client_ip,
+            actor=None,
+        )
         return (
             None,
             client_ip,
@@ -227,13 +343,20 @@ def _authenticate_agent_request(request):
             api_error(
                 "AUTH_INVALID",
                 "Missing or invalid Bearer token.",
-                details={"reason": header_reason or "invalid_auth_header"},
+                details={"reason": resolved_reason},
             ),
         )
 
     prefix = parse_pat_prefix(raw_token)
     if prefix is None:
         _record_agent_ip_fail(client_ip)
+        _audit_api_denied(
+            request,
+            action="api.auth.denied",
+            reason="invalid_token",
+            client_ip=client_ip,
+            actor=None,
+        )
         return (
             None,
             client_ip,
@@ -248,6 +371,14 @@ def _authenticate_agent_request(request):
     token = PersonalAccessToken.objects.select_related("user", "user__account_state").filter(prefix=prefix).first()
     if token is None or not token.verify_token(raw_token):
         _record_agent_ip_fail(client_ip)
+        _audit_api_denied(
+            request,
+            action="api.auth.denied",
+            reason="invalid_token",
+            client_ip=client_ip,
+            actor=None,
+            token_prefix=prefix,
+        )
         return (
             None,
             client_ip,
@@ -261,6 +392,14 @@ def _authenticate_agent_request(request):
 
     if token.is_revoked:
         _record_agent_ip_fail(client_ip)
+        _audit_api_denied(
+            request,
+            action="api.auth.denied",
+            reason="token_revoked",
+            client_ip=client_ip,
+            actor=token.user,
+            token=token,
+        )
         return (
             None,
             client_ip,
@@ -275,6 +414,14 @@ def _authenticate_agent_request(request):
     now = timezone.now()
     if token.is_expired(now=now):
         _record_agent_ip_fail(client_ip)
+        _audit_api_denied(
+            request,
+            action="api.auth.denied",
+            reason="token_expired",
+            client_ip=client_ip,
+            actor=token.user,
+            token=token,
+        )
         return (
             None,
             client_ip,
@@ -288,6 +435,14 @@ def _authenticate_agent_request(request):
 
     if not token.user.is_active:
         _record_agent_ip_fail(client_ip)
+        _audit_api_denied(
+            request,
+            action="api.auth.denied",
+            reason="user_inactive",
+            client_ip=client_ip,
+            actor=token.user,
+            token=token,
+        )
         return (
             None,
             client_ip,
@@ -305,6 +460,14 @@ def _authenticate_agent_request(request):
         acct_state = None
     if acct_state is not None and acct_state.must_change_password:
         _record_agent_ip_fail(client_ip)
+        _audit_api_denied(
+            request,
+            action="api.auth.denied",
+            reason="password_change_required",
+            client_ip=client_ip,
+            actor=token.user,
+            token=token,
+        )
         return (
             None,
             client_ip,
@@ -313,6 +476,27 @@ def _authenticate_agent_request(request):
                 "AUTH_INVALID",
                 "Account must change initial password before using Agent API.",
                 details={"reason": "password_change_required"},
+            ),
+        )
+
+    if not _is_token_ip_allowed(token, client_ip):
+        _record_agent_ip_fail(client_ip)
+        _audit_api_denied(
+            request,
+            action="api.auth.denied",
+            reason="token_cidr_not_allowed",
+            client_ip=client_ip,
+            actor=token.user,
+            token=token,
+        )
+        return (
+            None,
+            client_ip,
+            now,
+            api_error(
+                "AUTH_INVALID",
+                "Client IP address is not in token allowed_cidrs.",
+                details={"reason": "token_cidr_not_allowed"},
             ),
         )
 
@@ -331,6 +515,15 @@ def _enforce_scope_and_rate_limit(request, token, client_ip: str, now, scope: st
         )
 
     if scope is not None and not token.has_scope(scope):
+        _audit_api_denied(
+            request,
+            action="api.scope.denied",
+            reason="scope_insufficient",
+            client_ip=client_ip,
+            actor=token.user,
+            token=token,
+            extra_details={"required_scope": scope},
+        )
         return api_error(
             "SCOPE_INSUFFICIENT",
             f"Token lacks required scope: {scope}.",

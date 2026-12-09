@@ -13,6 +13,9 @@ urlpatterns = [
     path("materials/deleted/", views_read.materials_deleted, name="materials_deleted"),
     path("materials/check-hash/", views_write.materials_check_hash, name="materials_check_hash"),
     path("materials/upload/", views_write.materials_upload, name="materials_upload"),
+    path("materials/export/", views_read.materials_export, name="materials_export"),
+    path("materials/bulk-metadata/", views_write_materials.materials_bulk_metadata, name="materials_bulk_metadata"),
+    path("materials/bulk/lifecycle/", views_write_materials.materials_bulk_lifecycle, name="materials_bulk_lifecycle"),
     path("materials/batch-organize/", views_write.materials_batch_organize, name="materials_batch_organize"),
     path(
         "materials/<int:material_id>/",
@@ -29,6 +32,9 @@ urlpatterns = [
     path("materials/<int:material_id>/restore/", views_write.material_restore, name="material_restore"),
     path("materials/<int:material_id>/lock/", views_write.material_lock, name="material_lock"),
     path("materials/<int:material_id>/lifecycle/", views_write.material_lifecycle, name="material_lifecycle"),
+    path("materials/<int:material_id>/review/", views_write_materials.material_review, name="material_review"),
+    path("materials/<int:material_id>/similar/", views_read.material_similar, name="material_similar"),
+    path("materials/<int:material_id>/graph/", views_read.material_graph, name="material_graph"),
     path(
         "materials/<int:material_id>/cross-group-move/",
         views_write.material_cross_group_move,
@@ -42,6 +48,16 @@ urlpatterns = [
         name="material_zip_entry_download",
     ),
     path("materials/<int:material_id>/extract-zip/", views_write.material_extract_zip, name="material_extract_zip"),
+    path(
+        "materials/<int:material_id>/adopt-metadata/",
+        views_write_materials.material_adopt_metadata,
+        name="material_adopt_metadata",
+    ),
+    path(
+        "materials/<int:material_id>/convert-to-zip/",
+        views_write_materials.material_convert_to_zip,
+        name="material_convert_to_zip",
+    ),
     path("materials/<int:material_id>/star/", views_write.material_star, name="material_star"),
     path("materials/<int:material_id>/annotations/", views_write.material_annotations, name="material_annotations"),
     path("annotations/<int:annotation_id>/", views_write.annotation_detail, name="annotation_detail"),
@@ -93,6 +109,12 @@ urlpatterns = [
     path("folders/<int:folder_id>/download/", views_read.folder_download, name="folder_download"),
     path("collections/", views_write.collections_list, name="collections_list"),
     path("collections/<int:collection_id>/", views_write.collection_detail, name="collection_detail"),
+    path(
+        "collections/<int:collection_id>/candidate-materials/",
+        views_read.collection_candidate_materials,
+        name="collection_candidate_materials",
+    ),
+    path("collections/<int:collection_id>/export/", views_read.collection_export, name="collection_export"),
     path("collections/<int:collection_id>/items/", views_write.collection_items, name="collection_items"),
     path(
         "collections/<int:collection_id>/items/<int:material_id>/",
@@ -115,6 +137,40 @@ urlpatterns = [
     ),
     path("filters/saved/<int:filter_id>/", views_write.saved_filter_detail, name="saved_filter_detail"),
     path("publications/", views_read.publications_list, name="publications_list"),
+    path("publications/compile/", views_read.publications_compile, name="publications_compile"),
     path("publications/import-bib/", views_write.publications_import_bib, name="publications_import_bib"),
+    path("search/passages/", views_read.search_passages, name="search_passages"),
+    path("notifications/", views_read.notifications_list, name="notifications_list"),
+    path(
+        "notifications/<int:notification_id>/read/",
+        views_write_materials.notification_mark_read,
+        name="notification_mark_read",
+    ),
+    path(
+        "notifications/read-all/",
+        views_write_materials.notification_mark_all_read,
+        name="notification_mark_all_read",
+    ),
+    path("uploads/chunked/init/", views_write_materials.chunked_upload_init, name="chunked_upload_init"),
+    path(
+        "uploads/chunked/<uuid:upload_id>/chunk/<int:chunk_index>/",
+        views_write_materials.chunked_upload_part,
+        name="chunked_upload_part",
+    ),
+    path(
+        "uploads/chunked/<uuid:upload_id>/status/",
+        views_write_materials.chunked_upload_status,
+        name="chunked_upload_status",
+    ),
+    path(
+        "uploads/chunked/<uuid:upload_id>/complete/",
+        views_write_materials.chunked_upload_complete,
+        name="chunked_upload_complete",
+    ),
+    path(
+        "uploads/chunked/<uuid:upload_id>/abort/",
+        views_write_materials.chunked_upload_abort,
+        name="chunked_upload_abort",
+    ),
     re_path(r"^.*$", auth.api_not_found, name="not_found"),
 ]

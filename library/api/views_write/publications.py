@@ -1,25 +1,32 @@
 import json
+from pathlib import Path
 
+from django.conf import settings
 from django.db import transaction
 
-from ...models import ArchiveGroup, Material, MaterialCategory, PublicationMetadata
+from ...models import ArchiveGroup, Folder, Material, MaterialCategory, PublicationMetadata
 from ...permissions import (
     accessible_collections,
     accessible_groups,
     can_publish_to_group,
+    can_write_folder,
     requires_public_upload_confirmation,
 )
 from ...services.audit import audit_agent_api
 from ...services.bib_import import (
     check_bib_public_confirmation,
     create_imported_publications,
+    extract_pdf_match_signals,
     format_bib_preview_entries,
+    match_pdfs_to_bib_entries,
     prepare_bibtex_preview_entries,
     validate_bib_entry_overrides,
     validate_bib_import_rows,
 )
 from ...services.bibliography import decode_bib_bytes
-from ...views._helpers import _call_enqueue_index_materials
+from ...services.folders import visible_folders
+from ...services.uploads import clean_upload_filename, rollback_blob_cleanup
+from ...views._helpers import _call_enqueue_index_materials, _call_enqueue_processing
 from ...views.uploads import _ORIG_SAVE_PUBLICATION, _save_publication
 from ..auth import (
     api_error,
@@ -44,6 +51,7 @@ def _publications_import_bib_view(request):
     user = request.agent_user
     token = request.agent_token
     content_type = (request.content_type or "").split(";")[0].strip().lower()
+    pdf_files = []
     if content_type.startswith("multipart/"):
         post_data, files_data, err = parse_multipart_request(request)
         if err is not None:
@@ -61,10 +69,40 @@ def _publications_import_bib_view(request):
             payload["bibtex"] = decode_bib_bytes(bib_file.read()).strip()
         else:
             payload["bibtex"] = post_data.get("bibtex", "")
+        raw_pdfs = [
+            *files_data.getlist("files"),
+            *files_data.getlist("pdf_files"),
+            *files_data.getlist("pdf_file"),
+        ]
+        max_batch = _pkg_attr("_MAX_BATCH_ITEMS", _MAX_BATCH_ITEMS)
+        max_single_size = max(1, int(getattr(settings, "MAX_UPLOAD_SIZE", 100 * 1024 * 1024)))
+        if len(raw_pdfs) > max_batch:
+            return api_error(
+                "VALIDATION_ERROR",
+                f"Maximum {max_batch} PDF files per request.",
+                details={"field": "files", "max_items": max_batch},
+            )
+        for pdf_obj in raw_pdfs:
+            cleaned_name = clean_upload_filename(getattr(pdf_obj, "name", "") or "")
+            if Path(cleaned_name).suffix.lower() != ".pdf":
+                return api_error(
+                    "VALIDATION_ERROR",
+                    f"Only .pdf attachments are supported for bib import matching (got {cleaned_name!r}).",
+                    details={"field": "files", "filename": cleaned_name},
+                )
+            if pdf_obj.size > max_single_size:
+                return api_error(
+                    "PAYLOAD_TOO_LARGE",
+                    f"PDF file {cleaned_name!r} exceeds {max_single_size} bytes.",
+                    status=413,
+                    details={"field": "files", "max_bytes": max_single_size},
+                )
+            pdf_files.append(pdf_obj)
         for key in (
             "dry_run",
             "skip_duplicates",
             "category_id",
+            "folder_id",
             "confirm_public",
             "author_role",
             "corresponding_authors",
@@ -179,6 +217,24 @@ def _publications_import_bib_view(request):
     accessible_groups_fn = _pkg_attr("accessible_groups", accessible_groups)
     accessible_collections_fn = _pkg_attr("accessible_collections", accessible_collections)
     can_publish_to_group_fn = _pkg_attr("can_publish_to_group", can_publish_to_group)
+    can_write_folder_fn = _pkg_attr("can_write_folder", can_write_folder)
+    visible_folders_fn = _pkg_attr("visible_folders", visible_folders)
+
+    selected_folder = None
+    if payload.get("folder_id") not in (None, ""):
+        folder_pk, err = _parse_int_value(payload["folder_id"], field_name="folder_id")
+        if err is not None:
+            return err
+        selected_folder = (
+            visible_folders_fn(user, token=token)
+            .select_related("group")
+            .filter(pk=folder_pk, deleted_at__isnull=True)
+            .first()
+        )
+        if selected_folder is None:
+            return api_error("NOT_FOUND", "Target folder not found.", status=404)
+        if not can_write_folder_fn(user, selected_folder, token=token):
+            return api_error("PERMISSION_DENIED", "Target folder is locked or read-only.", status=403)
 
     if parsed_group_ids:
         groups_by_id = {g.pk: g for g in accessible_groups_fn(user, token=token).filter(pk__in=parsed_group_ids)}
@@ -192,6 +248,14 @@ def _publications_import_bib_view(request):
                     f"You do not have permission to import into group {grp.pk}.",
                     status=403,
                 )
+    elif selected_folder is not None:
+        if not can_publish_to_group_fn(user, selected_folder.group, token=token):
+            return api_error(
+                "PERMISSION_DENIED",
+                f"You do not have permission to import into group {selected_folder.group_id}.",
+                status=403,
+            )
+        selected_groups = [selected_folder.group]
     else:
         private_creatable = [
             g
@@ -209,6 +273,12 @@ def _publications_import_bib_view(request):
 
     selected_group_ids = sorted(g.pk for g in selected_groups)
     selected_group_id_set = set(selected_group_ids)
+    if selected_folder is not None and selected_folder.group_id not in selected_group_id_set:
+        return api_error(
+            "VALIDATION_ERROR",
+            "folder_id does not belong to any selected group.",
+            details={"fields": ["folder_id", "group_ids"], "folder_group_id": selected_folder.group_id},
+        )
 
     selected_category = None
     if payload.get("category_id") not in (None, ""):
@@ -292,15 +362,39 @@ def _publications_import_bib_view(request):
             return err
         selected_indices = set(selected_indices_list)
 
+    pdf_signals = []
+    pdf_match_result = {"entry_matches": {}, "unmatched_pdfs": [], "matched_count": 0}
+    if pdf_files:
+        for i, pdf_obj in enumerate(pdf_files):
+            cleaned_name = clean_upload_filename(getattr(pdf_obj, "name", "") or f"attachment_{i}.pdf")
+            sig = extract_pdf_match_signals(pdf_obj, filename=cleaned_name)
+            pdf_signals.append(sig)
+        pdf_match_result = match_pdfs_to_bib_entries(entries, pdf_signals)
+
     formatted_entries = format_bib_preview_entries(entries)
+    for entry_dict in formatted_entries:
+        match_info = pdf_match_result["entry_matches"].get(entry_dict.get("index"))
+        entry_dict["matched_pdf"] = (
+            {
+                "pdf_index": match_info["pdf_index"],
+                "filename": pdf_signals[match_info["pdf_index"]].get("filename", ""),
+                "match_type": match_info.get("match_type", ""),
+                "score": match_info.get("score", 0.0),
+            }
+            if match_info
+            else None
+        )
     needs_public_confirm = check_bib_public_confirmation(user, selected_groups, token=token)
     if dry_run:
         return api_json_response(
             {
                 "dry_run": True,
+                "folder_id": selected_folder.pk if selected_folder else None,
                 "total_count": len(formatted_entries),
                 "duplicate_count": sum(1 for e in formatted_entries if e["has_duplicate"]),
                 "failed_count": parsed_batch["failed_count"],
+                "matched_pdf_count": pdf_match_result["matched_count"],
+                "unmatched_pdfs": pdf_match_result["unmatched_pdfs"],
                 "public_exposure_confirmation_required": needs_public_confirm,
                 "entries": formatted_entries,
             }
@@ -317,10 +411,22 @@ def _publications_import_bib_view(request):
 
     audit_fn = _pkg_attr("audit_agent_api", audit_agent_api)
     enqueue_index_fn = _pkg_attr("_call_enqueue_index_materials", _call_enqueue_index_materials)
+    enqueue_proc_fn = _pkg_attr("_call_enqueue_processing", _call_enqueue_processing)
     save_pub_fn = _pkg_attr("_save_publication", _save_publication)
     orig_save_pub_fn = _pkg_attr("_ORIG_SAVE_PUBLICATION", _ORIG_SAVE_PUBLICATION)
 
+    matched_pdf_files = {}
+    if pdf_files and rows_to_create:
+        used_pdf_indices = set()
+        for row in rows_to_create:
+            r_idx = row.get("index")
+            minfo = pdf_match_result["entry_matches"].get(r_idx)
+            if minfo and minfo["pdf_index"] not in used_pdf_indices:
+                used_pdf_indices.add(minfo["pdf_index"])
+                matched_pdf_files[r_idx] = pdf_files[minfo["pdf_index"]]
+
     created_materials = []
+    locked_folder = None
     if rows_to_create:
         if needs_public_confirm and not confirm_public:
             return api_error(
@@ -332,7 +438,7 @@ def _publications_import_bib_view(request):
                     "public_group_ids": [g.pk for g in selected_groups if g.is_public],
                 },
             )
-        with transaction.atomic():
+        with rollback_blob_cleanup(), transaction.atomic():
             locked_groups = list(
                 ArchiveGroup.objects.select_for_update()
                 .filter(pk__in=selected_group_ids, is_active=True)
@@ -347,6 +453,14 @@ def _publications_import_bib_view(request):
                         f"You do not have permission to import into group {grp.pk}.",
                         status=403,
                     )
+            if selected_folder is not None:
+                locked_folder = (
+                    Folder.objects.select_for_update().filter(pk=selected_folder.pk, deleted_at__isnull=True).first()
+                )
+                if locked_folder is None:
+                    return api_error("NOT_FOUND", "Target folder not found.", status=404)
+                if not can_write_folder_fn(user, locked_folder, token=token):
+                    return api_error("PERMISSION_DENIED", "Target folder is locked or read-only.", status=403)
             if (
                 _pkg_attr("requires_public_upload_confirmation", requires_public_upload_confirmation)(
                     accessible_groups_fn(user, token=token), locked_groups
@@ -363,21 +477,42 @@ def _publications_import_bib_view(request):
                     },
                 )
 
+            def _on_version_created(version, _row, material):
+                transaction.on_commit(lambda vid=version.pk, fn=enqueue_proc_fn: fn(vid))
+                audit_fn(
+                    request,
+                    "material.upload",
+                    material,
+                    details={
+                        "file_name": version.original_name,
+                        "size": version.file_size,
+                        "source": "bib_import",
+                    },
+                )
+
             created_materials = create_imported_publications(
                 rows_to_create,
                 user=user,
                 locked_groups=locked_groups,
                 selected_category=selected_category,
                 selected_collections=selected_collections,
+                target_folder=locked_folder,
+                matched_pdf_files=matched_pdf_files or None,
                 save_publication_fn=save_pub_fn,
                 orig_save_publication_fn=orig_save_pub_fn,
+                on_version_created=_on_version_created if matched_pdf_files else None,
             )
             for row, material in zip(rows_to_create, created_materials, strict=True):
                 audit_fn(
                     request,
                     "publication.import_bib",
                     material,
-                    details={"citation_key": row["citation_key"], "doi": row["doi"]},
+                    details={
+                        "citation_key": row["citation_key"],
+                        "doi": row["doi"],
+                        "folder_id": locked_folder.pk if locked_folder else None,
+                        "has_pdf": row.get("index") in matched_pdf_files,
+                    },
                 )
             created_ids = [m.pk for m in created_materials]
             if created_ids:
@@ -404,7 +539,9 @@ def _publications_import_bib_view(request):
     return api_json_response(
         {
             "dry_run": False,
+            "folder_id": locked_folder.pk if locked_folder else (selected_folder.pk if selected_folder else None),
             "imported_count": len(created_materials),
+            "attached_pdf_count": len(matched_pdf_files),
             "skipped_count": len(skipped),
             "failed_count": parsed_batch["failed_count"],
             "created_material_ids": [m.pk for m in created_materials],

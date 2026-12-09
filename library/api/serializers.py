@@ -4,6 +4,7 @@ from ..permissions import (
     accessible_groups,
     accessible_materials,
     can_manage_material,
+    is_restricted_security_role,
     visible_material_collections,
     visible_material_groups,
 )
@@ -229,7 +230,9 @@ def serialize_annotation(ann, *, user) -> dict:
         "body": ann.body,
         "author": serialize_user_summary(ann.author),
         "edited_by": serialize_user_summary(ann.edited_by),
-        "can_modify": bool(user.is_staff or user.is_superuser or ann.author_id == user.pk),
+        "can_modify": bool(
+            ((user.is_staff or user.is_superuser) and not is_restricted_security_role(user)) or ann.author_id == user.pk
+        ),
         "created_at": iso_dt(ann.created_at),
         "updated_at": iso_dt(ann.updated_at),
         "version_token": _version_token(ann.updated_at),
@@ -466,7 +469,11 @@ def serialize_material_detail_for_user(
     allowed_collection_id_set=None,
     token=None,
 ) -> dict:
-    is_unrestricted = bool((user.is_staff or user.is_superuser) and not (token is not None and token.is_group_scoped))
+    is_unrestricted = bool(
+        (user.is_staff or user.is_superuser)
+        and not is_restricted_security_role(user)
+        and not (token is not None and token.is_group_scoped)
+    )
     if allowed_group_id_set is None and not is_unrestricted:
         allowed_group_ids = list(accessible_groups(user, token=token).values_list("pk", flat=True))
         allowed_group_id_set = set(allowed_group_ids)
