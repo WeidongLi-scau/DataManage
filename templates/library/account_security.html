@@ -1,0 +1,141 @@
+{% extends 'library/base.html' %}{% load static %}
+{% block title %}双因素认证与账户安全 · 组内资料库{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/account.css' %}">{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <h1>双因素认证 (TOTP 2FA)</h1>
+    <p>账户：<span class="tabular">{{ request.user.username }}</span>。启用后登录需额外验证动态验证码或一次性恢复码。</p>
+  </div>
+  <div class="heading-actions">
+    {% if account_sessions_url %}
+      <a class="button secondary" href="{{ account_sessions_url }}">活跃会话管理</a>
+    {% endif %}
+    <a class="button ghost" href="{{ personal_settings_url }}">返回个人设置</a>
+  </div>
+</div>
+
+{% if form_error %}
+  <div class="alert error" role="alert">{{ form_error }}</div>
+{% endif %}
+
+{% if recovery_codes %}
+  <section class="manage-panel pat-created-banner account-credentials" role="region" aria-labelledby="recovery-codes-heading">
+    <h2 id="recovery-codes-heading" class="pat-subhead">一次性恢复码（仅本次展示，请立即保存）</h2>
+    <p>当您无法使用认证器设备时，可使用以下任意一组恢复码登录（每组仅限使用一次）。刷新或离开页面后将无法再次查看。</p>
+    <ul>
+      {% for code in recovery_codes %}
+        <li><code class="pat-prefix">{{ code }}</code></li>
+      {% endfor %}
+    </ul>
+    <label for="totp-recovery-codes">全部恢复码（纯文本）</label>
+    <textarea id="totp-recovery-codes" class="pat-secret-box" readonly rows="3" spellcheck="false" autocomplete="off">{{ recovery_codes|join:"\n" }}</textarea>
+    <div class="copy-control">
+      <button type="button" class="button secondary copy-button" command="--copy" commandfor="totp-recovery-codes" data-copy-target="totp-recovery-codes" data-copy-success="已复制全部恢复码" hidden>复制恢复码</button>
+      <span class="copy-status muted" role="status" aria-live="polite"></span>
+    </div>
+  </section>
+{% endif %}
+
+{% if not totp_device %}
+  <section class="manage-panel" aria-labelledby="totp-setup-heading">
+    <h2 id="totp-setup-heading">启用 TOTP 双因素认证</h2>
+    <p class="muted">支持任意兼容 RFC 6238 的离线认证器应用（如 1Password、Bitwarden、Authenticator、FreeOTP），无需外网即可生成验证码。</p>
+    <form method="post" action="{{ account_security_url }}" class="manage-form">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="enroll_start">
+      <div class="form-actions-start">
+        <button class="button primary" type="submit">开始配置双因素认证</button>
+      </div>
+    </form>
+  </section>
+{% elif not totp_device.is_confirmed %}
+  <section class="manage-panel" aria-labelledby="totp-verify-heading">
+    <h2 id="totp-verify-heading">扫描二维码并完成验证</h2>
+    <p class="muted">请使用认证器应用扫描下方二维码，或手动输入密钥后填写 6 位动态验证码以激活。</p>
+    {% if qr_svg %}
+      <figure>
+        {{ qr_svg|safe }}
+        <figcaption class="muted">使用认证器扫描二维码（{{ request.user.username }} · TeamInfo）</figcaption>
+      </figure>
+    {% endif %}
+    {% if totp_secret %}
+      <p>手动输入密钥（Base32）：<code class="inline-code">{{ totp_secret }}</code></p>
+    {% endif %}
+    <form method="post" action="{{ account_security_url }}" class="manage-form" aria-labelledby="totp-verify-heading">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="enroll_confirm">
+      <div class="field">
+        <label for="id_totp_confirm_code">6 位动态验证码</label>
+        <p id="totp-confirm-hint" class="muted">请输入认证器当前显示的 6 位数字（每 30 秒更新）。</p>
+        <input
+          type="text"
+          id="id_totp_confirm_code"
+          name="code"
+          inputmode="numeric"
+          autocomplete="one-time-code"
+          autocorrect="off"
+          autocapitalize="none"
+          spellcheck="false"
+          pattern="\d{6}"
+          maxlength="6"
+          aria-describedby="totp-confirm-hint"
+          required>
+      </div>
+      <div class="form-actions-start">
+        <button class="button primary" type="submit">验证并启用 2FA</button>
+      </div>
+    </form>
+    <form method="post" action="{{ account_security_url }}" class="inline-action-form">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="enroll_cancel">
+      <button class="button ghost" type="submit">取消配置</button>
+    </form>
+  </section>
+{% else %}
+  <div class="settings-columns">
+    <section class="manage-panel" aria-labelledby="totp-active-heading">
+      <h2 id="totp-active-heading">当前状态：<span class="processing-pill ready">已启用</span></h2>
+      <div class="pat-time-stack">
+        <span>绑定时间：{% if totp_device.confirmed_at %}<time class="tabular" datetime="{{ totp_device.confirmed_at|date:'c' }}">{{ totp_device.confirmed_at|date:"Y-m-d H:i" }}</time>{% else %}—{% endif %}</span>
+        <span>最近验证：{% if totp_device.last_used_at %}<time class="tabular" datetime="{{ totp_device.last_used_at|date:'c' }}">{{ totp_device.last_used_at|date:"Y-m-d H:i" }}</time>{% else %}尚未在登录中使用{% endif %}</span>
+        <span>剩余一次性恢复码：<strong class="tabular">{{ remaining_recovery_count }} / 8</strong></span>
+      </div>
+
+      <details class="confirm-inline-fallback">
+        <summary class="button secondary">重新生成一次性恢复码</summary>
+        <div class="confirm-inline-box">
+          <form method="post" action="{{ account_security_url }}" class="manage-form">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="regenerate_recovery">
+            <div class="field">
+              <label for="id_regen_verification">{% if has_usable_password %}当前登录密码或 6 位动态验证码{% else %}当前 6 位动态验证码{% endif %}</label>
+              <input type="password" id="id_regen_verification" name="verification" autocomplete="current-password" required>
+            </div>
+            <button type="submit" class="button sm secondary">确认重新生成 8 组恢复码</button>
+          </form>
+        </div>
+      </details>
+    </section>
+
+    <section class="manage-panel" aria-labelledby="totp-disable-heading">
+      <h2 id="totp-disable-heading">停用双因素认证</h2>
+      <p class="muted">停用后登录将不再要求输入动态验证码，既有一次性恢复码也将同步失效。</p>
+      <details class="confirm-inline-fallback">
+        <summary class="button danger">停用 TOTP 双因素认证</summary>
+        <div class="confirm-inline-box">
+          <form method="post" action="{{ account_security_url }}" class="manage-form">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="disable">
+            <div class="field">
+              <label for="id_disable_verification">{% if has_usable_password %}当前登录密码或 6 位动态验证码{% else %}当前 6 位动态验证码{% endif %}</label>
+              <input type="password" id="id_disable_verification" name="verification" autocomplete="current-password" required>
+            </div>
+            <button type="submit" class="button sm danger">确认停用双因素认证</button>
+          </form>
+        </div>
+      </details>
+    </section>
+  </div>
+{% endif %}
+{% endblock %}

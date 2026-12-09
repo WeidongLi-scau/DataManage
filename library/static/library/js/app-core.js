@@ -59,6 +59,41 @@
     return input instanceof HTMLInputElement && input.value ? input.value : "";
   };
 
+  const escapeHtml = (value) =>
+    String(value ?? "").replace(/[&<>"']/g, (ch) => {
+      if (ch === "&") return "&amp;";
+      if (ch === "<") return "&lt;";
+      if (ch === ">") return "&gt;";
+      if (ch === '"') return "&quot;";
+      return "&#39;";
+    });
+
+  const debounce = (fn, delayMs = 200) => {
+    let timerId = null;
+    const debounced = (...args) => {
+      if (timerId !== null) clearTimeout(timerId);
+      timerId = setTimeout(() => {
+        timerId = null;
+        fn(...args);
+      }, delayMs);
+    };
+    debounced.cancel = () => {
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+    };
+    return debounced;
+  };
+
+  const formatBytes = (bytes) => {
+    const num = Number(bytes) || 0;
+    if (num < 1024) return `${num} B`;
+    if (num < 1048576) return `${(num / 1024).toFixed(1)} KB`;
+    if (num < 1073741824) return `${(num / 1048576).toFixed(1)} MB`;
+    return `${(num / 1073741824).toFixed(2)} GB`;
+  };
+
   const isImeEvent = (event) => Boolean(event?.isComposing || event?.keyCode === 229);
 
   const isTypingTarget = (el) => {
@@ -161,11 +196,23 @@
     });
   };
 
+  const promoteToastRegion = (region) => {
+    if (!region || typeof region.showPopover !== "function") return;
+    try {
+      if (region.matches(":popover-open")) {
+        region.hidePopover();
+      }
+      region.showPopover();
+    } catch {}
+  };
+
   // --- Toast Notification API (popover="manual" on #toast-region container) ---
-  const showToast = (message, { level = "info", undoForm = null, durationMs = null } = {}) => {
+  const showToast = (
+    message,
+    { level = "info", undoForm = null, actionLabel = "", onUndo = null, undoUrl = "", durationMs = null } = {}
+  ) => {
     const region = document.getElementById("toast-region");
     if (!region || !message) return null;
-    if (document.querySelector("dialog[open]")) return null;
 
     const toast = document.createElement("div");
     toast.className = `toast is-${level}`;
@@ -176,10 +223,44 @@
     text.textContent = message;
     body.append(text);
 
+    const hasAction = Boolean(undoForm || onUndo || undoUrl);
     if (undoForm) {
       const actions = document.createElement("div");
       actions.className = "toast-actions";
       actions.append(undoForm);
+      body.append(actions);
+    } else if (onUndo || undoUrl) {
+      const actions = document.createElement("div");
+      actions.className = "toast-actions";
+      const undoBtn = document.createElement("button");
+      undoBtn.type = "button";
+      undoBtn.className = "button sm secondary";
+      undoBtn.textContent = actionLabel || "撤销";
+      undoBtn.addEventListener("click", async () => {
+        undoBtn.disabled = true;
+        try {
+          if (typeof onUndo === "function") {
+            await onUndo();
+          } else if (undoUrl) {
+            const csrf = getCsrfToken();
+            const resp = await fetch(undoUrl, {
+              method: "POST",
+              headers: {
+                Accept: "application/json",
+                "X-Requested-With": "XMLHttpRequest",
+                ...(csrf ? { "X-CSRFToken": csrf } : {}),
+              },
+              credentials: "same-origin",
+            });
+            if (!resp.ok) throw new Error("undo failed");
+          }
+          dismiss();
+        } catch {
+          undoBtn.disabled = false;
+          showToast("撤销操作失败，请刷新页面后重试", { level: "error" });
+        }
+      });
+      actions.append(undoBtn);
       body.append(actions);
     }
 
@@ -200,11 +281,7 @@
     toast.append(body, closeBtn);
     region.append(toast);
 
-    if (typeof region.showPopover === "function") {
-      try {
-        if (!region.matches(":popover-open")) region.showPopover();
-      } catch {}
-    }
+    promoteToastRegion(region);
 
     const dismiss = () => {
       clearTimeout(timerId);
@@ -217,7 +294,7 @@
     };
     closeBtn.addEventListener("click", dismiss);
 
-    const timeout = durationMs ?? (level === "error" || undoForm ? 10000 : 5500);
+    const timeout = durationMs ?? (level === "error" || hasAction ? 10000 : 5500);
     let timerId = setTimeout(dismiss, timeout);
     const pause = () => clearTimeout(timerId);
     const resume = () => {
@@ -229,7 +306,7 @@
     toast.addEventListener("focusin", pause);
     toast.addEventListener("focusout", resume);
 
-    announce(undoForm ? `${message}，提供撤销操作` : message);
+    announce(hasAction ? `${message}，提供撤销操作` : message);
     return toast;
   };
 
@@ -446,16 +523,33 @@
     });
   };
 
+  let confirmActionImpl = null;
+  const confirmAction = (options = {}) => {
+    if (typeof confirmActionImpl === "function") {
+      return confirmActionImpl(options);
+    }
+    const text = options?.message || options?.title || "确认执行此操作？";
+    const ok = typeof window.confirm === "function" ? window.confirm(text) : true;
+    if (ok && typeof options?.onConfirm === "function") {
+      options.onConfirm();
+    }
+    return Promise.resolve(ok);
+  };
+
   window.TeamInfoCore = {
     setCssRule,
     deleteCssRule,
     getCsrfToken,
+    escapeHtml,
+    debounce,
+    formatBytes,
     copyText,
     invalidateQuickSearchCache,
     isTypingTarget,
     isImeEvent,
     announce,
     showToast,
+    confirmAction,
     bindLightDismiss,
     initStatusPolling,
   };
@@ -520,19 +614,79 @@
     }
 
     const topbar = document.getElementById("workspace-topbar");
+    const navPanel = document.getElementById("workspace-nav-panel");
     const mobileBtn = document.querySelector("[data-mobile-drawer-toggle]");
-    if (topbar && mobileBtn) {
-      const setDrawer = (open) => {
-        topbar.classList.toggle("is-drawer-open", open);
-        mobileBtn.setAttribute("aria-expanded", String(open));
+    const drawerCloseBtn = document.querySelector("[data-mobile-drawer-close]");
+    const drawerBackdrop = document.querySelector("[data-mobile-drawer-backdrop]");
+    if (topbar && mobileBtn && navPanel) {
+      const desktopMedia = typeof window.matchMedia === "function" ? window.matchMedia("(min-width: 64rem)") : null;
+      const getDrawerFocusables = () =>
+        Array.from(
+          navPanel.querySelectorAll(
+            'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => el instanceof HTMLElement && !el.hidden && (el.offsetParent !== null || el === document.activeElement));
+
+      const setDrawer = (open, { restoreFocus = false } = {}) => {
+        const isMobile = desktopMedia ? !desktopMedia.matches : window.innerWidth < 1024;
+        const activeOpen = Boolean(open && isMobile);
+        topbar.classList.toggle("is-drawer-open", activeOpen);
+        document.body.classList.toggle("is-nav-drawer-open", activeOpen);
+        mobileBtn.setAttribute("aria-expanded", String(activeOpen));
+        if (drawerBackdrop) drawerBackdrop.hidden = !activeOpen;
+        if (activeOpen) {
+          requestAnimationFrame(() => {
+            if (!topbar.classList.contains("is-drawer-open")) return;
+            const focusTarget =
+              (drawerCloseBtn instanceof HTMLElement && drawerCloseBtn.offsetParent !== null ? drawerCloseBtn : null) ||
+              getDrawerFocusables()[0];
+            focusTarget?.focus({ preventScroll: true });
+          });
+        } else if (restoreFocus) {
+          mobileBtn.focus({ preventScroll: true });
+        }
       };
+
       mobileBtn.addEventListener("click", () => {
         setDrawer(!topbar.classList.contains("is-drawer-open"));
       });
+      drawerCloseBtn?.addEventListener("click", () => {
+        setDrawer(false, { restoreFocus: true });
+      });
+      drawerBackdrop?.addEventListener("click", () => {
+        setDrawer(false, { restoreFocus: true });
+      });
+      document.addEventListener("pointerdown", (event) => {
+        if (!topbar.classList.contains("is-drawer-open")) return;
+        const target = event.target;
+        if (!(target instanceof Node)) return;
+        if (navPanel.contains(target) || mobileBtn.contains(target)) return;
+        setDrawer(false, { restoreFocus: false });
+      });
       document.addEventListener("keydown", (event) => {
-        if (event.key === "Escape" && topbar.classList.contains("is-drawer-open")) {
-          setDrawer(false);
-          mobileBtn.focus();
+        if (!topbar.classList.contains("is-drawer-open")) return;
+        if (event.key === "Escape") {
+          event.preventDefault();
+          setDrawer(false, { restoreFocus: true });
+          return;
+        }
+        if (event.key === "Tab") {
+          const focusables = getDrawerFocusables();
+          if (!focusables.length) return;
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (event.shiftKey && (document.activeElement === first || !navPanel.contains(document.activeElement))) {
+            event.preventDefault();
+            last.focus();
+          } else if (!event.shiftKey && (document.activeElement === last || !navPanel.contains(document.activeElement))) {
+            event.preventDefault();
+            first.focus();
+          }
+        }
+      });
+      desktopMedia?.addEventListener?.("change", (ev) => {
+        if (ev.matches && topbar.classList.contains("is-drawer-open")) {
+          setDrawer(false, { restoreFocus: false });
         }
       });
     }
@@ -865,7 +1019,9 @@
 
       if (event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey) {
         if (openDialog || isTypingTarget(event.target)) return;
-        const pageSearch = document.querySelector("#search-query, #directory-query, [data-table-filter]");
+        const pageSearch = document.querySelector(
+          '#search-query, #directory-query, #pub-query, input[type="search"][name="q"], [data-table-filter], input[type="search"]:not(#cmd-palette-input)'
+        );
         if (pageSearch instanceof HTMLElement) {
           event.preventDefault();
           pageSearch.focus();
@@ -896,6 +1052,40 @@
       }
     });
 
+    // Keep #toast-region above newly opened modal <dialog> elements in the Top Layer
+    const toastRegion = document.getElementById("toast-region");
+    if (toastRegion && typeof MutationObserver !== "undefined" && document.body) {
+      const dialogObserver = new MutationObserver((records) => {
+        if (!toastRegion.children.length) return;
+        for (const record of records) {
+          if (record.target instanceof HTMLDialogElement && record.target.open) {
+            promoteToastRegion(toastRegion);
+            break;
+          }
+        }
+      });
+      dialogObserver.observe(document.body, {
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["open"],
+      });
+    }
+
+    // 4b. Clickable shortcut help triggers ([data-open-shortcut-help])
+    document.addEventListener("click", (event) => {
+      const trigger = event.target.closest("[data-open-shortcut-help]");
+      if (!trigger) return;
+      const shortcutDialog = document.getElementById("shortcut-help-dialog");
+      if (!shortcutDialog || typeof shortcutDialog.showModal !== "function") return;
+      event.preventDefault();
+      if (cmdDialog?.open) {
+        cmdDialog.close();
+      }
+      if (!shortcutDialog.open) {
+        shortcutDialog.showModal();
+      }
+    });
+
     // 5. Upgrade server flash messages to dismissible popover="manual" Toasts
     const serverMessages = document.querySelector("[data-server-messages]");
     if (serverMessages && typeof HTMLElement.prototype.showPopover === "function") {
@@ -911,8 +1101,10 @@
       }
     }
 
-    // 6. Contextual Floating Sticky Bulk Selection Bar (home, directory, recycle bin)
+    // 6. Contextual Floating Sticky Bulk Selection Bar (fallback when list-actions.js is absent)
     document.querySelectorAll(".bulk-select-form").forEach((form) => {
+      if (form.dataset.selectionReady === "1") return;
+      form.dataset.selectionReady = "1";
       const all = form.querySelector("[data-select-page]");
       const countEls = Array.from(form.querySelectorAll("[data-selection-count]"));
       const stickyBar = form.querySelector("[data-sticky-bar]");
@@ -1314,11 +1506,20 @@
       const msgEl = confirmDialog.querySelector("[data-confirm-message]");
       const proceedBtn = confirmDialog.querySelector("[data-confirm-proceed]");
       let pendingForm = null;
+      let pendingResolver = null;
+      let pendingCallback = null;
       let lastConfirmTrigger = null;
 
       confirmDialog.addEventListener("close", () => {
+        const result = confirmDialog.returnValue;
         confirmDialog.returnValue = "";
+        const resolver = pendingResolver;
+        pendingResolver = null;
+        pendingCallback = null;
         pendingForm = null;
+        if (resolver) {
+          resolver(result === "confirm");
+        }
         if (lastConfirmTrigger && document.activeElement === document.body) {
           lastConfirmTrigger.focus({ preventScroll: true });
         }
@@ -1327,11 +1528,39 @@
 
       proceedBtn?.addEventListener("click", () => {
         const target = pendingForm;
+        const callback = pendingCallback;
         pendingForm = null;
+        pendingCallback = null;
         lastConfirmTrigger = null;
         confirmDialog.close("confirm");
-        if (target) target.submit();
+        if (typeof callback === "function") callback();
+        if (target) {
+          target.dataset.confirmBypass = "1";
+          target.submit();
+        }
       });
+
+      confirmActionImpl = ({
+        title = "确认执行此操作？",
+        message = "此操作生效后无法自动撤销，请确认后再继续。",
+        confirmLabel = "确认执行",
+        onConfirm = null,
+        trigger = null,
+      } = {}) => {
+        if (confirmDialog.open) {
+          confirmDialog.close("cancel");
+        }
+        pendingForm = null;
+        pendingCallback = typeof onConfirm === "function" ? onConfirm : null;
+        lastConfirmTrigger = trigger instanceof HTMLElement ? trigger : document.activeElement;
+        if (titleEl) titleEl.textContent = title;
+        if (msgEl) msgEl.textContent = message;
+        if (proceedBtn) proceedBtn.textContent = confirmLabel;
+        return new Promise((resolve) => {
+          pendingResolver = resolve;
+          confirmDialog.showModal();
+        });
+      };
 
       document.querySelectorAll("[data-confirm-trigger]").forEach((trigger) => {
         const wrap = trigger.closest("[data-confirm-wrap]") || trigger.parentElement;
@@ -1342,6 +1571,8 @@
         trigger.hidden = false;
         trigger.addEventListener("click", () => {
           pendingForm = form;
+          pendingCallback = null;
+          pendingResolver = null;
           lastConfirmTrigger = trigger;
           if (titleEl) titleEl.textContent = form.dataset.confirmTitle || "确认执行此操作？";
           if (msgEl) {
@@ -1355,6 +1586,29 @@
           }
           confirmDialog.showModal();
         });
+      });
+
+      document.addEventListener("submit", (event) => {
+        const form = event.target;
+        if (!(form instanceof HTMLFormElement)) return;
+        if (form.dataset.confirmBypass === "1") {
+          delete form.dataset.confirmBypass;
+          return;
+        }
+        if (form.hasAttribute("data-confirm-form")) return;
+        const msg = form.dataset.confirmMessage || form.dataset.confirmBody;
+        if (!msg) return;
+        event.preventDefault();
+        pendingForm = form;
+        pendingCallback = null;
+        pendingResolver = null;
+        lastConfirmTrigger = event.submitter instanceof HTMLElement ? event.submitter : document.activeElement;
+        if (titleEl) titleEl.textContent = form.dataset.confirmTitle || "确认执行此操作？";
+        if (msgEl) msgEl.textContent = msg;
+        if (proceedBtn) {
+          proceedBtn.textContent = form.dataset.confirmSubmit || form.dataset.confirmLabel || "确认执行";
+        }
+        confirmDialog.showModal();
       });
     }
 

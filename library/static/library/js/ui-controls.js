@@ -986,6 +986,9 @@
   };
 
   const formatFileSize = (bytes) => {
+    if (typeof window !== "undefined" && typeof window.TeamInfoCore?.formatBytes === "function") {
+      return window.TeamInfoCore.formatBytes(bytes);
+    }
     if (bytes < 1024) return `${bytes} B`;
     if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
     if (bytes < 1073741824) return `${(bytes / 1048576).toFixed(1)} MB`;
@@ -1151,6 +1154,76 @@
     });
   };
 
+  const initOnboardingDismiss = (root) => {
+    if (!(root instanceof Document || root instanceof Element)) return;
+    const disclosures = [];
+    if (root instanceof Element && root.matches("[data-onboarding-disclosure]")) disclosures.push(root);
+    root.querySelectorAll("[data-onboarding-disclosure]").forEach((el) => disclosures.push(el));
+
+    const isMobileOnboarding =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(max-width: 47.999rem)").matches;
+
+    disclosures.forEach((disclosure) => {
+      if (disclosure.dataset.uiOnboardingDisclosureReady === "1") return;
+      disclosure.dataset.uiOnboardingDisclosureReady = "1";
+      if (isMobileOnboarding && disclosure.dataset.userToggled !== "1") {
+        disclosure.open = false;
+      }
+      disclosure.addEventListener("toggle", () => {
+        if (disclosure.dataset.uiOnboardingInitDone === "1") {
+          disclosure.dataset.userToggled = "1";
+        }
+      });
+      disclosure.dataset.uiOnboardingInitDone = "1";
+    });
+
+    const forms = [];
+    if (root instanceof Element && root.matches("[data-onboarding-dismiss-form]")) forms.push(root);
+    root.querySelectorAll("[data-onboarding-dismiss-form]").forEach((el) => forms.push(el));
+
+    forms.forEach((form) => {
+      if (form.dataset.uiOnboardingReady === "1") return;
+      form.dataset.uiOnboardingReady = "1";
+      let busy = false;
+      form.addEventListener("submit", async (event) => {
+        if (busy) {
+          event.preventDefault();
+          return;
+        }
+        event.preventDefault();
+        busy = true;
+        const btn = form.querySelector("[data-onboarding-dismiss-btn], button[type='submit']");
+        btn?.setAttribute("aria-busy", "true");
+        try {
+          const core = typeof window !== "undefined" ? window.TeamInfoCore : null;
+          const csrf = core?.getCsrfToken?.() || "";
+          const resp = await fetch(form.action, {
+            method: "POST",
+            headers: {
+              Accept: "application/json",
+              "X-Requested-With": "XMLHttpRequest",
+              ...(csrf ? { "X-CSRFToken": csrf } : {}),
+            },
+            credentials: "same-origin",
+            body: new FormData(form),
+          });
+          if (!resp.ok) throw new Error("onboarding dismiss failed");
+          const card = form.closest("[data-onboarding-card]");
+          card?.remove();
+          core?.announce?.("已关闭快速上手卡");
+          core?.showToast?.("已关闭快速上手指南", { level: "info" });
+        } catch {
+          form.submit();
+        } finally {
+          busy = false;
+          btn?.removeAttribute("aria-busy");
+        }
+      });
+    });
+  };
+
   const enhanceAll = (root = document) => {
     if (!(root instanceof Document || root instanceof Element)) return;
     if (root instanceof HTMLSelectElement) {
@@ -1166,6 +1239,7 @@
     initDatePresets(root);
     initFilePickers(root);
     initChecklistFilters(root);
+    initOnboardingDismiss(root);
   };
 
   const init = (root = document) => {
@@ -1217,6 +1291,7 @@
     refreshSelect,
     enhanceAll,
     updateAdvancedFilterCount,
+    initOnboardingDismiss,
   };
 
   document.addEventListener("DOMContentLoaded", () => {

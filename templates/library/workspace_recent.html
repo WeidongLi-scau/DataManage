@@ -29,7 +29,7 @@
       <span class="result-count tabular">{% if page_obj %}{{ page_obj.paginator.count }}{% else %}{{ personal_items|length }}{% endif %} 项</span>
     </div>
     {% if personal_items %}
-      <ul class="workflow-material-list" data-quick-preview-scope>
+      <ul class="workflow-material-list" data-kbd-list data-quick-preview-scope>
         {% for entry in personal_items %}
           <li>
             {% with thumb_url=entry.material|thumbnail_url %}<span class="file-badge{% if thumb_url %} has-thumb{% endif %}" data-ext="{{ entry.material|ext_badge_key }}" aria-hidden="true">{% if thumb_url %}<img class="file-badge-thumb" src="{{ thumb_url }}" alt="" loading="lazy" decoding="async" width="44" height="32">{% else %}{{ entry.material|ext_badge_label }}{% endif %}</span>{% endwith %}
@@ -66,11 +66,8 @@
         {% endfor %}
       </ul>
     {% else %}
-      <div class="empty-state">
-        <h3>暂无个人访问记录</h3>
-        <p>浏览、在线预览或下载任意资料后，将自动出现在这里。</p>
-        <a class="button primary" href="{% url 'home' %}">浏览资料库</a>
-      </div>
+      {% url 'home' as home_url %}
+      {% include 'library/partials/empty_state.html' with empty_icon="inbox" empty_title="暂无个人访问记录" empty_description="浏览、在线预览或下载任意资料后，将自动出现在这里。" empty_primary_url=home_url empty_primary_label="浏览资料库" %}
     {% endif %}
   </section>
 {% endif %}
@@ -82,7 +79,7 @@
       <span class="result-count tabular">{% if page_obj %}{{ page_obj.paginator.count }}{% else %}{{ team_accesses|length }}{% endif %} 项</span>
     </div>
     {% if team_accesses %}
-      <ul class="workflow-material-list" data-quick-preview-scope>
+      <ul class="workflow-material-list"{% if not personal_items %} data-kbd-list{% endif %} data-quick-preview-scope>
         {% for entry in team_accesses %}
           <li>
             {% with thumb_url=entry.material|thumbnail_url %}<span class="file-badge{% if thumb_url %} has-thumb{% endif %}" data-ext="{{ entry.material|ext_badge_key }}" aria-hidden="true">{% if thumb_url %}<img class="file-badge-thumb" src="{{ thumb_url }}" alt="" loading="lazy" decoding="async" width="44" height="32">{% else %}{{ entry.material|ext_badge_label }}{% endif %}</span>{% endwith %}
@@ -119,10 +116,7 @@
         {% endfor %}
       </ul>
     {% else %}
-      <div class="empty-state">
-        <h3>暂无团队访问记录</h3>
-        <p>授权项目组成员查看或下载资料后，将在此展示最新动态。</p>
-      </div>
+      {% include 'library/partials/empty_state.html' with empty_icon="inbox" empty_title="暂无团队访问记录" empty_description="授权项目组成员查看或下载资料后，将在此展示最新动态。" %}
     {% endif %}
   </section>
 
@@ -132,7 +126,7 @@
       <span class="result-count tabular">{{ team_updates|length }} 项</span>
     </div>
     {% if team_updates %}
-      <ul class="workflow-material-list" data-quick-preview-scope>
+      <ul class="workflow-material-list"{% if not personal_items and not team_accesses %} data-kbd-list{% endif %} data-quick-preview-scope>
         {% for material in team_updates %}
           <li>
             {% with thumb_url=material|thumbnail_url %}<span class="file-badge{% if thumb_url %} has-thumb{% endif %}" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{% if thumb_url %}<img class="file-badge-thumb" src="{{ thumb_url }}" alt="" loading="lazy" decoding="async" width="44" height="32">{% else %}{{ material|ext_badge_label }}{% endif %}</span>{% endwith %}
@@ -169,10 +163,7 @@
         {% endfor %}
       </ul>
     {% else %}
-      <div class="empty-state">
-        <h3>暂无团队更新</h3>
-        <p>当前可访问项目组尚未新增资料。</p>
-      </div>
+      {% include 'library/partials/empty_state.html' with empty_icon="inbox" empty_title="暂无团队更新" empty_description="当前可访问项目组尚未新增资料。" %}
     {% endif %}
   </section>
 {% endif %}

@@ -1,7 +1,10 @@
 {% extends 'library/base.html' %}{% load static directory_tags library_extras %}
 {% block title %}我的星标 · 组内资料库{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/search.css' %}">{% endblock %}
-{% block extra_js %}<script src="{% static 'library/js/quick-preview.js' %}" defer></script>{% endblock %}
+{% block extra_js %}
+  <script src="{% static 'library/js/quick-preview.js' %}" defer></script>
+  <script src="{% static 'library/js/list-actions.js' %}" defer></script>
+{% endblock %}
 {% block content %}
 <section class="page-heading">
   <div>
@@ -31,7 +34,7 @@
     <h2 id="starred-list-heading">星标清单 · <span class="tabular">{{ page_obj.paginator.count }}</span> 项</h2>
   </div>
   {% if page_obj.object_list %}
-    <div class="material-list" data-quick-preview-scope>
+    <div class="material-list" data-kbd-list data-quick-preview-scope>
       {% for material in page_obj.object_list %}
         <article class="material-card workspace-material-card">
           {% with thumb_url=material|thumbnail_url %}<div class="file-badge{% if thumb_url %} has-thumb{% endif %}" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{% if thumb_url %}<img class="file-badge-thumb" src="{{ thumb_url }}" alt="" loading="lazy" decoding="async" width="44" height="32">{% else %}{{ material|ext_badge_label }}{% endif %}</div>{% endwith %}
@@ -66,10 +69,10 @@
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
               </a>
             {% endif %}
-            <form method="post" action="{% url 'material_star_toggle' material.pk %}" class="inline-action-form">
+            <form method="post" action="{% url 'material_star_toggle' material.pk %}" class="inline-action-form" data-star-form>
               {% csrf_token %}
               <input type="hidden" name="next" value="{{ request.get_full_path }}">
-              <button type="submit" class="button sm ghost">取消星标<span class="visually-hidden"> {{ material.title }}</span></button>
+              <button type="submit" class="button sm ghost" data-star-toggle data-star-title="{{ material.title }}" aria-pressed="true">取消星标<span class="visually-hidden"> {{ material.title }}</span></button>
             </form>
             <a class="card-action" href="{% url 'material_detail' material.pk %}" aria-label="查看详情：{{ material.title }}">
               <span>查看</span>
@@ -81,16 +84,13 @@
     </div>
     {% include 'library/simple_pagination.html' %}
   {% else %}
-    <div class="empty-state">
-      <div class="empty-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg></div>
-      <h3>{% if query %}没有匹配的星标资料{% else %}暂无星标资料{% endif %}</h3>
-      <p>{% if query %}尝试调整关键词或查看全部星标。{% else %}在资料检索列表、项目目录、最近动态或详情页点击星标按钮，即可将常用文献或数据集收入此处。{% endif %}</p>
-      {% if query %}
-        <a class="button secondary" href="{% url 'workspace_starred' %}">查看全部星标</a>
-      {% else %}
-        <a class="button primary" href="{% url 'home' %}">前往资料检索</a>
-      {% endif %}
-    </div>
+    {% url 'workspace_starred' as starred_url %}
+    {% url 'home' as home_url %}
+    {% if query %}
+      {% include 'library/partials/empty_state.html' with empty_icon="star" empty_title="没有匹配的星标资料" empty_description="尝试调整关键词或查看全部星标。" empty_primary_url=starred_url empty_primary_label="查看全部星标" empty_primary_variant="secondary" %}
+    {% else %}
+      {% include 'library/partials/empty_state.html' with empty_icon="star" empty_title="暂无星标资料" empty_description="在资料检索列表、项目目录、最近动态或详情页点击星标按钮，即可将常用文献或数据集收入此处。" empty_primary_url=home_url empty_primary_label="前往资料检索" %}
+    {% endif %}
   {% endif %}
 </section>
 {% endblock %}

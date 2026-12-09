@@ -4,6 +4,31 @@
     const copyText = core.copyText || (async () => false);
     const showToast = core.showToast || (() => null);
 
+    // Mobile responsive publication filter disclosure (< 48rem collapsed unless active)
+    const pubFilters = document.querySelector("[data-pub-filters]");
+    if (pubFilters) {
+      if (typeof window.matchMedia === "function") {
+        const mobileMq = window.matchMedia("(max-width: 48rem)");
+        if (mobileMq.matches && !pubFilters.dataset.keepOpen) {
+          pubFilters.open = false;
+        }
+        pubFilters.querySelector("summary")?.addEventListener("click", () => {
+          pubFilters.dataset.userToggled = "1";
+        });
+        const syncPubFilters = (mq) => {
+          if (!mq.matches) {
+            pubFilters.open = true;
+          } else if (!pubFilters.dataset.keepOpen && !pubFilters.dataset.userToggled) {
+            pubFilters.open = false;
+          }
+        };
+        if (typeof mobileMq.addEventListener === "function") {
+          mobileMq.addEventListener("change", syncPubFilters);
+        }
+      }
+      pubFilters.dataset.filtersReady = "1";
+    }
+
     // [data-pub-sort] autosubmit progressive enhancement
     document.querySelectorAll("[data-pub-sort]").forEach((select) => {
       select.addEventListener("change", () => {
@@ -78,9 +103,19 @@
           .map((item) => item.querySelector(`[data-cite-panel="${format}"]`)?.textContent?.trim() || "")
           .filter(Boolean);
         if (!entries.length) return;
-        const joined = entries.join(format === "bibtex" ? "\n\n" : "\n");
+        const joined =
+          format === "csljson"
+            ? `[\n${entries.join(",\n")}\n]`
+            : entries.join(format === "bibtex" || format === "ris" ? "\n\n" : "\n");
         const copied = Boolean(await copyText(joined, { trigger: btn, silent: true }));
-        const labels = { gbt: "GB/T 7714", apa: "APA", bibtex: "BibTeX" };
+        const labels = {
+          gbt: "GB/T 7714",
+          apa: "APA",
+          ieee: "IEEE",
+          bibtex: "BibTeX",
+          ris: "RIS",
+          csljson: "CSL-JSON",
+        };
         const msg = copied
           ? `已批量复制 ${entries.length} 篇 ${labels[format] || format} 参考文献`
           : "批量复制失败，请检查剪贴板权限";

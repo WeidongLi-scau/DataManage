@@ -1,0 +1,372 @@
+@layer pages {
+  /* Personal Workbench & Deliverable Checklist */
+  .workbench-summary {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.625rem;
+    margin-block-end: 1rem;
+  }
+
+  @media (min-width: 48rem) {
+    .workbench-summary {
+      grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+    }
+  }
+
+  .workbench-stat {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-inline-size: 0;
+    padding: 0.75rem 0.875rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    box-shadow: var(--shadow-xs);
+  }
+
+  .workbench-stat-label {
+    font-size: 0.78125rem;
+    color: var(--muted);
+    line-height: 1.35;
+  }
+
+  .workbench-stat-value {
+    font-size: 1.375rem;
+    font-weight: 700;
+    line-height: 1.2;
+    color: var(--text);
+  }
+
+  .workbench-stat.is-alert .workbench-stat-value {
+    color: var(--warn-ink);
+  }
+
+  .workbench-stat.is-danger .workbench-stat-value {
+    color: var(--bad-ink);
+  }
+
+  .workbench-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+  }
+
+  @media (min-width: 54rem) {
+    .workbench-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      align-items: start;
+    }
+
+    .workbench-card.is-wide {
+      grid-column: 1 / -1;
+    }
+  }
+
+  .workbench-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    min-inline-size: 0;
+    padding: 1rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    box-shadow: var(--shadow-xs);
+  }
+
+  .workbench-card-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 0.75rem;
+    min-inline-size: 0;
+  }
+
+  .workbench-card-head h2 {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 660;
+    line-height: 1.35;
+    color: var(--text);
+  }
+
+  .workbench-card-count {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.125rem 0.5rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-pill);
+    background: var(--surface-subtle);
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+    font-weight: 600;
+  }
+
+  .workbench-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    min-inline-size: 0;
+  }
+
+  .workbench-item {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-inline-size: 0;
+    padding: 0.625rem 0.75rem;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--surface-subtle);
+  }
+
+  .workbench-item-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.375rem 0.5rem;
+    min-inline-size: 0;
+  }
+
+  .workbench-item-title {
+    font-weight: 600;
+    font-size: 0.875rem;
+    line-height: 1.4;
+    color: var(--accent-ink);
+    text-decoration: none;
+    overflow-wrap: anywhere;
+  }
+
+  .workbench-item-title:hover {
+    text-decoration: underline;
+    text-underline-offset: 0.16em;
+  }
+
+  .workbench-item-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 0.625rem;
+    font-size: 0.78125rem;
+    line-height: 1.4;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+  }
+
+  .workbench-item-note {
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+  }
+
+  .workbench-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.0625rem 0.4375rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-pill);
+    background: var(--surface);
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .workbench-pill.is-overdue {
+    color: var(--bad-ink);
+    background: var(--bad-bg);
+    border-color: var(--bad-border);
+  }
+
+  .workbench-pill.is-soon {
+    color: var(--warn-ink);
+    background: var(--warn-bg);
+    border-color: var(--warn-border);
+  }
+
+  .workbench-pill.is-ok {
+    color: var(--ok-ink);
+    background: var(--ok-bg);
+    border-color: var(--ok-border);
+  }
+
+  .workbench-empty {
+    margin: 0;
+    padding: 0.75rem 0.875rem;
+    border: 1px dashed var(--border);
+    border-radius: var(--radius-md);
+    font-size: 0.8125rem;
+    color: var(--muted);
+  }
+
+  .workbench-card-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    padding-block-start: 0.25rem;
+  }
+
+  /* Deliverable Checklist & Native <progress> Bar */
+  .deliverable-checklist-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    min-inline-size: 0;
+    margin-block-end: 0.875rem;
+    padding: 0.75rem 0.875rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--surface-subtle);
+  }
+
+  .deliverable-checklist-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.375rem 0.75rem;
+    min-inline-size: 0;
+  }
+
+  .deliverable-checklist-label {
+    font-size: 0.875rem;
+    font-weight: 640;
+    color: var(--text);
+  }
+
+  .deliverable-checklist-stats {
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+
+  .deliverable-progress {
+    --deliverable-fill: var(--accent);
+    appearance: none;
+    display: block;
+    inline-size: 100%;
+    block-size: 0.5rem;
+    border: 0 solid;
+    border-radius: var(--radius-pill);
+    background: var(--surface-strong);
+    overflow: clip;
+  }
+
+  .deliverable-progress.is-complete {
+    --deliverable-fill: var(--ok-dot);
+  }
+
+  .deliverable-progress::-webkit-progress-bar {
+    background: transparent;
+  }
+
+  .deliverable-progress::-webkit-progress-value {
+    background: var(--deliverable-fill);
+    border-radius: var(--radius-pill);
+    transition: inline-size 0.25s ease;
+  }
+
+  .deliverable-progress::-moz-progress-bar {
+    background: var(--deliverable-fill);
+    border-radius: var(--radius-pill);
+    transition: inline-size 0.25s ease;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .deliverable-progress::-webkit-progress-value {
+      transition: none;
+    }
+
+    .deliverable-progress::-moz-progress-bar {
+      transition: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .deliverable-progress {
+      border: 1px solid ButtonText;
+      forced-color-adjust: none;
+    }
+
+    .deliverable-progress::-webkit-progress-value {
+      background: Highlight;
+    }
+
+    .deliverable-progress::-moz-progress-bar {
+      background: Highlight;
+    }
+
+    .workbench-card,
+    .workbench-stat,
+    .workbench-item,
+    .workbench-pill,
+    .deliverable-checklist-bar {
+      border-color: ButtonText;
+    }
+  }
+
+  .deliverable-checklist-details {
+    min-inline-size: 0;
+  }
+
+  .deliverable-checklist-summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-block-size: 1.75rem;
+    font-size: 0.8125rem;
+    font-weight: 560;
+    color: var(--accent-ink);
+    cursor: pointer;
+  }
+
+  .deliverable-checklist-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.375rem;
+    margin-block-start: 0.5rem;
+    padding: 0;
+    list-style: none;
+  }
+
+  @media (min-width: 48rem) {
+    .deliverable-checklist-list {
+      grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+    }
+  }
+
+  .deliverable-checklist-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    min-inline-size: 0;
+    padding: 0.4375rem 0.625rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    font-size: 0.8125rem;
+  }
+
+  .deliverable-checklist-item-path {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+    color: var(--text);
+    text-decoration: none;
+  }
+
+  a.deliverable-checklist-item-path:hover {
+    color: var(--accent-ink);
+    text-decoration: underline;
+  }
+}

@@ -1,0 +1,16 @@
+<div class="confirm-action-wrap" data-confirm-wrap>
+  <details class="confirm-inline-fallback" data-confirm-fallback>
+    <summary class="{{ trigger_class|default:'button sm danger' }}">{{ trigger_label|default:"删除" }}{% if trigger_sr_suffix %}<span class="visually-hidden"> {{ trigger_sr_suffix }}</span>{% endif %}</summary>
+    <div class="confirm-inline-box">
+      <span>{{ confirm_body|default:"确认执行此不可逆操作？" }}</span>
+      <form method="post" action="{{ action_url }}" class="inline-action-form" data-confirm-form data-confirm-title="{{ confirm_title|default:'确认执行此操作？' }}" data-confirm-body="{{ confirm_body|default:'此操作生效后无法自动撤销，请确认后再继续。' }}" data-confirm-submit="{{ confirm_submit|default:'确认执行' }}">
+        {% csrf_token %}
+        {% if field_name %}<input type="hidden" name="{{ field_name }}" value="{{ field_value }}">{% endif %}
+        {% if extra_name %}<input type="hidden" name="{{ extra_name }}" value="{{ extra_value }}">{% endif %}
+        {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
+        <button type="submit" class="button sm danger">{{ confirm_submit|default:"确认执行" }}</button>
+      </form>
+    </div>
+  </details>
+  <button type="button" class="{{ trigger_class|default:'button sm danger' }}" data-confirm-trigger data-js-only hidden>{{ trigger_label|default:"删除" }}{% if trigger_sr_suffix %}<span class="visually-hidden"> {{ trigger_sr_suffix }}</span>{% endif %}</button>
+</div>

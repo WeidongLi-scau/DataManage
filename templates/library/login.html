@@ -140,6 +140,7 @@
     {% endif %}
     <form method="post" class="stack-form" aria-labelledby="login-heading">
       {% csrf_token %}
+      {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
       {% for field in form %}
         {% with prepared=field|prepare_password_field %}
           <div class="field">
@@ -164,6 +165,11 @@
       {% endfor %}
       <button class="button primary full" type="submit">进入资料库</button>
     </form>
+    {% if oidc_enabled %}
+      <div class="login-note">
+        <a class="button secondary full" href="{{ oidc_login_url }}">统一认证登录 (OIDC)</a>
+      </div>
+    {% endif %}
     <div class="login-note">
       <p>仅限授权成员在内网或受保护通道访问</p>
       <p>首次登录须修改初始密码 · 忘记密码请联系管理员</p>

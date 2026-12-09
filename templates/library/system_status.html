@@ -6,24 +6,33 @@
 <div class="page-heading">
   <div>
     <h1>系统状态</h1>
-    <p>实时观测存储容量、异步文件处理队列、全文检索健康度与僵死任务恢复。</p>
+    <p>实时观测存储容量、异步文件处理队列、全文检索断路器、死信队列与最近灾备状态。</p>
   </div>
   <div class="heading-actions">
-    <a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a>
+    {% if is_auditor %}
+      <span class="status-word neutral">安全审计只读视图</span>
+    {% endif %}
+    {% if request.user.is_staff or request.user.is_superuser or can_manage_any_group %}
+      <a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a>
+    {% else %}
+      <a class="button ghost" href="{% url 'home' %}">返回首页</a>
+    {% endif %}
   </div>
 </div>
 
 {% if low_disk %}
-  <div class="alert warning status-alert"><span>可用磁盘空间低于 2 GB，请尽快清理或扩容。当前系统未配置自动异地备份，磁盘故障可能导致数据丢失。</span></div>
+  <div class="alert warning status-alert"><span>可用磁盘空间低于 2 GB，请尽快清理或扩容，并定期验证离线灾备快照。</span></div>
 {% endif %}
 
 {% if stale_processing_count %}
   <div class="alert warning status-alert">
     <span>检测到 <strong class="tabular">{{ stale_processing_count }}</strong> 个长时间停留在“处理中”的超时僵死任务，可立即释放以便重试。</span>
-    <form method="post" action="{% url 'recover_stale_tasks' %}" class="inline-action-form">
-      {% csrf_token %}
-      <button type="submit" class="button sm primary">自动释放僵死任务</button>
-    </form>
+    {% if can_manage_system %}
+      <form method="post" action="{% url 'recover_stale_tasks' %}" class="inline-action-form">
+        {% csrf_token %}
+        <button type="submit" class="button sm primary">自动释放僵死任务</button>
+      </form>
+    {% endif %}
   </div>
 {% endif %}
 
@@ -77,6 +86,13 @@
     <div class="service-telemetry">
       <span>活跃可检索资料 <strong class="tabular">{{ active_indexable_count }}</strong></span>
       <span>已索引文档 <strong class="tabular">{% if meili_doc_count is not None %}{{ meili_doc_count }}{% else %}—{% endif %}</strong></span>
+      {% if search_enabled %}
+        {% if meili_circuit.is_open %}
+          <span class="processing-pill failed">断路器：已熔断（约 {{ meili_circuit.retry_after_seconds }}s 后恢复 · 失败 {{ meili_circuit.failure_count }} 次）</span>
+        {% else %}
+          <span class="status-word ok">断路器：闭合{% if meili_circuit.failure_count %}（近期失败 {{ meili_circuit.failure_count }}/{{ meili_circuit.threshold }}）{% endif %}</span>
+        {% endif %}
+      {% endif %}
       {% if not search_enabled %}
         <span class="status-word neutral">索引同步已关闭</span>
       {% elif not search_available or index_drift is None %}
@@ -89,12 +105,14 @@
         <span class="processing-pill failed">偏差 {{ index_drift_abs }} 条</span>
       {% endif %}
     </div>
-    <div class="service-health-actions">
-      <form method="post" action="{% url 'system_reindex_search' %}" class="inline-action-form">
-        {% csrf_token %}
-        <button type="submit" class="button sm secondary"{% if not search_enabled %} disabled{% endif %}>后台重建 / 同步索引</button>
-      </form>
-    </div>
+    {% if can_manage_system %}
+      <div class="service-health-actions">
+        <form method="post" action="{% url 'system_reindex_search' %}" class="inline-action-form">
+          {% csrf_token %}
+          <button type="submit" class="button sm secondary"{% if not search_enabled %} disabled{% endif %}>后台重建 / 同步索引</button>
+        </form>
+      </div>
+    {% endif %}
   </article>
   <article class="service-health-card">
     <div class="service-health-head">
@@ -107,32 +125,66 @@
       {% if queue_mode == 'sync' %}
         当前为单机同步模式，上传时直接完成文本抽取与预览转换；运行日志输出至服务标准输出。
       {% else %}
-        当前为 RQ 异步队列模式，支持幂等校验、背压保护与僵死任务释放。
+        当前为 RQ 异步队列模式，支持指数退避重试、背压保护、死信队列检视与僵死任务释放。
       {% endif %}
     </p>
     {% if queue_mode == 'async' %}
       <div class="service-telemetry">
         <span>处理队列 (default) <strong class="tabular">{{ rq_queue_depth }}</strong></span>
         <span>索引队列 (search) <strong class="tabular">{{ rq_search_queue_depth }}</strong></span>
-        <span>失败任务 (failed) <strong class="tabular">{{ rq_failed_job_count }}</strong></span>
+        <span>死信失败任务 (failed) <strong class="tabular">{{ rq_failed_job_count }}</strong></span>
       </div>
+    {% endif %}
+  </article>
+  <article class="service-health-card">
+    <div class="service-health-head">
+      <h2>最近灾备快照（只读）</h2>
+      {% if backup_status %}
+        <span class="processing-pill {% if backup_status.ok %}ready{% else %}failed{% endif %}">
+          {% if backup_status.ok %}校验通过{% else %}校验异常{% endif %}
+        </span>
+      {% else %}
+        <span class="status-word neutral">暂无状态记录</span>
+      {% endif %}
+    </div>
+    {% if backup_status %}
+      <p class="muted service-health-desc">
+        由宿主机 <code>scripts/backup.sh</code> 生成并只读挂载，Web 容器无备份目录写入权限。
+      </p>
+      <div class="service-telemetry">
+        <span>模式 <strong>{{ backup_status.mode|default:'—' }}</strong></span>
+        <span>体积 <strong class="tabular">{{ backup_status.bytes|filesizeformat }}</strong></span>
+        <span>时间 <strong>{{ backup_status.timestamp|default:'—' }}</strong></span>
+        {% if backup_status.sha256_short %}
+          <span>SHA-256 <code>{{ backup_status.sha256_short }}…</code></span>
+        {% endif %}
+      </div>
+    {% else %}
+      <p class="muted service-health-desc">尚未检测到只读备份状态文件（<code>status.json</code>），请定期执行 <code>scripts/backup.sh</code> 离线备份。</p>
     {% endif %}
   </article>
 </section>
 
 <section class="manage-panel status-panel" aria-labelledby="group-storage-caption">
   <div class="table-toolbar">
-    <h2>存储空间分布与待回收估算</h2>
-    <form method="post" action="{% url 'system_status' %}" class="inline-action-form">
-      {% csrf_token %}
-      <input type="hidden" name="action" value="refresh_storage">
-      <button type="submit" class="button sm secondary">刷新存储估算</button>
-    </form>
+    <div>
+      <h2>存储空间分布与待回收估算</h2>
+      {% if orphan_cached_at %}
+        <p class="muted table-count">缓存扫描时间：{{ orphan_cached_at }}</p>
+      {% endif %}
+    </div>
+    {% if can_manage_system %}
+      <form method="post" action="{% url 'system_status' %}" class="inline-action-form">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="refresh_storage">
+        <button type="submit" class="button sm secondary">刷新扫描</button>
+      </form>
+    {% endif %}
   </div>
   <div class="storage-summary-strip">
     <span>总对象存储 <strong class="tabular">{{ stored_bytes|filesizeformat }}</strong></span>
     <span>有效引用 <strong class="tabular">{{ referenced_bytes|filesizeformat }}</strong></span>
-    <span>孤儿待回收 <strong class="tabular">{{ orphan_reclaimable_bytes|filesizeformat }}</strong>（<span class="tabular">{{ orphan_file_count }}</span> 项：数据库孤儿 <span class="tabular">{{ orphan_stored_file_count }}</span> / {{ orphan_stored_file_bytes|filesizeformat }} · 孤儿预览 <span class="tabular">{{ orphan_preview_count }}</span> / {{ orphan_preview_bytes|filesizeformat }} · 未追踪对象 <span class="tabular">{{ untracked_object_count }}</span> / {{ untracked_object_bytes|filesizeformat }} · 孤儿原件 <span class="tabular">{{ orphan_original_count }}</span> / {{ orphan_original_bytes|filesizeformat }} · 孤儿缩略图 <span class="tabular">{{ orphan_thumbnail_count }}</span> / {{ orphan_thumbnail_bytes|filesizeformat }}）</span>
+    <span>孤儿待回收 <strong class="tabular">{{ orphan_reclaimable_bytes|filesizeformat }}</strong>（<span class="tabular">{{ orphan_file_count }}</span> 项：数据库孤儿 <span class="tabular">{{ orphan_stored_file_count }}</span> / {{ orphan_stored_file_bytes|filesizeformat }} · 孤儿预览 <span class="tabular">{{ orphan_preview_count }}</span> / {{ orphan_preview_bytes|filesizeformat }} · 未追踪对象 <span class="tabular">{{ untracked_object_count }}</span> / {{ untracked_object_bytes|filesizeformat }} · 孤儿原件 <span class="tabular">{{ orphan_original_count }}</span> / {{ orphan_original_bytes|filesizeformat }} · 孤儿缩略图 <span class="tabular">{{ orphan_thumbnail_count }}</span> / {{ orphan_thumbnail_bytes|filesizeformat }} · 过期暂存/分片 <span class="tabular">{{ orphan_pending_upload_count }}</span> / {{ orphan_pending_upload_bytes|filesizeformat }}）</span>
   </div>
   {% if group_storage_rows %}
     <div class="table-wrap" tabindex="0" role="region" aria-labelledby="group-storage-caption">
@@ -178,6 +230,91 @@
   {% endif %}
 </section>
 
+{% if queue_mode == 'async' %}
+  <section id="rq-dlq" class="manage-panel status-panel" aria-labelledby="rq-dlq-caption">
+    <div class="table-toolbar">
+      <h2>RQ 死信队列（FailedJobRegistry，{{ rq_failed_job_count }}）</h2>
+    </div>
+    {% if rq_dlq_jobs %}
+      <div class="table-wrap" tabindex="0" role="region" aria-labelledby="rq-dlq-caption">
+        <table class="manage-table" id="rq-dlq-table">
+          <caption id="rq-dlq-caption">最近进入死信队列的失败异步任务（堆栈已脱敏）</caption>
+          <thead>
+            <tr>
+              <th scope="col">队列 / 任务 ID</th>
+              <th scope="col">执行函数</th>
+              <th scope="col">结束时间</th>
+              <th scope="col">脱敏异常摘要</th>
+              {% if can_manage_system %}
+                <th scope="col">操作</th>
+              {% endif %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for job in rq_dlq_jobs %}
+              <tr>
+                <th scope="row"><code>{{ job.queue_name }}</code> · <code>{{ job.job_id }}</code></th>
+                <td data-label="执行函数"><code>{{ job.func_name }}</code></td>
+                <td data-label="结束时间">
+                  {% if job.ended_at %}
+                    <time datetime="{{ job.ended_at|date:'c' }}">{{ job.ended_at|date:'Y-m-d H:i' }}</time>
+                  {% else %}
+                    —
+                  {% endif %}
+                </td>
+                <td data-label="脱敏异常摘要">
+                  {% if job.exc_summary %}
+                    <details>
+                      <summary>查看异常摘要</summary>
+                      <pre tabindex="0" role="region" aria-label="任务 {{ job.job_id }} 异常摘要"><code>{{ job.exc_summary }}</code></pre>
+                    </details>
+                  {% else %}
+                    —
+                  {% endif %}
+                </td>
+                {% if can_manage_system %}
+                  <td data-label="操作">
+                    <div class="table-actions">
+                      <form method="post" action="{% url 'system_status' %}" class="inline-action-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="dlq_retry">
+                        <input type="hidden" name="queue_name" value="{{ job.queue_name }}">
+                        <input type="hidden" name="job_id" value="{{ job.job_id }}">
+                        <button type="submit" class="button sm secondary">重试入队</button>
+                      </form>
+                      <div class="confirm-action-wrap" data-confirm-wrap>
+                        <details class="confirm-inline-fallback" data-confirm-fallback>
+                          <summary class="button sm danger">清理<span class="visually-hidden"> {{ job.job_id }}</span></summary>
+                          <div class="confirm-inline-box">
+                            <span>确认永久移除此死信任务？</span>
+                            <form method="post" action="{% url 'system_status' %}" class="inline-action-form" data-confirm-form data-confirm-title="确认清理死信任务？" data-confirm-body="移除后任务 {{ job.job_id }} 将从 FailedJobRegistry 中删除且不可恢复。" data-confirm-submit="确认清理">
+                              {% csrf_token %}
+                              <input type="hidden" name="action" value="dlq_discard">
+                              <input type="hidden" name="queue_name" value="{{ job.queue_name }}">
+                              <input type="hidden" name="job_id" value="{{ job.job_id }}">
+                              <button type="submit" class="button sm danger">确认清理</button>
+                            </form>
+                          </div>
+                        </details>
+                        <button type="button" class="button sm danger" data-confirm-trigger data-js-only hidden>清理<span class="visually-hidden"> {{ job.job_id }}</span></button>
+                      </div>
+                    </div>
+                  </td>
+                {% endif %}
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <div class="empty-state">
+        <strong>死信队列为空</strong>
+        <p>当前没有滞留在 <code>FailedJobRegistry</code> 中的失败任务。</p>
+      </div>
+    {% endif %}
+  </section>
+{% endif %}
+
 {% if failed_count and failed_versions %}
   <section id="failed-versions" class="manage-panel status-panel">
     <div class="table-toolbar">
@@ -208,10 +345,12 @@
               <td data-label="错误说明">{{ version.error_message|friendly_error|default:'—' }}</td>
               <td data-label="操作">
                 <div class="table-actions">
-                  <form method="post" action="{% url 'retry_processing' version.material_id version.pk %}" class="inline-action-form">
-                    {% csrf_token %}
-                    <button type="submit" class="button sm secondary">重试</button>
-                  </form>
+                  {% if can_manage_system %}
+                    <form method="post" action="{% url 'retry_processing' version.material_id version.pk %}" class="inline-action-form">
+                      {% csrf_token %}
+                      <button type="submit" class="button sm secondary">重试</button>
+                    </form>
+                  {% endif %}
                   <a class="table-action" href="{% url 'material_detail' version.material_id %}">详情<span class="visually-hidden"> {{ version.material.title }}</span></a>
                 </div>
               </td>
@@ -228,7 +367,7 @@
   <ul>
     <li>成员账户、项目授权组、专题合集、分类与期刊目录统一在“系统管理”中维护。</li>
     <li>全文搜索索引可随时通过上方重建入口或管理命令从数据库元数据与已抽取正文无损重建。</li>
-    <li>相同内容文件通过 SHA-256 共享底层对象，请勿手工删除存储目录中的文件；可通过 <code>manage.py gc_storage</code> 离线安全清理孤儿对象。</li>
+    <li>相同内容文件通过 SHA-256 共享底层对象，请勿手工删除存储目录中的文件；可通过 <code>manage.py gc_storage</code> 或 <code>manage.py run_maintenance</code> 安全维护。</li>
   </ul>
   {% if queue_mode == 'sync' %}
     <code>日志位置：Django 启动终端 / 标准输出（同步模式）。</code>

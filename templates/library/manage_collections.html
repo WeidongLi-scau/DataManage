@@ -17,6 +17,11 @@
   </div>
 </div>
 
+<nav class="filter-tabs" aria-label="合集视图切换">
+  <a href="{% url 'collections_index' %}">公开/可见合集</a>
+  <a href="{% url 'manage_collections' %}" aria-current="page">合集管理</a>
+</nav>
+
 <div class="manage-workspace-stack">
   {% if editing %}
     <section class="manage-panel manage-edit-panel">

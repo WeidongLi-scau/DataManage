@@ -1,6 +1,7 @@
 {% extends 'library/base.html' %}{% load static library_extras %}
 {% block title %}{{ collection.name }} · 阅读清单{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
+{% block extra_js %}<script src="{% static 'library/js/collection-picker.js' %}" defer></script>{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>
@@ -16,6 +17,7 @@
     <p>{{ collection.description|default:'按策展顺序与阅读笔记组织的资料清单。' }}</p>
   </div>
   <div class="heading-actions">
+    <a class="button secondary" href="{{ export_collection_url|default:'/collections/' }}">导出合集档案包 (.zip)</a>
     {% if user_can_manage %}
       <a class="button secondary" href="{% url 'edit_collection' collection.pk %}">编辑清单信息</a>
     {% endif %}
@@ -26,8 +28,11 @@
 <div class="manage-workspace-stack">
   {% if user_can_manage and addable_materials %}
     <section class="manage-panel">
-      <h2>向清单添加资料</h2>
-      <form method="post" action="{% url 'collection_detail' collection.pk %}" class="manage-form inline-grid-form">
+      <div class="table-toolbar">
+        <h2>向清单添加资料</h2>
+        <button type="button" class="button sm primary" command="show-modal" commandfor="collection-picker-dialog" data-collection-picker-open data-collection-picker-replaces="[data-collection-fallback-form]" data-js-only hidden>检索并添加资料</button>
+      </div>
+      <form method="post" action="{% url 'collection_detail' collection.pk %}" class="manage-form inline-grid-form" data-collection-fallback-form>
         {% csrf_token %}
         <input type="hidden" name="action" value="add_item">
         <div class="field">
@@ -51,6 +56,45 @@
           <button type="submit" class="button primary">加入清单</button>
         </div>
       </form>
+      <dialog id="collection-picker-dialog" class="modal-dialog" closedby="any" aria-labelledby="collection-picker-title" data-collection-picker-dialog data-search-url="{% url 'collection_candidate_materials_search' collection.pk %}">
+        <div class="dialog-head">
+          <h1 id="collection-picker-title">检索并添加资料</h1>
+          <form method="dialog">
+            <button type="submit" class="icon-button" aria-label="关闭">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+            </button>
+          </form>
+        </div>
+        <form method="post" action="{% url 'collection_detail' collection.pk %}" class="manage-form" data-collection-picker-form>
+          {% csrf_token %}
+          <input type="hidden" name="action" value="add_item">
+          <input type="hidden" name="material_id" value="" data-collection-picker-value>
+          <div class="dialog-body">
+            <div class="field">
+              <label for="collection-picker-search">检索候选资料</label>
+              <input id="collection-picker-search" type="search" role="combobox" autocomplete="off" autofocus placeholder="输入标题、文件名或标签筛选候选资料…" aria-autocomplete="list" aria-expanded="false" aria-controls="collection-picker-results" aria-describedby="collection-picker-status" data-collection-picker-input>
+              <div id="collection-picker-results" class="relation-suggest-list" role="listbox" aria-label="候选资料列表" data-collection-picker-results hidden></div>
+              <p id="collection-picker-status" class="muted" role="status" aria-live="polite" data-collection-picker-status>输入关键词或从候选列表中点选要加入的资料。</p>
+            </div>
+            <div class="field">
+              <label for="collection-picker-selected">已选资料</label>
+              <input id="collection-picker-selected" type="text" readonly value="" placeholder="尚未选择资料" data-collection-picker-selected>
+            </div>
+            <div class="field">
+              <label for="collection-picker-pos">排序序号（选填）</label>
+              <input id="collection-picker-pos" type="number" name="position" min="0" placeholder="如：1">
+            </div>
+            <div class="field">
+              <label for="collection-picker-note">策展备注（选填）</label>
+              <input id="collection-picker-note" type="text" name="curator_note" maxlength="1000" placeholder="阅读重点或背景提示…">
+            </div>
+          </div>
+          <div class="dialog-actions">
+            <button type="button" class="button ghost" data-dialog-close>取消</button>
+            <button type="submit" class="button primary" data-collection-picker-submit disabled>确认加入清单</button>
+          </div>
+        </form>
+      </dialog>
     </section>
   {% endif %}
 
@@ -121,11 +165,8 @@
 
     {% if user_can_manage and is_personal %}
       <div class="detail-danger-zone">
-        <form method="post" action="{% url 'collection_detail' collection.pk %}">
-          {% csrf_token %}
-          <input type="hidden" name="action" value="delete_collection">
-          <button type="submit" class="button sm danger">删除此个人阅读清单</button>
-        </form>
+        {% url 'collection_detail' collection.pk as col_del_url %}
+        {% include 'library/partials/confirm_inline_fallback.html' with action_url=col_del_url field_name='action' field_value='delete_collection' trigger_class='button sm danger' trigger_label='删除此个人阅读清单' trigger_sr_suffix='' confirm_title='确认删除个人阅读清单？' confirm_body='删除后该阅读清单及策展备注将被清除，清单内原有资料本身不会被删除。' confirm_submit='确认删除清单' %}
       </div>
     {% endif %}
   </section>

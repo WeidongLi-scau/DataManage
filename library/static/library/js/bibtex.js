@@ -159,7 +159,10 @@
 
       parseButton?.addEventListener("click", async () => {
         const bibtex = document.querySelector("#id_bibtex_raw");
-        const csrf = form?.querySelector('[name="csrfmiddlewaretoken"]')?.value;
+        const csrf =
+          window.TeamInfoCore?.getCsrfToken?.() ||
+          form?.querySelector('[name="csrfmiddlewaretoken"]')?.value ||
+          "";
         if (!bibtex?.value.trim()) {
           if (parseStatus) parseStatus.textContent = "请先粘贴 BibTeX 内容。";
           return;
@@ -169,7 +172,10 @@
         try {
           const response = await fetch("/bibliography/parse/", {
             method: "POST",
-            headers: { "Content-Type": "application/x-www-form-urlencoded", "X-CSRFToken": csrf },
+            headers: {
+              "Content-Type": "application/x-www-form-urlencoded",
+              ...(csrf ? { "X-CSRFToken": csrf } : {}),
+            },
             body: new URLSearchParams({ bibtex: bibtex.value, csrfmiddlewaretoken: csrf }),
             credentials: "same-origin",
           });

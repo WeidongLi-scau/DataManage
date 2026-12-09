@@ -1,0 +1,48 @@
+<section class="onboarding-card" data-onboarding-card aria-labelledby="onboarding-card-title">
+  <div class="onboarding-card-head">
+    <div class="onboarding-card-title-group">
+      <span class="onboarding-badge">新手引导</span>
+      <div>
+        <h2 id="onboarding-card-title">课题组资料库快速上手卡</h2>
+        <p class="muted onboarding-subtitle">4 步熟悉科研资料归档、检索与协作常用功能，熟悉后可随时关闭。</p>
+      </div>
+    </div>
+    <form method="post" action="{% url 'account_onboarding_dismiss' %}" class="onboarding-dismiss-form" data-onboarding-dismiss-form>
+      {% csrf_token %}
+      <input type="hidden" name="next" value="{{ request.get_full_path }}">
+      <button type="submit" class="button sm ghost" data-onboarding-dismiss-btn>不再提示</button>
+    </form>
+  </div>
+  <details class="onboarding-disclosure" data-onboarding-disclosure open>
+    <summary class="onboarding-summary">
+      <span>查看 4 步快速上手指南</span>
+      <span class="onboarding-summary-chevron" aria-hidden="true"></span>
+    </summary>
+    <ol class="onboarding-steps">
+      <li class="onboarding-step">
+        <strong>全文与书目检索</strong>
+        <span>按 <kbd>/</kbd> 快速聚焦搜索框，或按 <kbd>⌘K</kbd> 跳转页面；支持卡片 / 表格视图切换与保存常用筛选组合。</span>
+      </li>
+      <li class="onboarding-step">
+        <strong>批量上传与目录归档</strong>
+        <span>前往 <a href="{% url 'upload' %}">上传资料</a> 拖入文件或整个文件夹，或在 <a href="{% url 'projects' %}">项目资料</a> 中按目录树管理归档。</span>
+      </li>
+      <li class="onboarding-step">
+        <strong>成果引文与阅读清单</strong>
+        <span>在 <a href="{% url 'publications' %}">已发表成果</a> 一键复制 GB/T 7714、APA 或 BibTeX 引文，并在 <a href="{% url 'collections_index' %}">合集与阅读清单</a> 整理文献。</span>
+      </li>
+      <li class="onboarding-step">
+        {% if request.user.is_staff or request.user.is_superuser %}
+          <strong>系统管理与治理</strong>
+          <span>前往 <a href="{% url 'management_home' %}">系统管理</a> 维护成员授权、项目组、标签治理与目录模板，或按 <kbd>?</kbd> 查看全部快捷键。</span>
+        {% elif can_manage_any_group %}
+          <strong>项目组负责人工具</strong>
+          <span>前往 <a href="{% url 'management_home' %}">管理首页</a> 管理负责项目的标签治理与目录结构模板，或按 <kbd>?</kbd> 查看全部快捷键。</span>
+        {% else %}
+          <strong>个人设置与 Agent 接入</strong>
+          <span>前往 <a href="{% url 'personal_settings' %}">个人设置</a> 切换外观主题，或在 <a href="{% url 'agent_skill' %}">Agent 与 Skill</a> 配置个人访问令牌。</span>
+        {% endif %}
+      </li>
+    </ol>
+  </details>
+</section>

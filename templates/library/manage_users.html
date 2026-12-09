@@ -38,6 +38,23 @@
           {% csrf_token %}
           <span id="user-form-title" class="visually-hidden">成员账户表单</span>
           {% include 'library/manage_form_fields.html' %}
+          {% if can_assign_security_role %}
+            <div class="field">
+              <label for="user-security-role">安全职责角色 (SoD)</label>
+              <select id="user-security-role" name="security_role">
+                {% for val, label in security_role_choices %}
+                  <option value="{{ val }}"{% if editing_security_role == val %} selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+              <div class="field-help">系统运维员与安全审计员受职责分离约束，无法持有超级管理员权限或加入/访问绝密分组。</div>
+            </div>
+          {% else %}
+            <div class="field">
+              <label for="user-security-role-readonly">安全职责角色 (SoD)</label>
+              <input id="user-security-role-readonly" type="text" readonly value="{% for val, label in security_role_choices %}{% if val == editing_security_role %}{{ label }}{% endif %}{% endfor %}">
+              <div class="field-help">仅标准超级管理员可修改安全职责角色。</div>
+            </div>
+          {% endif %}
           <div class="manage-access-summary" aria-labelledby="edit-access-summary-heading">
             <h3 id="edit-access-summary-heading">生效权限与负责分组说明</h3>
             {% if public_groups %}
@@ -113,6 +130,17 @@
             {% csrf_token %}
             <span id="user-form-title" class="visually-hidden">创建成员账户表单</span>
             {% include 'library/manage_form_fields.html' %}
+            {% if can_assign_security_role %}
+              <div class="field">
+                <label for="create-user-security-role">安全职责角色 (SoD)</label>
+                <select id="create-user-security-role" name="security_role">
+                  {% for val, label in security_role_choices %}
+                    <option value="{{ val }}"{% if editing_security_role == val %} selected{% endif %}>{{ label }}</option>
+                  {% endfor %}
+                </select>
+                <div class="field-help">系统运维员与安全审计员受职责分离约束，无法持有超级管理员权限或加入绝密分组。</div>
+              </div>
+            {% endif %}
             <div class="form-actions">
               <button class="button primary" type="submit">创建账户并生成密码</button>
             </div>
@@ -167,7 +195,7 @@
               <tr>
                 <th scope="row" class="col-nowrap">{{ user.username }}</th>
                 <td data-label="姓名" class="col-nowrap">{% if user.first_name or user.last_name %}{{ user|display_name }}{% else %}—{% endif %}</td>
-                <td data-label="角色" class="col-nowrap"><span class="cell-value">{% if user.is_superuser %}超级管理员{% elif user.is_staff %}管理员{% else %}成员{% endif %}{% if user.active_managed_groups %} <span class="acl-badge is-manager">负责人</span>{% endif %}</span></td>
+                <td data-label="角色" class="col-nowrap"><span class="cell-value">{% if user.is_superuser %}超级管理员{% elif user.is_staff %}管理员{% else %}成员{% endif %}{% if user.active_managed_groups %} <span class="acl-badge is-manager">负责人</span>{% endif %}{% if user.security_role and user.security_role != 'standard' %} <span class="role-badge">{{ user.security_role_label }}</span>{% endif %}</span></td>
                 <td data-label="状态" class="col-nowrap"><span class="status-dot-label {% if user.is_active %}is-active{% else %}is-inactive{% endif %}">{% if user.is_active %}启用{% else %}停用{% endif %}</span></td>
                 <td data-label="可访问分组">
                   <span class="cell-value">
@@ -175,6 +203,8 @@
                     <span class="muted">已停用（无访问权）</span>
                   {% elif user.effective_access_status == 'staff' %}
                     <span>全部启用分组（管理员权限）</span>{% if user.effective_group_entries %} <span class="muted">· 兼任负责人：{% for entry in user.effective_group_entries %}{{ entry.name }}{% if not forloop.last %}、{% endif %}{% endfor %}</span>{% endif %}
+                  {% elif user.effective_access_status == 'staff_restricted' %}
+                    <span>全部非绝密启用分组（受职责分离约束）</span>{% if user.effective_group_entries %} <span class="muted">· 兼任负责人：{% for entry in user.effective_group_entries %}{{ entry.name }}{% if not forloop.last %}、{% endif %}{% endfor %}</span>{% endif %}
                   {% else %}
                     {% for entry in user.effective_group_entries %}
                       <span>{{ entry.name }}{% if entry.is_manager and entry.is_public %}（公开·负责人）{% elif entry.is_manager %}（负责人）{% elif entry.is_public %}（公开）{% endif %}</span>{% if not forloop.last %}、{% endif %}

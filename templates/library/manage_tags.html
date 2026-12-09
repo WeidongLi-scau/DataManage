@@ -1,6 +1,12 @@
 {% extends 'library/base.html' %}{% load static %}
 {% block title %}标签治理与合并 · 系统管理{% endblock %}
-{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
+{% block extra_css %}
+  <link rel="stylesheet" href="{% static 'library/css/manage.css' %}">
+  <link rel="stylesheet" href="{% static 'library/css/search.css' %}">
+{% endblock %}
+{% block extra_js %}
+  <script src="{% static 'library/js/tag-autocomplete.js' %}" defer></script>
+{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>
@@ -41,12 +47,21 @@
             <th scope="row"><a class="tag tag-link" href="{% url 'home' %}?tags={{ tag.name|urlencode }}">{{ tag.name }}</a></th>
             <td data-label="关联资料数" class="tabular">{{ tag.count }}</td>
             <td data-label="重命名或合并">
-              <form method="post" action="{% url 'manage_tags' %}" class="inline-action-form">
+              <form method="post" action="{% url 'manage_tags' %}" class="inline-action-form tag-merge-form" data-tag-merge-form data-source-tag="{{ tag.name }}" data-affected-count="{{ tag.count }}" data-confirm-title="确认不可逆标签重命名 / 合并？" data-confirm-submit="确认重命名 / 合并">
                 {% csrf_token %}
                 <input type="hidden" name="source_tag_id" value="{{ tag.id }}">
                 <label for="merge-target-{{ tag.id }}" class="visually-hidden">将 {{ tag.name }} 合并或重命名为</label>
-                <input id="merge-target-{{ tag.id }}" type="text" name="target_name" maxlength="80" required placeholder="输入新名或已有标签名">
-                <button type="submit" class="button sm secondary">重命名 / 合并</button>
+                <div class="tag-suggest-host tag-merge-input-wrap" data-tag-suggest-url="{% url 'tags_suggest' %}" data-tag-single="true">
+                  <input id="merge-target-{{ tag.id }}" type="text" name="target_name" maxlength="80" required placeholder="输入新名或已有标签名">
+                </div>
+                <button type="submit" class="button sm secondary" data-js-only>重命名 / 合并</button>
+                <details class="confirm-inline-fallback" data-no-js-only>
+                  <summary class="button sm secondary">重命名 / 合并</summary>
+                  <div class="confirm-inline-box">
+                    <span>将把标签「{{ tag.name }}」（关联 {{ tag.count }} 份资料）合并或重命名为上方目标标签，合并后原标签将被移除且不可自动撤销。</span>
+                    <button type="submit" class="button sm danger">确认执行</button>
+                  </div>
+                </details>
               </form>
             </td>
           </tr>

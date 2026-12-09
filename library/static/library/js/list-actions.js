@@ -1,4 +1,108 @@
 (() => {
+  const initSelectionForm = (form) => {
+    if (!(form instanceof HTMLFormElement) || form.dataset.selectionReady === "1") return;
+    const scope = form.dataset.selectionScope || "";
+    const checkboxes = Array.from(
+      form.querySelectorAll('input[type="checkbox"][name="materials"], input[type="checkbox"][name="folders"], input[type="checkbox"][data-pub-select]')
+    );
+    if (!checkboxes.length) return;
+    form.dataset.selectionReady = "1";
+
+    const masterToggles = Array.from(
+      form.querySelectorAll("[data-select-page], [data-select-folders], [data-pub-select-all]")
+    );
+    const groupToggles = Array.from(form.querySelectorAll("[data-select-group]"));
+    const countEls = Array.from(form.querySelectorAll("[data-selection-count], [data-folder-selection-count], [data-pub-selected-count]"));
+    const stickyBar = form.querySelector("[data-sticky-bar]");
+    const clearBtn = form.querySelector("[data-clear-selection]");
+
+    const getGroupBoxes = (groupKey) =>
+      checkboxes.filter((box) => (box.dataset.selectionGroup || box.name || "") === groupKey);
+
+    const update = () => {
+      const checkedCount = checkboxes.filter((box) => box.checked).length;
+      masterToggles.forEach((toggle) => {
+        const targetGroup = toggle.dataset.selectTarget || "";
+        const targetBoxes = targetGroup ? getGroupBoxes(targetGroup) : checkboxes;
+        const gCount = targetBoxes.filter((b) => b.checked).length;
+        toggle.checked = targetBoxes.length > 0 && gCount === targetBoxes.length;
+        toggle.indeterminate = gCount > 0 && gCount < targetBoxes.length;
+      });
+      groupToggles.forEach((toggle) => {
+        const targetGroup = toggle.dataset.selectGroup || "";
+        const targetBoxes = targetGroup ? getGroupBoxes(targetGroup) : checkboxes;
+        const gCount = targetBoxes.filter((b) => b.checked).length;
+        toggle.checked = targetBoxes.length > 0 && gCount === targetBoxes.length;
+        toggle.indeterminate = gCount > 0 && gCount < targetBoxes.length;
+      });
+      countEls.forEach((el) => {
+        if (el.hasAttribute("data-folder-selection-count")) {
+          const folderCount = getGroupBoxes("folders").filter((b) => b.checked).length;
+          el.textContent = `已选 ${folderCount} 个文件夹`;
+        } else if (el.hasAttribute("data-pub-selected-count")) {
+          el.textContent = `已选 ${checkedCount} 篇`;
+        } else {
+          el.textContent = `已选 ${checkedCount} 项`;
+        }
+      });
+      if (stickyBar) {
+        if (checkedCount > 0) {
+          stickyBar.setAttribute("data-sticky-active", "");
+        } else {
+          stickyBar.removeAttribute("data-sticky-active");
+        }
+      }
+      if (checkboxes[0]) {
+        const emptyMsg =
+          scope === "folders" || form.classList.contains("folder-select-form")
+            ? "请先选择至少一个文件夹。"
+            : "请先选择至少一项资料。";
+        checkboxes[0].setCustomValidity(checkedCount > 0 ? "" : emptyMsg);
+      }
+    };
+
+    masterToggles.forEach((toggle) => {
+      toggle.addEventListener("change", () => {
+        const targetGroup = toggle.dataset.selectTarget || "";
+        const targetBoxes = targetGroup ? getGroupBoxes(targetGroup) : checkboxes;
+        targetBoxes.forEach((box) => {
+          box.checked = toggle.checked;
+        });
+        update();
+      });
+    });
+
+    groupToggles.forEach((toggle) => {
+      toggle.addEventListener("change", () => {
+        const targetGroup = toggle.dataset.selectGroup || "";
+        const targetBoxes = targetGroup ? getGroupBoxes(targetGroup) : checkboxes;
+        targetBoxes.forEach((box) => {
+          box.checked = toggle.checked;
+        });
+        update();
+      });
+    });
+
+    clearBtn?.addEventListener("click", () => {
+      checkboxes.forEach((box) => {
+        box.checked = false;
+      });
+      update();
+    });
+
+    checkboxes.forEach((box) => box.addEventListener("change", update));
+    update();
+  };
+
+  const initSelectionControllers = (root = document) => {
+    if (!(root instanceof Document || root instanceof Element)) return;
+    root.querySelectorAll(".bulk-select-form, .folder-select-form, form[data-selection-scope]").forEach(initSelectionForm);
+  };
+
+  window.TeamInfoListActions = {
+    initSelectionControllers,
+  };
+
   document.addEventListener("DOMContentLoaded", () => {
     const core = window.TeamInfoCore || {};
     const getCsrfToken = core.getCsrfToken || (() => "");
@@ -6,6 +110,8 @@
     const isImeEvent = core.isImeEvent || ((event) => Boolean(event?.isComposing || event?.keyCode === 229));
     const announce = core.announce || (() => {});
     const showToast = core.showToast || (() => null);
+
+    initSelectionControllers(document);
 
     const normalizeStarPath = (rawUrl) => {
       if (!rawUrl) return "";
@@ -33,7 +139,6 @@
       if (countEl && typeof count === "number") countEl.textContent = String(count);
     };
 
-    // Unified syncStarState across [data-star-form] and [data-star-url] elements
     const syncStarState = (targetUrl, { starred, count }) => {
       const targetPath = normalizeStarPath(targetUrl);
       if (!targetPath) return;
@@ -50,10 +155,30 @@
       });
     };
 
+    const postStarToggle = async (targetUrl, bodyForm = null) => {
+      const csrf = getCsrfToken();
+      const response = await fetch(targetUrl, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+          ...(csrf ? { "X-CSRFToken": csrf } : {}),
+        },
+        credentials: "same-origin",
+        ...(bodyForm ? { body: new FormData(bodyForm) } : {}),
+      });
+      if (!response.ok) throw new Error("star toggle failed");
+      return response.json();
+    };
+
     // §13 Material Star Toggle Progressive Enhancement ([data-star-form])
+    const isStarredWorkspacePage = () => window.location.pathname.includes("/workspace/starred");
     document.querySelectorAll("[data-star-form]").forEach((form) => {
       const btn = form.querySelector("[data-star-toggle]");
       if (!btn) return;
+      if (form.dataset.starReload === "true" || isStarredWorkspacePage()) {
+        return;
+      }
       let busy = false;
       form.addEventListener("submit", async (event) => {
         if (busy) {
@@ -64,24 +189,21 @@
         busy = true;
         btn.setAttribute("aria-busy", "true");
         try {
-          const csrf = getCsrfToken();
-          const response = await fetch(form.action, {
-            method: "POST",
-            headers: {
-              Accept: "application/json",
-              "X-Requested-With": "XMLHttpRequest",
-              ...(csrf ? { "X-CSRFToken": csrf } : {}),
-            },
-            credentials: "same-origin",
-            body: new FormData(form),
-          });
-          if (!response.ok) throw new Error("star toggle failed");
-          const data = await response.json();
+          const data = await postStarToggle(form.action, form);
           const starred = Boolean(data.starred);
           syncStarState(form.action, { starred, count: data.count });
           const msg = starred ? "已加入我的星标" : "已取消星标";
           announce(msg);
-          showToast(msg, { level: "success" });
+          showToast(msg, {
+            level: "success",
+            actionLabel: "撤销",
+            onUndo: async () => {
+              const undoData = await postStarToggle(form.action, form);
+              const nextStarred = Boolean(undoData.starred);
+              syncStarState(form.action, { starred: nextStarred, count: undoData.count });
+              showToast(nextStarred ? "已恢复星标" : "已撤销星标", { level: "info" });
+            },
+          });
         } catch {
           form.submit();
         } finally {
@@ -101,23 +223,21 @@
       btn.dataset.starBusy = "1";
       btn.setAttribute("aria-busy", "true");
       try {
-        const csrf = getCsrfToken();
-        const response = await fetch(starUrl, {
-          method: "POST",
-          headers: {
-            Accept: "application/json",
-            "X-Requested-With": "XMLHttpRequest",
-            ...(csrf ? { "X-CSRFToken": csrf } : {}),
-          },
-          credentials: "same-origin",
-        });
-        if (!response.ok) throw new Error("star toggle failed");
-        const data = await response.json();
+        const data = await postStarToggle(starUrl);
         const starred = Boolean(data.starred);
         syncStarState(starUrl, { starred, count: data.count });
         const msg = starred ? "已加入我的星标" : "已取消星标";
         announce(msg);
-        showToast(msg, { level: "success" });
+        showToast(msg, {
+          level: "success",
+          actionLabel: "撤销",
+          onUndo: async () => {
+            const undoData = await postStarToggle(starUrl);
+            const nextStarred = Boolean(undoData.starred);
+            syncStarState(starUrl, { starred: nextStarred, count: undoData.count });
+            showToast(nextStarred ? "已恢复星标" : "已撤销星标", { level: "info" });
+          },
+        });
       } catch {
         showToast("星标操作失败，请稍后重试", { level: "error" });
       } finally {
@@ -126,73 +246,92 @@
       }
     });
 
-    // §20 Material List Keyboard Navigation (j/k/Enter/p/s/Escape — IME & focus protected)
-    const kbdList = document.querySelector("[data-kbd-list]");
-    if (kbdList) {
-      let kbdIdx = -1;
-      const getCards = () => Array.from(kbdList.querySelectorAll(".material-card:not([hidden])"));
+    // §20 Unified List Keyboard Navigation (j/k/Enter/p/s/x/Escape — IME & focus protected)
+    const getKbdContainer = () =>
+      document.querySelector("[data-kbd-list]") ||
+      document.querySelector(".material-list, .pub-list, .workflow-material-list, .material-table tbody");
 
-      const setKbdActive = (nextIdx) => {
-        const cards = getCards();
-        if (!cards.length) return;
-        cards.forEach((card) => card.classList.remove("is-kbd-active"));
-        kbdIdx = Math.max(0, Math.min(cards.length - 1, nextIdx));
-        const active = cards[kbdIdx];
-        active.classList.add("is-kbd-active");
-        active.scrollIntoView({ block: "nearest" });
-        const titleLink = active.querySelector(".material-title");
-        if (titleLink instanceof HTMLElement) {
-          titleLink.focus({ preventScroll: true });
-        }
-      };
+    const getListItems = () => {
+      const listEl = getKbdContainer();
+      if (!listEl) return [];
+      const items = Array.from(
+        listEl.querySelectorAll(".material-card:not([hidden]), .pub-card:not([hidden]), :scope > li:not([hidden]), :scope > tr:not([hidden])")
+      );
+      return items.filter((item) => item.offsetParent !== null || !item.hidden);
+    };
 
-      document.addEventListener("keydown", (event) => {
-        if (isImeEvent(event)) return;
-        if (event.metaKey || event.ctrlKey || event.altKey) return;
-        if (document.querySelector("dialog[open]")) return;
-        if (document.querySelector('.ui-select-trigger[aria-expanded="true"]')) return;
-        try {
-          if (document.querySelector("[popover]:popover-open:not(#toast-region)")) return;
-        } catch {}
-        if (isTypingTarget(event.target)) return;
+    let kbdIdx = -1;
+    const setKbdActive = (nextIdx) => {
+      const items = getListItems();
+      if (!items.length) return;
+      items.forEach((item) => item.classList.remove("is-kbd-active"));
+      kbdIdx = Math.max(0, Math.min(items.length - 1, nextIdx));
+      const active = items[kbdIdx];
+      active.classList.add("is-kbd-active");
+      active.scrollIntoView({ block: "nearest" });
+      const titleLink = active.querySelector('.material-title, .pub-title, .workflow-item-title-row a, a[href*="/materials/"]');
+      if (titleLink instanceof HTMLElement) {
+        titleLink.focus({ preventScroll: true });
+      }
+    };
 
-        const key = event.key;
-        if (key === "j") {
-          event.preventDefault();
-          setKbdActive(kbdIdx < 0 ? 0 : kbdIdx + 1);
-        } else if (key === "k") {
-          event.preventDefault();
-          setKbdActive(kbdIdx < 0 ? 0 : kbdIdx - 1);
-        } else if (kbdIdx >= 0) {
-          const cards = getCards();
-          const current = cards[kbdIdx];
-          if (!current) return;
-          if (key === "Enter" && !(event.target instanceof Element && event.target.closest("a, button, summary"))) {
-            const titleLink = current.querySelector(".material-title");
-            if (titleLink instanceof HTMLAnchorElement) {
-              event.preventDefault();
-              titleLink.click();
-            }
-          } else if (key === "p") {
-            const prevLink = current.querySelector("a[data-quick-preview]");
-            if (prevLink instanceof HTMLAnchorElement) {
-              event.preventDefault();
-              prevLink.click();
-            } else {
-              announce("该资料暂无在线预览");
-            }
-          } else if (key === "s") {
-            const starBtn = current.querySelector("[data-star-url]");
-            if (starBtn instanceof HTMLButtonElement) {
-              event.preventDefault();
-              starBtn.click();
-            }
-          } else if (key === "Escape") {
-            cards.forEach((card) => card.classList.remove("is-kbd-active"));
-            kbdIdx = -1;
+    document.addEventListener("keydown", (event) => {
+      if (isImeEvent(event)) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (document.querySelector("dialog[open]")) return;
+      if (document.querySelector('.ui-select-trigger[aria-expanded="true"]')) return;
+      try {
+        if (document.querySelector("[popover]:popover-open:not(#toast-region)")) return;
+      } catch {}
+      if (isTypingTarget(event.target)) return;
+
+      const items = getListItems();
+      if (!items.length) return;
+
+      const key = event.key;
+      if (key === "j") {
+        event.preventDefault();
+        setKbdActive(kbdIdx < 0 ? 0 : kbdIdx + 1);
+      } else if (key === "k") {
+        event.preventDefault();
+        setKbdActive(kbdIdx < 0 ? 0 : kbdIdx - 1);
+      } else if (kbdIdx >= 0) {
+        const current = items[kbdIdx];
+        if (!current) return;
+        if (key === "Enter" && !(event.target instanceof Element && event.target.closest("a, button, summary"))) {
+          const titleLink = current.querySelector('.material-title, .pub-title, .workflow-item-title-row a, a[href*="/materials/"]');
+          if (titleLink instanceof HTMLAnchorElement) {
+            event.preventDefault();
+            titleLink.click();
           }
+        } else if (key === "p") {
+          const prevLink = current.querySelector("a[data-quick-preview]");
+          if (prevLink instanceof HTMLAnchorElement) {
+            event.preventDefault();
+            prevLink.click();
+          } else {
+            announce("该资料暂无在线预览");
+          }
+        } else if (key === "s") {
+          const starBtn = current.querySelector("[data-star-url], [data-star-toggle]");
+          if (starBtn instanceof HTMLButtonElement) {
+            event.preventDefault();
+            starBtn.click();
+          }
+        } else if (key === "x") {
+          const box = current.querySelector(
+            'input[type="checkbox"][name="materials"], input[type="checkbox"][data-pub-select], input[type="checkbox"][name="folders"]'
+          );
+          if (box instanceof HTMLInputElement) {
+            event.preventDefault();
+            box.checked = !box.checked;
+            box.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+        } else if (key === "Escape") {
+          items.forEach((item) => item.classList.remove("is-kbd-active"));
+          kbdIdx = -1;
         }
-      });
-    }
+      }
+    });
   });
 })();

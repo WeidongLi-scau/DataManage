@@ -83,87 +83,128 @@
         </div>
 
         {% if request.user.is_authenticated %}
-          <div class="workspace-nav-panel" id="workspace-nav-panel">
-            {% if not is_forced_pw and url_name != 'first_password_change' %}
-              <div class="nav-top-block">
-                <button type="button" class="cmd-trigger" data-open-command-palette data-js-only>
-                  <span class="cmd-trigger-label">
-                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-                    <span class="cmd-trigger-text">搜索或跳转…</span>
-                  </span>
-                  <kbd>⌘K</kbd>
+            <div class="workspace-nav-panel" id="workspace-nav-panel">
+              <div class="mobile-drawer-head" data-js-only>
+                <span class="mobile-drawer-title">工作区导航</span>
+                <button type="button" class="icon-button mobile-drawer-close" data-mobile-drawer-close aria-label="关闭导航菜单">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
                 </button>
-                <nav class="main-nav" aria-label="主导航">
-                  <div class="nav-group">
-                    <div class="nav-section-label">工作区</div>
-                    <a href="{% url 'home' %}" {% if url_name == 'home' or url_name == 'saved_filters' or url_name == 'material_detail' or url_name == 'edit_material' or url_name == 'preview_material' or url_name == 'version_preview' or url_name == 'restore_version' or url_name == 'bulk_materials' or url_name == 'personal_settings' %}aria-current="page"{% endif %} title="资料检索">
-                      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-                      <span>资料检索</span>
-                    </a>
-                    <a href="{% url 'workspace_starred' %}" {% if url_name == 'workspace_starred' %}aria-current="page"{% endif %} title="我的星标">
-                      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>
-                      <span>我的星标</span>
-                    </a>
-                    <a href="{% url 'workspace_recent' %}" {% if url_name == 'workspace_recent' %}aria-current="page"{% endif %} title="最近动态">
-                      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.8 1.8"/></svg>
-                      <span>最近动态</span>
-                    </a>
-                    <a href="{% url 'projects' %}" {% if url_name == 'projects' or url_name == 'project_detail' or url_name == 'folder_root' or url_name == 'folder_browse' or url_name == 'move_materials' or url_name == 'batch_folders' %}aria-current="page"{% endif %} title="项目资料">
-                      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H10l2 2h7.5A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>
-                      <span>项目资料</span>
-                    </a>
-                    <a href="{% url 'publications' %}" {% if url_name == 'publications' or url_name == 'publications_import_bib' %}aria-current="page"{% endif %} title="已发表成果">
-                      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v18H6.5A2.5 2.5 0 0 1 4 18.5z"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>
-                      <span>已发表成果</span>
-                    </a>
-                    <a href="{% url 'upload' %}" {% if url_name == 'upload' or url_name == 'upload_batch_detail' or url_name == 'my_upload_batches' %}aria-current="page"{% endif %} title="上传资料">
-                      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0-4 4m4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
-                      <span>上传资料</span>
-                    </a>
-                  </div>
-                  <div class="nav-group">
-                    <div class="nav-section-label">协作与工具</div>
-                    <a href="{% url 'collections_index' %}" {% if url_name == 'collections_index' or url_name == 'collection_detail' %}aria-current="page"{% endif %} title="阅读清单与合集">
-                      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v17l-7-4-7 4z"/></svg>
-                      <span>阅读清单</span>
-                    </a>
-                    <a href="{% url 'manage_collections' %}" {% if url_name == 'manage_collections' or url_name == 'edit_collection' %}aria-current="page"{% endif %} title="专题合集管理">
-                      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 4.5-9 4.5-9-4.5z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/></svg>
-                      <span>合集管理</span>
-                    </a>
-                    <a href="{% url 'agent_skill' %}" {% if url_name == 'agent_skill' %}aria-current="page"{% endif %} title="Agent 与 Skill">
-                      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>
-                      <span>Agent 与 Skill</span>
-                    </a>
-                    <a href="{% url 'user_guide' %}" {% if url_name == 'user_guide' or url_name == 'user_guide_chapter' %}aria-current="page"{% endif %} title="使用手册">
-                      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v17H6.5A2.5 2.5 0 0 0 4 21z"/><path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12v17h5.5a2.5 2.5 0 0 1 2.5 1z"/></svg>
-                      <span>使用手册</span>
-                    </a>
-                  </div>
-                  {% if can_access_recycle_bin or request.user.is_staff or request.user.is_superuser %}
-                    <div class="nav-group">
-                      <div class="nav-section-label">系统治理</div>
-                      {% if can_access_recycle_bin %}
-                        <a href="{% url 'recycle_bin' %}" {% if url_name == 'recycle_bin' or url_name == 'folder_restore' %}aria-current="page"{% endif %} title="回收站">
-                          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>
-                          <span>回收站</span>
-                        </a>
-                      {% endif %}
-                      {% if request.user.is_staff or request.user.is_superuser %}
-                        <a href="{% url 'system_status' %}" {% if url_name == 'system_status' %}aria-current="page"{% endif %} title="系统状态">
-                          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>
-                          <span>系统状态</span>
-                        </a>
-                        <a href="{% url 'management_home' %}" {% if url_name == 'management_home' or url_name == 'manage_users' or url_name == 'edit_managed_user' or url_name == 'manage_groups' or url_name == 'edit_managed_group' or url_name == 'manage_categories' or url_name == 'edit_category' or url_name == 'manage_journals' or url_name == 'edit_journal' or url_name == 'reset_member_password' or url_name == 'manage_audit' %}aria-current="page"{% endif %} title="系统管理">
-                          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="var(--rail)"/><circle cx="15" cy="12" r="2" fill="var(--rail)"/><circle cx="11" cy="18" r="2" fill="var(--rail)"/></svg>
-                          <span>系统管理</span>
-                        </a>
-                      {% endif %}
-                    </div>
-                  {% endif %}
-                </nav>
               </div>
-            {% endif %}
+              {% if not is_forced_pw and url_name != 'first_password_change' %}
+                <div class="nav-top-block">
+                  <div class="nav-cmd-row" data-js-only>
+                    <button type="button" class="cmd-trigger" data-open-command-palette>
+                      <span class="cmd-trigger-label">
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                        <span class="cmd-trigger-text">搜索或跳转…</span>
+                      </span>
+                      <kbd>⌘K</kbd>
+                    </button>
+                    <button type="button" class="icon-button shortcut-help-trigger" data-open-shortcut-help command="show-modal" commandfor="shortcut-help-dialog" aria-label="键盘快捷键 (?)" title="键盘快捷键 (?)">
+                      <kbd aria-hidden="true">?</kbd>
+                      <span class="shortcut-help-label">快捷键</span>
+                    </button>
+                  </div>
+                  <nav class="main-nav" aria-label="主导航">
+                    <div class="nav-group">
+                      <div class="nav-section-label">工作区</div>
+                      <a href="{% url 'home' %}" {% if url_name == 'home' or url_name == 'saved_filters' or url_name == 'material_detail' or url_name == 'edit_material' or url_name == 'preview_material' or url_name == 'version_preview' or url_name == 'restore_version' or url_name == 'bulk_materials' %}aria-current="page"{% endif %} title="资料检索">
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                        <span>资料检索</span>
+                      </a>
+                      <a href="{% url 'workbench' %}" {% if url_name == 'workbench' %}aria-current="page"{% endif %} title="我的工作台">
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="8" height="7" rx="1.5"/><rect x="13" y="4" width="8" height="11" rx="1.5"/><rect x="3" y="13" width="8" height="7" rx="1.5"/><rect x="13" y="17" width="8" height="3" rx="1"/></svg>
+                        <span>我的工作台</span>
+                      </a>
+                      <a href="{% url 'workspace_starred' %}" {% if url_name == 'workspace_starred' %}aria-current="page"{% endif %} title="我的星标">
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>
+                        <span>我的星标</span>
+                      </a>
+                      <a href="{% url 'workspace_recent' %}" {% if url_name == 'workspace_recent' %}aria-current="page"{% endif %} title="最近动态">
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.8 1.8"/></svg>
+                        <span>最近动态</span>
+                      </a>
+                      <a href="{% url 'projects' %}" {% if url_name == 'projects' or url_name == 'project_detail' or url_name == 'folder_root' or url_name == 'folder_browse' or url_name == 'move_materials' or url_name == 'batch_folders' or url_name == 'group_membership_manage' %}aria-current="page"{% endif %} title="项目资料">
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H10l2 2h7.5A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>
+                        <span>项目资料</span>
+                      </a>
+                      <a href="{% url 'publications' %}" {% if url_name == 'publications' or url_name == 'publications_import_bib' %}aria-current="page"{% endif %} title="已发表成果">
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v18H6.5A2.5 2.5 0 0 1 4 18.5z"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>
+                        <span>已发表成果</span>
+                      </a>
+                      <a href="{% url 'upload' %}" {% if url_name == 'upload' or url_name == 'upload_batch_detail' or url_name == 'my_upload_batches' %}aria-current="page"{% endif %} title="上传资料">
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0-4 4m4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
+                        <span>上传资料</span>
+                      </a>
+                    </div>
+                    <div class="nav-group">
+                      <div class="nav-section-label">协作与工具</div>
+                      {% url 'notifications' as notifications_url %}
+                      {% include 'library/partials/notification_bell.html' with notifications_url=notifications_url unread_notification_count=unread_notification_count %}
+                      <a href="{% url 'collections_index' %}" {% if url_name == 'collections_index' or url_name == 'collection_detail' or url_name == 'manage_collections' or url_name == 'edit_collection' %}aria-current="page"{% endif %} title="合集与阅读清单">
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v17l-7-4-7 4z"/></svg>
+                        <span>合集与阅读清单</span>
+                      </a>
+                      <a href="{% url 'agent_skill' %}" {% if url_name == 'agent_skill' %}aria-current="page"{% endif %} title="Agent 与 Skill">
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>
+                        <span>Agent 与 Skill</span>
+                      </a>
+                      <a href="{% url 'personal_settings' %}" {% if url_name == 'personal_settings' or url_name == 'account_security' or url_name == 'account_sessions' %}aria-current="page"{% endif %} title="个人设置">
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
+                        <span>个人设置</span>
+                      </a>
+                      <a href="{% url 'user_guide' %}" {% if url_name == 'user_guide' or url_name == 'user_guide_chapter' %}aria-current="page"{% endif %} title="使用手册">
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v17H6.5A2.5 2.5 0 0 0 4 21z"/><path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12v17h5.5a2.5 2.5 0 0 1 2.5 1z"/></svg>
+                        <span>使用手册</span>
+                      </a>
+                    </div>
+                    {% if can_access_recycle_bin or can_manage_any_group or request.user.is_staff or request.user.is_superuser or can_manage_system_ops or can_view_audit_logs %}
+                      <div class="nav-group">
+                        <div class="nav-section-label">系统治理</div>
+                        {% if can_access_recycle_bin %}
+                          <a href="{% url 'recycle_bin' %}" {% if url_name == 'recycle_bin' or url_name == 'folder_restore' %}aria-current="page"{% endif %} title="回收站">
+                            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>
+                            <span>回收站</span>
+                          </a>
+                        {% endif %}
+                        {% if request.user.is_staff or request.user.is_superuser or can_manage_system_ops or can_view_audit_logs %}
+                          <a href="{% url 'system_status' %}" {% if url_name == 'system_status' %}aria-current="page"{% endif %} title="系统状态">
+                            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>
+                            <span>系统状态</span>
+                          </a>
+                        {% endif %}
+                        {% if request.user.is_staff or request.user.is_superuser %}
+                          <a href="{% url 'management_home' %}" {% if url_name == 'management_home' or url_name == 'manage_users' or url_name == 'edit_managed_user' or url_name == 'manage_groups' or url_name == 'edit_managed_group' or url_name == 'manage_categories' or url_name == 'edit_category' or url_name == 'manage_journals' or url_name == 'edit_journal' or url_name == 'reset_member_password' or url_name == 'manage_audit' or url_name == 'manage_tags' or url_name == 'manage_folder_templates' or url_name == 'edit_folder_template' or url_name == 'manage_webhooks' or url_name == 'manage_synonyms' or url_name == 'manage_bulk_metadata' %}aria-current="page"{% endif %} title="系统管理">
+                            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="var(--rail)"/><circle cx="15" cy="12" r="2" fill="var(--rail)"/><circle cx="11" cy="18" r="2" fill="var(--rail)"/></svg>
+                            <span>系统管理</span>
+                          </a>
+                        {% else %}
+                          {% if can_view_audit_logs %}
+                            <a href="{% url 'manage_audit' %}" {% if url_name == 'manage_audit' %}aria-current="page"{% endif %} title="审计日志">
+                              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 12h6M9 16h6M7 4h10a2 2 0 0 1 2 2v14l-3-2-3 2-3-2-3 2V6a2 2 0 0 1 2-2z"/></svg>
+                              <span>审计日志</span>
+                            </a>
+                          {% endif %}
+                          {% if can_manage_any_group %}
+                            <a href="{% url 'management_home' %}" {% if url_name == 'management_home' %}aria-current="page"{% endif %} title="管理首页">
+                              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="var(--rail)"/><circle cx="15" cy="12" r="2" fill="var(--rail)"/><circle cx="11" cy="18" r="2" fill="var(--rail)"/></svg>
+                              <span>管理首页</span>
+                            </a>
+                            <a href="{% url 'manage_tags' %}" {% if url_name == 'manage_tags' %}aria-current="page"{% endif %} title="标签治理">
+                              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.5"/></svg>
+                              <span>标签治理</span>
+                            </a>
+                            <a href="{% url 'manage_folder_templates' %}" {% if url_name == 'manage_folder_templates' or url_name == 'edit_folder_template' %}aria-current="page"{% endif %} title="目录模板">
+                              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H10l2 2h7.5A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/><path d="M8 13h8M12 10v6"/></svg>
+                              <span>目录模板</span>
+                            </a>
+                          {% endif %}
+                        {% endif %}
+                      </div>
+                    {% endif %}
+                  </nav>
+                </div>
+              {% endif %}
 
             <div class="rail-dock">
               <div class="theme-switch" role="group" aria-label="外观主题" data-theme-group data-js-only>
@@ -188,17 +229,20 @@
                   </span>
                 {% else %}
                   <div class="sidebar-account-nav">
-                    <a class="user-identity-link{% if url_name == 'personal_settings' %} is-current{% endif %}" href="{% url 'personal_settings' %}" title="个人设置：{{ request.user|display_name }}">
+                    <a class="user-identity-link{% if url_name == 'personal_settings' %} is-current{% endif %}" href="{% url 'personal_settings' %}" {% if url_name == 'personal_settings' %}aria-current="page"{% endif %} title="个人设置：{{ request.user|display_name }}">
                       <span class="user-indicator" aria-hidden="true">{{ request.user|display_name|slice:":1" }}</span>
                       <span class="user-name">{{ request.user|display_name }}</span>
                       <span class="visually-hidden">（个人设置）</span>
                     </a>
                   </div>
                 {% endif %}
-                <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="link-button" type="submit">退出</button></form>
+                <form method="post" action="{% url 'logout' %}" class="rail-logout-form">{% csrf_token %}<button class="link-button rail-logout-btn" type="submit" aria-label="退出登录" title="退出登录"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg><span class="logout-label">退出</span></button></form>
               </div>
             </div>
           </div>
+          {% if not is_forced_pw and url_name != 'first_password_change' %}
+            <div class="nav-drawer-backdrop" data-mobile-drawer-backdrop hidden></div>
+          {% endif %}
         {% else %}
           <div class="theme-switch" role="group" aria-label="外观主题" data-theme-group data-js-only>
             <button type="button" data-theme-set="light" aria-pressed="false" title="浅色模式">
@@ -262,6 +306,7 @@
         <div id="cmd-palette-dynamic" class="cmd-dynamic-group"></div>
         <div class="cmd-group-title" data-cmd-static-group>工作区</div>
         <a class="cmd-item" role="option" href="{% url 'home' %}" data-cmd-keywords="检索 搜索 home search"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>资料检索</span><small>主工作区</small></a>
+        <a class="cmd-item" role="option" href="{% url 'workbench' %}" data-cmd-keywords="工作台 待办 提醒 workbench tasks"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="8" height="7" rx="1.5"/><rect x="13" y="4" width="8" height="11" rx="1.5"/><rect x="3" y="13" width="8" height="7" rx="1.5"/><rect x="13" y="17" width="8" height="3" rx="1"/></svg>我的工作台</span><small>审阅待办与快速检索</small></a>
         <a class="cmd-item" role="option" href="{% url 'workspace_starred' %}" data-cmd-keywords="星标 收藏 starred"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>我的星标</span><small>个人收藏</small></a>
         <a class="cmd-item" role="option" href="{% url 'workspace_recent' %}" data-cmd-keywords="最近 动态 访问 recent activity"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.8 1.8"/></svg>最近动态</span><small>个人与团队</small></a>
         <a class="cmd-item" role="option" href="{% url 'saved_filters' %}" data-cmd-keywords="筛选 预设 saved filters"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg>已存筛选管理</span><small>检索预设</small></a>
@@ -271,19 +316,36 @@
         <a class="cmd-item" role="option" href="{% url 'upload' %}" data-cmd-keywords="上传 新增 文件 upload"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0-4 4m4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>上传资料</span><small>批量上传</small></a>
         <a class="cmd-item" role="option" href="{% url 'my_upload_batches' %}" data-cmd-keywords="我的上传 批次 batches"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>我的上传批次</span><small>上传记录</small></a>
         <div class="cmd-group-title">协作与工具</div>
-        <a class="cmd-item" role="option" href="{% url 'manage_collections' %}" data-cmd-keywords="专题 合集 集合 collections"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 4.5-9 4.5-9-4.5z"/><path d="m3 12 9 4.5 9-4.5"/></svg>专题合集</span><small>跨目录专题</small></a>
+        <a class="cmd-item" role="option" href="{% url 'notifications' %}" data-cmd-keywords="通知 消息 @ 提醒 notifications"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>站内通知</span><small>审阅与批注提醒</small></a>
+        <a class="cmd-item" role="option" href="{% url 'collections_index' %}" data-cmd-keywords="阅读清单 专题 合集 collections reading list"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v17l-7-4-7 4z"/></svg>合集与阅读清单</span><small>个人清单与专题</small></a>
+        <a class="cmd-item" role="option" href="{% url 'manage_collections' %}" data-cmd-keywords="专题 合集 管理 collections manage"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 4.5-9 4.5-9-4.5z"/><path d="m3 12 9 4.5 9-4.5"/></svg>专题合集管理</span><small>跨目录专题维护</small></a>
         <a class="cmd-item" role="option" href="{% url 'personal_settings' %}" data-cmd-keywords="个人 设置 密码 主题 account settings"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>个人设置</span><small>账户与偏好</small></a>
+        <a class="cmd-item" role="option" href="{% url 'account_security' %}" data-cmd-keywords="安全 2fa totp 验证 恢复码 oidc security"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 7v5c0 5 3.4 9.2 8 10 4.6-.8 8-5 8-10V7z"/></svg>账户安全与 2FA</span><small>双因素认证与恢复码</small></a>
+        <a class="cmd-item" role="option" href="{% url 'account_sessions' %}" data-cmd-keywords="会话 登录 设备 注销 sessions"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>活跃会话管理</span><small>查看或下线登录会话</small></a>
         <a class="cmd-item" role="option" href="{% url 'agent_skill' %}" data-cmd-keywords="agent skill pat token api 令牌 cli"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>Agent API 与 Skill</span><small>令牌与 CLI 接入</small></a>
         <a class="cmd-item" role="option" href="{% url 'user_guide' %}" data-cmd-keywords="教程 手册 指南 帮助 wiki guide docs skill"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v17H6.5A2.5 2.5 0 0 0 4 21z"/><path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12v17h5.5a2.5 2.5 0 0 1 2.5 1z"/></svg>使用手册</span><small>课题组指南、检索与 AI 接入</small></a>
-        {% if can_access_recycle_bin or request.user.is_staff or request.user.is_superuser %}
+        <button type="button" class="cmd-item" role="option" data-open-shortcut-help data-cmd-keywords="快捷键 键盘 帮助 keyboard shortcuts ?"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M8 13h8"/></svg>键盘快捷键说明</span><small>?</small></button>
+        {% if can_access_recycle_bin or can_manage_any_group or request.user.is_staff or request.user.is_superuser or can_manage_system_ops or can_view_audit_logs %}
           <div class="cmd-group-title">系统治理</div>
           {% if can_access_recycle_bin %}
             <a class="cmd-item" role="option" href="{% url 'recycle_bin' %}" data-cmd-keywords="回收站 删除 恢复 recycle"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>回收站</span><small>{% if can_purge or request.user.is_staff or request.user.is_superuser %}恢复与清理{% else %}负责组恢复{% endif %}</small></a>
           {% endif %}
-          {% if request.user.is_staff or request.user.is_superuser %}
+          {% if request.user.is_staff or request.user.is_superuser or can_manage_any_group %}
+            <a class="cmd-item" role="option" href="{% url 'manage_tags' %}" data-cmd-keywords="标签 治理 合并 重命名 tags merge"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/></svg>标签治理与合并</span><small>规范化标签</small></a>
+            <a class="cmd-item" role="option" href="{% url 'manage_folder_templates' %}" data-cmd-keywords="目录 模板 脚手架 folder templates"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H10l2 2h7.5A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>目录结构模板</span><small>标准目录脚手架</small></a>
+            <a class="cmd-item" role="option" href="{% url 'manage_webhooks' %}" data-cmd-keywords="通知 webhook 飞书 企微 钉钉"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/></svg>通知 Webhook</span><small>外发集成</small></a>
+          {% endif %}
+          {% if request.user.is_staff or request.user.is_superuser or can_manage_system_ops or can_view_audit_logs %}
             <a class="cmd-item" role="option" href="{% url 'system_status' %}" data-cmd-keywords="状态 队列 磁盘 system status"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>系统状态</span><small>运行观测</small></a>
+          {% endif %}
+          {% if request.user.is_staff or request.user.is_superuser or can_view_audit_logs %}
             <a class="cmd-item" role="option" href="{% url 'manage_audit' %}" data-cmd-keywords="审计 日志 安全 导出 audit log"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 12h6M9 16h6M7 4h10a2 2 0 0 1 2 2v14l-3-2-3 2-3-2-3 2V6a2 2 0 0 1 2-2z"/></svg>审计日志中心</span><small>合规检索</small></a>
+          {% endif %}
+          {% if request.user.is_staff or request.user.is_superuser %}
+            <a class="cmd-item" role="option" href="{% url 'manage_synonyms' %}" data-cmd-keywords="同义词 中英 词典 synonyms"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 12h10M4 19h7"/></svg>中英同义词词典</span><small>检索扩展</small></a>
             <a class="cmd-item" role="option" href="{% url 'management_home' %}" data-cmd-keywords="系统管理 用户 分组 分类 期刊 manage"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>系统管理</span><small>后台维护</small></a>
+          {% elif can_manage_any_group %}
+            <a class="cmd-item" role="option" href="{% url 'management_home' %}" data-cmd-keywords="管理首页 标签 目录模板 manage"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>管理首页</span><small>负责人入口</small></a>
           {% endif %}
         {% endif %}
         <div class="cmd-group-title">外观主题</div>
@@ -332,7 +394,7 @@
       </div>
     </dialog>
 
-    <dialog id="quick-preview-dialog" class="quick-preview-dialog" closedby="any" aria-labelledby="quick-preview-title">
+    <dialog id="quick-preview-dialog" class="quick-preview-dialog" closedby="any" aria-labelledby="quick-preview-title" data-katex-src="{% static 'library/vendor/katex/katex.min.js' %}" data-katex-render-src="{% static 'library/vendor/katex/katex-render.js' %}">
       <div class="quick-preview-head">
         <div class="quick-preview-title-col">
           <h1 id="quick-preview-title">快速预览</h1>

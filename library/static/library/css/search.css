@@ -270,13 +270,19 @@
     margin-block-start: 0.625rem;
   }
 
-  .advanced-filter-fields label {
+  .advanced-filter-fields label,
+  .advanced-filter-field {
     display: flex;
     flex-direction: column;
     gap: 0.25rem;
     color: var(--muted);
     font-size: 0.75rem;
     font-weight: 550;
+    min-inline-size: 0;
+  }
+
+  .advanced-filter-field label {
+    display: block;
   }
 
   .advanced-filter-fields small {
@@ -529,7 +535,7 @@
     background: var(--surface-subtle);
   }
 
-  .view-toggle button {
+  .view-toggle :is(button, a) {
     display: inline-flex;
     align-items: center;
     gap: 0.25rem;
@@ -541,9 +547,15 @@
     color: var(--muted);
     font-size: 0.75rem;
     font-weight: 550;
+    text-decoration: none;
+    white-space: nowrap;
   }
 
-  .view-toggle button[aria-pressed="true"] {
+  .view-toggle :is(button, a):hover {
+    color: var(--text);
+  }
+
+  .view-toggle :is(button, a):is([aria-pressed="true"], [aria-current="true"], .is-active) {
     background: var(--surface);
     border-color: var(--border-strong);
     color: var(--text);
@@ -1105,7 +1117,7 @@
   }
 
   @media (pointer: coarse) {
-    .view-toggle button,
+    .view-toggle :is(button, a),
     .search-filters-summary,
     .advanced-filters summary,
     a.filter-chip,
@@ -1239,11 +1251,22 @@
       background-color: CanvasText;
     }
 
-    .view-toggle button[aria-pressed="true"] {
+    .view-toggle :is(button, a):is([aria-pressed="true"], [aria-current="true"], .is-active),
+    .facet-tag-link.is-active,
+    a.tag-link.is-active .tag {
       forced-color-adjust: none;
       background: Highlight;
       color: HighlightText;
       border: 1px solid Highlight;
+    }
+
+    .tag-suggest-dropdown {
+      border: 1px solid CanvasText;
+    }
+
+    .tag-suggest-option.is-active {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
     }
 
     .material-card:not(:last-child) {
@@ -1303,47 +1326,133 @@
     color: var(--muted);
   }
 
-  .lock-badge,
-  .lifecycle-badge {
-    display: inline-flex;
+  .facet-tag-link {
+    text-decoration: none;
+  }
+
+  .facet-tag-link.is-active,
+  a.tag-link.is-active .tag {
+    border-color: var(--accent);
+    background: var(--surface-accent);
+    color: var(--accent-ink);
+    font-weight: 620;
+  }
+
+  /* WAI-ARIA 1.2 Tag Autocomplete Combobox */
+  .tag-suggest-host {
+    position: relative;
+    min-inline-size: 0;
+  }
+
+  .tag-suggest-dropdown {
+    position: absolute;
+    inset-inline: 0;
+    inset-block-start: 100%;
+    z-index: 30;
+    margin: 0.25rem 0 0;
+    padding: 0.25rem;
+    list-style: none;
+    max-block-size: 14rem;
+    overflow: auto;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    box-shadow: var(--shadow-md, 0 8px 20px rgba(0, 0, 0, 0.12));
+  }
+
+  .tag-suggest-option {
+    display: flex;
     align-items: center;
-    padding: 0.0625rem 0.4375rem;
-    border-radius: 999px;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.4375rem 0.625rem;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    font-size: 0.875rem;
+    color: var(--text);
+  }
+
+  .tag-suggest-option:hover,
+  .tag-suggest-option.is-active {
+    background: var(--surface-accent);
+    color: var(--accent-ink);
+  }
+
+  .tag-suggest-count {
     font-size: 0.75rem;
-    font-weight: 600;
-    line-height: 1.4;
-    white-space: nowrap;
-  }
-
-  .lock-badge {
-    background: var(--warn-bg);
-    color: var(--warn-ink);
-  }
-
-  .lifecycle-badge {
-    background: var(--surface-subtle);
-    color: var(--text-soft);
-    border: 1px solid var(--border);
-  }
-
-  .lifecycle-badge.is-draft {
-    background: var(--surface-subtle);
     color: var(--muted);
   }
 
-  .lifecycle-badge.is-in_review {
-    background: var(--warn-bg);
-    color: var(--warn-ink);
+  .tag-merge-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem;
+    max-inline-size: 100%;
   }
 
-  .lifecycle-badge.is-final,
-  .lifecycle-badge.is-approved {
-    background: var(--ok-bg);
-    color: var(--ok-ink);
+  .tag-merge-input-wrap {
+    flex: 1 1 11rem;
+    max-inline-size: 100%;
   }
 
-  .lifecycle-badge.is-archived {
-    background: var(--bad-bg);
-    color: var(--bad-ink);
+  .tag-merge-input-wrap input {
+    inline-size: 100%;
+    min-inline-size: 0;
+  }
+
+  /* Responsive Material Table View */
+  .material-table-title-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-inline-size: 0;
+  }
+
+  @container (inline-size < 44rem) {
+    .material-table thead {
+      display: none;
+    }
+
+    .material-table,
+    .material-table tbody,
+    .material-table th,
+    .material-table td {
+      display: block;
+      inline-size: 100%;
+    }
+
+    .material-table tr {
+      display: block;
+      inline-size: 100%;
+      padding: 0.625rem 0.75rem;
+      border-block-end: 1px solid var(--border);
+    }
+
+    .material-table tbody tr:last-child {
+      border-block-end: 0;
+    }
+
+    .material-table tbody th,
+    .material-table tbody td {
+      padding: 0.25rem 0;
+      border: 0;
+    }
+
+    .material-table td[data-label] {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.8125rem;
+    }
+
+    .material-table td[data-label]::before {
+      content: attr(data-label);
+      color: var(--muted);
+      font-weight: 550;
+      flex-shrink: 0;
+    }
   }
 }

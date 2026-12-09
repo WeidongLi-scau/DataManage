@@ -26,6 +26,144 @@
     let qpAbort = null;
     let qpReqSeq = 0;
     let qpLastTrigger = null;
+    let katexLoadPromise = null;
+
+    const loadSameOriginScript = (src) =>
+      new Promise((resolve, reject) => {
+        if (!src) {
+          resolve(false);
+          return;
+        }
+        let resolvedUrl;
+        try {
+          resolvedUrl = new URL(src, window.location.origin);
+        } catch {
+          resolve(false);
+          return;
+        }
+        if (resolvedUrl.origin !== window.location.origin) {
+          resolve(false);
+          return;
+        }
+        const existing = Array.from(document.querySelectorAll("script[src]")).find(
+          (el) => el.src === resolvedUrl.href
+        );
+        if (existing) {
+          if (existing.dataset.loaded === "1") {
+            resolve(true);
+            return;
+          }
+          existing.addEventListener("load", () => resolve(true), { once: true });
+          existing.addEventListener("error", () => reject(new Error("Script load failed")), { once: true });
+          return;
+        }
+        const script = document.createElement("script");
+        script.src = resolvedUrl.href;
+        script.defer = true;
+        script.addEventListener(
+          "load",
+          () => {
+            script.dataset.loaded = "1";
+            resolve(true);
+          },
+          { once: true }
+        );
+        script.addEventListener("error", () => reject(new Error("Script load failed")), { once: true });
+        document.head.append(script);
+      });
+
+    const ensureKatexRendered = async (container) => {
+      if (!container) return;
+      const mathNodes = container.querySelectorAll(
+        "[data-katex], .math-inline, .math-display, .arithmatex, code.language-math"
+      );
+      if (!mathNodes.length) return;
+      if (!(window.katex && typeof window.katex.renderToString === "function")) {
+        if (!katexLoadPromise) {
+          const katexSrc = qpDialog.dataset.katexSrc || "";
+          const renderSrc = qpDialog.dataset.katexRenderSrc || "";
+          katexLoadPromise = (async () => {
+            await loadSameOriginScript(katexSrc);
+            await loadSameOriginScript(renderSrc);
+          })().catch(() => {
+            katexLoadPromise = null;
+          });
+        }
+        await katexLoadPromise;
+      }
+      if (window.katex && typeof window.katex.renderToString === "function") {
+        document.dispatchEvent(new CustomEvent("teaminfo:render-math", { detail: { root: container } }));
+      }
+    };
+
+    const enhanceQuickPreviewStage = (container) => {
+      if (!container) return;
+      container.querySelectorAll("[data-xlsx-viewer]").forEach((viewer) => {
+        const tabs = Array.from(viewer.querySelectorAll("[data-xlsx-tab]"));
+        const panels = Array.from(viewer.querySelectorAll("[data-xlsx-panel]"));
+        if (!tabs.length || !panels.length) return;
+
+        const activateSheet = (sheetIdx, { focusTab = false } = {}) => {
+          const targetStr = String(sheetIdx);
+          tabs.forEach((tab) => {
+            const active = tab.dataset.xlsxTab === targetStr;
+            tab.setAttribute("aria-selected", String(active));
+            if (active) {
+              tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+              if (focusTab) tab.focus();
+            }
+          });
+          panels.forEach((panel) => {
+            panel.hidden = panel.dataset.xlsxPanel !== targetStr;
+          });
+        };
+
+        tabs.forEach((tab, idx) => {
+          tab.addEventListener("click", () => activateSheet(tab.dataset.xlsxTab));
+          tab.addEventListener("keydown", (event) => {
+            if (isImeEvent(event)) return;
+            let nextIdx = -1;
+            if (event.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+            else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+            else if (event.key === "Home") nextIdx = 0;
+            else if (event.key === "End") nextIdx = tabs.length - 1;
+            if (nextIdx >= 0) {
+              event.preventDefault();
+              event.stopPropagation();
+              activateSheet(tabs[nextIdx].dataset.xlsxTab, { focusTab: true });
+            }
+          });
+        });
+      });
+
+      container.querySelectorAll("[data-tiff-viewer]").forEach((viewer) => {
+        const baseUrl = viewer.dataset.tiffBaseUrl || "";
+        const total = Number.parseInt(viewer.dataset.tiffPageCount || "1", 10) || 1;
+        let curPage = Number.parseInt(viewer.dataset.tiffCurrentPage || "1", 10) || 1;
+        const imgEl = viewer.querySelector("[data-tiff-img]");
+        const labelEl = viewer.querySelector("[data-tiff-page-label]");
+        const prevBtn = viewer.querySelector("[data-tiff-prev]");
+        const nextBtn = viewer.querySelector("[data-tiff-next]");
+        if (!baseUrl || !imgEl || total <= 1) return;
+
+        const goTiffPage = (pageNum) => {
+          curPage = Math.max(1, Math.min(total, pageNum));
+          viewer.dataset.tiffCurrentPage = String(curPage);
+          const nextUrl = new URL(baseUrl, window.location.origin);
+          nextUrl.searchParams.set("page", String(curPage));
+          imgEl.src = nextUrl.pathname + nextUrl.search;
+          imgEl.alt = `第 ${curPage} 页`;
+          if (labelEl) labelEl.textContent = String(curPage);
+          if (prevBtn) prevBtn.disabled = curPage <= 1;
+          if (nextBtn) nextBtn.disabled = curPage >= total;
+        };
+
+        prevBtn?.addEventListener("click", () => goTiffPage(curPage - 1));
+        nextBtn?.addEventListener("click", () => goTiffPage(curPage + 1));
+      });
+
+      ensureKatexRendered(container);
+    };
 
     const renderSkeleton = () => {
       if (!qpBody) return;
@@ -144,6 +282,7 @@
         if (qpBody) {
           qpBody.innerHTML = data.html || "";
           qpBody.scrollTop = 0;
+          enhanceQuickPreviewStage(qpBody);
         }
         announce(`正在预览：${data.title || titleHint}`);
       } catch (err) {

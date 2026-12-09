@@ -12,6 +12,7 @@
         <span>前缀：<code class="pat-prefix">{{ created_token.prefix }}</code></span>
         <span>权限：{{ created_token.scopes|join:", " }}</span>
         <span>授权分组：{% if created_token.allowed_group_names %}{{ created_token.allowed_group_names|join:"、" }}{% else %}全部已授权分组{% endif %}</span>
+        <span>IP 白名单：{% if created_token.allowed_cidrs %}{{ created_token.allowed_cidrs|join:", " }}{% else %}不限{% endif %}</span>
       </div>
       <label for="{{ id_prefix }}created-pat-token">完整访问令牌（Bearer Token）</label>
       <textarea id="{{ id_prefix }}created-pat-token" class="pat-secret-box" readonly rows="2" spellcheck="false" autocomplete="off">{{ created_token.plaintext }}</textarea>
@@ -40,7 +41,7 @@
       <div class="field">
         <div class="pat-label-row">
           <label for="{{ pat_form.expires_in_days.id_for_label }}">{{ pat_form.expires_in_days.label }}</label>
-          <span class="pat-inline-hint">留空长期 · 建议 30–90 天</span>
+          <span class="pat-inline-hint">{% if max_pat_ttl_days %}上限 {{ max_pat_ttl_days }} 天 · 建议 30–90 天{% else %}留空长期 · 建议 30–90 天{% endif %}</span>
         </div>
         {{ pat_form.expires_in_days }}
         {% for error in pat_form.expires_in_days.errors %}
@@ -57,6 +58,17 @@
           <small class="field-error">{{ error }}</small>
         {% endfor %}
       </fieldset>
+
+      <div class="field">
+        <div class="pat-label-row">
+          <label for="{{ pat_form.allowed_cidrs.id_for_label }}">{{ pat_form.allowed_cidrs.label }}</label>
+          <span class="pat-inline-hint">留空不限制 · 支持逗号或换行分隔多个 CIDR</span>
+        </div>
+        {{ pat_form.allowed_cidrs }}
+        {% for error in pat_form.allowed_cidrs.errors %}
+          <small class="field-error">{{ error }}</small>
+        {% endfor %}
+      </div>
 
       <div class="pat-composer-footer">
         <fieldset class="manage-checks pat-checks-groups">
@@ -90,6 +102,7 @@
               <th scope="col" class="col-nowrap">前缀</th>
               <th scope="col">权限范围</th>
               <th scope="col">授权分组</th>
+              <th scope="col">IP 白名单</th>
               <th scope="col" class="col-nowrap">状态</th>
               <th scope="col">{% if show_full_times %}时间信息{% else %}最近使用{% endif %}</th>
               <th scope="col" class="col-nowrap">操作</th>
@@ -118,11 +131,23 @@
                     {% endif %}
                   </div>
                 </td>
+                <td data-label="IP 白名单">
+                  <div class="pat-scope-list">
+                    {% for cidr in tok.allowed_cidrs %}
+                      <span class="tag pat-cidr-badge">{{ cidr }}</span>
+                    {% empty %}
+                      <span class="muted">不限</span>
+                    {% endfor %}
+                  </div>
+                </td>
                 <td data-label="状态" class="col-nowrap">
                   {% if tok.revoked_at %}
                     <span class="processing-pill failed">已吊销</span>
                   {% elif tok.expires_at and tok.expires_at <= now %}
                     <span class="processing-pill pending">已过期</span>
+                  {% elif tok.expires_at and tok.expires_at > now and tok.expires_at|date:'U'|add:0 <= now|date:'U'|add:1209600 %}
+                    <span class="processing-pill ready">有效</span>
+                    <span class="processing-pill pending">即将过期</span>
                   {% else %}
                     <span class="processing-pill ready">有效</span>
                   {% endif %}
@@ -131,12 +156,14 @@
                   <td data-label="时间信息">
                     <div class="pat-time-stack">
                       <span>创建：<time class="tabular" datetime="{{ tok.created_at|date:'c' }}">{{ tok.created_at|date:"Y-m-d H:i" }}</time></span>
-                      <span>最近使用：{% if tok.last_used_at %}<time class="tabular" datetime="{{ tok.last_used_at|date:'c' }}">{{ tok.last_used_at|date:"Y-m-d H:i" }}</time>{% else %}未使用{% endif %}</span>
+                      <span>最近使用：{% if tok.last_used_at %}<time class="tabular" datetime="{{ tok.last_used_at|date:'c' }}">{{ tok.last_used_at|date:"Y-m-d H:i" }}</time>{% else %}未使用{% endif %}{% if tok.last_used_ip %} · <code class="pat-prefix">{{ tok.last_used_ip }}</code>{% endif %}</span>
                       <span>有效期：{% if tok.expires_at %}<time class="tabular" datetime="{{ tok.expires_at|date:'c' }}">{{ tok.expires_at|date:"Y-m-d H:i" }}</time>{% else %}长期有效{% endif %}</span>
                     </div>
                   </td>
                 {% else %}
-                  <td data-label="最近使用" class="col-nowrap">{% if tok.last_used_at %}<time class="tabular" datetime="{{ tok.last_used_at|date:'c' }}">{{ tok.last_used_at|date:"Y-m-d H:i" }}</time>{% else %}未使用{% endif %}</td>
+                  <td data-label="最近使用" class="col-nowrap">
+                    {% if tok.last_used_at %}<time class="tabular" datetime="{{ tok.last_used_at|date:'c' }}">{{ tok.last_used_at|date:"Y-m-d H:i" }}</time>{% else %}未使用{% endif %}{% if tok.last_used_ip %} · <code class="pat-prefix">{{ tok.last_used_ip }}</code>{% endif %}
+                  </td>
                 {% endif %}
                 <td data-label="操作" class="col-nowrap">
                   {% if not tok.revoked_at %}

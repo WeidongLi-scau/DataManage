@@ -1,0 +1,262 @@
+{% extends 'library/base.html' %}{% load static library_extras %}
+{% block title %}我的工作台 · 组内资料库{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/workbench.css' %}">{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <h1>我的工作台</h1>
+    <p>集中处理待我审阅、个人草稿、临近截止里程碑、未解决批注、未读通知与即将过期访问令牌。</p>
+  </div>
+  <div class="heading-actions">
+    <a class="button primary" href="{% url 'upload' %}">上传新资料</a>
+    <a class="button secondary" href="{% url 'home' %}">进入资料检索</a>
+  </div>
+</div>
+
+{% if show_onboarding_card %}
+  {% include 'library/partials/onboarding_card.html' %}
+{% endif %}
+
+<section class="workbench-summary" aria-label="工作台待办概览">
+  <div class="workbench-stat{% if assigned_reviews %} is-alert{% endif %}">
+    <span class="workbench-stat-label">待我审阅</span>
+    <strong class="workbench-stat-value tabular">{{ assigned_reviews|length }}</strong>
+  </div>
+  <div class="workbench-stat">
+    <span class="workbench-stat-label">我的草稿</span>
+    <strong class="workbench-stat-value tabular">{{ my_drafts|length }}</strong>
+  </div>
+  <div class="workbench-stat{% if upcoming_deadlines %} is-alert{% endif %}">
+    <span class="workbench-stat-label">14 天内截止</span>
+    <strong class="workbench-stat-value tabular">{{ upcoming_deadlines|length }}</strong>
+  </div>
+  <div class="workbench-stat">
+    <span class="workbench-stat-label">未解决批注</span>
+    <strong class="workbench-stat-value tabular">{{ unresolved_annotations|length }}</strong>
+  </div>
+  <div class="workbench-stat{% if unread_notifications %} is-alert{% endif %}">
+    <span class="workbench-stat-label">未读通知</span>
+    <strong class="workbench-stat-value tabular">{{ unread_notifications|length }}</strong>
+  </div>
+  <div class="workbench-stat{% if expiring_pats %} is-danger{% endif %}">
+    <span class="workbench-stat-label">即将过期 PAT</span>
+    <strong class="workbench-stat-value tabular">{{ expiring_pats|length }}</strong>
+  </div>
+</section>
+
+<div class="workbench-grid">
+  <article class="workbench-card" aria-labelledby="wb-reviews-heading">
+    <div class="workbench-card-head">
+      <h2 id="wb-reviews-heading">待我审阅</h2>
+      <span class="workbench-card-count tabular">{{ assigned_reviews|length }}</span>
+    </div>
+    {% if assigned_reviews %}
+      <ul class="workbench-list">
+        {% for item in assigned_reviews %}
+          <li class="workbench-item">
+            <div class="workbench-item-top">
+              <a class="workbench-item-title" href="{% url 'material_detail' item.pk %}">{{ item.title }}</a>
+              <span class="lifecycle-badge is-{{ item.lifecycle_status }}">{{ item.get_lifecycle_status_display }}</span>
+            </div>
+            <div class="workbench-item-meta">
+              <span>上传者：{{ item.uploaded_by|display_name }}</span>
+              {% if item.folder %}<span>{{ item.folder.group.name }} / {{ item.folder.name }}</span>{% endif %}
+              {% if item.due_date %}
+                <span class="workbench-pill {% if item.is_overdue %}is-overdue{% else %}is-soon{% endif %}">截止 <time class="tabular" datetime="{{ item.due_date|date:'c' }}">{{ item.due_date|date:"Y-m-d" }}</time></span>
+              {% endif %}
+            </div>
+            {% if item.due_note %}<p class="workbench-item-note">{{ item.due_note }}</p>{% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="workbench-empty">当前没有指派给你的待审阅资料。</p>
+    {% endif %}
+  </article>
+
+  <article class="workbench-card" aria-labelledby="wb-deadlines-heading">
+    <div class="workbench-card-head">
+      <h2 id="wb-deadlines-heading">即将到期与已逾期里程碑</h2>
+      <span class="workbench-card-count tabular">{{ upcoming_deadlines|length }}</span>
+    </div>
+    {% if upcoming_deadlines %}
+      <ul class="workbench-list">
+        {% for item in upcoming_deadlines %}
+          <li class="workbench-item">
+            <div class="workbench-item-top">
+              <a class="workbench-item-title" href="{% url 'material_detail' item.pk %}">{{ item.title }}</a>
+              {% if item.is_overdue %}
+                <span class="workbench-pill is-overdue">已逾期</span>
+              {% else %}
+                <span class="workbench-pill is-soon tabular">剩余 {{ item.days_remaining }} 天</span>
+              {% endif %}
+            </div>
+            <div class="workbench-item-meta">
+              <span>截止日期：<time class="tabular" datetime="{{ item.due_date|date:'c' }}">{{ item.due_date|date:"Y-m-d" }}</time></span>
+              <span class="lifecycle-badge is-{{ item.lifecycle_status }}">{{ item.get_lifecycle_status_display }}</span>
+              {% if item.assigned_reviewer %}<span>审阅人：{{ item.assigned_reviewer|display_name }}</span>{% endif %}
+            </div>
+            {% if item.due_note %}<p class="workbench-item-note">{{ item.due_note }}</p>{% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="workbench-empty">未来 14 天内没有即将到期的资料里程碑。</p>
+    {% endif %}
+  </article>
+
+  <article class="workbench-card" aria-labelledby="wb-drafts-heading">
+    <div class="workbench-card-head">
+      <h2 id="wb-drafts-heading">我的草稿</h2>
+      <span class="workbench-card-count tabular">{{ my_drafts|length }}</span>
+    </div>
+    {% if my_drafts %}
+      <ul class="workbench-list">
+        {% for item in my_drafts %}
+          <li class="workbench-item">
+            <div class="workbench-item-top">
+              <a class="workbench-item-title" href="{% url 'material_detail' item.pk %}">{{ item.title }}</a>
+              <span class="lifecycle-badge is-draft">{{ item.get_lifecycle_status_display }}</span>
+            </div>
+            <div class="workbench-item-meta">
+              {% if item.folder %}<span>{{ item.folder.group.name }} / {{ item.folder.name }}</span>{% endif %}
+              <span>更新于 <time class="tabular" datetime="{{ item.updated_at|date:'c' }}">{{ item.updated_at|date:"Y-m-d H:i" }}</time></span>
+            </div>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="workbench-empty">暂无草稿状态的资料。</p>
+    {% endif %}
+    <footer class="workbench-card-footer">
+      <a class="table-action" href="{% url 'home' %}?lifecycle_status=draft">在检索中查看草稿</a>
+    </footer>
+  </article>
+
+  <article class="workbench-card" aria-labelledby="wb-annotations-heading">
+    <div class="workbench-card-head">
+      <h2 id="wb-annotations-heading">参与的未解决批注</h2>
+      <span class="workbench-card-count tabular">{{ unresolved_annotations|length }}</span>
+    </div>
+    {% if unresolved_annotations %}
+      <ul class="workbench-list">
+        {% for ann in unresolved_annotations %}
+          <li class="workbench-item">
+            <div class="workbench-item-top">
+              <a class="workbench-item-title" href="{% url 'material_detail' ann.material_id %}?ann_filter=unresolved#annotations-section">{{ ann.material.title }}</a>
+              {% if ann.location_hint %}<span class="workbench-pill">{{ ann.location_hint }}</span>{% endif %}
+            </div>
+            <p class="workbench-item-note">{{ ann.body|truncatechars:120 }}</p>
+            <div class="workbench-item-meta">
+              <span>作者：{% if ann.author %}{{ ann.author|display_name }}{% else %}系统用户{% endif %}</span>
+              <span>v{{ ann.version_number }}</span>
+              {% if ann.reply_count %}<span class="tabular">{{ ann.reply_count }} 条回复</span>{% endif %}
+              <time class="tabular" datetime="{{ ann.updated_at|date:'c' }}">{{ ann.updated_at|date:"Y-m-d H:i" }}</time>
+            </div>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="workbench-empty">你上传、审阅或被提及的资料目前没有未解决批注。</p>
+    {% endif %}
+  </article>
+
+  <article class="workbench-card" aria-labelledby="wb-notifications-heading">
+    <div class="workbench-card-head">
+      <h2 id="wb-notifications-heading">未读通知</h2>
+      <span class="workbench-card-count tabular">{{ unread_notifications|length }}</span>
+    </div>
+    {% if unread_notifications %}
+      <ul class="workbench-list">
+        {% for notif in unread_notifications %}
+          <li class="workbench-item">
+            <div class="workbench-item-top">
+              {% if notif.link_url %}
+                <a class="workbench-item-title" href="{{ notif.link_url }}">{{ notif.title }}</a>
+              {% elif notif.material_id %}
+                <a class="workbench-item-title" href="{% url 'material_detail' notif.material_id %}">{{ notif.title }}</a>
+              {% else %}
+                <strong class="workbench-item-title">{{ notif.title }}</strong>
+              {% endif %}
+              <span class="workbench-pill">{{ notif.kind }}</span>
+            </div>
+            {% if notif.body %}<p class="workbench-item-note">{{ notif.body|truncatechars:120 }}</p>{% endif %}
+            <div class="workbench-item-meta">
+              {% if notif.actor %}<span>来自：{{ notif.actor|display_name }}</span>{% endif %}
+              {% if notif.group %}<span>{{ notif.group.name }}</span>{% endif %}
+              <time class="tabular" datetime="{{ notif.created_at|date:'c' }}">{{ notif.created_at|date:"Y-m-d H:i" }}</time>
+            </div>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="workbench-empty">所有站内通知均已阅读。</p>
+    {% endif %}
+    {% if notifications_url %}
+      <footer class="workbench-card-footer">
+        <a class="table-action" href="{{ notifications_url }}">查看全部通知</a>
+      </footer>
+    {% endif %}
+  </article>
+
+  <article class="workbench-card" aria-labelledby="wb-pats-heading">
+    <div class="workbench-card-head">
+      <h2 id="wb-pats-heading">即将到期访问令牌（14 天内）</h2>
+      <span class="workbench-card-count tabular">{{ expiring_pats|length }}</span>
+    </div>
+    {% if expiring_pats %}
+      <ul class="workbench-list">
+        {% for tok in expiring_pats %}
+          <li class="workbench-item">
+            <div class="workbench-item-top">
+              <span class="workbench-item-title">{{ tok.name }} <code class="pat-prefix">{{ tok.prefix }}</code></span>
+              <span class="workbench-pill is-soon tabular">剩余 {{ tok.days_remaining }} 天</span>
+            </div>
+            <div class="workbench-item-meta">
+              <span>到期：<time class="tabular" datetime="{{ tok.expires_at|date:'c' }}">{{ tok.expires_at|date:"Y-m-d H:i" }}</time></span>
+              <span>最近使用：{% if tok.last_used_at %}<time class="tabular" datetime="{{ tok.last_used_at|date:'c' }}">{{ tok.last_used_at|date:"Y-m-d H:i" }}</time>{% else %}未使用{% endif %}</span>
+              {% if tok.last_used_ip %}<span>IP：<code class="pat-prefix">{{ tok.last_used_ip }}</code></span>{% endif %}
+            </div>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="workbench-empty">未来 14 天内没有即将到期的个人访问令牌。</p>
+    {% endif %}
+    <footer class="workbench-card-footer">
+      <a class="table-action" href="{% url 'personal_settings' %}">管理个人访问令牌</a>
+    </footer>
+  </article>
+
+  <article class="workbench-card is-wide" aria-labelledby="wb-batches-heading">
+    <div class="workbench-card-head">
+      <h2 id="wb-batches-heading">异常或处理中的上传批次</h2>
+      <span class="workbench-card-count tabular">{{ pending_batches|length }}</span>
+    </div>
+    {% if pending_batches %}
+      <ul class="workbench-list">
+        {% for batch in pending_batches %}
+          <li class="workbench-item">
+            <div class="workbench-item-top">
+              <a class="workbench-item-title" href="{% url 'upload_batch_detail' batch.pk %}">{{ batch.title|default:"上传批次" }} #{{ batch.pk }}</a>
+              <div class="workbench-item-meta">
+                {% if batch.failed_count %}<span class="workbench-pill is-overdue tabular">{{ batch.failed_count }} 个失败</span>{% endif %}
+                {% if batch.pending_count %}<span class="workbench-pill is-soon tabular">{{ batch.pending_count }} 个处理中</span>{% endif %}
+              </div>
+            </div>
+            <div class="workbench-item-meta">
+              <span class="tabular">共 {{ batch.total_count }} 个文件</span>
+              <span>创建于 <time class="tabular" datetime="{{ batch.created_at|date:'c' }}">{{ batch.created_at|date:"Y-m-d H:i" }}</time></span>
+            </div>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="workbench-empty">最近没有失败或仍在进行中的上传批次。</p>
+    {% endif %}
+    <footer class="workbench-card-footer">
+      <a class="table-action" href="{% url 'my_upload_batches' %}">查看全部上传记录</a>
+    </footer>
+  </article>
+</div>
+{% endblock %}

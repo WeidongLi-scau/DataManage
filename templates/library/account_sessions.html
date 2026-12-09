@@ -1,0 +1,107 @@
+{% extends 'library/base.html' %}{% load static %}
+{% block title %}活跃会话管理 · 组内资料库{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/account.css' %}">{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <h1>活跃登录会话</h1>
+    <p>账户：<span class="tabular">{{ request.user.username }}</span>。可随时注销异常或不再使用的登录设备。</p>
+  </div>
+  <div class="heading-actions">
+    {% if account_security_url %}
+      <a class="button secondary" href="{{ account_security_url }}">双因素认证 (2FA)</a>
+    {% endif %}
+    <a class="button ghost" href="{{ personal_settings_url }}">返回个人设置</a>
+  </div>
+</div>
+
+<section class="manage-panel" aria-labelledby="sessions-list-heading">
+  <div class="pat-list-head">
+    <div>
+      <h2 id="sessions-list-heading">已登录设备列表</h2>
+      <p class="muted pat-panel-lead">当前共有 <strong class="tabular">{{ sessions|length }}</strong> 个活跃会话。</p>
+    </div>
+    {% if other_sessions_count > 0 %}
+      <div data-confirm-wrap>
+        <details class="confirm-inline-fallback" data-confirm-fallback>
+          <summary class="button danger">退出其他所有设备</summary>
+          <div class="confirm-inline-box">
+            <p>确认立即注销除当前设备外的全部 {{ other_sessions_count }} 个活跃会话？</p>
+            <form method="post" action="{{ account_sessions_url }}" class="inline-action-form" data-confirm-form data-confirm-title="退出其他所有设备？" data-confirm-body="确认后，其他 {{ other_sessions_count }} 台已登录设备将被立即强制下线，需要重新登录。" data-confirm-submit="确认退出其他设备">
+              {% csrf_token %}
+              <input type="hidden" name="action" value="revoke_others">
+              <button type="submit" class="button sm danger">确认退出其他设备</button>
+            </form>
+          </div>
+        </details>
+        <button type="button" class="button danger" data-confirm-trigger data-js-only hidden>退出其他所有设备</button>
+      </div>
+    {% endif %}
+  </div>
+
+  {% if sessions %}
+    <div class="table-wrap" tabindex="0" role="region" aria-labelledby="sessions-list-heading">
+      <table class="manage-table">
+        <caption class="visually-hidden">当前账户活跃登录会话列表</caption>
+        <thead>
+          <tr>
+            <th scope="col">设备与浏览器</th>
+            <th scope="col" class="col-nowrap">来源 IP</th>
+            <th scope="col" class="col-nowrap">登录时间</th>
+            <th scope="col" class="col-nowrap">最近活跃</th>
+            <th scope="col" class="col-nowrap">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for sess in sessions %}
+            <tr>
+              <th scope="row">
+                <div>
+                  <strong>{{ sess.device_label|default:"未知设备" }}</strong>
+                  {% if sess.is_current %}
+                    <span class="processing-pill ready">当前设备</span>
+                  {% endif %}
+                </div>
+                {% if sess.user_agent %}
+                  <div class="muted">{{ sess.user_agent|truncatechars:80 }}</div>
+                {% endif %}
+              </th>
+              <td data-label="来源 IP" class="col-nowrap">
+                {% if sess.ip_address %}<code class="pat-prefix">{{ sess.ip_address }}</code>{% else %}<span class="muted">—</span>{% endif %}
+              </td>
+              <td data-label="登录时间" class="col-nowrap">
+                <time class="tabular" datetime="{{ sess.created_at|date:'c' }}">{{ sess.created_at|date:"Y-m-d H:i" }}</time>
+              </td>
+              <td data-label="最近活跃" class="col-nowrap">
+                <time class="tabular" datetime="{{ sess.last_seen_at|date:'c' }}">{{ sess.last_seen_at|date:"Y-m-d H:i" }}</time>
+              </td>
+              <td data-label="操作" class="col-nowrap">
+                <div class="pat-revoke-cell" data-confirm-wrap>
+                  <details class="confirm-inline-fallback" data-confirm-fallback>
+                    <summary class="button sm danger">{% if sess.is_current %}退出当前会话{% else %}注销会话{% endif %}<span class="visually-hidden"> {{ sess.device_label|default:"未知设备" }}</span></summary>
+                    <div class="confirm-inline-box">
+                      <p>确认注销“{{ sess.device_label|default:"未知设备" }}”？</p>
+                      <form method="post" action="{{ account_sessions_url }}" class="inline-action-form" data-confirm-form data-confirm-title="确认注销此会话？" data-confirm-body="注销后，设备“{{ sess.device_label|default:'未知设备' }}”将立即退出登录。" data-confirm-submit="确认注销">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="revoke_one">
+                        <input type="hidden" name="session_id" value="{{ sess.pk }}">
+                        <button type="submit" class="button sm danger">确认注销<span class="visually-hidden"> {{ sess.device_label|default:"未知设备" }}</span></button>
+                      </form>
+                    </div>
+                  </details>
+                  <button type="button" class="button sm danger" data-confirm-trigger data-js-only hidden>{% if sess.is_current %}退出当前会话{% else %}注销会话{% endif %}<span class="visually-hidden"> {{ sess.device_label|default:"未知设备" }}</span></button>
+                </div>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div class="pat-empty-strip">
+      <strong>暂无已记录的活跃会话</strong>
+      <span class="muted">下次通过登录页进入资料库时，系统会自动记录您的设备信息与来源 IP。</span>
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

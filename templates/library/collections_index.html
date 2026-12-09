@@ -8,10 +8,16 @@
     <p>创建仅自己可见的个人阅读清单，或浏览所在项目组的横向专题合集与策展阅读顺序。</p>
   </div>
   <div class="heading-actions">
-    <a class="button ghost" href="{% url 'manage_collections' %}">合集管理</a>
     <a class="button ghost" href="{% url 'home' %}">返回资料检索</a>
   </div>
 </div>
+
+<nav class="filter-tabs" aria-label="合集视图切换">
+  <a href="{% url 'collections_index' %}" aria-current="page">公开/可见合集</a>
+  {% if can_manage_any_group or has_managed_groups or request.user.is_staff or request.user.is_superuser %}
+    <a href="{% url 'manage_collections' %}">合集管理</a>
+  {% endif %}
+</nav>
 
 <div class="manage-workspace-stack">
   <details class="manage-create-disclosure"{% if form.errors %} open{% endif %}>

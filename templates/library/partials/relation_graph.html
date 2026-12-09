@@ -1,0 +1,105 @@
+{% if graph and graph.center_id %}
+<div class="relation-graph-container" data-relation-graph data-hops="{{ graph.hops }}">
+  <div class="relation-graph-toolbar">
+    <div class="relation-graph-meta">
+      <span class="muted tabular">节点 {{ graph.node_count }} · 关系 {{ graph.edge_count }}{% if graph.truncated %}（已截断展示核心关联）{% endif %}</span>
+    </div>
+    <nav class="filter-tabs" aria-label="关系图谱探索跳数">
+      <a href="?graph_hops=1#relations-section"{% if graph.hops == 1 %} aria-current="page"{% endif %}>1 跳直接关联</a>
+      <a href="?graph_hops=2#relations-section"{% if graph.hops == 2 %} aria-current="page"{% endif %}>2 跳扩展图谱</a>
+    </nav>
+  </div>
+
+  {% if graph.has_relations %}
+    <figure class="relation-graph-figure">
+      <div class="relation-graph-svg-wrap" tabindex="0" role="region" aria-labelledby="relation-graph-title-{{ graph.center_id }}">
+        <svg
+          class="relation-graph-svg"
+          viewBox="{{ graph.svg.view_box }}"
+          width="{{ graph.svg.width }}"
+          height="{{ graph.svg.height }}"
+          aria-labelledby="relation-graph-title-{{ graph.center_id }} relation-graph-desc-{{ graph.center_id }}"
+        >
+          <title id="relation-graph-title-{{ graph.center_id }}">资料关联关系图谱（{{ graph.hops }} 跳）</title>
+          <desc id="relation-graph-desc-{{ graph.center_id }}">以当前资料为中心展示 {{ graph.hops }} 跳以内有权限访问的关联资料节点与关系类型，共 {{ graph.node_count }} 个节点、{{ graph.edge_count }} 条边。</desc>
+          <defs>
+            <marker id="relation-arrow-{{ graph.center_id }}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" />
+            </marker>
+          </defs>
+          <g class="relation-graph-edges">
+            {% for edge in graph.edges %}
+              <g class="relation-graph-edge is-hop-{{ edge.hop }}">
+                <line
+                  x1="{{ edge.x1 }}"
+                  y1="{{ edge.y1 }}"
+                  x2="{{ edge.x2 }}"
+                  y2="{{ edge.y2 }}"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  {% if edge.hop == 2 %}stroke-dasharray="4 3"{% endif %}
+                  marker-end="url(#relation-arrow-{{ graph.center_id }})"
+                />
+                <text x="{{ edge.mx }}" y="{{ edge.my }}" text-anchor="middle" font-size="11" fill="currentColor" aria-hidden="true">{{ edge.relation_label }}</text>
+              </g>
+            {% endfor %}
+          </g>
+          <g class="relation-graph-nodes">
+            {% for node in graph.nodes %}
+              <a
+                href="{{ node.url }}"
+                class="relation-graph-node is-hop-{{ node.hop }}{% if node.is_center %} is-center{% endif %}"
+                aria-label="{{ node.title }}（{{ node.record_type_label }}{% if node.is_center %}，当前资料{% else %}，{{ node.hop }} 跳关联{% endif %}）"
+              >
+                <circle
+                  cx="{{ node.x }}"
+                  cy="{{ node.y }}"
+                  r="{{ node.r }}"
+                  fill="transparent"
+                  stroke="currentColor"
+                  stroke-width="{% if node.is_center %}3{% else %}2{% endif %}"
+                />
+              </a>
+            {% endfor %}
+          </g>
+          <g class="relation-graph-node-labels" aria-hidden="true" pointer-events="none">
+            {% for node in graph.nodes %}
+              <text x="{{ node.x }}" y="{{ node.y }}" text-anchor="middle" dominant-baseline="central" font-size="11" fill="currentColor">
+                {% if node.extension %}{{ node.extension|truncatechars:5 }}{% else %}#{{ node.id }}{% endif %}
+              </text>
+              <text x="{{ node.x }}" y="{{ node.label_y }}" text-anchor="middle" font-size="12" fill="currentColor">{{ node.short_title }}</text>
+            {% endfor %}
+          </g>
+        </svg>
+      </div>
+      <figcaption class="muted">点击任意节点可跳转至对应资料详情；图谱仅展示当前账户有权限访问的资料。</figcaption>
+    </figure>
+
+    <div class="table-wrap relation-graph-table-wrap" tabindex="0" role="region" aria-labelledby="relation-table-caption-{{ graph.center_id }}">
+      <table class="manage-table relation-graph-table">
+        <caption id="relation-table-caption-{{ graph.center_id }}">可访问关联关系明细（{{ graph.hops }} 跳）</caption>
+        <thead>
+          <tr>
+            <th scope="col">跳数</th>
+            <th scope="col">源资料</th>
+            <th scope="col">关系类型</th>
+            <th scope="col">目标资料</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for edge in graph.edges %}
+            <tr>
+              <td data-label="跳数" class="tabular">{{ edge.hop }} 跳</td>
+              <td data-label="源资料"><a href="{{ edge.source_url }}">{{ edge.source_title }}</a></td>
+              <td data-label="关系类型"><span class="record-type-label">{{ edge.relation_label }}</span></td>
+              <td data-label="目标资料"><a href="{{ edge.target_url }}">{{ edge.target_title }}</a></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="muted collab-empty">当前资料暂无可访问的关联图谱节点。</p>
+  {% endif %}
+</div>
+{% endif %}

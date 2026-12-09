@@ -1,0 +1,247 @@
+{% extends 'library/base.html' %}{% load static %}
+{% block title %}通知 Webhook 配置 · 系统管理{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <h1>通知 Webhook 配置</h1>
+    <p>配置企业微信、飞书、钉钉或通用 JSON Webhook 推送通道；内置 SSRF 内网地址拦截与可选 HMAC-SHA256 签名验证。</p>
+  </div>
+  <div class="heading-actions">
+    <a class="button secondary" href="{{ notifications_url|default:'/notifications/' }}">返回通知中心</a>
+    <a class="button ghost" href="{{ management_home_url|default:'/manage/' }}">返回管理首页</a>
+  </div>
+</div>
+
+{% if not webhook_feature_enabled %}
+  <div class="alert info" role="status">
+    <span>当前 <code>NOTIFICATION_WEBHOOK_ENABLED</code> 未开启，Webhook 配置可正常保存与校验，待管理员启用后台派发开关后生效。</span>
+  </div>
+{% endif %}
+
+<div class="manage-workspace-stack">
+  <details class="manage-create-disclosure"{% if form_errors %} open{% endif %}>
+    <summary class="manage-create-summary">
+      <span class="manage-create-trigger">新增通知 Webhook</span>
+      <span class="muted manage-create-hint">支持 Generic JSON / 企业微信 / 飞书 / 钉钉机器人</span>
+    </summary>
+    <div class="manage-create-body">
+      <form method="post" action="{{ manage_webhooks_url|default:'/manage/webhooks/' }}" class="manage-form" aria-labelledby="webhook-create-heading">
+        {% csrf_token %}
+        <span id="webhook-create-heading" class="visually-hidden">创建通知 Webhook 表单</span>
+        <input type="hidden" name="action" value="create">
+
+        <div class="field">
+          <label for="webhook-name">Webhook 名称</label>
+          <input
+            id="webhook-name"
+            name="name"
+            type="text"
+            maxlength="120"
+            required
+            value="{{ form_values.name }}"
+            placeholder="例如：课题组周报群通知"
+            {% if form_errors.name %}aria-invalid="true" aria-describedby="webhook-name-error"{% endif %}
+          >
+          {% if form_errors.name %}
+            <small id="webhook-name-error" class="field-error">{{ form_errors.name }}</small>
+          {% endif %}
+        </div>
+
+        <div class="field">
+          <label for="webhook-provider">推送通道类型</label>
+          <select
+            id="webhook-provider"
+            name="provider"
+            {% if form_errors.provider %}aria-invalid="true" aria-describedby="webhook-provider-error"{% endif %}
+          >
+            {% for value, label in provider_choices %}
+              <option value="{{ value }}"{% if form_values.provider == value %} selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+          {% if form_errors.provider %}
+            <small id="webhook-provider-error" class="field-error">{{ form_errors.provider }}</small>
+          {% endif %}
+        </div>
+
+        <div class="field">
+          <label for="webhook-url">接收地址（URL）</label>
+          <span id="webhook-url-help" class="field-help">仅支持公网 http/https 地址；系统自动拦截本机、回环及内网保留 IP（防 SSRF）。</span>
+          <input
+            id="webhook-url"
+            name="url"
+            type="url"
+            maxlength="500"
+            required
+            value="{{ form_values.url }}"
+            placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            aria-describedby="webhook-url-help{% if form_errors.url %} webhook-url-error{% endif %}"
+            {% if form_errors.url %}aria-invalid="true"{% endif %}
+          >
+          {% if form_errors.url %}
+            <small id="webhook-url-error" class="field-error">{{ form_errors.url }}</small>
+          {% endif %}
+        </div>
+
+        <div class="field">
+          <label for="webhook-secret">签名密钥（Secret，可选）</label>
+          <span id="webhook-secret-help" class="field-help">配置后将在请求头附带 <code>X-TeamInfo-Signature: sha256=...</code> 签名。</span>
+          <input
+            id="webhook-secret"
+            name="secret"
+            type="password"
+            maxlength="255"
+            autocomplete="new-password"
+            aria-describedby="webhook-secret-help"
+            placeholder="留空则不签名"
+          >
+        </div>
+
+        <div class="field">
+          <label for="webhook-group">作用项目组</label>
+          <select
+            id="webhook-group"
+            name="group_id"
+            {% if not is_admin %}required{% endif %}
+            {% if form_errors.group_id %}aria-invalid="true" aria-describedby="webhook-group-error"{% endif %}
+          >
+            {% if is_admin %}
+              <option value=""{% if not form_values.group_id %} selected{% endif %}>全局（所有项目组通知）</option>
+            {% else %}
+              <option value="">请选择负责的项目组</option>
+            {% endif %}
+            {% for grp in managed_groups %}
+              <option value="{{ grp.pk }}"{% if form_values.group_id == grp.pk|stringformat:"s" %} selected{% endif %}>{{ grp.name }}</option>
+            {% endfor %}
+          </select>
+          {% if form_errors.group_id %}
+            <small id="webhook-group-error" class="field-error">{{ form_errors.group_id }}</small>
+          {% endif %}
+        </div>
+
+        <div class="field">
+          <label class="checkbox-field" for="webhook-is-active">
+            <input id="webhook-is-active" name="is_active" type="checkbox" value="on"{% if form_values.is_active %} checked{% endif %}>
+            <span>保存后立即启用</span>
+          </label>
+        </div>
+
+        <fieldset class="manage-checks">
+          <legend>订阅事件类型（不勾选则接收全部通知事件）</legend>
+          <div>
+            {% for ev_val, ev_label in event_choices %}
+              <label for="webhook-ev-{{ ev_val }}">
+                <input
+                  id="webhook-ev-{{ ev_val }}"
+                  type="checkbox"
+                  name="event_types"
+                  value="{{ ev_val }}"
+                  {% if ev_val in form_values.event_types %}checked{% endif %}
+                >
+                <span>{{ ev_label }}</span>
+              </label>
+            {% endfor %}
+          </div>
+        </fieldset>
+
+        <div class="form-actions">
+          <button type="submit" class="button primary">保存 Webhook</button>
+        </div>
+      </form>
+    </div>
+  </details>
+
+  <section class="manage-panel" aria-labelledby="webhook-list-heading">
+    <div class="table-toolbar">
+      <div>
+        <h2 id="webhook-list-heading">已配置 Webhook</h2>
+        <span class="muted tabular">共 {{ page_obj.paginator.count }} 项</span>
+      </div>
+      <form method="get" action="{{ manage_webhooks_url|default:'/manage/webhooks/' }}" class="table-filter-box" role="search">
+        <label class="visually-hidden" for="filter-webhooks">筛选 Webhook</label>
+        <input id="filter-webhooks" name="q" type="search" value="{{ query }}" placeholder="搜索名称、通道或项目组…">
+        <button type="submit" class="button sm secondary">筛选</button>
+        {% if query %}<a class="button sm ghost" href="{{ manage_webhooks_url|default:'/manage/webhooks/' }}">重置</a>{% endif %}
+      </form>
+    </div>
+
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Webhook 配置列表">
+      <table class="manage-table">
+        <caption>授权范围内的通知 Webhook 列表</caption>
+        <thead>
+          <tr>
+            <th scope="col">名称</th>
+            <th scope="col">通道</th>
+            <th scope="col">作用域</th>
+            <th scope="col">订阅事件</th>
+            <th scope="col">状态</th>
+            <th scope="col">最近派发</th>
+            <th scope="col">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in webhooks %}
+            {% with hook=row.obj %}
+              <tr>
+                <th scope="row">
+                  <div>{{ hook.name }}</div>
+                  <small class="muted">{{ hook.url|truncatechars:64 }}</small>
+                </th>
+                <td data-label="通道"><span class="tag">{{ hook.get_provider_display }}</span></td>
+                <td data-label="作用域">
+                  {% if hook.group %}
+                    {{ hook.group.name }}
+                  {% else %}
+                    <span class="tag">全局</span>
+                  {% endif %}
+                </td>
+                <td data-label="订阅事件">
+                  {% if row.event_labels %}
+                    {% for label in row.event_labels %}
+                      <span class="tag">{{ label }}</span>
+                    {% endfor %}
+                  {% else %}
+                    <span class="muted">全部事件</span>
+                  {% endif %}
+                </td>
+                <td data-label="状态">
+                  <span class="status-dot-label {% if hook.is_active %}is-active{% else %}is-inactive{% endif %}">
+                    {% if hook.is_active %}启用{% else %}停用{% endif %}
+                  </span>
+                  {% if hook.last_error %}
+                    <div><small class="field-error">{{ hook.last_error|truncatechars:80 }}</small></div>
+                  {% endif %}
+                </td>
+                <td data-label="最近派发">
+                  {% if hook.last_dispatched_at %}
+                    <time datetime="{{ hook.last_dispatched_at|date:'c' }}">{{ hook.last_dispatched_at|date:'Y-m-d H:i' }}</time>
+                  {% else %}
+                    <span class="muted">尚未派发</span>
+                  {% endif %}
+                </td>
+                <td data-label="操作">
+                  <form method="post" action="{{ manage_webhooks_url|default:'/manage/webhooks/' }}" class="inline-action-form">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="toggle">
+                    <input type="hidden" name="webhook_id" value="{{ hook.pk }}">
+                    <button type="submit" class="button sm secondary">{% if hook.is_active %}停用{% else %}启用{% endif %}</button>
+                  </form>
+                  {% include 'library/partials/confirm_inline_fallback.html' with action_url=manage_webhooks_url|default:'/manage/webhooks/' field_name='action' field_value='delete' extra_name='webhook_id' extra_value=hook.pk trigger_class='button sm danger' trigger_label='删除' trigger_sr_suffix=hook.name confirm_title='确认删除此 Webhook？' confirm_body='删除后该通道将停止接收异步通知，且不可恢复。' confirm_submit='确认删除' %}
+                </td>
+              </tr>
+            {% endwith %}
+          {% empty %}
+            <tr>
+              <td colspan="7" class="muted">{% if query %}未找到匹配“{{ query }}”的 Webhook。{% else %}暂未配置通知 Webhook。{% endif %}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% include 'library/simple_pagination.html' %}
+  </section>
+</div>
+{% endblock %}
