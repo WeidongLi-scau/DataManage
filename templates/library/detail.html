@@ -691,7 +691,7 @@
                 <div class="relation-item-meta">
                   <span class="record-type-label">{{ sim.get_record_type_display }}</span>
                   {% if sim.extension %}<span class="tag">{{ sim.extension|slice:'1:'|upper }}</span>{% endif %}
-                  {% if sim.category %}<span class="tag">{{ sim.category.name }}</span>{% endif %}
+                  {% if sim.category and sim.category.name != sim.get_record_type_display %}<span class="tag">{{ sim.category.name }}</span>{% endif %}
                   {% for tag in sim.tags|split_tags|slice:":3" %}<span class="tag">{{ tag }}</span>{% endfor %}
                 </div>
               </div>
@@ -846,21 +846,67 @@
         <h2>分类、项目组与标签</h2>
         {% if is_admin_viewer %}
           {% with material_groups=active_material_groups material_collections=active_material_collections %}
-            <div class="tag-row" data-detail-taxonomies>
-              {% if material.category %}<span class="tag" data-detail-category-tag>{{ material.category.name }}</span>{% endif %}
-              {% for group in material_groups %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
-              {% for collection in material_collections %}<a class="tag-link" href="{% url 'collection_detail' collection.pk %}"><span class="tag">{{ collection.name }}</span></a>{% endfor %}
-              {% for tag in material.tags|split_tags %}<a class="tag-link" href="{% url 'home' %}?tags={{ tag|urlencode }}"><span class="tag">{{ tag }}</span></a>{% endfor %}
+            <div class="detail-taxonomy-groups" data-detail-taxonomies>
+              {% if material.category or material_groups %}
+                <div class="detail-taxonomy-group">
+                  <span class="detail-taxonomy-label">分类与项目组</span>
+                  <div class="tag-row">
+                    {% if material.category %}<span class="tag" data-detail-category-tag>{{ material.category.name }}</span>{% endif %}
+                    {% for group in material_groups %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
+                  </div>
+                </div>
+              {% endif %}
+              {% if material_collections %}
+                <div class="detail-taxonomy-group">
+                  <span class="detail-taxonomy-label">所属专题合集</span>
+                  <div class="tag-row">
+                    {% for collection in material_collections %}<a class="tag-link" href="{% url 'collection_detail' collection.pk %}"><span class="tag">{{ collection.name }}</span></a>{% endfor %}
+                  </div>
+                </div>
+              {% endif %}
+              {% with tag_list=material.tags|split_tags %}
+                {% if tag_list %}
+                  <div class="detail-taxonomy-group">
+                    <span class="detail-taxonomy-label">标签</span>
+                    <div class="tag-row">
+                      {% for tag in tag_list %}<a class="tag-link" href="{% url 'home' %}?tags={{ tag|urlencode }}"><span class="tag">{{ tag }}</span></a>{% endfor %}
+                    </div>
+                  </div>
+                {% endif %}
+              {% endwith %}
             </div>
           {% endwith %}
         {% else %}
           {% visible_groups material as material_groups %}
           {% visible_collections material as material_collections %}
-          <div class="tag-row" data-detail-taxonomies>
-            {% if material.category %}<span class="tag" data-detail-category-tag>{{ material.category.name }}</span>{% endif %}
-            {% for group in material_groups %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
-            {% for collection in material_collections %}<a class="tag-link" href="{% url 'collection_detail' collection.pk %}"><span class="tag">{{ collection.name }}</span></a>{% endfor %}
-            {% for tag in material.tags|split_tags %}<a class="tag-link" href="{% url 'home' %}?tags={{ tag|urlencode }}"><span class="tag">{{ tag }}</span></a>{% endfor %}
+          <div class="detail-taxonomy-groups" data-detail-taxonomies>
+            {% if material.category or material_groups %}
+              <div class="detail-taxonomy-group">
+                <span class="detail-taxonomy-label">分类与项目组</span>
+                <div class="tag-row">
+                  {% if material.category %}<span class="tag" data-detail-category-tag>{{ material.category.name }}</span>{% endif %}
+                  {% for group in material_groups %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
+                </div>
+              </div>
+            {% endif %}
+            {% if material_collections %}
+              <div class="detail-taxonomy-group">
+                <span class="detail-taxonomy-label">所属专题合集</span>
+                <div class="tag-row">
+                  {% for collection in material_collections %}<a class="tag-link" href="{% url 'collection_detail' collection.pk %}"><span class="tag">{{ collection.name }}</span></a>{% endfor %}
+                </div>
+              </div>
+            {% endif %}
+            {% with tag_list=material.tags|split_tags %}
+              {% if tag_list %}
+                <div class="detail-taxonomy-group">
+                  <span class="detail-taxonomy-label">标签</span>
+                  <div class="tag-row">
+                    {% for tag in tag_list %}<a class="tag-link" href="{% url 'home' %}?tags={{ tag|urlencode }}"><span class="tag">{{ tag }}</span></a>{% endfor %}
+                  </div>
+                </div>
+              {% endif %}
+            {% endwith %}
           </div>
         {% endif %}
       </section>

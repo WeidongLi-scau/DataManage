@@ -44,17 +44,19 @@
     </div>
   </details>
 
-  <section class="manage-panel">
-    <h2>我的个人阅读清单 · <span class="tabular">{{ personal_collections|length }}</span> 个</h2>
+  <section class="collection-section" aria-labelledby="personal-collections-heading">
+    <div class="collection-section-head">
+      <h2 id="personal-collections-heading">我的个人阅读清单 · <span class="tabular">{{ personal_collections|length }}</span> 个</h2>
+    </div>
     {% if personal_collections %}
       <ul class="collection-card-grid">
         {% for col in personal_collections %}
           <li class="collection-card-item">
             <div class="collection-card-head">
               <a class="collection-card-title" href="{% url 'collection_detail' col.pk %}">{{ col.name }}</a>
-              <span class="tag">个人私密</span>
+              <div class="tag-row"><span class="tag">个人私密</span></div>
             </div>
-            {% if col.description %}<p class="muted">{{ col.description }}</p>{% endif %}
+            {% if col.description %}<p class="muted collection-card-desc">{{ col.description }}</p>{% endif %}
             <div class="collection-card-meta">
               <span class="tabular">{{ col.item_count }} 份资料</span>
               <a class="table-action" href="{% url 'collection_detail' col.pk %}">打开阅读清单 →</a>
@@ -63,12 +65,14 @@
         {% endfor %}
       </ul>
     {% else %}
-      <p class="muted">暂无个人阅读清单；可在上方创建你的首个文献阅读清单。</p>
+      <p class="muted collection-empty-inline">暂无个人阅读清单；可在上方折叠栏创建你的首个文献阅读清单。</p>
     {% endif %}
   </section>
 
-  <section class="manage-panel">
-    <h2>项目专题合集 · <span class="tabular">{{ group_collections|length }}</span> 个</h2>
+  <section class="collection-section" aria-labelledby="group-collections-heading">
+    <div class="collection-section-head">
+      <h2 id="group-collections-heading">项目专题合集 · <span class="tabular">{{ group_collections|length }}</span> 个</h2>
+    </div>
     {% if group_collections %}
       <ul class="collection-card-grid">
         {% for col in group_collections %}
@@ -80,7 +84,7 @@
                 {% for g in col_groups %}<span class="tag group-tag">{{ g.name }}</span>{% endfor %}
               </div>
             </div>
-            {% if col.description %}<p class="muted">{{ col.description }}</p>{% endif %}
+            {% if col.description %}<p class="muted collection-card-desc">{{ col.description }}</p>{% endif %}
             <div class="collection-card-meta">
               <span class="tabular">{{ col.item_count }} 份可见资料</span>
               <a class="table-action" href="{% url 'collection_detail' col.pk %}">查看与排序 →</a>
@@ -89,7 +93,7 @@
         {% endfor %}
       </ul>
     {% else %}
-      <p class="muted">当前授权分组暂无专题合集。</p>
+      <p class="muted collection-empty-inline">当前授权分组暂无专题合集。</p>
     {% endif %}
   </section>
 </div>

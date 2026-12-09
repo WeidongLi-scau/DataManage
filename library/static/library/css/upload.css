@@ -287,9 +287,7 @@
   }
 
   .upload-sticky-bar {
-    position: sticky;
-    bottom: 0.5rem;
-    z-index: 12;
+    position: static;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -299,6 +297,12 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     background: var(--surface);
+  }
+
+  .upload-sticky-bar.is-floating {
+    position: sticky;
+    bottom: 0.5rem;
+    z-index: 12;
     box-shadow: var(--shadow-md);
   }
 

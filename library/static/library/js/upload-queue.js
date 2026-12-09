@@ -12,6 +12,7 @@
       const announce = core.announce || ((msg) => window.TeamInfoUI?.announce?.(msg));
       const fileInput = document.querySelector("#id_files");
       const fileSummary = document.querySelector("#selected-files");
+      const stickyBar = document.querySelector("[data-upload-sticky-bar]");
       const stickySummary = document.querySelector("#upload-sticky-summary");
       const extractZipWrap = document.querySelector("[data-extract-zip-wrap]");
       const extractZipInput = document.querySelector("#id_extract_zip");
@@ -339,6 +340,9 @@
           : "尚未选择文件";
         if (fileSummary) {
           fileSummary.textContent = summaryText;
+        }
+        if (stickyBar) {
+          stickyBar.classList.toggle("is-floating", queue.length > 0);
         }
         if (stickySummary) {
           stickySummary.textContent = summaryText;

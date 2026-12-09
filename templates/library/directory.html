@@ -124,8 +124,8 @@
             <a class="button secondary" href="{% url 'folder_create' group.pk folder.pk %}" data-fallback-new-folder data-no-js-only>新建文件夹</a>
             <button type="button" class="button secondary" command="show-modal" commandfor="new-folder-dialog" data-modal-open="new-folder-dialog" data-modal-replaces="[data-fallback-new-folder]" data-js-only>新建文件夹</button>
           {% else %}
-            <a class="button primary" href="{% url 'root_folder_create' group.pk %}" data-fallback-new-folder data-no-js-only>新建文件夹</a>
-            <button type="button" class="button primary" command="show-modal" commandfor="new-folder-dialog" data-modal-open="new-folder-dialog" data-modal-replaces="[data-fallback-new-folder]" data-js-only>新建文件夹</button>
+            <a class="button secondary" href="{% url 'root_folder_create' group.pk %}" data-fallback-new-folder data-no-js-only>新建文件夹</a>
+            <button type="button" class="button secondary" command="show-modal" commandfor="new-folder-dialog" data-modal-open="new-folder-dialog" data-modal-replaces="[data-fallback-new-folder]" data-js-only>新建文件夹</button>
           {% endif %}
         {% endif %}
         {% if can_apply_templates and folder_templates %}

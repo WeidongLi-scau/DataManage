@@ -54,65 +54,72 @@
       </span>
     </summary>
     <form method="get" action="{% url 'publications' %}" class="publication-filters">
-      <label for="pub-filter-q">关键词<input id="pub-filter-q" name="q" value="{{ filters.q }}" type="search" placeholder="标题、摘要、DOI、作者或全文"></label>
-      <label for="pub-filter-year">发表年份<input id="pub-filter-year" type="text" name="year" value="{{ filters.year }}" inputmode="numeric" maxlength="4" placeholder="如 2025"></label>
-      <label for="pub-filter-author">作者<input id="pub-filter-author" name="author" value="{{ filters.author }}" type="search" placeholder="支持 Peng Chaoda / Chaoda Peng"></label>
-      <label for="pub-filter-author-role">署名角色
-        <select id="pub-filter-author-role" name="author_role" data-searchable="false">
-          <option value="">全部署名</option>
-          {% for val, label in author_role_choices %}
-            <option value="{{ val }}" {% if filters.author_role == val %}selected{% endif %}>{{ label }}</option>
-          {% endfor %}
-        </select>
-      </label>
-      <label for="pub-filter-journal">期刊 / 来源<input id="pub-filter-journal" name="journal" value="{{ filters.journal }}" type="search" placeholder="期刊全称或缩写，如 TEVC、TWC"></label>
-      <label for="pub-filter-group">项目
-        <select id="pub-filter-group" name="group">
-          <option value="">全部可访问项目</option>
-          {% for group in groups %}
-            <option value="{{ group.pk }}" {% if filters.group == group.pk|stringformat:'s' %}selected{% endif %}>{{ group.name }}</option>
-          {% endfor %}
-        </select>
-      </label>
-      <div class="pub-filter-field tag-suggest-host" data-tag-suggest-url="{% url 'tags_suggest' %}">
-        <label for="pub-filter-tags">标签</label>
-        <input id="pub-filter-tags" name="tags" value="{{ filters.tags }}" type="search" placeholder="按标签精确筛选，逗号分隔">
+      <div class="pub-filters-primary">
+        <label for="pub-filter-q">关键词<input id="pub-filter-q" name="q" value="{{ filters.q }}" type="search" placeholder="标题、摘要、DOI、作者或全文"></label>
+        <label for="pub-filter-year">发表年份<input id="pub-filter-year" type="text" name="year" value="{{ filters.year }}" inputmode="numeric" maxlength="4" placeholder="如 2025"></label>
+        <label for="pub-filter-author">作者<input id="pub-filter-author" name="author" value="{{ filters.author }}" type="search" placeholder="支持 Peng Chaoda / Chaoda Peng"></label>
+        <label for="pub-filter-sort">排序方式
+          <select id="pub-filter-sort" name="sort" data-searchable="false" data-pub-sort>
+            {% for val, label in sort_choices %}
+              <option value="{{ val }}" {% if filters.sort == val %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <div class="heading-actions">
+          <button class="button secondary" type="submit">应用筛选</button>
+          <a class="button ghost" href="{% url 'publications' %}">清除</a>
+        </div>
       </div>
-      <label for="pub-filter-starred">星标
-        <select id="pub-filter-starred" name="starred" data-searchable="false">
-          <option value="">全部</option>
-          <option value="1" {% if filters.starred == '1' %}selected{% endif %}>仅已星标</option>
-          <option value="0" {% if filters.starred == '0' %}selected{% endif %}>未星标</option>
-        </select>
-      </label>
-      <label for="pub-filter-has-file">附件
-        <select id="pub-filter-has-file" name="has_file" data-searchable="false">
-          <option value="">全部</option>
-          <option value="1" {% if filters.has_file == '1' %}selected{% endif %}>含附件文件</option>
-          <option value="0" {% if filters.has_file == '0' %}selected{% endif %}>仅书目记录</option>
-        </select>
-      </label>
-      <label for="pub-filter-status">解析状态
-        <select id="pub-filter-status" name="status" data-searchable="false">
-          <option value="">全部状态</option>
-          <option value="ready" {% if filters.status == 'ready' %}selected{% endif %}>已完成</option>
-          <option value="pending" {% if filters.status == 'pending' %}selected{% endif %}>排队中</option>
-          <option value="processing" {% if filters.status == 'processing' %}selected{% endif %}>处理中</option>
-          <option value="failed" {% if filters.status == 'failed' %}selected{% endif %}>解析失败</option>
-          <option value="none" {% if filters.status == 'none' %}selected{% endif %}>无附件</option>
-        </select>
-      </label>
-      <label for="pub-filter-sort">排序方式
-        <select id="pub-filter-sort" name="sort" data-searchable="false" data-pub-sort>
-          {% for val, label in sort_choices %}
-            <option value="{{ val }}" {% if filters.sort == val %}selected{% endif %}>{{ label }}</option>
-          {% endfor %}
-        </select>
-      </label>
-      <div class="heading-actions">
-        <button class="button secondary" type="submit">应用筛选</button>
-        <a class="button ghost" href="{% url 'publications' %}">清除</a>
-      </div>
+      <details class="advanced-filters pub-advanced-filters"{% if filters.author_role or filters.journal or filters.group or filters.tags or filters.starred or filters.has_file or filters.status %} open{% endif %}>
+        <summary>更多筛选{% if filters.author_role or filters.journal or filters.group or filters.tags or filters.starred or filters.has_file or filters.status %}<span class="filter-active">已应用</span>{% endif %}</summary>
+        <div class="advanced-filter-fields pub-filters-secondary">
+          <label for="pub-filter-author-role">署名角色
+            <select id="pub-filter-author-role" name="author_role" data-searchable="false">
+              <option value="">全部署名</option>
+              {% for val, label in author_role_choices %}
+                <option value="{{ val }}" {% if filters.author_role == val %}selected{% endif %}>{{ label }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label for="pub-filter-journal">期刊 / 来源<input id="pub-filter-journal" name="journal" value="{{ filters.journal }}" type="search" placeholder="期刊全称或缩写，如 TEVC、TWC"></label>
+          <label for="pub-filter-group">项目
+            <select id="pub-filter-group" name="group">
+              <option value="">全部可访问项目</option>
+              {% for group in groups %}
+                <option value="{{ group.pk }}" {% if filters.group == group.pk|stringformat:'s' %}selected{% endif %}>{{ group.name }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <div class="pub-filter-field tag-suggest-host" data-tag-suggest-url="{% url 'tags_suggest' %}">
+            <label for="pub-filter-tags">标签</label>
+            <input id="pub-filter-tags" name="tags" value="{{ filters.tags }}" type="search" placeholder="按标签精确筛选，逗号分隔">
+          </div>
+          <label for="pub-filter-starred">星标
+            <select id="pub-filter-starred" name="starred" data-searchable="false">
+              <option value="">全部</option>
+              <option value="1" {% if filters.starred == '1' %}selected{% endif %}>仅已星标</option>
+              <option value="0" {% if filters.starred == '0' %}selected{% endif %}>未星标</option>
+            </select>
+          </label>
+          <label for="pub-filter-has-file">附件
+            <select id="pub-filter-has-file" name="has_file" data-searchable="false">
+              <option value="">全部</option>
+              <option value="1" {% if filters.has_file == '1' %}selected{% endif %}>含附件文件</option>
+              <option value="0" {% if filters.has_file == '0' %}selected{% endif %}>仅书目记录</option>
+            </select>
+          </label>
+          <label for="pub-filter-status">解析状态
+            <select id="pub-filter-status" name="status" data-searchable="false">
+              <option value="">全部状态</option>
+              <option value="ready" {% if filters.status == 'ready' %}selected{% endif %}>已完成</option>
+              <option value="pending" {% if filters.status == 'pending' %}selected{% endif %}>排队中</option>
+              <option value="processing" {% if filters.status == 'processing' %}selected{% endif %}>处理中</option>
+              <option value="failed" {% if filters.status == 'failed' %}selected{% endif %}>解析失败</option>
+              <option value="none" {% if filters.status == 'none' %}selected{% endif %}>无附件</option>
+            </select>
+          </label>
+        </div>
+      </details>
     </form>
   </details>
   {% if saved_filters %}
@@ -223,21 +230,24 @@
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>
               </button>
             </form>
-            <button type="button" class="button sm ghost copy-button" command="--copy" commandfor="pub-cite-gbt-{{ material.pk }}" data-copy-target="pub-cite-gbt-{{ material.pk }}" data-copy-success="已复制 GB/T 7714 引用" data-js-only hidden>复制 GB/T 7714<span class="visually-hidden"> {{ material.title }}</span></button>
-            <button type="button" class="button sm ghost copy-button" command="--copy" commandfor="pub-cite-apa-{{ material.pk }}" data-copy-target="pub-cite-apa-{{ material.pk }}" data-copy-success="已复制 APA 引用" data-js-only hidden>复制 APA<span class="visually-hidden"> {{ material.title }}</span></button>
-            <button type="button" class="button sm ghost copy-button" command="--copy" commandfor="pub-cite-ieee-{{ material.pk }}" data-copy-target="pub-cite-ieee-{{ material.pk }}" data-copy-success="已复制 IEEE 引用" data-js-only hidden>复制 IEEE<span class="visually-hidden"> {{ material.title }}</span></button>
-            <button type="button" class="button sm ghost copy-button" command="--copy" commandfor="pub-cite-bibtex-{{ material.pk }}" data-copy-target="pub-cite-bibtex-{{ material.pk }}" data-copy-success="已复制 BibTeX 引用" data-js-only hidden>复制 BibTeX<span class="visually-hidden"> {{ material.title }}</span></button>
-            <button type="button" class="button sm ghost copy-button" command="--copy" commandfor="pub-cite-ris-{{ material.pk }}" data-copy-target="pub-cite-ris-{{ material.pk }}" data-copy-success="已复制 RIS 引用" data-js-only hidden>复制 RIS<span class="visually-hidden"> {{ material.title }}</span></button>
-            <button type="button" class="button sm ghost copy-button" command="--copy" commandfor="pub-cite-csljson-{{ material.pk }}" data-copy-target="pub-cite-csljson-{{ material.pk }}" data-copy-success="已复制 CSL-JSON 引用" data-js-only hidden>复制 CSL-JSON<span class="visually-hidden"> {{ material.title }}</span></button>
-            <a class="button sm ghost" href="{% url 'material_detail' material.pk %}">详情<span class="visually-hidden"> {{ material.title }}</span></a>
+            <button type="button" class="button sm secondary copy-button" command="--copy" commandfor="pub-cite-gbt-{{ material.pk }}" data-copy-target="pub-cite-gbt-{{ material.pk }}" data-copy-success="已复制 GB/T 7714 引用" data-js-only hidden>复制 GB/T 7714<span class="visually-hidden"> {{ material.title }}</span></button>
+            <button type="button" class="button sm ghost pub-cite-menu-trigger" command="toggle-popover" commandfor="pub-cite-menu-{{ material.pk }}" data-popover-trigger="pub-cite-menu-{{ material.pk }}" data-js-only>更多引用<span class="visually-hidden">：{{ material.title }}</span> <span aria-hidden="true">▾</span></button>
+            <div id="pub-cite-menu-{{ material.pk }}" popover="auto" class="action-popover pub-cite-menu" data-anchored-popover>
+              <button type="button" class="action-popover-item copy-button" command="--copy" commandfor="pub-cite-bibtex-{{ material.pk }}" data-copy-target="pub-cite-bibtex-{{ material.pk }}" data-copy-success="已复制 BibTeX 引用" data-js-only hidden>复制 BibTeX<span class="visually-hidden"> {{ material.title }}</span></button>
+              <button type="button" class="action-popover-item copy-button" command="--copy" commandfor="pub-cite-apa-{{ material.pk }}" data-copy-target="pub-cite-apa-{{ material.pk }}" data-copy-success="已复制 APA 引用" data-js-only hidden>复制 APA<span class="visually-hidden"> {{ material.title }}</span></button>
+              <button type="button" class="action-popover-item copy-button" command="--copy" commandfor="pub-cite-ieee-{{ material.pk }}" data-copy-target="pub-cite-ieee-{{ material.pk }}" data-copy-success="已复制 IEEE 引用" data-js-only hidden>复制 IEEE<span class="visually-hidden"> {{ material.title }}</span></button>
+              <button type="button" class="action-popover-item copy-button" command="--copy" commandfor="pub-cite-ris-{{ material.pk }}" data-copy-target="pub-cite-ris-{{ material.pk }}" data-copy-success="已复制 RIS 引用" data-js-only hidden>复制 RIS<span class="visually-hidden"> {{ material.title }}</span></button>
+              <button type="button" class="action-popover-item copy-button" command="--copy" commandfor="pub-cite-csljson-{{ material.pk }}" data-copy-target="pub-cite-csljson-{{ material.pk }}" data-copy-success="已复制 CSL-JSON 引用" data-js-only hidden>复制 CSL-JSON<span class="visually-hidden"> {{ material.title }}</span></button>
+            </div>
             {% if material.is_previewable %}
-              <a class="button sm secondary" href="{% url 'preview_material' material.pk %}" data-quick-preview data-preview-title="{{ material.title }}" data-detail-url="{% url 'material_detail' material.pk %}" data-download-url="{% url 'download_material' material.pk %}">预览<span class="visually-hidden"> {{ material.title }}</span></a>
+              <a class="button sm ghost" href="{% url 'preview_material' material.pk %}" data-quick-preview data-preview-title="{{ material.title }}" data-detail-url="{% url 'material_detail' material.pk %}" data-download-url="{% url 'download_material' material.pk %}">预览<span class="visually-hidden"> {{ material.title }}</span></a>
             {% endif %}
             {% if material.current_version_id %}
-              <a class="button sm secondary" href="{% url 'download_material' material.pk %}">下载<span class="visually-hidden"> {{ material.title }}</span></a>
+              <a class="button sm ghost" href="{% url 'download_material' material.pk %}">下载<span class="visually-hidden"> {{ material.title }}</span></a>
             {% else %}
               <span class="record-type-label">仅书目记录</span>
             {% endif %}
+            <a class="button sm ghost" href="{% url 'material_detail' material.pk %}">详情<span class="visually-hidden"> {{ material.title }}</span></a>
           </div>
           <details class="pub-cite-disclosure">
             <summary>引用格式（BibTeX / GB/T 7714 / APA / RIS / IEEE / CSL-JSON）</summary>

@@ -8,12 +8,6 @@
     <p>账户：<span class="tabular">{{ request.user.username }}</span>。项目组与权限由管理员维护。</p>
   </div>
   <div class="heading-actions">
-    {% if account_security_url %}
-      <a class="button secondary" href="{{ account_security_url }}">双因素认证 (2FA)</a>
-    {% endif %}
-    {% if account_sessions_url %}
-      <a class="button secondary" href="{{ account_sessions_url }}">活跃会话</a>
-    {% endif %}
     <a class="button secondary" href="{% url 'agent_skill' %}">Agent Skill 接入引导</a>
     <a class="button ghost" href="{% url 'home' %}">返回资料库</a>
   </div>

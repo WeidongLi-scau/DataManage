@@ -73,31 +73,6 @@
       <input id="audit-date-to" type="date" name="date_to" value="{{ filters.date_to }}">
     </div>
 
-    <div class="audit-filter-field">
-      <label for="audit-source">请求来源</label>
-      <input id="audit-source" type="text" name="source" value="{{ filters.source }}" placeholder="如 agent_api" autocorrect="off" autocapitalize="none" spellcheck="false">
-    </div>
-
-    <div class="audit-filter-field">
-      <label for="audit-token-prefix">令牌前缀</label>
-      <input id="audit-token-prefix" type="text" name="token_prefix" value="{{ filters.token_prefix }}" placeholder="如 ti_pat_..." autocorrect="off" autocapitalize="none" spellcheck="false">
-    </div>
-
-    <div class="audit-filter-field">
-      <label for="audit-remote-ip">来源 IP</label>
-      <input id="audit-remote-ip" type="text" name="remote_ip" value="{{ filters.remote_ip }}" placeholder="如 10.0.0.1" autocorrect="off" autocapitalize="none" spellcheck="false">
-    </div>
-
-    <div class="audit-filter-field">
-      <label for="audit-object-type">对象类型</label>
-      <input id="audit-object-type" type="text" name="object_type" value="{{ filters.object_type }}" placeholder="如 Material" autocorrect="off" autocapitalize="none" spellcheck="false">
-    </div>
-
-    <div class="audit-filter-field">
-      <label for="audit-object-id">对象 ID</label>
-      <input id="audit-object-id" type="text" name="object_id" value="{{ filters.object_id }}" placeholder="对象主键" autocorrect="off" autocapitalize="none" spellcheck="false">
-    </div>
-
     <div class="audit-filter-field audit-filter-query">
       <label for="audit-q">关键词</label>
       <input id="audit-q" type="search" name="q" value="{{ filters.q }}" placeholder="检索动作、对象 ID、IP 或详情…" autocorrect="off" autocapitalize="none" spellcheck="false">
@@ -110,12 +85,44 @@
       {% endif %}
     </div>
 
-    <div class="date-presets audit-date-presets" role="group" aria-label="快捷时间范围" data-date-preset-group data-date-from="#audit-date-from" data-date-to="#audit-date-to" data-js-only>
-      <span class="date-presets-label">快捷范围：</span>
-      <button type="button" class="date-preset-chip" data-date-preset="7d" aria-pressed="false">近 7 天</button>
-      <button type="button" class="date-preset-chip" data-date-preset="30d" aria-pressed="false">近 30 天</button>
-      <button type="button" class="date-preset-chip" data-date-preset="year" aria-pressed="false">本年</button>
-      <button type="button" class="date-preset-chip" data-date-preset="clear" aria-pressed="false">清空</button>
+    <div class="audit-secondary-bar">
+      <div class="date-presets audit-date-presets" role="group" aria-label="快捷时间范围" data-date-preset-group data-date-from="#audit-date-from" data-date-to="#audit-date-to" data-js-only>
+        <span class="date-presets-label">快捷范围：</span>
+        <button type="button" class="date-preset-chip" data-date-preset="7d" aria-pressed="false">近 7 天</button>
+        <button type="button" class="date-preset-chip" data-date-preset="30d" aria-pressed="false">近 30 天</button>
+        <button type="button" class="date-preset-chip" data-date-preset="year" aria-pressed="false">本年</button>
+        <button type="button" class="date-preset-chip" data-date-preset="clear" aria-pressed="false">清空</button>
+      </div>
+
+      <details class="advanced-filters audit-advanced-filters"{% if filters.source or filters.token_prefix or filters.remote_ip or filters.object_type or filters.object_id %} open{% endif %}>
+        <summary>高级条件{% if filters.source or filters.token_prefix or filters.remote_ip or filters.object_type or filters.object_id %}<span class="filter-active">已应用</span>{% endif %}</summary>
+        <div class="advanced-filter-fields">
+          <div class="audit-filter-field">
+            <label for="audit-source">请求来源</label>
+            <input id="audit-source" type="text" name="source" value="{{ filters.source }}" placeholder="如 agent_api" autocorrect="off" autocapitalize="none" spellcheck="false">
+          </div>
+
+          <div class="audit-filter-field">
+            <label for="audit-token-prefix">令牌前缀</label>
+            <input id="audit-token-prefix" type="text" name="token_prefix" value="{{ filters.token_prefix }}" placeholder="如 ti_pat_..." autocorrect="off" autocapitalize="none" spellcheck="false">
+          </div>
+
+          <div class="audit-filter-field">
+            <label for="audit-remote-ip">来源 IP</label>
+            <input id="audit-remote-ip" type="text" name="remote_ip" value="{{ filters.remote_ip }}" placeholder="如 10.0.0.1" autocorrect="off" autocapitalize="none" spellcheck="false">
+          </div>
+
+          <div class="audit-filter-field">
+            <label for="audit-object-type">对象类型</label>
+            <input id="audit-object-type" type="text" name="object_type" value="{{ filters.object_type }}" placeholder="如 Material" autocorrect="off" autocapitalize="none" spellcheck="false">
+          </div>
+
+          <div class="audit-filter-field">
+            <label for="audit-object-id">对象 ID</label>
+            <input id="audit-object-id" type="text" name="object_id" value="{{ filters.object_id }}" placeholder="对象主键" autocorrect="off" autocapitalize="none" spellcheck="false">
+          </div>
+        </div>
+      </details>
     </div>
   </form>
 </search>

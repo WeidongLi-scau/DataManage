@@ -662,7 +662,7 @@
               activeTagList.push(t);
             }
           });
-          data.tags.slice(0, 12).forEach((tagItem) => {
+          data.tags.slice(0, 8).forEach((tagItem) => {
             const linkParams = new URLSearchParams(baseParams.toString());
             linkParams.delete("tag");
             linkParams.delete("tags");
@@ -701,5 +701,18 @@
     if (groupSelect) {
       groupSelect.addEventListener("change", refreshContextualFacets);
     }
+
+    const lifecycleSelect = document.querySelector("#search-lifecycle-status");
+    const submitFacetForm = () => {
+      if (typeof searchForm.requestSubmit === "function") {
+        searchForm.requestSubmit();
+      } else {
+        searchForm.submit();
+      }
+    };
+    if (lifecycleSelect) {
+      lifecycleSelect.addEventListener("change", submitFacetForm);
+    }
+    contextualSelect.addEventListener("change", submitFacetForm);
   }
 })();
