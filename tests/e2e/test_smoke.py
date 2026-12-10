@@ -108,7 +108,7 @@ class SmokeTests(unittest.TestCase):
             self.assertIn("系统状态", staff_sys.text)
             self.assertIn("磁盘可用空间", staff_sys.text)
             self.assertIn("同步处理模式", staff_sys.text)
-            self.assertIn("已关闭（数据库回退模式）", staff_sys.text)
+            self.assertIn("未启用（使用数据库检索）", staff_sys.text)
         finally:
             member_client.close()
             staff_client.close()

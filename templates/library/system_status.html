@@ -6,7 +6,7 @@
 <div class="page-heading">
   <div>
     <h1>系统状态</h1>
-    <p>实时观测存储容量、异步文件处理队列、全文检索断路器、死信队列与最近灾备状态。</p>
+    <p>查看存储占用、后台文件队列、全文检索与数据备份状态。</p>
   </div>
   <div class="heading-actions">
     {% if is_auditor %}
@@ -21,16 +21,16 @@
 </div>
 
 {% if low_disk %}
-  <div class="alert warning status-alert"><span>可用磁盘空间低于 2 GB，请尽快清理或扩容，并定期验证离线灾备快照。</span></div>
+  <div class="alert warning status-alert"><span>可用磁盘空间低于 2 GB，请尽快清理或扩容，并定期验证离线数据备份。</span></div>
 {% endif %}
 
 {% if stale_processing_count %}
   <div class="alert warning status-alert">
-    <span>检测到 <strong class="tabular">{{ stale_processing_count }}</strong> 个长时间停留在“处理中”的超时僵死任务，可立即释放以便重试。</span>
+    <span>检测到 <strong class="tabular">{{ stale_processing_count }}</strong> 个长时间停留在“处理中”的超时停滞任务，可立即重置以便重试。</span>
     {% if can_manage_system %}
       <form method="post" action="{% url 'recover_stale_tasks' %}" class="inline-action-form">
         {% csrf_token %}
-        <button type="submit" class="button sm primary">自动释放僵死任务</button>
+        <button type="submit" class="button sm primary">重置超时任务</button>
       </form>
     {% endif %}
   </div>
@@ -72,7 +72,7 @@
   <article class="service-health-card">
     <div class="service-health-head">
       <h2>全文检索服务</h2>
-      <strong class="status-word {% if not search_enabled %}neutral{% elif search_available %}ok{% else %}bad{% endif %}">{% if not search_enabled %}已关闭（数据库回退模式）{% elif search_available %}运行正常{% else %}连接异常（数据库回退模式）{% endif %}</strong>
+      <strong class="status-word {% if not search_enabled %}neutral{% elif search_available %}ok{% else %}bad{% endif %}">{% if not search_enabled %}未启用（使用数据库检索）{% elif search_available %}运行正常{% else %}连接异常（已切换至数据库检索）{% endif %}</strong>
     </div>
     <p class="muted service-health-desc">
       {% if not search_enabled %}
@@ -88,9 +88,9 @@
       <span>已索引文档 <strong class="tabular">{% if meili_doc_count is not None %}{{ meili_doc_count }}{% else %}—{% endif %}</strong></span>
       {% if search_enabled %}
         {% if meili_circuit.is_open %}
-          <span class="processing-pill failed">断路器：已熔断（约 {{ meili_circuit.retry_after_seconds }}s 后恢复 · 失败 {{ meili_circuit.failure_count }} 次）</span>
+          <span class="processing-pill failed">异常保护已触发（约 {{ meili_circuit.retry_after_seconds }} 秒后恢复 · 连续失败 {{ meili_circuit.failure_count }} 次）</span>
         {% else %}
-          <span class="status-word ok">断路器：闭合{% if meili_circuit.failure_count %}（近期失败 {{ meili_circuit.failure_count }}/{{ meili_circuit.threshold }}）{% endif %}</span>
+          <span class="status-word ok">连接状态正常{% if meili_circuit.failure_count %}（近期异常 {{ meili_circuit.failure_count }}/{{ meili_circuit.threshold }}）{% endif %}</span>
         {% endif %}
       {% endif %}
       {% if not search_enabled %}
@@ -125,20 +125,20 @@
       {% if queue_mode == 'sync' %}
         当前为单机同步模式，上传时直接完成文本抽取与预览转换；运行日志输出至服务标准输出。
       {% else %}
-        当前为 RQ 异步队列模式，支持指数退避重试、背压保护、死信队列检视与僵死任务释放。
+        当前为后台异步队列模式，支持自动重试、流量保护、失败任务排查与超时重置。
       {% endif %}
     </p>
     {% if queue_mode == 'async' %}
       <div class="service-telemetry">
         <span>处理队列 (default) <strong class="tabular">{{ rq_queue_depth }}</strong></span>
         <span>索引队列 (search) <strong class="tabular">{{ rq_search_queue_depth }}</strong></span>
-        <span>死信失败任务 (failed) <strong class="tabular">{{ rq_failed_job_count }}</strong></span>
+        <span>失败任务 (failed) <strong class="tabular">{{ rq_failed_job_count }}</strong></span>
       </div>
     {% endif %}
   </article>
   <article class="service-health-card">
     <div class="service-health-head">
-      <h2>最近灾备快照（只读）</h2>
+      <h2>最近数据备份</h2>
       {% if backup_status %}
         <span class="processing-pill {% if backup_status.ok %}ready{% else %}failed{% endif %}">
           {% if backup_status.ok %}校验通过{% else %}校验异常{% endif %}
@@ -168,7 +168,7 @@
 <section class="manage-panel status-panel" aria-labelledby="group-storage-caption">
   <div class="table-toolbar">
     <div>
-      <h2>存储空间分布与待回收估算</h2>
+      <h2>存储空间分布与冗余清理</h2>
       {% if orphan_cached_at %}
         <p class="muted table-count">缓存扫描时间：<span class="tabular">{{ orphan_cached_at_display|default:orphan_cached_at }}</span></p>
       {% endif %}
@@ -182,18 +182,18 @@
     {% endif %}
   </div>
   <div class="storage-summary-strip">
-    <span>总对象存储 <strong class="tabular">{{ stored_bytes|filesizeformat }}</strong></span>
-    <span>有效引用 <strong class="tabular">{{ referenced_bytes|filesizeformat }}</strong></span>
+    <span>总存储占用 <strong class="tabular">{{ stored_bytes|filesizeformat }}</strong></span>
+    <span>有效文件占用 <strong class="tabular">{{ referenced_bytes|filesizeformat }}</strong></span>
     {% if orphan_file_count %}
-      <span>孤儿待回收 <strong class="tabular">{{ orphan_reclaimable_bytes|filesizeformat }}</strong>（<span class="tabular">{{ orphan_file_count }}</span> 项：数据库孤儿 <span class="tabular">{{ orphan_stored_file_count }}</span> / {{ orphan_stored_file_bytes|filesizeformat }} · 孤儿预览 <span class="tabular">{{ orphan_preview_count }}</span> / {{ orphan_preview_bytes|filesizeformat }} · 未追踪对象 <span class="tabular">{{ untracked_object_count }}</span> / {{ untracked_object_bytes|filesizeformat }} · 孤儿原件 <span class="tabular">{{ orphan_original_count }}</span> / {{ orphan_original_bytes|filesizeformat }} · 孤儿缩略图 <span class="tabular">{{ orphan_thumbnail_count }}</span> / {{ orphan_thumbnail_bytes|filesizeformat }} · 过期暂存/分片 <span class="tabular">{{ orphan_pending_upload_count }}</span> / {{ orphan_pending_upload_bytes|filesizeformat }}）</span>
+      <span>可清理冗余空间 <strong class="tabular">{{ orphan_reclaimable_bytes|filesizeformat }}</strong>（<span class="tabular">{{ orphan_file_count }}</span> 项：失效文件记录 <span class="tabular">{{ orphan_stored_file_count }}</span> / {{ orphan_stored_file_bytes|filesizeformat }} · 冗余预览文件 <span class="tabular">{{ orphan_preview_count }}</span> / {{ orphan_preview_bytes|filesizeformat }} · 未关联磁盘文件 <span class="tabular">{{ untracked_object_count }}</span> / {{ untracked_object_bytes|filesizeformat }} · 冗余原件 <span class="tabular">{{ orphan_original_count }}</span> / {{ orphan_original_bytes|filesizeformat }} · 冗余缩略图 <span class="tabular">{{ orphan_thumbnail_count }}</span> / {{ orphan_thumbnail_bytes|filesizeformat }} · 过期临时文件 <span class="tabular">{{ orphan_pending_upload_count }}</span> / {{ orphan_pending_upload_bytes|filesizeformat }}）</span>
     {% else %}
-      <span>孤儿待回收 <strong class="tabular">{{ orphan_reclaimable_bytes|filesizeformat }}</strong>（<span class="tabular">0</span> 项 · 无待清理对象）</span>
+      <span>可清理冗余空间 <strong class="tabular">{{ orphan_reclaimable_bytes|filesizeformat }}</strong>（<span class="tabular">0</span> 项 · 无待清理文件）</span>
     {% endif %}
   </div>
   {% if group_storage_rows %}
     <div class="table-wrap" tabindex="0" role="region" aria-labelledby="group-storage-caption">
       <table class="manage-table" id="group-storage-table">
-        <caption id="group-storage-caption">各项目组对象存储去重占用分布</caption>
+        <caption id="group-storage-caption">各项目组存储占用分布</caption>
         <thead>
           <tr>
             <th scope="col">项目组</th>
@@ -237,18 +237,18 @@
 {% if queue_mode == 'async' %}
   <section id="rq-dlq" class="manage-panel status-panel" aria-labelledby="rq-dlq-caption">
     <div class="table-toolbar">
-      <h2>RQ 死信队列（FailedJobRegistry，{{ rq_failed_job_count }}）</h2>
+      <h2>后台失败任务（{{ rq_failed_job_count }}）</h2>
     </div>
     {% if rq_dlq_jobs %}
       <div class="table-wrap" tabindex="0" role="region" aria-labelledby="rq-dlq-caption">
         <table class="manage-table" id="rq-dlq-table">
-          <caption id="rq-dlq-caption">最近进入死信队列的失败异步任务（堆栈已脱敏）</caption>
+          <caption id="rq-dlq-caption">最近处理失败的后台任务</caption>
           <thead>
             <tr>
               <th scope="col">队列 / 任务 ID</th>
               <th scope="col">执行函数</th>
               <th scope="col">结束时间</th>
-              <th scope="col">脱敏异常摘要</th>
+              <th scope="col">错误摘要</th>
               {% if can_manage_system %}
                 <th scope="col">操作</th>
               {% endif %}
@@ -266,11 +266,11 @@
                     —
                   {% endif %}
                 </td>
-                <td data-label="脱敏异常摘要">
+                <td data-label="错误摘要">
                   {% if job.exc_summary %}
                     <details>
-                      <summary>查看异常摘要</summary>
-                      <pre tabindex="0" role="region" aria-label="任务 {{ job.job_id }} 异常摘要"><code>{{ job.exc_summary }}</code></pre>
+                      <summary>查看错误摘要</summary>
+                      <pre tabindex="0" role="region" aria-label="任务 {{ job.job_id }} 错误摘要"><code>{{ job.exc_summary }}</code></pre>
                     </details>
                   {% else %}
                     —
@@ -290,8 +290,8 @@
                         <details class="confirm-inline-fallback" data-confirm-fallback>
                           <summary class="button sm danger">清理<span class="visually-hidden"> {{ job.job_id }}</span></summary>
                           <div class="confirm-inline-box">
-                            <span>确认永久移除此死信任务？</span>
-                            <form method="post" action="{% url 'system_status' %}" class="inline-action-form" data-confirm-form data-confirm-title="确认清理死信任务？" data-confirm-body="移除后任务 {{ job.job_id }} 将从 FailedJobRegistry 中删除且不可恢复。" data-confirm-submit="确认清理">
+                            <span>确认永久移除此失败任务？</span>
+                            <form method="post" action="{% url 'system_status' %}" class="inline-action-form" data-confirm-form data-confirm-title="确认清理失败任务？" data-confirm-body="移除后任务 {{ job.job_id }} 将从失败队列中删除且无法恢复。" data-confirm-submit="确认清理">
                               {% csrf_token %}
                               <input type="hidden" name="action" value="dlq_discard">
                               <input type="hidden" name="queue_name" value="{{ job.queue_name }}">
@@ -312,8 +312,8 @@
       </div>
     {% else %}
       <div class="empty-state">
-        <strong>死信队列为空</strong>
-        <p>当前没有滞留在 <code>FailedJobRegistry</code> 中的失败任务。</p>
+        <strong>暂无失败任务</strong>
+        <p>当前没有处理失败的后台任务。</p>
       </div>
     {% endif %}
   </section>

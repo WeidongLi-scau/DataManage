@@ -1041,7 +1041,7 @@ class M1PerformanceSearchOpsTests(TestCase):
             override_settings(DATA_ROOT=Path(directory), MEILI_ENABLED=False, DEV_SYNC_FILE_PROCESSING=True),
         ):
             sys_resp = self.client.get(reverse("system_status"))
-            self.assertContains(sys_resp, "已关闭（数据库回退模式）")
+            self.assertContains(sys_resp, "未启用（使用数据库检索）")
             self.assertContains(sys_resp, "同步处理模式")
 
         import requests
@@ -1056,7 +1056,7 @@ class M1PerformanceSearchOpsTests(TestCase):
             patch("rq.Worker.all", return_value=[object(), object()]),
         ):
             sys_resp = self.client.get(reverse("system_status"))
-            self.assertContains(sys_resp, "连接异常（数据库回退模式）")
+            self.assertContains(sys_resp, "连接异常（已切换至数据库检索）")
             self.assertContains(sys_resp, "Redis 连接正常 · 2 个在线 Worker")
 
         # M2 template helpers: can_preview, display_name, split_tags, must_change_password

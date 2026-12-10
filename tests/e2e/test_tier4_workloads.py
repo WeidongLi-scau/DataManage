@@ -962,7 +962,7 @@ class Tier4WorkloadsTests(unittest.TestCase):
             sys_staff = staff_client.get("/system/", allow_redirects=False)
             self.assertEqual(sys_staff.status_code, 200)
             self.assertIn("同步处理模式", sys_staff.text)
-            self.assertIn("已关闭（数据库回退模式）", sys_staff.text)
+            self.assertIn("未启用（使用数据库检索）", sys_staff.text)
             self.assertEqual(a_client.get("/system/", allow_redirects=False).status_code, 404)
 
             # 4) Bulk delete & recycle-bin restore recovery

@@ -4,8 +4,8 @@
 {% block content %}
 <div class="page-heading">
   <div>
-    <h1>批量元数据导入与增量更新</h1>
-    <p>通过 CSV / XLSX 批量修订标题、标签、分类、生命周期及成果书目字段；提交前自动预检差异、并发版本与分组权限。</p>
+    <h1>批量导入与更新资料信息</h1>
+    <p>通过 CSV 或 XLSX 批量修改资料标题、标签、分类与书目信息，提交前自动检查差异与权限。</p>
   </div>
   <div class="heading-actions">
     <a class="button secondary" href="{{ bulk_metadata_url }}?download_template=xlsx">下载当前可编辑模板 (.xlsx)</a>
@@ -38,7 +38,7 @@
           <button type="button" data-file-picker-clear data-js-only hidden>清除文件</button>
         </div>
         <div id="bulk-meta-help" class="field-help">
-          必填列：<code>material_id</code>（或 <code>ID</code>）；建议保留 <code>expected_updated_at</code>（或 <code>updated_at</code>）以启用乐观锁冲突校验。空白单元格保持原值不变；填写 <code>__CLEAR__</code> 可清空可选字段。单次最多 500 行（10 MB）。
+          必填列：<code>material_id</code>（或 <code>ID</code>）；建议保留 <code>expected_updated_at</code>（或 <code>updated_at</code>）以启用编辑冲突检查。空白单元格保持原值不变；填写 <code>__CLEAR__</code> 可清空可选字段。单次最多 500 行（10 MB）。
         </div>
       </div>
       <div class="form-actions">

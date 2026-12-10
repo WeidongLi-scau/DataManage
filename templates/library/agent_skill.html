@@ -5,7 +5,7 @@
 <div class="page-heading">
   <div>
     <h1>Agent API 与 Skill 接入引导</h1>
-    <p>生成个人访问令牌（PAT），并在内网 CLI 或 AI Agent 中调用 <code class="inline-code">/api/v1/</code>。服务端 Skill 目标版本 <span class="tabular">{{ skill_version }}</span>（最低兼容 <span class="tabular">{{ min_skill_version }}</span>）。</p>
+    <p>生成个人访问令牌，通过命令行或 AI 助手调用资料库接口。当前 Skill 版本 <span class="tabular">{{ skill_version }}</span>（最低兼容 <span class="tabular">{{ min_skill_version }}</span>）。</p>
   </div>
   <div class="heading-actions">
     <a class="button ghost" href="{% url 'user_guide_chapter' 'agent-skills' %}">查看接入教程</a>
@@ -52,7 +52,7 @@
         <div class="skill-channel-head">
           <h3>渠道 2：课题组内网离线安装包（零 Git / 零 Node）</h3>
           {% if bundle_available %}
-            <p class="muted">下载确定性离线归档（不含令牌与配置），校验 <code class="inline-code">SHA256SUMS</code> 后运行内置脚本。</p>
+            <p class="muted">下载离线安装包（不含令牌与配置），校验 <code class="inline-code">SHA256SUMS</code> 后运行内置脚本。</p>
           {% endif %}
         </div>
         {% if bundle_available %}

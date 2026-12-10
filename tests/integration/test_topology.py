@@ -367,7 +367,7 @@ class PostgresAndServicesTopologyTests(TransactionTestCase):
             self.assertEqual(batch_item.status, MaterialVersion.Status.FAILED)
 
             second_rec = self.client.post(reverse("recover_stale_tasks"), follow=True)
-            self.assertIn("当前没有超时的僵尸处理任务", second_rec.content.decode())
+            self.assertIn("当前没有超时停滞的处理任务", second_rec.content.decode())
 
     def test_meilisearch_cjk_english_tokenization_and_disconnect_fallback(self):
         from django.conf import settings

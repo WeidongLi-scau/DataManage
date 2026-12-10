@@ -5,7 +5,7 @@
 <div class="page-heading">
   <div>
     <h1>通知 Webhook 配置</h1>
-    <p>配置企业微信、飞书、钉钉或通用 JSON Webhook 推送通道；内置 SSRF 内网地址拦截与可选 HMAC-SHA256 签名验证。</p>
+    <p>配置企业微信、飞书、钉钉或通用 JSON 通知推送，支持签名校验与地址安全检查。</p>
   </div>
   <div class="heading-actions">
     <a class="button secondary" href="{{ notifications_url|default:'/notifications/' }}">返回通知中心</a>
@@ -66,7 +66,7 @@
 
         <div class="field">
           <label for="webhook-url">接收地址（URL）</label>
-          <span id="webhook-url-help" class="field-help">仅支持公网 http/https 地址；系统自动拦截本机、回环及内网保留 IP（防 SSRF）。</span>
+          <span id="webhook-url-help" class="field-help">仅支持公网 http/https 地址，系统会自动拦截本机及内网保留地址。</span>
           <input
             id="webhook-url"
             name="url"

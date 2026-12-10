@@ -496,16 +496,16 @@ def system_status(request):
                 estimator=estimate_orphan_storage,
             )
             _call_audit(_audit, request, "system.storage.refresh")
-            messages.success(request, "已重新扫描并刷新孤儿存储统计。")
+            messages.success(request, "已重新扫描并刷新冗余存储统计。")
         elif action in {"dlq_retry", "dlq_discard"}:
             job_id = (request.POST.get("job_id") or "").strip()[:128]
             queue_name = (request.POST.get("queue_name") or "").strip()
             if queue_name not in _ALLOWED_DLQ_QUEUES or not job_id or settings.DEV_SYNC_FILE_PROCESSING:
-                messages.warning(request, "无效的死信队列任务参数或当前为同步模式。")
+                messages.warning(request, "后台任务参数无效，或当前未启用异步队列。")
                 return redirect("system_status")
             redis_url = _valid_redis_url()
             if not redis_url:
-                messages.error(request, "Redis 连接不可用，无法操作死信队列。")
+                messages.error(request, "Redis 连接不可用，暂无法处理失败任务。")
                 return redirect("system_status")
             conn = None
             try:
@@ -517,17 +517,17 @@ def system_status(request):
                 if action == "dlq_retry":
                     reg.requeue(job_id)
                     _call_audit(_audit, request, "system.dlq.retry", queue=queue_name, job_id=job_id)
-                    messages.success(request, f"已将死信任务 {job_id[:16]} 重新入队（{queue_name}）。")
+                    messages.success(request, f"已将失败任务 {job_id[:16]} 重新加入队列（{queue_name}）。")
                 else:
                     try:
                         reg.remove(job_id, delete_job=True)
                     except TypeError:
                         reg.remove(job_id)
                     _call_audit(_audit, request, "system.dlq.discard", queue=queue_name, job_id=job_id)
-                    messages.success(request, f"已从死信队列清理任务 {job_id[:16]}（{queue_name}）。")
+                    messages.success(request, f"已清理失败任务 {job_id[:16]}（{queue_name}）。")
             except Exception:
                 logger.warning("DLQ action %s failed for job %s", action, job_id, exc_info=True)
-                messages.error(request, "操作死信队列任务失败，任务可能已过期或不存在。")
+                messages.error(request, "操作失败，该任务可能已过期或已被处理。")
             finally:
                 if conn is not None:
                     try:
@@ -924,7 +924,7 @@ def recover_stale_tasks(request):
     recovered = recover_fn()
     _call_audit(_audit, request, "system.tasks.recover_stale", recovered=recovered)
     if recovered:
-        messages.success(request, f"已自动释放 {recovered} 个超时僵尸任务，可在下方或资料详情页重试。")
+        messages.success(request, f"已自动重置 {recovered} 个超时任务，可在下方或资料详情页重试。")
     else:
-        messages.info(request, "当前没有超时的僵尸处理任务。")
+        messages.info(request, "当前没有超时停滞的处理任务。")
     return redirect("system_status")

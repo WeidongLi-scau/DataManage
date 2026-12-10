@@ -1029,7 +1029,7 @@
                 <input id="detail-col-pos" type="number" name="position" min="0" placeholder="例如：1">
               </div>
               <div class="field">
-                <label for="detail-col-note">策展备注（选填）</label>
+                <label for="detail-col-note">阅读备注（选填）</label>
                 <input id="detail-col-note" type="text" name="curator_note" maxlength="1000" placeholder="为什么推荐读这份资料…">
               </div>
               <button type="submit" class="button sm primary">保存至清单</button>
@@ -1043,37 +1043,41 @@
       {% if can_manage and not share_blocked %}
         <section class="detail-card" aria-labelledby="material-shares-heading" data-material-shares-card>
           <div class="detail-card-head">
-            <h2 id="material-shares-heading">可控外部分享链接</h2>
+            <h2 id="material-shares-heading">外部分享链接</h2>
           </div>
-          <form method="post" action="{{ material_shares_url }}" class="form-layout">
+          <form method="post" action="{{ material_shares_url }}" class="form-layout share-form-compact">
             {% csrf_token %}
             <input type="hidden" name="action" value="create">
             <input type="hidden" name="allow_download_present" value="1">
-            <div class="field">
-              <label for="id_share_label">链接备注（选填）</label>
-              <input id="id_share_label" type="text" name="label" maxlength="120" placeholder="例如：发给合作实验室审阅">
+            <div class="share-form-grid">
+              <div class="field">
+                <label for="id_share_label">链接备注（选填）</label>
+                <input id="id_share_label" type="text" name="label" maxlength="120" placeholder="例如：发给合作实验室审阅">
+              </div>
+              <div class="field">
+                <label for="id_share_ttl_hours">有效期</label>
+                <select id="id_share_ttl_hours" name="ttl_hours">
+                  <option value="24">24 小时</option>
+                  <option value="168" selected>7 天</option>
+                  <option value="720">30 天</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="id_share_max_views">访问次数上限</label>
+                <input id="id_share_max_views" type="number" name="max_views" min="1" max="1000000" placeholder="不限">
+              </div>
+              <div class="field">
+                <label for="id_share_passcode">提取码（选填）</label>
+                <input id="id_share_passcode" type="text" name="passcode" maxlength="64" autocomplete="off" placeholder="留空免密">
+              </div>
             </div>
-            <div class="field">
-              <label for="id_share_ttl_hours">有效期</label>
-              <select id="id_share_ttl_hours" name="ttl_hours">
-                <option value="24">24 小时</option>
-                <option value="168" selected>7 天</option>
-                <option value="720">30 天</option>
-              </select>
+            <div class="share-form-footer">
+              <label class="checkbox-field" for="id_share_allow_download">
+                <input id="id_share_allow_download" type="checkbox" name="allow_download" value="1" checked>
+                <span>允许下载原件</span>
+              </label>
+              <button type="submit" class="button sm secondary">生成链接</button>
             </div>
-            <div class="field">
-              <label for="id_share_max_views">最大访问次数（选填）</label>
-              <input id="id_share_max_views" type="number" name="max_views" min="1" max="1000000" placeholder="留空为不限">
-            </div>
-            <div class="field">
-              <label for="id_share_passcode">访问提取码（选填）</label>
-              <input id="id_share_passcode" type="text" name="passcode" maxlength="64" autocomplete="off" placeholder="留空则无需提取码">
-            </div>
-            <label class="checkbox-field" for="id_share_allow_download">
-              <input id="id_share_allow_download" type="checkbox" name="allow_download" value="1" checked>
-              <span>允许下载原件（取消勾选则仅限在线预览）</span>
-            </label>
-            <button type="submit" class="button sm secondary">生成外部分享链接</button>
           </form>
           {% if active_share_links %}
             <ul class="detail-meta-list" aria-label="有效外部分享链接">

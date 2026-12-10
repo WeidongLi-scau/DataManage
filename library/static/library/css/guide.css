@@ -1,7 +1,7 @@
 @layer pages {
   .guide-portal {
     display: grid;
-    gap: 1.25rem;
+    gap: 1.75rem;
     min-inline-size: 0;
   }
 
@@ -61,8 +61,8 @@
   .guide-hero {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 1rem;
-    padding-block-end: 1.25rem;
+    gap: 1.25rem;
+    padding-block-end: 1.5rem;
     border-block-end: 1px solid var(--border);
   }
 
@@ -205,16 +205,16 @@
     margin: 0;
     padding: 0;
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(17.5rem, 100%), 1fr));
-    gap: 0.75rem;
+    grid-template-columns: repeat(auto-fit, minmax(min(18.5rem, 100%), 1fr));
+    gap: 1rem;
   }
 
   .guide-hub-card {
     display: flex;
     flex-direction: column;
-    gap: 0.45rem;
+    gap: 0.5625rem;
     block-size: 100%;
-    padding: 1rem 1.125rem;
+    padding: 1.25rem 1.375rem;
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
@@ -706,15 +706,15 @@
   }
 
   .guide-prose p {
-    margin-block: 0.8rem;
+    margin-block: 0.9375rem;
   }
 
   .guide-prose ul,
   .guide-prose ol {
-    margin-block: 0.8rem;
+    margin-block: 0.9375rem;
     padding-inline-start: 1.5rem;
     display: grid;
-    gap: 0.45rem;
+    gap: 0.5rem;
   }
 
   .guide-prose li > ul,

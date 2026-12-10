@@ -5,7 +5,7 @@
 <div class="page-heading">
   <div>
     <h1>{% if is_admin %}系统管理{% else %}项目组管理首页{% endif %}</h1>
-    <p>{% if is_admin %}集中维护团队账户、项目授权边界、分类体系、标签治理与目录模板。{% else %}管理所负责项目组的规范化标签治理与目录结构模板。{% endif %}</p>
+    <p>{% if is_admin %}集中管理团队成员、项目分组、分类标签与系统运维。{% else %}管理所负责项目组的标签与目录模板。{% endif %}</p>
   </div>
   <div class="heading-actions">
     <a class="button ghost" href="{% url 'user_guide_chapter' 'admin-and-faq' %}">管理指南</a>
@@ -66,11 +66,11 @@
         <svg class="icon manage-link-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
       </a>
       <a href="{% url 'manage_folder_templates' %}">
-        <span><strong>目录结构模板</strong><small>定义项目目录脚手架模板，一键生成子目录</small></span>
+        <span><strong>目录结构模板</strong><small>预设标准项目目录，一键批量生成子文件夹</small></span>
         <svg class="icon manage-link-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
       </a>
       <a href="{% url 'manage_bulk_metadata' %}">
-        <span><strong>批量元数据导入/导出</strong><small>导出检索结果或通过 CSV/XLSX 批量预览并更新资料元数据</small></span>
+        <span><strong>批量导入与更新资料信息</strong><small>导出检索结果或通过表格批量预览并更新资料信息</small></span>
         <svg class="icon manage-link-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
       </a>
     </nav>
@@ -82,7 +82,7 @@
       <nav class="manage-links is-2col" aria-label="系统运维与通知功能">
         {% if is_admin %}
           <a href="{% url 'manage_synonyms' %}">
-            <span><strong>中英同义词词典</strong><small>管理中英文同义词与缩写映射，增强跨语言全文检索召回</small></span>
+            <span><strong>中英同义词词典</strong><small>维护中英文术语映射，提升跨语言检索准确度</small></span>
             <svg class="icon manage-link-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
           </a>
         {% endif %}
@@ -92,7 +92,7 @@
         </a>
         {% if is_admin %}
           <a href="{% url 'system_status' %}">
-            <span><strong>系统状态与队列</strong><small>监控磁盘空间、异步队列与全文检索</small></span>
+            <span><strong>系统状态与队列</strong><small>查看存储占用、后台队列、检索与备份状态</small></span>
             <svg class="icon manage-link-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
           </a>
           <a href="{% url 'manage_audit' %}">

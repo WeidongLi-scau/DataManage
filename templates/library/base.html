@@ -332,11 +332,11 @@
           {% endif %}
           {% if request.user.is_staff or request.user.is_superuser or can_manage_any_group %}
             <a class="cmd-item" role="option" href="{% url 'manage_tags' %}" data-cmd-keywords="标签 治理 合并 重命名 tags merge"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/></svg>标签治理与合并</span><small>规范化标签</small></a>
-            <a class="cmd-item" role="option" href="{% url 'manage_folder_templates' %}" data-cmd-keywords="目录 模板 脚手架 folder templates"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H10l2 2h7.5A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>目录结构模板</span><small>标准目录脚手架</small></a>
+            <a class="cmd-item" role="option" href="{% url 'manage_folder_templates' %}" data-cmd-keywords="目录 模板 预设 folder templates"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H10l2 2h7.5A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>目录结构模板</span><small>预设项目目录</small></a>
             <a class="cmd-item" role="option" href="{% url 'manage_webhooks' %}" data-cmd-keywords="通知 webhook 飞书 企微 钉钉"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/></svg>通知 Webhook</span><small>外发集成</small></a>
           {% endif %}
           {% if request.user.is_staff or request.user.is_superuser or can_manage_system_ops or can_view_audit_logs %}
-            <a class="cmd-item" role="option" href="{% url 'system_status' %}" data-cmd-keywords="状态 队列 磁盘 system status"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>系统状态</span><small>运行观测</small></a>
+            <a class="cmd-item" role="option" href="{% url 'system_status' %}" data-cmd-keywords="状态 队列 磁盘 system status"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>系统状态</span><small>运行状态</small></a>
           {% endif %}
           {% if request.user.is_staff or request.user.is_superuser or can_view_audit_logs %}
             <a class="cmd-item" role="option" href="{% url 'manage_audit' %}" data-cmd-keywords="审计 日志 安全 导出 audit log"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 12h6M9 16h6M7 4h10a2 2 0 0 1 2 2v14l-3-2-3 2-3-2-3 2V6a2 2 0 0 1 2-2z"/></svg>审计日志中心</span><small>合规检索</small></a>

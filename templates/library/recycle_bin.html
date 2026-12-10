@@ -11,7 +11,7 @@
 <div class="page-heading">
   <div>
     <h1>回收站</h1>
-    <p>{% if can_purge %}软删除的资料与文件夹集中保留在此，支持筛选、批量恢复及二次确认保护的彻底清理。{% elif has_manageable_folders %}所负责项目组内软删除的资料与文件夹集中保留在此，支持筛选与恢复（永久彻底清理仅限系统管理员）。{% else %}你删除或上传且当前授权可管理的软删除资料保留在此，支持筛选与一键恢复（永久彻底清理仅限系统管理员）。{% endif %}</p>
+    <p>{% if can_purge %}已删除的资料与文件夹集中保留在此，支持筛选、批量恢复及确认后永久清理。{% elif has_manageable_folders %}所负责项目组内已删除的资料与文件夹保留在此，支持筛选与恢复（永久清理仅限系统管理员）。{% else %}你删除或上传且当前授权可管理的已删除资料保留在此，支持筛选与一键恢复（永久清理仅限系统管理员）。{% endif %}</p>
   </div>
 </div>
 
@@ -60,8 +60,8 @@
                 <details class="confirm-inline-fallback" data-confirm-fallback>
                   <summary class="button sm danger">彻底清理<span class="visually-hidden"> {{ folder.name }}</span></summary>
                   <div class="confirm-inline-box">
-                    <span>将永久删除「{{ folder.group.name }} / {{ folder.name }}」及其批次内软删除的子目录与资料记录，此操作不可撤销。</span>
-                    <form method="post" action="{% url 'recycle_bin_batch' %}" class="inline-action-form" data-confirm-form data-confirm-title="确认彻底清理文件夹？" data-confirm-body="将永久删除「{{ folder.group.name }} / {{ folder.name }}」及其批次内软删除的子目录与资料记录（若共享文件内容仍被其他有效资料引用，共享存储对象不会受影响）。此操作不可撤销。" data-confirm-submit="确认彻底清理">
+                    <span>将永久删除「{{ folder.group.name }} / {{ folder.name }}」及其同步删除的子目录与资料记录，此操作不可撤销。</span>
+                    <form method="post" action="{% url 'recycle_bin_batch' %}" class="inline-action-form" data-confirm-form data-confirm-title="确认彻底清理文件夹？" data-confirm-body="将永久删除「{{ folder.group.name }} / {{ folder.name }}」及其同步删除的子目录与资料记录（若共享文件内容仍被其他有效资料引用，共享文件不会受影响）。此操作不可撤销。" data-confirm-submit="确认彻底清理">
                       {% csrf_token %}
                       <input type="hidden" name="operation" value="purge_folder">
                       <input type="hidden" name="folder_id" value="{{ folder.pk }}">
@@ -128,7 +128,7 @@
       {% if can_purge %}
         <dialog id="purge-selected-materials-dialog" class="confirm-dialog" closedby="any" aria-labelledby="purge-mat-title">
           <h1 id="purge-mat-title">确认彻底清理所选资料？</h1>
-          <p class="dialog-body">已选 <strong class="tabular" data-purge-count>0</strong> 份软删除资料及其版本记录将被永久删除且无法恢复；若其底层文件对象仍被其他有效资料引用，则不会被删除。</p>
+          <p class="dialog-body">已选 <strong class="tabular" data-purge-count>0</strong> 份已删除资料及其版本记录将被永久删除且无法恢复；若其底层文件仍被其他有效资料引用，则不会被删除。</p>
           <div class="dialog-actions">
             <form method="dialog"><button type="submit" class="button ghost" autofocus>取消</button></form>
             <form method="post" action="{% url 'recycle_bin_batch' %}" id="purge-selected-confirm-form">

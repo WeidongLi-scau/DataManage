@@ -5,7 +5,7 @@
 <div class="page-heading">
   <div>
     <h1>我的工作台</h1>
-    <p>集中处理待我审阅、个人草稿、临近截止里程碑、未解决批注、未读通知与即将过期访问令牌。</p>
+    <p>集中查看待审阅资料、草稿、临近截止事项与未读提醒。</p>
   </div>
   <div class="heading-actions">
     <a class="button primary" href="{% url 'upload' %}">上传新资料</a>
@@ -35,7 +35,7 @@
     <strong class="workbench-stat-value tabular">{{ unread_notifications|length }}</strong>
   </div>
   <div class="workbench-stat{% if expiring_pats %} is-danger{% endif %}">
-    <span class="workbench-stat-label">即将过期 PAT</span>
+    <span class="workbench-stat-label">即将过期令牌</span>
     <strong class="workbench-stat-value tabular">{{ expiring_pats|length }}</strong>
   </div>
 </section>
