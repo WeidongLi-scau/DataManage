@@ -334,7 +334,7 @@ class F7AdminSystemTests(unittest.TestCase):
             self.assertEqual(sys_resp.status_code, 200)
             self.assertIn("no-store", sys_resp.headers.get("Cache-Control", "").lower())
             self.assertIn("status-word neutral", sys_resp.text)
-            self.assertIn("已关闭（数据库回退模式）", sys_resp.text)
+            self.assertIn("未启用（使用数据库检索）", sys_resp.text)
             self.assertIn("同步处理模式", sys_resp.text)
         finally:
             anon.close()
@@ -590,7 +590,7 @@ class F7AdminSystemTests(unittest.TestCase):
                 sys_resp = client.get("/system/")
                 self.assertEqual(sys_resp.status_code, 200)
                 self.assertIn("status-word bad", sys_resp.text)
-                self.assertIn("连接异常（数据库回退模式）", sys_resp.text)
+                self.assertIn("连接异常（已切换至数据库检索）", sys_resp.text)
                 self.assertIn("Redis 不可用", sys_resp.text)
 
                 # Verify /health/ returns 200 initially

@@ -322,7 +322,7 @@ class M2FrontendRegressionTests(TestCase):
 
         with override_settings(MEILI_ENABLED=False):
             html_disabled = self.client.get(reverse("system_status")).content.decode()
-            self.assertIn('class="status-word neutral">已关闭（数据库回退模式）', html_disabled)
+            self.assertIn('class="status-word neutral">未启用（使用数据库检索）', html_disabled)
             self.assertIn('href="#failed-versions"', html_disabled)
             self.assertIn("解析失败文件", html_disabled)
             self.assertIn(reverse("material_detail", args=[mat.pk]), html_disabled)
@@ -331,7 +331,7 @@ class M2FrontendRegressionTests(TestCase):
 
         with override_settings(MEILI_ENABLED=True), patch("requests.get", side_effect=req_lib.RequestException("down")):
             html_down = self.client.get(reverse("system_status")).content.decode()
-            self.assertIn('class="status-word bad">连接异常（数据库回退模式）', html_down)
+            self.assertIn('class="status-word bad">连接异常（已切换至数据库检索）', html_down)
 
     def test_upload_batch_table_data_labels(self):
         batch = UploadBatch.objects.create(created_by=self.staff, title="测试批次")

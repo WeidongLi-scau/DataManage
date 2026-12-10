@@ -1641,7 +1641,7 @@ class F12SystemObservabilityE2ETests(unittest.TestCase):
             client.login(staff.username, DEFAULT_E2E_PASSWORD, expect_success=True)
             resp = client.get("/system/")
             self.assertEqual(resp.status_code, 200)
-            self.assertIn("已关闭（数据库回退模式）", resp.text)
+            self.assertIn("未启用（使用数据库检索）", resp.text)
             self.assertIn("索引同步已关闭", resp.text)
         finally:
             client.close()
@@ -1726,9 +1726,9 @@ class F12SystemObservabilityE2ETests(unittest.TestCase):
             self.assertIn('id="group-storage-table"', resp.text)
             self.assertIn("F12 存储甲组", resp.text)
             self.assertIn("F12 存储乙组", resp.text)
-            self.assertIn("孤儿待回收", resp.text)
-            self.assertIn("数据库孤儿", resp.text)
-            self.assertIn("孤儿预览", resp.text)
+            self.assertIn("可清理冗余空间", resp.text)
+            self.assertIn("失效文件记录", resp.text)
+            self.assertIn("冗余预览文件", resp.text)
         finally:
             client.close()
 
@@ -1859,7 +1859,7 @@ await Promise.all([
   page.click('form[action$="/system/recover-stale/"] button[type="submit"]'),
 ]);
 const afterRecover = await page.content();
-if (!afterRecover.includes("已自动释放 1 个超时僵尸任务")) {
+if (!afterRecover.includes("已自动重置 1 个超时任务")) {
   throw new Error("Expected recover-stale banner in no-JS mode");
 }
 
@@ -1944,7 +1944,7 @@ return { ok: true };
                 client.login("f12_down_staff", DEFAULT_E2E_PASSWORD, expect_success=True)
                 status_resp = client.get("/system/")
                 self.assertEqual(status_resp.status_code, 200)
-                self.assertIn("连接异常（数据库回退模式）", status_resp.text)
+                self.assertIn("连接异常（已切换至数据库检索）", status_resp.text)
 
                 reindex_resp = client.post("/system/reindex/", allow_redirects=True)
                 self.assertEqual(reindex_resp.status_code, 200)

@@ -43,7 +43,7 @@
     <div class="page-heading">
       <div>
         <h1 id="share-public-title">{{ material.title }}</h1>
-        <p class="muted">受控只读外部分享 · 有效期至 <time datetime="{{ expires_at|date:'c' }}">{{ expires_at|date:'Y-m-d H:i' }}</time>{% if remaining_views is not None %} · 剩余可访问 <strong class="tabular">{{ remaining_views }}</strong> 次{% endif %}</p>
+        <p class="muted">外部分享（只读） · 有效期至 <time datetime="{{ expires_at|date:'c' }}">{{ expires_at|date:'Y-m-d H:i' }}</time>{% if remaining_views is not None %} · 剩余可访问 <strong class="tabular">{{ remaining_views }}</strong> 次{% endif %}</p>
       </div>
     </div>
 

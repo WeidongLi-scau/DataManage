@@ -1558,12 +1558,12 @@ print(json.dumps({"status": v.status, "extracted": v.extracted_text}))
                 c.login(seeded["staff"], DEFAULT_E2E_PASSWORD, expect_success=True)
                 sys_before = c.get("/system/")
                 self.assertEqual(sys_before.status_code, 200)
-                self.assertIn("RQ 异步队列模式", sys_before.text)
+                self.assertIn("后台异步队列模式", sys_before.text)
 
                 # Recover stale tasks via /system/recover-stale/
                 rec1 = c.post("/system/recover-stale/", data={})
                 self.assertEqual(rec1.status_code, 200)
-                self.assertIn("已自动释放 1 个超时僵尸任务", rec1.text)
+                self.assertIn("已自动重置 1 个超时任务", rec1.text)
 
                 stale_state = json.loads(
                     seed_in_subprocess_db(
@@ -1587,7 +1587,7 @@ print(json.dumps({"v_status": v.status, "v_err": v.error_message, "bi_status": b
 
                 rec2 = c.post("/system/recover-stale/", data={})
                 self.assertEqual(rec2.status_code, 200)
-                self.assertIn("当前没有超时的僵尸处理任务", rec2.text)
+                self.assertIn("当前没有超时停滞的处理任务", rec2.text)
             finally:
                 c.close()
 
@@ -1692,7 +1692,7 @@ print(json.dumps({
 
                     sys_outage = c_staff.get("/system/")
                     self.assertEqual(sys_outage.status_code, 200)
-                    self.assertIn("连接异常（数据库回退模式）", sys_outage.text)
+                    self.assertIn("连接异常（已切换至数据库检索）", sys_outage.text)
                 finally:
                     c_staff.close()
                     c_member.close()

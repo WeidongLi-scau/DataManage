@@ -14,7 +14,7 @@
         {% for g in col_groups %}<span class="acl-badge is-private">{{ g.name }}</span>{% endfor %}
       {% endif %}
     </div>
-    <p>{{ collection.description|default:'按策展顺序与阅读笔记组织的资料清单。' }}</p>
+    <p>{{ collection.description|default:'按自定义顺序与阅读备注整理的资料清单。' }}</p>
   </div>
   <div class="heading-actions">
     <a class="button secondary" href="{{ export_collection_url|default:'/collections/' }}">导出档案包 (.zip)</a>
@@ -51,7 +51,7 @@
           <input id="add-item-position" type="number" name="position" min="0" placeholder="如：1">
         </div>
         <div class="field">
-          <label for="add-item-note">策展备注（选填）</label>
+          <label for="add-item-note">阅读备注（选填）</label>
           <input id="add-item-note" type="text" name="curator_note" maxlength="1000" placeholder="阅读重点或背景提示…">
         </div>
         <div class="form-actions">
@@ -87,7 +87,7 @@
               <input id="collection-picker-pos" type="number" name="position" min="0" placeholder="如：1">
             </div>
             <div class="field">
-              <label for="collection-picker-note">策展备注（选填）</label>
+              <label for="collection-picker-note">阅读备注（选填）</label>
               <input id="collection-picker-note" type="text" name="curator_note" maxlength="1000" placeholder="阅读重点或背景提示…">
             </div>
           </div>
@@ -121,7 +121,7 @@
                   <input type="hidden" name="material_id" value="{{ item.material_id }}">
                   <label for="item-pos-{{ item.material_id }}" class="visually-hidden">序号</label>
                   <input id="item-pos-{{ item.material_id }}" type="number" name="position" min="0" value="{{ item.position }}" class="reading-pos-input">
-                  <label for="item-note-{{ item.material_id }}" class="visually-hidden">策展备注</label>
+                  <label for="item-note-{{ item.material_id }}" class="visually-hidden">阅读备注</label>
                   <input id="item-note-{{ item.material_id }}" type="text" name="curator_note" maxlength="1000" value="{{ item.curator_note }}" placeholder="更新备注…" class="reading-note-input">
                   <button type="submit" class="button sm secondary">保存</button>
                 </form>
@@ -162,7 +162,7 @@
     {% if user_can_manage and is_personal %}
       <div class="detail-danger-zone">
         {% url 'collection_detail' collection.pk as col_del_url %}
-        {% include 'library/partials/confirm_inline_fallback.html' with action_url=col_del_url field_name='action' field_value='delete_collection' trigger_class='button sm danger' trigger_label='删除此个人阅读清单' trigger_sr_suffix='' confirm_title='确认删除个人阅读清单？' confirm_body='删除后该阅读清单及策展备注将被清除，清单内原有资料本身不会被删除。' confirm_submit='确认删除清单' %}
+        {% include 'library/partials/confirm_inline_fallback.html' with action_url=col_del_url field_name='action' field_value='delete_collection' trigger_class='button sm danger' trigger_label='删除此个人阅读清单' trigger_sr_suffix='' confirm_title='确认删除个人阅读清单？' confirm_body='删除后该阅读清单及阅读备注将被清除，清单内原有资料本身不会被删除。' confirm_submit='确认删除清单' %}
       </div>
     {% endif %}
   </section>
