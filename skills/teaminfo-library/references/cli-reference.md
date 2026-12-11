@@ -133,7 +133,7 @@ Exports publication citations or tables (`bibtex` default, or `json` when `--jso
 
 ### R6 Discovery, Export & Graph Commands
 
-- `search-passages [--q Q] [--group GROUP] [--record-type TYPE] [--material-id ID] [--page PAGE] [--page-size PAGE_SIZE]`: Search chunked OCR/extracted text passages with page numbers and character offsets.
+- `search-passages [--q Q] [--group GROUP] [--record-type TYPE] [--material-id ID] [--page PAGE] [--page-size PAGE_SIZE]`: Search chunked OCR/extracted text passages with page numbers and character offsets (single-page PDFs, OCR images, and PDF-previewed Office documents such as `.docx`/`.pptx`/`.doc`/`.ppt`/`.xls` report `page_number: 1` or `1..N`, while unpaginated text/Markdown/code/`.xlsx` emit `page_number: null`).
 - `similar-materials <material_id> [--limit 1..20]`: Recommend ACL-filtered similar materials.
 - `material-graph <material_id> [--hops {1,2}]`: Inspect 1-hop or 2-hop typed relation graph around a material.
 - `notifications [--unread-only] [--page PAGE] [--page-size PAGE_SIZE]` & `notification-read [notification_id | --all]`: List or mark ACL-sanitized notifications as read.

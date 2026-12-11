@@ -52,13 +52,17 @@ class Command(BaseCommand):
 
     def _needs_ocr(self, version: MaterialVersion, *, min_chars_per_page: int) -> bool:
         meta = version.extraction_meta if isinstance(version.extraction_meta, dict) else {}
-        if meta.get("ocr_applied"):
-            return False
         ext = (version.extension or "").lower()
+        eff_chars = effective_char_count(version.extracted_text)
+        if meta.get("ocr_status") == "unavailable":
+            return True
+        if meta.get("ocr_applied"):
+            if eff_chars == 0 and (ext == ".pdf" or ext in OCR_IMAGE_EXTENSIONS):
+                return True
+            return False
         if ext in OCR_IMAGE_EXTENSIONS:
-            return effective_char_count(version.extracted_text) < min_chars_per_page
+            return eff_chars < min_chars_per_page
         if ext == ".pdf":
-            eff_chars = effective_char_count(version.extracted_text)
             if eff_chars == 0:
                 return True
             if eff_chars >= min_chars_per_page * 1000:

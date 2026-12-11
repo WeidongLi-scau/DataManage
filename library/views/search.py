@@ -68,6 +68,7 @@ from ..services.material_query import (
 from ..services.material_query import (
     PagedSearchPaginator as _PagedSearchPaginator,
 )
+from ..services.ocr import OCR_IMAGE_EXTENSIONS
 from ..services.search import (
     DEFAULT_ACADEMIC_SYNONYMS,
     build_search_snippet,
@@ -79,6 +80,11 @@ from ..services.search import (
     search_materials_page,
     seed_default_synonyms,
     sync_search_settings_safe,
+)
+from ..services.search.passages import (
+    _PDF_PREVIEWED_OFFICE_EXTENSIONS,
+    get_material_matched_pages_map,
+    search_passages_page,
 )
 from ..services.validation import MAX_DB_INT32, parse_safe_date, strip_nul
 from ..services.validation import parse_ascii_int as _parse_ascii_int
@@ -94,6 +100,7 @@ from ._helpers import (
 from .workspace import _default_filter_name, sanitize_filter_query
 
 _FACET_VERSION_KEY = "teaminfo:home_facet_catalog_version"
+_PAGINATED_MATCH_EXTENSIONS = frozenset({".pdf"}) | OCR_IMAGE_EXTENSIONS | _PDF_PREVIEWED_OFFICE_EXTENSIONS
 
 
 def get_facet_catalog_version() -> int:
@@ -464,6 +471,8 @@ def home(request):
         view_mode = "card"
     elif raw_view == "table":
         view_mode = "table"
+    elif raw_view in ("passage", "passages"):
+        view_mode = "passages"
     else:
         view_mode = "list"
 
@@ -502,300 +511,421 @@ def home(request):
     requested_page = _parse_ascii_int(request.GET.get("page"), min_value=1) or 1
     page_obj = None
     meili_snippets = {}
+    passage_hits = []
+    valid_record_type = record_type if record_type in dict(Material.RecordType.choices) else ""
+    home_url = reverse("home")
 
-    is_patched = _is_search_materials_patched()
-    if (folder_id and not selected_folder) or unauthorized_group or unauthorized_collection:
-        results = accessible_materials(request.user, allowed_group_ids=allowed_group_ids).none()
-    elif query and not has_db_only_filters and not is_patched:
-        paged_res = search_materials_page(
-            request.user,
-            query,
-            page=requested_page,
-            page_size=20,
-            meili_filters=meili_filters,
-            meili_sort=meili_sort,
-            allowed_group_ids=allowed_group_ids,
-            folder_map=folder_map,
-        )
-        if paged_res is not None and paged_res["mode"] == "paged":
-            page_obj = _PagedSearchPage(
-                paged_res["items"],
-                paged_res["page"],
-                _PagedSearchPaginator(paged_res["total_hits"], 20),
-            )
-            meili_snippets = paged_res["snippets"]
-            results = None
-        elif paged_res is not None:
-            results = paged_res["items"]
+    if view_mode == "passages":
+        if (folder_id and not selected_folder) or unauthorized_group or unauthorized_collection:
+            mat_qs = accessible_materials(request.user, allowed_group_ids=allowed_group_ids).none()
         else:
-            results = _call_search_materials(
+            mat_qs = accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
+            mat_qs = apply_material_queryset_filters(
+                mat_qs,
+                user=request.user,
+                folder_ids=(folder_ids if folder_id else None),
+                recursive=recursive,
+                raw_ext=extension,
+                category_pk=category_pk,
+                group_pk=group_pk,
+                uploader_pk=uploader_pk,
+                uploaded_after=uploaded_after,
+                uploaded_before=uploaded_before,
+                collection_pk=collection_pk,
+                record_type=valid_record_type,
+                document_after=document_after,
+                document_before=document_before,
+                year_int=year_int,
+                author_filter=author_filter,
+                author_role_filter=author_role_filter,
+                journal_filter=journal_filter,
+                volume_filter=volume_filter,
+                issue_filter=issue_filter,
+                doi_filter=doi_filter,
+                starred_filter=starred_filter,
+                has_file=has_file,
+                status_filter=status_filter,
+                tag_filters=tag_filters,
+                lifecycle_status=lifecycle_status,
+                legal_status=legal_status,
+                project_stage=project_stage,
+                degree_level=degree_level,
+                semester=semester,
+            )
+        if query:
+            passage_res = search_passages_page(
+                query,
+                request.user,
+                material_queryset=mat_qs,
+                limit=20,
+                offset=(requested_page - 1) * 20,
+            )
+            total_passage_hits = passage_res["total_items"]
+            paginator = _PagedSearchPaginator(total_passage_hits, 20)
+            effective_page = min(requested_page, paginator.num_pages)
+            if effective_page != requested_page and total_passage_hits > 0:
+                passage_res = search_passages_page(
+                    query,
+                    request.user,
+                    material_queryset=mat_qs,
+                    limit=20,
+                    offset=(effective_page - 1) * 20,
+                )
+            raw_hits = list(passage_res["items"])
+            hit_mat_ids = list(dict.fromkeys(h["material_id"] for h in raw_hits if h.get("material_id")))
+            visible_groups_by_mat: dict[int, list[dict]] = {}
+            if hit_mat_ids and allowed_group_id_set:
+                through_rows = (
+                    Material.groups.through.objects.filter(
+                        material_id__in=hit_mat_ids,
+                        archivegroup_id__in=allowed_group_id_set,
+                        archivegroup__is_active=True,
+                    )
+                    .order_by("archivegroup__name", "archivegroup_id")
+                    .values_list("material_id", "archivegroup_id", "archivegroup__name")
+                )
+                for mid, gid, gname in through_rows:
+                    visible_groups_by_mat.setdefault(mid, []).append({"id": gid, "name": gname})
+
+            q_qs = urlencode({"q": query})
+            for hit in raw_hits:
+                mid = hit["material_id"]
+                detail_url = reverse("material_detail", args=[mid])
+                page_num = hit.get("page_number")
+                anchor = f"#page={page_num}" if page_num is not None else "#sec-preview"
+                vis_groups = visible_groups_by_mat.get(mid, [])
+                passage_hits.append(
+                    {
+                        **hit,
+                        "highlighted_title": highlight_text(hit.get("title", ""), query),
+                        "highlighted_snippet": highlight_text(hit.get("snippet", ""), query),
+                        "detail_url": detail_url,
+                        "jump_url": f"{detail_url}?{q_qs}{anchor}",
+                        "visible_groups": vis_groups,
+                        "primary_groups": vis_groups[:2],
+                        "extra_group_count": max(0, len(vis_groups) - 2),
+                        "group_id": vis_groups[0]["id"] if vis_groups else None,
+                        "group_name": vis_groups[0]["name"] if vis_groups else "",
+                    }
+                )
+            page_obj = _PagedSearchPage(passage_hits, effective_page, paginator)
+        else:
+            paginator = _PagedSearchPaginator(0, 20)
+            page_obj = _PagedSearchPage([], 1, paginator)
+        starred_ids = set()
+    else:
+        is_patched = _is_search_materials_patched()
+        if (folder_id and not selected_folder) or unauthorized_group or unauthorized_collection:
+            results = accessible_materials(request.user, allowed_group_ids=allowed_group_ids).none()
+        elif query and not has_db_only_filters and not is_patched:
+            paged_res = search_materials_page(
                 request.user,
                 query,
+                page=requested_page,
+                page_size=20,
                 meili_filters=meili_filters,
                 meili_sort=meili_sort,
                 allowed_group_ids=allowed_group_ids,
+                folder_map=folder_map,
             )
-    elif query:
-        search_kwargs = {"meili_filters": meili_filters, "meili_sort": meili_sort}
-        if not is_patched:
-            search_kwargs["allowed_group_ids"] = allowed_group_ids
-        results = _call_search_materials(request.user, query, **search_kwargs)
-    else:
-        search_kwargs = {}
-        if not is_patched:
-            search_kwargs["allowed_group_ids"] = allowed_group_ids
-        results = _call_search_materials(request.user, query, **search_kwargs)
-
-    valid_record_type = record_type if record_type in dict(Material.RecordType.choices) else ""
-    if page_obj is None and isinstance(results, list):
-        results = apply_material_list_filters(
-            results,
-            user=request.user,
-            folder_ids=(folder_ids if folder_id else None),
-            recursive=recursive,
-            raw_ext=extension,
-            category_pk=category_pk,
-            group_pk=group_pk,
-            uploader_pk=uploader_pk,
-            uploaded_after=uploaded_after,
-            uploaded_before=uploaded_before,
-            collection_pk=collection_pk,
-            record_type=valid_record_type,
-            document_after=document_after,
-            document_before=document_before,
-            year_int=year_int,
-            author_filter=author_filter,
-            author_role_filter=author_role_filter,
-            journal_filter=journal_filter,
-            volume_filter=volume_filter,
-            issue_filter=issue_filter,
-            doi_filter=doi_filter,
-            starred_filter=starred_filter,
-            has_file=has_file,
-            status_filter=status_filter,
-            tag_filters=tag_filters,
-            lifecycle_status=lifecycle_status,
-            legal_status=legal_status,
-            project_stage=project_stage,
-            degree_level=degree_level,
-            semester=semester,
-        )
-        if sort != "relevance":
-            results = apply_material_list_sort(results, sort)
-    elif page_obj is None:
-        results = apply_material_queryset_filters(
-            results,
-            user=request.user,
-            folder_ids=(folder_ids if folder_id else None),
-            recursive=recursive,
-            raw_ext=extension,
-            category_pk=category_pk,
-            group_pk=group_pk,
-            uploader_pk=uploader_pk,
-            uploaded_after=uploaded_after,
-            uploaded_before=uploaded_before,
-            collection_pk=collection_pk,
-            record_type=valid_record_type,
-            document_after=document_after,
-            document_before=document_before,
-            year_int=year_int,
-            author_filter=author_filter,
-            author_role_filter=author_role_filter,
-            journal_filter=journal_filter,
-            volume_filter=volume_filter,
-            issue_filter=issue_filter,
-            doi_filter=doi_filter,
-            starred_filter=starred_filter,
-            has_file=has_file,
-            status_filter=status_filter,
-            tag_filters=tag_filters,
-            lifecycle_status=lifecycle_status,
-            legal_status=legal_status,
-            project_stage=project_stage,
-            degree_level=degree_level,
-            semester=semester,
-        )
-        if sort == "relevance" and query:
-            results = results.annotate(
-                _rel_rank=Case(
-                    When(title__iexact=query, then=Value(0)),
-                    When(title__icontains=query, then=Value(1)),
-                    When(tags__icontains=query, then=Value(2)),
-                    When(description__icontains=query, then=Value(3)),
-                    default=Value(4),
-                    output_field=IntegerField(),
+            if paged_res is not None and paged_res["mode"] == "paged":
+                page_obj = _PagedSearchPage(
+                    paged_res["items"],
+                    paged_res["page"],
+                    _PagedSearchPaginator(paged_res["total_hits"], 20),
                 )
-            ).order_by("_rel_rank", "-updated_at", "-pk")
-        elif sort != "relevance":
-            results = apply_material_queryset_sort(results, sort)
-
-    if page_obj is None:
-        if isinstance(results, list):
-            paginator = Paginator(results, 20)
-            page_obj = paginator.get_page(request.GET.get("page"))
-        else:
-            raw_page = strip_nul(request.GET.get("page") or "").strip()
-            if raw_page in ("", "1"):
-                probe_rows = list(results.select_related(None).defer(None).values_list("pk", "record_type")[:21])
-                if len(probe_rows) <= 20:
-                    page_rows = probe_rows
-                    paginator = _PagedSearchPaginator(len(probe_rows), 20)
-                else:
-                    page_rows = probe_rows[:20]
-                    paginator = _PagedSearchPaginator(results.count(), 20)
-                page_num = 1
+                meili_snippets = paged_res["snippets"]
+                results = None
+            elif paged_res is not None:
+                results = paged_res["items"]
             else:
-                total_count = results.count()
-                paginator = _PagedSearchPaginator(total_count, 20)
-                parsed_page = _parse_ascii_int(raw_page, min_value=1)
-                if parsed_page is None:
-                    try:
-                        int_page = int(raw_page)
-                        page_num = paginator.num_pages if int_page < 1 else 1
-                    except (TypeError, ValueError):
-                        page_num = 1
-                else:
-                    page_num = min(parsed_page, paginator.num_pages)
-                offset = (page_num - 1) * 20
-                page_rows = list(
-                    results.select_related(None).defer(None).values_list("pk", "record_type")[offset : offset + 20]
-                )
-            hydrated = _hydrate_material_rows(page_rows, folder_map=folder_map)
-            page_obj = _PagedSearchPage(hydrated, page_num, paginator)
-    page_items = list(page_obj.object_list)
-    if page_items and request.user.is_authenticated:
-        starred_ids = set(
-            StarredMaterial.objects.filter(
-                user=request.user,
-                material_id__in=[item.pk for item in page_items],
-            ).values_list("material_id", flat=True)
-        )
-    else:
-        starred_ids = set()
-    for item in page_items:
-        item.is_starred = item.pk in starred_ids
-        item.is_previewable = bool(
-            item.current_version_id
-            and item.current_version.status != MaterialVersion.Status.FAILED
-            and can_preview_version(item.current_version)
-        )
-    if query and page_items:
-        fallback_items = []
-        for item in page_items:
-            meili_entry = meili_snippets.get(item.pk)
-            if meili_entry and meili_entry[1] is not None:
-                item.highlighted_title = meili_entry[0] or highlight_text(item.title, query)
-                item.search_snippet = meili_entry[1]
-                item.search_snippet_source = meili_entry[2]
-            else:
-                fallback_items.append((item, meili_entry[0] if meili_entry else None))
-        if fallback_items:
-            version_ids = [
-                item.current_version_id for item, _ in fallback_items if needs_extracted_text_for_snippet(item, query)
-            ]
-            extracted_map = fetch_extracted_text_windows(version_ids, query) if version_ids else {}
-            for item, pre_title in fallback_items:
-                item.highlighted_title = pre_title if pre_title is not None else highlight_text(item.title, query)
-                snippet, source_label = build_search_snippet(
-                    item,
+                results = _call_search_materials(
+                    request.user,
                     query,
-                    extracted_text=extracted_map.get(item.current_version_id, ""),
+                    meili_filters=meili_filters,
+                    meili_sort=meili_sort,
+                    allowed_group_ids=allowed_group_ids,
                 )
-                item.search_snippet = snippet
-                item.search_snippet_source = source_label
+        elif query:
+            search_kwargs = {"meili_filters": meili_filters, "meili_sort": meili_sort}
+            if not is_patched:
+                search_kwargs["allowed_group_ids"] = allowed_group_ids
+            results = _call_search_materials(request.user, query, **search_kwargs)
+        else:
+            search_kwargs = {}
+            if not is_patched:
+                search_kwargs["allowed_group_ids"] = allowed_group_ids
+            results = _call_search_materials(request.user, query, **search_kwargs)
 
-    home_url = reverse("home")
-    for item in page_items:
-        item.ext_data = ext_badge_key(item)
-        item.ext_badge = ext_badge_label(item)
-        item.thumbnail_url = thumbnail_url(item)
-        if item.thumbnail_url:
-            item.thumb_kind = "image"
-        elif item.ext_data == "pdf":
-            item.thumb_kind = "pdf"
-        elif item.ext_data in {"doc", "docx", "docm", "rtf"}:
-            item.thumb_kind = "doc"
-        elif item.ext_data in {"ppt", "pptx"}:
-            item.thumb_kind = "slides"
-        elif item.ext_data in {"xls", "xlsx", "csv"}:
-            item.thumb_kind = "sheet"
-        elif item.ext_data in {"py", "m", "js", "ts", "json", "yaml", "yml", "tex", "md", "txt"}:
-            item.thumb_kind = "code"
-        elif item.ext_data in {"zip", "rar", "7z", "tar", "gz"}:
-            item.thumb_kind = "archive"
-        elif item.ext_data == "bib":
-            item.thumb_kind = "bib"
+        if page_obj is None and isinstance(results, list):
+            results = apply_material_list_filters(
+                results,
+                user=request.user,
+                folder_ids=(folder_ids if folder_id else None),
+                recursive=recursive,
+                raw_ext=extension,
+                category_pk=category_pk,
+                group_pk=group_pk,
+                uploader_pk=uploader_pk,
+                uploaded_after=uploaded_after,
+                uploaded_before=uploaded_before,
+                collection_pk=collection_pk,
+                record_type=valid_record_type,
+                document_after=document_after,
+                document_before=document_before,
+                year_int=year_int,
+                author_filter=author_filter,
+                author_role_filter=author_role_filter,
+                journal_filter=journal_filter,
+                volume_filter=volume_filter,
+                issue_filter=issue_filter,
+                doi_filter=doi_filter,
+                starred_filter=starred_filter,
+                has_file=has_file,
+                status_filter=status_filter,
+                tag_filters=tag_filters,
+                lifecycle_status=lifecycle_status,
+                legal_status=legal_status,
+                project_stage=project_stage,
+                degree_level=degree_level,
+                semester=semester,
+            )
+            if sort != "relevance":
+                results = apply_material_list_sort(results, sort)
+        elif page_obj is None:
+            results = apply_material_queryset_filters(
+                results,
+                user=request.user,
+                folder_ids=(folder_ids if folder_id else None),
+                recursive=recursive,
+                raw_ext=extension,
+                category_pk=category_pk,
+                group_pk=group_pk,
+                uploader_pk=uploader_pk,
+                uploaded_after=uploaded_after,
+                uploaded_before=uploaded_before,
+                collection_pk=collection_pk,
+                record_type=valid_record_type,
+                document_after=document_after,
+                document_before=document_before,
+                year_int=year_int,
+                author_filter=author_filter,
+                author_role_filter=author_role_filter,
+                journal_filter=journal_filter,
+                volume_filter=volume_filter,
+                issue_filter=issue_filter,
+                doi_filter=doi_filter,
+                starred_filter=starred_filter,
+                has_file=has_file,
+                status_filter=status_filter,
+                tag_filters=tag_filters,
+                lifecycle_status=lifecycle_status,
+                legal_status=legal_status,
+                project_stage=project_stage,
+                degree_level=degree_level,
+                semester=semester,
+            )
+            if sort == "relevance" and query:
+                results = results.annotate(
+                    _rel_rank=Case(
+                        When(title__iexact=query, then=Value(0)),
+                        When(title__icontains=query, then=Value(1)),
+                        When(tags__icontains=query, then=Value(2)),
+                        When(description__icontains=query, then=Value(3)),
+                        default=Value(4),
+                        output_field=IntegerField(),
+                    )
+                ).order_by("_rel_rank", "-updated_at", "-pk")
+            elif sort != "relevance":
+                results = apply_material_queryset_sort(results, sort)
+
+        if page_obj is None:
+            if isinstance(results, list):
+                paginator = Paginator(results, 20)
+                page_obj = paginator.get_page(request.GET.get("page"))
+            else:
+                raw_page = strip_nul(request.GET.get("page") or "").strip()
+                if raw_page in ("", "1"):
+                    probe_rows = list(results.select_related(None).defer(None).values_list("pk", "record_type")[:21])
+                    if len(probe_rows) <= 20:
+                        page_rows = probe_rows
+                        paginator = _PagedSearchPaginator(len(probe_rows), 20)
+                    else:
+                        page_rows = probe_rows[:20]
+                        paginator = _PagedSearchPaginator(results.count(), 20)
+                    page_num = 1
+                else:
+                    total_count = results.count()
+                    paginator = _PagedSearchPaginator(total_count, 20)
+                    parsed_page = _parse_ascii_int(raw_page, min_value=1)
+                    if parsed_page is None:
+                        try:
+                            int_page = int(raw_page)
+                            page_num = paginator.num_pages if int_page < 1 else 1
+                        except (TypeError, ValueError):
+                            page_num = 1
+                    else:
+                        page_num = min(parsed_page, paginator.num_pages)
+                    offset = (page_num - 1) * 20
+                    page_rows = list(
+                        results.select_related(None).defer(None).values_list("pk", "record_type")[offset : offset + 20]
+                    )
+                hydrated = _hydrate_material_rows(page_rows, folder_map=folder_map)
+                page_obj = _PagedSearchPage(hydrated, page_num, paginator)
+        page_items = list(page_obj.object_list)
+        if page_items and request.user.is_authenticated:
+            starred_ids = set(
+                StarredMaterial.objects.filter(
+                    user=request.user,
+                    material_id__in=[item.pk for item in page_items],
+                ).values_list("material_id", flat=True)
+            )
         else:
-            item.thumb_kind = "file"
-        item.detail_url = reverse("material_detail", args=[item.pk])
-        item.preview_url = reverse("preview_material", args=[item.pk]) if item.is_previewable else ""
-        item.download_url = reverse("download_material", args=[item.pk]) if item.current_version_id else ""
-        item.star_url = reverse("material_star_toggle", args=[item.pk])
-        item.processing_status_label = (
-            (item.current_version.get_status_display() or "处理中") if item.current_version_id else ""
-        )
-        folder_obj = folder_map.get(item.folder_id) if item.folder_id else None
-        if folder_obj is not None:
-            item.location_path = folder_path_map.get(folder_obj.pk, "")
-            item.location_url = reverse("folder_browse", args=[folder_obj.group_id, folder_obj.pk])
-        else:
-            item.location_path = ""
-            item.location_url = ""
-        item.uploader_display = format_display_name(item.uploaded_by)
-        item.created_iso = django_date(item.created_at, "c")
-        item.created_ymd = django_date(item.created_at, "Y-m-d")
-        pub = getattr(item, "publication", None) if item.record_type == Material.RecordType.PUBLICATION else None
-        if pub is not None and pub.publication_date:
-            item.doc_date_display = f"发表 {django_date(pub.publication_date, 'Y-m-d')}"
-        elif pub is not None and pub.publication_year:
-            item.doc_date_display = f"发表 {pub.publication_year}"
-        elif item.document_date:
-            item.doc_date_display = f"日期 {django_date(item.document_date, 'Y-m-d')}"
-        else:
-            item.doc_date_display = ""
-        item.file_size_display = (
-            django_filesizeformat(item.current_version.file_size) if item.current_version_id else ""
-        )
-        if item.current_version_id:
-            item.thumb_meta = f"v{item.current_version.version_number} · {item.file_size_display}"
-            item.thumb_subtitle = item.current_version.original_name
-        elif item.ext_data == "bib":
-            item.thumb_meta = "书目索引记录"
-            pub_parts = [
-                part
-                for part in (
-                    pub.displayed_journal if pub is not None else "",
-                    str(pub.publication_year) if pub is not None and pub.publication_year else "",
-                )
-                if part
-            ]
-            item.thumb_subtitle = " · ".join(pub_parts) if pub_parts else "BibTeX 学术成果记录"
-        else:
-            item.thumb_meta = ""
-            item.thumb_subtitle = item.original_name or item.get_record_type_display()
-        item.visible_group_list = sorted(
-            (g for g in item.groups.all() if g.is_active and g.pk in allowed_group_id_set),
-            key=lambda g: (g.name.casefold(), g.pk),
-        )
-        item.primary_group_list = item.visible_group_list[:1]
-        extra_group_count = max(0, len(item.visible_group_list) - 1)
-        item.pub_journal_display = pub.displayed_journal_with_abbr if pub is not None else ""
-        item.pub_author_role_badges = pub.author_role_badges if pub is not None else []
-        active_tag_key_set = set(tag_filters)
-        all_tags = split_tags(item.tags)
-        item.tag_list = all_tags[:3]
-        item.tag_links = [
-            {
-                "name": tag,
-                "url": _toggle_tag_url(request, tag, display_tags, base_url=home_url),
-                "is_active": tag.casefold() in active_tag_key_set,
-            }
-            for tag in item.tag_list
+            starred_ids = set()
+        for item in page_items:
+            item.is_starred = item.pk in starred_ids
+            item.is_previewable = bool(
+                item.current_version_id
+                and item.current_version.status != MaterialVersion.Status.FAILED
+                and can_preview_version(item.current_version)
+            )
+        if query and page_items:
+            fallback_items = []
+            for item in page_items:
+                meili_entry = meili_snippets.get(item.pk)
+                if meili_entry and meili_entry[1] is not None:
+                    item.highlighted_title = meili_entry[0] or highlight_text(item.title, query)
+                    item.search_snippet = meili_entry[1]
+                    item.search_snippet_source = meili_entry[2]
+                else:
+                    fallback_items.append((item, meili_entry[0] if meili_entry else None))
+            if fallback_items:
+                version_ids = [
+                    item.current_version_id
+                    for item, _ in fallback_items
+                    if needs_extracted_text_for_snippet(item, query)
+                ]
+                extracted_map = fetch_extracted_text_windows(version_ids, query) if version_ids else {}
+                for item, pre_title in fallback_items:
+                    item.highlighted_title = pre_title if pre_title is not None else highlight_text(item.title, query)
+                    snippet, source_label = build_search_snippet(
+                        item,
+                        query,
+                        extracted_text=extracted_map.get(item.current_version_id, ""),
+                    )
+                    item.search_snippet = snippet
+                    item.search_snippet_source = source_label
+
+        matched_version_ids = [
+            item.current_version_id
+            for item in page_items
+            if item.current_version_id and (item.current_version.extension or "").lower() in _PAGINATED_MATCH_EXTENSIONS
         ]
-        item.overflow_tag_count = extra_group_count + max(0, len(all_tags) - 3)
-        item.has_tag_row = bool(
-            item.primary_group_list or item.tag_list or item.pub_journal_display or item.overflow_tag_count
+        matched_pages_map = (
+            get_material_matched_pages_map(matched_version_ids, query) if query and matched_version_ids else {}
         )
+        for item in page_items:
+            item.ext_data = ext_badge_key(item)
+            item.ext_badge = ext_badge_label(item)
+            item.thumbnail_url = thumbnail_url(item)
+            if item.thumbnail_url:
+                item.thumb_kind = "image"
+            elif item.ext_data == "pdf":
+                item.thumb_kind = "pdf"
+            elif item.ext_data in {"doc", "docx", "docm", "rtf"}:
+                item.thumb_kind = "doc"
+            elif item.ext_data in {"ppt", "pptx"}:
+                item.thumb_kind = "slides"
+            elif item.ext_data in {"xls", "xlsx", "csv"}:
+                item.thumb_kind = "sheet"
+            elif item.ext_data in {"py", "m", "js", "ts", "json", "yaml", "yml", "tex", "md", "txt"}:
+                item.thumb_kind = "code"
+            elif item.ext_data in {"zip", "rar", "7z", "tar", "gz"}:
+                item.thumb_kind = "archive"
+            elif item.ext_data == "bib":
+                item.thumb_kind = "bib"
+            else:
+                item.thumb_kind = "file"
+            item.detail_url = reverse("material_detail", args=[item.pk])
+            matched_info = matched_pages_map.get(item.current_version_id) if item.current_version_id else None
+            if matched_info:
+                item.matched_page = matched_info["matched_page"]
+                item.matched_page_count = matched_info["matched_page_count"]
+                item.matched_pages = matched_info["matched_pages"]
+                item.matched_detail_url = f"{item.detail_url}?{urlencode({'q': query})}#page={item.matched_page}"
+            else:
+                item.matched_page = None
+                item.matched_page_count = 0
+                item.matched_pages = []
+                item.matched_detail_url = ""
+            item.preview_url = reverse("preview_material", args=[item.pk]) if item.is_previewable else ""
+            item.download_url = reverse("download_material", args=[item.pk]) if item.current_version_id else ""
+            item.star_url = reverse("material_star_toggle", args=[item.pk])
+            item.processing_status_label = (
+                (item.current_version.get_status_display() or "处理中") if item.current_version_id else ""
+            )
+            folder_obj = folder_map.get(item.folder_id) if item.folder_id else None
+            if folder_obj is not None:
+                item.location_path = folder_path_map.get(folder_obj.pk, "")
+                item.location_url = reverse("folder_browse", args=[folder_obj.group_id, folder_obj.pk])
+            else:
+                item.location_path = ""
+                item.location_url = ""
+            item.uploader_display = format_display_name(item.uploaded_by)
+            item.created_iso = django_date(item.created_at, "c")
+            item.created_ymd = django_date(item.created_at, "Y-m-d")
+            pub = getattr(item, "publication", None) if item.record_type == Material.RecordType.PUBLICATION else None
+            if pub is not None and pub.publication_date:
+                item.doc_date_display = f"发表 {django_date(pub.publication_date, 'Y-m-d')}"
+            elif pub is not None and pub.publication_year:
+                item.doc_date_display = f"发表 {pub.publication_year}"
+            elif item.document_date:
+                item.doc_date_display = f"日期 {django_date(item.document_date, 'Y-m-d')}"
+            else:
+                item.doc_date_display = ""
+            item.file_size_display = (
+                django_filesizeformat(item.current_version.file_size) if item.current_version_id else ""
+            )
+            if item.current_version_id:
+                item.thumb_meta = f"v{item.current_version.version_number} · {item.file_size_display}"
+                item.thumb_subtitle = item.current_version.original_name
+            elif item.ext_data == "bib":
+                item.thumb_meta = "书目索引记录"
+                pub_parts = [
+                    part
+                    for part in (
+                        pub.displayed_journal if pub is not None else "",
+                        str(pub.publication_year) if pub is not None and pub.publication_year else "",
+                    )
+                    if part
+                ]
+                item.thumb_subtitle = " · ".join(pub_parts) if pub_parts else "BibTeX 学术成果记录"
+            else:
+                item.thumb_meta = ""
+                item.thumb_subtitle = item.original_name or item.get_record_type_display()
+            item.visible_group_list = sorted(
+                (g for g in item.groups.all() if g.is_active and g.pk in allowed_group_id_set),
+                key=lambda g: (g.name.casefold(), g.pk),
+            )
+            item.primary_group_list = item.visible_group_list[:1]
+            extra_group_count = max(0, len(item.visible_group_list) - 1)
+            item.pub_journal_display = pub.displayed_journal_with_abbr if pub is not None else ""
+            item.pub_author_role_badges = pub.author_role_badges if pub is not None else []
+            active_tag_key_set = set(tag_filters)
+            all_tags = split_tags(item.tags)
+            item.tag_list = all_tags[:3]
+            item.tag_links = [
+                {
+                    "name": tag,
+                    "url": _toggle_tag_url(request, tag, display_tags, base_url=home_url),
+                    "is_active": tag.casefold() in active_tag_key_set,
+                }
+                for tag in item.tag_list
+            ]
+            item.overflow_tag_count = extra_group_count + max(0, len(all_tags) - 3)
+            item.has_tag_row = bool(
+                item.primary_group_list or item.tag_list or item.pub_journal_display or item.overflow_tag_count
+            )
 
     pagination_params = request.GET.copy()
     pagination_params.pop("page", None)
@@ -1107,6 +1237,8 @@ def home(request):
         "view_list_url": _build_view_url(request, "list", base_url=home_url),
         "view_card_url": _build_view_url(request, "card", base_url=home_url),
         "view_table_url": _build_view_url(request, "table", base_url=home_url),
+        "view_passages_url": _build_view_url(request, "passages", base_url=home_url),
+        "passage_hits": passage_hits,
         "empty_relax_links": empty_relax_links,
         "recycle_bin_url": recycle_bin_url,
         "author_filter": author_filter,

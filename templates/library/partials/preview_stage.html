@@ -49,8 +49,13 @@
     data-pdfjs-url="{% static 'library/vendor/pdfjs/pdf.min.mjs' %}"
     data-worker-url="{% static 'library/vendor/pdfjs/pdf.worker.min.mjs' %}"
     data-cmaps-url="{% static 'library/vendor/pdfjs/cmaps/' %}"
+    data-page-matches-url="{% url 'material_preview_page_matches' material.id %}"
+    data-material-id="{{ material.id }}"
+    data-version-id="{{ preview_version.pk|default:material.current_version_id|default:'' }}"
+    data-initial-query="{{ detail_query|default:'' }}"
+    data-initial-page="{{ initial_pdf_page|default:'' }}"
   >
-    <iframe data-pdf-fallback src="{{ preview_content_url }}" title="{{ material.title }} PDF 预览" loading="lazy" referrerpolicy="same-origin"></iframe>
+    <iframe data-pdf-fallback src="{{ preview_content_url }}{% if initial_pdf_page %}#page={{ initial_pdf_page }}{% endif %}" title="{{ material.title }} PDF 预览" loading="lazy" referrerpolicy="same-origin"></iframe>
     <noscript>
       <p class="preview-fallback-bar">未启用脚本，正在使用浏览器内置 PDF 预览；如无法显示请<a href="{{ download_url }}">下载 PDF 原件</a>。</p>
     </noscript>

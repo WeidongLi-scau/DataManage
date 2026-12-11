@@ -109,6 +109,7 @@ from ..services.preview import (
     get_extracted_text_summary,
 )
 from ..services.search import find_similar_materials
+from ..services.search.passages import get_version_matched_pages
 from ..services.shares import is_material_share_blocked
 from ..services.uploads import (
     ContentSecurityBlockedError,
@@ -857,6 +858,17 @@ def _build_material_detail_context(
                 }
             )
 
+    detail_query = strip_nul(request.GET.get("q") or "").strip()[:200]
+    initial_pdf_page = _parse_ascii_int(request.GET.get("page"), min_value=1, max_value=10000)
+    pdf_page_matches = []
+    if (
+        detail_query
+        and current_version is not None
+        and preview_ctx.get("preview_kind") == "pdf"
+        and material.processing_status != "failed"
+    ):
+        pdf_page_matches = get_version_matched_pages(current_version.pk, detail_query)
+
     folder_path_map = {}
     quick_edit_categories = (
         list(MaterialCategory.objects.filter(is_active=True).order_by("name", "pk")) if can_edit else []
@@ -1096,6 +1108,9 @@ def _build_material_detail_context(
         ),
         "replace_conflict": replace_conflict,
         "lifecycle_conflict": lifecycle_conflict,
+        "detail_query": detail_query,
+        "initial_pdf_page": initial_pdf_page,
+        "pdf_page_matches": pdf_page_matches,
         **preview_ctx,
     }
 

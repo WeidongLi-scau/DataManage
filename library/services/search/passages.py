@@ -7,6 +7,7 @@ from django.db.models.functions import Greatest, Lower, StrIndex, Substr
 
 from ...models import Material, MaterialTextChunk, MaterialVersion
 from ...permissions import accessible_groups, accessible_materials, visible_group_id_set
+from ..ocr import OCR_IMAGE_EXTENSIONS
 from ..validation import parse_ascii_int
 from .meili import _compat, build_effective_synonym_map
 
@@ -14,22 +15,32 @@ TEXT_CHUNK_SIZE = 1600
 TEXT_CHUNK_STEP = 1400
 _ASCII_WORD_RE = re.compile(r"[a-z0-9]{2,}")
 _CJK_RUN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+")
+_PDF_PREVIEWED_OFFICE_EXTENSIONS = frozenset({".docx", ".docm", ".doc", ".pptx", ".ppt", ".xls"})
 
 
-def iter_text_chunk_spans(text, *, chunk_size=TEXT_CHUNK_SIZE, step=TEXT_CHUNK_STEP):
+def iter_text_chunk_spans(
+    text,
+    *,
+    chunk_size=TEXT_CHUNK_SIZE,
+    step=TEXT_CHUNK_STEP,
+    default_page_number: int | None = None,
+):
     raw = text or ""
     if not raw.strip():
         return
+    fallback_page = (
+        int(default_page_number) if default_page_number is not None and int(default_page_number) >= 1 else None
+    )
     total = len(raw)
     if "\f" not in raw:
         if total <= chunk_size:
-            yield 0, raw, None, 0, total
+            yield 0, raw, fallback_page, 0, total
             return
         pos = 0
         seq = 0
         while pos < total:
             end = min(total, pos + chunk_size)
-            yield seq, raw[pos:end], None, pos, end
+            yield seq, raw[pos:end], fallback_page, pos, end
             if end >= total:
                 break
             pos += step
@@ -84,10 +95,30 @@ def chunk_search_tokens(text):
     return " ".join(dict.fromkeys(tokens))
 
 
+def _default_page_number_for_version(version, text: str) -> int | None:
+    if not text or not text.strip() or "\f" in text:
+        return None
+    ext = (getattr(version, "extension", "") or "").lower()
+    is_paginated_doc = (
+        ext == ".pdf"
+        or ext in OCR_IMAGE_EXTENSIONS
+        or (ext in _PDF_PREVIEWED_OFFICE_EXTENSIONS and bool(getattr(version, "preview_file", None)))
+    )
+    if not is_paginated_doc:
+        return None
+    if ext in OCR_IMAGE_EXTENSIONS:
+        return 1
+    meta = version.extraction_meta if isinstance(getattr(version, "extraction_meta", None), dict) else {}
+    if meta.get("page_count") == 1:
+        return 1
+    return None
+
+
 def sync_version_text_chunks(version):
     if version is None or not version.pk:
         return
     text = version.extracted_text or ""
+    default_page_number = _default_page_number_for_version(version, text)
     rows = []
     if text.strip():
         rows = [
@@ -100,7 +131,9 @@ def sync_version_text_chunks(version):
                 content=piece,
                 search_tokens=chunk_search_tokens(piece),
             )
-            for seq, piece, page_number, char_start, char_end in iter_text_chunk_spans(text)
+            for seq, piece, page_number, char_start, char_end in iter_text_chunk_spans(
+                text, default_page_number=default_page_number
+            )
         ]
     with transaction.atomic():
         MaterialTextChunk.objects.filter(version_id=version.pk).delete()
@@ -344,6 +377,91 @@ def _pick_accessible_group(material, allowed_group_id_set: set[int] | None):
     return None
 
 
+def _apply_chunk_query_filters(chunk_qs, clauses: list[list[str]]):
+    use_pg_chunks = connection.vendor == "postgresql"
+    for variants in clauses:
+        variant_q = Q()
+        tsquery_expr = _build_chunk_tsquery(variants) if use_pg_chunks else None
+        if tsquery_expr is not None:
+            variant_q |= RawSQL(
+                "to_tsvector('simple', search_tokens) @@ to_tsquery('simple', %s)",
+                [tsquery_expr],
+                output_field=BooleanField(),
+            )
+            # Also allow exact phrase / short token matches via icontains when needed
+            for var in variants:
+                if len(var) == 1 or " " in var:
+                    variant_q |= Q(content__icontains=var)
+        else:
+            for var in variants:
+                variant_q |= Q(content__icontains=var)
+        chunk_qs = chunk_qs.filter(variant_q)
+    return chunk_qs
+
+
+def get_version_matched_pages(version_id: int, query: str, *, limit: int = 200) -> list[dict]:
+    cleaned_query = (query or "").replace("\x00", "").strip()[:200]
+    if not version_id or not cleaned_query:
+        return []
+    clauses = expand_query_clauses_with_synonyms(cleaned_query)
+    if not clauses:
+        return []
+    eff_limit = max(1, min(int(limit or 200), 500))
+    row_cap = min(2000, max(200, eff_limit * 6))
+    chunk_qs = MaterialTextChunk.objects.filter(version_id=version_id, page_number__isnull=False)
+    chunk_qs = _apply_chunk_query_filters(chunk_qs, clauses)
+    rows = chunk_qs.order_by("page_number", "seq").values_list(
+        "page_number", "seq", "char_start", "char_end", "content"
+    )[:row_cap]
+    matches: list[dict] = []
+    seen_pages: set[int] = set()
+    for page_num, seq, char_start, char_end, content in rows:
+        if page_num is None or page_num in seen_pages:
+            continue
+        seen_pages.add(page_num)
+        matches.append(
+            {
+                "page_number": page_num,
+                "chunk_index": seq,
+                "char_start": char_start,
+                "char_end": char_end,
+                "snippet": _build_passage_snippet(content, cleaned_query, clauses),
+            }
+        )
+        if len(matches) >= eff_limit:
+            break
+    return matches
+
+
+def get_material_matched_pages_map(version_ids: list[int], query: str) -> dict[int, dict]:
+    cleaned_query = (query or "").replace("\x00", "").strip()[:200]
+    unique_vids = list(dict.fromkeys(int(vid) for vid in (version_ids or []) if vid))
+    if not unique_vids or not cleaned_query:
+        return {}
+    clauses = expand_query_clauses_with_synonyms(cleaned_query)
+    if not clauses:
+        return {}
+    chunk_qs = MaterialTextChunk.objects.filter(version_id__in=unique_vids, page_number__isnull=False)
+    chunk_qs = _apply_chunk_query_filters(chunk_qs, clauses)
+    rows = chunk_qs.order_by("version_id", "page_number", "seq").values_list("version_id", "page_number")
+    pages_by_ver: dict[int, list[int]] = {}
+    for vid, page_num in rows:
+        if page_num is None:
+            continue
+        pages = pages_by_ver.setdefault(vid, [])
+        if not pages or pages[-1] != page_num:
+            pages.append(page_num)
+    return {
+        vid: {
+            "matched_page": pages[0],
+            "matched_page_count": len(pages),
+            "matched_pages": pages[:3],
+        }
+        for vid, pages in pages_by_ver.items()
+        if pages
+    }
+
+
 def search_passages_page(
     query: str,
     user,
@@ -353,6 +471,7 @@ def search_passages_page(
     group: int | None = None,
     record_type: str = "",
     material_id: int | None = None,
+    material_queryset=None,
     limit: int = 20,
     offset: int = 0,
 ) -> dict:
@@ -376,7 +495,10 @@ def search_passages_page(
         if allowed_group_id_set is None and not accessible_groups(user, token=token).filter(pk=eff_group_id).exists():
             return {"items": [], "total_items": 0, "limit": eff_limit, "offset": eff_offset, "query": cleaned_query}
 
-    mat_qs = accessible_materials(user, token=token).filter(current_version_id__isnull=False)
+    if material_queryset is not None:
+        mat_qs = material_queryset.filter(current_version_id__isnull=False)
+    else:
+        mat_qs = accessible_materials(user, token=token).filter(current_version_id__isnull=False)
     if eff_group_id is not None:
         mat_qs = mat_qs.filter(groups__pk=eff_group_id)
     if record_type:
@@ -393,25 +515,9 @@ def search_passages_page(
     if not clauses:
         return {"items": [], "total_items": 0, "limit": eff_limit, "offset": eff_offset, "query": cleaned_query}
 
-    chunk_qs = MaterialTextChunk.objects.filter(version_id__in=mat_qs.values("current_version_id"))
-    use_pg_chunks = connection.vendor == "postgresql"
-    for variants in clauses:
-        variant_q = Q()
-        tsquery_expr = _build_chunk_tsquery(variants) if use_pg_chunks else None
-        if tsquery_expr is not None:
-            variant_q |= RawSQL(
-                "to_tsvector('simple', search_tokens) @@ to_tsquery('simple', %s)",
-                [tsquery_expr],
-                output_field=BooleanField(),
-            )
-            # Also allow exact phrase / short token matches via icontains when needed
-            for var in variants:
-                if len(var) == 1 or " " in var:
-                    variant_q |= Q(content__icontains=var)
-        else:
-            for var in variants:
-                variant_q |= Q(content__icontains=var)
-        chunk_qs = chunk_qs.filter(variant_q)
+    version_subquery = mat_qs.select_related(None).prefetch_related(None).order_by().values("current_version_id")
+    chunk_qs = MaterialTextChunk.objects.filter(version_id__in=version_subquery)
+    chunk_qs = _apply_chunk_query_filters(chunk_qs, clauses)
 
     candidate_limit = min(500, max(100, (eff_offset + eff_limit) * 5))
     candidates = list(
