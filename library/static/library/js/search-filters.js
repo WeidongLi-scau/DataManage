@@ -59,7 +59,7 @@
     mobileFilters.dataset.filtersReady = "1";
   }
 
-  // 2. Compact List / Card / Table View Switcher (100% No-JS href + instant JS list/card toggle)
+  // 2. Compact List / Card / Table / Passages View Switcher (100% No-JS href + instant JS list/card toggle)
   const viewToggle = document.querySelector("[data-view-toggle]");
   const materialList = document.getElementById?.("material-results-list");
   const viewInput = document.querySelector("[data-view-input]");
@@ -70,7 +70,14 @@
     const rawUrlView = (urlParams.get("view") || "").trim().toLowerCase();
 
     const syncToggleUi = (mode) => {
-      const activeKey = mode === "card" || mode === "cards" ? "cards" : mode === "table" ? "table" : "list";
+      const activeKey =
+        mode === "card" || mode === "cards"
+          ? "cards"
+          : mode === "table"
+            ? "table"
+            : mode === "passage" || mode === "passages"
+              ? "passages"
+              : "list";
       links.forEach((el) => {
         const isCurrent = el.dataset.viewMode === activeKey;
         el.classList.toggle("is-active", isCurrent);
@@ -83,6 +90,9 @@
       if (viewInput instanceof HTMLInputElement) {
         if (activeKey === "table") {
           viewInput.value = "table";
+          viewInput.disabled = false;
+        } else if (activeKey === "passages") {
+          viewInput.value = "passages";
           viewInput.disabled = false;
         } else if (activeKey === "cards") {
           viewInput.value = "card";
@@ -129,12 +139,16 @@
       applyCardOrListView(initial, { persist: Boolean(rawUrlView), syncUrl: false });
     } else if (rawUrlView === "table") {
       syncToggleUi("table");
+    } else if (rawUrlView === "passage" || rawUrlView === "passages") {
+      syncToggleUi("passages");
+    } else {
+      syncToggleUi(rawUrlView || "list");
     }
 
     links.forEach((el) => {
       el.addEventListener("click", (event) => {
         const mode = el.dataset.viewMode;
-        if (mode === "table") {
+        if (mode === "table" || mode === "passages") {
           return;
         }
         if (materialList) {

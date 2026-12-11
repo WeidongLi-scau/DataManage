@@ -2003,11 +2003,191 @@
   }
 
   .pdf-viewer-nav,
-  .pdf-viewer-zoom {
+  .pdf-viewer-zoom,
+  .pdf-viewer-actions {
     display: inline-flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 0.375rem;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+
+  .pdf-viewer-search {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem;
+    flex: 1 1 12rem;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+
+  .pdf-viewer-search-input {
+    flex: 1 1 8rem;
+    min-inline-size: 0;
+    max-inline-size: 15rem;
+    padding: 0.25rem 0.5rem;
+    font-size: 0.8125rem;
+  }
+
+  .pdf-viewer-copy-wrap {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+
+  .pdf-viewer-copy-status {
+    font-size: 0.78125rem;
+    color: var(--ok-ink);
+  }
+
+  .pdf-viewer-match-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+    padding: 0.5rem 0.75rem;
+    border-block-end: 1px solid var(--border);
+    background: var(--surface);
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+
+  .pdf-match-bar-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem 0.625rem;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+
+  .pdf-match-summary {
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .pdf-match-nav {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem;
+  }
+
+  .pdf-match-pills {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.3125rem;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+
+  .pdf-match-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.1875rem 0.5625rem;
+    border: 1px solid var(--border-control);
+    border-radius: 999px;
+    background: var(--surface-subtle);
+    color: var(--text);
+    font-size: 0.78125rem;
+    font-weight: 550;
+    line-height: 1.4;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .pdf-match-pill:hover {
+    background: var(--surface-hover);
+    border-color: var(--border-control-hover);
+  }
+
+  .pdf-match-pill.is-active,
+  .pdf-match-pill[aria-current="true"] {
+    background: var(--surface-accent);
+    border-color: var(--accent);
+    color: var(--accent-ink);
+    font-weight: 640;
+  }
+
+  .pdf-match-snippet {
+    margin: 0;
+    font-size: 0.78125rem;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .pdf-match-loading,
+  .pdf-match-empty {
+    font-size: 0.8125rem;
+  }
+
+  .pdf-nojs-matches {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.625rem 0.875rem;
+    border-block-end: 1px solid var(--border);
+    background: var(--surface-subtle);
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+
+  .pdf-nojs-matches.is-empty {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.8125rem;
+  }
+
+  .pdf-nojs-matches-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    font-size: 0.8125rem;
+  }
+
+  .pdf-nojs-match-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+  }
+
+  .pdf-nojs-match-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.375rem 0.5rem;
+    min-inline-size: 0;
+  }
+
+  .pdf-nojs-match-snippet {
+    font-size: 0.78125rem;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  @media (max-width: 30rem) {
+    .pdf-viewer-toolbar {
+      padding: 0.4375rem 0.5rem;
+    }
+
+    .pdf-viewer-search-input {
+      max-inline-size: 100%;
+    }
   }
 
   .pdf-viewer-page-field {
@@ -2444,6 +2624,17 @@
     .xlsx-sheet-tab[aria-selected="true"]::after,
     .xlsx-sheet-tab.is-active::after {
       border-block-end-color: Highlight;
+    }
+
+    .pdf-match-pill {
+      border: 1px solid ButtonText;
+    }
+
+    .pdf-match-pill.is-active,
+    .pdf-match-pill[aria-current="true"] {
+      background: Highlight;
+      color: HighlightText;
+      border-color: Highlight;
     }
   }
 }

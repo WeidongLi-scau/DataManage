@@ -56,7 +56,8 @@ from ..services.preview import (
     validate_image_stream,
     validate_media_stream,
 )
-from ..services.validation import parse_ascii_int
+from ..services.search.passages import get_version_matched_pages
+from ..services.validation import parse_ascii_int, strip_nul
 from ..services.watermark import apply_pdf_watermark, is_watermark_required_for_material
 from ._helpers import _audit, _call_audit, _compat
 
@@ -814,4 +815,45 @@ def zip_entry_action(request, material_id, version_id=None):
         version=version.version_number,
         member=member_path,
     )
+    return response
+
+
+@login_required
+@never_cache
+def material_preview_page_matches(request, material_id):
+    material = (
+        accessible_materials(request.user)
+        .select_related(None)
+        .prefetch_related(None)
+        .only("id", "current_version_id")
+        .filter(pk=material_id)
+        .first()
+    )
+    if material is None or not material.current_version_id:
+        raise Http404
+
+    version_id_raw = strip_nul(request.GET.get("version_id") or "").strip()
+    if version_id_raw:
+        parsed_vid = parse_ascii_int(version_id_raw, min_value=1)
+        if parsed_vid is None:
+            raise Http404
+        if not MaterialVersion.objects.filter(pk=parsed_vid, material_id=material.pk).exists():
+            raise Http404
+        target_version_id = parsed_vid
+    else:
+        target_version_id = material.current_version_id
+
+    q = strip_nul(request.GET.get("q") or "").strip()[:200]
+    matches = get_version_matched_pages(target_version_id, q) if q else []
+    response = JsonResponse(
+        {
+            "material_id": material.pk,
+            "version_id": target_version_id,
+            "query": q,
+            "total_matched_pages": len(matches),
+            "matches": matches,
+        }
+    )
+    response["X-Content-Type-Options"] = "nosniff"
+    response["Cache-Control"] = "private, no-store"
     return response

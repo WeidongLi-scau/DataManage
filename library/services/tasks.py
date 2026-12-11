@@ -966,25 +966,51 @@ def delete_materials_from_index_task(material_ids):
         return None
 
 
-def _extract_pdf_pages_bounded(reader, *, max_chars=1_000_000) -> tuple[str, int, str]:
-    pages = list(getattr(reader, "pages", None) or [])
-    page_count = len(pages)
+_PDF_PREVIEWED_OFFICE_EXTENSIONS = frozenset({".docx", ".docm", ".doc", ".pptx", ".ppt", ".xls"})
+
+
+def _run_pdftotext_bounded(
+    pdf_path: Path,
+    *,
+    max_chars: int = 1_000_000,
+    timeout: int = 30,
+) -> tuple[str, int, str] | None:
+    pdftotext_bin = shutil.which("pdftotext")
+    if not pdftotext_bin or not pdf_path.is_file():
+        return None
+    try:
+        proc = subprocess.run(
+            [pdftotext_bin, "-enc", "UTF-8", str(pdf_path), "-"],
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except Exception as exc:
+        logger.debug("task.pdftotext_error err=%s", type(exc).__name__)
+        return None
+    if proc.returncode != 0:
+        return None
+    raw_text = proc.stdout.decode("utf-8", errors="replace").replace("\x00", "")
+    pages_raw = raw_text.split("\f")
+    if len(pages_raw) > 1 and pages_raw[-1] == "":
+        pages_raw = pages_raw[:-1]
+    page_count = len(pages_raw)
     if page_count == 0:
         return "", 0, ""
     if page_count == 1:
-        single_text = (pages[0].extract_text() or "").replace("\x00", "")[:max_chars]
+        single_text = pages_raw[0].strip()[:max_chars]
         return single_text, 1, single_text[:16_000]
 
-    chunks = []
-    first_two = []
+    chunks: list[str] = []
+    first_two: list[str] = []
     total = 0
     has_non_empty = False
     sep_len = len(PAGE_BREAK_SEPARATOR)
-    for idx, page in enumerate(pages):
-        page_text = (page.extract_text() or "").replace("\x00", "")
+    for idx, raw_page in enumerate(pages_raw):
+        page_text = raw_page.strip()
         if idx < 2 and page_text:
             first_two.append(page_text)
-        if page_text.strip():
+        if page_text:
             has_non_empty = True
         prefix = PAGE_BREAK_SEPARATOR if idx > 0 else ""
         remaining = max_chars - total - len(prefix)
@@ -1005,9 +1031,110 @@ def _extract_pdf_pages_bounded(reader, *, max_chars=1_000_000) -> tuple[str, int
     return combined, page_count, "\n".join(first_two)[:16_000]
 
 
+def _extract_pdf_pages_bounded(
+    reader,
+    *,
+    max_chars: int = 1_000_000,
+    pdf_path: Path | None = None,
+) -> tuple[str, int, str]:
+    had_page_error = False
+    try:
+        pages = list(getattr(reader, "pages", None) or [])
+    except Exception:
+        pages = []
+        had_page_error = True
+    page_count = len(pages)
+    combined = ""
+    first_two_text = ""
+
+    if page_count == 1:
+        try:
+            single_text = (pages[0].extract_text() or "").replace("\x00", "")[:max_chars]
+        except Exception as exc:
+            logger.debug("task.pypdf_page_error page=1 err=%s", type(exc).__name__)
+            single_text = ""
+            had_page_error = True
+        combined = single_text
+        first_two_text = single_text[:16_000]
+    elif page_count > 1:
+        chunks = []
+        first_two = []
+        total = 0
+        has_non_empty = False
+        sep_len = len(PAGE_BREAK_SEPARATOR)
+        for idx, page in enumerate(pages):
+            try:
+                page_text = (page.extract_text() or "").replace("\x00", "")
+            except Exception as exc:
+                logger.debug("task.pypdf_page_error page=%s err=%s", idx + 1, type(exc).__name__)
+                page_text = ""
+                had_page_error = True
+            if idx < 2 and page_text:
+                first_two.append(page_text)
+            if page_text.strip():
+                has_non_empty = True
+            prefix = PAGE_BREAK_SEPARATOR if idx > 0 else ""
+            remaining = max_chars - total - len(prefix)
+            if remaining <= 0:
+                break
+            if len(page_text) > remaining:
+                page_text = page_text[:remaining]
+            if prefix:
+                chunks.append(prefix)
+                total += sep_len
+            chunks.append(page_text)
+            total += len(page_text)
+            if total >= max_chars:
+                break
+        if has_non_empty:
+            combined = "".join(chunks)[:max_chars]
+            first_two_text = "\n".join(first_two)[:16_000]
+
+    if pdf_path is not None and (had_page_error or effective_char_count(combined) < 30):
+        pt_res = _run_pdftotext_bounded(Path(pdf_path), max_chars=max_chars)
+        if pt_res is not None:
+            pt_combined, pt_pages, pt_first = pt_res
+            if effective_char_count(pt_combined) > effective_char_count(combined):
+                combined = pt_combined
+                first_two_text = pt_first or first_two_text
+                page_count = max(page_count, pt_pages) if page_count else pt_pages
+
+    return combined, page_count, first_two_text
+
+
 def _extract_pdf_text_bounded(reader, *, max_chars=1_000_000) -> str:
     combined, _, _ = _extract_pdf_pages_bounded(reader, max_chars=max_chars)
     return combined
+
+
+def _enrich_office_text_from_preview_pdf(version) -> None:
+    ext = (getattr(version, "extension", "") or "").lower()
+    if ext not in _PDF_PREVIEWED_OFFICE_EXTENSIONS or not getattr(version, "preview_file", None):
+        return
+    xml_text = version.extracted_text or ""
+    try:
+        preview_path = Path(version.preview_file.path)
+        if not preview_path.is_file():
+            return
+        with preview_path.open("rb") as preview_stream:
+            if preview_stream.read(5) != b"%PDF-":
+                return
+        preview_reader = PdfReader(str(preview_path), strict=False)
+        pdf_text, preview_page_count, _ = _extract_pdf_pages_bounded(
+            preview_reader,
+            pdf_path=None if xml_text.strip() else preview_path,
+        )
+    except Exception as exc:
+        logger.debug("task.office_preview_pdf_extract_skip ext=%s err=%s", ext, type(exc).__name__)
+        return
+    if preview_page_count > 0:
+        meta = dict(version.extraction_meta) if isinstance(version.extraction_meta, dict) else {}
+        meta["page_count"] = preview_page_count
+        version.extraction_meta = meta
+    pdf_eff = effective_char_count(pdf_text)
+    xml_eff = effective_char_count(xml_text)
+    if pdf_text.strip() and (not xml_text.strip() or pdf_eff >= max(30, int(xml_eff * 0.5))):
+        version.extracted_text = pdf_text
 
 
 def rebuild_search_index_task():
@@ -1236,38 +1363,55 @@ def process_version(version_id, *, force=False):
             signature = source.read(12)
         if ext == ".pdf" and signature.startswith(b"%PDF-"):
             version.content_type = "application/pdf"
+            reader = None
+            extracted_text = ""
+            page_count = 0
+            first_pages_text = ""
+            pdf_reader_failed = False
             try:
                 reader = PdfReader(str(path), strict=False)
-                extracted_text, page_count, first_pages_text = _extract_pdf_pages_bounded(reader)
-                if should_run_ocr(ext, extracted_text, page_count):
-                    ocr_res = run_ocr(path, ext)
-                    if ocr_res.ocr_applied and ocr_res.combined_text.strip():
-                        extracted_text = ocr_res.combined_text
-                        if not first_pages_text.strip():
-                            first_pages_text = ocr_res.combined_text[:16_000]
-                    meta_dict = ocr_res.to_extraction_meta()
-                    meta_dict["page_count"] = max(1, page_count) if page_count else ocr_res.page_count
-                    version.extraction_meta = meta_dict
-                else:
-                    version.extraction_meta = {
-                        "ocr_applied": False,
-                        "ocr_backend": "none",
-                        "ocr_status": "skipped_sufficient_text"
-                        if getattr(settings, "OCR_ENABLED", True)
-                        else "disabled",
-                        "page_count": max(1, page_count) if page_count else 0,
-                        "avg_chars_per_page": round(effective_char_count(extracted_text) / max(1, page_count), 2),
-                    }
-                version.extracted_text = extracted_text
-                version.suggested_metadata = extract_pdf_metadata(reader, text=first_pages_text)
+                extracted_text, page_count, first_pages_text = _extract_pdf_pages_bounded(reader, pdf_path=path)
             except Exception as exc:
+                pdf_reader_failed = True
+                reader = None
                 logger.warning(
-                    "task.process_version.pdf_extract_failed version_id=%s err=%s",
+                    "task.process_version.pdf_reader_failed version_id=%s err=%s",
                     version_id,
                     _sanitize_log(type(exc).__name__),
                 )
-                version.extracted_text = ""
+                pt_res = _run_pdftotext_bounded(path)
+                if pt_res is not None:
+                    extracted_text, page_count, first_pages_text = pt_res
+
+            if should_run_ocr(ext, extracted_text, max(1, page_count)):
+                ocr_res = run_ocr(path, ext)
+                if ocr_res.ocr_applied and ocr_res.combined_text.strip():
+                    extracted_text = ocr_res.combined_text
+                    if not first_pages_text.strip():
+                        first_pages_text = ocr_res.combined_text[:16_000]
+                meta_dict = ocr_res.to_extraction_meta()
+                meta_dict["page_count"] = max(1, page_count) if page_count else ocr_res.page_count
+                version.extraction_meta = meta_dict
+            else:
+                version.extraction_meta = {
+                    "ocr_applied": False,
+                    "ocr_backend": "none",
+                    "ocr_status": "skipped_sufficient_text" if getattr(settings, "OCR_ENABLED", True) else "disabled",
+                    "page_count": max(1, page_count) if page_count else 0,
+                    "avg_chars_per_page": round(effective_char_count(extracted_text) / max(1, page_count), 2),
+                }
+            version.extracted_text = extracted_text
+            if pdf_reader_failed and not extracted_text.strip():
                 version.error_message = "PDF 原件已保存，可在线预览；正文解析失败，未加入全文检索。"
+            try:
+                version.suggested_metadata = extract_pdf_metadata(reader, text=first_pages_text)
+            except Exception as exc:
+                logger.warning(
+                    "task.process_version.pdf_metadata_failed version_id=%s err=%s",
+                    version_id,
+                    _sanitize_log(type(exc).__name__),
+                )
+                version.suggested_metadata = {}
         elif ext == ".docx" and _compat("_is_docx", _is_docx, _ORIG_IS_DOCX)(path):
             version.extracted_text = _extract_docx_text(path)
             version.content_type = OFFICE_MIME_TYPES[".docx"]
@@ -1282,6 +1426,7 @@ def process_version(version_id, *, force=False):
                     _sanitize_log(type(exc).__name__),
                 )
                 version.error_message = "DOCX 原件已保存；在线转换预览暂不可用，可下载原件查看。"
+            _enrich_office_text_from_preview_pdf(version)
         elif ext in {".pptx", ".xlsx", ".docm"} and _compat(
             "_is_office_archive", _is_office_archive, _ORIG_IS_OFFICE_ARCHIVE
         )(path, ext):
@@ -1315,12 +1460,8 @@ def process_version(version_id, *, force=False):
                     _sanitize_log(type(exc).__name__),
                 )
                 version.error_message = f"{ext.lstrip('.').upper()} 原件已保存；在线转换预览暂不可用，可下载原件查看。"
-            if not version.extracted_text.strip() and version.preview_file:
-                try:
-                    reader = PdfReader(str(version.preview_file.path), strict=False)
-                    version.extracted_text = _extract_pdf_text_bounded(reader)
-                except Exception:
-                    pass
+            if ext in _PDF_PREVIEWED_OFFICE_EXTENSIONS:
+                _enrich_office_text_from_preview_pdf(version)
         elif ext in LEGACY_OFFICE_PREVIEW_EXTENSIONS and _compat(
             "_is_office_archive", _is_office_archive, _ORIG_IS_OFFICE_ARCHIVE
         )(path, ext):
@@ -1339,12 +1480,7 @@ def process_version(version_id, *, force=False):
                     _sanitize_log(type(exc).__name__),
                 )
                 version.error_message = f"{ext.lstrip('.').upper()} 原件已保存；在线转换预览暂不可用，可下载原件查看。"
-            if version.preview_file:
-                try:
-                    reader = PdfReader(str(version.preview_file.path), strict=False)
-                    version.extracted_text = _extract_pdf_text_bounded(reader)
-                except Exception:
-                    pass
+            _enrich_office_text_from_preview_pdf(version)
         elif ext in ARCHIVE_PREVIEW_EXTENSIONS:
             version.extracted_text = _extract_zip_index_text(path)
             version.content_type = ARCHIVE_PREVIEW_MIME_TYPES[ext]

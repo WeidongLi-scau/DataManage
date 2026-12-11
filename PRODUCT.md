@@ -29,14 +29,14 @@ DataManage（TeamInfo）是课题组内部的高信息密度科研归档与知�
 
 ## Capabilities and Constraints
 
-- **核心能力**：7 类科研档案与扩展属性、SHA-256 内容去重与不可变版本历史（支持 `version_label` 与 `change_note`、浏览器/服务端上传预检及 `difflib` 版本文本差异对比）、全链路乐观锁并发冲突保护（HTTP 409，覆盖编辑、版本替换、生命周期流转、目录移动、批注/筛选修改与 API 写操作）、资料生命周期状态（草稿/待审阅/已审定/定稿/已归档）与文件/目录锁定（`is_locked`）、4 级分组角色（`viewer`/`contributor`/`editor`/`manager`）及公开组写入策略（`allow_public_write`）、双负责人跨组移动与组内所有权批量移交、多格式在线预览（含安全只读 ZIP 目录树、单成员沙箱预览/下载与原子保留结构解压导入、内容寻址缩略图磁盘缓存、扩展源码预览及行号渲染与按需懒加载「已提取全文」/ `?view=text`）、详情与上传批次自动状态轮询及一键重试、零停机 Meilisearch 相关性排序与标题/正文高亮检索（覆盖 `folder_path`、`extra_metadata`、批注正文、规范化 `Tag` 与状态标记，配 ACL 严格隔离的标签自动补全/同义词合并与上下文动态分面 `/search/facets/`）及已存筛选、`/publications/` 关键词与排序检索、BibTeX 预检批量导入与 15 列五格式（XLSX / CSV / BibTeX / GB/T 7714 / APA）引用导出、一级嵌套版本批注（含位置线索与已解决标记）、10 类双向关联、个人阅读清单与横向专题合集（支持排序与策展备注）、星标与最近动态、目录结构脚手架模板（`FolderTemplate`）与含 `MANIFEST.json` + `references.bib` 的文件夹归档导出、软删除回收站（支持普通成员自助恢复本人可管理资料，O(1) 存储治理覆盖 `objects/`/`originals/`/`previews/`/`thumbnails/`）、强化校验的灾备备份恢复（`format=2` + 防恶意归档检测）、`/api/v1/` PAT 令牌（单用户上限、停用自动吊销与 `/api/v1/capabilities/` 自发现）、`teaminfo_cli.py`（含 `.teaminfoignore` 双向增量 `sync push`/`sync pull`）、62 工具零依赖 MCP stdio 适配层（`teaminfo_mcp.py`）与供应链加固的跨平台 Skill 离线安装器，以及站内 `/guide/` 使用手册。
+- **核心能力**：7 类科研档案与扩展属性、SHA-256 内容去重与不可变版本历史（支持 `version_label` 与 `change_note`、浏览器/服务端上传预检及 `difflib` 版本文本差异对比）、全链路乐观锁并发冲突保护（HTTP 409，覆盖编辑、版本替换、生命周期流转、目录移动、批注/筛选修改与 API 写操作）、资料生命周期状态（草稿/待审阅/已审定/定稿/已归档）与文件/目录锁定（`is_locked`）、4 级分组角色（`viewer`/`contributor`/`editor`/`manager`）及公开组写入策略（`allow_public_write`）、双负责人跨组移动与组内所有权批量移交、职责分离（`standard`/`security_admin`/`auditor`）、可选 TOTP 双因素认证与外置 OIDC/LDAP 登录、活跃会话管理与 PAT CIDR 白名单、分组密级与 PDF 动态水印、受控外链分享（`/s/<token>/`）与上传内容安全扫描、2 GiB 可断点续传分片上传、多格式在线预览（离线 Canvas-only PDF.js 阅读器——支持「文内查页」与命中页码导航条、「批注当前页」双向精读闭环、「复制本页链接」、`localStorage` 阅读进度记忆与重置、聚焦作用域 IME 安全键盘翻页及无 JS 服务端兜底——以及 KaTeX/Mermaid 沙箱预览、安全只读 ZIP/tar.gz/7z/rar 目录树、单成员沙箱预览/下载、安全转 ZIP 与原子保留结构解压导入、内容寻址缩略图磁盘缓存、扩展源码预览及行号渲染与按需懒加载「已提取全文」/ `?view=text`）、扫描 PDF 与多格式图片 OCR 识别（含 `pdftotext` 容错回退、Pillow 图像规范化、低文本页高 DPI 与 `BoxBlur` 背景匀光抢救、单页 PDF/图片/PDF 预览办公文档精确页码分块及幂等回填命令 `reindex_pdf_pages` / `ocr_backfill`）、PDF/OOXML 元数据自动提取与一键采纳、详情与上传批次自动状态轮询及一键重试、零停机 Meilisearch 相关性/混合检索与首页「命中第 N 页」直达、SSR「按段落（`view=passages`）」视图、标题/正文高亮检索（覆盖 `folder_path`、`extra_metadata`、批注正文、规范化 `Tag`、中英文同义词词典与状态标记，配 ACL 严格隔离的标签自动补全/同义词合并与上下文动态分面 `/search/facets/`）及已存筛选、`/publications/` 关键词与排序检索、BibTeX 预检批量导入与五格式/15 列（XLSX / CSV / BibTeX / RIS / CSL-JSON / IEEE / GB/T 7714 / APA）引用导出与年度/基金成果汇编报告、个人工作台（`/workbench/`）与审阅截止期提醒、站内通知与群 Webhook 推送、一级嵌套版本批注（含位置线索与已解决标记）、10 类双向关联与 1–2 跳关系图谱、个人阅读清单与横向专题合集（支持排序与策展备注）、星标与最近动态、目录结构脚手架模板（`FolderTemplate`）与含 `MANIFEST.json` + `references.bib` 的文件夹归档导出、软删除回收站（支持普通成员自助恢复本人可管理资料，O(1) 存储治理覆盖 `objects/`/`originals/`/`previews/`/`thumbnails/`）、强化校验的灾备备份恢复（`format=2` + 防恶意归档检测 + `backup-status/status.json` 状态上报）、`/api/v1/` PAT 令牌（单用户上限、停用自动吊销、`/api/v1/capabilities/` 自发现与 `/api/v1/search/passages/`）、`teaminfo_cli.py`（含 `.teaminfoignore` 双向增量 `sync push`/`sync pull`）、76 工具零依赖 MCP stdio 适配层（`teaminfo_mcp.py`）与供应链加固的跨平台 Skill 离线安装器，以及站内 `/guide/` 使用手册。
 - **硬性约束**：
   - 零外部 CDN（纯内网离线可用，兼容 `ManifestStaticFilesStorage`）。
   - Strict CSP 零内联（模板零 `style=`/`on*=`，JS 零 `.style.*` 写入）。
   - 100% 无 JS 渐进增强（禁用 JS 仍可完成所有核心任务）。
-  - 严格 ACL 过滤与存在性隐匿（任何新增检索/预览入口均不得泄露私有分组存在、名称或数量）。
-  - 保持既有 URL 路由、核心表单字段与 `/api/v1/` 向后兼容。
-- **待定事项**：开源协议尚未选定（见 `README.md`）。
+  - 严格 ACL 过滤与存在性隐匿（任何新增检索/预览/文内查页入口均不得泄露私有分组存在、名称或数量）。
+  - 保持既有 URL 路由、核心表单字段、15 列导出契约与 `/api/v1/` 向后兼容。
+- **开源协议**：已确定采用 **MIT License**（详见仓库根目录 [`LICENSE`](LICENSE) 与 [`README.md`](README.md)）。
 
 ## Brand Commitments
 
@@ -47,7 +47,7 @@ DataManage（TeamInfo）是课题组内部的高信息密度科研归档与知�
 
 - 站内使用手册：`docs/guide/`（6 章，映射 `/guide/`）。
 - 架构与规范文档：`README.md`、`DESIGN.md`、`SECURITY.md`、`docs/technical/`。
-- 自动化基线：573 项 Django 并行单测（81%+ 覆盖率）与 377 项 Playwright + 自托管 `axe-core` v4.14.1 端到端用例（35 个模块，支持 `run_e2e.py` `--shard k/N`、`-j N` 本地并行及 `--full-a11y` 全矩阵审计），以及 CI 3 分片并行流水线、Agent Skill/CLI/MCP 门禁与 SQLite/PostgreSQL 规模 SQL 预算基准（`scripts/benchmark_scale.py`）。
+- 自动化基线：684+ 项 Django 并行单测（覆盖率门禁 ≥ 80%，含 R6 安全/可靠性对抗测试及本轮页码分块/OCR/检索/阅读器回归套件）与 389+ 项 Playwright + 自托管 `axe-core` v4.14.1 端到端用例（覆盖 39+ 个 E2E 测试模块，支持 `run_e2e.py` `--shard k/N`、`-j N` 本地并行及 `--full-a11y` 全矩阵审计），以及 CI 3 分片并行流水线、Agent Skill/CLI/MCP 门禁与 SQLite/PostgreSQL 规模 SQL 预算基准（`scripts/benchmark_scale.py`）。
 - 不得编造外部客户案例、指标背书或不存在的功能承诺。
 
 ## Product Principles

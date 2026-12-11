@@ -6,11 +6,11 @@
 
 - **生产主机（Docker Compose）**：Linux 主机，已安装 Docker Engine 与 Docker Compose v2 插件；建议最低配置 **4 vCPU**、**8 GB 内存**、数据盘预留 **10 GB 以上**可用空间。
 - **镜像内置组件（多阶段构建）**：[`Dockerfile`](../../Dockerfile) 基于 `python:3.13-slim-bookworm` 拆分为 `base`、`web` 与 `worker` 三个阶段（[`compose.yaml`](../../compose.yaml) 分别指定 `target: web` 与 `target: worker`），并通过 `COPY --chown=appuser:appuser . /app` 避免产生双倍层体积：
-  - `base`：安装 Python 依赖并创建非 root 用户 `appuser`（UID `10001`）。
-  - `web`（`target: web`）：不包含 LibreOffice 与字体包，面向轻量、低攻击面的 Web / API 服务。
-  - `worker`（`target: worker`）：额外预装 `libreoffice-writer`、`libreoffice-impress`、`libreoffice-calc` 与 `fonts-noto-cjk`（支持 Office 转 PDF 在线预览与中文字体渲染）。
+  - `base`：安装 Python 依赖、系统基础工具（`poppler-utils` 提供 `pdftotext`/`pdftoppm`/`pdfinfo`、`tesseract-ocr` 含 `chi_sim`/`eng` 语言包、`7zip`、`libarchive-tools`、`fonts-noto-cjk`）并创建非 root 用户 `appuser`（UID `10001`）。
+  - `web`（`target: web`）：不包含 LibreOffice，面向轻量、低攻击面的 Web / API 服务（亦用于按需启用的 `maintenance` 服务）。
+  - `worker`（`target: worker`）：额外预装 `libreoffice-writer`、`libreoffice-impress`、`libreoffice-calc`（支持 Office 转 PDF 在线预览与分页文本提取）。
   - 两个镜像构建时均打包 `skills/teaminfo-library/`（驱动 `/account/agent-skill/` 离线包）与 `docs/guide/`（驱动站内 `/guide/` 使用手册）。
-  - **容器日志轮转**：[`compose.yaml`](../../compose.yaml) 为全部 6 个服务（`db`、`redis`、`meilisearch`、`web`、`worker`、`nginx`）统一配置 `json-file` 日志驱动与轮转上限（`max-size: "20m"`、`max-file: "5"`），防止长期运行耗尽宿主机磁盘。
+  - **容器日志轮转与 Nginx 进程上限**：[`compose.yaml`](../../compose.yaml) 为全部服务（`db`、`redis`、`meilisearch`、`web`、`worker`、`nginx` 及可选 `maintenance`）统一配置 `json-file` 日志驱动与轮转上限（`max-size: "20m"`、`max-file: "5"`），并通过 [`deploy/nginx-main.conf`](../../deploy/nginx-main.conf) 固定 Nginx `worker_processes`，防止高核数宿主机触发 `pids_limit` 耗尽。
 
 ### 国内网络构建镜像源参数（可选）
 
@@ -30,7 +30,8 @@ docker compose build \
 /srv/teaminfo/data/
 ├── postgres/      # PostgreSQL 18 数据库文件
 ├── meilisearch/   # 可随时重建的 Meilisearch v1.56.2 索引目录
-└── files/         # StoredFile objects/<2>/<sha256>、历史 originals/、previews/ 与 thumbnails/<2>/（属主 UID 10001）
+├── files/         # StoredFile objects/<2>/<sha256>、历史 originals/、previews/ 与 thumbnails/<2>/（属主 UID 10001）
+└── backup-status/ # scripts/backup.sh 写入的 status.json（由 web 与 maintenance 以 :ro 挂载展示）
 ```
 
 首次部署前先初始化目录并赋予容器文件属主权限；在多用户共享宿主机上，还应收紧 `files/` 的 POSIX ACL（移除 `other` 全部权限，仅向 `web`/`worker` UID `10001` 授予 `rwX`、向 Nginx UID `101` 授予 `rX` 以保障 `X-Accel-Redirect` 转流），防止普通本地 Linux 账户绕过应用层 ACL 直接读取存储对象：
@@ -89,7 +90,13 @@ sudo chmod -R o-rwx /srv/teaminfo/data/files
 | `DJANGO_LOG_LEVEL` | `INFO` | 应用日志级别 |
 | `REDIS_CACHE_URL` | `""`（自动派生 `REDIS_URL` `/1`） | 独立的 Django 缓存 Redis 连接地址；未配置时自动基于 `REDIS_URL` 通过 `urlsplit`/`urlunsplit` 派生 `/1` 库以隔离 RQ 任务队列（`/0`） |
 | `CACHE_BACKEND` | `""`（自动判断） | 可选缓存覆盖：`locmem` 强制使用进程内 `LocMemCache`；`redis` 在非测试态且 `REDIS_CACHE_URL`（或派生 URL）有效（非 0 端口）时启用 `RedisCache`（带 1s Socket 超时与 `retry_on_timeout=False`）；留空时仅在非测试态、`DEV_SYNC_FILE_PROCESSING=0` 且缓存 Redis URL 有效时自动启用 `RedisCache` |
-| `<SERVICE>_MEM_LIMIT` / `CPUS` / `PIDS_LIMIT` | 见 `compose.yaml` | 支持按服务（`DB`/`REDIS`/`MEILI`/`WEB`/`WORKER`/`NGINX`）通过 `.env` 覆写容器内存、CPU 与进程数上限 |
+| `OCR_ENABLED` / `OCR_BACKEND` | `1` / `auto` | OCR 开关与后端链（`auto` 按 `http` → `rapidocr` → `tesseract` 依次尝试；支持 `http`/`rapidocr`/`tesseract`/`none`） |
+| `OCR_HTTP_URL` / `OCR_HTTP_TOKEN` | `""` | 可选外部内网 OCR 服务地址与 Bearer 令牌 |
+| `OCR_TIMEOUT_SECONDS` / `OCR_MIN_CHARS_PER_PAGE` / `OCR_MAX_PAGES` | `120` / `30` / `100` | 单份文档 OCR 超时（秒）、判定低文本 PDF 触发 OCR 的页均有效字符阈值与最大处理页数 |
+| `MAX_CHUNKED_FILE_SIZE` / `UPLOAD_CHUNKED_PART_SIZE` | `2147483648` / `20971520` | 断点续传分片上传单文件上限（2 GiB）与默认单片大小（20 MiB） |
+| `MAINTENANCE_INTERVAL_SECONDS` | `3600` | `compose.yaml` `--profile maintenance` 守护容器执行 `run_maintenance` 的间隔秒数 |
+| `BACKUP_STATUS_DIR` / `BACKUP_STATUS_FILE` | `${DATA_ROOT}/backup-status` | 备份状态文件 `status.json` 目录（由 `scripts/backup.sh` 写入，`web` 以 `:ro` 挂载在 `/system/` 展示） |
+| `<SERVICE>_MEM_LIMIT` / `CPUS` / `PIDS_LIMIT` | 见 `compose.yaml` | 支持按服务（`DB`/`REDIS`/`MEILI`/`WEB`/`WORKER`/`NGINX`/`MAINTENANCE`）通过 `.env` 覆写容器内存、CPU 与进程数上限 |
 
 > **多 Worker 共享缓存与队列隔离**：`compose.yaml` 默认启动 3 个 Gunicorn `gthread` Worker（`--workers 3 --threads 4 --worker-tmp-dir /dev/shm`，`DB_ENGINE=postgres` 启用 `CONN_HEALTH_CHECKS`，默认 `DEV_SYNC_FILE_PROCESSING=0`）并注入 `REDIS_URL=redis://redis:6379/0`；`worker` 服务同时消费 `search`（`DEFAULT_TIMEOUT=300`）与 `default` 队列并设置 `stop_grace_period: 120s`。非测试态下 `CACHES["default"]` 自动使用 Redis `/1` 库的 `RedisCache`（配置 1s 连接/读写超时且不重试超时，保障单 PAT 限流、IP 失败限流、强制改密状态与首页分面版本缓存一致；登录限流直接基于 `AuditLog` 数据库查询）。本地 `DEV_SYNC_FILE_PROCESSING=1`、端口为 `0` 的占位 `REDIS_URL` 或测试态自动回退 `LocMemCache`（本地 SQLite 模式由 `config/settings.py` 与 `LibraryConfig.ready()` 自动启用 `WAL`、`busy_timeout=15000`、`synchronous=NORMAL`、`foreign_keys=ON` 与 `IMMEDIATE` 事务），亦可通过 `CACHE_BACKEND=locmem|redis` 显式覆盖。
 
@@ -157,6 +164,26 @@ docker compose exec web python manage.py bootstrap_admin
   docker compose exec web python manage.py configure_search
   docker compose exec web python manage.py rebuild_search_index --batch-size 50
   ```
+- **存量 PDF 页码分块回填与 OCR 补齐**：升级至支持单页页码分块、Poppler `pdftotext` 回退、Pillow 图像标准化与 `BoxBlur` 背景匀光抢救的新版本后，可按以下幂等、可限流步骤回填存量活跃文档（`reindex_pdf_pages` 自动跳过并保护已有高质 OCR 正文与 `extraction_meta`，不会覆写有效 OCR 文本；若库内文档较多，可加 `--enqueue` 交由 `worker` 异步队列处理）：
+  ```bash
+  # 1. 预览待补齐页码分块 / 异常提取的活跃 PDF、图片与 PDF 预览 Office 文档
+  docker compose exec -T web python manage.py reindex_pdf_pages --dry-run
+  # 2. 按批次限流执行同步回填（或改用 --enqueue 入队由 worker 处理）
+  docker compose exec -T web python manage.py reindex_pdf_pages --batch-size 25 --sleep 0.2
+  # 3. 预览并补齐低文本/此前不可用或空文本的扫描 PDF 与图片 OCR
+  docker compose exec -T web python manage.py ocr_backfill --dry-run
+  docker compose exec -T web python manage.py ocr_backfill --limit 200
+  # 4. 零停机刷新 Meilisearch 搜索索引
+  docker compose exec -T web python manage.py rebuild_search_index --batch-size 50
+  ```
+- **内置 `maintenance` 定时维护服务（`compose.yaml` `--profile maintenance`）**：[`compose.yaml`](../../compose.yaml) 已声明按需启用的 `maintenance` 服务（`profiles: ["maintenance"]`），基于 `target: web` 以非 root 用户运行 `python manage.py run_maintenance`（默认每 `3600` 秒执行一次，可通过 `MAINTENANCE_INTERVAL_SECONDS` 调整）。单次运行依次执行：`run_storage_gc`（含过期 `_pending_uploads` / `_chunk_uploads`）、将过期 `ChunkedUploadSession` 标记为 `EXPIRED` 并清理暂存分片、回收超时 `UserSession`、调用 `recover_stale_processing_versions` 恢复僵死处理任务、刷新 `/system/` 孤儿存储缓存并写入 `system.maintenance` 审计日志。
+  - **现状与启用方式**：默认 `docker compose up -d` 不自动拉起 `maintenance`，以免在未规划时额外占用后台资源；团队核查确认后可通过如下命令独立启停，或继续使用宿主机 `cron`/`systemd timer`：
+  ```bash
+  # 预览一次维护影响（不修改数据与文件）
+  docker compose exec -T web python manage.py run_maintenance --dry-run --json
+  # 启用 Compose 内置定时维护守护容器（同时保留既有业务容器运行）
+  docker compose --profile maintenance up -d
+  ```
 - **物理存储垃圾回收与完整性校验**：在回收站彻底清理记录后，可先预览再回收超过宽限期的未引用物理文件（覆盖 `objects/`、历史 `originals/`、`previews/` 与 `thumbnails/` 孤儿缩略图；采用 `~Exists` 与预加载引用集合 O(1) 常量数据库查询，仅在 `unlink` 前对候选孤儿做单条 TOCTOU 复核），并核验磁盘 SHA-256：
   ```bash
   docker compose exec web python manage.py gc_storage --dry-run --grace-hours 24
@@ -177,6 +204,7 @@ docker compose exec web python manage.py bootstrap_admin
 系统不在 Web 页面内置定时备份，统一通过宿主机命令行脚本 [`scripts/backup.sh`](../../scripts/backup.sh) 与 [`scripts/restore.sh`](../../scripts/restore.sh) 执行打包与恢复（均支持 `--dry-run` 与 `--help`）：
 
 - **归档格式、原子落盘、凭证安全与校验（`format=2` + `scripts/_archive_verify.sh`）**：
+  - `backup.sh` 每次成功生成归档后，会自动以临时文件 + `mv -f` 方式原子写入 `${BACKUP_STATUS_DIR:-${DATA_ROOT_RESOLVED}/backup-status}/status.json`（包含 `ok`、`timestamp`、`mode`、`sha256`、`bytes`、`archive_name`）。`web` 与 `maintenance` 容器已以 `:ro` 只读方式挂载该目录，管理员可在 `/system/` 页面实时核查最近一次备份状态（当前生产宿主机 `/srv/teaminfo/data/backup-status/status.json` 已由 `backup.sh` 正常产出，`ok: true`、`mode: postgres`）。
   - `backup.sh` 默认生成 `format=2` 归档（外层单次 `.tar.gz` 内含未二次压缩的 `files.tar`，兼顾压缩率与速度），支持 `--exclude-previews`（跳过可重建的 `files/previews/`）与 `--keep-count N`（按模式自动保留最新 `N` 份归档及 `.sha256` 伴生校验文件）。
   - 归档压缩包与 `.sha256` 伴生校验文件均先写入目标目录临时文件（`TMP_ARCHIVE` / `TMP_SHA256` `*.tmp`），校验完成后通过 `mv -f` 原子切换到位，并在 `EXIT` 清理陷阱中自动清除中途失败遗留的临时文件。
   - SQLite 备份与恢复均通过 `sqlite_quote_dot_arg` 对路径参数（含单引号如 `lab's src`、双引号及反斜杠）进行安全转义，同时严格保留 `.timeout 15000` 与 `PRAGMA integrity_check;` 校验。

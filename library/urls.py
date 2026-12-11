@@ -1,6 +1,7 @@
 from django.urls import path
 
 from . import views
+from .views import files
 from .views.auth import (
     account_onboarding_dismiss,
     account_security,
@@ -174,6 +175,11 @@ urlpatterns = [
     path("materials/<int:material_id>/preview/content/", views.preview_content, name="preview_content"),
     path("materials/<int:pk>/preview/diagram-frame/", preview_diagram_frame, name="material_preview_diagram_frame"),
     path("materials/<int:material_id>/preview/text/", views.material_extracted_text, name="material_extracted_text"),
+    path(
+        "materials/<int:material_id>/preview/page-matches/",
+        files.material_preview_page_matches,
+        name="material_preview_page_matches",
+    ),
     path("materials/<int:material_id>/zip-entry/", views.zip_entry_action, name="zip_entry_action"),
     path(
         "materials/<int:material_id>/versions/<int:version_id>/zip-entry/",

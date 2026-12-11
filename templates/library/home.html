@@ -11,7 +11,11 @@
 <section class="page-heading library-heading">
   <div>
     <h1>资料检索</h1>
-    <p>{% if has_filters %}匹配 <span class="tabular">{{ page_obj.paginator.count }}</span> 项资料。{% else %}共 <span class="tabular">{{ page_obj.paginator.count }}</span> 项可访问资料，支持全文与多条件组合检索。{% endif %}</p>
+    {% if view_mode == 'passages' %}
+      <p>{% if query %}匹配 <span class="tabular">{{ page_obj.paginator.count }}</span> 条命中段落。{% else %}输入关键词后可按正文段落与页码精准检索可访问资料。{% endif %}</p>
+    {% else %}
+      <p>{% if has_filters %}匹配 <span class="tabular">{{ page_obj.paginator.count }}</span> 项资料。{% else %}共 <span class="tabular">{{ page_obj.paginator.count }}</span> 项可访问资料，支持全文与多条件组合检索。{% endif %}</p>
+    {% endif %}
   </div>
   <div class="heading-actions">
     <a class="button primary" href="{% url 'upload' %}">
@@ -226,7 +230,72 @@
 </search>
 
 <section class="results-section" aria-labelledby="results-heading">
-  {% if page_obj.object_list %}
+  {% if view_mode == 'passages' %}
+    <div class="results-head">
+      <div class="results-head-left">
+        <h2 id="results-heading">段落检索</h2>
+        <span class="result-count">{% if query %}{{ page_obj.paginator.count }} 条命中段落{% else %}按段落检索{% endif %}</span>
+      </div>
+      <div class="results-controls">
+        <div class="view-toggle" role="group" aria-label="列表视图切换" data-view-toggle>
+          <a class="view-toggle-link{% if view_mode == 'list' %} is-active{% endif %}" href="{{ view_list_url }}" data-view-mode="list"{% if view_mode == 'list' %} aria-current="true"{% endif %} title="紧凑列表视图">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+            <span>列表</span>
+          </a>
+          <a class="view-toggle-link{% if view_mode == 'card' %} is-active{% endif %}" href="{{ view_card_url }}" data-view-mode="cards"{% if view_mode == 'card' %} aria-current="true"{% endif %} title="卡片视图">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="1"/><rect x="14" y="4" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+            <span>卡片</span>
+          </a>
+          <a class="view-toggle-link{% if view_mode == 'table' %} is-active{% endif %}" href="{{ view_table_url }}" data-view-mode="table"{% if view_mode == 'table' %} aria-current="true"{% endif %} title="高密度表格视图">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16"/></svg>
+            <span>表格</span>
+          </a>
+          <a class="view-toggle-link{% if view_mode == 'passages' %} is-active{% endif %}" href="{{ view_passages_url }}" data-view-mode="passages"{% if view_mode == 'passages' %} aria-current="true"{% endif %} title="按匹配段落查看">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 10h10M4 15h16M4 19h12"/></svg>
+            <span>按段落</span>
+          </a>
+        </div>
+      </div>
+    </div>
+    {% if not query %}
+      {% include 'library/partials/empty_state.html' with empty_icon="search" empty_title="请输入关键词以按段落检索" empty_description="在上方搜索框输入关键词后，将展示文档内命中的具体段落、页码及直达链接。" empty_secondary_url=view_list_url empty_secondary_label="返回资料列表" %}
+    {% elif passage_hits %}
+      <div class="passage-list" id="passage-results-list">
+        {% for hit in passage_hits %}
+          <article class="passage-card">
+            <div class="passage-card-head">
+              <div class="passage-card-title-wrap">
+                <a class="material-title" href="{{ hit.jump_url }}">{{ hit.highlighted_title|default:hit.title }}</a>
+                {% if hit.page_number %}
+                  <span class="passage-page-badge">第 {{ hit.page_number }} 页</span>
+                {% endif %}
+              </div>
+              <div class="passage-card-actions">
+                <a class="button sm secondary" href="{{ hit.jump_url }}">{% if hit.page_number %}定位到第 {{ hit.page_number }} 页{% else %}定位到正文{% endif %}</a>
+                <a class="button sm ghost" href="{{ hit.detail_url }}">查看详情</a>
+              </div>
+            </div>
+            <p class="passage-snippet">{{ hit.highlighted_snippet|default:hit.snippet }}</p>
+            <div class="passage-card-meta">
+              {% if hit.primary_groups %}
+                <div class="tag-row">
+                  {% for grp in hit.primary_groups %}
+                    <span class="tag group-tag">{{ grp.name }}</span>
+                  {% endfor %}
+                  {% if hit.extra_group_count %}
+                    <span class="tag tag-overflow">+{{ hit.extra_group_count }}</span>
+                  {% endif %}
+                </div>
+              {% endif %}
+              <span class="muted tabular">片段 #{{ hit.chunk_index|add:1 }}</span>
+            </div>
+          </article>
+        {% endfor %}
+      </div>
+    {% else %}
+      {% include 'library/partials/empty_state.html' with empty_icon="search" empty_title="没有匹配的段落" empty_description="调整关键词或移除下方筛选条件后重试，也可切换回按资料视图查看标题与元数据匹配。" empty_relax_links=empty_relax_links empty_secondary_url=view_list_url empty_secondary_label="切换为列表视图" %}
+    {% endif %}
+  {% elif page_obj.object_list %}
     <form method="post" action="{% url 'bulk_materials' %}" class="bulk-select-form">
       {% csrf_token %}
       <div class="results-head">
@@ -267,6 +336,10 @@
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16"/></svg>
               <span>表格</span>
             </a>
+            <a class="view-toggle-link{% if view_mode == 'passages' %} is-active{% endif %}" href="{{ view_passages_url }}" data-view-mode="passages"{% if view_mode == 'passages' %} aria-current="true"{% endif %} title="按匹配段落查看">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 10h10M4 15h16M4 19h12"/></svg>
+              <span>按段落</span>
+            </a>
           </div>
         </div>
       </div>
@@ -306,6 +379,11 @@
                     <div class="material-table-title-cell">
                       <a class="material-title" href="{{ material.detail_url }}">{{ material.highlighted_title|default:material.title }}</a>
                       {% if material.search_snippet %}<p class="material-description">{{ material.search_snippet }}</p>{% endif %}
+                      {% if material.matched_page %}
+                        <div class="matched-page-row">
+                          <a class="matched-page-link" href="{{ material.matched_detail_url }}" aria-label="命中第 {{ material.matched_page }} 页{% if material.matched_page_count > 1 %} · 共 {{ material.matched_page_count }} 页{% endif %}：{{ material.title }}">命中第 {{ material.matched_page }} 页{% if material.matched_page_count > 1 %}<span class="matched-page-count"> · 共 {{ material.matched_page_count }} 页</span>{% endif %}</a>
+                        </div>
+                      {% endif %}
                     </div>
                   </th>
                   <td data-label="类型">
@@ -392,7 +470,9 @@
                 {% if material.current_version_id and material.processing_status != 'ready' %}<span class="processing-pill {{ material.processing_status }}">{{ material.processing_status_label }}</span>{% endif %}
               </div>
               {% if material.search_snippet %}
-                <p class="material-description">{% if material.search_snippet_source %}<span class="snippet-source">{{ material.search_snippet_source }}</span>{% endif %}{{ material.search_snippet }}</p>
+                <p class="material-description">{% if material.search_snippet_source %}<span class="snippet-source">{{ material.search_snippet_source }}</span>{% endif %}{{ material.search_snippet }}{% if material.matched_page %} <a class="matched-page-link" href="{{ material.matched_detail_url }}" aria-label="命中第 {{ material.matched_page }} 页{% if material.matched_page_count > 1 %} · 共 {{ material.matched_page_count }} 页{% endif %}：{{ material.title }}">命中第 {{ material.matched_page }} 页{% if material.matched_page_count > 1 %}<span class="matched-page-count"> · 共 {{ material.matched_page_count }} 页</span>{% endif %}</a>{% endif %}</p>
+              {% elif material.matched_page %}
+                <p class="material-description">{{ material.description|default:material.original_name|truncatechars:150 }} <a class="matched-page-link" href="{{ material.matched_detail_url }}" aria-label="命中第 {{ material.matched_page }} 页{% if material.matched_page_count > 1 %} · 共 {{ material.matched_page_count }} 页{% endif %}：{{ material.title }}">命中第 {{ material.matched_page }} 页{% if material.matched_page_count > 1 %}<span class="matched-page-count"> · 共 {{ material.matched_page_count }} 页</span>{% endif %}</a></p>
               {% else %}
                 <p class="material-description">{{ material.description|default:material.original_name|truncatechars:150 }}</p>
               {% endif %}
@@ -442,6 +522,28 @@
         <h2 id="results-heading">资料列表</h2>
         <span class="result-count">0 项资料</span>
       </div>
+      {% if query %}
+        <div class="results-controls">
+          <div class="view-toggle" role="group" aria-label="列表视图切换" data-view-toggle>
+            <a class="view-toggle-link{% if view_mode == 'list' %} is-active{% endif %}" href="{{ view_list_url }}" data-view-mode="list"{% if view_mode == 'list' %} aria-current="true"{% endif %} title="紧凑列表视图">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+              <span>列表</span>
+            </a>
+            <a class="view-toggle-link{% if view_mode == 'card' %} is-active{% endif %}" href="{{ view_card_url }}" data-view-mode="cards"{% if view_mode == 'card' %} aria-current="true"{% endif %} title="卡片视图">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="1"/><rect x="14" y="4" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+              <span>卡片</span>
+            </a>
+            <a class="view-toggle-link{% if view_mode == 'table' %} is-active{% endif %}" href="{{ view_table_url }}" data-view-mode="table"{% if view_mode == 'table' %} aria-current="true"{% endif %} title="高密度表格视图">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16"/></svg>
+              <span>表格</span>
+            </a>
+            <a class="view-toggle-link{% if view_mode == 'passages' %} is-active{% endif %}" href="{{ view_passages_url }}" data-view-mode="passages"{% if view_mode == 'passages' %} aria-current="true"{% endif %} title="按匹配段落查看">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 10h10M4 15h16M4 19h12"/></svg>
+              <span>按段落</span>
+            </a>
+          </div>
+        </div>
+      {% endif %}
     </div>
     {% url 'upload' as upload_url %}
     {% if has_filters %}
@@ -450,6 +552,6 @@
       {% include 'library/partials/empty_state.html' with empty_icon="search" empty_title="资料库还没有内容" empty_description="上传第一份资料，之后就可以在这里全文检索。" empty_primary_url=upload_url empty_primary_label="上传第一份资料" empty_recycle_url=recycle_bin_url empty_recycle_label="查看回收站" %}
     {% endif %}
   {% endif %}
-  {% if page_obj.paginator.num_pages > 1 %}<nav class="pagination" aria-label="资料列表分页">{% if page_obj.has_previous %}<a href="?{{ pagination_query }}&amp;page={{ page_obj.previous_page_number }}">← 上一页</a>{% endif %}<span>第 {{ page_obj.number }} / {{ page_obj.paginator.num_pages }} 页</span>{% if page_obj.has_next %}<a href="?{{ pagination_query }}&amp;page={{ page_obj.next_page_number }}">下一页 →</a>{% endif %}</nav>{% endif %}
+  {% if page_obj.paginator.num_pages > 1 %}<nav class="pagination" aria-label="{% if view_mode == 'passages' %}段落结果分页{% else %}资料列表分页{% endif %}">{% if page_obj.has_previous %}<a href="?{{ pagination_query }}&amp;page={{ page_obj.previous_page_number }}">← 上一页</a>{% endif %}<span>第 {{ page_obj.number }} / {{ page_obj.paginator.num_pages }} 页</span>{% if page_obj.has_next %}<a href="?{{ pagination_query }}&amp;page={{ page_obj.next_page_number }}">下一页 →</a>{% endif %}</nav>{% endif %}
 </section>
 {% endblock %}

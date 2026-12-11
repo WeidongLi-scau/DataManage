@@ -113,6 +113,14 @@
           }
           if (mode === "text") {
             loadExtractedText();
+          } else if (mode === "original") {
+            const origPanel = modePanels.find((panel) => panel.dataset.previewPanel === "original");
+            if (origPanel) {
+              origPanel.dispatchEvent(new CustomEvent("teaminfo:preview-panel-shown", { bubbles: true }));
+              origPanel.querySelectorAll("[data-pdf-viewer]").forEach((viewer) => {
+                viewer.dispatchEvent(new CustomEvent("teaminfo:preview-panel-shown", { bubbles: true }));
+              });
+            }
           }
         };
 
@@ -574,6 +582,9 @@
         const next = !splitPrimary.classList.contains("is-preview-ann-split");
         applySplitMode(next, { persist: true });
         announce(next ? "已开启预览与批注分栏对照" : "已关闭预览与批注分栏对照");
+        document.querySelectorAll("[data-pdf-viewer]").forEach((viewer) => {
+          viewer.dispatchEvent(new CustomEvent("teaminfo:preview-panel-shown", { bubbles: true }));
+        });
       });
     }
 

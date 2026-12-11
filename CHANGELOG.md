@@ -2,6 +2,55 @@
 
 本文件按时间倒序记录 **DataManage（TeamInfo）** 的重要功能演进、体验优化与安全修复，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [2026-12-11] - 全文段落检索、PDF 页码直达、OCR 补齐与阅读器/批注精读闭环
+
+### 修复与优化（R1 页码分块、文本提取与 OCR 可靠性）
+- **单页 PDF / 图片 OCR / Office 预览页码分块修复（`library/services/search/passages.py`、`tasks.py`）**：
+  - `iter_text_chunk_spans()` 新增可选 `default_page_number: int | None = None` 参数（保持 5 元组生成器与既有调用兼容），`sync_version_text_chunks()` 为页数明确为 `1` 的分页类文档（单页 `.pdf`、全部 `OCR_IMAGE_EXTENSIONS` 图片、已生成 PDF 预览的 `.docx`/`.docm`/`.doc`/`.pptx`/`.ppt`/`.xls`）写入 `page_number=1`，同时保持纯文本、Markdown、`.ipynb`、源码、`.csv`、`.xlsx` 与压缩包为 `page_number=None`。
+  - Office 提取新增 `_enrich_office_text_from_preview_pdf()`，仅对 PDF 预览类 Office 格式（严格排除 HTML 表格预览的 `.xlsx`）补充真实 `\f` 分页正文与 `extraction_meta["page_count"]`，遇到无效/模拟 PDF 字节时安全保留原 XML 正文。
+- **PDF 按页容错提取与 `pdftotext` 回退（`library/services/tasks.py`）**：
+  - `_extract_pdf_pages_bounded()` 为逐页 `page.extract_text()` 增加异常隔离（防止单页触发 `pypdf.errors.LimitReachedError` 等流错误导致整份 PDF 提取归零），并在单页报错或有效字符 `< 30` 时回退调用容器内置 Poppler `pdftotext -enc UTF-8`（保留 `\f` 分页符并取更完整结果）。
+  - 外层 `PdfReader(...)` 失败时同样先尝试 `_run_pdftotext_bounded()`，再交由 `should_run_ocr()` / `run_ocr()` 兜底，不再直接放弃扫描件 OCR。
+- **图片标准化与水印/阴影扫描 PDF 抢救通道（`library/services/ocr.py`）**：
+  - `_prepare_image_pages()` 对全部 `OCR_IMAGE_EXTENSIONS`（含 `.jpg`/`.jpeg`/`.png`/`.webp`/`.bmp`/`.tif`/`.tiff`）经 Pillow 执行 `ImageOps.exif_transpose()` 并将透明/CMYK/调色板/16 位图像合成白底 RGB PNG 后再送入 Tesseract（根治损坏 JPEG 报 `ocr_status='unavailable'` 问题，并补齐单页图片 `page_count=1`）。
+  - `_render_pdf_pages()` 在整批 `pdftoppm` 失败时自动逐页执行 `-f P -l P` 降级渲染，避免单页损坏丢弃其余页。
+  - 新增纯 Pillow C 级背景匀光预处理（`BoxBlur(18)` → `ImageChops.subtract` → `ImageChops.invert` → `ImageOps.autocontrast(cutoff=0.5)`）与 `--psm 6` / `>= 220 DPI` 局部重渲染兜底：仅当首轮 OCR 页面有效字符 `< 15` 时触发，对正常清晰文档零额外耗时。
+- **幂等页码回填命令与 OCR 补齐联动（`reindex_pdf_pages.py`、`ocr_backfill.py`）**：
+  - 新增 `python manage.py reindex_pdf_pages`（支持 `--dry-run`、`--batch-size`、`--limit`、`--sleep`、`--enqueue`、`--material-id`、`--all`、`--no-meili`），幂等重算存量活跃 PDF/图片/PDF 预览 Office 文档的 `MaterialTextChunk.page_number`，并严格保护已有高质 OCR 正文与 `extraction_meta`（如已成功 OCR 的扫描合同不会被空文本覆盖）；同步更新 `ocr_backfill` 的 `_needs_ocr()` 使其可重试 `ocr_status='unavailable'` 或 `ocr_applied=True` 但有效字符为 0 的存量条目。
+
+### 新增（R2 首页命中页码直达与 SSR「按段落」视图）
+- **首页结果「命中第 N 页」直达（`library/views/search.py`、`templates/library/home.html`）**：无论走 Meilisearch 还是数据库回退，均通过 `get_material_matched_pages_map()` 以至多 **1 次批量 SQL 查询**（零 N+1）解析当前页可分页文档的首个命中页码及总命中页数，在列表/卡片/表格视图摘要旁展示「命中第 N 页（· 共 M 页）」直达链接（`/materials/<id>/?q=...#page=N`）。
+- **Web 端 SSR「按段落（`view=passages`）」视图模式（`search.py`、`home.html`、`search-filters.js`、`search.css`）**：在首页视图切换栏新增「按段落」入口（空结果下仍保留 `.view-toggle` 方便来回切换），100% 服务端渲染并复用 `search_passages_page(..., material_queryset=...)` 与单次批量可见分组查询，展示 XSS 安全高亮段落摘录、页码徽章、`定位到第 N 页` 跳转与「查看详情」，并完整保持目录/分类/类型/标签筛选、分页及 `SavedFilter` 兼容。
+
+### 新增（R3 Canvas PDF 阅读器双向精读闭环与无 JS 兜底）
+- **轻量授权页码匹配接口（`library/urls.py`、`library/views/files.py`）**：新增 `GET /materials/<id>/preview/page-matches/?q=...&version_id=...`（基于 `get_version_matched_pages()` 返回去重升序 `page_number` 与摘录，严格校验 `accessible_materials` 与 404 存在性隐匿，响应头附 `Cache-Control: private, no-store` 与 `X-Content-Type-Options: nosniff`），挂载于 Web 路由，不改变 `/api/v1/openapi.json` 契约。
+- **离线 Canvas PDF.js 阅读器增强（`teaminfo-pdf-viewer.mjs`、`detail.html`、`preview_stage.html`、`detail-workspace.js`、`detail.css`）**：
+  - 维持 Canvas-only 渲染（零 TextLayer / 零 `.style.*` / 零内联脚本样式，Strict CSP 零违规）；
+  - 新增工具栏**「文内查页」**检索与清除按钮，支持从 `?q=` 自动挂载或在阅读中动态检索，并在画布上方纯 DOM 渲染**「共命中 N 页」**导航条、页码胶囊、当前页摘录及**「上一命中页 / 下一命中页」**按钮；
+  - 新增**「批注当前页」**按钮（有批注权限时显示，自动展开并滚动至批注区、填入 `#ann-location-input` 为 `第 N 页` 并聚焦 `#ann-body-input`）与**「复制本页链接」**按钮（生成带 `#page=N` 与当前查询词的规范链接，兼容纯 HTTP 剪贴板回退并播报 `aria-live`）；
+  - 使用 `localStorage`（键 `teaminfo:pdf-pos:m<materialId>:v<versionId>`）按文档版本记忆上次页码与缩放比例（`0.6`–`2.4`），提供显式**「重置第 1 页」**按钮清除进度；
+  - 新增聚焦作用域键盘翻页（`ArrowLeft`/`ArrowRight`/`PageUp`/`PageDown`/`Home`/`End`，严格豁免中文 IME 拼写期与输入框，且在预览面板 `hidden` 时不劫持外层快捷键）及切换「已提取全文」/「原始预览」页签或分栏后的画布自适应重绘。
+- **100% 无 JS 渐进增强**：禁用 JS 时，`/materials/<id>/?q=...&page=N` 在服务端渲染命中页码与摘录跳转条，保留 `iframe[data-pdf-fallback]` `#page=N` 锚点及 `?view=original` / `?view=text` 链接中的 `q` 与 `page` 参数。
+
+### 审计与文档运维同步（R4）
+- **API / CLI / MCP 与导出契约核验**：确认 `/api/v1/openapi.json`（75 条路径、93 个 HTTP 操作）、`/api/v1/search/passages/`（`PassageHit`）、15 列成果导出（`library/services/exports.py`）与 `teaminfo_cli.py`/`teaminfo_mcp.py`（76 工具）完全兼容，并在 `skills/teaminfo-library/references/cli-reference.md` 补充单页/Office 预览 `page_number` 说明。
+- **文档与运维同步**：补全本轮与 R6 变更日志、更新 `PRODUCT.md`（确认 MIT 开源协议与测试规模）、更新用户指南与技术运维文档（明确 `compose.yaml` `--profile maintenance` 与 `scripts/backup.sh` 状态核查及存量回填步骤）。
+
+## [2026-12-09] - R6（Tracks C0–C4：企业级安全治理、多格式精深预览、OCR、段落检索与分片上传）
+
+### 安全与治理（Tracks C0 & C4，迁移 `0022` / `0025`）
+- **职责分离（SoD）、双因素认证（2FA）与企业身份源（OIDC / LDAP）**：`UserAccountState` 新增 `security_role`（`standard` / `security_admin` / `auditor`）；新增可选 TOTP 双因素认证（`UserTOTPDevice`、`/login/2fa/`、`totp.py`）、外置 OIDC 与 LDAP 认证接入（`/login/oidc/`、`oidc_ldap.py`）以及活跃会话追踪与吊销（`UserSession`、`/account/sessions/`）。
+- **分组密级、动态 PDF 水印、受控外链与 PAT CIDR 白名单**：`ArchiveGroup` 新增 `sensitivity`（`normal`/`internal`/`confidential`/`secret`，对高密分组 PDF 下载与预览动态叠加防泄密水印 `watermark.py`）与 `allow_external_share`；新增受控外部临时分享链接（`ExternalShareLink`、`/s/<token>/`、`/materials/<id>/shares/`）；`PersonalAccessToken` 新增 `allowed_cidrs` 网段约束；新增上传内容安全扫描（`MaterialVersion.security_flags`、`content_security.py`）。
+- **2 GiB 可断点续传分片上传**：新增 `ChunkedUploadSession` 模型及 Web（`/upload/chunked/*`）与 API（`/api/v1/uploads/chunked/*`）断点续传接口（支持每片 `X-Chunk-Sha256` 校验与中断恢复），Nginx 对分片路由放宽流式缓冲。
+
+### 新增（Tracks C2 & C3：OCR、多格式预览、协同工作台与混合/段落检索，迁移 `0023` / `0024`）
+- **离线精深预览与 OCR 文字提取**：引入完全自托管的离线 PDF.js、KaTeX 与 Mermaid 资产（含 `/materials/<id>/preview/diagram-frame/` 沙箱渲染）；新增扫描 PDF 与图片 OCR 流水线（`ocr.py`、`manage.py ocr_backfill`，支持 `http`/`rapidocr`/`tesseract` 链与 `extraction_meta`）；新增 PDF/OOXML 元数据自动提取与一键采纳（`suggested_metadata`、`/materials/<id>/adopt-metadata/`）；支持 `.tar.gz`/`.7z`/`.rar` 在线目录浏览与安全转 ZIP（`archives.py`、`convert-to-zip`）。
+- **学术成果计量扩展与汇编导出**：`Journal` 新增中科院分区、CCF 等级、影响因子与 ISSN 字段；`PublicationMetadata` 补充 `entry_type`/`citation_key`/`booktitle`/`publisher`；支持 **RIS / CSL-JSON / IEEE** 导出、年度/基金成果汇编报告（`/publications/compile/`）以及 `/manage/bulk-metadata/` 批量元数据编辑。
+- **个人工作台、通知、同义词与混合/段落检索**：新增个人工作台（`/workbench/`）、审阅指派与截止期（`assigned_reviewer`/`due_date`/`due_note`）、站内通知与企业微信/飞书/钉钉 Webhook 推送（`Notification`、`NotificationWebhook`、`/notifications/`、`/manage/webhooks/`）、管理员同义词词典（`SearchSynonym`、`/manage/synonyms/`）、`MaterialTextChunk` `page_number`/`char_start`/`char_end` 与 `/api/v1/search/passages/` 段落检索、可选 Meilisearch 混合/语义检索及 1–2 跳关系图谱与相似资料推荐（`graph.py`）。
+
+### 运维可观测性与生态对齐（Ops & API/CLI/MCP）
+- **MIT 协议、健康探针、维护守护与备份状态**：确立 MIT 开源协议（[`LICENSE`](LICENSE)）；新增 `/health/live`、`/health/ready`、`/metrics` 监控端点与 `AuditLog` CSV 导出（`/manage/audit/export/`）；`compose.yaml` 新增按需 `maintenance` profile（`manage.py run_maintenance`）、`nginx` 通过 `deploy/nginx-main.conf` 固定 `worker_processes` 避免高核主机耗尽 `pids_limit`，`scripts/backup.sh` 自动原子更新 `backup-status/status.json` 并在 `/system/` 展示；`/api/v1/` OpenAPI 3.1 扩展至 75 路径 / 93 操作，`teaminfo_mcp.py` 扩展至 76 个工具，并完成全站 UI/UX 自然文案与留白打磨。
+
 ## [2026-12-09] - R5.3（Track A 测试/CI 并行加速 + Track B Web/API 对齐、细粒度协同与知识流）
 
 ### 新增（Track B1：Web / API 对齐与高频体验补齐）
