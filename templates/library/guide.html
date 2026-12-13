@@ -6,11 +6,11 @@
 <div class="guide-portal" id="guide-top">
   <nav class="guide-breadcrumb" aria-label="使用手册路径">
     <ol>
-      <li><a href="{% url 'user_guide' %}"{% if is_guide_home and not search_query %} aria-current="page"{% endif %}>使用手册</a></li>
+      <li><a href="{% url 'user_guide' %}"{% if is_guide_home and not search_query %} aria-current="location"{% endif %}>使用手册</a></li>
       {% if search_query %}
-        <li><span class="guide-breadcrumb-current" aria-current="page">检索结果</span></li>
+        <li><span class="guide-breadcrumb-current" aria-current="location">检索结果</span></li>
       {% elif not is_guide_home %}
-        <li><a href="{% url 'user_guide_chapter' current_chapter.slug %}" aria-current="page">{{ current_chapter.short_title }}</a></li>
+        <li><a href="{% url 'user_guide_chapter' current_chapter.slug %}" aria-current="location">{{ current_chapter.short_title }}</a></li>
       {% endif %}
     </ol>
   </nav>
@@ -120,7 +120,7 @@
             <ol>
               {% for item in chapters %}
                 <li>
-                  <a href="{% if item.slug == 'overview' %}{% url 'user_guide' %}{% else %}{% url 'user_guide_chapter' item.slug %}{% endif %}"{% if item.slug == current_chapter.slug %} aria-current="page"{% endif %}>
+                  <a href="{% if item.slug == 'overview' %}{% url 'user_guide' %}{% else %}{% url 'user_guide_chapter' item.slug %}{% endif %}"{% if item.slug == current_chapter.slug %} aria-current="true"{% endif %}>
                     <span class="guide-nav-row">
                       <span class="guide-nav-step">{{ item.step_label }}</span>
                       <span class="guide-nav-title">{{ item.short_title }}</span>
@@ -154,7 +154,7 @@
               <ol>
                 {% for item in chapters %}
                   <li>
-                    <a href="{% if item.slug == 'overview' %}{% url 'user_guide' %}{% else %}{% url 'user_guide_chapter' item.slug %}{% endif %}"{% if item.slug == current_chapter.slug %} aria-current="page"{% endif %}>
+                    <a href="{% if item.slug == 'overview' %}{% url 'user_guide' %}{% else %}{% url 'user_guide_chapter' item.slug %}{% endif %}"{% if item.slug == current_chapter.slug %} aria-current="true"{% endif %}>
                       <span class="guide-nav-row">
                         <span class="guide-nav-step">{{ item.step_label }}</span>
                         <span class="guide-nav-title">{{ item.short_title }}</span>

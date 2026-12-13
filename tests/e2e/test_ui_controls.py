@@ -1432,11 +1432,12 @@ try {
     page.click('button[type="submit"]'),
   ]);
 
-  await page.waitForSelector("[data-saved-presets]");
+  await page.waitForSelector("[data-saved-presets]", { state: "attached" });
   const state = await page.evaluate(({ staffId }) => {
     const bar = document.querySelector("[data-saved-presets]");
     const list = document.querySelector("[data-preset-list]");
     return {
+      isHidden: bar ? bar.hidden : null,
       userIdAttr: bar ? bar.getAttribute("data-user-id") : null,
       listText: list ? list.textContent : "",
       scopedValue: localStorage.getItem(`teaminfo:saved-filters:u${staffId}`),
@@ -1444,6 +1445,7 @@ try {
   }, { staffId: payload.staffId });
 
   if (
+    state.isHidden !== true ||
     state.userIdAttr !== String(payload.staffId) ||
     postedFilterRequests.length > 0 ||
     state.listText.includes("Legacy Leak Preset") ||

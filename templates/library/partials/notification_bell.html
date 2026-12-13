@@ -10,9 +10,7 @@
       <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
     </svg>
     <span>站内通知</span>
-    {% if unread_count %}
-      <span class="badge-count tabular" aria-hidden="true">{{ unread_count }}</span>
-      <span class="visually-hidden">（{{ unread_count }} 条未读）</span>
-    {% endif %}
+    <span class="badge-count tabular" aria-hidden="true" data-notification-badge{% if not unread_count %} hidden{% endif %}>{{ unread_count }}</span>
+    <span class="visually-hidden" data-notification-sr{% if not unread_count %} hidden{% endif %}>（{{ unread_count }} 条未读）</span>
   </a>
 {% endwith %}

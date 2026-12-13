@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+import json
 import re
 
 from django import template
@@ -15,7 +16,14 @@ from library.permissions import (
     visible_material_groups,
 )
 from library.permissions import visible_collection_groups as _visible_collection_groups
-from library.services.exports import bibliography, format_citation_apa, format_citation_gbt7714
+from library.services.exports import (
+    bibliography,
+    format_citation_apa,
+    format_citation_csljson,
+    format_citation_gbt7714,
+    format_citation_ieee,
+    format_citation_ris,
+)
 from library.services.preview import IMAGE_PREVIEW_FORMATS
 from library.services.preview import can_preview_version as _can_preview_version
 
@@ -123,6 +131,21 @@ def citation_gbt7714(material):
 @register.filter(name="citation_apa")
 def citation_apa(material):
     return format_citation_apa(material)
+
+
+@register.filter(name="citation_ieee")
+def citation_ieee(material):
+    return format_citation_ieee(material).strip()
+
+
+@register.filter(name="citation_ris")
+def citation_ris(material):
+    return format_citation_ris(material).strip()
+
+
+@register.filter(name="citation_csljson")
+def citation_csljson(material):
+    return json.dumps(format_citation_csljson(material), ensure_ascii=False, indent=2)
 
 
 @register.filter(name="version_token")

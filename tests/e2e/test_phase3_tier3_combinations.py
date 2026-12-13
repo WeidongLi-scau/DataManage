@@ -1189,6 +1189,9 @@ const countTxt = await page.locator("[data-pub-selected-count]").textContent();
 if (!countTxt.includes("2")) throw new Error(`Expected 2 selected, got ${countTxt}`);
 
 for (const fmt of ["gbt", "apa", "bibtex"]) {
+  if (fmt !== "gbt") {
+    await page.click('[data-popover-trigger="pub-bulk-more-popover"]');
+  }
   await page.click(`[data-pub-bulk-copy="${fmt}"]`);
   await page.waitForFunction(() => {
     const el = document.querySelector("[data-pub-copy-status]");

@@ -40,6 +40,7 @@ from ..services.folders import build_folder_path_map, folder_path
 from ..services.preview import can_preview_version
 from ..services.search import search_materials_page
 from ..services.validation import strip_nul
+from ..templatetags.library_extras import ext_badge_key, ext_badge_label, parse_location_hint
 from ._helpers import _audit, _call_audit
 
 
@@ -523,6 +524,15 @@ def workbench(request):
             if not is_mentioned:
                 continue
         ann.reply_count = len(ann.replies.all())
+        hint_target = parse_location_hint(ann.location_hint)
+        ann.target_page = hint_target["num"] if (hint_target and hint_target["kind"] == "page") else None
+        detail_url = _safe_reverse("material_detail", ann.material_id)
+        if ann.target_page and detail_url:
+            ann.jump_url = f"{detail_url}?page={ann.target_page}#annotation-{ann.pk}"
+        elif detail_url:
+            ann.jump_url = f"{detail_url}?ann_filter=unresolved#annotation-{ann.pk}"
+        else:
+            ann.jump_url = ""
         unresolved_annotations.append(ann)
         if len(unresolved_annotations) >= 12:
             break
@@ -578,6 +588,61 @@ def workbench(request):
         .order_by("-created_at", "-pk")[:10]
     )
 
+    if allowed_group_ids is not None and not allowed_group_ids:
+        recent_access_rows = []
+    else:
+        recent_access_rows = list(
+            RecentMaterialAccess.objects.filter(
+                user=request.user,
+                material_id__in=accessible_mat_pks,
+            )
+            .select_related("material", "material__current_version", "material__category")
+            .defer("material__current_version__extracted_text")
+            .order_by("-accessed_at", "-pk")[:6]
+        )
+    recent_visits = []
+    for entry in recent_access_rows:
+        mat = entry.material
+        ver = mat.current_version if mat.current_version_id else None
+        ext_key = ext_badge_key(mat)
+        ext_label = ext_badge_label(mat)
+        is_pdf = bool(ver is not None and (ver.extension or "").lower() == ".pdf")
+        can_prev = _is_version_previewable(ver)
+        recent_visits.append(
+            {
+                "material_id": mat.pk,
+                "version_id": mat.current_version_id,
+                "extension": ext_key,
+                "ext_label": ext_label,
+                "is_pdf": is_pdf,
+                "title": mat.title,
+                "visited_at": entry.accessed_at,
+                "accessed_at": entry.accessed_at,
+                "can_preview": can_prev,
+                "detail_url": _safe_reverse("material_detail", mat.pk),
+                "preview_url": _safe_reverse("preview_material", mat.pk) if can_prev else "",
+                "category_name": mat.category.name if mat.category_id else "",
+            }
+        )
+
+    wb_card_counts = {
+        "reviews": len(assigned_reviews),
+        "drafts": len(my_drafts),
+        "deadlines": len(upcoming_deadlines),
+        "annotations": len(unresolved_annotations),
+        "notifications": len(unread_notifications),
+        "tokens": len(expiring_pats),
+    }
+    wb_empty_cards = []
+    if not assigned_reviews:
+        wb_empty_cards.append({"key": "reviews", "anchor_id": "wb-reviews", "label": "待审任务", "count": 0})
+    if not my_drafts:
+        wb_empty_cards.append({"key": "drafts", "anchor_id": "wb-drafts", "label": "个人草稿", "count": 0})
+    if not upcoming_deadlines:
+        wb_empty_cards.append({"key": "deadlines", "anchor_id": "wb-deadlines", "label": "即将到期", "count": 0})
+    if not expiring_pats:
+        wb_empty_cards.append({"key": "tokens", "anchor_id": "wb-tokens", "label": "即将过期令牌", "count": 0})
+
     notifications_url = _safe_reverse("notifications")
     return render(
         request,
@@ -592,6 +657,12 @@ def workbench(request):
             "unread_notifications": unread_notifications,
             "expiring_pats": expiring_pats,
             "pending_batches": pending_batches,
+            "recent_visits": recent_visits,
+            "recent_accesses": recent_visits,
+            "recent_materials": recent_visits,
+            "continue_reading_items": recent_visits,
+            "wb_empty_cards": wb_empty_cards,
+            "wb_card_counts": wb_card_counts,
             "notifications_url": notifications_url,
             "workbench_url": _safe_reverse("workbench"),
         },

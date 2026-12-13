@@ -1024,6 +1024,13 @@ def _build_material_detail_context(
         if (can_manage and not share_blocked)
         else []
     )
+    share_active_count = sum(
+        1
+        for link in active_share_links
+        if (link.expires_at is None or link.expires_at > now)
+        and (link.max_views is None or link.view_count < link.max_views)
+    )
+    share_auto_open = request.GET.get("shares_open") == "1"
     material_shares_url = _safe_reverse(
         "material_shares",
         material.pk,
@@ -1078,6 +1085,8 @@ def _build_material_detail_context(
         "share_blocked": share_blocked,
         "share_blocked_reason": share_blocked_reason,
         "active_share_links": active_share_links,
+        "share_active_count": share_active_count,
+        "share_auto_open": share_auto_open,
         "material_shares_url": material_shares_url,
         "max_upload_size_label": format_size_limit(max_upload_size_bytes),
         "max_chunked_size_label": format_size_limit(max_chunked_file_size),

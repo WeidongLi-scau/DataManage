@@ -126,11 +126,11 @@ for (const theme of ["light", "dark"]) {
   await page.fill('input[name="password"]', payload.password);
   await Promise.all([page.waitForURL((u) => !u.pathname.includes("/login/")), page.click('button[type="submit"]')]);
 
-  // 1. Op 1: empty saved-presets visible + zero-result watchlist save with Esc restore & Enter custom name
+  // 1. Op 1: empty saved-presets hidden when empty & no filters, visible with guidance once filter applied, Esc restore & Enter custom name
   await page.goto(`${payload.baseUrl}/`, { waitUntil: "networkidle" });
-  const emptyGuidance = await page.locator("[data-preset-empty]").textContent();
-  if (!emptyGuidance || !emptyGuidance.includes("设置筛选条件后可保存为常用视图")) {
-    throw new Error(`Missing empty guidance in preset bar (${theme}): ${emptyGuidance}`);
+  const presetBarHiddenOnEmpty = await page.evaluate(() => Boolean(document.querySelector("[data-saved-presets]")?.hidden));
+  if (!presetBarHiddenOnEmpty) {
+    throw new Error(`Expected [data-saved-presets] hidden on default empty home (${theme})`);
   }
   await checkPage(page, `home-${theme}`);
 
@@ -138,6 +138,10 @@ for (const theme of ["light", "dark"]) {
   await checkPage(page, `home-sort-${theme}`);
 
   await page.goto(`${payload.baseUrl}/?q=ZeroResultWatch_${theme}`, { waitUntil: "networkidle" });
+  const emptyGuidance = await page.locator("[data-preset-empty]").textContent();
+  if (!emptyGuidance || !emptyGuidance.includes("设置筛选条件后可保存为常用视图")) {
+    throw new Error(`Missing empty guidance in preset bar (${theme}): ${emptyGuidance}`);
+  }
   await page.click("[data-save-preset]");
   await page.waitForSelector("#save-filter-name");
   await page.keyboard.press("Escape");
@@ -227,9 +231,9 @@ for (const theme of ["light", "dark"]) {
   await Promise.all([mobJsPage.waitForURL((u) => !u.pathname.includes("/login/")), mobJsPage.click('button[type="submit"]')]);
 
   await mobJsPage.goto(`${payload.baseUrl}/`, { waitUntil: "networkidle" });
-  const emptyPresetVisible = await mobJsPage.locator("[data-preset-empty]").isVisible();
-  if (!emptyPresetVisible) {
-    throw new Error(`Expected [data-preset-empty] visible at 390x844 (${theme})`);
+  const mobPresetHidden = await mobJsPage.evaluate(() => Boolean(document.querySelector("[data-saved-presets]")?.hidden));
+  if (!mobPresetHidden) {
+    throw new Error(`Expected [data-saved-presets] hidden at 390x844 on empty home (${theme})`);
   }
   const clearFilterBoxes = await mobJsPage.evaluate(() =>
     Array.from(document.querySelectorAll("a.clear-filters")).map((el) => {
@@ -237,10 +241,16 @@ for (const theme of ["light", "dark"]) {
       return { text: el.textContent.trim(), width: r.width, height: r.height };
     })
   );
-  if (!clearFilterBoxes.length || clearFilterBoxes.some((b) => b.width < 24 || b.height < 24)) {
+  if (clearFilterBoxes.some((b) => b.width > 0 && b.height > 0 && (b.width < 24 || b.height < 24))) {
     throw new Error(`Mobile 390x844 a.clear-filters < 24x24 (${theme}): ${JSON.stringify(clearFilterBoxes)}`);
   }
   await checkPage(mobJsPage, `mobile-390-home-empty-${theme}`);
+
+  await mobJsPage.goto(`${payload.baseUrl}/?q=Optical`, { waitUntil: "networkidle" });
+  const emptyPresetVisible = await mobJsPage.locator("[data-preset-empty]").isVisible();
+  if (!emptyPresetVisible) {
+    throw new Error(`Expected [data-preset-empty] visible at 390x844 with active filter (${theme})`);
+  }
 
   for (const [label, path] of [
     ["home-q", "/?q=Optical"],

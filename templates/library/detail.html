@@ -51,11 +51,9 @@
             </button>
           </form>
           {% if material.current_version_id %}
-            {% if can_preview and material.processing_status != 'failed' %}
-              <a class="button secondary" href="{% url 'preview_material' material.id %}">在线预览</a>
-            {% elif material.processing_status == 'failed' %}
+            {% if material.processing_status == 'failed' %}
               <span class="preview-hint muted">当前版本不可预览</span>
-            {% else %}
+            {% elif not can_preview %}
               <span class="preview-hint muted">该格式暂不支持在线预览，请直接下载</span>
             {% endif %}
             <a class="button primary" href="{% url 'download_material' material.id %}">下载原件</a>
@@ -165,7 +163,7 @@
                 <ul class="pdf-nojs-match-list">
                   {% for m in pdf_page_matches %}
                     <li class="pdf-nojs-match-item">
-                      <a class="tag location-hint-link{% if initial_pdf_page == m.page_number %} is-active{% endif %}" href="?q={{ detail_query|urlencode }}&amp;page={{ m.page_number }}#sec-preview"{% if initial_pdf_page == m.page_number %} aria-current="page"{% endif %}>第 {{ m.page_number }} 页</a>
+                      <a class="tag location-hint-link{% if initial_pdf_page == m.page_number %} is-active{% endif %}" href="?q={{ detail_query|urlencode }}&amp;page={{ m.page_number }}#sec-preview"{% if initial_pdf_page == m.page_number %} aria-current="true"{% endif %}>第 {{ m.page_number }} 页</a>
                       {% if m.snippet %}<span class="pdf-nojs-match-snippet muted">{{ m.snippet }}</span>{% endif %}
                     </li>
                   {% endfor %}
@@ -227,7 +225,7 @@
             </div>
           {% endif %}
           {% if preview_kind == 'pdf' %}
-            <div class="preview-fallback-bar">
+            <div class="preview-fallback-bar" data-pdf-fallback-bar>
               <span>若浏览器未内置 PDF 渲染插件，请使用独立窗口或下载查看。</span>
               <a class="table-action" href="{% url 'download_material' material.id %}">{% if preview_payload.is_office_converted %}直接下载原件{% else %}直接下载 PDF{% endif %}</a>
             </div>
@@ -317,6 +315,9 @@
                   <button type="button" class="citation-tab" role="tab" aria-selected="true" aria-controls="cite-bibtex-{{ material.pk }}" data-cite-tab="bibtex">BibTeX</button>
                   <button type="button" class="citation-tab" role="tab" aria-selected="false" aria-controls="cite-gbt-{{ material.pk }}" data-cite-tab="gbt">GB/T 7714</button>
                   <button type="button" class="citation-tab" role="tab" aria-selected="false" aria-controls="cite-apa-{{ material.pk }}" data-cite-tab="apa">APA</button>
+                  <button type="button" class="citation-tab" role="tab" aria-selected="false" aria-controls="cite-ieee-{{ material.pk }}" data-cite-tab="ieee">IEEE</button>
+                  <button type="button" class="citation-tab" role="tab" aria-selected="false" aria-controls="cite-ris-{{ material.pk }}" data-cite-tab="ris">RIS</button>
+                  <button type="button" class="citation-tab" role="tab" aria-selected="false" aria-controls="cite-csljson-{{ material.pk }}" data-cite-tab="csljson">CSL-JSON</button>
                 </div>
                 <div class="copy-control">
                   <button type="button" class="button sm secondary copy-button" command="--copy" commandfor="cite-bibtex-{{ material.pk }}" data-copy-target="cite-bibtex-{{ material.pk }}" data-copy-success="已复制引用内容" data-js-only>复制引用</button>
@@ -329,6 +330,12 @@
               <pre id="cite-gbt-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="gbt">{{ material|citation_gbt7714 }}</pre>
               <div class="citation-nojs-label" data-no-js-only>APA</div>
               <pre id="cite-apa-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="apa">{{ material|citation_apa }}</pre>
+              <div class="citation-nojs-label" data-no-js-only>IEEE</div>
+              <pre id="cite-ieee-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="ieee">{{ material|citation_ieee }}</pre>
+              <div class="citation-nojs-label" data-no-js-only>RIS</div>
+              <pre id="cite-ris-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="ris">{{ material|citation_ris }}</pre>
+              <div class="citation-nojs-label" data-no-js-only>CSL-JSON</div>
+              <pre id="cite-csljson-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="csljson">{{ material|citation_csljson }}</pre>
             </div>
 
             {% if material.publication.bibtex_raw %}
@@ -451,9 +458,9 @@
           >仅看未解决 (<span class="tabular" data-unresolved-count>{{ unresolved_annotation_count }}</span>)</a>
           {% if versions|length > 1 %}
             <nav class="filter-tabs" aria-label="按版本筛选批注">
-              <a href="{% url 'material_detail' material.pk %}{% if ann_filter == 'unresolved' %}?ann_filter=unresolved{% endif %}#annotations-section" {% if not ann_version_filter %}aria-current="page"{% endif %}>全部</a>
+              <a href="{% url 'material_detail' material.pk %}{% if ann_filter == 'unresolved' %}?ann_filter=unresolved{% endif %}#annotations-section" {% if not ann_version_filter %}aria-current="true"{% endif %}>全部</a>
               {% for ver in versions %}
-                <a href="{% url 'material_detail' material.pk %}?ann_version={{ ver.version_number }}{% if ann_filter == 'unresolved' %}&amp;ann_filter=unresolved{% endif %}#annotations-section" {% if ann_version_filter == ver.version_number %}aria-current="page"{% endif %}>v{{ ver.version_number }}</a>
+                <a href="{% url 'material_detail' material.pk %}?ann_version={{ ver.version_number }}{% if ann_filter == 'unresolved' %}&amp;ann_filter=unresolved{% endif %}#annotations-section" {% if ann_version_filter == ver.version_number %}aria-current="true"{% endif %}>v{{ ver.version_number }}</a>
               {% endfor %}
             </nav>
           {% endif %}
@@ -869,18 +876,18 @@
         <h2>分类、项目组与标签</h2>
         {% if is_admin_viewer %}
           {% with material_groups=active_material_groups material_collections=active_material_collections %}
-            <div class="detail-taxonomy-groups" data-detail-taxonomies>
+            <div class="detail-taxonomy-groups" data-detail-taxonomies data-home-url="{% url 'home' %}">
               {% if material.category or material_groups %}
-                <div class="detail-taxonomy-group">
+                <div class="detail-taxonomy-group" data-taxonomy-group="classification">
                   <span class="detail-taxonomy-label">分类与项目组</span>
-                  <div class="tag-row">
+                  <div class="tag-row" data-taxonomy-row="classification">
                     {% if material.category %}<span class="tag" data-detail-category-tag>{{ material.category.name }}</span>{% endif %}
                     {% for group in material_groups %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
                   </div>
                 </div>
               {% endif %}
               {% if material_collections %}
-                <div class="detail-taxonomy-group">
+                <div class="detail-taxonomy-group" data-taxonomy-group="collections">
                   <span class="detail-taxonomy-label">所属专题合集</span>
                   <div class="tag-row">
                     {% for collection in material_collections %}<a class="tag-link" href="{% url 'collection_detail' collection.pk %}"><span class="tag">{{ collection.name }}</span></a>{% endfor %}
@@ -889,9 +896,9 @@
               {% endif %}
               {% with tag_list=material.tags|split_tags %}
                 {% if tag_list %}
-                  <div class="detail-taxonomy-group">
+                  <div class="detail-taxonomy-group" data-taxonomy-group="tags">
                     <span class="detail-taxonomy-label">标签</span>
-                    <div class="tag-row">
+                    <div class="tag-row" data-taxonomy-row="tags">
                       {% for tag in tag_list %}<a class="tag-link" href="{% url 'home' %}?tags={{ tag|urlencode }}"><span class="tag">{{ tag }}</span></a>{% endfor %}
                     </div>
                   </div>
@@ -902,18 +909,18 @@
         {% else %}
           {% visible_groups material as material_groups %}
           {% visible_collections material as material_collections %}
-          <div class="detail-taxonomy-groups" data-detail-taxonomies>
+          <div class="detail-taxonomy-groups" data-detail-taxonomies data-home-url="{% url 'home' %}">
             {% if material.category or material_groups %}
-              <div class="detail-taxonomy-group">
+              <div class="detail-taxonomy-group" data-taxonomy-group="classification">
                 <span class="detail-taxonomy-label">分类与项目组</span>
-                <div class="tag-row">
+                <div class="tag-row" data-taxonomy-row="classification">
                   {% if material.category %}<span class="tag" data-detail-category-tag>{{ material.category.name }}</span>{% endif %}
                   {% for group in material_groups %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
                 </div>
               </div>
             {% endif %}
             {% if material_collections %}
-              <div class="detail-taxonomy-group">
+              <div class="detail-taxonomy-group" data-taxonomy-group="collections">
                 <span class="detail-taxonomy-label">所属专题合集</span>
                 <div class="tag-row">
                   {% for collection in material_collections %}<a class="tag-link" href="{% url 'collection_detail' collection.pk %}"><span class="tag">{{ collection.name }}</span></a>{% endfor %}
@@ -922,9 +929,9 @@
             {% endif %}
             {% with tag_list=material.tags|split_tags %}
               {% if tag_list %}
-                <div class="detail-taxonomy-group">
+                <div class="detail-taxonomy-group" data-taxonomy-group="tags">
                   <span class="detail-taxonomy-label">标签</span>
-                  <div class="tag-row">
+                  <div class="tag-row" data-taxonomy-row="tags">
                     {% for tag in tag_list %}<a class="tag-link" href="{% url 'home' %}?tags={{ tag|urlencode }}"><span class="tag">{{ tag }}</span></a>{% endfor %}
                   </div>
                 </div>
@@ -1064,57 +1071,64 @@
       </section>
 
       {% if can_manage and not share_blocked %}
-        <section class="detail-card" aria-labelledby="material-shares-heading" data-material-shares-card>
-          <div class="detail-card-head">
-            <h2 id="material-shares-heading">外部分享链接</h2>
-          </div>
-          <form method="post" action="{{ material_shares_url }}" class="form-layout share-form-compact">
-            {% csrf_token %}
-            <input type="hidden" name="action" value="create">
-            <input type="hidden" name="allow_download_present" value="1">
-            <div class="share-form-grid">
-              <div class="field">
-                <label for="id_share_label">链接备注（选填）</label>
-                <input id="id_share_label" type="text" name="label" maxlength="120" placeholder="例如：发给合作实验室审阅">
-              </div>
-              <div class="field">
-                <label for="id_share_ttl_hours">有效期</label>
-                <select id="id_share_ttl_hours" name="ttl_hours">
-                  <option value="24">24 小时</option>
-                  <option value="168" selected>7 天</option>
-                  <option value="720">30 天</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="id_share_max_views">访问次数上限</label>
-                <input id="id_share_max_views" type="number" name="max_views" min="1" max="1000000" placeholder="不限">
-              </div>
-              <div class="field">
-                <label for="id_share_passcode">提取码（选填）</label>
-                <input id="id_share_passcode" type="text" name="passcode" maxlength="64" autocomplete="off" placeholder="留空免密">
-              </div>
-            </div>
-            <div class="share-form-footer">
-              <label class="checkbox-field" for="id_share_allow_download">
-                <input id="id_share_allow_download" type="checkbox" name="allow_download" value="1" checked>
-                <span>允许下载原件</span>
-              </label>
-              <button type="submit" class="button sm secondary">生成链接</button>
-            </div>
-          </form>
-          {% if active_share_links %}
-            <ul class="detail-meta-list" aria-label="有效外部分享链接">
-              {% for link in active_share_links %}
-                <li>
-                  <div class="meta-kv">
-                    <span>{{ link.label|default:"未命名分享" }}（{{ link.token_prefix }}…）</span>
-                    <span class="muted tabular">到期 {{ link.expires_at|date:"Y-m-d H:i" }} · 访问 {{ link.view_count }}/{% if link.max_views %}{{ link.max_views }}{% else %}不限{% endif %}{% if link.passcode_hash %} · 需提取码{% endif %}{% if not link.allow_download %} · 仅预览{% endif %}</span>
+        <section class="detail-section detail-shares-section" data-material-shares-card aria-labelledby="shares-heading">
+          <details class="detail-shares-details" data-shares-details{% if share_auto_open %} open{% endif %}>
+            <summary class="detail-shares-summary">
+              <span id="shares-heading" class="detail-inspector-heading">外部分享链接</span>
+              {% if share_active_count > 0 %}
+                <span class="detail-shares-count-badge tabular" data-shares-count>{{ share_active_count }} 个有效</span>
+              {% endif %}
+            </summary>
+            <div class="detail-shares-body">
+              <form method="post" action="{{ material_shares_url }}" class="form-layout share-form-compact">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="create">
+                <input type="hidden" name="allow_download_present" value="1">
+                <div class="share-form-grid">
+                  <div class="field">
+                    <label for="id_share_label">链接备注（选填）</label>
+                    <input id="id_share_label" type="text" name="label" maxlength="120" placeholder="例如：发给合作实验室审阅">
                   </div>
-                  {% include "library/partials/confirm_inline_fallback.html" with action_url=material_shares_url field_name="action" field_value="revoke" extra_name="link_id" extra_value=link.pk trigger_label="吊销" trigger_class="button sm danger" trigger_sr_suffix=link.token_prefix confirm_title="确认吊销外部分享链接？" confirm_body="吊销后该链接将立即失效，外部访问者无法再打开。" confirm_submit="确认吊销" %}
-                </li>
-              {% endfor %}
-            </ul>
-          {% endif %}
+                  <div class="field">
+                    <label for="id_share_ttl_hours">有效期</label>
+                    <select id="id_share_ttl_hours" name="ttl_hours">
+                      <option value="24">24 小时</option>
+                      <option value="168" selected>7 天</option>
+                      <option value="720">30 天</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="id_share_max_views">访问次数上限</label>
+                    <input id="id_share_max_views" type="number" name="max_views" min="1" max="1000000" placeholder="不限">
+                  </div>
+                  <div class="field">
+                    <label for="id_share_passcode">提取码（选填）</label>
+                    <input id="id_share_passcode" type="text" name="passcode" maxlength="64" autocomplete="off" placeholder="留空免密">
+                  </div>
+                </div>
+                <div class="share-form-footer">
+                  <label class="checkbox-field" for="id_share_allow_download">
+                    <input id="id_share_allow_download" type="checkbox" name="allow_download" value="1" checked>
+                    <span>允许下载原件</span>
+                  </label>
+                  <button type="submit" class="button sm secondary">生成链接</button>
+                </div>
+              </form>
+              {% if active_share_links %}
+                <ul class="detail-meta-list" aria-label="有效外部分享链接">
+                  {% for link in active_share_links %}
+                    <li>
+                      <div class="meta-kv">
+                        <span>{{ link.label|default:"未命名分享" }}（{{ link.token_prefix }}…）</span>
+                        <span class="muted tabular">到期 {{ link.expires_at|date:"Y-m-d H:i" }} · 访问 {{ link.view_count }}/{% if link.max_views %}{{ link.max_views }}{% else %}不限{% endif %}{% if link.passcode_hash %} · 需提取码{% endif %}{% if not link.allow_download %} · 仅预览{% endif %}</span>
+                      </div>
+                      {% include "library/partials/confirm_inline_fallback.html" with action_url=material_shares_url field_name="action" field_value="revoke" extra_name="link_id" extra_value=link.pk trigger_label="吊销" trigger_class="button sm danger" trigger_sr_suffix=link.token_prefix confirm_title="确认吊销外部分享链接？" confirm_body="吊销后该链接将立即失效，外部访问者无法再打开。" confirm_submit="确认吊销" %}
+                    </li>
+                  {% endfor %}
+                </ul>
+              {% endif %}
+            </div>
+          </details>
         </section>
       {% endif %}
 

@@ -324,6 +324,7 @@ def material_shares_view(request, material_id):
         or request.headers.get("X-Requested-With") == "XMLHttpRequest"
     )
     detail_url = _safe_material_detail_url(material.pk)
+    shares_redirect_url = f"{detail_url}?shares_open=1#shares-heading"
 
     if request.method == "POST":
         action = (request.POST.get("action") or "create").strip().lower()
@@ -336,11 +337,11 @@ def material_shares_view(request, material_id):
                 if wants_json:
                     return JsonResponse({"ok": False, "error": str(exc)}, status=400)
                 messages.error(request, str(exc))
-                return redirect(detail_url)
+                return redirect(shares_redirect_url)
             if wants_json:
                 return JsonResponse({"ok": True, "revoked_id": link.pk})
             messages.success(request, f"已吊销外部分享链接（{link.token_prefix}）。")
-            return redirect(detail_url)
+            return redirect(shares_redirect_url)
 
         ttl_hours = parse_ascii_int(request.POST.get("ttl_hours"), min_value=1, max_value=365 * 24)
         if ttl_hours is None:
@@ -356,7 +357,7 @@ def material_shares_view(request, material_id):
                 if wants_json:
                     return JsonResponse({"ok": False, "error": err_msg}, status=400)
                 messages.error(request, err_msg)
-                return redirect(detail_url)
+                return redirect(shares_redirect_url)
             if timezone.is_naive(parsed_dt):
                 parsed_dt = timezone.make_aware(parsed_dt, timezone.get_current_timezone())
             expires_at = parsed_dt
@@ -370,7 +371,7 @@ def material_shares_view(request, material_id):
                 if wants_json:
                     return JsonResponse({"ok": False, "error": err_msg}, status=400)
                 messages.error(request, err_msg)
-                return redirect(detail_url)
+                return redirect(shares_redirect_url)
 
         passcode = strip_nul(request.POST.get("passcode") or "").strip()
         allow_download_raw = (request.POST.get("allow_download") or "").strip().lower()
@@ -394,7 +395,7 @@ def material_shares_view(request, material_id):
             if wants_json:
                 return JsonResponse({"ok": False, "error": str(exc)}, status=400)
             messages.error(request, str(exc))
-            return redirect(detail_url)
+            return redirect(shares_redirect_url)
 
         share_path = _safe_share_public_url(raw_token)
         share_url = request.build_absolute_uri(share_path)
@@ -414,7 +415,7 @@ def material_shares_view(request, material_id):
                 status=201,
             )
         messages.success(request, f"已生成外部分享链接：{share_url}")
-        return redirect(detail_url)
+        return redirect(shares_redirect_url)
 
     blocked, blocked_reason = is_material_share_blocked(material)
     links = [

@@ -1151,16 +1151,19 @@ if (binCheck.previewLinks !== 0 || !binCheck.hintText.includes("暂不支持在�
   throw new Error(`Unexpected preview state on .bin: ${JSON.stringify(binCheck)}`);
 }
 
-// 2) PDF detail shows 在线预览 and native <dialog> delete open -> cancel -> confirm
+// 2) PDF detail deduplicates Hero 在线预览 (keeps 独立窗口打开 in toolbar) and native <dialog> delete open -> cancel -> confirm
 await helpers.gotoReady(page, `${payload.baseUrl}/materials/${payload.pdfId}/`);
 const pdfInit = await page.evaluate(() => ({
-  previewLinks: Array.from(document.querySelectorAll(".detail-actions a")).filter((a) =>
+  heroPreviewLinks: Array.from(document.querySelectorAll(".detail-actions a")).filter((a) =>
     a.textContent.includes("在线预览")
+  ).length,
+  toolbarPreviewLinks: Array.from(document.querySelectorAll(".preview-toolbar-controls a")).filter((a) =>
+    (a.getAttribute("href") || "").includes("/preview/")
   ).length,
   fallbackExists: Boolean(document.querySelector("[data-delete-fallback]")),
   openBtnHidden: document.querySelector("[data-open-delete-dialog]")?.hidden,
 }));
-if (pdfInit.previewLinks !== 1 || pdfInit.fallbackExists || pdfInit.openBtnHidden) {
+if (pdfInit.heroPreviewLinks !== 0 || pdfInit.toolbarPreviewLinks !== 1 || pdfInit.fallbackExists || pdfInit.openBtnHidden) {
   throw new Error(`Unexpected PDF detail controls: ${JSON.stringify(pdfInit)}`);
 }
 

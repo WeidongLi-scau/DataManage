@@ -149,10 +149,6 @@
                         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>
                         <span>Agent 与 Skill</span>
                       </a>
-                      <a href="{% url 'personal_settings' %}" {% if url_name == 'personal_settings' or url_name == 'account_security' or url_name == 'account_sessions' %}aria-current="page"{% endif %} title="个人设置">
-                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
-                        <span>个人设置</span>
-                      </a>
                       <a href="{% url 'user_guide' %}" {% if url_name == 'user_guide' or url_name == 'user_guide_chapter' %}aria-current="page"{% endif %} title="使用手册">
                         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v17H6.5A2.5 2.5 0 0 0 4 21z"/><path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12v17h5.5a2.5 2.5 0 0 1 2.5 1z"/></svg>
                         <span>使用手册</span>
@@ -228,13 +224,13 @@
                     <span class="user-name">{{ request.user|display_name }}</span>
                   </span>
                 {% else %}
-                  <div class="sidebar-account-nav">
-                    <a class="user-identity-link{% if url_name == 'personal_settings' %} is-current{% endif %}" href="{% url 'personal_settings' %}" {% if url_name == 'personal_settings' %}aria-current="page"{% endif %} title="个人设置：{{ request.user|display_name }}">
+                  <nav class="sidebar-account-nav" aria-label="账户与个人设置">
+                    <a class="user-identity-link{% if url_name == 'personal_settings' or url_name == 'account_security' or url_name == 'account_sessions' %} is-current{% endif %}" href="{% url 'personal_settings' %}" {% if url_name == 'personal_settings' or url_name == 'account_security' or url_name == 'account_sessions' %}aria-current="page"{% endif %} title="个人设置：{{ request.user|display_name }}">
                       <span class="user-indicator" aria-hidden="true">{{ request.user|display_name|slice:":1" }}</span>
                       <span class="user-name">{{ request.user|display_name }}</span>
                       <span class="visually-hidden">（个人设置）</span>
                     </a>
-                  </div>
+                  </nav>
                 {% endif %}
                 <form method="post" action="{% url 'logout' %}" class="rail-logout-form">{% csrf_token %}<button class="link-button rail-logout-btn" type="submit" aria-label="退出登录" title="退出登录"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg><span class="logout-label">退出</span></button></form>
               </div>
@@ -295,7 +291,7 @@
   <div id="live-announcer" class="visually-hidden" role="status" aria-live="polite"></div>
 
   {% if request.user.is_authenticated and not is_forced_pw and url_name != 'first_password_change' %}
-    <dialog id="command-palette" class="command-palette" closedby="any" aria-labelledby="cmd-palette-title" data-quick-search-url="{% url 'workspace_quick_search' %}">
+    <dialog id="command-palette" class="command-palette" closedby="any" aria-labelledby="cmd-palette-title" data-quick-search-url="{% url 'workspace_quick_search' %}" data-home-url="{% url 'home' %}">
       <h1 id="cmd-palette-title" class="visually-hidden">快速搜索与命令面板</h1>
       <div class="cmd-input-row">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -377,12 +373,13 @@
           </thead>
           <tbody>
             <tr><td><kbd>?</kbd></td><td>打开或关闭此键盘快捷键说明</td></tr>
-            <tr><td><kbd>⌘K</kbd> / <kbd>Ctrl</kbd> + <kbd>K</kbd></td><td>打开或关闭快速搜索与命令面板</td></tr>
+            <tr><td><kbd>⌘K</kbd> / <kbd>Ctrl</kbd> + <kbd>K</kbd></td><td>打开或关闭快速搜索与命令面板（支持「按段落检索」）</td></tr>
             <tr><td><kbd>/</kbd></td><td>聚焦当前页搜索框（无搜索框时打开命令面板）</td></tr>
-            <tr><td><kbd>Esc</kbd></td><td>关闭当前弹窗，或清空已勾选的批量操作项</td></tr>
-            <tr><td><kbd>↑</kbd> / <kbd>↓</kbd> + <kbd>Enter</kbd></td><td>在命令面板或关联资料联想列表中选择并确认</td></tr>
-            <tr><td><kbd>j</kbd> / <kbd>k</kbd> · <kbd>Enter</kbd> / <kbd>p</kbd> / <kbd>s</kbd></td><td>在资料列表上下移动、打开详情、快速预览或切换星标</td></tr>
-            <tr><td><kbd>←</kbd> / <kbd>→</kbd></td><td>切换引用格式、预览标签页、快速预览上/下一条或调整分栏</td></tr>
+            <tr><td><kbd>Esc</kbd></td><td>关闭当前弹窗 / PDF 目录，或清空已勾选的批量操作项</td></tr>
+            <tr><td><kbd>↑</kbd> / <kbd>↓</kbd> + <kbd>Enter</kbd></td><td>在命令面板、PDF 目录大纲或关联资料联想列表中选择并确认</td></tr>
+            <tr><td><kbd>j</kbd> / <kbd>k</kbd> · <kbd>Enter</kbd> / <kbd>p</kbd> / <kbd>s</kbd></td><td>在资料列表或段落结果中上下移动、打开详情、快速预览或切换星标</td></tr>
+            <tr><td><kbd>←</kbd> / <kbd>→</kbd></td><td>在 PDF 阅读器中翻页；或在引用格式、预览标签页及分栏间切换</td></tr>
+            <tr><td><kbd>[</kbd> / <kbd>]</kbd></td><td>在快速预览弹窗中切换上一条 / 下一条资料（避免与 PDF 翻页冲突）</td></tr>
           </tbody>
         </table>
       </div>
@@ -394,7 +391,7 @@
       </div>
     </dialog>
 
-    <dialog id="quick-preview-dialog" class="quick-preview-dialog" closedby="any" aria-labelledby="quick-preview-title" data-katex-src="{% static 'library/vendor/katex/katex.min.js' %}" data-katex-render-src="{% static 'library/vendor/katex/katex-render.js' %}">
+    <dialog id="quick-preview-dialog" class="quick-preview-dialog" closedby="any" aria-labelledby="quick-preview-title" data-katex-src="{% static 'library/vendor/katex/katex.min.js' %}" data-katex-render-src="{% static 'library/vendor/katex/katex-render.js' %}" data-pdf-viewer-src="{% static 'library/vendor/pdfjs/teaminfo-pdf-viewer.mjs' %}">
       <div class="quick-preview-head">
         <div class="quick-preview-title-col">
           <h1 id="quick-preview-title">快速预览</h1>

@@ -587,20 +587,84 @@ def home(request):
                 for mid, gid, gname in through_rows:
                     visible_groups_by_mat.setdefault(mid, []).append({"id": gid, "name": gname})
 
+            hydrated_mats_by_id: dict[int, Material] = {}
+            if hit_mat_ids:
+                hydrated_mats_by_id = {
+                    mat.pk: mat
+                    for mat in Material.objects.filter(pk__in=hit_mat_ids)
+                    .select_related("folder", "folder__group", "category", "current_version", "uploaded_by")
+                    .defer("current_version__extracted_text")
+                }
+
+            doc_hit_counts: dict[int, int] = {}
+            for hit in raw_hits:
+                mid = hit.get("material_id")
+                if mid is not None:
+                    doc_hit_counts[mid] = doc_hit_counts.get(mid, 0) + 1
+
             q_qs = urlencode({"q": query})
+            prev_mid = None
             for hit in raw_hits:
                 mid = hit["material_id"]
+                mat = hydrated_mats_by_id.get(mid)
                 detail_url = reverse("material_detail", args=[mid])
                 page_num = hit.get("page_number")
                 anchor = f"#page={page_num}" if page_num is not None else "#sec-preview"
                 vis_groups = visible_groups_by_mat.get(mid, [])
+
+                ext_key = ext_badge_key(mat)
+                ext_label = ext_badge_label(mat)
+                ext_raw = (mat.current_version.extension or "") if (mat and mat.current_version_id) else ""
+                can_prev = bool(
+                    mat
+                    and mat.current_version_id
+                    and mat.current_version.status != MaterialVersion.Status.FAILED
+                    and can_preview_version(mat.current_version)
+                )
+                if can_prev:
+                    preview_params = {"q": query}
+                    if page_num is not None:
+                        preview_params["page"] = page_num
+                    preview_url = f"{reverse('preview_material', args=[mid])}?{urlencode(preview_params)}"
+                else:
+                    preview_url = ""
+
+                folder_obj = folder_map.get(mat.folder_id) if (mat and mat.folder_id) else None
+                folder_url = (
+                    reverse("folder_browse", args=[folder_obj.group_id, folder_obj.pk])
+                    if folder_obj is not None
+                    else ""
+                )
+                folder_path_label = folder_path_map.get(folder_obj.pk, "") if folder_obj is not None else ""
+
+                same_doc_prev = bool(prev_mid is not None and mid == prev_mid)
+                doc_page_hit_count = doc_hit_counts.get(mid, 1)
+                is_doc_group_start = (not same_doc_prev) and doc_page_hit_count > 1
+                prev_mid = mid
+
                 passage_hits.append(
                     {
                         **hit,
+                        "material_title": hit.get("title", ""),
                         "highlighted_title": highlight_text(hit.get("title", ""), query),
                         "highlighted_snippet": highlight_text(hit.get("snippet", ""), query),
                         "detail_url": detail_url,
                         "jump_url": f"{detail_url}?{q_qs}{anchor}",
+                        "preview_url": preview_url,
+                        "can_preview": can_prev,
+                        "extension": ext_raw,
+                        "ext_badge": ext_label,
+                        "ext_badge_key": ext_key,
+                        "ext_badge_label": ext_label,
+                        "folder_url": folder_url,
+                        "folder_path_label": folder_path_label,
+                        "category_name": mat.category.name if (mat and mat.category_id) else "",
+                        "uploader_display": (
+                            format_display_name(mat.uploaded_by) if (mat and mat.uploaded_by_id) else ""
+                        ),
+                        "same_doc_prev": same_doc_prev,
+                        "doc_page_hit_count": doc_page_hit_count,
+                        "is_doc_group_start": is_doc_group_start,
                         "visible_groups": vis_groups,
                         "primary_groups": vis_groups[:2],
                         "extra_group_count": max(0, len(vis_groups) - 2),

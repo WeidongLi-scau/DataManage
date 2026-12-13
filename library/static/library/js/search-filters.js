@@ -62,7 +62,38 @@
   // 2. Compact List / Card / Table / Passages View Switcher (100% No-JS href + instant JS list/card toggle)
   const viewToggle = document.querySelector("[data-view-toggle]");
   const materialList = document.getElementById?.("material-results-list");
-  const viewInput = document.querySelector("[data-view-input]");
+  let viewInput = document.querySelector("[data-view-input]");
+  const searchFormEl = document.getElementById?.("home-search-form");
+  const searchQueryInput = document.getElementById?.("search-query");
+
+  const ensurePassageHintEl = () => {
+    let hintEl = document.querySelector("[data-passage-empty-hint]");
+    if (!hintEl && searchQueryInput) {
+      hintEl = document.createElement("p");
+      hintEl.className = "search-passage-hint muted";
+      hintEl.dataset.passageEmptyHint = "";
+      hintEl.setAttribute("role", "status");
+      hintEl.setAttribute("aria-live", "polite");
+      hintEl.hidden = true;
+      const searchBox = searchQueryInput.closest(".search-box");
+      if (searchBox && searchBox.parentElement) {
+        searchBox.insertAdjacentElement("afterend", hintEl);
+      } else {
+        searchQueryInput.insertAdjacentElement("afterend", hintEl);
+      }
+    }
+    return hintEl;
+  };
+
+  if (searchQueryInput instanceof HTMLInputElement) {
+    searchQueryInput.addEventListener("input", () => {
+      if (searchQueryInput.value.trim() !== "") {
+        const hintEl = document.querySelector("[data-passage-empty-hint]");
+        if (hintEl) hintEl.hidden = true;
+      }
+    });
+  }
+
   if (viewToggle) {
     viewToggle.hidden = false;
     const links = Array.from(viewToggle.querySelectorAll("[data-view-mode]"));
@@ -148,9 +179,39 @@
     links.forEach((el) => {
       el.addEventListener("click", (event) => {
         const mode = el.dataset.viewMode;
-        if (mode === "table" || mode === "passages") {
+        if (mode === "table") {
           return;
         }
+        if (mode === "passages") {
+          if (searchQueryInput instanceof HTMLInputElement && searchQueryInput.value.trim() === "") {
+            event.preventDefault();
+            if (viewInput instanceof HTMLInputElement) {
+              viewInput.value = "passages";
+              viewInput.disabled = false;
+            } else if (searchFormEl) {
+              const hiddenView = document.createElement("input");
+              hiddenView.type = "hidden";
+              hiddenView.name = "view";
+              hiddenView.value = "passages";
+              hiddenView.dataset.viewInput = "";
+              searchFormEl.prepend(hiddenView);
+              viewInput = hiddenView;
+            }
+            syncToggleUi("passages");
+            const hintEl = ensurePassageHintEl();
+            if (hintEl) {
+              hintEl.textContent = "请输入关键词后按回车即可按正文段落检索";
+              hintEl.hidden = false;
+            }
+            searchQueryInput.focus({ preventScroll: true });
+            if (typeof searchQueryInput.scrollIntoView === "function") {
+              searchQueryInput.scrollIntoView({ block: "center", behavior: "smooth" });
+            }
+          }
+          return;
+        }
+        const hintEl = document.querySelector("[data-passage-empty-hint]");
+        if (hintEl) hintEl.hidden = true;
         if (materialList) {
           event.preventDefault();
           applyCardOrListView(mode, { persist: true, syncUrl: true });
@@ -309,9 +370,75 @@
       return response.json();
     };
 
+    const ACTIVE_FILTER_KEYS = [
+      "q",
+      "category",
+      "group",
+      "tags",
+      "tag",
+      "type",
+      "record_type",
+      "after",
+      "before",
+      "document_after",
+      "document_before",
+      "collection",
+      "folder",
+      "uploader",
+      "starred",
+      "has_file",
+      "status",
+      "lifecycle_status",
+      "legal_status",
+      "project_stage",
+      "degree_level",
+      "semester",
+      "author",
+      "author_role",
+      "journal",
+      "year",
+      "volume",
+      "issue",
+      "doi",
+    ];
+
+    const hasActiveFilters = () => {
+      if (presetBar.dataset.hasFilters === "1") return true;
+      const params = new URLSearchParams(window.location?.search || "");
+      if ((params.get("view") || "").trim().toLowerCase() === "passages") return true;
+      if ((params.get("recursive") || "").trim() === "0") return true;
+      for (const key of ACTIVE_FILTER_KEYS) {
+        if (params.getAll(key).some((v) => String(v || "").trim() !== "")) {
+          return true;
+        }
+      }
+      if (searchQueryInput instanceof HTMLInputElement && searchQueryInput.value.trim() !== "") {
+        return true;
+      }
+      if (searchFormEl) {
+        for (const name of ACTIVE_FILTER_KEYS) {
+          if (name === "q") continue;
+          const field = searchFormEl.elements?.namedItem?.(name);
+          if (!field) continue;
+          if (typeof RadioNodeList !== "undefined" && field instanceof RadioNodeList) {
+            for (const node of field) {
+              if ("value" in node && String(node.value || "").trim() !== "") return true;
+            }
+          } else if ("value" in field && String(field.value || "").trim() !== "") {
+            return true;
+          }
+        }
+        const recursiveEl = searchFormEl.elements?.namedItem?.("recursive");
+        if (recursiveEl && "value" in recursiveEl && String(recursiveEl.value || "").trim() === "0") {
+          return true;
+        }
+      }
+      return false;
+    };
+
     const renderPresets = () => {
       presetList.replaceChildren();
-      presetBar.hidden = false;
+      presetBar.hidden = currentPresets.length === 0 && !hasActiveFilters();
       if (currentPresets.length === 0) {
         const emptyHint = document.createElement("span");
         emptyHint.className = "preset-empty-hint muted";

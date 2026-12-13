@@ -37,10 +37,10 @@
   <div class="results-head batch-results-head">
     <h2>文件处理明细</h2>
     <nav class="filter-tabs" aria-label="按状态筛选批次文件">
-      <a href="{% url 'upload_batch_detail' batch.pk %}" {% if not status_filter %}aria-current="page"{% endif %}>全部 ({{ total_count }})</a>
-      <a href="{% url 'upload_batch_detail' batch.pk %}?status=failed" {% if status_filter == 'failed' %}aria-current="page"{% endif %}>失败 (<span data-batch-failed-count>{{ failed_count }}</span>)</a>
-      <a href="{% url 'upload_batch_detail' batch.pk %}?status=pending" {% if status_filter == 'pending' %}aria-current="page"{% endif %}>处理中 (<span data-batch-pending-count>{{ pending_count }}</span>)</a>
-      <a href="{% url 'upload_batch_detail' batch.pk %}?status=ready" {% if status_filter == 'ready' %}aria-current="page"{% endif %}>成功 (<span data-batch-ready-count>{{ ready_count }}</span>)</a>
+      <a href="{% url 'upload_batch_detail' batch.pk %}" {% if not status_filter %}aria-current="true"{% endif %}>全部 ({{ total_count }})</a>
+      <a href="{% url 'upload_batch_detail' batch.pk %}?status=failed" {% if status_filter == 'failed' %}aria-current="true"{% endif %}>失败 (<span data-batch-failed-count>{{ failed_count }}</span>)</a>
+      <a href="{% url 'upload_batch_detail' batch.pk %}?status=pending" {% if status_filter == 'pending' %}aria-current="true"{% endif %}>处理中 (<span data-batch-pending-count>{{ pending_count }}</span>)</a>
+      <a href="{% url 'upload_batch_detail' batch.pk %}?status=ready" {% if status_filter == 'ready' %}aria-current="true"{% endif %}>成功 (<span data-batch-ready-count>{{ ready_count }}</span>)</a>
     </nav>
   </div>
   <div class="table-wrap" tabindex="0" role="region" aria-label="本批上传文件状态">

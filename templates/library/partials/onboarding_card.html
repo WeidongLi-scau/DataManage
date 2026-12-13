@@ -20,27 +20,27 @@
     </summary>
     <ol class="onboarding-steps">
       <li class="onboarding-step">
-        <strong>全文与书目检索</strong>
-        <span>按 <kbd>/</kbd> 快速聚焦搜索框，或按 <kbd>⌘K</kbd> 跳转页面；支持卡片 / 表格视图切换与保存常用筛选组合。</span>
+        <strong>全文与按正文段落检索</strong>
+        <span>按 <kbd>/</kbd> 聚焦搜索框，或按 <kbd>⌘K</kbd> 随时直达「按段落检索」；支持切换列表 / 卡片 / 表格与「按正文段落」视图，列表页可用 <kbd>j</kbd>/<kbd>k</kbd>/<kbd>Enter</kbd>/<kbd>p</kbd> 键盘直达或快速预览命中页。</span>
       </li>
       <li class="onboarding-step">
-        <strong>批量上传与目录归档</strong>
-        <span>前往 <a href="{% url 'upload' %}">上传资料</a> 拖入文件或整个文件夹，或在 <a href="{% url 'projects' %}">项目资料</a> 中按目录树管理归档。</span>
+        <strong>PDF 沉浸精读与快速预览</strong>
+        <span>预览支持「目录大纲」、弹出菜单切换「护眼纸面」与进度自动续读；点击「批注当前页」可自动联动「对照批注」并预填页码，弹窗快速预览支持 <kbd>[</kbd> / <kbd>]</kbd> 切换上/下一条资料。</span>
       </li>
       <li class="onboarding-step">
-        <strong>成果引文与阅读清单</strong>
-        <span>在 <a href="{% url 'publications' %}">已发表成果</a> 一键复制 GB/T 7714、APA 或 BibTeX 引文，并在 <a href="{% url 'collections_index' %}">合集与阅读清单</a> 整理文献。</span>
+        <strong>六格式引文、成果汇编与工作台</strong>
+        <span>在详情页与 <a href="{% url 'publications' %}">已发表成果</a> 支持 GB/T 7714、APA、BibTeX、IEEE、RIS 与 CSL-JSON 六种引文及批量复制；可在 <a href="{% url 'workbench' %}">我的工作台</a> 续读资料，并在 <a href="{% url 'collections_index' %}">合集与阅读清单</a> 排序整理。</span>
       </li>
       <li class="onboarding-step">
         {% if request.user.is_staff or request.user.is_superuser %}
-          <strong>系统管理与治理</strong>
-          <span>前往 <a href="{% url 'management_home' %}">系统管理</a> 维护成员授权、项目组、标签治理与目录模板，或按 <kbd>?</kbd> 查看全部快捷键。</span>
+          <strong>上传归档与系统治理</strong>
+          <span>前往 <a href="{% url 'upload' %}">上传资料</a> 或 <a href="{% url 'management_home' %}">系统管理</a> 维护项目目录与成员权限，或按 <kbd>?</kbd> 查看全部快捷键。</span>
         {% elif can_manage_any_group %}
-          <strong>项目组负责人工具</strong>
-          <span>前往 <a href="{% url 'management_home' %}">管理首页</a> 管理负责项目的标签治理与目录结构模板，或按 <kbd>?</kbd> 查看全部快捷键。</span>
+          <strong>上传归档与项目治理</strong>
+          <span>前往 <a href="{% url 'upload' %}">上传资料</a> 或 <a href="{% url 'management_home' %}">管理首页</a> 维护目录模板与标签规范，或按 <kbd>?</kbd> 查看全部快捷键。</span>
         {% else %}
-          <strong>个人设置与 Agent 接入</strong>
-          <span>前往 <a href="{% url 'personal_settings' %}">个人设置</a> 切换外观主题，或在 <a href="{% url 'agent_skill' %}">Agent 与 Skill</a> 配置个人访问令牌。</span>
+          <strong>上传归档与 Agent 接入</strong>
+          <span>前往 <a href="{% url 'upload' %}">上传资料</a> 批量归档文件，在 <a href="{% url 'personal_settings' %}">个人设置</a> 切换主题，或在 <a href="{% url 'agent_skill' %}">Agent 与 Skill</a> 配置个人访问令牌。</span>
         {% endif %}
       </li>
     </ol>

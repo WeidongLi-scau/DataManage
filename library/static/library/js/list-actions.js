@@ -247,18 +247,53 @@
     });
 
     // §20 Unified List Keyboard Navigation (j/k/Enter/p/s/x/Escape — IME & focus protected)
+    let compositionActive = false;
+    document.addEventListener(
+      "compositionstart",
+      () => {
+        compositionActive = true;
+      },
+      true
+    );
+    document.addEventListener(
+      "compositionend",
+      () => {
+        compositionActive = false;
+      },
+      true
+    );
+
+    const isEditableElement = (el) => {
+      if (isTypingTarget(el)) return true;
+      if (!(el instanceof Element)) return false;
+      if (el instanceof HTMLElement && el.isContentEditable) return true;
+      const ce = el.closest("[contenteditable]");
+      if (ce && ce.getAttribute("contenteditable") !== "false") return true;
+      const tag = el.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    };
+
     const getKbdContainer = () =>
       document.querySelector("[data-kbd-list]") ||
-      document.querySelector(".material-list, .pub-list, .workflow-material-list, .material-table tbody");
+      document.querySelector(
+        "#passage-results-list, .material-list, .pub-list, .workflow-material-list, .material-table tbody"
+      );
 
     const getListItems = () => {
       const listEl = getKbdContainer();
       if (!listEl) return [];
       const items = Array.from(
-        listEl.querySelectorAll(".material-card:not([hidden]), .pub-card:not([hidden]), :scope > li:not([hidden]), :scope > tr:not([hidden])")
+        listEl.querySelectorAll(
+          "[data-kbd-item]:not([hidden]), .material-card:not([hidden]), .pub-card:not([hidden]), .passage-card:not([hidden]), :scope > li:not([hidden]), :scope > tr:not([hidden])"
+        )
       );
-      return items.filter((item) => item.offsetParent !== null || !item.hidden);
+      return items.filter((item) => !item.hidden && !item.closest("[hidden]") && (item.offsetParent !== null || !item.hidden));
     };
+
+    const getPrimaryOpenLink = (item) =>
+      item.querySelector(
+        '[data-kbd-open], .material-title, .pub-title, .workflow-item-title-row a, a[href*="/materials/"]'
+      );
 
     let kbdIdx = -1;
     const setKbdActive = (nextIdx) => {
@@ -269,21 +304,21 @@
       const active = items[kbdIdx];
       active.classList.add("is-kbd-active");
       active.scrollIntoView({ block: "nearest" });
-      const titleLink = active.querySelector('.material-title, .pub-title, .workflow-item-title-row a, a[href*="/materials/"]');
+      const titleLink = getPrimaryOpenLink(active);
       if (titleLink instanceof HTMLElement) {
         titleLink.focus({ preventScroll: true });
       }
     };
 
     document.addEventListener("keydown", (event) => {
-      if (isImeEvent(event)) return;
+      if (compositionActive || isImeEvent(event) || event.isComposing || event.keyCode === 229) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (document.querySelector("dialog[open]")) return;
       if (document.querySelector('.ui-select-trigger[aria-expanded="true"]')) return;
       try {
         if (document.querySelector("[popover]:popover-open:not(#toast-region)")) return;
       } catch {}
-      if (isTypingTarget(event.target)) return;
+      if (isEditableElement(event.target)) return;
 
       const items = getListItems();
       if (!items.length) return;
@@ -299,7 +334,7 @@
         const current = items[kbdIdx];
         if (!current) return;
         if (key === "Enter" && !(event.target instanceof Element && event.target.closest("a, button, summary"))) {
-          const titleLink = current.querySelector('.material-title, .pub-title, .workflow-item-title-row a, a[href*="/materials/"]');
+          const titleLink = getPrimaryOpenLink(current);
           if (titleLink instanceof HTMLAnchorElement) {
             event.preventDefault();
             titleLink.click();

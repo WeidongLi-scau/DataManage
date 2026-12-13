@@ -588,6 +588,46 @@
       });
     }
 
+    // §21b PDF "Annotate Current Page" + Side-by-Side Split Synchronization
+    document.addEventListener("teaminfo:pdf-annotate-request", (event) => {
+      const targetEl = event.target instanceof Element ? event.target : null;
+      if (targetEl?.closest("#quick-preview-dialog")) return;
+      const locInput = document.getElementById("ann-location-input");
+      if (!locInput) return;
+      event.preventDefault();
+
+      const rawPage = Number(event.detail?.page);
+      const pageNum = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
+      const hintText = `第 ${pageNum} 页`;
+
+      const annSection = document.getElementById("annotations-section");
+      const bodyInput = document.getElementById("ann-body-input");
+      if (annSection) annSection.hidden = false;
+      let ancestor = locInput.parentElement;
+      while (ancestor) {
+        if (ancestor.tagName === "DETAILS") {
+          ancestor.open = true;
+        }
+        ancestor = ancestor.parentElement;
+      }
+
+      const isWideDesktop = window.matchMedia("(min-width: 1200px)").matches;
+      if (isWideDesktop && splitPrimary && splitToggleBtn) {
+        if (!splitPrimary.classList.contains("is-preview-ann-split")) {
+          splitToggleBtn.click();
+        }
+      }
+
+      locInput.value = hintText;
+      locInput.dispatchEvent(new Event("input", { bubbles: true }));
+
+      if (!isWideDesktop || !splitToggleBtn) {
+        (annSection || locInput).scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+      bodyInput?.focus({ preventScroll: true });
+      announce(`已填入批注位置：${hintText}`);
+    });
+
     // §22 Annotations Unresolved Toggle + Progressive Resolve/Reopen Undo Toast
     const unresolvedToggle = document.querySelector("[data-ann-unresolved-toggle]");
     const syncUnresolvedFilterView = () => {
@@ -868,29 +908,81 @@
           }
           const taxWrap = document.querySelector("[data-detail-taxonomies]");
           if (taxWrap) {
-            const preservedStatic = Array.from(taxWrap.children).filter(
-              (el) => el.classList.contains("group-tag") || (el.classList.contains("tag-link") && (el.getAttribute("href") || "").includes("/collections/"))
-            );
-            const nextChildren = [];
-            if (data.category_name) {
+            const homeUrl = (taxWrap.dataset.homeUrl || "/").split("?")[0] || "/";
+            const categoryName = typeof data.category_name === "string" ? data.category_name.trim() : "";
+
+            // Update classification group without touching .group-tag or [data-taxonomy-group="collections"]
+            let clsGroup = taxWrap.querySelector('[data-taxonomy-group="classification"]');
+            let clsRow = clsGroup?.querySelector('[data-taxonomy-row="classification"]') || null;
+            if (clsRow) {
+              clsRow.querySelectorAll("[data-detail-category-tag]").forEach((el) => el.remove());
+            } else {
+              taxWrap.querySelectorAll("[data-detail-category-tag]").forEach((el) => el.remove());
+            }
+            if (categoryName) {
+              if (!clsGroup || !clsRow) {
+                clsGroup = document.createElement("div");
+                clsGroup.className = "detail-taxonomy-group";
+                clsGroup.dataset.taxonomyGroup = "classification";
+                const clsLabel = document.createElement("span");
+                clsLabel.className = "detail-taxonomy-label";
+                clsLabel.textContent = "分类与项目组";
+                clsRow = document.createElement("div");
+                clsRow.className = "tag-row";
+                clsRow.dataset.taxonomyRow = "classification";
+                clsGroup.append(clsLabel, clsRow);
+                const firstLaterGroup = taxWrap.querySelector(
+                  '[data-taxonomy-group="collections"], [data-taxonomy-group="tags"]'
+                );
+                if (firstLaterGroup) {
+                  taxWrap.insertBefore(clsGroup, firstLaterGroup);
+                } else {
+                  taxWrap.prepend(clsGroup);
+                }
+              }
               const catSpan = document.createElement("span");
               catSpan.className = "tag";
               catSpan.dataset.detailCategoryTag = "";
-              catSpan.textContent = data.category_name;
-              nextChildren.push(catSpan);
+              catSpan.textContent = categoryName;
+              clsRow.prepend(catSpan);
+            } else if (clsGroup && clsRow && clsRow.children.length === 0) {
+              clsGroup.remove();
             }
-            nextChildren.push(...preservedStatic);
-            (Array.isArray(data.tag_list) ? data.tag_list : []).forEach((tagText) => {
-              const a = document.createElement("a");
-              a.className = "tag-link";
-              a.href = `/?tags=${encodeURIComponent(tagText)}`;
-              const span = document.createElement("span");
-              span.className = "tag";
-              span.textContent = tagText;
-              a.append(span);
-              nextChildren.push(a);
-            });
-            taxWrap.replaceChildren(...nextChildren);
+
+            // Update tags group cleanly while preserving collections
+            const tagList = Array.isArray(data.tag_list)
+              ? data.tag_list.map((t) => String(t).trim()).filter(Boolean)
+              : [];
+            let tagsGroup = taxWrap.querySelector('[data-taxonomy-group="tags"]');
+            if (tagList.length > 0) {
+              let tagsRow = tagsGroup?.querySelector('[data-taxonomy-row="tags"]') || null;
+              if (!tagsGroup || !tagsRow) {
+                tagsGroup = document.createElement("div");
+                tagsGroup.className = "detail-taxonomy-group";
+                tagsGroup.dataset.taxonomyGroup = "tags";
+                const tagsLabel = document.createElement("span");
+                tagsLabel.className = "detail-taxonomy-label";
+                tagsLabel.textContent = "标签";
+                tagsRow = document.createElement("div");
+                tagsRow.className = "tag-row";
+                tagsRow.dataset.taxonomyRow = "tags";
+                tagsGroup.append(tagsLabel, tagsRow);
+                taxWrap.append(tagsGroup);
+              }
+              const tagNodes = tagList.map((tagText) => {
+                const a = document.createElement("a");
+                a.className = "tag-link";
+                a.href = `${homeUrl}?tags=${encodeURIComponent(tagText)}`;
+                const span = document.createElement("span");
+                span.className = "tag";
+                span.textContent = tagText;
+                a.append(span);
+                return a;
+              });
+              tagsRow.replaceChildren(...tagNodes);
+            } else if (tagsGroup) {
+              tagsGroup.remove();
+            }
           }
 
           const parentDetails = quickEditForm.closest("details.quick-edit-details");

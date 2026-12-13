@@ -748,6 +748,7 @@ await boxes.nth(1).check();
 await page.click('[data-pub-bulk-copy="gbt"]');
 await page.waitForFunction(() => document.querySelector("[data-pub-copy-status]")?.textContent.includes("GB/T 7714"));
 const gbtCopied = await page.evaluate(() => window.__copiedText);
+await page.click('[data-popover-trigger="pub-bulk-more-popover"]');
 await page.click('[data-pub-bulk-copy="apa"]');
 await page.waitForFunction(() => document.querySelector("[data-pub-copy-status]")?.textContent.includes("APA"));
 const apaCopied = await page.evaluate(() => window.__copiedText);

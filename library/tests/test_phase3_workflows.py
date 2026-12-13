@@ -346,9 +346,17 @@ class Phase3WorkflowsTests(TestCase):
                 resp = self.client.get(url)
                 self.assertEqual(resp.status_code, 200)
                 html = resp.content.decode()
-                nav_match = re.search(r'<nav class="main-nav"[^>]*>(.*?)</nav>', html, re.S)
-                self.assertIsNotNone(nav_match)
-                self.assertEqual(nav_match.group(1).count('aria-current="page"'), 1)
+                panel_match = re.search(
+                    r'<div class="workspace-nav-panel"[^>]*>(.*?)<main\b',
+                    html,
+                    re.S,
+                )
+                self.assertIsNotNone(panel_match)
+                nav_blocks = re.findall(r"<nav\b[^>]*>(.*?)</nav>", panel_match.group(1), re.S)
+                self.assertGreaterEqual(len(nav_blocks), 1)
+                panel_nav_html = "\n".join(nav_blocks)
+                self.assertEqual(panel_nav_html.count('aria-current="page"'), 1)
+                self.assertEqual(html.count('aria-current="page"'), 1)
 
     # ------------------------------------------------------------------
     # F6: Server-Synced Saved Filters

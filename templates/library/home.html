@@ -39,6 +39,7 @@
       <kbd class="search-shortcut-hint" aria-hidden="true" data-js-only>/</kbd>
       <button class="button secondary" type="submit">搜索</button>
     </div>
+    <p class="search-passage-hint muted" data-passage-empty-hint role="status" aria-live="polite" hidden></p>
     <details class="search-filters-disclosure" data-mobile-filters open{% if folder_error %} data-keep-open="1"{% endif %}>
       <summary class="search-filters-summary">
         <span>筛选条件</span>
@@ -181,7 +182,7 @@
     </details>
   </form>
 
-  <div class="preset-bar" data-saved-presets data-server-synced="1" data-user-id="{{ request.user.pk|default:'' }}" data-save-url="{% url 'saved_filters' %}">
+  <div class="preset-bar" data-saved-presets data-server-synced="1" data-user-id="{{ request.user.pk|default:'' }}" data-save-url="{% url 'saved_filters' %}" data-has-filters="{% if has_filters %}1{% else %}0{% endif %}"{% if not saved_filters and not has_filters %} hidden{% endif %}>
     <span class="preset-bar-label">已存：</span>
     <div class="tag-row" data-preset-list>
       {% for sf in saved_filters %}
@@ -237,61 +238,69 @@
         <span class="result-count">{% if query %}{{ page_obj.paginator.count }} 条命中段落{% else %}按段落检索{% endif %}</span>
       </div>
       <div class="results-controls">
-        <div class="view-toggle" role="group" aria-label="列表视图切换" data-view-toggle>
-          <a class="view-toggle-link{% if view_mode == 'list' %} is-active{% endif %}" href="{{ view_list_url }}" data-view-mode="list"{% if view_mode == 'list' %} aria-current="true"{% endif %} title="紧凑列表视图">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
-            <span>列表</span>
-          </a>
-          <a class="view-toggle-link{% if view_mode == 'card' %} is-active{% endif %}" href="{{ view_card_url }}" data-view-mode="cards"{% if view_mode == 'card' %} aria-current="true"{% endif %} title="卡片视图">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="1"/><rect x="14" y="4" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
-            <span>卡片</span>
-          </a>
-          <a class="view-toggle-link{% if view_mode == 'table' %} is-active{% endif %}" href="{{ view_table_url }}" data-view-mode="table"{% if view_mode == 'table' %} aria-current="true"{% endif %} title="高密度表格视图">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16"/></svg>
-            <span>表格</span>
-          </a>
-          <a class="view-toggle-link{% if view_mode == 'passages' %} is-active{% endif %}" href="{{ view_passages_url }}" data-view-mode="passages"{% if view_mode == 'passages' %} aria-current="true"{% endif %} title="按匹配段落查看">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 10h10M4 15h16M4 19h12"/></svg>
-            <span>按段落</span>
-          </a>
-        </div>
+        {% include 'library/partials/search_view_toggle.html' %}
       </div>
     </div>
     {% if not query %}
       {% include 'library/partials/empty_state.html' with empty_icon="search" empty_title="请输入关键词以按段落检索" empty_description="在上方搜索框输入关键词后，将展示文档内命中的具体段落、页码及直达链接。" empty_secondary_url=view_list_url empty_secondary_label="返回资料列表" %}
     {% elif passage_hits %}
-      <div class="passage-list" id="passage-results-list">
+      <ol id="passage-results-list" class="passage-list" data-kbd-list data-quick-preview-scope>
         {% for hit in passage_hits %}
-          <article class="passage-card">
+          <li class="passage-card{% if hit.same_doc_prev %} is-same-doc-continuation{% endif %}" data-kbd-item>
             <div class="passage-card-head">
               <div class="passage-card-title-wrap">
-                <a class="material-title" href="{{ hit.jump_url }}">{{ hit.highlighted_title|default:hit.title }}</a>
-                {% if hit.page_number %}
-                  <span class="passage-page-badge">第 {{ hit.page_number }} 页</span>
+                {% if hit.same_doc_prev %}
+                  <span class="passage-continuation-label">同文档命中 · {% if hit.page_number %}第 {{ hit.page_number }} 页{% else %}片段 #{{ hit.chunk_index|add:1 }}{% endif %}</span>
+                {% else %}
+                  <span class="card-thumb-ext" data-ext="{{ hit.ext_badge_key }}">{{ hit.ext_badge_label }}</span>
+                  <a class="material-title" href="{{ hit.jump_url }}" data-kbd-open>{{ hit.highlighted_title|default:hit.title }}</a>
+                  {% if hit.is_doc_group_start %}
+                    <span class="passage-doc-count-pill">本页共 {{ hit.doc_page_hit_count }} 处命中</span>
+                  {% endif %}
+                  {% if hit.page_number %}
+                    <span class="passage-page-badge">第 {{ hit.page_number }} 页</span>
+                  {% endif %}
                 {% endif %}
               </div>
               <div class="passage-card-actions">
-                <a class="button sm secondary" href="{{ hit.jump_url }}">{% if hit.page_number %}定位到第 {{ hit.page_number }} 页{% else %}定位到正文{% endif %}</a>
+                {% if hit.can_preview %}
+                  <a class="button sm ghost" href="{{ hit.preview_url }}" data-quick-preview data-quick-preview-query="{{ query }}"{% if hit.page_number %} data-quick-preview-page="{{ hit.page_number }}"{% endif %} data-preview-title="{{ hit.material_title|default:hit.title }}" data-detail-url="{{ hit.detail_url }}" data-kbd-preview>{% if hit.page_number %}快速预览第 {{ hit.page_number }} 页{% else %}快速预览{% endif %}</a>
+                {% endif %}
+                <a class="button sm secondary" href="{{ hit.jump_url }}"{% if hit.same_doc_prev %} data-kbd-open{% endif %}>{% if hit.page_number %}定位到第 {{ hit.page_number }} 页{% else %}定位到正文{% endif %}</a>
                 <a class="button sm ghost" href="{{ hit.detail_url }}">查看详情</a>
               </div>
             </div>
             <p class="passage-snippet">{{ hit.highlighted_snippet|default:hit.snippet }}</p>
             <div class="passage-card-meta">
-              {% if hit.primary_groups %}
-                <div class="tag-row">
-                  {% for grp in hit.primary_groups %}
-                    <span class="tag group-tag">{{ grp.name }}</span>
-                  {% endfor %}
-                  {% if hit.extra_group_count %}
-                    <span class="tag tag-overflow">+{{ hit.extra_group_count }}</span>
-                  {% endif %}
-                </div>
+              {% if not hit.same_doc_prev %}
+                {% if hit.folder_url %}
+                  <a class="passage-folder-link" href="{{ hit.folder_url }}">
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z"/></svg>
+                    <span>{{ hit.folder_path_label }}</span>
+                  </a>
+                {% endif %}
+                {% if hit.category_name %}
+                  <span class="muted">{{ hit.category_name }}</span>
+                {% endif %}
+                {% if hit.uploader_display %}
+                  <span class="muted">{{ hit.uploader_display }}</span>
+                {% endif %}
+                {% if hit.primary_groups %}
+                  <div class="tag-row">
+                    {% for grp in hit.primary_groups %}
+                      <span class="tag group-tag">{{ grp.name }}</span>
+                    {% endfor %}
+                    {% if hit.extra_group_count %}
+                      <span class="tag tag-overflow">+{{ hit.extra_group_count }}</span>
+                    {% endif %}
+                  </div>
+                {% endif %}
               {% endif %}
               <span class="muted tabular">片段 #{{ hit.chunk_index|add:1 }}</span>
             </div>
-          </article>
+          </li>
         {% endfor %}
-      </div>
+      </ol>
     {% else %}
       {% include 'library/partials/empty_state.html' with empty_icon="search" empty_title="没有匹配的段落" empty_description="调整关键词或移除下方筛选条件后重试，也可切换回按资料视图查看标题与元数据匹配。" empty_relax_links=empty_relax_links empty_secondary_url=view_list_url empty_secondary_label="切换为列表视图" %}
     {% endif %}
@@ -323,24 +332,7 @@
           </label>
           <button type="button" class="button sm secondary results-sort-apply" data-sort-apply hidden>应用排序</button>
           <input type="submit" form="home-search-form" class="button sm secondary" value="排序" data-no-js-only>
-          <div class="view-toggle" role="group" aria-label="列表视图切换" data-view-toggle>
-            <a class="view-toggle-link{% if view_mode == 'list' %} is-active{% endif %}" href="{{ view_list_url }}" data-view-mode="list"{% if view_mode == 'list' %} aria-current="true"{% endif %} title="紧凑列表视图">
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
-              <span>列表</span>
-            </a>
-            <a class="view-toggle-link{% if view_mode == 'card' %} is-active{% endif %}" href="{{ view_card_url }}" data-view-mode="cards"{% if view_mode == 'card' %} aria-current="true"{% endif %} title="卡片视图">
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="1"/><rect x="14" y="4" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
-              <span>卡片</span>
-            </a>
-            <a class="view-toggle-link{% if view_mode == 'table' %} is-active{% endif %}" href="{{ view_table_url }}" data-view-mode="table"{% if view_mode == 'table' %} aria-current="true"{% endif %} title="高密度表格视图">
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16"/></svg>
-              <span>表格</span>
-            </a>
-            <a class="view-toggle-link{% if view_mode == 'passages' %} is-active{% endif %}" href="{{ view_passages_url }}" data-view-mode="passages"{% if view_mode == 'passages' %} aria-current="true"{% endif %} title="按匹配段落查看">
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 10h10M4 15h16M4 19h12"/></svg>
-              <span>按段落</span>
-            </a>
-          </div>
+          {% include 'library/partials/search_view_toggle.html' %}
         </div>
       </div>
 
@@ -415,7 +407,7 @@
                   <td data-label="操作" class="col-nowrap">
                     <div class="table-actions">
                       {% if material.is_previewable %}
-                        <a class="icon-button card-quick-btn card-preview-btn" href="{{ material.preview_url }}" data-quick-preview data-preview-title="{{ material.title }}" data-detail-url="{{ material.detail_url }}" data-download-url="{{ material.download_url }}" aria-label="在线预览：{{ material.title }}" title="快速预览 (p)">
+                        <a class="icon-button card-quick-btn card-preview-btn" href="{{ material.preview_url }}" data-quick-preview data-preview-title="{{ material.title }}" data-detail-url="{{ material.detail_url }}" data-download-url="{{ material.download_url }}"{% if query %} data-quick-preview-query="{{ query }}"{% endif %}{% if material.matched_page %} data-quick-preview-page="{{ material.matched_page }}"{% endif %} aria-label="在线预览：{{ material.title }}" title="快速预览 (p)">
                           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
                         </a>
                       {% endif %}
@@ -496,7 +488,7 @@
             </div>
             <div class="card-actions">
               {% if material.is_previewable %}
-                <a class="icon-button card-quick-btn card-preview-btn" href="{{ material.preview_url }}" data-quick-preview data-preview-title="{{ material.title }}" data-detail-url="{{ material.detail_url }}" data-download-url="{{ material.download_url }}" aria-label="在线预览：{{ material.title }}" title="快速预览 (p)">
+                <a class="icon-button card-quick-btn card-preview-btn" href="{{ material.preview_url }}" data-quick-preview data-preview-title="{{ material.title }}" data-detail-url="{{ material.detail_url }}" data-download-url="{{ material.download_url }}"{% if query %} data-quick-preview-query="{{ query }}"{% endif %}{% if material.matched_page %} data-quick-preview-page="{{ material.matched_page }}"{% endif %} aria-label="在线预览：{{ material.title }}" title="快速预览 (p)">
                   <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
                 </a>
               {% endif %}
@@ -524,24 +516,7 @@
       </div>
       {% if query %}
         <div class="results-controls">
-          <div class="view-toggle" role="group" aria-label="列表视图切换" data-view-toggle>
-            <a class="view-toggle-link{% if view_mode == 'list' %} is-active{% endif %}" href="{{ view_list_url }}" data-view-mode="list"{% if view_mode == 'list' %} aria-current="true"{% endif %} title="紧凑列表视图">
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
-              <span>列表</span>
-            </a>
-            <a class="view-toggle-link{% if view_mode == 'card' %} is-active{% endif %}" href="{{ view_card_url }}" data-view-mode="cards"{% if view_mode == 'card' %} aria-current="true"{% endif %} title="卡片视图">
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="1"/><rect x="14" y="4" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
-              <span>卡片</span>
-            </a>
-            <a class="view-toggle-link{% if view_mode == 'table' %} is-active{% endif %}" href="{{ view_table_url }}" data-view-mode="table"{% if view_mode == 'table' %} aria-current="true"{% endif %} title="高密度表格视图">
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16"/></svg>
-              <span>表格</span>
-            </a>
-            <a class="view-toggle-link{% if view_mode == 'passages' %} is-active{% endif %}" href="{{ view_passages_url }}" data-view-mode="passages"{% if view_mode == 'passages' %} aria-current="true"{% endif %} title="按匹配段落查看">
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 10h10M4 15h16M4 19h12"/></svg>
-              <span>按段落</span>
-            </a>
-          </div>
+          {% include 'library/partials/search_view_toggle.html' %}
         </div>
       {% endif %}
     </div>

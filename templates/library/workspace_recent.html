@@ -17,9 +17,9 @@
 </section>
 
 <nav class="filter-tabs workspace-tabs" aria-label="最近动态视图切换">
-  <a href="{% url 'workspace_recent' %}" {% if active_tab == 'all' %}aria-current="page"{% endif %}>全部动态</a>
-  <a href="{% url 'workspace_recent' %}?tab=personal" {% if active_tab == 'personal' %}aria-current="page"{% endif %}>个人最近访问</a>
-  <a href="{% url 'workspace_recent' %}?tab=team" {% if active_tab == 'team' %}aria-current="page"{% endif %}>团队最近动态</a>
+  <a href="{% url 'workspace_recent' %}" {% if active_tab == 'all' %}aria-current="true"{% endif %}>全部动态</a>
+  <a href="{% url 'workspace_recent' %}?tab=personal" {% if active_tab == 'personal' %}aria-current="true"{% endif %}>个人最近访问</a>
+  <a href="{% url 'workspace_recent' %}?tab=team" {% if active_tab == 'team' %}aria-current="true"{% endif %}>团队最近动态</a>
 </nav>
 
 {% if active_tab == 'all' or active_tab == 'personal' %}

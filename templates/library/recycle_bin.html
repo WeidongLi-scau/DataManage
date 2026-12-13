@@ -18,10 +18,10 @@
 <section class="manage-panel recycle-filter-panel">
   <div class="results-head">
     <nav class="filter-tabs" aria-label="回收站分类筛选">
-      <a href="{% url 'recycle_bin' %}{% if query %}?q={{ query|urlencode }}{% endif %}" {% if active_type == 'all' %}aria-current="page"{% endif %}>全部 (<span class="tabular">{% if has_manageable_folders %}{{ all_material_count|add:all_folder_count }}{% else %}{{ all_material_count }}{% endif %}</span>)</a>
-      <a href="{% url 'recycle_bin' %}?type=materials{% if query %}&amp;q={{ query|urlencode }}{% endif %}" {% if active_type == 'materials' %}aria-current="page"{% endif %}>资料 (<span class="tabular">{{ all_material_count }}</span>)</a>
+      <a href="{% url 'recycle_bin' %}{% if query %}?q={{ query|urlencode }}{% endif %}" {% if active_type == 'all' %}aria-current="true"{% endif %}>全部 (<span class="tabular">{% if has_manageable_folders %}{{ all_material_count|add:all_folder_count }}{% else %}{{ all_material_count }}{% endif %}</span>)</a>
+      <a href="{% url 'recycle_bin' %}?type=materials{% if query %}&amp;q={{ query|urlencode }}{% endif %}" {% if active_type == 'materials' %}aria-current="true"{% endif %}>资料 (<span class="tabular">{{ all_material_count }}</span>)</a>
       {% if has_manageable_folders %}
-        <a href="{% url 'recycle_bin' %}?type=folders{% if query %}&amp;q={{ query|urlencode }}{% endif %}" {% if active_type == 'folders' %}aria-current="page"{% endif %}>文件夹 (<span class="tabular">{{ all_folder_count }}</span>)</a>
+        <a href="{% url 'recycle_bin' %}?type=folders{% if query %}&amp;q={{ query|urlencode }}{% endif %}" {% if active_type == 'folders' %}aria-current="true"{% endif %}>文件夹 (<span class="tabular">{{ all_folder_count }}</span>)</a>
       {% endif %}
     </nav>
     <search>

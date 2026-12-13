@@ -27,6 +27,50 @@
     let qpReqSeq = 0;
     let qpLastTrigger = null;
     let katexLoadPromise = null;
+    let activeViewerCleanups = [];
+    let previewMountSeq = 0;
+
+    const cleanupActiveViewers = () => {
+      previewMountSeq += 1;
+      while (activeViewerCleanups.length) {
+        const cleanupFn = activeViewerCleanups.pop();
+        try {
+          if (typeof cleanupFn === "function") cleanupFn();
+        } catch {
+          // Ignore teardown errors on already-disposed viewers
+        }
+      }
+    };
+
+    const normalizePositivePage = (rawVal) => {
+      const text = String(rawVal || "").trim();
+      if (!/^\d{1,5}$/.test(text)) return "";
+      const num = Number.parseInt(text, 10);
+      return Number.isFinite(num) && num >= 1 ? String(num) : "";
+    };
+
+    const buildHrefWithQueryAndPage = (rawHref, qpQuery, qpPage, { defaultHash = "", hashPage = false } = {}) => {
+      if (!rawHref) return "#";
+      try {
+        const url = new URL(rawHref, window.location.origin);
+        if (qpQuery && !url.searchParams.has("q")) {
+          url.searchParams.set("q", qpQuery);
+        }
+        if (qpPage && !url.searchParams.has("page")) {
+          url.searchParams.set("page", qpPage);
+        }
+        if (!url.hash) {
+          if (hashPage && qpPage) {
+            url.hash = `page=${qpPage}`;
+          } else if (defaultHash) {
+            url.hash = defaultHash;
+          }
+        }
+        return url.origin === window.location.origin ? `${url.pathname}${url.search}${url.hash}` : url.toString();
+      } catch {
+        return rawHref;
+      }
+    };
 
     const loadSameOriginScript = (src) =>
       new Promise((resolve, reject) => {
@@ -93,6 +137,38 @@
       }
       if (window.katex && typeof window.katex.renderToString === "function") {
         document.dispatchEvent(new CustomEvent("teaminfo:render-math", { detail: { root: container } }));
+      }
+    };
+
+    const mountPdfViewersInStage = async (container, reqId) => {
+      if (!container) return;
+      const pdfNodes = Array.from(container.querySelectorAll("[data-pdf-viewer]"));
+      if (!pdfNodes.length) return;
+      const mountSeq = ++previewMountSeq;
+      const viewerUrl = (pdfNodes[0].dataset.viewerUrl || qpDialog.dataset.pdfViewerSrc || "").trim();
+      if (!viewerUrl) return;
+      let resolvedUrl;
+      try {
+        resolvedUrl = new URL(viewerUrl, window.location.origin);
+      } catch {
+        return;
+      }
+      if (resolvedUrl.origin !== window.location.origin) return;
+      try {
+        const mod = await import(resolvedUrl.href);
+        if (mountSeq !== previewMountSeq || reqId !== qpReqSeq || !qpDialog.open || !container.isConnected) {
+          return;
+        }
+        if (typeof mod?.initPdfViewers === "function") {
+          const instances = mod.initPdfViewers(container) || [];
+          instances.forEach((inst) => {
+            if (inst && typeof inst.cleanup === "function") {
+              activeViewerCleanups.push(inst.cleanup);
+            }
+          });
+        }
+      } catch {
+        // Keep native <iframe data-pdf-fallback> visible if dynamic module import fails
       }
     };
 
@@ -165,6 +241,27 @@
       ensureKatexRendered(container);
     };
 
+    const ensureBodyFocus = () => {
+      if (!qpDialog.open || !qpBody) return;
+      if (!qpBody.hasAttribute("tabindex")) {
+        qpBody.setAttribute("tabindex", "-1");
+      }
+      qpBody.focus({ preventScroll: true });
+    };
+
+    const replaceBodyContent = (content, { isHtml = false } = {}) => {
+      if (!qpBody) return;
+      const hadFocusInsideBody = qpBody.contains(document.activeElement);
+      if (isHtml) {
+        qpBody.innerHTML = content || "";
+      } else {
+        qpBody.replaceChildren(content);
+      }
+      if (qpDialog.open && (hadFocusInsideBody || !qpDialog.contains(document.activeElement))) {
+        ensureBodyFocus();
+      }
+    };
+
     const renderSkeleton = () => {
       if (!qpBody) return;
       const sk = document.createElement("div");
@@ -177,7 +274,7 @@
       const b3 = document.createElement("div");
       b3.className = "quick-preview-skeleton-bar is-tall";
       sk.append(b1, b2, b3);
-      qpBody.replaceChildren(sk);
+      replaceBodyContent(sk);
     };
 
     const renderQpError = (msg, fallbackUrl) => {
@@ -196,7 +293,7 @@
         a.textContent = "前往独立预览页";
         box.append(a);
       }
-      qpBody.replaceChildren(box);
+      replaceBodyContent(box);
     };
 
     const syncQpNav = () => {
@@ -218,16 +315,24 @@
 
     const loadQuickPreview = async (index) => {
       if (index < 0 || index >= qpList.length) return;
+      cleanupActiveViewers();
       qpIdx = index;
       const trigger = qpList[qpIdx];
       const previewHref = (trigger.getAttribute("href") || "").trim();
       const titleHint = trigger.dataset.previewTitle || "在线预览";
+      const qpQuery = (trigger.dataset.quickPreviewQuery || "").trim().slice(0, 200);
+      const qpPage = normalizePositivePage(trigger.dataset.quickPreviewPage);
+
       if (qpTitle) qpTitle.textContent = titleHint;
       if (qpSub) qpSub.textContent = "正在加载预览…";
-      if (qpStandalone) qpStandalone.href = previewHref || "#";
+      if (qpStandalone) {
+        qpStandalone.href = buildHrefWithQueryAndPage(previewHref, qpQuery, qpPage, { hashPage: true });
+      }
       if (qpDetail) {
         const detailHref = trigger.dataset.detailUrl || "";
-        qpDetail.href = detailHref || previewHref || "#";
+        qpDetail.href = detailHref
+          ? buildHrefWithQueryAndPage(detailHref, qpQuery, qpPage, { defaultHash: "sec-preview" })
+          : buildHrefWithQueryAndPage(previewHref, qpQuery, qpPage);
         qpDetail.hidden = !detailHref;
       }
       if (qpDownload) {
@@ -249,6 +354,12 @@
       try {
         const url = new URL(previewHref, window.location.origin);
         url.searchParams.set("fragment", "1");
+        if (qpQuery && !url.searchParams.has("q")) {
+          url.searchParams.set("q", qpQuery);
+        }
+        if (qpPage && !url.searchParams.has("page")) {
+          url.searchParams.set("page", qpPage);
+        }
         const resp = await fetch(url.toString(), {
           headers: {
             Accept: "application/json",
@@ -269,7 +380,7 @@
         if (qpTitle) qpTitle.textContent = data.title || titleHint;
         if (qpSub) qpSub.textContent = [data.filename, data.version_label].filter(Boolean).join(" · ");
         if (qpDetail && data.detail_url) {
-          qpDetail.href = data.detail_url;
+          qpDetail.href = buildHrefWithQueryAndPage(data.detail_url, qpQuery, qpPage, { defaultHash: "sec-preview" });
           qpDetail.hidden = false;
         }
         if (qpDownload && data.download_url) {
@@ -277,12 +388,13 @@
           qpDownload.hidden = false;
         }
         if (qpStandalone && data.preview_page_url) {
-          qpStandalone.href = data.preview_page_url;
+          qpStandalone.href = buildHrefWithQueryAndPage(data.preview_page_url, qpQuery, qpPage, { hashPage: true });
         }
         if (qpBody) {
-          qpBody.innerHTML = data.html || "";
+          replaceBodyContent(data.html || "", { isHtml: true });
           qpBody.scrollTop = 0;
           enhanceQuickPreviewStage(qpBody);
+          void mountPdfViewersInStage(qpBody, reqId);
         }
         announce(`正在预览：${data.title || titleHint}`);
       } catch (err) {
@@ -297,8 +409,38 @@
     qpPrev?.addEventListener("click", () => loadQuickPreview(qpIdx - 1));
     qpNext?.addEventListener("click", () => loadQuickPreview(qpIdx + 1));
 
-    qpDialog.addEventListener("keydown", (event) => {
+    document.addEventListener("keydown", (event) => {
+      if (!qpDialog.open) return;
+      if (document.querySelector("dialog[open]:not(#quick-preview-dialog)")) return;
       if (isImeEvent(event) || isTypingTarget(event.target)) return;
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+      if (event.key === "[") {
+        if (qpIdx > 0) {
+          event.preventDefault();
+          loadQuickPreview(qpIdx - 1);
+        }
+        return;
+      }
+      if (event.key === "]") {
+        if (qpIdx < qpList.length - 1) {
+          event.preventDefault();
+          loadQuickPreview(qpIdx + 1);
+        }
+        return;
+      }
+
+      if (event.target instanceof Element && event.target.closest("[data-pdf-viewer]")) {
+        return;
+      }
+      if (
+        event.target instanceof Element &&
+        !qpDialog.contains(event.target) &&
+        document.activeElement !== document.body
+      ) {
+        return;
+      }
+
       if (event.key === "ArrowLeft" && qpIdx > 0) {
         event.preventDefault();
         loadQuickPreview(qpIdx - 1);
@@ -311,6 +453,7 @@
     qpDialog.addEventListener("close", () => {
       qpReqSeq += 1;
       qpAbort?.abort();
+      cleanupActiveViewers();
       qpDialog.returnValue = "";
       if (qpBody) qpBody.replaceChildren();
       if (qpLastTrigger && qpLastTrigger.isConnected && document.activeElement === document.body) {
@@ -326,7 +469,7 @@
       event.preventDefault();
       const scope =
         trigger.closest(
-          "[data-quick-preview-scope], .material-list, .directory-files, .pub-list, .workflow-material-list"
+          "[data-quick-preview-scope], .material-list, .directory-files, .pub-list, .workflow-material-list, .passage-list, .reading-items-list"
         ) ||
         document.querySelector("main") ||
         document;

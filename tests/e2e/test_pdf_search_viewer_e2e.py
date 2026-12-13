@@ -270,7 +270,8 @@ try {
     focusedId: document.activeElement?.id || "",
   }));
 
-  // 6) "复制本页链接" updates aria-live status
+  // 6) "复制本页链接" inside [data-pdf-more-popover] updates aria-live status
+  await page.click("[data-pdf-more-trigger]");
   await page.click("[data-pdf-copy-link]");
   await page.waitForFunction(
     () => (document.querySelector("[data-pdf-copy-status]")?.textContent || "").includes("已复制第 3 页链接"),
@@ -308,14 +309,15 @@ try {
     { timeout: 15000 }
   );
 
-  // Click reset-to-page-1 clears localStorage and restores scale 100%
+  // Click reset-to-page-1 inside [data-pdf-more-popover] clears localStorage and restores scale 100%
   await page.click("[data-pdf-next]");
   await page.waitForFunction(
     () => (document.querySelector("[data-pdf-status]")?.textContent || "").includes("第 2 / 4 页"),
     null,
     { timeout: 10000 }
   );
-  await page.click("[data-pdf-reset-progress]");
+  await page.click("[data-pdf-more-trigger]");
+  await page.click("[data-pdf-more-reset]");
   await page.waitForFunction(
     () =>
       (document.querySelector("[data-pdf-status]")?.textContent || "").includes("第 1 / 4 页") &&

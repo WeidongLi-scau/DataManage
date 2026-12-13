@@ -199,11 +199,14 @@
       </div>
       <div class="pub-bulk-bar-actions">
         <button type="button" class="button sm secondary" data-pub-bulk-copy="gbt" disabled>复制 GB/T 7714</button>
-        <button type="button" class="button sm secondary" data-pub-bulk-copy="apa" disabled>复制 APA</button>
-        <button type="button" class="button sm secondary" data-pub-bulk-copy="ieee" disabled>复制 IEEE</button>
-        <button type="button" class="button sm secondary" data-pub-bulk-copy="bibtex" disabled>复制 BibTeX</button>
-        <button type="button" class="button sm secondary" data-pub-bulk-copy="ris" disabled>复制 RIS</button>
-        <button type="button" class="button sm secondary" data-pub-bulk-copy="csljson" disabled>复制 CSL-JSON</button>
+        <button type="button" class="button sm ghost pub-bulk-more-trigger" popovertarget="pub-bulk-more-popover" command="toggle-popover" commandfor="pub-bulk-more-popover" data-popover-trigger="pub-bulk-more-popover" aria-haspopup="menu">更多格式 <span aria-hidden="true">▾</span></button>
+        <div id="pub-bulk-more-popover" class="action-popover pub-bulk-popover" data-anchored-popover popover="auto" role="menu" aria-label="更多引文格式">
+          <button type="button" class="action-popover-item" role="menuitem" data-pub-bulk-copy="apa" disabled><span>复制 APA</span><small>APA</small></button>
+          <button type="button" class="action-popover-item" role="menuitem" data-pub-bulk-copy="bibtex" disabled><span>复制 BibTeX</span><small>.bib</small></button>
+          <button type="button" class="action-popover-item" role="menuitem" data-pub-bulk-copy="ieee" disabled><span>复制 IEEE</span><small>IEEE</small></button>
+          <button type="button" class="action-popover-item" role="menuitem" data-pub-bulk-copy="ris" disabled><span>复制 RIS</span><small>.ris</small></button>
+          <button type="button" class="action-popover-item" role="menuitem" data-pub-bulk-copy="csljson" disabled><span>复制 CSL-JSON</span><small>.json</small></button>
+        </div>
         <button type="button" class="button sm ghost" data-pub-clear-selection disabled>取消选择</button>
       </div>
     </div>

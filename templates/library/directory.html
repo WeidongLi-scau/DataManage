@@ -33,7 +33,7 @@
   <a href="{% url 'folder_root' group.pk %}">{{ group.name }}</a>
   {% for crumb in breadcrumbs %}
     <span aria-hidden="true">/</span>
-    <a href="{% url 'folder_browse' group.pk crumb.pk %}" {% if forloop.last %}aria-current="page"{% endif %}>{{ crumb.name }}</a>
+    <a href="{% url 'folder_browse' group.pk crumb.pk %}" {% if forloop.last %}aria-current="location"{% endif %}>{{ crumb.name }}</a>
   {% endfor %}
 </nav>
 <div class="directory-layout-shell">
@@ -56,7 +56,7 @@
           <p class="tree-filter-status muted" data-tree-filter-status aria-live="polite" hidden></p>
         </div>
         <nav id="project-folder-tree" class="directory-tree" aria-label="项目文件夹树">
-          <a class="directory-tree-root" href="{% url 'folder_root' group.pk %}" {% if not folder %}aria-current="page"{% endif %}>
+          <a class="directory-tree-root" href="{% url 'folder_root' group.pk %}" {% if not folder %}aria-current="true"{% endif %}>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z"/></svg>
             <span>项目根目录</span>
           </a>

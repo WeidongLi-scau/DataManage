@@ -49,12 +49,36 @@
     data-pdfjs-url="{% static 'library/vendor/pdfjs/pdf.min.mjs' %}"
     data-worker-url="{% static 'library/vendor/pdfjs/pdf.worker.min.mjs' %}"
     data-cmaps-url="{% static 'library/vendor/pdfjs/cmaps/' %}"
+    data-viewer-url="{% static 'library/vendor/pdfjs/teaminfo-pdf-viewer.mjs' %}"
     data-page-matches-url="{% url 'material_preview_page_matches' material.id %}"
+    data-detail-url="{% url 'material_detail' material.id %}"
     data-material-id="{{ material.id }}"
     data-version-id="{{ preview_version.pk|default:material.current_version_id|default:'' }}"
+    data-can-annotate="{% if can_annotate %}1{% else %}0{% endif %}"
     data-initial-query="{{ detail_query|default:'' }}"
     data-initial-page="{{ initial_pdf_page|default:'' }}"
   >
+    {% if not active_preview_mode and detail_query %}
+      {% if pdf_page_matches %}
+        <div class="pdf-nojs-matches" data-no-js-only role="region" aria-label="文内关键词命中页码">
+          <div class="pdf-nojs-matches-head">
+            <strong>关键词“{{ detail_query }}”共命中 {{ pdf_page_matches|length }} 页：</strong>
+          </div>
+          <ul class="pdf-nojs-match-list">
+            {% for m in pdf_page_matches %}
+              <li class="pdf-nojs-match-item">
+                <a class="tag location-hint-link{% if initial_pdf_page == m.page_number %} is-active{% endif %}" href="?q={{ detail_query|urlencode }}&amp;page={{ m.page_number }}"{% if initial_pdf_page == m.page_number %} aria-current="true"{% endif %}>第 {{ m.page_number }} 页</a>
+                {% if m.snippet %}<span class="pdf-nojs-match-snippet muted">{{ m.snippet }}</span>{% endif %}
+              </li>
+            {% endfor %}
+          </ul>
+        </div>
+      {% else %}
+        <div class="pdf-nojs-matches is-empty" data-no-js-only role="status">
+          <span>未在已提取页码中找到“{{ detail_query }}”的匹配。</span>
+        </div>
+      {% endif %}
+    {% endif %}
     <iframe data-pdf-fallback src="{{ preview_content_url }}{% if initial_pdf_page %}#page={{ initial_pdf_page }}{% endif %}" title="{{ material.title }} PDF 预览" loading="lazy" referrerpolicy="same-origin"></iframe>
     <noscript>
       <p class="preview-fallback-bar">未启用脚本，正在使用浏览器内置 PDF 预览；如无法显示请<a href="{{ download_url }}">下载 PDF 原件</a>。</p>

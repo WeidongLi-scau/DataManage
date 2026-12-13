@@ -50,7 +50,7 @@
     color: var(--accent-ink);
   }
 
-  .guide-breadcrumb a[aria-current="page"],
+  .guide-breadcrumb a[aria-current="location"],
   .guide-breadcrumb-current {
     color: var(--text);
     font-weight: 600;
@@ -529,8 +529,8 @@
     color: var(--text);
   }
 
-  .guide-sidebar a[aria-current="page"],
-  .guide-mobile-nav a[aria-current="page"] {
+  .guide-sidebar a[aria-current="true"],
+  .guide-mobile-nav a[aria-current="true"] {
     background: var(--surface-accent);
     color: var(--accent-ink);
     font-weight: 620;
@@ -549,8 +549,8 @@
     color: var(--muted);
   }
 
-  .guide-sidebar a[aria-current="page"] .guide-nav-step,
-  .guide-mobile-nav a[aria-current="page"] .guide-nav-step {
+  .guide-sidebar a[aria-current="true"] .guide-nav-step,
+  .guide-mobile-nav a[aria-current="true"] .guide-nav-step {
     color: var(--accent-ink);
   }
 
@@ -1154,9 +1154,9 @@
   }
 
   @media (forced-colors: active) {
-    .guide-breadcrumb a[aria-current="page"],
-    .guide-sidebar a[aria-current="page"],
-    .guide-mobile-nav a[aria-current="page"],
+    .guide-breadcrumb a[aria-current="location"],
+    .guide-sidebar a[aria-current="true"],
+    .guide-mobile-nav a[aria-current="true"],
     .guide-toc a:is(:target-current, .target-current) {
       border: 1px solid Highlight;
       text-decoration: underline;

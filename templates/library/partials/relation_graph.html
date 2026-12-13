@@ -5,8 +5,8 @@
       <span class="muted tabular">节点 {{ graph.node_count }} · 关系 {{ graph.edge_count }}{% if graph.truncated %}（已截断展示核心关联）{% endif %}</span>
     </div>
     <nav class="filter-tabs" aria-label="关系图谱探索跳数">
-      <a href="?graph_hops=1#relations-section"{% if graph.hops == 1 %} aria-current="page"{% endif %}>1 跳直接关联</a>
-      <a href="?graph_hops=2#relations-section"{% if graph.hops == 2 %} aria-current="page"{% endif %}>2 跳扩展图谱</a>
+      <a href="?graph_hops=1#relations-section"{% if graph.hops == 1 %} aria-current="true"{% endif %}>1 跳直接关联</a>
+      <a href="?graph_hops=2#relations-section"{% if graph.hops == 2 %} aria-current="true"{% endif %}>2 跳扩展图谱</a>
     </nav>
   </div>
 

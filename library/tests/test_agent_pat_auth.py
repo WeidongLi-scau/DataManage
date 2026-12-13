@@ -535,12 +535,23 @@ class PatWebUITests(TestCase):
             UserAccountState.objects.create(user=usr, must_change_password=False)
 
     def _assert_nav_aria_current_unique(self, html: str, expected_href: str):
-        nav_match = re.search(r'<nav class="main-nav"[^>]*>(.*?)</nav>', html, flags=re.S)
-        self.assertIsNotNone(nav_match)
-        nav_html = nav_match.group(1)
-        active_links = re.findall(r'<a\s+href="([^"]+)"[^>]*aria-current="page"', nav_html)
-        self.assertEqual(len(active_links), 1, f"Expected 1 aria-current='page', got {active_links}")
+        panel_match = re.search(
+            r'<div class="workspace-nav-panel"[^>]*>(.*?)<main\b',
+            html,
+            flags=re.S,
+        )
+        self.assertIsNotNone(panel_match)
+        panel_html = panel_match.group(1)
+        nav_blocks = re.findall(r"<nav\b[^>]*>(.*?)</nav>", panel_html, flags=re.S)
+        self.assertGreaterEqual(len(nav_blocks), 1)
+        panel_nav_html = "\n".join(nav_blocks)
+        active_links = re.findall(r'<a\b[^>]*href="([^"]+)"[^>]*aria-current="page"', panel_nav_html)
+        if not active_links:
+            active_links = re.findall(r'<a\b[^>]*aria-current="page"[^>]*href="([^"]+)"', panel_nav_html)
+        self.assertEqual(len(active_links), 1, f"Expected 1 aria-current='page' in nav panel, got {active_links}")
         self.assertEqual(active_links[0], expected_href)
+        all_current_page = re.findall(r'aria-current="page"', html)
+        self.assertEqual(len(all_current_page), 1, f"Expected 1 total aria-current='page', got {len(all_current_page)}")
 
     def test_account_and_agent_skill_pat_create_list_revoke_and_csp(self):
         self.client.force_login(self.member)

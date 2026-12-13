@@ -701,12 +701,14 @@
     if (cmdDialog && cmdInput && cmdList) {
       bindLightDismiss(cmdDialog);
       const quickSearchUrl = cmdDialog.dataset.quickSearchUrl || "";
+      const homeUrl = cmdDialog.dataset.homeUrl || "/";
       const staticItems = Array.from(cmdList.querySelectorAll(".cmd-item"));
       staticItems.forEach((item, idx) => {
         if (!item.id) item.id = `cmd-static-opt-${idx}`;
       });
       const groupTitles = Array.from(cmdList.querySelectorAll(".cmd-group-title"));
       let dynamicSearchItem = null;
+      let dynamicPassageSearchItem = null;
       let activeIndex = 0;
       let quickTimer = null;
       let quickAbort = null;
@@ -877,11 +879,34 @@
         fetchQuickMaterials(cmdInput.value.trim());
       };
 
+      const buildHomeSearchUrl = (query, extraParams = {}) => {
+        try {
+          const url = new URL(homeUrl, window.location.origin);
+          url.searchParams.set("q", query);
+          Object.entries(extraParams).forEach(([key, value]) => {
+            if (value !== undefined && value !== null && value !== "") {
+              url.searchParams.set(key, String(value));
+            }
+          });
+          return `${url.pathname}${url.search}`;
+        } catch {
+          const params = new URLSearchParams({ q: query });
+          Object.entries(extraParams).forEach(([key, value]) => {
+            if (value !== undefined && value !== null && value !== "") {
+              params.set(key, String(value));
+            }
+          });
+          return `/?${params.toString()}`;
+        }
+      };
+
       const filterPalette = () => {
         const q = cmdInput.value.trim();
         const qLower = q.toLocaleLowerCase();
         dynamicSearchItem?.remove();
         dynamicSearchItem = null;
+        dynamicPassageSearchItem?.remove();
+        dynamicPassageSearchItem = null;
 
         let matched = 0;
         staticItems.forEach((item) => {
@@ -899,15 +924,29 @@
           dynamicSearchItem.id = "cmd-fulltext-search-opt";
           dynamicSearchItem.className = "cmd-item";
           dynamicSearchItem.setAttribute("role", "option");
-          dynamicSearchItem.href = `/?q=${encodeURIComponent(q)}`;
+          dynamicSearchItem.href = buildHomeSearchUrl(q);
           const main = document.createElement("span");
           main.className = "cmd-item-main";
           main.textContent = `在资料库中全文搜索 “${q}”`;
           const hint = document.createElement("small");
           hint.textContent = "Enter";
           dynamicSearchItem.append(main, hint);
-          cmdList.append(dynamicSearchItem);
-          matched += 1;
+
+          dynamicPassageSearchItem = document.createElement("a");
+          dynamicPassageSearchItem.id = "cmd-passage-search-opt";
+          dynamicPassageSearchItem.className = "cmd-item cmd-item-dynamic";
+          dynamicPassageSearchItem.setAttribute("role", "option");
+          dynamicPassageSearchItem.setAttribute("data-cmd-passage-search", "");
+          dynamicPassageSearchItem.href = buildHomeSearchUrl(q, { view: "passages" });
+          const passageMain = document.createElement("span");
+          passageMain.className = "cmd-item-main";
+          passageMain.textContent = `按段落检索“${q}”`;
+          const passageHint = document.createElement("small");
+          passageHint.textContent = "正文段落";
+          dynamicPassageSearchItem.append(passageMain, passageHint);
+
+          cmdList.append(dynamicSearchItem, dynamicPassageSearchItem);
+          matched += 2;
         }
         if (matched > 0) syncActive(0);
 
@@ -938,6 +977,8 @@
         cmdInput.removeAttribute("aria-activedescendant");
         dynamicSearchItem?.remove();
         dynamicSearchItem = null;
+        dynamicPassageSearchItem?.remove();
+        dynamicPassageSearchItem = null;
         if (cmdDynamic) {
           cmdDynamic.removeAttribute("aria-busy");
           cmdDynamic.replaceChildren();
@@ -1434,54 +1475,75 @@
       );
     };
 
-    document.querySelectorAll("[data-anchored-popover][popover]").forEach((popover) => {
-      if (!popover.id) return;
-      const usesNativeAnchor = supportsAnchorPos && (popover.id === "pub-export-popover" || supportsAnchorScope);
-      if (usesNativeAnchor) return;
-      const escapedId = CSS.escape(popover.id);
-      const trigger = document.querySelector(`[data-popover-trigger="${escapedId}"], [commandfor="${escapedId}"]`);
-      if (!trigger) return;
-      let syncListener = null;
-      let syncRaf = 0;
+    const popoverFallbackState = new WeakMap();
 
-      const cancelSyncRaf = () => {
-        if (syncRaf) {
-          cancelAnimationFrame(syncRaf);
-          syncRaf = 0;
+    const cleanupAnchoredPopoverFallback = (popover) => {
+      const state = popoverFallbackState.get(popover);
+      if (state) {
+        if (state.syncRaf) cancelAnimationFrame(state.syncRaf);
+        if (state.syncListener) {
+          window.removeEventListener("resize", state.syncListener);
+          window.removeEventListener("scroll", state.syncListener, { capture: true });
         }
-      };
+        popoverFallbackState.delete(popover);
+      }
+      popover.classList.remove("is-fallback-positioned");
+      if (popover.id) {
+        deleteCssRule(`anchored-popover:${popover.id}`);
+      }
+    };
 
-      popover.addEventListener("toggle", (event) => {
-        if (event.newState === "open") {
-          positionAnchoredPopoverFallback(popover, trigger);
-          requestAnimationFrame(() => {
-            if (popover.matches(":popover-open")) {
-              positionAnchoredPopoverFallback(popover, trigger);
-            }
-          });
-          syncListener = () => {
-            if (syncRaf) return;
-            syncRaf = requestAnimationFrame(() => {
-              syncRaf = 0;
-              if (popover.matches(":popover-open")) {
+    const resolveAnchoredTrigger = (popover) => {
+      if (!popover?.id) return null;
+      const escapedId = CSS.escape(popover.id);
+      return document.querySelector(
+        `[data-popover-trigger="${escapedId}"], [commandfor="${escapedId}"], [popovertarget="${escapedId}"]`
+      );
+    };
+
+    const initAnchoredPopovers = () => {
+      document.addEventListener(
+        "toggle",
+        (event) => {
+          const popover = event.target;
+          if (!(popover instanceof HTMLElement) || !popover.matches("[data-anchored-popover][popover]") || !popover.id) {
+            return;
+          }
+          const usesNativeAnchor = supportsAnchorPos && (popover.id === "pub-export-popover" || supportsAnchorScope);
+          if (usesNativeAnchor) return;
+          if (event.newState === "open") {
+            const trigger = resolveAnchoredTrigger(popover);
+            if (!trigger) return;
+            cleanupAnchoredPopoverFallback(popover);
+            positionAnchoredPopoverFallback(popover, trigger);
+            requestAnimationFrame(() => {
+              if (popover.isConnected && popover.matches(":popover-open")) {
                 positionAnchoredPopoverFallback(popover, trigger);
               }
             });
-          };
-          window.addEventListener("resize", syncListener, { passive: true });
-          window.addEventListener("scroll", syncListener, { passive: true, capture: true });
-        } else {
-          cancelSyncRaf();
-          if (syncListener) {
-            window.removeEventListener("resize", syncListener);
-            window.removeEventListener("scroll", syncListener, { capture: true });
-            syncListener = null;
+            const state = { syncRaf: 0, syncListener: null };
+            state.syncListener = () => {
+              if (state.syncRaf) return;
+              state.syncRaf = requestAnimationFrame(() => {
+                state.syncRaf = 0;
+                if (popover.isConnected && popover.matches(":popover-open")) {
+                  positionAnchoredPopoverFallback(popover, trigger);
+                } else {
+                  cleanupAnchoredPopoverFallback(popover);
+                }
+              });
+            };
+            popoverFallbackState.set(popover, state);
+            window.addEventListener("resize", state.syncListener, { passive: true });
+            window.addEventListener("scroll", state.syncListener, { passive: true, capture: true });
+          } else {
+            cleanupAnchoredPopoverFallback(popover);
           }
-          popover.classList.remove("is-fallback-positioned");
-          deleteCssRule(`anchored-popover:${popover.id}`);
-        }
-      });
-    });
+        },
+        true
+      );
+    };
+    initAnchoredPopovers();
 
     if (!("commandForElement" in HTMLButtonElement.prototype)) {
       document.addEventListener("click", (event) => {
@@ -1723,6 +1785,99 @@
         });
       });
     }
+
+    // 20. Progressive enhancement for notification single-item mark-read ([data-notification-read-form])
+    document.addEventListener("submit", async (event) => {
+      if (event.defaultPrevented) return;
+      const form = event.target;
+      if (!(form instanceof HTMLFormElement) || !form.matches("form[data-notification-read-form]")) return;
+      event.preventDefault();
+      if (form.dataset.submitting === "1") return;
+      form.dataset.submitting = "1";
+      const submitBtn = form.querySelector('button[type="submit"], input[type="submit"]');
+      if (submitBtn instanceof HTMLButtonElement || submitBtn instanceof HTMLInputElement) {
+        submitBtn.disabled = true;
+      }
+
+      try {
+        const csrfInput = form.querySelector('input[name="csrfmiddlewaretoken"]');
+        const csrf = getCsrfToken() || (csrfInput instanceof HTMLInputElement ? csrfInput.value : "");
+        const resp = await fetch(form.action, {
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            "X-Requested-With": "XMLHttpRequest",
+            ...(csrf ? { "X-CSRFToken": csrf } : {}),
+          },
+          credentials: "same-origin",
+        });
+        if (!resp.ok) throw new Error("mark read failed");
+        const data = await resp.json();
+        if (!data?.ok) throw new Error("mark read rejected");
+
+        const unreadCount = Math.max(0, Number.parseInt(String(data.unread_count ?? 0), 10) || 0);
+        document.querySelectorAll("[data-notification-badge]").forEach((badge) => {
+          badge.textContent = String(unreadCount);
+          badge.hidden = unreadCount <= 0;
+        });
+        document.querySelectorAll("[data-notification-sr]").forEach((sr) => {
+          sr.textContent = unreadCount > 0 ? `（${unreadCount} 条未读）` : "";
+          sr.hidden = unreadCount <= 0;
+        });
+        document.querySelectorAll(".notification-bell-link").forEach((link) => {
+          link.setAttribute("title", unreadCount > 0 ? `站内通知（${unreadCount} 条未读）` : "站内通知");
+        });
+        document.querySelectorAll("[data-notif-unread]").forEach((el) => {
+          el.textContent = String(unreadCount);
+        });
+        document.querySelectorAll("[data-notif-heading-badge]").forEach((el) => {
+          el.hidden = unreadCount <= 0;
+        });
+        document.querySelectorAll("[data-notif-mark-all-form]").forEach((markAllForm) => {
+          markAllForm.hidden = unreadCount <= 0;
+        });
+
+        const item = form.closest("[data-notification-item]") || form.closest(".workflow-material-item");
+        const section = form.closest("[data-notifications-section]");
+        const activeFilter = section?.dataset.activeFilter || "all";
+
+        if (activeFilter === "unread") {
+          const list = item?.closest("[data-notifications-list]");
+          item?.remove();
+          const summaryEl =
+            section?.querySelector("[data-notifications-summary]") ||
+            document.querySelector("[data-notifications-summary]");
+          if (summaryEl) {
+            summaryEl.textContent = `共 ${unreadCount} 条`;
+          }
+          const remaining = list ? list.querySelectorAll("[data-notification-item]").length : 0;
+          if (remaining === 0 || unreadCount === 0) {
+            if (list) list.hidden = true;
+            const emptyEl =
+              section?.querySelector("[data-notification-empty]") ||
+              document.querySelector("[data-notification-empty]");
+            if (emptyEl) emptyEl.hidden = false;
+          }
+        } else {
+          if (item) {
+            item.classList.remove("is-unread");
+            const statusEl = item.querySelector("[data-notification-status]");
+            if (statusEl) {
+              statusEl.classList.remove("group-tag");
+              statusEl.textContent = "已读";
+            }
+          }
+          form.remove();
+        }
+        announce("已标记为已读");
+      } catch {
+        delete form.dataset.submitting;
+        if (submitBtn instanceof HTMLButtonElement || submitBtn instanceof HTMLInputElement) {
+          submitBtn.disabled = false;
+        }
+        showToast("标记已读失败，请重试", { level: "error" });
+      }
+    });
 
     initStatusPolling(document);
   });

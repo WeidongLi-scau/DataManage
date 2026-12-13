@@ -224,9 +224,16 @@ try {
     throw new Error('Unread notification missing on /notifications/?filter=unread');
   }
   await Promise.all([
-    page.waitForNavigation({ waitUntil: 'load' }),
-    page.click('button:has-text("标为已读")'),
+    page.waitForResponse(
+      (r) => r.url().includes('/notifications/') && r.url().includes('/read/') && r.status() === 200
+    ),
+    page.click('[data-notification-read-form] button[type="submit"]'),
   ]);
+  await page.waitForFunction(
+    () => (document.querySelector('#main-content')?.textContent || '').includes('暂无未读通知'),
+    null,
+    { timeout: 5000 }
+  );
   const notifAfter = await page.textContent('#main-content');
   if (!notifAfter.includes('暂无未读通知')) {
     throw new Error('Expected empty unread notifications after mark-read');

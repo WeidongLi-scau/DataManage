@@ -1,6 +1,7 @@
 {% extends 'library/base.html' %}{% load static library_extras %}
 {% block title %}我的工作台 · 组内资料库{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/workbench.css' %}">{% endblock %}
+{% block extra_js %}<script src="{% static 'library/js/workbench.js' %}" defer></script>{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>
@@ -14,39 +15,76 @@
 </div>
 
 <section class="workbench-summary" aria-label="工作台待办概览">
-  <div class="workbench-stat{% if assigned_reviews %} is-alert{% endif %}">
+  <a class="workbench-stat{% if not assigned_reviews %} is-zero{% else %} is-alert{% endif %}" href="#wb-reviews">
     <span class="workbench-stat-label">待我审阅</span>
     <strong class="workbench-stat-value tabular">{{ assigned_reviews|length }}</strong>
-  </div>
-  <div class="workbench-stat">
+  </a>
+  <a class="workbench-stat{% if not my_drafts %} is-zero{% endif %}" href="#wb-drafts">
     <span class="workbench-stat-label">我的草稿</span>
     <strong class="workbench-stat-value tabular">{{ my_drafts|length }}</strong>
-  </div>
-  <div class="workbench-stat{% if upcoming_deadlines %} is-alert{% endif %}">
+  </a>
+  <a class="workbench-stat{% if not upcoming_deadlines %} is-zero{% else %} is-alert{% endif %}" href="#wb-deadlines">
     <span class="workbench-stat-label">14 天内截止</span>
     <strong class="workbench-stat-value tabular">{{ upcoming_deadlines|length }}</strong>
-  </div>
-  <div class="workbench-stat">
+  </a>
+  <a class="workbench-stat{% if not unresolved_annotations %} is-zero{% endif %}" href="#wb-annotations">
     <span class="workbench-stat-label">未解决批注</span>
     <strong class="workbench-stat-value tabular">{{ unresolved_annotations|length }}</strong>
-  </div>
-  <div class="workbench-stat{% if unread_notifications %} is-alert{% endif %}">
+  </a>
+  <a class="workbench-stat{% if not unread_notifications %} is-zero{% else %} is-alert{% endif %}" href="#wb-notifications">
     <span class="workbench-stat-label">未读通知</span>
     <strong class="workbench-stat-value tabular">{{ unread_notifications|length }}</strong>
-  </div>
-  <div class="workbench-stat{% if expiring_pats %} is-danger{% endif %}">
+  </a>
+  <a class="workbench-stat{% if not expiring_pats %} is-zero{% else %} is-danger{% endif %}" href="#wb-tokens">
     <span class="workbench-stat-label">即将过期令牌</span>
     <strong class="workbench-stat-value tabular">{{ expiring_pats|length }}</strong>
+  </a>
+</section>
+
+<section id="wb-continue-reading" class="workbench-card workbench-continue-card" aria-labelledby="wb-continue-heading">
+  <div class="workbench-card-head">
+    <h2 id="wb-continue-heading">继续阅读 / 最近访问</h2>
+    <a class="table-action" href="{% url 'workspace_recent' %}">全部访问记录</a>
   </div>
+  {% with resume_items=recent_accesses|default:recent_materials|default:continue_reading_items %}
+    {% if resume_items %}
+      <ul class="workbench-continue-list">
+        {% for item in resume_items %}
+          <li class="workbench-item workbench-continue-item">
+            <div class="workbench-item-top">
+              <a class="workbench-item-title" href="{% url 'material_detail' item.material_id %}" data-resume-link>{{ item.title }}</a>
+              {% if item.extension %}
+                <span class="file-badge" data-ext="{{ item.extension|lower }}" aria-hidden="true">{{ item.extension|upper }}</span>
+              {% endif %}
+            </div>
+            <div class="workbench-item-meta">
+              <span
+                class="workbench-resume-badge"
+                data-resume-material-id="{{ item.material_id }}"
+                data-resume-version-id="{{ item.version_id|default:'' }}"
+                data-resume-is-pdf="{% if item.is_pdf %}1{% else %}0{% endif %}"
+                hidden
+              ></span>
+              {% if item.accessed_at %}
+                <span>最近访问：<time class="tabular" datetime="{{ item.accessed_at|date:'c' }}">{{ item.accessed_at|date:"Y-m-d H:i" }}</time></span>
+              {% endif %}
+            </div>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="workbench-empty">暂无最近访问记录；浏览或在线预览资料后，将在此保留续读入口。</p>
+    {% endif %}
+  {% endwith %}
 </section>
 
 <div class="workbench-grid">
-  <article class="workbench-card" aria-labelledby="wb-reviews-heading">
-    <div class="workbench-card-head">
-      <h2 id="wb-reviews-heading">待我审阅</h2>
-      <span class="workbench-card-count tabular">{{ assigned_reviews|length }}</span>
-    </div>
-    {% if assigned_reviews %}
+  {% if assigned_reviews %}
+    <article id="wb-reviews" class="workbench-card" aria-labelledby="wb-reviews-heading">
+      <div class="workbench-card-head">
+        <h2 id="wb-reviews-heading">待我审阅</h2>
+        <span class="workbench-card-count tabular">{{ assigned_reviews|length }}</span>
+      </div>
       <ul class="workbench-list">
         {% for item in assigned_reviews %}
           <li class="workbench-item">
@@ -65,17 +103,15 @@
           </li>
         {% endfor %}
       </ul>
-    {% else %}
-      <p class="workbench-empty">当前没有指派给你的待审阅资料。</p>
-    {% endif %}
-  </article>
+    </article>
+  {% endif %}
 
-  <article class="workbench-card" aria-labelledby="wb-deadlines-heading">
-    <div class="workbench-card-head">
-      <h2 id="wb-deadlines-heading">即将到期与已逾期里程碑</h2>
-      <span class="workbench-card-count tabular">{{ upcoming_deadlines|length }}</span>
-    </div>
-    {% if upcoming_deadlines %}
+  {% if upcoming_deadlines %}
+    <article id="wb-deadlines" class="workbench-card" aria-labelledby="wb-deadlines-heading">
+      <div class="workbench-card-head">
+        <h2 id="wb-deadlines-heading">即将到期与已逾期里程碑</h2>
+        <span class="workbench-card-count tabular">{{ upcoming_deadlines|length }}</span>
+      </div>
       <ul class="workbench-list">
         {% for item in upcoming_deadlines %}
           <li class="workbench-item">
@@ -96,17 +132,15 @@
           </li>
         {% endfor %}
       </ul>
-    {% else %}
-      <p class="workbench-empty">未来 14 天内没有即将到期的资料里程碑。</p>
-    {% endif %}
-  </article>
+    </article>
+  {% endif %}
 
-  <article class="workbench-card" aria-labelledby="wb-drafts-heading">
-    <div class="workbench-card-head">
-      <h2 id="wb-drafts-heading">我的草稿</h2>
-      <span class="workbench-card-count tabular">{{ my_drafts|length }}</span>
-    </div>
-    {% if my_drafts %}
+  {% if my_drafts %}
+    <article id="wb-drafts" class="workbench-card" aria-labelledby="wb-drafts-heading">
+      <div class="workbench-card-head">
+        <h2 id="wb-drafts-heading">我的草稿</h2>
+        <span class="workbench-card-count tabular">{{ my_drafts|length }}</span>
+      </div>
       <ul class="workbench-list">
         {% for item in my_drafts %}
           <li class="workbench-item">
@@ -121,15 +155,13 @@
           </li>
         {% endfor %}
       </ul>
-    {% else %}
-      <p class="workbench-empty">暂无草稿状态的资料。</p>
-    {% endif %}
-    <footer class="workbench-card-footer">
-      <a class="table-action" href="{% url 'home' %}?lifecycle_status=draft">在检索中查看草稿</a>
-    </footer>
-  </article>
+      <footer class="workbench-card-footer">
+        <a class="table-action" href="{% url 'home' %}?lifecycle_status=draft">在检索中查看草稿</a>
+      </footer>
+    </article>
+  {% endif %}
 
-  <article class="workbench-card" aria-labelledby="wb-annotations-heading">
+  <article id="wb-annotations" class="workbench-card" aria-labelledby="wb-annotations-heading">
     <div class="workbench-card-head">
       <h2 id="wb-annotations-heading">参与的未解决批注</h2>
       <span class="workbench-card-count tabular">{{ unresolved_annotations|length }}</span>
@@ -137,19 +169,29 @@
     {% if unresolved_annotations %}
       <ul class="workbench-list">
         {% for ann in unresolved_annotations %}
-          <li class="workbench-item">
-            <div class="workbench-item-top">
-              <a class="workbench-item-title" href="{% url 'material_detail' ann.material_id %}?ann_filter=unresolved#annotations-section">{{ ann.material.title }}</a>
-              {% if ann.location_hint %}<span class="workbench-pill">{{ ann.location_hint }}</span>{% endif %}
-            </div>
-            <p class="workbench-item-note">{{ ann.body|truncatechars:120 }}</p>
-            <div class="workbench-item-meta">
-              <span>作者：{% if ann.author %}{{ ann.author|display_name }}{% else %}系统用户{% endif %}</span>
-              <span>v{{ ann.version_number }}</span>
-              {% if ann.reply_count %}<span class="tabular">{{ ann.reply_count }} 条回复</span>{% endif %}
-              <time class="tabular" datetime="{{ ann.updated_at|date:'c' }}">{{ ann.updated_at|date:"Y-m-d H:i" }}</time>
-            </div>
-          </li>
+          {% with loc_target=ann.location_hint|location_hint_target %}
+            <li class="workbench-item">
+              <div class="workbench-item-top">
+                {% if loc_target and loc_target.kind == 'page' %}
+                  <a class="workbench-item-title" href="{% url 'material_detail' ann.material_id %}?page={{ loc_target.num }}#annotation-{{ ann.pk }}">{{ ann.material.title }}</a>
+                {% else %}
+                  <a class="workbench-item-title" href="{% url 'material_detail' ann.material_id %}?ann_filter=unresolved#annotation-{{ ann.pk }}">{{ ann.material.title }}</a>
+                {% endif %}
+                {% if loc_target and loc_target.kind == 'page' %}
+                  <a class="workbench-pill workbench-page-jump" href="{% url 'material_detail' ann.material_id %}?page={{ loc_target.num }}#annotation-{{ ann.pk }}">第 {{ loc_target.num }} 页 · 直达该页</a>
+                {% elif ann.location_hint %}
+                  <span class="workbench-pill">{{ ann.location_hint }}</span>
+                {% endif %}
+              </div>
+              <p class="workbench-item-note">{{ ann.body|truncatechars:120 }}</p>
+              <div class="workbench-item-meta">
+                <span>作者：{% if ann.author %}{{ ann.author|display_name }}{% else %}系统用户{% endif %}</span>
+                <span>v{{ ann.version_number }}</span>
+                {% if ann.reply_count %}<span class="tabular">{{ ann.reply_count }} 条回复</span>{% endif %}
+                <time class="tabular" datetime="{{ ann.updated_at|date:'c' }}">{{ ann.updated_at|date:"Y-m-d H:i" }}</time>
+              </div>
+            </li>
+          {% endwith %}
         {% endfor %}
       </ul>
     {% else %}
@@ -157,7 +199,7 @@
     {% endif %}
   </article>
 
-  <article class="workbench-card" aria-labelledby="wb-notifications-heading">
+  <article id="wb-notifications" class="workbench-card" aria-labelledby="wb-notifications-heading">
     <div class="workbench-card-head">
       <h2 id="wb-notifications-heading">未读通知</h2>
       <span class="workbench-card-count tabular">{{ unread_notifications|length }}</span>
@@ -195,12 +237,12 @@
     {% endif %}
   </article>
 
-  <article class="workbench-card" aria-labelledby="wb-pats-heading">
-    <div class="workbench-card-head">
-      <h2 id="wb-pats-heading">即将到期访问令牌（14 天内）</h2>
-      <span class="workbench-card-count tabular">{{ expiring_pats|length }}</span>
-    </div>
-    {% if expiring_pats %}
+  {% if expiring_pats %}
+    <article id="wb-tokens" class="workbench-card" aria-labelledby="wb-pats-heading">
+      <div class="workbench-card-head">
+        <h2 id="wb-pats-heading">即将到期访问令牌（14 天内）</h2>
+        <span class="workbench-card-count tabular">{{ expiring_pats|length }}</span>
+      </div>
       <ul class="workbench-list">
         {% for tok in expiring_pats %}
           <li class="workbench-item">
@@ -216,15 +258,13 @@
           </li>
         {% endfor %}
       </ul>
-    {% else %}
-      <p class="workbench-empty">未来 14 天内没有即将到期的个人访问令牌。</p>
-    {% endif %}
-    <footer class="workbench-card-footer">
-      <a class="table-action" href="{% url 'personal_settings' %}">管理个人访问令牌</a>
-    </footer>
-  </article>
+      <footer class="workbench-card-footer">
+        <a class="table-action" href="{% url 'personal_settings' %}">管理个人访问令牌</a>
+      </footer>
+    </article>
+  {% endif %}
 
-  <article class="workbench-card is-wide" aria-labelledby="wb-batches-heading">
+  <article id="wb-batches" class="workbench-card is-wide" aria-labelledby="wb-batches-heading">
     <div class="workbench-card-head">
       <h2 id="wb-batches-heading">异常或处理中的上传批次</h2>
       <span class="workbench-card-count tabular">{{ pending_batches|length }}</span>
@@ -254,5 +294,31 @@
       <a class="table-action" href="{% url 'my_upload_batches' %}">查看全部上传记录</a>
     </footer>
   </article>
+
+  {% if not assigned_reviews or not my_drafts or not upcoming_deadlines or not expiring_pats %}
+    <section class="workbench-empty-summary workbench-card is-wide" aria-label="暂无待办摘要">
+      <div class="workbench-empty-summary-row">
+        <span class="workbench-empty-summary-label">暂无待办：</span>
+        <div class="workbench-empty-chips">
+          {% if not assigned_reviews %}
+            <span id="wb-reviews" class="workbench-empty-chip" tabindex="-1">待审任务 (0)</span>
+          {% endif %}
+          {% if not my_drafts %}
+            <a id="wb-drafts" class="workbench-empty-chip" href="{% url 'home' %}?lifecycle_status=draft">个人草稿 (0)</a>
+          {% endif %}
+          {% if not upcoming_deadlines %}
+            <span id="wb-deadlines" class="workbench-empty-chip" tabindex="-1">即将到期 (0)</span>
+          {% endif %}
+          {% if not expiring_pats %}
+            <a id="wb-tokens" class="workbench-empty-chip" href="{% url 'personal_settings' %}">即将过期令牌 (0)</a>
+          {% endif %}
+        </div>
+      </div>
+      <div class="workbench-empty-summary-actions">
+        <a class="table-action" href="{% url 'upload' %}">发起上传</a>
+        <a class="table-action" href="{% url 'personal_settings' %}">查看 PAT</a>
+      </div>
+    </section>
+  {% endif %}
 </div>
 {% endblock %}

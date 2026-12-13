@@ -32,6 +32,8 @@ colors:
   graphite-text: "#eef0f4"
   graphite-border: "#252b36"
   graphite-border-subtle: "#1e232d"
+  pdf-paper-bg: "#ffffff"
+  media-backdrop: "#0b0d10"
   status-ok-ink: "#156235"
   status-ok-bg: "#effaf3"
   status-warn-ink: "#824b0b"
@@ -133,7 +135,15 @@ Map: templates/library/base.html
 Map: library/static/library/js/app-core.js
 Map: library/static/library/css/app.css
 Map: library/static/library/css/search.css
+Map: library/static/library/css/detail.css
 Map: library/static/library/css/publications.css
+Map: library/static/library/css/workbench.css
 Map: library/static/library/css/auth.css
 Map: library/static/library/css/account.css
 Full: .impeccable/design-full.md (read a section when you need its detail)
+
+## 关键架构约定速览
+
+- **光学与阅读表面令牌**：全局 `:root` 在 [`app.css`](library/static/library/css/app.css) 定义 `--pdf-paper-bg: #ffffff` 与 `--media-backdrop: #0b0d10`，页面 CSS（如 [`detail.css`](library/static/library/css/detail.css)）严禁硬编码 `#fff` / `#000`。PDF 阅读器提供纯 CSS 类 `.is-eyecare-paper` 护眼纸面切换，并在 `@media (forced-colors: active)` 下强制重置为 `filter: none; background: Canvas; border-color: CanvasText;`。
+- **扁平分层与原生 `popover="auto"` 菜单**：严禁 `.detail-card` 嵌套 `.detail-card`（如详情页外部分享收拢为 `.detail-section` + `<details class="detail-shares-details">`）。PDF「更多 ▾」与成果库批量栏「更多格式 ▾」采用原生 `popover="auto"` 配合 CSS Anchor Positioning（`anchor-name` / `position-anchor`）定位，无内联 `style`。
+- **严格 `aria-current` 语义分层**：全页严格保持**唯一 1 个 `aria-current="page"`**（仅作用于左侧壳层 `<nav class="main-nav">` 或 `<nav class="sidebar-account-nav">` 当前路由）；`<main>` 内面包屑使用 `aria-current="location"`，筛选标签页、视图切换器、目录树节点、版本标签与目录大纲激活项使用 `aria-current="true"`。

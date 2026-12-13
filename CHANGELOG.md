@@ -2,6 +2,30 @@
 
 本文件按时间倒序记录 **DataManage（TeamInfo）** 的重要功能演进、体验优化与安全修复，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [Unreleased] - UI/UX 精雕与核心科研工作流体验闭环
+
+### 修复与结构去冗余（R1）
+- **快速编辑元数据保留完整分组与合集（`detail-workspace.js`、`detail.html`）**：精准更新 `[data-taxonomy-group="classification"]` 与 `[data-taxonomy-group="tags"]` 子组，保留 `.group-tag` 项目组标签与 `所属专题合集` 链接不被误清空。
+- **详情页扁平化与冗余入口收敛（`detail.html`、`materials.py`、`shares.py`、`teaminfo-pdf-viewer.mjs`）**：将右侧检查器外部分享从嵌套 `.detail-card` 重构为扁平 `.detail-section` 内 `<details class="detail-shares-details">`（带有效数量徽章与提交/出错自动展开）；移除 Hero 区重复的「在线预览」按钮（保留工具栏「独立窗口打开」）；PDF.js 首页渲染成功后自动隐藏 `[data-pdf-fallback-bar]`，失败或无 JS 时保留兜底条。
+- **全页严格唯一 `aria-current="page"`（`base.html`、各 `<main>` 子导航模板与样式表）**：移除侧栏主导航重复的「个人设置」链接（统一由 `.rail-dock` `<nav class="sidebar-account-nav">` 与命令面板承接），并将 `<main>` 内面包屑切换为 `aria-current="location"`、筛选/视图/树节点/版本/图谱/章节激活项切换为 `aria-current="true"`。
+- **消除 `teaminfo:pdf-jump` 双渲染竞态（`teaminfo-pdf-viewer.mjs`）**：统一为 `document` 级单监听并按 `[data-pdf-viewer]` 归属过滤，避免同拍双触发导致的跳页渲染取消。
+
+### 新增与优化（R2–R4）
+- **PDF 沉浸精读闭环与全站快速预览统一（R2）**：
+  - PDF 工具栏收敛主高频控件并将「护眼纸面」（`teaminfo:pdf-paper-tone`，支持浅暖/深石墨反转及 `forced-colors: active` 重置）、「复制本页链接」与「回到第 1 页」收拢至 `popover="auto"` 菜单；仅在从 `localStorage` 自动恢复至第 `N > 1` 页时显示可关闭/回首页的轻提示条；
+  - 新增纯 DOM 解析渲染的 `pdfDoc.getOutline()` 书签「目录」侧抽屉（含外链安全过滤与键盘上下键导航）；
+  - 桌面宽屏（`>= 1200px`）点击「批注当前页」自动展开「对照批注」并预填 `第 N 页` 聚焦正文输入框；
+  - `#quick-preview-dialog` 按需动态 `import()` 离线 `teaminfo-pdf-viewer.mjs` 渲染 Canvas PDF（切换与关闭时严格调用 `cleanup()` 销毁 PDFWorker），支持检索卡片与段落卡片透传 `q`/`page` 直达命中页，并以 `[` / `]` 切换上/下一条资料（同步更新 `#shortcut-help-dialog`）。
+- **首页首屏减脂与段落检索一等公民化（R3）**：
+  - 尚无已存筛选且未应用筛选时隐藏空态 `.preset-bar`，确保 `1440×900` / `1280×800` 首屏呈现 4–5 条完整资料；抽离共享 `partials/search_view_toggle.html` 分隔「资料展示形态」与「按正文段落（`view=passages`）」，空关键词点击时聚焦搜索框并给出状态提示；
+  - `#passage-results-list` 接入 `j`/`k`/`Enter`/`p`/`s` 键盘流、`.card-thumb-ext` 徽章、目录路径链接、直达命中页快速预览（单次批量 SQL 零 N+1）及同文档连续命中柔和归组；
+  - `⌘K` 命令面板输入关键词时动态呈现「按段落检索“关键词”」直达入口。
+- **跨页一致引文、个人工作台与协作微交互（R4）**：
+  - `detail.html` 补齐与成果库一致的 6 种引文格式（`BibTeX` / `GB/T 7714` / `APA` / `IEEE` / `RIS` / `CSL-JSON`），`publications.html` 批量栏收敛为「复制 GB/T 7714 + 更多格式 ▾ (`popover="auto"`) + 取消选择」；
+  - `/workbench/` 新增可点击锚点概览、`继续阅读 / 最近访问`（`workbench.js` 叠加 `读至第 N 页 · 继续阅读` 徽章与直达链接）、紧凑空态摘要条及未解决批注直达 `#annotation-<id>` 链接；
+  - `/notifications/` 强化未读左缘强调线并支持渐进增强的无刷新「标为已读」与侧栏徽章同步；`collection_detail.html` 补齐文件类型徽章、快速预览与原子事务「上移 / 下移」按钮排序；
+  - `app.css` `:root` 统一定义 `--pdf-paper-bg` 与 `--media-backdrop` 语义令牌，清理 `detail.css` 硬编码色值并同步新手引导与文档。
+
 ## [2026-12-11] - 全文段落检索、PDF 页码直达、OCR 补齐与阅读器/批注精读闭环
 
 ### 修复与优化（R1 页码分块、文本提取与 OCR 可靠性）

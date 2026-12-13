@@ -1015,6 +1015,9 @@ if (countText !== "已选 2 篇") throw new Error(`Expected '已选 2 篇', got 
 for (const fmt of ["gbt", "apa", "bibtex"]) {
   const btn = page.locator(`[data-pub-bulk-copy="${fmt}"]`);
   if (await btn.isDisabled()) throw new Error(`Expected bulk copy button ${fmt} to be enabled`);
+  if (fmt !== "gbt") {
+    await page.click('[data-popover-trigger="pub-bulk-more-popover"]');
+  }
   await btn.click();
   await page.waitForFunction(
     (expectedLen) => (window.__copiedPayloads || []).length >= expectedLen,

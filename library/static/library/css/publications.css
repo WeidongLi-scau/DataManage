@@ -459,6 +459,18 @@
     gap: 0.5rem;
   }
 
+  @supports (position-area: block-end) {
+    .pub-bulk-more-trigger {
+      anchor-name: --pub-bulk-more-anchor;
+    }
+
+    #pub-bulk-more-popover {
+      position-anchor: --pub-bulk-more-anchor;
+      position-area: block-start span-inline-end;
+      position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    }
+  }
+
   .pub-citation-box {
     margin-block-start: 0.5rem;
   }

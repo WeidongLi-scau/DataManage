@@ -9,11 +9,12 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
 from ..forms import MaterialCollectionForm
-from ..models import AuditLog, CollectionItem, MaterialCollection
+from ..models import AuditLog, CollectionItem, MaterialCollection, MaterialVersion
 from ..permissions import accessible_collections, accessible_materials, can_manage_collection, manageable_groups
 from ..services.audit import scrub_sensitive_audit_value
 from ..services.exports import build_collection_zip
 from ..services.material_ops import BulkOrganizeError, upsert_collection_item
+from ..services.preview import can_preview_version
 from ..services.validation import COLLECTION_CURATOR_NOTE_MAX_LENGTH, MAX_DB_INT32, parse_ascii_int, strip_nul
 from ._helpers import _audit
 
@@ -181,23 +182,96 @@ def collection_detail(request, collection_id):
             messages.success(request, f"已从清单移除「{material.title}」。")
             return redirect("collection_detail", collection_id=collection.pk)
 
+        if action in {"move_up", "move_down"}:
+            with transaction.atomic():
+                all_items = list(
+                    CollectionItem.objects.select_for_update()
+                    .filter(collection=collection)
+                    .order_by("position", "added_at", "pk")
+                )
+                accessible_ids = (
+                    set(
+                        accessible_materials(request.user)
+                        .select_related(None)
+                        .prefetch_related(None)
+                        .defer(None)
+                        .filter(pk__in=[it.material_id for it in all_items])
+                        .values_list("pk", flat=True)
+                    )
+                    if all_items
+                    else set()
+                )
+                visible_items = [it for it in all_items if it.material_id in accessible_ids]
+                idx = next((i for i, it in enumerate(visible_items) if it.material_id == material.pk), None)
+                if idx is not None:
+                    swap_idx = (
+                        idx - 1
+                        if (action == "move_up" and idx > 0)
+                        else (idx + 1 if (action == "move_down" and idx < len(visible_items) - 1) else None)
+                    )
+                    if swap_idx is not None:
+                        visible_items[idx], visible_items[swap_idx] = visible_items[swap_idx], visible_items[idx]
+                        changed = []
+                        for new_pos, it in enumerate(visible_items):
+                            if it.position != new_pos:
+                                it.position = new_pos
+                                changed.append(it)
+                        if changed:
+                            CollectionItem.objects.bulk_update(changed, ["position"])
+                        AuditLog.objects.create(
+                            actor=request.user,
+                            action="collection.item.reorder",
+                            object_type="MaterialCollection",
+                            object_id=str(collection.pk),
+                            details=scrub_sensitive_audit_value(
+                                {
+                                    "collection_name": collection.name,
+                                    "material_id": material.pk,
+                                    "material_title": material.title,
+                                    "direction": action,
+                                    "from_index": idx,
+                                    "to_index": swap_idx,
+                                }
+                            ),
+                        )
+                        messages.success(request, f"已调整「{material.title}」在清单中的顺序。")
+            return redirect("collection_detail", collection_id=collection.pk)
+
     accessible_qs = accessible_materials(request.user)
     items = list(
         CollectionItem.objects.filter(collection=collection, material__in=accessible_qs)
-        .select_related("material", "material__category", "material__uploaded_by", "added_by")
+        .select_related(
+            "material",
+            "material__current_version",
+            "material__category",
+            "material__uploaded_by",
+            "added_by",
+        )
+        .defer("material__current_version__extracted_text")
         .prefetch_related("material__groups")
         .order_by("position", "added_at", "pk")
     )
+    for item in items:
+        ver = item.material.current_version if item.material.current_version_id else None
+        item.material.is_previewable = bool(
+            ver is not None and ver.status != MaterialVersion.Status.FAILED and can_preview_version(ver)
+        )
     existing_ids = {item.material_id for item in items}
 
     # Backfill legacy M2M links lacking a CollectionItem row so older collections render completely
     legacy_only = list(
         collection.materials.filter(pk__in=accessible_qs.values("pk"))
         .exclude(pk__in=existing_ids)
-        .select_related("category", "uploaded_by")
+        .select_related("current_version", "category", "uploaded_by")
+        .defer("current_version__extracted_text")
         .prefetch_related("groups")
         .order_by("title", "pk")
     )
+    for mat in legacy_only:
+        ver = mat.current_version if mat.current_version_id else None
+        mat.is_previewable = bool(
+            ver is not None and ver.status != MaterialVersion.Status.FAILED and can_preview_version(ver)
+        )
 
     addable_materials = []
     if user_can_manage:

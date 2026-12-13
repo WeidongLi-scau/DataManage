@@ -1031,7 +1031,8 @@ for (const route of payload.routes) {
     const mainCount = document.querySelectorAll("main").length;
     const headerCount = document.querySelectorAll("header").length;
     const navCount = document.querySelectorAll("nav").length;
-    const navCurrentCount = document.querySelectorAll('nav.main-nav [aria-current="page"]').length;
+    const navCurrentCount = document.querySelectorAll('.workspace-nav-panel nav [aria-current="page"]').length;
+    const totalCurrentCount = document.querySelectorAll('[aria-current="page"]').length;
 
     const visibleHeadings = Array.from(document.querySelectorAll("h1, h2, h3, h4, h5, h6")).filter((h) => {
       const dlg = h.closest("dialog");
@@ -1047,7 +1048,7 @@ for (const route of payload.routes) {
         break;
       }
     }
-    return { mainCount, headerCount, navCount, navCurrentCount, h1Count, skipped };
+    return { mainCount, headerCount, navCount, navCurrentCount, totalCurrentCount, h1Count, skipped };
   });
   if (
     status !== 200 ||
@@ -1055,6 +1056,7 @@ for (const route of payload.routes) {
     audit.headerCount < 1 ||
     audit.navCount < 1 ||
     audit.navCurrentCount !== 1 ||
+    audit.totalCurrentCount !== 1 ||
     audit.h1Count !== 1 ||
     audit.skipped !== null
   ) {

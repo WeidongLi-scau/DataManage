@@ -262,6 +262,10 @@ try {
   if (!(await page.locator("[data-material-shares-card]").isVisible())) {
     throw new Error("Expected [data-material-shares-card] visible on confidential group");
   }
+  const sharesOpen = await page.evaluate(() => Boolean(document.querySelector(".detail-shares-details")?.open));
+  if (!sharesOpen) {
+    await page.click(".detail-shares-details summary");
+  }
   await page.fill("#id_share_label", "C4 JS Created Share");
   await Promise.all([
     page.waitForNavigation({ waitUntil: "networkidle" }),

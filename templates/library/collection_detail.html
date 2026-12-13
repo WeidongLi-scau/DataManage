@@ -1,7 +1,13 @@
 {% extends 'library/base.html' %}{% load static library_extras %}
 {% block title %}{{ collection.name }} · 阅读清单{% endblock %}
-{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
-{% block extra_js %}<script src="{% static 'library/js/collection-picker.js' %}" defer></script>{% endblock %}
+{% block extra_css %}
+  <link rel="stylesheet" href="{% static 'library/css/manage.css' %}">
+  <link rel="stylesheet" href="{% static 'library/css/search.css' %}">
+{% endblock %}
+{% block extra_js %}
+  <script src="{% static 'library/js/collection-picker.js' %}" defer></script>
+  <script src="{% static 'library/js/quick-preview.js' %}" defer></script>
+{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>
@@ -99,12 +105,13 @@
       </dialog>
     {% endif %}
     {% if items or legacy_materials %}
-      <ol class="reading-items-list">
+      <ol class="reading-items-list" data-quick-preview-scope>
         {% for item in items %}
           <li class="reading-item-card">
             <div class="reading-item-main">
               <div class="reading-item-head">
                 <span class="version-number tabular">#{{ item.position }}</span>
+                <span class="card-thumb-ext" data-ext="{{ item.material|ext_badge_key }}" aria-hidden="true">{{ item.material|ext_badge_label }}</span>
                 <a class="reading-item-title" href="{% url 'material_detail' item.material.pk %}">{{ item.material.title }}</a>
                 <span class="lifecycle-badge is-{{ item.material.lifecycle_status }}">{{ item.material.get_lifecycle_status_display }}</span>
               </div>
@@ -113,8 +120,17 @@
                 <p class="curator-note-box">{{ item.curator_note }}</p>
               {% endif %}
             </div>
-            {% if user_can_manage %}
-              <div class="reading-item-controls">
+            <div class="reading-item-controls">
+              {% if item.material.current_version and item.material.current_version.status != 'failed' and item.material.current_version|can_preview %}
+                <a class="button sm ghost" href="{% url 'preview_material' item.material.pk %}" data-quick-preview data-preview-title="{{ item.material.title }}" data-detail-url="{% url 'material_detail' item.material.pk %}" data-download-url="{% url 'download_material' item.material.pk %}">快速预览<span class="visually-hidden"> {{ item.material.title }}</span></a>
+              {% endif %}
+              {% if user_can_manage %}
+                <form method="post" action="{% url 'collection_detail' collection.pk %}" class="inline-action-form reading-item-move-form">
+                  {% csrf_token %}
+                  <input type="hidden" name="material_id" value="{{ item.material_id }}">
+                  <button type="submit" name="action" value="move_up" class="button sm ghost"{% if forloop.first %} disabled{% endif %} aria-label="上移 {{ item.material.title }}">上移</button>
+                  <button type="submit" name="action" value="move_down" class="button sm ghost"{% if forloop.last %} disabled{% endif %} aria-label="下移 {{ item.material.title }}">下移</button>
+                </form>
                 <form method="post" action="{% url 'collection_detail' collection.pk %}" class="reading-item-edit-form">
                   {% csrf_token %}
                   <input type="hidden" name="action" value="update_item">
@@ -131,27 +147,33 @@
                   <input type="hidden" name="material_id" value="{{ item.material_id }}">
                   <button type="submit" class="link-button danger">移出</button>
                 </form>
-              </div>
-            {% endif %}
+              {% endif %}
+            </div>
           </li>
         {% endfor %}
         {% for mat in legacy_materials %}
           <li class="reading-item-card">
             <div class="reading-item-main">
               <div class="reading-item-head">
+                <span class="card-thumb-ext" data-ext="{{ mat|ext_badge_key }}" aria-hidden="true">{{ mat|ext_badge_label }}</span>
                 <a class="reading-item-title" href="{% url 'material_detail' mat.pk %}">{{ mat.title }}</a>
                 <span class="lifecycle-badge is-{{ mat.lifecycle_status }}">{{ mat.get_lifecycle_status_display }}</span>
               </div>
               <p class="muted">{{ mat.original_name|default:mat.get_record_type_display }} · {{ mat.uploaded_by|display_name }}</p>
             </div>
-            {% if user_can_manage %}
-              <form method="post" action="{% url 'collection_detail' collection.pk %}" class="inline-action-form">
-                {% csrf_token %}
-                <input type="hidden" name="action" value="remove_item">
-                <input type="hidden" name="material_id" value="{{ mat.pk }}">
-                <button type="submit" class="link-button danger">移出</button>
-              </form>
-            {% endif %}
+            <div class="reading-item-controls">
+              {% if mat.current_version and mat.current_version.status != 'failed' and mat.current_version|can_preview %}
+                <a class="button sm ghost" href="{% url 'preview_material' mat.pk %}" data-quick-preview data-preview-title="{{ mat.title }}" data-detail-url="{% url 'material_detail' mat.pk %}" data-download-url="{% url 'download_material' mat.pk %}">快速预览<span class="visually-hidden"> {{ mat.title }}</span></a>
+              {% endif %}
+              {% if user_can_manage %}
+                <form method="post" action="{% url 'collection_detail' collection.pk %}" class="inline-action-form">
+                  {% csrf_token %}
+                  <input type="hidden" name="action" value="remove_item">
+                  <input type="hidden" name="material_id" value="{{ mat.pk }}">
+                  <button type="submit" class="link-button danger">移出</button>
+                </form>
+              {% endif %}
+            </div>
           </li>
         {% endfor %}
       </ol>

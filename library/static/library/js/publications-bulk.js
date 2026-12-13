@@ -50,8 +50,25 @@
     const countEl = pubBulkBar.querySelector("[data-pub-selected-count]");
     const clearBtn = pubBulkBar.querySelector("[data-pub-clear-selection]");
     const copyStatus = document.querySelector("[data-pub-copy-status]");
-    const bulkCopyBtns = Array.from(pubBulkBar.querySelectorAll("[data-pub-bulk-copy]"));
+    const morePopover = document.getElementById("pub-bulk-more-popover");
+    const moreTrigger = pubBulkBar.querySelector(
+      '[data-popover-trigger="pub-bulk-more-popover"], [commandfor="pub-bulk-more-popover"]'
+    );
+    const bulkCopyBtns = Array.from(
+      new Set([
+        ...pubBulkBar.querySelectorAll("[data-pub-bulk-copy]"),
+        ...(morePopover ? morePopover.querySelectorAll("[data-pub-bulk-copy]") : []),
+      ])
+    );
     const boxes = Array.from(document.querySelectorAll("[data-pub-select]"));
+
+    const closeMorePopover = () => {
+      if (morePopover && typeof morePopover.hidePopover === "function") {
+        try {
+          morePopover.hidePopover();
+        } catch {}
+      }
+    };
 
     const syncPubSelection = () => {
       const selected = boxes.filter((box) => box.checked);
@@ -64,7 +81,9 @@
       bulkCopyBtns.forEach((btn) => {
         btn.disabled = count === 0;
       });
+      if (moreTrigger) moreTrigger.disabled = count === 0;
       if (clearBtn) clearBtn.disabled = count === 0;
+      if (count === 0) closeMorePopover();
       if (pubBulkBar.hasAttribute("data-sticky-bar")) {
         if (count > 0) {
           pubBulkBar.setAttribute("data-sticky-active", "");
@@ -108,6 +127,10 @@
             ? `[\n${entries.join(",\n")}\n]`
             : entries.join(format === "bibtex" || format === "ris" ? "\n\n" : "\n");
         const copied = Boolean(await copyText(joined, { trigger: btn, silent: true }));
+        const enclosingPopover = btn.closest("#pub-bulk-more-popover");
+        if (enclosingPopover) {
+          enclosingPopover.hidePopover?.();
+        }
         const labels = {
           gbt: "GB/T 7714",
           apa: "APA",

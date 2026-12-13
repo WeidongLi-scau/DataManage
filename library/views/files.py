@@ -23,7 +23,7 @@ from django.utils.http import content_disposition_header, http_date
 from django.views.decorators.cache import never_cache
 
 from ..models import MaterialVersion, RecentMaterialAccess
-from ..permissions import accessible_materials
+from ..permissions import accessible_materials, can_annotate_material
 from ..services.archives import (
     ARCHIVE_MIME_TYPES as ALL_ARCHIVE_MIME_TYPES,
 )
@@ -57,7 +57,7 @@ from ..services.preview import (
     validate_media_stream,
 )
 from ..services.search.passages import get_version_matched_pages
-from ..services.validation import parse_ascii_int, strip_nul
+from ..services.validation import MAX_DB_INT32, parse_ascii_int, strip_nul
 from ..services.watermark import apply_pdf_watermark, is_watermark_required_for_material
 from ._helpers import _audit, _call_audit, _compat
 
@@ -458,7 +458,9 @@ def download_material(request, material_id, version_id=None):
 @never_cache
 def preview_material(request, material_id, version_id=None):
     is_fragment = request.GET.get("fragment") == "1"
-    material = get_object_or_404(accessible_materials(request.user), pk=material_id)
+    material = get_object_or_404(
+        accessible_materials(request.user).select_related("folder", "folder__group"), pk=material_id
+    )
     version = (
         get_object_or_404(material.versions.defer("extracted_text"), pk=version_id)
         if version_id
@@ -573,6 +575,9 @@ def preview_material(request, material_id, version_id=None):
     sheet_index = parse_ascii_int(request.GET.get("sheet"), min_value=0, max_value=100) or 0
     table_page = parse_ascii_int(request.GET.get("tpage"), min_value=1, max_value=1000) or 1
     tiff_page = parse_ascii_int(request.GET.get("tiff_page"), min_value=1, max_value=1000) or 1
+    detail_query = strip_nul(request.GET.get("q") or "").strip()[:200]
+    initial_pdf_page = parse_ascii_int(request.GET.get("page"), min_value=1, max_value=MAX_DB_INT32)
+    can_annotate = can_annotate_material(request.user, material)
     preview_ctx = build_preview_context(
         version,
         content_type=content_type,
@@ -584,6 +589,14 @@ def preview_material(request, material_id, version_id=None):
         tiff_page=tiff_page,
         diagram_frame_url=_safe_diagram_frame_url(material.pk),
     )
+    pdf_page_matches = []
+    if (
+        detail_query
+        and preview_ctx.get("preview_kind") == "pdf"
+        and version is not None
+        and version.status != MaterialVersion.Status.FAILED
+    ):
+        pdf_page_matches = get_version_matched_pages(version.pk, detail_query)
     context = {
         "material": material,
         "preview_name": filename,
@@ -591,6 +604,10 @@ def preview_material(request, material_id, version_id=None):
         "preview_url": preview_url,
         "preview_version": version,
         "download_url": download_url,
+        "detail_query": detail_query,
+        "initial_pdf_page": initial_pdf_page,
+        "pdf_page_matches": pdf_page_matches,
+        "can_annotate": can_annotate,
         **preview_ctx,
     }
     if is_fragment:
