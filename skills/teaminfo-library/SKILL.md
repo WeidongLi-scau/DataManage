@@ -5,16 +5,16 @@ description: Use when operating TeamInfo literature/materials/publications/BibTe
 
 # TeamInfo Library
 
-Use `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py` (or MCP `teaminfo_mcp.py --profile read|research|collab|admin|all`) over `/api/v1/` Bearer PATs.
+Use `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py` (or MCP `teaminfo_mcp.py --profile core|read|research|collab|admin|all`) over `/api/v1/` Bearer PATs.
 
 **Violating the letter of the rules is violating the spirit of the rules.**
 
 ## Workflow
 
-1. **Auth**: `TEAMINFO_URL` + `TEAMINFO_TOKEN`, or `login --token-stdin` (`0600` `config.json`; `--ca-bundle`; non-loopback `http://` needs `--allow-insecure-http`); run `doctor` + `me`.
-2. **Read & Export**: `search`/`search-passages`/`page-matches`/`get`/`cite` (`gbt7714|apa|bibtex|json|ris|csljson|ieee|csv|xlsx`), `similar-materials`/`material-graph`, `notifications`/`notification-read`, `publications-compile`, `materials-export`, `collection-export`, `diff`, `zip-entries`/`zip-download` (`.zip`/`.tar*`/`.7z`/`.rar`), `deleted-list`, `batch-status ID`; slice `text ID --offset 0 --limit 20000` (`cap 50000`) or `download`.
-3. **Write & Sync**: Pass `version_token` (`--expected-updated-at` on `update`, `replace`, `version-restore`, `lifecycle`, `cross-group-move`, `adopt-metadata`, `convert-to-zip`, `folder`, `filter`, `annotate`); preflight `--dry-run` on `upload`, `upload-chunked`, `organize`, `bulk-metadata`, `bib-import`, `sync push` (`--confirm-public`, `--on-conflict fail|skip|retry`, auto-chunks `>max_upload_size`), `sync pull` (`--on-conflict skip|backup|overwrite`, `.teaminfo-sync-manifest.json`), then confirm. Use `upload-chunked` for large files (<= 2 GiB).
-4. **Govern & Share**: `lock`/`folder-lock`, `bulk-lifecycle`, `relate add --type cites|extends|rebuttal|supersedes`, `share list|create|revoke`, `group`, `folder-template`, `extract-zip`, `collection`, `tag`, `annotation-resolve`.
+1. **Auth**: `TEAMINFO_URL` + `TEAMINFO_TOKEN`, or `login --token-stdin` (`0600` `config.json`; `--ca-bundle`; `--allow-insecure-http`); verify `doctor` + `me`.
+2. **Read & Export**: `search`/`search-passages`/`page-matches`/`get`/`cite` (`gbt7714|apa|bibtex|json|ris|csljson|ieee|csv|xlsx`), `stats-research`, `similar-materials`/`material-graph`, `notifications`/`notification-read`, `publications-compile`, `materials-export`, `collection-export`, `diff`, `zip-entries`/`zip-download`, `deleted-list`, `batch-status ID`; slice `text ID --offset 0 --limit 20000` (`<=50000`) or `download`.
+3. **Write & Sync**: Pass `version_token` (`--expected-updated-at` on `update`, `replace`, `version-restore`, `lifecycle`, `cross-group-move`, `adopt-metadata`, `convert-to-zip`, `folder`, `filter`, `annotate`); preflight `--dry-run` on `upload`, `upload-chunked`, `organize`, `bulk-metadata`, `bib-import`, `sync push` (`--confirm-public`, `--on-conflict fail|skip|retry`), `sync pull` (`--on-conflict skip|backup|overwrite`), then confirm.
+4. **Govern & MCP**: `lock`/`folder-lock`, `bulk-lifecycle`, `relate add`, `share`, `group`, `folder-template`, `extract-zip`, `collection`, `tag`, `annotate resolve`. MCP `--profile core` keeps high-frequency tools plus `teaminfo_stats_research`, `teaminfo_synthesize_evidence`, `teaminfo_governance_audit`.
 
 ## Hard Prohibitions
 
@@ -30,7 +30,7 @@ Prefix `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py` (`0` 
 
 | Task | Command |
 |---|---|
-| Read | `doctor`, `me`, `search --q Q`, `search-passages --q Q`, `page-matches ID --q Q`, `similar-materials ID`, `material-graph ID --hops 2` |
+| Read | `doctor`, `me`, `search --q Q`, `search-passages --q Q`, `page-matches ID --q Q`, `stats-research`, `similar-materials ID`, `material-graph ID --hops 2` |
 | Sync & archive | `sync push DIR --folder FID --dry-run`, `sync pull FID DIR --dry-run`, `zip-entries ID`, `zip-download ID --path P`, `extract-zip ID`, `materials-export`, `publications-compile`, `collection-export CID` |
 | Preflight | `check-hash FILE...`, `upload FILE --dry-run --group ID`, `upload-chunked FILE --dry-run`, `organize --items-file F --dry-run`, `bulk-metadata --file F --dry-run`, `bib-import F.bib --dry-run` |
 | Mutate | `update ID --expected-updated-at TOK`, `adopt-metadata ID --expected-updated-at TOK`, `lifecycle ID STATUS --expected-updated-at TOK`, `bulk-lifecycle STATUS --material-ids 1,2`, `lock ID --lock` |
@@ -49,6 +49,6 @@ Prefix `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py` (`0` 
 
 ## References
 
-- [cli-reference.md](references/cli-reference.md) — Commands, MCP (`--profile`, resources, prompts), flags
+- [cli-reference.md](references/cli-reference.md) — Commands, MCP (`--profile`, composite tools), flags
 - [workflows.md](references/workflows.md) — Auth, read, upload, sync, organize, BibTeX
 - [safety-and-conflicts.md](references/safety-and-conflicts.md) — PAT, TLS, `403`/`404`/`409`, recycle bin

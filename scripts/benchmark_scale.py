@@ -67,6 +67,18 @@ SQL_QUERY_BUDGETS: dict[str, int] = {
     "home_date_filter": 20,
     "home_year_filter": 20,
     "publications_year_filter": 20,
+    "workbench": 18,
+    "home_passages": 16,
+    "publications_stats": 12,
+    "publications_compile": 10,
+    "collections": 12,
+    "suggested_metadata_queue": 12,
+    "projects": 10,
+    "notifications": 12,
+    "manage_tags": 10,
+    "manage_groups": 14,
+    "api_search_passages": 10,
+    "api_stats_research": 12,
 }
 
 _EXTRACT_SQL_RE = re.compile(r"(?<![A-Z0-9_])EXTRACT\(")
@@ -365,11 +377,13 @@ def seed_benchmark_data(
         MaterialRelation,
         MaterialTextChunk,
         MaterialVersion,
+        Notification,
         PersonalAccessToken,
         PublicationMetadata,
         RecentMaterialAccess,
         StarredMaterial,
         StoredFile,
+        Tag,
         UploadBatch,
         UploadBatchItem,
         UserAccountState,
@@ -605,6 +619,13 @@ def seed_benchmark_data(
 
             folder = active_folders[idx % len(active_folders)] if idx % 10 != 0 else None
             uploader = staff_user if idx % 3 == 0 else (member_user if idx % 3 == 1 else all_users[2 + (idx % 50)])
+            lifecycle_status = Material.LifecycleStatus.DRAFT
+            assigned_reviewer = None
+            due_date = None
+            if not is_deleted and record_type == Material.RecordType.MATERIAL and idx in (10, 11, 12, 13):
+                lifecycle_status = Material.LifecycleStatus.IN_REVIEW
+                assigned_reviewer = staff_user if idx in (10, 11) else None
+                due_date = now.date() + timedelta(days=3)
             materials.append(
                 Material(
                     title=title,
@@ -613,6 +634,9 @@ def seed_benchmark_data(
                     category=categories[idx % len(categories)],
                     tags="tactile,benchmark" if idx % 7 == 0 else f"topic-{idx % 12},archive",
                     record_type=record_type,
+                    lifecycle_status=lifecycle_status,
+                    assigned_reviewer=assigned_reviewer,
+                    due_date=due_date,
                     document_date=base_date - timedelta(days=idx % 900),
                     uploaded_by=uploader,
                     deleted_at=(now - timedelta(hours=(idx % 72) + 1)) if is_deleted else None,
@@ -624,6 +648,7 @@ def seed_benchmark_data(
 
         # 7. MaterialVersions
         versions: list[MaterialVersion] = []
+        sugg_pub_seen = 0
         for idx, mat in enumerate(materials):
             spec = blob_specs[idx % len(blob_specs)]
             sf = stored_files[idx % len(stored_files)]
@@ -635,6 +660,23 @@ def seed_benchmark_data(
                     if idx % 7 == 0
                     else f"extracted document body {idx}"
                 )
+            suggested_meta: dict[str, Any] = {}
+            if mat.deleted_at is None and mat.record_type == Material.RecordType.PUBLICATION and sugg_pub_seen < 12:
+                if sugg_pub_seen < 8:
+                    suggested_meta = {
+                        "title": mat.title,
+                        "doi": f"10.1000/sugg.{idx:04d}",
+                        "year": 2024,
+                        "source": "pdf",
+                    }
+                else:
+                    suggested_meta = {
+                        "title": mat.title,
+                        "doi": f"10.1000/sugg.{idx:04d}",
+                        "queue_dismissed": True,
+                        "source": "pdf",
+                    }
+                sugg_pub_seen += 1
             versions.append(
                 MaterialVersion(
                     material=mat,
@@ -647,6 +689,7 @@ def seed_benchmark_data(
                     file_size=spec["size"],
                     sha256=spec["sha256"],
                     extracted_text=extracted,
+                    suggested_metadata=suggested_meta,
                     status=MaterialVersion.Status.READY,
                     created_by=mat.uploaded_by,
                 )
@@ -658,10 +701,10 @@ def seed_benchmark_data(
             mat.current_version = ver
         Material.objects.bulk_update(materials, ["current_version"], batch_size=500)
 
-        if realistic_text_kb > 0:
-            from library.services.search import chunk_search_tokens, iter_text_chunks
+        from library.services.search import chunk_search_tokens, iter_text_chunks
 
-            chunk_rows: list[MaterialTextChunk] = []
+        chunk_rows: list[MaterialTextChunk] = []
+        if realistic_text_kb > 0:
             for ver in versions:
                 for seq, piece in iter_text_chunks(ver.extracted_text):
                     chunk_rows.append(
@@ -672,8 +715,23 @@ def seed_benchmark_data(
                             search_tokens=chunk_search_tokens(piece),
                         )
                     )
-            if chunk_rows:
-                MaterialTextChunk.objects.bulk_create(chunk_rows, batch_size=500)
+        else:
+            sample_chunk_versions = [
+                ver for i, ver in enumerate(versions) if materials[i].deleted_at is None and i % 7 == 0
+            ][:40]
+            for ver in sample_chunk_versions:
+                for seq, piece in iter_text_chunks(ver.extracted_text):
+                    chunk_rows.append(
+                        MaterialTextChunk(
+                            version_id=ver.id,
+                            seq=seq,
+                            page_number=1,
+                            content=piece,
+                            search_tokens=chunk_search_tokens(piece),
+                        )
+                    )
+        if chunk_rows:
+            MaterialTextChunk.objects.bulk_create(chunk_rows, batch_size=500)
 
         # 8. Material.groups & Material.collections M2M
         mat_grp_through = Material.groups.through
@@ -723,7 +781,7 @@ def seed_benchmark_data(
                     volume=str(10 + (idx % 20)),
                     issue=str(1 + (idx % 4)),
                     pages="1-12",
-                    doi=f"10.1000/bench.{idx:04d}",
+                    doi="" if (mat.deleted_at is None and idx < 8) else f"10.1000/bench.{idx:04d}",
                     url=f"https://example.org/papers/{idx:04d}",
                 )
             )
@@ -853,6 +911,36 @@ def seed_benchmark_data(
             batch_size=100,
         )
 
+        # 13. Tags (65 rows) + M2M links & Notifications (30 rows)
+        tag_objs = Tag.objects.bulk_create(
+            [Tag(name=f"bench-tag-{idx:02d}", slug=f"bench-tag-{idx:02d}") for idx in range(1, 66)]
+        )
+        tag_through = Material.tag_items.through
+        tag_through.objects.bulk_create(
+            [
+                tag_through(material_id=mat.id, tag_id=tag_objs[idx % len(tag_objs)].id)
+                for idx, mat in enumerate(active_materials[:130])
+            ],
+            ignore_conflicts=True,
+            batch_size=500,
+        )
+        Notification.objects.bulk_create(
+            [
+                Notification(
+                    recipient=staff_user if idx < 25 else member_user,
+                    actor=member_user if idx < 25 else staff_user,
+                    group=groups[idx % len(groups)],
+                    material=active_materials[idx % len(active_materials)],
+                    kind=Notification.Kind.MENTION if idx % 2 == 0 else Notification.Kind.REVIEW_ASSIGNED,
+                    title=f"Benchmark notification {idx:02d}",
+                    body=f"Benchmark notification body {idx:02d}",
+                    is_read=(idx % 3 != 0),
+                )
+                for idx in range(30)
+            ],
+            batch_size=100,
+        )
+
     if connection.vendor == "postgresql":
         with connection.cursor() as cur:
             cur.execute("ANALYZE;")
@@ -957,6 +1045,18 @@ def measure_sql_queries(
         ("quick_search", "/workspace/quick-search/?q=tactile", staff_user, None),
         ("api_materials", "/api/v1/materials/?q=tactile", None, pat_headers),
         ("api_workspace_recent", "/api/v1/workspace/recent/", None, pat_headers),
+        ("workbench", "/workbench/", staff_user, None),
+        ("home_passages", "/?view=passages&q=tactile", staff_user, None),
+        ("publications_stats", "/publications/stats/", staff_user, None),
+        ("publications_compile", "/publications/compile/", staff_user, None),
+        ("collections", "/collections/", staff_user, None),
+        ("suggested_metadata_queue", "/materials/suggested-metadata/", staff_user, None),
+        ("projects", "/projects/", staff_user, None),
+        ("notifications", "/notifications/", staff_user, None),
+        ("manage_tags", "/manage/tags/", staff_user, None),
+        ("manage_groups", "/manage/groups/", staff_user, None),
+        ("api_search_passages", "/api/v1/search/passages/?q=tactile", None, pat_headers),
+        ("api_stats_research", "/api/v1/stats/research/", None, pat_headers),
     ]
 
     results: list[dict[str, Any]] = []
@@ -1078,6 +1178,18 @@ def measure_http_latencies(base_url: str, seed_info: dict[str, Any], runs: int) 
         ("quick_search", "/workspace/quick-search/?q=tactile", staff_sess),
         ("api_materials", "/api/v1/materials/?q=tactile", api_sess),
         ("api_workspace_recent", "/api/v1/workspace/recent/", api_sess),
+        ("workbench", "/workbench/", staff_sess),
+        ("home_passages", "/?view=passages&q=tactile", staff_sess),
+        ("publications_stats", "/publications/stats/", staff_sess),
+        ("publications_compile", "/publications/compile/", staff_sess),
+        ("collections", "/collections/", staff_sess),
+        ("suggested_metadata_queue", "/materials/suggested-metadata/", staff_sess),
+        ("projects", "/projects/", staff_sess),
+        ("notifications", "/notifications/", staff_sess),
+        ("manage_tags", "/manage/tags/", staff_sess),
+        ("manage_groups", "/manage/groups/", staff_sess),
+        ("api_search_passages", "/api/v1/search/passages/?q=tactile", api_sess),
+        ("api_stats_research", "/api/v1/stats/research/", api_sess),
     ]
 
     results: list[dict[str, Any]] = []

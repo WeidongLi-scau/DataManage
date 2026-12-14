@@ -1479,6 +1479,31 @@ def _extract_table_from_payload(command: str, data: Any) -> tuple[list[str], lis
             for item in data["items"]
         ]
         return headers, rows
+    if command == "stats-research" and isinstance(data.get("overview"), dict):
+        overview = data["overview"]
+        rows: list[list[Any]] = [
+            ["overview", "accessible_group_count", overview.get("accessible_group_count")],
+            ["overview", "target_group_count", overview.get("target_group_count")],
+            ["overview", "total_publications", overview.get("total_publications")],
+            ["overview", "publications_with_file", overview.get("publications_with_file")],
+            ["overview", "publications_without_file", overview.get("publications_without_file")],
+            ["overview", "unclassified_cas_count", overview.get("unclassified_cas_count")],
+            ["overview", "unclassified_ccf_count", overview.get("unclassified_ccf_count")],
+            ["overview", "unspecified_author_role_count", overview.get("unspecified_author_role_count")],
+            ["overview", "template_completion_rate", overview.get("template_completion_rate")],
+            ["overview", "review_overdue", overview.get("review_overdue")],
+            ["overview", "review_sla_on_time_rate", overview.get("review_sla_on_time_rate")],
+        ]
+        for row in data.get("cas_distribution") or []:
+            if isinstance(row, dict):
+                rows.append(["cas", row.get("key"), f"{row.get('count', 0)} ({row.get('percent', 0.0)}%)"])
+        for row in data.get("ccf_distribution") or []:
+            if isinstance(row, dict):
+                rows.append(["ccf", row.get("key"), f"{row.get('count', 0)} ({row.get('percent', 0.0)}%)"])
+        for row in data.get("year_series") or []:
+            if isinstance(row, dict):
+                rows.append(["year", row.get("label", row.get("year")), row.get("count", 0)])
+        return ["SECTION", "METRIC", "VALUE"], rows
     return None
 
 
@@ -4774,6 +4799,42 @@ def _cmd_bulk_review(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_stats_research(args: argparse.Namespace) -> int:
+    query_items: list[tuple[str, str]] = []
+    group_val = getattr(args, "group", None)
+    if group_val is not None:
+        if int(group_val) < 1:
+            raise CLIError(EXIT_USAGE, "VALIDATION_ERROR", "--group must be >= 1.")
+        query_items.append(("group", str(int(group_val))))
+    year_from = getattr(args, "year_from", None)
+    if year_from is not None:
+        yf = int(year_from)
+        if yf < 1900 or yf > 2100:
+            raise CLIError(EXIT_USAGE, "VALIDATION_ERROR", "--year-from must be between 1900 and 2100.")
+        query_items.append(("year_from", str(yf)))
+    year_to = getattr(args, "year_to", None)
+    if year_to is not None:
+        yt = int(year_to)
+        if yt < 1900 or yt > 2100:
+            raise CLIError(EXIT_USAGE, "VALIDATION_ERROR", "--year-to must be between 1900 and 2100.")
+        query_items.append(("year_to", str(yt)))
+    if year_from is not None and year_to is not None and int(year_from) > int(year_to):
+        raise CLIError(EXIT_USAGE, "VALIDATION_ERROR", "--year-from cannot exceed --year-to.")
+
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="GET",
+        path="/api/v1/stats/research/",
+        timeout=timeout,
+        query_items=query_items,
+    )
+    _emit_output(args, "stats-research", data)
+    return EXIT_OK
+
+
 def _glob_to_regex(pattern: str) -> re.Pattern[str]:
     parts: list[str] = []
     i = 0
@@ -7425,6 +7486,17 @@ def build_parser() -> _CLIArgumentParser:
     brev_dn.add_argument("--clear-due-note", action="store_true", help="Clear review due_note")
     p_brev.add_argument("--dry-run", action="store_true", help="Preview batch review changes without committing")
     p_brev.set_defaults(handler=_cmd_bulk_review)
+
+    # stats-research
+    p_stats = subparsers.add_parser(
+        "stats-research",
+        parents=[sub_parent],
+        help="Summarize research publications, CAS/CCF tiers, templates, and review SLA stats",
+    )
+    p_stats.add_argument("--group", type=int, help="Filter by ArchiveGroup ID (>= 1)")
+    p_stats.add_argument("--year-from", type=int, help="Filter start publication year (1900..2100)")
+    p_stats.add_argument("--year-to", type=int, help="Filter end publication year (1900..2100)")
+    p_stats.set_defaults(handler=_cmd_stats_research)
 
     return parser
 

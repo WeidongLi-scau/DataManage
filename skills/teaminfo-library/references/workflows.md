@@ -36,7 +36,7 @@ Inspect `doctor --json` and `me --json` for:
 - `warnings`: fix `config_permissions_insecure` (`chmod 600 ~/.config/teaminfo/config.json`), heed `insecure_http_url` on non-loopback hosts, and upgrade if `version_drift` or `SKILL_VERSION_INCOMPATIBLE` appears.
 - For private/internal HTTPS CAs, pass `--ca-bundle /path/to/ca.pem` or export `TEAMINFO_CA_BUNDLE` (overrides `SSL_CERT_FILE`).
 
-Optional MCP stdio server (`teaminfo_mcp.py`, JSON-RPC 2.0 negotiating `2025-06-18`, `2025-03-26`, or `2024-11-05` over `stdin`/`stdout`, logs to `stderr`): configure MCP clients to launch `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py [--profile read|research|collab|admin|all]` with the same environment variables or `0600` config file. All 80 MCP tools include `annotations`, disallow `token`/`cookie`/`hard_purge` args, default `dry_run=true` on `teaminfo_upload`, `teaminfo_upload_chunked`, `teaminfo_bulk_metadata`, `teaminfo_organize_materials`, and `teaminfo_bib_import`, and execute via low-latency in-process dispatch (or `--subprocess` / `TEAMINFO_MCP_SUBPROCESS=1`), alongside MCP `resources` (`teaminfo://materials/{id}[/text]`) and workflow `prompts`.
+Optional MCP stdio server (`teaminfo_mcp.py`, JSON-RPC 2.0 negotiating `2025-06-18`, `2025-03-26`, or `2024-11-05` over `stdin`/`stdout`, logs to `stderr`): configure MCP clients to launch `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py [--profile core|read|research|collab|admin|all]` with the same environment variables or `0600` config file (`--profile core` exposes 19 high-frequency research/audit tools within a compact < 15 KB schema). All 91 MCP tools include `annotations`, disallow `token`/`cookie`/`hard_purge` args, default `dry_run=true` on `teaminfo_upload`, `teaminfo_upload_chunked`, `teaminfo_bulk_metadata`, `teaminfo_organize_materials`, and `teaminfo_bib_import`, and execute via low-latency in-process dispatch (or `--subprocess` / `TEAMINFO_MCP_SUBPROCESS=1`), alongside MCP `resources` (`teaminfo://materials/{id}[/text]`) and workflow `prompts`.
 
 ## 2. Search, Detail Inspection, Sliced Text, and Citations
 
@@ -63,12 +63,13 @@ Check `has_more` and `total_length` in the response. To inspect the next window,
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py download 108 -o ./paper_108.pdf
 ```
 
-### Citation Export
+### Citation Export & Research Stats
 
 ```bash
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py cite 42 55 --format bibtex
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py cite --ids 42,55 --format gbt7714
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py cite --group 3 --year 2025 --format apa
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py stats-research --group 3 --year-from 2023 --year-to 2026 --json
 ```
 
 ## 3. SHA-256 Preflight and Batch Upload

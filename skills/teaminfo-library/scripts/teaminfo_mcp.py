@@ -74,8 +74,6 @@ def _build_search_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
         ("document_before", "--document-before"),
         ("author", "--author"),
         ("author_role", "--author-role"),
-        ("cas_partition", "--cas-partition"),
-        ("ccf_rank", "--ccf-rank"),
         ("journal", "--journal"),
         ("volume", "--volume"),
         ("issue", "--issue"),
@@ -295,8 +293,6 @@ def _build_materials_export_args(args: dict[str, Any]) -> tuple[list[str], str |
         ("document_before", "--document-before"),
         ("author", "--author"),
         ("author_role", "--author-role"),
-        ("cas_partition", "--cas-partition"),
-        ("ccf_rank", "--ccf-rank"),
         ("journal", "--journal"),
         ("volume", "--volume"),
         ("issue", "--issue"),
@@ -1311,6 +1307,316 @@ def _build_bulk_review_args(args: dict[str, Any]) -> tuple[list[str], str | None
     if dry_run:
         cli.append("--dry-run")
     return cli, None
+
+
+def _build_stats_research_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["stats-research"]
+    if args.get("group") is not None:
+        cli.append(f"--group={int(args['group'])}")
+    year_from = args.get("year_from")
+    year_to = args.get("year_to")
+    if year_from is not None:
+        cli.append(f"--year-from={int(year_from)}")
+    if year_to is not None:
+        cli.append(f"--year-to={int(year_to)}")
+    if year_from is not None and year_to is not None and int(year_from) > int(year_to):
+        raise ValueError("year_from cannot exceed year_to.")
+    return cli, None
+
+
+def _validate_synthesize_evidence_args(args: dict[str, Any]) -> None:
+    if not str(args.get("query") or "").strip():
+        raise ValueError("query must not be blank.")
+
+
+def _validate_governance_audit_args(args: dict[str, Any]) -> None:
+    year_from = args.get("year_from")
+    year_to = args.get("year_to")
+    if year_from is not None and year_to is not None and int(year_from) > int(year_to):
+        raise ValueError("year_from cannot exceed year_to.")
+
+
+def _exec_cli_json(
+    cli_args: list[str],
+    *,
+    force_subprocess: bool = False,
+) -> tuple[bool, Any]:
+    rc, out_text, err_text = _exec_cli(cli_args, None, force_subprocess=force_subprocess)
+    if rc != 0:
+        return False, _format_cli_error_payload(rc, err_text)
+    cleaned = _scrub_pat_literals((out_text or "").strip())
+    if not cleaned:
+        return True, {}
+    try:
+        return True, _scrub_pat_literals(json.loads(cleaned))
+    except json.JSONDecodeError:
+        return True, {"raw": cleaned}
+
+
+def _handle_synthesize_evidence(
+    args: dict[str, Any],
+    *,
+    force_subprocess: bool = False,
+) -> tuple[bool, dict[str, Any]]:
+    query = str(args["query"]).strip()
+    citation_format = str(args.get("citation_format") or "bibtex")
+    max_materials = int(args.get("max_materials") or 5)
+    passages_per_material = int(args.get("passages_per_material") or 3)
+
+    sp_cli = [
+        "search-passages",
+        f"--q={query}",
+        "--page=1",
+        f"--page-size={min(100, max(10, max_materials * passages_per_material * 3))}",
+    ]
+    if args.get("group") is not None:
+        sp_cli.append(f"--group={int(args['group'])}")
+    if args.get("record_type") is not None:
+        sp_cli.append(f"--record-type={args['record_type']}")
+    if args.get("material_id") is not None:
+        sp_cli.append(f"--material-id={int(args['material_id'])}")
+
+    ok, sp_data = _exec_cli_json(sp_cli, force_subprocess=force_subprocess)
+    if not ok:
+        return True, sp_data
+    sp_dict = sp_data if isinstance(sp_data, dict) else {}
+    sp_items = sp_dict.get("items") or []
+
+    grouped_passages: dict[int, list[dict[str, Any]]] = {}
+    ordered_ids: list[int] = []
+    for hit in sp_items:
+        if not isinstance(hit, dict):
+            continue
+        mid = hit.get("material_id")
+        if isinstance(mid, bool) or not isinstance(mid, int):
+            continue
+        if mid not in grouped_passages:
+            if len(ordered_ids) >= max_materials:
+                continue
+            ordered_ids.append(mid)
+            grouped_passages[mid] = []
+        if len(grouped_passages[mid]) < passages_per_material:
+            grouped_passages[mid].append(hit)
+
+    if not ordered_ids:
+        if args.get("material_id") is not None:
+            mid = int(args["material_id"])
+            ordered_ids = [mid]
+            grouped_passages[mid] = []
+        else:
+            search_cli = ["search", f"--q={query}", "--page=1", f"--page-size={max_materials}"]
+            if args.get("group") is not None:
+                search_cli.append(f"--group={int(args['group'])}")
+            if args.get("record_type") is not None:
+                search_cli.append(f"--record-type={args['record_type']}")
+            s_ok, s_data = _exec_cli_json(search_cli, force_subprocess=force_subprocess)
+            if s_ok and isinstance(s_data, dict):
+                for mat_item in s_data.get("items") or []:
+                    if not isinstance(mat_item, dict):
+                        continue
+                    mid = mat_item.get("id")
+                    if isinstance(mid, bool) or not isinstance(mid, int):
+                        continue
+                    if mid not in grouped_passages and len(ordered_ids) < max_materials:
+                        ordered_ids.append(mid)
+                        grouped_passages[mid] = []
+
+    evidence: list[dict[str, Any]] = []
+    combined_text_citations: list[str] = []
+    combined_csl_citations: list[Any] = []
+
+    for mid in ordered_ids:
+        hits = grouped_passages.get(mid, [])
+        g_ok, mat_data = _exec_cli_json(["get", "--", str(mid)], force_subprocess=force_subprocess)
+        if not g_ok:
+            if args.get("material_id") is not None and len(ordered_ids) == 1:
+                return True, mat_data
+            mat_dict: dict[str, Any] = {}
+        else:
+            mat_dict = mat_data if isinstance(mat_data, dict) else {}
+
+        matched_pages = sorted(
+            {
+                h["page_number"]
+                for h in hits
+                if isinstance(h.get("page_number"), int) and not isinstance(h.get("page_number"), bool)
+            }
+        )
+        pm_matches: list[dict[str, Any]] = []
+        if not matched_pages:
+            pm_ok, pm_data = _exec_cli_json(
+                ["page-matches", f"--q={query}", "--", str(mid)],
+                force_subprocess=force_subprocess,
+            )
+            if pm_ok and isinstance(pm_data, dict):
+                pm_matches = [m for m in (pm_data.get("matches") or []) if isinstance(m, dict)]
+                matched_pages = sorted(
+                    {
+                        m["page_number"]
+                        for m in pm_matches
+                        if isinstance(m.get("page_number"), int) and not isinstance(m.get("page_number"), bool)
+                    }
+                )
+
+        passage_entries: list[dict[str, Any]] = []
+        for h in hits:
+            passage_entries.append(
+                {
+                    "page_number": h.get("page_number"),
+                    "score": h.get("score"),
+                    "snippet": h.get("snippet", ""),
+                    "char_start": h.get("char_start"),
+                    "char_end": h.get("char_end"),
+                }
+            )
+        if not passage_entries and pm_matches:
+            for m in pm_matches[:passages_per_material]:
+                passage_entries.append(
+                    {
+                        "page_number": m.get("page_number"),
+                        "score": m.get("score"),
+                        "snippet": m.get("snippet", ""),
+                    }
+                )
+
+        citations = mat_dict.get("citations") if isinstance(mat_dict.get("citations"), dict) else {}
+        pub = mat_dict.get("publication") if isinstance(mat_dict.get("publication"), dict) else {}
+        selected_cit = citations.get(citation_format)
+        if selected_cit:
+            if citation_format == "csljson":
+                combined_csl_citations.append(selected_cit)
+            else:
+                combined_text_citations.append(str(selected_cit))
+
+        fallback_title = hits[0].get("title", "") if hits else ""
+        evidence.append(
+            {
+                "material_id": mid,
+                "title": mat_dict.get("title") or fallback_title,
+                "record_type": mat_dict.get("record_type") or "",
+                "authors": pub.get("authors", ""),
+                "publication_year": pub.get("publication_year"),
+                "journal_name": pub.get("journal_name", ""),
+                "doi": pub.get("doi", ""),
+                "matched_pages": matched_pages,
+                "passages": passage_entries,
+                "citation": selected_cit,
+                "citations": citations,
+            }
+        )
+
+    combined: Any = combined_csl_citations if citation_format == "csljson" else "\n\n".join(combined_text_citations)
+    return False, {
+        "query": query,
+        "citation_format": citation_format,
+        "total_passage_hits": int(sp_dict.get("total_items") or len(sp_items)),
+        "material_count": len(evidence),
+        "evidence": evidence,
+        "combined_citations": combined,
+    }
+
+
+def _handle_governance_audit(
+    args: dict[str, Any],
+    *,
+    force_subprocess: bool = False,
+) -> tuple[bool, dict[str, Any]]:
+    sample_limit = int(args.get("sample_limit") or 10)
+    stats_cli, _ = _build_stats_research_args(args)
+    stats_ok, stats_data = _exec_cli_json(stats_cli, force_subprocess=force_subprocess)
+    if not stats_ok:
+        return True, stats_data
+    stats_dict = stats_data if isinstance(stats_data, dict) else {}
+
+    sm_cli = ["suggested-metadata", "list", "--page=1", f"--page-size={sample_limit}"]
+    if args.get("group") is not None:
+        sm_cli.append(f"--group={int(args['group'])}")
+    sm_ok, sm_data = _exec_cli_json(sm_cli, force_subprocess=force_subprocess)
+    if sm_ok and isinstance(sm_data, dict):
+        sm_items = sm_data.get("items") or []
+        sm_pag = sm_data.get("pagination") if isinstance(sm_data.get("pagination"), dict) else {}
+        sm_summary: dict[str, Any] = {
+            "pending_count": int(sm_pag.get("total_items") if sm_pag.get("total_items") is not None else len(sm_items)),
+            "sample_items": [
+                {
+                    "material_id": item.get("material_id"),
+                    "title": item.get("title"),
+                    "record_type": item.get("record_type"),
+                    "is_locked": bool(item.get("is_locked", False)),
+                    "blank_fields": [f.get("key") for f in (item.get("blank_fields") or []) if isinstance(f, dict)],
+                }
+                for item in sm_items[:sample_limit]
+                if isinstance(item, dict)
+            ],
+        }
+    else:
+        sm_summary = {"pending_count": None, "sample_items": [], "error": sm_data}
+
+    j_cli = ["journals", "list", "--filter=unclassified", "--page=1", f"--page-size={sample_limit}"]
+    j_ok, j_data = _exec_cli_json(j_cli, force_subprocess=force_subprocess)
+    if j_ok and isinstance(j_data, dict):
+        j_items = j_data.get("items") or []
+        j_pag = j_data.get("pagination") if isinstance(j_data.get("pagination"), dict) else {}
+        j_summary: dict[str, Any] = {
+            "unclassified_count": int(
+                j_pag.get("total_items") if j_pag.get("total_items") is not None else len(j_items)
+            ),
+            "sample_items": [
+                {
+                    "id": item.get("id"),
+                    "name": item.get("name"),
+                    "abbreviation": item.get("abbreviation"),
+                    "cas_partition": item.get("cas_partition", ""),
+                    "ccf_rank": item.get("ccf_rank", ""),
+                    "publication_count": item.get("publication_count", 0),
+                }
+                for item in j_items[:sample_limit]
+                if isinstance(item, dict)
+            ],
+        }
+    else:
+        j_summary = {"unclassified_count": None, "sample_items": [], "error": j_data}
+
+    overview = stats_dict.get("overview") if isinstance(stats_dict.get("overview"), dict) else {}
+    review_sla = stats_dict.get("review_sla") if isinstance(stats_dict.get("review_sla"), dict) else {}
+    tpl_comp = (
+        stats_dict.get("template_completeness") if isinstance(stats_dict.get("template_completeness"), dict) else {}
+    )
+
+    action_items: list[str] = []
+    if (sm_summary.get("pending_count") or 0) > 0:
+        action_items.append(f"{sm_summary['pending_count']} material(s) have pending suggested metadata.")
+    if (j_summary.get("unclassified_count") or 0) > 0:
+        action_items.append(f"{j_summary['unclassified_count']} active journal(s) lack CAS/CCF classification.")
+    if (overview.get("unclassified_cas_count") or 0) > 0 or (overview.get("unclassified_ccf_count") or 0) > 0:
+        action_items.append(
+            f"Publications missing tiers: CAS={overview.get('unclassified_cas_count', 0)}, "
+            f"CCF={overview.get('unclassified_ccf_count', 0)}."
+        )
+    if (review_sla.get("overdue_count") or 0) > 0 or (review_sla.get("unassigned_in_review_count") or 0) > 0:
+        action_items.append(
+            f"Review attention: overdue={review_sla.get('overdue_count', 0)}, "
+            f"unassigned_in_review={review_sla.get('unassigned_in_review_count', 0)}."
+        )
+    if (tpl_comp.get("total_required") or 0) > (tpl_comp.get("completed_required") or 0):
+        action_items.append(
+            f"Template deliverables: {tpl_comp.get('completed_required', 0)}/{tpl_comp.get('total_required', 0)} completed."
+        )
+
+    return False, {
+        "filters": stats_dict.get("filters")
+        or {
+            "group_id": args.get("group"),
+            "year_from": args.get("year_from"),
+            "year_to": args.get("year_to"),
+        },
+        "overview": overview,
+        "review_sla": review_sla,
+        "template_completeness": tpl_comp,
+        "suggested_metadata_queue": sm_summary,
+        "unclassified_journals": j_summary,
+        "action_items": action_items,
+    }
 
 
 TOOL_SPECS: dict[str, dict[str, Any]] = {
@@ -2774,6 +3080,57 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         },
         "builder": _build_bulk_review_args,
     },
+    "teaminfo_stats_research": {
+        "description": "Summarize research publication stats, CAS/CCF tiers, template completeness, and review SLA.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "group": {"type": "integer", "minimum": 1},
+                "year_from": {"type": "integer", "minimum": 1900, "maximum": 2100},
+                "year_to": {"type": "integer", "minimum": 1900, "maximum": 2100},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_stats_research_args,
+    },
+    "teaminfo_synthesize_evidence": {
+        "description": "Aggregate matched passages, exact page numbers, and formatted citations for a research query.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["query"],
+            "properties": {
+                "query": {"type": "string"},
+                "group": {"type": "integer", "minimum": 1},
+                "record_type": {"type": "string"},
+                "material_id": {"type": "integer", "minimum": 1},
+                "citation_format": {
+                    "type": "string",
+                    "enum": ["bibtex", "gbt7714", "apa", "ieee", "ris", "csljson"],
+                    "default": "bibtex",
+                },
+                "max_materials": {"type": "integer", "minimum": 1, "maximum": 10, "default": 5},
+                "passages_per_material": {"type": "integer", "minimum": 1, "maximum": 5, "default": 3},
+            },
+            "additionalProperties": False,
+        },
+        "validator": _validate_synthesize_evidence_args,
+        "handler": _handle_synthesize_evidence,
+    },
+    "teaminfo_governance_audit": {
+        "description": "Audit research stats, pending suggested metadata queue, and unclassified journals.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "group": {"type": "integer", "minimum": 1},
+                "year_from": {"type": "integer", "minimum": 1900, "maximum": 2100},
+                "year_to": {"type": "integer", "minimum": 1900, "maximum": 2100},
+                "sample_limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
+            },
+            "additionalProperties": False,
+        },
+        "validator": _validate_governance_audit_args,
+        "handler": _handle_governance_audit,
+    },
 }
 
 _READ_ONLY_TOOLS = frozenset(
@@ -2811,6 +3168,9 @@ _READ_ONLY_TOOLS = frozenset(
         "teaminfo_publications_compile",
         "teaminfo_journals_list",
         "teaminfo_suggested_metadata_list",
+        "teaminfo_stats_research",
+        "teaminfo_synthesize_evidence",
+        "teaminfo_governance_audit",
     }
 )
 
@@ -2921,10 +3281,38 @@ _PROFILE_READ = frozenset(
         "teaminfo_folder_template_list",
         "teaminfo_journals_list",
         "teaminfo_suggested_metadata_list",
+        "teaminfo_stats_research",
+        "teaminfo_synthesize_evidence",
+        "teaminfo_governance_audit",
+    }
+)
+
+_PROFILE_CORE = frozenset(
+    {
+        "teaminfo_whoami",
+        "teaminfo_search",
+        "teaminfo_search_passages",
+        "teaminfo_preview_page_matches",
+        "teaminfo_get_material",
+        "teaminfo_read_text",
+        "teaminfo_download",
+        "teaminfo_cite",
+        "teaminfo_stats_research",
+        "teaminfo_synthesize_evidence",
+        "teaminfo_governance_audit",
+        "teaminfo_similar_materials",
+        "teaminfo_material_graph",
+        "teaminfo_list_tree",
+        "teaminfo_upload",
+        "teaminfo_update_material",
+        "teaminfo_annotate_add",
+        "teaminfo_bib_import",
+        "teaminfo_suggested_metadata_list",
     }
 )
 
 TOOL_PROFILES: dict[str, frozenset[str]] = {
+    "core": _PROFILE_CORE,
     "read": _PROFILE_READ,
     "research": _PROFILE_READ
     | frozenset(
@@ -3320,8 +3708,56 @@ def _call_tool(
     if spec is None:
         raise KeyError(name)
     _validate_tool_arguments(spec, arguments)
-    cli_args, stdin_text = spec["builder"](arguments)
+    validator = spec.get("validator")
+    if validator is not None:
+        validator(arguments)
     timeout = _resolve_mcp_timeout()
+    handler = spec.get("handler")
+    if handler is not None:
+        try:
+            is_err, payload = handler(arguments, force_subprocess=force_subprocess)
+        except subprocess.TimeoutExpired as exc:
+            err_msg = f"CLI command timed out after {timeout}s"
+            raw_err = exc.stderr
+            if isinstance(raw_err, bytes):
+                raw_err = raw_err.decode("utf-8", errors="replace")
+            if isinstance(raw_err, str) and raw_err.strip():
+                err_msg = f"{err_msg}: {raw_err.strip()}"
+            err_payload = {
+                "code": "CLI_TIMEOUT",
+                "message": _scrub_pat_literals(err_msg),
+                "details": {"timeout_seconds": timeout},
+            }
+            return {
+                "content": [{"type": "text", "text": json.dumps(err_payload, ensure_ascii=False)}],
+                "isError": True,
+            }
+        except OSError as exc:
+            err_payload = {
+                "code": "CLI_EXEC_ERROR",
+                "message": _scrub_pat_literals(f"Failed to execute CLI command: {exc}"),
+                "details": {},
+            }
+            return {
+                "content": [{"type": "text", "text": json.dumps(err_payload, ensure_ascii=False)}],
+                "isError": True,
+            }
+        except Exception as exc:
+            err_payload = {
+                "code": "CLI_EXEC_ERROR",
+                "message": _scrub_pat_literals(f"Failed to execute CLI command: {exc}"),
+                "details": {},
+            }
+            return {
+                "content": [{"type": "text", "text": json.dumps(err_payload, ensure_ascii=False)}],
+                "isError": True,
+            }
+        return {
+            "content": [{"type": "text", "text": json.dumps(_scrub_pat_literals(payload), ensure_ascii=False)}],
+            "isError": bool(is_err),
+        }
+
+    cli_args, stdin_text = spec["builder"](arguments)
     try:
         rc, out_text, err_text = _exec_cli(cli_args, stdin_text, force_subprocess=force_subprocess)
     except subprocess.TimeoutExpired as exc:
@@ -3623,7 +4059,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", action="version", version=f"teaminfo_mcp {CLI_VERSION}")
     parser.add_argument(
         "--profile",
-        choices=("read", "research", "collab", "admin", "all"),
+        choices=("core", "read", "research", "collab", "admin", "all"),
         default=None,
         help="Expose a curated subset of tools (default: TEAMINFO_MCP_PROFILE or 'all')",
     )
