@@ -1173,26 +1173,72 @@ class TestC2ExportsJournalsAndAgentSurfaces(TrackC2TempMediaMixin, TestCase):
         self.assertEqual(conflict_api.json()["error"]["details"]["conflict_count"], 1)
 
     def test_journal_metrics_compilation_zip_openapi_and_installer_check(self):
-        # Annual / Grant compilation ZIP via web & API
-        self.client.force_login(self.manager)
-        comp_resp = self.client.get(reverse("publications_compile") + "?cas_partition=1%E5%8C%BA")
-        self.assertEqual(comp_resp.status_code, 200)
-        zip_bytes = b"".join(comp_resp.streaming_content)
-        with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
-            names = set(zf.namelist())
-            self.assertTrue({"summary.xlsx", "REPORT.md", "references.bib"}.issubset(names))
-            report_md = zf.read("REPORT.md").decode("utf-8")
-            self.assertIn("中科院 1区", report_md)
-            self.assertIn("CCF A", report_md)
-            self.assertNotIn("Top Secret Beta Paper", report_md)
-            wb = load_workbook(io.BytesIO(zf.read("summary.xlsx")))
-            self.assertEqual(wb.sheetnames, ["成果明细", "统计汇总"])
-
-        api_comp = self.client.get(
-            reverse("agent_api:publications_compile") + "?ccf_rank=A",
-            HTTP_AUTHORIZATION=f"Bearer {self.mgr_raw_token}",
+        # Seed accessible negative-sample publication in group_a (3区, CCF C, 2022)
+        neg_journal = Journal.objects.create(
+            name="Negative Control Journal",
+            abbreviation="Neg. J.",
+            cas_partition="3区",
+            ccf_rank="C",
+            impact_factor="2.10",
+            issn="9999-0000",
         )
-        self.assertEqual(api_comp.status_code, 200)
+        neg_pub_mat, _ = self._create_material_with_file(
+            user=self.manager,
+            group=self.group_a,
+            folder=self.folder_a,
+            title="Negative Sample Partition Three Paper",
+            filename="neg_paper.pdf",
+            content=_make_blank_pdf_bytes(1),
+            record_type=Material.RecordType.PUBLICATION,
+            tags="negative-sample",
+        )
+        PublicationMetadata.objects.create(
+            material=neg_pub_mat,
+            authors="Wang Wu",
+            publication_year=2022,
+            journal=neg_journal,
+            journal_name=neg_journal.name,
+            doi="10.1109/NEG.2022.999",
+            entry_type="article",
+            citation_key="wang2022negative",
+        )
+
+        def _assert_filtered_bundle(zip_bytes: bytes):
+            with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+                names = set(zf.namelist())
+                self.assertTrue({"summary.xlsx", "REPORT.md", "references.bib"}.issubset(names))
+                report_md = zf.read("REPORT.md").decode("utf-8")
+                self.assertIn("Evil Formula Title", report_md)
+                self.assertIn("中科院 1区", report_md)
+                self.assertIn("CCF A", report_md)
+                self.assertNotIn("Negative Sample Partition Three Paper", report_md)
+                self.assertNotIn("Top Secret Beta Paper", report_md)
+
+                wb = load_workbook(io.BytesIO(zf.read("summary.xlsx")))
+                self.assertEqual(wb.sheetnames, ["成果明细", "统计汇总"])
+                detail_titles = [row[0] for row in wb["成果明细"].iter_rows(min_row=2, values_only=True)]
+                self.assertTrue(any("Evil Formula Title" in str(t) for t in detail_titles))
+                self.assertFalse(any("Negative Sample Partition Three Paper" in str(t) for t in detail_titles))
+                self.assertFalse(any("Top Secret Beta Paper" in str(t) for t in detail_titles))
+
+                bib_text = zf.read("references.bib").decode("utf-8")
+                self.assertIn("zhang2025testing", bib_text)
+                self.assertNotIn("wang2022negative", bib_text)
+
+        # Annual / Grant compilation ZIP via web & API across cas_partition, ccf_rank, year_from..year_to
+        self.client.force_login(self.manager)
+        for query in ("?cas_partition=1%E5%8C%BA", "?cas_partition=Q1", "?ccf_rank=A", "?year_from=2024&year_to=2025"):
+            comp_resp = self.client.get(reverse("publications_compile") + query)
+            self.assertEqual(comp_resp.status_code, 200, query)
+            _assert_filtered_bundle(b"".join(comp_resp.streaming_content))
+
+        for query in ("?cas_partition=1%E5%8C%BA", "?ccf_rank=A", "?year_from=2024&year_to=2025"):
+            api_comp = self.client.get(
+                reverse("agent_api:publications_compile") + query,
+                HTTP_AUTHORIZATION=f"Bearer {self.mgr_raw_token}",
+            )
+            self.assertEqual(api_comp.status_code, 200, query)
+            _assert_filtered_bundle(b"".join(api_comp.streaming_content))
 
         # OpenAPI includes C2 endpoints & Journal fields
         schema = build_openapi_schema()

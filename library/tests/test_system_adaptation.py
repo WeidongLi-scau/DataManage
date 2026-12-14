@@ -846,14 +846,17 @@ class SystemAdaptationM1ToM6Tests(TestCase):
             "orphan_reclaimable_bytes": 1500,
         }
 
+        queue_depths = {"default": 7, "search": 11, "notifications": 13, "ocr": 17}
+        failed_counts = {"default": 2, "search": 3, "notifications": 4, "ocr": 6}
+
         def _fake_queue(name, connection=None):
             q = MagicMock()
-            q.count = 11 if name == "search" else 7
+            q.count = queue_depths[name]
             return q
 
         def _fake_failed_registry(name, connection=None):
             reg = MagicMock()
-            reg.count = 3 if name == "search" else 2
+            reg.count = failed_counts[name]
             return reg
 
         fake_redis_mod = MagicMock()
@@ -879,8 +882,11 @@ class SystemAdaptationM1ToM6Tests(TestCase):
             self.assertEqual(resp.context[key], val, f"Missing/mismatched context key {key}")
         self.assertEqual(resp.context["rq_queue_depth"], 7)
         self.assertEqual(resp.context["rq_search_queue_depth"], 11)
-        self.assertEqual(resp.context["rq_failed_job_count"], 5)
+        self.assertEqual(resp.context["rq_notifications_queue_depth"], 13)
+        self.assertEqual(resp.context["rq_ocr_queue_depth"], 17)
+        self.assertEqual(resp.context["rq_failed_job_count"], 15)
         html = resp.content.decode("utf-8")
         self.assertIn("11", html)
+        self.assertIn("15", html)
         self.assertIn("5", html)
         self.assertIn("4", html)

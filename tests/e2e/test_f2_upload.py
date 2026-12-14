@@ -685,9 +685,14 @@ await page.route("**/upload/", async (route) => {
   uploadCallCount += 1;
   if (uploadCallCount === 1) {
     await route.fulfill({
-      status: 500,
+      status: 200,
       contentType: "application/json",
-      body: JSON.stringify({ ok: false, errors: ["temporary server error"] }),
+      body: JSON.stringify({
+        ok: true,
+        batch_id: 701,
+        batch_url: "/batches/701/",
+        items: [{ index: 0, ok: true }],
+      }),
     });
   } else if (uploadCallCount === 2) {
     await route.fulfill({

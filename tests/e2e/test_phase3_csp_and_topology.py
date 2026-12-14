@@ -1238,8 +1238,14 @@ print(json.dumps({"username": staff.username, "mat_id": mat.pk}))
             finally:
                 c.close()
 
-        # 3) Verify deploy/nginx.conf directive parity
-        nginx_conf = (REPO_ROOT / "deploy" / "nginx.conf").read_text(encoding="utf-8")
+        # 3) Verify deploy/nginx.conf directive parity (expanding /etc/nginx/snippets/*.conf)
+        raw_nginx_conf = (REPO_ROOT / "deploy" / "nginx.conf").read_text(encoding="utf-8")
+        snippets_dir = REPO_ROOT / "deploy" / "snippets"
+        nginx_conf = re.sub(
+            r"include\s+/etc/nginx/snippets/([A-Za-z0-9_.-]+\.conf)\s*;",
+            lambda m: (snippets_dir / m.group(1)).read_text(encoding="utf-8"),
+            raw_nginx_conf,
+        )
         internal_block = re.search(r"location\s+/internal-files/\s*\{([^}]+)\}", nginx_conf, re.S)
         self.assertIsNotNone(internal_block, "Missing location /internal-files/ in deploy/nginx.conf")
         internal_text = internal_block.group(1)

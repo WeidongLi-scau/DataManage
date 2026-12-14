@@ -482,6 +482,8 @@ class Phase2DisasterRecoveryScriptsTests(TestCase):
                 [
                     "--mode",
                     "sqlite",
+                    "--format",
+                    "2",
                     "--data-root",
                     str(data_root),
                     "--sqlite-path",
@@ -628,12 +630,10 @@ class Phase2DisasterRecoveryScriptsTests(TestCase):
                 meta_member = next(n for n in names if n.endswith("/metadata.txt"))
                 bundle_prefix = meta_member.rsplit("/", 1)[0]
                 meta_text = outer.extractfile(meta_member).read().decode("utf-8")
+                self.assertIn("format=3", meta_text)
                 self.assertIn("exclude_previews=1", meta_text)
-                files_tar_bytes = outer.extractfile(f"{bundle_prefix}/files.tar").read()
-                with tarfile.open(fileobj=io.BytesIO(files_tar_bytes), mode="r:") as inner:
-                    inner_names = inner.getnames()
-                    self.assertTrue(any("objects/" in n for n in inner_names))
-                    self.assertFalse(any("previews/" in n for n in inner_names))
+                self.assertTrue(any(n.startswith(f"{bundle_prefix}/files/objects/") for n in names))
+                self.assertFalse(any("previews/" in n or "thumbnails/" in n or "tiff_pages/" in n for n in names))
 
             res_chk = self._run_script("restore-check.sh", ["--archive", str(newest_archive)])
             self.assertEqual(res_chk.returncode, 0, res_chk.stderr)
@@ -693,27 +693,27 @@ class Phase2DisasterRecoveryScriptsTests(TestCase):
             self.assertEqual(rst_v1.returncode, 0, rst_v1.stderr)
             self.assertEqual((target_data / "files" / "legacy.txt").read_bytes(), b"legacy-v1")
 
-            # Unsupported format=3 rejected by both scripts
-            meta_v3 = b"format=3\ncreated_at=2026-11-29T00:00:00Z\nmode=sqlite\ngit_sha=test\n"
-            sums_v3 = (
-                f"{hashlib.sha256(meta_v3).hexdigest()}  metadata.txt\n"
+            # Unsupported format=99 rejected by both scripts
+            meta_v99 = b"format=99\ncreated_at=2026-11-29T00:00:00Z\nmode=sqlite\ngit_sha=test\n"
+            sums_v99 = (
+                f"{hashlib.sha256(meta_v99).hexdigest()}  metadata.txt\n"
                 f"{hashlib.sha256(db_bytes).hexdigest()}  db.sqlite3\n"
                 f"{hashlib.sha256(inner_bytes).hexdigest()}  files.tar.gz\n"
             )
-            bundle_v3 = tmp / "v3.tar.gz"
+            bundle_v99 = tmp / "v99.tar.gz"
             _build_tar(
-                bundle_v3,
+                bundle_v99,
                 [
-                    ("b/metadata.txt", meta_v3, "file"),
+                    ("b/metadata.txt", meta_v99, "file"),
                     ("b/db.sqlite3", db_bytes, "file"),
                     ("b/files.tar.gz", inner_bytes, "file"),
-                    ("b/SHA256SUMS", sums_v3, "file"),
+                    ("b/SHA256SUMS", sums_v99, "file"),
                 ],
                 gzip_compress=True,
             )
-            self.assertNotEqual(self._run_script("restore-check.sh", ["--archive", str(bundle_v3)]).returncode, 0)
+            self.assertNotEqual(self._run_script("restore-check.sh", ["--archive", str(bundle_v99)]).returncode, 0)
             self.assertNotEqual(
-                self._run_script("restore.sh", ["--dry-run", "--archive", str(bundle_v3)]).returncode,
+                self._run_script("restore.sh", ["--dry-run", "--archive", str(bundle_v99)]).returncode,
                 0,
             )
 
@@ -864,12 +864,14 @@ class Phase2DisasterRecoveryScriptsTests(TestCase):
             log_text = log_file.read_text(encoding="utf-8")
             lines = [line for line in log_text.splitlines() if line.startswith("ENV_HOST_DATA_ROOT=")]
 
-            stop_idx = next(i for i, line in enumerate(lines) if "stop web worker nginx" in line)
+            stop_idx = next(i for i, line in enumerate(lines) if "stop web worker maintenance nginx" in line)
+            pg_dump_idx = next(i for i, line in enumerate(lines) if " pg_dump " in line)
             psql_idx = next(i for i, line in enumerate(lines) if " psql " in line)
             restore_idx = next(i for i, line in enumerate(lines) if " pg_restore " in line)
             up_idx = next(i for i, line in enumerate(lines) if " up -d" in line)
 
-            self.assertLess(stop_idx, psql_idx)
+            self.assertLess(stop_idx, pg_dump_idx)
+            self.assertLess(pg_dump_idx, psql_idx)
             self.assertLess(psql_idx, restore_idx)
             self.assertLess(restore_idx, up_idx)
 
@@ -904,7 +906,7 @@ class Phase2ContainerBuildTests(TestCase):
         compose_data = yaml.safe_load((repo_root / "compose.yaml").read_text(encoding="utf-8"))
 
         # Must split into base, web, worker stages keeping UID 10001 and COPY --chown
-        self.assertRegex(dockerfile_text, r"FROM\s+python:3\.13-slim-bookworm\s+AS\s+base")
+        self.assertRegex(dockerfile_text, r"FROM\s+python:3\.13-slim-bookworm(?:@sha256:[0-9a-f]{64})?\s+AS\s+base")
         self.assertRegex(dockerfile_text, r"FROM\s+base\s+AS\s+web")
         self.assertRegex(dockerfile_text, r"FROM\s+base\s+AS\s+worker")
         self.assertIn("--uid 10001", dockerfile_text)

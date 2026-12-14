@@ -1546,7 +1546,7 @@ class Phase4BenchmarkAndCiRegressionTests(TestCase):
         self.assertIn("--parallel-mode", unit_runs)
         self.assertIn("--parallel=auto", unit_runs)
         self.assertIn("coverage combine", unit_runs)
-        self.assertIn("--fail-under=80", unit_runs)
+        self.assertIn("--fail-under=85", unit_runs)
         self.assertIn("test_debug_static_handler", unit_runs)
 
         # e2e-tests weighted shards, Playwright cache, LibreOffice, DEBUG=0 only

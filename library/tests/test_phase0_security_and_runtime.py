@@ -938,12 +938,12 @@ class RuntimeSignalsThrottleAndSQLitePragmasTests(TestCase):
         AuditLog.objects.create(actor=self.user, action="login.success", details={"remote_ip": ip})
         self.assertFalse(_is_login_throttled(self.user.username, ip))
 
-        # Verify supports_json_field_contains=True selects details__contains without breaking query builder
-        with patch.object(connection.features, "supports_json_field_contains", True):
-            with patch("library.views.auth.AuditLog.objects.filter") as mock_filter:
-                mock_filter.return_value.count.return_value = 999
-                self.assertTrue(_is_login_throttled("someone", ip))
-                self.assertIn("details__contains", mock_filter.call_args.kwargs)
+        # Verify indexed remote_ip column is used for both ip_limit and user_limit queries
+        with patch("library.views.auth.AuditLog.objects.filter") as mock_filter:
+            mock_filter.return_value.count.return_value = 999
+            self.assertTrue(_is_login_throttled("someone", ip))
+            self.assertEqual(mock_filter.call_args.kwargs.get("remote_ip"), ip)
+            self.assertNotIn("details__contains", mock_filter.call_args.kwargs)
 
     def test_sqlite_connection_created_pragmas(self):
         if connection.vendor == "sqlite":
@@ -1083,17 +1083,37 @@ class Phase0SentinelAndSecurityTests(TestCase):
         self.assertEqual(self.client.get(reverse("upload_batch_status", args=[batch.pk])).status_code, 404)
 
     def test_p0_2_nginx_forwarded_proto_map_and_realip_config(self):
-        conf = (Path(settings.BASE_DIR) / "deploy" / "nginx.conf").read_text(encoding="utf-8")
+        import re
+
+        snippets_dir = Path(settings.BASE_DIR) / "deploy" / "snippets"
+        raw_conf = (Path(settings.BASE_DIR) / "deploy" / "nginx.conf").read_text(encoding="utf-8")
+        conf = re.sub(
+            r"include\s+/etc/nginx/snippets/([A-Za-z0-9_.-]+\.conf)\s*;",
+            lambda m: (snippets_dir / m.group(1)).read_text(encoding="utf-8"),
+            raw_conf,
+        )
         self.assertRegex(
             conf,
-            r"map\s+\$http_x_forwarded_proto\s+\$teaminfo_forwarded_proto\s*\{[^}]*"
+            r"geo\s+\$realip_remote_addr\s+\$teaminfo_trusted_proxy\s*\{[^}]*"
+            r"default\s+0;\s*127\.0\.0\.1/32\s+1;\s*::1/128\s+1;[^}]*\}",
+        )
+        self.assertRegex(
+            conf,
+            r"map\s+\$http_x_forwarded_proto\s+\$teaminfo_candidate_proto\s*\{[^}]*"
             r"default\s+\$scheme;\s*https\s+https;\s*http\s+http;\s*\}",
         )
-        self.assertEqual(conf.count("proxy_set_header X-Forwarded-Proto $teaminfo_forwarded_proto;"), 8)
-        self.assertIn("location ^~ /api/v1/uploads/chunked/", conf)
-        chunked_block = conf.split("location ^~ /api/v1/uploads/chunked/", 1)[1].split("location ", 1)[0]
-        self.assertIn("proxy_set_header X-Forwarded-Proto $teaminfo_forwarded_proto;", chunked_block)
-        self.assertIn("proxy_set_header X-Request-ID $request_id;", chunked_block)
+        self.assertRegex(
+            conf,
+            r'map\s+"\$teaminfo_trusted_proxy:\$teaminfo_candidate_proto"\s+\$teaminfo_forwarded_proto\s*\{[^}]*'
+            r'default\s+\$scheme;\s*"1:https"\s+https;\s*"1:http"\s+http;\s*\}',
+        )
+        self.assertGreaterEqual(conf.count("proxy_set_header X-Forwarded-Proto $teaminfo_forwarded_proto;"), 10)
+        for chunked_loc in ("location ^~ /upload/chunked/", "location ^~ /api/v1/uploads/chunked/"):
+            self.assertIn(chunked_loc, conf)
+            chunked_block = conf.split(chunked_loc, 1)[1].split("location ", 1)[0]
+            self.assertIn("proxy_set_header X-Forwarded-Proto $teaminfo_forwarded_proto;", chunked_block)
+            self.assertIn("proxy_set_header X-Request-ID $request_id;", chunked_block)
+            self.assertIn("client_max_body_size 205m;", chunked_block)
         self.assertNotIn("proxy_set_header X-Forwarded-Proto $scheme;", conf)
         self.assertIn("include /etc/nginx/realip*.conf;", conf)
         self.assertNotIn("/etc/nginx/conf.d/realip", conf)

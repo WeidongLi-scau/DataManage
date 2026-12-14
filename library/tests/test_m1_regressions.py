@@ -164,6 +164,9 @@ class M1SecurityTests(TestCase):
         compose_text = (settings.BASE_DIR / "compose.yaml").read_text(encoding="utf-8")
         env_example_text = (settings.BASE_DIR / ".env.example").read_text(encoding="utf-8")
         nginx_text = (settings.BASE_DIR / "deploy" / "nginx.conf").read_text(encoding="utf-8")
+        proxy_params_text = (settings.BASE_DIR / "deploy" / "snippets" / "proxy_params.conf").read_text(
+            encoding="utf-8"
+        )
         self.assertIn("127.0.0.1/32,10.250.10.0/24", compose_text)
         self.assertIn("TRUSTED_PROXY_CIDRS=127.0.0.1/32,10.250.10.0/24", env_example_text)
         self.assertNotIn("172.16.0.0/12", compose_text)
@@ -173,7 +176,9 @@ class M1SecurityTests(TestCase):
         self.assertNotIn("10.0.0.0/8", env_example_text)
         self.assertNotIn("192.168.0.0/16", env_example_text)
         self.assertNotIn("$proxy_add_x_forwarded_for", nginx_text)
-        self.assertIn("proxy_set_header X-Forwarded-For $remote_addr;", nginx_text)
+        self.assertNotIn("$proxy_add_x_forwarded_for", proxy_params_text)
+        self.assertIn("include /etc/nginx/snippets/proxy_params.conf;", nginx_text)
+        self.assertIn("proxy_set_header X-Forwarded-For $remote_addr;", proxy_params_text)
 
         factory = RequestFactory()
         with override_settings(TRUSTED_PROXY_CIDRS=["127.0.0.1/32", "172.16.0.0/12"]):

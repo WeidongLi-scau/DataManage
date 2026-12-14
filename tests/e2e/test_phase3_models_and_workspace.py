@@ -2022,7 +2022,7 @@ await page.click('.save-filter-form button[type="submit"]');
 await page.waitForSelector('[data-preset-chip][data-query*="q=Optical"]');
 
 const lsState = await page.evaluate((userId) => ({
-  scoped: localStorage.getItem(`teaminfo:saved-filters:u${userId}`),
+  scoped: localStorage.getItem(`teaminfo:saved-filters:u${userId}:home`),
   legacy: localStorage.getItem("teaminfo:saved-filters"),
 }), payload.userId);
 if (!lsState.scoped || !lsState.scoped.includes("q=Optical") || lsState.legacy !== null) {

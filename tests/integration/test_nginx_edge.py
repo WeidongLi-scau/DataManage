@@ -21,12 +21,30 @@ NGINX_CONF_PATH = REPO_ROOT / "deploy" / "nginx.conf"
 PROXIED_LOCATIONS = (
     "/",
     "= /login/",
+    "= /login/2fa/",
+    "^~ /login/oidc/",
+    "^~ /s/",
     "= /password/change/",
     "= /account/",
     "= /account/agent-skill/",
     "^~ /admin/",
+    "^~ /upload/chunked/",
+    "^~ /api/v1/uploads/chunked/",
     "^~ /api/v1/",
 )
+
+
+def _expand_nginx_snippets(conf_text: str) -> str:
+    snippets_dir = REPO_ROOT / "deploy" / "snippets"
+
+    def _replace(match: re.Match[str]) -> str:
+        snippet_name = match.group(1)
+        snippet_path = snippets_dir / snippet_name
+        if snippet_path.is_file():
+            return _expand_nginx_snippets(snippet_path.read_text(encoding="utf-8"))
+        return match.group(0)
+
+    return re.sub(r"include\s+/etc/nginx/snippets/([A-Za-z0-9_.-]+\.conf)\s*;", _replace, conf_text)
 
 
 def _extract_nginx_location_blocks(conf_text: str) -> dict[str, str]:
@@ -74,10 +92,16 @@ def _build_nginx_wrapper(
     static_dir = work_dir / "static"
     files_dir = work_dir / "files"
     logs_dir = work_dir / "logs"
-    for d in (static_dir, files_dir, logs_dir):
+    snippets_dir = work_dir / "snippets"
+    for d in (static_dir, files_dir, logs_dir, snippets_dir):
         d.mkdir(parents=True, exist_ok=True)
     for sub in ("body", "proxy", "fastcgi", "uwsgi", "scgi"):
         (work_dir / sub).mkdir(parents=True, exist_ok=True)
+
+    for snippet_file in (REPO_ROOT / "deploy" / "snippets").glob("*.conf"):
+        snippet_text = snippet_file.read_text(encoding="utf-8")
+        snippet_text = snippet_text.replace("/etc/nginx/snippets/", str(snippets_dir).rstrip("/") + "/")
+        (snippets_dir / snippet_file.name).write_text(snippet_text, encoding="utf-8")
 
     rendered = conf_text
     rendered = rendered.replace("listen 80;", f"listen 127.0.0.1:{listen_port};")
@@ -85,6 +109,7 @@ def _build_nginx_wrapper(
     rendered = rendered.replace("/srv/static/", str(static_dir).rstrip("/") + "/")
     rendered = rendered.replace("/app/data/files/", str(files_dir).rstrip("/") + "/")
     rendered = rendered.replace("/var/log/nginx/access.log", str(logs_dir / "access.log"))
+    rendered = rendered.replace("/etc/nginx/snippets/", str(snippets_dir).rstrip("/") + "/")
     rendered = rendered.replace("include /etc/nginx/realip*.conf;", f"include {realip_glob};")
 
     mime_types = Path("/etc/nginx/mime.types")
@@ -122,25 +147,58 @@ class NginxEdgeConfigTests(unittest.TestCase):
     """Static and nginx-binary checks for deploy/nginx.conf Decision 1 Option A."""
 
     def test_nginx_conf_forwarded_proto_map_and_realip_include(self) -> None:
-        conf_text = NGINX_CONF_PATH.read_text(encoding="utf-8")
+        import json
+
+        raw_conf_text = NGINX_CONF_PATH.read_text(encoding="utf-8")
+        conf_text = _expand_nginx_snippets(raw_conf_text)
         server_idx = conf_text.find("server {")
         self.assertGreater(server_idx, 0, "Missing server { block in deploy/nginx.conf")
         http_preamble = conf_text[:server_idx]
 
+        geo_match = re.search(
+            r"geo\s+\$realip_remote_addr\s+\$teaminfo_trusted_proxy\s*\{([^}]*)\}",
+            http_preamble,
+            flags=re.S,
+        )
+        self.assertIsNotNone(geo_match, "deploy/nginx.conf must define geo $realip_remote_addr $teaminfo_trusted_proxy")
+        assert geo_match is not None
+        geo_body = geo_match.group(1)
+        self.assertRegex(geo_body, r"\bdefault\s+0\s*;")
+        self.assertRegex(geo_body, r"127\.0\.0\.1/32\s+1\s*;")
+        self.assertRegex(geo_body, r"::1/128\s+1\s*;")
+        self.assertNotIn("172.", geo_body)
+        self.assertNotIn("10.", geo_body)
+        self.assertNotIn("192.168.", geo_body)
+
+        cand_match = re.search(
+            r"map\s+\$http_x_forwarded_proto\s+\$teaminfo_candidate_proto\s*\{([^}]*)\}",
+            http_preamble,
+            flags=re.S,
+        )
+        self.assertIsNotNone(
+            cand_match,
+            "deploy/nginx.conf must define `map $http_x_forwarded_proto $teaminfo_candidate_proto` in http context",
+        )
+        assert cand_match is not None
+        cand_body = cand_match.group(1)
+        self.assertRegex(cand_body, r"\bdefault\s+\$scheme\s*;")
+        self.assertRegex(cand_body, r"\bhttps\s+https\s*;")
+        self.assertRegex(cand_body, r"\bhttp\s+http\s*;")
+
         map_match = re.search(
-            r"map\s+\$http_x_forwarded_proto\s+\$teaminfo_forwarded_proto\s*\{([^}]*)\}",
+            r'map\s+"\$teaminfo_trusted_proxy:\$teaminfo_candidate_proto"\s+\$teaminfo_forwarded_proto\s*\{([^}]*)\}',
             http_preamble,
             flags=re.S,
         )
         self.assertIsNotNone(
             map_match,
-            "deploy/nginx.conf must define `map $http_x_forwarded_proto $teaminfo_forwarded_proto` in http context",
+            "deploy/nginx.conf must gate $teaminfo_forwarded_proto on $teaminfo_trusted_proxy",
         )
         assert map_match is not None
         map_body = map_match.group(1)
         self.assertRegex(map_body, r"\bdefault\s+\$scheme\s*;")
-        self.assertRegex(map_body, r"\bhttps\s+https\s*;")
-        self.assertRegex(map_body, r"\bhttp\s+http\s*;")
+        self.assertRegex(map_body, r'"1:https"\s+https\s*;')
+        self.assertRegex(map_body, r'"1:http"\s+http\s*;')
 
         self.assertIn("include /etc/nginx/realip*.conf;", http_preamble)
         self.assertNotIn("/etc/nginx/conf.d/realip", conf_text)
@@ -161,6 +219,36 @@ class NginxEdgeConfigTests(unittest.TestCase):
                 body,
                 f"Location {loc} must preserve anti-spoofing X-Forwarded-For $remote_addr",
             )
+
+        # Track A A5 edge hardening checks: chunked body size, limit_req, JSON error mappings
+        for chunked_loc in ("^~ /upload/chunked/", "^~ /api/v1/uploads/chunked/"):
+            self.assertIn("client_max_body_size 205m;", blocks[chunked_loc])
+            self.assertIn("limit_req zone=chunk_upload_limit", blocks[chunked_loc])
+
+        self.assertIn("limit_req zone=twofa_limit", blocks["= /login/2fa/"])
+        self.assertIn("limit_req zone=oidc_limit", blocks["^~ /login/oidc/"])
+        self.assertIn("limit_req zone=share_limit", blocks["^~ /s/"])
+        self.assertIn("limit_req zone=share_post_limit", blocks["^~ /s/"])
+        self.assertIn("limit_req zone=api_limit", blocks["^~ /api/v1/"])
+
+        for api_loc in ("^~ /upload/chunked/", "^~ /api/v1/uploads/chunked/", "^~ /api/v1/"):
+            api_body = blocks[api_loc]
+            self.assertIn("proxy_intercept_errors off;", api_body)
+            for code in (413, 429, 502, 504):
+                self.assertIn(f"error_page {code} @api_{code};", api_body)
+
+        for code, expected_err_code in (
+            (413, "PAYLOAD_TOO_LARGE"),
+            (429, "RATE_LIMITED"),
+            (502, "BAD_GATEWAY"),
+            (504, "GATEWAY_TIMEOUT"),
+        ):
+            err_block = blocks[f"@api_{code}"]
+            self.assertIn('default_type "application/json; charset=utf-8";', err_block)
+            m = re.search(rf"return\s+{code}\s+'([^']+)';", err_block, flags=re.S)
+            self.assertIsNotNone(m, f"@api_{code} missing JSON return")
+            payload = json.loads(m.group(1))
+            self.assertEqual(payload["error"]["code"], expected_err_code)
 
     def test_nginx_binary_syntax_and_forwarded_proto_proxy_behavior(self) -> None:
         nginx_bin = shutil.which("nginx")

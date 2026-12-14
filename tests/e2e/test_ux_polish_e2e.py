@@ -860,7 +860,7 @@ try {
   // 3) R4.2 Workbench KPI anchors, localStorage resume badge, empty summary, annotation page link
   await page.evaluate(
     ({ matId, verId }) => {
-      localStorage.setItem(`teaminfo:pdf-pos:m${matId}:v${verId}`, JSON.stringify({ page: 3, scale: 1.25 }));
+      localStorage.setItem(`teaminfo:pdf-pos:m${matId}:v${verId}`, JSON.stringify({ page: 3, scale: 1.25, ts: Date.now() + 5000 }));
     },
     { matId: payload.outlineMatId, verId: payload.outlineVerId }
   );

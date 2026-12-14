@@ -1269,7 +1269,8 @@ console.log(JSON.stringify({
         self.assertEqual(res["csrfFromInput"], "input-csrf-456")
 
     def test_p3_1_upload_queue_hardening_contract_and_vm_behavior(self) -> None:
-        js_path = self.base_dir / "library" / "static" / "library" / "js" / "upload-queue.js"
+        js_dir = self.base_dir / "library" / "static" / "library" / "js"
+        js_path = js_dir / "upload-queue.js"
         src = js_path.read_text(encoding="utf-8")
 
         # Structural, module-boundary, and CSP checks (no private helper name coupling)
@@ -1283,7 +1284,7 @@ console.log(JSON.stringify({
 const fs = require("fs");
 const vm = require("vm");
 const payload = JSON.parse(fs.readFileSync(0, "utf8"));
-const source = fs.readFileSync(payload.jsPath, "utf8");
+const sources = (payload.jsPaths || [payload.jsPath]).map((p) => fs.readFileSync(p, "utf8"));
 
 class FakeClassList {
   constructor(el) { this.el = el; this.set = new Set(); }
@@ -1503,56 +1504,78 @@ class FakeFormData {
   getAll(k) { return this.entries.filter(([ek]) => ek === k).map(([, v]) => v); }
 }
 
-const xhrLog = [];
-let xhrStep = 0;
-class FakeXHR {
-  constructor() {
-    this.listeners = {};
-    this.upload = { listeners: {}, addEventListener: (t, f) => (this.upload.listeners[t] ||= []).push(f) };
-    this.status = 0;
-    this.responseText = "";
+const makeScenario = (mode) => {
+  const xhrLog = [];
+  let xhrStep = 0;
+  class FakeXHR {
+    constructor() {
+      this.listeners = {};
+      this.upload = { listeners: {}, addEventListener: (t, f) => (this.upload.listeners[t] ||= []).push(f) };
+      this.status = 0;
+      this.responseText = "";
+    }
+    open(method, url) { this.method = method; this.url = url; }
+    setRequestHeader() {}
+    addEventListener(t, f) { (this.listeners[t] ||= []).push(f); }
+    abort() {}
+    send(fd) {
+      xhrStep += 1;
+      const files = fd.getAll("files").map((f) => f.name);
+      xhrLog.push({ step: xhrStep, files, batchId: fd.getAll("batch_id")[0] || null });
+      const step = xhrStep;
+      setTimeout(() => {
+        if (mode === "batch0_500" && step === 1) {
+          this.status = 500;
+          this.responseText = JSON.stringify({ ok: false, errors: ["temporary server error"] });
+        } else if (mode === "batch1_validation") {
+          if (step === 1) {
+            (this.upload.listeners.progress || []).forEach((fn) => fn({ lengthComputable: true, loaded: 10, total: 10 }));
+            this.status = 200;
+            this.responseText = JSON.stringify({
+              ok: true,
+              batch_id: 501,
+              batch_url: "/batches/501/",
+              items: files.map((_, idx) => ({ index: idx, ok: true })),
+            });
+          } else if (step === 2) {
+            (this.upload.listeners.progress || []).forEach((fn) => fn({ lengthComputable: true, loaded: 2, total: 10 }));
+            windowObj._transferredDuringChunk2 = transferredEl.textContent;
+            this.status = 400;
+            this.responseText = JSON.stringify({
+              ok: false,
+              batch_id: 501,
+              batch_url: "/batches/501/",
+              field_errors: { confirm_public: ["请确认公开可见性"] },
+              errors: ["请确认公开可见性"],
+            });
+          } else {
+            this.status = 200;
+            this.responseText = JSON.stringify({
+              ok: true,
+              batch_id: 501,
+              batch_url: "/batches/501/",
+              items: files.map((_, idx) => ({ index: idx, ok: true })),
+            });
+          }
+        } else {
+          this.status = 200;
+          this.responseText = JSON.stringify({
+            ok: true,
+            batch_id: 501,
+            batch_url: "/batches/501/",
+            items: files.map((_, idx) => ({ index: idx, ok: true })),
+          });
+        }
+        (this.listeners.load || []).forEach((fn) => fn());
+      }, 0);
+    }
   }
-  open(method, url) { this.method = method; this.url = url; }
-  setRequestHeader() {}
-  addEventListener(t, f) { (this.listeners[t] ||= []).push(f); }
-  abort() {}
-  send(fd) {
-    xhrStep += 1;
-    const files = fd.getAll("files").map((f) => f.name);
-    xhrLog.push({ step: xhrStep, files, batchId: fd.getAll("batch_id")[0] || null });
-    const step = xhrStep;
-    setTimeout(() => {
-      if (step === 1) {
-        (this.upload.listeners.progress || []).forEach((fn) => fn({ lengthComputable: true, loaded: 10, total: 10 }));
-        this.status = 500;
-        this.responseText = JSON.stringify({
-          ok: false,
-          errors: ["temporary server error"],
-        });
-      } else if (step === 2) {
-        (this.upload.listeners.progress || []).forEach((fn) => fn({ lengthComputable: true, loaded: 2, total: 10 }));
-        windowObj._transferredDuringChunk2 = transferredEl.textContent;
-        this.status = 400;
-        this.responseText = JSON.stringify({
-          ok: false,
-          batch_id: 501,
-          batch_url: "/batches/501/",
-          field_errors: { confirm_public: ["请确认公开可见性"] },
-          errors: ["请确认公开可见性"],
-        });
-      } else {
-        this.status = 200;
-        this.responseText = JSON.stringify({
-          ok: true,
-          batch_id: 501,
-          batch_url: "/batches/501/",
-          items: files.map((_, idx) => ({ index: idx, ok: true })),
-        });
-      }
-      (this.listeners.load || []).forEach((fn) => fn());
-    }, 0);
-  }
-}
+  return { xhrLog, FakeXHR };
+};
+
+const scenarioA = makeScenario("batch0_500");
+const xhrLog = scenarioA.xhrLog;
+let currentXHRClass = scenarioA.FakeXHR;
 
 const document = {
   createElement: (tag) => new FakeElement(tag),
@@ -1563,7 +1586,7 @@ const document = {
 const windowListeners = {};
 const windowObj = {
   location: { href: "http://127.0.0.1/upload/", assign: (u) => { windowObj._assigned = u; } },
-  XMLHttpRequest: FakeXHR,
+  XMLHttpRequest: function () { return new currentXHRClass(); },
   FormData: FakeFormData,
   addEventListener: (t, f) => (windowListeners[t] ||= []).push(f),
 };
@@ -1575,17 +1598,17 @@ const sandbox = {
   CSS: { escape: (s) => String(s).replace(/([^a-zA-Z0-9_-])/g, "\\$1") },
   Event: class Event { constructor(t) { this.type = t; } },
   FormData: FakeFormData,
-  XMLHttpRequest: FakeXHR,
+  XMLHttpRequest: windowObj.XMLHttpRequest,
   setTimeout,
   clearTimeout,
   console,
 };
-vm.runInNewContext(source, sandbox);
+sources.forEach((src) => vm.runInNewContext(src, sandbox));
 
 const api = windowObj.TeamInfoUploadQueue.init(form);
 if (!api) throw new Error("TeamInfoUploadQueue.init returned null");
 
-// Attach 3 files of 10 bytes each -> 3 chunks because chunkMaxFiles = 1
+// Scenario A: Attach 3 files of 10 bytes each -> chunk 0 returning 500 MUST halt immediately (xhrLog.length === 1)
 fileInput.files = [
   { name: "a.txt", size: 10, lastModified: 1 },
   { name: "b.txt", size: 10, lastModified: 2 },
@@ -1603,6 +1626,34 @@ const waitUntil = async (pred, timeoutMs = 2000) => {
 };
 
 (async () => {
+  await waitUntil(() => fileMetadata.children.length === 3);
+  form.dispatchEvent({ type: "submit" });
+  await waitUntil(() => !submitBtn.disabled && fileMetadata.children[2]?.classList.contains("is-paused"));
+  const batch0HaltLog = xhrLog.slice();
+  const batch0Statuses = fileMetadata.children.map((row) => ({
+    isDone: row.classList.contains("is-done"),
+    isFailed: row.classList.contains("is-failed"),
+    isPaused: row.classList.contains("is-paused"),
+    text: row.children[row.children.length - 1]?.textContent || "",
+  }));
+
+  // Scenario B: Fresh queue with chunk 0 = 200 (batch_id 501), chunk 1 = 400 field_errors -> halts chunk 2
+  const scenarioB = makeScenario("batch1_validation");
+  currentXHRClass = scenarioB.FakeXHR;
+  windowObj._assigned = null;
+  windowObj._transferredDuringChunk2 = "";
+  grpPub.checked = false;
+  publicConfirmInput.checked = false;
+  publicConfirmBox.hidden = true;
+  clearFiles.click();
+  await waitUntil(() => fileMetadata.children.length === 0);
+
+  fileInput.files = [
+    { name: "a.txt", size: 10, lastModified: 1 },
+    { name: "b.txt", size: 10, lastModified: 2 },
+    { name: "c.txt", size: 10, lastModified: 3 },
+  ];
+  fileInput.dispatchEvent({ type: "change" });
   await waitUntil(() => fileMetadata.children.length === 3);
   form.dispatchEvent({ type: "submit" });
   await waitUntil(
@@ -1623,18 +1674,20 @@ const waitUntil = async (pred, timeoutMs = 2000) => {
   // Now check retry validation guard: check public group without checking confirm_public, click retry
   grpPub.checked = true;
   publicConfirmInput.checked = false;
-  const beforeRetryCount = xhrLog.length;
+  const beforeRetryCount = scenarioB.xhrLog.length;
   retryBtn.click();
   await new Promise((r) => setTimeout(r, 40));
-  const afterBlockedRetryCount = xhrLog.length;
+  const afterBlockedRetryCount = scenarioB.xhrLog.length;
 
-  // Now check confirm_public and click retry -> all 3 failed/paused files should upload
+  // Now check confirm_public and click retry -> failed/paused files (b.txt, c.txt) upload with batch_id 501
   publicConfirmInput.checked = true;
   retryBtn.click();
   await waitUntil(() => windowObj._assigned === "/batches/501/");
 
   console.log(JSON.stringify({
-    xhrLog,
+    batch0HaltLog,
+    batch0Statuses,
+    xhrLog: scenarioB.xhrLog,
     statusesAfterHalt,
     transferredDuringChunk2,
     confirmBoxVisibleAfterHalt,
@@ -1645,22 +1698,38 @@ const waitUntil = async (pred, timeoutMs = 2000) => {
   }));
 })();
 """
-        res = self._run_node_vm(node_script, {"jsPath": str(js_path)})
+        res = self._run_node_vm(
+            node_script,
+            {
+                "jsPaths": [
+                    str(js_dir / "upload-hasher.js"),
+                    str(js_dir / "upload-chunked.js"),
+                    str(js_path),
+                ]
+            },
+        )
+        # (a) Batch 0 500 MUST halt immediately without splitting into a second XHR
+        self.assertEqual(len(res["batch0HaltLog"]), 1)
+        self.assertEqual(res["batch0HaltLog"][0]["files"], ["a.txt"])
+        self.assertTrue(res["batch0Statuses"][0]["isFailed"])
+        self.assertTrue(res["batch0Statuses"][1]["isPaused"])
+        self.assertTrue(res["batch0Statuses"][2]["isPaused"])
+
+        # (b) Batch 0 200 -> Batch 1 400 field_errors -> Batch 2 paused + retry validation
         self.assertTrue(res["confirmBoxVisibleAfterHalt"], "publicConfirmBox must unhide on confirm_public field_error")
         self.assertGreaterEqual(res["confirmErrorsCount"], 1)
-        # Chunk 0 failed (HTTP 500), chunk 1 failed (HTTP 400), chunk 2 (unsent) must be paused (not queued/已取消)
-        self.assertTrue(res["statusesAfterHalt"][0]["isFailed"])
+        self.assertTrue(res["statusesAfterHalt"][0]["isDone"])
         self.assertTrue(res["statusesAfterHalt"][1]["isFailed"])
         self.assertTrue(res["statusesAfterHalt"][2]["isPaused"])
         self.assertNotIn("已取消", res["statusesAfterHalt"][2]["text"])
-        # completedBytes must NOT include failed chunk 0 (10 B) during chunk 1 progress (2 B)
-        self.assertIn("2 B", res["transferredDuringChunk2"])
-        self.assertNotIn("12 B", res["transferredDuringChunk2"])
+        self.assertIn("12 B", res["transferredDuringChunk2"])
         # Retry must run client validation before dispatching XHR
         self.assertEqual(res["beforeRetryCount"], 2)
         self.assertEqual(res["afterBlockedRetryCount"], 2)
-        retried_files = [f for entry in res["xhrLog"][2:] for f in entry["files"]]
-        self.assertEqual(retried_files, ["a.txt", "b.txt", "c.txt"])
+        retried_entries = res["xhrLog"][2:]
+        retried_files = [f for entry in retried_entries for f in entry["files"]]
+        self.assertEqual(retried_files, ["b.txt", "c.txt"])
+        self.assertTrue(all(str(entry["batchId"]) == "501" for entry in retried_entries))
         self.assertEqual(res["assignedUrl"], "/batches/501/")
 
     def test_p3_2_ui_controls_abort_controller_and_raf_guard(self) -> None:

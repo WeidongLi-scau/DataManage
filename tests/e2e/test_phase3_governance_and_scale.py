@@ -1157,13 +1157,17 @@ class F10StorageGovernanceAndBackupE2ETests(unittest.TestCase):
         self.assertEqual(bak_res.returncode, 0, bak_res.stderr)
         archive_path = next(backup_dir.glob("teaminfo-backup-sqlite-*.tar.gz"))
 
-        # Case A: missing files.tar / files.tar.gz inside re-checksummed archive
+        # Case A: missing media payload inside re-checksummed archive (supports format=3 files/ and format=1/2 files.tar*)
         repack_dir = backup_dir / "repack"
         repack_dir.mkdir(parents=True, exist_ok=True)
         with tarfile.open(archive_path, "r:gz") as tf:
             tf.extractall(repack_dir)
         bundle_dir = next(repack_dir.iterdir())
-        next(bundle_dir.glob("files.tar*")).unlink()
+        legacy_tar = list(bundle_dir.glob("files.tar*"))
+        if legacy_tar:
+            legacy_tar[0].unlink()
+        elif (bundle_dir / "files").is_dir():
+            shutil.rmtree(bundle_dir / "files")
         missing_archive = backup_dir / "missing_files.tar.gz"
         with tarfile.open(missing_archive, "w:gz") as tf:
             tf.add(bundle_dir, arcname=bundle_dir.name)

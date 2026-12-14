@@ -52,6 +52,19 @@ class _TemplateAuditParser(HTMLParser):
             self.script_tags.append(attr_map)
 
 
+def _expand_nginx_snippets(conf_text: str) -> str:
+    snippets_dir = BASE_DIR / "deploy" / "snippets"
+
+    def _replace(match: re.Match[str]) -> str:
+        snippet_name = match.group(1)
+        snippet_path = snippets_dir / snippet_name
+        if snippet_path.is_file():
+            return _expand_nginx_snippets(snippet_path.read_text(encoding="utf-8"))
+        return match.group(0)
+
+    return re.sub(r"include\s+/etc/nginx/snippets/([A-Za-z0-9_.-]+\.conf)\s*;", _replace, conf_text)
+
+
 def _extract_nginx_location_blocks(conf_text: str) -> dict[str, str]:
     blocks: dict[str, str] = {}
     pattern = re.compile(r"location\s+((?:[^{}\n]|\{\d+(?:,\d*)?\})+?)\s+\{")
@@ -362,7 +375,8 @@ class StrictCSPMiddlewareAndHeadersTests(TestCase):
     def test_nginx_conf_headers_aligned_across_static_internal_and_proxied_locations(self):
         import json
 
-        conf_text = NGINX_CONF_PATH.read_text(encoding="utf-8")
+        raw_conf_text = NGINX_CONF_PATH.read_text(encoding="utf-8")
+        conf_text = _expand_nginx_snippets(raw_conf_text)
         blocks = _extract_nginx_location_blocks(conf_text)
 
         immutable_static_loc = (
@@ -439,18 +453,18 @@ class StrictCSPMiddlewareAndHeadersTests(TestCase):
 
         api_body = blocks["^~ /api/v1/"]
         self.assertIn("limit_req zone=api_limit burst=40 nodelay;", api_body)
-        self.assertIn("error_page 429 @api_rate_limited;", api_body)
+        self.assertIn("error_page 429 @api_429;", api_body)
         self.assertIn("proxy_request_buffering off;", api_body)
 
-        self.assertIn("@api_rate_limited", blocks)
-        api_rate_body = blocks["@api_rate_limited"]
+        self.assertIn("@api_429", blocks)
+        api_rate_body = blocks["@api_429"]
         for directive in required_headers:
             self.assertIn(directive, api_rate_body)
         self.assertIn('default_type "application/json; charset=utf-8";', api_rate_body)
         self.assertIn('add_header Retry-After "60" always;', api_rate_body)
         self.assertIn('add_header Cache-Control "private, no-store" always;', api_rate_body)
         api_json_match = re.search(r"return\s+429\s+'([^']+)';", api_rate_body, flags=re.S)
-        self.assertIsNotNone(api_json_match, "@api_rate_limited must return inline JSON 429 payload")
+        self.assertIsNotNone(api_json_match, "@api_429 must return inline JSON 429 payload")
         api_429_payload = json.loads(api_json_match.group(1))
         self.assertEqual(api_429_payload["error"]["code"], "RATE_LIMITED")
 

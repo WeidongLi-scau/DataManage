@@ -183,6 +183,7 @@ class R6SoDACLConcealmentTests(TestCase):
         self.normal_grp = ArchiveGroup.objects.create(
             name="R6 Normal Lab",
             is_active=True,
+            is_public=False,
             sensitivity=ArchiveGroup.Sensitivity.NORMAL,
         )
         self.normal_grp.members.add(self.superuser, self.normal_user)
@@ -191,6 +192,16 @@ class R6SoDACLConcealmentTests(TestCase):
         GroupMembership.objects.create(
             user=self.normal_user, group=self.normal_grp, role=GroupMembership.Role.CONTRIBUTOR
         )
+
+        self.public_grp = ArchiveGroup.objects.create(
+            name="R6 Public Open Lab",
+            is_active=True,
+            is_public=True,
+            sensitivity=ArchiveGroup.Sensitivity.NORMAL,
+        )
+        self.public_grp.members.add(self.superuser)
+        self.public_grp.managers.add(self.superuser)
+        GroupMembership.objects.create(user=self.superuser, group=self.public_grp, role=GroupMembership.Role.MANAGER)
 
         self.secret_grp = ArchiveGroup.objects.create(
             name="R6 Top Secret Vault",
@@ -216,13 +227,22 @@ class R6SoDACLConcealmentTests(TestCase):
 
         pdf_bytes = _make_pdf_bytes()
         self.normal_mat = Material.objects.create(
-            title="NORMAL_PUBLIC_NOTE",
+            title="NORMAL_PRIVATE_NOTE",
             tags="shared_tag_probe",
             category=self.category,
             uploaded_by=self.superuser,
         )
         self.normal_mat.groups.add(self.normal_grp)
         _attach_version(self.normal_mat, self.superuser, "normal_doc.pdf", pdf_bytes)
+
+        self.public_mat = Material.objects.create(
+            title="PUBLIC_OPEN_NOTE",
+            tags="shared_tag_probe",
+            category=self.category,
+            uploaded_by=self.superuser,
+        )
+        self.public_mat.groups.add(self.public_grp)
+        _attach_version(self.public_mat, self.superuser, "public_doc.pdf", pdf_bytes)
 
         self.secret_mat = Material.objects.create(
             title="TOP_SECRET_QUANTUM_KEY_991",
@@ -313,21 +333,23 @@ class R6SoDACLConcealmentTests(TestCase):
             resp = client.post(post_url, {"title": "Hijacked"})
             self.assertEqual(resp.status_code, 404, f"[{label}] POST {post_url} leaked status {resp.status_code}")
 
-        # Search & export must NOT leak secret material (use non-title queries so search input echo cannot mask results)
-        for q_val, expect_normal in (("SECRET_DESC_991", False), ("shared_tag_probe", True)):
+        # Search & export must NOT leak secret or non-member private material (use non-title queries so search input echo cannot mask results)
+        for q_val, expect_public in (("SECRET_DESC_991", False), ("shared_tag_probe", True)):
             r_search = client.get(reverse("home"), {"q": q_val})
             self.assertEqual(r_search.status_code, 200)
             search_html = r_search.content.decode("utf-8")
             self.assertNotIn("TOP_SECRET_QUANTUM_KEY_991", search_html, f"[{label}] search leak ({q_val})")
-            if expect_normal:
-                self.assertIn("NORMAL_PUBLIC_NOTE", search_html, f"[{label}] normal search recall ({q_val})")
+            self.assertNotIn("NORMAL_PRIVATE_NOTE", search_html, f"[{label}] private group search leak ({q_val})")
+            if expect_public:
+                self.assertIn("PUBLIC_OPEN_NOTE", search_html, f"[{label}] public search recall ({q_val})")
 
             r_export = client.get(reverse("export_search"), {"q": q_val, "format": "csv"})
             self.assertEqual(r_export.status_code, 200)
             export_csv = r_export.content.decode("utf-8")
             self.assertNotIn("TOP_SECRET_QUANTUM_KEY_991", export_csv, f"[{label}] export leak ({q_val})")
-            if expect_normal:
-                self.assertIn("NORMAL_PUBLIC_NOTE", export_csv, f"[{label}] normal export recall ({q_val})")
+            self.assertNotIn("NORMAL_PRIVATE_NOTE", export_csv, f"[{label}] private group export leak ({q_val})")
+            if expect_public:
+                self.assertIn("PUBLIC_OPEN_NOTE", export_csv, f"[{label}] public export recall ({q_val})")
 
         # /manage/groups/ must conceal secret group
         r_mg = client.get(reverse("manage_groups"))
@@ -365,25 +387,25 @@ class R6SoDACLConcealmentTests(TestCase):
         client = Client()
         client.force_login(actor)
 
-        with self.subTest(probe="edit_normal_material_get_no_secret_group_leak"):
+        with self.subTest(probe="edit_normal_and_public_material_blocked_by_sod"):
             r_edit_norm = client.get(reverse("edit_material", args=[self.normal_mat.pk]))
-            self.assertEqual(r_edit_norm.status_code, 200)
-            self.assertNotIn(
-                self.secret_grp.name,
-                r_edit_norm.content.decode("utf-8"),
-                f"[{label}] edit_material form leaked secret group name",
-            )
+            self.assertEqual(r_edit_norm.status_code, 404, f"[{label}] GET edit_material(normal_mat) leaked")
+            r_edit_pub = client.get(reverse("edit_material", args=[self.public_mat.pk]))
+            self.assertEqual(r_edit_pub.status_code, 404, f"[{label}] GET edit_material(public_mat) leaked")
 
-        with self.subTest(probe="edit_normal_material_post_cannot_attach_secret_group"):
-            client.post(
+        with self.subTest(probe="edit_normal_material_post_blocked_and_cannot_attach_secret_group"):
+            r_post_norm = client.post(
                 reverse("edit_material", args=[self.normal_mat.pk]),
                 {
-                    "title": self.normal_mat.title,
+                    "title": "Hijacked Normal",
                     "record_type": Material.RecordType.MATERIAL,
                     "groups": [self.normal_grp.pk, self.secret_grp.pk],
                     "tags": self.normal_mat.tags,
                 },
             )
+            self.assertEqual(r_post_norm.status_code, 404, f"[{label}] POST edit_material(normal_mat) leaked")
+            self.normal_mat.refresh_from_db()
+            self.assertEqual(self.normal_mat.title, "NORMAL_PRIVATE_NOTE")
             self.assertFalse(
                 self.normal_mat.groups.filter(pk=self.secret_grp.pk).exists(),
                 f"[{label}] attached secret_grp via normal material edit",

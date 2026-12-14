@@ -307,14 +307,16 @@ class TestC3NotificationsWebhooksAndWorkbench(TrackC3BaseMixin, TestCase):
             self.assertEqual(sent_sig, expected_sig)
             m_mail.assert_called_once()
 
-        # Async RQ enqueue passes Retry(max=3, interval=[10, 60, 300])
+        # Async RQ enqueue passes Retry(max=3, interval=[10, 60, 300]) via notifications queue
+        mock_notif_q = mock.MagicMock()
         with (
             override_settings(NOTIFICATION_WEBHOOK_ENABLED=True, DEV_SYNC_FILE_PROCESSING=False),
-            mock.patch("django_rq.enqueue") as m_enq,
+            mock.patch("django_rq.get_queue", return_value=mock_notif_q) as m_get_q,
         ):
             notif_service.enqueue_notification_dispatch(notif.pk)
-            m_enq.assert_called_once()
-            retry_obj = m_enq.call_args.kwargs["retry"]
+            m_get_q.assert_called_once_with("notifications")
+            mock_notif_q.enqueue.assert_called_once()
+            retry_obj = mock_notif_q.enqueue.call_args.kwargs["retry"]
             self.assertEqual(retry_obj.max, 3)
             self.assertEqual(retry_obj.intervals, [10, 60, 300])
 
@@ -769,7 +771,10 @@ class C3CoverageExpansionTests(TrackC3BaseMixin, TestCase):
         )
         self.assertEqual(r_foreign.status_code, 404)
 
-        with override_settings(NOTIFICATION_WEBHOOK_ALLOW_PRIVATE_URLS=True):
+        with override_settings(
+            NOTIFICATION_WEBHOOK_ALLOW_PRIVATE_URLS=True,
+            NOTIFICATION_WEBHOOK_STRICT_DNS=False,
+        ):
             r_ok = self.client.post(
                 wh_url,
                 {
@@ -894,6 +899,7 @@ class C3CoverageExpansionTests(TrackC3BaseMixin, TestCase):
                 NOTIFICATION_WEBHOOK_ENABLED=True,
                 NOTIFICATION_EMAIL_ENABLED=True,
                 NOTIFICATION_WEBHOOK_ALLOW_PRIVATE_URLS=True,
+                NOTIFICATION_WEBHOOK_STRICT_DNS=False,
             ),
             mock.patch("library.services.notifications.requests.post", return_value=ok_resp),
         ):
@@ -906,6 +912,7 @@ class C3CoverageExpansionTests(TrackC3BaseMixin, TestCase):
             override_settings(
                 NOTIFICATION_WEBHOOK_ENABLED=True,
                 NOTIFICATION_WEBHOOK_ALLOW_PRIVATE_URLS=True,
+                NOTIFICATION_WEBHOOK_STRICT_DNS=False,
             ),
             mock.patch("library.services.notifications.requests.post", side_effect=RuntimeError("conn err")),
         ):
@@ -917,15 +924,17 @@ class C3CoverageExpansionTests(TrackC3BaseMixin, TestCase):
         self.assertEqual(notif_service.dispatch_notification_task(999999)["skipped"], "not_found")
 
         # Async enqueue retry branch
+        mock_notif_q2 = mock.MagicMock()
         with (
             override_settings(
                 NOTIFICATION_WEBHOOK_ENABLED=True,
                 DEV_SYNC_FILE_PROCESSING=False,
             ),
-            mock.patch("django_rq.enqueue") as mock_enq,
+            mock.patch("django_rq.get_queue", return_value=mock_notif_q2) as mock_get_q2,
         ):
             notif_service.enqueue_notification_dispatch(n_rev.pk)
-        mock_enq.assert_called_once()
+        mock_get_q2.assert_called_once_with("notifications")
+        mock_notif_q2.enqueue.assert_called_once()
 
     def test_hybrid_semantic_search_all_formats_and_fallbacks(self):
         from urllib.error import URLError

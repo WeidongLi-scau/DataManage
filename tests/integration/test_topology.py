@@ -278,8 +278,10 @@ class PostgresAndServicesTopologyTests(TransactionTestCase):
         from library.models import Material, MaterialVersion, UploadBatch, UploadBatchItem
 
         self.client.force_login(self.staff)
-        queue = django_rq.get_queue("default")
-        queue.empty()
+        default_queue = django_rq.get_queue("default")
+        ocr_queue = django_rq.get_queue("ocr")
+        default_queue.empty()
+        ocr_queue.empty()
 
         with (
             tempfile.TemporaryDirectory() as tmp_data,
@@ -308,7 +310,9 @@ class PostgresAndServicesTopologyTests(TransactionTestCase):
                 },
             )
             self.assertEqual(upload_resp.status_code, 302)
-            self.assertGreaterEqual(queue.count, 2)
+            self.assertGreaterEqual(default_queue.count, 1)
+            self.assertGreaterEqual(ocr_queue.count, 1)
+            self.assertGreaterEqual(default_queue.count + ocr_queue.count, 2)
 
             worker_env = os.environ.copy()
             worker_env["DATABASE_NAME"] = connection.settings_dict["NAME"]
@@ -316,7 +320,7 @@ class PostgresAndServicesTopologyTests(TransactionTestCase):
             worker_env["DEV_SYNC_FILE_PROCESSING"] = "0"
             worker_env["MEILI_ENABLED"] = "0"
             proc = subprocess.run(
-                [sys.executable, "manage.py", "rqworker", "default", "--burst"],
+                [sys.executable, "manage.py", "rqworker", "default", "ocr", "--burst"],
                 env=worker_env,
                 capture_output=True,
                 text=True,
@@ -483,7 +487,7 @@ class PostgresAndServicesTopologyTests(TransactionTestCase):
                 self.client.force_login(self.staff)
                 sys_resp = self.client.get(reverse("system_status"))
                 self.assertEqual(sys_resp.status_code, 200)
-                self.assertIn("连接异常（数据库回退模式）", sys_resp.content.decode())
+                self.assertIn("连接异常（已切换至数据库检索）", sys_resp.content.decode())
 
     def test_postgres_0018_pub_date_idx_and_max_db_int32_text_offset_boundary(self):
         from library.api.views_read import MAX_DB_INT32

@@ -26,6 +26,7 @@ from library.models import (
     ArchiveGroup,
     AuditLog,
     ChunkedUploadSession,
+    ExternalIdentity,
     ExternalShareLink,
     Folder,
     GroupMembership,
@@ -412,28 +413,45 @@ class C4SessionsTotpOidcLdapPatTests(TestCase):
         self.assertEqual(self.client.get(reverse("login_oidc")).status_code, 404)
         self.assertEqual(self.client.get(reverse("login")).status_code, 200)
 
-        # OIDC login + callback with mocked provider
+        # OIDC login + callback with mocked provider (PKCE + ExternalIdentity)
+        ExternalIdentity.objects.create(
+            provider="oidc",
+            issuer="https://idp.example.edu",
+            subject="sub-1",
+            user=self.user,
+            email_at_link="u@example.edu",
+        )
         with (
             override_settings(
                 AUTH_OIDC_ENABLED=True,
+                OIDC_ISSUER="https://idp.example.edu",
                 OIDC_AUTHORIZE_URL="https://idp.example.edu/auth",
                 OIDC_TOKEN_URL="https://idp.example.edu/token",
                 OIDC_USERINFO_URL="https://idp.example.edu/userinfo",
+                OIDC_JWKS_URI="https://idp.example.edu/jwks",
                 OIDC_CLIENT_ID="cid",
                 OIDC_CLIENT_SECRET="csec",
             ),
             patch(
                 "library.views.auth.exchange_oidc_code",
-                return_value={"access_token": "tok123"},
+                return_value={"access_token": "tok123", "id_token": "hdr.pl.sig"},
             ),
             patch(
                 "library.views.auth.fetch_oidc_claims",
-                return_value={"sub": "sub-1", "preferred_username": self.user.username, "email": "u@example.edu"},
+                return_value={
+                    "sub": "sub-1",
+                    "iss": "https://idp.example.edu",
+                    "preferred_username": self.user.username,
+                    "email": "u@example.edu",
+                },
             ),
         ):
             r_auth = self.client.get(reverse("login_oidc"))
             self.assertEqual(r_auth.status_code, 302)
+            self.assertIn("code_challenge=", r_auth["Location"])
+            self.assertIn("code_challenge_method=S256", r_auth["Location"])
             state = self.client.session["_oidc_state"]
+            self.assertTrue(self.client.session.get("_oidc_code_verifier"))
             r_cb = self.client.get(reverse("login_oidc_callback"), {"code": "abc", "state": state})
             self.assertEqual(r_cb.status_code, 302)
             self.assertTrue(AuditLog.objects.filter(action="auth.oidc.login", actor=self.user).exists())
@@ -1336,10 +1354,13 @@ class C4CoverageExpansionTests(TestCase):
                     oidc_ldap._http_json("https://idp.example.com/x")
 
             discovery_doc = {
+                "issuer": "https://idp.example.com",
                 "authorization_endpoint": "https://idp.example.com/auth",
                 "token_endpoint": "https://idp.example.com/token",
                 "userinfo_endpoint": "https://idp.example.com/userinfo",
+                "jwks_uri": "https://idp.example.com/jwks",
             }
+            cache.clear()
             with patch("library.services.oidc_ldap.urlopen", return_value=_Resp(json.dumps(discovery_doc).encode())):
                 eps = oidc_ldap.get_oidc_endpoints()
             self.assertEqual(eps["token_endpoint"], "https://idp.example.com/token")
@@ -1348,42 +1369,147 @@ class C4CoverageExpansionTests(TestCase):
             self.assertEqual(eps_cached["authorization_endpoint"], "https://idp.example.com/auth")
 
             req_mock = SimpleNamespace(build_absolute_uri=lambda p: f"https://app.example.com{p}")
-            auth_url = oidc_ldap.build_oidc_authorize_url(req_mock, state="st1", nonce="nc1")
+            verifier, challenge = oidc_ldap.generate_pkce_pair()
+            auth_url = oidc_ldap.build_oidc_authorize_url(
+                req_mock,
+                state="st1",
+                nonce="nc1",
+                code_challenge=challenge,
+                code_challenge_method="S256",
+            )
             self.assertIn("state=st1", auth_url)
+            self.assertIn("code_challenge_method=S256", auth_url)
 
             with patch("library.services.oidc_ldap.urlopen", return_value=_Resp(b'{"access_token":"at1"}')):
-                tok_resp = oidc_ldap.exchange_oidc_code("code1", redirect_uri="https://app.example.com/cb")
+                tok_resp = oidc_ldap.exchange_oidc_code(
+                    "code1", redirect_uri="https://app.example.com/cb", code_verifier=verifier
+                )
             self.assertEqual(tok_resp["access_token"], "at1")
 
-            def _jwt(claims_dict):
+            from cryptography.hazmat.primitives.asymmetric import rsa
+            import jwt as pyjwt
+
+            priv_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+            pub_jwk = json.loads(pyjwt.algorithms.RSAAlgorithm.to_jwk(priv_key.public_key()))
+            pub_jwk.update({"kid": "c4-rsa-kid", "use": "sig", "alg": "RS256"})
+            jwks_payload = {"keys": [pub_jwk]}
+
+            def _rs256_jwt(claims_dict):
+                now_ts = int(timezone.now().timestamp())
+                full_claims = {
+                    "iss": "https://idp.example.com",
+                    "aud": "cid",
+                    "exp": now_ts + 300,
+                    "nbf": now_ts - 10,
+                    **claims_dict,
+                }
+                return pyjwt.encode(full_claims, priv_key, algorithm="RS256", headers={"kid": "c4-rsa-kid"})
+
+            def _alg_none_jwt(claims_dict):
                 hdr = base64.urlsafe_b64encode(b'{"alg":"none"}').decode().rstrip("=")
                 pl = base64.urlsafe_b64encode(json.dumps(claims_dict).encode()).decode().rstrip("=")
-                return f"{hdr}.{pl}.sig"
+                return f"{hdr}.{pl}."
 
-            with patch(
-                "library.services.oidc_ldap.urlopen",
-                return_value=_Resp(json.dumps({"sub": "u1", "preferred_username": "c4cov_mem"}).encode()),
-            ):
+            def _urlopen_oidc_dispatch(req_obj, timeout=10):
+                target = getattr(req_obj, "full_url", str(req_obj))
+                if target.endswith("/jwks"):
+                    return _Resp(json.dumps(jwks_payload).encode())
+                if target.endswith("/userinfo"):
+                    return _Resp(json.dumps({"sub": "u1", "preferred_username": "c4cov_mem"}).encode())
+                raise AssertionError(f"Unexpected OIDC URL: {target}")
+
+            ExternalIdentity.objects.create(
+                provider="oidc",
+                issuer="https://idp.example.com",
+                subject="u1",
+                user=self.member,
+            )
+
+            with patch("library.services.oidc_ldap.urlopen", side_effect=_urlopen_oidc_dispatch):
                 claims = oidc_ldap.fetch_oidc_claims(
-                    {"id_token": _jwt({"sub": "u1", "nonce": "nc1"}), "access_token": "at1"},
+                    {"id_token": _rs256_jwt({"sub": "u1", "nonce": "nc1"}), "access_token": "at1"},
                     expected_nonce="nc1",
                 )
             self.assertEqual(claims["preferred_username"], "c4cov_mem")
             self.assertEqual(oidc_ldap.resolve_oidc_user(claims), self.member)
 
+            # alg=none and HS256 must be rejected
             with self.assertRaises(oidc_ldap.OIDCAuthError):
-                oidc_ldap.fetch_oidc_claims({"id_token": _jwt({"sub": "u1", "nonce": "wrong"})}, expected_nonce="nc1")
+                oidc_ldap.fetch_oidc_claims(
+                    {"id_token": _alg_none_jwt({"sub": "u1", "iss": "https://idp.example.com", "aud": "cid"})}
+                )
+            hs256_tok = pyjwt.encode(
+                {
+                    "sub": "u1",
+                    "iss": "https://idp.example.com",
+                    "aud": "cid",
+                    "exp": int(timezone.now().timestamp()) + 300,
+                },
+                "csec",
+                algorithm="HS256",
+            )
+            with self.assertRaises(oidc_ldap.OIDCAuthError):
+                oidc_ldap.fetch_oidc_claims({"id_token": hs256_tok})
+
+            # Nonce mismatch, malformed JWT, and userinfo subject mismatch
+            with self.assertRaises(oidc_ldap.OIDCAuthError):
+                oidc_ldap.fetch_oidc_claims(
+                    {"id_token": _rs256_jwt({"sub": "u1", "nonce": "wrong"})},
+                    expected_nonce="nc1",
+                )
             with self.assertRaises(oidc_ldap.OIDCAuthError):
                 oidc_ldap.fetch_oidc_claims({"id_token": "bad.jwt"})
-            with patch("library.services.oidc_ldap.urlopen", return_value=_Resp(json.dumps({"sub": "other"}).encode())):
+            with patch(
+                "library.services.oidc_ldap.urlopen",
+                side_effect=lambda req_obj, timeout=10: (
+                    _Resp(json.dumps(jwks_payload).encode())
+                    if getattr(req_obj, "full_url", str(req_obj)).endswith("/jwks")
+                    else _Resp(json.dumps({"sub": "other"}).encode())
+                ),
+            ):
                 with self.assertRaises(oidc_ldap.OIDCAuthError):
-                    oidc_ldap.fetch_oidc_claims({"id_token": _jwt({"sub": "u1"}), "access_token": "at1"})
+                    oidc_ldap.fetch_oidc_claims({"id_token": _rs256_jwt({"sub": "u1"}), "access_token": "at1"})
+
+            # preferred_username alone or privileged is_staff must NOT auto-link existing users
+            with override_settings(OIDC_AUTO_CREATE_USER=False, OIDC_AUTO_LINK_VERIFIED_EMAIL=True):
+                self.assertIsNone(
+                    oidc_ldap.resolve_oidc_user(
+                        {
+                            "iss": "https://idp.example.com",
+                            "sub": "unlinked-sub",
+                            "preferred_username": self.member.username,
+                        }
+                    )
+                )
+                self.admin.email = "staff_oidc@example.com"
+                self.admin.save(update_fields=["email"])
+                self.assertIsNone(
+                    oidc_ldap.resolve_oidc_user(
+                        {
+                            "iss": "https://idp.example.com",
+                            "sub": "staff-sub",
+                            "email": "staff_oidc@example.com",
+                            "email_verified": True,
+                        }
+                    )
+                )
 
             created = oidc_ldap.resolve_oidc_user(
-                {"preferred_username": "oidc_new_u", "email": "oidc@example.com", "given_name": "Ada"}
+                {
+                    "iss": "https://idp.example.com",
+                    "sub": "oidc_new_sub",
+                    "preferred_username": "oidc_new_u",
+                    "email": "oidc@example.com",
+                    "given_name": "Ada",
+                }
             )
             self.assertIsNotNone(created)
             self.assertEqual(created.username, "oidc_new_u")
+            self.assertTrue(
+                ExternalIdentity.objects.filter(
+                    provider="oidc", issuer="https://idp.example.com", subject="oidc_new_sub", user=created
+                ).exists()
+            )
 
         # LDAP helpers + BER bind + stdlib socket & ldap3 mock
         self.assertEqual(oidc_ldap._escape_ldap_dn_value("#alice,=+ "), "\\#alice\\,\\=\\+\\ ")
@@ -1677,23 +1803,42 @@ class C4CoverageExpansionTests(TestCase):
             self.assertEqual(anon.get(reverse("login_oidc")).status_code, 404)
             self.assertEqual(anon.get(reverse("login_oidc_callback")).status_code, 404)
 
+        ExternalIdentity.objects.get_or_create(
+            provider="oidc",
+            issuer="https://idp.example.com",
+            subject="cov-sub-1",
+            defaults={"user": self.member},
+        )
         with (
             override_settings(
                 AUTH_OIDC_ENABLED=True,
                 OIDC_CLIENT_ID="cid",
+                OIDC_ISSUER="https://idp.example.com",
                 OIDC_AUTHORIZE_URL="https://idp.example.com/auth",
                 OIDC_TOKEN_URL="https://idp.example.com/token",
+                OIDC_JWKS_URI="https://idp.example.com/jwks",
             ),
-            patch("library.services.oidc_ldap.exchange_oidc_code", return_value={"access_token": "at"}),
-            patch("library.services.oidc_ldap.fetch_oidc_claims", return_value={"preferred_username": "c4cov_mem"}),
+            patch("library.views.auth.exchange_oidc_code", return_value={"access_token": "at", "id_token": "h.p.s"}),
+            patch(
+                "library.views.auth.fetch_oidc_claims",
+                return_value={
+                    "sub": "cov-sub-1",
+                    "iss": "https://idp.example.com",
+                    "preferred_username": "c4cov_mem",
+                },
+            ),
         ):
             r_go = anon.get(reverse("login_oidc"))
             self.assertEqual(r_go.status_code, 302)
             self.assertIn("https://idp.example.com/auth", r_go["Location"])
+            self.assertIn("code_challenge_method=S256", r_go["Location"])
             sess = anon.session
-            state_val = sess.get("oidc_state", "")
+            state_val = sess.get("_oidc_state", "")
+            self.assertTrue(state_val)
+            self.assertTrue(sess.get("_oidc_code_verifier"))
             r_cb_ok = anon.get(reverse("login_oidc_callback"), {"code": "c1", "state": state_val})
             self.assertEqual(r_cb_ok.status_code, 302)
+            self.assertEqual(int(anon.session.get("_auth_user_id")), self.member.pk)
             # State mismatch fallback
             r_cb_bad = anon.get(reverse("login_oidc_callback"), {"code": "c1", "state": "wrong"})
             self.assertEqual(r_cb_bad.status_code, 302)
@@ -1826,9 +1971,16 @@ class C4CoverageExpansionTests(TestCase):
             self.assertEqual(r_ready.status_code, 503)
             self.assertEqual(r_ready.json()["checks"]["meilisearch"]["status"], "circuit_open")
 
-            r_met = self.client.get("/metrics", HTTP_AUTHORIZATION="Bearer m-tok")
+            with patch(
+                "library.services.storage_governance.os.walk",
+                side_effect=AssertionError("os.walk forbidden inside metrics_view"),
+            ):
+                r_met = self.client.get("/metrics", HTTP_AUTHORIZATION="Bearer m-tok")
             self.assertEqual(r_met.status_code, 200)
-            self.assertIn("teaminfo_rq_failed_jobs 2", r_met.content.decode())
+            met_text = r_met.content.decode()
+            self.assertIn("teaminfo_rq_failed_jobs 4", met_text)
+            self.assertIn("teaminfo_orphan_storage_bytes -1", met_text)
+            self.assertIn("teaminfo_orphan_storage_cache_hit 0", met_text)
 
             r_sys = self.client.get(reverse("system_status"))
             self.assertEqual(r_sys.status_code, 200)

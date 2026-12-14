@@ -645,8 +645,10 @@ class R32RelevanceAndPushdownTests(TestCase):
             author_role=PublicationMetadata.AuthorRole.CORRESPONDING,
             publication_year=2026,
         )
-        MaterialTextChunk.objects.create(
-            version=ver, seq=0, content="multiword body token", search_tokens="multiword body token"
+        MaterialTextChunk.objects.update_or_create(
+            version=ver,
+            seq=0,
+            defaults={"content": "multiword body token", "search_tokens": "multiword body token"},
         )
 
         with override_settings(MEILI_ENABLED=False):

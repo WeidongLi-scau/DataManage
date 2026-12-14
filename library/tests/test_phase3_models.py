@@ -321,7 +321,7 @@ class Phase3ModelsTestCase(TestCase):
 
         # Indexes exist
         index_names = {idx.name for idx in MaterialAnnotation._meta.indexes}
-        self.assertEqual(index_names, {"annot_mat_created_idx", "annot_mat_vernum_idx"})
+        self.assertEqual(index_names, {"annot_mat_created_idx", "annot_mat_vernum_idx", "annot_mat_resolved_idx"})
 
         # Deleting material cascades to annotations
         self._delete_material(m1)
@@ -407,8 +407,11 @@ class Phase3ModelsTestCase(TestCase):
         )
         self.assertEqual(dataset_related, {paper.pk})
 
-        # relation_pairs_for deduplicates even if an opposite edge exists in DB and conceals unauthorized/deleted items
-        MaterialRelation.objects.create(from_material=dataset, to_material=paper)
+        # DB undirected constraint blocks reverse (B, A) edge directly; distinct pair (extra -> paper) is concealed if unauthorized
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            MaterialRelation.objects.create(from_material=dataset, to_material=paper)
+        extra_private = self._create_material(title="未授权附录", group=self.group_private)
+        rel_extra = MaterialRelation.objects.create(from_material=extra_private, to_material=paper)
         pairs = MaterialRelation.relation_pairs_for(paper, accessible_materials(self.member))
         self.assertEqual({target.pk for _, target in pairs}, {dataset.pk, code.pk})
         self.assertEqual(len(pairs), 2)
@@ -430,7 +433,7 @@ class Phase3ModelsTestCase(TestCase):
                 rel1.pk,
                 rel_code.pk,
                 rel_secret.pk,
-                MaterialRelation.objects.get(from_material=dataset, to_material=paper).pk,
+                rel_extra.pk,
             },
         )
         accessible_rel_ids = set(

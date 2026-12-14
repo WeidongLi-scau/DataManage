@@ -39,6 +39,8 @@ E2E_MODULE_WEIGHTS: dict[str, int] = {
     "tests.e2e.test_phase3_tier3_combinations": 28,
     "tests.e2e.test_phase3_tier4_workloads": 28,
     "tests.e2e.test_phase3_ux_and_a11y": 28,
+    "tests.e2e.test_track_d_ux_and_fallbacks": 25,
+    "tests.e2e.test_track_e_workflows_e2e": 25,
     "tests.e2e.test_phase3_models_and_workspace": 25,
     "tests.e2e.test_agent_cli_live": 14,
     "tests.e2e.test_b1_parity_e2e": 14,
@@ -279,11 +281,14 @@ def _run_worker_process(args: argparse.Namespace, repo_root: Path, e2e_dir: Path
         os.environ["TEAMINFO_E2E_FULL_A11Y"] = "1"
 
     import django
+    from django.test import override_settings
 
     from tests.e2e import harness
     from tests.e2e.playwright_runner import close_persistent_runner
 
     django.setup()
+    if os.environ.get("TEAMINFO_TEST_FAST_HASHERS") == "1":
+        override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"]).enable()
     harness.configure_sqlite_database_options()
     template_env = os.environ.get("TEAMINFO_E2E_TEMPLATE_DB", "").strip()
     if template_env and Path(template_env).is_file():
@@ -467,10 +472,13 @@ def main(argv: list[str] | None = None) -> int:
         from django.conf import settings
         from django.core.management import call_command
         from django.db import connections
+        from django.test import override_settings
 
         from tests.e2e import harness
 
         django.setup()
+        if os.environ.get("TEAMINFO_TEST_FAST_HASHERS") == "1":
+            override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"]).enable()
 
         call_command("migrate", "--noinput", verbosity=0)
         if not settings.DEBUG:

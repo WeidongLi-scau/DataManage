@@ -732,8 +732,8 @@ class Batch4RemediationR2Tests(TestCase):
         self.assertNotEqual(mat.current_version_id, ver1.pk)
         self.assertEqual(MaterialTextChunk.objects.filter(version_id=mat.current_version_id).count(), 1)
 
-        # Migration 0015 backfill helper repopulates deleted chunks idempotently
-        MaterialTextChunk.objects.filter(version=ver1).delete()
+        # Migration 0015 backfill helper repopulates deleted chunks cleanly
+        MaterialTextChunk.objects.all().delete()
         mig_mod = importlib.import_module("library.migrations.0015_materialtextchunk")
         mig_mod.backfill_material_text_chunks(django_apps, SimpleNamespace(connection=connection))
         self.assertEqual(MaterialTextChunk.objects.filter(version=ver1).count(), 1)

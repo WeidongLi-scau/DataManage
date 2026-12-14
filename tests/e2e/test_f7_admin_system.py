@@ -540,12 +540,9 @@ class F7AdminSystemTests(unittest.TestCase):
             target_client.close()
 
     def test_tier2_health_503_db_unavailable_and_system_unreachable_meili_redis(self) -> None:
-        import os
         from pathlib import Path
-        import subprocess
-        import sys
 
-        from tests.e2e.harness import REPO_ROOT
+        from tests.e2e.harness import seed_in_subprocess_db
 
         srv = IsolatedSubprocessServer(
             meili_enabled=True,
@@ -555,32 +552,11 @@ class F7AdminSystemTests(unittest.TestCase):
         ).start()
         try:
             # Seed a staff user inside the subprocess server's isolated SQLite DB
-            seed_env = os.environ.copy()
-            seed_env.update(
-                {
-                    "DJANGO_SETTINGS_MODULE": "config.settings",
-                    "DB_ENGINE": "sqlite",
-                    "SQLITE_PATH": str(srv.db_path),
-                    "DATA_ROOT": str(srv.data_root),
-                    "STATIC_ROOT": str(srv.static_root),
-                }
-            )
-            seed_script = (
-                "import sys, django; sys.path.insert(0, r'" + str(REPO_ROOT) + "'); "
-                "django.setup(); "
-                "from tests.e2e.harness import SeedFactory, DEFAULT_E2E_PASSWORD; "
+            seed_in_subprocess_db(
+                srv,
                 "SeedFactory.create_user('f7_sub_staff', password=DEFAULT_E2E_PASSWORD, "
-                "is_staff=True, must_change_password=False)"
+                "is_staff=True, must_change_password=False)",
             )
-            proc = subprocess.run(
-                [sys.executable, "-c", seed_script],
-                cwd=str(REPO_ROOT),
-                env=seed_env,
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            self.assertEqual(proc.returncode, 0)
 
             client = srv.make_client()
             try:

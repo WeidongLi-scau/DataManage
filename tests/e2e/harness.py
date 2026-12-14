@@ -179,6 +179,7 @@ def ensure_e2e_django(*, debug: bool | None = None) -> Path:
 
     import django
     from django.conf import settings
+    from django.test import override_settings
 
     if not settings.configured:
         if _FALLBACK_TMP_DIR is None:
@@ -214,6 +215,8 @@ def ensure_e2e_django(*, debug: bool | None = None) -> Path:
         os.environ["CACHE_BACKEND"] = "locmem"
 
         django.setup()
+        if os.environ.get("TEAMINFO_TEST_FAST_HASHERS") == "1":
+            override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"]).enable()
         configure_sqlite_database_options()
 
         from django.core.management import call_command
@@ -312,8 +315,11 @@ import django
 from django.conf import settings
 from django.core.management import call_command
 from django.core.wsgi import get_wsgi_application
+from django.test import override_settings
 
 django.setup()
+if os.environ.get("TEAMINFO_TEST_FAST_HASHERS") == "1":
+    override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"]).enable()
 
 if os.environ.get("TEAMINFO_SUB_MIGRATE", "0") == "1":
     call_command("migrate", "--noinput", verbosity=0)
@@ -1733,12 +1739,15 @@ def seed_in_subprocess_db(
     env.update(server.extra_env)
 
     wrapper = (
-        "import json, sys\n"
+        "import json, os, sys\n"
         f"repo_root = {str(REPO_ROOT)!r}\n"
         "if repo_root not in sys.path:\n"
         "    sys.path.insert(0, repo_root)\n"
         "import django\n"
+        "from django.test import override_settings\n"
         "django.setup()\n"
+        "if os.environ.get('TEAMINFO_TEST_FAST_HASHERS') == '1':\n"
+        "    override_settings(PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher']).enable()\n"
         "from tests.e2e.harness import (\n"
         "    DEFAULT_E2E_PASSWORD, SeedFactory, configure_sqlite_database_options\n"
         ")\n"
