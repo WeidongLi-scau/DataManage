@@ -541,7 +541,19 @@ try {
 
     // Re-open and light-dismiss by clicking outside
     await trig.click();
+    await page.waitForFunction(
+      (tSel) => document.querySelector(tSel)?.getAttribute("aria-expanded") === "true",
+      triggerSel,
+      { timeout: 2000 }
+    );
     await page.mouse.click(5, 5);
+    await page
+      .waitForFunction(
+        (tSel) => document.querySelector(tSel)?.getAttribute("aria-expanded") === "false",
+        triggerSel,
+        { timeout: 2000 }
+      )
+      .catch(() => null);
     const closedOutside = await trig.getAttribute("aria-expanded");
     if (closedOutside !== "false") {
       throw new Error(`Outside click did not light-dismiss ${triggerSel}`);

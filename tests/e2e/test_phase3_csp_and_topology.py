@@ -1669,7 +1669,7 @@ print(json.dumps({
                     self.assertIn("已同步重建全文检索索引，共同步 3 条有效资料", reindex_resp.text)
                     self.assertIn("运行正常", reindex_resp.text)
                     self.assertEqual(meili_state.stats(), (3, 3))
-                    self.assertEqual(meili_state.settings["localizedAttributes"][0]["locales"], ["cmn"])
+                    self.assertEqual(meili_state.settings["localizedAttributes"][0]["locales"], ["cmn", "eng"])
 
                     # Search CJK & English via Meilisearch without leaking group B
                     for query, expected_title in [

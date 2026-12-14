@@ -331,7 +331,10 @@ class UiPolishUpgradeTests(TestCase):
         self.assertIn('command="toggle-popover" commandfor="pub-export-popover"', pub_html)
         self.assertIn('class="action-disclosure-fallback" data-no-js-only', pub_html)
         self.assertIn("data-pub-bulk-bar data-sticky-bar", pub_html)
-        self.assertIn('data-copy-target="pub-cite-gbt-', pub_html)
+        self.assertIn('data-pub-row-copy="gbt"', pub_html)
+        self.assertIn('id="pub-cite-menu-shared"', pub_html)
+        self.assertIn("#sec-citations", pub_html)
+        self.assertNotIn("<pre", pub_html)
         self.assertIn('data-ext="bib"', pub_html)
         self.assertIn(f'详情<span class="visually-hidden"> {self.bib_only_pub.title}</span>', pub_html)
 
@@ -590,3 +593,142 @@ class UiPolishUpgradeTests(TestCase):
         err_resp = self.client.post(reverse("manage_users"), {"username": self.member_a.username})
         self.assertEqual(err_resp.status_code, 200)
         self.assertIn('<details class="manage-create-disclosure" open>', err_resp.content.decode())
+
+    def test_publications_slimming_conditional_system_link_and_50pct_reduction(self):
+        for i in range(40):
+            pub_mat, _ = _mk_material(
+                title=f"Slimming Benchmark Paper {i} on Multi-Objective Optimization",
+                uploaded_by=self.admin,
+                groups=[self.pub_group],
+                folder=self.pub_folder,
+                record_type=Material.RecordType.PUBLICATION,
+                with_file=False,
+            )
+            PublicationMetadata.objects.create(
+                material=pub_mat,
+                citation_key=f"slim2026p{i}",
+                authors="Zhang, San and Li, Si and Wang, Wu",
+                journal_name="IEEE Transactions on Evolutionary Computation",
+                publication_year=2025,
+                volume="29",
+                issue="1",
+                pages="100--115",
+                doi=f"10.1109/TEVC.2025.{2000 + i}",
+            )
+
+        # Ordinary member must NOT see /system/ link or disabled enricher hint
+        self.client.force_login(self.member_b)
+        with override_settings(ENABLE_EXTERNAL_METADATA_ENRICHER=False):
+            member_resp = self.client.get(reverse("publications"))
+        self.assertEqual(member_resp.status_code, 200)
+        member_html = member_resp.content.decode("utf-8")
+        self.assertNotIn("/system/", member_html)
+        self.assertNotIn("外部补全开关未开启", member_html)
+        self.assertNotIn("<pre", member_html)
+        self.assertIn("#sec-citations", member_html)
+        self.assertIn("data-citations-url=", member_html)
+        self.assertLessEqual(len(member_resp.content), 132_944)
+
+        # Staff user sees /system/ link when enricher disabled
+        self.client.force_login(self.admin)
+        with override_settings(ENABLE_EXTERNAL_METADATA_ENRICHER=False):
+            staff_resp = self.client.get(reverse("publications"))
+        self.assertEqual(staff_resp.status_code, 200)
+        staff_html = staff_resp.content.decode("utf-8")
+        self.assertIn("/system/", staff_html)
+        self.assertLessEqual(len(staff_resp.content), 132_944)
+
+    def test_directory_home_stats_workbench_and_manage_tags_pagination(self):
+        from ..models import FolderTemplate, GroupMembership
+
+        # 1. Directory: single primary upload button + collapsible upload disclosure; template governance collapsed when missing==0
+        GroupMembership.objects.update_or_create(
+            user=self.member_a,
+            group=self.priv_group,
+            defaults={"role": GroupMembership.Role.MANAGER},
+        )
+        FolderTemplate.objects.create(
+            name="Standard Deliverable Template",
+            group=self.priv_group,
+            is_active=True,
+            structure_json=[{"name": "Papers", "required": True}],
+        )
+        self.client.force_login(self.member_a)
+        dir_url = reverse("folder_root", args=[self.priv_group.pk])
+        dir_html = self.client.get(dir_url).content.decode("utf-8")
+        self.assertIn("批量选择上传", dir_html)
+        self.assertIn("data-dir-pick-files", dir_html)
+        self.assertIn("data-dir-pick-folder", dir_html)
+        self.assertIn('<details class="manage-panel template-governance-card template-governance-disclosure"', dir_html)
+        self.assertNotIn('template-governance-disclosure" open', dir_html)
+        # Apply template -> missing=0 -> remains collapsed; preview opens it
+        tpl = FolderTemplate.objects.get(name="Standard Deliverable Template")
+        dir_preview_html = self.client.get(dir_url, {"preview_template_id": str(tpl.pk)}).content.decode("utf-8")
+        self.assertIn('template-governance-disclosure" open', dir_preview_html)
+
+        # 2. Home: 11 publication filters nested inside .advanced-filters-sub, auto-opened when active
+        home_default = self.client.get(reverse("home")).content.decode("utf-8")
+        self.assertIn('<details class="advanced-filters-sub"', home_default)
+        self.assertNotIn('<details class="advanced-filters-sub" open', home_default)
+        home_pub_filtered = self.client.get(reverse("home"), {"doi": "10.1000/test"}).content.decode("utf-8")
+        self.assertIn('<details class="advanced-filters-sub" open', home_pub_filtered)
+
+        # 3. Stats: 打包结题汇编 header link carries group, year_from, year_to
+        self.client.force_login(self.admin)
+        stats_html = self.client.get(
+            reverse("research_stats"),
+            {"group": str(self.pub_group.pk), "year_from": "2022", "year_to": "2026"},
+        ).content.decode("utf-8")
+        self.assertIn("打包结题汇编", stats_html)
+        compile_base = reverse("publications_compile")
+        self.assertRegex(
+            stats_html,
+            rf'{re.escape(compile_base)}\?[^"]*group={self.pub_group.pk}[^"]*year_from=2022[^"]*year_to=2026',
+        )
+
+        # 4. Workbench: unassigned-reviews card header links to filtered review queue & bulk triage
+        in_rev, _ = _mk_material(
+            title="Pending Unassigned Review Item",
+            uploaded_by=self.admin,
+            groups=[self.pub_group],
+            folder=self.pub_folder,
+        )
+        in_rev.lifecycle_status = Material.LifecycleStatus.IN_REVIEW
+        in_rev.save(update_fields=["lifecycle_status"])
+        wb_html = self.client.get(reverse("workbench")).content.decode("utf-8")
+        self.assertIn("待审筛选队列", wb_html)
+        self.assertIn("lifecycle_status=in_review", wb_html)
+        self.assertIn("批量指派 / 整理", wb_html)
+
+        # 5. /manage/tags/ pagination with 150 tags (50/page) preserving q search param
+        for idx in range(150):
+            tag_mat, _ = _mk_material(
+                title=f"Tagged Doc {idx}",
+                uploaded_by=self.admin,
+                groups=[self.pub_group],
+                folder=self.pub_folder,
+                with_file=False,
+            )
+            tag_mat.tags = f"BatchTag{idx:03d}"
+            tag_mat.save(update_fields=["tags"])
+
+        tags_url = reverse("manage_tags")
+        p1_resp = self.client.get(tags_url)
+        self.assertEqual(p1_resp.status_code, 200)
+        self.assertEqual(p1_resp.context["page_obj"].paginator.count, 150)
+        self.assertEqual(len(p1_resp.context["tags"]), 50)
+        p1_html = p1_resp.content.decode("utf-8")
+        self.assertIn("共 150 个在用标签", p1_html)
+        self.assertIn("第 1 / 3 页", p1_html)
+        self.assertIn("?page=2", p1_html)
+
+        p3_resp = self.client.get(tags_url, {"page": "3"})
+        self.assertEqual(p3_resp.status_code, 200)
+        self.assertEqual(len(p3_resp.context["tags"]), 50)
+        self.assertIn("第 3 / 3 页", p3_resp.content.decode("utf-8"))
+
+        q_resp = self.client.get(tags_url, {"q": "BatchTag0", "page": "2"})
+        self.assertEqual(q_resp.status_code, 200)
+        q_html = q_resp.content.decode("utf-8")
+        self.assertEqual(q_resp.context["page_obj"].paginator.count, 100)
+        self.assertIn("q=BatchTag0&amp;page=1", q_html)

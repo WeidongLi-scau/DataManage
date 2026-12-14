@@ -3,6 +3,8 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 from unittest import mock
 import zipfile
@@ -2779,3 +2781,343 @@ class CliAndMcpExtensionTests(SimpleTestCase):
             res = self.mcp._call_tool("teaminfo_material_reextract", {"material_id": 12})
         self.assertFalse(res["isError"])
         self.assertIn("reextract", mock_main.call_args[0][0])
+
+    def test_mcp_no_duplicate_cas_ccf_args_in_search_and_export(self):
+        search_cli, _ = self.mcp._build_search_args({"cas_partition": "1区", "ccf_rank": "A", "q": "uav"})
+        self.assertEqual(search_cli.count("--cas-partition=1区"), 1)
+        self.assertEqual(search_cli.count("--ccf-rank=A"), 1)
+
+        export_cli, _ = self.mcp._build_materials_export_args(
+            {"cas_partition": "2区", "ccf_rank": "B", "format": "csv"}
+        )
+        self.assertEqual(export_cli.count("--cas-partition=2区"), 1)
+        self.assertEqual(export_cli.count("--ccf-rank=B"), 1)
+
+    def test_mcp_core_profile_budget_backward_compat_and_forbidden_fields(self):
+        self.assertEqual(
+            set(self.mcp.TOOL_PROFILES.keys()),
+            {"core", "read", "research", "collab", "admin", "all"},
+        )
+        core_tools = self.mcp._resolve_active_tool_names(profile="core")
+        self.assertGreaterEqual(len(core_tools), 16)
+        self.assertLessEqual(len(core_tools), 22)
+
+        list_resp = self.mcp.handle_jsonrpc_line(
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+            allowed_tools=core_tools,
+        )
+        serialized_bytes = len(json.dumps(list_resp["result"]["tools"], ensure_ascii=False).encode("utf-8"))
+        full_resp_bytes = len(json.dumps(list_resp, ensure_ascii=False).encode("utf-8"))
+        self.assertLess(serialized_bytes, 15360)
+        self.assertLess(full_resp_bytes, 15360)
+
+        # Subprocess --profile core smoke check
+        reqs = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n"
+        proc_core = subprocess.run(
+            [sys.executable, str(MCP_PATH), "--profile", "core"],
+            input=reqs,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=True,
+        )
+        core_payload = json.loads(proc_core.stdout.splitlines()[0])["result"]["tools"]
+        self.assertEqual({t["name"] for t in core_payload}, core_tools)
+        self.assertIn("teaminfo_stats_research", core_tools)
+        self.assertIn("teaminfo_synthesize_evidence", core_tools)
+        self.assertIn("teaminfo_governance_audit", core_tools)
+
+        # Backward compatibility of existing 5 profiles
+        read_tools = self.mcp._resolve_active_tool_names(profile="read")
+        for name in read_tools:
+            self.assertTrue(self.mcp.TOOL_SPECS[name]["annotations"]["readOnlyHint"], name)
+        self.assertTrue({"teaminfo_search", "teaminfo_cite", "teaminfo_stats_research"}.issubset(read_tools))
+        self.assertNotIn("teaminfo_upload", read_tools)
+        self.assertEqual(
+            self.mcp.TOOL_PROFILES["research"] | self.mcp.TOOL_PROFILES["collab"] | self.mcp.TOOL_PROFILES["admin"],
+            set(self.mcp.TOOL_SPECS.keys()),
+        )
+        self.assertEqual(self.mcp.TOOL_PROFILES["all"], set(self.mcp.TOOL_SPECS.keys()))
+
+        # Strict recursive forbidden-field check across all tool schemas
+        def _collect_schema_keys(node):
+            keys = set()
+            if isinstance(node, dict):
+                props = node.get("properties")
+                if isinstance(props, dict):
+                    for k, v in props.items():
+                        keys.add(k)
+                        keys.update(_collect_schema_keys(v))
+                for k, v in node.items():
+                    if k != "properties":
+                        keys.update(_collect_schema_keys(v))
+            elif isinstance(node, list):
+                for item in node:
+                    keys.update(_collect_schema_keys(item))
+            return keys
+
+        for tool_name, spec in self.mcp.TOOL_SPECS.items():
+            schema = spec["inputSchema"]
+            self.assertIs(schema.get("additionalProperties"), False, tool_name)
+            all_keys = _collect_schema_keys(schema)
+            for forbidden in ("token", "cookie", "hard_purge"):
+                self.assertNotIn(forbidden, all_keys, f"{tool_name} must not expose {forbidden}")
+
+    def test_cli_stats_research_and_mcp_stats_research(self):
+        fake_creds = {"base_url": "http://127.0.0.1:8000", "token": "ti_pat_00000000_x"}
+        sample_stats = {
+            "ok": True,
+            "filters": {"group_id": 2, "year_from": 2023, "year_to": 2026},
+            "overview": {
+                "accessible_group_count": 1,
+                "target_group_count": 1,
+                "total_publications": 5,
+                "publications_with_file": 4,
+                "publications_without_file": 1,
+                "unclassified_cas_count": 1,
+                "unclassified_ccf_count": 1,
+                "unspecified_author_role_count": 0,
+                "template_completion_rate": 80.0,
+                "review_overdue": 1,
+                "review_sla_on_time_rate": 75.0,
+            },
+            "cas_distribution": [{"key": "1区", "label": "中科院 1区", "count": 4, "percent": 80.0}],
+            "ccf_distribution": [{"key": "A", "label": "CCF-A", "count": 4, "percent": 80.0}],
+            "year_series": [{"year": 2025, "label": "2025", "count": 5}],
+            "review_sla": {"overdue_count": 1, "unassigned_in_review_count": 0},
+            "template_completeness": {"total_required": 5, "completed_required": 4},
+        }
+        calls: list[dict] = []
+
+        def _fake_api(**kwargs):
+            calls.append(kwargs)
+            return sample_stats
+
+        with (
+            mock.patch.object(self.cli, "_resolve_credentials", return_value=fake_creds),
+            mock.patch.object(self.cli, "_api_request_json", side_effect=_fake_api),
+        ):
+            buf_json = io.StringIO()
+            with mock.patch("sys.stdout", buf_json):
+                rc = self.cli.main(
+                    ["stats-research", "--group", "2", "--year-from", "2023", "--year-to", "2026", "--json"]
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(buf_json.getvalue())["overview"]["total_publications"], 5)
+
+            buf_tbl = io.StringIO()
+            with mock.patch("sys.stdout", buf_tbl):
+                rc_tbl = self.cli.main(["stats-research", "--table"])
+            self.assertEqual(rc_tbl, 0)
+            self.assertIn("total_publications", buf_tbl.getvalue())
+
+            buf_human = io.StringIO()
+            with mock.patch("sys.stdout", buf_human):
+                rc_human = self.cli.main(["stats-research"])
+            self.assertEqual(rc_human, 0)
+            self.assertIn("review_sla_on_time_rate", buf_human.getvalue())
+
+            # Validation failures -> exit 2
+            with mock.patch("sys.stderr", io.StringIO()):
+                self.assertEqual(self.cli.main(["stats-research", "--group", "0"]), 2)
+                self.assertEqual(self.cli.main(["stats-research", "--year-from", "1800"]), 2)
+                self.assertEqual(self.cli.main(["stats-research", "--year-to", "2200"]), 2)
+                self.assertEqual(self.cli.main(["stats-research", "--year-from", "2026", "--year-to", "2024"]), 2)
+
+        self.assertEqual(calls[0]["path"], "/api/v1/stats/research/")
+        self.assertEqual(dict(calls[0]["query_items"]), {"group": "2", "year_from": "2023", "year_to": "2026"})
+
+        # MCP teaminfo_stats_research
+        self.assertTrue(self.mcp.TOOL_SPECS["teaminfo_stats_research"]["annotations"]["readOnlyHint"])
+        self.assertEqual(
+            self.mcp._build_stats_research_args({"group": 2, "year_from": 2023, "year_to": 2026})[0],
+            ["stats-research", "--group=2", "--year-from=2023", "--year-to=2026"],
+        )
+        bad_resp = self.mcp.handle_jsonrpc_line(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "teaminfo_stats_research",
+                        "arguments": {"year_from": 2026, "year_to": 2024},
+                    },
+                }
+            )
+        )
+        self.assertEqual(bad_resp["error"]["code"], -32602)
+
+    def test_mcp_composite_synthesize_evidence_and_governance_audit(self):
+        self.assertTrue(self.mcp.TOOL_SPECS["teaminfo_synthesize_evidence"]["annotations"]["readOnlyHint"])
+        self.assertTrue(self.mcp.TOOL_SPECS["teaminfo_governance_audit"]["annotations"]["readOnlyHint"])
+
+        # Blank query rejected with -32602
+        blank_resp = self.mcp.handle_jsonrpc_line(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 10,
+                    "method": "tools/call",
+                    "params": {"name": "teaminfo_synthesize_evidence", "arguments": {"query": "   "}},
+                }
+            )
+        )
+        self.assertEqual(blank_resp["error"]["code"], -32602)
+
+        # Mocked _exec_cli for synthesize_evidence (material 11 has page_number in passage; material 12 uses page-matches fallback)
+        def _fake_exec_synth(cli_args, stdin_text=None, *, force_subprocess=False):
+            cmd = cli_args[0]
+            if cmd == "search-passages":
+                return (
+                    0,
+                    json.dumps(
+                        {
+                            "query": "UAV path planning",
+                            "total_items": 3,
+                            "items": [
+                                {
+                                    "material_id": 11,
+                                    "title": "UAV Path Planning Survey",
+                                    "page_number": 4,
+                                    "score": 0.95,
+                                    "snippet": "A* improves UAV path planning.",
+                                    "char_start": 10,
+                                    "char_end": 50,
+                                },
+                                {
+                                    "material_id": 11,
+                                    "title": "UAV Path Planning Survey",
+                                    "page_number": 7,
+                                    "score": 0.88,
+                                    "snippet": "Multi-objective formulation.",
+                                    "char_start": 100,
+                                    "char_end": 140,
+                                },
+                                {
+                                    "material_id": 12,
+                                    "title": "Field Notes ti_pat_secret_123",
+                                    "page_number": None,
+                                    "score": 0.72,
+                                    "snippet": "Trajectory smoothing.",
+                                    "char_start": 0,
+                                    "char_end": 30,
+                                },
+                            ],
+                        }
+                    ),
+                    "",
+                )
+            if cmd == "get":
+                mid = int(cli_args[-1])
+                return (
+                    0,
+                    json.dumps(
+                        {
+                            "id": mid,
+                            "title": f"Paper {mid}",
+                            "record_type": "publication",
+                            "publication": {
+                                "authors": "Alice, Bob",
+                                "publication_year": 2025,
+                                "journal_name": "IEEE TEVC",
+                                "doi": f"10.1109/test.{mid}",
+                            },
+                            "citations": {
+                                "bibtex": f"@article{{p{mid}, title={{Paper {mid}}}}}",
+                                "gbt7714": f"[1] Alice. Paper {mid}[J]. 2025.",
+                            },
+                        }
+                    ),
+                    "",
+                )
+            if cmd == "page-matches":
+                return (
+                    0,
+                    json.dumps({"material_id": 12, "matches": [{"page_number": 3, "score": 0.8, "snippet": "p3"}]}),
+                    "",
+                )
+            return 2, "", "unexpected"
+
+        with mock.patch.object(self.mcp, "_exec_cli", side_effect=_fake_exec_synth):
+            res = self.mcp._call_tool(
+                "teaminfo_synthesize_evidence",
+                {"query": "UAV path planning", "citation_format": "gbt7714", "max_materials": 5},
+            )
+        self.assertFalse(res["isError"])
+        payload = json.loads(res["content"][0]["text"])
+        self.assertEqual(payload["material_count"], 2)
+        self.assertEqual(payload["total_passage_hits"], 3)
+        self.assertEqual(payload["evidence"][0]["matched_pages"], [4, 7])
+        self.assertEqual(payload["evidence"][1]["matched_pages"], [3])
+        self.assertIn("[1] Alice. Paper 11[J]. 2025.", payload["combined_citations"])
+        self.assertNotIn("ti_pat_secret_123", res["content"][0]["text"])
+
+        # Mocked _exec_cli for governance_audit
+        def _fake_exec_audit(cli_args, stdin_text=None, *, force_subprocess=False):
+            cmd = cli_args[0]
+            if cmd == "stats-research":
+                return (
+                    0,
+                    json.dumps(
+                        {
+                            "filters": {"group_id": 3, "year_from": None, "year_to": None},
+                            "overview": {"unclassified_cas_count": 2, "unclassified_ccf_count": 1},
+                            "review_sla": {"overdue_count": 1, "unassigned_in_review_count": 2},
+                            "template_completeness": {"total_required": 4, "completed_required": 3},
+                        }
+                    ),
+                    "",
+                )
+            if cmd == "suggested-metadata":
+                return (
+                    0,
+                    json.dumps(
+                        {
+                            "items": [
+                                {
+                                    "material_id": 91,
+                                    "title": "scan.pdf",
+                                    "record_type": "publication",
+                                    "is_locked": False,
+                                    "blank_fields": [{"key": "title"}, {"key": "doi"}],
+                                }
+                            ],
+                            "pagination": {"total_items": 7},
+                        }
+                    ),
+                    "",
+                )
+            if cmd == "journals":
+                return (
+                    0,
+                    json.dumps(
+                        {
+                            "items": [
+                                {
+                                    "id": 5,
+                                    "name": "Unclassified Conf",
+                                    "abbreviation": "UC",
+                                    "cas_partition": "",
+                                    "ccf_rank": "",
+                                    "publication_count": 2,
+                                }
+                            ],
+                            "pagination": {"total_items": 3},
+                        }
+                    ),
+                    "",
+                )
+            return 2, "", "unexpected"
+
+        with mock.patch.object(self.mcp, "_exec_cli", side_effect=_fake_exec_audit):
+            audit_res = self.mcp._call_tool("teaminfo_governance_audit", {"group": 3, "sample_limit": 5})
+        self.assertFalse(audit_res["isError"])
+        audit_payload = json.loads(audit_res["content"][0]["text"])
+        self.assertEqual(audit_payload["suggested_metadata_queue"]["pending_count"], 7)
+        self.assertEqual(audit_payload["unclassified_journals"]["unclassified_count"], 3)
+        self.assertGreaterEqual(len(audit_payload["action_items"]), 4)
+
+        # SKILL.md strict word count < 500
+        skill_md_path = Path(settings.BASE_DIR) / "skills" / "teaminfo-library" / "SKILL.md"
+        self.assertLess(len(skill_md_path.read_text(encoding="utf-8").split()), 500)

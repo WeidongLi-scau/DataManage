@@ -11,7 +11,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 from unittest import mock
 
 from django.conf import settings
@@ -798,10 +797,11 @@ class AgentCLIIntegrationTests(LiveServerTestCase):
         # 429 rate limit -> exit 6
         with override_settings(AGENT_API_RATE_LIMIT=1, AGENT_API_RATE_WINDOW_SECONDS=60):
             cache.clear()
-            while 60 - (time.time() % 60) < 10.0:
-                time.sleep(60 - (time.time() % 60) + 0.2)
-            self.assertEqual(self._run_cli(["me"]).returncode, 0)
-            self.assertEqual(self._run_cli(["me"]).returncode, 6)
+            with mock.patch("library.api.auth.time.time", return_value=1_700_000_000.0):
+                self.assertEqual(self._run_cli(["me"]).returncode, 0)
+                self.assertEqual(self._run_cli(["me"]).returncode, 6)
+            with mock.patch("library.api.auth.time.time", return_value=1_700_000_061.0):
+                self.assertEqual(self._run_cli(["me"]).returncode, 0)
 
         # Network connection failure -> exit 6
         dead_url = f"http://127.0.0.1:{_unused_local_port()}"

@@ -606,6 +606,11 @@ try {
   if (!(await page.evaluate(() => document.querySelector("details.advanced-filters")?.open))) {
     throw new Error("Expected details.advanced-filters to open on summary click");
   }
+  const hasPubSub = await page.evaluate(() => Boolean(document.querySelector("details.advanced-filters-sub > summary")));
+  if (hasPubSub) {
+    await page.click("details.advanced-filters-sub > summary");
+    await page.evaluate(settleAnimations);
+  }
 
   await page.fill('input[name="author"]', "Zhang");
   await page.fill('input[name="year"]', "2026");

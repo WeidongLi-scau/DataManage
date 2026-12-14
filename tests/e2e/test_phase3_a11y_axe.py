@@ -351,29 +351,53 @@ if (
   throw new Error(`Detail No-JS citation check failed: ${JSON.stringify(detailNoJs)}`);
 }
 
-// 4) Publications page without JS: open disclosure, verify all 3 formats visible and checkboxes visible for No-JS bulk form
+// 4) Publications page without JS: checkboxes visible, JS-only citation controls hidden, zero inline <pre>, and No-JS fallback link reaches #sec-citations
 await helpers.gotoReady(page, `${payload.baseUrl}/publications/`);
-await page.click(".pub-cite-disclosure summary");
 const pubNoJs = await page.evaluate(() => {
   const selectLabel = document.querySelector(".pub-select-label");
-  const tabs = document.querySelector(".pub-citation-box .citation-tabs");
-  const gbt = document.querySelector('.pub-citation-box [data-cite-panel="gbt"]');
-  const apa = document.querySelector('.pub-citation-box [data-cite-panel="apa"]');
+  const rowCopy = document.querySelector(".pub-list [data-pub-row-copy]");
+  const citeMenuTrigger = document.querySelector(".pub-cite-menu-trigger");
+  const noJsCiteLink = document.querySelector('.pub-list a[data-no-js-only][href*="#sec-citations"]');
   return {
     selectDisplay: selectLabel ? getComputedStyle(selectLabel).display : null,
-    tabsDisplay: tabs ? getComputedStyle(tabs).display : null,
-    gbtHeight: gbt?.getBoundingClientRect().height || 0,
-    apaHeight: apa?.getBoundingClientRect().height || 0,
+    rowCopyDisplay: rowCopy ? getComputedStyle(rowCopy).display : null,
+    citeMenuDisplay: citeMenuTrigger ? getComputedStyle(citeMenuTrigger).display : null,
+    inlinePreCount: document.querySelectorAll(".pub-list pre").length,
+    noJsCiteLinkHeight: noJsCiteLink ? noJsCiteLink.getBoundingClientRect().height : 0,
   };
 });
 if (
   !pubNoJs.selectDisplay ||
   pubNoJs.selectDisplay === "none" ||
-  pubNoJs.tabsDisplay !== "none" ||
-  pubNoJs.gbtHeight <= 0 ||
-  pubNoJs.apaHeight <= 0
+  pubNoJs.rowCopyDisplay !== "none" ||
+  pubNoJs.citeMenuDisplay !== "none" ||
+  pubNoJs.inlinePreCount !== 0 ||
+  pubNoJs.noJsCiteLinkHeight <= 0
 ) {
   throw new Error(`Publications No-JS check failed: ${JSON.stringify(pubNoJs)}`);
+}
+await Promise.all([
+  page.waitForNavigation({ waitUntil: "load" }),
+  page.click('.pub-list a[data-no-js-only][href*="#sec-citations"]'),
+]);
+const pubFallbackDetail = await page.evaluate(() => {
+  const sec = document.querySelector("#sec-citations");
+  const gbt = document.querySelector('[data-cite-panel="gbt"]');
+  const apa = document.querySelector('[data-cite-panel="apa"]');
+  return {
+    hash: window.location.hash,
+    secHeight: sec?.getBoundingClientRect().height || 0,
+    gbtHeight: gbt?.getBoundingClientRect().height || 0,
+    apaHeight: apa?.getBoundingClientRect().height || 0,
+  };
+});
+if (
+  pubFallbackDetail.hash !== "#sec-citations" ||
+  pubFallbackDetail.secHeight <= 0 ||
+  pubFallbackDetail.gbtHeight <= 0 ||
+  pubFallbackDetail.apaHeight <= 0
+) {
+  throw new Error(`Publications No-JS citation fallback detail check failed: ${JSON.stringify(pubFallbackDetail)}`);
 }
 
 // 5) Home without JS: .search-shortcut-hint and .select-all-inline hidden

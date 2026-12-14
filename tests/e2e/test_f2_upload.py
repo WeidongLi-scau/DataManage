@@ -578,7 +578,7 @@ class F2UploadAndBibtexTests(unittest.TestCase):
             for bad_bib in ("", "not valid bibtex at all"):
                 resp = client.post("/bibliography/parse/", data={"bibtex": bad_bib}, ajax=True)
                 self.assertEqual(resp.status_code, 400)
-                self.assertEqual(resp.json(), {"error": "无法识别这段 BibTeX；可保留原文并手动填写书目信息。"})
+                self.assertEqual(resp.json(), {"error": "无法识别这段 BibTeX / RIS；可保留原文并手动填写书目信息。"})
 
             # Corrupt .png, .pdf (must NOT start with %PDF-), and .docx fail signature validation
             corrupt_files = [

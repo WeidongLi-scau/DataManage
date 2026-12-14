@@ -200,6 +200,7 @@ class WebhookManagementTests(TestCase):
 
         with (
             override_settings(
+                NOTIFICATION_WEBHOOK_ENABLED=True,
                 NOTIFICATION_WEBHOOK_STRICT_DNS=True,
                 WEBHOOK_TEST_PING_RATE_LIMIT=2,
                 WEBHOOK_TEST_PING_RATE_WINDOW_SECONDS=60,
@@ -256,7 +257,10 @@ class WebhookManagementTests(TestCase):
         self.hook_a.url = "https://127.0.0.1/internal"
         self.hook_a.save(update_fields=["url"])
         with (
-            override_settings(NOTIFICATION_WEBHOOK_ALLOW_PRIVATE_URLS=False),
+            override_settings(
+                NOTIFICATION_WEBHOOK_ENABLED=True,
+                NOTIFICATION_WEBHOOK_ALLOW_PRIVATE_URLS=False,
+            ),
             mock.patch("library.views.notifications.requests.post") as ssrf_post,
         ):
             r_ssrf = self.client.post(

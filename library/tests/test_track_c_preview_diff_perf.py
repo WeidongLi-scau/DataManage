@@ -86,7 +86,7 @@ class PreviewThreadSafetyTests(SimpleTestCase):
                     payload, ctype = preview_svc.render_image_thumbnail(
                         _BytesFileField(png_bytes), ".png", sha256=png_sha
                     )
-                    assert ctype == "image/png" and payload
+                    assert ctype == "image/webp" and payload
                 elif mode == 3:
                     png_out = preview_svc.render_tiff_page_png(
                         _BytesFileField(tiff_bytes), page_index=(idx % 2) + 1, sha256=tiff_sha

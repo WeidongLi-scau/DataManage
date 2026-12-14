@@ -742,7 +742,7 @@ class Batch4RemediationR2Tests(TestCase):
         self.assertEqual(_build_chunk_tsquery(["论文"]), "'论文'")
         self.assertEqual(_build_chunk_tsquery(["学术论文"]), "('学术' & '术论' & '论文')")
         self.assertEqual(_build_chunk_tsquery(["quantum方法"]), "('quantum':* & '方法')")
-        self.assertIsNone(_build_chunk_tsquery(["光"]))
+        self.assertEqual(_build_chunk_tsquery(["光"]), "'光'")
         self.assertIsNone(_build_chunk_tsquery(["a"]))
 
         mat_chunked, ver_chunked = _create_material(

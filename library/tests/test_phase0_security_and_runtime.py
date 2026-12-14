@@ -621,17 +621,17 @@ class ThumbnailHardeningAndDiskCacheTests(TestCase):
         with patch("library.services.preview.cache") as mock_cache:
             resp_200 = self.client.get(url)
             self.assertEqual(resp_200.status_code, 200)
-            self.assertEqual(resp_200["Content-Type"], "image/png")
+            self.assertEqual(resp_200["Content-Type"], "image/webp")
             mock_cache.get.assert_not_called()
             mock_cache.set.assert_not_called()
 
-        expected_thumb_path = Path(settings.MEDIA_ROOT) / "thumbnails" / ver.sha256[:2] / f"{ver.sha256}_480x300.png"
+        expected_thumb_path = Path(settings.MEDIA_ROOT) / "thumbnails" / ver.sha256[:2] / f"{ver.sha256}_480x300.webp"
         self.assertTrue(expected_thumb_path.is_file())
 
         # Subsequent thumbnail render serves directly from disk cache even if original blob is removed
         Path(ver.original_file.path).unlink()
         cached_payload, cached_mime = render_image_thumbnail(ver.original_file, ".png", sha256=ver.sha256)
-        self.assertEqual(cached_mime, "image/png")
+        self.assertEqual(cached_mime, "image/webp")
         self.assertGreater(len(cached_payload), 0)
 
         # 304 preserves nosniff and sandbox CSP
@@ -701,7 +701,7 @@ class ThumbnailHardeningAndDiskCacheTests(TestCase):
             content_type="image/png",
         )
         render_image_thumbnail(ver.original_file, ".png", sha256=ver.sha256)
-        kept_thumb = Path(settings.MEDIA_ROOT) / "thumbnails" / ver.sha256[:2] / f"{ver.sha256}_480x300.png"
+        kept_thumb = Path(settings.MEDIA_ROOT) / "thumbnails" / ver.sha256[:2] / f"{ver.sha256}_480x300.webp"
         self.assertTrue(kept_thumb.is_file())
 
         # StoredFile sha256 reference also protects thumbnail

@@ -1,7 +1,6 @@
 from datetime import date, timedelta
 import json
 import tempfile
-import time
 from unittest.mock import MagicMock, patch
 
 from django.contrib.auth import get_user_model
@@ -152,13 +151,15 @@ class AgentAPIErrorFallbackAndDispatchTests(TestCase):
         # Authenticated unknown route probing is still rate-limited
         cache.clear()
         with override_settings(AGENT_API_RATE_LIMIT=1, AGENT_API_RATE_WINDOW_SECONDS=60):
-            while 60 - (time.time() % 60) < 3.0:
-                time.sleep(60 - (time.time() % 60) + 0.2)
-            first = self.client.get("/api/v1/unknown/", HTTP_AUTHORIZATION=f"Bearer {self.read_raw}")
-            self._assert_json_envelope(first, 404, "NOT_FOUND")
-            second = self.client.get("/api/v1/unknown/", HTTP_AUTHORIZATION=f"Bearer {self.read_raw}")
-            self._assert_json_envelope(second, 429, "RATE_LIMITED")
-            self.assertIn("Retry-After", second)
+            with patch("library.api.auth.time.time", return_value=1_700_000_000.0):
+                first = self.client.get("/api/v1/unknown/", HTTP_AUTHORIZATION=f"Bearer {self.read_raw}")
+                self._assert_json_envelope(first, 404, "NOT_FOUND")
+                second = self.client.get("/api/v1/unknown/", HTTP_AUTHORIZATION=f"Bearer {self.read_raw}")
+                self._assert_json_envelope(second, 429, "RATE_LIMITED")
+                self.assertIn("Retry-After", second)
+            with patch("library.api.auth.time.time", return_value=1_700_000_061.0):
+                third = self.client.get("/api/v1/unknown/", HTTP_AUTHORIZATION=f"Bearer {self.read_raw}")
+                self._assert_json_envelope(third, 404, "NOT_FOUND")
 
     def test_method_not_allowed_returns_json_405_with_allow_header_after_auth(self):
         me_url = reverse("agent_api:me")

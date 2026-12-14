@@ -1188,15 +1188,23 @@ await boxes.nth(1).check();
 const countTxt = await page.locator("[data-pub-selected-count]").textContent();
 if (!countTxt.includes("2")) throw new Error(`Expected 2 selected, got ${countTxt}`);
 
-for (const fmt of ["gbt", "apa", "bibtex"]) {
+for (const [fmt, label] of [
+  ["gbt", "GB/T 7714"],
+  ["apa", "APA"],
+  ["bibtex", "BibTeX"],
+]) {
+  await page.evaluate(() => {
+    const el = document.querySelector("[data-pub-copy-status]");
+    if (el) el.textContent = "";
+  });
   if (fmt !== "gbt") {
     await page.click('[data-popover-trigger="pub-bulk-more-popover"]');
   }
   await page.click(`[data-pub-bulk-copy="${fmt}"]`);
-  await page.waitForFunction(() => {
+  await page.waitForFunction((expectedLabel) => {
     const el = document.querySelector("[data-pub-copy-status]");
-    return el && el.textContent.includes("已批量复制 2 篇");
-  });
+    return el && el.textContent.includes("已批量复制 2 篇") && el.textContent.includes(expectedLabel);
+  }, label);
 }
 
 const copied = await page.evaluate(() => ({

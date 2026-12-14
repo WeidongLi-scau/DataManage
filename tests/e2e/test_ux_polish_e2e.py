@@ -1029,6 +1029,13 @@ try {
                 "waitForSelector": ".reading-items-list",
             },
             {"path": "/publications/", "label": "publications", "waitForSelector": ".pub-list"},
+            {"path": "/publications/stats/", "label": "publications-stats", "waitForSelector": ".stats-kpi-grid"},
+            {
+                "path": f"/projects/{self.group.pk}/files/",
+                "label": "directory-root",
+                "waitForSelector": ".directory-main",
+            },
+            {"path": "/manage/tags/", "label": "manage-tags", "waitForSelector": ".manage-table"},
         ]
         contexts = [
             {
@@ -1050,3 +1057,179 @@ try {
             test_case=self,
         )
         assert_no_a11y_violations(reports, check_overflow=True, test_case=self)
+
+    def test_slimming_on_demand_citations_disclosures_and_tag_pagination(self) -> None:
+        from library.models import FolderTemplate, Material
+
+        FolderTemplate.objects.get_or_create(
+            name="E2E Clean Template",
+            group=self.group,
+            defaults={"is_active": True, "structure_json": [{"name": "SiliconPhotonics", "required": True}]},
+        )
+        for idx in range(60):
+            m = Material.objects.create(
+                title=f"Tag Pagination E2E Doc {idx}",
+                uploaded_by=self.manager,
+                folder=self.folder,
+                tags=f"E2ETag{idx:03d}",
+            )
+            m.groups.add(self.group)
+
+        scenario_js = r"""
+const ctx = await browser.newContext({
+  viewport: { width: 1280, height: 800 },
+});
+const page = await ctx.newPage();
+const pageErrors = [];
+page.on("pageerror", (e) => pageErrors.push(String(e)));
+
+await page.addInitScript(() => {
+  window.__copiedPayloads = [];
+  const origNav = navigator.clipboard?.writeText?.bind(navigator.clipboard);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: {
+      writeText: async (txt) => {
+        window.__copiedPayloads.push(txt);
+        if (origNav) {
+          try { await origNav(txt); } catch {}
+        }
+      },
+    },
+  });
+});
+
+try {
+  // 1) Ordinary member sees zero /system/ link on /publications/ and copies on-demand citations
+  await page.goto(`${payload.baseUrl}/login/`, { waitUntil: "load" });
+  await page.fill('input[name="username"]', payload.memberUser);
+  await page.fill('input[name="password"]', payload.password);
+  await Promise.all([
+    page.waitForNavigation({ waitUntil: "load" }),
+    page.click('button[type="submit"]'),
+  ]);
+  await helpers.gotoReady(page, `${payload.baseUrl}/publications/`);
+  const pubCheck = await page.evaluate(() => ({
+    preCount: document.querySelectorAll("main pre").length,
+    hasSystemLink: Array.from(document.querySelectorAll("main a")).some((a) =>
+      (a.getAttribute("href") || "").includes("/system/")
+    ),
+    hasCitationsUrl: Boolean(document.querySelector(".pub-list")?.getAttribute("data-citations-url")),
+    noJsLinkCount: document.querySelectorAll('a[href*="#sec-citations"]').length,
+  }));
+  if (pubCheck.preCount !== 0 || pubCheck.hasSystemLink || !pubCheck.hasCitationsUrl || pubCheck.noJsLinkCount < 2) {
+    throw new Error(`Publications slimming check failed: ${JSON.stringify(pubCheck)}`);
+  }
+
+  // Single-row copy fetches /publications/citations/ on demand
+  await Promise.all([
+    page.waitForResponse((r) => r.url().includes("/publications/citations/") && r.status() === 200),
+    page.click('[data-pub-row-copy="gbt"]'),
+  ]);
+  // Shared row citation menu copy
+  await page.click('[data-popover-trigger="pub-cite-menu-shared"]');
+  await page.waitForSelector("#pub-cite-menu-shared:popover-open, #pub-cite-menu-shared.is-open", { timeout: 5000 });
+  await Promise.all([
+    page.waitForResponse((r) => r.url().includes("/publications/citations/") && r.status() === 200),
+    page.click('#pub-cite-menu-shared [data-pub-row-copy="bibtex"]'),
+  ]);
+  // Bulk multi-select copy via bulk more popover
+  await page.click("[data-pub-select-all]");
+  await page.click('[data-popover-trigger="pub-bulk-more-popover"]');
+  await page.waitForSelector("#pub-bulk-more-popover:popover-open, #pub-bulk-more-popover.is-open", { timeout: 5000 });
+  await Promise.all([
+    page.waitForResponse((r) => r.url().includes("/publications/citations/") && r.status() === 200),
+    page.click('#pub-bulk-more-popover [data-pub-bulk-copy="apa"]'),
+  ]);
+  const copied = await page.evaluate(() => window.__copiedPayloads || []);
+  if (copied.length < 3 || !copied[1].includes("@article{") || !copied[2].includes("10.1364/OE.2025.002")) {
+    throw new Error(`On-demand citation copy payloads invalid: ${JSON.stringify(copied)}`);
+  }
+
+  // 2) Home nested publication sub-filters disclosure
+  await helpers.gotoReady(page, `${payload.baseUrl}/`);
+  const homeDefaultSubOpen = await page.evaluate(
+    () => document.querySelector("details.advanced-filters-sub")?.open
+  );
+  if (homeDefaultSubOpen !== false) {
+    throw new Error(`Expected .advanced-filters-sub closed by default, got ${homeDefaultSubOpen}`);
+  }
+  await helpers.gotoReady(page, `${payload.baseUrl}/?doi=10.1364`);
+  const homeActiveSubOpen = await page.evaluate(
+    () => document.querySelector("details.advanced-filters-sub")?.open
+  );
+  if (homeActiveSubOpen !== true) {
+    throw new Error("Expected .advanced-filters-sub auto-opened when doi filter active");
+  }
+
+  // 3) Stats header compile shortcut preserves group & year params
+  await helpers.gotoReady(page, `${payload.baseUrl}/publications/stats/?group=${payload.groupId}&year_from=2024&year_to=2026`);
+  const compileHref = await page.locator('a:has-text("打包结题汇编")').getAttribute("href");
+  if (!compileHref || !compileHref.includes(`group=${payload.groupId}`) || !compileHref.includes("year_from=2024")) {
+    throw new Error(`Stats compile shortcut missing query params: ${compileHref}`);
+  }
+} finally {
+  await ctx.close();
+}
+
+// 4) Manager checks directory collapsed template disclosure, upload dropdown, and /manage/tags/ pagination
+const mgrCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+const mgrPage = await mgrCtx.newPage();
+mgrPage.on("pageerror", (e) => pageErrors.push(String(e)));
+try {
+  await mgrPage.goto(`${payload.baseUrl}/login/`, { waitUntil: "load" });
+  await mgrPage.fill('input[name="username"]', payload.managerUser);
+  await mgrPage.fill('input[name="password"]', payload.password);
+  await Promise.all([
+    mgrPage.waitForNavigation({ waitUntil: "load" }),
+    mgrPage.click('button[type="submit"]'),
+  ]);
+
+  await helpers.gotoReady(mgrPage, `${payload.baseUrl}/projects/${payload.groupId}/files/`);
+  const dirAudit = await mgrPage.evaluate(() => ({
+    tplOpen: document.querySelector("details.template-governance-disclosure")?.open,
+    hasUploadDropdown: Array.from(document.querySelectorAll("details.toolbar-disclosure summary")).some((s) =>
+      (s.textContent || "").includes("批量选择上传")
+    ),
+    pickFilesCount: document.querySelectorAll("[data-dir-pick-files]").length,
+    pickFolderCount: document.querySelectorAll("[data-dir-pick-folder]").length,
+  }));
+  if (
+    dirAudit.tplOpen !== false ||
+    !dirAudit.hasUploadDropdown ||
+    dirAudit.pickFilesCount !== 1 ||
+    dirAudit.pickFolderCount !== 1
+  ) {
+    throw new Error(`Directory disclosure audit failed: ${JSON.stringify(dirAudit)}`);
+  }
+
+  await helpers.gotoReady(mgrPage, `${payload.baseUrl}/manage/tags/`);
+  const p1Rows = await mgrPage.locator(".manage-table tbody tr").count();
+  if (p1Rows !== 50) throw new Error(`Expected 50 rows on /manage/tags/ page 1, got ${p1Rows}`);
+  await Promise.all([
+    mgrPage.waitForNavigation({ waitUntil: "load" }),
+    mgrPage.click('.pagination a:has-text("下一页")'),
+  ]);
+  const p2Rows = await mgrPage.locator(".manage-table tbody tr").count();
+  if (p2Rows < 10) throw new Error(`Expected remaining rows on /manage/tags/ page 2, got ${p2Rows}`);
+
+  if (pageErrors.length) throw new Error(`Page errors: ${JSON.stringify(pageErrors)}`);
+  return { ok: true };
+} finally {
+  await mgrCtx.close();
+}
+"""
+        res = run_playwright_script(
+            self,
+            scenario_js,
+            {
+                "baseUrl": self.server.base_url,
+                "groupId": self.group.pk,
+                "memberUser": self.member.username,
+                "managerUser": self.manager.username,
+                "password": DEFAULT_E2E_PASSWORD,
+            },
+            base_url=self.server.base_url,
+            skip_if_unavailable=True,
+        )
+        self.assertTrue(res["ok"])

@@ -427,7 +427,7 @@ class PublicationsWorkflowsTests(TestCase):
             r_list = self.client.get(reverse("publications"))
         self.assertEqual(r_list.status_code, 200)
         self.assertLessEqual(len(queries), 20)
-        self.assertContains(r_list, "/system/")
+        self.assertNotContains(r_list, "/system/")
 
         # Disabled enricher -> 403
         with override_settings(ENABLE_EXTERNAL_METADATA_ENRICHER=False):

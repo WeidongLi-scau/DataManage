@@ -1,6 +1,5 @@
 from datetime import timedelta
 import re
-import time
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
@@ -402,19 +401,22 @@ class AgentAPICidrAndRateLimitTests(TestCase):
     def test_per_token_rate_limit_and_cache_fail_open(self):
         me_url = reverse("agent_api:me")
         with override_settings(AGENT_API_RATE_LIMIT=2, AGENT_API_RATE_WINDOW_SECONDS=60):
-            while 60 - (time.time() % 60) < 3.0:
-                time.sleep(60 - (time.time() % 60) + 0.2)
-            self.assertEqual(self.client.get(me_url, HTTP_AUTHORIZATION=f"Bearer {self.raw1}").status_code, 200)
-            self.assertEqual(self.client.get(me_url, HTTP_AUTHORIZATION=f"Bearer {self.raw1}").status_code, 200)
-            limited = self.client.get(me_url, HTTP_AUTHORIZATION=f"Bearer {self.raw1}")
-            self.assertEqual(limited.status_code, 429)
-            self.assertEqual(limited.json()["error"]["code"], "RATE_LIMITED")
-            self.assertGreaterEqual(int(limited["Retry-After"]), 1)
-            self.assertEqual(limited["Cache-Control"], "private, no-store")
-            self.assertEqual(limited["X-Content-Type-Options"], "nosniff")
+            with patch("library.api.auth.time.time", return_value=1_700_000_000.0):
+                self.assertEqual(self.client.get(me_url, HTTP_AUTHORIZATION=f"Bearer {self.raw1}").status_code, 200)
+                self.assertEqual(self.client.get(me_url, HTTP_AUTHORIZATION=f"Bearer {self.raw1}").status_code, 200)
+                limited = self.client.get(me_url, HTTP_AUTHORIZATION=f"Bearer {self.raw1}")
+                self.assertEqual(limited.status_code, 429)
+                self.assertEqual(limited.json()["error"]["code"], "RATE_LIMITED")
+                self.assertGreaterEqual(int(limited["Retry-After"]), 1)
+                self.assertEqual(limited["Cache-Control"], "private, no-store")
+                self.assertEqual(limited["X-Content-Type-Options"], "nosniff")
 
-            # Second token has independent bucket
-            self.assertEqual(self.client.get(me_url, HTTP_AUTHORIZATION=f"Bearer {self.raw2}").status_code, 200)
+                # Second token has independent bucket
+                self.assertEqual(self.client.get(me_url, HTTP_AUTHORIZATION=f"Bearer {self.raw2}").status_code, 200)
+
+            # Advancing across >= 60s window boundary resets rate limit
+            with patch("library.api.auth.time.time", return_value=1_700_000_061.0):
+                self.assertEqual(self.client.get(me_url, HTTP_AUTHORIZATION=f"Bearer {self.raw1}").status_code, 200)
 
         with patch("library.api.auth.cache.add", side_effect=RuntimeError("redis down")):
             resp = self.client.get(me_url, HTTP_AUTHORIZATION=f"Bearer {self.raw2}")

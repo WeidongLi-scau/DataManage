@@ -159,9 +159,11 @@ class TrackCSearchPassagesAndHybridTests(TestCase):
         return mat, ver
 
     def test_gin_filter_clauses_avoid_icontains_for_multiword_and_preserve_single_cjk_fallback(self):
-        # Preserve single-char CJK and single-char ASCII contract
-        self.assertIsNone(_build_chunk_tsquery(["光"]))
+        # Single-char CJK and C++ are indexable; single-char ASCII / punctuation remain unindexable
+        self.assertEqual(_build_chunk_tsquery(["光"]), "'光'")
+        self.assertEqual(_build_chunk_tsquery(["C++"]), "'csymplusplus'")
         self.assertIsNone(_build_chunk_tsquery(["a"]))
+        self.assertIsNone(_build_chunk_tsquery(["@"]))
 
         with mock.patch.object(connection, "vendor", "postgresql"):
             # Pure indexable multi-word + CJK synonym clause -> pure GIN RawSQL, zero IContains
@@ -174,14 +176,22 @@ class TrackCSearchPassagesAndHybridTests(TestCase):
             self.assertEqual(len(raw_sqls), 1)
             self.assertIn("to_tsvector('simple', search_tokens) @@ to_tsquery('simple', %s)", raw_sqls[0])
 
-            # Mixed synonym clause: indexable "cpp" uses GIN, unindexable "C++" keeps icontains recall
-            qs_mixed = _apply_chunk_query_filters(
+            # Algorithm symbol "C++" + synonyms -> pure GIN RawSQL, zero IContains
+            qs_cpp = _apply_chunk_query_filters(
                 MaterialTextChunk.objects.all(),
                 [["C++", "cpp", "c plus plus"]],
             )
+            self.assertFalse(_has_icontains_lookup(qs_cpp.query.where))
+            self.assertEqual(len(_collect_raw_sqls(qs_cpp.query.where)), 1)
+
+            # Mixed synonym clause: indexable "cpp" / "c plus plus" use GIN, unindexable "a" keeps icontains recall
+            qs_mixed = _apply_chunk_query_filters(
+                MaterialTextChunk.objects.all(),
+                [["a", "cpp", "c plus plus"]],
+            )
             self.assertTrue(_has_icontains_lookup(qs_mixed.query.where))
             self.assertEqual(len(_collect_raw_sqls(qs_mixed.query.where)), 1)
-            # Only "C++" should appear as an IContains lookup, NOT "c plus plus" or "cpp"
+            # Only "a" should appear as an IContains lookup, NOT "c plus plus" or "cpp"
             icontains_rhs = []
 
             def _collect_icontains(node):
@@ -191,16 +201,16 @@ class TrackCSearchPassagesAndHybridTests(TestCase):
                     _collect_icontains(ch)
 
             _collect_icontains(qs_mixed.query.where)
-            self.assertEqual(icontains_rhs, ["C++"])
+            self.assertEqual(icontains_rhs, ["a"])
 
-            # Pure unindexable 1-char CJK clause -> falls back to icontains, zero RawSQL
-            qs_single_cjk = _apply_chunk_query_filters(MaterialTextChunk.objects.all(), [["光"]])
-            self.assertTrue(_has_icontains_lookup(qs_single_cjk.query.where))
-            self.assertEqual(_collect_raw_sqls(qs_single_cjk.query.where), [])
+            # Pure unindexable clause ("@" / "a") -> falls back to icontains, zero RawSQL
+            qs_unindexable = _apply_chunk_query_filters(MaterialTextChunk.objects.all(), [["@"]])
+            self.assertTrue(_has_icontains_lookup(qs_unindexable.query.where))
+            self.assertEqual(_collect_raw_sqls(qs_unindexable.query.where), [])
 
             self.assertEqual(
-                _build_clause_tsqueries([["光"], ["quantum computing", "量子计算", "qc"]]),
-                ["('quantum':* & 'computing':*) | ('量子' & '子计' & '计算') | 'qc'"],
+                _build_clause_tsqueries([["@"], ["光"], ["quantum computing", "量子计算", "qc"]]),
+                ["'光'", "('quantum':* & 'computing':*) | ('量子' & '子计' & '计算') | 'qc'"],
             )
 
         # SQLite path keeps icontains behavior intact
@@ -286,11 +296,14 @@ class TrackCSearchPassagesAndHybridTests(TestCase):
         self.assertEqual(pg_past_end["items"], [])
         fake_qs.annotate.assert_not_called()
 
-        # Pure unindexable query on PG ("光") cleanly falls back to bounded candidate scoring
+        # Single-char CJK ("光") matches on SQLite; pure unindexable query ("@") on PG falls back to bounded scoring
         self._create_material(title="Optics", groups=[self.group_a], extracted_text="光学与光路设计")
-        with mock.patch.object(connection, "vendor", "postgresql"):
-            res_cjk = search_passages_page("光", self.member, limit=10, offset=0)
+        self._create_material(title="SymbolFallback", groups=[self.group_a], extracted_text="Marker @ token")
+        res_cjk = search_passages_page("光", self.member, limit=10, offset=0)
         self.assertEqual(res_cjk["total_items"], 1)
+        with mock.patch.object(connection, "vendor", "postgresql"):
+            res_unindexable = search_passages_page("@", self.member, limit=10, offset=0)
+        self.assertEqual(res_unindexable["total_items"], 1)
 
     def test_fetch_embeddings_batch_openai_cache_ollama_fallback_and_dimensions_flag(self):
         requests_seen: list[tuple[str, dict]] = []
