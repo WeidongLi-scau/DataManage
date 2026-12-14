@@ -2,7 +2,38 @@
 
 本文件按时间倒序记录 **DataManage（TeamInfo）** 的重要功能演进、体验优化与安全修复，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
-## [Unreleased] - UI/UX 精雕与核心科研工作流体验闭环
+## [Unreleased] - Track A–F 系统性安全加固、性能优化、交互闭环、科研体验与工程治理
+
+### 安全加固与权限收口（Track A，迁移 `0026_track_a_security_hardening`）
+- **分片上传原子态与配额防护（`uploads.py`）**：`ChunkedUploadSession` 新增 `completing` 原子过渡态；`store_chunk` 改为流式分块落盘与增量 SHA-256 计算；`complete_chunked_upload` 锁定过渡态并在分组/目录行锁外完成整文件校验、安全扫描与原子对象落盘；`init_chunked_upload` 校验 `MAX_ACTIVE_CHUNKED_UPLOADS_PER_USER`、暂存配额与 `MEDIA_MIN_FREE_BYTES`。
+- **职责分离（SoD）与递归目录锁（`permissions.py`、`folders.py`）**：新增 `is_unrestricted_staff`，阻止具备 `is_staff=True` 的 `ops_admin`/`auditor` 越权获得 `ROLE_MANAGER` 或业务写权限；抽离 `is_folder_tree_locked` 递归检查全祖先链锁定，并在 `get_or_create_folder`、带 `relative_path` 上传与压缩包保留目录解压中强制校验 `can_create_folder_in_group`。
+- **全局 Webhook ACL 隔离、DNS 固定防 SSRF 与加密存储（`notifications.py`、`crypto.py`）**：全局 Webhook（`group__isnull=True`）默认仅投递纯公共非涉密通知（永久禁止 `SECRET` 分组内容出组）；投递前单次解析校验并固定连接 IP（`NOTIFICATION_WEBHOOK_STRICT_DNS`、`NOTIFICATION_WEBHOOK_ALLOWED_HOSTS`），加密存储 `NotificationWebhook.secret` 并按 `(notification_id, webhook_id)` 独立投递支持 `Retry(max=3, interval=[10, 60, 300])`。
+- **OIDC / LDAP / TOTP / 外链 / 边缘限流加固（`oidc_ldap.py`、`totp.py`、`shares.py`、`archives.py`、`content_security.py`、`deploy/nginx.conf`）**：OIDC 强制 PKCE（`S256`）与 JWKS `id_token` 验签，新增 `ExternalIdentity` 绑定模型并修复 `_sanitize_username_candidate` 正则区间；LDAP 补充 `LDAP_STARTTLS`、`LDAP_CA_CERT_FILE`、search-then-bind 与完整 BER 读；支持独立 `TOTP_ENCRYPTION_KEY` 与 `rotate_totp_keys` 轮换及 6 位码快速失败；`.tar*`/`.xlsx` 实时炸弹/XXE 与 OOXML `xl/macrosheets/`/`embeddings/` 检测，默认 `CLAMAV_FAIL_CLOSED=1`；外链 `max_views` 改用 `600s` 短 TTL + 有界下载余量授权对象；Nginx 补齐 `/login/2fa/`、`/login/oidc/`、`/s/`、`/api/v1/uploads/chunked/` 限流及 `413`/`429`/`502`/`504` JSON 错误映射。
+
+### 配置闭环、数据库约束与运维灾备（Track B，迁移 `0027_track_b_constraints_indexes`）
+- **配置与 Redis 拓扑隔离（`settings.py`、`compose.yaml`、`compose.egress.yaml`）**：完整接入 SMTP、`PUBLIC_BASE_URL` 与 25+ 项业务环境变量；限制 `TEAMINFO_TEST_FAST_HASHERS` 仅在 `TESTING`/`DEBUG` 生效；拆分 RQ 队列 `redis`（`noeviction`）与缓存 `redis-cache`（`allkeys-lru`）；新增可选 `compose.egress.yaml` 解决应用出站需求，为 `maintenance` 补充 `SIGTERM` 退出与 `healthcheck`。
+- **数据库约束、索引与存储 GC 闭环**：新增 `MaterialTextChunk(version, seq)` 唯一约束、`Tag` 大小写不敏感唯一约束、`Folder` 非自环约束、`MaterialRelation` 无向边去重与 `ChunkedUploadSession.total_size` 非负约束及高频复合索引；`run_storage_gc` 纳入 `MEDIA_ROOT/tiff_pages/` 并修复去重并发 TOCTOU；`UserSession.last_seen_at` 节流刷新，`run_maintenance` 同步清理过期会话与可配置保留期的审计/通知/分片记录。
+- **灾备升级（`backup.sh`、`restore.sh`、`restore-check.sh`、`_archive_verify.sh`）**：默认启用流式 `format=3`（消除 `/tmp` 2× 爆盘，完整兼容 `format=1/2`），新增 `--pg-direct`、`--stage-dir`、`--encrypt age|gpg`、`--reindex`、安全 `.env` 解析、`trap` 失败原子写 `status.json` 与恢复前自动留存 pre-restore dump。
+
+### 检索/OCR、动态水印、队列分流与可观测性（Track C）
+- **段落排序、`.ipynb`/全归档索引与向量缓存**：PostgreSQL 段落检索改用 `ts_rank_cd` 数据库侧排序与精确分页；`process_version` 补齐 `.ipynb`（剥离 base64 图片）与 `.tar*`/`.7z`/`.rar` 内容索引；`hybrid.py` 增加批量 Embedding、内容/查询向量缓存与熔断。
+- **逐页选择性 OCR 与流式低内存水印**：OCR 改为逐页低文本选择性识别与总 `deadline` 控制，保护混合 PDF 及 >`OCR_MAX_PAGES` 文档既有文本；`apply_pdf_watermark` 改为文件路径流式读写（ASCII 走轻量 PDF Form XObject，CJK 回退单份共享平铺 Stamp XObject + 短时磁盘缓存）并优雅容错加密 PDF；ZIP 导出对已压缩媒体启用 `ZIP_STORED`；公开分享页复用 `preview_stage.html` 与 `X-Accel-Redirect`。
+- **预览线程安全、单遍 Diff、4 队列隔离与监控**：修复 `preview.py` 全局 PIL 状态竞争与线性 Markdown 围栏状态机；`diff.py` 合并为单遍 `SequenceMatcher`；RQ 拆分为 `search`、`notifications`、`default`、`ocr` 四队列；`/metrics` 禁止抓取线程同步 `os.walk` 并补齐延迟/RQ/OCR/Redis 指标与 `deploy/monitoring/` Prometheus 告警及 `systemd` 备份模板。
+
+### 前端可靠性、跨浏览器 Popover 与 A11y（Track D）
+- 修复 `upload-queue.js` 断点续传持久化、批次中止与 `AbortController` 取消、`detail-workspace.js` 下拉同步与 TIFF URL 保留、`ui-controls.js` 无 Popover 回退点击排除、`directory.js` 失败续传与目录树计数联动、`quick-preview.js`/`search-filters.js`/`publications-bulk.js` 键盘与筛选交互。
+- 拆分 `@supports ((position-area: block-end) and (position-anchor: --a))` 与带 `anchor-scope` 声明适配跨浏览器定位回退，移动端抽屉开启时对 `.workspace-content-col` 设置 `inert` 并为 `#workspace-nav-panel` 添加 `aria-modal="true"`，清理重复 CSS 选择器。
+
+### 离线 PDF 阅读器与科研工作流闭环（Track E，迁移 `0028_track_e_research_workflows`）
+- **PDF 阅读器增强（`teaminfo-pdf-viewer.mjs`、`preview_stage.html`）**：Strict-CSP 独立叠加 `<canvas>` 命中高亮、无障碍可复制当前页文本摘录抽屉、90° 顺/逆时针旋转、带视口虚拟化的连续垂直滚动、缩略图侧栏、每页批注数量徽章与跨设备续读进度同步（`RecentMaterialAccess` + `/materials/<id>/reading-progress/`）。
+- **成果筛选、笔记导出、批量 PDF 配对、智能补全与科研看板**：`cas_partition`、`ccf_rank`、`year_from`、`year_to` 全链路接入 Web/API 筛选与成果分布芯片；`SavedFilter` 支持 `home`/`publications` 作用域；新增单篇/合集 Markdown 阅读笔记导出（`/materials/<id>/notes.md`、`/collections/<id>/notes.md` 及合集 ZIP `NOTES.md`）；新增 `has_file=0` 书目批量拖拽 PDF 智能匹配向导（`/publications/match-pdfs/`）；新增默认关闭（纯内网安全）的 DOI/arXiv 外部元数据补全器、重复成果预警与 `cites` 关联推荐；`run_maintenance` 增补审阅截止期幂等提醒；新增严格 ACL 隔离的课题组科研统计看板（`/publications/stats/`，原生语义 SVG/CSS 图表）。
+
+### Agent/CLI/MCP 升级、供应链加固、模块化拆分与覆盖率抬升（Track F）
+- **`/api/v1/` 扩展与 OpenAPI 同步（84 路径 / 104 操作）**：补齐外链分享 CRUD/revoke、文内页码匹配、阅读进度同步、Markdown 笔记导出、无附件 PDF 配对与科研统计 API，并将 `zip-entries`/`zip-download` 扩展支持 `.tar*`/`.7z`/`.rar` 单成员下载。
+- **CLI 与 MCP 升级**：`teaminfo_cli.py` 新增 `share`、`page-matches`，修复 `sync push`（默认 `--on-conflict fail`、自动大分片续传、`--confirm-public`、并发建目录 `409` 恢复与水印防回写清单）与 `sync pull`（默认 `--on-conflict skip`、`backup`/`overwrite`、下载校验与 `.teaminfo-sync-manifest.json`）；`teaminfo_mcp.py` 扩展至 **80 工具**，新增 `--profile read|research|collab|admin|all`、`--tools`、`--subprocess`、Tool Annotations、`2025-06-18` 协议协商、`resources`、`prompts` 与线程安全的低延迟进程内调度。
+- **供应链、模块化与测试基线**：`Dockerfile` 锁定 `python:3.13-slim-bookworm@sha256:...` 与 `pip install --require-hashes`（`web` 保留 `7zip`/`libarchive-tools`/`fonts-noto-cjk`，`tesseract-ocr*` 与 `poppler-utils` 迁至 `worker`），新增 `VENDOR_MANIFEST.json`（179 文件 SHA-256），CI 固定 Actions/服务镜像 SHA 并新增 `pip-audit` 与真跑 `backup.sh --mode postgres` DR 门禁；渐进拆分 `services/graph.py`、`material_ops/`、`preview/`、`api/views_read/`、`views/materials/`、`views/uploads/`、`detail_*.html`、`app-overlays.css`/`app-widgets.css` 与 `upload-hasher.js`/`upload-chunked.js`（全量保留导入兼容与零 SQL 回归）；全量单测提升至 **952 项**、覆盖率门禁 **`>= 85%`**、E2E 用例 **400 项**（43 个测试模块），并完成全仓文档零漂移同步。
+
+## [2026-12-13] - UI/UX 精雕与核心科研工作流体验闭环
 
 ### 修复与结构去冗余（R1）
 - **快速编辑元数据保留完整分组与合集（`detail-workspace.js`、`detail.html`）**：精准更新 `[data-taxonomy-group="classification"]` 与 `[data-taxonomy-group="tags"]` 子组，保留 `.group-tag` 项目组标签与 `所属专题合集` 链接不被误清空。
@@ -63,7 +94,7 @@
 ## [2026-12-09] - R6（Tracks C0–C4：企业级安全治理、多格式精深预览、OCR、段落检索与分片上传）
 
 ### 安全与治理（Tracks C0 & C4，迁移 `0022` / `0025`）
-- **职责分离（SoD）、双因素认证（2FA）与企业身份源（OIDC / LDAP）**：`UserAccountState` 新增 `security_role`（`standard` / `security_admin` / `auditor`）；新增可选 TOTP 双因素认证（`UserTOTPDevice`、`/login/2fa/`、`totp.py`）、外置 OIDC 与 LDAP 认证接入（`/login/oidc/`、`oidc_ldap.py`）以及活跃会话追踪与吊销（`UserSession`、`/account/sessions/`）。
+- **职责分离（SoD）、双因素认证（2FA）与企业身份源（OIDC / LDAP）**：`UserAccountState` 新增 `security_role`（`standard` / `ops_admin` / `auditor`，早期设计草案曾暂名 `security_admin`）；新增可选 TOTP 双因素认证（`UserTOTPDevice`、`/login/2fa/`、`totp.py`）、外置 OIDC 与 LDAP 认证接入（`/login/oidc/`、`oidc_ldap.py`）以及活跃会话追踪与吊销（`UserSession`、`/account/sessions/`）。
 - **分组密级、动态 PDF 水印、受控外链与 PAT CIDR 白名单**：`ArchiveGroup` 新增 `sensitivity`（`normal`/`internal`/`confidential`/`secret`，对高密分组 PDF 下载与预览动态叠加防泄密水印 `watermark.py`）与 `allow_external_share`；新增受控外部临时分享链接（`ExternalShareLink`、`/s/<token>/`、`/materials/<id>/shares/`）；`PersonalAccessToken` 新增 `allowed_cidrs` 网段约束；新增上传内容安全扫描（`MaterialVersion.security_flags`、`content_security.py`）。
 - **2 GiB 可断点续传分片上传**：新增 `ChunkedUploadSession` 模型及 Web（`/upload/chunked/*`）与 API（`/api/v1/uploads/chunked/*`）断点续传接口（支持每片 `X-Chunk-Sha256` 校验与中断恢复），Nginx 对分片路由放宽流式缓冲。
 

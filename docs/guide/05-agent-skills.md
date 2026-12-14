@@ -7,7 +7,7 @@
 系统不要求也禁止 AI 助手抓取网页或保存登录密码，而是通过以下三层协同保障安全与稳定：
 
 - **个人访问接口（`/api/v1/`）**：所有读写均通过规范接口执行，仅接受个人访问令牌（PAT），与网页端遵守完全一致的项目组权限边界、保密级别与操作审计规则，并且不开放永久删除回收站的接口。
-- **本地命令行工具与 MCP 适配层（`teaminfo_cli.py` / `teaminfo_mcp.py`）**：纯 Python 3.9+ 标准库实现，零第三方依赖。支持普通检索、段落检索、分片读取、上传前查重、超过 100 MB 大文件断点续传、双向文件夹同步及多种引文导出；同时内置了标准 **MCP** 服务模式，可直接挂载到支持 MCP 的客户端中运行。
+- **本地命令行工具与 MCP 适配层（`teaminfo_cli.py` / `teaminfo_mcp.py`）**：纯 Python 3.9+ 标准库实现，零第三方依赖。支持普通检索、段落检索、文内页码匹配、分片读取、上传前查重、超过 100 MB 大文件断点续传、受控外链分享管理、多格式归档成员单取（`.zip`/`.tar.gz`/`.7z`/`.rar`）、安全的双向文件夹同步及多种引文导出；同时内置了标准 **MCP** 服务模式（支持 `--profile` 工具裁剪、`resources` 与 `prompts`），可直接挂载到支持 MCP 的客户端中运行。
 - **安全操作规范（`SKILL.md`）**：明确约束 AI 助手的行为准则——先核对合法的项目组和目录编号、批量修改或同步前必须先运行预检预览、遇到编辑冲突时不强制覆盖、严禁在对话中打印或传输令牌明文。
 
 ## 2. 第一步：创建最小权限访问令牌
@@ -105,11 +105,17 @@ python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py doctor
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py me
 ```
 
-如需在支持 **MCP** 协议的客户端中直接以工具方式调用，将启动命令配置为以下形式即可（具体配置可参考 `SKILL.md` 中的说明）：
+如需在支持 **MCP** 协议的客户端中直接以工具方式调用，将启动命令配置为以下形式即可（支持 `2025-06-18` / `2025-03-26` / `2024-11-05` 协议协商，默认低延迟进程内调度并暴露 80 个带只读/破坏性标注的工具、`resources` 与科研 `prompts`）：
 
 ```bash
+# 全量 80 工具（或按场景用 --profile 收窄上下文占用，显著减少提示词 Token 消耗）
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py --profile read
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py --profile research
+# 也可使用 --tools 工具1,工具2 精确过滤，或加 --subprocess 强制逐次拉起子进程
 ```
+
+可用的 `--profile` 档位包括：`read`（28 个只读检索与阅读工具）、`research`（49 个检索、上传、笔记与同步工具）、`collab`（45 个批注、关联、合集与外链工具）、`admin`（54 个目录、标签、分组与治理工具）以及 `all`（默认全量 80 工具）。
 
 ## 5. 常见科研协作与文件同步示例
 
@@ -119,7 +125,7 @@ python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py
 
 > **对话示例**：“帮我在资料库中查找 2024 到 2026 年关于钙钛矿电池稳定性的论文，提取最相关两篇的核心结论，然后按 GB/T 7714 和 BibTeX 格式整理参考文献。”
 
-助手会先组合关键词、同义词与年份筛选定位目标资料，通过段落检索快速找到关键页码并用分段读取获取完整内容，最后按指定引文格式整理输出；如果资料有多个版本，还可直接比对版本差异。
+助手会先组合关键词、同义词与年份/分区筛选定位目标资料，通过段落检索与 `page-matches`（如 `teaminfo_cli.py page-matches <id> --q "..."`）快速找到关键页码并用分段读取获取完整内容，最后按指定引文格式整理输出；如果资料有多个版本，还可直接比对版本差异；对 `.zip`/`.tar.gz`/`.7z`/`.rar` 归档资料，也可用 `zip-entries` 与 `zip-download` 直接查看或单取包内文件；需要向校外评审提供单份资料时，可通过 `share list` / `share create` / `share revoke` 管理受控外链。
 
 ### 场景二：论文查重、大文件分片上传与批量归档
 
@@ -131,14 +137,17 @@ python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py
 
 > **对话示例**：“先把本地 `exp-notes/` 目录和项目文件夹 #18 做一次差异比对，确认没问题后再把新增和改动的文件同步上去。”
 
-助手会自动过滤掉 `.teaminfoignore` 中排除的临时文件，按校验和比对本地目录树与远端文件夹差异，仅上传新增或发生改动的文件；也可以随时将远端目录中的更新增量拉取到本地工作目录。
+助手会自动过滤掉 `.teaminfoignore` 与 `.teaminfo-sync-manifest.json` 排除的临时与清单文件，按校验和比对本地目录树与远端文件夹差异：`sync push` 默认 `--on-conflict fail`（遇冲突不盲目覆盖，需显式 `--on-conflict skip|retry`）、向公开组同步需显式确认 `--confirm-public`、超过单文件上限自动转入分片断点续传，并依托本地清单避免把带动态水印的下载副本反向覆盖服务端原件；`sync pull` 默认 `--on-conflict skip`（可选 `backup` 或 `overwrite`），逐个校验 `Content-Length` 与 SHA-256（自动识别动态水印响应头），不会静默覆盖本地未提交改动。
 
 ```bash
 # 预览目录差异（只比对，不改动远端资料）
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py sync push ./exp-notes --folder 18 --dry-run
 
-# 确认无误后执行同步
+# 确认无误后执行同步（向公开组同步时附加 --confirm-public）
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py sync push ./exp-notes --folder 18
+
+# 增量拉取到本地（默认跳过本地已修改文件；可选 --on-conflict backup 备份本地副本后拉取）
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py sync pull 18 ./exp-notes --on-conflict skip
 ```
 
 ### 场景四：批量整理与导入文献库

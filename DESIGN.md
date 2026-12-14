@@ -134,9 +134,12 @@ Map: .impeccable/design.json
 Map: templates/library/base.html
 Map: library/static/library/js/app-core.js
 Map: library/static/library/css/app.css
+Map: library/static/library/css/app-overlays.css
+Map: library/static/library/css/app-widgets.css
 Map: library/static/library/css/search.css
 Map: library/static/library/css/detail.css
 Map: library/static/library/css/publications.css
+Map: library/static/library/css/stats.css
 Map: library/static/library/css/workbench.css
 Map: library/static/library/css/auth.css
 Map: library/static/library/css/account.css
@@ -144,6 +147,7 @@ Full: .impeccable/design-full.md (read a section when you need its detail)
 
 ## 关键架构约定速览
 
-- **光学与阅读表面令牌**：全局 `:root` 在 [`app.css`](library/static/library/css/app.css) 定义 `--pdf-paper-bg: #ffffff` 与 `--media-backdrop: #0b0d10`，页面 CSS（如 [`detail.css`](library/static/library/css/detail.css)）严禁硬编码 `#fff` / `#000`。PDF 阅读器提供纯 CSS 类 `.is-eyecare-paper` 护眼纸面切换，并在 `@media (forced-colors: active)` 下强制重置为 `filter: none; background: Canvas; border-color: CanvasText;`。
-- **扁平分层与原生 `popover="auto"` 菜单**：严禁 `.detail-card` 嵌套 `.detail-card`（如详情页外部分享收拢为 `.detail-section` + `<details class="detail-shares-details">`）。PDF「更多 ▾」与成果库批量栏「更多格式 ▾」采用原生 `popover="auto"` 配合 CSS Anchor Positioning（`anchor-name` / `position-anchor`）定位，无内联 `style`。
+- **样式分层与模板拆包**：[`base.html`](templates/library/base.html) 按 `@layer` 级联顺序依次加载核心样式 [`app.css`](library/static/library/css/app.css)、浮层样式 [`app-overlays.css`](library/static/library/css/app-overlays.css) 与组件样式 [`app-widgets.css`](library/static/library/css/app-widgets.css)（兼容 `ManifestStaticFilesStorage`）；科研统计看板使用 [`stats.css`](library/static/library/css/stats.css) 渲染服务端原生语义 `<svg role="img">` 图表（零外部图表库）。资料详情页 [`detail.html`](templates/library/detail.html) 拆分为 6 个语义局部模板（`templates/library/partials/detail_{preview_workspace,notes_export_action,bibliography,versions_diff,annotations_relations,inspector_sidebar}.html`）。
+- **光学与阅读表面令牌**：全局 `:root` 在 [`app.css`](library/static/library/css/app.css) 定义 `--pdf-paper-bg: #ffffff` 与 `--media-backdrop: #0b0d10`，页面 CSS（如 [`detail.css`](library/static/library/css/detail.css)）严禁硬编码 `#fff` / `#000`。PDF 阅读器（[`teaminfo-pdf-viewer.mjs`](library/static/library/vendor/pdfjs/teaminfo-pdf-viewer.mjs)）支持 Strict-CSP 独立叠加 `<canvas>` 命中高亮、可复制当前页文本摘录抽屉、90° 顺/逆时针旋转、带视口虚拟化的连续垂直滚动模式、缩略图侧栏、当前页批注数量徽章、跨设备续读进度同步，以及纯 CSS 类 `.is-eyecare-paper` 护眼纸面切换（`@media (forced-colors: active)` 下强制重置为 `filter: none; background: Canvas; border-color: CanvasText;`）。
+- **跨浏览器 Popover / Anchor Positioning 与移动端抽屉无障碍**：严禁 `.detail-card` 嵌套 `.detail-card`（如详情页外部分享收拢为 `.detail-section` + `<details class="detail-shares-details">`）。全局唯一菜单使用 `@supports ((position-area: block-end) and (position-anchor: --a))`，同一列表多实例作用域菜单使用 `@supports ((position-area: block-end) and (position-anchor: --a) and (anchor-scope: --a))`，并在缺失支持时由 [`app-core.js`](library/static/library/js/app-core.js) 与 [`teaminfo-pdf-viewer.mjs`](library/static/library/vendor/pdfjs/teaminfo-pdf-viewer.mjs) 统一执行无内联 `style` 的定位回退与无 Popover API 回退（`ui-controls.js` 对挂入 `document.body` 的回退浮层排除 `popover.contains(event.target)` 点击误闭）。移动端导航抽屉展开时，为 `#workspace-nav-panel` 设置 `aria-modal="true"` 并对 `.workspace-content-col` 设置 `inert`。
 - **严格 `aria-current` 语义分层**：全页严格保持**唯一 1 个 `aria-current="page"`**（仅作用于左侧壳层 `<nav class="main-nav">` 或 `<nav class="sidebar-account-nav">` 当前路由）；`<main>` 内面包屑使用 `aria-current="location"`，筛选标签页、视图切换器、目录树节点、版本标签与目录大纲激活项使用 `aria-current="true"`。
