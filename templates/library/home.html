@@ -331,6 +331,11 @@
         <div class="results-head-left">
           <h2 id="results-heading">资料列表</h2>
           <span class="result-count">{{ page_obj.paginator.count }} 项资料</span>
+          {% if search_meta.hybrid_reranked %}
+            <span class="search-mode-pill is-hybrid" data-search-mode-pill="hybrid">语义增强检索</span>
+          {% elif search_meta.backend == 'postgres_fallback' %}
+            <span class="search-mode-pill is-fallback" data-search-mode-pill="fallback">{% if search_meta.circuit_open %}搜索引擎熔断 · 已降级至数据库检索{% else %}已降级至数据库检索{% endif %}</span>
+          {% endif %}
           <label class="select-all-inline" data-js-only><input type="checkbox" data-select-page> 全选本页</label>
         </div>
         <div class="results-controls">
@@ -533,6 +538,11 @@
       <div class="results-head-left">
         <h2 id="results-heading">资料列表</h2>
         <span class="result-count">0 项资料</span>
+        {% if search_meta.hybrid_reranked %}
+          <span class="search-mode-pill is-hybrid" data-search-mode-pill="hybrid">语义增强检索</span>
+        {% elif search_meta.backend == 'postgres_fallback' %}
+          <span class="search-mode-pill is-fallback" data-search-mode-pill="fallback">{% if search_meta.circuit_open %}搜索引擎熔断 · 已降级至数据库检索{% else %}已降级至数据库检索{% endif %}</span>
+        {% endif %}
       </div>
       {% if query %}
         <div class="results-controls">

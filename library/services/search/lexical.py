@@ -30,6 +30,7 @@ from .meili import (
     _compat,
     _headers,
     _meili_post,
+    is_meili_circuit_open,
 )
 from .passages import (
     _ASCII_WORD_RE,
@@ -179,19 +180,26 @@ def _resolve_allowed_group_ids(user, *, token=None, allowed_group_ids=_UNSET):
     return False, list(accessible_groups(user, token=token).values_list("id", flat=True))
 
 
-def _post_meili_with_hybrid_fallback(req_mod, url: str, payload: dict, headers: dict, *, timeout: int = 3):
+def _post_meili_with_hybrid_fallback(
+    req_mod, url: str, payload: dict, headers: dict, *, timeout: int = 3, return_meta: bool = False
+):
     post_fn = _compat("_meili_post", _meili_post, _ORIG_MEILI_POST)
     hybrid_params = build_hybrid_search_params(payload.get("q", ""))
     if hybrid_params:
         hybrid_payload = {**payload, **hybrid_params}
         response = post_fn(req_mod, url, json=hybrid_payload, headers=headers, timeout=timeout)
         if getattr(response, "status_code", 200) < 400:
+            if return_meta:
+                return response, {"hybrid_reranked": True}
             return response
         logger.warning(
             "Hybrid search returned status %s; falling back to pure lexical search",
             getattr(response, "status_code", None),
         )
-    return post_fn(req_mod, url, json=payload, headers=headers, timeout=timeout)
+    response = post_fn(req_mod, url, json=payload, headers=headers, timeout=timeout)
+    if return_meta:
+        return response, {"hybrid_reranked": False}
+    return response
 
 
 def _build_unit_sql_q(variants: list[str], *, is_unrestricted: bool, allowed_ids, use_pg_chunks: bool) -> Q:
@@ -312,17 +320,23 @@ def search_materials(
     meili_sort=None,
     token=None,
     allowed_group_ids=_UNSET,
+    telemetry_out=None,
 ):
     if limit is None:
         limit = max(1, int(getattr(settings, "MEILI_MAX_TOTAL_HITS", 50000)))
     is_unrestricted, allowed_ids = _resolve_allowed_group_ids(user, token=token, allowed_group_ids=allowed_group_ids)
     queryset = accessible_materials(user, allowed_group_ids=allowed_ids, token=token)
     if not query:
+        if isinstance(telemetry_out, dict):
+            telemetry_out.update({"backend": "none", "circuit_open": False, "hybrid_reranked": False})
         return queryset
 
     if not is_unrestricted and not allowed_ids:
+        if isinstance(telemetry_out, dict):
+            telemetry_out.update({"backend": "none", "circuit_open": False, "hybrid_reranked": False})
         return queryset.none()
 
+    meili_failed = False
     if settings.MEILI_ENABLED:
         url = f"{settings.MEILI_URL}/indexes/{settings.MEILI_INDEX}/search"
         clauses = ["is_deleted = false"]
@@ -341,12 +355,28 @@ def search_materials(
         try:
             req_mod = _compat("requests", requests, _ORIG_REQUESTS)
             headers = _compat("_headers", _headers, _ORIG_HEADERS)()
-            response = _post_meili_with_hybrid_fallback(req_mod, url, payload, headers, timeout=3)
+            response, post_meta = _post_meili_with_hybrid_fallback(
+                req_mod, url, payload, headers, timeout=3, return_meta=True
+            )
             response.raise_for_status()
+            data = response.json()
+            if not isinstance(data, dict):
+                raise ValueError("Invalid Meilisearch response payload")
+            raw_hits = data.get("hits", [])
+            if not isinstance(raw_hits, list):
+                raise ValueError("Invalid Meilisearch hits payload")
+            if isinstance(telemetry_out, dict):
+                telemetry_out.update(
+                    {
+                        "backend": "meilisearch",
+                        "circuit_open": False,
+                        "hybrid_reranked": bool(post_meta.get("hybrid_reranked")),
+                    }
+                )
             ids = [
                 parsed_id
-                for hit in response.json().get("hits", [])
-                if (parsed_id := parse_ascii_int(hit.get("id"))) is not None
+                for hit in raw_hits
+                if isinstance(hit, dict) and (parsed_id := parse_ascii_int(hit.get("id"))) is not None
             ]
             if not ids:
                 return []
@@ -361,8 +391,18 @@ def search_materials(
                 for item in base_qs.filter(pk__in=batch_ids):
                     permitted[item.pk] = item
             return [permitted[item_id] for item_id in ids if item_id in permitted]
-        except requests.RequestException:
+        except (requests.RequestException, ValueError):
+            meili_failed = True
             logger.warning("Search engine unavailable; using database fallback", exc_info=True)
+
+    if isinstance(telemetry_out, dict):
+        telemetry_out.update(
+            {
+                "backend": "postgres_fallback" if (settings.MEILI_ENABLED and meili_failed) else "postgres",
+                "circuit_open": bool(is_meili_circuit_open()) if settings.MEILI_ENABLED else False,
+                "hybrid_reranked": False,
+            }
+        )
 
     clauses = expand_query_clauses_with_synonyms(query)
     if not clauses:
@@ -452,7 +492,9 @@ def search_materials_page(
     headers_fn = _compat("_headers", _headers, _ORIG_HEADERS)
     try:
         headers = headers_fn()
-        response = _post_meili_with_hybrid_fallback(req_mod, url, payload, headers, timeout=3)
+        response, post_meta = _post_meili_with_hybrid_fallback(
+            req_mod, url, payload, headers, timeout=3, return_meta=True
+        )
         response.raise_for_status()
         data = response.json()
         if not isinstance(data, dict):
@@ -461,6 +503,8 @@ def search_materials_page(
         raw_total = data.get("totalHits")
         has_paged_total = isinstance(raw_total, int) and not isinstance(raw_total, bool)
         hits = data.get("hits", [])
+        if not isinstance(hits, list):
+            return None
 
         if has_paged_total and raw_total > 0 and not hits and page > 1:
             last_page = max(1, (raw_total + page_size - 1) // page_size)
@@ -468,11 +512,19 @@ def search_materials_page(
                 if clamp_page:
                     page = last_page
                     payload["page"] = page
-                    response = _post_meili_with_hybrid_fallback(req_mod, url, payload, headers_fn(), timeout=3)
+                    response, post_meta = _post_meili_with_hybrid_fallback(
+                        req_mod, url, payload, headers_fn(), timeout=3, return_meta=True
+                    )
                     response.raise_for_status()
                     data = response.json()
-                    raw_total = data.get("totalHits", raw_total)
+                    if not isinstance(data, dict):
+                        return None
+                    clamped_total = data.get("totalHits", raw_total)
+                    if isinstance(clamped_total, int) and not isinstance(clamped_total, bool):
+                        raw_total = clamped_total
                     hits = data.get("hits", [])
+                    if not isinstance(hits, list):
+                        return None
                 else:
                     return {
                         "mode": "paged",
@@ -480,6 +532,11 @@ def search_materials_page(
                         "total_hits": max(0, raw_total),
                         "page": page,
                         "snippets": {},
+                        "search_meta": {
+                            "backend": "meilisearch",
+                            "circuit_open": False,
+                            "hybrid_reranked": bool(post_meta.get("hybrid_reranked")),
+                        },
                     }
 
         ids = []
@@ -526,7 +583,15 @@ def search_materials_page(
 
                 for idx in range(0, len(items), 900):
                     prefetch_related_objects(items[idx : idx + 900], "collections")
-            return {"mode": "list", "items": items}
+            return {
+                "mode": "list",
+                "items": items,
+                "search_meta": {
+                    "backend": "meilisearch",
+                    "circuit_open": False,
+                    "hybrid_reranked": bool(post_meta.get("hybrid_reranked")),
+                },
+            }
 
         if prefetch_collections and items:
             from django.db.models import prefetch_related_objects
@@ -588,8 +653,13 @@ def search_materials_page(
             "total_hits": max(0, raw_total),
             "page": page,
             "snippets": snippets,
+            "search_meta": {
+                "backend": "meilisearch",
+                "circuit_open": False,
+                "hybrid_reranked": bool(post_meta.get("hybrid_reranked")),
+            },
         }
-    except requests.RequestException:
+    except (requests.RequestException, ValueError):
         logger.warning("Search engine unavailable; using database fallback", exc_info=True)
         return None
 
@@ -657,11 +727,16 @@ def find_similar_materials(material, user, token=None, limit=5) -> list[Material
                         timeout=2,
                     )
                     if getattr(resp, "ok", False):
-                        for rank_idx, hit in enumerate(resp.json().get("hits", [])):
-                            parsed_id = parse_ascii_int(hit.get("id"))
-                            if parsed_id is not None and parsed_id != material.pk and parsed_id not in meili_ranks:
-                                meili_ranks[parsed_id] = rank_idx
-                except requests.RequestException:
+                        similar_data = resp.json()
+                        similar_hits = similar_data.get("hits", []) if isinstance(similar_data, dict) else []
+                        if isinstance(similar_hits, list):
+                            for rank_idx, hit in enumerate(similar_hits):
+                                if not isinstance(hit, dict):
+                                    continue
+                                parsed_id = parse_ascii_int(hit.get("id"))
+                                if parsed_id is not None and parsed_id != material.pk and parsed_id not in meili_ranks:
+                                    meili_ranks[parsed_id] = rank_idx
+                except (requests.RequestException, ValueError):
                     pass
 
     signal_q = Q()

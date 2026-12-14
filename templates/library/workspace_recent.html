@@ -1,8 +1,10 @@
 {% extends 'library/base.html' %}{% load static directory_tags library_extras %}
 {% block title %}最近动态 · 组内资料库{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/workbench.css' %}">{% endblock %}
 {% block extra_js %}
   <script src="{% static 'library/js/quick-preview.js' %}" defer></script>
   <script src="{% static 'library/js/list-actions.js' %}" defer></script>
+  <script src="{% static 'library/js/workbench.js' %}" defer></script>
 {% endblock %}
 {% block content %}
 <section class="page-heading">
@@ -35,7 +37,16 @@
             {% with thumb_url=entry.material|thumbnail_url %}<span class="file-badge{% if thumb_url %} has-thumb{% endif %}" data-ext="{{ entry.material|ext_badge_key }}" aria-hidden="true">{% if thumb_url %}<img class="file-badge-thumb" src="{{ thumb_url }}" alt="" loading="lazy" decoding="async" width="44" height="32">{% else %}{{ entry.material|ext_badge_label }}{% endif %}</span>{% endwith %}
             <div class="workflow-item-main">
               <div class="workflow-item-title-row">
-                <a href="{% url 'material_detail' entry.material.pk %}">{{ entry.material.title }}</a>
+                <a href="{% url 'material_detail' entry.material.pk %}{% if entry.is_pdf and entry.resume_page and entry.resume_page > 1 %}?page={{ entry.resume_page }}#sec-preview{% endif %}" data-resume-link>{{ entry.material.title }}</a>
+                <span
+                  class="workbench-resume-badge"
+                  data-resume-material-id="{{ entry.material_id }}"
+                  data-resume-version-id="{{ entry.material.current_version_id|default:'' }}"
+                  data-resume-is-pdf="{% if entry.is_pdf %}1{% else %}0{% endif %}"
+                  data-resume-page="{{ entry.resume_page|default:'' }}"
+                  data-resume-ts="{% if entry.resume_page and entry.progress_updated_at %}{{ entry.progress_updated_at|date:'U' }}{{ entry.progress_updated_at|date:'u'|slice:':3' }}{% else %}0{% endif %}"
+                  {% if not entry.is_pdf or not entry.resume_page or entry.resume_page <= 1 %}hidden{% endif %}
+                >{% if entry.is_pdf and entry.resume_page and entry.resume_page > 1 %}读至第 {{ entry.resume_page }} 页 · 续读{% endif %}</span>
                 {% if entry.material.record_type != 'material' %}<span class="record-type-label {{ entry.material.record_type }}">{{ entry.material.get_record_type_display }}</span>{% endif %}
               </div>
               <small>
@@ -46,7 +57,7 @@
             </div>
             <div class="workflow-item-actions">
               {% if entry.material.is_previewable %}
-                <a class="icon-button card-quick-btn" href="{% url 'preview_material' entry.material.pk %}" data-quick-preview data-preview-title="{{ entry.material.title }}" data-detail-url="{% url 'material_detail' entry.material.pk %}" data-download-url="{% url 'download_material' entry.material.pk %}" aria-label="在线预览：{{ entry.material.title }}" title="在线预览">
+                <a class="icon-button card-quick-btn" href="{% url 'preview_material' entry.material.pk %}" data-quick-preview{% if entry.is_pdf and entry.resume_page and entry.resume_page > 1 %} data-quick-preview-page="{{ entry.resume_page }}"{% endif %} data-preview-title="{{ entry.material.title }}" data-detail-url="{% url 'material_detail' entry.material.pk %}" data-download-url="{% url 'download_material' entry.material.pk %}" aria-label="在线预览：{{ entry.material.title }}" title="在线预览">
                   <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
                 </a>
               {% endif %}
@@ -85,7 +96,16 @@
             {% with thumb_url=entry.material|thumbnail_url %}<span class="file-badge{% if thumb_url %} has-thumb{% endif %}" data-ext="{{ entry.material|ext_badge_key }}" aria-hidden="true">{% if thumb_url %}<img class="file-badge-thumb" src="{{ thumb_url }}" alt="" loading="lazy" decoding="async" width="44" height="32">{% else %}{{ entry.material|ext_badge_label }}{% endif %}</span>{% endwith %}
             <div class="workflow-item-main">
               <div class="workflow-item-title-row">
-                <a href="{% url 'material_detail' entry.material.pk %}">{{ entry.material.title }}</a>
+                <a href="{% url 'material_detail' entry.material.pk %}{% if entry.is_pdf and entry.resume_page and entry.resume_page > 1 %}?page={{ entry.resume_page }}#sec-preview{% endif %}" data-resume-link>{{ entry.material.title }}</a>
+                <span
+                  class="workbench-resume-badge"
+                  data-resume-material-id="{{ entry.material_id }}"
+                  data-resume-version-id="{{ entry.material.current_version_id|default:'' }}"
+                  data-resume-is-pdf="{% if entry.is_pdf %}1{% else %}0{% endif %}"
+                  data-resume-page="{{ entry.resume_page|default:'' }}"
+                  data-resume-ts="{% if entry.resume_page and entry.progress_updated_at %}{{ entry.progress_updated_at|date:'U' }}{{ entry.progress_updated_at|date:'u'|slice:':3' }}{% else %}0{% endif %}"
+                  {% if not entry.is_pdf or not entry.resume_page or entry.resume_page <= 1 %}hidden{% endif %}
+                >{% if entry.is_pdf and entry.resume_page and entry.resume_page > 1 %}读至第 {{ entry.resume_page }} 页 · 续读{% endif %}</span>
                 {% if entry.material.record_type != 'material' %}<span class="record-type-label {{ entry.material.record_type }}">{{ entry.material.get_record_type_display }}</span>{% endif %}
               </div>
               <small>
@@ -96,7 +116,7 @@
             </div>
             <div class="workflow-item-actions">
               {% if entry.material.is_previewable %}
-                <a class="icon-button card-quick-btn" href="{% url 'preview_material' entry.material.pk %}" data-quick-preview data-preview-title="{{ entry.material.title }}" data-detail-url="{% url 'material_detail' entry.material.pk %}" data-download-url="{% url 'download_material' entry.material.pk %}" aria-label="在线预览：{{ entry.material.title }}" title="在线预览">
+                <a class="icon-button card-quick-btn" href="{% url 'preview_material' entry.material.pk %}" data-quick-preview{% if entry.is_pdf and entry.resume_page and entry.resume_page > 1 %} data-quick-preview-page="{{ entry.resume_page }}"{% endif %} data-preview-title="{{ entry.material.title }}" data-detail-url="{% url 'material_detail' entry.material.pk %}" data-download-url="{% url 'download_material' entry.material.pk %}" aria-label="在线预览：{{ entry.material.title }}" title="在线预览">
                   <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
                 </a>
               {% endif %}

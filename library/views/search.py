@@ -46,8 +46,10 @@ from ..services.bibliography import (
 )
 from ..services.folders import folder_choices
 from ..services.material_query import (
-    CAS_PARTITION_CHOICES,
-    CCF_RANK_CHOICES,
+    CAS_PARTITION_FILTER_CHOICES,
+    CAS_UNCLASSIFIED_SENTINEL,
+    CCF_RANK_FILTER_CHOICES,
+    CCF_UNCLASSIFIED_SENTINEL,
     MATERIAL_SORT_KEYS,
     VALID_LIFECYCLE_STATUS_FILTERS,
     VALID_MATERIAL_STATUS_FILTERS,
@@ -438,12 +440,12 @@ def home(request):
         author_role_filter = ""
     journal_filter = strip_nul(request.GET.get("journal", "")).strip()[:200]
     try:
-        cas_partition, _ = normalize_cas_partition(request.GET.get("cas_partition", ""))
+        cas_partition, _ = normalize_cas_partition(request.GET.get("cas_partition", ""), allow_unclassified=True)
     except PublicationFilterValidationError:
         messages.warning(request, "无效的中科院分区筛选条件，已忽略。")
         cas_partition = ""
     try:
-        ccf_rank = normalize_ccf_rank(request.GET.get("ccf_rank", ""))
+        ccf_rank = normalize_ccf_rank(request.GET.get("ccf_rank", ""), allow_unclassified=True)
     except PublicationFilterValidationError:
         messages.warning(request, "无效的 CCF 等级筛选条件，已忽略。")
         ccf_rank = ""
@@ -557,6 +559,7 @@ def home(request):
     page_obj = None
     meili_snippets = {}
     passage_hits = []
+    search_meta = {"backend": "none", "circuit_open": False, "hybrid_reranked": False}
     valid_record_type = record_type if record_type in dict(Material.RecordType.choices) else ""
     home_url = reverse("home")
 
@@ -748,22 +751,40 @@ def home(request):
                     _PagedSearchPaginator(paged_res["total_hits"], 20),
                 )
                 meili_snippets = paged_res["snippets"]
+                search_meta = dict(
+                    paged_res.get("search_meta")
+                    or {"backend": "meilisearch", "circuit_open": False, "hybrid_reranked": False}
+                )
                 results = None
             elif paged_res is not None:
                 results = paged_res["items"]
+                search_meta = dict(
+                    paged_res.get("search_meta")
+                    or {"backend": "meilisearch", "circuit_open": False, "hybrid_reranked": False}
+                )
             else:
+                telemetry_out = {}
                 results = _call_search_materials(
                     request.user,
                     query,
                     meili_filters=meili_filters,
                     meili_sort=meili_sort,
                     allowed_group_ids=allowed_group_ids,
+                    telemetry_out=telemetry_out,
                 )
+                if telemetry_out:
+                    search_meta = telemetry_out
         elif query:
             search_kwargs = {"meili_filters": meili_filters, "meili_sort": meili_sort}
             if not is_patched:
+                telemetry_out = {}
                 search_kwargs["allowed_group_ids"] = allowed_group_ids
+                search_kwargs["telemetry_out"] = telemetry_out
+            else:
+                telemetry_out = None
             results = _call_search_materials(request.user, query, **search_kwargs)
+            if telemetry_out:
+                search_meta = telemetry_out
         else:
             search_kwargs = {}
             if not is_patched:
@@ -1173,8 +1194,12 @@ def home(request):
         ("author", "作者", author_filter),
         ("author_role", "署名", AUTHOR_ROLE_FILTER_LABELS.get(author_role_filter, "")),
         ("journal", "期刊", journal_filter),
-        ("cas_partition", "中科院分区", cas_partition),
-        ("ccf_rank", "CCF 等级", f"CCF {ccf_rank}" if ccf_rank else ""),
+        ("cas_partition", "中科院分区", "未分区" if cas_partition == CAS_UNCLASSIFIED_SENTINEL else cas_partition),
+        (
+            "ccf_rank",
+            "CCF 等级",
+            "未评级" if ccf_rank == CCF_UNCLASSIFIED_SENTINEL else (f"CCF {ccf_rank}" if ccf_rank else ""),
+        ),
         ("year", "年份", year_filter),
         ("year_from", "起始年份", year_from_filter),
         ("year_to", "结束年份", year_to_filter),
@@ -1370,6 +1395,7 @@ def home(request):
         "view_table_url": _build_view_url(request, "table", base_url=home_url),
         "view_passages_url": _build_view_url(request, "passages", base_url=home_url),
         "passage_hits": passage_hits,
+        "search_meta": search_meta,
         "empty_relax_links": empty_relax_links,
         "recycle_bin_url": recycle_bin_url,
         "author_filter": author_filter,
@@ -1378,8 +1404,8 @@ def home(request):
         "journal_filter": journal_filter,
         "cas_partition_filter": cas_partition,
         "ccf_rank_filter": ccf_rank,
-        "cas_partition_choices": CAS_PARTITION_CHOICES,
-        "ccf_rank_choices": CCF_RANK_CHOICES,
+        "cas_partition_choices": CAS_PARTITION_FILTER_CHOICES,
+        "ccf_rank_choices": CCF_RANK_FILTER_CHOICES,
         "year_filter": year_filter,
         "year_from_filter": year_from_filter,
         "year_to_filter": year_to_filter,

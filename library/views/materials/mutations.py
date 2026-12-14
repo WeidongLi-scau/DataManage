@@ -58,13 +58,16 @@ from ...services.validation import COLLECTION_CURATOR_NOTE_MAX_LENGTH, strip_nul
 from ...services.validation import parse_ascii_int as _parse_ascii_int
 from ...templatetags.library_extras import can_preview_version
 from .._helpers import (
+    _ORIG_RQ_QUEUE_DEPTH,
     _audit,
     _call_audit,
     _call_enqueue_index_materials,
     _call_enqueue_processing,
     _call_group_queryset,
     _call_save_publication,
+    _compat,
     _group_queryset,
+    _rq_queue_depth,
     _version_token,
 )
 from ._helpers import (
@@ -122,6 +125,163 @@ def retry_processing(request, material_id, version_id):
             transaction.on_commit(lambda vid=version.pk, fn=enqueue_proc_fn: fn(vid))
             messages.success(request, "已重新提交文件处理任务。")
     return _safe_retry_redirect(request, material.pk)
+
+
+@login_required
+@require_POST
+def reextract_material(request, material_id):
+    is_json = _is_json_request(request)
+    material = get_object_or_404(
+        accessible_materials(request.user)
+        .select_related("folder", "folder__group", "current_version")
+        .defer("current_version__extracted_text")
+        .prefetch_related("groups"),
+        pk=material_id,
+    )
+    if is_restricted_security_role(request.user) or not can_edit_material(request.user, material):
+        if _material_is_locked(material):
+            msg = "该资料或所在目录已锁定，仅项目负责人或管理员可重新提取正文。"
+        else:
+            msg = "只有上传者、分组编辑者或管理员可重新提取正文与 OCR。"
+        if is_json:
+            return JsonResponse({"ok": False, "error": msg}, status=403)
+        raise PermissionDenied(msg)
+
+    cur_ver_ref = material.current_version
+    if cur_ver_ref is None or (cur_ver_ref.extension or "").lower() != ".pdf":
+        msg = "仅 PDF 资料支持单文件重新提取与强制 OCR。"
+        if is_json:
+            return JsonResponse({"ok": False, "error": msg}, status=400)
+        messages.error(request, msg)
+        return redirect("material_detail", material_id=material.pk)
+
+    if not settings.DEV_SYNC_FILE_PROCESSING:
+        max_depth = getattr(settings, "RQ_MAX_QUEUE_DEPTH", 500)
+        depth = _compat(
+            "_rq_queue_depth", _rq_queue_depth, _ORIG_RQ_QUEUE_DEPTH, "library.views", "library.views._helpers"
+        )()
+        if max_depth > 0 and depth is not None and depth >= max_depth:
+            msg = "后台处理队列繁忙，请稍后重试。"
+            if is_json:
+                return JsonResponse({"ok": False, "error": msg, "queue_depth": depth}, status=503)
+            messages.error(request, msg)
+            latest_material = get_object_or_404(
+                accessible_materials(request.user)
+                .select_related(
+                    "folder", "folder__group", "folder__parent", "category", "publication", "publication__journal"
+                )
+                .prefetch_related("collections", "groups"),
+                pk=material.pk,
+            )
+            return render(
+                request,
+                "library/detail.html",
+                _build_material_detail_context(request, latest_material),
+                status=503,
+            )
+
+    call_audit_fn = _pkg_attr("_call_audit", _call_audit)
+    audit_fn = _pkg_attr("_audit", _audit)
+    enqueue_proc_fn = _pkg_attr("_call_enqueue_processing", _call_enqueue_processing)
+    expected_token = (request.POST.get("expected_updated_at") or "").strip()
+    try:
+        with transaction.atomic():
+            if material.folder_id:
+                Folder.objects.select_for_update().filter(pk=material.folder_id, deleted_at__isnull=True).first()
+            locked = (
+                Material.objects.select_for_update(of=("self",))
+                .select_related("folder", "folder__group")
+                .prefetch_related("groups")
+                .filter(pk=material.pk, deleted_at__isnull=True)
+                .first()
+            )
+            if (
+                not locked
+                or (locked.folder_id and locked.folder.deleted_at is not None)
+                or not accessible_materials(request.user).filter(pk=locked.pk).exists()
+            ):
+                raise Http404
+            if is_restricted_security_role(request.user) or not can_edit_material(request.user, locked):
+                raise PermissionDenied("无权限对该资料执行重新提取与 OCR。")
+            if expected_token:
+                token_matched, _ = matches_version_token(expected_token, locked.updated_at)
+                if not token_matched:
+                    raise _ConcurrencyConflict(locked)
+            if not locked.current_version_id:
+                raise Http404
+            cur_ver = get_object_or_404(
+                MaterialVersion.objects.select_for_update().defer("extracted_text"),
+                pk=locked.current_version_id,
+                material=locked,
+            )
+            if (cur_ver.extension or "").lower() != ".pdf":
+                msg = "仅 PDF 资料支持单文件重新提取与强制 OCR。"
+                if is_json:
+                    return JsonResponse({"ok": False, "error": msg}, status=400)
+                messages.error(request, msg)
+                return redirect("material_detail", material_id=locked.pk)
+
+            cur_ver.status = MaterialVersion.Status.PENDING
+            cur_ver.error_message = ""
+            cur_ver.save(update_fields=["status", "error_message", "updated_at"])
+            UploadBatchItem.objects.filter(
+                material=locked,
+                material__current_version_id=cur_ver.pk,
+            ).update(status=MaterialVersion.Status.PENDING, error_message="")
+            call_audit_fn(
+                audit_fn,
+                request,
+                "material.processing.reextract",
+                locked,
+                version=cur_ver.version_number,
+                force_ocr=True,
+            )
+            transaction.on_commit(lambda vid=cur_ver.pk, fn=enqueue_proc_fn: fn(vid, force=True, force_ocr=True))
+    except _ConcurrencyConflict as exc:
+        latest_material = get_object_or_404(
+            accessible_materials(request.user)
+            .select_related(
+                "folder", "folder__group", "folder__parent", "category", "publication", "publication__journal"
+            )
+            .prefetch_related("collections", "groups"),
+            pk=exc.latest.pk,
+        )
+        conflict_msg = "资料在你提交期间已被更新，请刷新页面后重试。"
+        if is_json:
+            return JsonResponse(
+                {
+                    "ok": False,
+                    "conflict": True,
+                    "error": conflict_msg,
+                    "expected_updated_at": _version_token(latest_material.updated_at),
+                },
+                status=409,
+            )
+        messages.error(request, conflict_msg)
+        return render(
+            request,
+            "library/detail.html",
+            _build_material_detail_context(
+                request,
+                latest_material,
+                expected_updated_at=_version_token(latest_material.updated_at),
+            ),
+            status=409,
+        )
+
+    if is_json:
+        return JsonResponse(
+            {
+                "ok": True,
+                "material_id": locked.pk,
+                "version_id": cur_ver.pk,
+                "status": cur_ver.status,
+                "queued": True,
+                "force_ocr": True,
+            }
+        )
+    messages.success(request, "已提交单文件重新提取与强制 OCR 任务，请稍后刷新查看提取结果。")
+    return _safe_retry_redirect(request, locked.pk)
 
 
 @login_required
@@ -844,6 +1004,7 @@ __all__ = [
     "material_lifecycle_transition",
     "material_lock_toggle",
     "material_processing_status",
+    "reextract_material",
     "replace_material",
     "retry_processing",
 ]

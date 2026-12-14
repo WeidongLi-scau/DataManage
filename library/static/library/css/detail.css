@@ -2448,4 +2448,47 @@
   .enrich-metadata-form {
     margin-block-start: 0.625rem;
   }
+
+  .extraction-summary-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.625rem;
+    padding: 0.5625rem 0.875rem;
+    border-block-start: 1px solid var(--border);
+    background: var(--surface-subtle);
+    font-size: 0.8125rem;
+  }
+
+  .extraction-summary-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+  }
+
+  .extraction-summary-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.125rem 0.5rem;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-weight: 560;
+  }
+
+  .extraction-summary-warn {
+    color: var(--warn-ink);
+    font-weight: 600;
+  }
+
+  .preview-text-header-actions,
+  .preview-empty-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
 }

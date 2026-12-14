@@ -586,6 +586,20 @@ def build_hybrid_search_params(query: str, *, semantic_ratio: float = 0.5) -> di
     }
 
 
+def get_hybrid_search_telemetry(*, include_index_stats: bool = False) -> dict:
+    from .meili import get_index_stats, get_meili_circuit_state
+
+    model_name, _, expected_dim = _embedding_model_and_dim()
+    return {
+        "semantic_enabled": bool(is_semantic_search_enabled()),
+        "model": model_name,
+        "dimensions": expected_dim,
+        "embedding_circuit": get_embedding_circuit_state(),
+        "meili_circuit": get_meili_circuit_state(),
+        "index_stats": get_index_stats() if include_index_stats else None,
+    }
+
+
 _ORIG_FETCH_EMBEDDING = fetch_embedding
 _ORIG_FETCH_EMBEDDINGS_BATCH = fetch_embeddings_batch
 _ORIG_FETCH_QUERY_EMBEDDING = fetch_query_embedding

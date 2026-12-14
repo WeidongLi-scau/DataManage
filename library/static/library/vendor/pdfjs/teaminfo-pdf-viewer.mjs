@@ -319,6 +319,7 @@ function ensureControls(root, instanceId, { previewIsShare, isFragment, detailUr
   let textDrawer = root.querySelector("[data-pdf-text-drawer]");
   let textTitleEl = root.querySelector("[data-pdf-text-title]");
   let textCopyBtn = root.querySelector("[data-pdf-text-copy]");
+  let textQuoteBtn = root.querySelector("[data-pdf-text-quote]");
   let textStatusEl = root.querySelector("[data-pdf-text-status]");
   let textCloseBtn = root.querySelector("[data-pdf-text-close]");
   let textBody = root.querySelector("[data-pdf-text-body]");
@@ -512,8 +513,9 @@ function ensureControls(root, instanceId, { previewIsShare, isFragment, detailUr
           (document.getElementById("sec-annotations") || document.getElementById("annotations-section"))
       );
       if (hasInPageAnnotations) {
-        annBadge = document.createElement("a");
-        annBadge.href = "#sec-annotations";
+        annBadge = document.createElement("button");
+        annBadge.type = "button";
+        annBadge.setAttribute("aria-pressed", "false");
       } else if (detailUrl) {
         annBadge = document.createElement("a");
         annBadge.href = `${detailUrl}#sec-annotations`;
@@ -778,7 +780,16 @@ function ensureControls(root, instanceId, { previewIsShare, isFragment, detailUr
     textStatusEl.setAttribute("role", "status");
     textStatusEl.setAttribute("aria-live", "polite");
 
-    actions.append(textCopyBtn, textStatusEl);
+    if (allowAnnotate && !previewIsShare) {
+      textQuoteBtn = document.createElement("button");
+      textQuoteBtn.type = "button";
+      textQuoteBtn.className = "button sm primary";
+      textQuoteBtn.setAttribute("data-pdf-text-quote", "");
+      textQuoteBtn.textContent = "引用为本页批注";
+      actions.append(textCopyBtn, textQuoteBtn, textStatusEl);
+    } else {
+      actions.append(textCopyBtn, textStatusEl);
+    }
 
     textBody = document.createElement("textarea");
     textBody.readOnly = true;
@@ -811,6 +822,7 @@ function ensureControls(root, instanceId, { previewIsShare, isFragment, detailUr
     textToggleBtn,
     textTitleEl,
     textCopyBtn,
+    textQuoteBtn,
     textStatusEl,
     textCloseBtn,
     textBody,
@@ -1158,7 +1170,14 @@ export function mountPdfViewer(root) {
     badge.hidden = false;
     badge.textContent = `本页批注 ${count}`;
     badge.title = `第 ${currentPage} 页有 ${count} 条批注`;
-    if (badge instanceof HTMLAnchorElement) {
+    const isBtnBadge = String(badge.tagName || "").toUpperCase() === "BUTTON";
+    const isAnchorBadge =
+      typeof HTMLAnchorElement !== "undefined"
+        ? badge instanceof HTMLAnchorElement
+        : String(badge.tagName || "").toUpperCase() === "A";
+    if (isBtnBadge) {
+      badge.setAttribute("aria-label", `本页批注 ${count}，筛选第 ${currentPage} 页批注`);
+    } else if (isAnchorBadge) {
       const hasInPageAnnotations = Boolean(
         !isFragment &&
           !inDialog &&
@@ -2473,6 +2492,67 @@ export function mountPdfViewer(root) {
       controls.textStatusEl.textContent = copied ? okMsg : "复制失败，请手动全选复制";
     }
   });
+
+  controls.textQuoteBtn?.addEventListener("click", () => {
+    if (previewIsShare) return;
+    const rawBody = controls.textBody?.value || "";
+    const selStart = typeof controls.textBody?.selectionStart === "number" ? controls.textBody.selectionStart : 0;
+    const selEnd = typeof controls.textBody?.selectionEnd === "number" ? controls.textBody.selectionEnd : 0;
+    const selected = selEnd > selStart ? rawBody.slice(selStart, selEnd).trim() : "";
+    let picked = selected || rawBody.trim();
+    if (picked.length > 600) {
+      picked = `${picked.slice(0, 597).trimEnd()}...`;
+    }
+    if (!picked) {
+      if (controls.textStatusEl) controls.textStatusEl.textContent = "本页暂无可引用文本";
+      return;
+    }
+    const reqEvent = new CustomEvent("teaminfo:pdf-annotate-request", {
+      bubbles: true,
+      cancelable: true,
+      detail: { page: currentPage, quote: picked, materialId, versionId },
+    });
+    const notCancelled = root.dispatchEvent(reqEvent);
+    if (!disposed && controls.textStatusEl) {
+      controls.textStatusEl.textContent = `已引用第 ${currentPage} 页文本到批注表单`;
+    }
+    if (!notCancelled) return;
+    const locInput = document.getElementById("ann-location-input");
+    const bodyInput = document.getElementById("ann-body-input");
+    if (locInput && bodyInput) {
+      locInput.value = `第 ${currentPage} 页`;
+      const quoted = picked
+        .split(/\r?\n/)
+        .map((line) => `> ${line.trim()}`)
+        .join("\n");
+      const cur = bodyInput.value || "";
+      if (!cur.includes(quoted)) {
+        bodyInput.value = cur.trim() ? `${quoted}\n\n${cur}` : `${quoted}\n\n`;
+      }
+      bodyInput.focus({ preventScroll: true });
+    } else if (detailUrl) {
+      try {
+        const targetUrl = new URL(detailUrl, window.location.origin);
+        targetUrl.searchParams.set("page", String(currentPage));
+        targetUrl.hash = "sec-annotations";
+        window.location.assign(targetUrl.toString());
+      } catch {
+        // ignore invalid detail URL
+      }
+    }
+  });
+
+  if (String(controls.annBadge?.tagName || "").toUpperCase() === "BUTTON") {
+    controls.annBadge.addEventListener("click", () => {
+      if (previewIsShare) return;
+      const filterEvent = new CustomEvent("teaminfo:pdf-ann-filter-page", {
+        bubbles: true,
+        cancelable: true,
+        detail: { page: currentPage, materialId, versionId },
+      });
+      root.dispatchEvent(filterEvent);
+    });
+  }
 
   controls.scrollModeBtn?.addEventListener("click", () => {
     if (!pdfDoc || disposed) return;

@@ -11,6 +11,10 @@
         data-active="{% if ann_filter == 'unresolved' %}1{% else %}0{% endif %}"
         {% if ann_filter == 'unresolved' %}aria-current="true"{% endif %}
       >仅看未解决 (<span class="tabular" data-unresolved-count>{{ unresolved_annotation_count }}</span>)</a>
+      <button type="button" class="button sm secondary" data-ann-page-filter-badge hidden>
+        <span>仅看 <strong data-ann-page-filter-label></strong></span>
+        <span aria-hidden="true">×</span>
+      </button>
       {% if versions|length > 1 %}
         <nav class="filter-tabs" aria-label="按版本筛选批注">
           <a href="{% url 'material_detail' material.pk %}{% if ann_filter == 'unresolved' %}?ann_filter=unresolved{% endif %}#annotations-section" {% if not ann_version_filter %}aria-current="true"{% endif %}>全部</a>
@@ -56,7 +60,7 @@
   {% if root_annotations %}
     <ul class="annotation-list">
       {% for ann in root_annotations %}
-        <li class="annotation-item{% if ann.is_resolved %} is-resolved{% endif %}" id="annotation-{{ ann.pk }}">
+        <li class="annotation-item{% if ann.is_resolved %} is-resolved{% endif %}" id="annotation-{{ ann.pk }}" data-location-hint="{{ ann.location_hint|default:'' }}">
           <div class="annotation-item-head">
             <div class="annotation-item-meta">
               <strong>{{ ann.author|display_name|default:'已注销成员' }}</strong>

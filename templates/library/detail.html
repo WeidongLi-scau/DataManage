@@ -29,9 +29,23 @@
             <span class="record-type-label {{ material.record_type }}">{{ material.get_record_type_display }}</span>
             <span class="lifecycle-badge is-{{ material.lifecycle_status }}">{{ material.get_lifecycle_status_display }}</span>
             {% if material.is_locked %}<span class="lock-badge">已锁定</span>{% endif %}
+            {% if is_admin_viewer %}
+              {% for grp in active_material_groups %}{% include 'library/partials/sensitivity_badge.html' with group=grp %}{% endfor %}
+            {% else %}
+              {% visible_groups material as visible_mat_groups %}
+              {% for grp in visible_mat_groups %}{% include 'library/partials/sensitivity_badge.html' with group=grp %}{% endfor %}
+            {% endif %}
             {% if security_warning %}<span class="tag archive-unsafe-badge" data-security-warning-badge>安全提醒：{{ security_warning.summary }}</span>{% endif %}
             {% if material.record_type == 'publication' and material.publication %}
               {% for badge in material.publication.author_role_badges %}<span class="author-role-badge {{ badge.css_class }}">{{ badge.label }}</span>{% endfor %}
+              {% with pub_journal=material.publication.journal %}
+                {% if pub_journal %}
+                  {% if pub_journal.cas_partition %}<span class="tag">{{ pub_journal.cas_partition }}</span>{% endif %}
+                  {% if pub_journal.is_top %}<span class="tag">Top</span>{% endif %}
+                  {% if pub_journal.ccf_rank %}<span class="tag">CCF {{ pub_journal.ccf_rank }}</span>{% endif %}
+                  {% if pub_journal.impact_factor %}<span class="tag tabular">IF {{ pub_journal.impact_factor }}</span>{% endif %}
+                {% endif %}
+              {% endwith %}
             {% endif %}
             {% if material.current_version_id %}
               <span class="muted tabular detail-version-meta">v{{ material.current_version.version_number }} · {{ material.current_version.file_size|filesizeformat }}</span>

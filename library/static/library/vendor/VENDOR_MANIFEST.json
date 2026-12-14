@@ -65,8 +65,8 @@
       "license": "Apache-2.0",
       "upstream": "first-party (TeamInfo)",
       "origin": "library/static/library/vendor/pdfjs/teaminfo-pdf-viewer.mjs",
-      "size_bytes": 119007,
-      "sha256": "a6145457758392dad921b79824aae1ce216d4464eb761310bf66a04f20407aa3"
+      "size_bytes": 122370,
+      "sha256": "1f10b2e684e546521d113a043608c209e6275cbb94b04a85d91f11c0b435c37a"
     },
     {
       "path": "library/static/library/vendor/pdfjs/cmaps/LICENSE",

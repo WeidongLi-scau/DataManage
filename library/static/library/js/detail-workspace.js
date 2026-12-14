@@ -671,29 +671,69 @@
       locInput.value = hintText;
       locInput.dispatchEvent(new Event("input", { bubbles: true }));
 
+      const rawQuote = String(event.detail?.quote || "").trim();
+      if (rawQuote && bodyInput) {
+        const quoted = rawQuote
+          .split(/\r?\n/)
+          .map((line) => `> ${line.trim()}`)
+          .join("\n");
+        const existingBody = bodyInput.value || "";
+        if (!existingBody.includes(quoted)) {
+          bodyInput.value = existingBody.trim() ? `${quoted}\n\n${existingBody}` : `${quoted}\n\n`;
+        }
+        bodyInput.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+
       if (!isWideDesktop || !splitToggleBtn) {
         (annSection || locInput).scrollIntoView({ behavior: "smooth", block: "start" });
       }
       bodyInput?.focus({ preventScroll: true });
-      announce(`已填入批注位置：${hintText}`);
+      announce(rawQuote ? `已引用第 ${pageNum} 页文本并填入批注表单` : `已填入批注位置：${hintText}`);
     });
 
-    // §22 Annotations Unresolved Toggle + Progressive Resolve/Reopen Undo Toast
+    // §22 Annotations Unresolved + Page Filter Toggle + Progressive Resolve/Reopen Undo Toast
     const unresolvedToggle = document.querySelector("[data-ann-unresolved-toggle]");
-    const syncUnresolvedFilterView = () => {
-      if (!unresolvedToggle) return;
-      const active = unresolvedToggle.dataset.active === "1";
-      unresolvedToggle.classList.toggle("primary", active);
-      unresolvedToggle.classList.toggle("ghost", !active);
-      if (active) {
-        unresolvedToggle.setAttribute("aria-current", "true");
-      } else {
-        unresolvedToggle.removeAttribute("aria-current");
+    const pageFilterBadge = document.querySelector("[data-ann-page-filter-badge]");
+    const pageFilterLabel = document.querySelector("[data-ann-page-filter-label]");
+    let activeAnnPageFilter = null;
+
+    const syncAnnotationFilters = () => {
+      const unresolvedOnly = unresolvedToggle?.dataset.active === "1";
+      if (unresolvedToggle) {
+        unresolvedToggle.classList.toggle("primary", unresolvedOnly);
+        unresolvedToggle.classList.toggle("ghost", !unresolvedOnly);
+        if (unresolvedOnly) {
+          unresolvedToggle.setAttribute("aria-current", "true");
+        } else {
+          unresolvedToggle.removeAttribute("aria-current");
+        }
       }
+      const hasPageFilter = Number.isInteger(activeAnnPageFilter) && activeAnnPageFilter >= 1;
+      if (pageFilterBadge && pageFilterLabel) {
+        pageFilterBadge.hidden = !hasPageFilter;
+        pageFilterLabel.textContent = hasPageFilter ? `第 ${activeAnnPageFilter} 页` : "";
+      }
+      document.querySelectorAll("[data-pdf-ann-badge]").forEach((badge) => {
+        if (badge instanceof HTMLButtonElement) {
+          badge.classList.toggle("is-active", hasPageFilter);
+          badge.setAttribute("aria-pressed", hasPageFilter ? "true" : "false");
+        }
+      });
+      const pageRegex = hasPageFilter ? new RegExp(`第\\s*${activeAnnPageFilter}\\s*页`) : null;
       document.querySelectorAll(".annotation-list > .annotation-item").forEach((item) => {
-        item.hidden = active && item.classList.contains("is-resolved");
+        const hideResolved = unresolvedOnly && item.classList.contains("is-resolved");
+        let hidePage = false;
+        if (pageRegex) {
+          const hint =
+            item.getAttribute("data-location-hint") ||
+            item.querySelector(".location-hint-badge")?.textContent ||
+            "";
+          hidePage = !pageRegex.test(hint);
+        }
+        item.hidden = hideResolved || hidePage;
       });
     };
+    const syncUnresolvedFilterView = syncAnnotationFilters;
     const updateUnresolvedCountBadges = (deltaOrExact, isExact = false) => {
       const counts = Array.from(document.querySelectorAll("[data-unresolved-count], [data-nav-ann-count]"));
       counts.forEach((el) => {
@@ -703,13 +743,15 @@
       });
     };
 
+    if (unresolvedToggle || pageFilterBadge) {
+      syncAnnotationFilters();
+    }
     if (unresolvedToggle) {
-      syncUnresolvedFilterView();
       unresolvedToggle.addEventListener("click", (event) => {
         event.preventDefault();
         const nextActive = unresolvedToggle.dataset.active !== "1";
         unresolvedToggle.dataset.active = nextActive ? "1" : "0";
-        syncUnresolvedFilterView();
+        syncAnnotationFilters();
         try {
           const url = new URL(window.location.href);
           if (nextActive) url.searchParams.set("ann_filter", "unresolved");
@@ -719,6 +761,47 @@
         announce(nextActive ? "仅显示未解决批注" : "显示全部批注");
       });
     }
+
+    pageFilterBadge?.addEventListener("click", () => {
+      activeAnnPageFilter = null;
+      syncAnnotationFilters();
+      announce("已清除批注页码筛选");
+    });
+
+    document.addEventListener("teaminfo:pdf-ann-filter-page", (event) => {
+      const targetEl = event.target instanceof Element ? event.target : null;
+      if (targetEl?.closest("#quick-preview-dialog")) return;
+      const rawPage = Number(event.detail?.page);
+      const pageNum = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
+      event.preventDefault();
+
+      if (activeAnnPageFilter === pageNum) {
+        activeAnnPageFilter = null;
+        syncAnnotationFilters();
+        announce(`已恢复显示全部页码批注`);
+        return;
+      }
+
+      activeAnnPageFilter = pageNum;
+      syncAnnotationFilters();
+
+      const annSection = document.getElementById("annotations-section");
+      const locInput = document.getElementById("ann-location-input");
+      if (annSection) annSection.hidden = false;
+      if (locInput) {
+        locInput.value = `第 ${pageNum} 页`;
+        locInput.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      const isWideDesktop = window.matchMedia("(min-width: 1200px)").matches;
+      if (isWideDesktop && splitPrimary && splitToggleBtn) {
+        if (!splitPrimary.classList.contains("is-preview-ann-split")) {
+          splitToggleBtn.click();
+        }
+      } else if (annSection) {
+        annSection.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+      announce(`已筛选第 ${pageNum} 页批注`);
+    });
 
     const syncTokenInputs = (nextToken) => {
       if (!nextToken) return;

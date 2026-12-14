@@ -1613,4 +1613,28 @@
       border: 1px solid LinkText;
     }
   }
+
+  .search-mode-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.125rem 0.5625rem;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    font-size: 0.75rem;
+    font-weight: 560;
+    line-height: 1.4;
+    white-space: nowrap;
+  }
+
+  .search-mode-pill.is-hybrid {
+    border-color: var(--border-accent-subtle);
+    background: var(--surface-accent);
+    color: var(--accent-ink);
+  }
+
+  .search-mode-pill.is-fallback {
+    border-color: var(--warn-border);
+    background: var(--warn-bg);
+    color: var(--warn-ink);
+  }
 }

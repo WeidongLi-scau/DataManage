@@ -1526,8 +1526,9 @@ def _schedule_old_preview_cleanup(old_preview_name: str, new_preview_name: str) 
     transaction.on_commit(_cleanup)
 
 
-def process_version(version_id, *, force=False):
+def process_version(version_id, *, force=False, force_ocr=False):
     started = time.monotonic()
+    effective_force = bool(force or force_ocr)
     stale_minutes = max(1, int(getattr(settings, "STALE_PROCESSING_MINUTES", 15)))
     stale_cutoff = timezone.now() - timedelta(minutes=stale_minutes)
     with transaction.atomic():
@@ -1539,7 +1540,7 @@ def process_version(version_id, *, force=False):
         )
         ext = (version.extension or "").lower()
         if (
-            not force
+            not effective_force
             and version.status == MaterialVersion.Status.READY
             and version.sha256
             and (ext not in OFFICE_PREVIEW_EXTENSIONS or bool(version.preview_file))
@@ -1553,7 +1554,7 @@ def process_version(version_id, *, force=False):
             already_ready = True
             already_processing = False
         elif (
-            not force
+            not effective_force
             and version.status == MaterialVersion.Status.PROCESSING
             and version.updated_at
             and version.updated_at > stale_cutoff
@@ -1592,9 +1593,9 @@ def process_version(version_id, *, force=False):
     old_preview_name = version.preview_file.name or ""
     try:
         path = _compat("Path", Path, _ORIG_PATH)(version.original_file.path)
-        if not force and version.sha256:
+        if not effective_force and version.sha256:
             pass
-        elif not force and version.stored_file_id and version.stored_file and version.stored_file.sha256:
+        elif not effective_force and version.stored_file_id and version.stored_file and version.stored_file.sha256:
             version.sha256 = version.stored_file.sha256
         else:
             digest = hashlib.sha256()
@@ -1628,7 +1629,7 @@ def process_version(version_id, *, force=False):
             raise ValueError("SECURITY_BLOCKED: 文件包含受限的高风险内容，已被安全策略拦截。")
 
         donor = None
-        if not force and version.stored_file_id and path.is_file():
+        if not effective_force and version.stored_file_id and path.is_file():
             candidate_donor = (
                 MaterialVersion.objects.filter(
                     stored_file_id=version.stored_file_id,
@@ -1765,12 +1766,16 @@ def process_version(version_id, *, force=False):
                 existing_pages = [p.strip() for p in extracted_text.split("\f")] if extracted_text else []
                 while len(existing_pages) < page_count:
                     existing_pages.append("")
-                evaluated_pages = pdf_stats.get("evaluated_pages")
-                target_pages, skipped_over_limit = select_pdf_pages_for_ocr(
-                    existing_pages,
-                    max_pages=eff_max_pages,
-                    evaluated_pages=evaluated_pages,
-                )
+                if force_ocr:
+                    target_pages = list(range(1, min(page_count, eff_max_pages) + 1))
+                    skipped_over_limit = max(0, page_count - eff_max_pages)
+                else:
+                    evaluated_pages = pdf_stats.get("evaluated_pages")
+                    target_pages, skipped_over_limit = select_pdf_pages_for_ocr(
+                        existing_pages,
+                        max_pages=eff_max_pages,
+                        evaluated_pages=evaluated_pages,
+                    )
                 if ocr_enabled and target_pages:
                     ocr_res = _call_with_supported_kwargs(run_ocr, path, ext, page_numbers=target_pages)
                     if ocr_res.ocr_applied:
@@ -1785,6 +1790,8 @@ def process_version(version_id, *, force=False):
                     meta_dict["avg_chars_per_page"] = round(
                         effective_char_count(extracted_text) / max(1, meta_dict["page_count"]), 2
                     )
+                    if force_ocr:
+                        meta_dict["force_ocr"] = True
                     if skipped_over_limit > 0:
                         meta_dict["ocr_skipped_pages_over_limit"] = skipped_over_limit
                     version.extraction_meta = meta_dict
@@ -1796,7 +1803,7 @@ def process_version(version_id, *, force=False):
                         "page_count": max(1, page_count),
                         "avg_chars_per_page": round(effective_char_count(extracted_text) / max(1, page_count), 2),
                     }
-            elif ocr_enabled and should_run_ocr(ext, extracted_text, 1):
+            elif ocr_enabled and (force_ocr or should_run_ocr(ext, extracted_text, 1)):
                 ocr_res = _call_with_supported_kwargs(run_ocr, path, ext)
                 if ocr_res.ocr_applied and ocr_res.combined_text.strip():
                     extracted_text = ocr_res.combined_text
@@ -1804,6 +1811,8 @@ def process_version(version_id, *, force=False):
                         first_pages_text = ocr_res.combined_text[:16_000]
                 meta_dict = ocr_res.to_extraction_meta()
                 meta_dict["page_count"] = ocr_res.page_count
+                if force_ocr:
+                    meta_dict["force_ocr"] = True
                 version.extraction_meta = meta_dict
             else:
                 version.extraction_meta = {
