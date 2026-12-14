@@ -74,7 +74,7 @@ def _version_token(dt):
     return str(int(dt.timestamp() * 1_000_000)) if dt else ""
 
 
-def _enqueue_processing(version_id):
+def _enqueue_processing(version_id, *, force=False, force_ocr=False):
     if settings.DEV_SYNC_FILE_PROCESSING:
         from ..services import tasks as tasks_service
 
@@ -85,7 +85,10 @@ def _enqueue_processing(version_id):
             "library.tasks",
         )
         try:
-            process_fn(version_id)
+            if force or force_ocr:
+                process_fn(version_id, force=bool(force), force_ocr=bool(force_ocr))
+            else:
+                process_fn(version_id)
         except Exception:
             logger.exception("Could not process material version %s synchronously", version_id)
             version = MaterialVersion.objects.defer("extracted_text").get(pk=version_id)
@@ -139,27 +142,32 @@ def _enqueue_processing(version_id):
         rq_queues = getattr(settings, "RQ_QUEUES", {}) or {}
         target_queue = "default"
         if isinstance(rq_queues, dict) and "ocr" in rq_queues:
-            ext = (
-                MaterialVersion.objects.filter(pk=version_id).values_list("extension", flat=True).first() or ""
-            ).lower()
-            if ext == ".pdf" or ext in OCR_IMAGE_EXTENSIONS:
+            if force_ocr:
                 target_queue = "ocr"
+            else:
+                ext = (
+                    MaterialVersion.objects.filter(pk=version_id).values_list("extension", flat=True).first() or ""
+                ).lower()
+                if ext == ".pdf" or ext in OCR_IMAGE_EXTENSIONS:
+                    target_queue = "ocr"
 
         retry_cfg = build_rq_retry()
         job_timeout = getattr(settings, "RQ_PROCESS_TIMEOUT", 600)
+        enqueue_kwargs = {"job_timeout": job_timeout, "retry": retry_cfg}
+        if force or force_ocr:
+            enqueue_kwargs["force"] = bool(force)
+            enqueue_kwargs["force_ocr"] = bool(force_ocr)
         if target_queue == "ocr":
             django_rq.get_queue("ocr").enqueue(
                 "library.tasks.process_version",
                 version_id,
-                job_timeout=job_timeout,
-                retry=retry_cfg,
+                **enqueue_kwargs,
             )
         else:
             django_rq.enqueue(
                 "library.tasks.process_version",
                 version_id,
-                job_timeout=job_timeout,
-                retry=retry_cfg,
+                **enqueue_kwargs,
             )
     except Exception:
         logger.exception("Could not enqueue material processing job %s", version_id)
@@ -256,14 +264,17 @@ def _call_selected_materials(local_fn, request):
     )
 
 
-def _call_enqueue_processing(version_id):
-    return _compat(
+def _call_enqueue_processing(version_id, *, force=False, force_ocr=False):
+    fn = _compat(
         "_enqueue_processing",
         _enqueue_processing,
         _ORIG_ENQUEUE_PROCESSING,
         "library.views",
         "library.views._helpers",
-    )(version_id)
+    )
+    if force or force_ocr:
+        return fn(version_id, force=bool(force), force_ocr=bool(force_ocr))
+    return fn(version_id)
 
 
 def _call_save_publication(material, values):

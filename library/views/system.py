@@ -16,7 +16,9 @@ from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import AnonymousUser
 from django.core.cache import cache
 from django.db import connection
-from django.db.models import Count, Q, Sum
+from django.db.models import Count, Exists, OuterRef, Q, Sum
+from django.db.models.functions import Coalesce, Length
+from django.db.models.lookups import Exact
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
 from django.template import loader
@@ -32,18 +34,22 @@ from ..models import (
     ChunkedUploadSession,
     ExternalShareLink,
     Material,
+    MaterialTextChunk,
     MaterialVersion,
     StoredFile,
     UserAccountState,
 )
 from ..permissions import accessible_materials, get_security_role, is_restricted_security_role
+from ..services.search.hybrid import get_hybrid_search_telemetry, is_semantic_search_enabled
 from ..services.search.meili import get_meili_circuit_state, reset_meili_circuit
 from ..services.storage_governance import (
     ORPHAN_STORAGE_CACHE_TTL,
+    StorageGCLockError,
     estimate_orphan_storage,
     get_cached_orphan_storage,
     get_cached_orphan_storage_readonly,
     refresh_orphan_storage_cache,
+    run_storage_gc,
 )
 from ..services.telemetry import (
     HTTP_LATENCY_BUCKETS,
@@ -68,6 +74,7 @@ _SECRET_KV_RE = re.compile(
 _PAT_RE = re.compile(r"ti_pat_[0-9a-fA-F]+_[A-Za-z0-9_-]+")
 _ALLOWED_DLQ_QUEUES = ("default", "search", "notifications", "ocr")
 _METRICS_DB_AGGREGATES_CACHE_KEY = "teaminfo:metrics:db_aggregates:v1"
+_ORIG_GET_HYBRID_TELEMETRY = get_hybrid_search_telemetry
 
 
 def _scrub_traceback(raw_exc: str | None, max_len: int = 1200) -> str:
@@ -158,14 +165,25 @@ def _redis_host_port(url: str) -> tuple[str, int] | None:
     return (parsed.hostname.lower(), int(parsed.port or 6379))
 
 
-def _collect_cache_redis_memory(
-    rq_redis_url: str,
-    rq_memory: tuple[int, int, float] | None,
-) -> tuple[int, int, float] | None:
+def _collect_cache_redis_status(
+    rq_redis_url: str = "",
+    rq_memory: tuple[int, int, float] | None = None,
+) -> dict:
     default_cache = (getattr(settings, "CACHES", {}) or {}).get("default", {})
     backend = str(default_cache.get("BACKEND", "") or "").lower()
     if "redis" not in backend:
-        return None
+        backend_label = "locmem" if "locmem" in backend else (backend.rsplit(".", 1)[-1] or "unknown")
+        return {
+            "configured": False,
+            "backend": backend_label,
+            "ok": True,
+            "status": "locmem",
+            "shared_with_rq": False,
+            "used_bytes": None,
+            "max_bytes": None,
+            "usage_ratio": None,
+        }
+
     location = default_cache.get("LOCATION", "")
     if isinstance(location, (list, tuple)):
         cache_url = str(location[0] or "").strip() if location else ""
@@ -174,28 +192,66 @@ def _collect_cache_redis_memory(
 
     rq_hp = _redis_host_port(rq_redis_url)
     cache_hp = _redis_host_port(cache_url)
-    if rq_memory is not None and rq_hp is not None and cache_hp is not None and rq_hp == cache_hp:
-        return rq_memory
+    shared_with_rq = bool(rq_hp is not None and cache_hp is not None and rq_hp == cache_hp)
+    if rq_memory is not None and shared_with_rq:
+        return {
+            "configured": True,
+            "backend": "redis",
+            "ok": True,
+            "status": "ok",
+            "shared_with_rq": True,
+            "used_bytes": rq_memory[0],
+            "max_bytes": rq_memory[1],
+            "usage_ratio": rq_memory[2],
+        }
 
     try:
         cache_backend = getattr(cache, "_cache", None)
         if cache_backend is not None and callable(getattr(cache_backend, "get_client", None)):
             client = cache_backend.get_client(write=False)
-            stats = _extract_redis_memory_stats(client)
-            if stats is not None:
-                return stats
+            if client is not None and client.ping():
+                stats = _extract_redis_memory_stats(client)
+                return {
+                    "configured": True,
+                    "backend": "redis",
+                    "ok": True,
+                    "status": "ok",
+                    "shared_with_rq": shared_with_rq,
+                    "used_bytes": stats[0] if stats else None,
+                    "max_bytes": stats[1] if stats else None,
+                    "usage_ratio": stats[2] if stats else None,
+                }
     except Exception:
         pass
 
     if not cache_url or cache_hp is None:
-        return None
+        return {
+            "configured": True,
+            "backend": "redis",
+            "ok": False,
+            "status": "degraded",
+            "shared_with_rq": shared_with_rq,
+            "used_bytes": None,
+            "max_bytes": None,
+            "usage_ratio": None,
+        }
     conn = None
     try:
         import redis
 
         conn = redis.from_url(cache_url, socket_connect_timeout=1, socket_timeout=1)
         if conn.ping():
-            return _extract_redis_memory_stats(conn)
+            stats = _extract_redis_memory_stats(conn)
+            return {
+                "configured": True,
+                "backend": "redis",
+                "ok": True,
+                "status": "ok",
+                "shared_with_rq": shared_with_rq,
+                "used_bytes": stats[0] if stats else None,
+                "max_bytes": stats[1] if stats else None,
+                "usage_ratio": stats[2] if stats else None,
+            }
     except Exception:
         logger.debug("Metrics cache Redis memory check failed", exc_info=True)
     finally:
@@ -204,7 +260,27 @@ def _collect_cache_redis_memory(
                 conn.close()
             except Exception:
                 pass
-    return None
+    return {
+        "configured": True,
+        "backend": "redis",
+        "ok": False,
+        "status": "degraded",
+        "shared_with_rq": shared_with_rq,
+        "used_bytes": None,
+        "max_bytes": None,
+        "usage_ratio": None,
+    }
+
+
+def _collect_cache_redis_memory(
+    rq_redis_url: str,
+    rq_memory: tuple[int, int, float] | None,
+) -> tuple[int, int, float] | None:
+    status = _collect_cache_redis_status(rq_redis_url, rq_memory)
+    used = status.get("used_bytes")
+    if used is None:
+        return None
+    return (int(used), int(status.get("max_bytes") or 0), float(status.get("usage_ratio") or 0.0))
 
 
 def _get_metrics_db_aggregates() -> dict:
@@ -351,23 +427,26 @@ def health_ready(request):
         checks["database"] = {"ok": False, "status": "unavailable"}
 
     # 2. Redis & RQ workers (critical when async processing is active)
+    rq_redis_url = ""
+    rq_mem_stats: tuple[int, int, float] | None = None
     if settings.DEV_SYNC_FILE_PROCESSING:
         checks["redis"] = {"ok": True, "status": "skipped_sync_mode"}
         checks["rq_worker"] = {"ok": True, "status": "skipped_sync_mode", "workers": 0}
     else:
-        redis_url = _valid_redis_url()
+        rq_redis_url = _valid_redis_url()
         conn = None
         redis_ok = False
         worker_count = 0
-        if redis_url:
+        if rq_redis_url:
             try:
                 import redis
                 from rq import Worker
 
-                conn = redis.from_url(redis_url, socket_connect_timeout=2, socket_timeout=2)
+                conn = redis.from_url(rq_redis_url, socket_connect_timeout=2, socket_timeout=2)
                 redis_ok = bool(conn.ping())
                 if redis_ok:
                     worker_count = len(Worker.all(connection=conn))
+                    rq_mem_stats = _extract_redis_memory_stats(conn)
             except Exception:
                 logger.warning("Readiness Redis/RQ check failed", exc_info=True)
                 redis_ok = False
@@ -392,6 +471,30 @@ def health_ready(request):
                 "status": "ok" if worker_count > 0 else ("insufficient" if min_workers > 0 else "idle"),
                 "workers": worker_count,
             }
+
+    # 2b. Standalone redis-cache (non-blocking observability check; cache degradation never fails readiness)
+    cache_status = _collect_cache_redis_status(rq_redis_url, rq_mem_stats)
+    if not cache_status["configured"]:
+        checks["redis_cache"] = {
+            "ok": True,
+            "status": "skipped_non_redis",
+            "backend": cache_status["backend"],
+        }
+    elif cache_status["ok"]:
+        checks["redis_cache"] = {
+            "ok": True,
+            "status": "ok",
+            "backend": "redis",
+            "used_bytes": cache_status["used_bytes"],
+            "max_bytes": cache_status["max_bytes"],
+            "usage_ratio": cache_status["usage_ratio"],
+        }
+    else:
+        checks["redis_cache"] = {
+            "ok": False,
+            "status": "degraded",
+            "backend": "redis",
+        }
 
     # 3. Meilisearch + Circuit Breaker (degraded is non-fatal unless MEILI_REQUIRED_FOR_READY=True)
     circuit_state = get_meili_circuit_state()
@@ -731,6 +834,185 @@ def csrf_failure(request, reason=""):
     return render(request, "403.html", {"is_csrf_failure": True}, status=403)
 
 
+def _build_config_overview_matrix() -> list[dict]:
+    """Build strictly secret-free read-only feature & security configuration matrix."""
+    ocr_enabled = bool(getattr(settings, "OCR_ENABLED", True))
+    ocr_backend = (getattr(settings, "OCR_BACKEND", "auto") or "auto").strip().lower()
+    ocr_active = ocr_enabled and ocr_backend != "none"
+
+    clamav_host = str(getattr(settings, "CLAMAV_HOST", "") or "").strip()
+    clamav_fail_closed = bool(getattr(settings, "CLAMAV_FAIL_CLOSED", True))
+    block_malware = bool(getattr(settings, "UPLOAD_BLOCK_MALWARE", True))
+
+    webhook_enabled = bool(getattr(settings, "NOTIFICATION_WEBHOOK_ENABLED", False))
+    webhook_strict_dns = bool(getattr(settings, "NOTIFICATION_WEBHOOK_STRICT_DNS", True))
+
+    email_enabled = bool(getattr(settings, "NOTIFICATION_EMAIL_ENABLED", False))
+    email_backend = str(getattr(settings, "EMAIL_BACKEND", "") or "").rsplit(".", 1)[-1] or "smtp"
+    email_tls = bool(getattr(settings, "EMAIL_USE_TLS", False))
+    email_ssl = bool(getattr(settings, "EMAIL_USE_SSL", False))
+    if email_ssl:
+        email_transport = "SSL 加密"
+    elif email_tls:
+        email_transport = "STARTTLS 加密"
+    else:
+        email_transport = "明文/本地后端"
+
+    oidc_enabled = bool(getattr(settings, "AUTH_OIDC_ENABLED", False))
+    ldap_enabled = bool(getattr(settings, "AUTH_LDAP_ENABLED", False))
+
+    enricher_enabled = bool(getattr(settings, "ENABLE_EXTERNAL_METADATA_ENRICHER", False))
+    enricher_timeout = int(getattr(settings, "EXTERNAL_METADATA_ENRICHER_TIMEOUT", 5) or 5)
+    enricher_hosts_count = len(getattr(settings, "EXTERNAL_METADATA_ENRICHER_ALLOWED_HOSTS", ()) or ())
+
+    meili_enabled = bool(getattr(settings, "MEILI_ENABLED", False))
+    semantic_enabled = bool(is_semantic_search_enabled())
+    emb_dims = int(getattr(settings, "EMBEDDING_DIMENSIONS", 1024) or 1024)
+
+    wm_dir = str(getattr(settings, "WATERMARK_DISK_CACHE_DIR", "") or "").strip()
+    wm_ttl = max(0, int(getattr(settings, "WATERMARK_DISK_CACHE_TTL_SECONDS", 0) or 0))
+    wm_max_mb = round(max(0, int(getattr(settings, "WATERMARK_DISK_CACHE_MAX_BYTES", 0) or 0)) / (1024 * 1024))
+    wm_enabled = bool(wm_dir and wm_ttl > 0)
+
+    return [
+        {
+            "key": "ocr",
+            "label": "OCR 文字识别引擎",
+            "setting_name": "OCR_ENABLED / OCR_BACKEND",
+            "enabled": ocr_active,
+            "status_label": "已启用" if ocr_active else "已关闭",
+            "mode_detail": (
+                f"后端：{ocr_backend} · 单次最长 {int(getattr(settings, 'OCR_TIMEOUT_SECONDS', 120) or 120)}s"
+                if ocr_active
+                else f"后端：{ocr_backend}"
+            ),
+        },
+        {
+            "key": "clamav",
+            "label": "ClamAV 病毒扫描与上传防护",
+            "setting_name": "CLAMAV_HOST / CLAMAV_FAIL_CLOSED",
+            "enabled": bool(clamav_host),
+            "status_label": "已连接守护进程" if clamav_host else "未配置主机",
+            "mode_detail": (
+                f"{'Fail-Closed（异常阻断）' if clamav_fail_closed else 'Fail-Open（异常放行）'}"
+                f" · {'拦截恶意文件' if block_malware else '仅告警'}"
+            ),
+        },
+        {
+            "key": "webhook",
+            "label": "Webhook 外发通知派发",
+            "setting_name": "NOTIFICATION_WEBHOOK_ENABLED",
+            "enabled": webhook_enabled,
+            "status_label": "已启用" if webhook_enabled else "已关闭",
+            "mode_detail": "严格 DNS 与 SSRF 固定连接校验"
+            if webhook_strict_dns
+            else "宽松 DNS 模式（SSRF 校验仍生效）",
+        },
+        {
+            "key": "smtp",
+            "label": "SMTP 邮件通知",
+            "setting_name": "NOTIFICATION_EMAIL_ENABLED",
+            "enabled": email_enabled,
+            "status_label": "已启用" if email_enabled else "已关闭",
+            "mode_detail": f"{email_transport} · {email_backend}",
+        },
+        {
+            "key": "oidc_ldap",
+            "label": "OIDC / LDAP 统一认证",
+            "setting_name": "AUTH_OIDC_ENABLED / AUTH_LDAP_ENABLED",
+            "enabled": oidc_enabled or ldap_enabled,
+            "status_label": "已启用" if (oidc_enabled or ldap_enabled) else "仅本地账户",
+            "mode_detail": f"OIDC：{'启用' if oidc_enabled else '关闭'} · LDAP：{'启用' if ldap_enabled else '关闭'}",
+        },
+        {
+            "key": "external_enricher",
+            "label": "外部 DOI / arXiv 元数据补全",
+            "setting_name": "ENABLE_EXTERNAL_METADATA_ENRICHER",
+            "enabled": enricher_enabled,
+            "status_label": "已启用" if enricher_enabled else "已关闭（离线安全默认）",
+            "mode_detail": f"超时 {enricher_timeout}s · 允许域名 {enricher_hosts_count} 个",
+        },
+        {
+            "key": "hybrid_search",
+            "label": "混合语义向量检索",
+            "setting_name": "SEMANTIC_SEARCH_ENABLED / MEILI_ENABLED",
+            "enabled": semantic_enabled,
+            "status_label": "已启用" if semantic_enabled else ("仅关键词索引" if meili_enabled else "数据库检索"),
+            "mode_detail": (
+                f"{emb_dims} 维向量混合重排"
+                if semantic_enabled
+                else ("Meilisearch 关键词模式" if meili_enabled else "Meilisearch 未启用")
+            ),
+        },
+        {
+            "key": "watermark_cache",
+            "label": "动态水印磁盘缓存",
+            "setting_name": "WATERMARK_DISK_CACHE_DIR",
+            "enabled": wm_enabled,
+            "status_label": "已启用" if wm_enabled else "未启用",
+            "mode_detail": f"TTL {wm_ttl}s · 上限 {wm_max_mb} MB" if wm_enabled else "按需实时渲染（无磁盘缓存）",
+        },
+    ]
+
+
+def _dispatch_ops_version_tasks(
+    version_ids: list[int],
+    *,
+    force: bool = True,
+    force_ocr: bool = False,
+) -> tuple[int, int, str]:
+    """Dispatch process_version jobs via RQ ocr queue (or sync when DEV_SYNC_FILE_PROCESSING=1)."""
+    if not version_ids:
+        mode = "sync" if settings.DEV_SYNC_FILE_PROCESSING else "async"
+        return 0, 0, mode
+
+    from ..services import tasks as tasks_service
+
+    if settings.DEV_SYNC_FILE_PROCESSING:
+        process_fn = _compat(
+            "process_version",
+            tasks_service.process_version,
+            tasks_service._ORIG_PROCESS_VERSION,
+            "library.tasks",
+        )
+        ok_count = 0
+        fail_count = 0
+        for vid in version_ids:
+            try:
+                process_fn(vid, force=bool(force), force_ocr=bool(force_ocr))
+                ok_count += 1
+            except Exception:
+                fail_count += 1
+                logger.warning("Controlled ops sync task failed for version_id=%s", vid, exc_info=True)
+        return ok_count, fail_count, "sync"
+
+    import django_rq
+
+    rq_queues = getattr(settings, "RQ_QUEUES", {}) or {}
+    enqueue_fn = (
+        django_rq.get_queue("ocr").enqueue if isinstance(rq_queues, dict) and "ocr" in rq_queues else django_rq.enqueue
+    )
+    job_timeout = getattr(settings, "RQ_PROCESS_TIMEOUT", 600)
+    retry_cfg = tasks_service.build_rq_retry()
+    ok_count = 0
+    fail_count = 0
+    for vid in version_ids:
+        try:
+            enqueue_fn(
+                "library.tasks.process_version",
+                vid,
+                force=bool(force),
+                force_ocr=bool(force_ocr),
+                job_timeout=job_timeout,
+                retry=retry_cfg,
+            )
+            ok_count += 1
+        except Exception:
+            fail_count += 1
+            logger.warning("Controlled ops enqueue failed for version_id=%s", vid, exc_info=True)
+    return ok_count, fail_count, "async"
+
+
 @login_required
 @never_cache
 @require_http_methods(["GET", "POST"])
@@ -740,11 +1022,26 @@ def system_status(request):
         raise Http404
 
     use_orphan_cache = not getattr(settings, "TESTING", False)
+    visible_version_q = Q(material__deleted_at__isnull=True) & (
+        Q(material__folder__isnull=True) | Q(material__folder__deleted_at__isnull=True)
+    )
+    active_current_pdf_q = (
+        visible_version_q
+        & Q(current_for__isnull=False)
+        & Q(extension=".pdf")
+        & Q(status__in=[MaterialVersion.Status.READY, MaterialVersion.Status.FAILED])
+    )
+    has_page_chunk_q = Exists(MaterialTextChunk.objects.filter(version_id=OuterRef("pk"), page_number__isnull=False))
+    has_null_page_chunk_q = Exists(
+        MaterialTextChunk.objects.filter(version_id=OuterRef("pk"), page_number__isnull=True)
+    )
 
     if request.method == "POST":
-        if not can_manage:
-            raise Http404
         action = (request.POST.get("action") or "").strip()
+        if not can_manage:
+            if is_auditor and action in {"gc_storage", "reindex_pdf_pages", "ocr_backfill"}:
+                return render(request, "403.html", status=403)
+            raise Http404
         if action == "refresh_storage":
             refresh_orphan_storage_cache(
                 grace_hours=None,
@@ -754,6 +1051,112 @@ def system_status(request):
             )
             _call_audit(_audit, request, "system.storage.refresh")
             messages.success(request, "已重新扫描并刷新冗余存储统计。")
+        elif action == "gc_storage":
+            gc_mode = (request.POST.get("gc_mode") or "preview").strip().lower()
+            dry_run = gc_mode != "execute"
+            if not dry_run and request.POST.get("confirm_ops") != "1":
+                messages.warning(request, "请先勾选二次确认后再执行存储垃圾回收。")
+                return redirect("system_status")
+            try:
+                gc_stats = run_storage_gc(dry_run=dry_run)
+            except StorageGCLockError:
+                messages.warning(request, "存储垃圾回收任务正在运行中，请稍后再试。")
+                return redirect("system_status")
+            request.session["system_gc_result"] = {
+                "dry_run": bool(gc_stats.get("dry_run", dry_run)),
+                "reclaimed_bytes": int(gc_stats.get("reclaimed_bytes", 0) or 0),
+                "orphan_stored_files_deleted": int(gc_stats.get("orphan_stored_files_deleted", 0) or 0),
+                "orphan_objects_deleted": int(gc_stats.get("orphan_objects_deleted", 0) or 0),
+                "orphan_originals_deleted": int(gc_stats.get("orphan_originals_deleted", 0) or 0),
+                "orphan_previews_deleted": int(gc_stats.get("orphan_previews_deleted", 0) or 0),
+                "orphan_thumbnails_deleted": int(gc_stats.get("orphan_thumbnails_deleted", 0) or 0),
+                "orphan_tiff_pages_deleted": int(gc_stats.get("orphan_tiff_pages_deleted", 0) or 0),
+                "orphan_pending_uploads_deleted": int(gc_stats.get("orphan_pending_uploads_deleted", 0) or 0),
+                "skipped_grace": int(gc_stats.get("skipped_grace", 0) or 0),
+            }
+            _call_audit(
+                _audit,
+                request,
+                "system.maintenance",
+                ops_action="gc_storage",
+                dry_run=dry_run,
+                reclaimed_bytes=int(gc_stats.get("reclaimed_bytes", 0) or 0),
+                orphan_stored_files_deleted=int(gc_stats.get("orphan_stored_files_deleted", 0) or 0),
+                orphan_objects_deleted=int(gc_stats.get("orphan_objects_deleted", 0) or 0),
+                orphan_previews_deleted=int(gc_stats.get("orphan_previews_deleted", 0) or 0),
+                orphan_tiff_pages_deleted=int(gc_stats.get("orphan_tiff_pages_deleted", 0) or 0),
+            )
+            if dry_run:
+                messages.info(
+                    request,
+                    f"存储回收预览完成（Dry-Run）：预计可释放 {int(gc_stats.get('reclaimed_bytes', 0) or 0)} 字节"
+                    f"（另有 {int(gc_stats.get('skipped_grace', 0) or 0)} 项尚在保护期内）。",
+                )
+            else:
+                messages.success(
+                    request,
+                    f"已完成存储垃圾回收：释放 {int(gc_stats.get('reclaimed_bytes', 0) or 0)} 字节。",
+                )
+        elif action == "reindex_pdf_pages":
+            if request.POST.get("confirm_ops") != "1":
+                messages.warning(request, "请先勾选二次确认后再触发 PDF 页码索引重建。")
+                return redirect("system_status")
+            candidate_ids = list(
+                MaterialVersion.objects.filter(active_current_pdf_q)
+                .filter(~has_page_chunk_q | has_null_page_chunk_q)
+                .order_by("pk")
+                .values_list("pk", flat=True)[:200]
+            )
+            dispatched, failed, dispatch_mode = _dispatch_ops_version_tasks(candidate_ids, force=True, force_ocr=False)
+            _call_audit(
+                _audit,
+                request,
+                "system.maintenance",
+                ops_action="reindex_pdf_pages",
+                candidate_count=len(candidate_ids),
+                dispatched=dispatched,
+                failed=failed,
+                mode=dispatch_mode,
+            )
+            if not candidate_ids:
+                messages.info(request, "当前没有缺页码分块的活跃 PDF 文件。")
+            elif failed and not dispatched:
+                messages.error(request, f"入队 PDF 页码重建任务失败（{failed} 个失败），请检查后台队列。")
+            else:
+                messages.success(
+                    request,
+                    f"已提交 {dispatched} 个缺页码 PDF 的页码索引重建任务（模式：{dispatch_mode}）。",
+                )
+        elif action == "ocr_backfill":
+            if request.POST.get("confirm_ops") != "1":
+                messages.warning(request, "请先勾选二次确认后再触发空文本 PDF OCR 回填。")
+                return redirect("system_status")
+            candidate_ids = list(
+                MaterialVersion.objects.filter(active_current_pdf_q)
+                .filter(Exact(Coalesce(Length("extracted_text"), 0), 0))
+                .order_by("pk")
+                .values_list("pk", flat=True)[:200]
+            )
+            dispatched, failed, dispatch_mode = _dispatch_ops_version_tasks(candidate_ids, force=True, force_ocr=True)
+            _call_audit(
+                _audit,
+                request,
+                "system.maintenance",
+                ops_action="ocr_backfill",
+                candidate_count=len(candidate_ids),
+                dispatched=dispatched,
+                failed=failed,
+                mode=dispatch_mode,
+            )
+            if not candidate_ids:
+                messages.info(request, "当前没有空文本的活跃 PDF 文件。")
+            elif failed and not dispatched:
+                messages.error(request, f"入队 OCR 回填任务失败（{failed} 个失败），请检查后台队列。")
+            else:
+                messages.success(
+                    request,
+                    f"已提交 {dispatched} 个空文本 PDF 的 OCR 回填任务（模式：{dispatch_mode}）。",
+                )
         elif action in {"dlq_retry", "dlq_discard"}:
             job_id = (request.POST.get("job_id") or "").strip()[:128]
             queue_name = (request.POST.get("queue_name") or "").strip()
@@ -814,6 +1217,8 @@ def system_status(request):
 
     queue_mode = "sync" if settings.DEV_SYNC_FILE_PROCESSING else "async"
     redis_available = False
+    rq_redis_url = ""
+    rq_mem_stats: tuple[int, int, float] | None = None
     rq_worker_count = 0
     rq_queue_depth = 0
     rq_search_queue_depth = 0
@@ -829,11 +1234,13 @@ def system_status(request):
             from rq.job import Job
             from rq.registry import FailedJobRegistry
 
-            redis_url = _valid_redis_url()
-            if redis_url:
-                conn = redis.from_url(redis_url, socket_connect_timeout=2, socket_timeout=2)
+            rq_redis_url = _valid_redis_url()
+            if rq_redis_url:
+                conn = redis.from_url(rq_redis_url, socket_connect_timeout=2, socket_timeout=2)
                 redis_available = bool(conn.ping())
                 rq_worker_count = len(Worker.all(connection=conn))
+                if redis_available:
+                    rq_mem_stats = _extract_redis_memory_stats(conn)
                 queue_depths_map: dict[str, int] = {}
                 for qname in _ALLOWED_DLQ_QUEUES:
                     try:
@@ -899,37 +1306,93 @@ def system_status(request):
                 except Exception:
                     pass
 
-    visible_version_q = Q(material__deleted_at__isnull=True) & (
-        Q(material__folder__isnull=True) | Q(material__folder__deleted_at__isnull=True)
+    redis_cache_status = _collect_cache_redis_status(rq_redis_url, rq_mem_stats)
+
+    mat_agg = Material.objects.filter(deleted_at__isnull=True).aggregate(
+        material_count=Count("pk"),
+        active_indexable_count=Count("pk", filter=Q(folder__isnull=True) | Q(folder__deleted_at__isnull=True)),
     )
-    active_indexable_count = (
-        Material.objects.filter(deleted_at__isnull=True)
-        .filter(Q(folder__isnull=True) | Q(folder__deleted_at__isnull=True))
-        .count()
+    material_count = int(mat_agg["material_count"] or 0)
+    active_indexable_count = int(mat_agg["active_indexable_count"] or 0)
+
+    get_stats_fn = _compat(
+        "get_index_stats",
+        search_service.get_index_stats,
+        search_service._ORIG_GET_INDEX_STATS,
+        "library.search",
+        "library.services.search",
     )
+    telemetry_patched = get_hybrid_search_telemetry is not _ORIG_GET_HYBRID_TELEMETRY
+    include_stats_in_tele = (
+        telemetry_patched
+        or (not search_enabled)
+        or (search_available and get_stats_fn is search_service._ORIG_GET_INDEX_STATS)
+    )
+    hybrid_telemetry = get_hybrid_search_telemetry(include_index_stats=include_stats_in_tele)
+    semantic_search_enabled = bool(hybrid_telemetry.get("semantic_enabled"))
+    semantic_model = str(hybrid_telemetry.get("model") or "")
+    semantic_dimensions = int(hybrid_telemetry.get("dimensions") or 0)
+    embedding_circuit = hybrid_telemetry.get("embedding_circuit") or {
+        "enabled": semantic_search_enabled,
+        "state": "closed",
+        "is_open": False,
+        "failure_count": 0,
+        "threshold": 5,
+        "retry_after_seconds": 0,
+    }
 
     meili_stats_available = False
     meili_index_exists = False
     meili_total_docs = None
     meili_doc_count = None
+    meili_vector_count = None
+    meili_vector_coverage_percent = None
     meili_is_indexing = False
     index_drift = None
     index_drift_abs = None
-    if search_available:
-        get_stats_fn = _compat(
-            "get_index_stats",
-            search_service.get_index_stats,
-            search_service._ORIG_GET_INDEX_STATS,
-            "library.search",
-            "library.services.search",
+    tele_stats = hybrid_telemetry.get("index_stats") if isinstance(hybrid_telemetry, dict) else None
+    if search_available or (isinstance(tele_stats, dict) and tele_stats.get("stats_available")):
+        meili_stats = (
+            tele_stats
+            if (isinstance(tele_stats, dict) and get_stats_fn is search_service._ORIG_GET_INDEX_STATS)
+            else get_stats_fn()
         )
-        meili_stats = get_stats_fn()
+        if not isinstance(meili_stats, dict):
+            meili_stats = {}
         meili_stats_available = bool(meili_stats.get("stats_available"))
         meili_index_exists = bool(meili_stats.get("index_exists"))
         meili_total_docs = meili_stats.get("number_of_documents")
         active_docs = meili_stats.get("active_documents")
         meili_doc_count = active_docs if active_docs is not None else meili_total_docs
         meili_is_indexing = bool(meili_stats.get("is_indexing"))
+        raw_emb = meili_stats.get("number_of_embeddings")
+        if raw_emb is None:
+            raw_emb = meili_stats.get("numberOfEmbeddings")
+        if raw_emb is None and search_available and meili_stats_available and meili_index_exists:
+            try:
+                from ..services.search import meili as meili_mod
+
+                stats_resp = search_service._meili_request(
+                    "get",
+                    requests,
+                    f"{settings.MEILI_URL}/indexes/{settings.MEILI_INDEX}/stats",
+                    headers=meili_mod._headers(),
+                    timeout=2,
+                )
+                if getattr(stats_resp, "ok", False):
+                    stats_json = stats_resp.json()
+                    if isinstance(stats_json, dict):
+                        raw_emb = stats_json.get("numberOfEmbeddings")
+            except Exception:
+                raw_emb = None
+        if isinstance(raw_emb, int) and not isinstance(raw_emb, bool) and raw_emb >= 0:
+            meili_vector_count = raw_emb
+            if active_indexable_count > 0:
+                meili_vector_coverage_percent = round(
+                    min(100.0, (meili_vector_count * 100.0) / active_indexable_count), 1
+                )
+            else:
+                meili_vector_coverage_percent = 100.0 if meili_vector_count == 0 else 100.0
         if meili_doc_count is not None:
             index_drift = meili_doc_count - active_indexable_count
             index_drift_abs = abs(index_drift)
@@ -940,20 +1403,22 @@ def system_status(request):
         use_cache=use_orphan_cache,
         estimator=estimate_orphan_storage,
     )
-    orphan_stored_file_count = orphan_stats.get("orphan_stored_file_count", 0)
-    orphan_stored_file_bytes = orphan_stats.get("orphan_stored_file_bytes", 0)
-    orphan_preview_count = orphan_stats.get("orphan_preview_count", 0)
-    orphan_preview_bytes = orphan_stats.get("orphan_preview_bytes", 0)
-    untracked_object_count = orphan_stats.get("untracked_object_count", 0)
-    untracked_object_bytes = orphan_stats.get("untracked_object_bytes", 0)
-    orphan_original_count = orphan_stats.get("orphan_original_count", 0)
-    orphan_original_bytes = orphan_stats.get("orphan_original_bytes", 0)
-    orphan_thumbnail_count = orphan_stats.get("orphan_thumbnail_count", 0)
-    orphan_thumbnail_bytes = orphan_stats.get("orphan_thumbnail_bytes", 0)
-    orphan_pending_upload_count = orphan_stats.get("orphan_pending_upload_count", 0)
-    orphan_pending_upload_bytes = orphan_stats.get("orphan_pending_upload_bytes", 0)
-    orphan_file_count = orphan_stats.get("orphan_file_count", 0)
-    orphan_reclaimable_bytes = orphan_stats.get("orphan_reclaimable_bytes", 0)
+    orphan_stored_file_count = int(orphan_stats.get("orphan_stored_file_count", 0) or 0)
+    orphan_stored_file_bytes = int(orphan_stats.get("orphan_stored_file_bytes", 0) or 0)
+    orphan_preview_count = int(orphan_stats.get("orphan_preview_count", 0) or 0)
+    orphan_preview_bytes = int(orphan_stats.get("orphan_preview_bytes", 0) or 0)
+    untracked_object_count = int(orphan_stats.get("untracked_object_count", 0) or 0)
+    untracked_object_bytes = int(orphan_stats.get("untracked_object_bytes", 0) or 0)
+    orphan_original_count = int(orphan_stats.get("orphan_original_count", 0) or 0)
+    orphan_original_bytes = int(orphan_stats.get("orphan_original_bytes", 0) or 0)
+    orphan_thumbnail_count = int(orphan_stats.get("orphan_thumbnail_count", 0) or 0)
+    orphan_thumbnail_bytes = int(orphan_stats.get("orphan_thumbnail_bytes", 0) or 0)
+    orphan_tiff_page_count = int(orphan_stats.get("orphan_tiff_page_count", 0) or 0)
+    orphan_tiff_page_bytes = int(orphan_stats.get("orphan_tiff_page_bytes", 0) or 0)
+    orphan_pending_upload_count = int(orphan_stats.get("orphan_pending_upload_count", 0) or 0)
+    orphan_pending_upload_bytes = int(orphan_stats.get("orphan_pending_upload_bytes", 0) or 0)
+    orphan_file_count = int(orphan_stats.get("orphan_file_count", 0) or 0)
+    orphan_reclaimable_bytes = int(orphan_stats.get("orphan_reclaimable_bytes", 0) or 0)
     orphan_cached_at = orphan_stats.get("cached_at", "")
     orphan_cached_at_display = ""
     if orphan_cached_at:
@@ -994,9 +1459,11 @@ def system_status(request):
     groups_storage_qs = ArchiveGroup.objects.annotate(
         material_count=Count("materials", filter=Q(materials__deleted_at__isnull=True), distinct=True)
     ).order_by("name")
-    if is_restricted_security_role(request.user):
+    restricted_role = is_restricted_security_role(request.user)
+    if restricted_role:
         groups_storage_qs = groups_storage_qs.exclude(sensitivity=ArchiveGroup.Sensitivity.SECRET)
-    for group in groups_storage_qs:
+    groups_list = list(groups_storage_qs)
+    for group in groups_list:
         group_bytes = group_bytes_map.get(group.pk, 0)
         if not group.is_active and group_bytes <= 0:
             continue
@@ -1014,6 +1481,11 @@ def system_status(request):
         )
     group_storage_rows.sort(key=lambda row: (-row["bytes"], row["name"]))
     storage_progress_max = max([storage_bytes, *(row["bytes"] for row in group_storage_rows), 1])
+    group_count = (
+        ArchiveGroup.objects.filter(is_active=True).count()
+        if restricted_role
+        else sum(1 for grp in groups_list if grp.is_active)
+    )
 
     stale_cutoff = timezone.now() - timedelta(minutes=getattr(settings, "STALE_PROCESSING_MINUTES", 15))
     version_stats = MaterialVersion.objects.aggregate(
@@ -1028,10 +1500,20 @@ def system_status(request):
             "pk",
             filter=visible_version_q & Q(status=MaterialVersion.Status.PROCESSING, updated_at__lte=stale_cutoff),
         ),
+        empty_text_pdf_count=Count(
+            "pk",
+            filter=active_current_pdf_q & Q(Exact(Coalesce(Length("extracted_text"), 0), 0)),
+        ),
+        missing_chunk_pdf_count=Count(
+            "pk",
+            filter=active_current_pdf_q & (~has_page_chunk_q | has_null_page_chunk_q),
+        ),
     )
     failed_count = version_stats["failed_count"] or 0
     pending_count = version_stats["pending_count"] or 0
     stale_processing_count = version_stats["stale_processing_count"] or 0
+    empty_text_pdf_count = int(version_stats["empty_text_pdf_count"] or 0)
+    missing_chunk_pdf_count = int(version_stats["missing_chunk_pdf_count"] or 0)
     accessible_failed_material_ids = (
         accessible_materials(request.user).select_related(None).prefetch_related(None).defer(None).values("pk")
     )
@@ -1049,6 +1531,7 @@ def system_status(request):
         if failed_count > 0
         else []
     )
+    gc_last_result = request.session.pop("system_gc_result", None) if hasattr(request, "session") else None
 
     context = {
         "can_manage_system": can_manage,
@@ -1071,20 +1554,24 @@ def system_status(request):
         "orphan_original_bytes": orphan_original_bytes,
         "orphan_thumbnail_count": orphan_thumbnail_count,
         "orphan_thumbnail_bytes": orphan_thumbnail_bytes,
+        "orphan_tiff_page_count": orphan_tiff_page_count,
+        "orphan_tiff_page_bytes": orphan_tiff_page_bytes,
         "orphan_pending_upload_count": orphan_pending_upload_count,
         "orphan_pending_upload_bytes": orphan_pending_upload_bytes,
         "orphan_cached_at": orphan_cached_at,
         "orphan_cached_at_display": orphan_cached_at_display,
         "group_storage_rows": group_storage_rows,
         "storage_progress_max": storage_progress_max,
-        "material_count": Material.objects.filter(deleted_at__isnull=True).count(),
+        "material_count": material_count,
         "version_count": version_stats["version_count"] or 0,
         "pending_count": pending_count,
         "failed_count": failed_count,
         "stale_processing_count": stale_processing_count,
+        "empty_text_pdf_count": empty_text_pdf_count,
+        "missing_chunk_pdf_count": missing_chunk_pdf_count,
         "failed_versions": failed_versions,
         "user_count": get_user_model().objects.filter(is_active=True).count(),
-        "group_count": ArchiveGroup.objects.filter(is_active=True).count(),
+        "group_count": group_count,
         "search_enabled": search_enabled,
         "search_available": search_available,
         "meili_circuit": meili_circuit,
@@ -1093,11 +1580,18 @@ def system_status(request):
         "meili_index_exists": meili_index_exists,
         "meili_total_docs": meili_total_docs,
         "meili_doc_count": meili_doc_count,
+        "meili_vector_count": meili_vector_count,
+        "meili_vector_coverage_percent": meili_vector_coverage_percent,
         "meili_is_indexing": meili_is_indexing,
         "index_drift": index_drift,
         "index_drift_abs": index_drift_abs,
+        "semantic_search_enabled": semantic_search_enabled,
+        "semantic_model": semantic_model,
+        "semantic_dimensions": semantic_dimensions,
+        "embedding_circuit": embedding_circuit,
         "queue_mode": queue_mode,
         "redis_available": redis_available,
+        "redis_cache_status": redis_cache_status,
         "rq_worker_count": rq_worker_count,
         "rq_queue_depth": rq_queue_depth,
         "rq_search_queue_depth": rq_search_queue_depth,
@@ -1105,6 +1599,8 @@ def system_status(request):
         "rq_ocr_queue_depth": rq_ocr_queue_depth,
         "rq_failed_job_count": rq_failed_job_count,
         "rq_dlq_jobs": rq_dlq_jobs,
+        "config_matrix": _build_config_overview_matrix(),
+        "gc_last_result": gc_last_result,
         "backup_status": _read_backup_status(),
         "low_disk": usage.free < 2 * 1024 * 1024 * 1024,
     }

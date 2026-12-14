@@ -1,7 +1,7 @@
 from django.urls import path
 
 from . import views
-from .views import files, notes, publications_match, reading_progress, stats
+from .views import files, notes, publications_match, reading_progress, stats, suggested_metadata
 from .views.auth import (
     account_onboarding_dismiss,
     account_security,
@@ -11,6 +11,7 @@ from .views.auth import (
     oidc_login,
 )
 from .views.collections import export_collection
+from .views.directories import backfill_group_folder_template
 from .views.management import manage_audit_export, manage_bulk_metadata
 from .views.materials import adopt_metadata, convert_to_zip, preview_diagram_frame
 from .views.notifications import (
@@ -70,6 +71,16 @@ urlpatterns = [
         views.apply_group_folder_template,
         name="apply_folder_template",
     ),
+    path(
+        "projects/<int:group_id>/templates/backfill/",
+        backfill_group_folder_template,
+        name="backfill_group_folder_template",
+    ),
+    path(
+        "projects/<int:group_id>/folders/<int:folder_id>/templates/backfill/",
+        backfill_group_folder_template,
+        name="backfill_folder_template",
+    ),
     path("materials/move/", views.move_materials, name="move_materials"),
     path("account/", views.personal_settings, name="personal_settings"),
     path("account/security/", account_security, name="account_security"),
@@ -95,6 +106,7 @@ urlpatterns = [
     path("collections/<int:collection_id>/notes.md", notes.collection_export_notes, name="collection_export_notes"),
     path("my/uploads/", views.my_upload_batches, name="my_upload_batches"),
     path("materials/bulk/", views.bulk_materials, name="bulk_materials"),
+    path("materials/suggested-metadata/", suggested_metadata.suggested_metadata_queue, name="suggested_metadata_queue"),
     path("publications/", views.publications, name="publications"),
     path("publications/compile/", compile_publications, name="publications_compile"),
     path("publications/import-bib/", views.publications_import_bib, name="publications_import_bib"),
@@ -162,6 +174,7 @@ urlpatterns = [
     path(
         "materials/<int:material_id>/versions/<int:version_id>/retry/", views.retry_processing, name="retry_processing"
     ),
+    path("materials/<int:material_id>/reextract/", views.reextract_material, name="reextract_material"),
     path(
         "materials/<int:material_id>/versions/<int:version_id>/download/",
         views.download_material,

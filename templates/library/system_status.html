@@ -86,12 +86,22 @@
     <div class="service-telemetry">
       <span>活跃可检索资料 <strong class="tabular">{{ active_indexable_count }}</strong></span>
       <span>已索引文档 <strong class="tabular">{% if meili_doc_count is not None %}{{ meili_doc_count }}{% else %}—{% endif %}</strong></span>
+      <span>语义向量覆盖 <strong class="tabular">{% if meili_vector_count is not None %}{{ meili_vector_count }}{% else %}—{% endif %}</strong> / <span class="tabular">{{ active_indexable_count }}</span>{% if meili_vector_coverage_percent is not None %}（{{ meili_vector_coverage_percent }}%）{% endif %}</span>
       {% if search_enabled %}
         {% if meili_circuit.is_open %}
           <span class="processing-pill failed">异常保护已触发（约 {{ meili_circuit.retry_after_seconds }} 秒后恢复 · 连续失败 {{ meili_circuit.failure_count }} 次）</span>
         {% else %}
           <span class="status-word ok">连接状态正常{% if meili_circuit.failure_count %}（近期异常 {{ meili_circuit.failure_count }}/{{ meili_circuit.threshold }}）{% endif %}</span>
         {% endif %}
+      {% endif %}
+      {% if semantic_search_enabled %}
+        {% if embedding_circuit.is_open %}
+          <span class="processing-pill failed">向量熔断中（约 {{ embedding_circuit.retry_after_seconds }} 秒后恢复 · 连续失败 {{ embedding_circuit.failure_count }} 次）</span>
+        {% else %}
+          <span class="status-word ok">语义向量熔断器正常{% if semantic_model %}（{{ semantic_model }} · {{ semantic_dimensions }}维）{% endif %}</span>
+        {% endif %}
+      {% else %}
+        <span class="status-word neutral">语义向量检索未启用</span>
       {% endif %}
       {% if not search_enabled %}
         <span class="status-word neutral">索引同步已关闭</span>
@@ -137,6 +147,36 @@
         <span>失败任务 (failed) <strong class="tabular">{{ rq_failed_job_count }}</strong></span>
       </div>
     {% endif %}
+  </article>
+  <article class="service-health-card">
+    <div class="service-health-head">
+      <h2>共享缓存 (redis-cache)</h2>
+      {% if not redis_cache_status.configured %}
+        <span class="status-word neutral">本地内存缓存（{{ redis_cache_status.backend }}）</span>
+      {% elif redis_cache_status.ok %}
+        <span class="status-word ok">连接正常</span>
+      {% else %}
+        <span class="status-word bad">已降级（缓存不可达）</span>
+      {% endif %}
+    </div>
+    <p class="muted service-health-desc">
+      {% if not redis_cache_status.configured %}
+        当前使用进程内本地缓存，适用于单机开发或测试环境；缓存降级不会阻断服务就绪探针。
+      {% elif redis_cache_status.ok %}
+        共享缓存已就绪，支撑分面统计缓存、会话节流与熔断器状态协同（缓存降级不阻断就绪）。
+      {% else %}
+        <code>redis-cache</code> 暂不可达，系统已自动降级为直接查库（<code>/health/ready</code> 仍保持非阻塞观测）。
+      {% endif %}
+    </p>
+    <div class="service-telemetry">
+      <span>缓存模式 <strong>{% if not redis_cache_status.configured %}{{ redis_cache_status.backend }}{% elif redis_cache_status.shared_with_rq %}Redis（与队列共享）{% else %}Redis（独立缓存实例）{% endif %}</strong></span>
+      {% if redis_cache_status.used_bytes is not None %}
+        <span>已用内存 <strong class="tabular">{{ redis_cache_status.used_bytes|filesizeformat }}</strong></span>
+        {% if redis_cache_status.max_bytes %}
+          <span>内存上限 <strong class="tabular">{{ redis_cache_status.max_bytes|filesizeformat }}</strong></span>
+        {% endif %}
+      {% endif %}
+    </div>
   </article>
   <article class="service-health-card">
     <div class="service-health-head">
@@ -187,7 +227,7 @@
     <span>总存储占用 <strong class="tabular">{{ stored_bytes|filesizeformat }}</strong></span>
     <span>有效文件占用 <strong class="tabular">{{ referenced_bytes|filesizeformat }}</strong></span>
     {% if orphan_file_count %}
-      <span>可清理冗余空间 <strong class="tabular">{{ orphan_reclaimable_bytes|filesizeformat }}</strong>（<span class="tabular">{{ orphan_file_count }}</span> 项：失效文件记录 <span class="tabular">{{ orphan_stored_file_count }}</span> / {{ orphan_stored_file_bytes|filesizeformat }} · 冗余预览文件 <span class="tabular">{{ orphan_preview_count }}</span> / {{ orphan_preview_bytes|filesizeformat }} · 未关联磁盘文件 <span class="tabular">{{ untracked_object_count }}</span> / {{ untracked_object_bytes|filesizeformat }} · 冗余原件 <span class="tabular">{{ orphan_original_count }}</span> / {{ orphan_original_bytes|filesizeformat }} · 冗余缩略图 <span class="tabular">{{ orphan_thumbnail_count }}</span> / {{ orphan_thumbnail_bytes|filesizeformat }} · 过期临时文件 <span class="tabular">{{ orphan_pending_upload_count }}</span> / {{ orphan_pending_upload_bytes|filesizeformat }}）</span>
+      <span>可清理冗余空间 <strong class="tabular">{{ orphan_reclaimable_bytes|filesizeformat }}</strong>（<span class="tabular">{{ orphan_file_count }}</span> 项：失效文件记录 <span class="tabular">{{ orphan_stored_file_count }}</span> / {{ orphan_stored_file_bytes|filesizeformat }} · 冗余预览文件 <span class="tabular">{{ orphan_preview_count }}</span> / {{ orphan_preview_bytes|filesizeformat }} · 未关联磁盘文件 <span class="tabular">{{ untracked_object_count }}</span> / {{ untracked_object_bytes|filesizeformat }} · 冗余原件 <span class="tabular">{{ orphan_original_count }}</span> / {{ orphan_original_bytes|filesizeformat }} · 冗余缩略图 <span class="tabular">{{ orphan_thumbnail_count }}</span> / {{ orphan_thumbnail_bytes|filesizeformat }} · 冗余 TIFF 分页 <span class="tabular">{{ orphan_tiff_page_count }}</span> / {{ orphan_tiff_page_bytes|filesizeformat }} · 过期临时文件 <span class="tabular">{{ orphan_pending_upload_count }}</span> / {{ orphan_pending_upload_bytes|filesizeformat }}）</span>
     {% else %}
       <span>可清理冗余空间 <strong class="tabular">{{ orphan_reclaimable_bytes|filesizeformat }}</strong>（<span class="tabular">0</span> 项 · 无待清理文件）</span>
     {% endif %}
@@ -367,6 +407,147 @@
     </div>
   </section>
 {% endif %}
+
+<section class="manage-panel status-panel" aria-labelledby="controlled-ops-heading">
+  <div class="table-toolbar">
+    <div>
+      <h2 id="controlled-ops-heading">受控运维控制台</h2>
+      <p class="muted table-count">支持存储垃圾回收预览/执行、缺页码 PDF 分块重建与空文本 PDF OCR 回填，全部操作均强制二次确认并记录审计日志。</p>
+    </div>
+    {% if is_auditor %}
+      <span class="status-word neutral">安全审计只读（禁止写入）</span>
+    {% endif %}
+  </div>
+
+  {% if gc_last_result %}
+    <div class="storage-summary-strip" role="status">
+      <span>最近 <code>gc_storage</code> {% if gc_last_result.dry_run %}预览{% else %}执行{% endif %}结果：</span>
+      <span>{% if gc_last_result.dry_run %}预计可释放{% else %}已释放{% endif %} <strong class="tabular">{{ gc_last_result.reclaimed_bytes|filesizeformat }}</strong></span>
+      <span>失效记录 <strong class="tabular">{{ gc_last_result.orphan_stored_files_deleted }}</strong></span>
+      <span>未跟踪对象 <strong class="tabular">{{ gc_last_result.orphan_objects_deleted }}</strong></span>
+      <span>冗余预览 <strong class="tabular">{{ gc_last_result.orphan_previews_deleted }}</strong></span>
+      <span>冗余缩略图 <strong class="tabular">{{ gc_last_result.orphan_thumbnails_deleted }}</strong></span>
+      <span>冗余 TIFF 分页 <strong class="tabular">{{ gc_last_result.orphan_tiff_pages_deleted }}</strong></span>
+      <span>过期暂存 <strong class="tabular">{{ gc_last_result.orphan_pending_uploads_deleted }}</strong></span>
+      <span>保护期内跳过 <strong class="tabular">{{ gc_last_result.skipped_grace }}</strong></span>
+    </div>
+  {% endif %}
+
+  {% if can_manage_system %}
+    <div class="service-health-grid ops-trigger-grid">
+      <article class="service-health-card ops-trigger-card">
+        <div class="service-health-head">
+          <h3>存储垃圾回收 (<code>gc_storage</code>)</h3>
+          <span class="status-word neutral">待清理 {{ orphan_file_count }} 项</span>
+        </div>
+        <p class="muted service-health-desc">先预览（Dry-Run）确认超过保护期的孤儿对象，再勾选二次确认安全清理。</p>
+        <div class="service-health-actions">
+          <form method="post" action="{% url 'system_status' %}" class="inline-action-form">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="gc_storage">
+            <input type="hidden" name="gc_mode" value="preview">
+            <button type="submit" class="button sm secondary">预览清理 (Dry-Run)</button>
+          </form>
+        </div>
+        <details class="confirm-inline-fallback">
+          <summary class="button sm danger">执行存储清理…</summary>
+          <div class="confirm-inline-box">
+            <form method="post" action="{% url 'system_status' %}" class="inline-action-form">
+              {% csrf_token %}
+              <input type="hidden" name="action" value="gc_storage">
+              <input type="hidden" name="gc_mode" value="execute">
+              <label class="checkbox-field" for="ops-confirm-gc">
+                <input id="ops-confirm-gc" type="checkbox" name="confirm_ops" value="1" required>
+                <span>我已确认执行不可逆的孤儿存储回收</span>
+              </label>
+              <button type="submit" class="button sm danger">确认执行清理</button>
+            </form>
+          </div>
+        </details>
+      </article>
+
+      <article class="service-health-card ops-trigger-card">
+        <div class="service-health-head">
+          <h3>PDF 页码分块重建 (<code>reindex_pdf_pages</code>)</h3>
+          <span class="processing-pill {% if missing_chunk_pdf_count %}failed{% else %}ready{% endif %}">缺页码 {{ missing_chunk_pdf_count }} 份</span>
+        </div>
+        <p class="muted service-health-desc">对缺少按页分块（<code>MaterialTextChunk.page_number</code>）的活跃 PDF 批量入队提取并重建页码索引。</p>
+        <details class="confirm-inline-fallback">
+          <summary class="button sm secondary">触发页码索引重建…</summary>
+          <div class="confirm-inline-box">
+            <form method="post" action="{% url 'system_status' %}" class="inline-action-form">
+              {% csrf_token %}
+              <input type="hidden" name="action" value="reindex_pdf_pages">
+              <label class="checkbox-field" for="ops-confirm-reindex">
+                <input id="ops-confirm-reindex" type="checkbox" name="confirm_ops" value="1" required>
+                <span>我已确认对最多 200 份缺页码 PDF 入队重建索引</span>
+              </label>
+              <button type="submit" class="button sm primary">确认入队重建</button>
+            </form>
+          </div>
+        </details>
+      </article>
+
+      <article class="service-health-card ops-trigger-card">
+        <div class="service-health-head">
+          <h3>空文本 PDF OCR 回填 (<code>ocr_backfill</code>)</h3>
+          <span class="processing-pill {% if empty_text_pdf_count %}failed{% else %}ready{% endif %}">空文本 {{ empty_text_pdf_count }} 份</span>
+        </div>
+        <p class="muted service-health-desc">对已抽取文本为空的活跃扫描版 PDF 强制入队 OCR 识别（<code>force_ocr=True</code>），补全全文与页码检索。</p>
+        <details class="confirm-inline-fallback">
+          <summary class="button sm secondary">触发 OCR 回填…</summary>
+          <div class="confirm-inline-box">
+            <form method="post" action="{% url 'system_status' %}" class="inline-action-form">
+              {% csrf_token %}
+              <input type="hidden" name="action" value="ocr_backfill">
+              <label class="checkbox-field" for="ops-confirm-ocr">
+                <input id="ops-confirm-ocr" type="checkbox" name="confirm_ops" value="1" required>
+                <span>我已确认对最多 200 份空文本 PDF 入队触发 OCR</span>
+              </label>
+              <button type="submit" class="button sm primary">确认入队 OCR</button>
+            </form>
+          </div>
+        </details>
+      </article>
+    </div>
+  {% else %}
+    <p class="muted">当前账户仅具备系统状态与统计只读权限（缺页码 PDF：<strong class="tabular">{{ missing_chunk_pdf_count }}</strong> 份 · 空文本 PDF：<strong class="tabular">{{ empty_text_pdf_count }}</strong> 份），不可执行运维写入动作。</p>
+  {% endif %}
+</section>
+
+<section class="manage-panel status-panel" aria-labelledby="config-matrix-heading">
+  <div class="table-toolbar">
+    <div>
+      <h2 id="config-matrix-heading">功能与安全配置生效总览</h2>
+      <p class="muted table-count">只读展示当前环境生效的功能开关、安全策略与运行模式（严格脱敏，绝不暴露任何密钥或凭据）。</p>
+    </div>
+  </div>
+  <div class="table-wrap" tabindex="0" role="region" aria-labelledby="config-matrix-heading">
+    <table class="manage-table" id="config-overview-table">
+      <caption>功能与安全配置只读状态矩阵</caption>
+      <thead>
+        <tr>
+          <th scope="col">模块</th>
+          <th scope="col">配置项</th>
+          <th scope="col">状态</th>
+          <th scope="col">运行模式与安全策略</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in config_matrix %}
+          <tr>
+            <th scope="row">{{ row.label }}</th>
+            <td data-label="配置项"><code>{{ row.setting_name }}</code></td>
+            <td data-label="状态">
+              <span class="status-word {% if row.enabled %}ok{% else %}neutral{% endif %}">{{ row.status_label }}</span>
+            </td>
+            <td data-label="运行模式与安全策略">{{ row.mode_detail }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
 
 <section class="status-note">
   <h2>维护说明</h2>

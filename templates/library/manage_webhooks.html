@@ -20,6 +20,149 @@
 {% endif %}
 
 <div class="manage-workspace-stack">
+  {% if editing_hook %}
+    <section class="manage-panel" aria-labelledby="webhook-edit-heading">
+      <div class="manage-edit-head">
+        <h2 id="webhook-edit-heading">编辑 Webhook：{{ editing_hook.name }}</h2>
+        <a class="button sm ghost" href="{{ manage_webhooks_url|default:'/manage/webhooks/' }}">取消编辑</a>
+      </div>
+      <form method="post" action="{{ manage_webhooks_url|default:'/manage/webhooks/' }}" class="manage-form">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="update">
+        <input type="hidden" name="webhook_id" value="{{ editing_hook.pk }}">
+
+        <div class="field">
+          <label for="edit-webhook-name">Webhook 名称</label>
+          <input
+            id="edit-webhook-name"
+            name="name"
+            type="text"
+            maxlength="120"
+            required
+            value="{{ edit_form_values.name }}"
+            {% if edit_form_errors.name %}aria-invalid="true" aria-describedby="edit-webhook-name-error"{% endif %}
+          >
+          {% if edit_form_errors.name %}
+            <small id="edit-webhook-name-error" class="field-error">{{ edit_form_errors.name }}</small>
+          {% endif %}
+        </div>
+
+        <div class="field">
+          <label for="edit-webhook-provider">推送通道类型</label>
+          <select
+            id="edit-webhook-provider"
+            name="provider"
+            {% if edit_form_errors.provider %}aria-invalid="true" aria-describedby="edit-webhook-provider-error"{% endif %}
+          >
+            {% for value, label in provider_choices %}
+              <option value="{{ value }}"{% if edit_form_values.provider == value %} selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+          {% if edit_form_errors.provider %}
+            <small id="edit-webhook-provider-error" class="field-error">{{ edit_form_errors.provider }}</small>
+          {% endif %}
+        </div>
+
+        <div class="field">
+          <label for="edit-webhook-url">接收地址（URL）</label>
+          <span id="edit-webhook-url-help" class="field-help">仅支持公网 http/https 地址，系统会自动拦截本机及内网保留地址。</span>
+          <input
+            id="edit-webhook-url"
+            name="url"
+            type="url"
+            maxlength="500"
+            required
+            value="{{ edit_form_values.url }}"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            aria-describedby="edit-webhook-url-help{% if edit_form_errors.url %} edit-webhook-url-error{% endif %}"
+            {% if edit_form_errors.url %}aria-invalid="true"{% endif %}
+          >
+          {% if edit_form_errors.url %}
+            <small id="edit-webhook-url-error" class="field-error">{{ edit_form_errors.url }}</small>
+          {% endif %}
+        </div>
+
+        <div class="field">
+          <label for="edit-webhook-secret">签名密钥（Secret，可选）</label>
+          <span id="edit-webhook-secret-help" class="field-help">
+            {% if editing_hook_has_secret %}
+              已配置签名密钥；留空则保持原密文不变，如需移除请勾选下方“清空签名密钥”。
+            {% else %}
+              当前未配置签名密钥；填写后将在请求头附带 <code>X-TeamInfo-Signature: sha256=...</code> 签名。
+            {% endif %}
+          </span>
+          <input
+            id="edit-webhook-secret"
+            name="secret"
+            type="password"
+            maxlength="255"
+            autocomplete="new-password"
+            aria-describedby="edit-webhook-secret-help"
+            placeholder="{% if editing_hook_has_secret %}留空保持原签名密钥不变{% else %}留空则不签名{% endif %}"
+          >
+          <label class="checkbox-field" for="edit-webhook-clear-secret">
+            <input id="edit-webhook-clear-secret" type="checkbox" name="clear_secret" value="1"{% if edit_form_values.clear_secret %} checked{% endif %}>
+            <span>清空签名密钥</span>
+          </label>
+        </div>
+
+        <div class="field">
+          <label for="edit-webhook-group">作用项目组</label>
+          <select
+            id="edit-webhook-group"
+            name="group_id"
+            {% if not is_admin %}required{% endif %}
+            {% if edit_form_errors.group_id %}aria-invalid="true" aria-describedby="edit-webhook-group-error"{% endif %}
+          >
+            {% if is_admin %}
+              <option value=""{% if not edit_form_values.group_id %} selected{% endif %}>全局（仅投递公共与非涉密组通知；绝密分组永久隔离）</option>
+            {% else %}
+              <option value="">请选择负责的项目组</option>
+            {% endif %}
+            {% for grp in managed_groups %}
+              <option value="{{ grp.pk }}"{% if edit_form_values.group_id == grp.pk|stringformat:"s" %} selected{% endif %}>{{ grp.name }}</option>
+            {% endfor %}
+          </select>
+          {% if edit_form_errors.group_id %}
+            <small id="edit-webhook-group-error" class="field-error">{{ edit_form_errors.group_id }}</small>
+          {% endif %}
+        </div>
+
+        <div class="field">
+          <label class="checkbox-field" for="edit-webhook-is-active">
+            <input id="edit-webhook-is-active" name="is_active" type="checkbox" value="on"{% if edit_form_values.is_active %} checked{% endif %}>
+            <span>启用此 Webhook</span>
+          </label>
+        </div>
+
+        <fieldset class="manage-checks">
+          <legend>订阅事件类型（不勾选则接收全部通知事件）</legend>
+          <div>
+            {% for ev_val, ev_label in event_choices %}
+              <label for="edit-webhook-ev-{{ ev_val }}">
+                <input
+                  id="edit-webhook-ev-{{ ev_val }}"
+                  type="checkbox"
+                  name="event_types"
+                  value="{{ ev_val }}"
+                  {% if ev_val in edit_form_values.event_types %}checked{% endif %}
+                >
+                <span>{{ ev_label }}</span>
+              </label>
+            {% endfor %}
+          </div>
+        </fieldset>
+
+        <div class="form-actions">
+          <button type="submit" class="button primary">保存修改</button>
+          <a class="button ghost" href="{{ manage_webhooks_url|default:'/manage/webhooks/' }}">取消编辑</a>
+        </div>
+      </form>
+    </section>
+  {% endif %}
+
   <details class="manage-create-disclosure"{% if form_errors %} open{% endif %}>
     <summary class="manage-create-summary">
       <span class="manage-create-trigger">新增通知 Webhook</span>
@@ -109,7 +252,7 @@
             {% if form_errors.group_id %}aria-invalid="true" aria-describedby="webhook-group-error"{% endif %}
           >
             {% if is_admin %}
-              <option value=""{% if not form_values.group_id %} selected{% endif %}>全局（所有项目组通知）</option>
+              <option value=""{% if not form_values.group_id %} selected{% endif %}>全局（仅投递公共与非涉密组通知；绝密分组永久隔离）</option>
             {% else %}
               <option value="">请选择负责的项目组</option>
             {% endif %}
@@ -196,6 +339,7 @@
                     {{ hook.group.name }}
                   {% else %}
                     <span class="tag">全局</span>
+                    <div><small class="muted">仅投递公共与非涉密组通知；绝密分组永久隔离</small></div>
                   {% endif %}
                 </td>
                 <td data-label="订阅事件">
@@ -223,13 +367,22 @@
                   {% endif %}
                 </td>
                 <td data-label="操作">
-                  <form method="post" action="{{ manage_webhooks_url|default:'/manage/webhooks/' }}" class="inline-action-form">
-                    {% csrf_token %}
-                    <input type="hidden" name="action" value="toggle">
-                    <input type="hidden" name="webhook_id" value="{{ hook.pk }}">
-                    <button type="submit" class="button sm secondary">{% if hook.is_active %}停用{% else %}启用{% endif %}</button>
-                  </form>
-                  {% include 'library/partials/confirm_inline_fallback.html' with action_url=manage_webhooks_url|default:'/manage/webhooks/' field_name='action' field_value='delete' extra_name='webhook_id' extra_value=hook.pk trigger_class='button sm danger' trigger_label='删除' trigger_sr_suffix=hook.name confirm_title='确认删除此 Webhook？' confirm_body='删除后该通道将停止接收异步通知，且不可恢复。' confirm_submit='确认删除' %}
+                  <div class="table-actions">
+                    <a class="button sm secondary" href="{{ manage_webhooks_url|default:'/manage/webhooks/' }}?edit={{ hook.pk }}">编辑<span class="visually-hidden"> {{ hook.name }}</span></a>
+                    <form method="post" action="{{ manage_webhooks_url|default:'/manage/webhooks/' }}" class="inline-action-form">
+                      {% csrf_token %}
+                      <input type="hidden" name="action" value="test_ping">
+                      <input type="hidden" name="webhook_id" value="{{ hook.pk }}">
+                      <button type="submit" class="button sm ghost">发送测试<span class="visually-hidden"> {{ hook.name }}</span></button>
+                    </form>
+                    <form method="post" action="{{ manage_webhooks_url|default:'/manage/webhooks/' }}" class="inline-action-form">
+                      {% csrf_token %}
+                      <input type="hidden" name="action" value="toggle">
+                      <input type="hidden" name="webhook_id" value="{{ hook.pk }}">
+                      <button type="submit" class="button sm secondary">{% if hook.is_active %}停用{% else %}启用{% endif %}</button>
+                    </form>
+                    {% include 'library/partials/confirm_inline_fallback.html' with action_url=manage_webhooks_url|default:'/manage/webhooks/' field_name='action' field_value='delete' extra_name='webhook_id' extra_value=hook.pk trigger_class='button sm danger' trigger_label='删除' trigger_sr_suffix=hook.name confirm_title='确认删除此 Webhook？' confirm_body='删除后该通道将停止接收异步通知，且不可恢复。' confirm_submit='确认删除' %}
+                  </div>
                 </td>
               </tr>
             {% endwith %}

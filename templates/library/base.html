@@ -108,8 +108,8 @@
                     </button>
                   </div>
                   <nav class="main-nav" aria-label="主导航">
-                    <div class="nav-group">
-                      <div class="nav-section-label">工作区</div>
+                    <div class="nav-group" role="group" aria-labelledby="nav-group-workspace">
+                      <div id="nav-group-workspace" class="nav-section-label">工作区</div>
                       <a href="{% url 'home' %}" {% if url_name == 'home' or url_name == 'saved_filters' or url_name == 'material_detail' or url_name == 'edit_material' or url_name == 'preview_material' or url_name == 'version_preview' or url_name == 'restore_version' or url_name == 'bulk_materials' %}aria-current="page"{% endif %} title="资料检索">
                         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
                         <span>资料检索</span>
@@ -143,8 +143,8 @@
                         <span>上传资料</span>
                       </a>
                     </div>
-                    <div class="nav-group">
-                      <div class="nav-section-label">协作与工具</div>
+                    <div class="nav-group" role="group" aria-labelledby="nav-group-collab">
+                      <div id="nav-group-collab" class="nav-section-label">协作与工具</div>
                       {% url 'notifications' as notifications_url %}
                       {% include 'library/partials/notification_bell.html' with notifications_url=notifications_url unread_notification_count=unread_notification_count %}
                       <a href="{% url 'collections_index' %}" {% if url_name == 'collections_index' or url_name == 'collection_detail' or url_name == 'manage_collections' or url_name == 'edit_collection' %}aria-current="page"{% endif %} title="合集与阅读清单">
@@ -161,8 +161,8 @@
                       </a>
                     </div>
                     {% if can_access_recycle_bin or can_manage_any_group or is_unrestricted_staff or can_manage_system_ops or can_view_audit_logs %}
-                      <div class="nav-group">
-                        <div class="nav-section-label">系统治理</div>
+                      <div class="nav-group" role="group" aria-labelledby="nav-group-governance">
+                        <div id="nav-group-governance" class="nav-section-label">系统治理</div>
                         {% if can_access_recycle_bin %}
                           <a href="{% url 'recycle_bin' %}" {% if url_name == 'recycle_bin' or url_name == 'folder_restore' %}aria-current="page"{% endif %} title="回收站">
                             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>

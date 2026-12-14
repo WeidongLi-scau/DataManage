@@ -23,9 +23,14 @@
     <p>{{ collection.description|default:'按自定义顺序与阅读备注整理的资料清单。' }}</p>
   </div>
   <div class="heading-actions">
-    <a class="button secondary" href="{{ export_collection_url|default:'/collections/' }}">导出档案包 (.zip)</a>
-    <a class="button secondary" href="{{ export_collection_url|default:'/collections/' }}?include_notes=1">导出含笔记档案包 (.zip)</a>
-    <a class="button secondary" href="{% url 'collection_export_notes' collection.pk %}">导出阅读笔记 (.md)</a>
+    <details class="export-popover toolbar-disclosure">
+      <summary class="button secondary">导出 <span aria-hidden="true">▾</span></summary>
+      <div class="export-popover-menu" role="menu" aria-label="导出阅读清单">
+        <a class="action-popover-item" role="menuitem" href="{{ export_collection_url|default:'/collections/' }}"><span>导出档案包 (.zip)</span><small>.zip</small></a>
+        <a class="action-popover-item" role="menuitem" href="{{ export_collection_url|default:'/collections/' }}?include_notes=1"><span>导出含笔记档案包 (.zip)</span><small>.zip</small></a>
+        <a class="action-popover-item" role="menuitem" href="{% url 'collection_export_notes' collection.pk %}"><span>导出阅读笔记 (.md)</span><small>.md</small></a>
+      </div>
+    </details>
     {% if user_can_manage %}
       <a class="button secondary" href="{% url 'edit_collection' collection.pk %}">编辑信息</a>
     {% endif %}
