@@ -1,7 +1,8 @@
 from django.urls import path, re_path
 
-from . import auth, views_discovery, views_read, views_write
+from . import auth, views_discovery, views_notes, views_read, views_reading, views_shares, views_stats, views_write
 from .views_write import materials as views_write_materials
+from .views_write import publications_match as views_write_publications_match
 
 app_name = "agent_api"
 
@@ -69,6 +70,28 @@ urlpatterns = [
         name="material_relation_detail",
     ),
     path("materials/<int:material_id>/text/", views_read.material_text, name="material_text"),
+    path(
+        "materials/<int:material_id>/preview/page-matches/",
+        views_read.material_preview_page_matches,
+        name="material_preview_page_matches",
+    ),
+    path(
+        "materials/<int:material_id>/reading-progress/",
+        views_reading.material_reading_progress,
+        name="material_reading_progress",
+    ),
+    path("materials/<int:material_id>/notes/", views_notes.material_notes, name="material_notes"),
+    path("materials/<int:material_id>/shares/", views_shares.material_shares, name="material_shares"),
+    path(
+        "materials/<int:material_id>/shares/<int:share_id>/",
+        views_shares.material_share_detail,
+        name="material_share_detail",
+    ),
+    path(
+        "materials/<int:material_id>/shares/<int:share_id>/revoke/",
+        views_shares.material_share_revoke,
+        name="material_share_revoke",
+    ),
     path("materials/<int:material_id>/download/", views_read.material_download, name="material_download"),
     path(
         "materials/<int:material_id>/versions/<int:version_id>/download/",
@@ -115,6 +138,7 @@ urlpatterns = [
         name="collection_candidate_materials",
     ),
     path("collections/<int:collection_id>/export/", views_read.collection_export, name="collection_export"),
+    path("collections/<int:collection_id>/notes/", views_notes.collection_notes, name="collection_notes"),
     path("collections/<int:collection_id>/items/", views_write.collection_items, name="collection_items"),
     path(
         "collections/<int:collection_id>/items/<int:material_id>/",
@@ -139,6 +163,12 @@ urlpatterns = [
     path("publications/", views_read.publications_list, name="publications_list"),
     path("publications/compile/", views_read.publications_compile, name="publications_compile"),
     path("publications/import-bib/", views_write.publications_import_bib, name="publications_import_bib"),
+    path(
+        "publications/match-pdfs/",
+        views_write_publications_match.publications_match_pdfs,
+        name="publications_match_pdfs",
+    ),
+    path("stats/research/", views_stats.research_stats, name="research_stats"),
     path("search/passages/", views_read.search_passages, name="search_passages"),
     path("notifications/", views_read.notifications_list, name="notifications_list"),
     path(

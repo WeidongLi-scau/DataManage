@@ -13,6 +13,7 @@ from ...permissions import (
     can_apply_folder_template,
     can_manage_group_membership,
     can_transfer_group_ownership,
+    is_unrestricted_staff,
 )
 from ...services.audit import audit_agent_api
 from ...services.folders import MAX_FOLDER_DEPTH, clean_name, folder_path, visible_folders
@@ -515,7 +516,7 @@ def _folder_templates_create_view(request):
                 status=403,
             )
     else:
-        if not (user.is_staff or user.is_superuser) or (token is not None and token.is_group_scoped):
+        if not is_unrestricted_staff(user, token=token):
             return api_error(
                 "PERMISSION_DENIED",
                 "Only unrestricted staff users can create global folder templates.",

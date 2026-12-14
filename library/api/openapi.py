@@ -15,17 +15,44 @@ _COMMON_ERROR_RESPONSES = {
 }
 
 
-def _op(summary: str, tag: str, *, query_params=None, request_body=None, success_status="200", success_desc="Success"):
+def _error_response(description: str) -> dict:
+    return {
+        "description": description,
+        "content": {
+            "application/json": {
+                "schema": {"$ref": "#/components/schemas/ErrorEnvelope"},
+            }
+        },
+    }
+
+
+def _op(
+    summary: str,
+    tag: str,
+    *,
+    query_params=None,
+    request_body=None,
+    success_status="200",
+    success_desc="Success",
+    response_schema: dict | None = None,
+    success_content: dict | None = None,
+    extra_responses: dict | None = None,
+):
+    responses = {
+        success_status: {
+            "description": success_desc,
+            "content": success_content
+            if success_content is not None
+            else {"application/json": {"schema": response_schema or {"type": "object"}}},
+        },
+        **_COMMON_ERROR_RESPONSES,
+    }
+    if extra_responses:
+        responses.update(extra_responses)
     spec = {
         "summary": summary,
         "tags": [tag],
-        "responses": {
-            success_status: {
-                "description": success_desc,
-                "content": {"application/json": {"schema": {"type": "object"}}},
-            },
-            **_COMMON_ERROR_RESPONSES,
-        },
+        "responses": responses,
     }
     if query_params:
         spec["parameters"] = query_params
@@ -60,13 +87,22 @@ def _multipart_body(description=""):
     }
 
 
-def _qparam(name: str, schema_type: str = "string", description: str = "", required: bool = False):
+def _qparam(
+    name: str,
+    schema_type: str = "string",
+    description: str = "",
+    required: bool = False,
+    enum: list | None = None,
+):
+    schema: dict = {"type": schema_type}
+    if enum is not None:
+        schema["enum"] = enum
     return {
         "name": name,
         "in": "query",
         "required": required,
         "description": description,
-        "schema": {"type": schema_type},
+        "schema": schema,
     }
 
 
@@ -97,6 +133,10 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
             ),
             _qparam("type", "string", "Filter by file extension"),
             _qparam("year", "integer", "Filter by effective year (publication, document, project, or graduation year)"),
+            _qparam("year_from", "integer", "Filter by minimum effective/publication year (1900-2100)"),
+            _qparam("year_to", "integer", "Filter by maximum effective/publication year (1900-2100)"),
+            _qparam("cas_partition", "string", "Filter publications by CAS partition (e.g. 1区..4区 or Q1..Q4)"),
+            _qparam("ccf_rank", "string", "Filter publications by CCF rank (A, B, or C)"),
             _qparam("after", "string", "Filter uploaded on or after YYYY-MM-DD"),
             _qparam("before", "string", "Filter uploaded on or before YYYY-MM-DD"),
             _qparam("document_after", "string", "Filter document/publication date on or after YYYY-MM-DD"),
@@ -133,6 +173,7 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
             _qparam("page_size", "integer", "Page size (max 100)"),
             _qparam("fields", "string", "Comma-separated field projection"),
         ],
+        extra_responses={"400": _ERROR_RESPONSE_REF},
     ),
     ("materials_deleted", "GET"): _op(
         "List soft-deleted materials in the recycle bin accessible to the caller",
@@ -143,6 +184,7 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
             _qparam("page_size", "integer", "Page size (max 100)"),
             _qparam("fields", "string", "Comma-separated field projection"),
         ],
+        extra_responses={"400": _ERROR_RESPONSE_REF},
     ),
     ("materials_check_hash", "POST"): _op(
         "Check SHA-256 hashes against accessible material versions",
@@ -226,6 +268,10 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
             _qparam("record_type", "string", "Filter by record type"),
             _qparam("type", "string", "Filter by file extension"),
             _qparam("year", "integer", "Filter by effective year"),
+            _qparam("year_from", "integer", "Filter by minimum effective/publication year (1900-2100)"),
+            _qparam("year_to", "integer", "Filter by maximum effective/publication year (1900-2100)"),
+            _qparam("cas_partition", "string", "Filter publications by CAS partition (e.g. 1区..4区 or Q1..Q4)"),
+            _qparam("ccf_rank", "string", "Filter publications by CCF rank (A, B, or C)"),
             _qparam("after", "string", "Filter uploaded on or after YYYY-MM-DD"),
             _qparam("before", "string", "Filter uploaded on or before YYYY-MM-DD"),
             _qparam("author", "string", "Filter publications by author"),
@@ -678,18 +724,20 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
         ],
     ),
     ("material_zip_entries", "GET"): _op(
-        "List entries inside a ZIP material archive without extracting",
+        "List entries inside an archive material (.zip, .tar, .tar.gz/.tgz, .tar.bz2/.tbz2, .tar.xz/.txz, .7z, .rar) without extracting",
         "Materials Read",
+        extra_responses={"400": _ERROR_RESPONSE_REF},
     ),
     ("material_zip_entry_download", "GET"): {
-        "summary": "Download or preview a single member inside a ZIP material archive",
+        "summary": "Download or preview a single member inside an archive material (.zip, .tar*, .7z, .rar)",
         "tags": ["Materials Read"],
         "parameters": [
-            _qparam("path", "string", "Normalized relative member path inside ZIP", required=True),
+            _qparam("path", "string", "Normalized relative member path inside archive", required=True),
             _qparam("download", "boolean", "Serve as attachment download (default true)"),
         ],
         "responses": {
             "200": {"description": "Archive member binary stream"},
+            "400": _ERROR_RESPONSE_REF,
             **_COMMON_ERROR_RESPONSES,
         },
     },
@@ -725,9 +773,17 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
                     "fields": {"type": "array", "items": {"type": "string"}},
                     "overwrite": {"type": "boolean"},
                     "mode": {"type": "string", "enum": ["blank_only", "selected"]},
+                    "confirm_duplicate": {"type": "boolean"},
+                    "force_overwrite": {"type": "boolean"},
                 },
             }
         ),
+        extra_responses={
+            "400": _error_response("Validation error or missing suggested metadata (VALIDATION_ERROR)"),
+            "409": _error_response(
+                "Duplicate publication conflict (CONFLICT with duplicate_conflict & duplicates) or optimistic lock conflict (CONFLICT_OPTIMISTIC_LOCK)"
+            ),
+        },
     ),
     ("material_convert_to_zip", "POST"): _op(
         "Losslessly convert a .rar/.7z/.tar* archive material into a standard .zip new version with optimistic lock",
@@ -906,11 +962,36 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
     ("collection_export", "GET"): {
         "summary": "Export an accessible collection / reading list into an ACL-filtered ZIP bundle with MANIFEST.json and references.bib",
         "tags": ["Collections"],
+        "parameters": [
+            _qparam(
+                "include_notes",
+                "boolean",
+                "Include NOTES.md reading notes inside ZIP (adds has_notes to MANIFEST.json)",
+            ),
+        ],
         "responses": {
             "200": {"description": "ZIP archive stream"},
+            "400": _ERROR_RESPONSE_REF,
             **_COMMON_ERROR_RESPONSES,
         },
     },
+    ("collection_notes", "GET"): _op(
+        "Export ACL-filtered collection / reading list notes as JSON or Markdown",
+        "Collections",
+        query_params=[
+            _qparam(
+                "format",
+                "string",
+                "Response format: json (default), md, or markdown (also honors Accept: text/markdown)",
+                enum=["json", "md", "markdown"],
+            )
+        ],
+        success_content={
+            "application/json": {"schema": {"$ref": "#/components/schemas/CollectionNotesResponse"}},
+            "text/markdown": {"schema": {"type": "string"}},
+        },
+        extra_responses={"400": _ERROR_RESPONSE_REF},
+    ),
     ("collection_items", "POST"): _op(
         "Upsert a material item or reorder items in a reading list / collection",
         "Collections",
@@ -974,7 +1055,19 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
             _qparam("fields", "string", "Comma-separated field projection"),
         ],
     ),
-    ("saved_filters", "GET"): _op("List saved search filters owned by the current user", "Workspace"),
+    ("saved_filters", "GET"): _op(
+        "List saved search filters owned by the current user",
+        "Workspace",
+        query_params=[
+            _qparam(
+                "scope",
+                "string",
+                "Filter by page scope (home or publications)",
+                enum=["home", "publications"],
+            )
+        ],
+        extra_responses={"400": _ERROR_RESPONSE_REF},
+    ),
     ("saved_filters", "POST"): _op(
         "Create a saved search filter for the current user",
         "Workspace",
@@ -983,13 +1076,16 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
                 "type": "object",
                 "required": ["name"],
                 "properties": {
-                    "name": {"type": "string"},
+                    "name": {"type": "string", "maxLength": 80},
+                    "scope": {"type": "string", "enum": ["home", "publications"], "default": "home"},
                     "query_string": {"type": "string"},
                     "query_params": {"type": "object"},
                 },
             }
         ),
         success_status="201",
+        response_schema={"$ref": "#/components/schemas/SavedFilter"},
+        extra_responses={"400": _ERROR_RESPONSE_REF},
     ),
     ("saved_filter_detail", "PATCH"): _op(
         "Update a saved search filter owned by the current user with mandatory optimistic lock",
@@ -1000,12 +1096,18 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
                 "required": ["expected_updated_at"],
                 "properties": {
                     "expected_updated_at": {"type": "string"},
-                    "name": {"type": "string"},
+                    "name": {"type": "string", "maxLength": 80},
+                    "scope": {"type": "string", "enum": ["home", "publications"]},
                     "query_string": {"type": "string"},
                     "query_params": {"type": "object"},
                 },
             }
         ),
+        response_schema={"$ref": "#/components/schemas/SavedFilter"},
+        extra_responses={
+            "400": _ERROR_RESPONSE_REF,
+            "409": _error_response("Optimistic lock conflict (CONFLICT_OPTIMISTIC_LOCK)"),
+        },
     ),
     ("saved_filter_detail", "DELETE"): _op("Delete a saved search filter owned by the current user", "Workspace"),
     ("publications_list", "GET"): _op(
@@ -1013,13 +1115,23 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
         "Publications",
         query_params=[
             _qparam("ids", "string", "Comma-separated publication material IDs"),
-            _qparam("format", "string", "json, bibtex, gbt7714, apa, ris, csljson, ieee, csv, or xlsx"),
+            _qparam(
+                "format",
+                "string",
+                "json, bibtex, gbt7714, apa, ris, csljson, ieee, csv, or xlsx",
+                enum=["json", "bibtex", "gbt7714", "apa", "ris", "csljson", "ieee", "csv", "xlsx"],
+            ),
             _qparam("year", "integer", "Filter by publication year"),
+            _qparam("year_from", "integer", "Filter by minimum publication year (1900-2100)"),
+            _qparam("year_to", "integer", "Filter by maximum publication year (1900-2100)"),
+            _qparam("cas_partition", "string", "Filter by CAS partition (1区..4区 or Q1..Q4)"),
+            _qparam("ccf_rank", "string", "Filter by CCF rank (A, B, or C)"),
             _qparam("author", "string", "Filter by author (format-agnostic)"),
             _qparam(
                 "author_role",
                 "string",
                 "Filter by authorship role (first, corresponding, first_corresponding, co_first, first_or_corresponding)",
+                enum=["first", "corresponding", "first_corresponding", "co_first", "first_or_corresponding"],
             ),
             _qparam("journal", "string", "Filter by journal name or abbreviation"),
             _qparam("group", "integer", "Filter by ArchiveGroup ID"),
@@ -1028,6 +1140,7 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
             _qparam("page_size", "integer", "Page size"),
             _qparam("fields", "string", "Comma-separated field projection"),
         ],
+        extra_responses={"400": _ERROR_RESPONSE_REF},
     ),
     ("publications_compile", "GET"): {
         "summary": "Compile filtered accessible publications into an annual/grant ZIP bundle (summary.xlsx, REPORT.md, references.bib, attachments)",
@@ -1036,8 +1149,17 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
             _qparam("ids", "string", "Comma-separated publication material IDs"),
             _qparam("title", "string", "Report heading inside REPORT.md"),
             _qparam("year", "integer", "Filter by publication year"),
+            _qparam("year_from", "integer", "Filter by minimum publication year (1900-2100)"),
+            _qparam("year_to", "integer", "Filter by maximum publication year (1900-2100)"),
+            _qparam("cas_partition", "string", "Filter by CAS partition (1区..4区 or Q1..Q4)"),
+            _qparam("ccf_rank", "string", "Filter by CCF rank (A, B, or C)"),
             _qparam("author", "string", "Filter by author"),
-            _qparam("author_role", "string", "Filter by authorship role"),
+            _qparam(
+                "author_role",
+                "string",
+                "Filter by authorship role",
+                enum=["first", "corresponding", "first_corresponding", "co_first", "first_or_corresponding"],
+            ),
             _qparam("journal", "string", "Filter by journal name or abbreviation"),
             _qparam("group", "integer", "Filter by ArchiveGroup ID"),
             _qparam("q", "string", "Search query"),
@@ -1045,10 +1167,16 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
             _qparam("tags", "string", "Filter by comma-separated tags"),
             _qparam("starred", "boolean", "Filter starred publications"),
             _qparam("has_file", "boolean", "Filter publications with attached evidence file"),
-            _qparam("status", "string", "Filter by version processing status"),
+            _qparam(
+                "status",
+                "string",
+                "Filter by version processing status",
+                enum=["pending", "processing", "ready", "failed", "none"],
+            ),
         ],
         "responses": {
             "200": {"description": "ZIP compilation bundle stream"},
+            "400": _ERROR_RESPONSE_REF,
             **_COMMON_ERROR_RESPONSES,
         },
     },
@@ -1198,6 +1326,14 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
         "Initialize a resumable chunked upload session (supports create or material version replace)",
         "Uploads",
         request_body=_json_body(schema={"$ref": "#/components/schemas/ChunkedUploadInitRequest"}),
+        success_status="201",
+        success_desc="Chunked upload session initialized",
+        extra_responses={
+            "400": _ERROR_RESPONSE_REF,
+            "413": _ERROR_RESPONSE_REF,
+            "429": _error_response("Rate limited or chunked upload quota exceeded (QUOTA_EXCEEDED)"),
+            "507": _error_response("Insufficient server storage for staged upload (INSUFFICIENT_STORAGE)"),
+        },
     ),
     ("chunked_upload_part", "PUT"): _op(
         "Upload a single chunk part by index (raw application/octet-stream or multipart, optional X-Chunk-Sha256)",
@@ -1219,6 +1355,11 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
                     }
                 },
             },
+        },
+        extra_responses={
+            "400": _ERROR_RESPONSE_REF,
+            "409": _error_response("Upload session is not active (completing, completed, aborted, or expired)"),
+            "507": _error_response("Insufficient server storage for chunk upload (INSUFFICIENT_STORAGE)"),
         },
     ),
     ("chunked_upload_part", "POST"): _op(
@@ -1242,6 +1383,11 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
                 },
             },
         },
+        extra_responses={
+            "400": _ERROR_RESPONSE_REF,
+            "409": _error_response("Upload session is not active (completing, completed, aborted, or expired)"),
+            "507": _error_response("Insufficient server storage for chunk upload (INSUFFICIENT_STORAGE)"),
+        },
     ),
     ("chunked_upload_status", "GET"): _op(
         "Inspect received_chunks, missing_chunks, and integrity state of a chunked upload session",
@@ -1254,14 +1400,168 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
             required=False,
             schema={"$ref": "#/components/schemas/ChunkedUploadCompleteRequest"},
         ),
+        extra_responses={
+            "400": _ERROR_RESPONSE_REF,
+            "409": _error_response(
+                "Session conflict (COMPLETING, COMPLETED, ABORTED, EXPIRED, HASH_DUPLICATE, or CONFLICT_OPTIMISTIC_LOCK)"
+            ),
+        },
     ),
     ("chunked_upload_abort", "POST"): _op(
         "Abort an in-progress chunked upload session and clean up staged part files",
         "Uploads",
+        extra_responses={
+            "409": _error_response("Completed or currently completing upload session cannot be aborted"),
+        },
     ),
     ("chunked_upload_abort", "DELETE"): _op(
         "Abort an in-progress chunked upload session and clean up staged part files",
         "Uploads",
+        extra_responses={
+            "409": _error_response("Completed or currently completing upload session cannot be aborted"),
+        },
+    ),
+    ("material_reading_progress", "GET"): _op(
+        "Get saved reading progress for an accessible material",
+        "Materials Read",
+        response_schema={"$ref": "#/components/schemas/ReadingProgress"},
+    ),
+    ("material_reading_progress", "POST"): _op(
+        "Sync reading progress (page, scale, version_id) for an accessible material",
+        "Materials Write",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "required": ["page"],
+                "properties": {
+                    "page": {"type": "integer", "minimum": 1, "maximum": 50000},
+                    "scale": {
+                        "type": ["string", "number", "null"],
+                        "description": "Zoom scale: 'auto', 'page-width', or numeric 0.25..4.0",
+                    },
+                    "version_id": {"type": ["integer", "string", "null"]},
+                },
+            }
+        ),
+        response_schema={"$ref": "#/components/schemas/ReadingProgress"},
+        extra_responses={"400": _ERROR_RESPONSE_REF},
+    ),
+    ("material_notes", "GET"): _op(
+        "Export ACL-filtered reading notes for an accessible material as JSON or Markdown",
+        "Materials Read",
+        query_params=[
+            _qparam(
+                "format",
+                "string",
+                "Response format: json (default), md, or markdown (also honors Accept: text/markdown)",
+                enum=["json", "md", "markdown"],
+            )
+        ],
+        success_content={
+            "application/json": {"schema": {"$ref": "#/components/schemas/MaterialNotesResponse"}},
+            "text/markdown": {"schema": {"type": "string"}},
+        },
+        extra_responses={"400": _ERROR_RESPONSE_REF},
+    ),
+    ("publications_match_pdfs", "POST"): _op(
+        "Batch smart-match and attach PDF files to has_file=0 publication records (supports dry_run staging + confirm)",
+        "Publications",
+        request_body={
+            "required": True,
+            "description": "Multipart PDF upload (files/pdf_files/pdf_file) or JSON/multipart confirmation with staging_token and optional matches",
+            "content": {
+                "multipart/form-data": {
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "dry_run": {"type": "boolean"},
+                            "staging_token": {"type": "string"},
+                            "files": {"type": "array", "items": {"type": "string", "format": "binary"}},
+                            "pdf_files": {"type": "array", "items": {"type": "string", "format": "binary"}},
+                            "pdf_file": {"type": "string", "format": "binary"},
+                            "matches": {
+                                "type": "string",
+                                "description": "Optional JSON array [{pdf_index, material_id}] or object {pdf_index: material_id}",
+                            },
+                        },
+                    }
+                },
+                "application/json": {
+                    "schema": {
+                        "type": "object",
+                        "required": ["staging_token"],
+                        "properties": {
+                            "dry_run": {"type": "boolean"},
+                            "staging_token": {"type": "string"},
+                            "matches": {
+                                "type": ["array", "object"],
+                                "description": "Optional override list [{pdf_index, material_id}] or object {pdf_index: material_id}",
+                            },
+                        },
+                    }
+                },
+            },
+        },
+        response_schema={"$ref": "#/components/schemas/PublicationsMatchPdfsResponse"},
+        extra_responses={
+            "400": _error_response(
+                "Validation error, invalid/expired staging_token, duplicate assignment, or blocked content (VALIDATION_ERROR / CONTENT_SECURITY_BLOCKED)"
+            ),
+            "409": _error_response("Target publication already has an attached file version (CONFLICT)"),
+            "413": _ERROR_RESPONSE_REF,
+            "507": _error_response("Insufficient server storage for staged PDFs (INSUFFICIENT_STORAGE)"),
+        },
+    ),
+    ("research_stats", "GET"): _op(
+        "Get ACL-isolated research group statistics (annual publications, partitions, author roles, template completeness, review SLA)",
+        "Publications",
+        query_params=[
+            _qparam("group", "integer", "Filter by accessible ArchiveGroup ID"),
+            _qparam("year_from", "integer", "Filter publication metrics from year (1900-2100)"),
+            _qparam("year_to", "integer", "Filter publication metrics to year (1900-2100)"),
+        ],
+        response_schema={"$ref": "#/components/schemas/ResearchStatsResponse"},
+        extra_responses={"400": _ERROR_RESPONSE_REF},
+    ),
+    ("material_preview_page_matches", "GET"): _op(
+        "Find matched PDF/document page numbers and snippets for a search query within an accessible material",
+        "Materials Read",
+        query_params=[
+            _qparam("q", "string", "Search query string (max 200 chars)"),
+            _qparam("version_id", "integer", "Specific version ID (defaults to current_version_id)"),
+        ],
+        response_schema={"$ref": "#/components/schemas/PreviewPageMatchesResponse"},
+        extra_responses={"400": _ERROR_RESPONSE_REF},
+    ),
+    ("material_shares", "GET"): _op(
+        "List external share links and share eligibility status for a manageable material",
+        "Collaboration",
+        response_schema={"$ref": "#/components/schemas/MaterialShareListResponse"},
+    ),
+    ("material_shares", "POST"): _op(
+        "Create an external share link for a manageable material",
+        "Collaboration",
+        request_body=_json_body(
+            required=False,
+            schema={"$ref": "#/components/schemas/ExternalShareCreateRequest"},
+        ),
+        success_status="201",
+        success_desc="External share link created (raw_token returned once)",
+        response_schema={"$ref": "#/components/schemas/ExternalShareCreateResponse"},
+        extra_responses={"400": _ERROR_RESPONSE_REF},
+    ),
+    ("material_share_detail", "DELETE"): _op(
+        "Revoke an external share link for a manageable material",
+        "Collaboration",
+        response_schema={"$ref": "#/components/schemas/ExternalShareRevokeResponse"},
+        extra_responses={"400": _ERROR_RESPONSE_REF},
+    ),
+    ("material_share_revoke", "POST"): _op(
+        "Revoke an external share link for a manageable material",
+        "Collaboration",
+        request_body=_json_body(required=False),
+        response_schema={"$ref": "#/components/schemas/ExternalShareRevokeResponse"},
+        extra_responses={"400": _ERROR_RESPONSE_REF},
     ),
 }
 
@@ -1374,11 +1674,14 @@ def build_openapi_schema() -> dict:
                                         "PERMISSION_DENIED",
                                         "NOT_FOUND",
                                         "VALIDATION_ERROR",
+                                        "CONFLICT",
                                         "CONFLICT_OPTIMISTIC_LOCK",
                                         "HASH_DUPLICATE",
                                         "CONTENT_SECURITY_BLOCKED",
                                         "PAYLOAD_TOO_LARGE",
+                                        "QUOTA_EXCEEDED",
                                         "RATE_LIMITED",
+                                        "INSUFFICIENT_STORAGE",
                                         "METHOD_NOT_ALLOWED",
                                         "INTERNAL_ERROR",
                                     ],
@@ -1443,7 +1746,7 @@ def build_openapi_schema() -> dict:
                         "ccf_rank": {"type": "string"},
                         "impact_factor": {"type": ["number", "null"]},
                         "issn": {"type": "string"},
-                        "journal": {"$ref": "#/components/schemas/JournalSummary"},
+                        "journal": {"anyOf": [{"$ref": "#/components/schemas/JournalSummary"}, {"type": "null"}]},
                         "entry_type": {"type": "string"},
                         "citation_key": {"type": "string"},
                         "booktitle": {"type": "string"},
@@ -1456,6 +1759,17 @@ def build_openapi_schema() -> dict:
                         "bibtex_raw": {"type": "string"},
                     },
                 },
+                "CitationsSummary": {
+                    "type": "object",
+                    "properties": {
+                        "bibtex": {"type": "string"},
+                        "gbt7714": {"type": "string"},
+                        "apa": {"type": "string"},
+                        "ieee": {"type": "string"},
+                        "ris": {"type": "string"},
+                        "csljson": {"type": "object"},
+                    },
+                },
                 "MaterialSummary": {
                     "type": "object",
                     "properties": {
@@ -1466,6 +1780,7 @@ def build_openapi_schema() -> dict:
                         "is_locked": {"type": "boolean"},
                         "extra_metadata": {"type": "object"},
                         "publication": {"$ref": "#/components/schemas/PublicationMetadata"},
+                        "citations": {"$ref": "#/components/schemas/CitationsSummary"},
                         "tags": {"type": "array", "items": {"type": "string"}},
                         "has_file": {"type": "boolean"},
                         "status": {"type": ["string", "null"]},
@@ -1483,6 +1798,7 @@ def build_openapi_schema() -> dict:
                         "is_locked": {"type": "boolean"},
                         "extra_metadata": {"type": "object"},
                         "publication": {"$ref": "#/components/schemas/PublicationMetadata"},
+                        "citations": {"$ref": "#/components/schemas/CitationsSummary"},
                         "tags": {"type": "array", "items": {"type": "string"}},
                         "has_file": {"type": "boolean"},
                         "status": {"type": ["string", "null"]},
@@ -1522,9 +1838,11 @@ def build_openapi_schema() -> dict:
                     "type": "object",
                     "properties": {
                         "id": {"type": "integer"},
+                        "scope": {"type": "string", "enum": ["home", "publications"]},
                         "name": {"type": "string"},
                         "query_string": {"type": "string"},
                         "query_params": {"type": "object"},
+                        "created_at": {"type": "string"},
                         "updated_at": {"type": "string"},
                         "version_token": {"type": "string"},
                     },
@@ -1533,7 +1851,19 @@ def build_openapi_schema() -> dict:
                     "type": "object",
                     "properties": {
                         "id": {"type": "integer"},
-                        "kind": {"type": "string"},
+                        "kind": {
+                            "type": "string",
+                            "enum": [
+                                "mention",
+                                "annotation_reply",
+                                "review_assigned",
+                                "lifecycle_changed",
+                                "ownership_transferred",
+                                "processing_failed",
+                                "review_due_soon",
+                                "review_overdue",
+                            ],
+                        },
                         "title": {"type": "string"},
                         "body": {"type": "string"},
                         "url": {"type": "string"},
@@ -1653,7 +1983,7 @@ def build_openapi_schema() -> dict:
                         "upload_id": {"type": "string"},
                         "status": {
                             "type": "string",
-                            "enum": ["active", "completed", "aborted", "expired"],
+                            "enum": ["active", "completing", "completed", "aborted", "expired"],
                         },
                         "filename": {"type": "string"},
                         "total_size": {"type": "integer"},
@@ -1692,6 +2022,164 @@ def build_openapi_schema() -> dict:
                         "file_size": {"type": "integer"},
                         "security_flags": {"$ref": "#/components/schemas/SecurityFlags"},
                         "duplicate_warnings": {"type": "array", "items": {"type": "object"}},
+                    },
+                },
+                "ReadingProgress": {
+                    "type": "object",
+                    "properties": {
+                        "material_id": {"type": "integer"},
+                        "last_page": {"type": ["integer", "null"]},
+                        "last_scale": {"type": "string"},
+                        "last_version_id": {"type": ["integer", "null"]},
+                        "progress_updated_at": {"type": "string"},
+                        "progress_ts": {"type": "integer"},
+                        "current_version_id": {"type": ["integer", "null"]},
+                        "version_matches": {"type": "boolean"},
+                    },
+                },
+                "MaterialNotesResponse": {
+                    "type": "object",
+                    "properties": {
+                        "material_id": {"type": "integer"},
+                        "title": {"type": "string"},
+                        "markdown": {"type": "string"},
+                    },
+                },
+                "CollectionNotesResponse": {
+                    "type": "object",
+                    "properties": {
+                        "collection_id": {"type": "integer"},
+                        "name": {"type": "string"},
+                        "markdown": {"type": "string"},
+                    },
+                },
+                "PublicationsMatchPdfsResponse": {
+                    "type": "object",
+                    "properties": {
+                        "ok": {"type": "boolean"},
+                        "dry_run": {"type": "boolean"},
+                        "staging_token": {"type": "string"},
+                        "candidates_count": {"type": "integer"},
+                        "matched_count": {"type": "integer"},
+                        "unmatched_count": {"type": "integer"},
+                        "matches": {"type": "array", "items": {"type": "object"}},
+                        "attached": {"type": "array", "items": {"type": "object"}},
+                        "conflicts": {"type": "array", "items": {"type": "object"}},
+                        "errors": {"type": "array", "items": {"type": "object"}},
+                        "attached_count": {"type": "integer"},
+                        "conflict_count": {"type": "integer"},
+                        "error_count": {"type": "integer"},
+                    },
+                },
+                "ResearchStatsResponse": {
+                    "type": "object",
+                    "properties": {
+                        "ok": {"type": "boolean"},
+                        "filters": {
+                            "type": "object",
+                            "properties": {
+                                "group_id": {"type": ["integer", "null"]},
+                                "year_from": {"type": ["integer", "null"]},
+                                "year_to": {"type": ["integer", "null"]},
+                            },
+                        },
+                        "groups": {"type": "array", "items": {"type": "object"}},
+                        "overview": {"type": "object"},
+                        "year_series": {"type": "array", "items": {"type": "object"}},
+                        "cas_distribution": {"type": "array", "items": {"type": "object"}},
+                        "ccf_distribution": {"type": "array", "items": {"type": "object"}},
+                        "author_role_summary": {"type": "array", "items": {"type": "object"}},
+                        "template_completeness": {"type": "object"},
+                        "review_sla": {"type": "object"},
+                    },
+                },
+                "PreviewPageMatch": {
+                    "type": "object",
+                    "properties": {
+                        "page_number": {"type": "integer"},
+                        "chunk_index": {"type": "integer"},
+                        "char_start": {"type": ["integer", "null"]},
+                        "char_end": {"type": ["integer", "null"]},
+                        "snippet": {"type": "string"},
+                    },
+                },
+                "PreviewPageMatchesResponse": {
+                    "type": "object",
+                    "properties": {
+                        "material_id": {"type": "integer"},
+                        "version_id": {"type": ["integer", "null"]},
+                        "query": {"type": "string"},
+                        "total_matched_pages": {"type": "integer"},
+                        "matches": {
+                            "type": "array",
+                            "items": {"$ref": "#/components/schemas/PreviewPageMatch"},
+                        },
+                    },
+                },
+                "ExternalShareLinkSummary": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer"},
+                        "token_prefix": {"type": "string"},
+                        "label": {"type": "string"},
+                        "has_passcode": {"type": "boolean"},
+                        "expires_at": {"type": "string"},
+                        "max_views": {"type": ["integer", "null"]},
+                        "view_count": {"type": "integer"},
+                        "allow_download": {"type": "boolean"},
+                        "is_revoked": {"type": "boolean"},
+                        "revoked_at": {"type": ["string", "null"]},
+                        "created_at": {"type": "string"},
+                        "last_accessed_at": {"type": ["string", "null"]},
+                    },
+                },
+                "MaterialShareListResponse": {
+                    "type": "object",
+                    "properties": {
+                        "material_id": {"type": "integer"},
+                        "blocked": {"type": "boolean"},
+                        "blocked_reason": {"type": "string"},
+                        "links": {
+                            "type": "array",
+                            "items": {"$ref": "#/components/schemas/ExternalShareLinkSummary"},
+                        },
+                    },
+                },
+                "ExternalShareCreateRequest": {
+                    "type": "object",
+                    "properties": {
+                        "ttl_hours": {"type": ["integer", "null"], "minimum": 1, "maximum": 8760},
+                        "ttl_days": {"type": ["integer", "null"], "minimum": 1, "maximum": 365},
+                        "expires_at": {"type": ["string", "null"]},
+                        "max_views": {"type": ["integer", "null"], "minimum": 1, "maximum": 1000000},
+                        "passcode": {"type": ["string", "null"], "maxLength": 64},
+                        "allow_download": {"type": "boolean", "default": True},
+                        "label": {"type": ["string", "null"], "maxLength": 120},
+                    },
+                },
+                "ExternalShareCreateResponse": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer"},
+                        "material_id": {"type": "integer"},
+                        "token_prefix": {"type": "string"},
+                        "raw_token": {"type": "string"},
+                        "share_path": {"type": "string"},
+                        "expires_at": {"type": "string"},
+                        "max_views": {"type": ["integer", "null"]},
+                        "allow_download": {"type": "boolean"},
+                        "has_passcode": {"type": "boolean"},
+                        "label": {"type": "string"},
+                    },
+                },
+                "ExternalShareRevokeResponse": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer"},
+                        "material_id": {"type": "integer"},
+                        "token_prefix": {"type": "string"},
+                        "is_revoked": {"type": "boolean"},
+                        "revoked_at": {"type": ["string", "null"]},
                     },
                 },
             },

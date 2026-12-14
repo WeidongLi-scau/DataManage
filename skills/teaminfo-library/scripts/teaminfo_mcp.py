@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
+import io
 import json
 import math
 import os
@@ -11,13 +13,21 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
 from typing import Any
 
 CLI_VERSION = "1.0.0"
-PROTOCOL_VERSION = "2024-11-05"
+SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
+PROTOCOL_VERSION = "2025-06-18"
 CLI_PATH = Path(__file__).resolve().with_name("teaminfo_cli.py")
 PAT_LITERAL_RE = re.compile(r"ti_pat_[A-Za-z0-9_\-\u0080-\uffff]+")
+_RESOURCE_URI_RE = re.compile(r"^teaminfo://materials/(\d+)(/text)?$")
 _DEFAULT_MCP_TIMEOUT = 120.0
+_ORIG_SUBPROCESS_RUN = subprocess.run
+_CLI_EXEC_LOCK = threading.RLock()
+_CACHED_CLI_MODULE: Any = None
+_FORCE_SUBPROCESS = False
+_ACTIVE_TOOL_NAMES: set[str] | None = None
 
 
 def _scrub_pat_literals(value: Any) -> Any:
@@ -1011,6 +1021,8 @@ def _build_sync_push_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
     cli = ["sync", "push", f"--folder={int(args['folder_id'])}"]
     if args.get("dry_run"):
         cli.append("--dry-run")
+    if args.get("confirm_public"):
+        cli.append("--confirm-public")
     if args.get("change_note") is not None:
         cli.append(f"--change-note={args['change_note']}")
     if args.get("on_conflict") is not None:
@@ -1023,8 +1035,40 @@ def _build_sync_pull_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
     cli = ["sync", "pull"]
     if args.get("dry_run"):
         cli.append("--dry-run")
+    if args.get("on_conflict") is not None:
+        cli.append(f"--on-conflict={args['on_conflict']}")
     cli.extend(["--", str(int(args["folder_id"])), str(args["local_dir"])])
     return cli, None
+
+
+def _build_preview_page_matches_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["page-matches", f"--q={args['q']}"]
+    if args.get("version_id") is not None:
+        cli.append(f"--version-id={int(args['version_id'])}")
+    cli.extend(["--", str(int(args["material_id"]))])
+    return cli, None
+
+
+def _build_share_list_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    return ["share", "list", "--", str(int(args["material_id"]))], None
+
+
+def _build_share_create_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["share", "create"]
+    for key, flag in (("ttl_hours", "--ttl-hours"), ("ttl_days", "--ttl-days"), ("max_views", "--max-views")):
+        if args.get(key) is not None:
+            cli.append(f"{flag}={int(args[key])}")
+    for key, flag in (("expires_at", "--expires-at"), ("passcode", "--passcode"), ("label", "--label")):
+        if args.get(key) is not None:
+            cli.append(f"{flag}={args[key]}")
+    if args.get("allow_download") is False:
+        cli.append("--no-download")
+    cli.extend(["--", str(int(args["material_id"]))])
+    return cli, None
+
+
+def _build_share_revoke_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    return ["share", "revoke", "--", str(int(args["material_id"])), str(int(args["share_id"]))], None
 
 
 def _build_search_passages_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
@@ -1841,7 +1885,7 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "builder": _build_diff_args,
     },
     "teaminfo_zip_entries": {
-        "description": "List members inside a ZIP material archive without extracting.",
+        "description": "List members inside an archive material (.zip, .tar*, .7z, .rar) without extracting.",
         "inputSchema": {
             "type": "object",
             "required": ["material_id"],
@@ -1851,7 +1895,7 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "builder": _build_zip_entries_args,
     },
     "teaminfo_zip_member_download": {
-        "description": "Download a single member from a ZIP material archive to a local path.",
+        "description": "Download a single member from an archive material (.zip, .tar*, .7z, .rar) to a local path.",
         "inputSchema": {
             "type": "object",
             "required": ["material_id", "member_path"],
@@ -2177,8 +2221,9 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "local_dir": {"type": "string"},
                 "folder_id": {"type": "integer"},
                 "dry_run": {"type": "boolean"},
+                "confirm_public": {"type": "boolean"},
                 "change_note": {"type": "string"},
-                "on_conflict": {"type": "string", "enum": ["retry", "fail", "skip"]},
+                "on_conflict": {"type": "string", "enum": ["fail", "skip", "retry"]},
             },
             "additionalProperties": False,
         },
@@ -2193,6 +2238,7 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "folder_id": {"type": "integer"},
                 "local_dir": {"type": "string"},
                 "dry_run": {"type": "boolean"},
+                "on_conflict": {"type": "string", "enum": ["skip", "backup", "overwrite"]},
             },
             "additionalProperties": False,
         },
@@ -2330,6 +2376,283 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         },
         "builder": _build_upload_chunked_args,
     },
+    "teaminfo_preview_page_matches": {
+        "description": "Find PDF/document page numbers matching a search query inside an accessible material.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["material_id", "q"],
+            "properties": {
+                "material_id": {"type": "integer"},
+                "q": {"type": "string"},
+                "version_id": {"type": "integer"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_preview_page_matches_args,
+    },
+    "teaminfo_share_list": {
+        "description": "List external share links for a manageable material (redacted metadata only).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["material_id"],
+            "properties": {"material_id": {"type": "integer"}},
+            "additionalProperties": False,
+        },
+        "builder": _build_share_list_args,
+    },
+    "teaminfo_share_create": {
+        "description": "Create an external share link for a manageable material with optional TTL, max views, or passcode.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["material_id"],
+            "properties": {
+                "material_id": {"type": "integer"},
+                "ttl_hours": {"type": "integer", "minimum": 1},
+                "ttl_days": {"type": "integer", "minimum": 1, "maximum": 365},
+                "expires_at": {"type": "string"},
+                "max_views": {"type": "integer", "minimum": 1},
+                "passcode": {"type": "string"},
+                "allow_download": {"type": "boolean"},
+                "label": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_share_create_args,
+    },
+    "teaminfo_share_revoke": {
+        "description": "Revoke an active external share link on a manageable material.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["material_id", "share_id"],
+            "properties": {
+                "material_id": {"type": "integer"},
+                "share_id": {"type": "integer"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_share_revoke_args,
+    },
+}
+
+_READ_ONLY_TOOLS = frozenset(
+    {
+        "teaminfo_whoami",
+        "teaminfo_capabilities",
+        "teaminfo_search",
+        "teaminfo_search_passages",
+        "teaminfo_get_material",
+        "teaminfo_read_text",
+        "teaminfo_download",
+        "teaminfo_preview_page_matches",
+        "teaminfo_cite",
+        "teaminfo_similar_materials",
+        "teaminfo_material_graph",
+        "teaminfo_diff_versions",
+        "teaminfo_zip_entries",
+        "teaminfo_zip_member_download",
+        "teaminfo_list_tree",
+        "teaminfo_folder_download",
+        "teaminfo_recent",
+        "teaminfo_starred",
+        "teaminfo_notifications",
+        "teaminfo_check_hash",
+        "teaminfo_batch_status",
+        "teaminfo_deleted_list",
+        "teaminfo_share_list",
+        "teaminfo_collection_list",
+        "teaminfo_collection_get",
+        "teaminfo_collection_export",
+        "teaminfo_tag_list",
+        "teaminfo_folder_template_list",
+        "teaminfo_group_memberships",
+        "teaminfo_materials_export",
+        "teaminfo_publications_compile",
+    }
+)
+
+_DESTRUCTIVE_TOOLS = frozenset(
+    {
+        "teaminfo_soft_delete",
+        "teaminfo_folder_delete",
+        "teaminfo_annotate_delete",
+        "teaminfo_relate_delete",
+        "teaminfo_collection_remove_item",
+        "teaminfo_collection_delete",
+        "teaminfo_tag_merge",
+        "teaminfo_group_remove_member",
+        "teaminfo_share_revoke",
+    }
+)
+
+_IDEMPOTENT_MUTATIONS = frozenset(
+    {
+        "teaminfo_star",
+        "teaminfo_unstar",
+        "teaminfo_material_lock",
+        "teaminfo_folder_lock",
+        "teaminfo_notification_read",
+        "teaminfo_review",
+        "teaminfo_update_material",
+        "teaminfo_folder_rename",
+        "teaminfo_folder_move",
+        "teaminfo_folder_restore",
+        "teaminfo_restore",
+        "teaminfo_version_restore",
+        "teaminfo_version_retry",
+        "teaminfo_lifecycle_transition",
+        "teaminfo_bulk_lifecycle",
+        "teaminfo_bulk_metadata",
+        "teaminfo_adopt_metadata",
+        "teaminfo_collection_add_item",
+        "teaminfo_collection_reorder",
+        "teaminfo_group_set_role",
+        "teaminfo_group_settings",
+        "teaminfo_annotate_resolve",
+        "teaminfo_cross_group_move",
+        "teaminfo_sync_push",
+        "teaminfo_sync_pull",
+        "teaminfo_soft_delete",
+        "teaminfo_folder_delete",
+        "teaminfo_annotate_delete",
+        "teaminfo_relate_delete",
+        "teaminfo_collection_remove_item",
+        "teaminfo_collection_delete",
+        "teaminfo_group_remove_member",
+        "teaminfo_share_revoke",
+    }
+)
+
+
+def _tool_annotations(name: str) -> dict[str, bool]:
+    read_only = name in _READ_ONLY_TOOLS
+    destructive = name in _DESTRUCTIVE_TOOLS
+    idempotent = True if read_only else (name in _IDEMPOTENT_MUTATIONS)
+    return {
+        "readOnlyHint": read_only,
+        "destructiveHint": destructive,
+        "idempotentHint": idempotent,
+        "openWorldHint": False,
+    }
+
+
+for _tname, _tspec in TOOL_SPECS.items():
+    _tspec["annotations"] = _tool_annotations(_tname)
+
+_PROFILE_READ = frozenset(
+    {
+        "teaminfo_whoami",
+        "teaminfo_capabilities",
+        "teaminfo_search",
+        "teaminfo_search_passages",
+        "teaminfo_get_material",
+        "teaminfo_read_text",
+        "teaminfo_download",
+        "teaminfo_preview_page_matches",
+        "teaminfo_cite",
+        "teaminfo_similar_materials",
+        "teaminfo_material_graph",
+        "teaminfo_diff_versions",
+        "teaminfo_zip_entries",
+        "teaminfo_zip_member_download",
+        "teaminfo_list_tree",
+        "teaminfo_folder_download",
+        "teaminfo_recent",
+        "teaminfo_starred",
+        "teaminfo_notifications",
+        "teaminfo_check_hash",
+        "teaminfo_batch_status",
+        "teaminfo_deleted_list",
+        "teaminfo_share_list",
+        "teaminfo_collection_list",
+        "teaminfo_collection_get",
+        "teaminfo_collection_export",
+        "teaminfo_tag_list",
+        "teaminfo_folder_template_list",
+    }
+)
+
+TOOL_PROFILES: dict[str, frozenset[str]] = {
+    "read": _PROFILE_READ,
+    "research": _PROFILE_READ
+    | frozenset(
+        {
+            "teaminfo_upload",
+            "teaminfo_upload_chunked",
+            "teaminfo_update_material",
+            "teaminfo_version_replace",
+            "teaminfo_adopt_metadata",
+            "teaminfo_convert_to_zip",
+            "teaminfo_publications_compile",
+            "teaminfo_materials_export",
+            "teaminfo_bib_import",
+            "teaminfo_annotate_add",
+            "teaminfo_relate_add",
+            "teaminfo_star",
+            "teaminfo_unstar",
+            "teaminfo_collection_create",
+            "teaminfo_collection_add_item",
+            "teaminfo_collection_reorder",
+            "teaminfo_collection_remove_item",
+            "teaminfo_sync_push",
+            "teaminfo_sync_pull",
+            "teaminfo_share_create",
+            "teaminfo_share_revoke",
+        }
+    ),
+    "collab": _PROFILE_READ
+    | frozenset(
+        {
+            "teaminfo_annotate_add",
+            "teaminfo_annotate_resolve",
+            "teaminfo_annotate_delete",
+            "teaminfo_relate_add",
+            "teaminfo_relate_delete",
+            "teaminfo_collection_create",
+            "teaminfo_collection_add_item",
+            "teaminfo_collection_reorder",
+            "teaminfo_collection_remove_item",
+            "teaminfo_collection_delete",
+            "teaminfo_notification_read",
+            "teaminfo_star",
+            "teaminfo_unstar",
+            "teaminfo_review",
+            "teaminfo_lifecycle_transition",
+            "teaminfo_share_create",
+            "teaminfo_share_revoke",
+        }
+    ),
+    "admin": _PROFILE_READ
+    | frozenset(
+        {
+            "teaminfo_organize_materials",
+            "teaminfo_folder_create",
+            "teaminfo_folder_rename",
+            "teaminfo_folder_move",
+            "teaminfo_folder_delete",
+            "teaminfo_folder_restore",
+            "teaminfo_folder_lock",
+            "teaminfo_folder_template_create",
+            "teaminfo_folder_template_apply",
+            "teaminfo_material_lock",
+            "teaminfo_soft_delete",
+            "teaminfo_restore",
+            "teaminfo_version_restore",
+            "teaminfo_version_retry",
+            "teaminfo_cross_group_move",
+            "teaminfo_extract_zip",
+            "teaminfo_bulk_metadata",
+            "teaminfo_bulk_lifecycle",
+            "teaminfo_tag_merge",
+            "teaminfo_group_memberships",
+            "teaminfo_group_set_role",
+            "teaminfo_group_remove_member",
+            "teaminfo_group_settings",
+            "teaminfo_group_transfer_ownership",
+            "teaminfo_share_create",
+            "teaminfo_share_revoke",
+        }
+    ),
+    "all": frozenset(TOOL_SPECS.keys()),
 }
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
@@ -2337,9 +2660,64 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "name": name,
         "description": spec["description"],
         "inputSchema": spec["inputSchema"],
+        "annotations": spec["annotations"],
     }
     for name, spec in TOOL_SPECS.items()
 ]
+
+RESOURCE_TEMPLATES: list[dict[str, Any]] = [
+    {
+        "uriTemplate": "teaminfo://materials/{id}",
+        "name": "Material Metadata",
+        "description": "JSON metadata, version tokens, citations, annotations, and relations for a TeamInfo material.",
+        "mimeType": "application/json",
+    },
+    {
+        "uriTemplate": "teaminfo://materials/{id}/text",
+        "name": "Material Extracted Text",
+        "description": "Bounded extracted text slice (up to 50000 chars) for a TeamInfo material.",
+        "mimeType": "text/plain",
+    },
+]
+
+MCP_PROMPTS: dict[str, dict[str, Any]] = {
+    "literature-review": {
+        "name": "literature-review",
+        "description": "Search TeamInfo materials, inspect matching passages/pages, and synthesize findings with citations.",
+        "arguments": [
+            {"name": "topic", "description": "Research topic or query keywords", "required": True},
+            {"name": "group_id", "description": "Optional ArchiveGroup ID to scope search", "required": False},
+        ],
+    },
+    "citation-compile": {
+        "name": "citation-compile",
+        "description": "Filter accessible publications and export formatted citations or compile a grant bundle.",
+        "arguments": [
+            {"name": "query", "description": "Author, journal, year, or keyword filter", "required": False},
+            {
+                "name": "format",
+                "description": "Citation format (bibtex, gbt7714, apa, ieee, ris, csljson)",
+                "required": False,
+            },
+        ],
+    },
+    "paper-triage": {
+        "name": "paper-triage",
+        "description": "Inspect material metadata, extracted text slice, page matches, and review/lifecycle status.",
+        "arguments": [
+            {"name": "material_id", "description": "Target Material ID", "required": True},
+        ],
+    },
+    "sync-preflight": {
+        "name": "sync-preflight",
+        "description": "Run a safe dry-run preflight before pushing or pulling a local folder tree.",
+        "arguments": [
+            {"name": "direction", "description": "Sync direction ('push' or 'pull')", "required": True},
+            {"name": "folder_id", "description": "Remote TeamInfo Folder ID", "required": True},
+            {"name": "local_dir", "description": "Local directory path", "required": True},
+        ],
+    },
+}
 
 
 def _validate_tool_arguments(spec: dict[str, Any], arguments: Any) -> None:
@@ -2408,21 +2786,80 @@ def _resolve_mcp_timeout() -> float:
     return parsed
 
 
-def _call_tool(name: str, arguments: Any) -> dict[str, Any]:
-    spec = TOOL_SPECS.get(name)
-    if spec is None:
-        raise KeyError(name)
-    _validate_tool_arguments(spec, arguments)
-    cli_args, stdin_text = spec["builder"](arguments)
+def _resolve_active_tool_names(
+    *,
+    profile: str | None = None,
+    tools_csv: str | None = None,
+) -> set[str]:
+    eff_profile = (
+        profile if profile is not None else os.environ.get("TEAMINFO_MCP_PROFILE", "")
+    ).strip().lower() or "all"
+    if eff_profile not in TOOL_PROFILES:
+        valid = ", ".join(sorted(TOOL_PROFILES))
+        raise ValueError(f"Unknown MCP profile {eff_profile!r}; expected one of: {valid}.")
+    allowed = set(TOOL_PROFILES[eff_profile])
+
+    raw_tools = tools_csv if tools_csv is not None else os.environ.get("TEAMINFO_MCP_TOOLS", "")
+    cleaned_tools = [t.strip() for t in str(raw_tools or "").split(",") if t.strip()]
+    if cleaned_tools:
+        unknown = sorted(set(cleaned_tools) - set(TOOL_SPECS.keys()))
+        if unknown:
+            raise ValueError(f"Unknown MCP tool(s) in --tools/TEAMINFO_MCP_TOOLS: {', '.join(unknown)}.")
+        allowed &= set(cleaned_tools)
+    return allowed
+
+
+def _get_active_tool_names(allowed_tools: set[str] | None = None) -> set[str]:
+    if allowed_tools is not None:
+        return allowed_tools
+    if _ACTIVE_TOOL_NAMES is not None:
+        return _ACTIVE_TOOL_NAMES
+    if os.environ.get("TEAMINFO_MCP_PROFILE", "").strip() or os.environ.get("TEAMINFO_MCP_TOOLS", "").strip():
+        return _resolve_active_tool_names()
+    return set(TOOL_SPECS.keys())
+
+
+def _should_use_subprocess(force_subprocess: bool = False) -> bool:
+    if force_subprocess or _FORCE_SUBPROCESS:
+        return True
+    env_flag = os.environ.get("TEAMINFO_MCP_SUBPROCESS", "").strip().lower()
+    if env_flag in ("1", "true", "yes"):
+        return True
+    return subprocess.run is not _ORIG_SUBPROCESS_RUN
+
+
+def _get_cli_module() -> Any:
+    global _CACHED_CLI_MODULE
+    with _CLI_EXEC_LOCK:
+        if _CACHED_CLI_MODULE is None:
+            spec = importlib.util.spec_from_file_location("teaminfo_mcp_cli", CLI_PATH)
+            if spec is None or spec.loader is None:
+                raise RuntimeError(f"Cannot load CLI module from {CLI_PATH}")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            _CACHED_CLI_MODULE = mod
+        return _CACHED_CLI_MODULE
+
+
+def _insert_flag_before_sep(cli_args: list[str], flag: str) -> list[str]:
     if "--" in cli_args:
         sep_idx = cli_args.index("--")
-        final_args = [*cli_args[:sep_idx], "--json", *cli_args[sep_idx:]]
-    else:
-        final_args = [*cli_args, "--json"]
-    cmd = [sys.executable, str(CLI_PATH), *final_args]
+        return [*cli_args[:sep_idx], flag, *cli_args[sep_idx:]]
+    return [*cli_args, flag]
+
+
+def _exec_cli(
+    cli_args: list[str],
+    stdin_text: str | None = None,
+    *,
+    force_subprocess: bool = False,
+) -> tuple[int, str, str]:
+    final_args = _insert_flag_before_sep(cli_args, "--json") if "--json" not in cli_args else list(cli_args)
     timeout = _resolve_mcp_timeout()
-    sub_env = os.environ.copy()
-    try:
+
+    if _should_use_subprocess(force_subprocess):
+        cmd = [sys.executable, str(CLI_PATH), *final_args]
+        sub_env = os.environ.copy()
         proc = subprocess.run(
             cmd,
             input=stdin_text,
@@ -2431,6 +2868,99 @@ def _call_tool(name: str, arguments: Any) -> dict[str, Any]:
             timeout=timeout,
             env=sub_env,
         )
+        return (
+            int(proc.returncode),
+            _scrub_pat_literals(proc.stdout or ""),
+            _scrub_pat_literals(proc.stderr or ""),
+        )
+
+    inproc_args = _insert_flag_before_sep(final_args, f"--timeout={timeout}")
+    with _CLI_EXEC_LOCK:
+        cli_mod = _get_cli_module()
+        orig_stdin, orig_stdout, orig_stderr = sys.stdin, sys.stdout, sys.stderr
+        out_buf = io.BytesIO()
+        err_buf = io.BytesIO()
+        out_wrap = io.TextIOWrapper(out_buf, encoding="utf-8", errors="replace", write_through=True)
+        err_wrap = io.TextIOWrapper(err_buf, encoding="utf-8", errors="replace", write_through=True)
+        sys.stdin = io.StringIO(stdin_text or "")
+        sys.stdout = out_wrap
+        sys.stderr = err_wrap
+        rc = 0
+        try:
+            try:
+                rc = int(cli_mod.main(inproc_args))
+            except SystemExit as exc:
+                if isinstance(exc.code, int):
+                    rc = exc.code
+                elif exc.code is None:
+                    rc = 0
+                else:
+                    rc = 1
+        finally:
+            try:
+                out_wrap.flush()
+            except OSError:
+                pass
+            try:
+                err_wrap.flush()
+            except OSError:
+                pass
+            sys.stdin = orig_stdin
+            sys.stdout = orig_stdout
+            sys.stderr = orig_stderr
+            try:
+                out_wrap.detach()
+            except Exception:
+                pass
+            try:
+                err_wrap.detach()
+            except Exception:
+                pass
+        return (
+            rc,
+            _scrub_pat_literals(out_buf.getvalue().decode("utf-8", errors="replace")),
+            _scrub_pat_literals(err_buf.getvalue().decode("utf-8", errors="replace")),
+        )
+
+
+def _format_cli_error_payload(returncode: int, raw_stderr: str) -> dict[str, Any]:
+    cleaned_stderr = _scrub_pat_literals((raw_stderr or "").strip())
+    err_payload: dict[str, Any] = {
+        "code": "CLI_ERROR",
+        "message": cleaned_stderr or f"CLI exited with code {returncode}",
+        "details": {},
+        "exit_code": returncode,
+    }
+    if cleaned_stderr:
+        try:
+            parsed = json.loads(cleaned_stderr)
+            if isinstance(parsed, dict) and isinstance(parsed.get("error"), dict):
+                err_obj = _scrub_pat_literals(parsed["error"])
+                err_payload = {
+                    "code": err_obj.get("code", "CLI_ERROR"),
+                    "message": err_obj.get("message", err_payload["message"]),
+                    "details": err_obj.get("details") if isinstance(err_obj.get("details"), dict) else {},
+                    "exit_code": err_obj.get("exit_code", returncode),
+                }
+        except json.JSONDecodeError:
+            pass
+    return err_payload
+
+
+def _call_tool(
+    name: str,
+    arguments: Any,
+    *,
+    force_subprocess: bool = False,
+) -> dict[str, Any]:
+    spec = TOOL_SPECS.get(name)
+    if spec is None:
+        raise KeyError(name)
+    _validate_tool_arguments(spec, arguments)
+    cli_args, stdin_text = spec["builder"](arguments)
+    timeout = _resolve_mcp_timeout()
+    try:
+        rc, out_text, err_text = _exec_cli(cli_args, stdin_text, force_subprocess=force_subprocess)
     except subprocess.TimeoutExpired as exc:
         err_msg = f"CLI command timed out after {timeout}s"
         raw_err = exc.stderr
@@ -2457,34 +2987,170 @@ def _call_tool(name: str, arguments: Any) -> dict[str, Any]:
             "content": [{"type": "text", "text": json.dumps(err_payload, ensure_ascii=False)}],
             "isError": True,
         }
-    if proc.returncode == 0:
-        out_text = _scrub_pat_literals((proc.stdout or "").strip() or "{}")
-        return {"content": [{"type": "text", "text": out_text}], "isError": False}
+    except Exception as exc:
+        err_payload = {
+            "code": "CLI_EXEC_ERROR",
+            "message": _scrub_pat_literals(f"Failed to execute CLI command: {exc}"),
+            "details": {},
+        }
+        return {
+            "content": [{"type": "text", "text": json.dumps(err_payload, ensure_ascii=False)}],
+            "isError": True,
+        }
 
-    err_payload: dict[str, Any] = {
-        "code": "CLI_ERROR",
-        "message": _scrub_pat_literals((proc.stderr or "").strip() or f"CLI exited with code {proc.returncode}"),
-        "details": {},
-        "exit_code": proc.returncode,
-    }
-    raw_stderr = (proc.stderr or "").strip()
-    if raw_stderr:
-        try:
-            parsed = json.loads(raw_stderr)
-            if isinstance(parsed, dict) and isinstance(parsed.get("error"), dict):
-                err_obj = _scrub_pat_literals(parsed["error"])
-                err_payload = {
-                    "code": err_obj.get("code", "CLI_ERROR"),
-                    "message": err_obj.get("message", err_payload["message"]),
-                    "details": err_obj.get("details") if isinstance(err_obj.get("details"), dict) else {},
-                    "exit_code": err_obj.get("exit_code", proc.returncode),
-                }
-        except json.JSONDecodeError:
-            pass
+    if rc == 0:
+        cleaned_out = _scrub_pat_literals((out_text or "").strip() or "{}")
+        return {"content": [{"type": "text", "text": cleaned_out}], "isError": False}
+
+    err_payload = _format_cli_error_payload(rc, err_text)
     return {
         "content": [{"type": "text", "text": json.dumps(err_payload, ensure_ascii=False)}],
         "isError": True,
     }
+
+
+def _list_recent_resources(*, force_subprocess: bool = False) -> list[dict[str, Any]]:
+    try:
+        rc, out_text, _ = _exec_cli(["recent", "--limit=20"], None, force_subprocess=force_subprocess)
+    except (subprocess.TimeoutExpired, OSError, Exception):
+        return []
+    if rc != 0 or not out_text.strip():
+        return []
+    try:
+        data = json.loads(out_text)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(data, dict):
+        return []
+
+    seen_ids: set[int] = set()
+    resources: list[dict[str, Any]] = []
+
+    def _add_mat(mat_obj: Any) -> None:
+        if not isinstance(mat_obj, dict):
+            return
+        mid = mat_obj.get("id")
+        if not isinstance(mid, int) or isinstance(mid, bool) or mid in seen_ids:
+            return
+        seen_ids.add(mid)
+        title = _scrub_pat_literals(str(mat_obj.get("title") or f"Material {mid}"))
+        resources.append(
+            {
+                "uri": f"teaminfo://materials/{mid}",
+                "name": title,
+                "mimeType": "application/json",
+            }
+        )
+
+    for entry in data.get("personal_items") or []:
+        if isinstance(entry, dict):
+            _add_mat(entry.get("material"))
+    for entry in data.get("team_accesses") or []:
+        if isinstance(entry, dict):
+            _add_mat(entry.get("material"))
+    for mat in data.get("team_updates") or []:
+        _add_mat(mat)
+    return resources
+
+
+def _read_resource(uri: Any, *, force_subprocess: bool = False) -> tuple[dict[str, Any] | None, tuple[int, str] | None]:
+    if not isinstance(uri, str):
+        return None, (-32602, "Invalid params: 'uri' must be a string.")
+    match = _RESOURCE_URI_RE.match(uri.strip())
+    if not match:
+        return None, (-32602, f"Invalid or unsupported resource URI: {uri!r}")
+    material_id = int(match.group(1))
+    is_text = bool(match.group(2))
+    cli_args = ["text", "--limit=50000", "--", str(material_id)] if is_text else ["get", "--", str(material_id)]
+    try:
+        rc, out_text, err_text = _exec_cli(cli_args, None, force_subprocess=force_subprocess)
+    except (subprocess.TimeoutExpired, OSError, Exception) as exc:
+        return None, (-32002, _scrub_pat_literals(f"Failed to read resource {uri}: {exc}"))
+    if rc != 0:
+        err_obj = _format_cli_error_payload(rc, err_text)
+        return None, (-32002, _scrub_pat_literals(f"{err_obj['code']}: {err_obj['message']}"))
+
+    cleaned_out = _scrub_pat_literals((out_text or "").strip())
+    if is_text:
+        text_body = cleaned_out
+        if cleaned_out:
+            try:
+                parsed = json.loads(cleaned_out)
+                if isinstance(parsed, dict) and "text" in parsed:
+                    text_body = _scrub_pat_literals(str(parsed.get("text") or ""))
+            except json.JSONDecodeError:
+                pass
+        return {"contents": [{"uri": uri, "mimeType": "text/plain", "text": text_body}]}, None
+
+    return {"contents": [{"uri": uri, "mimeType": "application/json", "text": cleaned_out or "{}"}]}, None
+
+
+def _get_prompt_result(name: Any, arguments: Any) -> tuple[dict[str, Any] | None, tuple[int, str] | None]:
+    if not isinstance(name, str) or name not in MCP_PROMPTS:
+        return None, (-32602, f"Unknown prompt: {name!r}")
+    if arguments is None:
+        args_dict: dict[str, Any] = {}
+    elif isinstance(arguments, dict):
+        args_dict = {str(k): _scrub_pat_literals(str(v)) for k, v in arguments.items() if v is not None}
+    else:
+        return None, (-32602, "Invalid params: 'arguments' must be an object.")
+
+    prompt_meta = MCP_PROMPTS[name]
+    for arg_spec in prompt_meta["arguments"]:
+        if arg_spec.get("required") and not args_dict.get(arg_spec["name"], "").strip():
+            return None, (-32602, f"Missing required prompt argument: {arg_spec['name']}")
+
+    safety_note = (
+        "Safety constraints: never log or pass raw ti_pat_* tokens in commands/outputs; "
+        "always run --dry-run before live writes/sync; verify version_token before mutations."
+    )
+    if name == "literature-review":
+        topic = args_dict["topic"]
+        group_part = f" scoped to group_id={args_dict['group_id']}" if args_dict.get("group_id") else ""
+        text = (
+            f"Conduct a literature review on '{topic}'{group_part}.\n"
+            "1. Call teaminfo_search and teaminfo_search_passages to find matching materials and page hits.\n"
+            "2. Use teaminfo_preview_page_matches and teaminfo_read_text (limit <= 50000) to inspect key passages.\n"
+            "3. Call teaminfo_cite and teaminfo_material_graph to compile formatted citations and related works.\n"
+            + safety_note
+        )
+    elif name == "citation-compile":
+        query = args_dict.get("query", "")
+        fmt = args_dict.get("format", "bibtex")
+        text = (
+            f"Compile citations (format={fmt}) for accessible publications"
+            + (f" matching '{query}'" if query else "")
+            + ".\n1. Call teaminfo_cite to preview matching publication metadata.\n"
+            "2. Use teaminfo_publications_compile when generating an archive bundle.\n" + safety_note
+        )
+    elif name == "paper-triage":
+        mid = args_dict["material_id"]
+        text = (
+            f"Triage material_id={mid}.\n"
+            "1. Read teaminfo_get_material for metadata, version_token, and suggested metadata.\n"
+            "2. Inspect teaminfo_read_text (offset=0, limit=20000) and teaminfo_annotate_list.\n"
+            "3. Recommend lifecycle or metadata adoption actions only after user confirmation.\n" + safety_note
+        )
+    else:  # sync-preflight
+        direction = args_dict["direction"]
+        fid = args_dict["folder_id"]
+        local_dir = args_dict["local_dir"]
+        text = (
+            f"Run sync preflight ({direction}) between folder_id={fid} and '{local_dir}'.\n"
+            f"1. Invoke teaminfo_sync_{'push' if direction == 'push' else 'pull'} with dry_run=true.\n"
+            "2. Review planned uploads/replacements/downloads, conflicts, and manifest watermark skips with the user before executing live sync.\n"
+            + safety_note
+        )
+
+    return {
+        "description": prompt_meta["description"],
+        "messages": [
+            {
+                "role": "user",
+                "content": {"type": "text", "text": _scrub_pat_literals(text)},
+            }
+        ],
+    }, None
 
 
 def _emit(payload: dict[str, Any]) -> None:
@@ -2496,7 +3162,12 @@ def _error_response(req_id: Any, code: int, message: str) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": _scrub_pat_literals(message)}}
 
 
-def handle_jsonrpc_line(raw_line: str) -> dict[str, Any] | None:
+def handle_jsonrpc_line(
+    raw_line: str,
+    *,
+    allowed_tools: set[str] | None = None,
+    force_subprocess: bool = False,
+) -> dict[str, Any] | None:
     try:
         req = json.loads(raw_line)
     except json.JSONDecodeError:
@@ -2517,49 +3188,118 @@ def handle_jsonrpc_line(raw_line: str) -> dict[str, Any] | None:
         return None
 
     if method == "initialize":
+        req_ver = params.get("protocolVersion") if isinstance(params, dict) else None
+        if req_ver in SUPPORTED_PROTOCOL_VERSIONS:
+            negotiated = req_ver
+        elif req_ver is None:
+            negotiated = "2024-11-05"
+        else:
+            negotiated = PROTOCOL_VERSION
         return {
             "jsonrpc": "2.0",
             "id": req_id,
             "result": {
-                "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": {"tools": {}},
+                "protocolVersion": negotiated,
+                "capabilities": {"tools": {}, "resources": {}, "prompts": {}},
                 "serverInfo": {"name": "teaminfo-library", "version": CLI_VERSION},
             },
         }
     if method == "ping":
         return {"jsonrpc": "2.0", "id": req_id, "result": {}}
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOL_DEFINITIONS}}
+        active_names = _get_active_tool_names(allowed_tools)
+        tools = [t for t in TOOL_DEFINITIONS if t["name"] in active_names]
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": tools}}
     if method == "tools/call":
         if not isinstance(params, dict):
             return _error_response(req_id, -32602, "Invalid params: expected object")
         tool_name = params.get("name")
         arguments = params.get("arguments", {})
-        if not isinstance(tool_name, str) or tool_name not in TOOL_SPECS:
+        active_names = _get_active_tool_names(allowed_tools)
+        if not isinstance(tool_name, str) or tool_name not in TOOL_SPECS or tool_name not in active_names:
             return _error_response(req_id, -32602, f"Unknown tool: {tool_name!r}")
         try:
-            result = _call_tool(tool_name, arguments)
+            result = _call_tool(tool_name, arguments, force_subprocess=force_subprocess)
         except ValueError as exc:
             return _error_response(req_id, -32602, f"Invalid params: {exc}")
         return {"jsonrpc": "2.0", "id": req_id, "result": result}
+    if method == "resources/templates/list":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"resourceTemplates": RESOURCE_TEMPLATES}}
+    if method == "resources/list":
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {"resources": _list_recent_resources(force_subprocess=force_subprocess)},
+        }
+    if method == "resources/read":
+        if not isinstance(params, dict):
+            return _error_response(req_id, -32602, "Invalid params: expected object")
+        res_payload, err_info = _read_resource(params.get("uri"), force_subprocess=force_subprocess)
+        if err_info is not None:
+            return _error_response(req_id, err_info[0], err_info[1])
+        return {"jsonrpc": "2.0", "id": req_id, "result": res_payload}
+    if method == "prompts/list":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"prompts": list(MCP_PROMPTS.values())}}
+    if method == "prompts/get":
+        if not isinstance(params, dict):
+            return _error_response(req_id, -32602, "Invalid params: expected object")
+        prompt_res, err_info = _get_prompt_result(params.get("name"), params.get("arguments"))
+        if err_info is not None:
+            return _error_response(req_id, err_info[0], err_info[1])
+        return {"jsonrpc": "2.0", "id": req_id, "result": prompt_res}
 
     return _error_response(req_id, -32601, f"Method not found: {method}")
 
 
 def main(argv: list[str] | None = None) -> int:
+    global _ACTIVE_TOOL_NAMES, _FORCE_SUBPROCESS
     parser = argparse.ArgumentParser(
         prog="teaminfo_mcp.py",
         description="Zero-dependency MCP stdio JSON-RPC 2.0 server wrapping teaminfo_cli.py.",
     )
     parser.add_argument("--version", action="version", version=f"teaminfo_mcp {CLI_VERSION}")
-    parser.parse_args(argv)
+    parser.add_argument(
+        "--profile",
+        choices=("read", "research", "collab", "admin", "all"),
+        default=None,
+        help="Expose a curated subset of tools (default: TEAMINFO_MCP_PROFILE or 'all')",
+    )
+    parser.add_argument(
+        "--tools",
+        default=None,
+        help="Comma-separated list of MCP tool names to expose (overrides/narrows profile; env TEAMINFO_MCP_TOOLS)",
+    )
+    parser.add_argument(
+        "--subprocess",
+        action="store_true",
+        help="Force subprocess-per-call execution instead of low-latency in-process dispatch",
+    )
+    parsed = parser.parse_args(argv)
 
-    for raw_line in sys.stdin:
-        if not raw_line.strip():
-            continue
-        resp = handle_jsonrpc_line(raw_line)
-        if resp is not None:
-            _emit(resp)
+    try:
+        allowed_tools = _resolve_active_tool_names(profile=parsed.profile, tools_csv=parsed.tools)
+    except ValueError as exc:
+        sys.stderr.write(f"ERROR: {_scrub_pat_literals(str(exc))}\n")
+        return 2
+
+    prev_tools = _ACTIVE_TOOL_NAMES
+    prev_sub = _FORCE_SUBPROCESS
+    _ACTIVE_TOOL_NAMES = allowed_tools
+    _FORCE_SUBPROCESS = bool(parsed.subprocess)
+    try:
+        for raw_line in sys.stdin:
+            if not raw_line.strip():
+                continue
+            resp = handle_jsonrpc_line(
+                raw_line,
+                allowed_tools=allowed_tools,
+                force_subprocess=bool(parsed.subprocess),
+            )
+            if resp is not None:
+                _emit(resp)
+    finally:
+        _ACTIVE_TOOL_NAMES = prev_tools
+        _FORCE_SUBPROCESS = prev_sub
     return 0
 
 

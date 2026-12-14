@@ -4,7 +4,7 @@ from django.db import IntegrityError, transaction
 
 from ...models import SavedFilter
 from ...services.audit import audit_agent_api
-from ...views.workspace import sanitize_filter_query
+from ...views.workspace import VALID_SAVED_FILTER_SCOPES, parse_saved_filter_scope, sanitize_filter_query
 from ..auth import (
     api_error,
     api_json_response,
@@ -85,11 +85,26 @@ def _saved_filter_create_view(request):
             details={"field": "name", "max_length": 80},
         )
 
+    if "scope" in payload:
+        raw_scope = payload.get("scope")
+        if raw_scope is None or raw_scope == "":
+            scope = SavedFilter.Scope.HOME
+        else:
+            scope = parse_saved_filter_scope(raw_scope, default=None)
+    else:
+        scope = SavedFilter.Scope.HOME
+    if scope is None:
+        return api_error(
+            "VALIDATION_ERROR",
+            "Invalid scope (expected home or publications).",
+            details={"field": "scope", "allowed_values": sorted(VALID_SAVED_FILTER_SCOPES)},
+        )
+
     clean_qs, clean_params, err = _extract_filter_query(payload)
     if err is not None:
         return err
 
-    if SavedFilter.objects.filter(user=user, name=collapsed).exists():
+    if SavedFilter.objects.filter(user=user, scope=scope, name=collapsed).exists():
         return api_error(
             "VALIDATION_ERROR",
             "A saved filter with this name already exists.",
@@ -101,11 +116,12 @@ def _saved_filter_create_view(request):
         with transaction.atomic():
             sf = SavedFilter.objects.create(
                 user=user,
+                scope=scope,
                 name=collapsed,
                 query_string=clean_qs,
                 query_params=clean_params,
             )
-            audit_fn(request, "saved_filter.create", sf, details={"name": sf.name})
+            audit_fn(request, "saved_filter.create", sf, details={"name": sf.name, "scope": sf.scope})
     except IntegrityError:
         return api_error(
             "VALIDATION_ERROR",
@@ -144,6 +160,17 @@ def _saved_filter_update_view(request, filter_id: int):
         if err is not None:
             return err
 
+    has_scope = "scope" in payload
+    new_scope = None
+    if has_scope:
+        new_scope = parse_saved_filter_scope(payload.get("scope"), default=None)
+        if new_scope is None:
+            return api_error(
+                "VALIDATION_ERROR",
+                "Invalid scope (expected home or publications).",
+                details={"field": "scope", "allowed_values": sorted(VALID_SAVED_FILTER_SCOPES)},
+            )
+
     audit_fn = _pkg_attr("audit_agent_api", audit_agent_api)
     try:
         with transaction.atomic():
@@ -160,31 +187,38 @@ def _saved_filter_update_view(request, filter_id: int):
                     reason=reason,
                 )
 
+            target_scope = new_scope if has_scope else sf.scope
+            target_name = collapsed if has_name else sf.name
             update_fields = ["updated_at"]
+            if has_scope and new_scope != sf.scope:
+                sf.scope = new_scope
+                update_fields.append("scope")
             if has_name:
-                if SavedFilter.objects.filter(user=user, name=collapsed).exclude(pk=sf.pk).exists():
-                    return api_error(
-                        "VALIDATION_ERROR",
-                        "A saved filter with this name already exists.",
-                        details={"field": "name"},
-                    )
                 sf.name = collapsed
                 update_fields.append("name")
+            if (has_name or has_scope) and SavedFilter.objects.filter(
+                user=user, scope=target_scope, name=target_name
+            ).exclude(pk=sf.pk).exists():
+                return api_error(
+                    "VALIDATION_ERROR",
+                    "A saved filter with this name already exists.",
+                    details={"field": "name"},
+                )
 
             if has_query:
                 sf.query_string = clean_qs
                 sf.query_params = clean_params
                 update_fields.extend(["query_string", "query_params"])
 
-            if len(update_fields) == 1:
+            if len(update_fields) == 1 and not has_scope:
                 return api_error(
                     "VALIDATION_ERROR",
                     "No updatable fields provided.",
-                    details={"fields": ["name", "query_string", "query_params"]},
+                    details={"fields": ["name", "scope", "query_string", "query_params"]},
                 )
 
             sf.save(update_fields=update_fields)
-            audit_fn(request, "saved_filter.update", sf, details={"name": sf.name})
+            audit_fn(request, "saved_filter.update", sf, details={"name": sf.name, "scope": sf.scope})
     except IntegrityError:
         return api_error(
             "VALIDATION_ERROR",

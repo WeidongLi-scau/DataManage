@@ -9,6 +9,7 @@
 - [5. Two-Stage BibTeX Import](#5-two-stage-bibtex-import)
 - [6. Optimistic-Lock Updates, File Replace, Annotations, and Relations](#6-optimistic-lock-updates-file-replace-annotations-and-relations)
 - [7. Soft Delete and Recycle-Bin Restoration](#7-soft-delete-and-recycle-bin-restoration)
+- [8. Bidirectional Folder Sync and External Shares](#8-bidirectional-folder-sync-and-external-shares)
 
 ## 1. Headless Authentication and Health Check
 
@@ -35,7 +36,7 @@ Inspect `doctor --json` and `me --json` for:
 - `warnings`: fix `config_permissions_insecure` (`chmod 600 ~/.config/teaminfo/config.json`), heed `insecure_http_url` on non-loopback hosts, and upgrade if `version_drift` or `SKILL_VERSION_INCOMPATIBLE` appears.
 - For private/internal HTTPS CAs, pass `--ca-bundle /path/to/ca.pem` or export `TEAMINFO_CA_BUNDLE` (overrides `SSL_CERT_FILE`).
 
-Optional MCP stdio server (`teaminfo_mcp.py`, JSON-RPC 2.0 `2024-11-05` over `stdin`/`stdout`, logs to `stderr`): configure MCP clients to launch `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py` with the same environment variables or `0600` config file. All 18 MCP tools delegate to `teaminfo_cli.py --json`, disallow `token`/`hard_purge` args, and default `dry_run=true` on `teaminfo_upload`, `teaminfo_organize_materials`, and `teaminfo_bib_import`.
+Optional MCP stdio server (`teaminfo_mcp.py`, JSON-RPC 2.0 negotiating `2025-06-18`, `2025-03-26`, or `2024-11-05` over `stdin`/`stdout`, logs to `stderr`): configure MCP clients to launch `python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py [--profile read|research|collab|admin|all]` with the same environment variables or `0600` config file. All 80 MCP tools include `annotations`, disallow `token`/`cookie`/`hard_purge` args, default `dry_run=true` on `teaminfo_upload`, `teaminfo_upload_chunked`, `teaminfo_bulk_metadata`, `teaminfo_organize_materials`, and `teaminfo_bib_import`, and execute via low-latency in-process dispatch (or `--subprocess` / `TEAMINFO_MCP_SUBPROCESS=1`), alongside MCP `resources` (`teaminfo://materials/{id}[/text]`) and workflow `prompts`.
 
 ## 2. Search, Detail Inspection, Sliced Text, and Citations
 
@@ -151,4 +152,27 @@ Folder subtree soft-delete and restore:
 ```bash
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py folder delete 19 --json
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py folder restore 19 --to-root --json
+```
+
+## 8. Bidirectional Folder Sync and External Shares
+
+Always preview `sync push` and `sync pull` with `--dry-run` before running live sync:
+
+```bash
+# Push local directory (auto-chunks files > max_upload_size; skips watermarked downloads tracked in .teaminfo-sync-manifest.json)
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py sync push ./local_papers --folder 19 --dry-run --json
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py sync push ./local_papers --folder 19 --on-conflict fail --json
+
+# Pull remote folder tree (defaults to --on-conflict skip; verifies Content-Length and SHA-256)
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py sync pull 19 ./local_papers --dry-run --json
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py sync pull 19 ./local_papers --on-conflict backup --json
+```
+
+Manage external share links and inspect document page matches:
+
+```bash
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py page-matches 108 --q "ablation" --json
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py share list 108 --json
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py share create 108 --ttl-days 7 --max-views 5 --json
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py share revoke 108 42 --json
 ```

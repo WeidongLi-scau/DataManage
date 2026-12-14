@@ -12,6 +12,7 @@ from ....permissions import (
     accessible_groups,
     accessible_materials,
     can_edit_material,
+    is_unrestricted_staff,
     managed_group_id_set,
 )
 from ....services.archives import (
@@ -21,6 +22,7 @@ from ....services.archives import (
     is_supported_archive,
 )
 from ....services.audit import audit_agent_api, build_audit_diff
+from ....services.bibliography import find_publication_duplicates
 from ....services.exports import (
     MAX_BULK_METADATA_ROWS,
     MAX_BULK_METADATA_UPLOAD_BYTES,
@@ -577,6 +579,14 @@ def _material_adopt_metadata_view(request, material_id: int):
     overwrite, err = parse_bool_value(payload.get("overwrite"), field_name="overwrite", default=False)
     if err is not None:
         return err
+    confirm_duplicate, err = parse_bool_value(
+        payload.get("confirm_duplicate"), field_name="confirm_duplicate", default=False
+    )
+    if err is not None:
+        return err
+    force_overwrite, err = parse_bool_value(payload.get("force_overwrite"), field_name="force_overwrite", default=False)
+    if err is not None:
+        return err
     raw_fields = payload.get("fields")
     requested_fields: list[str] = []
     if raw_fields is not None:
@@ -781,6 +791,28 @@ def _material_adopt_metadata_view(request, material_id: int):
                             extra_changed = True
                             adopted_fields.append("year")
 
+        if (
+            (locked.record_type == Material.RecordType.PUBLICATION or pub is not None)
+            and any(k in adopted_fields for k in ("title", "doi", "arxiv_id"))
+            and not (confirm_duplicate or force_overwrite)
+        ):
+            dup_hits = find_publication_duplicates(
+                user,
+                title=locked.title if "title" in adopted_fields else "",
+                doi=(pub.doi if pub is not None else "") if "doi" in adopted_fields else "",
+                arxiv_id=sugg.get("arxiv_id", "") if "arxiv_id" in adopted_fields else "",
+                token=token,
+                exclude_material_id=locked.pk,
+            )
+            if dup_hits:
+                transaction.set_rollback(True)
+                return api_error(
+                    "CONFLICT",
+                    "Duplicate publication detected for adopted title, DOI, or arXiv ID.",
+                    status=409,
+                    details={"duplicate_conflict": True, "duplicates": dup_hits},
+                )
+
         if extra_changed:
             cleaned_extra, _ = normalize_extra_metadata(extra, strict=False)
             locked.extra_metadata = cleaned_extra
@@ -976,7 +1008,7 @@ def _material_convert_to_zip_view(request, material_id: int):
 def _materials_bulk_metadata_view(request):
     user = request.agent_user
     token = request.agent_token
-    is_admin = bool((user.is_staff or user.is_superuser) and not (token is not None and token.is_group_scoped))
+    is_admin = is_unrestricted_staff(user, token=token)
     managed_ids = None if is_admin else (managed_group_id_set(user, token=token) or set())
     if not is_admin and not managed_ids:
         return api_error(

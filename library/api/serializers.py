@@ -5,6 +5,7 @@ from ..permissions import (
     accessible_materials,
     can_manage_material,
     is_restricted_security_role,
+    is_unrestricted_staff,
     visible_material_collections,
     visible_material_groups,
 )
@@ -12,7 +13,10 @@ from ..services.exports import (
     _split_authors,
     bibliography,
     format_citation_apa,
+    format_citation_csljson,
     format_citation_gbt7714,
+    format_citation_ieee,
+    format_citation_ris,
 )
 from ..services.folders import folder_path
 from ..services.preview import can_preview_version
@@ -218,6 +222,9 @@ def serialize_citations(material) -> dict:
         "bibtex": bibliography(material).strip(),
         "gbt7714": format_citation_gbt7714(material),
         "apa": format_citation_apa(material),
+        "ieee": format_citation_ieee(material),
+        "ris": format_citation_ris(material).strip(),
+        "csljson": format_citation_csljson(material),
     }
 
 
@@ -231,7 +238,7 @@ def serialize_annotation(ann, *, user) -> dict:
         "author": serialize_user_summary(ann.author),
         "edited_by": serialize_user_summary(ann.edited_by),
         "can_modify": bool(
-            ((user.is_staff or user.is_superuser) and not is_restricted_security_role(user)) or ann.author_id == user.pk
+            not is_restricted_security_role(user) and (is_unrestricted_staff(user) or ann.author_id == user.pk)
         ),
         "created_at": iso_dt(ann.created_at),
         "updated_at": iso_dt(ann.updated_at),
@@ -265,6 +272,7 @@ def serialize_saved_filter(sf) -> dict:
     return {
         "id": sf.pk,
         "name": sf.name,
+        "scope": sf.scope,
         "query_string": sf.query_string,
         "query_params": sf.query_params,
         "created_at": iso_dt(sf.created_at),
@@ -469,11 +477,7 @@ def serialize_material_detail_for_user(
     allowed_collection_id_set=None,
     token=None,
 ) -> dict:
-    is_unrestricted = bool(
-        (user.is_staff or user.is_superuser)
-        and not is_restricted_security_role(user)
-        and not (token is not None and token.is_group_scoped)
-    )
+    is_unrestricted = is_unrestricted_staff(user, token=token)
     if allowed_group_id_set is None and not is_unrestricted:
         allowed_group_ids = list(accessible_groups(user, token=token).values_list("pk", flat=True))
         allowed_group_id_set = set(allowed_group_ids)

@@ -5,8 +5,11 @@ from django.utils import timezone
 from ...models import ArchiveGroup, Folder, Material
 from ...permissions import (
     accessible_groups,
+    can_create_folder_in_group,
     can_manage_material,
     can_write_folder,
+    is_restricted_security_role,
+    is_unrestricted_staff,
     managed_group_id_set,
 )
 from ...services.audit import audit_agent_api, build_audit_diff
@@ -161,7 +164,7 @@ def _folder_update_view(request, folder_id: int):
     if not can_manage_folder_fn(user, preview, token=token):
         return api_error("PERMISSION_DENIED", "You do not have permission to manage this folder.", status=403)
 
-    is_admin = bool(user.is_staff or user.is_superuser)
+    is_admin = is_unrestricted_staff(user, token=token)
     has_parent_change = "parent_id" in payload
     target_parent_preview = None
     if has_parent_change and payload["parent_id"] is not None:
@@ -290,6 +293,13 @@ def _folder_update_view(request, folder_id: int):
 
         target_group = new_parent.group if new_parent else folder.group
         cross_group = target_group.pk != folder.group_id
+        if moved and not cross_group and new_parent is not None:
+            if not can_create_folder_in_group(user, target_group, parent=new_parent, token=token):
+                return api_error(
+                    "PERMISSION_DENIED",
+                    "You do not have permission to move folders into this locked parent folder.",
+                    status=403,
+                )
         if cross_group:
             if not is_admin:
                 return api_error(
@@ -507,9 +517,10 @@ def _folder_restore_view(request, folder_id: int):
     if err is not None:
         return err
 
-    is_unrestricted = bool(
-        (user.is_staff or user.is_superuser) and not (agent_token is not None and agent_token.is_group_scoped)
-    )
+    if is_restricted_security_role(user):
+        return api_error("PERMISSION_DENIED", "You do not have permission to restore this folder.", status=403)
+
+    is_unrestricted = is_unrestricted_staff(user, token=agent_token)
     managed_ids = None if is_unrestricted else managed_group_id_set_fn(user, token=agent_token)
     if not is_unrestricted and (not managed_ids or preview.group_id not in managed_ids):
         return api_error("PERMISSION_DENIED", "You do not have permission to restore this folder.", status=403)

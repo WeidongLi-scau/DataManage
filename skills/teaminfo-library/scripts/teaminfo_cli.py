@@ -1421,6 +1421,33 @@ def _extract_table_from_payload(command: str, data: Any) -> tuple[list[str], lis
             for node in data["nodes"]
         ]
         return headers, rows
+    if command == "page-matches" and isinstance(data.get("matches"), list):
+        headers = ["PAGE", "SCORE", "SNIPPET"]
+        rows = [
+            [
+                item.get("page_number"),
+                item.get("score"),
+                item.get("snippet"),
+            ]
+            for item in data["matches"]
+        ]
+        return headers, rows
+    if command == "share" and isinstance(data.get("links"), list):
+        headers = ["ID", "PREFIX", "LABEL", "VIEWS", "MAX_VIEWS", "DOWNLOAD", "REVOKED", "EXPIRES_AT"]
+        rows = [
+            [
+                item.get("id"),
+                item.get("token_prefix"),
+                item.get("label"),
+                item.get("view_count"),
+                item.get("max_views"),
+                item.get("allow_download"),
+                item.get("is_revoked"),
+                item.get("expires_at"),
+            ]
+            for item in data["links"]
+        ]
+        return headers, rows
     return None
 
 
@@ -2167,7 +2194,15 @@ def _cmd_check_hash(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _build_chunked_metadata(args: argparse.Namespace) -> dict[str, Any]:
+_UNSET = object()
+
+
+def _build_chunked_metadata(
+    args: argparse.Namespace,
+    *,
+    change_note: Any = _UNSET,
+    expected_updated_at: Any = _UNSET,
+) -> dict[str, Any]:
     metadata: dict[str, Any] = {}
     collection_ids = _parse_int_tokens(getattr(args, "collection_id", None), flag_name="--collection")
     if collection_ids:
@@ -2184,7 +2219,12 @@ def _build_chunked_metadata(args: argparse.Namespace) -> dict[str, Any]:
         ("version_label", "version_label"),
         ("expected_updated_at", "expected_updated_at"),
     ):
-        val = getattr(args, attr_name, None)
+        if key == "change_note" and change_note is not _UNSET:
+            val = change_note
+        elif key == "expected_updated_at" and expected_updated_at is not _UNSET:
+            val = expected_updated_at
+        else:
+            val = getattr(args, attr_name, None)
         if val is not None:
             metadata[key] = str(val)
     if getattr(args, "extra_metadata_json", None) is not None:
@@ -2218,9 +2258,16 @@ def _run_chunked_upload(
     args: argparse.Namespace,
     *,
     file_path: Path,
-    creds: dict[str, str],
+    creds: dict[str, Any],
     timeout: float,
     relative_path: str | None = None,
+    folder_id: Any = _UNSET,
+    group_ids: Any = _UNSET,
+    material_id: Any = _UNSET,
+    expected_updated_at: Any = _UNSET,
+    allow_duplicate: Any = _UNSET,
+    confirm_public: Any = _UNSET,
+    change_note: Any = _UNSET,
 ) -> dict[str, Any]:
     if not _safe_path_exists(file_path, code="FILE_READ_ERROR", label="file") or not _safe_path_is_file(
         file_path, code="FILE_READ_ERROR", label="file"
@@ -2235,8 +2282,12 @@ def _run_chunked_upload(
 
     expected_sha256 = _compute_file_sha256(file_path)
     dry_run = bool(getattr(args, "dry_run", False))
-    allow_duplicate = bool(getattr(args, "allow_duplicate", False))
-    confirm_public = bool(getattr(args, "confirm_public", False))
+    eff_allow_duplicate = (
+        bool(allow_duplicate) if allow_duplicate is not _UNSET else bool(getattr(args, "allow_duplicate", False))
+    )
+    eff_confirm_public = (
+        bool(confirm_public) if confirm_public is not _UNSET else bool(getattr(args, "confirm_public", False))
+    )
     resume_upload_id = (getattr(args, "resume_upload_id", None) or "").strip()
 
     if dry_run:
@@ -2286,18 +2337,26 @@ def _run_chunked_upload(
         }
         if req_chunk_size is not None:
             init_payload["chunk_size"] = int(req_chunk_size)
-        if confirm_public:
+        if eff_confirm_public:
             init_payload["confirm_public"] = True
-        material_id = getattr(args, "material_id", None)
-        if material_id is not None:
-            init_payload["material_id"] = int(material_id)
-        folder_id = getattr(args, "folder_id", None)
-        if folder_id is not None:
-            init_payload["folder_id"] = int(folder_id)
-        group_ids = _parse_int_tokens(getattr(args, "group_id", None), flag_name="--group")
-        if group_ids:
-            init_payload["group_ids"] = group_ids
-        metadata = _build_chunked_metadata(args)
+        eff_material_id = material_id if material_id is not _UNSET else getattr(args, "material_id", None)
+        if eff_material_id is not None:
+            init_payload["material_id"] = int(eff_material_id)
+        else:
+            eff_folder_id = folder_id if folder_id is not _UNSET else getattr(args, "folder_id", None)
+            if eff_folder_id is not None:
+                init_payload["folder_id"] = int(eff_folder_id)
+        if group_ids is not _UNSET:
+            eff_group_ids = [int(g) for g in (group_ids or [])]
+        else:
+            eff_group_ids = _parse_int_tokens(getattr(args, "group_id", None), flag_name="--group")
+        if eff_group_ids:
+            init_payload["group_ids"] = eff_group_ids
+        metadata = _build_chunked_metadata(
+            args,
+            change_note=change_note,
+            expected_updated_at=expected_updated_at,
+        )
         if relative_path:
             metadata["relative_path"] = relative_path
         if metadata:
@@ -2348,9 +2407,9 @@ def _run_chunked_upload(
     complete_payload: dict[str, Any] = {
         "expected_sha256": expected_sha256,
     }
-    if allow_duplicate:
+    if eff_allow_duplicate:
         complete_payload["allow_duplicate"] = True
-    if confirm_public:
+    if eff_confirm_public:
         complete_payload["confirm_public"] = True
     dup_res = getattr(args, "duplicate_resolution", None)
     if dup_res:
@@ -3769,25 +3828,17 @@ def _cmd_review(args: argparse.Namespace) -> int:
 def _cmd_search_passages(args: argparse.Namespace) -> int:
     creds = _resolve_credentials(args)
     timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
-    params: dict[str, Any] = {}
-    if getattr(args, "q", None) is not None:
-        params["q"] = args.q
-    if getattr(args, "group", None) is not None:
-        params["group"] = args.group
-    if getattr(args, "record_type", None) is not None:
-        params["record_type"] = args.record_type
-    if getattr(args, "material_id", None) is not None:
-        params["material_id"] = args.material_id
-    if getattr(args, "page", None) is not None:
-        params["page"] = args.page
-    if getattr(args, "page_size", None) is not None:
-        params["page_size"] = args.page_size
+    query_items: list[tuple[str, str]] = []
+    for key in ("q", "group", "record_type", "material_id", "page", "page_size"):
+        val = getattr(args, key, None)
+        if val is not None:
+            query_items.append((key, str(val)))
     data = _api_request_json(
         base_url=creds["base_url"],
         token=creds["token"],
         method="GET",
         path="/api/v1/search/passages/",
-        query=params or None,
+        query_items=query_items or None,
         timeout=timeout,
     )
     _emit_output(args, "search-passages", data)
@@ -3797,19 +3848,19 @@ def _cmd_search_passages(args: argparse.Namespace) -> int:
 def _cmd_notifications(args: argparse.Namespace) -> int:
     creds = _resolve_credentials(args)
     timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
-    params: dict[str, Any] = {}
+    query_items: list[tuple[str, str]] = []
     if getattr(args, "unread_only", False):
-        params["unread_only"] = "true"
-    if getattr(args, "page", None) is not None:
-        params["page"] = args.page
-    if getattr(args, "page_size", None) is not None:
-        params["page_size"] = args.page_size
+        query_items.append(("unread_only", "true"))
+    for key in ("page", "page_size"):
+        val = getattr(args, key, None)
+        if val is not None:
+            query_items.append((key, str(val)))
     data = _api_request_json(
         base_url=creds["base_url"],
         token=creds["token"],
         method="GET",
         path="/api/v1/notifications/",
-        query=params or None,
+        query_items=query_items or None,
         timeout=timeout,
     )
     _emit_output(args, "notifications", data)
@@ -3841,15 +3892,15 @@ def _cmd_notification_read(args: argparse.Namespace) -> int:
 def _cmd_similar_materials(args: argparse.Namespace) -> int:
     creds = _resolve_credentials(args)
     timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
-    params: dict[str, Any] = {}
+    query_items: list[tuple[str, str]] = []
     if getattr(args, "limit", None) is not None:
-        params["limit"] = int(args.limit)
+        query_items.append(("limit", str(int(args.limit))))
     data = _api_request_json(
         base_url=creds["base_url"],
         token=creds["token"],
         method="GET",
         path=f"/api/v1/materials/{int(args.material_id)}/similar/",
-        query=params or None,
+        query_items=query_items or None,
         timeout=timeout,
     )
     _emit_output(args, "similar-materials", data)
@@ -3859,15 +3910,15 @@ def _cmd_similar_materials(args: argparse.Namespace) -> int:
 def _cmd_material_graph(args: argparse.Namespace) -> int:
     creds = _resolve_credentials(args)
     timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
-    params: dict[str, Any] = {}
+    query_items: list[tuple[str, str]] = []
     if getattr(args, "hops", None) is not None:
-        params["hops"] = int(args.hops)
+        query_items.append(("hops", str(int(args.hops))))
     data = _api_request_json(
         base_url=creds["base_url"],
         token=creds["token"],
         method="GET",
         path=f"/api/v1/materials/{int(args.material_id)}/graph/",
-        query=params or None,
+        query_items=query_items or None,
         timeout=timeout,
     )
     _emit_output(args, "material-graph", data)
@@ -4507,9 +4558,86 @@ def _load_teaminfo_ignore_rules(local_dir: Path) -> list[dict[str, Any]]:
     return rules
 
 
+_SYNC_MANIFEST_NAME = ".teaminfo-sync-manifest.json"
+_DEFAULT_MAX_UPLOAD_SIZE = 100 * 1024 * 1024
+
+
+def _cmd_page_matches(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    query_items: list[tuple[str, str]] = [("q", str(getattr(args, "q", "") or ""))]
+    if getattr(args, "version_id", None) is not None:
+        query_items.append(("version_id", str(int(args.version_id))))
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="GET",
+        path=f"/api/v1/materials/{int(args.material_id)}/preview/page-matches/",
+        query_items=query_items,
+        timeout=timeout,
+    )
+    _emit_output(args, "page-matches", data)
+    return EXIT_OK
+
+
+def _cmd_share(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    sub = args.share_action
+    mat_id = int(args.material_id)
+
+    if sub == "list":
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="GET",
+            path=f"/api/v1/materials/{mat_id}/shares/",
+            timeout=timeout,
+        )
+    elif sub == "create":
+        payload: dict[str, Any] = {}
+        if getattr(args, "ttl_hours", None) is not None:
+            payload["ttl_hours"] = int(args.ttl_hours)
+        if getattr(args, "ttl_days", None) is not None:
+            payload["ttl_days"] = int(args.ttl_days)
+        if getattr(args, "expires_at", None) is not None:
+            payload["expires_at"] = str(args.expires_at)
+        if getattr(args, "max_views", None) is not None:
+            payload["max_views"] = int(args.max_views)
+        if getattr(args, "passcode", None) is not None:
+            payload["passcode"] = str(args.passcode)
+        if getattr(args, "no_download", False):
+            payload["allow_download"] = False
+        if getattr(args, "label", None) is not None:
+            payload["label"] = str(args.label)
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path=f"/api/v1/materials/{mat_id}/shares/",
+            timeout=timeout,
+            json_body=payload,
+        )
+    elif sub == "revoke":
+        share_id = int(args.share_id)
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path=f"/api/v1/materials/{mat_id}/shares/{share_id}/revoke/",
+            timeout=timeout,
+            json_body={},
+        )
+    else:
+        raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", f"Unknown share action: {sub}")
+
+    _emit_output(args, "share", data)
+    return EXIT_OK
+
+
 def _is_ignored_by_rules(rel_posix: str, *, is_dir: bool, rules: list[dict[str, Any]]) -> bool:
     name = rel_posix.rsplit("/", 1)[-1]
-    if name in (".git", ".teaminfoignore"):
+    if name in (".git", ".teaminfoignore", _SYNC_MANIFEST_NAME):
         return True
     ignored = False
     for rule in rules:
@@ -4547,7 +4675,7 @@ def _scan_local_sync_tree(local_dir: Path, rules: list[dict[str, Any]]) -> list[
                 raise CLIError(EXIT_USAGE, "INVALID_PATH", f"Refusing filename with NUL byte: {name!r}")
             rel_posix = "/".join((*rel_parts, name))
             is_dir = entry.is_dir(follow_symlinks=False)
-            if name == ".git":
+            if name in (".git", _SYNC_MANIFEST_NAME):
                 continue
             if _is_ignored_by_rules(rel_posix, is_dir=is_dir, rules=rules):
                 continue
@@ -4559,6 +4687,138 @@ def _scan_local_sync_tree(local_dir: Path, rules: list[dict[str, Any]]) -> list[
 
     _walk(local_dir, ())
     return collected
+
+
+def _load_sync_manifest(local_dir: Path) -> dict[str, Any]:
+    manifest_path = local_dir / _SYNC_MANIFEST_NAME
+    if os.path.islink(manifest_path):
+        raise CLIError(EXIT_USAGE, "SYMLINK_REJECTED", f"Refusing symlink sync manifest: {manifest_path}")
+    if not manifest_path.exists():
+        return {"version": 1, "folder_id": None, "entries": {}}
+    if not manifest_path.is_file():
+        return {"version": 1, "folder_id": None, "entries": {}}
+    try:
+        loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {"version": 1, "folder_id": None, "entries": {}}
+    if not isinstance(loaded, dict) or not isinstance(loaded.get("entries"), dict):
+        return {"version": 1, "folder_id": None, "entries": {}}
+    return {
+        "version": int(loaded.get("version") or 1),
+        "folder_id": loaded.get("folder_id"),
+        "entries": dict(loaded["entries"]),
+    }
+
+
+def _save_sync_manifest(local_dir: Path, folder_id: int, entries: dict[str, Any]) -> None:
+    manifest_path = local_dir / _SYNC_MANIFEST_NAME
+    if os.path.islink(manifest_path):
+        raise CLIError(EXIT_USAGE, "SYMLINK_REJECTED", f"Refusing symlink sync manifest: {manifest_path}")
+    payload = {
+        "version": 1,
+        "folder_id": int(folder_id),
+        "entries": entries,
+    }
+    tmp_path: Path | None = None
+    try:
+        fd, tmp_name = tempfile.mkstemp(prefix=".teaminfo_manifest_", suffix=".tmp", dir=str(local_dir))
+        tmp_path = Path(tmp_name)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+        os.replace(tmp_path, manifest_path)
+        tmp_path = None
+    except (OSError, UnicodeEncodeError, ValueError) as exc:
+        raise CLIError(EXIT_USAGE, "WRITE_ERROR", f"Failed to write sync manifest '{manifest_path}': {exc}") from exc
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _is_manifest_watermark_match(
+    manifest_entries: dict[str, Any],
+    *,
+    rel_display: str,
+    material_id: int,
+    remote_sha: str,
+    local_sha: str,
+    version_id: int | None = None,
+    check_version_id: bool = False,
+) -> bool:
+    entry = manifest_entries.get(rel_display)
+    if not isinstance(entry, dict):
+        return False
+    if entry.get("material_id") != material_id:
+        return False
+    if check_version_id and entry.get("version_id") != version_id:
+        return False
+    entry_remote_sha = str(entry.get("remote_sha256") or "").lower()
+    entry_downloaded_sha = str(entry.get("downloaded_sha256") or "").lower()
+    return bool(remote_sha and entry_remote_sha == remote_sha and entry_downloaded_sha == local_sha)
+
+
+def _fetch_sync_max_upload_size(creds: dict[str, Any], timeout: float) -> int:
+    try:
+        caps = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="GET",
+            path="/api/v1/capabilities/",
+            timeout=timeout,
+        )
+    except CLIError:
+        return _DEFAULT_MAX_UPLOAD_SIZE
+    if isinstance(caps, dict):
+        limits = caps.get("limits")
+        if isinstance(limits, dict):
+            raw_max = limits.get("max_upload_size")
+            if not isinstance(raw_max, bool) and isinstance(raw_max, int) and raw_max > 0:
+                return raw_max
+    return _DEFAULT_MAX_UPLOAD_SIZE
+
+
+def _find_child_folder_id_in_tree(nodes: list[dict[str, Any]], parent_fid: int, name: str) -> int | None:
+    target_cf = name.casefold()
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        children = node.get("children") or []
+        if node.get("id") == parent_fid:
+            for child in children:
+                if isinstance(child, dict) and str(child.get("name") or "").casefold() == target_cf:
+                    return int(child["id"])
+        nested = _find_child_folder_id_in_tree(children, parent_fid, name)
+        if nested is not None:
+            return nested
+    return None
+
+
+def _extract_upload_material_id(res: dict[str, Any]) -> Any:
+    if res.get("material_id") is not None:
+        return res.get("material_id")
+    created_items = res.get("items") or []
+    return created_items[0].get("id") if created_items else None
+
+
+def _extract_replace_version_number(res: dict[str, Any]) -> Any:
+    if res.get("version_number") is not None:
+        return res.get("version_number")
+    return (res.get("current_version") or {}).get("version_number")
+
+
+def _next_conflict_backup_path(target_path: Path) -> Path:
+    ts = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+    stem = target_path.stem
+    suffix = target_path.suffix
+    candidate = target_path.with_name(f"{stem}.conflict-{ts}{suffix}")
+    counter = 1
+    while candidate.exists() or os.path.islink(candidate):
+        candidate = target_path.with_name(f"{stem}.conflict-{ts}-{counter}{suffix}")
+        counter += 1
+    return candidate
 
 
 def _discover_folder_tree_and_materials(
@@ -4702,6 +4962,8 @@ def _cmd_sync(args: argparse.Namespace) -> int:
         local_dir = _safe_expanduser(args.local_dir, code="INVALID_PATH", label="local directory")
         rules = _load_teaminfo_ignore_rules(local_dir)
         local_files = _scan_local_sync_tree(local_dir, rules)
+        manifest_data = _load_sync_manifest(local_dir)
+        manifest_entries: dict[str, Any] = manifest_data.get("entries") or {}
 
         folder_id = int(args.folder_id)
         group_id, root_node, folder_id_to_rel, rel_to_folder_id, remote_materials = _discover_folder_tree_and_materials(
@@ -4784,13 +5046,43 @@ def _cmd_sync(args: argparse.Namespace) -> int:
                         folders_created.append({"path": "/".join(prefix), "folder_id": created_folder["id"]})
                         break
                     except CLIError as exc:
+                        if exc.exit_code == EXIT_CONFLICT:
+                            tree_resp = _api_request_json(
+                                base_url=creds["base_url"],
+                                token=creds["token"],
+                                method="GET",
+                                path=f"/api/v1/projects/{group_id}/tree/",
+                                timeout=timeout,
+                                query_items=[("folder_id", str(parent_fid))],
+                            )
+                            existing_fid = _find_child_folder_id_in_tree(tree_resp.get("tree") or [], parent_fid, name)
+                            if existing_fid is None:
+                                root_tree = _api_request_json(
+                                    base_url=creds["base_url"],
+                                    token=creds["token"],
+                                    method="GET",
+                                    path=f"/api/v1/projects/{group_id}/tree/",
+                                    timeout=timeout,
+                                )
+                                existing_fid = _find_child_folder_id_in_tree(
+                                    root_tree.get("tree") or [], parent_fid, name
+                                )
+                            if existing_fid is not None:
+                                rel_to_folder_id[prefix] = existing_fid
+                                folders_created.append(
+                                    {"path": "/".join(prefix), "folder_id": existing_fid, "existing": True}
+                                )
+                                break
+                            raise
                         if not _sleep_for_retry_or_raise(exc, attempt):
                             raise
         else:
             folders_created = [{"path": "/".join(prefix), "planned": True} for prefix in needed_dirs]
 
         change_note = getattr(args, "change_note", None)
-        on_conflict = getattr(args, "on_conflict", "retry")
+        on_conflict = getattr(args, "on_conflict", "fail")
+        confirm_public = bool(getattr(args, "confirm_public", False))
+        max_upload_size = _DEFAULT_MAX_UPLOAD_SIZE if dry_run else _fetch_sync_max_upload_size(creds, timeout)
 
         for rel_dirs, filename, local_path, local_sha in local_files:
             rel_display = "/".join((*rel_dirs, filename))
@@ -4802,7 +5094,7 @@ def _cmd_sync(args: argparse.Namespace) -> int:
 
             if matches:
                 exact_match = next(
-                    (m for m in matches if ((m.get("current_version") or {}).get("sha256") or "") == local_sha),
+                    (m for m in matches if ((m.get("current_version") or {}).get("sha256") or "").lower() == local_sha),
                     None,
                 )
                 if exact_match is not None:
@@ -4813,39 +5105,65 @@ def _cmd_sync(args: argparse.Namespace) -> int:
 
                 target_mat = matches[0]
                 mat_id = int(target_mat["id"])
+                remote_sha = str(((target_mat.get("current_version") or {}).get("sha256")) or "").lower()
+                if _is_manifest_watermark_match(
+                    manifest_entries,
+                    rel_display=rel_display,
+                    material_id=mat_id,
+                    remote_sha=remote_sha,
+                    local_sha=local_sha,
+                ):
+                    skipped_list.append({"path": rel_display, "material_id": mat_id, "reason": "manifest_unchanged"})
+                    continue
+
                 expected_tok = str(target_mat.get("version_token") or target_mat.get("updated_at") or "")
                 if dry_run:
                     replaced_list.append({"path": rel_display, "material_id": mat_id, "planned": True})
                     continue
 
+                local_size = int(_safe_path_stat(local_path, code="FILE_READ_ERROR", label="file").st_size)
+                use_chunked = local_size > max_upload_size
                 guessed_type, _ = mimetypes.guess_type(filename)
                 for attempt in range(3):
-                    form_fields = [("expected_updated_at", expected_tok)]
-                    if change_note is not None:
-                        form_fields.append(("change_note", str(change_note)))
-                    streaming_body = _StreamingMultipartBody(
-                        form_fields,
-                        [("file", local_path, filename, guessed_type or "application/octet-stream")],
-                    )
                     try:
-                        res = _api_request_json(
-                            base_url=creds["base_url"],
-                            token=creds["token"],
-                            method="POST",
-                            path=f"/api/v1/materials/{mat_id}/replace/",
-                            timeout=timeout,
-                            streaming_body=streaming_body,
-                        )
+                        if use_chunked:
+                            res = _run_chunked_upload(
+                                args,
+                                file_path=local_path,
+                                creds=creds,
+                                timeout=timeout,
+                                material_id=mat_id,
+                                expected_updated_at=expected_tok,
+                                allow_duplicate=True,
+                                confirm_public=confirm_public,
+                                change_note=change_note,
+                            )
+                        else:
+                            form_fields = [("expected_updated_at", expected_tok)]
+                            if change_note is not None:
+                                form_fields.append(("change_note", str(change_note)))
+                            streaming_body = _StreamingMultipartBody(
+                                form_fields,
+                                [("file", local_path, filename, guessed_type or "application/octet-stream")],
+                            )
+                            res = _api_request_json(
+                                base_url=creds["base_url"],
+                                token=creds["token"],
+                                method="POST",
+                                path=f"/api/v1/materials/{mat_id}/replace/",
+                                timeout=timeout,
+                                streaming_body=streaming_body,
+                            )
                         replaced_list.append(
                             {
                                 "path": rel_display,
                                 "material_id": mat_id,
-                                "version_number": (res.get("current_version") or {}).get("version_number"),
+                                "version_number": _extract_replace_version_number(res),
                             }
                         )
                         break
                     except CLIError as exc:
-                        if exc.code == "CONFLICT_OPTIMISTIC_LOCK" and attempt < 2:
+                        if exc.code == "CONFLICT_OPTIMISTIC_LOCK" or exc.exit_code == EXIT_CONFLICT:
                             if on_conflict == "fail":
                                 raise
                             if on_conflict == "skip":
@@ -4854,22 +5172,35 @@ def _cmd_sync(args: argparse.Namespace) -> int:
                                 )
                                 warnings_list.append(f"Skipped '{rel_display}' due to optimistic lock conflict.")
                                 break
-                            latest = _api_request_json(
-                                base_url=creds["base_url"],
-                                token=creds["token"],
-                                method="GET",
-                                path=f"/api/v1/materials/{mat_id}/",
-                                timeout=timeout,
-                            )
-                            latest_sha = ((latest.get("current_version") or {}).get("sha256")) or ""
-                            if latest_sha == local_sha:
-                                skipped_list.append(
-                                    {"path": rel_display, "material_id": mat_id, "reason": "identical_sha256"}
+                            if attempt < 2:
+                                latest = _api_request_json(
+                                    base_url=creds["base_url"],
+                                    token=creds["token"],
+                                    method="GET",
+                                    path=f"/api/v1/materials/{mat_id}/",
+                                    timeout=timeout,
                                 )
-                                break
-                            expected_tok = str(latest.get("version_token") or latest.get("updated_at") or "")
-                            time.sleep(0.15 * (attempt + 1))
-                            continue
+                                latest_sha = (((latest.get("current_version") or {}).get("sha256")) or "").lower()
+                                if latest_sha == local_sha:
+                                    skipped_list.append(
+                                        {"path": rel_display, "material_id": mat_id, "reason": "identical_sha256"}
+                                    )
+                                    break
+                                if _is_manifest_watermark_match(
+                                    manifest_entries,
+                                    rel_display=rel_display,
+                                    material_id=mat_id,
+                                    remote_sha=latest_sha,
+                                    local_sha=local_sha,
+                                ):
+                                    skipped_list.append(
+                                        {"path": rel_display, "material_id": mat_id, "reason": "manifest_unchanged"}
+                                    )
+                                    break
+                                expected_tok = str(latest.get("version_token") or latest.get("updated_at") or "")
+                                time.sleep(0.15 * (attempt + 1))
+                                continue
+                            raise
                         if _sleep_for_retry_or_raise(exc, attempt):
                             continue
                         raise
@@ -4879,30 +5210,44 @@ def _cmd_sync(args: argparse.Namespace) -> int:
                     continue
 
                 target_fid = rel_to_folder_id[rel_dirs]
+                local_size = int(_safe_path_stat(local_path, code="FILE_READ_ERROR", label="file").st_size)
+                use_chunked = local_size > max_upload_size
                 guessed_type, _ = mimetypes.guess_type(filename)
                 for attempt in range(3):
-                    form_fields = [
-                        ("folder_id", str(target_fid)),
-                        ("allow_duplicate", "true"),
-                    ]
-                    if change_note is not None:
-                        form_fields.append(("change_note", str(change_note)))
-                    streaming_body = _StreamingMultipartBody(
-                        form_fields,
-                        [("files", local_path, filename, guessed_type or "application/octet-stream")],
-                    )
                     try:
-                        res = _api_request_json(
-                            base_url=creds["base_url"],
-                            token=creds["token"],
-                            method="POST",
-                            path="/api/v1/materials/upload/",
-                            timeout=timeout,
-                            streaming_body=streaming_body,
-                        )
-                        created_items = res.get("items") or []
-                        created_id = created_items[0].get("id") if created_items else None
-                        uploaded_list.append({"path": rel_display, "material_id": created_id})
+                        if use_chunked:
+                            res = _run_chunked_upload(
+                                args,
+                                file_path=local_path,
+                                creds=creds,
+                                timeout=timeout,
+                                folder_id=target_fid,
+                                allow_duplicate=True,
+                                confirm_public=confirm_public,
+                                change_note=change_note,
+                            )
+                        else:
+                            form_fields = [
+                                ("folder_id", str(target_fid)),
+                                ("allow_duplicate", "true"),
+                            ]
+                            if confirm_public:
+                                form_fields.append(("confirm_public", "true"))
+                            if change_note is not None:
+                                form_fields.append(("change_note", str(change_note)))
+                            streaming_body = _StreamingMultipartBody(
+                                form_fields,
+                                [("files", local_path, filename, guessed_type or "application/octet-stream")],
+                            )
+                            res = _api_request_json(
+                                base_url=creds["base_url"],
+                                token=creds["token"],
+                                method="POST",
+                                path="/api/v1/materials/upload/",
+                                timeout=timeout,
+                                streaming_body=streaming_body,
+                            )
+                        uploaded_list.append({"path": rel_display, "material_id": _extract_upload_material_id(res)})
                         break
                     except CLIError as exc:
                         if _sleep_for_retry_or_raise(exc, attempt):
@@ -4931,6 +5276,11 @@ def _cmd_sync(args: argparse.Namespace) -> int:
             raise CLIError(EXIT_USAGE, "SYMLINK_REJECTED", f"Refusing symlink target directory: {local_dir}")
         if local_dir.exists() and not local_dir.is_dir():
             raise CLIError(EXIT_USAGE, "INVALID_PATH", f"Target path is not a directory: {local_dir}")
+
+        on_conflict = getattr(args, "on_conflict", "skip")
+        manifest_data = _load_sync_manifest(local_dir) if local_dir.exists() else {"version": 1, "entries": {}}
+        manifest_entries = dict(manifest_data.get("entries") or {})
+        manifest_dirty = False
 
         group_id, _root_node, folder_id_to_rel, _rel_to_folder_id, remote_materials = (
             _discover_folder_tree_and_materials(
@@ -4982,6 +5332,7 @@ def _cmd_sync(args: argparse.Namespace) -> int:
             for idx, mat in enumerate(bucket):
                 mat_id = int(mat["id"])
                 ver = mat["current_version"]
+                ver_id = ver.get("id")
                 remote_sha = str(ver.get("sha256") or "").lower()
                 if idx == 0:
                     target_name = raw_name
@@ -4989,12 +5340,13 @@ def _cmd_sync(args: argparse.Namespace) -> int:
                     stem, suffix = os.path.splitext(raw_name)
                     target_name = f"{stem}__mat{mat_id}{suffix}"
 
-                if target_name in (".git", ".teaminfoignore"):
+                if target_name in (".git", ".teaminfoignore", _SYNC_MANIFEST_NAME):
                     warnings_list.append(f"Skipped reserved local filename '{target_name}' (material #{mat_id}).")
                     continue
 
                 target_path = _safe_local_sync_target(local_dir, rel_dirs, target_name)
                 rel_display = "/".join((*rel_dirs, target_name))
+                needs_backup = False
 
                 if target_path.exists():
                     if os.path.islink(target_path):
@@ -5002,10 +5354,52 @@ def _cmd_sync(args: argparse.Namespace) -> int:
                     local_sha = _compute_file_sha256(target_path)
                     if remote_sha and local_sha == remote_sha:
                         skipped_list.append({"path": rel_display, "material_id": mat_id, "reason": "identical_sha256"})
+                        if not dry_run:
+                            manifest_entries[rel_display] = {
+                                "material_id": mat_id,
+                                "version_id": ver_id,
+                                "remote_sha256": remote_sha,
+                                "downloaded_sha256": local_sha,
+                                "updated_at": str(mat.get("updated_at") or ""),
+                            }
+                            manifest_dirty = True
                         continue
+                    if _is_manifest_watermark_match(
+                        manifest_entries,
+                        rel_display=rel_display,
+                        material_id=mat_id,
+                        remote_sha=remote_sha,
+                        local_sha=local_sha,
+                        version_id=ver_id,
+                        check_version_id=True,
+                    ):
+                        skipped_list.append(
+                            {"path": rel_display, "material_id": mat_id, "reason": "manifest_unchanged"}
+                        )
+                        continue
+                    entry = manifest_entries.get(rel_display)
+                    local_unmodified = (
+                        isinstance(entry, dict) and str(entry.get("downloaded_sha256") or "").lower() == local_sha
+                    )
+                    if not local_unmodified:
+                        if on_conflict == "skip":
+                            skipped_list.append(
+                                {"path": rel_display, "material_id": mat_id, "reason": "local_modified"}
+                            )
+                            warnings_list.append(f"Skipped locally modified file '{rel_display}' (--on-conflict skip).")
+                            continue
+                        if on_conflict == "backup":
+                            needs_backup = True
 
                 if dry_run:
-                    downloaded_list.append({"path": rel_display, "material_id": mat_id, "planned": True})
+                    planned_entry: dict[str, Any] = {
+                        "path": rel_display,
+                        "material_id": mat_id,
+                        "planned": True,
+                    }
+                    if needs_backup:
+                        planned_entry["action"] = "backup"
+                    downloaded_list.append(planned_entry)
                     continue
 
                 target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -5013,7 +5407,20 @@ def _cmd_sync(args: argparse.Namespace) -> int:
                 for attempt in range(3):
                     tmp_path = None
                     try:
+                        dl_hash = hashlib.sha256()
+                        bytes_received = 0
                         with _open_request(method="GET", url=url, token=creds["token"], timeout=timeout) as resp:
+                            raw_cl = resp.headers.get("Content-Length")
+                            expected_cl: int | None = None
+                            if raw_cl is not None:
+                                try:
+                                    expected_cl = int(str(raw_cl).strip())
+                                except ValueError:
+                                    expected_cl = None
+                            wm_applied = (resp.headers.get("X-Watermark-Applied") or "").strip() == "1" or (
+                                resp.headers.get("X-TeamInfo-Watermarked") or ""
+                            ).strip() == "1"
+
                             fd, tmp_name = tempfile.mkstemp(prefix=".teaminfo_sync_", dir=str(target_path.parent))
                             tmp_path = Path(tmp_name)
                             with os.fdopen(fd, "wb") as dst:
@@ -5022,13 +5429,56 @@ def _cmd_sync(args: argparse.Namespace) -> int:
                                     if not chunk:
                                         break
                                     dst.write(chunk)
+                                    dl_hash.update(chunk)
+                                    bytes_received += len(chunk)
+
+                            remaining = getattr(resp, "length", None)
+                            if (expected_cl is not None and bytes_received != expected_cl) or (
+                                isinstance(remaining, int) and remaining > 0
+                            ):
+                                raise CLIError(
+                                    EXIT_NETWORK,
+                                    "DOWNLOAD_INCOMPLETE",
+                                    f"Incomplete download for '{rel_display}': received {bytes_received} bytes"
+                                    + (f", expected {expected_cl}" if expected_cl is not None else "")
+                                    + ".",
+                                )
+
+                        downloaded_sha = dl_hash.hexdigest()
+                        if (
+                            not wm_applied
+                            and remote_sha
+                            and _SHA256_HEX_RE.match(remote_sha)
+                            and downloaded_sha != remote_sha
+                        ):
+                            raise CLIError(
+                                EXIT_NETWORK,
+                                "CHECKSUM_MISMATCH",
+                                f"Downloaded SHA-256 mismatch for '{rel_display}': expected {remote_sha}, got {downloaded_sha}.",
+                            )
+
                         if os.path.islink(target_path):
                             raise CLIError(
                                 EXIT_USAGE, "SYMLINK_REJECTED", f"Refusing symlink target file: {target_path}"
                             )
+                        backup_path: Path | None = None
+                        if needs_backup and target_path.exists():
+                            backup_path = _next_conflict_backup_path(target_path)
+                            os.replace(target_path, backup_path)
                         os.replace(tmp_path, target_path)
                         tmp_path = None
-                        downloaded_list.append({"path": rel_display, "material_id": mat_id})
+                        manifest_entries[rel_display] = {
+                            "material_id": mat_id,
+                            "version_id": ver_id,
+                            "remote_sha256": remote_sha,
+                            "downloaded_sha256": downloaded_sha,
+                            "updated_at": str(mat.get("updated_at") or ""),
+                        }
+                        manifest_dirty = True
+                        dl_entry: dict[str, Any] = {"path": rel_display, "material_id": mat_id}
+                        if backup_path is not None:
+                            dl_entry["backed_up_to"] = str(backup_path)
+                        downloaded_list.append(dl_entry)
                         break
                     except CLIError as exc:
                         if tmp_path is not None and tmp_path.exists():
@@ -5040,6 +5490,10 @@ def _cmd_sync(args: argparse.Namespace) -> int:
                         if tmp_path is not None and tmp_path.exists():
                             tmp_path.unlink(missing_ok=True)
                         raise CLIError(EXIT_USAGE, "WRITE_ERROR", f"Failed to write '{target_path}': {exc}") from exc
+
+        if not dry_run and (manifest_dirty or downloaded_list):
+            local_dir.mkdir(parents=True, exist_ok=True)
+            _save_sync_manifest(local_dir, folder_id, manifest_entries)
 
         result = {
             "mode": "pull",
@@ -6031,15 +6485,23 @@ def build_parser() -> _CLIArgumentParser:
     p_diff.add_argument("--context", type=int, help="Unified diff context lines (0-20)")
     p_diff.set_defaults(handler=_cmd_diff)
 
-    p_ze = subparsers.add_parser("zip-entries", parents=[sub_parent], help="List members inside a ZIP material archive")
+    p_ze = subparsers.add_parser(
+        "zip-entries",
+        parents=[sub_parent],
+        help="List members inside an archive material (.zip, .tar.gz, .tgz, .tar.bz2, .tar.xz, .7z, .rar)",
+        description="List members inside an archive material (.zip, .tar.gz, .tgz, .tar.bz2, .tar.xz, .7z, .rar).",
+    )
     p_ze.add_argument("material_id", type=int, help="Material ID")
     p_ze.set_defaults(handler=_cmd_zip_entries)
 
     p_zd = subparsers.add_parser(
-        "zip-download", parents=[sub_parent], help="Download a single member from a ZIP material archive"
+        "zip-download",
+        parents=[sub_parent],
+        help="Download a single member from an archive material (.zip, .tar.gz, .tgz, .tar.bz2, .tar.xz, .7z, .rar)",
+        description="Download a single member from an archive material (.zip, .tar.gz, .tgz, .tar.bz2, .tar.xz, .7z, .rar).",
     )
     p_zd.add_argument("material_id", type=int, help="Material ID")
-    p_zd.add_argument("--path", dest="member_path", required=True, help="Relative path inside ZIP archive")
+    p_zd.add_argument("--path", dest="member_path", required=True, help="Relative path inside archive")
     p_zd.add_argument("-o", "--output", help="Output file path (or '-' for raw stdout)")
     p_zd.add_argument("--force", action="store_true", help="Overwrite existing output file")
     p_zd.set_defaults(handler=_cmd_zip_download)
@@ -6293,10 +6755,15 @@ def build_parser() -> _CLIArgumentParser:
     p_sync_push.add_argument("--dry-run", action="store_true", help="Preview changes without mutating remote state")
     p_sync_push.add_argument("--change-note", help="Optional change note for replaced versions")
     p_sync_push.add_argument(
+        "--confirm-public",
+        action="store_true",
+        help="Explicitly confirm uploading into a public ArchiveGroup",
+    )
+    p_sync_push.add_argument(
         "--on-conflict",
-        choices=("retry", "fail", "skip"),
-        default="retry",
-        help="Optimistic lock 409 handling policy (default: retry)",
+        choices=("fail", "skip", "retry"),
+        default="fail",
+        help="Optimistic lock 409 handling policy (default: fail)",
     )
     p_sync_push.set_defaults(handler=_cmd_sync)
 
@@ -6306,7 +6773,49 @@ def build_parser() -> _CLIArgumentParser:
     p_sync_pull.add_argument("folder_id", type=int, help="Source remote Folder ID")
     p_sync_pull.add_argument("local_dir", help="Local target directory path")
     p_sync_pull.add_argument("--dry-run", action="store_true", help="Preview downloads without writing local files")
+    p_sync_pull.add_argument(
+        "--on-conflict",
+        choices=("skip", "backup", "overwrite"),
+        default="skip",
+        help="Local modification conflict handling policy (default: skip)",
+    )
     p_sync_pull.set_defaults(handler=_cmd_sync)
+
+    p_pm = subparsers.add_parser(
+        "page-matches",
+        parents=[sub_parent],
+        help="Find PDF/document page numbers matching a query inside a material",
+    )
+    p_pm.add_argument("material_id", type=int, help="Material ID")
+    p_pm.add_argument("--q", required=True, help="Search query string")
+    p_pm.add_argument("--version-id", type=int, help="Optional MaterialVersion ID")
+    p_pm.set_defaults(handler=_cmd_page_matches)
+
+    p_share = subparsers.add_parser("share", parents=[sub_parent], help="Manage external share links for a material")
+    share_subs = p_share.add_subparsers(dest="share_action", required=True, metavar="<action>")
+
+    p_sh_list = share_subs.add_parser("list", parents=[sub_parent], help="List external share links for a material")
+    p_sh_list.add_argument("material_id", type=int, help="Material ID")
+    p_sh_list.set_defaults(handler=_cmd_share)
+
+    p_sh_create = share_subs.add_parser(
+        "create", parents=[sub_parent], help="Create an external share link for a material"
+    )
+    p_sh_create.add_argument("material_id", type=int, help="Material ID")
+    sh_ttl = p_sh_create.add_mutually_exclusive_group()
+    sh_ttl.add_argument("--ttl-hours", type=int, help="Time-to-live in hours")
+    sh_ttl.add_argument("--ttl-days", type=int, help="Time-to-live in days (1-365)")
+    sh_ttl.add_argument("--expires-at", help="Explicit ISO-8601 expiration timestamp")
+    p_sh_create.add_argument("--max-views", type=int, help="Maximum views allowed")
+    p_sh_create.add_argument("--passcode", help="Optional access passcode (max 64 chars)")
+    p_sh_create.add_argument("--no-download", action="store_true", help="Disable binary downloads on the share link")
+    p_sh_create.add_argument("--label", help="Optional share label (max 120 chars)")
+    p_sh_create.set_defaults(handler=_cmd_share)
+
+    p_sh_revoke = share_subs.add_parser("revoke", parents=[sub_parent], help="Revoke an external share link")
+    p_sh_revoke.add_argument("material_id", type=int, help="Material ID")
+    p_sh_revoke.add_argument("share_id", type=int, help="ExternalShareLink ID")
+    p_sh_revoke.set_defaults(handler=_cmd_share)
 
     p_sp = subparsers.add_parser(
         "search-passages", parents=[sub_parent], help="Search document passages with page/offset hits"

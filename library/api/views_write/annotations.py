@@ -2,7 +2,13 @@ from django.db import transaction
 from django.utils import timezone
 
 from ...models import Material, MaterialAnnotation
-from ...permissions import accessible_materials, can_annotate_material, can_edit_material
+from ...permissions import (
+    accessible_materials,
+    can_annotate_material,
+    can_edit_material,
+    is_restricted_security_role,
+    is_unrestricted_staff,
+)
 from ...services.audit import audit_agent_api
 from ..auth import (
     agent_method_dispatch,
@@ -236,7 +242,7 @@ def _annotation_update_view(request, annotation_id: int):
         )
         if ann is None or not accessible_materials_fn(user, token=token).filter(pk=ann.material_id).exists():
             return api_error("NOT_FOUND", "Annotation not found.", status=404)
-        if not (user.is_staff or user.is_superuser or ann.author_id == user.pk):
+        if is_restricted_security_role(user) or not (is_unrestricted_staff(user) or ann.author_id == user.pk):
             return api_error(
                 "PERMISSION_DENIED",
                 "Only the annotation author or an administrator may edit this annotation.",
@@ -321,7 +327,7 @@ def _annotation_delete_view(request, annotation_id: int):
         )
         if ann is None or not accessible_materials_fn(user, token=token).filter(pk=ann.material_id).exists():
             return api_error("NOT_FOUND", "Annotation not found.", status=404)
-        if not (user.is_staff or user.is_superuser or ann.author_id == user.pk):
+        if is_restricted_security_role(user) or not (is_unrestricted_staff(user) or ann.author_id == user.pk):
             return api_error(
                 "PERMISSION_DENIED",
                 "Only the annotation author or an administrator may delete this annotation.",

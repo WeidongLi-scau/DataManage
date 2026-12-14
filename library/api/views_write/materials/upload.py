@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 from django.conf import settings
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.utils import timezone
 
@@ -80,6 +80,12 @@ from ._helpers import (
     _mat_pkg_attr,
     _parse_optional_version_notes,
 )
+
+
+class _UploadTxRollback(Exception):
+    def __init__(self, response):
+        super().__init__("upload_tx_rollback")
+        self.response = response
 
 
 def _materials_check_hash_view(request):
@@ -834,108 +840,168 @@ def _materials_upload_view(request):
         file_sec_flags.append(sec_flags)
 
     created_materials = []
-    with rollback_cleanup_fn(), transaction.atomic():
-        locked_groups = list(
-            ArchiveGroup.objects.select_for_update().filter(pk__in=selected_group_ids, is_active=True).order_by("pk")
-        )
-        if len(locked_groups) != len(selected_group_ids):
-            return api_error("NOT_FOUND", "One or more target groups are unavailable.", status=404)
-        for grp in locked_groups:
-            if not can_publish_to_group_fn(user, grp, token=token):
-                return api_error(
-                    "PERMISSION_DENIED",
-                    f"You do not have permission to create materials in group {grp.pk}.",
-                    status=403,
+    try:
+        with rollback_cleanup_fn(), transaction.atomic():
+            locked_groups = list(
+                ArchiveGroup.objects.select_for_update()
+                .filter(pk__in=selected_group_ids, is_active=True)
+                .order_by("pk")
+            )
+            if len(locked_groups) != len(selected_group_ids):
+                raise _UploadTxRollback(
+                    api_error("NOT_FOUND", "One or more target groups are unavailable.", status=404)
                 )
-        if (
-            _mat_pkg_attr("requires_public_upload_confirmation", requires_public_upload_confirmation)(
-                accessible_groups_fn(user, token=token), locked_groups
-            )
-            and not confirm_public
-        ):
-            return api_error(
-                "VALIDATION_ERROR",
-                "Uploading into a public group exposes materials to all active users; set confirm_public=true.",
-                details={
-                    "field": "confirm_public",
-                    "reason": "public_exposure_confirmation_required",
-                    "public_group_ids": [g.pk for g in locked_groups if g.is_public],
-                },
-            )
+            for grp in locked_groups:
+                if not can_publish_to_group_fn(user, grp, token=token):
+                    raise _UploadTxRollback(
+                        api_error(
+                            "PERMISSION_DENIED",
+                            f"You do not have permission to create materials in group {grp.pk}.",
+                            status=403,
+                        )
+                    )
+            if (
+                _mat_pkg_attr("requires_public_upload_confirmation", requires_public_upload_confirmation)(
+                    accessible_groups_fn(user, token=token), locked_groups
+                )
+                and not confirm_public
+            ):
+                raise _UploadTxRollback(
+                    api_error(
+                        "VALIDATION_ERROR",
+                        "Uploading into a public group exposes materials to all active users; set confirm_public=true.",
+                        details={
+                            "field": "confirm_public",
+                            "reason": "public_exposure_confirmation_required",
+                            "public_group_ids": [g.pk for g in locked_groups if g.is_public],
+                        },
+                    )
+                )
 
-        if selected_folder is not None:
-            locked_folder = (
-                Folder.objects.select_for_update(of=("self",))
-                .select_related("group")
-                .filter(pk=selected_folder.pk, deleted_at__isnull=True)
-                .first()
-            )
-            if locked_folder is None or not locked_folder.group.is_active:
-                return api_error("NOT_FOUND", "Target folder was deleted or is unavailable.", status=404)
-            if locked_folder.group_id != selected_folder.group_id:
-                return optimistic_lock_error(
-                    None,
-                    locked_folder.updated_at,
-                    latest_snapshot=serialize_folder(locked_folder, display_path=folder_path(locked_folder)),
-                    reason="target_folder_group_changed",
+            locked_folder = None
+            if selected_folder is not None:
+                locked_folder = (
+                    Folder.objects.select_for_update(of=("self",))
+                    .select_related("group")
+                    .filter(pk=selected_folder.pk, deleted_at__isnull=True)
+                    .first()
                 )
-            if not can_publish_to_group_fn(user, locked_folder.group, token=token):
-                return api_error(
-                    "PERMISSION_DENIED",
-                    "You do not have permission to upload into this folder.",
-                    status=403,
-                )
-        else:
-            primary = sorted(locked_groups, key=lambda g: (g.is_public, g.pk))[0]
-            locked_folder, _ = get_or_create_folder_fn(primary, None, "待整理资料", user)
+                if locked_folder is None or not locked_folder.group.is_active:
+                    raise _UploadTxRollback(
+                        api_error("NOT_FOUND", "Target folder was deleted or is unavailable.", status=404)
+                    )
+                if locked_folder.group_id != selected_folder.group_id:
+                    raise _UploadTxRollback(
+                        optimistic_lock_error(
+                            None,
+                            locked_folder.updated_at,
+                            latest_snapshot=serialize_folder(locked_folder, display_path=folder_path(locked_folder)),
+                            reason="target_folder_group_changed",
+                        )
+                    )
+                if not can_publish_to_group_fn(user, locked_folder.group, token=token) or not can_write_folder_fn(
+                    user, locked_folder, token=token
+                ):
+                    raise _UploadTxRollback(
+                        api_error(
+                            "PERMISSION_DENIED",
+                            "You do not have permission to upload into this folder.",
+                            status=403,
+                        )
+                    )
+            else:
+                primary = sorted(locked_groups, key=lambda g: (g.is_public, g.pk))[0]
 
-        batch = UploadBatch.objects.create(
-            created_by=user,
-            title=f"Agent API 上传 {timezone.localtime():%Y-%m-%d %H:%M}",
-        )
-        for idx, uploaded in enumerate(files):
-            clean_name_str = clean_upload_filename(uploaded.name)
-            target_folder = resolve_upload_folder_fn(locked_folder, relative_paths[idx], user)
-            item_title = (shared_title or Path(clean_name_str).stem or clean_name_str)[:255]
-            material, version = create_material_with_initial_version(
-                user=user,
-                locked_groups=locked_groups,
-                target_folder=target_folder,
-                collections=list(selected_collections),
-                batch=batch,
-                title=item_title,
-                description=shared_description,
-                category=selected_category,
-                tags=shared_tags,
-                record_type=record_type,
-                document_date=shared_doc_date,
-                extra_metadata=dict(shared_extra_metadata),
-                uploaded_file=uploaded,
-                security_flags=file_sec_flags[idx],
-                change_note=cleaned_change_note,
-                version_label=cleaned_version_label,
-                publication_values=pub_values,
-                save_publication_fn=_call_api_save_publication,
-                create_version_fn=uploads_mod.create_version,
+            batch = UploadBatch.objects.create(
+                created_by=user,
+                title=f"Agent API 上传 {timezone.localtime():%Y-%m-%d %H:%M}",
             )
-            upload_audit_details = {
-                "file_name": clean_name_str,
-                "size": uploaded.size,
-                "sha256": version.sha256,
-                "batch": batch.pk,
-            }
-            if cleaned_change_note:
-                upload_audit_details["change_note"] = cleaned_change_note
-            if cleaned_version_label:
-                upload_audit_details["version_label"] = cleaned_version_label
-            audit_fn(
-                request,
-                "material.upload",
-                material,
-                details=upload_audit_details,
-            )
-            transaction.on_commit(lambda version_id=version.pk, fn=enqueue_proc_fn: fn(version_id))
-            created_materials.append(material)
+            flat_inbox_folder = None
+            nested_inbox_folder = None
+            for idx, uploaded in enumerate(files):
+                clean_name_str = clean_upload_filename(uploaded.name)
+                rel_parts = relative_paths[idx]
+                try:
+                    if selected_folder is not None:
+                        target_folder = resolve_upload_folder_fn(locked_folder, rel_parts, user)
+                    elif len(rel_parts) <= 1:
+                        if flat_inbox_folder is None:
+                            flat_inbox_folder, _ = get_or_create_folder_fn(
+                                primary, None, "待整理资料", user, allow_public_root_inbox=True
+                            )
+                        target_folder = flat_inbox_folder
+                    else:
+                        if nested_inbox_folder is None:
+                            nested_inbox_folder, _ = get_or_create_folder_fn(
+                                primary, None, "待整理资料", user, allow_public_root_inbox=False
+                            )
+                        target_folder = resolve_upload_folder_fn(nested_inbox_folder, rel_parts, user)
+                except PermissionDenied as exc:
+                    raise _UploadTxRollback(
+                        api_error(
+                            "PERMISSION_DENIED",
+                            str(exc) or "You do not have permission to create or write target folders.",
+                            status=403,
+                        )
+                    ) from exc
+                except ValidationError as exc:
+                    raise _UploadTxRollback(
+                        api_error(
+                            "VALIDATION_ERROR",
+                            "; ".join(exc.messages),
+                            details={"field": "relative_paths", "index": idx},
+                        )
+                    ) from exc
+                if target_folder is not None and not can_write_folder_fn(user, target_folder, token=token):
+                    raise _UploadTxRollback(
+                        api_error(
+                            "PERMISSION_DENIED",
+                            "You do not have permission to upload into this folder.",
+                            status=403,
+                        )
+                    )
+                item_title = (shared_title or Path(clean_name_str).stem or clean_name_str)[:255]
+                material, version = create_material_with_initial_version(
+                    user=user,
+                    locked_groups=locked_groups,
+                    target_folder=target_folder,
+                    collections=list(selected_collections),
+                    batch=batch,
+                    title=item_title,
+                    description=shared_description,
+                    category=selected_category,
+                    tags=shared_tags,
+                    record_type=record_type,
+                    document_date=shared_doc_date,
+                    extra_metadata=dict(shared_extra_metadata),
+                    uploaded_file=uploaded,
+                    security_flags=file_sec_flags[idx],
+                    change_note=cleaned_change_note,
+                    version_label=cleaned_version_label,
+                    publication_values=pub_values,
+                    save_publication_fn=_call_api_save_publication,
+                    create_version_fn=uploads_mod.create_version,
+                )
+                upload_audit_details = {
+                    "file_name": clean_name_str,
+                    "size": uploaded.size,
+                    "sha256": version.sha256,
+                    "batch": batch.pk,
+                }
+                if cleaned_change_note:
+                    upload_audit_details["change_note"] = cleaned_change_note
+                if cleaned_version_label:
+                    upload_audit_details["version_label"] = cleaned_version_label
+                audit_fn(
+                    request,
+                    "material.upload",
+                    material,
+                    details=upload_audit_details,
+                )
+                transaction.on_commit(lambda version_id=version.pk, fn=enqueue_proc_fn: fn(version_id))
+                created_materials.append(material)
+    except _UploadTxRollback as tx_abort:
+        return tx_abort.response
 
     _, allowed_group_id_set, allowed_collection_id_set = _mat_pkg_attr("_user_access_sets", _user_access_sets)(
         user, token=token
@@ -1288,7 +1354,8 @@ def _chunked_upload_part_view(request, upload_id, chunk_index):
             or ""
         ).strip()
     else:
-        chunk_data = request.body
+        preloaded_body = getattr(request, "_body", None)
+        chunk_data = preloaded_body if preloaded_body is not None else request
         chunk_sha256 = strip_nul(
             request.META.get("HTTP_X_CHUNK_SHA256") or request.GET.get("chunk_sha256") or ""
         ).strip()
