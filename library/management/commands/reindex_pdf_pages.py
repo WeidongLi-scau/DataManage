@@ -8,10 +8,19 @@ from pypdf import PdfReader
 
 from library.models import MaterialTextChunk, MaterialVersion
 from library.services.metadata_extract import extract_pdf_metadata
-from library.services.ocr import OCR_IMAGE_EXTENSIONS, effective_char_count, run_ocr, should_run_ocr
+from library.services.ocr import (
+    OCR_IMAGE_EXTENSIONS,
+    PAGE_BREAK_SEPARATOR,
+    effective_char_count,
+    merge_pdf_page_texts,
+    run_ocr,
+    select_pdf_pages_for_ocr,
+    should_run_ocr,
+)
 from library.services.search import index_versions, sync_version_text_chunks
 from library.services.tasks import (
     _PDF_PREVIEWED_OFFICE_EXTENSIONS,
+    _call_with_supported_kwargs,
     _extract_pdf_pages_bounded,
     _run_pdftotext_bounded,
     _sanitize_extracted_text,
@@ -196,22 +205,64 @@ class Command(BaseCommand):
             extracted_text = ""
             page_count = 0
             first_pages_text = ""
+            pdf_stats: dict = {}
             try:
                 reader = PdfReader(str(path), strict=False)
-                extracted_text, page_count, first_pages_text = _extract_pdf_pages_bounded(reader, pdf_path=path)
+                extracted_text, page_count, first_pages_text = _extract_pdf_pages_bounded(
+                    reader, pdf_path=path, stats=pdf_stats
+                )
             except Exception:
                 reader = None
                 pt_res = _run_pdftotext_bounded(path)
                 if pt_res is not None:
                     extracted_text, page_count, first_pages_text = pt_res
+                    pt_truncated = bool(extracted_text) and len(extracted_text) >= (
+                        1_000_000 - len(PAGE_BREAK_SEPARATOR)
+                    )
+                    pdf_stats["evaluated_pages"] = len(extracted_text.split("\f")) if pt_truncated else page_count
 
             eff_pages = max(1, page_count) if page_count else max(1, int(orig_meta.get("page_count") or 1))
-            if (
+            eligible_for_ocr = (
                 effective_char_count(orig_text) < _MIN_EFFECTIVE_TEXT
                 or old_status == "unavailable"
                 or not orig_meta.get("ocr_applied")
-            ) and should_run_ocr(ext, extracted_text, eff_pages):
-                ocr_res = run_ocr(path, ext)
+            )
+            ocr_enabled = bool(getattr(settings, "OCR_ENABLED", True)) and (
+                (getattr(settings, "OCR_BACKEND", "auto") or "auto").strip().lower() != "none"
+            )
+            eff_max_pages = max(1, int(getattr(settings, "OCR_MAX_PAGES", 100)))
+            if page_count > 0:
+                existing_pages = [p.strip() for p in extracted_text.split("\f")] if extracted_text else []
+                while len(existing_pages) < page_count:
+                    existing_pages.append("")
+                target_pages, skipped_over_limit = select_pdf_pages_for_ocr(
+                    existing_pages,
+                    max_pages=eff_max_pages,
+                    evaluated_pages=pdf_stats.get("evaluated_pages"),
+                )
+                if eligible_for_ocr and ocr_enabled and target_pages:
+                    ocr_res = _call_with_supported_kwargs(run_ocr, path, ext, page_numbers=target_pages)
+                    if ocr_res.ocr_applied:
+                        if ocr_res.pages:
+                            extracted_text = merge_pdf_page_texts(existing_pages, ocr_res.pages)
+                        elif ocr_res.combined_text.strip():
+                            extracted_text = merge_pdf_page_texts(existing_pages, [(1, ocr_res.combined_text)])
+                        if not first_pages_text.strip() and extracted_text.strip():
+                            first_pages_text = extracted_text[:16_000]
+                    ocr_meta = ocr_res.to_extraction_meta()
+                    if ocr_res.status != "unavailable" or effective_char_count(orig_text) < _MIN_EFFECTIVE_TEXT:
+                        for key, val in ocr_meta.items():
+                            meta_updates[key] = val
+                    meta_updates["page_count"] = page_count
+                    meta_updates["avg_chars_per_page"] = round(
+                        effective_char_count(extracted_text) / max(1, page_count), 2
+                    )
+                    if skipped_over_limit > 0:
+                        meta_updates["ocr_skipped_pages_over_limit"] = skipped_over_limit
+                else:
+                    meta_updates["page_count"] = page_count
+            elif eligible_for_ocr and should_run_ocr(ext, extracted_text, eff_pages):
+                ocr_res = _call_with_supported_kwargs(run_ocr, path, ext)
                 if ocr_res.ocr_applied and effective_char_count(ocr_res.combined_text) > effective_char_count(
                     extracted_text
                 ):

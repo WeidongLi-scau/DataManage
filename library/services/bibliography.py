@@ -5,8 +5,9 @@ import unicodedata
 import bibtexparser
 from django.db.models import Q
 
-from ..models import Journal, Material, PublicationMetadata, normalize_tag_name
+from ..models import Journal, Material, MaterialRelation, PublicationMetadata, normalize_tag_name
 from ..permissions import accessible_materials
+from .metadata_extract import extract_reference_identifiers, normalize_arxiv_id
 from .validation import parse_ascii_int, parse_safe_date
 
 _LATEX_ESCAPES = {
@@ -585,35 +586,162 @@ def decode_bib_bytes(raw_bytes: bytes) -> str:
     return raw_bytes.decode("utf-8", errors="replace")
 
 
-def build_publication_duplicate_maps(user, *, token=None):
+_ARXIV_IN_TEXT_RE = re.compile(
+    r"(?:https?://(?:export\.)?arxiv\.org/(?:abs|pdf)/|10\.48550/arXiv\.|arXiv\s*:\s*|eprint\s*=\s*[\{\"]?)"
+    r"((?:\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Za-z]{2})?/\d{7})(?:v\d+)?)(?:\.pdf)?",
+    re.IGNORECASE,
+)
+
+
+def extract_publication_arxiv_id(
+    *,
+    arxiv_id="",
+    url="",
+    doi="",
+    bibtex_raw="",
+    extra_metadata=None,
+    suggested_metadata=None,
+) -> str:
+    for candidate in (
+        arxiv_id,
+        suggested_metadata.get("arxiv_id") if isinstance(suggested_metadata, dict) else "",
+        url,
+        doi,
+    ):
+        norm = normalize_arxiv_id(candidate)
+        if norm:
+            return norm
+    if isinstance(extra_metadata, dict):
+        note = str(extra_metadata.get("source_note") or "")
+        if note:
+            m = _ARXIV_IN_TEXT_RE.search(note)
+            if m:
+                norm = normalize_arxiv_id(m.group(1))
+                if norm:
+                    return norm
+    if bibtex_raw:
+        m = _ARXIV_IN_TEXT_RE.search(str(bibtex_raw))
+        if m:
+            norm = normalize_arxiv_id(m.group(1))
+            if norm:
+                return norm
+    return ""
+
+
+def build_publication_duplicate_maps(user, *, token=None, exclude_material_id=None):
     doi_map = {}
     title_map = {}
-    existing_pubs = (
-        accessible_materials(user, token=token)
-        .filter(record_type=Material.RecordType.PUBLICATION)
-        .order_by("pk")
-        .values_list("pk", "title", "publication__doi")
+    arxiv_map = {}
+    qs = accessible_materials(user, token=token).filter(record_type=Material.RecordType.PUBLICATION)
+    if exclude_material_id is not None:
+        qs = qs.exclude(pk=exclude_material_id)
+    existing_pubs = qs.order_by("pk").values_list(
+        "pk",
+        "title",
+        "publication__doi",
+        "publication__url",
+        "publication__bibtex_raw",
+        "extra_metadata",
+        "current_version__suggested_metadata",
     )
-    for item_id, item_title, raw_doi in existing_pubs:
+    for item_id, item_title, raw_doi, raw_url, raw_bib, extra_meta, sugg_meta in existing_pubs:
         norm_doi = normalize_doi(raw_doi)
         if norm_doi and norm_doi not in doi_map:
             doi_map[norm_doi] = (item_id, item_title)
         norm_title = normalize_title(item_title)
         if norm_title and norm_title not in title_map:
             title_map[norm_title] = (item_id, item_title)
-    return doi_map, title_map
+        norm_arxiv = extract_publication_arxiv_id(
+            url=raw_url or "",
+            doi=raw_doi or "",
+            bibtex_raw=raw_bib or "",
+            extra_metadata=extra_meta,
+            suggested_metadata=sugg_meta,
+        )
+        if norm_arxiv and norm_arxiv not in arxiv_map:
+            arxiv_map[norm_arxiv] = (item_id, item_title)
+    return doi_map, title_map, arxiv_map
 
 
-def annotate_bib_duplicates(entries, doi_map, title_map):
+def find_publication_duplicates(
+    user,
+    *,
+    title="",
+    doi="",
+    arxiv_id="",
+    url="",
+    bibtex_raw="",
+    extra_metadata=None,
+    token=None,
+    exclude_material_id=None,
+) -> list[dict]:
+    norm_doi = normalize_doi(doi)
+    norm_title = normalize_title(title)
+    norm_arxiv = extract_publication_arxiv_id(
+        arxiv_id=arxiv_id,
+        url=url,
+        doi=doi,
+        bibtex_raw=bibtex_raw,
+        extra_metadata=extra_metadata,
+    )
+    if not (norm_doi or norm_title or norm_arxiv):
+        return []
+    doi_map, title_map, arxiv_map = build_publication_duplicate_maps(
+        user,
+        token=token,
+        exclude_material_id=exclude_material_id,
+    )
+    found: dict[int, dict] = {}
+    if norm_doi and norm_doi in doi_map:
+        mat_id, mat_title = doi_map[norm_doi]
+        found[mat_id] = {
+            "material_id": mat_id,
+            "title": mat_title,
+            "reason": "DOI 与已有成果重复",
+            "matched_on": "doi",
+        }
+    if norm_arxiv and norm_arxiv in arxiv_map:
+        mat_id, mat_title = arxiv_map[norm_arxiv]
+        if mat_id not in found:
+            found[mat_id] = {
+                "material_id": mat_id,
+                "title": mat_title,
+                "reason": "arXiv ID 与已有成果重复",
+                "matched_on": "arxiv_id",
+            }
+    if norm_title and norm_title in title_map:
+        mat_id, mat_title = title_map[norm_title]
+        if mat_id not in found:
+            found[mat_id] = {
+                "material_id": mat_id,
+                "title": mat_title,
+                "reason": "标题与已有成果重复",
+                "matched_on": "title",
+            }
+    return list(found.values())
+
+
+def annotate_bib_duplicates(entries, doi_map, title_map, arxiv_map=None):
     seen_dois = {}
     seen_titles = {}
+    seen_arxivs = {}
+    arxiv_lookup = arxiv_map or {}
     for entry in entries:
         matches = []
         norm_doi = normalize_doi(entry.get("doi", ""))
         norm_title = normalize_title(entry.get("title", ""))
+        norm_arxiv = extract_publication_arxiv_id(
+            arxiv_id=entry.get("arxiv_id", ""),
+            url=entry.get("url", ""),
+            doi=entry.get("doi", ""),
+            bibtex_raw=entry.get("bibtex_raw", ""),
+        )
         if norm_doi and norm_doi in doi_map:
             mat_id, mat_title = doi_map[norm_doi]
             matches.append({"reason": "DOI 与已有成果重复", "material_id": mat_id, "title": mat_title})
+        if norm_arxiv and norm_arxiv in arxiv_lookup:
+            mat_id, mat_title = arxiv_lookup[norm_arxiv]
+            matches.append({"reason": "arXiv ID 与已有成果重复", "material_id": mat_id, "title": mat_title})
         if norm_title and norm_title in title_map:
             mat_id, mat_title = title_map[norm_title]
             matches.append({"reason": "标题与已有成果重复", "material_id": mat_id, "title": mat_title})
@@ -621,15 +749,135 @@ def annotate_bib_duplicates(entries, doi_map, title_map):
             matches.append(
                 {"reason": f"与本批次第 {seen_dois[norm_doi] + 1} 条 DOI 重复", "material_id": None, "title": ""}
             )
+        if norm_arxiv and norm_arxiv in seen_arxivs:
+            matches.append(
+                {
+                    "reason": f"与本批次第 {seen_arxivs[norm_arxiv] + 1} 条 arXiv ID 重复",
+                    "material_id": None,
+                    "title": "",
+                }
+            )
         if norm_title and norm_title in seen_titles:
             matches.append(
                 {"reason": f"与本批次第 {seen_titles[norm_title] + 1} 条标题重复", "material_id": None, "title": ""}
             )
         if norm_doi and norm_doi not in seen_dois:
             seen_dois[norm_doi] = entry["index"]
+        if norm_arxiv and norm_arxiv not in seen_arxivs:
+            seen_arxivs[norm_arxiv] = entry["index"]
         if norm_title and norm_title not in seen_titles:
             seen_titles[norm_title] = entry["index"]
         entry["duplicate_matches"] = matches
         entry["has_duplicate"] = bool(matches)
         entry["selected"] = bool(entry.get("title")) and not entry["has_duplicate"]
     return entries
+
+
+def find_citation_candidates(material, user, *, token=None, limit: int = 10) -> list[dict]:
+    if material is None or not getattr(material, "pk", None) or limit <= 0:
+        return []
+    current_version = getattr(material, "current_version", None)
+    if current_version is None:
+        return []
+
+    pub = getattr(material, "publication", None)
+    own_doi = normalize_doi(pub.doi if pub else "")
+    own_arxiv = extract_publication_arxiv_id(
+        url=pub.url if pub else "",
+        doi=pub.doi if pub else "",
+        bibtex_raw=pub.bibtex_raw if pub else "",
+        extra_metadata=material.extra_metadata,
+        suggested_metadata=getattr(current_version, "suggested_metadata", None),
+    )
+
+    ext_meta = current_version.extraction_meta if isinstance(current_version.extraction_meta, dict) else {}
+    raw_refs = ext_meta.get("reference_identifiers")
+    if isinstance(raw_refs, dict):
+        ref_dois = [normalize_doi(d) for d in (raw_refs.get("dois") or []) if normalize_doi(d)]
+        ref_arxiv_ids = [normalize_arxiv_id(a) for a in (raw_refs.get("arxiv_ids") or []) if normalize_arxiv_id(a)]
+    else:
+        # Legacy pre-Track-E donor/version: safely extract bounded identifiers from extracted_text if loaded/available
+        text_sample = (getattr(current_version, "extracted_text", "") or "")[:200_000]
+        if not text_sample.strip():
+            return []
+        extracted_refs = extract_reference_identifiers(
+            text_sample,
+            own_doi=own_doi,
+            own_arxiv_id=own_arxiv,
+            max_items=100,
+        )
+        ref_dois = extracted_refs["dois"]
+        ref_arxiv_ids = extracted_refs["arxiv_ids"]
+
+    ref_doi_set = {d for d in ref_dois if d and d != own_doi}
+    ref_arxiv_set = {a for a in ref_arxiv_ids if a and a != own_arxiv}
+    if not ref_doi_set and not ref_arxiv_set:
+        return []
+
+    excluded_ids = {material.pk}
+    for from_id, to_id in MaterialRelation.objects.for_material(material).values_list(
+        "from_material_id", "to_material_id"
+    ):
+        excluded_ids.add(from_id)
+        excluded_ids.add(to_id)
+
+    pre_q = Q()
+    for d in list(ref_doi_set)[:50]:
+        pre_q |= Q(publication__doi__icontains=d)
+    for a in list(ref_arxiv_set)[:50]:
+        pre_q |= (
+            Q(publication__url__icontains=a)
+            | Q(publication__doi__icontains=a)
+            | Q(publication__bibtex_raw__icontains=a)
+        )
+    if not pre_q:
+        return []
+
+    candidates_qs = (
+        accessible_materials(user, token=token)
+        .exclude(pk__in=excluded_ids)
+        .filter(record_type=Material.RecordType.PUBLICATION)
+        .filter(pre_q)
+        .select_related("publication", "current_version")
+        .defer("current_version__extracted_text")
+        .order_by("-pk")[: max(limit * 4, 40)]
+    )
+
+    results: list[dict] = []
+    for cand in candidates_qs:
+        cand_pub = getattr(cand, "publication", None)
+        cand_doi = normalize_doi(cand_pub.doi if cand_pub else "")
+        cand_arxiv = extract_publication_arxiv_id(
+            url=cand_pub.url if cand_pub else "",
+            doi=cand_pub.doi if cand_pub else "",
+            bibtex_raw=cand_pub.bibtex_raw if cand_pub else "",
+            extra_metadata=cand.extra_metadata,
+            suggested_metadata=getattr(getattr(cand, "current_version", None), "suggested_metadata", None),
+        )
+        matched_on = ""
+        matched_id = ""
+        if cand_doi and cand_doi in ref_doi_set:
+            matched_on = "doi"
+            matched_id = cand_doi
+        elif cand_arxiv and cand_arxiv in ref_arxiv_set:
+            matched_on = "arxiv_id"
+            matched_id = cand_arxiv
+        else:
+            continue
+        results.append(
+            {
+                "material": cand,
+                "material_id": cand.pk,
+                "title": cand.title,
+                "authors": cand_pub.authors if cand_pub else "",
+                "publication_year": cand_pub.publication_year if cand_pub else None,
+                "doi": cand_pub.doi if cand_pub else "",
+                "arxiv_id": cand_arxiv,
+                "matched_on": matched_on,
+                "matched_identifier": matched_id,
+                "match_label": f"DOI 命中 ({matched_id})" if matched_on == "doi" else f"arXiv 命中 ({matched_id})",
+            }
+        )
+        if len(results) >= limit:
+            break
+    return results

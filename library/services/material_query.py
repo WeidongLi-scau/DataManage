@@ -4,7 +4,6 @@ import re
 
 from django.db.models import BigIntegerField, Case, CharField, Count, Exists, F, OrderBy, OuterRef, Q, Value, When
 from django.db.models.functions import Lower
-from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
 from ..models import ArchiveGroup, Folder, GroupMembership, Material, MaterialVersion, StarredMaterial
@@ -21,7 +20,12 @@ from .bibliography import (
     publication_matches_journal,
 )
 from .folders import build_folder_path_map, descendants, folder_path
-from .metadata_schemas import CONTEXTUAL_FACET_KEYS, contextual_facet_spec, material_matches_year
+from .metadata_schemas import (
+    CONTEXTUAL_FACET_KEYS,
+    contextual_facet_spec,
+    extract_effective_years,
+    material_matches_year,
+)
 from .search import (
     build_search_snippet,
     fetch_extracted_text_windows,
@@ -58,6 +62,109 @@ PUBLICATION_SORT_CHOICES = (
     ("-created_at", "按入库时间降序"),
     ("title", "按标题 A–Z"),
 )
+CAS_PARTITION_CHOICES: tuple[tuple[str, str], ...] = (
+    ("1区", "1区 (Q1)"),
+    ("2区", "2区 (Q2)"),
+    ("3区", "3区 (Q3)"),
+    ("4区", "4区 (Q4)"),
+)
+_CAS_PARTITION_ALIASES: dict[str, tuple[str, tuple[str, ...]]] = {
+    "1区": ("1区", ("1区", "Q1", "1区 Top", "1区Top")),
+    "1区 top": ("1区", ("1区", "Q1", "1区 Top", "1区Top")),
+    "1区top": ("1区", ("1区", "Q1", "1区 Top", "1区Top")),
+    "q1": ("1区", ("1区", "Q1", "1区 Top", "1区Top")),
+    "2区": ("2区", ("2区", "Q2")),
+    "q2": ("2区", ("2区", "Q2")),
+    "3区": ("3区", ("3区", "Q3")),
+    "q3": ("3区", ("3区", "Q3")),
+    "4区": ("4区", ("4区", "Q4")),
+    "q4": ("4区", ("4区", "Q4")),
+}
+CCF_RANK_CHOICES: tuple[tuple[str, str], ...] = (
+    ("A", "CCF A"),
+    ("B", "CCF B"),
+    ("C", "CCF C"),
+)
+VALID_CCF_RANKS = frozenset({"A", "B", "C"})
+
+
+class PublicationFilterValidationError(ValueError):
+    def __init__(self, field: str, message: str):
+        self.field = field
+        self.message = message
+        super().__init__(message)
+
+
+class PublicationGroupNotFoundError(LookupError):
+    def __init__(self, group_id=None):
+        self.group_id = group_id
+        super().__init__("Project group not found.")
+
+
+def normalize_cas_partition(raw_val) -> tuple[str, tuple[str, ...]]:
+    cleaned = " ".join(strip_nul(str(raw_val or "")).split()).strip()
+    if not cleaned:
+        return "", ()
+    entry = _CAS_PARTITION_ALIASES.get(cleaned.casefold())
+    if entry is None:
+        raise PublicationFilterValidationError(
+            "cas_partition",
+            f"Invalid cas_partition filter: {cleaned!r} (expected 1区..4区 or Q1..Q4).",
+        )
+    return entry
+
+
+def cas_partition_bucket(raw_val) -> str:
+    cleaned = " ".join(strip_nul(str(raw_val or "")).split()).strip()
+    if not cleaned:
+        return ""
+    entry = _CAS_PARTITION_ALIASES.get(cleaned.casefold())
+    if entry is not None:
+        return entry[0]
+    return cleaned
+
+
+def normalize_ccf_rank(raw_val) -> str:
+    cleaned = strip_nul(str(raw_val or "")).strip().upper()
+    if not cleaned:
+        return ""
+    if cleaned not in VALID_CCF_RANKS:
+        raise PublicationFilterValidationError(
+            "ccf_rank",
+            f"Invalid ccf_rank filter: {cleaned!r} (expected A, B, or C).",
+        )
+    return cleaned
+
+
+def parse_year_bound(raw_val, *, field_name: str = "year_from") -> int | None:
+    if raw_val is None:
+        return None
+    if isinstance(raw_val, int) and not isinstance(raw_val, bool):
+        if 1900 <= raw_val <= 2100:
+            return raw_val
+        raise PublicationFilterValidationError(
+            field_name,
+            f"Invalid {field_name} parameter (expected integer between 1900 and 2100).",
+        )
+    cleaned = strip_nul(str(raw_val)).strip()
+    if not cleaned:
+        return None
+    parsed = _parse_ascii_int(cleaned, min_value=1900, max_value=2100)
+    if parsed is None or len(cleaned) != 4:
+        raise PublicationFilterValidationError(
+            field_name,
+            f"Invalid {field_name} parameter (expected 4-digit integer between 1900 and 2100).",
+        )
+    return parsed
+
+
+def validate_year_range(year_from: int | None, year_to: int | None) -> tuple[int | None, int | None]:
+    if year_from is not None and year_to is not None and year_from > year_to:
+        raise PublicationFilterValidationError(
+            "year_from",
+            "year_from cannot be greater than year_to.",
+        )
+    return year_from, year_to
 
 
 def parse_optional_bool_param(raw_val) -> bool | None:
@@ -254,7 +361,11 @@ def build_meili_material_filters(
     document_after=None,
     document_before=None,
     year_int: int | None = None,
+    year_from: int | None = None,
+    year_to: int | None = None,
     author_role_filter: str = "",
+    cas_partition: str = "",
+    ccf_rank: str = "",
     has_file: bool | None = None,
     status_filter: str = "",
     tag_filters: list[str] | tuple[str, ...] = (),
@@ -291,10 +402,25 @@ def build_meili_material_filters(
         meili_filters.append(f'document_date <= "{document_before.isoformat()}"')
     if year_int is not None:
         meili_filters.append(f"effective_years = {year_int}")
+    if year_from is not None:
+        meili_filters.append(f"effective_year >= {int(year_from)}")
+    if year_to is not None:
+        meili_filters.append(f"effective_year <= {int(year_to)}")
     if author_role_filter:
         role_values = ", ".join(f'"{r}"' for r in AUTHOR_ROLE_FILTER_VALUES[author_role_filter])
         meili_filters.append(f'record_type = "{Material.RecordType.PUBLICATION}"')
         meili_filters.append(f"author_role IN [{role_values}]")
+    if cas_partition:
+        _, cas_variants = normalize_cas_partition(cas_partition)
+        if cas_variants:
+            cas_values = ", ".join(f'"{_escape_meili_filter_value(v)}"' for v in cas_variants)
+            meili_filters.append(f'record_type = "{Material.RecordType.PUBLICATION}"')
+            meili_filters.append(f"cas_partition IN [{cas_values}]")
+    if ccf_rank:
+        ccf_norm = normalize_ccf_rank(ccf_rank)
+        if ccf_norm:
+            meili_filters.append(f'record_type = "{Material.RecordType.PUBLICATION}"')
+            meili_filters.append(f'ccf_rank = "{_escape_meili_filter_value(ccf_norm)}"')
     if has_file is True:
         meili_filters.append("has_file = true")
     elif has_file is False:
@@ -339,9 +465,13 @@ def apply_material_queryset_filters(
     document_after=None,
     document_before=None,
     year_int: int | None = None,
+    year_from: int | None = None,
+    year_to: int | None = None,
     author_filter: str = "",
     author_role_filter: str = "",
     journal_filter: str = "",
+    cas_partition: str = "",
+    ccf_rank: str = "",
     volume_filter: str = "",
     issue_filter: str = "",
     doi_filter: str = "",
@@ -398,6 +528,20 @@ def apply_material_queryset_filters(
         qs = qs.filter(Q(record_type=Material.RecordType.PUBLICATION) & build_author_role_filter_q(author_role_filter))
     if journal_filter:
         qs = qs.filter(Q(record_type=Material.RecordType.PUBLICATION) & build_journal_filter_q(journal_filter))
+    if cas_partition:
+        _, cas_variants = normalize_cas_partition(cas_partition)
+        if cas_variants:
+            cas_q = Q()
+            for variant in cas_variants:
+                cas_q |= Q(publication__journal__cas_partition__iexact=variant)
+            qs = qs.filter(Q(record_type=Material.RecordType.PUBLICATION) & cas_q)
+    if ccf_rank:
+        ccf_norm = normalize_ccf_rank(ccf_rank)
+        if ccf_norm:
+            qs = qs.filter(
+                record_type=Material.RecordType.PUBLICATION,
+                publication__journal__ccf_rank__iexact=ccf_norm,
+            )
     if year_int is not None:
         if year_int < 9999:
             year_start, year_end = year_date_bounds(year_int)
@@ -414,6 +558,40 @@ def apply_material_queryset_filters(
             | (~Q(record_type=Material.RecordType.PUBLICATION) & doc_date_q)
             | (Q(record_type=Material.RecordType.PROJECT) & Q(extra_metadata__project_year=str(year_int)))
             | (Q(record_type=Material.RecordType.THESIS) & Q(extra_metadata__graduation_year=str(year_int)))
+        )
+    if year_from is not None:
+        lower_date = date(year_from, 1, 1)
+        qs = qs.filter(
+            (
+                Q(record_type=Material.RecordType.PUBLICATION)
+                & (
+                    Q(publication__publication_year__gte=year_from)
+                    | (Q(publication__publication_year__isnull=True) & Q(publication__publication_date__gte=lower_date))
+                )
+            )
+            | (~Q(record_type=Material.RecordType.PUBLICATION) & Q(document_date__gte=lower_date))
+            | (Q(record_type=Material.RecordType.PROJECT) & Q(extra_metadata__project_year__gte=str(year_from)))
+            | (Q(record_type=Material.RecordType.THESIS) & Q(extra_metadata__graduation_year__gte=str(year_from)))
+        )
+    if year_to is not None:
+        upper_date = date(year_to, 12, 31)
+        qs = qs.filter(
+            (
+                Q(record_type=Material.RecordType.PUBLICATION)
+                & (
+                    Q(publication__publication_year__lte=year_to)
+                    | (Q(publication__publication_year__isnull=True) & Q(publication__publication_date__lte=upper_date))
+                )
+            )
+            | (~Q(record_type=Material.RecordType.PUBLICATION) & Q(document_date__lte=upper_date))
+            | (
+                Q(record_type=Material.RecordType.PROJECT)
+                & Q(extra_metadata__project_year__gte="1000", extra_metadata__project_year__lte=str(year_to))
+            )
+            | (
+                Q(record_type=Material.RecordType.THESIS)
+                & Q(extra_metadata__graduation_year__gte="1000", extra_metadata__graduation_year__lte=str(year_to))
+            )
         )
     if volume_filter:
         qs = qs.filter(record_type=Material.RecordType.PUBLICATION, publication__volume__icontains=volume_filter)
@@ -519,9 +697,13 @@ def apply_material_list_filters(
     document_after=None,
     document_before=None,
     year_int: int | None = None,
+    year_from: int | None = None,
+    year_to: int | None = None,
     author_filter: str = "",
     author_role_filter: str = "",
     journal_filter: str = "",
+    cas_partition: str = "",
+    ccf_rank: str = "",
     volume_filter: str = "",
     issue_filter: str = "",
     doi_filter: str = "",
@@ -597,8 +779,40 @@ def apply_material_list_filters(
             and hasattr(item, "publication")
             and publication_matches_journal(item.publication, journal_filter, matched_journals=matched_journals)
         ]
+    if cas_partition:
+        _, cas_variants = normalize_cas_partition(cas_partition)
+        if cas_variants:
+            cas_cf = {v.casefold() for v in cas_variants}
+            results = [
+                item
+                for item in results
+                if item.record_type == Material.RecordType.PUBLICATION
+                and hasattr(item, "publication")
+                and getattr(item.publication, "journal_id", None)
+                and (getattr(item.publication.journal, "cas_partition", "") or "").strip().casefold() in cas_cf
+            ]
+    if ccf_rank:
+        ccf_norm = normalize_ccf_rank(ccf_rank)
+        if ccf_norm:
+            results = [
+                item
+                for item in results
+                if item.record_type == Material.RecordType.PUBLICATION
+                and hasattr(item, "publication")
+                and getattr(item.publication, "journal_id", None)
+                and (getattr(item.publication.journal, "ccf_rank", "") or "").strip().upper() == ccf_norm
+            ]
     if year_int is not None:
         results = [item for item in results if material_matches_year(item, year_int)]
+    if year_from is not None or year_to is not None:
+        results = [
+            item
+            for item in results
+            if any(
+                (year_from is None or y >= year_from) and (year_to is None or y <= year_to)
+                for y in extract_effective_years(item)
+            )
+        ]
     if volume_filter:
         results = [
             item
@@ -837,14 +1051,30 @@ def resolve_material_snippets(
     return resolved
 
 
-def build_publication_queryset(user, params: dict, *, search_fn=None):
+def build_publication_queryset(user, params: dict, *, token=None, search_fn=None):
     if search_fn is None:
         from ..views._helpers import _call_search_materials
 
         search_fn = _call_search_materials
 
+    cas_canonical, cas_variants = normalize_cas_partition(params.get("cas_partition", ""))
+    ccf_norm = normalize_ccf_rank(params.get("ccf_rank", ""))
+    year_from = parse_year_bound(params.get("year_from"), field_name="year_from")
+    year_to = parse_year_bound(params.get("year_to"), field_name="year_to")
+    validate_year_range(year_from, year_to)
+
+    raw_group = strip_nul(str(params.get("group") or "")).strip()
+    target_group = None
+    if raw_group:
+        group_pk = _parse_ascii_int(raw_group)
+        if group_pk is None:
+            raise PublicationGroupNotFoundError(raw_group)
+        target_group = accessible_groups(user, token=token).filter(pk=group_pk).first()
+        if target_group is None:
+            raise PublicationGroupNotFoundError(group_pk)
+
     items = (
-        accessible_materials(user)
+        accessible_materials(user, token=token)
         .filter(record_type=Material.RecordType.PUBLICATION)
         .select_related("publication", "publication__journal", "category", "current_version")
         .defer("current_version__extracted_text")
@@ -870,14 +1100,23 @@ def build_publication_queryset(user, params: dict, *, search_fn=None):
     if query:
         meili_filters = build_meili_material_filters(
             record_type=Material.RecordType.PUBLICATION,
+            group_pk=target_group.pk if target_group is not None else None,
+            year_from=year_from,
+            year_to=year_to,
+            author_role_filter=params.get("author_role") or "",
+            cas_partition=cas_canonical,
+            ccf_rank=ccf_norm,
             has_file=has_file,
             status_filter=status_filter,
             tag_filters=tag_filters,
         )
+        search_kwargs = {"meili_filters": meili_filters}
+        if token is not None:
+            search_kwargs["token"] = token
         search_res = search_fn(
             user,
             query,
-            meili_filters=meili_filters,
+            **search_kwargs,
         )
         if isinstance(search_res, list):
             matched_ids = [item.pk for item in search_res if item.record_type == Material.RecordType.PUBLICATION]
@@ -904,16 +1143,31 @@ def build_publication_queryset(user, params: dict, *, search_fn=None):
                 publication__publication_date__lte=date(9999, 12, 31),
             )
         items = items.filter(Q(publication__publication_year=target_year) | pub_date_q)
+    if year_from is not None:
+        items = items.filter(
+            Q(publication__publication_year__gte=year_from)
+            | Q(publication__publication_year__isnull=True, publication__publication_date__gte=date(year_from, 1, 1))
+        )
+    if year_to is not None:
+        items = items.filter(
+            Q(publication__publication_year__lte=year_to)
+            | Q(publication__publication_year__isnull=True, publication__publication_date__lte=date(year_to, 12, 31))
+        )
     if params.get("author"):
         items = items.filter(build_author_filter_q(params["author"]))
     if params.get("journal"):
         items = items.filter(build_journal_filter_q(params["journal"]))
     if params.get("author_role"):
         items = items.filter(build_author_role_filter_q(params["author_role"]))
-    group_pk = _parse_ascii_int(params.get("group", ""))
-    if group_pk is not None:
-        group = get_object_or_404(accessible_groups(user), pk=group_pk)
-        items = items.filter(groups=group)
+    if cas_variants:
+        cas_q = Q()
+        for variant in cas_variants:
+            cas_q |= Q(publication__journal__cas_partition__iexact=variant)
+        items = items.filter(cas_q)
+    if ccf_norm:
+        items = items.filter(publication__journal__ccf_rank__iexact=ccf_norm)
+    if target_group is not None:
+        items = items.filter(groups=target_group)
     if tag_filters or starred_filter is not None or has_file is not None or status_filter:
         items = apply_material_queryset_filters(
             items,

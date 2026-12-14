@@ -24,13 +24,17 @@ from ..metadata_schemas import (
     extract_effective_years,
 )
 from .hybrid import (
+    _ORIG_FETCH_EMBEDDING,
+    _ORIG_FETCH_EMBEDDINGS_BATCH,
     build_embedding_text_for_material,
     build_meili_embedders_config,
     fetch_embedding,
+    fetch_embeddings_batch,
     is_semantic_search_enabled,
 )
 
 logger = logging.getLogger(__name__)
+_UNSET = object()
 _MEILI_SESSION = requests.Session()
 _ENSURED_INDEX_KEYS: set[tuple[str, str]] = set()
 _ENSURED_INDEX_LOCK = threading.Lock()
@@ -337,7 +341,7 @@ def build_effective_synonym_map(*, include_defaults: bool = True) -> dict[str, l
 def _compat(name, local_obj, orig_obj):
     if local_obj is not orig_obj:
         return local_obj
-    for mod_name in ("library.services.search", "library.search"):
+    for mod_name in ("library.services.search", "library.search", "library.services.search.hybrid"):
         shim = sys.modules.get(mod_name)
         if shim is not None:
             shim_obj = getattr(shim, name, orig_obj)
@@ -555,32 +559,66 @@ def index_versions(versions_or_ids, chunk_size=50):
             raise
         logger.exception("Could not initialize search index for batch indexing")
         return
+    eff_chunk_size = max(1, int(chunk_size or 50))
     doc_fn = _compat("search_document", search_document, _ORIG_SEARCH_DOCUMENT)
-    if doc_fn is _ORIG_SEARCH_DOCUMENT:
+    mat_doc_fn = _compat(
+        "search_document_for_material",
+        search_document_for_material,
+        _ORIG_SEARCH_DOCUMENT_FOR_MATERIAL,
+    )
+    use_batched_helpers = doc_fn is _ORIG_SEARCH_DOCUMENT and mat_doc_fn is _ORIG_SEARCH_DOCUMENT_FOR_MATERIAL
+    req_mod = _compat("requests", requests, _ORIG_REQUESTS)
+    headers_fn = _compat("_headers", _headers, _ORIG_HEADERS)
+    if use_batched_helpers:
         folder_path_map = _build_ancestor_folder_path_map(
             [v.material.folder_id for v in versions if v.material.folder_id]
         )
         annotations_map = _build_annotations_text_map([v.material_id for v in versions])
+        semantic_enabled = is_semantic_search_enabled()
+        batch_embed_fn = (
+            _compat("fetch_embeddings_batch", fetch_embeddings_batch, _ORIG_FETCH_EMBEDDINGS_BATCH)
+            if semantic_enabled
+            else None
+        )
+        for idx in range(0, len(versions), eff_chunk_size):
+            batch_versions = versions[idx : idx + eff_chunk_size]
+            vector_map: dict[int, list[float] | None] = {}
+            if semantic_enabled and batch_embed_fn is not None:
+                texts = [build_embedding_text_for_material(ver.material, ver) for ver in batch_versions]
+                vectors = batch_embed_fn(texts, batch_size=eff_chunk_size)
+                vector_map = {ver.pk: vec for ver, vec in zip(batch_versions, vectors, strict=True)}
 
-        def _version_doc_builder(ver):
-            return search_document_for_material(
-                ver.material,
-                version=ver,
-                folder_path_map=folder_path_map,
-                annotations_map=annotations_map,
-            )
+            def _version_doc_builder(ver, *, _vmap=vector_map):
+                return mat_doc_fn(
+                    ver.material,
+                    version=ver,
+                    folder_path_map=folder_path_map,
+                    annotations_map=annotations_map,
+                    vector=_vmap.get(ver.pk, _UNSET),
+                )
+
+            for documents in _iter_json_batches(batch_versions, _version_doc_builder, max_count=eff_chunk_size):
+                try:
+                    _put_documents_with_retry(req_mod, headers_fn, url, json_payload=documents, timeout=30)
+                except requests.RequestException:
+                    if _is_in_rq_worker():
+                        raise
+                    logger.exception("Could not batch update search index for %s documents", len(documents))
     else:
-        _version_doc_builder = doc_fn
+        if doc_fn is not _ORIG_SEARCH_DOCUMENT:
+            _version_doc_builder = doc_fn
+        else:
 
-    req_mod = _compat("requests", requests, _ORIG_REQUESTS)
-    headers_fn = _compat("_headers", _headers, _ORIG_HEADERS)
-    for documents in _iter_json_batches(versions, _version_doc_builder, max_count=chunk_size):
-        try:
-            _put_documents_with_retry(req_mod, headers_fn, url, json_payload=documents, timeout=30)
-        except requests.RequestException:
-            if _is_in_rq_worker():
-                raise
-            logger.exception("Could not batch update search index for %s documents", len(documents))
+            def _version_doc_builder(ver):
+                return mat_doc_fn(ver.material, version=ver)
+
+        for documents in _iter_json_batches(versions, _version_doc_builder, max_count=eff_chunk_size):
+            try:
+                _put_documents_with_retry(req_mod, headers_fn, url, json_payload=documents, timeout=30)
+            except requests.RequestException:
+                if _is_in_rq_worker():
+                    raise
+                logger.exception("Could not batch update search index for %s documents", len(documents))
 
 
 def index_material(material_or_id):
@@ -662,6 +700,7 @@ def index_materials(materials_or_ids, chunk_size=50):
             raise
         logger.exception("Could not initialize search index for batch indexing")
         return
+    eff_chunk_size = max(1, int(chunk_size or 50))
     sd_fn = _compat("search_document", search_document, _ORIG_SEARCH_DOCUMENT)
     mat_doc_fn = _compat(
         "search_document_for_material",
@@ -673,23 +712,55 @@ def index_materials(materials_or_ids, chunk_size=50):
         _build_ancestor_folder_path_map([m.folder_id for m in materials if m.folder_id]) if use_batched_maps else None
     )
     annotations_map = _build_annotations_text_map([m.pk for m in materials]) if use_batched_maps else None
-
-    def _doc_builder(mat):
-        if sd_fn is not _ORIG_SEARCH_DOCUMENT and mat.current_version_id:
-            return sd_fn(mat.current_version)
-        if use_batched_maps:
-            return mat_doc_fn(mat, folder_path_map=folder_path_map, annotations_map=annotations_map)
-        return mat_doc_fn(mat)
-
     req_mod = _compat("requests", requests, _ORIG_REQUESTS)
     headers_fn = _compat("_headers", _headers, _ORIG_HEADERS)
-    for payload_bytes in _iter_json_batches(materials, _doc_builder, max_count=chunk_size, return_bytes=True):
-        try:
-            _put_documents_with_retry(req_mod, headers_fn, url, data=payload_bytes, timeout=30)
-        except requests.RequestException:
-            if _is_in_rq_worker():
-                raise
-            logger.exception("Could not batch update search index for materials")
+
+    if use_batched_maps:
+        semantic_enabled = is_semantic_search_enabled()
+        batch_embed_fn = (
+            _compat("fetch_embeddings_batch", fetch_embeddings_batch, _ORIG_FETCH_EMBEDDINGS_BATCH)
+            if semantic_enabled
+            else None
+        )
+        for idx in range(0, len(materials), eff_chunk_size):
+            batch_materials = materials[idx : idx + eff_chunk_size]
+            vector_map: dict[int, list[float] | None] = {}
+            if semantic_enabled and batch_embed_fn is not None:
+                texts = [build_embedding_text_for_material(mat) for mat in batch_materials]
+                vectors = batch_embed_fn(texts, batch_size=eff_chunk_size)
+                vector_map = {mat.pk: vec for mat, vec in zip(batch_materials, vectors, strict=True)}
+
+            def _doc_builder(mat, *, _vmap=vector_map):
+                return mat_doc_fn(
+                    mat,
+                    folder_path_map=folder_path_map,
+                    annotations_map=annotations_map,
+                    vector=_vmap.get(mat.pk, _UNSET),
+                )
+
+            for payload_bytes in _iter_json_batches(
+                batch_materials, _doc_builder, max_count=eff_chunk_size, return_bytes=True
+            ):
+                try:
+                    _put_documents_with_retry(req_mod, headers_fn, url, data=payload_bytes, timeout=30)
+                except requests.RequestException:
+                    if _is_in_rq_worker():
+                        raise
+                    logger.exception("Could not batch update search index for materials")
+    else:
+
+        def _doc_builder(mat):
+            if sd_fn is not _ORIG_SEARCH_DOCUMENT and mat.current_version_id:
+                return sd_fn(mat.current_version)
+            return mat_doc_fn(mat)
+
+        for payload_bytes in _iter_json_batches(materials, _doc_builder, max_count=eff_chunk_size, return_bytes=True):
+            try:
+                _put_documents_with_retry(req_mod, headers_fn, url, data=payload_bytes, timeout=30)
+            except requests.RequestException:
+                if _is_in_rq_worker():
+                    raise
+                logger.exception("Could not batch update search index for materials")
 
 
 def delete_materials_from_index(material_ids):
@@ -773,6 +844,7 @@ def search_document_for_material(
     *,
     folder_path_map: dict[int, str] | None = None,
     annotations_map: dict[int, str] | None = None,
+    vector=_UNSET,
 ) -> dict:
     ver = version if version is not None else material.current_version
     effective_date = None
@@ -836,10 +908,13 @@ def search_document_for_material(
         "uploaded_at": int(material.created_at.timestamp()),
         "updated_at": int(updated_ts.timestamp()) if updated_ts is not None else 0,
         "extension": (ver.extension or "") if ver is not None else "",
+        "cas_partition": "",
+        "ccf_rank": "",
     }
     if material.record_type == Material.RecordType.PUBLICATION:
         publication = getattr(material, "publication", None)
         if publication:
+            journal = getattr(publication, "journal", None) if getattr(publication, "journal_id", None) else None
             document.update(
                 {
                     "authors": publication.authors,
@@ -849,6 +924,8 @@ def search_document_for_material(
                     "corresponding_authors": publication.corresponding_authors,
                     "journal_name": publication.displayed_journal,
                     "journal_abbreviation": publication.journal_abbreviation,
+                    "cas_partition": (getattr(journal, "cas_partition", "") or "").strip() if journal else "",
+                    "ccf_rank": (getattr(journal, "ccf_rank", "") or "").strip() if journal else "",
                     "publication_year": publication.publication_year
                     or (publication.publication_date.year if publication.publication_date else None),
                     "volume": publication.volume,
@@ -858,8 +935,13 @@ def search_document_for_material(
                     "bibtex_raw": publication.bibtex_raw,
                 }
             )
-    if is_semantic_search_enabled():
-        vec = fetch_embedding(build_embedding_text_for_material(material, ver))
+    if vector is not _UNSET:
+        if vector:
+            document["_vectors"] = {"default": vector}
+    elif is_semantic_search_enabled():
+        vec = _compat("fetch_embedding", fetch_embedding, _ORIG_FETCH_EMBEDDING)(
+            build_embedding_text_for_material(material, ver)
+        )
         if vec:
             document["_vectors"] = {"default": vec}
     return document
@@ -915,6 +997,8 @@ def update_index_settings(index_uid=None):
             "effective_years",
             "publication_year",
             "author_role",
+            "cas_partition",
+            "ccf_rank",
             "folder_id",
             "folder_path",
             "uploaded_by_id",
@@ -1195,11 +1279,24 @@ def rebuild_search_index_all(chunk_size=50, *, ignore_disabled=False):
         _ORIG_SEARCH_DOCUMENT_FOR_MATERIAL,
     )
 
-    def _doc_builder(mat, *, folder_path_map=None, annotations_map=None):
+    use_batched_helpers = sd_fn is _ORIG_SEARCH_DOCUMENT and mat_doc_fn is _ORIG_SEARCH_DOCUMENT_FOR_MATERIAL
+    semantic_enabled = use_batched_helpers and is_semantic_search_enabled()
+    batch_embed_fn = (
+        _compat("fetch_embeddings_batch", fetch_embeddings_batch, _ORIG_FETCH_EMBEDDINGS_BATCH)
+        if semantic_enabled
+        else None
+    )
+
+    def _doc_builder(mat, *, folder_path_map=None, annotations_map=None, vector=_UNSET):
         if sd_fn is not _ORIG_SEARCH_DOCUMENT and mat.current_version_id:
             return sd_fn(mat.current_version)
-        if sd_fn is _ORIG_SEARCH_DOCUMENT and mat_doc_fn is _ORIG_SEARCH_DOCUMENT_FOR_MATERIAL:
-            return mat_doc_fn(mat, folder_path_map=folder_path_map, annotations_map=annotations_map)
+        if use_batched_helpers:
+            return mat_doc_fn(
+                mat,
+                folder_path_map=folder_path_map,
+                annotations_map=annotations_map,
+                vector=vector,
+            )
         return mat_doc_fn(mat)
 
     temp_uid = f"{settings.MEILI_INDEX}__rebuild_{int(time.time())}_{uuid.uuid4().hex[:8]}"
@@ -1252,29 +1349,39 @@ def rebuild_search_index_all(chunk_size=50, *, ignore_disabled=False):
                 scanned_versions[mat.pk] = (mat.updated_at, mat.current_version_id)
             chunk_folder_paths = _build_ancestor_folder_path_map([m.folder_id for m in chunk_materials if m.folder_id])
             chunk_annotations = _build_annotations_text_map([m.pk for m in chunk_materials])
-            for payload_bytes in _iter_json_batches(
-                chunk_materials,
-                lambda m, fpm=chunk_folder_paths, am=chunk_annotations: _doc_builder(
-                    m, folder_path_map=fpm, annotations_map=am
-                ),
-                max_count=chunk_size,
-                return_bytes=True,
-            ):
-                put_resp = req_fn(
-                    "put",
-                    req_mod,
-                    put_url,
-                    data=payload_bytes,
-                    headers=headers_fn(),
-                    timeout=60,
-                )
-                put_resp.raise_for_status()
-                put_json = put_resp.json()
-                task_uid = put_json.get("taskUid") if isinstance(put_json, dict) else None
-                if task_uid is not None:
-                    pending_tasks.append(task_uid)
-                    while len(pending_tasks) >= 4:
-                        wait_fn(pending_tasks.popleft())
+            for idx in range(0, len(chunk_materials), chunk_size):
+                sub_materials = chunk_materials[idx : idx + chunk_size]
+                sub_vectors: dict[int, list[float] | None] = {}
+                if semantic_enabled and batch_embed_fn is not None:
+                    texts = [build_embedding_text_for_material(m) for m in sub_materials]
+                    vecs = batch_embed_fn(texts, batch_size=chunk_size)
+                    sub_vectors = {m.pk: vec for m, vec in zip(sub_materials, vecs, strict=True)}
+                for payload_bytes in _iter_json_batches(
+                    sub_materials,
+                    lambda m, fpm=chunk_folder_paths, am=chunk_annotations, vm=sub_vectors: _doc_builder(
+                        m,
+                        folder_path_map=fpm,
+                        annotations_map=am,
+                        vector=vm.get(m.pk, _UNSET),
+                    ),
+                    max_count=chunk_size,
+                    return_bytes=True,
+                ):
+                    put_resp = req_fn(
+                        "put",
+                        req_mod,
+                        put_url,
+                        data=payload_bytes,
+                        headers=headers_fn(),
+                        timeout=60,
+                    )
+                    put_resp.raise_for_status()
+                    put_json = put_resp.json()
+                    task_uid = put_json.get("taskUid") if isinstance(put_json, dict) else None
+                    if task_uid is not None:
+                        pending_tasks.append(task_uid)
+                        while len(pending_tasks) >= 4:
+                            wait_fn(pending_tasks.popleft())
             count += len(chunk_materials)
         while pending_tasks:
             wait_fn(pending_tasks.popleft())
@@ -1310,30 +1417,40 @@ def rebuild_search_index_all(chunk_size=50, *, ignore_disabled=False):
                     [m.folder_id for m in active_replay if m.folder_id]
                 )
                 replay_annotations = _build_annotations_text_map([m.pk for m in active_replay])
-                for docs_batch in _iter_json_batches(
-                    active_replay,
-                    lambda m, fpm=replay_folder_paths, am=replay_annotations: _doc_builder(
-                        m, folder_path_map=fpm, annotations_map=am
-                    ),
-                    max_count=chunk_size,
-                    return_bytes=False,
-                ):
-                    replay_bytes = json.dumps(docs_batch, ensure_ascii=False).encode("utf-8")
-                    put_resp = req_fn(
-                        "put",
-                        req_mod,
-                        put_url,
-                        data=replay_bytes,
-                        headers=headers_fn(),
-                        timeout=60,
-                    )
-                    put_resp.raise_for_status()
-                    put_json = put_resp.json()
-                    task_uid = put_json.get("taskUid") if isinstance(put_json, dict) else None
-                    if task_uid is not None:
-                        pending_tasks.append(task_uid)
-                        while len(pending_tasks) >= 4:
-                            wait_fn(pending_tasks.popleft())
+                for idx in range(0, len(active_replay), chunk_size):
+                    sub_replay = active_replay[idx : idx + chunk_size]
+                    replay_vectors: dict[int, list[float] | None] = {}
+                    if semantic_enabled and batch_embed_fn is not None:
+                        texts = [build_embedding_text_for_material(m) for m in sub_replay]
+                        vecs = batch_embed_fn(texts, batch_size=chunk_size)
+                        replay_vectors = {m.pk: vec for m, vec in zip(sub_replay, vecs, strict=True)}
+                    for docs_batch in _iter_json_batches(
+                        sub_replay,
+                        lambda m, fpm=replay_folder_paths, am=replay_annotations, vm=replay_vectors: _doc_builder(
+                            m,
+                            folder_path_map=fpm,
+                            annotations_map=am,
+                            vector=vm.get(m.pk, _UNSET),
+                        ),
+                        max_count=chunk_size,
+                        return_bytes=False,
+                    ):
+                        replay_bytes = json.dumps(docs_batch, ensure_ascii=False).encode("utf-8")
+                        put_resp = req_fn(
+                            "put",
+                            req_mod,
+                            put_url,
+                            data=replay_bytes,
+                            headers=headers_fn(),
+                            timeout=60,
+                        )
+                        put_resp.raise_for_status()
+                        put_json = put_resp.json()
+                        task_uid = put_json.get("taskUid") if isinstance(put_json, dict) else None
+                        if task_uid is not None:
+                            pending_tasks.append(task_uid)
+                            while len(pending_tasks) >= 4:
+                                wait_fn(pending_tasks.popleft())
         if deleted_replay_ids:
             del_batch_url = f"{settings.MEILI_URL}/indexes/{temp_uid}/documents/delete-batch"
             for idx in range(0, len(deleted_replay_ids), 1000):

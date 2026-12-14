@@ -1,18 +1,34 @@
 import difflib
+import json
 from pathlib import Path
 import re
+import shutil
+import time as time_mod
+import uuid
 
 from django import forms
+from django.conf import settings
+from django.core.files.base import ContentFile
+from django.core.files.storage import default_storage
+from django.db import transaction
 from pypdf import PdfReader
 
-from ..models import ArchiveGroup, Material, PublicationMetadata
-from ..permissions import accessible_groups, requires_public_upload_confirmation
+from ..models import ArchiveGroup, AuditLog, Folder, Material, PublicationMetadata
+from ..permissions import (
+    accessible_groups,
+    accessible_materials,
+    can_edit_material,
+    is_folder_tree_locked,
+    is_restricted_security_role,
+    requires_public_upload_confirmation,
+)
 from ..views._helpers import _compat
 from . import uploads as uploads_service
 from .bibliography import (
     annotate_bib_duplicates,
     build_active_journal_lookup,
     build_publication_duplicate_maps,
+    extract_publication_arxiv_id,
     match_active_journal,
     normalize_bib_keywords,
     normalize_doi,
@@ -20,8 +36,9 @@ from .bibliography import (
     parse_bibtex_batch,
     save_publication,
 )
-from .metadata_extract import extract_pdf_metadata
-from .validation import parse_ascii_int
+from .content_security import apply_content_security_scan
+from .metadata_extract import extract_pdf_metadata, normalize_arxiv_id
+from .validation import parse_ascii_int, strip_nul
 
 _BIB_FIELD_RE = re.compile(
     r"\b(?P<key>author_role|corresponding_authors|corresponding|shortjournal|journalabbr|journal_abbreviation)\s*=\s*"
@@ -259,8 +276,17 @@ def prepare_bibtex_preview_entries(
             entry["publication_date_obj"].isoformat() if entry["publication_date_obj"] else empty_date_value
         )
 
-    doi_map, title_map = (dup_maps_fn or build_publication_duplicate_maps)(user, token=token)
-    (annotate_dup_fn or annotate_bib_duplicates)(entries, doi_map, title_map)
+    dup_result = (dup_maps_fn or build_publication_duplicate_maps)(user, token=token)
+    if isinstance(dup_result, tuple) and len(dup_result) == 3:
+        doi_map, title_map, arxiv_map = dup_result
+    else:
+        doi_map, title_map = dup_result
+        arxiv_map = {}
+    annot_fn = annotate_dup_fn or annotate_bib_duplicates
+    if annot_fn is annotate_bib_duplicates:
+        annot_fn(entries, doi_map, title_map, arxiv_map=arxiv_map)
+    else:
+        annot_fn(entries, doi_map, title_map)
     return parsed_batch
 
 
@@ -412,10 +438,14 @@ def extract_pdf_match_signals(file_obj, *, filename: str = "") -> dict:
             pass
 
     pdf_title = (meta.get("title") or "").strip()
+    raw_arxiv = meta.get("arxiv_id", "") or ""
+    norm_arxiv = normalize_arxiv_id(raw_arxiv) or normalize_arxiv_id(Path(clean_name).stem)
     return {
         "original_name": clean_name,
         "doi": normalize_doi(meta.get("doi", "")),
         "raw_doi": meta.get("doi", ""),
+        "arxiv_id": norm_arxiv,
+        "raw_arxiv_id": raw_arxiv or norm_arxiv,
         "title": pdf_title or stem_clean,
         "norm_title": normalize_title(pdf_title),
         "filename_title": normalize_title(stem_clean),
@@ -427,7 +457,7 @@ def match_pdfs_to_bib_entries(
     entries: list[dict],
     pdf_signals: list[dict],
     *,
-    title_threshold: float = 0.88,
+    title_threshold: float = 0.85,
 ) -> dict:
     entry_matches: dict[int, dict] = {}
     used_pdfs: set[int] = set()
@@ -449,6 +479,34 @@ def match_pdfs_to_bib_entries(
                     "score": 1.0,
                 }
                 entry_matches[entry_idx] = match_info
+                used_pdfs.add(pdf_idx)
+                break
+
+    # Pass 1.5: exact normalized arXiv ID match
+    for entry in entries:
+        entry_idx = entry["index"]
+        if entry_idx in entry_matches:
+            continue
+        entry_arxiv = extract_publication_arxiv_id(
+            arxiv_id=entry.get("arxiv_id", ""),
+            url=entry.get("url", ""),
+            doi=entry.get("doi", ""),
+            bibtex_raw=entry.get("bibtex_raw", ""),
+            extra_metadata=entry.get("extra_metadata"),
+        )
+        if not entry_arxiv:
+            continue
+        for pdf_idx, pdf in enumerate(pdf_signals):
+            if pdf_idx in used_pdfs:
+                continue
+            pdf_arxiv = normalize_arxiv_id(pdf.get("arxiv_id", ""))
+            if pdf_arxiv and pdf_arxiv == entry_arxiv:
+                entry_matches[entry_idx] = {
+                    "pdf_index": pdf_idx,
+                    "original_name": pdf["original_name"],
+                    "method": "arxiv_id",
+                    "score": 1.0,
+                }
                 used_pdfs.add(pdf_idx)
                 break
 
@@ -561,3 +619,613 @@ def create_imported_publications(
 
 def check_bib_public_confirmation(user, selected_groups, *, token=None) -> bool:
     return requires_public_upload_confirmation(accessible_groups(user, token=token), selected_groups)
+
+
+MATCH_PDF_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+MATCH_PDF_MAX_BATCH = 50
+
+
+class PdfMatchBatchError(Exception):
+    def __init__(self, message: str, *, code: str = "VALIDATION_ERROR", status: int = 400, details: dict | None = None):
+        super().__init__(message)
+        self.message = message
+        self.code = code
+        self.status = status
+        self.details = details or {}
+
+
+def validate_match_pdf_staging_token(raw_token: str) -> str:
+    cleaned = strip_nul(raw_token or "").strip()
+    if not cleaned or not MATCH_PDF_TOKEN_RE.fullmatch(cleaned):
+        raise PdfMatchBatchError(
+            "Invalid or malformed staging_token.",
+            code="VALIDATION_ERROR",
+            status=400,
+            details={"field": "staging_token"},
+        )
+    return cleaned
+
+
+def _match_pdf_staging_dir(user_id: int, token: str) -> str:
+    return f"_pending_uploads/{int(user_id)}/pub_match_{token}"
+
+
+def _check_match_storage_headroom(total_bytes: int) -> None:
+    max_batch_bytes = max(1, int(getattr(settings, "MAX_BATCH_UPLOAD_SIZE", 1024 * 1024 * 1024)))
+    if total_bytes > max_batch_bytes:
+        raise PdfMatchBatchError(
+            f"本次批量 PDF 总大小超过 {uploads_service.format_size_limit(max_batch_bytes)} 上限。",
+            code="PAYLOAD_TOO_LARGE",
+            status=413,
+            details={"max_batch_bytes": max_batch_bytes, "total_bytes": total_bytes},
+        )
+    max_user_staged = max(1, int(getattr(settings, "MAX_CHUNKED_STAGED_BYTES_PER_USER", 4 * 1024 * 1024 * 1024)))
+    if total_bytes > max_user_staged:
+        raise PdfMatchBatchError(
+            "超出单用户暂存字节配额限制。",
+            code="QUOTA_EXCEEDED",
+            status=429,
+            details={"limit_bytes": max_user_staged, "total_bytes": total_bytes},
+        )
+    min_free = max(0, int(getattr(settings, "MEDIA_MIN_FREE_BYTES", 100 * 1024 * 1024)))
+    try:
+        media_root = Path(settings.MEDIA_ROOT).resolve()
+        media_root.mkdir(parents=True, exist_ok=True)
+        disk_free = shutil.disk_usage(media_root).free
+    except OSError:
+        disk_free = None
+    if disk_free is not None and (disk_free - total_bytes) < min_free:
+        raise PdfMatchBatchError(
+            "服务器可用磁盘空间不足，无法完成批量 PDF 挂载。",
+            code="INSUFFICIENT_STORAGE",
+            status=507,
+            details={"free_bytes": int(disk_free), "required_headroom_bytes": int(total_bytes + min_free)},
+        )
+
+
+def validate_pdf_upload_batch(pdf_files: list) -> int:
+    if not pdf_files:
+        raise PdfMatchBatchError("请至少选择一个 PDF 文件。", code="VALIDATION_ERROR", status=400)
+    if len(pdf_files) > MATCH_PDF_MAX_BATCH:
+        raise PdfMatchBatchError(
+            f"单次最多上传 {MATCH_PDF_MAX_BATCH} 份 PDF 文件。",
+            code="VALIDATION_ERROR",
+            status=400,
+            details={"max_files": MATCH_PDF_MAX_BATCH, "count": len(pdf_files)},
+        )
+    max_single = max(1, int(getattr(settings, "MAX_UPLOAD_SIZE", 100 * 1024 * 1024)))
+    total_bytes = 0
+    for idx, uploaded in enumerate(pdf_files):
+        clean_name = uploads_service.clean_upload_filename(getattr(uploaded, "name", f"file_{idx}.pdf"))
+        size = int(getattr(uploaded, "size", 0) or 0)
+        if size <= 0:
+            raise PdfMatchBatchError(f"PDF 文件“{clean_name}”不能为空。", code="VALIDATION_ERROR", status=400)
+        if size > max_single:
+            raise PdfMatchBatchError(
+                f"PDF 文件“{clean_name}”超过单文件上限 ({uploads_service.format_size_limit(max_single)})。",
+                code="PAYLOAD_TOO_LARGE",
+                status=413,
+                details={"filename": clean_name, "max_upload_size": max_single},
+            )
+        if Path(clean_name).suffix.lower() != ".pdf":
+            raise PdfMatchBatchError(
+                f"文件“{clean_name}”不是 .pdf 格式。",
+                code="VALIDATION_ERROR",
+                status=400,
+                details={"filename": clean_name},
+            )
+        pos = None
+        try:
+            if hasattr(uploaded, "tell"):
+                pos = uploaded.tell()
+            if hasattr(uploaded, "seek"):
+                uploaded.seek(0)
+            magic = uploaded.read(5) or b""
+        except Exception as exc:
+            raise PdfMatchBatchError(f"无法读取文件“{clean_name}”。", code="VALIDATION_ERROR", status=400) from exc
+        finally:
+            try:
+                if hasattr(uploaded, "seek"):
+                    uploaded.seek(0 if pos is None else pos)
+            except Exception:
+                pass
+        if magic != b"%PDF-":
+            raise PdfMatchBatchError(
+                f"文件“{clean_name}”缺少有效的 %PDF- 文件头签名。",
+                code="VALIDATION_ERROR",
+                status=400,
+                details={"filename": clean_name},
+            )
+        total_bytes += size
+    _check_match_storage_headroom(total_bytes)
+    return total_bytes
+
+
+def get_has_file_zero_candidates(user, *, token=None) -> list[Material]:
+    if is_restricted_security_role(user):
+        return []
+    qs = (
+        accessible_materials(user, token=token)
+        .filter(record_type=Material.RecordType.PUBLICATION, current_version__isnull=True)
+        .select_related("folder", "folder__group", "folder__parent", "publication", "publication__journal")
+        .prefetch_related("groups")
+        .order_by("-updated_at", "-pk")
+    )
+    candidates: list[Material] = []
+    for mat in qs:
+        if mat.is_locked:
+            continue
+        if mat.folder_id and is_folder_tree_locked(mat.folder):
+            continue
+        if can_edit_material(user, mat, token=token):
+            candidates.append(mat)
+    return candidates
+
+
+def publication_to_match_entry(mat: Material, index: int) -> dict:
+    pub = getattr(mat, "publication", None)
+    return {
+        "index": index,
+        "material_id": mat.pk,
+        "title": mat.title,
+        "authors": pub.authors if pub else "",
+        "publication_year": pub.publication_year if pub else None,
+        "journal_name": pub.displayed_journal if pub else "",
+        "doi": pub.doi if pub else "",
+        "url": pub.url if pub else "",
+        "bibtex_raw": pub.bibtex_raw if pub else "",
+        "extra_metadata": mat.extra_metadata if isinstance(mat.extra_metadata, dict) else {},
+        "arxiv_id": extract_publication_arxiv_id(
+            url=pub.url if pub else "",
+            doi=pub.doi if pub else "",
+            bibtex_raw=pub.bibtex_raw if pub else "",
+            extra_metadata=mat.extra_metadata,
+        ),
+    }
+
+
+def stage_match_pdfs_and_preview(user, pdf_files: list, *, token=None) -> dict:
+    validate_pdf_upload_batch(pdf_files)
+    if is_restricted_security_role(user):
+        raise PdfMatchBatchError(
+            "当前安全角色无权挂载 PDF 文件。",
+            code="PERMISSION_DENIED",
+            status=403,
+        )
+
+    candidates = get_has_file_zero_candidates(user, token=token)
+    entries = [publication_to_match_entry(mat, idx) for idx, mat in enumerate(candidates)]
+    staging_token = uuid.uuid4().hex
+    staging_dir = _match_pdf_staging_dir(user.pk, staging_token)
+    pdf_signals: list[dict] = []
+    staged_items: list[dict] = []
+    saved_paths: list[str] = []
+
+    try:
+        for pdf_idx, uploaded_pdf in enumerate(pdf_files):
+            clean_name = uploads_service.clean_upload_filename(uploaded_pdf.name)
+            try:
+                uploads_service.scan_upload_content_security(
+                    uploaded_pdf,
+                    filename=clean_name,
+                    extension=".pdf",
+                    content_type="application/pdf",
+                )
+            except uploads_service.ContentSecurityBlockedError as sec_exc:
+                uploads_service.record_security_flag_audit(
+                    actor=user,
+                    flags=sec_exc.flags,
+                    filename=clean_name,
+                )
+                raise PdfMatchBatchError(
+                    f"文件“{clean_name}”：{sec_exc.detail_message}",
+                    code="CONTENT_SECURITY_BLOCKED",
+                    status=400,
+                    details={"filename": clean_name, "security_flags": sec_exc.flags},
+                ) from sec_exc
+
+            signals = extract_pdf_match_signals(uploaded_pdf, filename=clean_name)
+            if hasattr(uploaded_pdf, "seek"):
+                uploaded_pdf.seek(0)
+            staged_path = default_storage.save(f"{staging_dir}/{pdf_idx}.pdf", uploaded_pdf)
+            saved_paths.append(staged_path)
+            if hasattr(uploaded_pdf, "seek"):
+                uploaded_pdf.seek(0)
+            pdf_signals.append(signals)
+            staged_items.append(
+                {
+                    "pdf_index": pdf_idx,
+                    "original_name": clean_name,
+                    "file_size": int(uploaded_pdf.size),
+                    "staged_path": staged_path,
+                    "doi": signals.get("raw_doi", ""),
+                    "arxiv_id": signals.get("raw_arxiv_id", ""),
+                    "title": signals.get("title", ""),
+                }
+            )
+
+        match_res = match_pdfs_to_bib_entries(entries, pdf_signals, title_threshold=0.85)
+        pdf_to_match: dict[int, dict] = {}
+        for entry_idx, info in match_res["entry_matches"].items():
+            entry = entries[entry_idx]
+            pdf_to_match[info["pdf_index"]] = {
+                "material_id": entry["material_id"],
+                "material_title": entry["title"],
+                "method": info["method"],
+                "score": info["score"],
+            }
+
+        for item in staged_items:
+            m = pdf_to_match.get(item["pdf_index"])
+            item["matched_material_id"] = m["material_id"] if m else None
+            item["matched_material_title"] = m["material_title"] if m else ""
+            item["match_method"] = m["method"] if m else ""
+            item["match_score"] = m["score"] if m else None
+
+        manifest = {
+            "user_id": user.pk,
+            "created_at": time_mod.time(),
+            "items": staged_items,
+        }
+        manifest_path = default_storage.save(
+            f"{staging_dir}/manifest.json",
+            ContentFile(json.dumps(manifest, ensure_ascii=False).encode("utf-8")),
+        )
+        saved_paths.append(manifest_path)
+    except Exception:
+        for sp in saved_paths:
+            try:
+                default_storage.delete(sp)
+            except Exception:
+                pass
+        raise
+
+    return {
+        "staging_token": staging_token,
+        "staged_items": staged_items,
+        "candidates": entries,
+        "matched_count": len(pdf_to_match),
+        "unmatched_count": len(staged_items) - len(pdf_to_match),
+    }
+
+
+def load_staged_match_pdfs(user, raw_token: str) -> dict:
+    token = validate_match_pdf_staging_token(raw_token)
+    staging_dir = _match_pdf_staging_dir(user.pk, token)
+    manifest_path = f"{staging_dir}/manifest.json"
+    if not default_storage.exists(manifest_path):
+        raise PdfMatchBatchError(
+            "待确认的 PDF 匹配会话不存在或已过期，请重新上传。",
+            code="VALIDATION_ERROR",
+            status=400,
+            details={"field": "staging_token"},
+        )
+    try:
+        with default_storage.open(manifest_path, "rb") as fh:
+            manifest = json.loads(fh.read().decode("utf-8"))
+    except Exception as exc:
+        raise PdfMatchBatchError(
+            "待确认的 PDF 匹配会话数据损坏或已过期，请重新上传。",
+            code="VALIDATION_ERROR",
+            status=400,
+        ) from exc
+    if not isinstance(manifest, dict) or manifest.get("user_id") != user.pk:
+        raise PdfMatchBatchError(
+            "待确认的 PDF 匹配会话无效或已过期，请重新上传。",
+            code="VALIDATION_ERROR",
+            status=400,
+        )
+    ttl = max(60, int(getattr(settings, "PENDING_UPLOAD_TTL_SECONDS", 1800)))
+    created_at = float(manifest.get("created_at") or 0)
+    if (time_mod.time() - created_at) > ttl:
+        cleanup_staged_match_pdfs(user.pk, token)
+        raise PdfMatchBatchError(
+            "待确认的 PDF 匹配会话已过期，请重新上传。",
+            code="VALIDATION_ERROR",
+            status=400,
+        )
+    items = manifest.get("items")
+    if not isinstance(items, list) or not items:
+        raise PdfMatchBatchError(
+            "待确认的 PDF 匹配会话为空，请重新上传。",
+            code="VALIDATION_ERROR",
+            status=400,
+        )
+    for item in items:
+        spath = item.get("staged_path") or ""
+        if not spath or not default_storage.exists(spath):
+            raise PdfMatchBatchError(
+                "部分暂存 PDF 文件已失效或被清理，请重新上传。",
+                code="VALIDATION_ERROR",
+                status=400,
+            )
+    return {"token": token, "manifest": manifest, "items": items}
+
+
+def cleanup_staged_match_pdfs(user_id: int, token: str, items: list[dict] | None = None) -> None:
+    staging_dir = _match_pdf_staging_dir(user_id, token)
+    for item in items or ():
+        spath = item.get("staged_path")
+        if spath:
+            try:
+                default_storage.delete(spath)
+            except Exception:
+                pass
+    try:
+        default_storage.delete(f"{staging_dir}/manifest.json")
+    except Exception:
+        pass
+    try:
+        dir_path = Path(settings.MEDIA_ROOT).resolve() / staging_dir
+        if dir_path.is_dir():
+            shutil.rmtree(dir_path, ignore_errors=True)
+    except Exception:
+        pass
+
+
+def attach_matched_pdfs(
+    user,
+    *,
+    assignments: list[dict],
+    staged_items_by_idx: dict[int, dict] | None = None,
+    uploaded_files_by_idx: dict[int, object] | None = None,
+    token=None,
+    audit_cb=None,
+    enqueue_processing_cb=None,
+    enqueue_index_cb=None,
+) -> dict:
+    if is_restricted_security_role(user):
+        raise PdfMatchBatchError(
+            "当前安全角色无权挂载 PDF 文件。",
+            code="PERMISSION_DENIED",
+            status=403,
+        )
+    if not assignments:
+        raise PdfMatchBatchError("请至少选择一条要挂载的 PDF 匹配记录。", code="VALIDATION_ERROR", status=400)
+    if len(assignments) > MATCH_PDF_MAX_BATCH:
+        raise PdfMatchBatchError(
+            f"单次最多挂载 {MATCH_PDF_MAX_BATCH} 份 PDF。",
+            code="VALIDATION_ERROR",
+            status=400,
+        )
+
+    seen_material_ids: set[int] = set()
+    seen_pdf_indices: set[int] = set()
+    normalized_assignments: list[tuple[int, int]] = []
+    for row in assignments:
+        pdf_idx = parse_ascii_int(row.get("pdf_index"), min_value=0, max_value=MATCH_PDF_MAX_BATCH - 1)
+        mat_id = parse_ascii_int(row.get("material_id"), min_value=1)
+        if pdf_idx is None or mat_id is None:
+            raise PdfMatchBatchError("无效的 pdf_index 或 material_id。", code="VALIDATION_ERROR", status=400)
+        if pdf_idx in seen_pdf_indices:
+            raise PdfMatchBatchError(
+                f"同一份 PDF (#{pdf_idx + 1}) 不能重复挂载到多条记录。",
+                code="VALIDATION_ERROR",
+                status=400,
+                details={"field": "matches", "pdf_index": pdf_idx},
+            )
+        if mat_id in seen_material_ids:
+            raise PdfMatchBatchError(
+                f"同一条成果记录 (material_id={mat_id}) 不能在同一批次被重复挂载多份 PDF。",
+                code="VALIDATION_ERROR",
+                status=400,
+                details={"field": "matches", "material_id": mat_id},
+            )
+        seen_pdf_indices.add(pdf_idx)
+        seen_material_ids.add(mat_id)
+        normalized_assignments.append((pdf_idx, mat_id))
+
+    staged_map = staged_items_by_idx or {}
+    direct_map = uploaded_files_by_idx or {}
+    max_single = max(1, int(getattr(settings, "MAX_UPLOAD_SIZE", 100 * 1024 * 1024)))
+    total_bytes = 0
+    for pdf_idx, _ in normalized_assignments:
+        if pdf_idx in staged_map:
+            total_bytes += int(staged_map[pdf_idx].get("file_size") or 0)
+        elif pdf_idx in direct_map:
+            total_bytes += int(getattr(direct_map[pdf_idx], "size", 0) or 0)
+        else:
+            raise PdfMatchBatchError(
+                f"找不到待挂载的 PDF 文件 (pdf_index={pdf_idx})。",
+                code="VALIDATION_ERROR",
+                status=400,
+                details={"pdf_index": pdf_idx},
+            )
+    _check_match_storage_headroom(total_bytes)
+
+    attached: list[dict] = []
+    conflicts: list[dict] = []
+    errors: list[dict] = []
+
+    for pdf_idx, mat_id in normalized_assignments:
+        opened_handle = None
+        try:
+            if pdf_idx in staged_map:
+                s_item = staged_map[pdf_idx]
+                spath = s_item.get("staged_path") or ""
+                if not spath or not default_storage.exists(spath):
+                    raise PdfMatchBatchError(
+                        f"暂存文件“{s_item.get('original_name', '')}”已失效或不存在，请重新上传。",
+                        code="VALIDATION_ERROR",
+                        status=400,
+                    )
+                opened_handle = default_storage.open(spath, "rb")
+                uploaded_obj = uploads_service.StagedUploadedFile(
+                    opened_handle,
+                    name=s_item["original_name"],
+                    size=int(s_item["file_size"]),
+                    content_type="application/pdf",
+                )
+            else:
+                uploaded_obj = direct_map[pdf_idx]
+
+            clean_name = uploads_service.clean_upload_filename(getattr(uploaded_obj, "name", f"file_{pdf_idx}.pdf"))
+            if int(getattr(uploaded_obj, "size", 0) or 0) > max_single:
+                raise PdfMatchBatchError(
+                    f"文件“{clean_name}”超过单文件大小上限。",
+                    code="PAYLOAD_TOO_LARGE",
+                    status=413,
+                )
+            if hasattr(uploaded_obj, "seek"):
+                uploaded_obj.seek(0)
+            sig = uploaded_obj.read(5) or b""
+            if hasattr(uploaded_obj, "seek"):
+                uploaded_obj.seek(0)
+            if sig != b"%PDF-":
+                raise PdfMatchBatchError(
+                    f"文件“{clean_name}”缺少 %PDF- 签名。",
+                    code="VALIDATION_ERROR",
+                    status=400,
+                )
+
+            with uploads_service.rollback_blob_cleanup(), transaction.atomic():
+                pre_mat = accessible_materials(user, token=token).filter(pk=mat_id).values("pk", "folder_id").first()
+                if pre_mat is None:
+                    raise PdfMatchBatchError(
+                        f"目标成果 (material_id={mat_id}) 不存在或无访问权限。",
+                        code="NOT_FOUND",
+                        status=404,
+                        details={"material_id": mat_id},
+                    )
+                if pre_mat["folder_id"]:
+                    Folder.objects.select_for_update().filter(pk=pre_mat["folder_id"], deleted_at__isnull=True).first()
+                locked = (
+                    Material.objects.select_for_update(of=("self",))
+                    .select_related("folder", "folder__group")
+                    .prefetch_related("groups")
+                    .filter(pk=mat_id, deleted_at__isnull=True)
+                    .first()
+                )
+                if (
+                    locked is None
+                    or (locked.folder_id and locked.folder.deleted_at is not None)
+                    or not accessible_materials(user, token=token).filter(pk=locked.pk).exists()
+                ):
+                    raise PdfMatchBatchError(
+                        f"目标成果 (material_id={mat_id}) 不存在或无访问权限。",
+                        code="NOT_FOUND",
+                        status=404,
+                        details={"material_id": mat_id},
+                    )
+                if locked.record_type != Material.RecordType.PUBLICATION:
+                    raise PdfMatchBatchError(
+                        f"目标资料 (material_id={mat_id}) 不是已发表成果记录。",
+                        code="VALIDATION_ERROR",
+                        status=400,
+                        details={"material_id": mat_id},
+                    )
+                if is_restricted_security_role(user) or not can_edit_material(user, locked, token=token):
+                    raise PdfMatchBatchError(
+                        f"没有权限修改目标成果 (material_id={mat_id})。",
+                        code="PERMISSION_DENIED",
+                        status=403,
+                        details={"material_id": mat_id},
+                    )
+                if locked.is_locked or is_folder_tree_locked(locked.folder):
+                    raise PdfMatchBatchError(
+                        f"目标成果或所在目录已锁定 (material_id={mat_id})。",
+                        code="PERMISSION_DENIED",
+                        status=403,
+                        details={"material_id": mat_id},
+                    )
+                if locked.current_version_id is not None:
+                    conflicts.append(
+                        {
+                            "pdf_index": pdf_idx,
+                            "material_id": locked.pk,
+                            "title": locked.title,
+                            "filename": clean_name,
+                            "error": "该成果已有附件版本，未覆盖现有附件。",
+                        }
+                    )
+                    continue
+
+                version = uploads_service.create_version(
+                    material=locked,
+                    uploaded_file=uploaded_obj,
+                    user=user,
+                    version_number=1,
+                )
+                sec_flags = apply_content_security_scan(version, actor=user)
+                if sec_flags.get("risk_level") == "blocked":
+                    raise uploads_service.ContentSecurityBlockedError(sec_flags)
+                locked.current_version = version
+                locked.save(update_fields=["current_version", "updated_at"])
+
+                if audit_cb is not None:
+                    audit_cb(
+                        locked,
+                        {
+                            "material_id": locked.pk,
+                            "version_id": version.pk,
+                            "version_number": version.version_number,
+                            "file_name": version.original_name,
+                            "file_size": version.file_size,
+                        },
+                    )
+                else:
+                    AuditLog.objects.create(
+                        actor=user,
+                        action="publication.attach_pdf",
+                        object_type="Material",
+                        object_id=str(locked.pk),
+                        details={
+                            "material_id": locked.pk,
+                            "version_id": version.pk,
+                            "version_number": version.version_number,
+                            "file_name": version.original_name,
+                            "file_size": version.file_size,
+                        },
+                    )
+                if enqueue_processing_cb is not None:
+                    transaction.on_commit(lambda vid=version.pk: enqueue_processing_cb(vid))
+                if enqueue_index_cb is not None:
+                    transaction.on_commit(lambda mid=locked.pk, vid=version.pk: enqueue_index_cb([mid], [vid]))
+                attached.append(
+                    {
+                        "pdf_index": pdf_idx,
+                        "material_id": locked.pk,
+                        "title": locked.title,
+                        "version_id": version.pk,
+                        "version_number": version.version_number,
+                        "filename": version.original_name,
+                        "file_size": version.file_size,
+                    }
+                )
+        except uploads_service.ContentSecurityBlockedError as sec_exc:
+            errors.append(
+                {
+                    "pdf_index": pdf_idx,
+                    "material_id": mat_id,
+                    "error": sec_exc.detail_message,
+                    "code": "CONTENT_SECURITY_BLOCKED",
+                    "status": 400,
+                }
+            )
+        except PdfMatchBatchError as exc:
+            if len(normalized_assignments) == 1:
+                raise
+            errors.append(
+                {
+                    "pdf_index": pdf_idx,
+                    "material_id": mat_id,
+                    "error": exc.message,
+                    "code": exc.code,
+                    "status": exc.status,
+                }
+            )
+        finally:
+            if opened_handle is not None:
+                try:
+                    opened_handle.close()
+                except Exception:
+                    pass
+
+    return {
+        "attached": attached,
+        "conflicts": conflicts,
+        "errors": errors,
+        "attached_count": len(attached),
+        "conflict_count": len(conflicts),
+        "error_count": len(errors),
+    }

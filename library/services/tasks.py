@@ -1,5 +1,7 @@
 from datetime import timedelta
 import hashlib
+import inspect
+import json
 import logging
 import os
 from pathlib import Path
@@ -30,13 +32,30 @@ except ImportError:  # pragma: no cover
     openpyxl = None
 
 from ..models import AuditLog, MaterialVersion, UploadBatchItem
+from .archives import ARCHIVE_MIME_TYPES, detect_archive_format, inspect_archive, read_archive_member_bytes
 from .content_security import scan_file_content_security
-from .metadata_extract import extract_ooxml_metadata, extract_pdf_metadata
-from .ocr import OCR_IMAGE_EXTENSIONS, PAGE_BREAK_SEPARATOR, effective_char_count, run_ocr, should_run_ocr
+from .metadata_extract import (
+    enrich_metadata_from_external,
+    extract_ipynb_metadata,
+    extract_markdown_metadata,
+    extract_ooxml_metadata,
+    extract_pdf_metadata,
+    extract_reference_identifiers,
+    merge_suggested_metadata,
+)
+from .ocr import (
+    OCR_IMAGE_EXTENSIONS,
+    PAGE_BREAK_SEPARATOR,
+    effective_char_count,
+    merge_pdf_page_texts,
+    run_ocr,
+    select_pdf_pages_for_ocr,
+    should_run_ocr,
+)
 from .preview import (
-    ARCHIVE_PREVIEW_EXTENSIONS,
     ARCHIVE_PREVIEW_MIME_TYPES,
     IMAGE_PREVIEW_FORMATS,
+    IPYNB_PREVIEW_EXTENSIONS,
     LEGACY_OFFICE_PREVIEW_EXTENSIONS,
     OFFICE_MIME_TYPES,
     OFFICE_PREVIEW_EXTENSIONS,
@@ -54,6 +73,7 @@ from .search import (
     rebuild_search_index_all,
     sync_version_text_chunks,
 )
+from .telemetry import record_libreoffice_metric, record_rq_job_metric
 
 logger = logging.getLogger(__name__)
 _LOG_CTRL_RE = re.compile(r"[\r\n\t\x00-\x1f\x7f]")
@@ -117,8 +137,26 @@ _OFFICE_MARKERS = {
 }
 _ZIP_INDEX_MAX_ENTRIES = 500
 _ZIP_README_MAX_BYTES = 128 * 1024
+_ARCHIVE_README_MAX_BYTES = 64 * 1024
 _ZIP_README_MAX_RATIO = 100
 _ZIP_README_NAMES = {"archive_readme.md", "readme.md"}
+_ARCHIVE_README_PRIORITY = {
+    "archive_readme.md": 0,
+    "readme.md": 1,
+    "readme.txt": 2,
+    "readme": 3,
+}
+_IPYNB_INDEX_MAX_BYTES = 20 * 1024 * 1024
+_IPYNB_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\(data:image/[^)]+\)", re.IGNORECASE)
+_IPYNB_QUOTED_DATA_URI_RE = re.compile(
+    r"""(["'])data:image/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=\s]*\1""",
+    re.IGNORECASE,
+)
+_IPYNB_DATA_URI_RE = re.compile(
+    r"data:image/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=]+"
+    r"(?:\r?\n[ \t]*(?:[A-Za-z0-9+/]{16,}[A-Za-z0-9+/=]*|[A-Za-z0-9+/]{1,15}={1,2}))*",
+    re.IGNORECASE,
+)
 _PPTX_SLIDE_RE = re.compile(r"^ppt/slides/slide(\d+)\.xml$")
 _PPTX_NOTES_RE = re.compile(r"^ppt/notesSlides/notesSlide(\d+)\.xml$")
 _XLSX_SHEET_RE = re.compile(r"^xl/worksheets/sheet(\d+)\.xml$")
@@ -340,6 +378,259 @@ def _extract_zip_index_text(
         header += "）："
         sections.append(header + "\n" + "\n".join(listed))
     return "\n\n".join(sections)[:max_chars]
+
+
+def _call_with_supported_kwargs(fn, *args, **kwargs):
+    target = fn
+    side_effect = getattr(fn, "side_effect", None)
+    if callable(side_effect):
+        target = side_effect
+    try:
+        sig = inspect.signature(target)
+    except (TypeError, ValueError):
+        return fn(*args, **kwargs)
+    params = sig.parameters
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return fn(*args, **kwargs)
+    filtered = {k: v for k, v in kwargs.items() if k in params}
+    return fn(*args, **filtered)
+
+
+def _validate_image_file(path, extension: str = "") -> str:
+    img_path = Path(path)
+    ext = (extension or img_path.suffix or "").lower()
+    try:
+        max_pixels = max(1, int(getattr(settings, "MAX_IMAGE_PIXELS", 25_000_000)))
+    except (TypeError, ValueError):
+        max_pixels = 25_000_000
+
+    with img_path.open("rb") as fh:
+        signature = fh.read(12)
+
+    if ext in {".tif", ".tiff"}:
+        if signature[:4] not in {b"II*\x00", b"MM\x00*"}:
+            raise ValueError("File signature does not match TIFF")
+        expected_format = "TIFF"
+        mime_type = "image/tiff"
+    elif ext == ".bmp":
+        if signature[:2] != b"BM":
+            raise ValueError("File signature does not match BMP")
+        expected_format = "BMP"
+        mime_type = "image/bmp"
+    elif ext in IMAGE_PREVIEW_FORMATS:
+        expected_format, mime_type = IMAGE_PREVIEW_FORMATS[ext]
+    else:
+        expected_format = None
+        mime_type = "application/octet-stream"
+
+    try:
+        with Image.open(img_path) as img:
+            if expected_format and img.format != expected_format:
+                raise ValueError("Image format mismatch")
+            width, height = img.size
+            if width <= 0 or height <= 0 or width * height > max_pixels:
+                raise ValueError("Image dimensions exceed safety limit")
+            img.verify()
+        with Image.open(img_path) as img_decoded:
+            if expected_format and img_decoded.format != expected_format:
+                raise ValueError("Image format mismatch")
+            width, height = img_decoded.size
+            if width <= 0 or height <= 0 or width * height > max_pixels:
+                raise ValueError("Image dimensions exceed safety limit")
+            img_decoded.load()
+    except (
+        OSError,
+        ValueError,
+        SyntaxError,
+        EOFError,
+        zlib.error,
+        struct.error,
+        Image.DecompressionBombError,
+        Image.DecompressionBombWarning,
+    ) as exc:
+        raise ValueError("Invalid image payload") from exc
+
+    return mime_type
+
+
+def _ipynb_str(value) -> str:
+    if isinstance(value, list):
+        return "".join(str(item) for item in value)
+    if isinstance(value, str):
+        return value
+    return "" if value is None else str(value)
+
+
+def _strip_ipynb_data_uris(text: str) -> str:
+    if not text:
+        return ""
+    cleaned = _IPYNB_MD_IMAGE_RE.sub("", text)
+    cleaned = _IPYNB_QUOTED_DATA_URI_RE.sub(r"\1\1", cleaned)
+    cleaned = _IPYNB_DATA_URI_RE.sub("", cleaned)
+    return cleaned
+
+
+def _extract_ipynb_index_text(path, *, max_chars: int = 500_000) -> str:
+    try:
+        max_raw_bytes = max(1024, int(getattr(settings, "IPYNB_INDEX_MAX_BYTES", _IPYNB_INDEX_MAX_BYTES)))
+    except (TypeError, ValueError):
+        max_raw_bytes = _IPYNB_INDEX_MAX_BYTES
+
+    with open(path, "rb") as source:
+        raw_bytes = source.read(max_raw_bytes + 1)
+    if len(raw_bytes) > max_raw_bytes:
+        raise ValueError("IPYNB file exceeds indexing size limit")
+
+    data = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+    if not isinstance(data, dict) or not isinstance(data.get("cells"), list):
+        return ""
+
+    pieces: list[str] = []
+    total = 0
+    for cell in data["cells"]:
+        if total >= max_chars:
+            break
+        if not isinstance(cell, dict):
+            continue
+        cell_type = str(cell.get("cell_type") or "").strip().lower()
+        src = _strip_ipynb_data_uris(_ipynb_str(cell.get("source"))).strip()
+        if src:
+            sep = 2 if pieces else 0
+            rem = max_chars - total - sep
+            if rem <= 0:
+                break
+            chunk = src[:rem]
+            pieces.append(chunk)
+            total += sep + len(chunk)
+        if total >= max_chars or cell_type != "code":
+            continue
+        outputs = cell.get("outputs")
+        if not isinstance(outputs, list):
+            continue
+        for out in outputs:
+            if total >= max_chars:
+                break
+            if not isinstance(out, dict):
+                continue
+            out_type = str(out.get("output_type") or "").strip().lower()
+            extracted_out = ""
+            if out_type == "stream":
+                extracted_out = _strip_ipynb_data_uris(_ipynb_str(out.get("text"))).strip()
+            elif out_type in {"execute_result", "display_data"}:
+                bundle = out.get("data")
+                if isinstance(bundle, dict) and "text/plain" in bundle:
+                    extracted_out = _strip_ipynb_data_uris(_ipynb_str(bundle.get("text/plain"))).strip()
+            elif out_type == "error":
+                ename = str(out.get("ename") or "").strip()
+                evalue = str(out.get("evalue") or "").strip()
+                err_txt = f"{ename}: {evalue}".strip(": ").strip()
+                extracted_out = _strip_ipynb_data_uris(err_txt)
+            if extracted_out:
+                sep = 2 if pieces else 0
+                rem = max_chars - total - sep
+                if rem <= 0:
+                    total = max_chars
+                    break
+                chunk = extracted_out[:rem]
+                pieces.append(chunk)
+                total += sep + len(chunk)
+
+    return _sanitize_extracted_text("\n\n".join(pieces), max_chars=max_chars)
+
+
+class _LocalArchiveFile:
+    def __init__(self, path: Path, name: str = ""):
+        self.path = str(path)
+        self.name = name or path.name
+
+    @property
+    def size(self) -> int:
+        try:
+            return os.path.getsize(self.path)
+        except OSError:
+            return 0
+
+    def open(self, mode: str = "rb"):
+        return open(self.path, mode)
+
+
+def _extract_archive_index_text(
+    path,
+    *,
+    original_name: str = "",
+    ext: str = "",
+    max_chars: int = 300_000,
+) -> str:
+    archive_path = Path(path)
+    eff_name = original_name or archive_path.name
+    archive_fmt = detect_archive_format(eff_name, ext)
+    if not archive_fmt:
+        return ""
+    max_entries = max(1, int(getattr(settings, "PREVIEW_ZIP_MAX_ENTRIES", _ZIP_INDEX_MAX_ENTRIES)))
+    if archive_fmt == "zip":
+        return _extract_zip_index_text(archive_path, max_entries=max_entries, max_chars=max_chars)
+
+    file_obj = _LocalArchiveFile(archive_path, name=eff_name)
+    try:
+        listing = inspect_archive(file_obj, filename=eff_name, extension=ext, max_entries=max_entries)
+    except Exception as exc:
+        logger.warning(
+            "task.archive_inspect_degraded fmt=%s err=%s",
+            _sanitize_log(archive_fmt),
+            _sanitize_log(type(exc).__name__),
+        )
+        return ""
+
+    entries = listing.get("entries") or []
+    readme_candidates: list[tuple[tuple[int, int, str], str]] = []
+    listed: list[str] = []
+    for entry in entries:
+        entry_path = str(entry.get("path") or "").replace("\\", "/")
+        if not entry_path:
+            continue
+        if len(listed) < max_entries:
+            listed.append(entry_path)
+        if not entry.get("is_safe", False):
+            continue
+        parts = [part for part in entry_path.split("/") if part]
+        if parts and len(parts) <= 2 and parts[-1].casefold() in _ARCHIVE_README_PRIORITY:
+            priority = (
+                0 if len(parts) == 1 else 1,
+                _ARCHIVE_README_PRIORITY[parts[-1].casefold()],
+                entry_path.casefold(),
+            )
+            readme_candidates.append((priority, entry_path))
+
+    readme_text = ""
+    if readme_candidates:
+        readme_candidates.sort(key=lambda item: item[0])
+        for _, member_path in readme_candidates:
+            try:
+                member = read_archive_member_bytes(
+                    file_obj,
+                    member_path,
+                    filename=eff_name,
+                    extension=ext,
+                    max_bytes=_ARCHIVE_README_MAX_BYTES,
+                )
+                candidate = decode_text_bytes(member.get("data") or b"").strip()
+                if candidate:
+                    readme_text = candidate
+                    break
+            except Exception:
+                continue
+
+    total_files = int(listing.get("total_files") or len(listed))
+    sections: list[str] = []
+    if readme_text:
+        sections.append(readme_text)
+    if listed:
+        header = f"压缩包文件清单（共 {total_files} 个文件"
+        if total_files > max_entries:
+            header += f"，展示前 {max_entries} 项"
+        header += "）："
+        sections.append(header + "\n" + "\n".join(listed))
+    return _sanitize_extracted_text("\n\n".join(sections), max_chars=max_chars)
 
 
 def _decode_xml_for_guard(raw: bytes) -> str:
@@ -891,11 +1182,33 @@ def enqueue_with_retry(
     return queue.enqueue(func_or_path, *args, **enqueue_kwargs)
 
 
+def _current_rq_queue(default_queue: str = "default") -> str:
+    try:
+        job = get_current_job()
+        origin = getattr(job, "origin", None)
+        if isinstance(origin, str) and origin.strip():
+            return origin.strip().lower()
+    except Exception:
+        pass
+    return default_queue
+
+
 def enqueue_process_version(version_id: int, *, retry: Retry | None = None):
+    queue_name = "default"
+    rq_queues = getattr(settings, "RQ_QUEUES", {}) or {}
+    if "ocr" in rq_queues:
+        try:
+            ext = (
+                MaterialVersion.objects.filter(pk=version_id).values_list("extension", flat=True).first() or ""
+            ).lower()
+            if ext == ".pdf" or ext in OCR_IMAGE_EXTENSIONS:
+                queue_name = "ocr"
+        except Exception:
+            queue_name = "default"
     return enqueue_with_retry(
         "library.tasks.process_version",
         version_id,
-        queue_name="default",
+        queue_name=queue_name,
         retry=retry,
         job_timeout=getattr(settings, "RQ_PROCESS_TIMEOUT", 600),
     )
@@ -927,10 +1240,16 @@ def enqueue_index_materials_rq(material_ids, *, retry: Retry | None = None):
 
 
 def index_versions_task(version_ids):
+    started = time.monotonic()
+    default_q = "search" if "search" in (getattr(settings, "RQ_QUEUES", {}) or {}) else "default"
+    rq_queue = _current_rq_queue(default_q)
     fn = _compat("index_versions", index_versions, _ORIG_INDEX_VERSIONS, ("library.search", "library.services.search"))
     try:
-        return fn(version_ids)
+        res = fn(version_ids)
+        record_rq_job_metric(rq_queue, "ok", time.monotonic() - started)
+        return res
     except Exception:
+        record_rq_job_metric(rq_queue, "failed", time.monotonic() - started)
         if _is_in_rq_worker():
             raise
         logger.warning("task.index_versions_task failed outside RQ worker", exc_info=True)
@@ -938,12 +1257,18 @@ def index_versions_task(version_ids):
 
 
 def index_materials_task(material_ids):
+    started = time.monotonic()
+    default_q = "search" if "search" in (getattr(settings, "RQ_QUEUES", {}) or {}) else "default"
+    rq_queue = _current_rq_queue(default_q)
     fn = _compat(
         "index_materials", index_materials, _ORIG_INDEX_MATERIALS, ("library.search", "library.services.search")
     )
     try:
-        return fn(material_ids)
+        res = fn(material_ids)
+        record_rq_job_metric(rq_queue, "ok", time.monotonic() - started)
+        return res
     except Exception:
+        record_rq_job_metric(rq_queue, "failed", time.monotonic() - started)
         if _is_in_rq_worker():
             raise
         logger.warning("task.index_materials_task failed outside RQ worker", exc_info=True)
@@ -951,6 +1276,9 @@ def index_materials_task(material_ids):
 
 
 def delete_materials_from_index_task(material_ids):
+    started = time.monotonic()
+    default_q = "search" if "search" in (getattr(settings, "RQ_QUEUES", {}) or {}) else "default"
+    rq_queue = _current_rq_queue(default_q)
     fn = _compat(
         "delete_materials_from_index",
         delete_materials_from_index,
@@ -958,8 +1286,11 @@ def delete_materials_from_index_task(material_ids):
         ("library.search", "library.services.search"),
     )
     try:
-        return fn(material_ids)
+        res = fn(material_ids)
+        record_rq_job_metric(rq_queue, "ok", time.monotonic() - started)
+        return res
     except Exception:
+        record_rq_job_metric(rq_queue, "failed", time.monotonic() - started)
         if _is_in_rq_worker():
             raise
         logger.warning("task.delete_materials_from_index_task failed outside RQ worker", exc_info=True)
@@ -1036,6 +1367,7 @@ def _extract_pdf_pages_bounded(
     *,
     max_chars: int = 1_000_000,
     pdf_path: Path | None = None,
+    stats: dict | None = None,
 ) -> tuple[str, int, str]:
     had_page_error = False
     try:
@@ -1046,16 +1378,21 @@ def _extract_pdf_pages_bounded(
     page_count = len(pages)
     combined = ""
     first_two_text = ""
+    evaluated_pages = page_count
+    truncated = False
 
     if page_count == 1:
         try:
-            single_text = (pages[0].extract_text() or "").replace("\x00", "")[:max_chars]
+            raw_single = (pages[0].extract_text() or "").replace("\x00", "")
         except Exception as exc:
             logger.debug("task.pypdf_page_error page=1 err=%s", type(exc).__name__)
-            single_text = ""
+            raw_single = ""
             had_page_error = True
+        truncated = len(raw_single) > max_chars
+        single_text = raw_single[:max_chars]
         combined = single_text
         first_two_text = single_text[:16_000]
+        evaluated_pages = 1
     elif page_count > 1:
         chunks = []
         first_two = []
@@ -1076,15 +1413,20 @@ def _extract_pdf_pages_bounded(
             prefix = PAGE_BREAK_SEPARATOR if idx > 0 else ""
             remaining = max_chars - total - len(prefix)
             if remaining <= 0:
+                evaluated_pages = idx
+                truncated = True
                 break
             if len(page_text) > remaining:
                 page_text = page_text[:remaining]
+                truncated = True
             if prefix:
                 chunks.append(prefix)
                 total += sep_len
             chunks.append(page_text)
             total += len(page_text)
             if total >= max_chars:
+                evaluated_pages = idx + 1
+                truncated = truncated or (idx + 1 < page_count)
                 break
         if has_non_empty:
             combined = "".join(chunks)[:max_chars]
@@ -1098,6 +1440,13 @@ def _extract_pdf_pages_bounded(
                 combined = pt_combined
                 first_two_text = pt_first or first_two_text
                 page_count = max(page_count, pt_pages) if page_count else pt_pages
+                pt_truncated = bool(pt_combined) and len(pt_combined) >= max_chars - len(PAGE_BREAK_SEPARATOR)
+                truncated = pt_truncated
+                evaluated_pages = len(pt_combined.split("\f")) if pt_truncated else page_count
+
+    if stats is not None:
+        stats["evaluated_pages"] = evaluated_pages
+        stats["truncated"] = truncated
 
     return combined, page_count, first_two_text
 
@@ -1138,6 +1487,9 @@ def _enrich_office_text_from_preview_pdf(version) -> None:
 
 
 def rebuild_search_index_task():
+    started = time.monotonic()
+    default_q = "search" if "search" in (getattr(settings, "RQ_QUEUES", {}) or {}) else "default"
+    rq_queue = _current_rq_queue(default_q)
     fn = _compat(
         "rebuild_search_index_all",
         rebuild_search_index_all,
@@ -1145,8 +1497,11 @@ def rebuild_search_index_task():
         ("library.search", "library.services.search"),
     )
     try:
-        return fn()
+        res = fn()
+        record_rq_job_metric(rq_queue, "ok", time.monotonic() - started)
+        return res
     except Exception:
+        record_rq_job_metric(rq_queue, "failed", time.monotonic() - started)
         if _is_in_rq_worker():
             raise
         logger.warning("task.rebuild_search_index_task failed outside RQ worker", exc_info=True)
@@ -1308,6 +1663,18 @@ def process_version(version_id, *, force=False):
                                 donor_pages = 1
                         if should_run_ocr(".pdf", donor.extracted_text or "", max(1, int(donor_pages))):
                             donor = None
+                        else:
+                            donor_text = donor.extracted_text or ""
+                            if len(donor_text) < 900_000 and (int(donor_pages) == 1 or "\f" in donor_text):
+                                donor_split = [p.strip() for p in donor_text.split("\f")] if donor_text else []
+                                while len(donor_split) < int(donor_pages):
+                                    donor_split.append("")
+                                donor_low, _ = select_pdf_pages_for_ocr(
+                                    donor_split,
+                                    max_pages=getattr(settings, "OCR_MAX_PAGES", 100),
+                                )
+                                if donor_low:
+                                    donor = None
         if donor is not None:
             version.extracted_text = _sanitize_extracted_text(donor.extracted_text)
             version.content_type = donor.content_type or "application/octet-stream"
@@ -1368,9 +1735,12 @@ def process_version(version_id, *, force=False):
             page_count = 0
             first_pages_text = ""
             pdf_reader_failed = False
+            pdf_stats: dict = {}
             try:
                 reader = PdfReader(str(path), strict=False)
-                extracted_text, page_count, first_pages_text = _extract_pdf_pages_bounded(reader, pdf_path=path)
+                extracted_text, page_count, first_pages_text = _extract_pdf_pages_bounded(
+                    reader, pdf_path=path, stats=pdf_stats
+                )
             except Exception as exc:
                 pdf_reader_failed = True
                 reader = None
@@ -1382,29 +1752,84 @@ def process_version(version_id, *, force=False):
                 pt_res = _run_pdftotext_bounded(path)
                 if pt_res is not None:
                     extracted_text, page_count, first_pages_text = pt_res
+                    pt_truncated = bool(extracted_text) and len(extracted_text) >= (
+                        1_000_000 - len(PAGE_BREAK_SEPARATOR)
+                    )
+                    pdf_stats["evaluated_pages"] = len(extracted_text.split("\f")) if pt_truncated else page_count
 
-            if should_run_ocr(ext, extracted_text, max(1, page_count)):
-                ocr_res = run_ocr(path, ext)
+            ocr_enabled = bool(getattr(settings, "OCR_ENABLED", True)) and (
+                (getattr(settings, "OCR_BACKEND", "auto") or "auto").strip().lower() != "none"
+            )
+            eff_max_pages = max(1, int(getattr(settings, "OCR_MAX_PAGES", 100)))
+            if page_count > 0:
+                existing_pages = [p.strip() for p in extracted_text.split("\f")] if extracted_text else []
+                while len(existing_pages) < page_count:
+                    existing_pages.append("")
+                evaluated_pages = pdf_stats.get("evaluated_pages")
+                target_pages, skipped_over_limit = select_pdf_pages_for_ocr(
+                    existing_pages,
+                    max_pages=eff_max_pages,
+                    evaluated_pages=evaluated_pages,
+                )
+                if ocr_enabled and target_pages:
+                    ocr_res = _call_with_supported_kwargs(run_ocr, path, ext, page_numbers=target_pages)
+                    if ocr_res.ocr_applied:
+                        if ocr_res.pages:
+                            extracted_text = merge_pdf_page_texts(existing_pages, ocr_res.pages)
+                        elif ocr_res.combined_text.strip():
+                            extracted_text = merge_pdf_page_texts(existing_pages, [(1, ocr_res.combined_text)])
+                        if not first_pages_text.strip() and extracted_text.strip():
+                            first_pages_text = extracted_text[:16_000]
+                    meta_dict = ocr_res.to_extraction_meta()
+                    meta_dict["page_count"] = max(1, page_count)
+                    meta_dict["avg_chars_per_page"] = round(
+                        effective_char_count(extracted_text) / max(1, meta_dict["page_count"]), 2
+                    )
+                    if skipped_over_limit > 0:
+                        meta_dict["ocr_skipped_pages_over_limit"] = skipped_over_limit
+                    version.extraction_meta = meta_dict
+                else:
+                    version.extraction_meta = {
+                        "ocr_applied": False,
+                        "ocr_backend": "none",
+                        "ocr_status": "skipped_sufficient_text" if ocr_enabled else "disabled",
+                        "page_count": max(1, page_count),
+                        "avg_chars_per_page": round(effective_char_count(extracted_text) / max(1, page_count), 2),
+                    }
+            elif ocr_enabled and should_run_ocr(ext, extracted_text, 1):
+                ocr_res = _call_with_supported_kwargs(run_ocr, path, ext)
                 if ocr_res.ocr_applied and ocr_res.combined_text.strip():
                     extracted_text = ocr_res.combined_text
                     if not first_pages_text.strip():
                         first_pages_text = ocr_res.combined_text[:16_000]
                 meta_dict = ocr_res.to_extraction_meta()
-                meta_dict["page_count"] = max(1, page_count) if page_count else ocr_res.page_count
+                meta_dict["page_count"] = ocr_res.page_count
                 version.extraction_meta = meta_dict
             else:
                 version.extraction_meta = {
                     "ocr_applied": False,
                     "ocr_backend": "none",
-                    "ocr_status": "skipped_sufficient_text" if getattr(settings, "OCR_ENABLED", True) else "disabled",
-                    "page_count": max(1, page_count) if page_count else 0,
-                    "avg_chars_per_page": round(effective_char_count(extracted_text) / max(1, page_count), 2),
+                    "ocr_status": "skipped_sufficient_text" if ocr_enabled else "disabled",
+                    "page_count": 0,
+                    "avg_chars_per_page": round(effective_char_count(extracted_text), 2),
                 }
             version.extracted_text = extracted_text
             if pdf_reader_failed and not extracted_text.strip():
                 version.error_message = "PDF 原件已保存，可在线预览；正文解析失败，未加入全文检索。"
             try:
-                version.suggested_metadata = extract_pdf_metadata(reader, text=first_pages_text)
+                pdf_suggested = extract_pdf_metadata(reader, text=first_pages_text)
+                if (
+                    bool(getattr(settings, "ENABLE_EXTERNAL_METADATA_ENRICHER", False))
+                    and (pdf_suggested.get("doi") or pdf_suggested.get("arxiv_id"))
+                    and not all(pdf_suggested.get(k) for k in ("title", "authors", "description", "publication_year"))
+                ):
+                    enriched = enrich_metadata_from_external(
+                        doi=pdf_suggested.get("doi", ""),
+                        arxiv_id=pdf_suggested.get("arxiv_id", ""),
+                    )
+                    if enriched:
+                        pdf_suggested = merge_suggested_metadata(pdf_suggested, enriched)
+                version.suggested_metadata = pdf_suggested
             except Exception as exc:
                 logger.warning(
                     "task.process_version.pdf_metadata_failed version_id=%s err=%s",
@@ -1412,6 +1837,18 @@ def process_version(version_id, *, force=False):
                     _sanitize_log(type(exc).__name__),
                 )
                 version.suggested_metadata = {}
+            try:
+                sugg_for_refs = version.suggested_metadata if isinstance(version.suggested_metadata, dict) else {}
+                ref_ids = extract_reference_identifiers(
+                    extracted_text,
+                    own_doi=sugg_for_refs.get("doi", ""),
+                    own_arxiv_id=sugg_for_refs.get("arxiv_id", ""),
+                    max_items=100,
+                )
+                if isinstance(version.extraction_meta, dict):
+                    version.extraction_meta["reference_identifiers"] = ref_ids
+            except Exception:
+                logger.debug("task.process_version.pdf_ref_ids_failed version_id=%s", version_id, exc_info=True)
         elif ext == ".docx" and _compat("_is_docx", _is_docx, _ORIG_IS_DOCX)(path):
             version.extracted_text = _extract_docx_text(path)
             version.content_type = OFFICE_MIME_TYPES[".docx"]
@@ -1481,18 +1918,54 @@ def process_version(version_id, *, force=False):
                 )
                 version.error_message = f"{ext.lstrip('.').upper()} 原件已保存；在线转换预览暂不可用，可下载原件查看。"
             _enrich_office_text_from_preview_pdf(version)
-        elif ext in ARCHIVE_PREVIEW_EXTENSIONS:
-            version.extracted_text = _extract_zip_index_text(path)
-            version.content_type = ARCHIVE_PREVIEW_MIME_TYPES[ext]
-            version.extraction_meta = {"ocr_applied": False, "extractor": "zip"}
+        elif ext in IPYNB_PREVIEW_EXTENSIONS:
+            version.content_type = "application/x-ipynb+json"
+            try:
+                version.extracted_text = _extract_ipynb_index_text(path)
+            except Exception as exc:
+                logger.warning(
+                    "task.process_version.ipynb_extract_failed version_id=%s err=%s",
+                    version_id,
+                    _sanitize_log(type(exc).__name__),
+                )
+                version.extracted_text = ""
+            try:
+                max_ipynb_bytes = max(1024, int(getattr(settings, "IPYNB_INDEX_MAX_BYTES", _IPYNB_INDEX_MAX_BYTES)))
+                with path.open("rb") as nb_stream:
+                    nb_raw = nb_stream.read(max_ipynb_bytes + 1)
+                if len(nb_raw) <= max_ipynb_bytes:
+                    version.suggested_metadata = extract_ipynb_metadata(nb_raw, max_bytes=max_ipynb_bytes)
+            except Exception:
+                logger.debug("task.process_version.ipynb_metadata_failed version_id=%s", version_id, exc_info=True)
+            ipynb_sugg = version.suggested_metadata if isinstance(version.suggested_metadata, dict) else {}
+            ipynb_refs = extract_reference_identifiers(
+                version.extracted_text,
+                own_doi=ipynb_sugg.get("doi", ""),
+                own_arxiv_id=ipynb_sugg.get("arxiv_id", ""),
+                max_items=100,
+            )
+            version.extraction_meta = {
+                "ocr_applied": False,
+                "extractor": "ipynb",
+                "reference_identifiers": ipynb_refs,
+            }
+        elif archive_fmt := detect_archive_format(version.original_name or "", ext):
+            version.content_type = ARCHIVE_MIME_TYPES.get(
+                archive_fmt,
+                ARCHIVE_PREVIEW_MIME_TYPES.get(ext, version.content_type or "application/octet-stream"),
+            )
+            version.extracted_text = _extract_archive_index_text(
+                path,
+                original_name=version.original_name or "",
+                ext=ext,
+            )
+            version.extraction_meta = {"ocr_applied": False, "extractor": archive_fmt}
         elif ext in IMAGE_PREVIEW_FORMATS or ext in OCR_IMAGE_EXTENSIONS:
-            if ext in IMAGE_PREVIEW_FORMATS:
+            if ext in IMAGE_PREVIEW_FORMATS and ext not in {".tif", ".tiff"}:
                 with path.open("rb") as img_stream:
                     version.content_type = validate_image_stream(img_stream, ext)
             else:
-                with Image.open(path) as img:
-                    img.verify()
-                version.content_type = "image/tiff" if ext in {".tif", ".tiff"} else "image/bmp"
+                version.content_type = _validate_image_file(path, ext)
             if should_run_ocr(ext, "", 1):
                 ocr_res = run_ocr(path, ext)
                 if ocr_res.ocr_applied and ocr_res.combined_text.strip():
@@ -1509,7 +1982,20 @@ def process_version(version_id, *, force=False):
                 raw_text = raw_text[:max_bytes]
             version.extracted_text = decode_text_bytes(raw_text, truncated=truncated)[:1_000_000]
             version.content_type = TEXT_PREVIEW_MIME_TYPES[ext]
-            version.extraction_meta = {"ocr_applied": False, "extractor": "text"}
+            text_meta = {"ocr_applied": False, "extractor": "text"}
+            if ext in {".md", ".markdown"}:
+                try:
+                    md_sugg = extract_markdown_metadata(version.extracted_text)
+                    version.suggested_metadata = md_sugg
+                    text_meta["reference_identifiers"] = extract_reference_identifiers(
+                        version.extracted_text,
+                        own_doi=md_sugg.get("doi", ""),
+                        own_arxiv_id=md_sugg.get("arxiv_id", ""),
+                        max_items=100,
+                    )
+                except Exception:
+                    logger.debug("task.process_version.md_metadata_failed version_id=%s", version_id, exc_info=True)
+            version.extraction_meta = text_meta
         else:
             if ext in {".pdf"} | OFFICE_PREVIEW_EXTENSIONS | set(IMAGE_PREVIEW_FORMATS) | set(OCR_IMAGE_EXTENSIONS):
                 raise ValueError("File signature does not match its extension")
@@ -1561,12 +2047,24 @@ def process_version(version_id, *, force=False):
     if version.status == MaterialVersion.Status.FAILED:
         _notify_processing_failed_safe(version, version.error_message)
     idx_fn = _compat("index_version", index_version, _ORIG_INDEX_VERSION, ("library.search", "library.services.search"))
+    default_q = (
+        "ocr"
+        if ("ocr" in (getattr(settings, "RQ_QUEUES", {}) or {}) and (ext == ".pdf" or ext in OCR_IMAGE_EXTENSIONS))
+        else "default"
+    )
+    rq_queue = _current_rq_queue(default_q)
     try:
         idx_fn(version)
     except Exception:
         if _is_in_rq_worker():
+            record_rq_job_metric(rq_queue, "failed", time.monotonic() - started)
             raise
         logger.warning("task.process_version.index_failed version_id=%s", version.pk, exc_info=True)
+    record_rq_job_metric(
+        rq_queue,
+        "failed" if version.status == MaterialVersion.Status.FAILED else "ok",
+        time.monotonic() - started,
+    )
     elapsed_ms = int((time.monotonic() - started) * 1000)
     logger.info(
         "task.process_version.done version_id=%s material_id=%s ext=%s status=%s elapsed_ms=%s",
@@ -1588,31 +2086,40 @@ def _create_office_preview(version, source_path, extension=None):
         safe_input = temp / f"source{ext}"
         shutil.copyfile(source_path, safe_input)
         profile = temp / "profile"
-        _compat("subprocess", subprocess, _ORIG_SUBPROCESS).run(
-            [
-                "libreoffice",
-                f"-env:UserInstallation={profile.as_uri()}",
-                "--headless",
-                "--nologo",
-                "--nodefault",
-                "--norestore",
-                "--nolockcheck",
-                "--convert-to",
-                "pdf",
-                "--outdir",
-                str(temp),
-                str(safe_input),
-            ],
-            check=True,
-            capture_output=True,
-            timeout=120,
-            env={**os.environ, "HOME": str(temp)},
-        )
+        try:
+            _compat("subprocess", subprocess, _ORIG_SUBPROCESS).run(
+                [
+                    "libreoffice",
+                    f"-env:UserInstallation={profile.as_uri()}",
+                    "--headless",
+                    "--nologo",
+                    "--nodefault",
+                    "--norestore",
+                    "--nolockcheck",
+                    "--convert-to",
+                    "pdf",
+                    "--outdir",
+                    str(temp),
+                    str(safe_input),
+                ],
+                check=True,
+                capture_output=True,
+                timeout=120,
+                env={**os.environ, "HOME": str(temp)},
+            )
+        except subprocess.TimeoutExpired:
+            record_libreoffice_metric("timeout")
+            raise
+        except Exception:
+            record_libreoffice_metric("failed")
+            raise
         output = temp / "source.pdf"
         if not output.exists():
+            record_libreoffice_metric("failed")
             raise RuntimeError("LibreOffice did not create a preview file")
         with output.open("rb") as pdf:
             version.preview_file.save(f"{version.pk}.pdf", File(pdf), save=False)
+        record_libreoffice_metric("ok")
 
 
 def _create_docx_preview(version, source_path):

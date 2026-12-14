@@ -21,20 +21,18 @@ def _safe_material_detail_url(material_id: int) -> str:
         return f"/materials/{material_id}/"
 
 
-def _truncate_label(text: str, max_len: int = 16) -> str:
+def _truncate_graph_label(text: str, max_len: int = 16) -> str:
     cleaned = " ".join(str(text or "").split()).strip()
     if len(cleaned) <= max_len:
         return cleaned
     return f"{cleaned[: max_len - 1]}…"
 
 
-def build_material_relation_graph(material, user, token=None, hops=1) -> dict:
-    try:
-        eff_hops = 2 if int(hops) >= 2 else 1
-    except (TypeError, ValueError):
-        eff_hops = 1
+_truncate_label = _truncate_graph_label
 
-    empty_payload = {
+
+def _empty_graph_payload(eff_hops: int = 1) -> dict:
+    return {
         "center_id": None,
         "hops": eff_hops,
         "nodes": [],
@@ -50,8 +48,128 @@ def build_material_relation_graph(material, user, token=None, hops=1) -> dict:
         },
     }
 
+
+def build_1hop_relation_graph_from_pairs(material, raw_relation_pairs) -> dict:
+    if material is None or not getattr(material, "pk", None):
+        return _empty_graph_payload(1)
+
+    root_id = int(material.pk)
+    target_by_id = {}
+    raw_rels = []
+    for rel, target in raw_relation_pairs:
+        target_by_id[target.pk] = target
+        raw_rels.append((rel.pk, rel.from_material_id, rel.to_material_id, rel.relation_type))
+
+    hop1_ids_ordered = sorted(target_by_id.keys())[:MAX_HOP1_NODES]
+    truncated = len(target_by_id) > MAX_HOP1_NODES
+    hop1_set = set(hop1_ids_ordered)
+    positions: dict[int, tuple[float, float]] = {root_id: (SVG_CENTER_X, SVG_CENTER_Y)}
+    n1 = len(hop1_ids_ordered)
+    r1 = 168.0
+    for idx, nid in enumerate(hop1_ids_ordered):
+        angle = (-math.pi / 2.0) + (2.0 * math.pi * idx / max(1, n1))
+        x = max(72.0, min(SVG_WIDTH - 72.0, SVG_CENTER_X + r1 * math.cos(angle)))
+        y = max(56.0, min(SVG_HEIGHT - 64.0, SVG_CENTER_Y + r1 * math.sin(angle)))
+        positions[nid] = (x, y)
+
+    materials_by_id = {root_id: material, **{nid: target_by_id[nid] for nid in hop1_ids_ordered}}
+    nodes: list[dict] = []
+    nodes_by_id: dict[int, dict] = {}
+    for nid in [root_id, *hop1_ids_ordered]:
+        mat = materials_by_id[nid]
+        hop = 0 if nid == root_id else 1
+        radius = 26 if hop == 0 else 20
+        x, y = positions[nid]
+        node_dict = {
+            "id": mat.pk,
+            "title": mat.title,
+            "short_title": _truncate_graph_label(mat.title, 16 if hop == 0 else 14),
+            "record_type": mat.record_type,
+            "record_type_label": mat.get_record_type_display(),
+            "extension": (mat.extension or "").lstrip(".").upper(),
+            "hop": hop,
+            "is_center": hop == 0,
+            "url": _safe_material_detail_url(mat.pk),
+            "x": round(x, 1),
+            "y": round(y, 1),
+            "label_y": round(y + radius + 16.0, 1),
+            "r": radius,
+        }
+        nodes.append(node_dict)
+        nodes_by_id[mat.pk] = node_dict
+
+    relation_labels = dict(MaterialRelation.RelationType.choices)
+    edges: list[dict] = []
+    allowed_set = hop1_set | {root_id}
+    for rel_id, from_id, to_id, rel_type in sorted(raw_rels, key=lambda item: item[0]):
+        if from_id not in allowed_set or to_id not in allowed_set:
+            continue
+        src = nodes_by_id.get(from_id)
+        dst = nodes_by_id.get(to_id)
+        if src is None or dst is None:
+            continue
+        dx = dst["x"] - src["x"]
+        dy = dst["y"] - src["y"]
+        dist = math.hypot(dx, dy) or 1.0
+        ux, uy = dx / dist, dy / dist
+        start_pad, end_pad = src["r"] + 3.0, dst["r"] + 6.0
+        if dist <= start_pad + end_pad:
+            x1, y1, x2, y2 = src["x"], src["y"], dst["x"], dst["y"]
+        else:
+            x1, y1 = src["x"] + ux * start_pad, src["y"] + uy * start_pad
+            x2, y2 = dst["x"] - ux * end_pad, dst["y"] - uy * end_pad
+        edges.append(
+            {
+                "id": rel_id,
+                "source": from_id,
+                "target": to_id,
+                "from_id": from_id,
+                "to_id": to_id,
+                "source_title": src["title"],
+                "target_title": dst["title"],
+                "source_url": src["url"],
+                "target_url": dst["url"],
+                "relation_type": rel_type,
+                "relation_label": relation_labels.get(rel_type, rel_type),
+                "hop": 1,
+                "x1": round(x1, 1),
+                "y1": round(y1, 1),
+                "x2": round(x2, 1),
+                "y2": round(y2, 1),
+                "mx": round((x1 + x2) / 2.0, 1),
+                "my": round((y1 + y2) / 2.0 - 4.0, 1),
+            }
+        )
+
+    return {
+        "center_id": root_id,
+        "hops": 1,
+        "nodes": nodes,
+        "edges": edges,
+        "has_relations": bool(edges),
+        "node_count": len(nodes),
+        "edge_count": len(edges),
+        "truncated": truncated,
+        "svg": {"width": SVG_WIDTH, "height": SVG_HEIGHT, "view_box": f"0 0 {SVG_WIDTH} {SVG_HEIGHT}"},
+    }
+
+
+_build_1hop_relation_graph_from_pairs = build_1hop_relation_graph_from_pairs
+
+
+def build_material_relation_graph(material, user, token=None, hops=1, *, preloaded_pairs=None) -> dict:
+    try:
+        eff_hops = 2 if int(hops) >= 2 else 1
+    except (TypeError, ValueError):
+        eff_hops = 1
+
+    empty_payload = _empty_graph_payload(eff_hops)
+
     if material is None or not getattr(material, "pk", None):
         return empty_payload
+
+    if preloaded_pairs is not None and eff_hops == 1:
+        return build_1hop_relation_graph_from_pairs(material, preloaded_pairs)
 
     root_id = int(material.pk)
     base_qs = accessible_materials(user, token=token)
@@ -169,7 +287,7 @@ def build_material_relation_graph(material, user, token=None, hops=1) -> dict:
         node_dict = {
             "id": mat.pk,
             "title": mat.title,
-            "short_title": _truncate_label(mat.title, 16 if hop == 0 else 14),
+            "short_title": _truncate_graph_label(mat.title, 16 if hop == 0 else 14),
             "record_type": mat.record_type,
             "record_type_label": mat.get_record_type_display(),
             "extension": (mat.extension or "").lstrip(".").upper(),
@@ -244,3 +362,18 @@ def build_material_relation_graph(material, user, token=None, hops=1) -> dict:
             "view_box": f"0 0 {SVG_WIDTH} {SVG_HEIGHT}",
         },
     }
+
+
+__all__ = [
+    "MAX_HOP1_NODES",
+    "MAX_HOP2_NODES",
+    "SVG_CENTER_X",
+    "SVG_CENTER_Y",
+    "SVG_HEIGHT",
+    "SVG_WIDTH",
+    "_build_1hop_relation_graph_from_pairs",
+    "_truncate_graph_label",
+    "_truncate_label",
+    "build_1hop_relation_graph_from_pairs",
+    "build_material_relation_graph",
+]

@@ -1,7 +1,7 @@
 import re
 
 from django.db import connection, transaction
-from django.db.models import BooleanField, Case, F, IntegerField, Q, Value, When
+from django.db.models import BooleanField, Case, F, FloatField, IntegerField, Q, Value, When
 from django.db.models.expressions import RawSQL
 from django.db.models.functions import Greatest, Lower, StrIndex, Substr
 
@@ -136,6 +136,9 @@ def sync_version_text_chunks(version):
             )
         ]
     with transaction.atomic():
+        locked_version = MaterialVersion.objects.select_for_update().filter(pk=version.pk).only("pk").first()
+        if locked_version is None:
+            return
         MaterialTextChunk.objects.filter(version_id=version.pk).delete()
         if rows:
             MaterialTextChunk.objects.bulk_create(rows, batch_size=500)
@@ -377,21 +380,49 @@ def _pick_accessible_group(material, allowed_group_id_set: set[int] | None):
     return None
 
 
+def _build_clause_tsquery_parts(variants: list[str]) -> tuple[str | None, list[str]]:
+    indexable_exprs: list[str] = []
+    seen_exprs: set[str] = set()
+    unindexable_vars: list[str] = []
+    seen_unindexable: set[str] = set()
+    for var in variants:
+        if not var:
+            continue
+        expr = _build_chunk_tsquery([var])
+        if expr is not None:
+            if expr not in seen_exprs:
+                seen_exprs.add(expr)
+                indexable_exprs.append(expr)
+        elif var not in seen_unindexable:
+            seen_unindexable.add(var)
+            unindexable_vars.append(var)
+    clause_tsquery = " | ".join(indexable_exprs) if indexable_exprs else None
+    return clause_tsquery, unindexable_vars
+
+
+def _build_clause_tsqueries(clauses: list[list[str]]) -> list[str]:
+    clause_tsqueries: list[str] = []
+    for variants in clauses:
+        clause_tsquery, _ = _build_clause_tsquery_parts(variants)
+        if clause_tsquery is not None:
+            clause_tsqueries.append(clause_tsquery)
+    return clause_tsqueries
+
+
 def _apply_chunk_query_filters(chunk_qs, clauses: list[list[str]]):
     use_pg_chunks = connection.vendor == "postgresql"
     for variants in clauses:
         variant_q = Q()
-        tsquery_expr = _build_chunk_tsquery(variants) if use_pg_chunks else None
-        if tsquery_expr is not None:
-            variant_q |= RawSQL(
-                "to_tsvector('simple', search_tokens) @@ to_tsquery('simple', %s)",
-                [tsquery_expr],
-                output_field=BooleanField(),
-            )
-            # Also allow exact phrase / short token matches via icontains when needed
-            for var in variants:
-                if len(var) == 1 or " " in var:
-                    variant_q |= Q(content__icontains=var)
+        if use_pg_chunks:
+            clause_tsquery, unindexable_vars = _build_clause_tsquery_parts(variants)
+            if clause_tsquery is not None:
+                variant_q |= RawSQL(
+                    "to_tsvector('simple', search_tokens) @@ to_tsquery('simple', %s)",
+                    [clause_tsquery],
+                    output_field=BooleanField(),
+                )
+            for var in unindexable_vars:
+                variant_q |= Q(content__icontains=var)
         else:
             for var in variants:
                 variant_q |= Q(content__icontains=var)
@@ -519,31 +550,66 @@ def search_passages_page(
     chunk_qs = MaterialTextChunk.objects.filter(version_id__in=version_subquery)
     chunk_qs = _apply_chunk_query_filters(chunk_qs, clauses)
 
-    candidate_limit = min(500, max(100, (eff_offset + eff_limit) * 5))
-    candidates = list(
-        chunk_qs.select_related(
-            "version",
-            "version__material",
-            "version__material__folder",
-            "version__material__folder__group",
+    use_pg_ranking = connection.vendor == "postgresql"
+    clause_tsqueries = _build_clause_tsqueries(clauses) if use_pg_ranking else []
+    if use_pg_ranking and clause_tsqueries:
+        combined_tsquery = " & ".join(f"({expr})" for expr in clause_tsqueries)
+        total_items = chunk_qs.count()
+        if total_items == 0 or eff_offset >= total_items:
+            return {
+                "items": [],
+                "total_items": total_items,
+                "limit": eff_limit,
+                "offset": eff_offset,
+                "query": cleaned_query,
+            }
+        page_chunks = list(
+            chunk_qs.annotate(
+                _ts_rank=RawSQL(
+                    "COALESCE(ts_rank_cd(to_tsvector('simple', search_tokens), to_tsquery('simple', %s)), 0.0)",
+                    [combined_tsquery],
+                    output_field=FloatField(),
+                )
+            )
+            .select_related(
+                "version",
+                "version__material",
+                "version__material__folder",
+                "version__material__folder__group",
+            )
+            .defer("version__extracted_text")
+            .prefetch_related("version__material__groups")
+            .order_by("-_ts_rank", "version_id", "seq")[eff_offset : eff_offset + eff_limit]
         )
-        .defer("version__extracted_text")
-        .prefetch_related("version__material__groups")
-        .order_by("version_id", "seq")[:candidate_limit]
-    )
-    if not candidates:
-        return {"items": [], "total_items": 0, "limit": eff_limit, "offset": eff_offset, "query": cleaned_query}
+        page_slice = [
+            (round(max(0.0001, float(getattr(chunk, "_ts_rank", 0.0) or 0.0)), 4), chunk) for chunk in page_chunks
+        ]
+    else:
+        candidate_limit = min(500, max(100, (eff_offset + eff_limit) * 5))
+        candidates = list(
+            chunk_qs.select_related(
+                "version",
+                "version__material",
+                "version__material__folder",
+                "version__material__folder__group",
+            )
+            .defer("version__extracted_text")
+            .prefetch_related("version__material__groups")
+            .order_by("version_id", "seq")[:candidate_limit]
+        )
+        if not candidates:
+            return {"items": [], "total_items": 0, "limit": eff_limit, "offset": eff_offset, "query": cleaned_query}
 
-    scored: list[tuple[float, MaterialTextChunk]] = []
-    for chunk in candidates:
-        score = _score_chunk_match(chunk.content, cleaned_query, clauses)
-        if score <= 0:
-            score = 0.5
-        scored.append((score, chunk))
+        scored: list[tuple[float, MaterialTextChunk]] = []
+        for chunk in candidates:
+            score = _score_chunk_match(chunk.content, cleaned_query, clauses)
+            if score <= 0:
+                score = 0.5
+            scored.append((score, chunk))
 
-    scored.sort(key=lambda pair: (-pair[0], pair[1].version_id, pair[1].seq))
-    total_items = len(scored)
-    page_slice = scored[eff_offset : eff_offset + eff_limit]
+        scored.sort(key=lambda pair: (-pair[0], pair[1].version_id, pair[1].seq))
+        total_items = len(scored)
+        page_slice = scored[eff_offset : eff_offset + eff_limit]
 
     items: list[dict] = []
     for score, chunk in page_slice:
