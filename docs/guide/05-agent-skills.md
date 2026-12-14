@@ -7,7 +7,7 @@
 系统不要求也禁止 AI 助手抓取网页或保存登录密码，而是通过以下三层协同保障安全与稳定：
 
 - **个人访问接口（`/api/v1/`）**：所有读写均通过规范接口执行，仅接受个人访问令牌（PAT），与网页端遵守完全一致的项目组权限边界、保密级别与操作审计规则，并且不开放永久删除回收站的接口。
-- **本地命令行工具与 MCP 适配层（`teaminfo_cli.py` / `teaminfo_mcp.py`）**：纯 Python 3.9+ 标准库实现，零第三方依赖。支持普通检索、段落检索、文内页码匹配、分片读取、上传前查重、超过 100 MB 大文件断点续传、受控外链分享管理、多格式归档成员单取（`.zip`/`.tar.gz`/`.7z`/`.rar`）、安全的双向文件夹同步及多种引文导出；同时内置了标准 **MCP** 服务模式（支持 `--profile` 工具裁剪、`resources` 与 `prompts`），可直接挂载到支持 MCP 的客户端中运行。
+- **本地命令行工具与 MCP 适配层（`teaminfo_cli.py` / `teaminfo_mcp.py`）**：纯 Python 3.9+ 标准库实现，零第三方依赖。支持普通检索、段落检索、文内页码匹配、分片读取、上传前查重、超过 100 MB 大文件断点续传、受控外链分享管理、多格式归档成员单取（`.zip`/`.tar.gz`/`.7z`/`.rar`）、安全的双向文件夹同步、期刊分级同步合并、待核对建议元数据批处理、单文件 PDF 强制重提/OCR、批量审阅指派、项目模板缺口补齐、全批原子元数据更新以及多种引文与自定义成果汇编导出；同时内置了标准 **MCP** 服务模式（支持 `--profile` 工具裁剪、`resources` 与 `prompts`），可直接挂载到支持 MCP 的客户端中运行。
 - **安全操作规范（`SKILL.md`）**：明确约束 AI 助手的行为准则——先核对合法的项目组和目录编号、批量修改或同步前必须先运行预检预览、遇到编辑冲突时不强制覆盖、严禁在对话中打印或传输令牌明文。
 
 ## 2. 第一步：创建最小权限访问令牌
@@ -105,17 +105,17 @@ python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py doctor
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py me
 ```
 
-如需在支持 **MCP** 协议的客户端中直接以工具方式调用，将启动命令配置为以下形式即可（支持 `2025-06-18` / `2025-03-26` / `2024-11-05` 协议协商，默认低延迟进程内调度并暴露 80 个带只读/破坏性标注的工具、`resources` 与科研 `prompts`）：
+如需在支持 **MCP** 协议的客户端中直接以工具方式调用，将启动命令配置为以下形式即可（支持 `2025-06-18` / `2025-03-26` / `2024-11-05` 协议协商，默认低延迟进程内调度并暴露 **88 个**带只读/破坏性标注的工具、`resources` 与科研 `prompts`）：
 
 ```bash
-# 全量 80 工具（或按场景用 --profile 收窄上下文占用，显著减少提示词 Token 消耗）
+# 全量 88 工具（或按场景用 --profile 收窄上下文占用，显著减少提示词 Token 消耗）
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py --profile read
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py --profile research
 # 也可使用 --tools 工具1,工具2 精确过滤，或加 --subprocess 强制逐次拉起子进程
 ```
 
-可用的 `--profile` 档位包括：`read`（28 个只读检索与阅读工具）、`research`（49 个检索、上传、笔记与同步工具）、`collab`（45 个批注、关联、合集与外链工具）、`admin`（54 个目录、标签、分组与治理工具）以及 `all`（默认全量 80 工具）。
+可用的 `--profile` 档位包括：`read`（30 个只读检索与阅读工具）、`research`（53 个检索、上传、笔记、建议元数据与同步工具）、`collab`（49 个批注、关联、合集、外链与批量审阅工具）、`admin`（62 个目录、模板补齐、标签、期刊分级、分组与治理工具）以及 `all`（默认全量 88 工具）。
 
 ## 5. 常见科研协作与文件同步示例
 
@@ -150,11 +150,34 @@ python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py sync push ./ex
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py sync pull 18 ./exp-notes --on-conflict skip
 ```
 
-### 场景四：批量整理与导入文献库
+### 场景四：批量整理、建议元数据核对与期刊/模板治理
 
-> **对话示例**：“把‘待整理资料’文件夹里 2025 年的组会 PPT 移到‘2025 组会报告’，并统一追加 `weekly-meeting` 标签；再把 `refs.bib` 预检导入算法组成果库。”
+> **对话示例**：“把‘待整理资料’文件夹里 2025 年的组会 PPT 移到‘2025 组会报告’，并统一追加 `weekly-meeting` 标签；再把 `refs.bib` 预检导入算法组成果库，核对待采纳的建议元数据并生成不含 PDF 附件的年度成果汇编。”
 
-批量整理、修改标签或批量导入 `.bib` 文献前，助手会先执行预检并列出影响清单与重复条目，只有得到你的明确确认后才会正式写入；如遇并发修改，操作会自动中止并保留原状。
+批量整理、修改标签或批量导入 `.bib` 文献前，助手会先执行预检并列出影响清单与重复条目，只有得到你的明确确认后才会正式写入；如遇并发修改，操作会自动中止并保留原状。常用新增长尾与治理命令示例：
+
+```bash
+# 1. 待核对建议元数据队列：筛选后只填空白采纳或忽略
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py suggested-metadata list --group 3
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py suggested-metadata accept 42 --fields doi,journal_name
+
+# 2. 单文件 PDF 重新提取文本与强制 OCR
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py reextract 42
+
+# 3. 批量指派审阅人、截止日期与流转状态（支持 --dry-run 预检）
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py bulk-review --ids 41,42 --lifecycle-status in_review --assigned-reviewer alice --due-date 2026-12-31 --dry-run
+
+# 4. 期刊/会议分级目录：筛选未分类、预览离线分级库同步或合并重复会议（管理员）
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py journals list --filter unclassified
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py journals sync --dry-run --merge-conferences
+
+# 5. 现有项目关联目录模板与缺失必交目录补齐（支持 --dry-run）
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py template-backfill 3 --template-id 2 --dry-run
+
+# 6. 全批原子提交批量元数据与自定义成果汇编导出
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py bulk-metadata --file updates.xlsx --dry-run --atomic
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py publications-compile --cas-partition unclassified --no-pdfs --include-notes --format gbt7714 --output ./report.zip
+```
 
 ## 6. 日常使用守则
 

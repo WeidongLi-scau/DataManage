@@ -2,7 +2,7 @@
 
 感谢参与 DataManage（TeamInfo）的研发与维护。所有参与者均需遵守 [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)。
 
-> **开源协议提示**：`License: Pending maintainer selection.` 本仓库尚未确定正式开源许可证；如所在机构对贡献授权有明确要求，请在提交大规模改动前先与维护者确认。
+> **开源协议**：本项目采用 [MIT License](LICENSE) 开源授权，详情见 [`LICENSE`](LICENSE)。
 
 ## 1. 仓库结构与文档约定
 

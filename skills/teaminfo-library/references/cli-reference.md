@@ -131,7 +131,7 @@ Fetches the folder hierarchy (with `version_token` and `material_count`) for an 
 
 Exports publication citations or tables (`bibtex` default, or `json` when `--json` is passed without `--format`).
 
-### R6 Discovery, Export & Graph Commands
+### Discovery, Export & Graph Commands
 
 - `search-passages [--q Q] [--group GROUP] [--record-type TYPE] [--material-id ID] [--page PAGE] [--page-size PAGE_SIZE]`: Search chunked OCR/extracted text passages with page numbers and character offsets (single-page PDFs, OCR images, and PDF-previewed Office documents such as `.docx`/`.pptx`/`.doc`/`.ppt`/`.xls` report `page_number: 1` or `1..N`, while unpaginated text/Markdown/code/`.xlsx` emit `page_number: null`).
 - `page-matches <material_id> --q <query> [--version-id ID]`: Return matched PDF/document page numbers and snippets inside a material version.

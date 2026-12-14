@@ -190,25 +190,28 @@ docker compose exec web python manage.py bootstrap_admin
 
 ## 6. 日常运维、索引与存储治理
 
-- **健康探针**：`curl -fsS http://${LAN_BIND_IP:-127.0.0.1}:8080/health/` 与 `/nginx-health`。
+- **健康探针与 `redis-cache` 可观测性**：`curl -fsS http://${LAN_BIND_IP:-127.0.0.1}:8080/health/`、`http://${LAN_BIND_IP:-127.0.0.1}:8080/health/ready` 与 `/nginx-health`。`/health/ready` 校验 `database`、`redis`/`rq_worker`、`meilisearch`（受 `MEILI_REQUIRED_FOR_READY` 控制）及 `media_root`（可写且剩余空间满足 `MEDIA_MIN_FREE_BYTES`），同时以**非阻塞观测项**报告 `redis_cache` 状态与内存使用率（`redis-cache` 降级不影响服务就绪状态，`status=degraded` 会同步体现在 `/system/` 与 `/metrics` `teaminfo_redis_memory_*` 指标中）。
 - **Nginx 网关限流、静态缓存与耗时日志（`deploy/nginx.conf`）**：Nginx 关闭 `server_tokens`、通过 `upstream teaminfo_web`（`keepalive 32`）连接后端，通过 `$teaminfo_forwarded_proto` 安全透传外置 TLS 代理协议头并支持可选 `/etc/nginx/realip*.conf`（默认保持单跳 `X-Forwarded-For $remote_addr` 防伪造），并对 `text/csv` 与 `application/x-bibtex` 启用 gzip 压缩及为带 12 位内容哈希的静态资产设置 1 年 `immutable` 缓存；`/login/`、`/password/change/`、`/account/`、`/account/agent-skill/` 与 `/admin/` 通过 `map $request_method $limit_post_key` 仅对 `POST` 提交实施 `limit_req` 防暴力破解，完全放行 `GET`/`HEAD` 页面浏览与重定向（触发限流返带 `Retry-After: 60` 与 Strict CSP 的中文 HTML `429`）；`/api/v1/` 独立启用 `api_limit`（`120r/m`，`burst=40`）并通过 `@api_rate_limited` 返回标准化 JSON `429` 响应；访问日志采用 `teaminfo_timing` 格式记录 `rt=$request_time` 与 `urt="$upstream_response_time"`，且请求行仅记录 `$request_method $uri $server_protocol`，不记录查询字符串、Cookie 与 `Authorization` 请求头。
-- **系统状态页与分组存储统计**：管理员登录访问 `/system/`，查看存储占用、后台处理队列、Meilisearch 索引漂移（含无物理文件的纯 BibTeX 成果）及 RQ Worker 状态，并可直接触发超时任务恢复或全量重建索引。各项目组存储占比通过数据库 `GROUP BY` 聚合去重统计；孤儿存储估算在非测试态缓存 `300s`，如需即时重扫可直接在页面点击手动刷新按钮（`POST action="refresh_storage"`，PRG 重定向并记录 `system.storage.refresh` 审计日志）。
+- **系统状态页（`/system/`）、7 类冗余存储明细、配置矩阵与受控运维触发**：管理员、`ops_admin`（系统运维员）及 `auditor`（仅只读，所有运维写操作返回 `403`）可访问 `/system/`，集中查看磁盘空间、**7 类可清理冗余存储**（失效文件记录、冗余预览文件、未关联磁盘文件、冗余原件、冗余缩略图、冗余 TIFF 分页、过期临时文件；非测试态缓存，可通过 `POST action="refresh_storage"` 刷新扫描）、`redis-cache` 状态、RQ 4 队列（`default`/`search`/`notifications`/`ocr`）与 DLQ 失败任务（支持 `dlq_retry`/`dlq_discard`）、Meilisearch 索引漂移与语义向量覆盖率/熔断器、最近备份 `status.json`，以及底部**严格脱敏的 8 模块只读配置生效总览矩阵**（OCR、ClamAV、Webhook、SMTP、OIDC/LDAP、外部元数据补全、混合语义向量检索、动态水印磁盘缓存）。非审计员的运维/管理员还可通过带 `confirm_ops=1` 二次确认的受控表单直接触发 `gc_storage`（支持 `preview` Dry-Run 与 `execute`）、`reindex_pdf_pages`（单次上限 200 份缺页码活跃 PDF）与 `ocr_backfill`（单次上限 200 份空文本活跃 PDF，`force_ocr=True`），所有动作均记录 `system.maintenance` 审计日志。
 - **数据库搜索与存储索引迁移（`0017`）**：迁移 `0017_search_and_storage_indexes`（保持 `0011` 历史迁移不变）为 `MaterialVersion.sha256` 建立 B-Tree 索引 `mv_sha256_idx`，在 PostgreSQL 上为 `PublicationMetadata.authors_search` 与 `corresponding_authors` 建立 trigram GIN 索引，并删除已由 `MaterialTextChunk` 替代的 `pg_mat_search_tsv_idx` / `pg_mv_search_tsv_idx` 索引，消除 1 MB 正文更新时的 GIN 写入放大。
 - **命令行零停机重建搜索索引**：`web` 容器启动时会自动执行 `configure_search`；升级或灾难恢复后可手动全量重建（通过 `--batch-size` 控制每批文档数，默认 `50`；底层写入临时索引并通过 `/swap-indexes` 原子切换，重建期间在线检索不中断，同时覆盖纯 BibTeX 成果）：
   ```bash
   docker compose exec web python manage.py configure_search
   docker compose exec web python manage.py rebuild_search_index --batch-size 50
   ```
-- **存量 PDF 页码分块回填与 OCR 补齐**：升级至支持单页页码分块、Poppler `pdftotext` 回退、Pillow 图像标准化与 `BoxBlur` 背景匀光抢救的新版本后，可按以下幂等、可限流步骤回填存量活跃文档（`reindex_pdf_pages` 自动跳过并保护已有高质 OCR 正文与 `extraction_meta`，不会覆写有效 OCR 文本；若库内文档较多，可加 `--enqueue` 交由 `worker` 异步队列处理）：
+- **生产存量数据安全回填演练清单（升级后必做，严格先 `--dry-run` 预演再分批落库）**：升级至包含期刊分级、页码分块与 OCR 补齐功能的版本（迁移 `0029` 及以上）后，建议在确认备份已落盘的前提下按以下顺序执行幂等、限流回填（`reindex_pdf_pages` 自动跳过并保护已有高质 OCR 正文与 `extraction_meta`，不会覆写有效 OCR 文本；若库内 PDF 较多，可按需追加 `--enqueue` 交由 `worker` 异步处理）：
   ```bash
-  # 1. 预览待补齐页码分块 / 异常提取的活跃 PDF、图片与 PDF 预览 Office 文档
+  # 1. 离线期刊/会议分级目录同步演练与落库（默认仅补全空白字段；如需合并年份裂变会议加 --merge-conferences，谨慎使用 --overwrite）
+  docker compose exec -T web python manage.py sync_journal_rankings --dry-run
+  docker compose exec -T web python manage.py sync_journal_rankings
+
+  # 2. 存量 PDF 页码分块回填演练与分批限流执行
   docker compose exec -T web python manage.py reindex_pdf_pages --dry-run
-  # 2. 按批次限流执行同步回填（或改用 --enqueue 入队由 worker 处理）
   docker compose exec -T web python manage.py reindex_pdf_pages --batch-size 25 --sleep 0.2
-  # 3. 预览并补齐低文本/此前不可用或空文本的扫描 PDF 与图片 OCR
+
+  # 3. 存量空文本/不可用扫描 PDF 与图片 OCR 补齐演练，并零停机刷新 Meilisearch 索引
   docker compose exec -T web python manage.py ocr_backfill --dry-run
   docker compose exec -T web python manage.py ocr_backfill --limit 200
-  # 4. 零停机刷新 Meilisearch 搜索索引
   docker compose exec -T web python manage.py rebuild_search_index --batch-size 50
   ```
 - **内置 `maintenance` 定时维护服务（`compose.yaml` `--profile maintenance`）**：[`compose.yaml`](../../compose.yaml) 已声明按需启用的 `maintenance` 服务（`profiles: ["maintenance"]`），基于 `target: web` 以非 root 用户运行 `python manage.py run_maintenance`（默认每 `3600` 秒执行一次，可通过 `MAINTENANCE_INTERVAL_SECONDS` 调整）。服务捕获 `SIGTERM`/`SIGINT` 并设置 `stop_grace_period: 120s`，收到停止信号时立即终止后台 `sleep` 子进程并等待当前周期 `run_maintenance` 安全收尾后退出；每轮执行完毕向 `/tmp/maintenance-heartbeat` 写入当前时间戳，配合 `healthcheck`（`start_period: 120s`）校验守护循环存活与心跳新鲜度。单次运行依次执行：`run_storage_gc`（含过期 `_pending_uploads` / `_chunk_uploads` 及 `tiff_pages/`）、将过期 `ChunkedUploadSession` 标记为 `EXPIRED` 并清理暂存分片、回收超时 `UserSession` 及其 `django_session`、按配置清理旧 `AuditLog`/`Notification`/已完结分片记录、发送 `REVIEW_DUE_SOON_DAYS` 审阅截止期幂等提醒、调用 `recover_stale_processing_versions` 恢复僵死处理任务、刷新 `/system/` 孤儿存储缓存（`/metrics` 严禁抓取线程同步扫盘）并写入 `system.maintenance` 审计日志。
