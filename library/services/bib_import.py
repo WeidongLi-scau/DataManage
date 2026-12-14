@@ -18,6 +18,7 @@ from ..permissions import (
     accessible_groups,
     accessible_materials,
     can_edit_material,
+    can_manage_material,
     is_folder_tree_locked,
     is_restricted_security_role,
     requires_public_upload_confirmation,
@@ -37,6 +38,7 @@ from .bibliography import (
     save_publication,
 )
 from .content_security import apply_content_security_scan
+from .material_ops import matches_version_token, replace_material_version, version_token_for_datetime
 from .metadata_extract import extract_pdf_metadata, normalize_arxiv_id
 from .validation import parse_ascii_int, strip_nul
 
@@ -246,9 +248,13 @@ def prepare_bibtex_preview_entries(
         if journal is None and abbr_hint:
             journal = match_active_journal(abbr_hint, journal_lookup=journal_lookup)
         if journal is not None:
+            orig_journal_name = (entry.get("journal_name") or "").strip()
             entry["journal_obj"] = journal
             entry["journal_id"] = journal.pk
-            entry["journal_name"] = journal.name
+            if not orig_journal_name or orig_journal_name.casefold() == (journal.abbreviation or "").strip().casefold():
+                entry["journal_name"] = journal.name
+            else:
+                entry["journal_name"] = orig_journal_name
             entry["journal_abbreviation"] = (journal.abbreviation or "").strip() or abbr_hint
             entry["journal_matched"] = True
         else:
@@ -741,29 +747,64 @@ def validate_pdf_upload_batch(pdf_files: list) -> int:
     return total_bytes
 
 
-def get_has_file_zero_candidates(user, *, token=None) -> list[Material]:
-    if is_restricted_security_role(user):
-        return []
-    qs = (
-        accessible_materials(user, token=token)
-        .filter(record_type=Material.RecordType.PUBLICATION, current_version__isnull=True)
-        .select_related("folder", "folder__group", "folder__parent", "publication", "publication__journal")
-        .prefetch_related("groups")
-        .order_by("-updated_at", "-pk")
-    )
+MATCH_MODE_UNATTACHED = "unattached"
+MATCH_MODE_REPLACE_EXISTING = "replace_existing"
+VALID_MATCH_MODES = frozenset({MATCH_MODE_UNATTACHED, MATCH_MODE_REPLACE_EXISTING})
+
+
+def _filter_editable_match_candidates(user, qs, *, token=None) -> list[Material]:
     candidates: list[Material] = []
     for mat in qs:
         if mat.is_locked:
             continue
         if mat.folder_id and is_folder_tree_locked(mat.folder):
             continue
+        if mat.lifecycle_status == Material.LifecycleStatus.ARCHIVED and not can_manage_material(
+            user, mat, token=token
+        ):
+            continue
         if can_edit_material(user, mat, token=token):
             candidates.append(mat)
     return candidates
 
 
+def get_has_file_zero_candidates(user, *, token=None) -> list[Material]:
+    if is_restricted_security_role(user):
+        return []
+    qs = (
+        accessible_materials(user, token=token)
+        .filter(record_type=Material.RecordType.PUBLICATION, deleted_at__isnull=True, current_version__isnull=True)
+        .select_related("folder", "folder__group", "folder__parent", "publication", "publication__journal")
+        .prefetch_related("groups")
+        .order_by("-updated_at", "-pk")
+    )
+    return _filter_editable_match_candidates(user, qs, token=token)
+
+
+def get_replace_existing_candidates(user, *, token=None) -> list[Material]:
+    if is_restricted_security_role(user):
+        return []
+    qs = (
+        accessible_materials(user, token=token)
+        .filter(record_type=Material.RecordType.PUBLICATION, deleted_at__isnull=True, current_version__isnull=False)
+        .select_related(
+            "folder",
+            "folder__group",
+            "folder__parent",
+            "publication",
+            "publication__journal",
+            "current_version",
+        )
+        .defer("current_version__extracted_text")
+        .prefetch_related("groups")
+        .order_by("-updated_at", "-pk")
+    )
+    return _filter_editable_match_candidates(user, qs, token=token)
+
+
 def publication_to_match_entry(mat: Material, index: int) -> dict:
     pub = getattr(mat, "publication", None)
+    cur_ver = getattr(mat, "current_version", None) if mat.current_version_id else None
     return {
         "index": index,
         "material_id": mat.pk,
@@ -781,10 +822,15 @@ def publication_to_match_entry(mat: Material, index: int) -> dict:
             bibtex_raw=pub.bibtex_raw if pub else "",
             extra_metadata=mat.extra_metadata,
         ),
+        "expected_updated_at": version_token_for_datetime(mat.updated_at),
+        "current_version_number": cur_ver.version_number if cur_ver else 0,
+        "current_file_name": cur_ver.original_name if cur_ver else "",
     }
 
 
-def stage_match_pdfs_and_preview(user, pdf_files: list, *, token=None) -> dict:
+def stage_match_pdfs_and_preview(user, pdf_files: list, *, token=None, mode: str = MATCH_MODE_UNATTACHED) -> dict:
+    if mode not in VALID_MATCH_MODES:
+        raise PdfMatchBatchError("无效的 PDF 匹配模式。", code="VALIDATION_ERROR", status=400)
     validate_pdf_upload_batch(pdf_files)
     if is_restricted_security_role(user):
         raise PdfMatchBatchError(
@@ -793,7 +839,11 @@ def stage_match_pdfs_and_preview(user, pdf_files: list, *, token=None) -> dict:
             status=403,
         )
 
-    candidates = get_has_file_zero_candidates(user, token=token)
+    candidates = (
+        get_replace_existing_candidates(user, token=token)
+        if mode == MATCH_MODE_REPLACE_EXISTING
+        else get_has_file_zero_candidates(user, token=token)
+    )
     entries = [publication_to_match_entry(mat, idx) for idx, mat in enumerate(candidates)]
     staging_token = uuid.uuid4().hex
     staging_dir = _match_pdf_staging_dir(user.pk, staging_token)
@@ -865,6 +915,7 @@ def stage_match_pdfs_and_preview(user, pdf_files: list, *, token=None) -> dict:
         manifest = {
             "user_id": user.pk,
             "created_at": time_mod.time(),
+            "mode": mode,
             "items": staged_items,
         }
         manifest_path = default_storage.save(
@@ -882,6 +933,7 @@ def stage_match_pdfs_and_preview(user, pdf_files: list, *, token=None) -> dict:
 
     return {
         "staging_token": staging_token,
+        "mode": mode,
         "staged_items": staged_items,
         "candidates": entries,
         "matched_count": len(pdf_to_match),
@@ -970,10 +1022,14 @@ def attach_matched_pdfs(
     staged_items_by_idx: dict[int, dict] | None = None,
     uploaded_files_by_idx: dict[int, object] | None = None,
     token=None,
+    mode: str = MATCH_MODE_UNATTACHED,
+    expected_tokens_by_mat_id: dict[int, str] | None = None,
     audit_cb=None,
     enqueue_processing_cb=None,
     enqueue_index_cb=None,
 ) -> dict:
+    if mode not in VALID_MATCH_MODES:
+        raise PdfMatchBatchError("无效的 PDF 匹配模式。", code="VALIDATION_ERROR", status=400)
     if is_restricted_security_role(user):
         raise PdfMatchBatchError(
             "当前安全角色无权挂载 PDF 文件。",
@@ -1121,61 +1177,106 @@ def attach_matched_pdfs(
                         status=403,
                         details={"material_id": mat_id},
                     )
-                if locked.is_locked or is_folder_tree_locked(locked.folder):
+                if (
+                    locked.is_locked
+                    or is_folder_tree_locked(locked.folder)
+                    or (
+                        locked.lifecycle_status == Material.LifecycleStatus.ARCHIVED
+                        and not can_manage_material(user, locked, token=token)
+                    )
+                ):
                     raise PdfMatchBatchError(
                         f"目标成果或所在目录已锁定 (material_id={mat_id})。",
                         code="PERMISSION_DENIED",
                         status=403,
                         details={"material_id": mat_id},
                     )
-                if locked.current_version_id is not None:
+                expected_tok = (expected_tokens_by_mat_id or {}).get(locked.pk, "")
+                if expected_tok and not matches_version_token(expected_tok, locked.updated_at)[0]:
                     conflicts.append(
                         {
                             "pdf_index": pdf_idx,
                             "material_id": locked.pk,
                             "title": locked.title,
                             "filename": clean_name,
-                            "error": "该成果已有附件版本，未覆盖现有附件。",
+                            "error": "该成果在你操作期间已被他人更新，请重新核对。",
                         }
                     )
                     continue
 
-                version = uploads_service.create_version(
-                    material=locked,
-                    uploaded_file=uploaded_obj,
-                    user=user,
-                    version_number=1,
-                )
-                sec_flags = apply_content_security_scan(version, actor=user)
-                if sec_flags.get("risk_level") == "blocked":
-                    raise uploads_service.ContentSecurityBlockedError(sec_flags)
-                locked.current_version = version
-                locked.save(update_fields=["current_version", "updated_at"])
+                if mode == MATCH_MODE_REPLACE_EXISTING:
+                    if locked.current_version_id is None:
+                        conflicts.append(
+                            {
+                                "pdf_index": pdf_idx,
+                                "material_id": locked.pk,
+                                "title": locked.title,
+                                "filename": clean_name,
+                                "error": "该成果暂无已有附件版本（请使用仅无附件模式挂载）。",
+                            }
+                        )
+                        continue
+                    prev_vid = locked.current_version_id
+                    version = replace_material_version(
+                        locked,
+                        uploaded_file=uploaded_obj,
+                        user=user,
+                        change_note="批量智能匹配替换 PDF",
+                    )
+                    sec_flags = apply_content_security_scan(version, actor=user)
+                    if sec_flags.get("risk_level") == "blocked":
+                        raise uploads_service.ContentSecurityBlockedError(sec_flags)
+                    audit_action = "publication.replace_pdf"
+                    audit_details = {
+                        "material_id": locked.pk,
+                        "previous_version_id": prev_vid,
+                        "version_id": version.pk,
+                        "version_number": version.version_number,
+                        "file_name": version.original_name,
+                        "file_size": version.file_size,
+                    }
+                else:
+                    if locked.current_version_id is not None:
+                        conflicts.append(
+                            {
+                                "pdf_index": pdf_idx,
+                                "material_id": locked.pk,
+                                "title": locked.title,
+                                "filename": clean_name,
+                                "error": "该成果已有附件版本，未覆盖现有附件。",
+                            }
+                        )
+                        continue
+
+                    version = uploads_service.create_version(
+                        material=locked,
+                        uploaded_file=uploaded_obj,
+                        user=user,
+                        version_number=1,
+                    )
+                    sec_flags = apply_content_security_scan(version, actor=user)
+                    if sec_flags.get("risk_level") == "blocked":
+                        raise uploads_service.ContentSecurityBlockedError(sec_flags)
+                    locked.current_version = version
+                    locked.save(update_fields=["current_version", "updated_at"])
+                    audit_action = "publication.attach_pdf"
+                    audit_details = {
+                        "material_id": locked.pk,
+                        "version_id": version.pk,
+                        "version_number": version.version_number,
+                        "file_name": version.original_name,
+                        "file_size": version.file_size,
+                    }
 
                 if audit_cb is not None:
-                    audit_cb(
-                        locked,
-                        {
-                            "material_id": locked.pk,
-                            "version_id": version.pk,
-                            "version_number": version.version_number,
-                            "file_name": version.original_name,
-                            "file_size": version.file_size,
-                        },
-                    )
+                    audit_cb(locked, audit_details)
                 else:
                     AuditLog.objects.create(
                         actor=user,
-                        action="publication.attach_pdf",
+                        action=audit_action,
                         object_type="Material",
                         object_id=str(locked.pk),
-                        details={
-                            "material_id": locked.pk,
-                            "version_id": version.pk,
-                            "version_number": version.version_number,
-                            "file_name": version.original_name,
-                            "file_size": version.file_size,
-                        },
+                        details=audit_details,
                     )
                 if enqueue_processing_cb is not None:
                     transaction.on_commit(lambda vid=version.pk: enqueue_processing_cb(vid))
@@ -1229,3 +1330,29 @@ def attach_matched_pdfs(
         "conflict_count": len(conflicts),
         "error_count": len(errors),
     }
+
+
+def replace_matched_pdfs(
+    user,
+    *,
+    assignments: list[dict],
+    staged_items_by_idx: dict[int, dict] | None = None,
+    uploaded_files_by_idx: dict[int, object] | None = None,
+    token=None,
+    expected_tokens_by_mat_id: dict[int, str] | None = None,
+    audit_cb=None,
+    enqueue_processing_cb=None,
+    enqueue_index_cb=None,
+) -> dict:
+    return attach_matched_pdfs(
+        user,
+        assignments=assignments,
+        staged_items_by_idx=staged_items_by_idx,
+        uploaded_files_by_idx=uploaded_files_by_idx,
+        token=token,
+        mode=MATCH_MODE_REPLACE_EXISTING,
+        expected_tokens_by_mat_id=expected_tokens_by_mat_id,
+        audit_cb=audit_cb,
+        enqueue_processing_cb=enqueue_processing_cb,
+        enqueue_index_cb=enqueue_index_cb,
+    )

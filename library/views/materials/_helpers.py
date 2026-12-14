@@ -177,6 +177,36 @@ def _extract_suggested_field_values(suggested: dict) -> dict[str, str]:
     keywords = _clean(suggested.get("keywords") or suggested.get("tags"), 500)
     if keywords:
         out["keywords"] = keywords
+    journal_name = _clean(suggested.get("journal_name") or suggested.get("journal"), 255)
+    if journal_name:
+        out["journal_name"] = journal_name
+    issn_raw = _clean(suggested.get("issn"), 32)
+    if issn_raw:
+        from ...services.journal_rankings import normalize_issn
+
+        norm_issn = normalize_issn(issn_raw)
+        if norm_issn:
+            out["issn"] = norm_issn[:32]
+    volume = _clean(suggested.get("volume"), 80)
+    if volume:
+        out["volume"] = volume
+    issue = _clean(suggested.get("issue"), 80)
+    if issue:
+        out["issue"] = issue
+    pages = _clean(suggested.get("pages"), 120)
+    if pages:
+        out["pages"] = pages
+    month_raw = suggested.get("publication_month")
+    if month_raw is not None and str(month_raw).strip():
+        month_int = _parse_ascii_int(str(month_raw).strip(), min_value=1, max_value=12)
+        if month_int is not None:
+            out["publication_month"] = str(month_int)
+    pub_date = _clean(suggested.get("publication_date"), 32)
+    if pub_date and parse_date(pub_date[:10]) is not None:
+        out["publication_date"] = pub_date[:10]
+    url_val = _clean(suggested.get("url"), 500)
+    if url_val and url_val.lower().startswith(("http://", "https://")):
+        out["url"] = url_val
     return out
 
 
@@ -194,6 +224,10 @@ def _build_suggested_metadata_card(material, current_version) -> dict | None:
     orig_stem = Path(orig_name).stem if orig_name else ""
     title_is_filename = bool(
         orig_name and material.title.strip().casefold() in {orig_name.casefold(), orig_stem.casefold()}
+    )
+    is_pub_like = material.record_type == Material.RecordType.PUBLICATION or pub is not None
+    current_issn = (pub.journal.issn if pub and getattr(pub, "journal_id", None) and pub.journal else "") or str(
+        extra.get("issn") or ""
     )
 
     specs = [
@@ -213,8 +247,9 @@ def _build_suggested_metadata_card(material, current_version) -> dict | None:
         (
             "arxiv_id",
             "arXiv ID",
-            values["arxiv_id"] if values.get("arxiv_id") and values["arxiv_id"] in source_note else "",
-            not bool(values.get("arxiv_id") and values["arxiv_id"] in source_note),
+            (str(extra.get("arxiv_id") or ""))
+            or (values["arxiv_id"] if values.get("arxiv_id") and values["arxiv_id"] in source_note else ""),
+            not bool(extra.get("arxiv_id") or (values.get("arxiv_id") and values["arxiv_id"] in source_note)),
         ),
         (
             "year",
@@ -231,6 +266,54 @@ def _build_suggested_metadata_card(material, current_version) -> dict | None:
                 or extra.get("graduation_year")
                 or material.document_date
             ),
+        ),
+        (
+            "publication_month",
+            "发表月份",
+            str(pub.publication_month if pub and pub.publication_month else ""),
+            not bool(pub and pub.publication_month),
+        ),
+        (
+            "publication_date",
+            "发表日期",
+            pub.publication_date.isoformat() if pub and pub.publication_date else "",
+            not bool(pub and pub.publication_date),
+        ),
+        (
+            "journal_name",
+            "期刊 / 会议",
+            (pub.displayed_journal if pub else ""),
+            not bool(pub and pub.displayed_journal),
+        ),
+        (
+            "issn",
+            "ISSN",
+            current_issn,
+            not bool((current_issn or "").strip()),
+        ),
+        (
+            "volume",
+            "卷 (Volume)",
+            pub.volume if pub else "",
+            not bool(pub and (pub.volume or "").strip()),
+        ),
+        (
+            "issue",
+            "期 (Issue)",
+            pub.issue if pub else "",
+            not bool(pub and (pub.issue or "").strip()),
+        ),
+        (
+            "pages",
+            "页码 (Pages)",
+            pub.pages if pub else "",
+            not bool(pub and (pub.pages or "").strip()),
+        ),
+        (
+            "url",
+            "链接 (URL)",
+            pub.url if pub else "",
+            not bool(pub and (pub.url or "").strip()),
         ),
         (
             "document_date",
@@ -252,10 +335,13 @@ def _build_suggested_metadata_card(material, current_version) -> dict | None:
         ),
     ]
 
+    pub_only_keys = {"publication_month", "publication_date", "journal_name", "issn", "volume", "issue", "pages", "url"}
     fields: list[dict] = []
     for key, label, current_val, is_blank in specs:
         sugg_val = values.get(key, "")
         if not sugg_val:
+            continue
+        if key in pub_only_keys and not is_pub_like:
             continue
         if current_val.strip().casefold() == sugg_val.strip().casefold():
             continue

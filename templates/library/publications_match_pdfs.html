@@ -6,9 +6,15 @@
 <div class="page-heading">
   <div>
     <h1 id="match-pdf-page-title">批量智能匹配 PDF</h1>
-    <p>为暂无附件（<code>has_file=0</code>）的已发表成果批量自动匹配并挂载 PDF 原件。</p>
+    {% if is_replace_mode %}
+      <p>为已有附件的已发表成果批量智能匹配并替换 PDF 原件（生成新版本并保留历史版本）。</p>
+    {% else %}
+      <p>为暂无附件（<code>has_file=0</code>）的已发表成果批量自动匹配并挂载 PDF 原件。</p>
+    {% endif %}
   </div>
   <div class="heading-actions">
+    <a class="button {% if not is_replace_mode %}primary{% else %}secondary{% endif %}" href="{% url 'publications_match_pdfs' %}?mode=unattached">仅无附件模式 (has_file=0)</a>
+    <a class="button {% if is_replace_mode %}primary{% else %}secondary{% endif %}" href="{% url 'publications_match_pdfs' %}?mode=replace_existing">替换已有 PDF 模式</a>
     <a class="button ghost" href="{% url 'publications' %}">返回已发表成果</a>
   </div>
 </div>
@@ -41,7 +47,11 @@
     <form method="post" action="{% url 'publications_match_pdfs' %}" class="manage-form" data-match-confirm-form>
       {% csrf_token %}
       <input type="hidden" name="step" value="confirm">
+      <input type="hidden" name="mode" value="{{ mode }}">
       <input type="hidden" name="staging_token" value="{{ staging_token }}">
+      {% for cand in candidates %}
+        <input type="hidden" name="expected_updated_at_{{ cand.material_id }}" value="{{ cand.expected_updated_at }}">
+      {% endfor %}
 
       <div id="match-pdf-dup-target-alert" class="alert error" role="alert" hidden>
         <span>检测到多份 PDF 选择了同一条目标成果，请调整后再提交。</span>
@@ -55,7 +65,7 @@
               <th scope="col">PDF 文件</th>
               <th scope="col">提取线索（DOI / arXiv / 标题）</th>
               <th scope="col">匹配方式</th>
-              <th scope="col">挂载目标成果（has_file=0）</th>
+              <th scope="col">{% if is_replace_mode %}替换目标成果（已有附件）{% else %}挂载目标成果（has_file=0）{% endif %}</th>
             </tr>
           </thead>
           <tbody>
@@ -89,7 +99,7 @@
                     <option value="">暂不挂载（跳过此 PDF）</option>
                     {% for cand in candidates %}
                       <option value="{{ cand.material_id }}" {% if item.matched_material_id == cand.material_id %}selected{% endif %}>
-                        {{ cand.title|truncatechars:72 }}{% if cand.publication_year %} ({{ cand.publication_year }}){% endif %}{% if cand.doi %} · {{ cand.doi }}{% endif %}
+                        {{ cand.title|truncatechars:72 }}{% if cand.publication_year %} ({{ cand.publication_year }}){% endif %}{% if cand.doi %} · {{ cand.doi }}{% endif %}{% if is_replace_mode and cand.current_version_number %} · 当前 v{{ cand.current_version_number }}{% endif %}
                       </option>
                     {% endfor %}
                   </select>
@@ -101,8 +111,8 @@
       </div>
 
       <div class="form-actions">
-        <a class="button ghost" href="{% url 'publications_match_pdfs' %}">重新上传 PDF</a>
-        <button type="submit" class="button primary" data-match-confirm-submit>确认挂载并入队解析</button>
+        <a class="button ghost" href="{% url 'publications_match_pdfs' %}?mode={{ mode }}">重新上传 PDF</a>
+        <button type="submit" class="button primary" data-match-confirm-submit>{% if is_replace_mode %}确认替换生成新版本{% else %}确认挂载并入队解析{% endif %}</button>
       </div>
     </form>
   </section>
@@ -129,15 +139,20 @@
   <form method="post" enctype="multipart/form-data" action="{% url 'publications_match_pdfs' %}" class="form-layout" aria-labelledby="match-pdf-page-title">
     {% csrf_token %}
     <input type="hidden" name="step" value="preview">
+    <input type="hidden" name="mode" value="{{ mode }}">
 
     <section class="form-card">
       <div class="upload-section-head">
         <h2>选择待匹配的 PDF 原件</h2>
-        <span class="muted tabular">当前可挂载无附件成果：{{ candidates_count }} 条 · 单批上限 {{ max_batch_files }} 份（单文件 ≤ {{ max_upload_size_label }}）</span>
+        <span class="muted tabular">{% if is_replace_mode %}当前可替换已有附件成果{% else %}当前可挂载无附件成果{% endif %}：{{ candidates_count }} 条 · 单批上限 {{ max_batch_files }} 份（单文件 ≤ {{ max_upload_size_label }}）</span>
       </div>
       {% if candidates_count == 0 %}
         <div class="alert warning" role="status">
-          <span>当前没有可编辑的无附件已发表成果（<code>has_file=0</code>）。</span>
+          {% if is_replace_mode %}
+            <span>当前没有可编辑且已有 PDF/附件版本的已发表成果。</span>
+          {% else %}
+            <span>当前没有可编辑的无附件已发表成果（<code>has_file=0</code>）。</span>
+          {% endif %}
         </div>
       {% endif %}
       <div class="drop-zone" id="match-pdf-drop-zone">

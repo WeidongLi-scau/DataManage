@@ -1,0 +1,142 @@
+{% extends 'library/base.html' %}{% load static library_extras %}
+{% block title %}配置并导出成果汇编包 · 组内资料库{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/publications.css' %}">{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <h1>配置年度 / 基金科研成果汇编包</h1>
+    <p>预览筛选命中的成果数、佐证附件数与预估体积，按需配置汇编标题、附件 PDF、科研笔记与 CAS/CCF 统计表后导出 ZIP。</p>
+  </div>
+  <div class="heading-actions">
+    <a class="button secondary" href="{% url 'publications' %}{% if filter_query %}?{{ filter_query }}{% endif %}">返回已发表成果</a>
+    {% if summary.item_count %}
+      <a class="button ghost" href="{{ quick_download_url }}">一键快速下载默认 ZIP</a>
+    {% endif %}
+  </div>
+</div>
+
+<section class="pub-compile-summary card" aria-label="汇编包预览统计">
+  <div class="pub-compile-metrics">
+    <div class="pub-compile-metric">
+      <span class="muted">命中成果数</span>
+      <strong class="tabular">{{ summary.item_count }} 篇</strong>
+    </div>
+    <div class="pub-compile-metric">
+      <span class="muted">含佐证附件</span>
+      <strong class="tabular">{{ summary.attachment_count }} 份</strong>
+    </div>
+    <div class="pub-compile-metric">
+      <span class="muted">预估打包体积</span>
+      <strong class="tabular">{{ summary.estimated_bytes|filesizeformat }}</strong>
+    </div>
+  </div>
+  {% if summary.over_limit %}
+    <div class="alert warning" role="status">
+      <span>当前匹配成果数超过单次汇编上限（{{ max_items }} 项），请先收窄筛选条件；仅会纳入前 {{ max_items }} 项。</span>
+    </div>
+  {% endif %}
+  {% if summary.cas_counts or summary.ccf_counts %}
+    <div class="pub-compile-chips">
+      {% for k, cnt in summary.cas_counts.items %}
+        <span class="tag tabular">中科院 {{ k }} · {{ cnt }}</span>
+      {% endfor %}
+      {% for k, cnt in summary.ccf_counts.items %}
+        <span class="tag tabular">{{ k }} · {{ cnt }}</span>
+      {% endfor %}
+    </div>
+  {% endif %}
+</section>
+
+<form method="post" action="{% url 'publications_compile' %}" class="card pub-compile-form">
+  {% csrf_token %}
+  <input type="hidden" name="_compile_form" value="1">
+  <input type="hidden" name="ids" value="{{ raw_ids_str }}">
+
+  <h2>1. 汇编范围筛选</h2>
+  <div class="pub-compile-grid">
+    <div class="field">
+      <label for="compile-q">关键词</label>
+      <input id="compile-q" type="search" name="q" value="{{ filters.q }}" placeholder="标题、作者、DOI、全文">
+    </div>
+    <div class="field">
+      <label for="compile-group">项目 / 课题组</label>
+      <select id="compile-group" name="group">
+        <option value="">全部可访问项目组</option>
+        {% for grp in groups %}
+          <option value="{{ grp.pk }}"{% if filters.group == grp.pk|stringformat:"s" %} selected{% endif %}>{{ grp.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="compile-year-from">起始年份</label>
+      <input id="compile-year-from" type="number" name="year_from" value="{{ filters.year_from }}" min="1900" max="2100" placeholder="例如 2022">
+    </div>
+    <div class="field">
+      <label for="compile-year-to">结束年份</label>
+      <input id="compile-year-to" type="number" name="year_to" value="{{ filters.year_to }}" min="1900" max="2100" placeholder="例如 2026">
+    </div>
+    <div class="field">
+      <label for="compile-cas">中科院分区</label>
+      <select id="compile-cas" name="cas_partition">
+        <option value="">不限</option>
+        {% for val, label in cas_partition_choices %}
+          <option value="{{ val }}"{% if filters.cas_partition == val %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="compile-ccf">CCF 等级</label>
+      <select id="compile-ccf" name="ccf_rank">
+        <option value="">不限</option>
+        {% for val, label in ccf_rank_choices %}
+          <option value="{{ val }}"{% if filters.ccf_rank == val %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="compile-role">署名角色</label>
+      <select id="compile-role" name="author_role">
+        <option value="">不限</option>
+        {% for val, label in author_role_choices %}
+          <option value="{{ val }}"{% if filters.author_role == val %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="compile-format">附加引文清单格式</label>
+      <select id="compile-format" name="format">
+        {% for fmt_val, fmt_label in citation_format_choices %}
+          <option value="{{ fmt_val }}"{% if selected_format == fmt_val %} selected{% endif %}>{{ fmt_label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+  </div>
+
+  <h2>2. 导出包内容配置</h2>
+  <div class="pub-compile-grid">
+    <div class="field">
+      <label for="compile-title">汇编报告标题</label>
+      <input id="compile-title" type="text" name="bundle_title" value="{{ bundle_title }}" maxlength="120" placeholder="年度 / 基金科研成果汇编">
+    </div>
+  </div>
+  <div class="pub-compile-checks">
+    <label class="inline-check">
+      <input type="checkbox" name="include_pdfs" value="1"{% if include_pdfs %} checked{% endif %}>
+      <span>打包 PDF 佐证原件（自动附加个人下载水印）</span>
+    </label>
+    <label class="inline-check">
+      <input type="checkbox" name="include_notes" value="1"{% if include_notes %} checked{% endif %}>
+      <span>打包团队科研笔记汇总（生成 <code>NOTES.md</code>）</span>
+    </label>
+    <label class="inline-check">
+      <input type="checkbox" name="include_stats_sheet" value="1"{% if include_stats_sheet %} checked{% endif %}>
+      <span>生成 CAS / CCF / 年份统计汇总表（<code>summary.xlsx</code> 统计汇总工作表）</span>
+    </label>
+  </div>
+
+  <div class="form-actions">
+    <button type="submit" formmethod="get" formaction="{% url 'publications_compile' %}" class="button secondary">刷新匹配预览</button>
+    <button type="submit" class="button primary">生成并下载汇编 ZIP 包</button>
+  </div>
+</form>
+{% endblock %}

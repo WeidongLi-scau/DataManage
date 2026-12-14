@@ -258,6 +258,88 @@ def adopt_metadata(request, material_id=None, pk=None):
                                 extra["source_note"] = new_note
                                 extra_changed = True
                                 adopted_fields.append("year")
+                elif key == "publication_month":
+                    if locked.record_type == Material.RecordType.PUBLICATION or pub is not None:
+                        m_int = _parse_ascii_int(val, min_value=1, max_value=12)
+                        if m_int is not None:
+                            p = _ensure_pub()
+                            if requested_fields or overwrite or not p.publication_month:
+                                p.publication_month = m_int
+                                pub_changed = True
+                                adopted_fields.append("publication_month")
+                elif key == "publication_date":
+                    if locked.record_type == Material.RecordType.PUBLICATION or pub is not None:
+                        parsed_pd = parse_date(val[:10])
+                        if parsed_pd is not None:
+                            p = _ensure_pub()
+                            if requested_fields or overwrite or p.publication_date is None:
+                                p.publication_date = parsed_pd
+                                if not p.publication_year:
+                                    p.publication_year = parsed_pd.year
+                                if not p.publication_month:
+                                    p.publication_month = parsed_pd.month
+                                pub_changed = True
+                                adopted_fields.append("publication_date")
+                elif key == "journal_name":
+                    if locked.record_type == Material.RecordType.PUBLICATION or pub is not None:
+                        p = _ensure_pub()
+                        if requested_fields or overwrite or not (p.journal_name or "").strip():
+                            p.journal_name = val[:255]
+                            pub_changed = True
+                            adopted_fields.append("journal_name")
+                elif key == "issn":
+                    if requested_fields or overwrite or not str(extra.get("issn") or "").strip():
+                        extra["issn"] = val[:32]
+                        extra_changed = True
+                        adopted_fields.append("issn")
+                elif key == "volume":
+                    if locked.record_type == Material.RecordType.PUBLICATION or pub is not None:
+                        p = _ensure_pub()
+                        if requested_fields or overwrite or not (p.volume or "").strip():
+                            p.volume = val[:80]
+                            pub_changed = True
+                            adopted_fields.append("volume")
+                elif key == "issue":
+                    if locked.record_type == Material.RecordType.PUBLICATION or pub is not None:
+                        p = _ensure_pub()
+                        if requested_fields or overwrite or not (p.issue or "").strip():
+                            p.issue = val[:80]
+                            pub_changed = True
+                            adopted_fields.append("issue")
+                elif key == "pages":
+                    if locked.record_type == Material.RecordType.PUBLICATION or pub is not None:
+                        p = _ensure_pub()
+                        if requested_fields or overwrite or not (p.pages or "").strip():
+                            p.pages = val[:120]
+                            pub_changed = True
+                            adopted_fields.append("pages")
+                elif key == "url":
+                    if locked.record_type == Material.RecordType.PUBLICATION or pub is not None:
+                        p = _ensure_pub()
+                        if requested_fields or overwrite or not (p.url or "").strip():
+                            p.url = val[:500]
+                            pub_changed = True
+                            adopted_fields.append("url")
+
+            if (locked.record_type == Material.RecordType.PUBLICATION or pub is not None) and any(
+                k in adopted_fields for k in ("journal_name", "issn")
+            ):
+                p = _ensure_pub()
+                if p.journal_id is None:
+                    from ...services.metadata_extract import _match_journal_by_issn_or_name
+
+                    matched_j, clean_issn = _match_journal_by_issn_or_name(
+                        issn=sugg.get("issn", "") or str(extra.get("issn") or ""),
+                        journal_name=p.journal_name or sugg.get("journal_name", ""),
+                    )
+                    if matched_j is not None:
+                        p.journal = matched_j
+                        pub_changed = True
+                        if not (p.journal_name or "").strip():
+                            p.journal_name = matched_j.name[:255]
+                        if clean_issn and not (matched_j.issn or "").strip():
+                            matched_j.issn = clean_issn[:32]
+                            matched_j.save(update_fields=["issn"])
 
             if (
                 (locked.record_type == Material.RecordType.PUBLICATION or pub is not None)

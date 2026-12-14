@@ -1,0 +1,156 @@
+{% extends 'library/base.html' %}{% load static library_extras %}
+{% block title %}建议元数据待核对队列 · 组内资料库{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/publications.css' %}">{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <h1>建议元数据待核对队列</h1>
+    <p>集中核对 PDF/BibTeX/DOI 自动提取的待填充空白字段。批量与单条采纳均严格遵循“只填空白，不覆盖已有手动值”。</p>
+  </div>
+  <div class="heading-actions">
+    <a class="button secondary" href="{% url 'workbench' %}">返回工作台</a>
+    <a class="button secondary" href="{% url 'publications' %}">已发表成果</a>
+  </div>
+</div>
+
+{% if forbidden %}
+  <div class="empty-state">
+    <p>当前安全角色账户（运维/审计）无权操作建议元数据队列。</p>
+  </div>
+{% else %}
+  <section class="search-surface" aria-label="筛选建议元数据队列">
+    <form method="get" action="{% url 'suggested_metadata_queue' %}" class="publication-filters">
+      <div class="pub-filters-primary">
+        <label class="field-inline">
+          <span>关键词</span>
+          <input type="search" name="q" value="{{ query_text }}" placeholder="按标题或作者过滤">
+        </label>
+        <label class="field-inline">
+          <span>项目组</span>
+          <select name="group">
+            <option value="">全部可访问项目组</option>
+            {% for grp in groups %}
+              <option value="{{ grp.pk }}"{% if group_filter == grp.pk|stringformat:"s" or group_filter == grp.name %} selected{% endif %}>{{ grp.name }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <button type="submit" class="button primary">筛选</button>
+        {% if group_filter or query_text %}
+          <a class="button ghost" href="{% url 'suggested_metadata_queue' %}">重置</a>
+        {% endif %}
+      </div>
+    </form>
+  </section>
+
+  {% if entries %}
+    <form method="post" action="{% url 'suggested_metadata_queue' %}" class="suggested-queue-batch-form">
+      {% csrf_token %}
+      <div class="pub-toolbar">
+        <span class="pub-toolbar-count">共 <strong class="tabular">{{ total_count }}</strong> 条待核对资料（可勾选后批量采纳空白字段或批量忽略）</span>
+        <div class="pub-toolbar-actions">
+          <button type="submit" name="action" value="batch_accept" class="button primary">批量采纳空白字段</button>
+          <button type="submit" name="action" value="batch_dismiss" class="button ghost">批量忽略所选</button>
+        </div>
+      </div>
+
+      <div class="suggested-queue-list">
+        {% for entry in entries %}
+          <article class="card suggested-queue-card">
+            <div class="suggested-queue-head">
+              <label class="suggested-queue-check">
+                <input type="checkbox" name="material_ids" value="{{ entry.material.pk }}"{% if entry.is_locked %} disabled{% endif %}>
+                <span class="suggested-queue-title">
+                  <a href="{% url 'material_detail' entry.material.pk %}">{{ entry.material.title }}</a>
+                </span>
+              </label>
+              <div class="suggested-queue-badges">
+                <span class="badge">{{ entry.material.get_record_type_display }}</span>
+                <span class="badge">来源: {{ entry.source_label }}</span>
+                {% if entry.is_locked %}
+                  <span class="badge is-warning">已锁定</span>
+                {% endif %}
+              </div>
+            </div>
+            <input type="hidden" name="expected_updated_at_{{ entry.material.pk }}" value="{{ entry.expected_updated_at }}">
+
+            <div class="suggested-queue-fields">
+              <div class="suggested-queue-col">
+                <h3>可填充的空白字段 ({{ entry.blank_fields|length }})</h3>
+                <ul class="suggested-diff-list">
+                  {% for f in entry.blank_fields %}
+                    <li>
+                      <strong>{{ f.label }}：</strong>
+                      <span class="suggested-val-new">{{ f.suggested_value|truncatechars:140 }}</span>
+                    </li>
+                  {% endfor %}
+                </ul>
+              </div>
+              {% if entry.existing_fields %}
+                <div class="suggested-queue-col">
+                  <h3>已有手动值（保持不变，不会覆盖）</h3>
+                  <ul class="suggested-diff-list is-muted">
+                    {% for f in entry.existing_fields %}
+                      <li>
+                        <strong>{{ f.label }}：</strong>
+                        <span>当前「{{ f.current_value|truncatechars:60 }}」 / 建议「{{ f.suggested_value|truncatechars:60 }}」</span>
+                      </li>
+                    {% endfor %}
+                  </ul>
+                </div>
+              {% endif %}
+            </div>
+
+            <div class="suggested-queue-actions">
+              <button
+                type="submit"
+                form="single-accept-{{ entry.material.pk }}"
+                class="button primary small"
+                {% if entry.is_locked %}disabled{% endif %}
+              >仅填空白采纳</button>
+              <button
+                type="submit"
+                form="single-dismiss-{{ entry.material.pk }}"
+                class="button ghost small"
+                {% if entry.is_locked %}disabled{% endif %}
+              >忽略此条</button>
+              <a class="button secondary small" href="{% url 'material_detail' entry.material.pk %}">进入详情逐项核对</a>
+            </div>
+          </article>
+        {% endfor %}
+      </div>
+    </form>
+
+    {% for entry in entries %}
+      <form id="single-accept-{{ entry.material.pk }}" method="post" action="{% url 'suggested_metadata_queue' %}" hidden>
+        {% csrf_token %}
+        <input type="hidden" name="action" value="accept_one">
+        <input type="hidden" name="material_id" value="{{ entry.material.pk }}">
+        <input type="hidden" name="expected_updated_at" value="{{ entry.expected_updated_at }}">
+      </form>
+      <form id="single-dismiss-{{ entry.material.pk }}" method="post" action="{% url 'suggested_metadata_queue' %}" hidden>
+        {% csrf_token %}
+        <input type="hidden" name="action" value="dismiss_one">
+        <input type="hidden" name="material_id" value="{{ entry.material.pk }}">
+        <input type="hidden" name="expected_updated_at" value="{{ entry.expected_updated_at }}">
+      </form>
+    {% endfor %}
+
+    {% if page_obj.has_other_pages %}
+      <nav class="pagination" aria-label="分页导航">
+        {% if page_obj.has_previous %}
+          <a class="button ghost" href="?page={{ page_obj.previous_page_number }}{% if group_filter %}&amp;group={{ group_filter|urlencode }}{% endif %}{% if query_text %}&amp;q={{ query_text|urlencode }}{% endif %}">上一页</a>
+        {% endif %}
+        <span>第 {{ page_obj.number }} / {{ page_obj.paginator.num_pages }} 页</span>
+        {% if page_obj.has_next %}
+          <a class="button ghost" href="?page={{ page_obj.next_page_number }}{% if group_filter %}&amp;group={{ group_filter|urlencode }}{% endif %}{% if query_text %}&amp;q={{ query_text|urlencode }}{% endif %}">下一页</a>
+        {% endif %}
+      </nav>
+    {% endif %}
+  {% else %}
+    <div class="empty-state">
+      <p>当前可编辑范围内没有待核对的空白建议元数据。</p>
+      <a class="button secondary" href="{% url 'publications' %}">前往已发表成果</a>
+    </div>
+  {% endif %}
+{% endif %}
+{% endblock %}

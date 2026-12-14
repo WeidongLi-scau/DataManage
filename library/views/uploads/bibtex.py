@@ -16,6 +16,7 @@ from ...models import ArchiveGroup, Folder, MaterialCategory, PublicationMetadat
 from ...permissions import (
     accessible_collections,
     accessible_groups,
+    can_manage_group_membership,
     can_publish_to_group,
     can_write_folder,
     is_restricted_security_role,
@@ -31,9 +32,11 @@ from ...services.bib_import import (
     prepare_bibtex_preview_entries,
 )
 from ...services.bibliography import (
+    _split_rule_names,
     annotate_bib_duplicates,
     build_publication_duplicate_maps,
     decode_bib_bytes,
+    infer_author_role,
     match_active_journal,
 )
 from ...services.bibliography import parse_bibtex as parse_entry
@@ -132,6 +135,9 @@ def publications_import_bib(request):
         "public_confirm_required": False,
         "public_group_names": [],
         "author_role_choices": PublicationMetadata.AuthorRole.choices,
+        "first_author_names": "",
+        "corresponding_names": "",
+        "can_save_author_rules": any(can_manage_group_membership(request.user, g) for g in allowed_groups),
         "pending_pdf_token": "",
         "staged_pdfs": [],
         "unmatched_pdfs": [],
@@ -193,7 +199,72 @@ def publications_import_bib(request):
     save_pub_fn = _pkg_attr("_save_publication", _save_publication)
     orig_save_pub_fn = _pkg_attr("_ORIG_SAVE_PUBLICATION", _ORIG_SAVE_PUBLICATION)
 
+    first_author_names = strip_nul(request.POST.get("first_author_names") or "").strip()[:500]
+    corresponding_names = strip_nul(request.POST.get("corresponding_names") or "").strip()[:500]
+    context["first_author_names"] = first_author_names
+    context["corresponding_names"] = corresponding_names
+
+    selected_group_objs = [allowed_group_map[gid] for gid in selected_group_ids if gid in allowed_group_map]
+    if not selected_group_objs and default_group_ids:
+        selected_group_objs = [allowed_group_map[gid] for gid in default_group_ids if gid in allowed_group_map]
+
+    def _infer_role_for_entry(authors_text: str) -> str:
+        if selected_group_objs:
+            for grp in selected_group_objs:
+                role_hit = infer_author_role(
+                    authors_text,
+                    first_author_names=first_author_names,
+                    corresponding_names=corresponding_names,
+                    group=grp,
+                )
+                if role_hit:
+                    return role_hit
+            return ""
+        return infer_author_role(
+            authors_text,
+            first_author_names=first_author_names,
+            corresponding_names=corresponding_names,
+        )
+
+    def _maybe_save_group_rules() -> int:
+        if request.POST.get("save_author_rules") != "1":
+            return 0
+        new_first = _split_rule_names(first_author_names)
+        new_corr = _split_rule_names(corresponding_names)
+        if not new_first and not new_corr:
+            return 0
+        saved_count = 0
+        for grp in selected_group_objs:
+            if not can_manage_group_membership(request.user, grp):
+                continue
+            with transaction.atomic():
+                locked_grp = ArchiveGroup.objects.select_for_update().filter(pk=grp.pk).first()
+                if locked_grp is None:
+                    continue
+                rules = dict(locked_grp.publication_author_rules or {})
+                if new_first:
+                    rules["first_authors"] = list(dict.fromkeys(new_first))[:50]
+                if new_corr:
+                    rules["corresponding_authors"] = list(dict.fromkeys(new_corr))[:50]
+                locked_grp.publication_author_rules = rules
+                locked_grp.save(update_fields=["publication_author_rules"])
+                grp.publication_author_rules = rules
+                call_audit_fn(
+                    audit_fn,
+                    request,
+                    "group.author_rules.update",
+                    locked_grp,
+                    first_authors=rules.get("first_authors", []),
+                    corresponding_authors=rules.get("corresponding_authors", []),
+                )
+                saved_count += 1
+        return saved_count
+
     if step == "confirm":
+        sub_action = strip_nul(request.POST.get("sub_action") or "").strip().lower()
+        is_infer_preview = sub_action == "infer_roles"
+        if is_infer_preview:
+            _maybe_save_group_rules()
         raw_indices = request.POST.getlist("entry_indices")
         parsed_indices = [_parse_ascii_int(val, min_value=0, max_value=199) for val in raw_indices]
         all_indices = list(dict.fromkeys(idx for idx in parsed_indices if idx is not None))
@@ -206,7 +277,8 @@ def publications_import_bib(request):
         elif any(not col.groups.filter(pk__in=selected_group_ids).exists() for col in selected_collections):
             context["errors"].append("所选资料集合与项目分组不匹配，请调整。")
         if not raw_selected or any(idx is None for idx in parsed_selected):
-            context["errors"].append("请至少勾选 1 条待导入文献。")
+            if not is_infer_preview:
+                context["errors"].append("请至少勾选 1 条待导入文献。")
         if len(selected_set) > 200:
             context["errors"].append("单次最多导入 200 条文献。")
 
@@ -321,11 +393,12 @@ def publications_import_bib(request):
                         used_pdf_indices.add(matched_pdf_idx)
                         chosen_pdf_map[idx] = matched_pdf_idx
 
+            inferred_role = _infer_role_for_entry(authors) if is_infer_preview else ""
             entry_obj = {
                 "index": idx,
                 "title": title,
                 "authors": authors,
-                "author_role": author_role,
+                "author_role": (inferred_role or author_role) if is_infer_preview else author_role,
                 "corresponding_authors": corresponding_authors,
                 "journal_name": journal_name,
                 "publication_year": pub_year if pub_year is not None else year_raw,
@@ -373,7 +446,7 @@ def publications_import_bib(request):
                     }
                 )
 
-        if not context["errors"] and rows_to_create:
+        if not is_infer_preview and not context["errors"] and rows_to_create:
             selected_group_objs = [allowed_group_map[gid] for gid in selected_group_ids]
             if not all(can_publish_to_group(request.user, g) for g in selected_group_objs):
                 context["errors"].append("包含无权限或无效的项目分组。")
@@ -385,7 +458,7 @@ def publications_import_bib(request):
                 context["public_group_names"] = [group.name for group in selected_group_objs if group.is_public]
                 context["errors"].append("所选分组包含公共资料组，导入后将对全站成员可见；请勾选下方确认框后再提交。")
 
-        if not context["errors"] and rows_to_create:
+        if not is_infer_preview and not context["errors"] and rows_to_create:
             created_materials = []
             attached_pdf_count = 0
             opened_handles = []
@@ -613,6 +686,9 @@ def publications_import_bib(request):
         context["unmatched_pdfs"] = match_result["unmatched_pdfs"]
         context["matched_pdf_count"] = match_result["matched_count"]
 
+    for entry in parsed_batch["entries"]:
+        if not entry.get("author_role"):
+            entry["author_role"] = _infer_role_for_entry(entry.get("authors", ""))
     context["step"] = "preview"
     context["entries"] = parsed_batch["entries"]
     context["failed_count"] = parsed_batch["failed_count"]

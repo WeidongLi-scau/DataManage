@@ -7,14 +7,16 @@ import zipfile
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Case, Count, Exists, IntegerField, OuterRef, Value, When
+from django.db.models import Case, Count, Exists, IntegerField, OuterRef, Q, Value, When
 from django.db.models.functions import Coalesce, NullIf
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import NoReverseMatch, reverse
 from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods, require_POST
 
@@ -22,10 +24,12 @@ from ..forms import BulkOrganizeForm, VersionNotesForm
 from ..models import (
     ArchiveGroup,
     Folder,
+    FolderTemplate,
     GroupMembership,
     Material,
     MaterialCategory,
     MaterialVersion,
+    PublicationMetadata,
     SavedFilter,
     StarredMaterial,
 )
@@ -34,6 +38,7 @@ from ..permissions import (
     accessible_collections,
     accessible_groups,
     accessible_materials,
+    can_apply_folder_template,
     can_edit_material,
     can_manage_collection,
     can_manage_group_membership,
@@ -46,17 +51,23 @@ from ..permissions import (
 from ..services.bibliography import (
     AUTHOR_ROLE_FILTER_CHOICES,
     AUTHOR_ROLE_FILTER_VALUES,
+    extract_publication_arxiv_id,
+    infer_author_role,
 )
 from ..services.exports import (
     MAX_COMPILATION_ITEMS,
-    build_compilation_bundle,
+    build_material_notes_markdown,
     export_response,
     format_citation_csljson,
     format_citation_ieee,
     format_citation_ris,
     search_export_response,
 )
-from ..services.folders import compute_deliverable_checklist, folder_choices
+from ..services.folders import (
+    compute_deliverable_checklist,
+    folder_choices,
+    preview_folder_template_application,
+)
 from ..services.material_ops import (
     BulkOrganizeConflictError,
     BulkOrganizeNotFoundError,
@@ -65,11 +76,18 @@ from ..services.material_ops import (
     BulkOrganizeValidationError,
     bulk_update_lifecycle,
     execute_bulk_organize,
+    matches_version_token,
+    merge_tags_value,
     restore_material_version,
+    upsert_collection_item,
 )
+from ..services.material_ops.organize import eligible_reviewers_for_groups
 from ..services.material_query import (
-    CAS_PARTITION_CHOICES,
-    CCF_RANK_CHOICES,
+    AUTHOR_ROLE_UNSPECIFIED_SENTINEL,
+    CAS_PARTITION_FILTER_CHOICES,
+    CAS_UNCLASSIFIED_SENTINEL,
+    CCF_RANK_FILTER_CHOICES,
+    CCF_UNCLASSIFIED_SENTINEL,
     MATERIAL_SORT_KEYS,
     PUBLICATION_SORT_CHOICES,
     PUBLICATION_SORT_KEYS,
@@ -93,12 +111,25 @@ from ..services.material_query import (
     resolve_folder_filter_ids,
     validate_year_range,
 )
+from ..services.metadata_extract import (
+    enrich_material_from_external,
+    enrich_metadata_from_external,
+    merge_suggested_metadata,
+    normalize_doi_value,
+)
+from ..services.publication_compile import (
+    VALID_COMPILE_CITATION_FORMATS,
+    build_configured_compilation_bundle,
+    estimate_compilation_summary,
+    parse_compile_ids,
+)
 from ..services.search import search_collection_candidate_materials
 from ..services.validation import MAX_DB_INT32, parse_safe_date, strip_nul
 from ..services.validation import parse_ascii_int as _parse_ascii_int
 from ..templatetags.library_extras import can_preview_version, split_tags
 from . import search as search_views
 from ._helpers import (
+    _audit,
     _call_enqueue_index_materials,
     _call_enqueue_processing,
     _call_group_queryset,
@@ -140,6 +171,34 @@ def projects(request, group_id=None):
     collections = accessible_collections(request.user).filter(groups=group)
     page_obj = Paginator(materials, 20).get_page(request.GET.get("page"))
     deliverable_progress = compute_deliverable_checklist(request.user, group)
+    can_manage_grp = can_manage_group_membership(request.user, group)
+    can_apply_templates = can_apply_folder_template(request.user, group)
+    folder_templates = (
+        list(
+            FolderTemplate.objects.filter(is_active=True)
+            .filter(Q(group__isnull=True) | Q(group=group))
+            .order_by("group_id", "name", "pk")
+        )
+        if can_apply_templates
+        else []
+    )
+    preview_template_id = _parse_ascii_int(request.GET.get("preview_template_id"), min_value=1)
+    template_preview = None
+    if can_apply_templates and preview_template_id:
+        preview_tpl = next((t for t in folder_templates if t.pk == preview_template_id), None)
+        if preview_tpl is not None:
+            try:
+                template_preview = preview_folder_template_application(request.user, group, preview_tpl)
+            except (ValidationError, PermissionDenied):
+                template_preview = None
+    has_bound_templates = (
+        Folder.objects.filter(group=group, deleted_at__isnull=True, template__isnull=False).exists()
+        if can_apply_templates
+        else False
+    )
+    deliverable_missing_count = (
+        sum(1 for item in deliverable_progress["items"] if item.get("missing")) if deliverable_progress else 0
+    )
     return render(
         request,
         "library/project_detail.html",
@@ -148,7 +207,13 @@ def projects(request, group_id=None):
             "collections": collections,
             "page_obj": page_obj,
             "material_count": page_obj.paginator.count,
-            "can_manage_group": can_manage_group_membership(request.user, group),
+            "can_manage_group": can_manage_grp,
+            "can_apply_templates": can_apply_templates,
+            "folder_templates": folder_templates,
+            "preview_template_id": preview_template_id or 0,
+            "template_preview": template_preview,
+            "has_bound_templates": has_bound_templates,
+            "deliverable_missing_count": deliverable_missing_count,
             "deliverable_progress": deliverable_progress,
         },
     )
@@ -274,6 +339,26 @@ def _summarize_bulk_organize(cleaned: dict, *, categories_map: dict, folders_map
     rem_cols = list(cleaned.get("remove_collection_ids") or [])
     if rem_cols:
         summary.append(f"移出专题合集：{'、'.join(c.name for c in rem_cols)}")
+
+    lc = cleaned.get("lifecycle_status") or ""
+    if lc:
+        summary.append(f"生命周期状态 → {dict(Material.LifecycleStatus.choices).get(lc, lc)}")
+
+    if cleaned.get("clear_assigned_reviewer"):
+        summary.append("指派审阅人 → （清空）")
+    elif cleaned.get("assigned_reviewer"):
+        rev = cleaned["assigned_reviewer"]
+        summary.append(f"指派审阅人 → {rev.username}")
+
+    if cleaned.get("clear_due_date"):
+        summary.append("审阅截止日期 → （清空）")
+    elif cleaned.get("due_date"):
+        summary.append(f"审阅截止日期 → {cleaned['due_date'].isoformat()}")
+
+    if cleaned.get("clear_due_note"):
+        summary.append("审阅备注 → （清空）")
+    elif (cleaned.get("due_note") or "").strip():
+        summary.append(f"审阅备注 → {cleaned['due_note'].strip()}")
     return summary
 
 
@@ -296,9 +381,21 @@ def bulk_materials(request):
     folder_options = folder_choices(request.user)
     folders_map = {f.pk: f for f in folder_options}
     folder_qs = Folder.objects.filter(pk__in=[f.pk for f in folder_options]).select_related("group")
+    selected_active_groups = {g.pk: g for item in materials for g in item.groups.all() if g.is_active}
+    reviewer_qs = eligible_reviewers_for_groups(selected_active_groups.values()) if editable else None
 
     for item in materials:
         item.expected_updated_at = _version_token(item.updated_at)
+
+    raw_next = strip_nul(request.POST.get("next") or request.GET.get("next") or "").strip()
+    next_url = (
+        raw_next
+        if raw_next
+        and url_has_allowed_host_and_scheme(
+            raw_next, allowed_hosts={request.get_host()}, require_https=request.is_secure()
+        )
+        else ""
+    )
 
     organize_form = BulkOrganizeForm(
         request.POST if action == "organize" else None,
@@ -306,6 +403,7 @@ def bulk_materials(request):
         folder_queryset=folder_qs,
         group_queryset=groups_qs,
         collection_queryset=collections_qs,
+        reviewer_queryset=reviewer_qs,
     )
     if action == "organize":
         organize_form.fields["folder_id"].label_from_instance = lambda fld: (
@@ -316,11 +414,26 @@ def bulk_materials(request):
             f"{fld.group.name} / {getattr(folders_map.get(fld.pk), 'display_path', fld.name)}"
         )
 
-    has_submitted_tokens = any(f"expected_updated_at_{m.pk}" in request.POST for m in materials)
+    submitted_tokens_map: dict[int, str] = {}
+    raw_expected_map = strip_nul(request.POST.get("expected_updated_ats") or "").strip()
+    if raw_expected_map:
+        try:
+            parsed_map = json.loads(raw_expected_map)
+        except json.JSONDecodeError:
+            parsed_map = None
+        if isinstance(parsed_map, dict):
+            for k, v in parsed_map.items():
+                mid_tok = _parse_ascii_int(str(k), min_value=1, max_value=MAX_DB_INT32)
+                if mid_tok is not None:
+                    submitted_tokens_map[mid_tok] = strip_nul(str(v or "")).strip()
+    has_submitted_tokens = bool(submitted_tokens_map) or any(
+        f"expected_updated_at_{m.pk}" in request.POST for m in materials
+    )
     items_payload = [
         {
             "material_id": item.pk,
             "expected_updated_at": strip_nul(request.POST.get(f"expected_updated_at_{item.pk}", "")).strip()
+            or submitted_tokens_map.get(item.pk, "")
             or (item.expected_updated_at if not has_submitted_tokens else ""),
         }
         for item in materials
@@ -335,6 +448,7 @@ def bulk_materials(request):
         "folder_options": folder_options,
         "organize_form": organize_form,
         "action": action,
+        "next_url": next_url,
         "concurrency_conflict": False,
         "conflicts": [],
     }
@@ -396,12 +510,43 @@ def bulk_materials(request):
             add_cids = [c.pk for c in (cleaned.get("add_collection_ids") or [])] or None
             remove_cids = [c.pk for c in (cleaned.get("remove_collection_ids") or [])] or None
             folder_obj = cleaned.get("folder_id")
+            lifecycle_kwarg = cleaned["lifecycle_status"] if cleaned.get("lifecycle_status") else _UNSET
+            reviewer_kwarg = (
+                None
+                if cleaned.get("clear_assigned_reviewer")
+                else (cleaned["assigned_reviewer"] if cleaned.get("assigned_reviewer") else _UNSET)
+            )
+            due_date_kwarg = (
+                None if cleaned.get("clear_due_date") else (cleaned["due_date"] if cleaned.get("due_date") else _UNSET)
+            )
+            due_note_kwarg = (
+                ""
+                if cleaned.get("clear_due_note")
+                else (cleaned["due_note"].strip() if (cleaned.get("due_note") or "").strip() else _UNSET)
+            )
+            expected_tokens_map = cleaned.get("expected_updated_ats") or None
+            if expected_tokens_map:
+                items_payload = [
+                    {
+                        "material_id": row["material_id"],
+                        "expected_updated_at": strip_nul(
+                            request.POST.get(f"expected_updated_at_{row['material_id']}", "")
+                        ).strip()
+                        or expected_tokens_map.get(row["material_id"], ""),
+                    }
+                    for row in items_payload
+                ]
 
             bulk_kwargs = {
                 "folder_id": folder_obj.pk if folder_obj else _UNSET,
                 "category_id": category_kwarg,
                 "record_type": cleaned["record_type"] if cleaned.get("record_type") else _UNSET,
                 "document_date": doc_date_kwarg,
+                "lifecycle_status": lifecycle_kwarg,
+                "assigned_reviewer": reviewer_kwarg,
+                "due_date": due_date_kwarg,
+                "due_note": due_note_kwarg,
+                "expected_updated_ats": expected_tokens_map,
                 "tags_mode": cleaned.get("tags_mode") or None,
                 "tags_value": cleaned.get("tags_value"),
                 "add_group_ids": add_gids,
@@ -438,7 +583,7 @@ def bulk_materials(request):
                     res = execute_bulk_organize(request.user, items_payload, **bulk_kwargs)
                     search_views.bump_facet_catalog_version()
                     messages.success(request, f"已完成批量整理，共更新 {res['updated_count']} 份资料。")
-                    return redirect("home")
+                    return redirect(next_url or "home")
             except BulkOrganizePublicConfirmationError as exc:
                 context.update(
                     confirm=True,
@@ -522,7 +667,7 @@ def bulk_materials(request):
                     )
                     search_views.bump_facet_catalog_version()
                     messages.success(request, f"已完成：变更生命周期状态，共更新 {res['updated_count']} 份资料。")
-                    return redirect("home")
+                    return redirect(next_url or "home")
                 except (BulkOrganizeNotFoundError, BulkOrganizePermissionError):
                     raise Http404
                 except BulkOrganizeConflictError as exc:
@@ -778,8 +923,548 @@ def _pub_toggle_tag_url(request, tag_name: str, active_tags: list[str]) -> str:
     return f"{base}?{encoded}" if encoded else base
 
 
+def _parse_bulk_publication_ids(request) -> list[int]:
+    raw_ids = [*request.POST.getlist("material_ids"), *request.POST.getlist("pub_select")]
+    if not raw_ids and request.POST.get("ids"):
+        raw_ids = [x.strip() for x in str(request.POST.get("ids") or "").split(",") if x.strip()]
+    out: list[int] = []
+    seen: set[int] = set()
+    for raw in raw_ids:
+        pid = _parse_ascii_int(raw, min_value=1, max_value=MAX_DB_INT32)
+        if pid is not None and pid not in seen:
+            seen.add(pid)
+            out.append(pid)
+        if len(out) >= 200:
+            break
+    return out
+
+
+def _publications_redirect_url(request) -> str:
+    base = reverse("publications")
+    fq = strip_nul(request.POST.get("filter_query") or "").strip().lstrip("?")
+    if fq:
+        clean_qs, _ = sanitize_filter_query(fq)
+        if clean_qs:
+            return f"{base}?{clean_qs}"
+    return base
+
+
+def _handle_publications_bulk_post(request):
+    from .materials._helpers import _is_json_request
+
+    is_json = _is_json_request(request)
+    action = strip_nul(request.POST.get("action") or "").strip()
+    mat_ids = _parse_bulk_publication_ids(request)
+    redirect_url = _publications_redirect_url(request)
+
+    if action == "batch_enrich" and not bool(getattr(settings, "ENABLE_EXTERNAL_METADATA_ENRICHER", False)):
+        msg = "外部 DOI/arXiv 自动补全当前处于关闭状态，请前往 /system/ 系统配置概览核查 ENABLE_EXTERNAL_METADATA_ENRICHER。"
+        if is_json:
+            return JsonResponse({"ok": False, "error": msg}, status=403), None
+        messages.error(request, msg)
+        return None, {"status": 403}
+
+    if not mat_ids:
+        msg = "请先勾选至少一篇成果。"
+        if is_json:
+            return JsonResponse({"ok": False, "error": msg}, status=400), None
+        messages.warning(request, msg)
+        return redirect(redirect_url), None
+
+    if action == "bulk_export_notes":
+        mats_by_id = {
+            m.pk: m
+            for m in accessible_materials(request.user)
+            .filter(pk__in=mat_ids, record_type=Material.RecordType.PUBLICATION, deleted_at__isnull=True)
+            .select_related("publication", "publication__journal", "folder", "current_version")
+            .defer("current_version__extracted_text")
+            .prefetch_related("groups")
+        }
+        ordered_mats = [mats_by_id[mid] for mid in mat_ids if mid in mats_by_id]
+        if not ordered_mats:
+            msg = "所选成果均无权访问或已删除。"
+            if is_json:
+                return JsonResponse({"ok": False, "error": msg}, status=404), None
+            messages.error(request, msg)
+            return None, {"status": 404}
+        sections = [build_material_notes_markdown(m, request.user) for m in ordered_mats]
+        header = f"# 科研成果笔记合集（共 {len(ordered_mats)} 篇）\n\n"
+        body = header + "\n\n---\n\n".join(sections) + "\n"
+        resp = HttpResponse(body.encode("utf-8"), content_type="text/markdown; charset=utf-8")
+        resp["Content-Disposition"] = 'attachment; filename="publications-notes.md"'
+        return resp, None
+
+    if is_restricted_security_role(request.user):
+        msg = "当前安全角色账户（运维/审计）无权对成果执行批量修改。"
+        if is_json:
+            return JsonResponse({"ok": False, "error": msg}, status=403), None
+        messages.error(request, msg)
+        return None, {"status": 403}
+
+    is_admin = is_unrestricted_staff(request.user)
+    managed_ids = None if is_admin else (managed_group_id_set(request.user) or set())
+
+    if action == "preview_author_roles":
+        first_names = strip_nul(request.POST.get("first_author_names") or "").strip()[:500]
+        corr_names = strip_nul(request.POST.get("corresponding_names") or "").strip()[:500]
+        candidates = (
+            accessible_materials(request.user)
+            .filter(pk__in=mat_ids, record_type=Material.RecordType.PUBLICATION, deleted_at__isnull=True)
+            .select_related("publication", "folder", "folder__group", "folder__parent")
+            .prefetch_related("groups")
+        )
+        by_id = {m.pk: m for m in candidates}
+        preview_rows = []
+        for mid in mat_ids:
+            m = by_id.get(mid)
+            if m is None or not can_edit_material(request.user, m, managed_group_ids=managed_ids):
+                continue
+            pub = getattr(m, "publication", None)
+            authors_text = pub.authors if pub else ""
+            current_role = pub.author_role if pub else ""
+            suggested = ""
+            active_groups = [g for g in m.groups.all() if g.is_active]
+            if active_groups:
+                for grp in active_groups:
+                    suggested = infer_author_role(
+                        authors_text,
+                        first_author_names=first_names,
+                        corresponding_names=corr_names,
+                        group=grp,
+                    )
+                    if suggested:
+                        break
+            else:
+                suggested = infer_author_role(
+                    authors_text,
+                    first_author_names=first_names,
+                    corresponding_names=corr_names,
+                )
+            preview_rows.append(
+                {
+                    "material_id": m.pk,
+                    "title": m.title,
+                    "authors": authors_text,
+                    "current_role": current_role,
+                    "suggested_role": suggested,
+                    "expected_updated_at": _version_token(m.updated_at),
+                }
+            )
+        return None, {
+            "role_infer_preview": preview_rows,
+            "first_author_names": first_names,
+            "corresponding_names": corr_names,
+        }
+
+    if action == "batch_enrich":
+        if not bool(getattr(settings, "ENABLE_EXTERNAL_METADATA_ENRICHER", False)):
+            msg = "外部 DOI/arXiv 自动补全当前处于关闭状态，请前往 /system/ 系统配置概览核查 ENABLE_EXTERNAL_METADATA_ENRICHER。"
+            if is_json:
+                return JsonResponse({"ok": False, "error": msg}, status=403), None
+            messages.error(request, msg)
+            return None, {"status": 403}
+
+        succeeded = 0
+        conflicts = 0
+        forbidden = 0
+        not_found = 0
+        skipped = 0
+        reindexed_ids: list[int] = []
+
+        # Phase 1: Read-only DB lookup & external HTTP fetches outside transaction/locks
+        candidates_by_id = {
+            m.pk: m
+            for m in accessible_materials(request.user)
+            .filter(pk__in=mat_ids, record_type=Material.RecordType.PUBLICATION, deleted_at__isnull=True)
+            .select_related(
+                "folder",
+                "folder__group",
+                "folder__parent",
+                "publication",
+                "current_version",
+            )
+            .defer("current_version__extracted_text")
+            .prefetch_related("groups")
+        }
+        fetched_by_mid: dict[int, tuple[str, str, dict]] = {}
+        for mid in mat_ids:
+            cand = candidates_by_id.get(mid)
+            if cand is None or (cand.folder_id and cand.folder.deleted_at is not None):
+                not_found += 1
+                continue
+            if not can_edit_material(request.user, cand, managed_group_ids=managed_ids) or (
+                cand.lifecycle_status == Material.LifecycleStatus.ARCHIVED
+                and not can_manage_material(request.user, cand, managed_group_ids=managed_ids)
+            ):
+                forbidden += 1
+                continue
+            exp_tok = strip_nul(
+                request.POST.get(f"expected_updated_at_{mid}") or request.POST.get("expected_updated_at") or ""
+            ).strip()
+            if exp_tok and not matches_version_token(exp_tok, cand.updated_at)[0]:
+                conflicts += 1
+                continue
+            pub_obj = getattr(cand, "publication", None)
+            cur_ver = cand.current_version
+            sugg_raw = getattr(cur_ver, "suggested_metadata", None) if cur_ver else None
+            req_doi = normalize_doi_value(
+                (pub_obj.doi if pub_obj else "") or (sugg_raw.get("doi", "") if isinstance(sugg_raw, dict) else "")
+            )
+            req_arxiv = extract_publication_arxiv_id(
+                url=pub_obj.url if pub_obj else "",
+                doi=pub_obj.doi if pub_obj else "",
+                bibtex_raw=pub_obj.bibtex_raw if pub_obj else "",
+                extra_metadata=cand.extra_metadata,
+                suggested_metadata=sugg_raw,
+            )
+            if not req_doi and not req_arxiv:
+                skipped += 1
+                continue
+            enriched = enrich_metadata_from_external(doi=req_doi, arxiv_id=req_arxiv)
+            if not enriched:
+                skipped += 1
+                continue
+            fetched_by_mid[mid] = (req_doi, req_arxiv, enriched)
+
+        # Phase 2: Acquire row locks and write inside short atomic transactions
+        for mid, (req_doi, req_arxiv, enriched) in fetched_by_mid.items():
+            exp_tok = strip_nul(
+                request.POST.get(f"expected_updated_at_{mid}") or request.POST.get("expected_updated_at") or ""
+            ).strip()
+            with transaction.atomic():
+                raw_fid = (
+                    Material.objects.filter(pk=mid, deleted_at__isnull=True).values_list("folder_id", flat=True).first()
+                )
+                if raw_fid:
+                    Folder.objects.select_for_update().filter(pk=raw_fid, deleted_at__isnull=True).first()
+                locked = (
+                    Material.objects.select_for_update(of=("self",))
+                    .select_related(
+                        "folder",
+                        "folder__group",
+                        "folder__parent",
+                        "publication",
+                        "publication__journal",
+                        "current_version",
+                    )
+                    .defer("current_version__extracted_text")
+                    .prefetch_related("groups")
+                    .filter(pk=mid, record_type=Material.RecordType.PUBLICATION, deleted_at__isnull=True)
+                    .first()
+                )
+                if (
+                    locked is None
+                    or (locked.folder_id and locked.folder.deleted_at is not None)
+                    or not accessible_materials(request.user).filter(pk=locked.pk).exists()
+                ):
+                    not_found += 1
+                    continue
+                if not can_edit_material(request.user, locked, managed_group_ids=managed_ids) or (
+                    locked.lifecycle_status == Material.LifecycleStatus.ARCHIVED
+                    and not can_manage_material(request.user, locked, managed_group_ids=managed_ids)
+                ):
+                    forbidden += 1
+                    continue
+                if exp_tok and not matches_version_token(exp_tok, locked.updated_at)[0]:
+                    conflicts += 1
+                    continue
+
+                cur_ver = locked.current_version
+                if locked.current_version_id and cur_ver is not None:
+                    cur_ver.suggested_metadata = merge_suggested_metadata(cur_ver.suggested_metadata, enriched)
+                    cur_ver.save(update_fields=["suggested_metadata", "updated_at"])
+                res = enrich_material_from_external(locked, actor=request.user, enriched=enriched, record_audit=False)
+                _audit(
+                    request,
+                    "material.metadata.enrich",
+                    locked,
+                    batch=True,
+                    source=enriched.get("source", ""),
+                    doi=req_doi,
+                    arxiv_id=req_arxiv,
+                    updated_fields=res.get("updated_fields", []),
+                    journal_linked=res.get("journal_linked", False),
+                )
+                succeeded += 1
+                reindexed_ids.append(locked.pk)
+
+        if reindexed_ids:
+            search_views.bump_facet_catalog_version()
+            _call_enqueue_index_materials(reindexed_ids)
+
+        if succeeded == 0 and conflicts > 0 and forbidden == 0 and not_found == 0:
+            msg = f"{conflicts} 篇成果在操作期间已被他人更新，请刷新后重试。"
+            if is_json:
+                return JsonResponse(
+                    {"ok": False, "conflict": True, "conflicts": conflicts, "error": msg}, status=409
+                ), None
+            messages.warning(request, msg)
+            return None, {"status": 409}
+        if succeeded == 0 and forbidden > 0 and not_found == 0 and conflicts == 0:
+            msg = f"{forbidden} 篇成果已锁定或无编辑权限。"
+            if is_json:
+                return JsonResponse({"ok": False, "error": msg}, status=403), None
+            messages.error(request, msg)
+            return None, {"status": 403}
+
+        summary = f"批量 DOI/arXiv 补全完成：成功 {succeeded} 篇"
+        if skipped:
+            summary += f"，跳过（无 DOI/arXiv 或未命中）{skipped} 篇"
+        if conflicts:
+            summary += f"，版本冲突 {conflicts} 篇"
+        if forbidden:
+            summary += f"，锁定/无权限 {forbidden} 篇"
+        if is_json:
+            return JsonResponse(
+                {"ok": True, "succeeded": succeeded, "skipped": skipped, "conflicts": conflicts, "forbidden": forbidden}
+            ), None
+        messages.success(request, summary)
+        return redirect(redirect_url), None
+
+    if action == "bulk_set_author_role":
+        role_mode = strip_nul(request.POST.get("author_role_mode") or "").strip()
+        raw_role = strip_nul(request.POST.get("author_role") or "").strip()
+        valid_roles = set(PublicationMetadata.AuthorRole.values) | {""}
+        if role_mode != "per_row" and raw_role not in valid_roles:
+            msg = "无效的署名角色值。"
+            if is_json:
+                return JsonResponse({"ok": False, "error": msg}, status=400), None
+            messages.error(request, msg)
+            return None, {"status": 400}
+
+        succeeded = 0
+        conflicts = 0
+        forbidden = 0
+        not_found = 0
+        reindexed_ids: list[int] = []
+
+        for mid in mat_ids:
+            target_role = (
+                strip_nul(request.POST.get(f"inferred_role_{mid}") or "").strip()
+                if role_mode == "per_row"
+                else raw_role
+            )
+            if target_role not in valid_roles:
+                continue
+            exp_tok = strip_nul(
+                request.POST.get(f"expected_updated_at_{mid}") or request.POST.get("expected_updated_at") or ""
+            ).strip()
+            with transaction.atomic():
+                raw_fid = (
+                    Material.objects.filter(pk=mid, deleted_at__isnull=True).values_list("folder_id", flat=True).first()
+                )
+                if raw_fid:
+                    Folder.objects.select_for_update().filter(pk=raw_fid, deleted_at__isnull=True).first()
+                locked = (
+                    Material.objects.select_for_update(of=("self",))
+                    .select_related("folder", "folder__group", "folder__parent", "publication")
+                    .prefetch_related("groups")
+                    .filter(pk=mid, record_type=Material.RecordType.PUBLICATION, deleted_at__isnull=True)
+                    .first()
+                )
+                if locked is None or not accessible_materials(request.user).filter(pk=locked.pk).exists():
+                    not_found += 1
+                    continue
+                if not can_edit_material(request.user, locked, managed_group_ids=managed_ids) or (
+                    locked.lifecycle_status == Material.LifecycleStatus.ARCHIVED
+                    and not can_manage_material(request.user, locked, managed_group_ids=managed_ids)
+                ):
+                    forbidden += 1
+                    continue
+                if exp_tok and not matches_version_token(exp_tok, locked.updated_at)[0]:
+                    conflicts += 1
+                    continue
+
+                pub = getattr(locked, "publication", None)
+                if pub is None:
+                    pub = PublicationMetadata(material=locked)
+                before_role = pub.author_role
+                pub.author_role = target_role
+                pub.save()
+                locked.save(update_fields=["updated_at"])
+                _audit(
+                    request,
+                    "publication.author_role.bulk_update",
+                    locked,
+                    before_author_role=before_role,
+                    after_author_role=target_role,
+                )
+                succeeded += 1
+                reindexed_ids.append(locked.pk)
+
+        if reindexed_ids:
+            search_views.bump_facet_catalog_version()
+            _call_enqueue_index_materials(reindexed_ids)
+
+        if succeeded == 0 and conflicts > 0 and forbidden == 0 and not_found == 0:
+            msg = f"{conflicts} 篇成果在操作期间已被他人更新，请刷新后重试。"
+            if is_json:
+                return JsonResponse(
+                    {"ok": False, "conflict": True, "conflicts": conflicts, "error": msg}, status=409
+                ), None
+            messages.warning(request, msg)
+            return None, {"status": 409}
+        if succeeded == 0 and forbidden > 0 and not_found == 0 and conflicts == 0:
+            msg = f"{forbidden} 篇成果已锁定或无编辑权限。"
+            if is_json:
+                return JsonResponse({"ok": False, "error": msg}, status=403), None
+            messages.error(request, msg)
+            return None, {"status": 403}
+
+        summary = f"已更新 {succeeded} 篇成果的署名角色"
+        if conflicts:
+            summary += f"，版本冲突 {conflicts} 篇"
+        if forbidden:
+            summary += f"，锁定/无权限 {forbidden} 篇"
+        if is_json:
+            return JsonResponse(
+                {"ok": True, "succeeded": succeeded, "conflicts": conflicts, "forbidden": forbidden}
+            ), None
+        messages.success(request, summary)
+        return redirect(redirect_url), None
+
+    if action == "bulk_tag_or_collect":
+        add_tags = strip_nul(request.POST.get("add_tags") or "").strip()[:500]
+        raw_col_id = strip_nul(request.POST.get("collection_id") or "").strip()
+        target_col = None
+        if raw_col_id:
+            col_pk = _parse_ascii_int(raw_col_id, min_value=1, max_value=MAX_DB_INT32)
+            if col_pk is None:
+                msg = "无效的合集 ID。"
+                if is_json:
+                    return JsonResponse({"ok": False, "error": msg}, status=400), None
+                messages.error(request, msg)
+                return None, {"status": 400}
+            target_col = accessible_collections(request.user).prefetch_related("groups").filter(pk=col_pk).first()
+            if target_col is None or not can_manage_collection(request.user, target_col):
+                msg = "无权管理目标合集或合集不存在。"
+                if is_json:
+                    return JsonResponse({"ok": False, "error": msg}, status=403), None
+                messages.error(request, msg)
+                return None, {"status": 403}
+
+        if not add_tags and target_col is None:
+            msg = "请填写要追加的标签或选择目标专题合集。"
+            if is_json:
+                return JsonResponse({"ok": False, "error": msg}, status=400), None
+            messages.warning(request, msg)
+            return None, {"status": 400}
+
+        col_group_ids = set(target_col.groups.values_list("pk", flat=True)) if target_col is not None else set()
+        succeeded = 0
+        conflicts = 0
+        forbidden = 0
+        not_found = 0
+        reindexed_ids: list[int] = []
+
+        for mid in mat_ids:
+            exp_tok = strip_nul(
+                request.POST.get(f"expected_updated_at_{mid}") or request.POST.get("expected_updated_at") or ""
+            ).strip()
+            with transaction.atomic():
+                raw_fid = (
+                    Material.objects.filter(pk=mid, deleted_at__isnull=True).values_list("folder_id", flat=True).first()
+                )
+                if raw_fid:
+                    Folder.objects.select_for_update().filter(pk=raw_fid, deleted_at__isnull=True).first()
+                locked = (
+                    Material.objects.select_for_update(of=("self",))
+                    .select_related("folder", "folder__group", "folder__parent")
+                    .prefetch_related("groups")
+                    .filter(pk=mid, record_type=Material.RecordType.PUBLICATION, deleted_at__isnull=True)
+                    .first()
+                )
+                if locked is None or not accessible_materials(request.user).filter(pk=locked.pk).exists():
+                    not_found += 1
+                    continue
+                if not can_edit_material(request.user, locked, managed_group_ids=managed_ids) or (
+                    locked.lifecycle_status == Material.LifecycleStatus.ARCHIVED
+                    and not can_manage_material(request.user, locked, managed_group_ids=managed_ids)
+                ):
+                    forbidden += 1
+                    continue
+                if exp_tok and not matches_version_token(exp_tok, locked.updated_at)[0]:
+                    conflicts += 1
+                    continue
+
+                if target_col is not None and col_group_ids and not is_admin:
+                    mat_gids = {g.pk for g in locked.groups.all() if g.is_active}
+                    if not (mat_gids & col_group_ids):
+                        forbidden += 1
+                        continue
+
+                changed = False
+                if add_tags:
+                    merged_tags = merge_tags_value(locked.tags, add_raw=add_tags)[:500]
+                    if merged_tags != locked.tags:
+                        locked.tags = merged_tags
+                        locked.save(update_fields=["tags", "updated_at"])
+                        changed = True
+                if target_col is not None:
+                    upsert_collection_item(target_col, locked, added_by=request.user)
+                    if not changed:
+                        locked.save(update_fields=["updated_at"])
+                    changed = True
+
+                if changed:
+                    _audit(
+                        request,
+                        "publication.bulk_organize",
+                        locked,
+                        added_tags=add_tags,
+                        collection_id=target_col.pk if target_col else None,
+                    )
+                    reindexed_ids.append(locked.pk)
+                succeeded += 1
+
+        if reindexed_ids:
+            search_views.bump_facet_catalog_version()
+            _call_enqueue_index_materials(reindexed_ids)
+
+        if succeeded == 0 and conflicts > 0 and forbidden == 0 and not_found == 0:
+            msg = f"{conflicts} 篇成果在操作期间已被他人更新，请刷新后重试。"
+            if is_json:
+                return JsonResponse(
+                    {"ok": False, "conflict": True, "conflicts": conflicts, "error": msg}, status=409
+                ), None
+            messages.warning(request, msg)
+            return None, {"status": 409}
+        if succeeded == 0 and forbidden > 0 and not_found == 0 and conflicts == 0:
+            msg = f"{forbidden} 篇成果已锁定或不符合合集权限范围。"
+            if is_json:
+                return JsonResponse({"ok": False, "error": msg}, status=403), None
+            messages.error(request, msg)
+            return None, {"status": 403}
+
+        summary = f"已批量整理 {succeeded} 篇成果"
+        if conflicts:
+            summary += f"，版本冲突 {conflicts} 篇"
+        if forbidden:
+            summary += f"，锁定/跨组受限 {forbidden} 篇"
+        if is_json:
+            return JsonResponse(
+                {"ok": True, "succeeded": succeeded, "conflicts": conflicts, "forbidden": forbidden}
+            ), None
+        messages.success(request, summary)
+        return redirect(redirect_url), None
+
+    msg = "未知批量操作。"
+    if is_json:
+        return JsonResponse({"ok": False, "error": msg}, status=400), None
+    messages.error(request, msg)
+    return None, {"status": 400}
+
+
 @login_required
+@require_http_methods(["GET", "POST"])
 def publications(request):
+    post_extra_ctx: dict = {}
+    if request.method == "POST":
+        immediate_resp, extra_state = _handle_publications_bulk_post(request)
+        if immediate_resp is not None:
+            return immediate_resp
+        if isinstance(extra_state, dict):
+            post_extra_ctx = extra_state
     params = _parse_publication_filter_params(request)
     raw_tags_inputs = [*request.GET.getlist("tag"), *request.GET.getlist("tags")]
     parsed_tags = parse_tag_filter_values(raw_tags_inputs)
@@ -791,14 +1476,14 @@ def publications(request):
         params["group"] = str(parsed_group_id) if parsed_group_id is not None else ""
     if params["cas_partition"]:
         try:
-            cas_canon, _ = normalize_cas_partition(params["cas_partition"])
+            cas_canon, _ = normalize_cas_partition(params["cas_partition"], allow_unclassified=True)
             params["cas_partition"] = cas_canon
         except PublicationFilterValidationError:
             filter_warnings.append("无效的中科院分区筛选条件，已忽略。")
             params["cas_partition"] = ""
     if params["ccf_rank"]:
         try:
-            params["ccf_rank"] = normalize_ccf_rank(params["ccf_rank"])
+            params["ccf_rank"] = normalize_ccf_rank(params["ccf_rank"], allow_unclassified=True)
         except PublicationFilterValidationError:
             filter_warnings.append("无效的 CCF 等级筛选条件，已忽略。")
             params["ccf_rank"] = ""
@@ -932,12 +1617,12 @@ def publications(request):
         role_val = (row["resolved_role"] or "").strip()
         if role_val:
             role_counts[role_val] = role_counts.get(role_val, 0) + cnt
-        cas_val = cas_partition_bucket(row["resolved_cas"])
-        if cas_val:
-            partition_totals[cas_val] = partition_totals.get(cas_val, 0) + cnt
-        ccf_val = (row["resolved_ccf"] or "").strip().upper()
-        if ccf_val:
-            ccf_totals[ccf_val] = ccf_totals.get(ccf_val, 0) + cnt
+        else:
+            role_counts[AUTHOR_ROLE_UNSPECIFIED_SENTINEL] = role_counts.get(AUTHOR_ROLE_UNSPECIFIED_SENTINEL, 0) + cnt
+        cas_val = cas_partition_bucket(row["resolved_cas"]) or CAS_UNCLASSIFIED_SENTINEL
+        partition_totals[cas_val] = partition_totals.get(cas_val, 0) + cnt
+        ccf_val = (row["resolved_ccf"] or "").strip().upper() or CCF_UNCLASSIFIED_SENTINEL
+        ccf_totals[ccf_val] = ccf_totals.get(ccf_val, 0) + cnt
 
     year_summary = [
         {"publication__publication_year": yr, "total": total}
@@ -970,6 +1655,16 @@ def publications(request):
         if co_first_total:
             role_summary.append(
                 {"key": "co_first", "label": "共同第一作者", "total": co_first_total, "css_class": "role-co-first"}
+            )
+        unspecified_total = role_counts.get(AUTHOR_ROLE_UNSPECIFIED_SENTINEL, 0)
+        if unspecified_total:
+            role_summary.append(
+                {
+                    "key": AUTHOR_ROLE_UNSPECIFIED_SENTINEL,
+                    "label": "其他 / 未标注",
+                    "total": unspecified_total,
+                    "css_class": "role-unspecified",
+                }
             )
     groups_qs = accessible_groups(request.user)
     user_restricted = is_restricted_security_role(request.user)
@@ -1037,11 +1732,11 @@ def publications(request):
     for row in role_summary:
         row["toggle_url"] = _pub_toggle_param_url(request, "author_role", row["key"], params["author_role"])
 
-    partition_order = {"1区": 1, "2区": 2, "3区": 3, "4区": 4}
+    partition_order = {"1区": 1, "2区": 2, "3区": 3, "4区": 4, CAS_UNCLASSIFIED_SENTINEL: 98}
     partition_summary = [
         {
             "key": part_key,
-            "label": f"中科院 {part_key}",
+            "label": "未分区" if part_key == CAS_UNCLASSIFIED_SENTINEL else f"中科院 {part_key}",
             "total": total,
             "toggle_url": _pub_toggle_param_url(request, "cas_partition", part_key, params["cas_partition"]),
             "is_active": params["cas_partition"] == part_key,
@@ -1051,11 +1746,11 @@ def publications(request):
             key=lambda kv: (partition_order.get(kv[0], 99), kv[0]),
         )
     ]
-    ccf_order = {"A": 1, "B": 2, "C": 3}
+    ccf_order = {"A": 1, "B": 2, "C": 3, CCF_UNCLASSIFIED_SENTINEL: 98}
     ccf_summary = [
         {
             "key": ccf_key,
-            "label": f"CCF {ccf_key}",
+            "label": "未评级" if ccf_key == CCF_UNCLASSIFIED_SENTINEL else f"CCF {ccf_key}",
             "total": total,
             "toggle_url": _pub_toggle_param_url(request, "ccf_rank", ccf_key, params["ccf_rank"]),
             "is_active": params["ccf_rank"] == ccf_key,
@@ -1115,7 +1810,7 @@ def publications(request):
         active_filter_chips.append(
             {
                 "label": "中科院分区",
-                "value": params["cas_partition"],
+                "value": "未分区" if params["cas_partition"] == CAS_UNCLASSIFIED_SENTINEL else params["cas_partition"],
                 "remove_url": _pub_remove_filter_url(request, ["cas_partition"]),
             }
         )
@@ -1123,7 +1818,7 @@ def publications(request):
         active_filter_chips.append(
             {
                 "label": "CCF 等级",
-                "value": f"CCF {params['ccf_rank']}",
+                "value": "未评级" if params["ccf_rank"] == CCF_UNCLASSIFIED_SENTINEL else f"CCF {params['ccf_rank']}",
                 "remove_url": _pub_remove_filter_url(request, ["ccf_rank"]),
             }
         )
@@ -1173,11 +1868,14 @@ def publications(request):
         {"label": chip["label"], "value": chip["value"], "url": chip["remove_url"]} for chip in active_filter_chips
     ]
 
-    page_obj = Paginator(items, 20).get_page(request.GET.get("page"))
+    paginator = Paginator(items, 20)
+    paginator.__dict__["count"] = sum(row["total"] for row in summary_rows)
+    page_obj = paginator.get_page(request.GET.get("page"))
     page_items = list(page_obj.object_list)
     active_tag_key_set = set(parsed_tags)
     for item in page_items:
         item.is_starred = bool(getattr(item, "_is_starred", False))
+        item.expected_updated_at = _version_token(item.updated_at)
         item.is_previewable = bool(
             item.current_version_id
             and item.current_version.status != MaterialVersion.Status.FAILED
@@ -1212,6 +1910,20 @@ def publications(request):
         sf.edit_url = reverse("saved_filter_edit", args=[sf.pk])
         sf.delete_url = reverse("saved_filter_delete", args=[sf.pk])
     clean_filter_qs, clean_filter_params = sanitize_filter_query(filter_query)
+    is_restricted = user_restricted
+    bulk_collections = (
+        []
+        if (is_restricted or not page_items)
+        else list(
+            accessible_collections(
+                request.user,
+                allowed_group_ids=[g.pk for g in accessible_groups_list],
+            )
+            .only("id", "name")
+            .order_by("name")[:50]
+        )
+    )
+    render_status = int(post_extra_ctx.get("status") or 200)
     return render(
         request,
         "library/publications.html",
@@ -1229,21 +1941,30 @@ def publications(request):
             "role_summary": role_summary,
             "partition_summary": partition_summary,
             "ccf_summary": ccf_summary,
-            "cas_partition_choices": CAS_PARTITION_CHOICES,
-            "ccf_rank_choices": CCF_RANK_CHOICES,
+            "cas_partition_choices": CAS_PARTITION_FILTER_CHOICES,
+            "ccf_rank_choices": CCF_RANK_FILTER_CHOICES,
             "author_role_choices": AUTHOR_ROLE_FILTER_CHOICES,
+            "author_role_set_choices": PublicationMetadata.AuthorRole.choices,
             "sort_choices": PUBLICATION_SORT_CHOICES,
             "active_filter_chips": active_filter_chips,
             "has_filters": has_filters,
             "empty_relax_links": empty_relax_links,
             "saved_filters": user_saved_filters,
+            "external_enricher_enabled": bool(getattr(settings, "ENABLE_EXTERNAL_METADATA_ENRICHER", False)),
+            "is_restricted_role": is_restricted,
+            "bulk_collections": bulk_collections,
+            "role_infer_preview": post_extra_ctx.get("role_infer_preview"),
+            "infer_first_author_names": post_extra_ctx.get("first_author_names", ""),
+            "infer_corresponding_names": post_extra_ctx.get("corresponding_names", ""),
         },
+        status=render_status,
     )
 
 
-def _parse_publication_filter_params(request) -> dict[str, str]:
+def _parse_publication_filter_params(request, *, data=None) -> dict[str, str]:
+    src = data if data is not None else request.GET
     params = {
-        key: strip_nul(request.GET.get(key, "")).strip()[:200]
+        key: strip_nul(src.get(key, "")).strip()[:200]
         for key in (
             "q",
             "year",
@@ -1261,7 +1982,7 @@ def _parse_publication_filter_params(request) -> dict[str, str]:
             "status",
         )
     }
-    raw_tags_inputs = [*request.GET.getlist("tag"), *request.GET.getlist("tags")]
+    raw_tags_inputs = [*src.getlist("tag"), *src.getlist("tags")] if hasattr(src, "getlist") else []
     display_tags = []
     seen_display_tags = set()
     for raw_tag_str in raw_tags_inputs:
@@ -1284,11 +2005,25 @@ def _parse_publication_filter_params(request) -> dict[str, str]:
     return params
 
 
+def _resolve_compile_bool(data, key: str, *, default_when_missing: bool) -> bool:
+    if key in data:
+        return strip_nul(str(data.get(key) or "")).strip().lower() in {"1", "true", "on", "yes"}
+    if "_compile_form" in data:
+        return False
+    return default_when_missing
+
+
 @login_required
 @never_cache
-@require_http_methods(["GET"])
+@require_http_methods(["GET", "POST"])
 def compile_publications(request):
-    params = _parse_publication_filter_params(request)
+    src = request.POST if request.method == "POST" else request.GET
+    params = _parse_publication_filter_params(request, data=src)
+    ids_list = parse_compile_ids(src.getlist("ids") if hasattr(src, "getlist") else src.get("ids"))
+    raw_ids_str = ",".join(str(pid) for pid in ids_list)
+    raw_format = strip_nul(src.get("format") or "bibtex").strip().lower()
+    selected_format = raw_format if raw_format in VALID_COMPILE_CITATION_FORMATS else "bibtex"
+
     try:
         items = build_publication_queryset(request.user, params, search_fn=_call_search_materials)
     except PublicationGroupNotFoundError:
@@ -1296,14 +2031,73 @@ def compile_publications(request):
     except PublicationFilterValidationError as exc:
         messages.warning(request, exc.message)
         return redirect("publications")
-    compiled_items = list(items[: MAX_COMPILATION_ITEMS + 1])
+    if ids_list:
+        items = items.filter(pk__in=ids_list)
+
     active_filters = {k: v for k, v in params.items() if v and not (k == "sort" and v == "-year")}
+    if raw_ids_str:
+        active_filters["ids"] = raw_ids_str
+
+    download_flag = strip_nul(str(request.GET.get("download") or "")).strip().lower() in {"1", "true"}
+    if request.method == "GET" and not download_flag:
+        preview_items = list(items[: MAX_COMPILATION_ITEMS + 1])
+        summary = estimate_compilation_summary(preview_items)
+        filter_query = urlencode(active_filters)
+        quick_params = dict(active_filters)
+        if selected_format != "bibtex":
+            quick_params["format"] = selected_format
+        quick_params["download"] = "1"
+        quick_download_url = f"{reverse('publications_compile')}?{urlencode(quick_params)}"
+        groups = list(accessible_groups(request.user).only("id", "name").order_by("name"))
+        citation_format_choices = [
+            ("bibtex", "BibTeX (.bib)"),
+            ("gbt7714", "GB/T 7714 (.txt)"),
+            ("apa", "APA (.txt)"),
+            ("ieee", "IEEE (.txt)"),
+            ("ris", "RIS (.ris)"),
+            ("csljson", "CSL-JSON (.json)"),
+        ]
+        return render(
+            request,
+            "library/publications_compile.html",
+            {
+                "filters": params,
+                "filter_query": filter_query,
+                "raw_ids_str": raw_ids_str,
+                "selected_format": selected_format,
+                "citation_format_choices": citation_format_choices,
+                "groups": groups,
+                "cas_partition_choices": CAS_PARTITION_FILTER_CHOICES,
+                "ccf_rank_choices": CCF_RANK_FILTER_CHOICES,
+                "author_role_choices": AUTHOR_ROLE_FILTER_CHOICES,
+                "summary": summary,
+                "max_items": MAX_COMPILATION_ITEMS,
+                "quick_download_url": quick_download_url,
+                "bundle_title": "年度 / 基金科研成果汇编",
+                "include_pdfs": True,
+                "include_notes": False,
+                "include_stats_sheet": True,
+            },
+        )
+
+    bundle_title = (
+        strip_nul(src.get("bundle_title") or "年度 / 基金科研成果汇编").strip()[:120] or "年度 / 基金科研成果汇编"
+    )
+    include_pdfs = _resolve_compile_bool(src, "include_pdfs", default_when_missing=True)
+    include_notes = _resolve_compile_bool(src, "include_notes", default_when_missing=False)
+    include_stats_sheet = _resolve_compile_bool(src, "include_stats_sheet", default_when_missing=True)
+
+    compiled_items = list(items[: MAX_COMPILATION_ITEMS + 1])
     try:
-        output, stats = build_compilation_bundle(
+        output, stats = build_configured_compilation_bundle(
             compiled_items,
             user=request.user,
-            title="年度 / 基金科研成果汇编",
+            title=bundle_title,
             filters=active_filters,
+            include_pdfs=include_pdfs,
+            include_notes=include_notes,
+            include_stats_sheet=include_stats_sheet,
+            citation_format=selected_format,
         )
     except ValueError as exc:
         messages.warning(request, str(exc))
@@ -1319,6 +2113,9 @@ def compile_publications(request):
         count=stats["item_count"],
         attachment_count=stats["attachment_count"],
         filters=active_filters,
+        include_pdfs=include_pdfs,
+        include_notes=include_notes,
+        include_stats_sheet=include_stats_sheet,
     )
     response = FileResponse(
         output,
@@ -1389,11 +2186,11 @@ def export_search_results(request):
         author_role_filter = ""
     journal_filter = strip_nul(request.GET.get("journal", "")).strip()[:200]
     try:
-        cas_partition, _ = normalize_cas_partition(request.GET.get("cas_partition", ""))
+        cas_partition, _ = normalize_cas_partition(request.GET.get("cas_partition", ""), allow_unclassified=True)
     except PublicationFilterValidationError:
         cas_partition = ""
     try:
-        ccf_rank = normalize_ccf_rank(request.GET.get("ccf_rank", ""))
+        ccf_rank = normalize_ccf_rank(request.GET.get("ccf_rank", ""), allow_unclassified=True)
     except PublicationFilterValidationError:
         ccf_rank = ""
     year_filter = strip_nul(request.GET.get("year", "")).strip()

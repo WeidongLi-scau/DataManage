@@ -825,7 +825,19 @@ def _fetch_external_bytes(url: str) -> bytes:
             return b"".join(chunks)
 
 
+def _normalize_external_url(raw_url) -> str:
+    text = _clean_text(raw_url, max_len=500)
+    if not text:
+        return ""
+    parts = urlsplit(text)
+    if parts.scheme.lower() not in {"http", "https"} or not parts.netloc:
+        return ""
+    return text
+
+
 def _parse_crossref_json(raw_bytes: bytes, *, doi: str) -> dict:
+    from .journal_rankings import normalize_issn
+
     payload = json.loads(raw_bytes.decode("utf-8", errors="replace"))
     msg = payload.get("message") if isinstance(payload, dict) else None
     if not isinstance(msg, dict):
@@ -848,7 +860,7 @@ def _parse_crossref_json(raw_bytes: bytes, *, doi: str) -> dict:
             if full:
                 names.append(full)
         if names:
-            out["authors"] = _clean_text(", ".join(names), max_len=500)
+            out["authors"] = _clean_text(", ".join(names), max_len=1000)
     for date_key in ("published-print", "published-online", "issued", "created"):
         part = msg.get(date_key)
         if isinstance(part, dict) and isinstance(part.get("date-parts"), list) and part["date-parts"]:
@@ -860,20 +872,58 @@ def _parse_crossref_json(raw_bytes: bytes, *, doi: str) -> dict:
                     year_val = None
                 if year_val and 1900 <= year_val <= 2100:
                     out["publication_year"] = year_val
+                    if len(dp) >= 2:
+                        try:
+                            month_val = int(dp[1])
+                        except (TypeError, ValueError):
+                            month_val = None
+                        if month_val and 1 <= month_val <= 12:
+                            out["publication_month"] = month_val
+                            if len(dp) >= 3:
+                                try:
+                                    day_val = int(dp[2])
+                                    out["publication_date"] = date(year_val, month_val, day_val).isoformat()
+                                except (TypeError, ValueError):
+                                    pass
                     break
     abstract_raw = msg.get("abstract")
     if isinstance(abstract_raw, str) and abstract_raw.strip():
         cleaned_abs = _clean_text(_JATS_TAG_RE.sub(" ", abstract_raw), max_len=2000)
         if cleaned_abs:
             out["description"] = cleaned_abs
+            out["abstract"] = cleaned_abs
     containers = msg.get("container-title")
     if isinstance(containers, list) and containers:
         jname = _clean_text(containers[0], max_len=255)
         if jname:
             out["journal_name"] = jname
+    issn_candidates = msg.get("ISSN")
+    if isinstance(issn_candidates, list):
+        for raw_issn in issn_candidates:
+            norm_issn = normalize_issn(str(raw_issn or ""))
+            if norm_issn:
+                out["issn"] = norm_issn[:32]
+                break
+    volume = _clean_text(msg.get("volume"), max_len=80)
+    if volume:
+        out["volume"] = volume
+    issue_raw = msg.get("issue")
+    if not issue_raw and isinstance(msg.get("journal-issue"), dict):
+        issue_raw = msg["journal-issue"].get("issue")
+    issue = _clean_text(issue_raw, max_len=80)
+    if issue:
+        out["issue"] = issue
+    pages = _clean_text(msg.get("page"), max_len=120)
+    if pages:
+        out["pages"] = pages
     resolved_doi = normalize_doi_value(msg.get("DOI") or doi)
     if resolved_doi:
         out["doi"] = resolved_doi
+    ext_url = _normalize_external_url(msg.get("URL"))
+    if not ext_url and resolved_doi:
+        ext_url = f"https://doi.org/{resolved_doi}"[:500]
+    if ext_url:
+        out["url"] = ext_url
     if out:
         out["source"] = "crossref"
     return out
@@ -912,25 +962,42 @@ def _parse_arxiv_atom_xml(raw_bytes: bytes, *, arxiv_id: str) -> dict:
     summary = _clean_text(_find_text(entry, "summary"), max_len=2000)
     if summary:
         out["description"] = summary
+        out["abstract"] = summary
     authors: list[str] = []
     for author_el in [*entry.findall(f"{atom_ns}author"), *entry.findall("author")][:40]:
         name = _clean_text(_find_text(author_el, "name"), max_len=120)
         if name:
             authors.append(name)
     if authors:
-        out["authors"] = _clean_text(", ".join(authors), max_len=500)
+        out["authors"] = _clean_text(", ".join(authors), max_len=1000)
     published = _find_text(entry, "published") or _find_text(entry, "updated")
     doc_date, doc_year = _parse_date_string(published)
     if doc_date:
         out["document_date"] = doc_date
+        out["publication_date"] = doc_date
+        try:
+            month_val = int(doc_date[5:7])
+        except (TypeError, ValueError):
+            month_val = None
+        if month_val and 1 <= month_val <= 12:
+            out["publication_month"] = month_val
     if doc_year:
         out["publication_year"] = doc_year
+    journal_ref = _clean_text(_find_text(entry, "journal_ref", ns=arxiv_ns), max_len=255)
+    if journal_ref:
+        out["journal_name"] = journal_ref
     doi_text = normalize_doi_value(_find_text(entry, "doi", ns=arxiv_ns))
     if doi_text:
         out["doi"] = doi_text
-    norm_arxiv = normalize_arxiv_id(_find_text(entry, "id") or arxiv_id)
+    raw_id = _find_text(entry, "id")
+    norm_arxiv = normalize_arxiv_id(raw_id or arxiv_id)
     if norm_arxiv:
         out["arxiv_id"] = norm_arxiv
+        out["url"] = f"https://arxiv.org/abs/{norm_arxiv}"[:500]
+    else:
+        ext_url = _normalize_external_url(raw_id)
+        if ext_url:
+            out["url"] = ext_url
     if out:
         out["source"] = "arxiv"
     return out
@@ -973,24 +1040,281 @@ def merge_suggested_metadata(base_meta: dict | None, enriched_meta: dict | None)
     merged = dict(base_meta) if isinstance(base_meta, dict) else {}
     if not isinstance(enriched_meta, dict) or not enriched_meta:
         return merged
+    normalized_enriched = dict(enriched_meta)
+    if normalized_enriched.get("abstract") and not normalized_enriched.get("description"):
+        normalized_enriched["description"] = normalized_enriched["abstract"]
+    if normalized_enriched.get("description") and not normalized_enriched.get("abstract"):
+        normalized_enriched["abstract"] = normalized_enriched["description"]
     for key in (
         "title",
         "authors",
         "description",
+        "abstract",
         "keywords",
         "doi",
         "arxiv_id",
         "publication_year",
+        "publication_month",
+        "publication_date",
         "document_date",
         "journal_name",
+        "issn",
+        "volume",
+        "issue",
+        "pages",
+        "url",
     ):
-        val = enriched_meta.get(key)
+        val = normalized_enriched.get(key)
         if not val:
             continue
         if not merged.get(key):
             merged[key] = val
-    if enriched_meta.get("source"):
-        merged["enriched_source"] = enriched_meta["source"]
+    if normalized_enriched.get("source"):
+        merged["enriched_source"] = normalized_enriched["source"]
         if not merged.get("source"):
-            merged["source"] = enriched_meta["source"]
+            merged["source"] = normalized_enriched["source"]
     return merged
+
+
+def _match_journal_by_issn_or_name(*, issn: str, journal_name: str):
+    from ..models import Journal
+    from .bibliography import match_active_journal
+    from .journal_rankings import _issn_lookup_key, normalize_issn
+
+    norm_issn = normalize_issn(issn or "")
+    issn_key = _issn_lookup_key(norm_issn)
+    matched = None
+    if issn_key:
+        for j in Journal.objects.filter(is_active=True).exclude(issn="").only("id", "name", "issn", "is_active"):
+            if _issn_lookup_key(j.issn) == issn_key:
+                matched = j
+                break
+    if matched is None and (journal_name or "").strip():
+        matched = match_active_journal(journal_name, issn=norm_issn)
+    return matched, norm_issn
+
+
+def enrich_material_from_external(
+    material,
+    *,
+    actor,
+    enriched: dict | None = None,
+    record_audit: bool = True,
+) -> dict:
+    """Fill blank Material / PublicationMetadata fields from Crossref/arXiv data and auto-link Journal."""
+    from django.db import transaction
+    from django.utils import timezone
+    from django.utils.dateparse import parse_date
+
+    from ..models import AuditLog, Material, PublicationMetadata
+    from .bibliography import extract_publication_arxiv_id
+    from .journal_rankings import normalize_issn
+
+    if material is None:
+        return {"enriched": False, "updated_fields": [], "journal_linked": False, "journal_id": None, "source": ""}
+
+    if enriched is None:
+        pub_obj = getattr(material, "publication", None)
+        cur_ver = getattr(material, "current_version", None)
+        sugg_raw = getattr(cur_ver, "suggested_metadata", None) if cur_ver else None
+        req_doi = normalize_doi_value(
+            (pub_obj.doi if pub_obj else "") or (sugg_raw.get("doi", "") if isinstance(sugg_raw, dict) else "")
+        )
+        req_arxiv = extract_publication_arxiv_id(
+            url=pub_obj.url if pub_obj else "",
+            doi=pub_obj.doi if pub_obj else "",
+            bibtex_raw=pub_obj.bibtex_raw if pub_obj else "",
+            extra_metadata=getattr(material, "extra_metadata", None),
+            suggested_metadata=sugg_raw,
+        )
+        enriched = enrich_metadata_from_external(doi=req_doi, arxiv_id=req_arxiv)
+
+    if not isinstance(enriched, dict) or not enriched:
+        return {"enriched": False, "updated_fields": [], "journal_linked": False, "journal_id": None, "source": ""}
+
+    updated_fields: list[str] = []
+    journal_linked = False
+    linked_journal_id = None
+    source_name = _clean_text(enriched.get("source") or "", max_len=64)
+
+    with transaction.atomic():
+        locked = (
+            Material.objects.select_for_update(of=("self",))
+            .select_related("folder", "publication", "current_version")
+            .defer("current_version__extracted_text")
+            .filter(pk=material.pk, deleted_at__isnull=True)
+            .first()
+        )
+        if locked is None:
+            return {"enriched": False, "updated_fields": [], "journal_linked": False, "journal_id": None, "source": ""}
+
+        mat_fields: set[str] = set()
+        if not (locked.title or "").strip():
+            cand_title = _clean_text(enriched.get("title"), max_len=255)
+            if _is_meaningful_title(cand_title):
+                locked.title = cand_title
+                mat_fields.add("title")
+                updated_fields.append("title")
+
+        cand_desc = _clean_text(enriched.get("abstract") or enriched.get("description") or "", max_len=2000)
+        if cand_desc and not (locked.description or "").strip():
+            locked.description = cand_desc
+            mat_fields.add("description")
+            updated_fields.append("description")
+
+        extra = dict(locked.extra_metadata) if isinstance(locked.extra_metadata, dict) else {}
+        extra_changed = False
+        norm_issn = normalize_issn(str(enriched.get("issn") or ""))
+        if norm_issn and not str(extra.get("issn") or "").strip():
+            extra["issn"] = norm_issn[:32]
+            extra_changed = True
+            updated_fields.append("issn")
+        norm_arxiv = normalize_arxiv_id(enriched.get("arxiv_id") or "")
+        if norm_arxiv and not str(extra.get("arxiv_id") or "").strip():
+            extra["arxiv_id"] = norm_arxiv[:64]
+            extra_changed = True
+            updated_fields.append("arxiv_id")
+        if extra_changed:
+            locked.extra_metadata = extra
+            mat_fields.add("extra_metadata")
+
+        pub = getattr(locked, "publication", None)
+        if locked.record_type == Material.RecordType.PUBLICATION or pub is not None:
+            is_new_pub = pub is None
+            if pub is None:
+                pub = PublicationMetadata(material=locked)
+            pub_changed = False
+
+            cand_authors = _clean_text(enriched.get("authors") or "", max_len=1000)
+            if cand_authors and not (pub.authors or "").strip():
+                pub.authors = cand_authors
+                pub_changed = True
+                updated_fields.append("authors")
+
+            raw_year = enriched.get("publication_year")
+            if raw_year is not None and not pub.publication_year:
+                try:
+                    year_int = int(raw_year)
+                except (TypeError, ValueError):
+                    year_int = None
+                if year_int and 1500 <= year_int <= 2200:
+                    pub.publication_year = year_int
+                    pub_changed = True
+                    updated_fields.append("publication_year")
+
+            raw_month = enriched.get("publication_month")
+            if raw_month is not None and not pub.publication_month:
+                try:
+                    month_int = int(raw_month)
+                except (TypeError, ValueError):
+                    month_int = None
+                if month_int and 1 <= month_int <= 12:
+                    pub.publication_month = month_int
+                    pub_changed = True
+                    updated_fields.append("publication_month")
+
+            raw_pdate = _clean_text(enriched.get("publication_date") or "", max_len=32)
+            if raw_pdate and pub.publication_date is None:
+                parsed_pdate = parse_date(raw_pdate[:10])
+                if parsed_pdate is not None:
+                    pub.publication_date = parsed_pdate
+                    pub_changed = True
+                    updated_fields.append("publication_date")
+                    if not pub.publication_year:
+                        pub.publication_year = parsed_pdate.year
+                        updated_fields.append("publication_year")
+                    if not pub.publication_month:
+                        pub.publication_month = parsed_pdate.month
+                        updated_fields.append("publication_month")
+
+            cand_journal = _clean_text(enriched.get("journal_name") or "", max_len=255)
+            if cand_journal and not (pub.journal_name or "").strip():
+                pub.journal_name = cand_journal
+                pub_changed = True
+                updated_fields.append("journal_name")
+
+            cand_vol = _clean_text(enriched.get("volume") or "", max_len=80)
+            if cand_vol and not (pub.volume or "").strip():
+                pub.volume = cand_vol
+                pub_changed = True
+                updated_fields.append("volume")
+
+            cand_issue = _clean_text(enriched.get("issue") or "", max_len=80)
+            if cand_issue and not (pub.issue or "").strip():
+                pub.issue = cand_issue
+                pub_changed = True
+                updated_fields.append("issue")
+
+            cand_pages = _clean_text(enriched.get("pages") or "", max_len=120)
+            if cand_pages and not (pub.pages or "").strip():
+                pub.pages = cand_pages
+                pub_changed = True
+                updated_fields.append("pages")
+
+            cand_doi = normalize_doi_value(enriched.get("doi") or "")
+            if cand_doi and not (pub.doi or "").strip():
+                pub.doi = cand_doi[:255]
+                pub_changed = True
+                updated_fields.append("doi")
+
+            cand_url = _normalize_external_url(enriched.get("url"))
+            if not cand_url and cand_doi:
+                cand_url = f"https://doi.org/{cand_doi}"[:500]
+            if not cand_url and norm_arxiv:
+                cand_url = f"https://arxiv.org/abs/{norm_arxiv}"[:500]
+            if cand_url and not (pub.url or "").strip():
+                pub.url = cand_url[:500]
+                pub_changed = True
+                updated_fields.append("url")
+
+            if pub.journal_id is None and (norm_issn or cand_journal or (pub.journal_name or "").strip()):
+                lookup_jname = cand_journal or (pub.journal_name or "").strip()
+                matched_journal, clean_issn = _match_journal_by_issn_or_name(
+                    issn=norm_issn,
+                    journal_name=lookup_jname,
+                )
+                if matched_journal is not None:
+                    pub.journal = matched_journal
+                    pub_changed = True
+                    journal_linked = True
+                    linked_journal_id = matched_journal.pk
+                    updated_fields.append("journal")
+                    if not (pub.journal_name or "").strip():
+                        pub.journal_name = matched_journal.name[:255]
+                        updated_fields.append("journal_name")
+                    if clean_issn and not (matched_journal.issn or "").strip():
+                        matched_journal.issn = clean_issn[:32]
+                        matched_journal.save(update_fields=["issn"])
+
+            if pub_changed and (not is_new_pub or updated_fields):
+                pub.save()
+                if "updated_at" not in mat_fields:
+                    mat_fields.add("updated_at")
+
+        if mat_fields:
+            mat_fields.add("updated_at")
+            locked.save(update_fields=sorted(mat_fields))
+
+        dedup_fields = list(dict.fromkeys(updated_fields))
+        if record_audit and actor is not None and dedup_fields:
+            AuditLog.objects.create(
+                actor=actor,
+                action="material.metadata.enrich",
+                object_type="Material",
+                object_id=str(locked.pk),
+                details={
+                    "source": source_name or "external",
+                    "updated_fields": dedup_fields,
+                    "journal_linked": journal_linked,
+                    "journal_id": linked_journal_id,
+                    "timestamp": timezone.now().isoformat(),
+                },
+            )
+
+        return {
+            "enriched": bool(dedup_fields),
+            "updated_fields": dedup_fields,
+            "journal_linked": journal_linked,
+            "journal_id": linked_journal_id,
+            "source": source_name,
+        }

@@ -215,6 +215,7 @@ AUTHOR_ROLE_FILTER_CHOICES: tuple[tuple[str, str], ...] = (
     ("corresponding", "通讯作者"),
     ("first_corresponding", "第一兼通讯作者"),
     ("co_first", "共同第一作者"),
+    ("unspecified", "其他/未标注"),
 )
 
 AUTHOR_ROLE_FILTER_VALUES: dict[str, tuple[str, ...]] = {
@@ -223,6 +224,7 @@ AUTHOR_ROLE_FILTER_VALUES: dict[str, tuple[str, ...]] = {
     "first_corresponding": ("first_corresponding",),
     "co_first": ("co_first",),
     "first_or_corresponding": ("first", "corresponding", "first_corresponding", "co_first"),
+    "unspecified": ("",),
 }
 
 AUTHOR_ROLE_FILTER_LABELS: dict[str, str] = dict(AUTHOR_ROLE_FILTER_CHOICES)
@@ -357,6 +359,124 @@ def _single_author_variants(author: str) -> list[str]:
     return list(dict.fromkeys(v for v in variants if v))
 
 
+_CORRESPONDING_MARKER_RE = re.compile(r"[*∗✉]|\(\s*correspond(?:ing)?\s*\)", re.IGNORECASE)
+_CO_FIRST_MARKER_RE = re.compile(r"[†‡#]|\bco-?first\b|\bequal\b", re.IGNORECASE)
+
+
+def _split_rule_names(raw_names) -> list[str]:
+    if not raw_names:
+        return []
+    if isinstance(raw_names, str):
+        return [p.strip() for p in re.split(r"[,，;；、\n]+|\s+and\s+", raw_names, flags=re.IGNORECASE) if p.strip()]
+    out: list[str] = []
+    for item in raw_names:
+        text = str(item or "").strip()
+        if text:
+            out.append(text)
+    return out
+
+
+def _expand_rule_name_variants(names: list[str], *, aliases: dict | None = None) -> set[str]:
+    if not names:
+        return set()
+    expanded: list[str] = list(names)
+    if isinstance(aliases, dict) and aliases:
+        alias_groups: list[set[str]] = []
+        for key, vals in aliases.items():
+            group_names = [str(key or "").strip()]
+            if isinstance(vals, (list, tuple, set)):
+                group_names.extend(str(v or "").strip() for v in vals)
+            elif isinstance(vals, str):
+                group_names.extend(_split_rule_names(vals))
+            group_vars: set[str] = set()
+            for gname in group_names:
+                if gname:
+                    group_vars.update(_single_author_variants(gname))
+            if group_vars:
+                alias_groups.append(group_vars)
+        seed_vars: set[str] = set()
+        for nm in names:
+            seed_vars.update(_single_author_variants(nm))
+        for gvars in alias_groups:
+            if seed_vars & gvars:
+                seed_vars.update(gvars)
+        return seed_vars
+    result: set[str] = set()
+    for nm in expanded:
+        result.update(_single_author_variants(nm))
+    return result
+
+
+def infer_author_role(
+    authors_str: str,
+    *,
+    first_author_names=None,
+    corresponding_names=None,
+    group=None,
+) -> str:
+    """Infer PublicationMetadata.AuthorRole from author list, explicit names, and ArchiveGroup rules."""
+    authors = parse_author_list(authors_str)
+    if not authors:
+        return ""
+
+    rules = getattr(group, "publication_author_rules", None) if group is not None else None
+    if not isinstance(rules, dict):
+        rules = {}
+
+    rule_first = _split_rule_names(rules.get("first_authors"))
+    rule_corr = _split_rule_names(rules.get("corresponding_authors"))
+    aliases = rules.get("member_aliases") if isinstance(rules.get("member_aliases"), dict) else {}
+
+    first_names = _split_rule_names(first_author_names) + rule_first
+    corr_names = _split_rule_names(corresponding_names) + rule_corr
+
+    first_variants = _expand_rule_name_variants(first_names, aliases=aliases)
+    corr_variants = _expand_rule_name_variants(corr_names, aliases=aliases)
+
+    if not first_variants and not corr_variants:
+        return ""
+
+    author_variants_list = [set(_single_author_variants(a)) for a in authors]
+    first_raw = authors[0]
+    first_is_co_marked = bool(_CO_FIRST_MARKER_RE.search(first_raw))
+    second_is_co_marked = len(authors) >= 2 and bool(_CO_FIRST_MARKER_RE.search(authors[1]))
+
+    matched_first_kind = ""
+    if first_variants:
+        if author_variants_list[0] & first_variants:
+            matched_first_kind = "co_first" if (first_is_co_marked and second_is_co_marked) else "first"
+        elif (
+            len(authors) >= 2
+            and (author_variants_list[1] & first_variants)
+            and (first_is_co_marked or second_is_co_marked)
+        ):
+            matched_first_kind = "co_first"
+        else:
+            for idx, a_vars in enumerate(author_variants_list[2:], start=2):
+                if (a_vars & first_variants) and _CO_FIRST_MARKER_RE.search(authors[idx]):
+                    matched_first_kind = "co_first"
+                    break
+
+    matched_corr = False
+    if corr_variants:
+        for a_vars in author_variants_list:
+            if a_vars & corr_variants:
+                matched_corr = True
+                break
+    elif matched_first_kind == "first" and _CORRESPONDING_MARKER_RE.search(first_raw):
+        matched_corr = True
+
+    if matched_first_kind == "first" and matched_corr:
+        return PublicationMetadata.AuthorRole.FIRST_CORRESPONDING
+    if matched_first_kind == "co_first":
+        return PublicationMetadata.AuthorRole.CO_FIRST
+    if matched_first_kind == "first":
+        return PublicationMetadata.AuthorRole.FIRST
+    if matched_corr:
+        return PublicationMetadata.AuthorRole.CORRESPONDING
+    return ""
+
+
 def build_authors_search_text(raw_authors: str) -> str:
     author_blocks = []
     for author in parse_author_list(raw_authors):
@@ -473,34 +593,30 @@ def publication_matches_author_role(publication, role_filter: str) -> bool:
     return (getattr(publication, "author_role", "") or "") in roles
 
 
-def build_active_journal_lookup(journals=None) -> tuple[dict[str, Journal], dict[str, Journal]]:
+def build_active_journal_lookup(journals=None) -> dict:
+    from .journal_rankings import build_journal_match_index
+
     if journals is None:
         journals = list(Journal.objects.filter(is_active=True))
-    by_norm: dict[str, Journal] = {}
-    by_abbr: dict[str, Journal] = {}
-    for journal in journals:
-        if not getattr(journal, "is_active", True):
-            continue
-        norm = " ".join((journal.name or "").split()).casefold()
-        if norm and norm not in by_norm:
-            by_norm[norm] = journal
-        abbr = (journal.abbreviation or "").strip().casefold()
-        if abbr and abbr not in by_abbr:
-            by_abbr[abbr] = journal
-    return by_norm, by_abbr
+    else:
+        journals = [j for j in journals if getattr(j, "is_active", True)]
+    return build_journal_match_index(journals)
 
 
-def match_active_journal(journal_name: str, *, journal_lookup=None):
+def match_active_journal(journal_name: str, *, journal_lookup=None, issn: str = ""):
+    from .journal_rankings import match_journal_from_index
+
     cleaned = (journal_name or "").strip()
-    normalized = " ".join(cleaned.split()).casefold()
-    if not normalized:
+    if not cleaned and not (issn or "").strip():
         return None
     if journal_lookup is not None:
-        by_norm, by_abbr = journal_lookup
-        return by_norm.get(normalized) or by_abbr.get(cleaned.casefold())
-    return Journal.objects.filter(
-        (Q(normalized_name=normalized) | Q(abbreviation__iexact=cleaned)) & Q(is_active=True)
-    ).first()
+        if isinstance(journal_lookup, tuple) and len(journal_lookup) == 2:
+            by_norm, by_abbr = journal_lookup
+            normalized = " ".join(cleaned.split()).casefold()
+            return by_norm.get(normalized) or by_abbr.get(cleaned.casefold())
+        return match_journal_from_index(cleaned, journal_lookup, issn=issn)
+    index = build_active_journal_lookup()
+    return match_journal_from_index(cleaned, index, issn=issn)
 
 
 def normalize_bib_keywords(raw_keywords: str, existing_tags: str = "", *, max_length: int = 500) -> str:

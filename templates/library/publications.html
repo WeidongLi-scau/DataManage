@@ -18,6 +18,7 @@
     <a class="button primary" href="{% url 'publications_import_bib' %}">批量导入 BibTeX</a>
     {% include 'library/partials/publications_match_action.html' %}
     {% include 'library/partials/publications_stats_action.html' %}
+    <a class="button secondary" href="{% url 'suggested_metadata_queue' %}">待核对建议元数据</a>
     <a class="button secondary" href="{{ compile_publications_url|default:'/publications/compile/' }}">导出年度/基金成果汇编包</a>
     <button type="button" class="button secondary pub-export-trigger" command="toggle-popover" commandfor="pub-export-popover" data-popover-trigger="pub-export-popover" aria-haspopup="menu" aria-expanded="false" aria-controls="pub-export-popover" data-js-only>导出 <span aria-hidden="true">▾</span></button>
     <div id="pub-export-popover" popover="auto" class="action-popover" data-anchored-popover role="menu" aria-label="导出成果格式">
@@ -257,6 +258,78 @@
     <span class="copy-status" role="status" aria-live="polite" data-pub-copy-status></span>
   </div>
   {% if page_obj.object_list %}
+    {% if role_infer_preview %}
+      <form method="post" action="{% url 'publications' %}" class="card pub-role-preview-panel">
+        {% csrf_token %}
+        <input type="hidden" name="filter_query" value="{{ filter_query }}">
+        <input type="hidden" name="author_role_mode" value="per_row">
+        <h3>署名角色智能预填预览（确认后写入）</h3>
+        <ul class="pub-role-preview-list">
+          {% for row in role_infer_preview %}
+            <li>
+              <input type="hidden" name="material_ids" value="{{ row.material_id }}">
+              <input type="hidden" name="expected_updated_at_{{ row.material_id }}" value="{{ row.expected_updated_at }}">
+              <strong>{{ row.title }}</strong>
+              <small class="muted">{{ row.authors|default:"作者未填写" }}</small>
+              <select name="inferred_role_{{ row.material_id }}" aria-label="{{ row.title }} 署名角色">
+                <option value="">未标注 / 清除</option>
+                {% for val, label in author_role_set_choices %}
+                  <option value="{{ val }}"{% if row.suggested_role == val %} selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+            </li>
+          {% endfor %}
+        </ul>
+        <div class="pub-role-preview-actions">
+          <button type="submit" name="action" value="bulk_set_author_role" class="button sm primary">确认应用以上署名角色</button>
+          <a class="button sm ghost" href="{% url 'publications' %}{% if filter_query %}?{{ filter_query }}{% endif %}">取消预览</a>
+        </div>
+      </form>
+    {% endif %}
+
+    <form id="pub-bulk-form" method="post" action="{% url 'publications' %}" class="pub-server-bulk-form">
+      {% csrf_token %}
+      <input type="hidden" name="filter_query" value="{{ filter_query }}">
+      <div class="pub-server-bulk-row">
+        <button type="submit" name="action" value="bulk_export_notes" class="button sm secondary">批量导出笔记 (.md)</button>
+
+        {% if not is_restricted_role %}
+          <span class="pub-bulk-group">
+            {% if external_enricher_enabled %}
+              <button type="submit" name="action" value="batch_enrich" class="button sm secondary">批量 DOI/arXiv 补全</button>
+            {% else %}
+              <button type="submit" name="action" value="batch_enrich" class="button sm secondary" disabled title="外部补全默认关闭">批量 DOI/arXiv 补全（已禁用）</button>
+              <small class="muted">外部补全开关未开启，详见 <a href="{% url 'system_status' %}">/system/ 配置概览</a></small>
+            {% endif %}
+          </span>
+
+          <span class="pub-bulk-group">
+            <select name="author_role" aria-label="批量设置署名角色">
+              <option value="">署名角色：未标注 / 清除</option>
+              {% for val, label in author_role_set_choices %}
+                <option value="{{ val }}">{{ label }}</option>
+              {% endfor %}
+            </select>
+            <button type="submit" name="action" value="bulk_set_author_role" class="button sm secondary">批量设置署名角色</button>
+            <input type="text" name="first_author_names" value="{{ infer_first_author_names }}" placeholder="一作姓名(智能预填)" aria-label="一作姓名智能预填">
+            <input type="text" name="corresponding_names" value="{{ infer_corresponding_names }}" placeholder="通讯作者(智能预填)" aria-label="通讯作者智能预填">
+            <button type="submit" name="action" value="preview_author_roles" class="button sm ghost">智能预填预览</button>
+          </span>
+
+          <span class="pub-bulk-group">
+            <input type="text" name="add_tags" placeholder="追加标签（逗号分隔）" aria-label="批量追加标签">
+            <select name="collection_id" aria-label="加入专题合集">
+              <option value="">加入专题合集（可选）</option>
+              {% for col in bulk_collections %}
+                <option value="{{ col.pk }}">{{ col.name }}</option>
+              {% endfor %}
+            </select>
+            <button type="submit" name="action" value="bulk_tag_or_collect" class="button sm secondary">应用标签 / 合集</button>
+          </span>
+        {% endif %}
+      </div>
+    </form>
+
     <div class="pub-bulk-bar" data-pub-bulk-bar data-sticky-bar data-js-only>
       <div class="pub-bulk-bar-left">
         <span class="result-count tabular" data-pub-selected-count>已选 0 篇</span>
@@ -288,7 +361,8 @@
             {% endif %}
           </div>
           <span class="file-badge pub-file-badge" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{{ material|ext_badge_label }}</span>
-          <label class="pub-select-label" data-js-only><input type="checkbox" name="pub_select" value="{{ material.pk }}" data-pub-select><span class="visually-hidden">选择 {{ material.title }}</span></label>
+          <label class="pub-select-label"><input type="checkbox" form="pub-bulk-form" name="material_ids" value="{{ material.pk }}" data-pub-select><span class="visually-hidden">选择 {{ material.title }}</span></label>
+          <input type="hidden" form="pub-bulk-form" name="expected_updated_at_{{ material.pk }}" value="{{ material.expected_updated_at }}">
           <div class="heading-actions pub-item-actions">
             <form method="post" action="{% url 'material_star_toggle' material.pk %}" class="inline-action-form" data-star-form>
               {% csrf_token %}

@@ -20,7 +20,8 @@ from ...models import (
     MaterialCategory,
     MaterialCollection,
     MaterialRelation,
-    PublicationMetadata,
+    MaterialTextChunk,
+    MaterialVersion,
     RecentMaterialAccess,
     StarredMaterial,
 )
@@ -43,6 +44,7 @@ from ...services.diff import diff_material_versions
 from ...services.folders import build_folder_path_map, folder_choices, visible_folders
 from ...services.graph import build_material_relation_graph
 from ...services.metadata_extract import (
+    enrich_material_from_external,
     enrich_metadata_from_external,
     merge_suggested_metadata,
     normalize_arxiv_id,
@@ -113,7 +115,16 @@ def _build_material_detail_context(
     can_archive = bool(is_admin or (not is_restricted and active_gids and active_gids.issubset(managed_ids)))
     now = timezone.now()
     call_can_retry_fn = _pkg_attr("_call_can_retry_version", _call_can_retry_version)
-    versions = list(material.versions.select_related("created_by").defer("extracted_text").all())
+    versions = list(
+        material.versions.select_related("created_by")
+        .defer("extracted_text")
+        .annotate(
+            has_page_chunks=Exists(
+                MaterialTextChunk.objects.filter(version_id=OuterRef("pk"), page_number__isnull=False)
+            )
+        )
+        .all()
+    )
     versions_by_pk = {v.pk: v for v in versions}
     for version in versions:
         version.can_preview = can_preview_version(version)
@@ -538,6 +549,104 @@ def _build_material_detail_context(
         **rp_kwargs,
     )
 
+    extraction_meta = (
+        dict(current_version.extraction_meta)
+        if current_version is not None and isinstance(getattr(current_version, "extraction_meta", None), dict)
+        else {}
+    )
+    current_ext = (current_version.extension or "").lower() if current_version is not None else ""
+    is_pdf_version = current_ext == ".pdf"
+    matched_current_ver = versions_by_pk.get(current_version.pk) if current_version is not None else None
+    has_page_chunks = (
+        bool(getattr(matched_current_ver, "has_page_chunks", False))
+        if (is_pdf_version and matched_current_ver is not None)
+        else (
+            MaterialTextChunk.objects.filter(version=current_version, page_number__isnull=False).exists()
+            if is_pdf_version
+            else False
+        )
+    )
+    has_extracted_text_val = bool(preview_ctx.get("has_extracted_text"))
+    extracted_len_val = int(preview_ctx.get("extracted_text_length") or 0)
+    page_count_meta = extraction_meta.get("page_count")
+    page_count_val = (
+        int(page_count_meta)
+        if isinstance(page_count_meta, int) and not isinstance(page_count_meta, bool) and page_count_meta >= 0
+        else None
+    )
+    ocr_applied = bool(extraction_meta.get("ocr_applied"))
+    ocr_status = str(extraction_meta.get("ocr_status") or "")
+    ocr_backend = str(extraction_meta.get("ocr_backend") or "")
+    ocr_attempted_pages = int(extraction_meta.get("ocr_attempted_pages") or 0)
+    ocr_succeeded_pages = int(extraction_meta.get("ocr_succeeded_pages") or 0)
+    ocr_failed_page_count = int(extraction_meta.get("ocr_failed_page_count") or 0)
+    ocr_failed_pages = list(extraction_meta.get("ocr_failed_pages") or [])
+    avg_chars_raw = extraction_meta.get("avg_chars_per_page")
+    if isinstance(avg_chars_raw, (int, float)) and not isinstance(avg_chars_raw, bool):
+        avg_chars_per_page = float(avg_chars_raw)
+    elif page_count_val and page_count_val > 0:
+        avg_chars_per_page = round(extracted_len_val / page_count_val, 2)
+    else:
+        avg_chars_per_page = None
+
+    if not has_extracted_text_val:
+        source_label = "未提取"
+    elif ocr_applied:
+        if (
+            is_pdf_version
+            and page_count_val
+            and page_count_val > 0
+            and 0 < ocr_succeeded_pages < page_count_val
+            and not extraction_meta.get("force_ocr")
+        ):
+            source_label = "原生文本 + OCR 补充"
+        else:
+            source_label = "OCR 识别"
+    else:
+        source_label = "原生文本"
+
+    min_chars_threshold = int(getattr(settings, "OCR_MIN_CHARS_PER_PAGE", 40) or 40)
+    low_text_density = bool(
+        is_pdf_version
+        and (
+            not has_extracted_text_val or (avg_chars_per_page is not None and avg_chars_per_page < min_chars_threshold)
+        )
+    )
+    needs_reextract = bool(
+        is_pdf_version
+        and current_version is not None
+        and (current_version.status == MaterialVersion.Status.FAILED or low_text_density or not has_page_chunks)
+    )
+    can_reextract = bool(can_edit and not is_restricted and is_pdf_version)
+    reextract_url = _safe_reverse(
+        "reextract_material",
+        material.pk,
+        fallback=f"/materials/{material.pk}/reextract/",
+    )
+    extraction_summary = (
+        {
+            "source_label": source_label,
+            "is_pdf": is_pdf_version,
+            "page_count": page_count_val,
+            "avg_chars_per_page": avg_chars_per_page,
+            "ocr_applied": ocr_applied,
+            "ocr_backend": ocr_backend,
+            "ocr_status": ocr_status,
+            "ocr_attempted_pages": ocr_attempted_pages,
+            "ocr_succeeded_pages": ocr_succeeded_pages,
+            "ocr_failed_page_count": ocr_failed_page_count,
+            "ocr_failed_pages": ocr_failed_pages,
+            "has_page_chunks": has_page_chunks,
+            "has_extracted_text": has_extracted_text_val,
+            "extracted_text_length": extracted_len_val,
+            "low_text_density": low_text_density,
+            "needs_reextract": needs_reextract,
+            "can_reextract": can_reextract,
+        }
+        if current_version is not None
+        else None
+    )
+
     return {
         "material": material,
         "versions": versions,
@@ -628,6 +737,10 @@ def _build_material_detail_context(
         "detail_query": detail_query,
         "initial_pdf_page": initial_pdf_page,
         "pdf_page_matches": pdf_page_matches,
+        "has_page_chunks": has_page_chunks,
+        "extraction_summary": extraction_summary,
+        "can_reextract": can_reextract,
+        "reextract_url": reextract_url,
         **reading_progress_attrs,
         **preview_ctx,
     }
@@ -678,7 +791,14 @@ def material_detail(request, material_id):
                 _build_material_detail_context(request, material),
                 status=403,
             )
-        if is_restricted_security_role(request.user) or not can_edit_material(request.user, material):
+        if (
+            is_restricted_security_role(request.user)
+            or not can_edit_material(request.user, material)
+            or (
+                material.lifecycle_status == Material.LifecycleStatus.ARCHIVED
+                and not can_manage_material(request.user, material)
+            )
+        ):
             msg = "当前账户无权对该资料执行元数据补全。"
             if is_json:
                 return JsonResponse({"ok": False, "error": msg}, status=403)
@@ -724,57 +844,104 @@ def material_detail(request, material_id):
 
         call_audit_fn = _pkg_attr("_call_audit", _call_audit)
         audit_fn = _pkg_attr("_audit", _audit)
-        with transaction.atomic():
-            locked = (
-                Material.objects.select_for_update(of=("self",))
-                .select_related("folder", "publication", "current_version")
-                .defer("current_version__extracted_text")
-                .filter(pk=material.pk, deleted_at__isnull=True)
-                .first()
-            )
-            if locked is None or not can_edit_material(request.user, locked):
-                raise Http404
-            if locked.current_version_id and locked.current_version is not None:
-                ver_locked = locked.current_version
-                ver_locked.suggested_metadata = merge_suggested_metadata(ver_locked.suggested_metadata, enriched)
-                ver_locked.save(update_fields=["suggested_metadata", "updated_at"])
-            else:
-                mat_fields: set[str] = set()
-                if enriched.get("description") and not (locked.description or "").strip():
-                    locked.description = enriched["description"][:2000]
-                    mat_fields.add("description")
-                if locked.record_type == Material.RecordType.PUBLICATION:
-                    p = getattr(locked, "publication", None) or PublicationMetadata(material=locked)
-                    p_changed = False
-                    if enriched.get("authors") and not (p.authors or "").strip():
-                        p.authors = enriched["authors"][:1000]
-                        p_changed = True
-                    if enriched.get("publication_year") and not p.publication_year:
-                        p.publication_year = int(enriched["publication_year"])
-                        p_changed = True
-                    if enriched.get("journal_name") and not (p.journal_name or "").strip():
-                        p.journal_name = enriched["journal_name"][:255]
-                        p_changed = True
-                    if enriched.get("doi") and not (p.doi or "").strip():
-                        p.doi = enriched["doi"][:255]
-                        p_changed = True
-                    if p_changed:
-                        p.save()
-                if mat_fields:
-                    mat_fields.add("updated_at")
-                    locked.save(update_fields=sorted(mat_fields))
-            call_audit_fn(
-                audit_fn,
+        enrich_mat_fn = _pkg_attr("enrich_material_from_external", enrich_material_from_external)
+        enqueue_idx_fn = _pkg_attr("_call_enqueue_index_materials", _call_enqueue_index_materials)
+        submitted_token = (request.POST.get("expected_updated_at") or "").strip()
+        force_overwrite = request.POST.get("force_overwrite") == "1"
+        try:
+            with transaction.atomic():
+                if material.folder_id:
+                    Folder.objects.select_for_update().filter(pk=material.folder_id, deleted_at__isnull=True).first()
+                locked = (
+                    Material.objects.select_for_update(of=("self",))
+                    .select_related(
+                        "folder",
+                        "folder__group",
+                        "folder__parent",
+                        "publication",
+                        "publication__journal",
+                        "current_version",
+                    )
+                    .defer("current_version__extracted_text")
+                    .prefetch_related("groups")
+                    .filter(pk=material.pk, deleted_at__isnull=True)
+                    .first()
+                )
+                if (
+                    locked is None
+                    or (locked.folder_id and locked.folder.deleted_at is not None)
+                    or not accessible_materials(request.user).filter(pk=locked.pk).exists()
+                    or is_restricted_security_role(request.user)
+                    or not can_edit_material(request.user, locked)
+                    or (
+                        locked.lifecycle_status == Material.LifecycleStatus.ARCHIVED
+                        and not can_manage_material(request.user, locked)
+                    )
+                ):
+                    raise Http404
+                if (
+                    submitted_token
+                    and not force_overwrite
+                    and not matches_version_token(submitted_token, locked.updated_at)[0]
+                ):
+                    raise _ConcurrencyConflict(locked)
+                if locked.current_version_id and locked.current_version is not None:
+                    ver_locked = locked.current_version
+                    ver_locked.suggested_metadata = merge_suggested_metadata(ver_locked.suggested_metadata, enriched)
+                    ver_locked.save(update_fields=["suggested_metadata", "updated_at"])
+                writeback_res = enrich_mat_fn(
+                    locked,
+                    actor=request.user,
+                    enriched=enriched,
+                    record_audit=False,
+                )
+                call_audit_fn(
+                    audit_fn,
+                    request,
+                    "material.metadata.enrich",
+                    locked,
+                    source=enriched.get("source", ""),
+                    doi=req_doi,
+                    arxiv_id=req_arxiv,
+                    updated_fields=writeback_res.get("updated_fields", []),
+                    journal_linked=writeback_res.get("journal_linked", False),
+                )
+                if writeback_res.get("updated_fields"):
+                    vids = [locked.current_version_id] if locked.current_version_id else []
+                    transaction.on_commit(
+                        lambda mid=locked.pk, version_ids=vids, fn=enqueue_idx_fn: fn([mid], version_ids=version_ids)
+                    )
+        except _ConcurrencyConflict as exc:
+            latest = exc.latest
+            latest_token = _version_token(latest.updated_at)
+            msg = "该资料在你补全元数据期间已被他人更新，请刷新后再试。"
+            if is_json:
+                return JsonResponse(
+                    {
+                        "ok": False,
+                        "conflict": True,
+                        "error": msg,
+                        "expected_updated_at": latest_token,
+                    },
+                    status=409,
+                )
+            messages.warning(request, msg)
+            return render(
                 request,
-                "material.metadata.enrich",
-                locked,
-                source=enriched.get("source", ""),
-                doi=req_doi,
-                arxiv_id=req_arxiv,
+                "library/detail.html",
+                _build_material_detail_context(request, latest),
+                status=409,
             )
         if is_json:
-            return JsonResponse({"ok": True, "enriched": enriched})
-        messages.success(request, "已从外部来源获取书目补充信息，可在右侧“建议元数据”核对采纳。")
+            return JsonResponse(
+                {
+                    "ok": True,
+                    "enriched": enriched,
+                    "updated_fields": writeback_res.get("updated_fields", []),
+                    "journal_linked": writeback_res.get("journal_linked", False),
+                }
+            )
+        messages.success(request, "已从外部来源补全并同步空白书目字段；可在右侧“建议元数据”核对其余字段。")
         return redirect("material_detail", material_id=material.pk)
 
     if request.method == "POST" and request.POST.get("action") == "quick_edit":

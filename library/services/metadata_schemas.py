@@ -18,6 +18,10 @@ class MetadataFieldSpec:
 
 
 RECORD_TYPE_FIELD_SPECS: dict[str, tuple[MetadataFieldSpec, ...]] = {
+    Material.RecordType.PUBLICATION: (
+        MetadataFieldSpec("arxiv_id", "arXiv ID", placeholder="例如：2502.00001", max_length=64, mono=True),
+        MetadataFieldSpec("issn", "ISSN", placeholder="例如：1089-778X", max_length=32, mono=True),
+    ),
     Material.RecordType.PATENT: (
         MetadataFieldSpec(
             "patent_number", "申请号 / 登记号", placeholder="例如：CN202310405415.6", max_length=120, mono=True
@@ -108,6 +112,7 @@ COMMON_FIELD_SPECS: tuple[MetadataFieldSpec, ...] = (
 )
 
 RECORD_TYPE_SECTION_TITLES: dict[str, str] = {
+    Material.RecordType.PUBLICATION: "科研出版物属性",
     Material.RecordType.PATENT: "专利与软著属性",
     Material.RecordType.PROJECT: "科研项目属性",
     Material.RecordType.THESIS: "学位论文属性",

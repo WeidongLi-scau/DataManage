@@ -7,11 +7,15 @@ from django.views.decorators.http import require_http_methods
 
 from ..permissions import is_restricted_security_role
 from ..services.bib_import import (
+    MATCH_MODE_REPLACE_EXISTING,
+    MATCH_MODE_UNATTACHED,
     MATCH_PDF_MAX_BATCH,
+    VALID_MATCH_MODES,
     PdfMatchBatchError,
     attach_matched_pdfs,
     cleanup_staged_match_pdfs,
     get_has_file_zero_candidates,
+    get_replace_existing_candidates,
     load_staged_match_pdfs,
     publication_to_match_entry,
     stage_match_pdfs_and_preview,
@@ -27,11 +31,22 @@ from ._helpers import _call_enqueue_index_materials, _call_enqueue_processing
 def publications_match_pdfs(request):
     max_upload_size = max(1, int(getattr(settings, "MAX_UPLOAD_SIZE", 100 * 1024 * 1024)))
     is_restricted = is_restricted_security_role(request.user)
-    candidates = get_has_file_zero_candidates(request.user) if not is_restricted else []
+    raw_mode = strip_nul(
+        (request.POST.get("mode") if request.method == "POST" else request.GET.get("mode")) or ""
+    ).strip()
+    mode = raw_mode if raw_mode in VALID_MATCH_MODES else MATCH_MODE_UNATTACHED
+    if is_restricted:
+        candidates = []
+    elif mode == MATCH_MODE_REPLACE_EXISTING:
+        candidates = get_replace_existing_candidates(request.user)
+    else:
+        candidates = get_has_file_zero_candidates(request.user)
     candidate_entries = [publication_to_match_entry(mat, idx) for idx, mat in enumerate(candidates)]
 
     context = {
         "step": "upload",
+        "mode": mode,
+        "is_replace_mode": mode == MATCH_MODE_REPLACE_EXISTING,
         "is_restricted": is_restricted,
         "candidates": candidate_entries,
         "candidates_count": len(candidate_entries),
@@ -62,9 +77,23 @@ def publications_match_pdfs(request):
             context["errors"].append(exc.message)
             return render(request, "library/publications_match_pdfs.html", context, status=exc.status)
 
+        manifest = staged.get("manifest") if isinstance(staged.get("manifest"), dict) else {}
+        raw_staged_mode = manifest.get("mode") if "mode" in manifest else staged.get("mode")
+        staged_mode = raw_staged_mode if raw_staged_mode in VALID_MATCH_MODES else mode
+        if staged_mode != mode:
+            mode = staged_mode
+            context["mode"] = mode
+            context["is_replace_mode"] = mode == MATCH_MODE_REPLACE_EXISTING
+            if mode == MATCH_MODE_REPLACE_EXISTING:
+                candidates = get_replace_existing_candidates(request.user)
+                candidate_entries = [publication_to_match_entry(mat, idx) for idx, mat in enumerate(candidates)]
+                context["candidates"] = candidate_entries
+                context["candidates_count"] = len(candidate_entries)
+
         staged_items = staged["items"]
         staged_by_idx = {int(item["pdf_index"]): item for item in staged_items}
         assignments: list[dict] = []
+        expected_tokens_by_mat_id: dict[int, str] = {}
         parse_errors: list[str] = []
         for item in staged_items:
             pidx = int(item["pdf_index"])
@@ -79,6 +108,9 @@ def publications_match_pdfs(request):
             else:
                 item["matched_material_id"] = mid
                 assignments.append({"pdf_index": pidx, "material_id": mid})
+                exp_tok = strip_nul(request.POST.get(f"expected_updated_at_{mid}") or "").strip()
+                if exp_tok:
+                    expected_tokens_by_mat_id[mid] = exp_tok
 
         context["step"] = "confirm"
         context["staging_token"] = staged["token"]
@@ -91,13 +123,18 @@ def publications_match_pdfs(request):
             return render(request, "library/publications_match_pdfs.html", context, status=400)
 
         try:
-            result = attach_matched_pdfs(
-                request.user,
-                assignments=assignments,
-                staged_items_by_idx=staged_by_idx,
-                enqueue_processing_cb=_call_enqueue_processing,
-                enqueue_index_cb=lambda mids, vids: _call_enqueue_index_materials(mids, version_ids=vids),
-            )
+            attach_kwargs = {
+                "assignments": assignments,
+                "staged_items_by_idx": staged_by_idx,
+                "enqueue_processing_cb": _call_enqueue_processing,
+                "enqueue_index_cb": lambda mids, vids: _call_enqueue_index_materials(mids, version_ids=vids),
+            }
+            if mode == MATCH_MODE_REPLACE_EXISTING:
+                attach_kwargs["mode"] = mode
+                attach_kwargs["expected_tokens_by_mat_id"] = expected_tokens_by_mat_id
+            elif expected_tokens_by_mat_id:
+                attach_kwargs["expected_tokens_by_mat_id"] = expected_tokens_by_mat_id
+            result = attach_matched_pdfs(request.user, **attach_kwargs)
         except PdfMatchBatchError as exc:
             context["errors"].append(exc.message)
             return render(request, "library/publications_match_pdfs.html", context, status=exc.status)
@@ -115,7 +152,8 @@ def publications_match_pdfs(request):
 
         cleanup_staged_match_pdfs(request.user.pk, staged["token"], staged_items)
         if result["conflict_count"] == 0 and result["error_count"] == 0:
-            messages.success(request, f"已成功为 {result['attached_count']} 条成果挂载 PDF 原件并提交后台解析。")
+            ok_verb = "替换 PDF 原件" if mode == MATCH_MODE_REPLACE_EXISTING else "挂载 PDF 原件"
+            messages.success(request, f"已成功为 {result['attached_count']} 条成果{ok_verb}并提交后台解析。")
             return redirect("publications")
 
         context["step"] = "done"
@@ -126,7 +164,7 @@ def publications_match_pdfs(request):
             context["errors"].append(err["error"])
         messages.warning(
             request,
-            f"已挂载 {result['attached_count']} 份 PDF，另有 {result['conflict_count'] + result['error_count']} 项未挂载。",
+            f"已处理 {result['attached_count']} 份 PDF，另有 {result['conflict_count'] + result['error_count']} 项未处理。",
         )
         return render(
             request,
@@ -138,7 +176,10 @@ def publications_match_pdfs(request):
     # Step 1 -> Preview
     pdf_files = request.FILES.getlist("pdf_files") or request.FILES.getlist("files")
     try:
-        preview = stage_match_pdfs_and_preview(request.user, pdf_files)
+        if mode == MATCH_MODE_REPLACE_EXISTING:
+            preview = stage_match_pdfs_and_preview(request.user, pdf_files, mode=mode)
+        else:
+            preview = stage_match_pdfs_and_preview(request.user, pdf_files)
     except PdfMatchBatchError as exc:
         context["errors"].append(exc.message)
         return render(request, "library/publications_match_pdfs.html", context, status=exc.status)

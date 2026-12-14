@@ -96,6 +96,26 @@
         </div>
       </div>
 
+      <div class="bib-import-meta-grid">
+        <div class="field">
+          <label for="bib-prev-first-authors">第一作者智能预填（可选，逗号分隔）</label>
+          <input id="bib-prev-first-authors" type="text" name="first_author_names" value="{{ first_author_names }}" maxlength="500" placeholder="按作者名单/项目组规则预填第一作者或共一">
+        </div>
+        <div class="field">
+          <label for="bib-prev-corr-authors">通讯作者智能预填（可选，逗号分隔）</label>
+          <input id="bib-prev-corr-authors" type="text" name="corresponding_names" value="{{ corresponding_names }}" maxlength="500" placeholder="按作者名单/项目组规则预填通讯作者">
+        </div>
+      </div>
+      <div class="form-actions">
+        {% if can_save_author_rules %}
+          <label for="bib-save-rules-cb" class="inline-check">
+            <input id="bib-save-rules-cb" type="checkbox" name="save_author_rules" value="1">
+            <span>同时保存为所选项目组默认署名规则（仅项目负责人/管理员）</span>
+          </label>
+        {% endif %}
+        <button type="submit" name="sub_action" value="infer_roles" class="button secondary">按规则预填署名角色</button>
+      </div>
+
       {% if public_confirm_required %}
         <div class="alert warning" role="alert">
           <div>
@@ -274,6 +294,17 @@
           {% endfor %}
         </div>
       </fieldset>
+
+      <div class="bib-import-meta-grid">
+        <div class="field">
+          <label for="bib-first-authors-input">第一作者智能识别名单（可选，逗号分隔）</label>
+          <input id="bib-first-authors-input" type="text" name="first_author_names" value="{{ first_author_names }}" maxlength="500" placeholder="例如：Zhang San, San Zhang">
+        </div>
+        <div class="field">
+          <label for="bib-corr-authors-input">通讯作者智能识别名单（可选，逗号分隔）</label>
+          <input id="bib-corr-authors-input" type="text" name="corresponding_names" value="{{ corresponding_names }}" maxlength="500" placeholder="例如：Li Si, Prof. Wang">
+        </div>
+      </div>
 
       <div class="bib-import-meta-grid">
         <div class="field">

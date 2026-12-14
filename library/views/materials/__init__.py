@@ -14,7 +14,7 @@ from ...services.material_ops import (
     update_material_review_metadata,
     upsert_collection_item,
 )
-from ...services.metadata_extract import enrich_metadata_from_external
+from ...services.metadata_extract import enrich_material_from_external, enrich_metadata_from_external
 from ...services.preview import (
     build_detail_preview_context,
     check_preview_rate_limit,
@@ -82,6 +82,7 @@ from .mutations import (
     material_lifecycle_transition,
     material_lock_toggle,
     material_processing_status,
+    reextract_material,
     replace_material,
     retry_processing,
 )
@@ -130,6 +131,7 @@ __all__ = [
     "delete_material",
     "diff_material_versions",
     "edit_material",
+    "enrich_material_from_external",
     "enrich_metadata_from_external",
     "extract_archive_to_folder",
     "extract_material_zip",
@@ -158,6 +160,7 @@ __all__ = [
     "record_security_flag_audit",
     "recycle_bin",
     "recycle_bin_batch",
+    "reextract_material",
     "replace_material",
     "replace_material_version",
     "restore_material",

@@ -126,6 +126,17 @@
 
     boxes.forEach((box) => box.addEventListener("change", syncPubSelection));
 
+    const serverBulkForm = document.getElementById("pub-bulk-form");
+    serverBulkForm?.addEventListener("submit", (event) => {
+      const checkedCount = boxes.filter((box) => box.checked).length;
+      if (checkedCount === 0) {
+        event.preventDefault();
+        const msg = "请先勾选至少一篇成果后再执行批量操作";
+        announce(msg);
+        showToast(msg, { level: "warning" });
+      }
+    });
+
     let statusTimer = null;
     bulkCopyBtns.forEach((btn) => {
       btn.addEventListener("click", async () => {
