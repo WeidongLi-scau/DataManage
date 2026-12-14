@@ -180,7 +180,24 @@ DEFAULT_ACADEMIC_SYNONYMS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("深度学习", ("deep learning", "dl")),
     ("强化学习", ("reinforcement learning", "rl")),
     ("神经网络", ("neural network", "nn")),
-    ("大模型", ("llm", "large language model", "foundation model")),
+    ("大模型", ("大语言模型", "llm", "large language model", "foundation model")),
+    ("无人机", ("uav", "unmanned aerial vehicle", "drone")),
+    ("路径规划", ("path planning", "route planning")),
+    ("多目标优化", ("multi-objective optimization", "moea", "moo")),
+    ("进化计算", ("evolutionary computation", "ec")),
+    ("进化算法", ("evolutionary algorithm", "ea")),
+    ("群智能", ("swarm intelligence", "swarm optimization")),
+    ("遗传算法", ("genetic algorithm", "ga")),
+    ("粒子群优化", ("particle swarm optimization", "pso")),
+    ("约束优化", ("constrained optimization", "constraint handling")),
+    ("知识蒸馏", ("knowledge distillation", "distillation")),
+    ("对比学习", ("contrastive learning", "self-supervised learning")),
+    ("迁移学习", ("transfer learning", "domain adaptation")),
+    ("联邦学习", ("federated learning", "fl")),
+    ("图神经网络", ("graph neural network", "gnn")),
+    ("目标检测", ("object detection", "visual detection")),
+    ("语义分割", ("semantic segmentation", "instance segmentation")),
+    ("触觉感知", ("tactile sensing", "tactile perception", "tactile sensor")),
     ("机器人", ("robot", "robotics", "manipulator")),
     ("优化", ("optimization", "optimisation", "solver")),
     ("算法", ("algorithm", "method")),
@@ -838,6 +855,61 @@ def enqueue_index_versions(version_ids):
             _compat("index_versions", index_versions, _ORIG_INDEX_VERSIONS)(chunk)
 
 
+def _merge_group_member_aliases_into_authors_search(
+    base_authors_search: str,
+    raw_authors: str,
+    groups,
+) -> str:
+    if not raw_authors or not groups:
+        return base_authors_search
+    from ..bibliography import _single_author_variants, _split_rule_names, parse_author_list
+
+    pub_authors = parse_author_list(raw_authors)
+    if not pub_authors:
+        return base_authors_search
+    pub_author_variants: set[str] = set()
+    for author in pub_authors:
+        pub_author_variants.update(_single_author_variants(author, include_initials=False))
+    if not pub_author_variants:
+        return base_authors_search
+
+    existing_cf = {
+        part.strip().casefold()
+        for block in (base_authors_search or "").split("|")
+        for part in block.split("/")
+        if part.strip()
+    }
+    extra_terms: list[str] = []
+    for grp in groups:
+        if not getattr(grp, "is_active", True):
+            continue
+        rules = getattr(grp, "publication_author_rules", None)
+        if not isinstance(rules, dict):
+            continue
+        aliases = rules.get("member_aliases")
+        if not isinstance(aliases, dict) or not aliases:
+            continue
+        for canonical, raw_vals in aliases.items():
+            canonical_str = str(canonical or "").strip()
+            member_names = ([canonical_str] if canonical_str else []) + _split_rule_names(raw_vals)
+            if not member_names:
+                continue
+            member_vars: set[str] = set()
+            for name in member_names:
+                member_vars.update(_single_author_variants(name, include_initials=False))
+            if not (pub_author_variants & member_vars):
+                continue
+            for candidate in [*member_names, *sorted(member_vars)]:
+                cleaned = " ".join(str(candidate or "").split()).strip()
+                if cleaned and cleaned.casefold() not in existing_cf:
+                    existing_cf.add(cleaned.casefold())
+                    extra_terms.append(cleaned)
+    if not extra_terms:
+        return base_authors_search
+    joined_extra = " / ".join(extra_terms)
+    return f"{base_authors_search} | {joined_extra}" if base_authors_search else joined_extra
+
+
 def search_document_for_material(
     material,
     version=None,
@@ -874,6 +946,7 @@ def search_document_for_material(
         annotations_text = ""
 
     contextual = extract_contextual_search_fields(material)
+    material_groups = list(material.groups.all())
     updated_ts = material.updated_at or material.created_at
     document = {
         "id": material.pk,
@@ -898,7 +971,7 @@ def search_document_for_material(
         "has_file": ver is not None,
         "status": ver.status if ver is not None else "none",
         "extracted_text": (ver.extracted_text or "")[:1_000_000] if ver is not None else "",
-        "group_ids": [group.pk for group in material.groups.all()],
+        "group_ids": [group.pk for group in material_groups],
         "collection_ids": [collection.pk for collection in material.collections.all()],
         "record_type": material.record_type,
         "document_date": effective_date,
@@ -921,10 +994,16 @@ def search_document_for_material(
                 from ..material_query import cas_partition_bucket
 
                 cas_bucket = cas_partition_bucket(getattr(journal, "cas_partition", ""))
+            base_authors_search = publication.authors_search or build_authors_search_text(publication.authors)
+            authors_search = _merge_group_member_aliases_into_authors_search(
+                base_authors_search,
+                publication.authors,
+                material_groups,
+            )
             document.update(
                 {
                     "authors": publication.authors,
-                    "authors_search": publication.authors_search or build_authors_search_text(publication.authors),
+                    "authors_search": authors_search,
                     "author_role": publication.author_role or "",
                     "author_role_label": publication.author_role_search_text,
                     "corresponding_authors": publication.corresponding_authors,
@@ -1023,9 +1102,11 @@ def update_index_settings(index_uid=None):
             "original_name_sort",
             "file_size",
         ],
+        "typoTolerance": {"disableOnNumbers": True},
+        "nonSeparatorTokens": ["*", "+", "#", "-"],
         "localizedAttributes": [
             {
-                "locales": ["cmn"],
+                "locales": ["cmn", "eng"],
                 "attributePatterns": [
                     "title",
                     "description",

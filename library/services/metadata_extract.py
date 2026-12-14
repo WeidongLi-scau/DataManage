@@ -44,9 +44,103 @@ _SKIP_CANDIDATE_LINE_RE = re.compile(
     r"^(?:arxiv:|https?://|doi:|abstract\b|摘要\b|keywords?\b|关键词\b|index terms\b|page\s+\d+|©|\d+\s*$|preprint\b|under review\b|published\s+(?:as|in)\b|accepted\s+(?:at|in)\b|submitted\s+to\b|proceedings\s+of\b)",
     re.IGNORECASE,
 )
+_RUNNING_HEADER_OR_CITATION_RE = re.compile(
+    r"(?:"
+    r"^\s*(?:citation|to\s+cite\s+this\s+article|cite\s+this\s+article|how\s+to\s+cite)\s*[:：]"
+    r"|\bvol(?:ume)?\.?\s*\d+\s*[,;.]?\s*no\.?\s*\d+\b"
+    r"|\bpp\.?\s*\d+\s*[-–—]\s*\d+\b"
+    r"|^\s*(?:available\s+online\s+at|contents\s+lists\s+available\s+at|journal\s+homepage\s*:|this\s+article\s+has\s+been\s+accepted|authorized\s+licensed\s+use|downloaded\s+on\s+|digital\s+object\s+identifier|manuscript\s+received|received\s+\d|accepted\s+\d|published\s+online|copyright\s*©?|issn\s*[:\s]|isbn\s*[:\s]|corresponding\s+author\s*[:：]|e-?mail\s*(?:address)?\s*[:：])"
+    r"|^\s*第\s*\d+\s*卷(?:\s*第\s*\d+\s*期)?"
+    r"|^\s*(?:ieee\s+transactions\s+on|acm\s+transactions\s+on|proceedings\s+of\s+the)\b.*(?:\b(?:19|20)\d{2}\b|\bvol\.?\s*\d+\b|\bpp\.?\s*\d+\b)"
+    r"|^\s*[A-Z][A-Za-z&\s,.-]{3,60}\s+\d{1,4}\s*\((?:19|20)\d{2}\)\s*\d+\s*[-–—]\s*\d+\s*$"
+    r"|^\s*page\s+\d+(?:\s+of\s+\d+)?\s*$"
+    r"|^\s*\d+\s*/\s*\d+\s*$"
+    r")",
+    re.IGNORECASE,
+)
+_TITLE_URL_OR_DOI_RE = re.compile(r"(?:doi\.org/|https?://|10\.\d{4,9}/\S+)", re.IGNORECASE)
 _TITLE_STOP_LINE_RE = re.compile(
     r"(?:doi\.org/|arxiv:|https?://|@|\babstract\b|\bkeywords?\b|\bindex\s+terms\b|\bpublished\s+in\b|\b1\.?\s+introduction\b|^\s*摘要\b|^\s*关键词\b)",
     re.IGNORECASE,
+)
+_AUTHOR_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_AUTHOR_NOISE_BLACKLIST = frozenset(
+    {
+        "lenovo",
+        "camscanner",
+        "admin",
+        "administrator",
+        "user",
+        "pc",
+        "windows",
+        "win",
+        "mac",
+        "macos",
+        "apple",
+        "wps",
+        "wpsoffice",
+        "microsoft",
+        "microsoftoffice",
+        "msoffice",
+        "office",
+        "adobe",
+        "adobeacrobat",
+        "acrobat",
+        "scanner",
+        "scan",
+        "hp",
+        "dell",
+        "asus",
+        "acer",
+        "huawei",
+        "xiaomi",
+        "thinkpad",
+        "surface",
+        "desktop",
+        "laptop",
+        "workstation",
+        "guest",
+        "default",
+        "owner",
+        "unknown",
+        "anonymous",
+        "none",
+        "null",
+        "na",
+        "n/a",
+        "latex",
+        "tex",
+        "pdftex",
+        "xelatex",
+        "lualatex",
+        "writer",
+        "libreoffice",
+        "openoffice",
+        "foxit",
+        "sumatra",
+        "chrome",
+        "edge",
+        "safari",
+        "firefox",
+        "printer",
+        "ricoh",
+        "canon",
+        "epson",
+        "brother",
+        "xerox",
+        "kyocera",
+        "konica",
+        "minolta",
+        "fujitsu",
+        "samsung",
+        "root",
+        "system",
+        "creator",
+        "author",
+    }
+)
+_AUTHOR_HOSTNAME_RE = re.compile(
+    r"^(?:desktop|laptop|win|user|pc|scan|admin|lenovo|hp|dell|asus|acer)[-_][a-z0-9_-]{3,}$", re.IGNORECASE
 )
 _ABSTRACT_HEAD_RE = re.compile(r"^(?:abstract|摘要)\s*(?:[:.\-—]|$)\s*(.*)$", re.IGNORECASE)
 _ABSTRACT_END_RE = re.compile(
@@ -88,13 +182,35 @@ def _clean_text(value, *, max_len: int = 500) -> str:
     return cleaned[:max_len]
 
 
+def _is_placeholder_doi(doi: str) -> bool:
+    low = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi\s*:\s*)", "", str(doi or "").strip(), flags=re.IGNORECASE)
+    low = re.sub(r"\s+", "", low).rstrip(".,;:)]}>").casefold()
+    if not low or not low.startswith("10.") or "/" not in low:
+        return True
+    if "0000-0" in low:
+        return True
+    prefix, _, suffix = low.partition("/")
+    if prefix == "10.0000" or not suffix:
+        return True
+    if re.fullmatch(r"0+(?:[-._/]?0+)*", suffix):
+        return True
+    if suffix in {"xxxx", "0000", "doi", "placeholder", "template", "example", "test.doi", "xxxx.xxxx"}:
+        return True
+    if re.search(r"(?:^|[-._/])0{4,}(?:[-._/]0+)+$", suffix):
+        return True
+    return False
+
+
 def normalize_doi_value(value) -> str:
     text = _clean_text(value, max_len=255)
     if not text:
         return ""
     text = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi\s*:\s*)", "", text, flags=re.IGNORECASE)
     text = text.rstrip(".,;:)]}>")
-    return re.sub(r"\s+", "", text).casefold()
+    norm = re.sub(r"\s+", "", text).casefold()
+    if not norm or _is_placeholder_doi(norm):
+        return ""
+    return norm
 
 
 def normalize_arxiv_id(value) -> str:
@@ -117,12 +233,51 @@ def normalize_arxiv_id(value) -> str:
     return ""
 
 
+def _clean_author_candidate(value, *, max_len: int = 500) -> str:
+    if value is None:
+        return ""
+    raw_str = str(value)
+    if "\ufffd" in raw_str:
+        return ""
+    cleaned = _clean_text(raw_str, max_len=max_len)
+    if not cleaned or len(cleaned) <= 2 or "\ufffd" in cleaned:
+        return ""
+    if "@" in cleaned or _AUTHOR_EMAIL_RE.search(cleaned):
+        return ""
+    if re.match(r"^(?:https?://|www\.)", cleaned, re.IGNORECASE):
+        return ""
+    if re.fullmatch(r"[\d\s\-+().]+", cleaned):
+        return ""
+    if sum(1 for ch in cleaned if ch.isalpha() or ("\u4e00" <= ch <= "\u9fff")) < 2:
+        return ""
+    low = cleaned.casefold()
+    compact = re.sub(r"[\s._-]+", "", low)
+    stem = re.sub(r"[\s._-]*\d+$", "", low).strip()
+    if low in _AUTHOR_NOISE_BLACKLIST or compact in _AUTHOR_NOISE_BLACKLIST or stem in _AUTHOR_NOISE_BLACKLIST:
+        return ""
+    if _AUTHOR_HOSTNAME_RE.match(low):
+        return ""
+    return cleaned
+
+
+def _is_running_header_or_citation_line(line: str) -> bool:
+    if not line:
+        return False
+    if _SKIP_CANDIDATE_LINE_RE.match(line) or _ARXIV_STAMP_RE.match(line):
+        return True
+    if _TITLE_URL_OR_DOI_RE.search(line):
+        return True
+    return bool(_RUNNING_HEADER_OR_CITATION_RE.search(line))
+
+
 def _is_meaningful_title(title: str) -> bool:
     if not title or len(title) < 3:
         return False
     if _GENERIC_TITLE_RE.match(title):
         return False
     if _ARXIV_STAMP_RE.match(title):
+        return False
+    if _is_running_header_or_citation_line(title):
         return False
     if title.lower().endswith((".pdf", ".docx", ".pptx", ".xlsx", ".docm")):
         return False
@@ -186,6 +341,8 @@ def _strip_running_header_noise(raw_lines: list[str]) -> list[str]:
             continue
         if _ARXIV_STAMP_RE.match(line):
             continue
+        if _RUNNING_HEADER_OR_CITATION_RE.search(line):
+            continue
         cleaned_lines.append(line)
     return cleaned_lines
 
@@ -200,7 +357,7 @@ def _extract_multiline_title(lines: list[str]) -> str:
         if not title_parts:
             if len(line) < 6 or len(line) > 220:
                 continue
-            if _SKIP_CANDIDATE_LINE_RE.match(line):
+            if _is_running_header_or_citation_line(line):
                 continue
             if _DOI_RE.fullmatch(line):
                 continue
@@ -212,7 +369,7 @@ def _extract_multiline_title(lines: list[str]) -> str:
         else:
             if len(title_parts) >= 3:
                 break
-            if _SKIP_CANDIDATE_LINE_RE.match(line) or _TITLE_STOP_LINE_RE.search(line):
+            if _is_running_header_or_citation_line(line) or _TITLE_STOP_LINE_RE.search(line):
                 break
             if len(line) > 160 or sum(1 for ch in line if ch.isalpha() or ("\u4e00" <= ch <= "\u9fff")) < 3:
                 break
@@ -268,11 +425,11 @@ def extract_text_identifiers(text: str) -> dict:
     if not raw.strip():
         return result
 
-    doi_match = _DOI_RE.search(raw)
-    if doi_match:
+    for doi_match in _DOI_RE.finditer(raw):
         doi = doi_match.group(1).rstrip(".,;:)]}>")
-        if doi and len(doi) <= 255:
+        if doi and len(doi) <= 255 and not _is_placeholder_doi(doi):
             result["doi"] = _clean_text(doi, max_len=255)
+            break
 
     arxiv_match = _ARXIV_NEW_RE.search(raw) or _ARXIV_OLD_RE.search(raw) or _ARXIV_ANY_REF_RE.search(raw)
     if arxiv_match:
@@ -321,7 +478,7 @@ def extract_pdf_metadata(reader=None, *, text: str = "") -> dict:
         raw_title = _clean_text(docinfo.get("/Title"), max_len=255)
         if _is_meaningful_title(raw_title):
             meta["title"] = raw_title
-        raw_author = _clean_text(docinfo.get("/Author"), max_len=500)
+        raw_author = _clean_author_candidate(docinfo.get("/Author"), max_len=500)
         if raw_author:
             meta["authors"] = raw_author
         raw_subject = _clean_text(docinfo.get("/Subject"), max_len=1000)
@@ -677,7 +834,7 @@ def extract_ooxml_metadata(path) -> dict:
     title = _clean_text(_find_local("title"), max_len=255)
     if _is_meaningful_title(title):
         meta["title"] = title
-    creator = _clean_text(_find_local("creator"), max_len=500)
+    creator = _clean_author_candidate(_find_local("creator"), max_len=500)
     if creator:
         meta["authors"] = creator
     subject = _clean_text(_find_local("subject") or _find_local("description"), max_len=1000)

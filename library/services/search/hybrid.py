@@ -166,6 +166,37 @@ def build_meili_embedders_config() -> dict | None:
     }
 
 
+EMBEDDING_MAX_TEXT_CHARS = 6000
+EMBEDDING_BODY_HEAD_RATIO = 0.45
+EMBEDDING_BODY_MID_RATIO = 0.25
+
+
+def _sample_embedding_body(raw_text: str, budget: int) -> str:
+    if budget <= 0 or not raw_text:
+        return ""
+    total_len = len(raw_text)
+    if total_len <= budget:
+        return raw_text.strip()
+    if budget < 120:
+        return raw_text[:budget].strip()
+    sep = "\n...\n"
+    avail = budget - len(sep) * 2
+    if avail < 60:
+        return raw_text[:budget].strip()
+    head_len = max(20, int(avail * EMBEDDING_BODY_HEAD_RATIO))
+    mid_len = max(20, int(avail * EMBEDDING_BODY_MID_RATIO))
+    tail_len = max(20, avail - head_len - mid_len)
+    head = raw_text[:head_len].strip()
+    mid_start = max(head_len, (total_len - mid_len) // 2)
+    mid = raw_text[mid_start : mid_start + mid_len].strip()
+    tail_start = max(mid_start + mid_len, total_len - tail_len)
+    tail = raw_text[tail_start:].strip()
+    segments = [seg for seg in (head, mid, tail) if seg]
+    if not segments:
+        return ""
+    return sep.join(segments)[:budget]
+
+
 def build_embedding_text_for_material(material, version=None) -> str:
     if material is None:
         return ""
@@ -183,9 +214,19 @@ def build_embedding_text_for_material(material, version=None) -> str:
             parts.append(str(pub.authors).strip()[:400])
         if getattr(pub, "displayed_journal", ""):
             parts.append(str(pub.displayed_journal).strip()[:200])
-    if ver is not None and getattr(ver, "extracted_text", ""):
-        parts.append(str(ver.extracted_text).strip()[:4000])
-    return "\n".join(part for part in parts if part)[:6000]
+    header = "\n".join(part for part in parts if part)[:EMBEDDING_MAX_TEXT_CHARS]
+    raw_body = getattr(ver, "extracted_text", "") if ver is not None else ""
+    if raw_body:
+        sep_cost = 1 if header else 0
+        body_budget = max(0, EMBEDDING_MAX_TEXT_CHARS - len(header) - sep_cost)
+        body_sample = _sample_embedding_body(str(raw_body), body_budget)
+        if body_sample:
+            return (
+                f"{header}\n{body_sample}"[:EMBEDDING_MAX_TEXT_CHARS]
+                if header
+                else body_sample[:EMBEDDING_MAX_TEXT_CHARS]
+            )
+    return header
 
 
 def _validate_vector(candidate, expected_dim: int = 0) -> list[float] | None:

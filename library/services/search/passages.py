@@ -15,6 +15,20 @@ TEXT_CHUNK_SIZE = 1600
 TEXT_CHUNK_STEP = 1400
 _ASCII_WORD_RE = re.compile(r"[a-z0-9]{2,}")
 _CJK_RUN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+")
+_HYPHEN_COMPOUND_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)+")
+_ALGO_SYMBOL_SUFFIX_MAP = {
+    "*": "symstar",
+    "++": "symplusplus",
+    "#": "symsharp",
+}
+_CHUNK_TOKEN_SCAN_RE = re.compile(
+    r"(?P<sym>(?<![a-z0-9])[a-z][a-z0-9]{0,3}(?:\+\+|#|\*)(?![+#*]))"
+    r"|(?P<hyphen>[a-z0-9]+(?:-[a-z0-9]+)+)"
+    r"|(?P<cjk_num>(?<![a-z0-9])[0-9]+(?=[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff])"
+    r"|(?<=[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff])[0-9]+(?![a-z0-9]))"
+    r"|(?P<word>[a-z0-9]{2,})"
+    r"|(?P<cjk>[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+)"
+)
 _PDF_PREVIEWED_OFFICE_EXTENSIONS = frozenset({".docx", ".docm", ".doc", ".pptx", ".ppt", ".xls"})
 
 
@@ -79,19 +93,52 @@ def iter_text_chunks(text, *, chunk_size=TEXT_CHUNK_SIZE, step=TEXT_CHUNK_STEP):
         yield seq, piece
 
 
-def chunk_search_tokens(text):
+def _encode_algo_symbol_token(raw_token: str) -> str:
+    for suffix, tag in _ALGO_SYMBOL_SUFFIX_MAP.items():
+        if raw_token.endswith(suffix):
+            stem = raw_token[: -len(suffix)]
+            return f"{stem}{tag}"
+    return raw_token
+
+
+def _tokenize_chunk_text(text: str, *, for_query: bool = False) -> list[tuple[str, bool]]:
+    """Extract normalized (token, allow_prefix) pairs shared by indexing and query paths."""
     lowered = (text or "").lower()
     if not lowered:
-        return ""
-    tokens = []
-    for word in _ASCII_WORD_RE.findall(lowered):
-        tokens.append(word)
-    for run in _CJK_RUN_RE.findall(lowered):
-        if len(run) == 1:
-            tokens.append(run)
-        else:
-            for idx in range(len(run) - 1):
-                tokens.append(run[idx : idx + 2])
+        return []
+    tokens: list[tuple[str, bool]] = []
+    for match in _CHUNK_TOKEN_SCAN_RE.finditer(lowered):
+        kind = match.lastgroup
+        val = match.group(0)
+        if kind == "sym":
+            encoded = _encode_algo_symbol_token(val)
+            if not for_query:
+                tokens.append((val, False))
+            tokens.append((encoded, False))
+        elif kind == "hyphen":
+            tokens.append((val, False))
+            if not for_query:
+                for part in val.split("-"):
+                    if len(part) >= 2:
+                        tokens.append((part, False))
+        elif kind == "cjk_num":
+            tokens.append((val, False))
+        elif kind == "word":
+            tokens.append((val, for_query and len(val) >= 3))
+        elif kind == "cjk":
+            if len(val) == 1:
+                tokens.append((val, False))
+            else:
+                for idx in range(len(val) - 1):
+                    tokens.append((val[idx : idx + 2], False))
+                if not for_query:
+                    for ch in val:
+                        tokens.append((ch, False))
+    return list(dict.fromkeys(tokens))
+
+
+def chunk_search_tokens(text):
+    tokens = [tok for tok, _ in _tokenize_chunk_text(text, for_query=False)]
     return " ".join(dict.fromkeys(tokens))
 
 
@@ -147,14 +194,10 @@ def sync_version_text_chunks(version):
 def _build_chunk_tsquery(terms):
     term_exprs = []
     for term in terms:
-        lowered = (term or "").lower()
-        tokens = []
-        for word in _ASCII_WORD_RE.findall(lowered):
-            tokens.append(f"'{word}':*" if len(word) >= 3 else f"'{word}'")
-        for run in _CJK_RUN_RE.findall(lowered):
-            if len(run) >= 2:
-                for idx in range(len(run) - 1):
-                    tokens.append(f"'{run[idx : idx + 2]}'")
+        tokens = [
+            f"'{tok}':*" if allow_prefix else f"'{tok}'"
+            for tok, allow_prefix in _tokenize_chunk_text(term, for_query=True)
+        ]
         unique_tokens = list(dict.fromkeys(tokens))
         if not unique_tokens:
             return None

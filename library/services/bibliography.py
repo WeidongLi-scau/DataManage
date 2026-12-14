@@ -205,6 +205,342 @@ def parse_bibtex_batch(text, *, max_entries=200):
     }
 
 
+_RIS_TAG_LINE_RE = re.compile(r"^([A-Z][A-Z0-9])\s{1,2}-(?:\s(.*)|\s*)$")
+_RIS_TY_START_RE = re.compile(r"^\s*TY\s{1,2}-\s*[A-Z0-9]{2,}\b", re.MULTILINE)
+_RIS_ANY_TAG_RE = re.compile(r"^\s*(?:TI|T1|AU|A1|PY|Y1|DA|JO|JF|T2|JA|DO|UR|AB|KW|SN|ER)\s{1,2}-", re.MULTILINE)
+_RIS_ISSN_RE = re.compile(r"\b(\d{4}-?\d{3}[\dXx])\b")
+_RIS_TO_ENTRY_TYPE: dict[str, str] = {
+    "JOUR": "article",
+    "JFULL": "article",
+    "MGZN": "article",
+    "NEWS": "article",
+    "CONF": "inproceedings",
+    "CPAPER": "inproceedings",
+    "BOOK": "book",
+    "EBOOK": "book",
+    "EDBOOK": "book",
+    "CHAP": "incollection",
+    "ECHAP": "incollection",
+    "THES": "phdthesis",
+    "RPRT": "techreport",
+    "PAT": "patent",
+    "ELEC": "online",
+    "WEB": "online",
+    "UNPB": "unpublished",
+    "GEN": "misc",
+    "MISC": "misc",
+}
+
+
+def is_ris_text(text: str) -> bool:
+    cleaned = str(text or "").lstrip("\ufeff").strip()
+    if not cleaned:
+        return False
+    first_non_comment = ""
+    for line in cleaned.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        first_non_comment = s
+        break
+    if not first_non_comment:
+        return False
+    if first_non_comment.startswith("@"):
+        return False
+    if _RIS_TAG_LINE_RE.match(first_non_comment) and first_non_comment.startswith("TY"):
+        return True
+    return bool(_RIS_TY_START_RE.search(cleaned) and _RIS_ANY_TAG_RE.search(cleaned))
+
+
+def detect_bibliography_format(text: str, *, filename: str = "") -> str:
+    if is_ris_text(text):
+        return "ris"
+    cleaned = str(text or "").lstrip("\ufeff").strip()
+    if filename and str(filename).strip().lower().endswith(".ris") and not cleaned.startswith("@"):
+        return "ris"
+    return "bibtex"
+
+
+def _parse_ris_single_date(raw_value: str) -> tuple[int | None, int | None, date | None]:
+    text = str(raw_value or "").strip()
+    if not text:
+        return None, None, None
+    normalized = text.replace("-", "/")
+    parts = [p.strip() for p in normalized.split("/")]
+    year = None
+    month = None
+    pub_date = None
+
+    if parts and _is_ascii_digits(parts[0], max_len=4) and len(parts[0]) == 4:
+        year = parse_ascii_int(parts[0], min_value=1, max_value=9999)
+        if len(parts) > 1 and parts[1]:
+            if _is_ascii_digits(parts[1], max_len=2):
+                month = parse_ascii_int(parts[1], min_value=1, max_value=12)
+            else:
+                month = MONTHS.get(parts[1].casefold().rstrip("."))
+        if year and month and len(parts) > 2 and _is_ascii_digits(parts[2], max_len=2):
+            day_val = parse_ascii_int(parts[2], min_value=1, max_value=31)
+            if day_val is not None:
+                try:
+                    pub_date = date(year, month, day_val)
+                except (ValueError, OverflowError):
+                    pub_date = None
+    if year is None:
+        m = re.search(r"\b([12]\d{3})\b", text)
+        if m:
+            year = parse_ascii_int(m.group(1), min_value=1, max_value=9999)
+    return year, month, pub_date
+
+
+def _parse_ris_date_fields(tags: dict[str, list[str]]) -> tuple[int | None, int | None, date | None]:
+    da_parsed = [_parse_ris_single_date(v) for v in tags.get("DA", ())]
+    py_parsed = [_parse_ris_single_date(v) for v in tags.get("PY", ())]
+    y1_parsed = [_parse_ris_single_date(v) for v in tags.get("Y1", ())]
+
+    pub_date = None
+    for candidate_list in (da_parsed, py_parsed, y1_parsed):
+        for _, _, d_obj in candidate_list:
+            if d_obj is not None:
+                pub_date = d_obj
+                break
+        if pub_date is not None:
+            break
+
+    year = pub_date.year if pub_date is not None else None
+    if year is None:
+        for candidate_list in (py_parsed, y1_parsed, da_parsed):
+            for y_val, _, _ in candidate_list:
+                if y_val is not None:
+                    year = y_val
+                    break
+            if year is not None:
+                break
+
+    month = pub_date.month if pub_date is not None else None
+    if month is None:
+        for candidate_list in (da_parsed, py_parsed, y1_parsed):
+            for _, m_val, _ in candidate_list:
+                if m_val is not None:
+                    month = m_val
+                    break
+            if month is not None:
+                break
+
+    return year, month, pub_date
+
+
+def _first_ris_value(tags: dict[str, list[str]], *keys: str) -> str:
+    for key in keys:
+        for val in tags.get(key, ()):
+            cleaned = re.sub(r"\s+", " ", str(val or "")).strip()
+            if cleaned:
+                return cleaned
+    return ""
+
+
+def _split_ris_raw_records(text: str) -> tuple[list[tuple[dict[str, list[str]], str]], int]:
+    cleaned = str(text or "").lstrip("\ufeff")
+    records: list[tuple[dict[str, list[str]], str]] = []
+    current_tags: dict[str, list[str]] | None = None
+    current_lines: list[str] = []
+    last_tag: str | None = None
+    failed_count = 0
+    in_orphan_block = False
+
+    def _flush_current() -> None:
+        nonlocal current_tags, current_lines, last_tag
+        if current_tags is not None and any(k != "TY" or v for k, v in current_tags.items()):
+            records.append((current_tags, "\n".join(current_lines).strip()))
+        current_tags = None
+        current_lines = []
+        last_tag = None
+
+    for raw_line in cleaned.splitlines():
+        line = raw_line.rstrip("\r")
+        stripped = line.strip()
+        match = _RIS_TAG_LINE_RE.match(line)
+        if match:
+            in_orphan_block = False
+            tag = match.group(1)
+            val = (match.group(2) or "").strip()
+            if tag == "TY":
+                if current_tags is not None:
+                    _flush_current()
+                current_tags = {"TY": [val] if val else []}
+                current_lines = [line]
+                last_tag = "TY"
+                continue
+            if tag == "ER":
+                if current_tags is not None:
+                    current_lines.append(line)
+                    _flush_current()
+                continue
+            if current_tags is None:
+                current_tags = {}
+                current_lines = []
+            current_tags.setdefault(tag, []).append(val)
+            current_lines.append(line)
+            last_tag = tag
+            continue
+
+        if not stripped:
+            if current_tags is None:
+                in_orphan_block = False
+            continue
+
+        if current_tags is not None and last_tag is not None and last_tag not in {"TY", "ER"}:
+            current_tags[last_tag][-1] = f"{current_tags[last_tag][-1]} {stripped}".strip()
+            current_lines.append(line)
+        elif current_tags is None:
+            if stripped.startswith("#"):
+                continue
+            if not in_orphan_block:
+                failed_count += 1
+                in_orphan_block = True
+
+    if current_tags is not None:
+        _flush_current()
+    return records, failed_count
+
+
+def _ris_record_to_dict(
+    tags: dict[str, list[str]],
+    *,
+    raw_block: str = "",
+    total_entries: int = 1,
+    include_raw: bool = False,
+) -> dict:
+    raw_ty = _first_ris_value(tags, "TY").upper()
+    entry_type = _RIS_TO_ENTRY_TYPE.get(raw_ty, "misc" if raw_ty else "article")
+    title = _first_ris_value(tags, "TI", "T1", "CT")
+
+    author_items = [re.sub(r"\s+", " ", a).strip() for a in tags.get("AU", ()) if str(a).strip()]
+    if not author_items:
+        author_items = [re.sub(r"\s+", " ", a).strip() for a in tags.get("A1", ()) if str(a).strip()]
+    if not author_items:
+        author_items = [re.sub(r"\s+", " ", a).strip() for a in tags.get("A2", ()) if str(a).strip()]
+    if not author_items:
+        author_items = [re.sub(r"\s+", " ", a).strip() for a in tags.get("ED", ()) if str(a).strip()]
+    authors = " and ".join(author_items)
+
+    jf_val = _first_ris_value(tags, "JF")
+    jo_val = _first_ris_value(tags, "JO")
+    t2_val = _first_ris_value(tags, "T2")
+    ja_val = _first_ris_value(tags, "JA")
+    j2_val = _first_ris_value(tags, "J2")
+    bt_val = _first_ris_value(tags, "BT")
+
+    if entry_type in {"inproceedings", "incollection"}:
+        booktitle = t2_val or bt_val or jf_val or jo_val
+        journal_name = jf_val or jo_val or booktitle or ja_val or j2_val
+    else:
+        journal_name = jf_val or jo_val or t2_val or ja_val or j2_val or bt_val
+        booktitle = bt_val or (t2_val if t2_val and t2_val != journal_name else "")
+
+    journal_abbreviation = ja_val or j2_val
+    if not journal_abbreviation and jf_val and jo_val and jo_val.casefold() != jf_val.casefold():
+        journal_abbreviation = jo_val
+
+    year, month, publication_date = _parse_ris_date_fields(tags)
+    volume = _first_ris_value(tags, "VL")
+    issue = _first_ris_value(tags, "IS")
+    sp_val = _first_ris_value(tags, "SP")
+    ep_val = _first_ris_value(tags, "EP")
+    if sp_val and ep_val:
+        pages = sp_val if sp_val == ep_val else f"{sp_val}-{ep_val}"
+    else:
+        pages = sp_val or ep_val
+
+    doi = _first_ris_value(tags, "DO")
+    url = _first_ris_value(tags, "UR", "L2")
+    abstract = _first_ris_value(tags, "AB", "N2")
+    keywords = ", ".join(re.sub(r"\s+", " ", kw).strip() for kw in tags.get("KW", ()) if str(kw).strip())
+    publisher = _first_ris_value(tags, "PB")
+    citation_key = _first_ris_value(tags, "ID")
+
+    raw_sn = _first_ris_value(tags, "SN")
+    issn_match = _RIS_ISSN_RE.search(raw_sn) if raw_sn else None
+    issn = issn_match.group(1) if issn_match else raw_sn
+
+    warnings: list[str] = []
+    if total_entries > 1:
+        warnings.append(f"检测到 {total_entries} 条 RIS 文献，已默认解析第 1 条。")
+    if not title:
+        warnings.append("未解析到标题（TI/T1），请手动补充。")
+    if not authors:
+        warnings.append("未解析到作者（AU/A1），请手动补充。")
+    if not journal_name:
+        warnings.append("未解析到期刊或会议名称，请手动补充。")
+    if year is None and publication_date is None:
+        warnings.append("未解析到有效发表年份（PY/Y1/DA），请确认。")
+
+    result = {
+        "title": title,
+        "authors": authors,
+        "publication_date": publication_date,
+        "publication_year": year,
+        "publication_month": month,
+        "publication_day": publication_date.day if publication_date else None,
+        "journal_name": journal_name,
+        "journal_abbreviation": journal_abbreviation,
+        "booktitle": booktitle,
+        "publisher": publisher,
+        "institution": publisher if entry_type == "techreport" else "",
+        "school": publisher if entry_type in {"phdthesis", "mastersthesis"} else "",
+        "abstract": abstract,
+        "keywords": keywords,
+        "volume": volume,
+        "issue": issue,
+        "pages": pages,
+        "doi": doi,
+        "url": url,
+        "issn": issn,
+        "entry_type": entry_type,
+        "citation_key": citation_key,
+        "warnings": warnings,
+    }
+    if include_raw:
+        result["bibtex_raw"] = raw_block.strip()
+    return result
+
+
+def parse_ris_text(text: str) -> dict:
+    records, _ = _split_ris_raw_records(text)
+    if not records or not any("TY" in rec for rec, _ in records):
+        raise ValueError("RIS 中没有可识别的文献条目")
+    first_tags, first_raw = records[0]
+    return _ris_record_to_dict(first_tags, raw_block=first_raw, total_entries=len(records))
+
+
+def parse_ris_entries(text: str, *, max_entries: int = 200) -> dict:
+    records, failed_count = _split_ris_raw_records(text)
+    if not records or not any("TY" in rec for rec, _ in records):
+        raise ValueError("RIS 中没有可识别的文献条目")
+    if max_entries is not None and len(records) > max_entries:
+        raise ValueError(f"单次最多解析 {max_entries} 条 RIS 文献，请拆分后导入。")
+    entries = []
+    for idx, (rec_tags, raw_block) in enumerate(records):
+        item = _ris_record_to_dict(rec_tags, raw_block=raw_block, total_entries=1, include_raw=True)
+        item["index"] = idx
+        entries.append(item)
+    return {
+        "entries": entries,
+        "failed_count": failed_count,
+    }
+
+
+def parse_bibliography_entry(text: str, *, filename: str = "") -> dict:
+    if detect_bibliography_format(text, filename=filename) == "ris":
+        return parse_ris_text(text)
+    return parse_bibtex(text)
+
+
+def parse_bibliography_batch(text: str, *, max_entries: int = 200, filename: str = "") -> dict:
+    if detect_bibliography_format(text, filename=filename) == "ris":
+        return parse_ris_entries(text, max_entries=max_entries)
+    return parse_bibtex_batch(text, max_entries=max_entries)
+
+
 _AUTHOR_MARKER_RE = re.compile(r"[*∗†‡§✉]+")
 _AUTHOR_CLEAN_PUNCT_RE = re.compile(r"[,，.;；:：()（）\[\]]+")
 _CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
@@ -304,7 +640,7 @@ def _hyphen_variants(text: str) -> list[str]:
     )
 
 
-def _single_author_variants(author: str) -> list[str]:
+def _single_author_variants(author: str, *, include_initials: bool = True) -> list[str]:
     raw = unicodedata.normalize("NFKC", str(author or "")).strip()
     raw = _AUTHOR_MARKER_RE.sub("", raw).strip()
     if not raw:
@@ -334,6 +670,37 @@ def _single_author_variants(author: str) -> list[str]:
             for l_opt in last_options:
                 variants.append(f"{l_opt} {f_opt}")
                 variants.append(f"{f_opt} {l_opt}")
+
+        if include_initials:
+            given_parts = [
+                tok for tok in re.split(r"[\s\-]+", first_norm) if tok and tok[0].isascii() and tok[0].isalpha()
+            ]
+            if given_parts:
+                first_init = given_parts[0][0]
+                for l_opt in last_options:
+                    variants.append(f"{first_init}. {l_opt}")
+                    variants.append(f"{first_init} {l_opt}")
+                    variants.append(f"{l_opt} {first_init}")
+                    variants.append(f"{l_opt}, {first_init}.")
+                if len(given_parts) >= 2:
+                    initials = [part[0] for part in given_parts]
+                    spaced_inits = " ".join(initials)
+                    dotted_inits = ". ".join(initials) + "."
+                    compact_inits = "".join(initials)
+                    for l_opt in last_options:
+                        variants.append(f"{dotted_inits} {l_opt}")
+                        variants.append(f"{spaced_inits} {l_opt}")
+                        variants.append(f"{l_opt} {spaced_inits}")
+                        variants.append(f"{l_opt}, {dotted_inits}")
+                        variants.append(f"{compact_inits} {l_opt}")
+                        variants.append(f"{l_opt} {compact_inits}")
+                        if "-" in first_norm:
+                            hyphen_inits = "-".join(initials)
+                            hyphen_dotted = ".-".join(initials) + "."
+                            variants.append(f"{hyphen_dotted} {l_opt}")
+                            variants.append(f"{hyphen_inits} {l_opt}")
+                            variants.append(f"{l_opt} {hyphen_inits}")
+                            variants.append(f"{l_opt}, {hyphen_dotted}")
 
     if "," in raw:
         pieces = [p.strip() for p in raw.split(",", 1)]
@@ -391,19 +758,19 @@ def _expand_rule_name_variants(names: list[str], *, aliases: dict | None = None)
             group_vars: set[str] = set()
             for gname in group_names:
                 if gname:
-                    group_vars.update(_single_author_variants(gname))
+                    group_vars.update(_single_author_variants(gname, include_initials=False))
             if group_vars:
                 alias_groups.append(group_vars)
         seed_vars: set[str] = set()
         for nm in names:
-            seed_vars.update(_single_author_variants(nm))
+            seed_vars.update(_single_author_variants(nm, include_initials=False))
         for gvars in alias_groups:
             if seed_vars & gvars:
                 seed_vars.update(gvars)
         return seed_vars
     result: set[str] = set()
     for nm in expanded:
-        result.update(_single_author_variants(nm))
+        result.update(_single_author_variants(nm, include_initials=False))
     return result
 
 
@@ -436,7 +803,7 @@ def infer_author_role(
     if not first_variants and not corr_variants:
         return ""
 
-    author_variants_list = [set(_single_author_variants(a)) for a in authors]
+    author_variants_list = [set(_single_author_variants(a, include_initials=False)) for a in authors]
     first_raw = authors[0]
     first_is_co_marked = bool(_CO_FIRST_MARKER_RE.search(first_raw))
     second_is_co_marked = len(authors) >= 2 and bool(_CO_FIRST_MARKER_RE.search(authors[1]))
@@ -647,8 +1014,9 @@ def normalize_bib_keywords(raw_keywords: str, existing_tags: str = "", *, max_le
 def save_publication(material, values, *, journal_lookup=None):
     journal = values.get("journal")
     journal_name = (values.get("journal_name") or "").strip()
-    if not journal and journal_name:
-        journal = match_active_journal(journal_name, journal_lookup=journal_lookup)
+    issn = (values.get("issn") or "").strip()
+    if not journal and (journal_name or issn):
+        journal = match_active_journal(journal_name, journal_lookup=journal_lookup, issn=issn)
     if journal and (not journal_name or journal_name.casefold() == (journal.abbreviation or "").strip().casefold()):
         journal_name = journal.name
     publication_date = values.get("publication_date")

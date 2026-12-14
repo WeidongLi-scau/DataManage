@@ -3,20 +3,19 @@ from django.db.models import Q, prefetch_related_objects
 from django.db.models.functions import Length, Substr
 
 from ...models import (
-    Material,
     MaterialRelation,
     MaterialVersion,
     RecentMaterialAccess,
     StarredMaterial,
 )
 from ...permissions import (
-    _material_is_locked,
     accessible_collections,
     accessible_groups,
     accessible_materials,
     accessible_recycle_bin_materials,
     can_edit_material,
     can_manage_material,
+    can_modify_material_content,
     can_restore_deleted_material,
     is_restricted_security_role,
     is_unrestricted_staff,
@@ -26,6 +25,7 @@ from ...services.audit import audit_agent_api
 from ...services.exports import search_export_response
 from ...services.folders import build_folder_path_map
 from ...services.graph import build_material_relation_graph
+from ...services.material_ops.suggested_metadata import collect_suggested_metadata_queue_entries
 from ...services.material_query import (
     compute_contextual_facets,
     resolve_material_snippets,
@@ -39,9 +39,7 @@ from ...services.search import (
 from ...services.search.passages import get_version_matched_pages
 from ...services.validation import MAX_DB_INT32, strip_nul
 from ...services.watermark import is_watermark_required_for_material
-from ...views._helpers import _version_token
 from ...views.files import _build_file_response, _build_watermarked_pdf_response, _should_record_file_access
-from ...views.materials._helpers import _build_suggested_metadata_card
 from ..auth import api_error, api_json_response
 from ..serializers import (
     iso_dt,
@@ -324,6 +322,7 @@ def _material_detail_view(request, material_id: int):
         can_manage=can_manage,
         annotations=annotations,
         relation_pairs=relation_pairs,
+        token=token,
     )
     detail_payload["has_file"] = material.current_version_id is not None
     detail_payload["status"] = _material_status_value(material)
@@ -762,50 +761,21 @@ def _materials_suggested_metadata_view(request):
         None if is_admin else (_pkg_attr("managed_group_id_set", managed_group_id_set)(user, token=token) or set())
     )
 
-    qs = (
-        _pkg_attr("accessible_materials", accessible_materials)(user, token=token)
-        .filter(deleted_at__isnull=True, current_version__isnull=False)
-        .exclude(current_version__suggested_metadata={})
-        .exclude(current_version__suggested_metadata__isnull=True)
-        .select_related(
-            "folder",
-            "folder__group",
-            "folder__parent",
-            "current_version",
-            "publication",
-            "publication__journal",
-        )
-        .defer("current_version__extracted_text")
-        .prefetch_related("groups")
-        .order_by("-updated_at", "-pk")
+    raw_entries = collect_suggested_metadata_queue_entries(
+        user,
+        token=token,
+        group_id=group_pk,
+        query_text=query_text,
+        managed_ids=managed_ids,
+        accessible_materials_fn=_pkg_attr("accessible_materials", accessible_materials),
+        can_edit_material_fn=can_edit_material,
+        can_modify_fn=_pkg_attr("can_modify_material_content", can_modify_material_content),
     )
-    if group_pk is not None:
-        qs = qs.filter(groups__id=group_pk).distinct()
-    if query_text:
-        qs = qs.filter(Q(title__icontains=query_text) | Q(publication__authors__icontains=query_text))
 
     entries = []
-    for mat in qs[:250]:
-        ver = mat.current_version
-        sugg_raw = getattr(ver, "suggested_metadata", None)
-        if not isinstance(sugg_raw, dict) or not sugg_raw or sugg_raw.get("queue_dismissed"):
-            continue
-        if not can_edit_material(user, mat, managed_group_ids=managed_ids, token=token):
-            continue
-        card = _build_suggested_metadata_card(mat, ver)
-        if not card or not card.get("fields"):
-            continue
-        blank_fields = [f for f in card["fields"] if f["is_blank"]]
-        if not blank_fields:
-            continue
-        existing_fields = [f for f in card["fields"] if not f["is_blank"]]
-        is_archived = mat.lifecycle_status == Material.LifecycleStatus.ARCHIVED
-        is_locked = _material_is_locked(mat) or (
-            is_archived
-            and not _pkg_attr("can_manage_material", can_manage_material)(
-                user, mat, managed_group_ids=managed_ids, token=token
-            )
-        )
+    for item in raw_entries:
+        mat = item["material"]
+        ver = item["version"]
         visible_gids = sorted(
             g.pk for g in mat.groups.all() if allowed_group_id_set is None or g.pk in allowed_group_id_set
         )
@@ -817,11 +787,11 @@ def _materials_suggested_metadata_view(request):
                 "version_id": ver.pk,
                 "version_number": ver.version_number,
                 "group_ids": visible_gids,
-                "source_label": str(sugg_raw.get("enriched_source") or sugg_raw.get("source") or "提取"),
-                "is_locked": is_locked,
+                "source_label": item["source_label"],
+                "is_locked": item["is_locked"],
                 "updated_at": iso_dt(mat.updated_at),
-                "expected_updated_at": _version_token(mat.updated_at),
-                "version_token": _version_token(mat.updated_at),
+                "expected_updated_at": item["expected_updated_at"],
+                "version_token": item["expected_updated_at"],
                 "blank_fields": [
                     {
                         "key": f["key"],
@@ -830,7 +800,7 @@ def _materials_suggested_metadata_view(request):
                         "current_value": f.get("current_value", ""),
                         "is_blank": True,
                     }
-                    for f in blank_fields
+                    for f in item["blank_fields"]
                 ],
                 "existing_fields": [
                     {
@@ -840,7 +810,7 @@ def _materials_suggested_metadata_view(request):
                         "current_value": f.get("current_value", ""),
                         "is_blank": False,
                     }
-                    for f in existing_fields
+                    for f in item["existing_fields"]
                 ],
             }
         )
