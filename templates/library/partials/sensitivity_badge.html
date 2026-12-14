@@ -1,0 +1,5 @@
+{% if group.sensitivity == 'confidential' %}
+  <span class="sensitivity-badge is-confidential" title="当前项目或资料属机密级，在线预览与导出将强制叠加动态水印">机密（动态水印）</span>
+{% elif group.sensitivity == 'secret' %}
+  <span class="sensitivity-badge is-secret" title="当前项目或资料属绝密级，禁止创建公开外链并强制叠加动态水印">绝密（水印+禁外链）</span>
+{% endif %}

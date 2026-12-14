@@ -23,6 +23,7 @@
               {% else %}
                 <span class="acl-badge is-private">受限私有</span>
               {% endif %}
+              {% include 'library/partials/sensitivity_badge.html' with group=group %}
             </div>
             <p>{{ group.description|default:'暂无项目说明' }}</p>
           </div>

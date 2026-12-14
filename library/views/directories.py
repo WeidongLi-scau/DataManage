@@ -6,6 +6,7 @@ import zipfile
 
 from django.conf import settings
 from django.contrib import messages
+from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
@@ -15,10 +16,12 @@ from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 
 from ..models import ArchiveGroup, Folder, FolderTemplate, Material
 from ..permissions import (
+    RESTRICTED_SECURITY_ROLES,
     accessible_groups,
     accessible_materials,
     can_apply_folder_template,
@@ -41,6 +44,7 @@ from ..services.exports import _format_skipped_readme, _write_archive_material_f
 from ..services.folders import (
     annotate_folder_material_counts,
     apply_folder_template,
+    backfill_missing_template_folders,
     build_folder_path_map,
     can_create,
     can_manage_folder,
@@ -48,6 +52,7 @@ from ..services.folders import (
     compute_deliverable_checklist,
     create_folder,
     descendants,
+    preview_folder_template_application,
     validate_subtree_depth_and_path,
     visible_folders,
 )
@@ -402,6 +407,47 @@ def browse(request, group_id, folder_id=None):
         if user_can_apply_templates
         else []
     )
+    preview_template_id = _parse_ascii_int(request.GET.get("preview_template_id"), min_value=1)
+    template_preview = None
+    if user_can_apply_templates and preview_template_id:
+        preview_tpl = next((t for t in available_folder_templates if t.pk == preview_template_id), None)
+        if preview_tpl is not None:
+            try:
+                template_preview = preview_folder_template_application(
+                    request.user, group, preview_tpl, parent_folder=folder
+                )
+            except (ValidationError, PermissionDenied):
+                template_preview = None
+    has_bound_templates = any(getattr(f, "template_id", None) for f in all_folders)
+    deliverable_missing_count = (
+        sum(1 for item in deliverable_progress["items"] if item.get("missing")) if deliverable_progress else 0
+    )
+    can_bulk_manage_page = bool(page_items and (is_group_mgr or any(item.can_manage for item in page_items)))
+    reviewable_users = []
+    if can_bulk_manage_page:
+        user_model = get_user_model()
+        if group.is_public:
+            reviewable_users = list(
+                user_model.objects.filter(is_active=True)
+                .exclude(account_state__security_role__in=RESTRICTED_SECURITY_ROLES)
+                .only("id", "username", "first_name", "last_name")
+                .order_by("username", "pk")[:200]
+            )
+        else:
+            reviewable_users = list(
+                user_model.objects.filter(is_active=True)
+                .filter(
+                    Q(is_staff=True)
+                    | Q(is_superuser=True)
+                    | Q(archive_groups=group)
+                    | Q(managed_archive_groups=group)
+                    | Q(group_memberships__group=group)
+                )
+                .exclude(account_state__security_role__in=RESTRICTED_SECURITY_ROLES)
+                .distinct()
+                .only("id", "username", "first_name", "last_name")
+                .order_by("username", "pk")[:200]
+            )
     allowed_groups_qs = accessible_groups(request.user)
     has_private_groups = allowed_groups_qs.filter(is_public=False).exists()
     public_confirm_required = requires_public_upload_confirmation(allowed_groups_qs, [group])
@@ -491,6 +537,13 @@ def browse(request, group_id, folder_id=None):
             "can_manage_group": user_can_manage_group,
             "can_apply_templates": user_can_apply_templates,
             "folder_templates": available_folder_templates,
+            "preview_template_id": preview_template_id or 0,
+            "template_preview": template_preview,
+            "has_bound_templates": has_bound_templates,
+            "deliverable_missing_count": deliverable_missing_count,
+            "can_bulk_manage_page": can_bulk_manage_page,
+            "reviewable_users": reviewable_users,
+            "lifecycle_choices": Material.LifecycleStatus.choices,
             "has_private_groups": has_private_groups,
             "public_confirm_required": public_confirm_required,
             "chunk_max_files": chunk_max_files,
@@ -1147,6 +1200,21 @@ def folder_lock_toggle(request, group_id, folder_id):
     return redirect("folder_browse", group_id=group.pk, folder_id=folder.pk)
 
 
+def _safe_template_redirect(request, group, folder, *, extra_query: dict | None = None):
+    raw_next = strip_nul(request.POST.get("next") or request.GET.get("next") or "").strip()
+    if raw_next and url_has_allowed_host_and_scheme(
+        raw_next, allowed_hosts={request.get_host()}, require_https=request.is_secure()
+    ):
+        base_url = raw_next.split("?", 1)[0]
+    elif folder:
+        base_url = reverse("folder_browse", args=[group.pk, folder.pk])
+    else:
+        base_url = reverse("folder_root", args=[group.pk])
+    if extra_query:
+        return redirect(f"{base_url}?{urlencode(extra_query)}")
+    return redirect(base_url)
+
+
 @login_required
 @require_POST
 def apply_group_folder_template(request, group_id, folder_id=None):
@@ -1154,23 +1222,45 @@ def apply_group_folder_template(request, group_id, folder_id=None):
     folder = get_object_or_404(visible_folders(request.user), pk=folder_id, group=group) if folder_id else None
     if not can_apply_folder_template(request.user, group, target_folder=folder):
         raise Http404
+    action = strip_nul(request.POST.get("action") or "apply").strip().lower()
     template_id = _parse_ascii_int(request.POST.get("template_id"), min_value=1)
     if not template_id:
         messages.error(request, "请选择有效的目录模板。")
+    elif action == "preview":
+        return _safe_template_redirect(request, group, folder, extra_query={"preview_template_id": template_id})
     else:
         template = get_object_or_404(FolderTemplate, pk=template_id, is_active=True)
         try:
             result = apply_folder_template(request.user, group, template, parent_folder=folder)
             messages.success(
                 request,
-                f"已应用目录模板「{template.name}」：新建 {result['created_count']} 个目录，复用 {result['reused_count']} 个已有目录。",
+                f"已应用目录模板「{template.name}」：新建 {result['created_count']} 个目录，关联复用 {result['reused_count']} 个已有目录。",
             )
         except (ValidationError, PermissionDenied, BulkOrganizeError) as exc:
             err_msg = getattr(exc, "message", None) or (exc.messages[0] if getattr(exc, "messages", None) else str(exc))
             messages.error(request, err_msg)
-    if folder:
-        return redirect("folder_browse", group_id=group.pk, folder_id=folder.pk)
-    return redirect("folder_root", group_id=group.pk)
+    return _safe_template_redirect(request, group, folder)
+
+
+@login_required
+@require_POST
+def backfill_group_folder_template(request, group_id, folder_id=None):
+    group = get_object_or_404(accessible_groups(request.user), pk=group_id)
+    folder = get_object_or_404(visible_folders(request.user), pk=folder_id, group=group) if folder_id else None
+    if not can_apply_folder_template(request.user, group, target_folder=folder):
+        raise Http404
+    template_id = _parse_ascii_int(request.POST.get("template_id"), min_value=1)
+    template = get_object_or_404(FolderTemplate, pk=template_id, is_active=True) if template_id else None
+    try:
+        result = backfill_missing_template_folders(request.user, group, template=template, parent_folder=folder)
+        messages.success(
+            request,
+            f"已完成必交目录补齐：新建 {result['created_count']} 个缺失目录，关联复用 {result['reused_count']} 个已有目录。",
+        )
+    except (ValidationError, PermissionDenied, BulkOrganizeError) as exc:
+        err_msg = getattr(exc, "message", None) or (exc.messages[0] if getattr(exc, "messages", None) else str(exc))
+        messages.error(request, err_msg)
+    return _safe_template_redirect(request, group, folder)
 
 
 @login_required

@@ -13,8 +13,10 @@ import zipfile
 import zlib
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models.functions import Lower
 from django.http import Http404, HttpResponse
 from django.utils import timezone
 from openpyxl import Workbook, load_workbook
@@ -23,9 +25,11 @@ from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from ..models import (
+    ArchiveGroup,
     AuditLog,
     CollectionItem,
     Folder,
+    GroupMembership,
     Material,
     MaterialAnnotation,
     MaterialCategory,
@@ -37,6 +41,7 @@ from ..permissions import (
     accessible_materials,
     can_edit_material,
     is_restricted_security_role,
+    is_unrestricted_staff,
     managed_group_id_set,
     visible_group_id_set,
     visible_material_groups,
@@ -1784,6 +1789,9 @@ BULK_METADATA_TEMPLATE_HEADERS = [
     "record_type",
     "document_date",
     "lifecycle_status",
+    "assigned_reviewer",
+    "due_date",
+    "due_note",
     "authors",
     "author_role",
     "corresponding_authors",
@@ -1823,6 +1831,18 @@ _BULK_COL_ALIASES: dict[str, str] = {
     "lifecycle_status": "lifecycle_status",
     "生命周期": "lifecycle_status",
     "生命周期状态": "lifecycle_status",
+    "assigned_reviewer": "assigned_reviewer",
+    "reviewer": "assigned_reviewer",
+    "审阅人": "assigned_reviewer",
+    "指派审阅人": "assigned_reviewer",
+    "due_date": "due_date",
+    "审阅截止日期": "due_date",
+    "截止日期": "due_date",
+    "截止时间": "due_date",
+    "due_note": "due_note",
+    "审阅备注": "due_note",
+    "审阅要求": "due_note",
+    "截止备注": "due_note",
     "authors": "authors",
     "作者": "authors",
     "author_role": "author_role",
@@ -2027,7 +2047,7 @@ def preview_and_apply_bulk_metadata(
         normalize_tags_value,
         version_token_for_datetime,
     )
-    from .notifications import notify_lifecycle_changed
+    from .notifications import notify_lifecycle_changed, notify_review_assigned
 
     is_admin = bool(
         (user.is_staff or user.is_superuser)
@@ -2040,6 +2060,37 @@ def preview_and_apply_bulk_metadata(
     cat_by_id = {c.pk: c for c in active_categories}
     cat_by_name = {c.name.strip().casefold(): c for c in active_categories}
     journal_lookup = build_active_journal_lookup()
+
+    reviewer_usernames = {
+        strip_nul(str(row.get("assigned_reviewer") or "")).strip().lower()
+        for row in rows
+        if strip_nul(str(row.get("assigned_reviewer") or "")).strip()
+        and strip_nul(str(row.get("assigned_reviewer") or "")).strip() != "__CLEAR__"
+    }
+    reviewer_by_lower: dict[str, object] = {}
+    reviewer_member_groups: dict[int, set[int]] = {}
+    if reviewer_usernames:
+        user_model = get_user_model()
+        found_reviewers = list(
+            user_model.objects.annotate(_uname_lower=Lower("username"))
+            .filter(_uname_lower__in=reviewer_usernames)
+            .select_related("account_state")
+        )
+        reviewer_by_lower = {u.username.casefold(): u for u in found_reviewers}
+        rev_ids = [u.pk for u in found_reviewers]
+        if rev_ids:
+            for uid in rev_ids:
+                reviewer_member_groups[uid] = set()
+            for uid, gid in GroupMembership.objects.filter(user_id__in=rev_ids).values_list("user_id", "group_id"):
+                reviewer_member_groups[uid].add(gid)
+            for uid, gid in ArchiveGroup.members.through.objects.filter(user_id__in=rev_ids).values_list(
+                "user_id", "archivegroup_id"
+            ):
+                reviewer_member_groups[uid].add(gid)
+            for uid, gid in ArchiveGroup.managers.through.objects.filter(user_id__in=rev_ids).values_list(
+                "user_id", "archivegroup_id"
+            ):
+                reviewer_member_groups[uid].add(gid)
 
     parsed_ids: list[int] = []
     for row in rows:
@@ -2204,6 +2255,73 @@ def preview_and_apply_bulk_metadata(
                 mat_updates["lifecycle_status"] = parsed_lc
                 before_snap["lifecycle_status"] = locked.lifecycle_status
                 after_snap["lifecycle_status"] = parsed_lc
+
+        raw_rev = _val("assigned_reviewer")
+        if raw_rev:
+            if raw_rev == "__CLEAR__":
+                if locked.assigned_reviewer_id is not None:
+                    mat_updates["assigned_reviewer"] = None
+                    before_snap["assigned_reviewer"] = (
+                        locked.assigned_reviewer.username if locked.assigned_reviewer else ""
+                    )
+                    after_snap["assigned_reviewer"] = ""
+            else:
+                rev_user = reviewer_by_lower.get(raw_rev.casefold())
+                if rev_user is None or not getattr(rev_user, "is_active", False):
+                    errs.append(f"指派审阅人不存在或已停用：{raw_rev}")
+                elif is_restricted_security_role(rev_user):
+                    errs.append(f"系统运维员或安全审计员不能作为资料审阅人：{rev_user.username}")
+                else:
+                    if not is_unrestricted_staff(rev_user):
+                        non_public_gids = {g.pk for g in locked.groups.all() if g.is_active and not g.is_public}
+                        if (
+                            locked.folder_id
+                            and locked.folder is not None
+                            and locked.folder.group.is_active
+                            and not locked.folder.group.is_public
+                        ):
+                            non_public_gids.add(locked.folder.group_id)
+                        if non_public_gids and not non_public_gids.issubset(
+                            reviewer_member_groups.get(rev_user.pk, set())
+                        ):
+                            errs.append(f"指派审阅人 {rev_user.username} 不是该资料所属项目组的有效成员。")
+                    if locked.assigned_reviewer_id != rev_user.pk:
+                        mat_updates["assigned_reviewer"] = rev_user
+                        before_snap["assigned_reviewer"] = (
+                            locked.assigned_reviewer.username if locked.assigned_reviewer else ""
+                        )
+                        after_snap["assigned_reviewer"] = rev_user.username
+
+        raw_due_date = _val("due_date")
+        if raw_due_date:
+            if raw_due_date == "__CLEAR__":
+                if locked.due_date is not None:
+                    mat_updates["due_date"] = None
+                    before_snap["due_date"] = locked.due_date.isoformat()
+                    after_snap["due_date"] = ""
+            else:
+                parsed_due = parse_safe_date(raw_due_date)
+                if parsed_due is None:
+                    errs.append(f"审阅截止日期格式无效（需 YYYY-MM-DD）：{raw_due_date}")
+                elif locked.due_date != parsed_due:
+                    mat_updates["due_date"] = parsed_due
+                    before_snap["due_date"] = locked.due_date.isoformat() if locked.due_date else ""
+                    after_snap["due_date"] = parsed_due.isoformat()
+
+        raw_due_note = _val("due_note")
+        if raw_due_note:
+            if raw_due_note == "__CLEAR__":
+                if locked.due_note:
+                    mat_updates["due_note"] = ""
+                    before_snap["due_note"] = locked.due_note
+                    after_snap["due_note"] = ""
+            else:
+                if len(raw_due_note) > 255:
+                    errs.append("审阅备注长度不能超过 255 字符。")
+                elif raw_due_note != (locked.due_note or ""):
+                    mat_updates["due_note"] = raw_due_note
+                    before_snap["due_note"] = locked.due_note or ""
+                    after_snap["due_note"] = raw_due_note
 
         has_pub_input = any(_val(k) for k in pub_field_keys)
         if has_pub_input:
@@ -2584,6 +2702,7 @@ def preview_and_apply_bulk_metadata(
                     continue
 
                 old_lifecycle = locked.lifecycle_status
+                old_reviewer_id = locked.assigned_reviewer_id
                 update_fields = list(mat_updates.keys())
                 for field_name, field_val in mat_updates.items():
                     setattr(locked, field_name, field_val)
@@ -2613,6 +2732,22 @@ def preview_and_apply_bulk_metadata(
                 )
                 if "lifecycle_status" in mat_updates and old_lifecycle != locked.lifecycle_status:
                     notify_lifecycle_changed(locked, old_lifecycle, locked.lifecycle_status, actor=user)
+                if (
+                    "assigned_reviewer" in mat_updates
+                    and locked.assigned_reviewer is not None
+                    and locked.assigned_reviewer_id != old_reviewer_id
+                ):
+                    AuditLog.objects.create(
+                        actor=user,
+                        action="material.reviewer.assign",
+                        object_type="Material",
+                        object_id=str(locked.pk),
+                        details=build_audit_diff(
+                            {"assigned_reviewer_id": old_reviewer_id},
+                            {"assigned_reviewer_id": locked.assigned_reviewer_id},
+                        ),
+                    )
+                    notify_review_assigned(locked, locked.assigned_reviewer, actor=user)
                 reindexed_mids.append(locked.pk)
                 if locked.current_version_id:
                     reindexed_vids.append(locked.current_version_id)
@@ -2686,6 +2821,9 @@ def bulk_metadata_template_response(materials, fmt: str = "xlsx") -> HttpRespons
                 mat.record_type,
                 mat.document_date.isoformat() if mat.document_date else "",
                 mat.lifecycle_status,
+                mat.assigned_reviewer.username if mat.assigned_reviewer_id and mat.assigned_reviewer else "",
+                mat.due_date.isoformat() if mat.due_date else "",
+                mat.due_note or "",
                 pub.authors if pub else "",
                 pub.author_role if pub else "",
                 pub.corresponding_authors if pub else "",

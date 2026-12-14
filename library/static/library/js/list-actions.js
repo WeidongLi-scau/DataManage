@@ -15,6 +15,10 @@
     const countEls = Array.from(form.querySelectorAll("[data-selection-count], [data-folder-selection-count], [data-pub-selected-count]"));
     const stickyBar = form.querySelector("[data-sticky-bar]");
     const clearBtn = form.querySelector("[data-clear-selection]");
+    const quickOrgBtn = form.querySelector("[data-bulk-quick-organize]");
+    const quickControls = Array.from(
+      form.querySelectorAll('.bulk-governance-controls select, .bulk-governance-controls input[type="date"]')
+    );
 
     const getActiveBoxes = () => checkboxes.filter((box) => box.isConnected);
 
@@ -95,6 +99,27 @@
     });
 
     checkboxes.forEach((box) => box.addEventListener("change", update));
+    quickControls.forEach((ctrl) => {
+      ctrl.addEventListener("change", () => {
+        quickControls.forEach((el) => el.setCustomValidity(""));
+      });
+    });
+    if (quickOrgBtn && quickControls.length) {
+      form.addEventListener("submit", (event) => {
+        if (event.submitter !== quickOrgBtn) {
+          quickControls.forEach((el) => el.setCustomValidity(""));
+          return;
+        }
+        const hasAnyGovValue = quickControls.some((el) => (el.value || "").trim() !== "");
+        if (!hasAnyGovValue) {
+          quickControls[0].setCustomValidity("请至少选择生命周期状态、指派审阅人或截止日期中的一项。");
+          quickControls[0].reportValidity();
+          event.preventDefault();
+        } else {
+          quickControls.forEach((el) => el.setCustomValidity(""));
+        }
+      });
+    }
     update();
   };
 

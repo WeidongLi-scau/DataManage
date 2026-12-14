@@ -10,6 +10,7 @@
   </div>
   <div class="heading-actions">
     <a class="button primary" href="{% url 'upload' %}">上传新资料</a>
+    <a class="button secondary" href="{% url 'suggested_metadata_queue' %}">待核对建议元数据</a>
     <a class="button secondary" href="{% url 'home' %}">进入资料检索</a>
   </div>
 </div>
@@ -19,6 +20,12 @@
     <span class="workbench-stat-label">待我审阅</span>
     <strong class="workbench-stat-value tabular">{{ assigned_reviews|length }}</strong>
   </a>
+  {% if can_manage_any_group %}
+    <a class="workbench-stat{% if not unassigned_in_review %} is-zero{% else %} is-alert{% endif %}" href="#wb-unassigned-reviews">
+      <span class="workbench-stat-label">待指派审阅</span>
+      <strong class="workbench-stat-value tabular">{{ unassigned_in_review|length }}</strong>
+    </a>
+  {% endif %}
   <a class="workbench-stat{% if not my_drafts %} is-zero{% endif %}" href="#wb-drafts">
     <span class="workbench-stat-label">我的草稿</span>
     <strong class="workbench-stat-value tabular">{{ my_drafts|length }}</strong>
@@ -81,6 +88,41 @@
 </section>
 
 <div class="workbench-grid">
+  {% if can_manage_any_group %}
+    <article id="wb-unassigned-reviews" class="workbench-card" aria-labelledby="wb-unassigned-reviews-heading">
+      <div class="workbench-card-head">
+        <h2 id="wb-unassigned-reviews-heading">未指派审阅人的待审资料</h2>
+        <div class="workbench-card-head-actions">
+          <span class="workbench-card-count tabular">{{ unassigned_in_review|length }}</span>
+          <a class="table-action" href="{% url 'home' %}?lifecycle_status=in_review">全部待审</a>
+        </div>
+      </div>
+      {% if unassigned_in_review %}
+        <ul class="workbench-list">
+          {% for item in unassigned_in_review %}
+            <li class="workbench-item">
+              <div class="workbench-item-top">
+                <a class="workbench-item-title" href="{% url 'material_detail' item.pk %}#sec-metadata">{{ item.title }}</a>
+                <span class="lifecycle-badge is-{{ item.lifecycle_status }}">{{ item.get_lifecycle_status_display }}</span>
+              </div>
+              <div class="workbench-item-meta">
+                <span>上传者：{{ item.uploaded_by|display_name }}</span>
+                {% if item.folder %}<span>{{ item.folder.group.name }} / {{ item.folder.name }}</span>{% endif %}
+                {% if item.due_date %}
+                  <span class="workbench-pill {% if item.is_overdue %}is-overdue{% else %}is-soon{% endif %}">截止 <time class="tabular" datetime="{{ item.due_date|date:'c' }}">{{ item.due_date|date:"Y-m-d" }}</time></span>
+                {% endif %}
+                <a class="table-action" href="{% url 'material_detail' item.pk %}#sec-metadata">去指派</a>
+              </div>
+              {% if item.due_note %}<p class="workbench-item-note">{{ item.due_note }}</p>{% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="workbench-empty">所管理课题组内的待审资料均已指派审阅人。</p>
+      {% endif %}
+    </article>
+  {% endif %}
+
   {% if assigned_reviews %}
     <article id="wb-reviews" class="workbench-card" aria-labelledby="wb-reviews-heading">
       <div class="workbench-card-head">

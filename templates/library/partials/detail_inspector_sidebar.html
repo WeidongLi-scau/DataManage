@@ -129,7 +129,7 @@
                 <span class="detail-taxonomy-label">分类与项目组</span>
                 <div class="tag-row" data-taxonomy-row="classification">
                   {% if material.category %}<span class="tag" data-detail-category-tag>{{ material.category.name }}</span>{% endif %}
-                  {% for group in material_groups %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
+                  {% for group in material_groups %}<span class="tag group-tag">{{ group.name }}</span>{% include 'library/partials/sensitivity_badge.html' with group=group %}{% endfor %}
                 </div>
               </div>
             {% endif %}
@@ -162,7 +162,7 @@
               <span class="detail-taxonomy-label">分类与项目组</span>
               <div class="tag-row" data-taxonomy-row="classification">
                 {% if material.category %}<span class="tag" data-detail-category-tag>{{ material.category.name }}</span>{% endif %}
-                {% for group in material_groups %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
+                {% for group in material_groups %}<span class="tag group-tag">{{ group.name }}</span>{% include 'library/partials/sensitivity_badge.html' with group=group %}{% endfor %}
               </div>
             </div>
           {% endif %}

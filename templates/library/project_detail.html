@@ -11,6 +11,7 @@
       {% else %}
         <span class="acl-badge is-private">受限私有</span>
       {% endif %}
+      {% include 'library/partials/sensitivity_badge.html' with group=group %}
     </div>
     <p>{{ group.description|default:'暂无项目说明' }}</p>
   </div>
@@ -36,6 +37,74 @@
     </div>
   </details>
 </section>
+{% if can_apply_templates %}
+  {% if folder_templates or has_bound_templates or deliverable_missing_count %}
+    <section class="manage-panel template-governance-card" aria-label="目录模板绑定与补齐">
+      <div class="template-governance-head">
+        <h2>应用 / 关联目录模板</h2>
+        {% if deliverable_missing_count %}
+          <span class="workbench-pill is-overdue tabular">缺失 {{ deliverable_missing_count }} 项必交目录</span>
+        {% elif has_bound_templates %}
+          <span class="workbench-pill is-ok">已关联目录模板</span>
+        {% endif %}
+      </div>
+      <div class="template-governance-forms">
+        {% if folder_templates %}
+          <form method="post" action="{% url 'apply_group_folder_template' group.pk %}" class="template-governance-form">
+            {% csrf_token %}
+            <input type="hidden" name="next" value="{{ request.path }}">
+            <label class="template-governance-field" for="project-folder-template">选择目录模板
+              <select id="project-folder-template" name="template_id" required>
+                {% for tpl in folder_templates %}
+                  <option value="{{ tpl.pk }}"{% if preview_template_id == tpl.pk %} selected{% endif %}>{{ tpl.name }}{% if not tpl.group_id %}（全局）{% endif %}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <button type="submit" name="action" value="preview" class="button sm secondary">预览匹配与缺口</button>
+            <button type="submit" name="action" value="apply" class="button sm primary">应用并关联模板</button>
+          </form>
+        {% endif %}
+        {% if has_bound_templates or deliverable_missing_count %}
+          <form method="post" action="{% url 'backfill_group_folder_template' group.pk %}" class="template-governance-form">
+            {% csrf_token %}
+            <input type="hidden" name="next" value="{{ request.path }}">
+            {% if preview_template_id %}
+              <input type="hidden" name="template_id" value="{{ preview_template_id }}">
+            {% endif %}
+            <button type="submit" class="button sm secondary">一键补齐缺失必交目录{% if deliverable_missing_count %}（{{ deliverable_missing_count }}）{% endif %}</button>
+          </form>
+        {% endif %}
+      </div>
+      {% if template_preview %}
+        <div class="template-preview-box" role="region" aria-label="模板应用预览">
+          <p class="muted">模板「<strong>{{ template_preview.template_name }}</strong>」预览：将关联复用 <strong class="tabular">{{ template_preview.matched_count }}</strong> 个已有目录，新建 <strong class="tabular">{{ template_preview.missing_count }}</strong> 个目录。</p>
+          <div class="template-preview-grid">
+            <div>
+              <strong>将关联复用已有目录（{{ template_preview.matched_count }}）</strong>
+              {% if template_preview.matched_items %}
+                <ul class="template-preview-list">
+                  {% for item in template_preview.matched_items %}<li>{{ item.path }}{% if item.required %}（必交）{% endif %}</li>{% endfor %}
+                </ul>
+              {% else %}
+                <p class="muted">暂无可复用的同名目录。</p>
+              {% endif %}
+            </div>
+            <div>
+              <strong>将新建目录（{{ template_preview.missing_count }}）</strong>
+              {% if template_preview.missing_items %}
+                <ul class="template-preview-list">
+                  {% for item in template_preview.missing_items %}<li>{{ item.path }}{% if item.required %}（必交）{% endif %}</li>{% endfor %}
+                </ul>
+              {% else %}
+                <p class="muted">所有模板目录均已存在，可直接关联。</p>
+              {% endif %}
+            </div>
+          </div>
+        </div>
+      {% endif %}
+    </section>
+  {% endif %}
+{% endif %}
 {% if deliverable_progress and deliverable_progress.total_required %}
   <section class="manage-panel deliverable-checklist-bar" aria-label="必交目录交付进度">
     <div class="deliverable-checklist-head">

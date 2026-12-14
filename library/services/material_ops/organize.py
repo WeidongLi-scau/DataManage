@@ -1,6 +1,8 @@
 from datetime import date
 
+from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from ...models import (
@@ -8,6 +10,7 @@ from ...models import (
     AuditLog,
     CollectionItem,
     Folder,
+    GroupMembership,
     Material,
     MaterialCategory,
     MaterialCollection,
@@ -18,6 +21,8 @@ from ...models import (
 )
 from ...permissions import (
     _UNSET,
+    RESTRICTED_SECURITY_ROLES,
+    _user_role_map_for_groups,
     accessible_collections,
     accessible_groups,
     accessible_materials,
@@ -25,6 +30,7 @@ from ...permissions import (
     can_manage_material,
     can_publish_to_group,
     can_write_folder,
+    is_restricted_security_role,
     is_unrestricted_staff,
     managed_group_id_set,
     requires_public_exposure_confirmation,
@@ -32,6 +38,7 @@ from ...permissions import (
 from ...templatetags.library_extras import split_tags
 from ..audit import build_audit_diff
 from ..folders import visible_folders
+from ..notifications import notify_review_assigned
 from ..validation import COLLECTION_CURATOR_NOTE_MAX_LENGTH, parse_safe_date, strip_nul
 from ._common import (
     MAX_TAGS_LENGTH,
@@ -50,6 +57,49 @@ from ._common import (
     user_access_sets,
     version_token_for_datetime,
 )
+from .lifecycle import (
+    _check_lifecycle_transition_permission,
+    _emit_lifecycle_notifications,
+    _normalize_due_date_value,
+    _normalize_due_note_value,
+)
+
+
+def eligible_reviewers_for_groups(groups, *, limit: int = 200):
+    """Return an unsliced queryset of active non-restricted users eligible to review across all given active groups."""
+    user_model = get_user_model()
+    base_qs = (
+        user_model.objects.filter(is_active=True)
+        .exclude(account_state__security_role__in=RESTRICTED_SECURITY_ROLES)
+        .only("id", "username", "first_name", "last_name")
+        .order_by("username", "pk")
+    )
+    active_groups = [g for g in (groups or []) if getattr(g, "is_active", True)]
+    private_gids = {g.pk for g in active_groups if not getattr(g, "is_public", False)}
+    if not private_gids:
+        if limit:
+            ids = list(base_qs.values_list("pk", flat=True)[:limit])
+            return base_qs.filter(pk__in=ids)
+        return base_qs
+
+    by_gid: dict[int, set[int]] = {gid: set() for gid in private_gids}
+    for uid, gid in GroupMembership.objects.filter(group_id__in=private_gids).values_list("user_id", "group_id"):
+        by_gid[gid].add(uid)
+    for uid, gid in ArchiveGroup.members.through.objects.filter(archivegroup_id__in=private_gids).values_list(
+        "user_id", "archivegroup_id"
+    ):
+        by_gid[gid].add(uid)
+    for uid, gid in ArchiveGroup.managers.through.objects.filter(archivegroup_id__in=private_gids).values_list(
+        "user_id", "archivegroup_id"
+    ):
+        by_gid[gid].add(uid)
+
+    common_member_ids = set.intersection(*(by_gid[gid] for gid in private_gids)) if private_gids else set()
+    qs = base_qs.filter(Q(is_staff=True) | Q(is_superuser=True) | Q(pk__in=common_member_ids))
+    if limit:
+        ids = list(qs.values_list("pk", flat=True)[:limit])
+        return base_qs.filter(pk__in=ids)
+    return qs
 
 
 def apply_material_star(user, material: Material, *, starred: bool) -> tuple[bool, int]:
@@ -71,6 +121,11 @@ def execute_bulk_organize(
     category_id=_UNSET,
     record_type=_UNSET,
     document_date=_UNSET,
+    lifecycle_status=_UNSET,
+    assigned_reviewer=_UNSET,
+    due_date=_UNSET,
+    due_note=_UNSET,
+    expected_updated_ats: dict | None = None,
     add_tags=None,
     remove_tags=None,
     set_tags=_UNSET,
@@ -91,6 +146,16 @@ def execute_bulk_organize(
     access_sets=None,
 ) -> dict:
     parsed_items = _normalize_bulk_items(items)
+    if expected_updated_ats:
+        parsed_items = [
+            (
+                mat_id,
+                raw_expected
+                if raw_expected not in (None, "")
+                else (expected_updated_ats.get(mat_id) or expected_updated_ats.get(str(mat_id))),
+            )
+            for mat_id, raw_expected in parsed_items
+        ]
     add_tags, remove_tags, set_tags = _pkg_attr("resolve_bulk_tag_operations", resolve_bulk_tag_operations)(
         tags_mode=tags_mode,
         tags_value=tags_value,
@@ -187,6 +252,53 @@ def execute_bulk_organize(
                 details={"field": "document_date"},
             )
 
+    new_lifecycle_status = _UNSET
+    if lifecycle_status is not _UNSET:
+        if (
+            not isinstance(lifecycle_status, str)
+            or lifecycle_status.strip().lower() not in Material.LifecycleStatus.values
+        ):
+            raise BulkOrganizeValidationError(
+                "Invalid lifecycle_status.",
+                details={"field": "lifecycle_status", "allowed": list(Material.LifecycleStatus.values)},
+            )
+        new_lifecycle_status = lifecycle_status.strip().lower()
+
+    new_due_date = _normalize_due_date_value(due_date) if due_date is not _UNSET else _UNSET
+    new_due_note = _normalize_due_note_value(due_note) if due_note is not _UNSET else _UNSET
+
+    new_reviewer = _UNSET
+    if assigned_reviewer is not _UNSET:
+        if assigned_reviewer is None or assigned_reviewer == "":
+            new_reviewer = None
+        else:
+            user_model = get_user_model()
+            if isinstance(assigned_reviewer, user_model):
+                candidate_reviewer = assigned_reviewer
+            elif isinstance(assigned_reviewer, bool):
+                raise BulkOrganizeValidationError("Invalid assigned_reviewer.", details={"field": "assigned_reviewer"})
+            elif isinstance(assigned_reviewer, int):
+                candidate_reviewer = user_model.objects.filter(pk=assigned_reviewer).first()
+            elif isinstance(assigned_reviewer, str) and assigned_reviewer.strip().isdigit():
+                candidate_reviewer = user_model.objects.filter(pk=int(assigned_reviewer.strip())).first()
+            elif isinstance(assigned_reviewer, str) and assigned_reviewer.strip():
+                candidate_reviewer = user_model.objects.filter(
+                    username__iexact=strip_nul(assigned_reviewer).strip()
+                ).first()
+            else:
+                raise BulkOrganizeValidationError("Invalid assigned_reviewer.", details={"field": "assigned_reviewer"})
+            if candidate_reviewer is None or not getattr(candidate_reviewer, "is_active", False):
+                raise BulkOrganizeValidationError(
+                    "指派审阅人不存在或已停用。",
+                    details={"field": "assigned_reviewer"},
+                )
+            if _pkg_attr("is_restricted_security_role", is_restricted_security_role)(candidate_reviewer):
+                raise BulkOrganizeValidationError(
+                    "系统运维员或安全审计员不能作为资料审阅人。",
+                    details={"field": "assigned_reviewer"},
+                )
+            new_reviewer = candidate_reviewer
+
     add_gids = _dedupe_positive_ints(add_group_ids, field_name="add_group_ids")
     remove_gids = _dedupe_positive_ints(remove_group_ids, field_name="remove_group_ids")
     set_gids: list[int] | None = None
@@ -230,6 +342,10 @@ def execute_bulk_organize(
         or new_category is not _UNSET
         or new_record_type is not _UNSET
         or new_doc_date is not _UNSET
+        or new_lifecycle_status is not _UNSET
+        or new_reviewer is not _UNSET
+        or new_due_date is not _UNSET
+        or new_due_note is not _UNSET
         or all_op_group_ids
         or all_op_col_ids
         or has_tag_op
@@ -292,7 +408,15 @@ def execute_bulk_organize(
 
         locked_items = list(
             Material.objects.select_for_update(of=("self",))
-            .select_related("folder", "folder__group", "category", "uploaded_by", "current_version", "publication")
+            .select_related(
+                "folder",
+                "folder__group",
+                "category",
+                "uploaded_by",
+                "assigned_reviewer",
+                "current_version",
+                "publication",
+            )
             .defer("current_version__extracted_text")
             .prefetch_related("groups", "collections")
             .filter(pk__in=item_pks, deleted_at__isnull=True)
@@ -334,6 +458,30 @@ def execute_bulk_organize(
                 )
         if conflicts:
             raise BulkOrganizeConflictError(conflicts)
+
+        if new_lifecycle_status is not _UNSET:
+            lc_perm_fn = _pkg_attr("_check_lifecycle_transition_permission", _check_lifecycle_transition_permission)
+            for item in locked_items:
+                allowed, deny_reason = lc_perm_fn(
+                    user,
+                    item,
+                    item.lifecycle_status,
+                    new_lifecycle_status,
+                    is_admin=is_admin,
+                    managed_ids=managed_ids,
+                    token=token,
+                )
+                if not allowed:
+                    raise BulkOrganizePermissionError(
+                        deny_reason or f"You do not have permission to update lifecycle for material {item.pk}.",
+                        details={"material_id": item.pk, "field": "lifecycle_status"},
+                    )
+
+        reviewer_group_ids = None
+        reviewer_is_staff = False
+        if new_reviewer is not _UNSET and new_reviewer is not None:
+            reviewer_group_ids = set(acc_groups_fn(new_reviewer).values_list("pk", flat=True))
+            reviewer_is_staff = unrestricted_fn(new_reviewer)
 
         if target_folder is not None:
             cross_items = [
@@ -448,6 +596,46 @@ def execute_bulk_organize(
 
             final_group_list = list(final_groups.values())
             final_col_list = list(final_cols.values())
+            if new_lifecycle_status is not _UNSET and not is_admin:
+                involves_archive = (
+                    new_lifecycle_status == Material.LifecycleStatus.ARCHIVED
+                    or item.lifecycle_status == Material.LifecycleStatus.ARCHIVED
+                )
+                if involves_archive and (
+                    not final_group_id_set or not final_group_id_set.issubset(managed_ids or set())
+                ):
+                    raise BulkOrganizePermissionError(
+                        "Only group managers or staff can archive or unarchive materials.",
+                        details={"material_id": item.pk, "field": "lifecycle_status"},
+                    )
+            if new_reviewer is not _UNSET and new_reviewer is not None:
+                active_final_gids = {g.pk for g in final_group_list if g.is_active}
+                if final_folder is not None and final_folder.group.is_active:
+                    active_final_gids.add(final_folder.group_id)
+                if not active_final_gids or not active_final_gids.issubset(reviewer_group_ids or set()):
+                    raise BulkOrganizeValidationError(
+                        "指派审阅人必须是该资料所属项目组的有效成员。",
+                        details={"material_id": item.pk, "field": "assigned_reviewer"},
+                    )
+                if not reviewer_is_staff:
+                    non_public_final_gids = {g.pk for g in final_group_list if g.is_active and not g.is_public}
+                    if final_folder is not None and final_folder.group.is_active and not final_folder.group.is_public:
+                        non_public_final_gids.add(final_folder.group_id)
+                    if non_public_final_gids:
+                        rev_role_map = _user_role_map_for_groups(new_reviewer, non_public_final_gids)
+                        if any(rev_role_map.get(gid) is None for gid in non_public_final_gids):
+                            raise BulkOrganizeValidationError(
+                                "指派审阅人必须是该资料所属项目组的有效成员。",
+                                details={"material_id": item.pk, "field": "assigned_reviewer"},
+                            )
+
+            final_lifecycle_status = (
+                new_lifecycle_status if new_lifecycle_status is not _UNSET else item.lifecycle_status
+            )
+            final_reviewer = new_reviewer if new_reviewer is not _UNSET else item.assigned_reviewer
+            final_due_date = new_due_date if new_due_date is not _UNSET else item.due_date
+            final_due_note = new_due_note if new_due_note is not _UNSET else item.due_note
+
             before_plan = {
                 "folder_id": item.folder_id,
                 "category_id": item.category_id,
@@ -466,6 +654,19 @@ def execute_bulk_organize(
                 "collection_ids": sorted(c.pk for c in final_col_list),
                 "tags": final_tags,
             }
+            if new_lifecycle_status is not _UNSET:
+                before_plan["lifecycle_status"] = item.lifecycle_status
+                after_plan["lifecycle_status"] = final_lifecycle_status
+            if new_reviewer is not _UNSET:
+                before_plan["assigned_reviewer_id"] = item.assigned_reviewer_id
+                after_plan["assigned_reviewer_id"] = final_reviewer.pk if final_reviewer else None
+            if new_due_date is not _UNSET:
+                before_plan["due_date"] = item.due_date.isoformat() if item.due_date else None
+                after_plan["due_date"] = final_due_date.isoformat() if final_due_date else None
+            if new_due_note is not _UNSET:
+                before_plan["due_note"] = item.due_note
+                after_plan["due_note"] = final_due_note
+
             planned.append(
                 {
                     "item": item,
@@ -476,6 +677,12 @@ def execute_bulk_organize(
                     "final_tags": final_tags,
                     "final_groups": final_group_list,
                     "final_cols": final_col_list,
+                    "final_lifecycle_status": final_lifecycle_status,
+                    "final_reviewer": final_reviewer,
+                    "final_due_date": final_due_date,
+                    "final_due_note": final_due_note,
+                    "old_lifecycle_status": item.lifecycle_status,
+                    "old_reviewer_id": item.assigned_reviewer_id,
                     "exposes_public": pub_confirm_fn(list(item.groups.all()), final_group_list),
                     "before": before_plan,
                     "after": after_plan,
@@ -513,7 +720,20 @@ def execute_bulk_organize(
             item.record_type = plan["final_record_type"]
             item.document_date = plan["final_document_date"]
             item.tags = plan["final_tags"]
-            item.save(update_fields=["folder", "category", "record_type", "document_date", "tags", "updated_at"])
+            update_fields = ["folder", "category", "record_type", "document_date", "tags", "updated_at"]
+            if new_lifecycle_status is not _UNSET:
+                item.lifecycle_status = plan["final_lifecycle_status"]
+                update_fields.append("lifecycle_status")
+            if new_reviewer is not _UNSET:
+                item.assigned_reviewer = plan["final_reviewer"]
+                update_fields.append("assigned_reviewer")
+            if new_due_date is not _UNSET:
+                item.due_date = plan["final_due_date"]
+                update_fields.append("due_date")
+            if new_due_note is not _UNSET:
+                item.due_note = plan["final_due_note"]
+                update_fields.append("due_note")
+            item.save(update_fields=update_fields)
             item.groups.set(plan["final_groups"])
             item.collections.set(plan["final_cols"])
             audit_details = {
@@ -525,6 +745,14 @@ def execute_bulk_organize(
                 "collection_ids": sorted(c.pk for c in plan["final_cols"]),
                 **plan["diff"],
             }
+            if new_lifecycle_status is not _UNSET:
+                audit_details["lifecycle_status"] = item.lifecycle_status
+            if new_reviewer is not _UNSET:
+                audit_details["assigned_reviewer_id"] = item.assigned_reviewer_id
+            if new_due_date is not _UNSET:
+                audit_details["due_date"] = item.due_date.isoformat() if item.due_date else None
+            if new_due_note is not _UNSET:
+                audit_details["due_note"] = item.due_note
             if audit_fn is not None:
                 audit_fn(item, audit_details)
             else:
@@ -535,6 +763,29 @@ def execute_bulk_organize(
                     object_id=str(item.pk),
                     details=audit_details,
                 )
+            if new_lifecycle_status is not _UNSET and plan["old_lifecycle_status"] != item.lifecycle_status:
+                _pkg_attr("_emit_lifecycle_notifications", _emit_lifecycle_notifications)(
+                    user,
+                    item,
+                    before_status=plan["old_lifecycle_status"],
+                    target_status=item.lifecycle_status,
+                )
+            if (
+                new_reviewer is not _UNSET
+                and item.assigned_reviewer is not None
+                and item.assigned_reviewer_id != plan["old_reviewer_id"]
+            ):
+                AuditLog.objects.create(
+                    actor=user,
+                    action="material.reviewer.assign",
+                    object_type="Material",
+                    object_id=str(item.pk),
+                    details=diff_fn(
+                        {"assigned_reviewer_id": plan["old_reviewer_id"]},
+                        {"assigned_reviewer_id": item.assigned_reviewer_id},
+                    ),
+                )
+                _pkg_attr("notify_review_assigned", notify_review_assigned)(item, item.assigned_reviewer, actor=user)
             material_ids.append(item.pk)
             if item.current_version_id:
                 version_ids.append(item.current_version_id)

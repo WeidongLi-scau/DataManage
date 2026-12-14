@@ -554,6 +554,115 @@ def _parse_template_nodes(
     return _walk(raw_nodes, base_depth, base_rel)
 
 
+def _bump_facet_catalog_on_commit() -> None:
+    from library.views.search import bump_facet_catalog_version
+
+    bump_facet_catalog_version()
+
+
+def _node_subtree_has_required(node: dict) -> bool:
+    if node.get("required"):
+        return True
+    return any(_node_subtree_has_required(child) for child in node.get("children") or [])
+
+
+def preview_folder_template_application(
+    user,
+    group: ArchiveGroup,
+    template: FolderTemplate,
+    *,
+    parent_folder: Folder | None = None,
+    token=None,
+) -> dict:
+    """Preview applying a FolderTemplate to an existing group/folder (matched existing vs missing)."""
+    if not can_apply_folder_template(user, group, target_folder=parent_folder, token=token):
+        raise PermissionDenied("仅项目组负责人或管理员可预览或应用目录模板。")
+    if template is None or not template.is_active:
+        raise ValidationError("目录模板不存在或已停用。")
+    if template.group_id is not None and template.group_id != group.pk:
+        raise ValidationError("该目录模板不属于当前项目组。")
+
+    if parent_folder is not None:
+        if parent_folder.group_id != group.pk or parent_folder.deleted_at is not None:
+            raise ValidationError("目标上级目录已删除或不可用。")
+        base_depth, base_rel = folder_depth_and_path(parent_folder.parent, parent_folder.name)
+    else:
+        base_depth, base_rel = 0, ""
+
+    tree = _parse_template_nodes(
+        template.structure_json,
+        base_depth=base_depth,
+        base_rel=base_rel,
+        max_depth=MAX_FOLDER_DEPTH,
+        max_path_length=MAX_FOLDER_PATH_LENGTH,
+    )
+
+    existing_folders = list(
+        Folder.objects.filter(group=group, deleted_at__isnull=True)
+        .only("id", "group_id", "parent_id", "name", "normalized_name", "template_id")
+        .order_by("name", "pk")
+    )
+    by_id = {f.pk: f for f in existing_folders}
+    by_parent_norm: dict[tuple[int | None, str], Folder] = {}
+    for f in existing_folders:
+        norm = (f.normalized_name or f.name.strip().casefold()).casefold()
+        by_parent_norm[(f.parent_id, norm)] = f
+
+    prefix_parts: list[str] = []
+    if parent_folder is not None:
+        curr = by_id.get(parent_folder.pk)
+        seen: set[int] = set()
+        while curr is not None and curr.pk not in seen:
+            seen.add(curr.pk)
+            prefix_parts.append(curr.name)
+            curr = by_id.get(curr.parent_id) if curr.parent_id is not None else None
+        prefix_parts.reverse()
+
+    matched_items: list[dict] = []
+    missing_items: list[dict] = []
+
+    def _walk_preview(nodes: list[dict], curr_parent_id: int | None, rel_parts: list[str]):
+        for node in nodes:
+            matched = by_parent_norm.get((curr_parent_id, node["name"].casefold())) if curr_parent_id != -1 else None
+            next_parts = [*rel_parts, matched.name if matched else node["name"]]
+            full_path = " / ".join([*prefix_parts, *next_parts])
+            if matched is not None:
+                matched_items.append(
+                    {
+                        "name": matched.name,
+                        "path": full_path,
+                        "folder_id": matched.pk,
+                        "required": bool(node["required"]),
+                        "already_bound": matched.template_id == template.pk,
+                    }
+                )
+            else:
+                missing_items.append(
+                    {
+                        "name": node["name"],
+                        "path": full_path,
+                        "required": bool(node["required"]),
+                    }
+                )
+            if node["children"]:
+                _walk_preview(node["children"], matched.pk if matched is not None else -1, next_parts)
+
+    _walk_preview(tree, parent_folder.pk if parent_folder else None, [])
+    return {
+        "template_id": template.pk,
+        "template_name": template.name,
+        "group_id": group.pk,
+        "parent_folder_id": parent_folder.pk if parent_folder else None,
+        "total_count": len(matched_items) + len(missing_items),
+        "matched_count": len(matched_items),
+        "missing_count": len(missing_items),
+        "required_total_count": sum(1 for item in matched_items + missing_items if item["required"]),
+        "required_missing_count": sum(1 for item in missing_items if item["required"]),
+        "matched_items": matched_items,
+        "missing_items": missing_items,
+    }
+
+
 def apply_folder_template(
     user,
     group: ArchiveGroup,
@@ -639,6 +748,7 @@ def apply_folder_template(
                 "reused_count": reused_count,
             },
         )
+        transaction.on_commit(_bump_facet_catalog_on_commit)
 
     return {
         "template_id": template.pk,
@@ -646,7 +756,161 @@ def apply_folder_template(
         "parent_folder_id": locked_parent.pk if locked_parent else None,
         "created_count": created_count,
         "reused_count": reused_count,
+        "matched_count": reused_count,
         "folders": applied_folders,
+    }
+
+
+def backfill_missing_template_folders(
+    user,
+    group: ArchiveGroup,
+    *,
+    template: FolderTemplate | None = None,
+    parent_folder: Folder | None = None,
+    token=None,
+) -> dict:
+    """Create missing required deliverable folders on an existing template-bound project (or bind template)."""
+    if not can_apply_folder_template(user, group, target_folder=parent_folder, token=token):
+        raise PermissionDenied("仅项目组负责人或管理员可补齐模板必交目录。")
+    if template is not None:
+        if not template.is_active:
+            raise ValidationError("目录模板不存在或已停用。")
+        if template.group_id is not None and template.group_id != group.pk:
+            raise ValidationError("该目录模板不属于当前项目组。")
+
+    created_count = 0
+    reused_count = 0
+    backfilled_folders: list[Folder] = []
+    processed_template_ids: list[int] = []
+
+    with transaction.atomic():
+        ArchiveGroup.objects.select_for_update().get(pk=group.pk)
+        locked_parent = None
+        if parent_folder is not None:
+            locked_parent = (
+                Folder.objects.select_for_update()
+                .filter(pk=parent_folder.pk, group_id=group.pk, deleted_at__isnull=True)
+                .first()
+            )
+            if locked_parent is None:
+                raise ValidationError("目标上级目录已删除或不可用。")
+            if not can_apply_folder_template(user, group, target_folder=locked_parent, token=token):
+                raise PermissionDenied("仅项目组负责人或管理员可补齐模板必交目录。")
+
+        folders_list = list(
+            Folder.objects.filter(group=group, deleted_at__isnull=True)
+            .only("id", "group_id", "parent_id", "name", "normalized_name", "template_id")
+            .order_by("name", "pk")
+        )
+        by_id = {f.pk: f for f in folders_list}
+
+        target_runs: list[tuple[FolderTemplate, Folder | None]] = []
+        if template is not None:
+            target_runs.append((template, locked_parent))
+        else:
+            bound_template_ids = sorted({f.template_id for f in folders_list if f.template_id})
+            if not bound_template_ids:
+                raise ValidationError("当前项目尚未关联任何目录模板，请先选择一个目录模板并应用。")
+            templates_by_id = {
+                t.pk: t
+                for t in FolderTemplate.objects.filter(pk__in=bound_template_ids, is_active=True).order_by("name", "pk")
+            }
+            if not templates_by_id:
+                raise ValidationError("当前项目关联的目录模板已停用或不存在，请重新选择模板。")
+            for tpl_id, tpl in templates_by_id.items():
+                parsed_nodes = _parse_template_nodes(tpl.structure_json, base_depth=0, base_rel="")
+                top_norms = {node["name"].casefold() for node in parsed_nodes}
+                app_parent_ids: list[int | None] = []
+                seen_parents: set[int | None] = set()
+                for f in folders_list:
+                    if f.template_id != tpl_id:
+                        continue
+                    p_obj = by_id.get(f.parent_id) if f.parent_id is not None else None
+                    norm = (f.normalized_name or f.name.strip().casefold()).casefold()
+                    if (p_obj is None or p_obj.template_id != tpl_id) and norm in top_norms:
+                        if f.parent_id not in seen_parents:
+                            seen_parents.add(f.parent_id)
+                            app_parent_ids.append(f.parent_id)
+                if not app_parent_ids:
+                    app_parent_ids = [locked_parent.pk if locked_parent else None]
+                for pid in app_parent_ids:
+                    if locked_parent is not None and pid != locked_parent.pk:
+                        continue
+                    p_folder = by_id.get(pid) if pid is not None else None
+                    target_runs.append((tpl, p_folder))
+
+        for tpl, run_parent in target_runs:
+            if run_parent is not None:
+                base_depth, base_rel = folder_depth_and_path(run_parent.parent, run_parent.name)
+            else:
+                base_depth, base_rel = 0, ""
+            tree = _parse_template_nodes(
+                tpl.structure_json,
+                base_depth=base_depth,
+                base_rel=base_rel,
+                max_depth=MAX_FOLDER_DEPTH,
+                max_path_length=MAX_FOLDER_PATH_LENGTH,
+            )
+            has_any_required = any(_node_subtree_has_required(n) for n in tree)
+
+            def _ensure_required_level(
+                nodes: list[dict], curr_parent: Folder | None, _tpl=tpl, _req_only=has_any_required
+            ):
+                nonlocal created_count, reused_count
+                for node in nodes:
+                    if _req_only and not _node_subtree_has_required(node):
+                        continue
+                    folder_obj, was_created = get_or_create_folder(
+                        group,
+                        curr_parent,
+                        node["name"],
+                        user,
+                        description=node["description"],
+                        allow_public_root_inbox=False,
+                    )
+                    if (
+                        was_created
+                        or folder_obj.template_id is None
+                        or (template is not None and folder_obj.template_id != _tpl.pk)
+                    ):
+                        if folder_obj.template_id != _tpl.pk:
+                            folder_obj.template = _tpl
+                            folder_obj.save(update_fields=["template"])
+                    if was_created:
+                        created_count += 1
+                    else:
+                        reused_count += 1
+                    backfilled_folders.append(folder_obj)
+                    if node["children"]:
+                        _ensure_required_level(node["children"], folder_obj)
+
+            _ensure_required_level(tree, run_parent)
+            if tpl.pk not in processed_template_ids:
+                processed_template_ids.append(tpl.pk)
+
+        AuditLog.objects.create(
+            actor=user,
+            action="folder.template.backfill",
+            object_type="Folder" if locked_parent else "ArchiveGroup",
+            object_id=str(locked_parent.pk if locked_parent else group.pk),
+            details={
+                "group_id": group.pk,
+                "template_ids": processed_template_ids,
+                "parent_folder_id": locked_parent.pk if locked_parent else None,
+                "created_count": created_count,
+                "reused_count": reused_count,
+            },
+        )
+        transaction.on_commit(_bump_facet_catalog_on_commit)
+
+    return {
+        "group_id": group.pk,
+        "template_ids": processed_template_ids,
+        "parent_folder_id": locked_parent.pk if locked_parent else None,
+        "created_count": created_count,
+        "reused_count": reused_count,
+        "matched_count": reused_count,
+        "folders": backfilled_folders,
     }
 
 

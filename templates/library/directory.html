@@ -19,6 +19,7 @@
       {% else %}
         <span class="acl-badge is-private">受限私有</span>
       {% endif %}
+      {% include 'library/partials/sensitivity_badge.html' with group=group %}
     </div>
     <p>项目组控制授权边界，多级文件夹用于日常资料归档与协作。</p>
   </div>
@@ -192,6 +193,75 @@
       <button type="button" class="button sm secondary" data-drop-retry hidden>重试</button>
     </div>
 
+    {% if can_apply_templates %}
+      {% if folder_templates or has_bound_templates or deliverable_missing_count %}
+        <section class="manage-panel template-governance-card" aria-label="目录模板绑定与补齐">
+          <div class="template-governance-head">
+            <h2>应用 / 关联目录模板</h2>
+            {% if deliverable_missing_count %}
+              <span class="workbench-pill is-overdue tabular">缺失 {{ deliverable_missing_count }} 项必交目录</span>
+            {% elif has_bound_templates %}
+              <span class="workbench-pill is-ok">已关联目录模板</span>
+            {% endif %}
+          </div>
+          <div class="template-governance-forms">
+            {% if folder_templates %}
+              <form method="post" action="{% if folder %}{% url 'apply_folder_template' group.pk folder.pk %}{% else %}{% url 'apply_group_folder_template' group.pk %}{% endif %}" class="template-governance-form">
+                {% csrf_token %}
+                <input type="hidden" name="next" value="{{ request.path }}">
+                <label class="template-governance-field" for="dir-gov-folder-template">选择目录模板
+                  <select id="dir-gov-folder-template" name="template_id" required>
+                    {% for tpl in folder_templates %}
+                      <option value="{{ tpl.pk }}"{% if preview_template_id == tpl.pk %} selected{% endif %}>{{ tpl.name }}{% if not tpl.group_id %}（全局）{% endif %}</option>
+                    {% endfor %}
+                  </select>
+                </label>
+                <button type="submit" name="action" value="preview" class="button sm secondary">预览匹配与缺口</button>
+                <button type="submit" name="action" value="apply" class="button sm primary">应用并关联模板</button>
+              </form>
+            {% endif %}
+            {% if has_bound_templates or deliverable_missing_count %}
+              <form method="post" action="{% if folder %}{% url 'backfill_folder_template' group.pk folder.pk %}{% else %}{% url 'backfill_group_folder_template' group.pk %}{% endif %}" class="template-governance-form">
+                {% csrf_token %}
+                <input type="hidden" name="next" value="{{ request.path }}">
+                {% if preview_template_id %}
+                  <input type="hidden" name="template_id" value="{{ preview_template_id }}">
+                {% endif %}
+                <button type="submit" class="button sm secondary">一键补齐缺失必交目录{% if deliverable_missing_count %}（{{ deliverable_missing_count }}）{% endif %}</button>
+              </form>
+            {% endif %}
+          </div>
+          {% if template_preview %}
+            <div class="template-preview-box" role="region" aria-label="模板应用预览">
+              <p class="muted">模板「<strong>{{ template_preview.template_name }}</strong>」预览：将关联复用 <strong class="tabular">{{ template_preview.matched_count }}</strong> 个已有目录，新建 <strong class="tabular">{{ template_preview.missing_count }}</strong> 个目录。</p>
+              <div class="template-preview-grid">
+                <div>
+                  <strong>将关联复用已有目录（{{ template_preview.matched_count }}）</strong>
+                  {% if template_preview.matched_items %}
+                    <ul class="template-preview-list">
+                      {% for item in template_preview.matched_items %}<li>{{ item.path }}{% if item.required %}（必交）{% endif %}</li>{% endfor %}
+                    </ul>
+                  {% else %}
+                    <p class="muted">暂无可复用的同名目录。</p>
+                  {% endif %}
+                </div>
+                <div>
+                  <strong>将新建目录（{{ template_preview.missing_count }}）</strong>
+                  {% if template_preview.missing_items %}
+                    <ul class="template-preview-list">
+                      {% for item in template_preview.missing_items %}<li>{{ item.path }}{% if item.required %}（必交）{% endif %}</li>{% endfor %}
+                    </ul>
+                  {% else %}
+                    <p class="muted">所有模板目录均已存在，可直接关联。</p>
+                  {% endif %}
+                </div>
+              </div>
+            </div>
+          {% endif %}
+        </section>
+      {% endif %}
+    {% endif %}
+
     {% if deliverable_progress and deliverable_progress.total_required %}
       <section class="deliverable-checklist-bar" aria-label="必交目录交付进度">
         <div class="deliverable-checklist-head">
@@ -306,16 +376,42 @@
         </div>
         <div class="bulk-selection-toolbar" data-sticky-bar>
           <span class="bulk-bar-count" data-selection-count role="status">已选 0 项</span>
+          <input type="hidden" name="next" value="{{ request.get_full_path }}">
           <div class="bulk-bar-actions">
             <button type="submit" class="button sm primary">整理 / 下载</button>
             <button type="submit" class="button sm secondary" formaction="{% url 'move_materials' %}" data-fallback-move-materials>移动所选文件</button>
             <button type="button" class="button sm secondary" data-open-move-materials-dialog hidden>移动所选文件</button>
+            {% if can_bulk_manage_page %}
+              <div class="bulk-governance-controls">
+                <label class="bulk-gov-field">状态
+                  <select name="lifecycle_status" aria-label="批量生命周期状态">
+                    <option value="">不变</option>
+                    {% for val, label in lifecycle_choices %}
+                      <option value="{{ val }}">{{ label }}</option>
+                    {% endfor %}
+                  </select>
+                </label>
+                <label class="bulk-gov-field">审阅人
+                  <select name="assigned_reviewer" aria-label="批量指派审阅人">
+                    <option value="">不变</option>
+                    {% for reviewer in reviewable_users %}
+                      <option value="{{ reviewer.pk }}">{{ reviewer|display_name }}（{{ reviewer.username }}）</option>
+                    {% endfor %}
+                  </select>
+                </label>
+                <label class="bulk-gov-field">截止
+                  <input type="date" name="due_date" aria-label="批量审阅截止日期">
+                </label>
+                <button type="submit" name="action" value="organize" class="button sm secondary" data-bulk-quick-organize>应用状态 / 审阅</button>
+              </div>
+            {% endif %}
             <button type="button" class="button sm ghost" data-clear-selection data-js-only>取消选择</button>
           </div>
         </div>
         <ul class="directory-files" data-quick-preview-scope data-kbd-list>
           {% for material in page_obj %}
             <li {% if material.can_manage %}draggable="true"{% endif %} data-material-id="{{ material.pk }}" data-material-title="{{ material.title }}" data-current-folder-id="{{ material.folder_id|default:'' }}" data-updated-token="{{ material.expected_updated_token }}">
+              <input type="hidden" name="expected_updated_at_{{ material.pk }}" value="{{ material.expected_updated_token }}">
               <label class="material-select"><input type="checkbox" name="materials" value="{{ material.pk }}"><span class="visually-hidden">选择 {{ material.title }}</span></label>
               {% with thumb_url=material|thumbnail_url %}<span class="file-badge{% if thumb_url %} has-thumb{% endif %}" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{% if thumb_url %}<img class="file-badge-thumb" src="{{ thumb_url }}" alt="" loading="lazy" decoding="async" width="44" height="32">{% else %}{{ material|ext_badge_label }}{% endif %}</span>{% endwith %}
               <div>

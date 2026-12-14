@@ -29,7 +29,14 @@ from ..models import (
     StarredMaterial,
     UploadBatch,
 )
-from ..permissions import _UNSET, accessible_materials, visible_group_id_set
+from ..permissions import (
+    _UNSET,
+    accessible_materials,
+    is_restricted_security_role,
+    is_unrestricted_staff,
+    managed_group_id_set,
+    visible_group_id_set,
+)
 from ..services.bibliography import (
     AUTHOR_ROLE_FILTER_LABELS,
     build_author_filter_q,
@@ -318,8 +325,16 @@ def workspace_recent(request):
         else set()
     )
     for entry in personal_items:
-        entry.material.is_starred = entry.material_id in starred_ids
-        entry.material.is_previewable = _is_version_previewable(entry.material.current_version)
+        mat = entry.material
+        ver = mat.current_version if mat.current_version_id else None
+        mat.is_starred = entry.material_id in starred_ids
+        mat.is_previewable = _is_version_previewable(ver)
+        entry.is_pdf = bool(ver is not None and (ver.extension or "").lower() == ".pdf")
+        entry.resume_page = (
+            entry.last_page
+            if (entry.last_page and entry.last_version_id and entry.last_version_id == mat.current_version_id)
+            else None
+        )
     for entry in team_accesses:
         entry.material.is_starred = entry.material_id in starred_ids
         entry.material.is_previewable = _is_version_previewable(entry.material.current_version)
@@ -479,6 +494,39 @@ def workbench(request):
         ).order_by("due_date", "-updated_at", "-pk")[:12]
     )
     for item in assigned_reviews:
+        item.is_overdue = bool(item.due_date and item.due_date < today)
+
+    unassigned_in_review = []
+    can_manage_any_group = False
+    if not is_restricted_security_role(request.user):
+        if is_unrestricted_staff(request.user):
+            can_manage_any_group = True
+            unassigned_in_review = list(
+                base_materials.filter(
+                    lifecycle_status=Material.LifecycleStatus.IN_REVIEW,
+                    assigned_reviewer__isnull=True,
+                ).order_by("due_date", "-updated_at", "-pk")[:12]
+            )
+        else:
+            managed_ids = managed_group_id_set(request.user)
+            if managed_ids:
+                can_manage_any_group = True
+                unassigned_in_review = list(
+                    base_materials.filter(
+                        lifecycle_status=Material.LifecycleStatus.IN_REVIEW,
+                        assigned_reviewer__isnull=True,
+                    )
+                    .filter(
+                        Exists(
+                            Material.groups.through.objects.filter(
+                                material_id=OuterRef("pk"),
+                                archivegroup_id__in=managed_ids,
+                            )
+                        )
+                    )
+                    .order_by("due_date", "-updated_at", "-pk")[:12]
+                )
+    for item in unassigned_in_review:
         item.is_overdue = bool(item.due_date and item.due_date < today)
 
     my_drafts = list(
@@ -662,6 +710,7 @@ def workbench(request):
 
     wb_card_counts = {
         "reviews": len(assigned_reviews),
+        "unassigned_reviews": len(unassigned_in_review),
         "drafts": len(my_drafts),
         "deadlines": len(upcoming_deadlines),
         "annotations": len(unresolved_annotations),
@@ -686,6 +735,8 @@ def workbench(request):
             "today": today,
             "now": now,
             "assigned_reviews": assigned_reviews,
+            "unassigned_in_review": unassigned_in_review,
+            "can_manage_any_group": can_manage_any_group,
             "my_drafts": my_drafts,
             "upcoming_deadlines": upcoming_deadlines,
             "unresolved_annotations": unresolved_annotations,

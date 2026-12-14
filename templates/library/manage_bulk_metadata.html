@@ -38,8 +38,14 @@
           <button type="button" data-file-picker-clear data-js-only hidden>清除文件</button>
         </div>
         <div id="bulk-meta-help" class="field-help">
-          必填列：<code>material_id</code>（或 <code>ID</code>）；建议保留 <code>expected_updated_at</code>（或 <code>updated_at</code>）以启用编辑冲突检查。空白单元格保持原值不变；填写 <code>__CLEAR__</code> 可清空可选字段。单次最多 500 行（10 MB）。
+          必填列：<code>material_id</code>（或 <code>ID</code>）；建议保留 <code>expected_updated_at</code>（或 <code>updated_at</code>）以启用编辑冲突检查。支持同步更新 <code>lifecycle_status</code>、<code>assigned_reviewer</code>（组内用户名）、<code>due_date</code>（YYYY-MM-DD）、<code>due_note</code> 及书目字段。空白单元格保持原值不变；填写 <code>__CLEAR__</code> 可清空可选字段。单次最多 500 行（10 MB）。
         </div>
+      </div>
+      <div class="field">
+        <label class="checkbox-field" for="id_bulk_atomic_upload">
+          <input id="id_bulk_atomic_upload" type="checkbox" name="atomic" value="1"{% if atomic_checked %} checked{% endif %}>
+          <span>全批原子提交（任一行校验失败、无权限或并发冲突时整批回滚）</span>
+        </label>
       </div>
       <div class="form-actions">
         <button type="submit" name="action" value="preview" class="button primary">上传并预检差异</button>
@@ -58,10 +64,20 @@
             {% csrf_token %}
             <input type="hidden" name="action" value="confirm">
             <input type="hidden" name="payload_json" value="{{ preview_payload_json }}">
+            <label class="checkbox-field" for="id_bulk_atomic_confirm">
+              <input id="id_bulk_atomic_confirm" type="checkbox" name="atomic" value="1"{% if atomic_checked %} checked{% endif %}>
+              <span>全批原子提交（任一行失败则全部回滚）</span>
+            </label>
             <button type="submit" class="button primary">确认应用有效更新</button>
           </form>
         {% endif %}
       </div>
+
+      {% if result.rolled_back %}
+        <div class="alert error" role="alert">
+          <strong>全批原子提交已回滚</strong>：检测到校验错误、权限受限或并发冲突，本次提交未写入任何资料更改，请修正对应行后重新提交。
+        </div>
+      {% endif %}
 
       <div class="manage-overview" aria-label="批量元数据统计">
         <span>总行数 <strong>{{ result.total_rows }}</strong></span>
@@ -94,7 +110,7 @@
                 <td data-label="资料 ID" class="tabular"><span class="cell-value">{{ row.material_id|default:'—' }}</span></td>
                 <td data-label="标题"><span class="cell-value">{{ row.title|default:'—' }}</span></td>
                 <td data-label="状态">
-                  <span class="status-word {% if row.status == 'updated' or row.status == 'ready' %}ok{% elif row.status == 'unchanged' %}neutral{% else %}bad{% endif %}">{{ row.status_label }}</span>
+                  <span class="status-word {% if row.status == 'updated' or row.status == 'ready' %}ok{% elif row.status == 'unchanged' or row.status == 'rolled_back' %}neutral{% else %}bad{% endif %}">{{ row.status_label }}</span>
                 </td>
                 <td data-label="字段差异 / 说明">
                   <span class="cell-value">

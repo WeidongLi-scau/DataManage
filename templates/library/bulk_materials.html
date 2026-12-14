@@ -62,8 +62,17 @@
         {% for cid in organize_form.cleaned_data.remove_collection_ids %}
           <input type="hidden" name="remove_collection_ids" value="{{ cid.pk }}">
         {% endfor %}
+        {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
+        <input type="hidden" name="lifecycle_status" value="{{ organize_form.lifecycle_status.value|default:'' }}">
+        <input type="hidden" name="assigned_reviewer" value="{{ organize_form.assigned_reviewer.value|default:'' }}">
+        {% if organize_form.clear_assigned_reviewer.value %}<input type="hidden" name="clear_assigned_reviewer" value="on">{% endif %}
+        <input type="hidden" name="due_date" value="{{ organize_form.due_date.value|default:'' }}">
+        {% if organize_form.clear_due_date.value %}<input type="hidden" name="clear_due_date" value="on">{% endif %}
+        <input type="hidden" name="due_note" value="{{ organize_form.due_note.value|default:'' }}">
+        {% if organize_form.clear_due_note.value %}<input type="hidden" name="clear_due_note" value="on">{% endif %}
         {% if organize_form.authorization_confirmed.value %}<input type="hidden" name="authorization_confirmed" value="on">{% endif %}
       {% else %}
+        {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
         <input type="hidden" name="target" value="{{ target.pk|default:'' }}">
       {% endif %}
       <input type="hidden" name="confirmed" value="yes">
@@ -120,8 +129,9 @@
             <input type="hidden" name="expected_updated_at_{{ material.pk }}" value="{{ material.expected_updated_at }}">
           {% endfor %}
           <input type="hidden" name="action" value="organize">
-          <h3>统一批量整理</h3>
-          <p class="muted">可一次组合修改标签、资料类型、日期、分类、目录位置、项目授权与专题合集。</p>
+          {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
+          <h3>统一批量整理与审阅指派</h3>
+          <p class="muted">可一次组合修改标签、资料类型、日期、分类、目录位置、项目授权、专题合集及审阅指派/截止日期。</p>
           <div class="form-grid">
             <div class="field">
               <label for="{{ organize_form.tags_mode.id_for_label }}">{{ organize_form.tags_mode.label }}</label>
@@ -156,6 +166,38 @@
             <div class="field">
               <label for="{{ organize_form.groups_mode.id_for_label }}">{{ organize_form.groups_mode.label }}</label>
               {{ organize_form.groups_mode }}
+            </div>
+            <div class="field">
+              <label for="{{ organize_form.lifecycle_status.id_for_label }}">{{ organize_form.lifecycle_status.label }}</label>
+              {{ organize_form.lifecycle_status }}
+              {% for err in organize_form.lifecycle_status.errors %}<small class="field-error">{{ err }}</small>{% endfor %}
+            </div>
+            <div class="field">
+              <label for="{{ organize_form.assigned_reviewer.id_for_label }}">{{ organize_form.assigned_reviewer.label }}</label>
+              {{ organize_form.assigned_reviewer }}
+              {% for err in organize_form.assigned_reviewer.errors %}<small class="field-error">{{ err }}</small>{% endfor %}
+              <label class="checkbox-field" for="{{ organize_form.clear_assigned_reviewer.id_for_label }}">
+                {{ organize_form.clear_assigned_reviewer }}
+                <span>{{ organize_form.clear_assigned_reviewer.label }}</span>
+              </label>
+            </div>
+            <div class="field">
+              <label for="{{ organize_form.due_date.id_for_label }}">{{ organize_form.due_date.label }}</label>
+              {{ organize_form.due_date }}
+              {% for err in organize_form.due_date.errors %}<small class="field-error">{{ err }}</small>{% endfor %}
+              <label class="checkbox-field" for="{{ organize_form.clear_due_date.id_for_label }}">
+                {{ organize_form.clear_due_date }}
+                <span>{{ organize_form.clear_due_date.label }}</span>
+              </label>
+            </div>
+            <div class="field">
+              <label for="{{ organize_form.due_note.id_for_label }}">{{ organize_form.due_note.label }}</label>
+              {{ organize_form.due_note }}
+              {% for err in organize_form.due_note.errors %}<small class="field-error">{{ err }}</small>{% endfor %}
+              <label class="checkbox-field" for="{{ organize_form.clear_due_note.id_for_label }}">
+                {{ organize_form.clear_due_note }}
+                <span>{{ organize_form.clear_due_note.label }}</span>
+              </label>
             </div>
           </div>
           <fieldset class="manage-checks">

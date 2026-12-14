@@ -20,7 +20,7 @@
 
   @media (min-width: 64rem) {
     .workbench-summary {
-      grid-template-columns: repeat(6, minmax(0, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(8.25rem, 1fr));
     }
   }
 
@@ -264,6 +264,13 @@
     font-weight: 660;
     line-height: 1.35;
     color: var(--text);
+  }
+
+  .workbench-card-head-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-shrink: 0;
   }
 
   .workbench-card-count {

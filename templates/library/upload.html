@@ -208,8 +208,8 @@
     <h2>归档信息</h2>
     <div class="form-grid">
       {% for field in form %}
-        {% if field.name == 'record_type' or field.name == 'title' or field.name == 'description' or field.name == 'category' or field.name == 'tags' or field.name == 'document_date' or field.name == 'version_label' or field.name == 'change_note' %}
-          <div class="field {% if field.name == 'description' or field.name == 'change_note' %}wide{% endif %}" data-field="{{ field.name }}"{% if field.name == 'tags' %} data-tag-suggest-url="{% url 'tags_suggest' %}"{% endif %}>
+        {% if field.name == 'record_type' or field.name == 'title' or field.name == 'description' or field.name == 'category' or field.name == 'tags' or field.name == 'document_date' or field.name == 'version_label' or field.name == 'change_note' or field.name == 'lifecycle_status' or field.name == 'assigned_reviewer' or field.name == 'due_date' or field.name == 'due_note' %}
+          <div class="field {% if field.name == 'description' or field.name == 'change_note' or field.name == 'due_note' %}wide{% endif %}" data-field="{{ field.name }}"{% if field.name == 'tags' %} data-tag-suggest-url="{% url 'tags_suggest' %}"{% endif %}>
             <label for="{{ field.id_for_label }}">{{ field.label }}</label>
             {{ field }}
             {% for error in field.errors %}

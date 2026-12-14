@@ -20,6 +20,7 @@ from django.views.decorators.http import require_POST
 from ...forms import UploadMetadataForm
 from ...models import (
     ArchiveGroup,
+    AuditLog,
     Folder,
     Journal,
     Material,
@@ -30,6 +31,7 @@ from ...models import (
     UploadBatchItem,
 )
 from ...permissions import (
+    _user_role_map_for_groups,
     accessible_collections,
     accessible_groups,
     accessible_materials,
@@ -37,6 +39,8 @@ from ...permissions import (
     can_publish_to_group,
     can_write_folder,
     find_accessible_hash_matches,
+    is_restricted_security_role,
+    is_unrestricted_staff,
     requires_public_upload_confirmation,
 )
 from ...services import uploads as uploads_service
@@ -50,7 +54,9 @@ from ...services.folders import (
     visible_folders,
 )
 from ...services.material_ops import create_material_version_with_notes, normalize_version_notes
+from ...services.material_ops.organize import eligible_reviewers_for_groups
 from ...services.metadata_schemas import build_extra_metadata_form_groups, extract_extra_metadata_from_post
+from ...services.notifications import notify_review_assigned
 from ...services.uploads import (
     ContentSecurityBlockedError,
     StagedUploadedFile,
@@ -167,10 +173,12 @@ def upload(request):
     public_group_ids = [group.pk for group in allowed_group_list if group.is_public]
     has_private_groups = any(not group.is_public for group in allowed_group_list)
     allowed_collections = accessible_collections(request.user).filter(groups__in=allowed_groups).distinct()
+    reviewer_qs = eligible_reviewers_for_groups(allowed_group_list)
     form = UploadMetadataForm(
         request.POST if request.method == "POST" else None,
         group_queryset=allowed_groups,
         collection_queryset=allowed_collections,
+        reviewer_queryset=reviewer_qs,
     )
     if request.method == "GET":
         private_groups = [group for group in allowed_group_list if not group.is_public][:2]
@@ -342,6 +350,12 @@ def upload(request):
                     journals_by_id = {j.pk: j for j in Journal.objects.filter(is_active=True)}
                     confirm_public_flag = bool(staged_payload.get("confirm_public"))
                     record_type_val = staged_payload.get("record_type") or Material.RecordType.MATERIAL
+                    staged_reviewer_id = staged_payload.get("assigned_reviewer_id")
+                    staged_reviewer_obj = (
+                        reviewer_qs.filter(pk=staged_reviewer_id).first() if staged_reviewer_id else None
+                    )
+                    staged_due_date = parse_safe_date(staged_payload.get("due_date") or "")
+                    staged_due_note = strip_nul(staged_payload.get("due_note") or "").strip()[:255]
 
                     for item_meta, (mode, target_pk) in zip(staged_items, file_resolutions, strict=True):
                         staged_path = item_meta.get("staged_path")
@@ -529,6 +543,31 @@ def upload(request):
                                         save_publication_fn=call_save_pub_fn,
                                         create_version_fn=uploads_mod.create_version,
                                     )
+                                    gov_fields: list[str] = []
+                                    if staged_reviewer_obj is not None:
+                                        material.assigned_reviewer = staged_reviewer_obj
+                                        gov_fields.append("assigned_reviewer")
+                                    if staged_due_date is not None:
+                                        material.due_date = staged_due_date
+                                        gov_fields.append("due_date")
+                                    if staged_due_note:
+                                        material.due_note = staged_due_note
+                                        gov_fields.append("due_note")
+                                    if gov_fields:
+                                        material.save(update_fields=[*gov_fields, "updated_at"])
+                                    if staged_reviewer_obj is not None:
+                                        AuditLog.objects.create(
+                                            actor=request.user,
+                                            action="material.reviewer.assign",
+                                            object_type="Material",
+                                            object_id=str(material.pk),
+                                            details={
+                                                "before": {"assigned_reviewer_id": None},
+                                                "after": {"assigned_reviewer_id": staged_reviewer_obj.pk},
+                                                "changed_fields": ["assigned_reviewer_id"],
+                                            },
+                                        )
+                                        notify_review_assigned(material, staged_reviewer_obj, actor=request.user)
                                     audit_kwargs = {
                                         "file_name": clean_name,
                                         "size": uploaded.size,
@@ -723,6 +762,17 @@ def upload(request):
                     selected_folder.group_id
                 }:
                     form.add_error("groups", "目录上传只能使用该目录所属项目的授权。")
+            if form.is_valid() and files and not form.errors:
+                chosen_reviewer = form.cleaned_data.get("assigned_reviewer")
+                if chosen_reviewer is not None:
+                    if not chosen_reviewer.is_active or is_restricted_security_role(chosen_reviewer):
+                        form.add_error("assigned_reviewer", "所选审阅人不可用。")
+                    elif not is_unrestricted_staff(chosen_reviewer):
+                        priv_gids = {g.pk for g in form.cleaned_data["groups"] if not g.is_public}
+                        if priv_gids:
+                            rev_roles = _user_role_map_for_groups(chosen_reviewer, priv_gids)
+                            if any(rev_roles.get(gid) is None for gid in priv_gids):
+                                form.add_error("assigned_reviewer", "所选审阅人不是所选项目组的有效成员。")
 
             extract_zip_requested = request.POST.get("extract_zip") in {"1", "true", "on", "yes"}
             if form.is_valid() and files and not form.errors and extract_zip_requested:
@@ -1056,9 +1106,16 @@ def upload(request):
                             },
                         }
                     )
-                explicit_lifecycle = strip_nul(request.POST.get("lifecycle_status") or "").strip().lower()
+                explicit_lifecycle = (
+                    strip_nul(form.cleaned_data.get("lifecycle_status") or request.POST.get("lifecycle_status") or "")
+                    .strip()
+                    .lower()
+                )
                 if explicit_lifecycle not in Material.LifecycleStatus.values:
                     explicit_lifecycle = ""
+                chosen_reviewer = form.cleaned_data.get("assigned_reviewer")
+                chosen_due_date = form.cleaned_data.get("due_date")
+                chosen_due_note = strip_nul(form.cleaned_data.get("due_note") or "").strip()[:255]
                 request.session[f"{_PENDING_UPLOAD_PREFIX}{pending_upload_token}"] = {
                     "user_id": request.user.pk,
                     "created_at": time_mod.time(),
@@ -1068,15 +1125,25 @@ def upload(request):
                     "confirm_public": request.POST.get("confirm_public") == "yes",
                     "record_type": form.cleaned_data["record_type"],
                     "lifecycle_status": explicit_lifecycle,
+                    "assigned_reviewer_id": chosen_reviewer.pk if chosen_reviewer else None,
+                    "due_date": chosen_due_date.isoformat() if chosen_due_date else "",
+                    "due_note": chosen_due_note,
                     "extra_metadata": dict(extra_metadata_values),
                     "batch_id": existing_batch.pk if existing_batch else None,
                     "items": staged_items,
                 }
                 duplicate_confirmation_items = unresolved_duplicates
             elif form.is_valid() and files and not form.errors:
-                explicit_lifecycle = strip_nul(request.POST.get("lifecycle_status") or "").strip().lower()
+                explicit_lifecycle = (
+                    strip_nul(form.cleaned_data.get("lifecycle_status") or request.POST.get("lifecycle_status") or "")
+                    .strip()
+                    .lower()
+                )
                 if explicit_lifecycle not in Material.LifecycleStatus.values:
                     explicit_lifecycle = ""
+                chosen_reviewer = form.cleaned_data.get("assigned_reviewer")
+                chosen_due_date = form.cleaned_data.get("due_date")
+                chosen_due_note = strip_nul(form.cleaned_data.get("due_note") or "").strip()[:255]
                 batch = existing_batch
                 failed_count = 0
                 item_results = []
@@ -1280,6 +1347,31 @@ def upload(request):
                                     save_publication_fn=call_save_pub_fn,
                                     create_version_fn=uploads_mod.create_version,
                                 )
+                                gov_fields: list[str] = []
+                                if chosen_reviewer is not None:
+                                    material.assigned_reviewer = chosen_reviewer
+                                    gov_fields.append("assigned_reviewer")
+                                if chosen_due_date is not None:
+                                    material.due_date = chosen_due_date
+                                    gov_fields.append("due_date")
+                                if chosen_due_note:
+                                    material.due_note = chosen_due_note
+                                    gov_fields.append("due_note")
+                                if gov_fields:
+                                    material.save(update_fields=[*gov_fields, "updated_at"])
+                                if chosen_reviewer is not None:
+                                    AuditLog.objects.create(
+                                        actor=request.user,
+                                        action="material.reviewer.assign",
+                                        object_type="Material",
+                                        object_id=str(material.pk),
+                                        details={
+                                            "before": {"assigned_reviewer_id": None},
+                                            "after": {"assigned_reviewer_id": chosen_reviewer.pk},
+                                            "changed_fields": ["assigned_reviewer_id"],
+                                        },
+                                    )
+                                    notify_review_assigned(material, chosen_reviewer, actor=request.user)
                                 audit_kwargs = {
                                     "file_name": clean_name,
                                     "size": uploaded.size,
