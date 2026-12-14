@@ -8,6 +8,12 @@ from django.urls import reverse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET
 
+from ..permissions import is_unrestricted_staff
+from ..services.material_query import (
+    AUTHOR_ROLE_UNSPECIFIED_SENTINEL,
+    CAS_UNCLASSIFIED_SENTINEL,
+    CCF_UNCLASSIFIED_SENTINEL,
+)
 from ..services.stats import (
     MAX_STATS_YEAR,
     MIN_STATS_YEAR,
@@ -81,6 +87,7 @@ def _build_year_bar_chart(year_series: list[dict]) -> dict | None:
         bars.append(
             {
                 "label": str(row.get("label") or row.get("year") or ""),
+                "year": row.get("year"),
                 "count": cnt,
                 "with_file": int(row.get("with_file") or 0),
                 "x": bar_x,
@@ -91,6 +98,7 @@ def _build_year_bar_chart(year_series: list[dict]) -> dict | None:
                 "value_y": max(14.0, round(bar_y - 6.0, 1)),
                 "label_y": bottom + 20,
                 "show_x_label": show_label,
+                "url": row.get("url", ""),
             }
         )
 
@@ -153,6 +161,7 @@ def _build_horizontal_bar_chart(rows: list[dict], *, bar_class: str = "is-accent
                 "bar_h": bar_h,
                 "value_x": value_x,
                 "bar_class": bar_class,
+                "url": row.get("url", ""),
             }
         )
 
@@ -203,6 +212,7 @@ def _build_sla_bar_chart(review_sla: dict) -> dict | None:
                 "width": max(2.0, seg_w),
                 "height": bar_h,
                 "css_class": css_cls,
+                "url": review_sla.get(f"{key}_url", ""),
             }
         )
         curr_x += seg_w
@@ -264,9 +274,48 @@ def research_stats(request):
         pub_query_params["year_from"] = str(year_from)
     if year_to is not None:
         pub_query_params["year_to"] = str(year_to)
-    publications_filtered_url = (
-        f"{reverse('publications')}?{urlencode(pub_query_params)}" if pub_query_params else reverse("publications")
-    )
+    publications_url = reverse("publications")
+    home_url = reverse("home")
+
+    def _build_pub_url(**extra: str) -> str:
+        merged = dict(pub_query_params)
+        for k, v in extra.items():
+            if v:
+                merged[k] = v
+        return f"{publications_url}?{urlencode(merged)}" if merged else publications_url
+
+    def _build_home_url(**extra: str) -> str:
+        merged: dict[str, str] = {}
+        if group_id is not None:
+            merged["group"] = str(group_id)
+        for k, v in extra.items():
+            if v:
+                merged[k] = v
+        return f"{home_url}?{urlencode(merged)}" if merged else home_url
+
+    publications_filtered_url = _build_pub_url()
+
+    for row in stats["year_series"]:
+        yr = row.get("year")
+        row["url"] = _build_pub_url(year=str(yr)) if yr is not None else publications_filtered_url
+    for row in stats["cas_distribution"]:
+        row["url"] = _build_pub_url(cas_partition=str(row.get("key") or ""))
+    for row in stats["ccf_distribution"]:
+        row["url"] = _build_pub_url(ccf_rank=str(row.get("key") or ""))
+    for row in stats["author_role_summary"]:
+        row["url"] = _build_pub_url(author_role=str(row.get("key") or ""))
+
+    sla_review_url = _build_home_url(lifecycle_status="in_review")
+    sla_urls = {
+        "on_track_url": sla_review_url,
+        "due_soon_url": sla_review_url,
+        "overdue_url": sla_review_url,
+        "all_materials_url": _build_home_url(),
+        "draft_url": _build_home_url(lifecycle_status="draft"),
+        "in_review_url": sla_review_url,
+        "approved_url": _build_home_url(lifecycle_status="approved"),
+    }
+    stats["review_sla"].update(sla_urls)
 
     year_chart = _build_year_bar_chart(stats["year_series"])
     cas_chart = _build_horizontal_bar_chart(stats["cas_distribution"], bar_class="is-accent")
@@ -275,6 +324,10 @@ def research_stats(request):
     sla_chart = _build_sla_bar_chart(stats["review_sla"])
 
     has_active_filters = bool(group_id is not None or year_from is not None or year_to is not None)
+    can_manage_journals = is_unrestricted_staff(request.user)
+    manage_journals_unclassified_url = (
+        f"{reverse('manage_journals')}?{urlencode({'filter': 'unclassified'})}" if can_manage_journals else ""
+    )
 
     return render(
         request,
@@ -293,6 +346,12 @@ def research_stats(request):
             "has_active_filters": has_active_filters,
             "filter_error": filter_error,
             "publications_filtered_url": publications_filtered_url,
+            "can_manage_journals": can_manage_journals,
+            "manage_journals_unclassified_url": manage_journals_unclassified_url,
+            "publications_unclassified_cas_url": _build_pub_url(cas_partition=CAS_UNCLASSIFIED_SENTINEL),
+            "publications_unclassified_ccf_url": _build_pub_url(ccf_rank=CCF_UNCLASSIFIED_SENTINEL),
+            "publications_unspecified_role_url": _build_pub_url(author_role=AUTHOR_ROLE_UNSPECIFIED_SENTINEL),
+            "sla_urls": sla_urls,
             "year_chart": year_chart,
             "cas_chart": cas_chart,
             "ccf_chart": ccf_chart,

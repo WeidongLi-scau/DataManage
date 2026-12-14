@@ -18,6 +18,22 @@
           {% if material.publication.displayed_journal_with_abbr %}
             <div><dt>期刊 / 来源</dt><dd>{{ material.publication.displayed_journal_with_abbr }}</dd></div>
           {% endif %}
+          {% with pub_journal=material.publication.journal %}
+            {% if pub_journal %}
+              <div>
+                <dt>期刊分级</dt>
+                <dd>
+                  <span class="tag-row">
+                    <span class="tag">中科院分区：{{ pub_journal.cas_partition|default:'未分区' }}</span>
+                    {% if pub_journal.is_top %}<span class="tag">Top</span>{% endif %}
+                    <span class="tag">{% if pub_journal.ccf_rank %}CCF {{ pub_journal.ccf_rank }}{% else %}CCF 未评级{% endif %}</span>
+                    {% if pub_journal.impact_factor %}<span class="tag tabular">IF {{ pub_journal.impact_factor }}</span>{% endif %}
+                    {% if is_admin_viewer %}<a class="table-action" href="{% url 'edit_journal' pub_journal.pk %}">编辑期刊</a>{% endif %}
+                  </span>
+                </dd>
+              </div>
+            {% endif %}
+          {% endwith %}
           {% if material.publication.volume or material.publication.issue %}
             <div><dt>卷 / 期</dt><dd class="tabular">{{ material.publication.volume|default:'—' }} / {{ material.publication.issue|default:'—' }}</dd></div>
           {% endif %}

@@ -87,7 +87,7 @@
       </div>
       {% if year_chart %}
         <div class="stats-chart-frame">
-          <svg role="img" aria-labelledby="year-chart-title" viewBox="0 0 {{ year_chart.width }} {{ year_chart.height }}" class="stats-svg-chart">
+          <svg role="group" aria-labelledby="year-chart-title" viewBox="0 0 {{ year_chart.width }} {{ year_chart.height }}" class="stats-svg-chart">
             <title id="year-chart-title">年度发文数量柱状图，共 {{ year_chart.total }} 篇带年份成果</title>
             {% for tick in year_chart.gridlines %}
               <line class="stats-gridline" x1="{{ tick.x1 }}" y1="{{ tick.y }}" x2="{{ tick.x2 }}" y2="{{ tick.y }}"/>
@@ -95,9 +95,15 @@
             {% endfor %}
             <line class="stats-axis-line" x1="{{ year_chart.axis_left }}" y1="{{ year_chart.baseline_y }}" x2="{{ year_chart.axis_right }}" y2="{{ year_chart.baseline_y }}"/>
             {% for bar in year_chart.bars %}
-              <rect class="stats-bar-primary" x="{{ bar.x }}" y="{{ bar.y }}" width="{{ bar.width }}" height="{{ bar.height }}" rx="3">
-                <title>{{ bar.label }} 年：{{ bar.count }} 篇（含附件 {{ bar.with_file }} 篇）</title>
-              </rect>
+              {% if bar.count > 0 %}
+                <a class="stats-chart-link" href="{{ bar.url }}" aria-label="筛选 {{ bar.label }} 年发表的 {{ bar.count }} 篇成果">
+                  <rect class="stats-bar-primary" x="{{ bar.x }}" y="{{ bar.y }}" width="{{ bar.width }}" height="{{ bar.height }}" rx="3"/>
+                </a>
+              {% else %}
+                <rect class="stats-bar-primary" x="{{ bar.x }}" y="{{ bar.y }}" width="{{ bar.width }}" height="{{ bar.height }}" rx="3">
+                  <title>{{ bar.label }} 年：{{ bar.count }} 篇（含附件 {{ bar.with_file }} 篇）</title>
+                </rect>
+              {% endif %}
               <text class="stats-bar-value" x="{{ bar.center_x }}" y="{{ bar.value_y }}" text-anchor="middle">{{ bar.count }}</text>
               {% if bar.show_x_label %}
                 <text class="stats-axis-label" x="{{ bar.center_x }}" y="{{ bar.label_y }}" text-anchor="middle">{{ bar.label }}</text>
@@ -105,29 +111,32 @@
             {% endfor %}
           </svg>
         </div>
-        <div class="table-wrap">
-          <table class="stats-data-table">
-            <caption>年度发文统计明细表</caption>
-            <thead>
-              <tr>
-                <th scope="col">发表年份</th>
-                <th scope="col" class="stats-num-col">成果数</th>
-                <th scope="col" class="stats-num-col">含附件</th>
-                <th scope="col" class="stats-num-col">仅书目</th>
-              </tr>
-            </thead>
-            <tbody>
-              {% for row in stats.year_series %}
+        <details class="stats-table-disclosure">
+          <summary class="stats-disclosure-summary">查看年度明细数据表（{{ stats.year_series|length }} 年）</summary>
+          <div class="table-wrap">
+            <table class="stats-data-table">
+              <caption>年度发文统计明细表</caption>
+              <thead>
                 <tr>
-                  <th scope="row" class="tabular">{{ row.label }}</th>
-                  <td class="stats-num-col tabular">{{ row.count }}</td>
-                  <td class="stats-num-col tabular">{{ row.with_file }}</td>
-                  <td class="stats-num-col tabular">{{ row.without_file }}</td>
+                  <th scope="col">发表年份</th>
+                  <th scope="col" class="stats-num-col">成果数</th>
+                  <th scope="col" class="stats-num-col">含附件</th>
+                  <th scope="col" class="stats-num-col">仅书目</th>
                 </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {% for row in stats.year_series %}
+                  <tr>
+                    <th scope="row" class="tabular"><a class="stats-table-link" href="{{ row.url }}">{{ row.label }}</a></th>
+                    <td class="stats-num-col tabular"><a class="stats-table-link" href="{{ row.url }}">{{ row.count }}</a></td>
+                    <td class="stats-num-col tabular">{{ row.with_file }}</td>
+                    <td class="stats-num-col tabular">{{ row.without_file }}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </details>
       {% else %}
         <div class="stats-empty-note">当前筛选条件下暂无带年份的已发表成果记录。</div>
       {% endif %}
@@ -140,41 +149,55 @@
       </div>
       {% if cas_chart %}
         <div class="stats-chart-frame">
-          <svg role="img" aria-labelledby="cas-chart-title" viewBox="0 0 {{ cas_chart.width }} {{ cas_chart.height }}" class="stats-svg-chart">
+          <svg role="group" aria-labelledby="cas-chart-title" viewBox="0 0 {{ cas_chart.width }} {{ cas_chart.height }}" class="stats-svg-chart">
             <title id="cas-chart-title">中科院分区分布横向条形图</title>
             {% for item in cas_chart.items %}
               <text class="stats-bar-label" x="{{ item.label_x }}" y="{{ item.text_y }}" text-anchor="end">{{ item.label }}</text>
-              <rect class="stats-bar-track" x="{{ item.bar_x }}" y="{{ item.rect_y }}" width="{{ item.track_w }}" height="{{ item.bar_h }}" rx="4"/>
-              {% if item.bar_w > 0 %}
-                <rect class="stats-bar-fill {{ item.bar_class }}" x="{{ item.bar_x }}" y="{{ item.rect_y }}" width="{{ item.bar_w }}" height="{{ item.bar_h }}" rx="4">
-                  <title>{{ item.label }}：{{ item.value_text }}</title>
-                </rect>
-              {% endif %}
+              <a class="stats-chart-link" href="{{ item.url }}" aria-label="筛选{{ item.label }}成果（{{ item.value_text }}）">
+                <rect class="stats-bar-track" x="{{ item.bar_x }}" y="{{ item.rect_y }}" width="{{ item.track_w }}" height="{{ item.bar_h }}" rx="4"/>
+                {% if item.bar_w > 0 %}
+                  <rect class="stats-bar-fill {{ item.bar_class }}" x="{{ item.bar_x }}" y="{{ item.rect_y }}" width="{{ item.bar_w }}" height="{{ item.bar_h }}" rx="4"/>
+                {% endif %}
+              </a>
               <text class="stats-bar-value" x="{{ item.value_x }}" y="{{ item.text_y }}" text-anchor="start">{{ item.value_text }}</text>
             {% endfor %}
           </svg>
         </div>
-        <div class="table-wrap">
-          <table class="stats-data-table">
-            <caption>中科院分区分布表</caption>
-            <thead>
-              <tr>
-                <th scope="col">分区</th>
-                <th scope="col" class="stats-num-col">篇数</th>
-                <th scope="col" class="stats-num-col">占比</th>
-              </tr>
-            </thead>
-            <tbody>
-              {% for row in stats.cas_distribution %}
+        <details class="stats-table-disclosure">
+          <summary class="stats-disclosure-summary">查看中科院分区明细数据表（{{ stats.cas_distribution|length }} 档）</summary>
+          <div class="table-wrap">
+            <table class="stats-data-table">
+              <caption>中科院分区分布表</caption>
+              <thead>
                 <tr>
-                  <th scope="row">{{ row.label }}</th>
-                  <td class="stats-num-col tabular">{{ row.count }}</td>
-                  <td class="stats-num-col tabular">{{ row.percent|floatformat:1 }}%</td>
+                  <th scope="col">分区</th>
+                  <th scope="col" class="stats-num-col">篇数</th>
+                  <th scope="col" class="stats-num-col">占比</th>
                 </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {% for row in stats.cas_distribution %}
+                  <tr>
+                    <th scope="row"><a class="stats-table-link" href="{{ row.url }}">{{ row.label }}</a></th>
+                    <td class="stats-num-col tabular"><a class="stats-table-link" href="{{ row.url }}">{{ row.count }}</a></td>
+                    <td class="stats-num-col tabular">{{ row.percent|floatformat:1 }}%</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </details>
+        {% if stats.overview.unclassified_cas_count %}
+          <div class="stats-panel-prompt">
+            <span>尚有 <strong class="tabular">{{ stats.overview.unclassified_cas_count }}</strong> 篇成果未命中中科院分区。</span>
+            <span class="stats-prompt-actions">
+              <a class="stats-table-link" href="{{ publications_unclassified_cas_url }}">查看未分区成果</a>
+              {% if can_manage_journals %}
+                <a class="stats-table-link" href="{{ manage_journals_unclassified_url }}">前往期刊库补全分区</a>
+              {% endif %}
+            </span>
+          </div>
+        {% endif %}
       {% else %}
         <div class="stats-empty-note">当前筛选条件下暂无已发表成果分区数据。</div>
       {% endif %}
@@ -187,41 +210,55 @@
       </div>
       {% if ccf_chart %}
         <div class="stats-chart-frame">
-          <svg role="img" aria-labelledby="ccf-chart-title" viewBox="0 0 {{ ccf_chart.width }} {{ ccf_chart.height }}" class="stats-svg-chart">
+          <svg role="group" aria-labelledby="ccf-chart-title" viewBox="0 0 {{ ccf_chart.width }} {{ ccf_chart.height }}" class="stats-svg-chart">
             <title id="ccf-chart-title">CCF 等级分布横向条形图</title>
             {% for item in ccf_chart.items %}
               <text class="stats-bar-label" x="{{ item.label_x }}" y="{{ item.text_y }}" text-anchor="end">{{ item.label }}</text>
-              <rect class="stats-bar-track" x="{{ item.bar_x }}" y="{{ item.rect_y }}" width="{{ item.track_w }}" height="{{ item.bar_h }}" rx="4"/>
-              {% if item.bar_w > 0 %}
-                <rect class="stats-bar-fill {{ item.bar_class }}" x="{{ item.bar_x }}" y="{{ item.rect_y }}" width="{{ item.bar_w }}" height="{{ item.bar_h }}" rx="4">
-                  <title>{{ item.label }}：{{ item.value_text }}</title>
-                </rect>
-              {% endif %}
+              <a class="stats-chart-link" href="{{ item.url }}" aria-label="筛选 {{ item.label }} 成果（{{ item.value_text }}）">
+                <rect class="stats-bar-track" x="{{ item.bar_x }}" y="{{ item.rect_y }}" width="{{ item.track_w }}" height="{{ item.bar_h }}" rx="4"/>
+                {% if item.bar_w > 0 %}
+                  <rect class="stats-bar-fill {{ item.bar_class }}" x="{{ item.bar_x }}" y="{{ item.rect_y }}" width="{{ item.bar_w }}" height="{{ item.bar_h }}" rx="4"/>
+                {% endif %}
+              </a>
               <text class="stats-bar-value" x="{{ item.value_x }}" y="{{ item.text_y }}" text-anchor="start">{{ item.value_text }}</text>
             {% endfor %}
           </svg>
         </div>
-        <div class="table-wrap">
-          <table class="stats-data-table">
-            <caption>CCF 等级分布表</caption>
-            <thead>
-              <tr>
-                <th scope="col">CCF 等级</th>
-                <th scope="col" class="stats-num-col">篇数</th>
-                <th scope="col" class="stats-num-col">占比</th>
-              </tr>
-            </thead>
-            <tbody>
-              {% for row in stats.ccf_distribution %}
+        <details class="stats-table-disclosure">
+          <summary class="stats-disclosure-summary">查看 CCF 等级明细数据表（{{ stats.ccf_distribution|length }} 档）</summary>
+          <div class="table-wrap">
+            <table class="stats-data-table">
+              <caption>CCF 等级分布表</caption>
+              <thead>
                 <tr>
-                  <th scope="row">{{ row.label }}</th>
-                  <td class="stats-num-col tabular">{{ row.count }}</td>
-                  <td class="stats-num-col tabular">{{ row.percent|floatformat:1 }}%</td>
+                  <th scope="col">CCF 等级</th>
+                  <th scope="col" class="stats-num-col">篇数</th>
+                  <th scope="col" class="stats-num-col">占比</th>
                 </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {% for row in stats.ccf_distribution %}
+                  <tr>
+                    <th scope="row"><a class="stats-table-link" href="{{ row.url }}">{{ row.label }}</a></th>
+                    <td class="stats-num-col tabular"><a class="stats-table-link" href="{{ row.url }}">{{ row.count }}</a></td>
+                    <td class="stats-num-col tabular">{{ row.percent|floatformat:1 }}%</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </details>
+        {% if stats.overview.unclassified_ccf_count %}
+          <div class="stats-panel-prompt">
+            <span>尚有 <strong class="tabular">{{ stats.overview.unclassified_ccf_count }}</strong> 篇成果未关联 CCF 等级。</span>
+            <span class="stats-prompt-actions">
+              <a class="stats-table-link" href="{{ publications_unclassified_ccf_url }}">查看未评级成果</a>
+              {% if can_manage_journals %}
+                <a class="stats-table-link" href="{{ manage_journals_unclassified_url }}">前往期刊库同步或补全</a>
+              {% endif %}
+            </span>
+          </div>
+        {% endif %}
       {% else %}
         <div class="stats-empty-note">当前筛选条件下暂无已发表成果 CCF 分级数据。</div>
       {% endif %}
@@ -234,41 +271,52 @@
       </div>
       {% if role_chart %}
         <div class="stats-chart-frame">
-          <svg role="img" aria-labelledby="role-chart-title" viewBox="0 0 {{ role_chart.width }} {{ role_chart.height }}" class="stats-svg-chart">
+          <svg role="group" aria-labelledby="role-chart-title" viewBox="0 0 {{ role_chart.width }} {{ role_chart.height }}" class="stats-svg-chart">
             <title id="role-chart-title">作者署名角色分布横向条形图</title>
             {% for item in role_chart.items %}
               <text class="stats-bar-label" x="{{ item.label_x }}" y="{{ item.text_y }}" text-anchor="end">{{ item.label }}</text>
-              <rect class="stats-bar-track" x="{{ item.bar_x }}" y="{{ item.rect_y }}" width="{{ item.track_w }}" height="{{ item.bar_h }}" rx="4"/>
-              {% if item.bar_w > 0 %}
-                <rect class="stats-bar-fill {{ item.bar_class }}" x="{{ item.bar_x }}" y="{{ item.rect_y }}" width="{{ item.bar_w }}" height="{{ item.bar_h }}" rx="4">
-                  <title>{{ item.label }}：{{ item.value_text }}</title>
-                </rect>
-              {% endif %}
+              <a class="stats-chart-link" href="{{ item.url }}" aria-label="筛选署名角色为 {{ item.label }} 的成果（{{ item.value_text }}）">
+                <rect class="stats-bar-track" x="{{ item.bar_x }}" y="{{ item.rect_y }}" width="{{ item.track_w }}" height="{{ item.bar_h }}" rx="4"/>
+                {% if item.bar_w > 0 %}
+                  <rect class="stats-bar-fill {{ item.bar_class }}" x="{{ item.bar_x }}" y="{{ item.rect_y }}" width="{{ item.bar_w }}" height="{{ item.bar_h }}" rx="4"/>
+                {% endif %}
+              </a>
               <text class="stats-bar-value" x="{{ item.value_x }}" y="{{ item.text_y }}" text-anchor="start">{{ item.value_text }}</text>
             {% endfor %}
           </svg>
         </div>
-        <div class="table-wrap">
-          <table class="stats-data-table">
-            <caption>作者署名角色分布表</caption>
-            <thead>
-              <tr>
-                <th scope="col">署名角色</th>
-                <th scope="col" class="stats-num-col">篇数</th>
-                <th scope="col" class="stats-num-col">占比</th>
-              </tr>
-            </thead>
-            <tbody>
-              {% for row in stats.author_role_summary %}
+        <details class="stats-table-disclosure">
+          <summary class="stats-disclosure-summary">查看作者署名角色明细数据表（{{ stats.author_role_summary|length }} 项）</summary>
+          <div class="table-wrap">
+            <table class="stats-data-table">
+              <caption>作者署名角色分布表</caption>
+              <thead>
                 <tr>
-                  <th scope="row">{{ row.label }}</th>
-                  <td class="stats-num-col tabular">{{ row.count }}</td>
-                  <td class="stats-num-col tabular">{{ row.percent|floatformat:1 }}%</td>
+                  <th scope="col">署名角色</th>
+                  <th scope="col" class="stats-num-col">篇数</th>
+                  <th scope="col" class="stats-num-col">占比</th>
                 </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {% for row in stats.author_role_summary %}
+                  <tr>
+                    <th scope="row"><a class="stats-table-link" href="{{ row.url }}">{{ row.label }}</a></th>
+                    <td class="stats-num-col tabular"><a class="stats-table-link" href="{{ row.url }}">{{ row.count }}</a></td>
+                    <td class="stats-num-col tabular">{{ row.percent|floatformat:1 }}%</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </details>
+        {% if stats.overview.unspecified_author_role_count %}
+          <div class="stats-panel-prompt">
+            <span>尚有 <strong class="tabular">{{ stats.overview.unspecified_author_role_count }}</strong> 篇成果未标注一作/通讯署名角色。</span>
+            <span class="stats-prompt-actions">
+              <a class="stats-table-link" href="{{ publications_unspecified_role_url }}">查看未标注成果</a>
+            </span>
+          </div>
+        {% endif %}
       {% else %}
         <div class="stats-empty-note">当前筛选条件下暂无作者署名角色数据。</div>
       {% endif %}
@@ -281,60 +329,63 @@
       </div>
       {% if sla_chart %}
         <div class="stats-chart-frame">
-          <svg role="img" aria-labelledby="sla-chart-title" viewBox="0 0 {{ sla_chart.width }} {{ sla_chart.height }}" class="stats-svg-chart">
+          <svg role="group" aria-labelledby="sla-chart-title" viewBox="0 0 {{ sla_chart.width }} {{ sla_chart.height }}" class="stats-svg-chart">
             <title id="sla-chart-title">审阅截止期按期与逾期占比图，共 {{ sla_chart.total }} 项设定期限资料</title>
             <rect class="stats-bar-track" x="{{ sla_chart.bar_x }}" y="{{ sla_chart.bar_y }}" width="{{ sla_chart.bar_w }}" height="{{ sla_chart.bar_h }}" rx="4"/>
             {% for seg in sla_chart.segments %}
-              <rect class="{{ seg.css_class }}" x="{{ seg.x }}" y="{{ seg.y }}" width="{{ seg.width }}" height="{{ seg.height }}" rx="3">
-                <title>{{ seg.label }}：{{ seg.count }} 项（{{ seg.percent|floatformat:1 }}%）</title>
-              </rect>
+              <a class="stats-chart-link" href="{{ seg.url }}" aria-label="查看审阅中资料（{{ seg.label }} {{ seg.count }} 项）">
+                <rect class="{{ seg.css_class }}" x="{{ seg.x }}" y="{{ seg.y }}" width="{{ seg.width }}" height="{{ seg.height }}" rx="3"/>
+              </a>
             {% endfor %}
           </svg>
           <div class="stats-sla-legend">
-            <span class="stats-legend-item"><span class="stats-legend-swatch is-ok" aria-hidden="true"></span>按期推进 <strong class="tabular">{{ stats.review_sla.on_track_count }}</strong></span>
-            <span class="stats-legend-item"><span class="stats-legend-swatch is-warn" aria-hidden="true"></span>即将到期 <strong class="tabular">{{ stats.review_sla.due_soon_count }}</strong></span>
-            <span class="stats-legend-item"><span class="stats-legend-swatch is-bad" aria-hidden="true"></span>已逾期 <strong class="tabular">{{ stats.review_sla.overdue_count }}</strong></span>
+            <a class="stats-legend-item stats-table-link" href="{{ sla_urls.on_track_url }}"><span class="stats-legend-swatch is-ok" aria-hidden="true"></span>按期推进 <strong class="tabular">{{ stats.review_sla.on_track_count }}</strong></a>
+            <a class="stats-legend-item stats-table-link" href="{{ sla_urls.due_soon_url }}"><span class="stats-legend-swatch is-warn" aria-hidden="true"></span>即将到期 <strong class="tabular">{{ stats.review_sla.due_soon_count }}</strong></a>
+            <a class="stats-legend-item stats-table-link" href="{{ sla_urls.overdue_url }}"><span class="stats-legend-swatch is-bad" aria-hidden="true"></span>已逾期 <strong class="tabular">{{ stats.review_sla.overdue_count }}</strong></a>
           </div>
         </div>
       {% else %}
         <div class="stats-empty-note">所选项目组内当前没有设定截止日期的待审/草稿资料。</div>
       {% endif %}
-      <div class="table-wrap">
-        <table class="stats-data-table">
-          <caption>审阅 SLA 指标明细表</caption>
-          <thead>
-            <tr>
-              <th scope="col">指标</th>
-              <th scope="col" class="stats-num-col">数量 / 比例</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <th scope="row">授权范围内活跃资料总数</th>
-              <td class="stats-num-col tabular">{{ stats.review_sla.total_materials }}</td>
-            </tr>
-            <tr>
-              <th scope="row">待审阅 / 草稿资料</th>
-              <td class="stats-num-col tabular">{{ stats.review_sla.active_review_count }}（待审 {{ stats.review_sla.in_review_count }} · 草稿 {{ stats.review_sla.draft_count }}）</td>
-            </tr>
-            <tr>
-              <th scope="row">已审定 / 定稿 / 归档</th>
-              <td class="stats-num-col tabular">{{ stats.review_sla.approved_count }}</td>
-            </tr>
-            <tr>
-              <th scope="row">待审阅但未指派审阅人</th>
-              <td class="stats-num-col tabular">{{ stats.review_sla.unassigned_in_review_count }}</td>
-            </tr>
-            <tr>
-              <th scope="row">已逾期 / 即将到期</th>
-              <td class="stats-num-col tabular">
-                <span class="stats-status-pill {% if stats.review_sla.overdue_count %}is-bad{% else %}is-ok{% endif %}">逾期 {{ stats.review_sla.overdue_count }}</span>
-                <span class="stats-status-pill {% if stats.review_sla.due_soon_count %}is-warn{% endif %}">即将到期 {{ stats.review_sla.due_soon_count }}</span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <details class="stats-table-disclosure">
+        <summary class="stats-disclosure-summary">查看审阅 SLA 明细指标表</summary>
+        <div class="table-wrap">
+          <table class="stats-data-table">
+            <caption>审阅 SLA 指标明细表</caption>
+            <thead>
+              <tr>
+                <th scope="col">指标</th>
+                <th scope="col" class="stats-num-col">数量 / 比例</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><a class="stats-table-link" href="{{ sla_urls.all_materials_url }}">授权范围内活跃资料总数</a></th>
+                <td class="stats-num-col tabular">{{ stats.review_sla.total_materials }}</td>
+              </tr>
+              <tr>
+                <th scope="row">待审阅 / 草稿资料</th>
+                <td class="stats-num-col tabular">{{ stats.review_sla.active_review_count }}（<a class="stats-table-link" href="{{ sla_urls.in_review_url }}">待审 {{ stats.review_sla.in_review_count }}</a> · <a class="stats-table-link" href="{{ sla_urls.draft_url }}">草稿 {{ stats.review_sla.draft_count }}</a>）</td>
+              </tr>
+              <tr>
+                <th scope="row"><a class="stats-table-link" href="{{ sla_urls.approved_url }}">已审定 / 定稿 / 归档</a></th>
+                <td class="stats-num-col tabular">{{ stats.review_sla.approved_count }}</td>
+              </tr>
+              <tr>
+                <th scope="row"><a class="stats-table-link" href="{{ sla_urls.in_review_url }}">待审阅但未指派审阅人</a></th>
+                <td class="stats-num-col tabular">{{ stats.review_sla.unassigned_in_review_count }}</td>
+              </tr>
+              <tr>
+                <th scope="row"><a class="stats-table-link" href="{{ sla_urls.overdue_url }}">已逾期 / 即将到期</a></th>
+                <td class="stats-num-col tabular">
+                  <span class="stats-status-pill {% if stats.review_sla.overdue_count %}is-bad{% else %}is-ok{% endif %}">逾期 {{ stats.review_sla.overdue_count }}</span>
+                  <span class="stats-status-pill {% if stats.review_sla.due_soon_count %}is-warn{% endif %}">即将到期 {{ stats.review_sla.due_soon_count }}</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
     </section>
 
     <section class="manage-panel stats-panel is-wide" aria-labelledby="stats-template-heading">

@@ -908,6 +908,7 @@ def search_document_for_material(
         "uploaded_at": int(material.created_at.timestamp()),
         "updated_at": int(updated_ts.timestamp()) if updated_ts is not None else 0,
         "extension": (ver.extension or "") if ver is not None else "",
+        "author_role": "",
         "cas_partition": "",
         "ccf_rank": "",
     }
@@ -915,17 +916,22 @@ def search_document_for_material(
         publication = getattr(material, "publication", None)
         if publication:
             journal = getattr(publication, "journal", None) if getattr(publication, "journal_id", None) else None
+            cas_bucket = ""
+            if journal:
+                from ..material_query import cas_partition_bucket
+
+                cas_bucket = cas_partition_bucket(getattr(journal, "cas_partition", ""))
             document.update(
                 {
                     "authors": publication.authors,
                     "authors_search": publication.authors_search or build_authors_search_text(publication.authors),
-                    "author_role": publication.author_role,
+                    "author_role": publication.author_role or "",
                     "author_role_label": publication.author_role_search_text,
                     "corresponding_authors": publication.corresponding_authors,
                     "journal_name": publication.displayed_journal,
                     "journal_abbreviation": publication.journal_abbreviation,
-                    "cas_partition": (getattr(journal, "cas_partition", "") or "").strip() if journal else "",
-                    "ccf_rank": (getattr(journal, "ccf_rank", "") or "").strip() if journal else "",
+                    "cas_partition": cas_bucket,
+                    "ccf_rank": (getattr(journal, "ccf_rank", "") or "").strip().upper() if journal else "",
                     "publication_year": publication.publication_year
                     or (publication.publication_date.year if publication.publication_date else None),
                     "volume": publication.volume,
@@ -1217,7 +1223,7 @@ def get_index_stats():
                 "is_indexing": False,
             }
         is_indexing = bool(data.get("isIndexing")) if isinstance(data.get("isIndexing"), bool) else False
-    except requests.RequestException:
+    except (requests.RequestException, ValueError):
         return {
             "stats_available": False,
             "index_exists": False,
@@ -1243,7 +1249,7 @@ def get_index_stats():
                 est = search_data.get("estimatedTotalHits")
                 if isinstance(est, int) and not isinstance(est, bool):
                     active_documents = est
-    except requests.RequestException:
+    except (requests.RequestException, ValueError):
         pass
 
     return {

@@ -5,7 +5,7 @@ __pycache__
 *.py[cod]
 *.sqlite3
 *.sqlite3-*
-data
+/data
 media
 staticfiles
 .venv

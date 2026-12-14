@@ -51,6 +51,12 @@
     overflow: hidden;
   }
 
+  @media (max-width: 24rem) {
+    .stats-kpi-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
   @media (min-width: 56rem) {
     .stats-kpi-grid {
       grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -142,6 +148,8 @@
 
   .stats-chart-frame {
     min-inline-size: 0;
+    max-inline-size: 100%;
+    overflow-x: auto;
     padding: 0.625rem 0.75rem;
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-md);
@@ -376,6 +384,60 @@
   }
 
   @media (forced-colors: active) {
+    .stats-kpi-grid,
+    .stats-chart-frame,
+    .stats-table-disclosure,
+    .stats-panel-prompt,
+    .stats-empty-note,
+    .stats-status-pill {
+      border-color: CanvasText;
+      background: Canvas;
+      color: CanvasText;
+    }
+
+    .stats-kpi-card {
+      background: Canvas;
+      color: CanvasText;
+    }
+
+    .stats-kpi-label,
+    .stats-kpi-sub,
+    .stats-panel-scope,
+    .stats-disclosure-summary,
+    .stats-disclosure-summary::after,
+    .stats-sla-legend {
+      color: CanvasText;
+    }
+
+    .stats-table-link {
+      color: LinkText;
+    }
+
+    .stats-progress-bar {
+      forced-color-adjust: none;
+      border: 1px solid ButtonText;
+      background: Canvas;
+    }
+
+    .stats-progress-bar::-webkit-progress-bar {
+      background: Canvas;
+    }
+
+    .stats-progress-bar::-webkit-progress-value,
+    .stats-progress-bar.is-complete::-webkit-progress-value {
+      background: Highlight;
+    }
+
+    .stats-progress-bar::-moz-progress-bar,
+    .stats-progress-bar.is-complete::-moz-progress-bar {
+      background: Highlight;
+    }
+
+    .stats-legend-swatch {
+      forced-color-adjust: none;
+      border: 1px solid CanvasText;
+    }
+
     .stats-bar-primary,
     .stats-bar-fill.is-accent,
     .stats-bar-fill.is-indigo,
@@ -401,5 +463,112 @@
     .stats-bar-value {
       fill: CanvasText;
     }
+
+    .stats-chart-link:hover rect,
+    .stats-chart-link:focus-visible rect {
+      stroke: Highlight;
+      stroke-width: 2;
+    }
+
+    .stats-chart-link:focus-visible,
+    .stats-table-link:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
+  }
+
+  .stats-chart-link {
+    cursor: pointer;
+    text-decoration: none;
+  }
+
+  .stats-chart-link:hover rect,
+  .stats-chart-link:focus-visible rect {
+    opacity: 0.86;
+    stroke: var(--focus-ring);
+    stroke-width: 1.5;
+  }
+
+  .stats-chart-link:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  .stats-axis-label,
+  .stats-bar-label,
+  .stats-bar-value {
+    pointer-events: none;
+  }
+
+  .stats-table-disclosure {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--surface-subtle);
+    padding: 0.5rem 0.75rem;
+  }
+
+  .stats-disclosure-summary {
+    cursor: pointer;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .stats-disclosure-summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .stats-disclosure-summary::after {
+    content: "展开";
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: var(--muted);
+  }
+
+  .stats-table-disclosure[open] > .stats-disclosure-summary::after {
+    content: "收起";
+  }
+
+  .stats-table-disclosure[open] > .table-wrap {
+    margin-block-start: 0.625rem;
+  }
+
+  .stats-table-link {
+    color: var(--accent-ink);
+    text-decoration: none;
+    font-weight: 560;
+  }
+
+  .stats-table-link:hover,
+  .stats-table-link:focus-visible {
+    text-decoration: underline;
+  }
+
+  .stats-panel-prompt {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 0.875rem;
+    padding: 0.5rem 0.75rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--surface-subtle);
+    font-size: 0.8125rem;
+    color: var(--text-secondary);
+  }
+
+  .stats-prompt-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem;
   }
 }

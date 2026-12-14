@@ -31,6 +31,7 @@ from .services.material_ops import (
     MAX_VERSION_LABEL_LENGTH,
     normalize_version_notes,
 )
+from .services.material_query import parse_cas_partition_input
 from .services.validation import MAX_DB_INT16, MAX_DB_INT32, MAX_DB_INT64, parse_ascii_int, strip_nul
 
 
@@ -51,6 +52,20 @@ def _strip_cleaned_strings(cleaned: dict) -> dict:
         if isinstance(value, str):
             cleaned[key] = strip_nul(value)
     return cleaned
+
+
+def _format_reviewer_label(user) -> str:
+    first = (getattr(user, "first_name", "") or "").strip()
+    last = (getattr(user, "last_name", "") or "").strip()
+    username = (getattr(user, "username", "") or "").strip()
+    full_raw = f"{last}{first}"
+    if full_raw:
+        if any("\u4e00" <= ch <= "\u9fff" for ch in full_raw):
+            name_part = full_raw
+        else:
+            name_part = " ".join(p for p in (first, last) if p)
+        return f"{name_part} ({username})" if username else name_part
+    return username
 
 
 class BoundedModelChoiceField(forms.ModelChoiceField):
@@ -235,13 +250,46 @@ class UploadMetadataForm(MaterialFieldsMixin, forms.Form):
     pages = forms.CharField(label="页码", max_length=120, required=False)
     doi = forms.CharField(label="DOI", max_length=255, required=False)
     url = forms.URLField(label="成果链接", max_length=500, required=False, assume_scheme="https")
+    lifecycle_status = forms.ChoiceField(
+        label="生命周期状态（选填）",
+        choices=[("", "按分组默认（默认草稿）"), *Material.LifecycleStatus.choices],
+        required=False,
+    )
+    assigned_reviewer = BoundedModelChoiceField(
+        label="指派审阅人（选填）",
+        queryset=get_user_model().objects.none(),
+        required=False,
+        empty_label="暂不指定",
+    )
+    due_date = forms.DateField(
+        label="审阅截止日期（选填）",
+        required=False,
+        widget=forms.DateInput(attrs={"type": "date"}),
+    )
+    due_note = forms.CharField(
+        label="审阅备注（选填）",
+        max_length=255,
+        required=False,
+        widget=forms.TextInput(attrs={"placeholder": "例如：请核对实验参数与附图数据"}),
+    )
 
-    def __init__(self, *args, group_queryset=None, collection_queryset=None, **kwargs):
+    def __init__(
+        self,
+        *args,
+        group_queryset=None,
+        collection_queryset=None,
+        reviewer_queryset=None,
+        **kwargs,
+    ):
         super().__init__(*args, **kwargs)
         self.configure_material_fields(
             group_queryset=group_queryset or ArchiveGroup.objects.none(),
             collection_queryset=collection_queryset or MaterialCollection.objects.none(),
         )
+        self.fields["assigned_reviewer"].queryset = (
+            reviewer_queryset if reviewer_queryset is not None else get_user_model().objects.none()
+        )
+        self.fields["assigned_reviewer"].label_from_instance = _format_reviewer_label
 
     def clean(self):
         cleaned = super().clean()
@@ -351,6 +399,32 @@ class BulkOrganizeForm(forms.Form):
         label="如包含跨项目移动，确认将原项目授权替换为目标项目并清除不兼容的专题合集",
         required=False,
     )
+    lifecycle_status = forms.ChoiceField(
+        label="生命周期状态",
+        choices=[("", "不修改"), *Material.LifecycleStatus.choices],
+        required=False,
+    )
+    assigned_reviewer = BoundedModelChoiceField(
+        label="指派审阅人",
+        queryset=get_user_model().objects.none(),
+        required=False,
+        empty_label="不修改审阅人",
+    )
+    clear_assigned_reviewer = forms.BooleanField(label="清空指派审阅人", required=False)
+    due_date = forms.DateField(
+        label="审阅截止日期",
+        required=False,
+        widget=forms.DateInput(attrs={"type": "date"}),
+    )
+    clear_due_date = forms.BooleanField(label="清空审阅截止日期", required=False)
+    due_note = forms.CharField(
+        label="审阅备注",
+        max_length=255,
+        required=False,
+        widget=forms.TextInput(attrs={"placeholder": "例如：请核对实验参数与数据完整性"}),
+    )
+    clear_due_note = forms.BooleanField(label="清空审阅备注", required=False)
+    expected_updated_ats = forms.CharField(required=False, widget=forms.HiddenInput)
 
     def __init__(
         self,
@@ -359,6 +433,7 @@ class BulkOrganizeForm(forms.Form):
         folder_queryset=None,
         group_queryset=None,
         collection_queryset=None,
+        reviewer_queryset=None,
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
@@ -378,6 +453,30 @@ class BulkOrganizeForm(forms.Form):
         col_qs = collection_queryset if collection_queryset is not None else MaterialCollection.objects.none()
         self.fields["add_collection_ids"].queryset = col_qs
         self.fields["remove_collection_ids"].queryset = col_qs
+        self.fields["assigned_reviewer"].queryset = (
+            reviewer_queryset if reviewer_queryset is not None else get_user_model().objects.none()
+        )
+        self.fields["assigned_reviewer"].label_from_instance = _format_reviewer_label
+
+    def clean_expected_updated_ats(self):
+        import json
+
+        raw = strip_nul(self.cleaned_data.get("expected_updated_ats") or "").strip()
+        if not raw:
+            return {}
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise forms.ValidationError("并发版本令牌格式无效。") from exc
+        if not isinstance(parsed, dict):
+            raise forms.ValidationError("并发版本令牌格式无效。")
+        tokens: dict[int, str] = {}
+        for k, v in parsed.items():
+            mid = parse_ascii_int(str(k), min_value=1, max_value=_pk_max_value(Material.objects.all()))
+            if mid is None:
+                raise forms.ValidationError("并发版本令牌包含无效资料 ID。")
+            tokens[mid] = strip_nul(str(v or "")).strip()
+        return tokens
 
     def clean(self):
         cleaned = _strip_cleaned_strings(super().clean())
@@ -391,6 +490,12 @@ class BulkOrganizeForm(forms.Form):
             self.add_error("group_ids", "已选择项目授权操作，请至少勾选一个项目组。")
         if cleaned.get("clear_document_date") and cleaned.get("document_date"):
             self.add_error("document_date", "不能同时填写新资料日期并勾选清空。")
+        if cleaned.get("clear_assigned_reviewer") and cleaned.get("assigned_reviewer"):
+            self.add_error("assigned_reviewer", "不能同时指派审阅人并勾选清空。")
+        if cleaned.get("clear_due_date") and cleaned.get("due_date"):
+            self.add_error("due_date", "不能同时填写新审阅截止日期并勾选清空。")
+        if cleaned.get("clear_due_note") and (cleaned.get("due_note") or "").strip():
+            self.add_error("due_note", "不能同时填写新审阅备注并勾选清空。")
         add_cols = (
             set(cleaned.get("add_collection_ids").values_list("pk", flat=True))
             if cleaned.get("add_collection_ids")
@@ -474,6 +579,28 @@ class MaterialMetadataForm(MaterialFieldsMixin, forms.Form):
     pages = forms.CharField(label="页码", max_length=120, required=False)
     doi = forms.CharField(label="DOI", max_length=255, required=False)
     url = forms.URLField(label="成果链接", max_length=500, required=False, assume_scheme="https")
+    lifecycle_status = forms.ChoiceField(
+        label="生命周期状态（选填）",
+        choices=[("", "按分组默认（默认草稿）"), *Material.LifecycleStatus.choices],
+        required=False,
+    )
+    assigned_reviewer = BoundedModelChoiceField(
+        label="指派审阅人（选填）",
+        queryset=get_user_model().objects.none(),
+        required=False,
+        empty_label="暂不指定",
+    )
+    due_date = forms.DateField(
+        label="审阅截止日期（选填）",
+        required=False,
+        widget=forms.DateInput(attrs={"type": "date"}),
+    )
+    due_note = forms.CharField(
+        label="审阅备注（选填）",
+        max_length=255,
+        required=False,
+        widget=forms.TextInput(attrs={"placeholder": "例如：请核对实验参数与附图数据"}),
+    )
 
     def __init__(
         self,
@@ -565,11 +692,20 @@ class JournalForm(forms.ModelForm):
         ("C", "CCF C"),
     )
 
+    aliases = forms.CharField(
+        label="别名与届次列表",
+        required=False,
+        widget=forms.TextInput(attrs={"placeholder": "多个别名用逗号或换行分隔，如：TEVC, IEEE Trans. Evol. Comput."}),
+    )
     cas_partition = forms.CharField(
         label="中科院分区",
         max_length=32,
         required=False,
         widget=forms.TextInput(attrs={"list": "cas-partition-options", "placeholder": "如：1区、1区 Top、2区"}),
+    )
+    is_top = forms.BooleanField(
+        label="中科院 Top 期刊",
+        required=False,
     )
     ccf_rank = forms.ChoiceField(
         label="CCF 等级",
@@ -590,19 +726,46 @@ class JournalForm(forms.ModelForm):
         required=False,
         widget=forms.TextInput(attrs={"placeholder": "如：1089-778X"}),
     )
+    ranking_source = forms.CharField(
+        label="分级来源",
+        max_length=120,
+        required=False,
+        widget=forms.TextInput(attrs={"placeholder": "如：手工维护 / CCF-6th & CAS-2025"}),
+    )
 
     class Meta:
         model = Journal
-        fields = ["name", "abbreviation", "cas_partition", "ccf_rank", "impact_factor", "issn", "is_active"]
+        fields = [
+            "name",
+            "abbreviation",
+            "aliases",
+            "cas_partition",
+            "is_top",
+            "ccf_rank",
+            "impact_factor",
+            "issn",
+            "ranking_source",
+            "is_active",
+        ]
         labels = {
             "name": "期刊名称",
             "abbreviation": "缩写",
+            "aliases": "别名与届次列表",
             "cas_partition": "中科院分区",
+            "is_top": "中科院 Top 期刊",
             "ccf_rank": "CCF 等级",
             "impact_factor": "影响因子 (IF)",
             "issn": "ISSN",
+            "ranking_source": "分级来源",
             "is_active": "启用",
         }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._parsed_is_top = False
+        if self.instance and self.instance.pk:
+            raw_aliases = self.instance.aliases if isinstance(self.instance.aliases, list) else []
+            self.initial["aliases"] = ", ".join(str(a).strip() for a in raw_aliases if str(a).strip())
 
     def clean_name(self):
         name = " ".join(strip_nul(self.cleaned_data["name"]).split())
@@ -614,8 +777,42 @@ class JournalForm(forms.ModelForm):
             raise forms.ValidationError("目录中已有相同名称的期刊，请选择现有条目或调整名称。")
         return name
 
+    def clean_aliases(self):
+        raw = self.cleaned_data.get("aliases")
+        if isinstance(raw, list):
+            candidates = [str(item) for item in raw]
+        else:
+            text = strip_nul(str(raw or "")).strip()
+            if text.startswith("["):
+                import json
+
+                try:
+                    parsed = json.loads(text)
+                    candidates = [str(item) for item in parsed] if isinstance(parsed, list) else [text]
+                except json.JSONDecodeError:
+                    candidates = re.split(r"[,，;；\r\n]+", text)
+            else:
+                candidates = re.split(r"[,，;；\r\n]+", text)
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for item in candidates:
+            val = " ".join(strip_nul(item).split()).strip()[:255]
+            if not val:
+                continue
+            cf = val.casefold()
+            if cf not in seen:
+                seen.add(cf)
+                cleaned.append(val)
+        return cleaned
+
     def clean_cas_partition(self):
-        return " ".join(strip_nul(self.cleaned_data.get("cas_partition") or "").split())
+        raw = strip_nul(self.cleaned_data.get("cas_partition") or "").strip()
+        try:
+            canonical, parsed_is_top = parse_cas_partition_input(raw, allow_bare_top=False)
+        except ValueError as exc:
+            raise forms.ValidationError(str(exc)) from exc
+        self._parsed_is_top = parsed_is_top
+        return canonical
 
     def clean_ccf_rank(self):
         return strip_nul(self.cleaned_data.get("ccf_rank") or "").strip().upper()
@@ -623,8 +820,25 @@ class JournalForm(forms.ModelForm):
     def clean_issn(self):
         return " ".join(strip_nul(self.cleaned_data.get("issn") or "").split()).upper()
 
+    def clean_ranking_source(self):
+        return " ".join(strip_nul(self.cleaned_data.get("ranking_source") or "").split()).strip()[:120]
+
     def clean(self):
-        return _strip_cleaned_strings(super().clean())
+        cleaned = _strip_cleaned_strings(super().clean())
+        cleaned["is_top"] = bool(cleaned.get("is_top") or getattr(self, "_parsed_is_top", False))
+        return cleaned
+
+    def save(self, commit=True):
+        obj = super().save(commit=False)
+        ranking_fields = {"cas_partition", "is_top", "ccf_rank", "impact_factor", "ranking_source"}
+        if not obj.pk or (set(self.changed_data) & ranking_fields):
+            if obj.cas_partition or obj.ccf_rank or obj.impact_factor is not None or obj.is_top:
+                obj.ranking_updated_at = timezone.now()
+                if not obj.ranking_source:
+                    obj.ranking_source = "手工维护"
+        if commit:
+            obj.save()
+        return obj
 
 
 class ManagedUserCreateForm(forms.ModelForm):

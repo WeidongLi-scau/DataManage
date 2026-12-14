@@ -11,6 +11,12 @@ from django.utils import timezone
 from ..models import Folder, FolderTemplate, Material, PublicationMetadata
 from ..permissions import accessible_groups, accessible_materials
 from .folders import _extract_required_template_tree, compute_deliverable_checklist, folder_material_counts
+from .material_query import (
+    AUTHOR_ROLE_UNSPECIFIED_SENTINEL,
+    CAS_UNCLASSIFIED_SENTINEL,
+    CCF_UNCLASSIFIED_SENTINEL,
+    cas_partition_bucket,
+)
 from .validation import MAX_DB_INT32, parse_ascii_int, strip_nul
 
 logger = logging.getLogger(__name__)
@@ -18,27 +24,13 @@ logger = logging.getLogger(__name__)
 MIN_STATS_YEAR = 1900
 MAX_STATS_YEAR = 2100
 
-_CAS_CANONICAL_MAP = {
-    "1区": "1区",
-    "Q1": "1区",
-    "中科院1区": "1区",
-    "2区": "2区",
-    "Q2": "2区",
-    "中科院2区": "2区",
-    "3区": "3区",
-    "Q3": "3区",
-    "中科院3区": "3区",
-    "4区": "4区",
-    "Q4": "4区",
-    "中科院4区": "4区",
-}
 _CAS_CANONICAL_ORDER = ("1区", "2区", "3区", "4区")
 _CAS_LABELS = {
     "1区": "中科院 1区",
     "2区": "中科院 2区",
     "3区": "中科院 3区",
     "4区": "中科院 4区",
-    "unclassified": "未分区",
+    CAS_UNCLASSIFIED_SENTINEL: "未分区",
 }
 
 _CCF_CANONICAL_ORDER = ("A", "B", "C")
@@ -46,13 +38,13 @@ _CCF_LABELS = {
     "A": "CCF-A",
     "B": "CCF-B",
     "C": "CCF-C",
-    "unclassified": "未评级",
+    CCF_UNCLASSIFIED_SENTINEL: "未评级",
 }
 
 _AUTHOR_ROLE_ORDER = tuple(choice.value for choice in PublicationMetadata.AuthorRole)
 _AUTHOR_ROLE_LABELS = {
     **{choice.value: str(choice.label) for choice in PublicationMetadata.AuthorRole},
-    "unspecified": "其他/未标注",
+    AUTHOR_ROLE_UNSPECIFIED_SENTINEL: "其他/未标注",
 }
 
 
@@ -104,21 +96,13 @@ def parse_stats_filter_params(raw_params) -> tuple[int | None, int | None, int |
     return group_id, year_from, year_to
 
 
-def _normalize_cas_partition(raw_val: str | None) -> str:
-    cleaned = strip_nul(raw_val or "").strip()
-    if not cleaned:
-        return "unclassified"
-    upper = cleaned.upper().replace(" ", "")
-    if upper in _CAS_CANONICAL_MAP:
-        return _CAS_CANONICAL_MAP[upper]
-    return cleaned
-
-
 def _normalize_ccf_rank(raw_val: str | None) -> str:
     cleaned = strip_nul(raw_val or "").strip().upper()
     if not cleaned:
-        return "unclassified"
-    return cleaned
+        return CCF_UNCLASSIFIED_SENTINEL
+    if cleaned.startswith("CCF"):
+        cleaned = cleaned.removeprefix("CCF").lstrip("-_ ").strip()
+    return cleaned or CCF_UNCLASSIFIED_SENTINEL
 
 
 def _percent(part: int, total: int) -> float:
@@ -404,12 +388,12 @@ def build_research_stats(
         cnt = int(row.get("c") or 0)
         if cnt <= 0:
             continue
-        cas_key = _normalize_cas_partition(row.get("publication__journal__cas_partition"))
+        cas_key = cas_partition_bucket(row.get("publication__journal__cas_partition")) or CAS_UNCLASSIFIED_SENTINEL
         cas_counts[cas_key] = cas_counts.get(cas_key, 0) + cnt
         ccf_key = _normalize_ccf_rank(row.get("publication__journal__ccf_rank"))
         ccf_counts[ccf_key] = ccf_counts.get(ccf_key, 0) + cnt
         raw_role = strip_nul(row.get("publication__author_role") or "").strip()
-        role_key = raw_role if raw_role in _AUTHOR_ROLE_ORDER else "unspecified"
+        role_key = raw_role if raw_role in _AUTHOR_ROLE_ORDER else AUTHOR_ROLE_UNSPECIFIED_SENTINEL
         role_counts[role_key] = role_counts.get(role_key, 0) + cnt
 
     cas_distribution: list[dict] = []
@@ -627,6 +611,9 @@ def build_research_stats(
             "publications_with_file": publications_with_file,
             "publications_without_file": publications_without_file,
             "undated_publications": undated_publications,
+            "unclassified_cas_count": cas_counts.get(CAS_UNCLASSIFIED_SENTINEL, 0),
+            "unclassified_ccf_count": ccf_counts.get(CCF_UNCLASSIFIED_SENTINEL, 0),
+            "unspecified_author_role_count": role_counts.get(AUTHOR_ROLE_UNSPECIFIED_SENTINEL, 0),
             "template_group_count": len(template_group_rows),
             "template_completed_required": completed_required_all,
             "template_total_required": total_required_all,
@@ -719,6 +706,9 @@ def _empty_stats_payload(
             "publications_with_file": 0,
             "publications_without_file": 0,
             "undated_publications": 0,
+            "unclassified_cas_count": 0,
+            "unclassified_ccf_count": 0,
+            "unspecified_author_role_count": 0,
             "template_group_count": 0,
             "template_completed_required": 0,
             "template_total_required": 0,

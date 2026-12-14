@@ -58,6 +58,11 @@ class ArchiveGroup(models.Model):
         blank=True,
         default="",
     )
+    publication_author_rules = models.JSONField(
+        default=dict,
+        blank=True,
+        verbose_name="课题组默认作者匹配规则",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -125,10 +130,14 @@ class Journal(models.Model):
     name = models.CharField(max_length=255)
     normalized_name = models.CharField(max_length=255, unique=True)
     abbreviation = models.CharField(max_length=80, blank=True)
+    aliases = models.JSONField(default=list, blank=True, verbose_name="别名与届次列表")
     cas_partition = models.CharField(max_length=32, blank=True, default="")
+    is_top = models.BooleanField(default=False, db_index=True, verbose_name="中科院 Top 期刊")
     ccf_rank = models.CharField(max_length=16, blank=True, default="")
     impact_factor = models.DecimalField(max_digits=7, decimal_places=3, null=True, blank=True)
     issn = models.CharField(max_length=32, blank=True, default="")
+    ranking_source = models.CharField(max_length=120, blank=True, default="", verbose_name="分级来源")
+    ranking_updated_at = models.DateTimeField(null=True, blank=True, verbose_name="分级更新时间")
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
 

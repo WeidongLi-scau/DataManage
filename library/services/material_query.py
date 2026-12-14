@@ -1,6 +1,7 @@
 from collections import Counter
 from datetime import date, datetime, time, timedelta
 import re
+import unicodedata
 
 from django.db.models import BigIntegerField, Case, CharField, Count, Exists, F, OrderBy, OuterRef, Q, Value, When
 from django.db.models.functions import Lower
@@ -62,28 +63,55 @@ PUBLICATION_SORT_CHOICES = (
     ("-created_at", "按入库时间降序"),
     ("title", "按标题 A–Z"),
 )
+CAS_UNCLASSIFIED_SENTINEL = "unclassified"
+CCF_UNCLASSIFIED_SENTINEL = "unclassified"
+AUTHOR_ROLE_UNSPECIFIED_SENTINEL = "unspecified"
+
 CAS_PARTITION_CHOICES: tuple[tuple[str, str], ...] = (
     ("1区", "1区 (Q1)"),
     ("2区", "2区 (Q2)"),
     ("3区", "3区 (Q3)"),
     ("4区", "4区 (Q4)"),
 )
-_CAS_PARTITION_ALIASES: dict[str, tuple[str, tuple[str, ...]]] = {
-    "1区": ("1区", ("1区", "Q1", "1区 Top", "1区Top")),
-    "1区 top": ("1区", ("1区", "Q1", "1区 Top", "1区Top")),
-    "1区top": ("1区", ("1区", "Q1", "1区 Top", "1区Top")),
-    "q1": ("1区", ("1区", "Q1", "1区 Top", "1区Top")),
-    "2区": ("2区", ("2区", "Q2")),
-    "q2": ("2区", ("2区", "Q2")),
-    "3区": ("3区", ("3区", "Q3")),
-    "q3": ("3区", ("3区", "Q3")),
-    "4区": ("4区", ("4区", "Q4")),
-    "q4": ("4区", ("4区", "Q4")),
+CAS_PARTITION_FILTER_CHOICES: tuple[tuple[str, str], ...] = (
+    *CAS_PARTITION_CHOICES,
+    (CAS_UNCLASSIFIED_SENTINEL, "未分区"),
+)
+_ZH_CAS_NUM_MAP = str.maketrans({"一": "1", "二": "2", "三": "3", "四": "4"})
+_CAS_CANONICAL_STORED_VARIANTS: dict[str, tuple[str, ...]] = {
+    "1区": (
+        "1区",
+        "Q1",
+        "1区 Top",
+        "1区Top",
+        "1区 TOP",
+        "1区-Top",
+        "1区/Top",
+        "中科院1区",
+        "中科院1区 Top",
+        "中科院1区Top",
+        "一区",
+        "一区 Top",
+        "一区Top",
+        "CAS1",
+        "CAS 1",
+        "T1",
+        "1",
+        "Top",
+        "TOP",
+    ),
+    "2区": ("2区", "Q2", "2区 Top", "2区Top", "中科院2区", "二区", "CAS2", "CAS 2", "T2", "2"),
+    "3区": ("3区", "Q3", "3区 Top", "3区Top", "中科院3区", "三区", "CAS3", "CAS 3", "T3", "3"),
+    "4区": ("4区", "Q4", "4区 Top", "4区Top", "中科院4区", "四区", "CAS4", "CAS 4", "T4", "4"),
 }
 CCF_RANK_CHOICES: tuple[tuple[str, str], ...] = (
     ("A", "CCF A"),
     ("B", "CCF B"),
     ("C", "CCF C"),
+)
+CCF_RANK_FILTER_CHOICES: tuple[tuple[str, str], ...] = (
+    *CCF_RANK_CHOICES,
+    (CCF_UNCLASSIFIED_SENTINEL, "未评级"),
 )
 VALID_CCF_RANKS = frozenset({"A", "B", "C"})
 
@@ -101,39 +129,74 @@ class PublicationGroupNotFoundError(LookupError):
         super().__init__("Project group not found.")
 
 
-def normalize_cas_partition(raw_val) -> tuple[str, tuple[str, ...]]:
-    cleaned = " ".join(strip_nul(str(raw_val or "")).split()).strip()
+def parse_cas_partition_input(raw: str | None, *, allow_bare_top: bool = False) -> tuple[str, bool]:
+    cleaned = " ".join(unicodedata.normalize("NFKC", strip_nul(str(raw or ""))).split()).strip()
+    if not cleaned:
+        return "", False
+    compact = re.sub(r"[\s\-_/·()（）]+", "", cleaned).translate(_ZH_CAS_NUM_MAP).casefold()
+    if compact in {"top", "中科院top", "castop"}:
+        if not allow_bare_top:
+            raise ValueError("请填写具体中科院分区（如 1区 或 1区 Top），不能仅填写 Top")
+        return "1区", True
+    if compact in {"t1", "t2", "t3", "t4"}:
+        return f"{compact[1]}区", True
+    is_top = False
+    if "top" in compact:
+        is_top = True
+        compact = compact.replace("top", "")
+    if compact.startswith("中科院"):
+        compact = compact[3:]
+    elif compact.startswith("cas"):
+        compact = compact[3:]
+    match = re.fullmatch(r"(?:q?([1-4])|([1-4])区)", compact)
+    if match:
+        digit = match.group(1) or match.group(2)
+        return f"{digit}区", is_top
+    raise ValueError(f"无效的中科院分区：{cleaned!r}（支持 1区、1区 Top、2区、3区、4区 或 Q1–Q4）")
+
+
+def normalize_cas_partition(raw_val, *, allow_unclassified: bool = False) -> tuple[str, tuple[str, ...]]:
+    cleaned = " ".join(unicodedata.normalize("NFKC", strip_nul(str(raw_val or ""))).split()).strip()
     if not cleaned:
         return "", ()
-    entry = _CAS_PARTITION_ALIASES.get(cleaned.casefold())
-    if entry is None:
+    if allow_unclassified and cleaned.casefold() in {CAS_UNCLASSIFIED_SENTINEL, "未分区", "none"}:
+        return CAS_UNCLASSIFIED_SENTINEL, (CAS_UNCLASSIFIED_SENTINEL,)
+    try:
+        canonical, _ = parse_cas_partition_input(cleaned, allow_bare_top=True)
+    except ValueError as exc:
         raise PublicationFilterValidationError(
             "cas_partition",
             f"Invalid cas_partition filter: {cleaned!r} (expected 1区..4区 or Q1..Q4).",
-        )
-    return entry
+        ) from exc
+    return canonical, _CAS_CANONICAL_STORED_VARIANTS[canonical]
 
 
 def cas_partition_bucket(raw_val) -> str:
-    cleaned = " ".join(strip_nul(str(raw_val or "")).split()).strip()
+    cleaned = " ".join(unicodedata.normalize("NFKC", strip_nul(str(raw_val or ""))).split()).strip()
     if not cleaned:
         return ""
-    entry = _CAS_PARTITION_ALIASES.get(cleaned.casefold())
-    if entry is not None:
-        return entry[0]
-    return cleaned
+    try:
+        canonical, _ = parse_cas_partition_input(cleaned, allow_bare_top=True)
+        return canonical
+    except ValueError:
+        return cleaned
 
 
-def normalize_ccf_rank(raw_val) -> str:
-    cleaned = strip_nul(str(raw_val or "")).strip().upper()
+def normalize_ccf_rank(raw_val, *, allow_unclassified: bool = False) -> str:
+    cleaned = " ".join(unicodedata.normalize("NFKC", strip_nul(str(raw_val or ""))).split()).strip()
     if not cleaned:
         return ""
-    if cleaned not in VALID_CCF_RANKS:
+    if allow_unclassified and cleaned.casefold() in {CCF_UNCLASSIFIED_SENTINEL, "未评级", "none"}:
+        return CCF_UNCLASSIFIED_SENTINEL
+    compact = re.sub(r"[\s\-_]+", "", cleaned).upper()
+    if compact.startswith("CCF"):
+        compact = compact[3:]
+    if compact not in VALID_CCF_RANKS:
         raise PublicationFilterValidationError(
             "ccf_rank",
             f"Invalid ccf_rank filter: {cleaned!r} (expected A, B, or C).",
         )
-    return cleaned
+    return compact
 
 
 def parse_year_bound(raw_val, *, field_name: str = "year_from") -> int | None:
@@ -407,18 +470,27 @@ def build_meili_material_filters(
     if year_to is not None:
         meili_filters.append(f"effective_year <= {int(year_to)}")
     if author_role_filter:
-        role_values = ", ".join(f'"{r}"' for r in AUTHOR_ROLE_FILTER_VALUES[author_role_filter])
         meili_filters.append(f'record_type = "{Material.RecordType.PUBLICATION}"')
-        meili_filters.append(f"author_role IN [{role_values}]")
+        if author_role_filter == AUTHOR_ROLE_UNSPECIFIED_SENTINEL:
+            meili_filters.append('author_role = ""')
+        else:
+            role_values = ", ".join(f'"{r}"' for r in AUTHOR_ROLE_FILTER_VALUES[author_role_filter])
+            meili_filters.append(f"author_role IN [{role_values}]")
     if cas_partition:
-        _, cas_variants = normalize_cas_partition(cas_partition)
-        if cas_variants:
+        cas_canon, cas_variants = normalize_cas_partition(cas_partition, allow_unclassified=True)
+        if cas_canon == CAS_UNCLASSIFIED_SENTINEL:
+            meili_filters.append(f'record_type = "{Material.RecordType.PUBLICATION}"')
+            meili_filters.append('cas_partition = ""')
+        elif cas_variants:
             cas_values = ", ".join(f'"{_escape_meili_filter_value(v)}"' for v in cas_variants)
             meili_filters.append(f'record_type = "{Material.RecordType.PUBLICATION}"')
             meili_filters.append(f"cas_partition IN [{cas_values}]")
     if ccf_rank:
-        ccf_norm = normalize_ccf_rank(ccf_rank)
-        if ccf_norm:
+        ccf_norm = normalize_ccf_rank(ccf_rank, allow_unclassified=True)
+        if ccf_norm == CCF_UNCLASSIFIED_SENTINEL:
+            meili_filters.append(f'record_type = "{Material.RecordType.PUBLICATION}"')
+            meili_filters.append('ccf_rank = ""')
+        elif ccf_norm:
             meili_filters.append(f'record_type = "{Material.RecordType.PUBLICATION}"')
             meili_filters.append(f'ccf_rank = "{_escape_meili_filter_value(ccf_norm)}"')
     if has_file is True:
@@ -529,15 +601,27 @@ def apply_material_queryset_filters(
     if journal_filter:
         qs = qs.filter(Q(record_type=Material.RecordType.PUBLICATION) & build_journal_filter_q(journal_filter))
     if cas_partition:
-        _, cas_variants = normalize_cas_partition(cas_partition)
-        if cas_variants:
+        cas_canon, cas_variants = normalize_cas_partition(cas_partition, allow_unclassified=True)
+        if cas_canon == CAS_UNCLASSIFIED_SENTINEL:
+            qs = qs.filter(
+                Q(record_type=Material.RecordType.PUBLICATION)
+                & Q(publication__isnull=False)
+                & (Q(publication__journal__isnull=True) | Q(publication__journal__cas_partition=""))
+            )
+        elif cas_variants:
             cas_q = Q()
             for variant in cas_variants:
                 cas_q |= Q(publication__journal__cas_partition__iexact=variant)
             qs = qs.filter(Q(record_type=Material.RecordType.PUBLICATION) & cas_q)
     if ccf_rank:
-        ccf_norm = normalize_ccf_rank(ccf_rank)
-        if ccf_norm:
+        ccf_norm = normalize_ccf_rank(ccf_rank, allow_unclassified=True)
+        if ccf_norm == CCF_UNCLASSIFIED_SENTINEL:
+            qs = qs.filter(
+                Q(record_type=Material.RecordType.PUBLICATION)
+                & Q(publication__isnull=False)
+                & (Q(publication__journal__isnull=True) | Q(publication__journal__ccf_rank=""))
+            )
+        elif ccf_norm:
             qs = qs.filter(
                 record_type=Material.RecordType.PUBLICATION,
                 publication__journal__ccf_rank__iexact=ccf_norm,
@@ -780,25 +864,50 @@ def apply_material_list_filters(
             and publication_matches_journal(item.publication, journal_filter, matched_journals=matched_journals)
         ]
     if cas_partition:
-        _, cas_variants = normalize_cas_partition(cas_partition)
-        if cas_variants:
+        cas_canon, cas_variants = normalize_cas_partition(cas_partition, allow_unclassified=True)
+        if cas_canon == CAS_UNCLASSIFIED_SENTINEL:
+            results = [
+                item
+                for item in results
+                if item.record_type == Material.RecordType.PUBLICATION
+                and getattr(item, "publication", None) is not None
+                and (
+                    not getattr(item.publication, "journal_id", None)
+                    or not cas_partition_bucket(getattr(item.publication.journal, "cas_partition", ""))
+                )
+            ]
+        elif cas_variants:
             cas_cf = {v.casefold() for v in cas_variants}
             results = [
                 item
                 for item in results
                 if item.record_type == Material.RecordType.PUBLICATION
-                and hasattr(item, "publication")
+                and getattr(item, "publication", None) is not None
                 and getattr(item.publication, "journal_id", None)
-                and (getattr(item.publication.journal, "cas_partition", "") or "").strip().casefold() in cas_cf
+                and (
+                    cas_partition_bucket(getattr(item.publication.journal, "cas_partition", "")) == cas_canon
+                    or (getattr(item.publication.journal, "cas_partition", "") or "").strip().casefold() in cas_cf
+                )
             ]
     if ccf_rank:
-        ccf_norm = normalize_ccf_rank(ccf_rank)
-        if ccf_norm:
+        ccf_norm = normalize_ccf_rank(ccf_rank, allow_unclassified=True)
+        if ccf_norm == CCF_UNCLASSIFIED_SENTINEL:
             results = [
                 item
                 for item in results
                 if item.record_type == Material.RecordType.PUBLICATION
-                and hasattr(item, "publication")
+                and getattr(item, "publication", None) is not None
+                and (
+                    not getattr(item.publication, "journal_id", None)
+                    or not (getattr(item.publication.journal, "ccf_rank", "") or "").strip()
+                )
+            ]
+        elif ccf_norm:
+            results = [
+                item
+                for item in results
+                if item.record_type == Material.RecordType.PUBLICATION
+                and getattr(item, "publication", None) is not None
                 and getattr(item.publication, "journal_id", None)
                 and (getattr(item.publication.journal, "ccf_rank", "") or "").strip().upper() == ccf_norm
             ]
@@ -1057,8 +1166,8 @@ def build_publication_queryset(user, params: dict, *, token=None, search_fn=None
 
         search_fn = _call_search_materials
 
-    cas_canonical, cas_variants = normalize_cas_partition(params.get("cas_partition", ""))
-    ccf_norm = normalize_ccf_rank(params.get("ccf_rank", ""))
+    cas_canonical, cas_variants = normalize_cas_partition(params.get("cas_partition", ""), allow_unclassified=True)
+    ccf_norm = normalize_ccf_rank(params.get("ccf_rank", ""), allow_unclassified=True)
     year_from = parse_year_bound(params.get("year_from"), field_name="year_from")
     year_to = parse_year_bound(params.get("year_to"), field_name="year_to")
     validate_year_range(year_from, year_to)
@@ -1159,12 +1268,21 @@ def build_publication_queryset(user, params: dict, *, token=None, search_fn=None
         items = items.filter(build_journal_filter_q(params["journal"]))
     if params.get("author_role"):
         items = items.filter(build_author_role_filter_q(params["author_role"]))
-    if cas_variants:
+    if cas_canonical == CAS_UNCLASSIFIED_SENTINEL:
+        items = items.filter(
+            Q(publication__isnull=False)
+            & (Q(publication__journal__isnull=True) | Q(publication__journal__cas_partition=""))
+        )
+    elif cas_variants:
         cas_q = Q()
         for variant in cas_variants:
             cas_q |= Q(publication__journal__cas_partition__iexact=variant)
         items = items.filter(cas_q)
-    if ccf_norm:
+    if ccf_norm == CCF_UNCLASSIFIED_SENTINEL:
+        items = items.filter(
+            Q(publication__isnull=False) & (Q(publication__journal__isnull=True) | Q(publication__journal__ccf_rank=""))
+        )
+    elif ccf_norm:
         items = items.filter(publication__journal__ccf_rank__iexact=ccf_norm)
     if target_group is not None:
         items = items.filter(groups=target_group)

@@ -6,9 +6,12 @@
 <div class="page-heading">
   <div>
     <h1>期刊目录</h1>
-    <p>成果录入与 BibTeX 导入时自动匹配目录期刊；目录外期刊亦可手动填写。</p>
+    <p>成果录入与 BibTeX 导入时自动匹配目录期刊/会议系列；支持离线分级库同步、表格导入导出与重复会议合并。</p>
   </div>
   <div class="heading-actions">
+    <a class="button secondary" href="{% url 'manage_journals' %}?{% if filter_query %}{{ filter_query }}&amp;{% endif %}export=csv">导出 CSV</a>
+    <a class="button secondary" href="{% url 'manage_journals' %}?{% if filter_query %}{{ filter_query }}&amp;{% endif %}export=xlsx">导出 Excel</a>
+    <a class="button ghost" href="{% url 'manage_journals' %}?export=template">下载导入模板</a>
     <a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a>
   </div>
 </div>
@@ -39,8 +42,8 @@
   {% else %}
     <details class="manage-create-disclosure"{% if form.errors or form.non_field_errors %} open{% endif %}>
       <summary class="manage-create-summary">
-        <span class="manage-create-trigger">新增期刊</span>
-        <span class="muted manage-create-hint">维护常用期刊全称与标准缩写，便于 BibTeX 自动归一</span>
+        <span class="manage-create-trigger">新增期刊 / 会议</span>
+        <span class="muted manage-create-hint">维护期刊全称、缩写、会议系列别名与中科院/CCF 分级指标</span>
       </summary>
       <div class="manage-create-body">
         <form method="post" action="{% url 'manage_journals' %}" class="manage-form" aria-labelledby="journal-form-title">
@@ -62,30 +65,185 @@
     </details>
   {% endif %}
 
+  <details class="manage-create-disclosure"{% if sync_preview %} open{% endif %}>
+    <summary class="manage-create-summary">
+      <span class="manage-create-trigger">从内置离线分级库匹配补全</span>
+      <span class="muted manage-create-hint">内网离线 CCF A/B/C 与中科院分区参考库（默认仅补空白字段，不覆盖人工修改）</span>
+    </summary>
+    <div class="manage-create-body">
+      <form method="post" action="{% url 'manage_journals' %}" class="inline-grid-form">
+        {% csrf_token %}
+        <div class="field">
+          <label class="checkbox-field" for="sync-overwrite">
+            <input id="sync-overwrite" type="checkbox" name="overwrite_existing" value="1"{% if sync_preview.overwrite %} checked{% endif %}>
+            <span>覆盖已有非空分区/CCF/IF 字段</span>
+          </label>
+        </div>
+        <div class="field">
+          <label class="checkbox-field" for="sync-merge-conf">
+            <input id="sync-merge-conf" type="checkbox" name="merge_conferences" value="1"{% if sync_preview.merge_clusters %} checked{% endif %}>
+            <span>同步合并按年份裂变的重复会议系列</span>
+          </label>
+        </div>
+        <div class="member-role-actions">
+          <button type="submit" name="action" value="sync_preview" class="button secondary">预览差异</button>
+          <button type="submit" name="action" value="sync_apply" class="button primary">一键同步补全</button>
+        </div>
+      </form>
+      {% if sync_preview %}
+        <div class="manage-access-summary manage-form-hint-top">
+          <h3>同步预览（来源：{{ sync_preview.source }}）</h3>
+          <p class="tabular">预计新增 <strong>{{ sync_preview.created_count }}</strong> 项 · 补全更新 <strong>{{ sync_preview.updated_count }}</strong> 项 · 无变更 <strong>{{ sync_preview.unchanged_count }}</strong> 项 · 预计合并重复 <strong>{{ sync_preview.merged_count }}</strong> 组</p>
+          {% if sync_preview.updated_items %}
+            <ul>
+              {% for upd in sync_preview.updated_items|slice:":12" %}
+                <li><strong>{{ upd.name }}</strong>（匹配参考项：{{ upd.catalog_name }}）</li>
+              {% endfor %}
+              {% if sync_preview.updated_items|length > 12 %}
+                <li class="muted">其余 {{ sync_preview.updated_items|length|add:"-12" }} 项将一并补全。</li>
+              {% endif %}
+            </ul>
+          {% endif %}
+        </div>
+      {% endif %}
+    </div>
+  </details>
+
+  <details class="manage-create-disclosure"{% if import_preview %} open{% endif %}>
+    <summary class="manage-create-summary">
+      <span class="manage-create-trigger">批量导入期刊分区表（CSV / XLSX）</span>
+      <span class="muted manage-create-hint">支持按名称、缩写或 ISSN 匹配更新或新增，附公式注入与 XML 安全预检</span>
+    </summary>
+    <div class="manage-create-body">
+      <form method="post" action="{% url 'manage_journals' %}" enctype="multipart/form-data" class="inline-grid-form">
+        {% csrf_token %}
+        <div class="field">
+          <label for="journal-import-file">选择文件（.csv / .xlsx）</label>
+          <input id="journal-import-file" type="file" name="journal_file" accept=".csv,.xlsx">
+        </div>
+        <div class="field">
+          <label class="checkbox-field" for="import-overwrite">
+            <input id="import-overwrite" type="checkbox" name="overwrite_existing" value="1"{% if import_overwrite %} checked{% endif %}>
+            <span>覆盖已有非空字段</span>
+          </label>
+        </div>
+        <div class="member-role-actions">
+          <button type="submit" name="action" value="import_preview" class="button secondary">预检导入</button>
+          <button type="submit" name="action" value="import_apply" class="button primary">直接导入</button>
+        </div>
+      </form>
+      {% if import_preview %}
+        <div class="manage-access-summary manage-form-hint-top">
+          <h3>导入预检结果（共 {{ import_preview.total_rows }} 行）</h3>
+          <p class="tabular">新增 <strong>{{ import_preview.created_count }}</strong> 项 · 更新 <strong>{{ import_preview.updated_count }}</strong> 项 · 无变更 <strong>{{ import_preview.unchanged_count }}</strong> 项 · 错误 <strong>{{ import_preview.error_count }}</strong> 行</p>
+          {% if import_preview.errors %}
+            <ul>
+              {% for err in import_preview.errors|slice:":10" %}
+                <li>第 {{ err.row }} 行：{{ err.error }}</li>
+              {% endfor %}
+            </ul>
+          {% elif import_token %}
+            <form method="post" action="{% url 'manage_journals' %}" class="inline-action-form">
+              {% csrf_token %}
+              <input type="hidden" name="action" value="import_apply">
+              <input type="hidden" name="import_token" value="{{ import_token }}">
+              {% if import_overwrite %}<input type="hidden" name="overwrite_existing" value="1">{% endif %}
+              <button type="submit" class="button primary sm">确认写入以上变更</button>
+            </form>
+          {% endif %}
+        </div>
+      {% endif %}
+    </div>
+  </details>
+
+  {% if duplicate_clusters %}
+    <details class="manage-create-disclosure" open>
+      <summary class="manage-create-summary">
+        <span class="manage-create-trigger">重复期刊 / 会议系列合并（检测到 {{ duplicate_clusters|length }} 组）</span>
+        <span class="muted manage-create-hint">安全迁移成果外键并保留原届次期刊名，旧名记入目标别名</span>
+      </summary>
+      <div class="manage-create-body">
+        {% for cluster in duplicate_clusters %}
+          <form method="post" action="{% url 'manage_journals' %}" class="manage-access-summary manage-note-gap">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="merge_apply">
+            <h3>系列：{{ cluster.canonical_name }}（共 {{ cluster.journals|length }} 条重复）</h3>
+            <div class="inline-grid-form">
+              <div class="field">
+                <label for="merge-target-{{ forloop.counter }}">保留为目标条目</label>
+                <select id="merge-target-{{ forloop.counter }}" name="target_id">
+                  {% for j in cluster.journals %}
+                    <option value="{{ j.pk }}"{% if j.pk == cluster.target.pk %} selected{% endif %}>{{ j.name }}（关联 {{ j.pub_count }} 篇）</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <fieldset class="manage-checks">
+                <legend>勾选待合并并移除的重复条目</legend>
+                <div>
+                  {% for j in cluster.journals %}
+                    {% if j.pk != cluster.target.pk %}
+                      <label class="checkbox-field">
+                        <input type="checkbox" name="source_ids" value="{{ j.pk }}" checked>
+                        <span>{{ j.name }}（{{ j.pub_count }} 篇）</span>
+                      </label>
+                    {% endif %}
+                  {% endfor %}
+                </div>
+              </fieldset>
+              <div class="member-role-actions">
+                <button type="submit" class="button secondary sm">合并此组</button>
+              </div>
+            </div>
+          </form>
+        {% endfor %}
+      </div>
+    </details>
+  {% endif %}
+
   <section class="manage-panel">
+    <div class="filter-tabs" role="navigation" aria-label="期刊分类筛选">
+      <a class="filter-tab{% if not filter_mode %} is-active{% endif %}" href="{% url 'manage_journals' %}">全部期刊</a>
+      <a class="filter-tab{% if filter_mode == 'unclassified' %} is-active{% endif %}" href="{% url 'manage_journals' %}?filter=unclassified">仅看未分区/未评级（{{ unclassified_count }}）</a>
+    </div>
     <div class="table-toolbar">
       <div>
         <h2>期刊列表</h2>
         <span class="muted tabular table-count" data-table-count="manage-journals-table" data-total-count="{{ page_obj.paginator.count }}">共 {{ page_obj.paginator.count }} 项{% if page_obj.paginator.num_pages > 1 %}（本页 {{ journals|length }} 项）{% endif %}</span>
       </div>
-      <form method="get" action="{% url 'manage_journals' %}" class="table-filter-box" role="search">
+      <form method="get" action="{% url 'manage_journals' %}" class="table-filter-box table-filter-box-wide" role="search">
+        {% if filter_mode %}<input type="hidden" name="filter" value="{{ filter_mode }}">{% endif %}
         <label class="visually-hidden" for="filter-journals">搜索期刊</label>
-        <input id="filter-journals" name="q" type="search" value="{{ query }}" placeholder="筛选期刊全称或缩写…" data-table-filter="manage-journals-table" data-server-query="{{ query }}">
+        <input id="filter-journals" name="q" type="search" value="{{ query }}" placeholder="筛选期刊全称、缩写或 ISSN…" data-table-filter="manage-journals-table" data-server-query="{{ query }}">
+        <label class="visually-hidden" for="filter-journals-cas">中科院分区</label>
+        <select id="filter-journals-cas" name="cas_partition">
+          <option value="">全部分区</option>
+          {% for val, label in cas_partition_choices %}
+            <option value="{{ val }}"{% if cas_partition_filter == val %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+        <label class="visually-hidden" for="filter-journals-ccf">CCF 等级</label>
+        <select id="filter-journals-ccf" name="ccf_rank">
+          <option value="">全部 CCF</option>
+          {% for val, label in ccf_rank_choices %}
+            <option value="{{ val }}"{% if ccf_rank_filter == val %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
         <button type="submit" class="button sm secondary">筛选</button>
-        {% if query %}<a class="button sm ghost" href="{% url 'manage_journals' %}">重置</a>{% endif %}
+        {% if has_filters %}<a class="button sm ghost" href="{% url 'manage_journals' %}">重置</a>{% endif %}
       </form>
     </div>
     <div class="table-wrap" tabindex="0" role="region" aria-label="期刊目录列表">
       <table class="manage-table" id="manage-journals-table">
-        <caption>期刊名称、缩写及分区评价指标</caption>
+        <caption>期刊名称、缩写、别名及分区评价指标</caption>
         <thead>
           <tr>
-            <th scope="col">期刊</th>
+            <th scope="col">期刊 / 会议</th>
             <th scope="col">缩写</th>
             <th scope="col">中科院分区</th>
             <th scope="col">CCF 等级</th>
             <th scope="col">影响因子</th>
             <th scope="col">ISSN</th>
+            <th scope="col">关联成果</th>
             <th scope="col">状态</th>
             <th scope="col">操作</th>
           </tr>
@@ -93,18 +251,52 @@
         <tbody>
           {% for journal in journals %}
             <tr>
-              <th scope="row">{{ journal.name }}</th>
+              <th scope="row">
+                <div>{{ journal.name }}</div>
+                {% if journal.aliases_display %}<small class="muted">别名：{{ journal.aliases_display }}</small>{% endif %}
+              </th>
               <td data-label="缩写"><span class="cell-value">{{ journal.abbreviation|default:'—' }}</span></td>
-              <td data-label="中科院分区"><span class="cell-value">{{ journal.cas_partition|default:'—' }}</span></td>
+              <td data-label="中科院分区">
+                <span class="cell-value">
+                  {{ journal.cas_partition|default:'—' }}
+                  {% if journal.is_top %}<span class="role-badge is-manager">Top</span>{% endif %}
+                </span>
+              </td>
               <td data-label="CCF 等级"><span class="cell-value">{% if journal.ccf_rank %}CCF {{ journal.ccf_rank }}{% else %}—{% endif %}</span></td>
               <td data-label="影响因子" class="tabular"><span class="cell-value">{{ journal.impact_factor|default:'—' }}</span></td>
               <td data-label="ISSN" class="tabular"><span class="cell-value">{{ journal.issn|default:'—' }}</span></td>
+              <td data-label="关联成果" class="tabular"><span class="cell-value">{{ journal.pub_count }}</span></td>
               <td data-label="状态"><span class="status-dot-label {% if journal.is_active %}is-active{% else %}is-inactive{% endif %}">{% if journal.is_active %}启用{% else %}停用{% endif %}</span></td>
-              <td data-label="操作"><a class="table-action" href="{% url 'edit_journal' journal.pk %}">编辑</a></td>
+              <td data-label="操作">
+                <div class="member-role-actions">
+                  <a class="table-action" href="{% url 'edit_journal' journal.pk %}">编辑</a>
+                  <details class="recycle-delete-details">
+                    <summary class="table-action">快捷改分区</summary>
+                    <form method="post" action="{% url 'manage_journals' %}" class="reading-item-edit-form recycle-purge-form">
+                      {% csrf_token %}
+                      <input type="hidden" name="action" value="quick_edit">
+                      <input type="hidden" name="journal_id" value="{{ journal.pk }}">
+                      <input type="text" name="cas_partition" value="{{ journal.cas_partition }}" placeholder="如 1区" aria-label="中科院分区" class="reading-pos-input">
+                      <label class="checkbox-field">
+                        <input type="checkbox" name="is_top" value="1"{% if journal.is_top %} checked{% endif %}>
+                        <span>Top</span>
+                      </label>
+                      <select name="ccf_rank" aria-label="CCF 等级">
+                        <option value="">无 CCF</option>
+                        <option value="A"{% if journal.ccf_rank == 'A' %} selected{% endif %}>CCF A</option>
+                        <option value="B"{% if journal.ccf_rank == 'B' %} selected{% endif %}>CCF B</option>
+                        <option value="C"{% if journal.ccf_rank == 'C' %} selected{% endif %}>CCF C</option>
+                      </select>
+                      <input type="text" name="impact_factor" value="{{ journal.impact_factor|default:'' }}" placeholder="IF" aria-label="影响因子" class="reading-pos-input">
+                      <button type="submit" class="button sm primary">保存</button>
+                    </form>
+                  </details>
+                </div>
+              </td>
             </tr>
           {% empty %}
             <tr data-empty-row="1">
-              <td colspan="8" class="muted">{% if query %}未找到匹配“{{ query }}”的期刊。{% else %}期刊目录为空；成果仍可手动填写期刊名称。{% endif %}</td>
+              <td colspan="9" class="muted">{% if has_filters %}未找到匹配当前筛选条件的期刊。{% else %}期刊目录为空；可点击上方「从内置离线分级库匹配补全」一键初始化。{% endif %}</td>
             </tr>
           {% endfor %}
         </tbody>

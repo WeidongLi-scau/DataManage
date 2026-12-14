@@ -1,9 +1,12 @@
+from decimal import Decimal, InvalidOperation
 import json
 import secrets
 
 from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
+from django.core.cache import cache
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Count, Exists, OuterRef, Prefetch, Q, Value
@@ -78,13 +81,31 @@ from ..services.exports import (
     parse_bulk_metadata_upload,
     preview_and_apply_bulk_metadata,
 )
+from ..services.journal_rankings import (
+    detect_duplicate_journals,
+    export_journals_csv_xlsx,
+    import_journals_csv_xlsx,
+    merge_journals,
+    normalize_issn,
+    sync_journals_from_builtin,
+)
 from ..services.material_ops import (
     BulkOrganizeError,
     batch_transfer_material_ownership,
     manage_group_membership,
     rename_or_merge_tag,
 )
-from ..services.material_query import accessible_tag_counts
+from ..services.material_query import (
+    CAS_PARTITION_FILTER_CHOICES,
+    CAS_UNCLASSIFIED_SENTINEL,
+    CCF_RANK_FILTER_CHOICES,
+    CCF_UNCLASSIFIED_SENTINEL,
+    PublicationFilterValidationError,
+    accessible_tag_counts,
+    normalize_cas_partition,
+    normalize_ccf_rank,
+    parse_cas_partition_input,
+)
 from ..services.validation import MAX_DB_INT32, parse_ascii_int, strip_nul
 from ._helpers import _audit, _call_audit, _call_enqueue_index_materials, collection_manager_view, staff_view
 from .search import bump_facet_catalog_version
@@ -157,12 +178,25 @@ def _journal_audit_snapshot(journal_obj) -> dict:
     return {
         "name": journal_obj.name,
         "abbreviation": journal_obj.abbreviation,
+        "aliases": list(journal_obj.aliases or []) if isinstance(journal_obj.aliases, list) else [],
         "cas_partition": journal_obj.cas_partition,
+        "is_top": bool(journal_obj.is_top),
         "ccf_rank": journal_obj.ccf_rank,
         "impact_factor": str(journal_obj.impact_factor) if journal_obj.impact_factor is not None else "",
         "issn": journal_obj.issn,
+        "ranking_source": journal_obj.ranking_source,
         "is_active": bool(journal_obj.is_active),
     }
+
+
+_SENSITIVITY_NAME_KEYWORDS = ("机密", "绝密", "confidential", "top secret", "secret")
+
+
+def _has_sensitivity_name_mismatch(group) -> bool:
+    if not group or getattr(group, "sensitivity", None) != ArchiveGroup.Sensitivity.NORMAL:
+        return False
+    lowered = (getattr(group, "name", "") or "").lower()
+    return any(kw in lowered for kw in _SENSITIVITY_NAME_KEYWORDS)
 
 
 @login_required
@@ -896,6 +930,19 @@ def manage_groups(request, group_id=None):
         grp_item.sensitivity_label = sensitivity_labels.get(
             getattr(grp_item, "sensitivity", ArchiveGroup.Sensitivity.NORMAL), "普通"
         )
+        grp_item.sensitivity_name_mismatch = _has_sensitivity_name_mismatch(grp_item)
+    mismatch_groups = list(
+        ArchiveGroup.objects.filter(sensitivity=ArchiveGroup.Sensitivity.NORMAL)
+        .filter(
+            Q(name__icontains="机密")
+            | Q(name__icontains="绝密")
+            | Q(name__icontains="confidential")
+            | Q(name__icontains="top secret")
+            | Q(name__icontains="secret")
+        )
+        .only("id", "name", "sensitivity")
+        .order_by("name", "pk")[:10]
+    )
     return render(
         request,
         "library/manage_groups.html",
@@ -906,6 +953,8 @@ def manage_groups(request, group_id=None):
             "query": query,
             "filter_query": filter_query,
             "editing": group,
+            "editing_sensitivity_mismatch": _has_sensitivity_name_mismatch(group),
+            "sensitivity_mismatch_groups": mismatch_groups,
             "sensitivity_choices": [
                 choice
                 for choice in ArchiveGroup.Sensitivity.choices
@@ -1284,53 +1333,42 @@ def manage_categories(request, category_id=None):
     )
 
 
-@staff_view
-@never_cache
-@require_http_methods(["GET", "POST"])
-def manage_journals(request, journal_id=None):
-    if is_restricted_security_role(request.user):
-        raise Http404
-    journal = get_object_or_404(Journal, pk=journal_id) if journal_id else None
-    before_journal = _journal_audit_snapshot(journal) if (request.method == "POST" and journal) else {}
-    form = JournalForm(request.POST or None, instance=journal)
-    if request.method == "POST" and form.is_valid():
-        with transaction.atomic():
-            item = form.save()
-            after_journal = _journal_audit_snapshot(item)
-            journal_details = (
-                {"name": item.name, **build_audit_diff(before_journal, after_journal)}
-                if journal
-                else {"before": {}, "after": after_journal}
-            )
-            AuditLog.objects.create(
-                actor=request.user,
-                action="journal.update" if journal else "journal.create",
-                object_type="Journal",
-                object_id=str(item.pk),
-                details=scrub_sensitive_audit_value(journal_details),
-            )
-            if journal and (
-                before_journal.get("name") != after_journal.get("name")
-                or before_journal.get("abbreviation") != after_journal.get("abbreviation")
-                or before_journal.get("cas_partition") != after_journal.get("cas_partition")
-                or before_journal.get("ccf_rank") != after_journal.get("ccf_rank")
-                or before_journal.get("impact_factor") != after_journal.get("impact_factor")
-                or before_journal.get("issn") != after_journal.get("issn")
-                or before_journal.get("is_active") != after_journal.get("is_active")
-            ):
-                material_ids = list(
-                    Material.objects.filter(
-                        deleted_at__isnull=True,
-                        record_type=Material.RecordType.PUBLICATION,
-                        publication__journal=item,
-                    ).values_list("pk", flat=True)
-                )
-                if material_ids:
-                    transaction.on_commit(lambda ids=list(material_ids): _call_enqueue_index_materials(ids))
-        messages.success(request, "期刊目录已保存。")
-        return redirect("manage_journals")
+def _filtered_journals_queryset(request):
     query = _clean_query(request)
+    filter_mode = strip_nul(request.GET.get("filter") or "").strip().lower()
+    if filter_mode not in {"", "unclassified"}:
+        filter_mode = ""
+    raw_cas = strip_nul(request.GET.get("cas_partition") or "").strip()
+    raw_ccf = strip_nul(request.GET.get("ccf_rank") or "").strip()
+    cas_filter = ""
+    cas_variants: tuple[str, ...] = ()
+    if raw_cas:
+        try:
+            cas_filter, cas_variants = normalize_cas_partition(raw_cas, allow_unclassified=True)
+        except PublicationFilterValidationError:
+            cas_filter = ""
+            cas_variants = ()
+    ccf_filter = ""
+    if raw_ccf:
+        try:
+            ccf_filter = normalize_ccf_rank(raw_ccf, allow_unclassified=True)
+        except PublicationFilterValidationError:
+            ccf_filter = ""
+
     journals_qs = Journal.objects.order_by("name", "pk")
+    if filter_mode == "unclassified":
+        journals_qs = journals_qs.filter(Q(cas_partition="") | Q(ccf_rank=""))
+    if cas_filter == CAS_UNCLASSIFIED_SENTINEL:
+        journals_qs = journals_qs.filter(cas_partition="")
+    elif cas_variants:
+        cas_q = Q()
+        for variant in cas_variants:
+            cas_q |= Q(cas_partition__iexact=variant)
+        journals_qs = journals_qs.filter(cas_q)
+    if ccf_filter == CCF_UNCLASSIFIED_SENTINEL:
+        journals_qs = journals_qs.filter(ccf_rank="")
+    elif ccf_filter:
+        journals_qs = journals_qs.filter(ccf_rank__iexact=ccf_filter)
     if query:
         journals_qs = journals_qs.filter(
             Q(name__icontains=query)
@@ -1339,8 +1377,251 @@ def manage_journals(request, journal_id=None):
             | Q(ccf_rank__icontains=query)
             | Q(issn__icontains=query)
         )
+    return journals_qs, {
+        "query": query,
+        "filter_mode": filter_mode,
+        "cas_partition": cas_filter,
+        "ccf_rank": ccf_filter,
+    }
+
+
+@staff_view
+@never_cache
+@require_http_methods(["GET", "POST"])
+def manage_journals(request, journal_id=None):
+    if is_restricted_security_role(request.user):
+        raise Http404
+    journal = get_object_or_404(Journal, pk=journal_id) if journal_id else None
+
+    if request.method == "GET":
+        export_fmt = strip_nul(request.GET.get("export") or "").strip().lower()
+        if export_fmt in {"template", "csv", "xlsx"}:
+            if export_fmt == "template":
+                return export_journals_csv_xlsx(Journal.objects.none(), "template")
+            export_qs, _ = _filtered_journals_queryset(request)
+            return export_journals_csv_xlsx(export_qs, export_fmt)
+
+    sync_preview = None
+    import_preview = None
+    import_token = ""
+    import_overwrite = False
+    form = JournalForm(None, instance=journal)
+
+    if request.method == "POST":
+        action = strip_nul(request.POST.get("action") or "").strip().lower()
+        if action in {"sync_preview", "sync_apply"}:
+            overwrite_existing = request.POST.get("overwrite_existing") in {"1", "on", "true", "yes"}
+            merge_confs = request.POST.get("merge_conferences") in {"1", "on", "true", "yes"}
+            if action == "sync_preview":
+                sync_preview = sync_journals_from_builtin(
+                    dry_run=True,
+                    overwrite=overwrite_existing,
+                    merge_conferences=merge_confs,
+                    actor=request.user,
+                    source_channel="web",
+                )
+            else:
+                res = sync_journals_from_builtin(
+                    dry_run=False,
+                    overwrite=overwrite_existing,
+                    merge_conferences=merge_confs,
+                    actor=request.user,
+                    source_channel="web",
+                )
+                messages.success(
+                    request,
+                    f"已完成离线分级库同步：新增 {res['created_count']} 项，补全 {res['updated_count']} 项，合并重复 {res['merged_count']} 组。",
+                )
+                return redirect("manage_journals")
+        elif action in {"import_preview", "import_apply"}:
+            import_overwrite = request.POST.get("overwrite_existing") in {"1", "on", "true", "yes"}
+            upload_file = request.FILES.get("journal_file")
+            staged_token = strip_nul(request.POST.get("import_token") or "").strip()
+            cache_key = f"teaminfo:journal_import:{request.user.pk}:{staged_token}" if staged_token else ""
+            if upload_file is None and cache_key:
+                staged_payload = cache.get(cache_key)
+                if isinstance(staged_payload, dict) and staged_payload.get("bytes") is not None:
+                    upload_file = SimpleUploadedFile(
+                        staged_payload.get("name") or "journals.csv",
+                        staged_payload["bytes"],
+                    )
+            try:
+                if action == "import_preview":
+                    if upload_file is None:
+                        raise ValueError("请选择要导入的 CSV 或 XLSX 文件。")
+                    upload_file.seek(0)
+                    raw_bytes = upload_file.read()
+                    upload_file.seek(0)
+                    import_preview = import_journals_csv_xlsx(
+                        upload_file,
+                        dry_run=True,
+                        overwrite=import_overwrite,
+                        actor=request.user,
+                        source_channel="web",
+                    )
+                    if import_preview["error_count"] == 0 and (
+                        import_preview["created_count"] or import_preview["updated_count"]
+                    ):
+                        import_token = secrets.token_urlsafe(16)
+                        cache.set(
+                            f"teaminfo:journal_import:{request.user.pk}:{import_token}",
+                            {"name": getattr(upload_file, "name", "journals.csv"), "bytes": raw_bytes},
+                            timeout=600,
+                        )
+                else:
+                    if upload_file is None:
+                        raise ValueError("导入会话已过期或未选择文件，请重新上传 CSV/XLSX 文件。")
+                    res = import_journals_csv_xlsx(
+                        upload_file,
+                        dry_run=False,
+                        overwrite=import_overwrite,
+                        actor=request.user,
+                        source_channel="web",
+                    )
+                    if cache_key:
+                        cache.delete(cache_key)
+                    if res["error_count"] > 0:
+                        import_preview = res
+                        messages.error(request, f"导入校验失败，共 {res['error_count']} 行存在错误，未写入任何数据。")
+                    else:
+                        messages.success(
+                            request,
+                            f"已完成期刊表格导入：新增 {res['created_count']} 项，更新 {res['updated_count']} 项。",
+                        )
+                        return redirect("manage_journals")
+            except ValueError as exc:
+                messages.error(request, str(exc))
+        elif action == "merge_apply":
+            target_pk = parse_ascii_int(request.POST.get("target_id"), min_value=1, max_value=MAX_DB_INT32)
+            source_pks = []
+            for raw_sid in request.POST.getlist("source_ids"):
+                parsed_sid = parse_ascii_int(raw_sid, min_value=1, max_value=MAX_DB_INT32)
+                if parsed_sid is not None and parsed_sid != target_pk:
+                    source_pks.append(parsed_sid)
+            if target_pk is None or not source_pks:
+                messages.error(request, "请选择有效的目标期刊与至少一个待合并重复条目。")
+            else:
+                try:
+                    res = merge_journals(target_pk, source_pks, actor=request.user, source_channel="web")
+                    messages.success(
+                        request,
+                        f"已将 {len(res['merged_source_ids'])} 个重复条目合并至「{res['target_name']}」，同步重指 {res['repointed_publications']} 篇成果关联。",
+                    )
+                    return redirect("manage_journals")
+                except (LookupError, ValueError) as exc:
+                    messages.error(request, str(exc))
+        elif action == "quick_edit":
+            target_pk = parse_ascii_int(request.POST.get("journal_id"), min_value=1, max_value=MAX_DB_INT32)
+            target_j = get_object_or_404(Journal, pk=target_pk)
+            before_j = _journal_audit_snapshot(target_j)
+            raw_cas = strip_nul(request.POST.get("cas_partition") or "").strip()
+            raw_ccf = strip_nul(request.POST.get("ccf_rank") or "").strip()
+            raw_if = strip_nul(request.POST.get("impact_factor") or "").strip()
+            raw_issn = strip_nul(request.POST.get("issn") or "").strip()
+            explicit_top = request.POST.get("is_top") in {"1", "on", "true", "yes"}
+            try:
+                cas_canon, parsed_top = parse_cas_partition_input(raw_cas, allow_bare_top=False)
+                ccf_norm = normalize_ccf_rank(raw_ccf) if raw_ccf else ""
+                if_val = None
+                if raw_if:
+                    parsed_if = Decimal(raw_if)
+                    if not parsed_if.is_finite():
+                        raise ValueError("影响因子必须是有效数值。")
+                    if parsed_if < 0 or parsed_if >= Decimal("1000"):
+                        raise ValueError("影响因子须在 0 到 999.999 之间。")
+                    if_val = parsed_if.quantize(Decimal("0.001"))
+            except (ValueError, InvalidOperation, PublicationFilterValidationError) as exc:
+                messages.error(request, str(exc))
+            else:
+                with transaction.atomic():
+                    locked_j = Journal.objects.select_for_update().get(pk=target_j.pk)
+                    locked_j.cas_partition = cas_canon
+                    locked_j.is_top = bool(explicit_top or parsed_top)
+                    locked_j.ccf_rank = ccf_norm
+                    locked_j.impact_factor = if_val
+                    if "issn" in request.POST:
+                        locked_j.issn = normalize_issn(raw_issn)[:32]
+                    locked_j.ranking_updated_at = timezone.now()
+                    if not (locked_j.ranking_source or "").strip():
+                        locked_j.ranking_source = "手工维护"
+                    locked_j.save()
+                    after_j = _journal_audit_snapshot(locked_j)
+                    AuditLog.objects.create(
+                        actor=request.user,
+                        action="journal.update",
+                        object_type="Journal",
+                        object_id=str(locked_j.pk),
+                        details=scrub_sensitive_audit_value(
+                            {"name": locked_j.name, **build_audit_diff(before_j, after_j)}
+                        ),
+                    )
+                    material_ids = list(
+                        Material.objects.filter(
+                            deleted_at__isnull=True,
+                            record_type=Material.RecordType.PUBLICATION,
+                            publication__journal=locked_j,
+                        ).values_list("pk", flat=True)
+                    )
+                    if material_ids:
+                        transaction.on_commit(lambda ids=list(material_ids): _call_enqueue_index_materials(ids))
+                messages.success(request, f"已更新期刊「{target_j.name}」分级指标。")
+                return redirect("manage_journals")
+        else:
+            before_journal = _journal_audit_snapshot(journal) if journal else {}
+            form = JournalForm(request.POST, instance=journal)
+            if form.is_valid():
+                with transaction.atomic():
+                    item = form.save()
+                    after_journal = _journal_audit_snapshot(item)
+                    journal_details = (
+                        {"name": item.name, **build_audit_diff(before_journal, after_journal)}
+                        if journal
+                        else {"before": {}, "after": after_journal}
+                    )
+                    AuditLog.objects.create(
+                        actor=request.user,
+                        action="journal.update" if journal else "journal.create",
+                        object_type="Journal",
+                        object_id=str(item.pk),
+                        details=scrub_sensitive_audit_value(journal_details),
+                    )
+                    if journal and before_journal != after_journal:
+                        material_ids = list(
+                            Material.objects.filter(
+                                deleted_at__isnull=True,
+                                record_type=Material.RecordType.PUBLICATION,
+                                publication__journal=item,
+                            ).values_list("pk", flat=True)
+                        )
+                        if material_ids:
+                            transaction.on_commit(lambda ids=list(material_ids): _call_enqueue_index_materials(ids))
+                messages.success(request, "期刊目录已保存。")
+                return redirect("manage_journals")
+
+    journals_qs, filter_state = _filtered_journals_queryset(request)
+    all_journals_for_meta = list(Journal.objects.annotate(pub_count=Count("publications")).order_by("-is_active", "pk"))
+    unclassified_count = sum(
+        1 for j in all_journals_for_meta if not (j.cas_partition or "").strip() or not (j.ccf_rank or "").strip()
+    )
+    duplicate_clusters = detect_duplicate_journals(all_journals_for_meta)
+    pub_counts = {j.pk: int(getattr(j, "pub_count", 0) or 0) for j in all_journals_for_meta}
+
     page_obj = Paginator(journals_qs, 50).get_page(request.GET.get("page"))
-    filter_query = urlencode({"q": query}) if query else ""
+    for j in page_obj.object_list:
+        j.pub_count = pub_counts.get(j.pk, 0)
+        j.aliases_display = ", ".join(j.aliases) if isinstance(j.aliases, list) else ""
+
+    filter_params = {}
+    if filter_state["query"]:
+        filter_params["q"] = filter_state["query"]
+    if filter_state["filter_mode"]:
+        filter_params["filter"] = filter_state["filter_mode"]
+    if filter_state["cas_partition"]:
+        filter_params["cas_partition"] = filter_state["cas_partition"]
+    if filter_state["ccf_rank"]:
+        filter_params["ccf_rank"] = filter_state["ccf_rank"]
+    filter_query = urlencode(filter_params)
+
     return render(
         request,
         "library/manage_journals.html",
@@ -1348,8 +1629,20 @@ def manage_journals(request, journal_id=None):
             "form": form,
             "journals": page_obj,
             "page_obj": page_obj,
-            "query": query,
+            "query": filter_state["query"],
+            "filter_mode": filter_state["filter_mode"],
+            "cas_partition_filter": filter_state["cas_partition"],
+            "ccf_rank_filter": filter_state["ccf_rank"],
+            "cas_partition_choices": CAS_PARTITION_FILTER_CHOICES,
+            "ccf_rank_choices": CCF_RANK_FILTER_CHOICES,
             "filter_query": filter_query,
+            "has_filters": bool(filter_params),
+            "unclassified_count": unclassified_count,
+            "duplicate_clusters": duplicate_clusters,
+            "sync_preview": sync_preview,
+            "import_preview": import_preview,
+            "import_token": import_token,
+            "import_overwrite": import_overwrite,
             "editing": journal,
         },
     )
@@ -1635,7 +1928,7 @@ def manage_bulk_metadata(request):
     if download_fmt in {"csv", "xlsx"}:
         sample_qs = (
             accessible_materials(request.user)
-            .select_related("category", "publication", "publication__journal")
+            .select_related("category", "publication", "publication__journal", "assigned_reviewer")
             .prefetch_related("groups")
             .order_by("-updated_at", "-pk")
         )
@@ -1648,6 +1941,7 @@ def manage_bulk_metadata(request):
     except NoReverseMatch:
         bulk_metadata_url = "/manage/bulk-metadata/"
 
+    atomic_checked = request.POST.get("atomic") in {"1", "true", "on", "yes"} if request.method == "POST" else False
     context = {
         "is_admin": is_admin,
         "bulk_metadata_url": bulk_metadata_url,
@@ -1655,6 +1949,7 @@ def manage_bulk_metadata(request):
         "error": "",
         "preview_payload_json": "",
         "uploaded_headers": [],
+        "atomic_checked": atomic_checked,
     }
     response_status = 200
 
@@ -1697,6 +1992,7 @@ def manage_bulk_metadata(request):
                 dry_run=dry_run,
                 enqueue_index_fn=_reindex,
                 scope_group_ids=managed_ids,
+                atomic_batch=atomic_checked,
             )
             context["result"] = result
 
@@ -1718,20 +2014,27 @@ def manage_bulk_metadata(request):
                 if any(r["status"] == "ready" for r in result["rows"]):
                     context["preview_payload_json"] = json.dumps(confirm_rows, ensure_ascii=False)
             else:
-                if result["updated_count"] > 0:
-                    bump_facet_catalog_version()
-                if result["has_conflicts"]:
-                    response_status = 409
-                    messages.warning(
+                if result.get("rolled_back"):
+                    response_status = 409 if result["has_conflicts"] else 400
+                    messages.error(
                         request,
-                        f"已更新 {result['updated_count']} 份资料，但有 {result['conflict_count']} 份因并发冲突未更新。",
-                    )
-                elif result["error_count"] or result["acl_error_count"]:
-                    messages.warning(
-                        request,
-                        f"已完成批量更新：成功 {result['updated_count']} 份，错误/受限 {result['error_count'] + result['acl_error_count']} 份。",
+                        f"全批原子提交已回滚：检测到 {result['error_count']} 条校验错误、{result['conflict_count']} 条并发冲突、{result['acl_error_count']} 条权限受限，所有行均未写入数据库。",
                     )
                 else:
-                    messages.success(request, f"已完成批量元数据更新，共更新 {result['updated_count']} 份资料。")
+                    if result["updated_count"] > 0:
+                        bump_facet_catalog_version()
+                    if result["has_conflicts"]:
+                        response_status = 409
+                        messages.warning(
+                            request,
+                            f"已更新 {result['updated_count']} 份资料，但有 {result['conflict_count']} 份因并发冲突未更新。",
+                        )
+                    elif result["error_count"] or result["acl_error_count"]:
+                        messages.warning(
+                            request,
+                            f"已完成批量更新：成功 {result['updated_count']} 份，错误/受限 {result['error_count'] + result['acl_error_count']} 份。",
+                        )
+                    else:
+                        messages.success(request, f"已完成批量元数据更新，共更新 {result['updated_count']} 份资料。")
 
     return render(request, "library/manage_bulk_metadata.html", context, status=response_status)
