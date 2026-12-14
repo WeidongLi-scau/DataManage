@@ -166,6 +166,38 @@ elif [[ -n "$ENCRYPT_RECIPIENT" ]]; then
   exit 2
 fi
 
+PROBE_COMPOSE_FILE="${CLI_COMPOSE_FILE:-${COMPOSE_FILE:-compose.yaml}}"
+PROBE_DB_SERVICE="${CLI_DB_SERVICE:-${DB_SERVICE:-db}}"
+
+probe_env_db_engine() {
+  local env_path="$1"
+  (
+    load_env_file_safe "$env_path"
+    printf '%s\n' "${DB_ENGINE:-}"
+  )
+}
+
+has_running_db_container() {
+  local compose_file="$1"
+  local db_service="$2"
+  local env_file="${3:-}"
+  command -v docker >/dev/null 2>&1 || return 1
+  [[ -f "$compose_file" ]] || return 1
+  if [[ -z "$env_file" && -f ".env" ]]; then
+    env_file=".env"
+  fi
+  local -a probe_args=(-f "$compose_file")
+  if [[ -n "$env_file" ]]; then
+    probe_args+=(--env-file "$env_file")
+  fi
+  local running_services=""
+  running_services="$(docker compose "${probe_args[@]}" ps --status running --services 2>/dev/null || true)"
+  if [[ -n "$running_services" ]] && printf '%s\n' "$running_services" | grep -Fxq "$db_service"; then
+    return 0
+  fi
+  return 1
+}
+
 if [[ -n "$ENV_FILE" ]]; then
   load_env_file_safe "$ENV_FILE"
 else
@@ -173,17 +205,31 @@ else
     load_env_file_safe ".env"
   elif [[ "$MODE" == "sqlite" && -f ".env.local" ]]; then
     load_env_file_safe ".env.local"
-  elif [[ "$MODE" == "auto" ]]; then
-    if [[ -z "${DB_ENGINE:-}" && -f ".env.local" ]]; then
+  elif [[ "$MODE" == "auto" && -z "${DB_ENGINE:-}" ]]; then
+    DOTENV_DB_ENGINE=""
+    if [[ -f ".env" ]]; then
+      DOTENV_DB_ENGINE="$(probe_env_db_engine ".env")"
+    fi
+    if [[ "$DOTENV_DB_ENGINE" == "postgres" ]] || { [[ "$PG_DIRECT" != "1" && -z "${DATABASE_HOST:-}" ]] && has_running_db_container "$PROBE_COMPOSE_FILE" "$PROBE_DB_SERVICE"; }; then
+      if [[ "$PG_DIRECT" != "1" && -z "${DATABASE_HOST:-}" && -f ".env" ]]; then
+        load_env_file_safe ".env"
+      elif [[ "$DOTENV_DB_ENGINE" == "postgres" ]]; then
+        DB_ENGINE="postgres"
+      fi
+    elif [[ -f ".env.local" ]]; then
       load_env_file_safe ".env.local"
-    elif [[ -z "${DB_ENGINE:-}" && "$PG_DIRECT" != "1" && -z "${DATABASE_HOST:-}" && -f ".env" ]]; then
+    elif [[ "$PG_DIRECT" != "1" && -z "${DATABASE_HOST:-}" && -f ".env" ]]; then
       load_env_file_safe ".env"
     fi
   fi
 fi
 
 if [[ "$MODE" == "auto" ]]; then
-  if [[ "${DB_ENGINE:-sqlite}" == "postgres" ]]; then
+  if [[ "${DB_ENGINE:-}" == "postgres" ]]; then
+    MODE="postgres"
+  elif [[ -n "${DB_ENGINE:-}" ]]; then
+    MODE="sqlite"
+  elif [[ "$PG_DIRECT" != "1" && -z "${DATABASE_HOST:-}" ]] && has_running_db_container "$PROBE_COMPOSE_FILE" "$PROBE_DB_SERVICE" "$ENV_FILE"; then
     MODE="postgres"
   else
     MODE="sqlite"

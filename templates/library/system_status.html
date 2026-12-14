@@ -24,6 +24,21 @@
   <div class="alert warning status-alert"><span>可用磁盘空间低于 2 GB，请尽快清理或扩容，并定期验证离线数据备份。</span></div>
 {% endif %}
 
+{% if sensitivity_mismatch_groups %}
+  <div class="alert warning status-alert" role="status">
+    <span>
+      检测到 <strong class="tabular">{{ sensitivity_mismatch_groups|length }}</strong> 个名称含涉密关键词但密级仍为“普通（normal）”的项目组：
+      {% for grp in sensitivity_mismatch_groups|slice:":5" %}
+        <code>{{ grp.name }}</code>{% if not forloop.last %}、{% endif %}
+      {% endfor %}
+      {% if sensitivity_mismatch_groups|length > 5 %}等{% endif %}，请尽快核对分组密级配置。
+    </span>
+    {% if can_manage_groups %}
+      <a class="button sm secondary" href="{% url 'manage_groups' %}">前往分组管理</a>
+    {% endif %}
+  </div>
+{% endif %}
+
 {% if stale_processing_count %}
   <div class="alert warning status-alert">
     <span>检测到 <strong class="tabular">{{ stale_processing_count }}</strong> 个长时间停留在“处理中”的超时停滞任务，可立即重置以便重试。</span>
@@ -182,14 +197,25 @@
     <div class="service-health-head">
       <h2>最近数据备份</h2>
       {% if backup_status %}
-        <span class="processing-pill {% if backup_status.ok %}ready{% else %}failed{% endif %}">
-          {% if backup_status.ok %}校验通过{% else %}校验异常{% endif %}
+        <span class="processing-pill {% if backup_status.ok and not backup_status.is_stale %}ready{% else %}failed{% endif %}">
+          {% if backup_status.ok %}
+            {% if backup_status.is_stale %}校验通过（已过期）{% else %}校验通过{% endif %}
+          {% else %}
+            校验异常
+          {% endif %}
         </span>
       {% else %}
-        <span class="status-word neutral">暂无状态记录</span>
+        <span class="processing-pill failed">缺少备份状态</span>
       {% endif %}
     </div>
     {% if backup_status %}
+      {% if backup_status.is_stale %}
+        <div class="alert warning status-alert" role="status">
+          <span>
+            最近备份已超过 {{ backup_status.stale_threshold_hours }} 小时阈值{% if backup_status.age_hours is not None %}（距今 <strong class="tabular">{{ backup_status.age_hours }}</strong> 小时）{% endif %}，请尽快核查宿主机定时备份任务。
+          </span>
+        </div>
+      {% endif %}
       <p class="muted service-health-desc">
         由宿主机 <code>scripts/backup.sh</code> 生成并只读挂载，Web 容器无备份目录写入权限。
       </p>
@@ -197,13 +223,65 @@
         <span>模式 <strong>{{ backup_status.mode|default:'—' }}</strong></span>
         <span>体积 <strong class="tabular">{{ backup_status.bytes|filesizeformat }}</strong></span>
         <span>时间 <strong>{{ backup_status.timestamp|default:'—' }}</strong></span>
+        {% if backup_status.age_hours is not None %}
+          <span>距今 <strong class="tabular">{{ backup_status.age_hours }} 小时</strong></span>
+        {% endif %}
         {% if backup_status.sha256_short %}
           <span>SHA-256 <code>{{ backup_status.sha256_short }}…</code></span>
         {% endif %}
       </div>
     {% else %}
-      <p class="muted service-health-desc">尚未检测到只读备份状态文件（<code>status.json</code>），请定期执行 <code>scripts/backup.sh</code> 离线备份。</p>
+      <div class="alert warning status-alert" role="status">
+        <span>尚未检测到只读备份状态文件（<code>status.json</code>），请尽快核查并执行离线备份（<code>scripts/backup.sh</code>）。</span>
+      </div>
+      <p class="muted service-health-desc">宿主机执行 <code>scripts/backup.sh</code> 后会生成只读备份状态文件，Web 容器仅作只读监控。</p>
     {% endif %}
+  </article>
+  <article class="service-health-card">
+    <div class="service-health-head">
+      <h2>最近周期维护心跳</h2>
+      {% if not maintenance_heartbeat.present %}
+        <span class="processing-pill failed">缺少心跳记录</span>
+      {% elif maintenance_heartbeat.is_stale %}
+        <span class="processing-pill failed">心跳已过期</span>
+      {% else %}
+        <span class="processing-pill ready">运行正常</span>
+      {% endif %}
+    </div>
+    {% if not maintenance_heartbeat.present %}
+      <div class="alert warning status-alert" role="status">
+        <span>尚未检测到 <code>system.maintenance</code> 周期维护记录，请检查 <code>maintenance</code> 服务是否已启动（<code>--profile maintenance</code>）。</span>
+      </div>
+    {% elif maintenance_heartbeat.is_stale %}
+      <div class="alert warning status-alert" role="status">
+        <span>最近周期维护距今已超过 {{ maintenance_heartbeat.stale_threshold_hours }} 小时（<strong class="tabular">{{ maintenance_heartbeat.age_hours }}</strong> 小时），请检查 <code>maintenance</code> 服务状态。</span>
+      </div>
+    {% endif %}
+    <p class="muted service-health-desc">
+      记录最近一次 <code>run_maintenance</code> 或受控维护任务执行时间，用于监控无人值守清理与会话过期回收。
+    </p>
+    <div class="service-telemetry">
+      <span>最近维护时间 <strong>{% if maintenance_heartbeat.timestamp %}<time datetime="{{ maintenance_heartbeat.timestamp|date:'c' }}">{{ maintenance_heartbeat.timestamp|date:'Y-m-d H:i' }}</time>{% else %}—{% endif %}</strong></span>
+      {% if maintenance_heartbeat.age_hours is not None %}
+        <span>距今 <strong class="tabular">{{ maintenance_heartbeat.age_hours }} 小时</strong></span>
+      {% endif %}
+      <span>告警阈值 <strong class="tabular">{{ maintenance_heartbeat.stale_threshold_hours }} 小时</strong></span>
+    </div>
+  </article>
+  <article class="service-health-card">
+    <div class="service-health-head">
+      <h2>内容安全扫描覆盖</h2>
+      <span class="processing-pill {% if unscanned_active_version_count or unscanned_version_count %}failed{% else %}ready{% endif %}">
+        {% if unscanned_active_version_count or unscanned_version_count %}待回扫 {{ unscanned_active_version_count }} / {{ unscanned_version_count }}{% else %}已全量扫描{% endif %}
+      </span>
+    </div>
+    <p class="muted service-health-desc">
+      统计尚未写入安全标签（<code>security_flags={}</code>）的历史版本，可通过 <code>manage.py backfill_security_flags --dry-run</code> 预检后无损回填。
+    </p>
+    <div class="service-telemetry">
+      <span>活跃未扫描版本 <strong class="tabular">{{ unscanned_active_version_count }}</strong></span>
+      <span>全部未扫描版本 <strong class="tabular">{{ unscanned_version_count }}</strong></span>
+    </div>
   </article>
 </section>
 

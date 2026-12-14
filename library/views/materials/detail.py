@@ -6,7 +6,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
 from django.db import connection, transaction
 from django.db.models import Count, Exists, OuterRef, Q
-from django.http import Http404, JsonResponse
+from django.http import Http404, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -29,8 +29,8 @@ from ...permissions import (
     RESTRICTED_SECURITY_ROLES,
     accessible_materials,
     can_annotate_material,
-    can_edit_material,
     can_manage_material,
+    can_modify_material_content,
     can_publish_to_group,
     is_restricted_security_role,
     is_unrestricted_staff,
@@ -43,6 +43,7 @@ from ...services.bibliography import extract_publication_arxiv_id, find_citation
 from ...services.diff import diff_material_versions
 from ...services.folders import build_folder_path_map, folder_choices, visible_folders
 from ...services.graph import build_material_relation_graph
+from ...services.material_ops import is_reextractable_version
 from ...services.metadata_extract import (
     enrich_material_from_external,
     enrich_metadata_from_external,
@@ -107,7 +108,7 @@ def _build_material_detail_context(
     managed_ids = None if is_admin else (managed_group_id_set(request.user) or set())
     active_gids = {g.pk for g in material.groups.all() if g.is_active}
     can_manage = can_manage_material(request.user, material, managed_group_ids=managed_ids)
-    can_edit = True if is_admin else can_edit_material(request.user, material, managed_group_ids=managed_ids)
+    can_edit = True if is_admin else can_modify_material_content(request.user, material, managed_group_ids=managed_ids)
     can_lock_material = (
         True if is_admin else (not is_restricted and bool(active_gids and active_gids.issubset(managed_ids)))
     )
@@ -617,7 +618,7 @@ def _build_material_detail_context(
         and current_version is not None
         and (current_version.status == MaterialVersion.Status.FAILED or low_text_density or not has_page_chunks)
     )
-    can_reextract = bool(can_edit and not is_restricted and is_pdf_version)
+    can_reextract = bool(can_edit and not is_restricted and is_reextractable_version(current_version))
     reextract_url = _safe_reverse(
         "reextract_material",
         material.pk,
@@ -791,14 +792,7 @@ def material_detail(request, material_id):
                 _build_material_detail_context(request, material),
                 status=403,
             )
-        if (
-            is_restricted_security_role(request.user)
-            or not can_edit_material(request.user, material)
-            or (
-                material.lifecycle_status == Material.LifecycleStatus.ARCHIVED
-                and not can_manage_material(request.user, material)
-            )
-        ):
+        if not can_modify_material_content(request.user, material):
             msg = "当前账户无权对该资料执行元数据补全。"
             if is_json:
                 return JsonResponse({"ok": False, "error": msg}, status=403)
@@ -871,12 +865,7 @@ def material_detail(request, material_id):
                     locked is None
                     or (locked.folder_id and locked.folder.deleted_at is not None)
                     or not accessible_materials(request.user).filter(pk=locked.pk).exists()
-                    or is_restricted_security_role(request.user)
-                    or not can_edit_material(request.user, locked)
-                    or (
-                        locked.lifecycle_status == Material.LifecycleStatus.ARCHIVED
-                        and not can_manage_material(request.user, locked)
-                    )
+                    or not can_modify_material_content(request.user, locked)
                 ):
                     raise Http404
                 if (
@@ -950,7 +939,12 @@ def material_detail(request, material_id):
         from ...permissions import _material_is_locked
 
         is_json = _is_json_request(request)
-        if not can_edit_material(request.user, material):
+        if not can_modify_material_content(request.user, material):
+            if material.lifecycle_status == Material.LifecycleStatus.ARCHIVED:
+                msg = "资料已归档锁定，仅项目负责人或无限制管理员可编辑。"
+                if is_json:
+                    return JsonResponse({"ok": False, "error": msg}, status=403)
+                return HttpResponseForbidden(msg)
             msg = (
                 "该资料或所在目录已锁定，仅项目负责人或管理员可编辑。"
                 if _material_is_locked(material)
@@ -1017,8 +1011,14 @@ def material_detail(request, material_id):
                     not locked
                     or (locked.folder_id and locked.folder.deleted_at is not None)
                     or not accessible_materials(request.user).filter(pk=locked.pk).exists()
-                    or not can_edit_material(request.user, locked)
                 ):
+                    raise Http404
+                if not can_modify_material_content(request.user, locked):
+                    if locked.lifecycle_status == Material.LifecycleStatus.ARCHIVED:
+                        msg = "资料已归档锁定，仅项目负责人或无限制管理员可编辑。"
+                        if is_json:
+                            return JsonResponse({"ok": False, "error": msg}, status=403)
+                        return HttpResponseForbidden(msg)
                     raise Http404
                 if (
                     submitted_token

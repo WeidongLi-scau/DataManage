@@ -25,8 +25,8 @@ from ._common import _MAX_ANNOTATION_LEN, _parse_int_value, _pkg_attr
 _MAX_LOCATION_HINT_LEN = 120
 
 
-def _serialize_annotation_payload(ann: MaterialAnnotation, *, user) -> dict:
-    data = serialize_annotation(ann, user=user)
+def _serialize_annotation_payload(ann: MaterialAnnotation, *, user, token=None) -> dict:
+    data = serialize_annotation(ann, user=user, token=token)
     data["parent_id"] = ann.parent_id
     data["location_hint"] = ann.location_hint or ""
     data["is_resolved"] = bool(ann.is_resolved)
@@ -90,7 +90,7 @@ def _material_annotations_list_view(request, material_id: int):
     return api_json_response(
         {
             "material_id": material.pk,
-            "annotations": [_serialize_annotation_payload(ann, user=user) for ann in qs],
+            "annotations": [_serialize_annotation_payload(ann, user=user, token=token) for ann in qs],
         }
     )
 
@@ -206,12 +206,12 @@ def _material_annotation_create_view(request, material_id: int):
                 "parent_id": annotation.parent_id,
             },
         )
-    return api_json_response(_serialize_annotation_payload(annotation, user=user), status=201)
+    return api_json_response(_serialize_annotation_payload(annotation, user=user, token=token), status=201)
 
 
 def _annotation_update_view(request, annotation_id: int):
     user = request.agent_user
-    token = request.agent_token
+    token = getattr(request, "agent_token", None)
     payload, err = parse_json_body(request, required=True)
     if err is not None:
         return err
@@ -242,7 +242,9 @@ def _annotation_update_view(request, annotation_id: int):
         )
         if ann is None or not accessible_materials_fn(user, token=token).filter(pk=ann.material_id).exists():
             return api_error("NOT_FOUND", "Annotation not found.", status=404)
-        if is_restricted_security_role(user) or not (is_unrestricted_staff(user) or ann.author_id == user.pk):
+        if is_restricted_security_role(user) or not (
+            is_unrestricted_staff(user, token=token) or ann.author_id == user.pk
+        ):
             return api_error(
                 "PERMISSION_DENIED",
                 "Only the annotation author or an administrator may edit this annotation.",
@@ -254,7 +256,7 @@ def _annotation_update_view(request, annotation_id: int):
             return optimistic_lock_error(
                 payload.get("expected_updated_at"),
                 ann.updated_at,
-                latest_snapshot=_serialize_annotation_payload(ann, user=user),
+                latest_snapshot=_serialize_annotation_payload(ann, user=user, token=token),
                 reason=reason,
             )
 
@@ -309,12 +311,12 @@ def _annotation_update_view(request, annotation_id: int):
             ann.material,
             details={"annotation_id": ann.pk, "version_number": ann.version_number},
         )
-    return api_json_response(_serialize_annotation_payload(ann, user=user))
+    return api_json_response(_serialize_annotation_payload(ann, user=user, token=token))
 
 
 def _annotation_delete_view(request, annotation_id: int):
     user = request.agent_user
-    token = request.agent_token
+    token = getattr(request, "agent_token", None)
     accessible_materials_fn = _pkg_attr("accessible_materials", accessible_materials)
     audit_fn = _pkg_attr("audit_agent_api", audit_agent_api)
     with transaction.atomic():
@@ -327,7 +329,9 @@ def _annotation_delete_view(request, annotation_id: int):
         )
         if ann is None or not accessible_materials_fn(user, token=token).filter(pk=ann.material_id).exists():
             return api_error("NOT_FOUND", "Annotation not found.", status=404)
-        if is_restricted_security_role(user) or not (is_unrestricted_staff(user) or ann.author_id == user.pk):
+        if is_restricted_security_role(user) or not (
+            is_unrestricted_staff(user, token=token) or ann.author_id == user.pk
+        ):
             return api_error(
                 "PERMISSION_DENIED",
                 "Only the annotation author or an administrator may delete this annotation.",
@@ -399,7 +403,7 @@ def _annotation_resolve_view(request, annotation_id: int, material_id: int | Non
                 return optimistic_lock_error(
                     payload.get("expected_updated_at"),
                     ann.updated_at,
-                    latest_snapshot=_serialize_annotation_payload(ann, user=user),
+                    latest_snapshot=_serialize_annotation_payload(ann, user=user, token=token),
                     reason=reason,
                 )
 
@@ -417,7 +421,7 @@ def _annotation_resolve_view(request, annotation_id: int, material_id: int | Non
             ann.material,
             details={"annotation_id": ann.pk, "is_resolved": ann.is_resolved},
         )
-    return api_json_response(_serialize_annotation_payload(ann, user=user))
+    return api_json_response(_serialize_annotation_payload(ann, user=user, token=token))
 
 
 annotation_resolve = agent_method_dispatch({"POST": ("write", _annotation_resolve_view)})

@@ -5,7 +5,7 @@ from ...services.archives import build_archive_member_response, detect_archive_f
 from ...services.audit import audit_agent_api
 from ...services.diff import diff_material_versions
 from ...services.preview import build_zip_member_response, list_zip_entries
-from ...services.validation import MAX_DB_INT32, strip_nul
+from ...services.validation import MAX_DB_INT32
 from ..auth import api_error, api_json_response
 from ._common import _parse_optional_bool, _parse_optional_int, _pkg_attr
 
@@ -69,7 +69,14 @@ def _material_zip_entry_download_view(request, material_id: int):
     if version is None or not version.original_file:
         return api_error("VALIDATION_ERROR", "Material has no attached file.", details={"material_id": material.pk})
 
-    raw_path = strip_nul(request.GET.get("path", "")).strip()
+    raw_input_path = request.GET.get("path", "")
+    if "\x00" in raw_input_path:
+        return api_error(
+            "VALIDATION_ERROR",
+            "Archive member path must not contain null bytes.",
+            details={"field": "path"},
+        )
+    raw_path = raw_input_path.strip()
     if not raw_path:
         return api_error("VALIDATION_ERROR", "Query parameter 'path' is required.", details={"field": "path"})
 
@@ -108,6 +115,7 @@ def _material_zip_entry_download_view(request, material_id: int):
     )
     response["Cache-Control"] = "private, no-store"
     response["X-Content-Type-Options"] = "nosniff"
+    response.setdefault("Content-Security-Policy", "default-src 'none'; sandbox; object-src 'none'; base-uri 'none'")
     return response
 
 

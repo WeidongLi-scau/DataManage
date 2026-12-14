@@ -22,7 +22,7 @@
   <div class="table-toolbar">
     <div>
       <h2>可见标签库</h2>
-      <span class="muted tabular">共 {{ tags|length }} 个在用标签</span>
+      <span class="muted tabular">共 {% if page_obj %}{{ page_obj.paginator.count }}{% else %}{{ tags|length }}{% endif %} 个在用标签</span>
     </div>
     <form method="get" action="{% url 'manage_tags' %}" class="table-filter-box" role="search">
       <label class="visually-hidden" for="filter-tags">筛选标签</label>
@@ -73,5 +73,6 @@
       </tbody>
     </table>
   </div>
+  {% include 'library/simple_pagination.html' %}
 </section>
 {% endblock %}

@@ -627,6 +627,27 @@ def can_edit_material(user, material, *, managed_group_ids=_UNSET, token=None) -
     return all(role_map.get(gid) in {ROLE_EDITOR, ROLE_MANAGER} for gid in check_ids)
 
 
+def can_modify_material_content(user, material, *, managed_group_ids=_UNSET, token=None) -> bool:
+    if not can_edit_material(user, material, managed_group_ids=managed_group_ids, token=token):
+        return False
+    if material.lifecycle_status != Material.LifecycleStatus.ARCHIVED:
+        return True
+    if is_unrestricted_staff(user, token=token):
+        return True
+    if is_restricted_security_role(user):
+        return False
+    managed_ids = managed_group_id_set(user, token=token) if managed_group_ids is _UNSET else managed_group_ids
+    if not managed_ids:
+        return False
+    active_gids = {group.pk for group in material.groups.all() if group.is_active}
+    if not active_gids or not active_gids.issubset(managed_ids):
+        return False
+    if material.folder_id and material.folder is not None and material.folder.group_id:
+        if material.folder.group_id not in managed_ids:
+            return False
+    return True
+
+
 def can_delete_material(user, material, *, managed_group_ids=_UNSET, token=None) -> bool:
     return bool(can_manage_material(user, material, managed_group_ids=managed_group_ids, token=token))
 

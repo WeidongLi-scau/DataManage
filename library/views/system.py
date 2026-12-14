@@ -31,6 +31,7 @@ import library.views as views_pkg
 
 from ..models import (
     ArchiveGroup,
+    AuditLog,
     ChunkedUploadSession,
     ExternalShareLink,
     Material,
@@ -59,8 +60,10 @@ from ..services.telemetry import (
     RQ_QUEUES_TELEMETRY,
     read_prometheus_telemetry,
 )
-from ._helpers import _audit, _call_audit, _compat
+from ..services.watermark import is_watermark_disk_cache_enabled, resolve_watermark_cache_dir
+from ._helpers import _ORIG_RQ_QUEUE_DEPTH, _audit, _call_audit, _compat, _rq_queue_depth
 from .auth import _get_client_ip
+from .management import _has_sensitivity_name_mismatch
 
 logger = logging.getLogger(__name__)
 
@@ -333,14 +336,54 @@ def _read_backup_status() -> dict | None:
     if not isinstance(data, dict):
         return None
     sha_full = str(data.get("sha256") or "")
+    raw_ts = str(data.get("timestamp") or data.get("finished_at") or data.get("created_at") or "").strip()
+    stale_hours = max(1, int(getattr(settings, "BACKUP_STALE_HOURS", 36) or 36))
+    age_hours: float | None = None
+    is_stale = False
+    if raw_ts:
+        try:
+            iso_ts = raw_ts[:-1] + "+00:00" if raw_ts.endswith("Z") else raw_ts
+            parsed_ts = datetime.fromisoformat(iso_ts)
+            if timezone.is_naive(parsed_ts):
+                parsed_ts = timezone.make_aware(parsed_ts, timezone.get_current_timezone())
+            age_hours = max(0.0, round((timezone.now() - parsed_ts).total_seconds() / 3600.0, 1))
+            is_stale = age_hours > stale_hours
+        except ValueError:
+            age_hours = None
+            is_stale = True
+    else:
+        is_stale = True
+    ok_val = bool(data.get("ok", str(data.get("status", "")).lower() == "ok" if "status" in data else True))
     return {
-        "ok": bool(data.get("ok", True)),
-        "timestamp": str(data.get("timestamp") or data.get("created_at") or ""),
+        "ok": ok_val,
+        "timestamp": raw_ts,
+        "age_hours": age_hours,
+        "stale_threshold_hours": stale_hours,
+        "is_stale": is_stale,
         "mode": str(data.get("mode") or ""),
         "sha256": sha_full,
         "sha256_short": sha_full[:16] if sha_full else "",
         "bytes": int(data.get("bytes") or data.get("size_bytes") or 0),
         "archive_name": str(data.get("archive_name") or ""),
+    }
+
+
+def _build_maintenance_heartbeat(log_entry, *, stale_hours: int) -> dict:
+    if log_entry is None or getattr(log_entry, "created_at", None) is None:
+        return {
+            "present": False,
+            "is_stale": True,
+            "timestamp": None,
+            "age_hours": None,
+            "stale_threshold_hours": stale_hours,
+        }
+    age_hours = max(0.0, round((timezone.now() - log_entry.created_at).total_seconds() / 3600.0, 1))
+    return {
+        "present": True,
+        "is_stale": age_hours > stale_hours,
+        "timestamp": log_entry.created_at,
+        "age_hours": age_hours,
+        "stale_threshold_hours": stale_hours,
     }
 
 
@@ -869,10 +912,11 @@ def _build_config_overview_matrix() -> list[dict]:
     semantic_enabled = bool(is_semantic_search_enabled())
     emb_dims = int(getattr(settings, "EMBEDDING_DIMENSIONS", 1024) or 1024)
 
-    wm_dir = str(getattr(settings, "WATERMARK_DISK_CACHE_DIR", "") or "").strip()
+    wm_dir = resolve_watermark_cache_dir()
+    wm_dir_configured = bool(str(getattr(settings, "WATERMARK_DISK_CACHE_DIR", "") or "").strip())
     wm_ttl = max(0, int(getattr(settings, "WATERMARK_DISK_CACHE_TTL_SECONDS", 0) or 0))
     wm_max_mb = round(max(0, int(getattr(settings, "WATERMARK_DISK_CACHE_MAX_BYTES", 0) or 0)) / (1024 * 1024))
-    wm_enabled = bool(wm_dir and wm_ttl > 0)
+    wm_enabled = bool(wm_dir and is_watermark_disk_cache_enabled())
 
     return [
         {
@@ -950,9 +994,43 @@ def _build_config_overview_matrix() -> list[dict]:
             "setting_name": "WATERMARK_DISK_CACHE_DIR",
             "enabled": wm_enabled,
             "status_label": "已启用" if wm_enabled else "未启用",
-            "mode_detail": f"TTL {wm_ttl}s · 上限 {wm_max_mb} MB" if wm_enabled else "按需实时渲染（无磁盘缓存）",
+            "mode_detail": (
+                f"{'自定义目录' if wm_dir_configured else '默认缓存目录'} · TTL {wm_ttl}s · 上限 {wm_max_mb} MB"
+                if wm_enabled
+                else "按需实时渲染（无磁盘缓存）"
+            ),
         },
     ]
+
+
+def _check_ops_queue_and_cooldown(request, action: str) -> str | None:
+    """Enforce RQ queue depth guard and 60s per-action cooldown before controlled ops dispatch."""
+    max_ops_depth = max(0, int(getattr(settings, "SYSTEM_OPS_MAX_QUEUE_DEPTH", 500) or 0))
+    depth_fn = _compat(
+        "_rq_queue_depth",
+        _rq_queue_depth,
+        _ORIG_RQ_QUEUE_DEPTH,
+        "library.views",
+        "library.views._helpers",
+        "library.views.system",
+    )
+    if max_ops_depth > 0 and (not settings.DEV_SYNC_FILE_PROCESSING or depth_fn is not _ORIG_RQ_QUEUE_DEPTH):
+        depth = depth_fn(max_depth=max_ops_depth) if depth_fn is _ORIG_RQ_QUEUE_DEPTH else depth_fn()
+        if depth is not None and depth >= max_ops_depth:
+            messages.warning(
+                request,
+                f"后台处理队列当前积压 {depth} 个任务（上限 {max_ops_depth}），请待队列消化后再触发。",
+            )
+            return None
+    cooldown_key = f"system_ops_cooldown:{action}"
+    try:
+        acquired = cache.add(cooldown_key, 1, timeout=60)
+    except Exception:
+        acquired = True
+    if not acquired:
+        messages.warning(request, "操作过于频繁，请 60 秒后再试。")
+        return None
+    return cooldown_key
 
 
 def _dispatch_ops_version_tasks(
@@ -1107,7 +1185,18 @@ def system_status(request):
                 .order_by("pk")
                 .values_list("pk", flat=True)[:200]
             )
+            if not candidate_ids:
+                messages.info(request, "当前没有缺页码分块的活跃 PDF 文件。")
+                return redirect("system_status")
+            cooldown_key = _check_ops_queue_and_cooldown(request, action)
+            if cooldown_key is None:
+                return redirect("system_status")
             dispatched, failed, dispatch_mode = _dispatch_ops_version_tasks(candidate_ids, force=True, force_ocr=False)
+            if dispatched == 0 and failed > 0:
+                try:
+                    cache.delete(cooldown_key)
+                except Exception:
+                    pass
             _call_audit(
                 _audit,
                 request,
@@ -1118,9 +1207,7 @@ def system_status(request):
                 failed=failed,
                 mode=dispatch_mode,
             )
-            if not candidate_ids:
-                messages.info(request, "当前没有缺页码分块的活跃 PDF 文件。")
-            elif failed and not dispatched:
+            if failed and not dispatched:
                 messages.error(request, f"入队 PDF 页码重建任务失败（{failed} 个失败），请检查后台队列。")
             else:
                 messages.success(
@@ -1137,7 +1224,18 @@ def system_status(request):
                 .order_by("pk")
                 .values_list("pk", flat=True)[:200]
             )
+            if not candidate_ids:
+                messages.info(request, "当前没有空文本的活跃 PDF 文件。")
+                return redirect("system_status")
+            cooldown_key = _check_ops_queue_and_cooldown(request, action)
+            if cooldown_key is None:
+                return redirect("system_status")
             dispatched, failed, dispatch_mode = _dispatch_ops_version_tasks(candidate_ids, force=True, force_ocr=True)
+            if dispatched == 0 and failed > 0:
+                try:
+                    cache.delete(cooldown_key)
+                except Exception:
+                    pass
             _call_audit(
                 _audit,
                 request,
@@ -1148,9 +1246,7 @@ def system_status(request):
                 failed=failed,
                 mode=dispatch_mode,
             )
-            if not candidate_ids:
-                messages.info(request, "当前没有空文本的活跃 PDF 文件。")
-            elif failed and not dispatched:
+            if failed and not dispatched:
                 messages.error(request, f"入队 OCR 回填任务失败（{failed} 个失败），请检查后台队列。")
             else:
                 messages.success(
@@ -1508,12 +1604,22 @@ def system_status(request):
             "pk",
             filter=active_current_pdf_q & (~has_page_chunk_q | has_null_page_chunk_q),
         ),
+        unscanned_active_version_count=Count(
+            "pk",
+            filter=visible_version_q & Q(current_for__isnull=False) & Q(security_flags={}),
+        ),
+        unscanned_version_count=Count(
+            "pk",
+            filter=Q(security_flags={}),
+        ),
     )
     failed_count = version_stats["failed_count"] or 0
     pending_count = version_stats["pending_count"] or 0
     stale_processing_count = version_stats["stale_processing_count"] or 0
     empty_text_pdf_count = int(version_stats["empty_text_pdf_count"] or 0)
     missing_chunk_pdf_count = int(version_stats["missing_chunk_pdf_count"] or 0)
+    unscanned_active_version_count = int(version_stats["unscanned_active_version_count"] or 0)
+    unscanned_version_count = int(version_stats["unscanned_version_count"] or 0)
     accessible_failed_material_ids = (
         accessible_materials(request.user).select_related(None).prefetch_related(None).defer(None).values("pk")
     )
@@ -1532,9 +1638,22 @@ def system_status(request):
         else []
     )
     gc_last_result = request.session.pop("system_gc_result", None) if hasattr(request, "session") else None
+    maintenance_stale_hours = max(1, int(getattr(settings, "MAINTENANCE_STALE_HOURS", 24) or 24))
+    latest_maintenance_log = (
+        AuditLog.objects.filter(action="system.maintenance")
+        .only("id", "created_at")
+        .order_by("-created_at", "-pk")
+        .first()
+    )
+    maintenance_heartbeat = _build_maintenance_heartbeat(
+        latest_maintenance_log,
+        stale_hours=maintenance_stale_hours,
+    )
+    sensitivity_mismatch_groups = [grp for grp in groups_list if _has_sensitivity_name_mismatch(grp)]
 
     context = {
         "can_manage_system": can_manage,
+        "can_manage_groups": bool(request.user.is_staff or request.user.is_superuser),
         "is_auditor": is_auditor,
         "disk_total": usage.total,
         "disk_used": usage.used,
@@ -1569,6 +1688,8 @@ def system_status(request):
         "stale_processing_count": stale_processing_count,
         "empty_text_pdf_count": empty_text_pdf_count,
         "missing_chunk_pdf_count": missing_chunk_pdf_count,
+        "unscanned_active_version_count": unscanned_active_version_count,
+        "unscanned_version_count": unscanned_version_count,
         "failed_versions": failed_versions,
         "user_count": get_user_model().objects.filter(is_active=True).count(),
         "group_count": group_count,
@@ -1602,6 +1723,8 @@ def system_status(request):
         "config_matrix": _build_config_overview_matrix(),
         "gc_last_result": gc_last_result,
         "backup_status": _read_backup_status(),
+        "maintenance_heartbeat": maintenance_heartbeat,
+        "sensitivity_mismatch_groups": sensitivity_mismatch_groups,
         "low_disk": usage.free < 2 * 1024 * 1024 * 1024,
     }
     return render(request, "library/system_status.html", context)

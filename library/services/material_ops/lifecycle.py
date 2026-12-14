@@ -17,6 +17,7 @@ from ...permissions import (
     accessible_materials,
     can_edit_material,
     can_manage_material,
+    can_modify_material_content,
     is_restricted_security_role,
     is_unrestricted_staff,
     managed_group_id_set,
@@ -504,7 +505,13 @@ def update_material_review_metadata(
                     ]
                 )
 
-        if not _pkg_attr("can_edit_material", can_edit_material)(actor, locked, token=token):
+        edit_fn = _pkg_attr("can_edit_material", can_edit_material)
+        modify_fn = (
+            edit_fn
+            if edit_fn is not can_edit_material
+            else _pkg_attr("can_modify_material_content", can_modify_material_content)
+        )
+        if not modify_fn(actor, locked, token=token):
             raise BulkOrganizePermissionError("You do not have permission to update this material's review settings.")
 
         before_snapshot = {

@@ -13,6 +13,7 @@ from ....permissions import (
     accessible_materials,
     can_edit_material,
     can_manage_material,
+    can_modify_material_content,
     can_publish_to_group,
     can_write_folder,
     requires_public_upload_confirmation,
@@ -1077,6 +1078,7 @@ def _material_replace_view(request, material_id: int):
     accessible_materials_fn = _mat_pkg_attr("accessible_materials", accessible_materials)
     can_manage_material_fn = _mat_pkg_attr("can_manage_material", can_manage_material)
     can_edit_material_fn = _mat_pkg_attr("can_edit_material", can_edit_material)
+    can_modify_fn = _mat_pkg_attr("can_modify_material_content", can_modify_material_content)
     uploads_mod = _mat_pkg_attr("uploads_service", uploads_service)
     audit_fn = _mat_pkg_attr("audit_agent_api", audit_agent_api)
     enqueue_proc_fn = _mat_pkg_attr("_call_enqueue_processing", _call_enqueue_processing)
@@ -1093,7 +1095,11 @@ def _material_replace_view(request, material_id: int):
     can_replace = (
         can_manage_material_fn(user, preview, token=token)
         if can_manage_material_fn is not can_manage_material
-        else can_edit_material_fn(user, preview, token=token)
+        else (
+            can_edit_material_fn(user, preview, token=token)
+            if can_edit_material_fn is not can_edit_material
+            else can_modify_fn(user, preview, token=token)
+        )
     )
     if not can_replace:
         return api_error("PERMISSION_DENIED", "You do not have permission to replace this material.", status=403)
@@ -1144,7 +1150,11 @@ def _material_replace_view(request, material_id: int):
         can_replace_locked = (
             can_manage_material_fn(user, locked, token=token)
             if can_manage_material_fn is not can_manage_material
-            else can_edit_material_fn(user, locked, token=token)
+            else (
+                can_edit_material_fn(user, locked, token=token)
+                if can_edit_material_fn is not can_edit_material
+                else can_modify_fn(user, locked, token=token)
+            )
         )
         if not can_replace_locked:
             return api_error("PERMISSION_DENIED", "You do not have permission to replace this material.", status=403)

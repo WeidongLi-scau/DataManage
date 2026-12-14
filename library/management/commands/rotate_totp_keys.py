@@ -79,7 +79,7 @@ class Command(BaseCommand):
                     device.save(update_fields=["secret_encrypted"])
                 rotated += 1
 
-        if not dry_run and rotated > 0:
+        if not dry_run and (rotated > 0 or failed > 0):
             AuditLog.objects.create(
                 actor=None,
                 action="system.totp_keys.rotate",

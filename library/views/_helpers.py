@@ -50,9 +50,9 @@ def _compat(name, local_obj, orig_obj, *mod_names):
     return orig_obj
 
 
-def _rq_queue_depth():
-    max_depth = getattr(settings, "RQ_MAX_QUEUE_DEPTH", 500)
-    if max_depth <= 0:
+def _rq_queue_depth(*, max_depth: int | None = None):
+    effective_max = getattr(settings, "RQ_MAX_QUEUE_DEPTH", 500) if max_depth is None else max_depth
+    if effective_max <= 0:
         return None
     try:
         from django_rq import get_queue

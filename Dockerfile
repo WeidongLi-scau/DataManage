@@ -57,4 +57,4 @@ RUN mkdir -p /app/data/files /app/staticfiles \
     && chown appuser:appuser /app/data /app/data/files /app/staticfiles
 
 USER appuser
-CMD ["python", "manage.py", "rqworker", "search", "default"]
+CMD ["python", "manage.py", "rqworker", "search", "notifications", "default", "ocr"]

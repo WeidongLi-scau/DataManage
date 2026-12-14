@@ -249,7 +249,7 @@ def serialize_citations(material) -> dict:
     }
 
 
-def serialize_annotation(ann, *, user) -> dict:
+def serialize_annotation(ann, *, user, token=None) -> dict:
     return {
         "id": ann.pk,
         "material_id": ann.material_id,
@@ -259,7 +259,8 @@ def serialize_annotation(ann, *, user) -> dict:
         "author": serialize_user_summary(ann.author),
         "edited_by": serialize_user_summary(ann.edited_by),
         "can_modify": bool(
-            not is_restricted_security_role(user) and (is_unrestricted_staff(user) or ann.author_id == user.pk)
+            not is_restricted_security_role(user)
+            and (is_unrestricted_staff(user, token=token) or ann.author_id == user.pk)
         ),
         "created_at": iso_dt(ann.created_at),
         "updated_at": iso_dt(ann.updated_at),
@@ -437,6 +438,7 @@ def serialize_material_detail(
     annotations,
     relation_pairs,
     folder_path_map=None,
+    token=None,
 ) -> dict:
     groups, collections, folder_id, folder_data, folder_accessible = _visible_material_taxonomy(
         material,
@@ -482,7 +484,7 @@ def serialize_material_detail(
         ],
         "publication": serialize_publication(material),
         "citations": serialize_citations(material),
-        "annotations": [serialize_annotation(ann, user=user) for ann in annotations],
+        "annotations": [serialize_annotation(ann, user=user, token=token) for ann in annotations],
         "relations": [
             serialize_relation(rel, target, material_id=material.pk, user=user, can_manage_source=can_manage)
             for rel, target in relation_pairs
@@ -552,4 +554,5 @@ def serialize_material_detail_for_user(
         can_manage=can_manage_material(user, material, token=token),
         annotations=annotations,
         relation_pairs=relation_pairs,
+        token=token,
     )

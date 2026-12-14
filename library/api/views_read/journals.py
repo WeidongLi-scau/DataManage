@@ -92,7 +92,8 @@ def _build_filtered_journal_queryset(request, *, is_staff_actor: bool):
 
 def _journals_list_view(request):
     user = request.agent_user
-    is_staff_actor = is_unrestricted_staff(user)
+    token = getattr(request, "agent_token", None)
+    is_staff_actor = is_unrestricted_staff(user, token=token)
     qs, err = _build_filtered_journal_queryset(request, is_staff_actor=is_staff_actor)
     if err is not None:
         return err
@@ -112,7 +113,8 @@ def _journals_list_view(request):
 
 def _journal_detail_view(request, journal_id: int):
     user = request.agent_user
-    is_staff_actor = is_unrestricted_staff(user)
+    token = getattr(request, "agent_token", None)
+    is_staff_actor = is_unrestricted_staff(user, token=token)
     qs = Journal.objects.annotate(
         publication_count=Count(
             "publications",
@@ -130,7 +132,8 @@ def _journal_detail_view(request, journal_id: int):
 
 def _journal_io_export_view(request):
     user = request.agent_user
-    is_staff_actor = is_unrestricted_staff(user)
+    token = getattr(request, "agent_token", None)
+    is_staff_actor = is_unrestricted_staff(user, token=token)
     fmt = strip_nul(request.GET.get("format", "csv")).strip().lower() or "csv"
     if fmt not in {"csv", "xlsx", "template"}:
         return api_error(

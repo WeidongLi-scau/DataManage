@@ -40,8 +40,8 @@ from library.permissions import (
     accessible_collections,
     accessible_groups,
     accessible_materials,
-    can_edit_material,
     can_manage_material,
+    can_modify_material_content,
     can_publish_to_group,
     can_write_folder,
     find_accessible_hash_matches,
@@ -1233,7 +1233,7 @@ def init_chunked_upload(
         )
         if target_material is None:
             raise ChunkUploadNotFoundError("Material not found.")
-        if not can_edit_material(user, target_material, token=token):
+        if not can_modify_material_content(user, target_material, token=token):
             raise ChunkUploadPermissionError("You do not have permission to replace this material.")
         active_groups = [
             g
@@ -1893,7 +1893,7 @@ def complete_chunked_upload(
                 ):
                     raise ChunkUploadNotFoundError("Target material not found.")
                 if locked_session.material_id is not None:
-                    if not can_edit_material(user, locked_mat, token=token):
+                    if not can_modify_material_content(user, locked_mat, token=token):
                         raise ChunkUploadPermissionError("You do not have permission to replace this material.")
                     if "expected_updated_at" in meta:
                         from library.api.auth import matches_expected_updated_at
@@ -1908,7 +1908,10 @@ def complete_chunked_upload(
                                 code="CONFLICT_OPTIMISTIC_LOCK",
                             )
                 else:
-                    if not can_manage_material(user, locked_mat, token=token):
+                    if not (
+                        can_manage_material(user, locked_mat, token=token)
+                        and can_modify_material_content(user, locked_mat, token=token)
+                    ):
                         raise ChunkUploadNotFoundError("Target material not found.")
 
                 next_ver = (

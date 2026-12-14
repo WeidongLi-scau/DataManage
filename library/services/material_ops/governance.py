@@ -66,6 +66,15 @@ def manage_group_membership(
         locked_group = ArchiveGroup.objects.select_for_update().get(pk=group.pk)
         if not locked_group.is_active:
             raise BulkOrganizeNotFoundError("Group not found.")
+        if (
+            target_role is not None
+            and locked_group.sensitivity == ArchiveGroup.Sensitivity.SECRET
+            and _pkg_attr("is_restricted_security_role", is_restricted_security_role)(target_user)
+        ):
+            raise BulkOrganizeValidationError(
+                "Restricted security role users cannot hold memberships in SECRET groups.",
+                details={"field": "user", "reason": "secret_group_sod"},
+            )
 
         existing = GroupMembership.objects.filter(group=locked_group, user=target_user).first()
         if existing is not None:

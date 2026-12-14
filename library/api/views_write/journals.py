@@ -28,8 +28,8 @@ from ..serializers import serialize_journal_detail
 from ._common import _parse_int_list, _parse_int_value, _pkg_attr
 
 
-def _require_journal_staff(user):
-    if not is_unrestricted_staff(user):
+def _require_journal_staff(user, *, token=None):
+    if not is_unrestricted_staff(user, token=token):
         return api_error(
             "PERMISSION_DENIED",
             "Only unrestricted staff administrators may manage the journal ranking catalog.",
@@ -182,7 +182,8 @@ def _parse_impact_factor_field(payload: dict, *, current_if=None):
 
 def _journal_create_view(request):
     user = request.agent_user
-    perm_err = _require_journal_staff(user)
+    token = getattr(request, "agent_token", None)
+    perm_err = _require_journal_staff(user, token=token)
     if perm_err is not None:
         return perm_err
 
@@ -273,7 +274,8 @@ def _journal_create_view(request):
 
 def _journal_update_view(request, journal_id: int):
     user = request.agent_user
-    perm_err = _require_journal_staff(user)
+    token = getattr(request, "agent_token", None)
+    perm_err = _require_journal_staff(user, token=token)
     if perm_err is not None:
         return perm_err
 
@@ -391,7 +393,8 @@ def _journal_update_view(request, journal_id: int):
 
 def _journal_delete_view(request, journal_id: int):
     user = request.agent_user
-    perm_err = _require_journal_staff(user)
+    token = getattr(request, "agent_token", None)
+    perm_err = _require_journal_staff(user, token=token)
     if perm_err is not None:
         return perm_err
 
@@ -416,7 +419,8 @@ def _journal_delete_view(request, journal_id: int):
 
 def _journal_sync_view(request):
     user = request.agent_user
-    perm_err = _require_journal_staff(user)
+    token = getattr(request, "agent_token", None)
+    perm_err = _require_journal_staff(user, token=token)
     if perm_err is not None:
         return perm_err
 
@@ -469,7 +473,8 @@ def _journal_sync_view(request):
 
 def _journal_merge_view(request):
     user = request.agent_user
-    perm_err = _require_journal_staff(user)
+    token = getattr(request, "agent_token", None)
+    perm_err = _require_journal_staff(user, token=token)
     if perm_err is not None:
         return perm_err
 
@@ -501,7 +506,8 @@ def _journal_merge_view(request):
 
 def _journal_io_import_view(request):
     user = request.agent_user
-    perm_err = _require_journal_staff(user)
+    token = getattr(request, "agent_token", None)
+    perm_err = _require_journal_staff(user, token=token)
     if perm_err is not None:
         return perm_err
 

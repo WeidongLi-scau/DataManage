@@ -1456,7 +1456,64 @@ def _extract_pdf_text_bounded(reader, *, max_chars=1_000_000) -> str:
     return combined
 
 
-def _enrich_office_text_from_preview_pdf(version) -> None:
+def _enqueue_office_preview_ocr(version_id: int, *, force_ocr: bool = False) -> bool:
+    rq_queues = getattr(settings, "RQ_QUEUES", {}) or {}
+    if not isinstance(rq_queues, dict) or "ocr" not in rq_queues:
+        return False
+    try:
+        enqueue_kwargs = {"queue_name": "ocr", "job_timeout": getattr(settings, "RQ_PROCESS_TIMEOUT", 600)}
+        if force_ocr:
+            enqueue_kwargs["force_ocr"] = True
+        enqueue_with_retry(
+            "library.services.tasks.ocr_office_preview_task",
+            version_id,
+            **enqueue_kwargs,
+        )
+        return True
+    except Exception:
+        logger.warning("task.office_preview_ocr_enqueue_failed version_id=%s", version_id, exc_info=True)
+        return False
+
+
+def ocr_office_preview_task(version_id: int, *, force_ocr: bool = False):
+    started = time.monotonic()
+    rq_queue = _current_rq_queue("ocr")
+    try:
+        version = MaterialVersion.objects.select_related("material").get(pk=version_id)
+        _enrich_office_text_from_preview_pdf(version, force_ocr=force_ocr, _allow_enqueue=False)
+        version.extracted_text = _sanitize_extracted_text(version.extracted_text)
+        version._skip_text_chunk_sync = True
+        try:
+            version.save(update_fields=["extracted_text", "extraction_meta", "updated_at"])
+        finally:
+            version._skip_text_chunk_sync = False
+        sync_version_text_chunks(version)
+        idx_fn = _compat(
+            "index_version", index_version, _ORIG_INDEX_VERSION, ("library.search", "library.services.search")
+        )
+        try:
+            idx_fn(version)
+        except Exception:
+            if _is_in_rq_worker():
+                raise
+            logger.warning("task.ocr_office_preview_task.index_failed version_id=%s", version_id, exc_info=True)
+        record_rq_job_metric(rq_queue, "ok", time.monotonic() - started)
+        return version.status
+    except Exception:
+        record_rq_job_metric(rq_queue, "failed", time.monotonic() - started)
+        if _is_in_rq_worker():
+            raise
+        logger.warning("task.ocr_office_preview_task failed version_id=%s", version_id, exc_info=True)
+        return None
+
+
+def _enrich_office_text_from_preview_pdf(
+    version,
+    *,
+    force_ocr: bool = False,
+    _defer_async_enqueue: bool = False,
+    _allow_enqueue: bool = True,
+) -> None:
     ext = (getattr(version, "extension", "") or "").lower()
     if ext not in _PDF_PREVIEWED_OFFICE_EXTENSIONS or not getattr(version, "preview_file", None):
         return
@@ -1484,6 +1541,83 @@ def _enrich_office_text_from_preview_pdf(version) -> None:
     xml_eff = effective_char_count(xml_text)
     if pdf_text.strip() and (not xml_text.strip() or pdf_eff >= max(30, int(xml_eff * 0.5))):
         version.extracted_text = pdf_text
+
+    ocr_enabled = bool(getattr(settings, "OCR_ENABLED", True)) and (
+        (getattr(settings, "OCR_BACKEND", "auto") or "auto").strip().lower() != "none"
+    )
+    eff_pages = max(1, preview_page_count or 1)
+    candidate_text = version.extracted_text or ""
+    if not ocr_enabled or not (force_ocr or should_run_ocr(".pdf", candidate_text, eff_pages)):
+        return
+
+    rq_queues = getattr(settings, "RQ_QUEUES", {}) or {}
+    has_ocr_queue = isinstance(rq_queues, dict) and "ocr" in rq_queues
+    sync_mode = bool(getattr(settings, "DEV_SYNC_FILE_PROCESSING", True))
+    if _allow_enqueue and not sync_mode and has_ocr_queue and _current_rq_queue("default") != "ocr" and not force_ocr:
+        if _defer_async_enqueue:
+            version._pending_office_preview_ocr = True
+        elif getattr(version, "pk", None):
+            _enqueue_office_preview_ocr(version.pk, force_ocr=force_ocr)
+        return
+
+    try:
+        eff_max_pages = max(1, int(getattr(settings, "OCR_MAX_PAGES", 100)))
+        existing_meta = dict(version.extraction_meta) if isinstance(version.extraction_meta, dict) else {}
+        if preview_page_count > 0:
+            existing_pages = [p.strip() for p in pdf_text.split("\f")] if pdf_text else []
+            while len(existing_pages) < preview_page_count:
+                existing_pages.append("")
+            if force_ocr:
+                target_pages = list(range(1, min(preview_page_count, eff_max_pages) + 1))
+                skipped_over_limit = max(0, preview_page_count - eff_max_pages)
+            else:
+                target_pages, skipped_over_limit = select_pdf_pages_for_ocr(
+                    existing_pages,
+                    max_pages=eff_max_pages,
+                )
+            if not target_pages:
+                return
+            ocr_res = _call_with_supported_kwargs(run_ocr, preview_path, ".pdf", page_numbers=target_pages)
+            if ocr_res is None:
+                return
+            if getattr(ocr_res, "ocr_applied", False):
+                if getattr(ocr_res, "pages", None):
+                    merged_text = merge_pdf_page_texts(existing_pages, ocr_res.pages)
+                elif getattr(ocr_res, "combined_text", "").strip():
+                    merged_text = merge_pdf_page_texts(existing_pages, [(1, ocr_res.combined_text)])
+                else:
+                    merged_text = ""
+                if effective_char_count(merged_text) > effective_char_count(version.extracted_text or ""):
+                    version.extracted_text = merged_text
+            meta_dict = {**existing_meta, **ocr_res.to_extraction_meta()}
+            meta_dict["page_count"] = max(1, preview_page_count)
+            meta_dict["avg_chars_per_page"] = round(
+                effective_char_count(version.extracted_text or "") / max(1, meta_dict["page_count"]), 2
+            )
+            if force_ocr:
+                meta_dict["force_ocr"] = True
+            if skipped_over_limit > 0:
+                meta_dict["ocr_skipped_pages_over_limit"] = skipped_over_limit
+            version.extraction_meta = meta_dict
+        else:
+            ocr_res = _call_with_supported_kwargs(run_ocr, preview_path, ".pdf")
+            if ocr_res is None:
+                return
+            if getattr(ocr_res, "ocr_applied", False) and getattr(ocr_res, "combined_text", "").strip():
+                if effective_char_count(ocr_res.combined_text) > effective_char_count(version.extracted_text or ""):
+                    version.extracted_text = ocr_res.combined_text
+            meta_dict = {**existing_meta, **ocr_res.to_extraction_meta()}
+            meta_dict["page_count"] = getattr(ocr_res, "page_count", 0)
+            if force_ocr:
+                meta_dict["force_ocr"] = True
+            version.extraction_meta = meta_dict
+    except Exception as exc:
+        logger.warning(
+            "task.office_preview_pdf_ocr_failed version_id=%s ext=%s err=%s",
+            getattr(version, "pk", None),
+            _sanitize_log(ext),
+            _sanitize_log(type(exc).__name__),
+        )
 
 
 def rebuild_search_index_task():
@@ -1590,6 +1724,7 @@ def process_version(version_id, *, force=False, force_ocr=False):
     version.extraction_meta = {}
     version.suggested_metadata = {}
     version.security_flags = {}
+    version._pending_office_preview_ocr = False
     old_preview_name = version.preview_file.name or ""
     try:
         path = _compat("Path", Path, _ORIG_PATH)(version.original_file.path)
@@ -1872,7 +2007,7 @@ def process_version(version_id, *, force=False, force_ocr=False):
                     _sanitize_log(type(exc).__name__),
                 )
                 version.error_message = "DOCX 原件已保存；在线转换预览暂不可用，可下载原件查看。"
-            _enrich_office_text_from_preview_pdf(version)
+            _enrich_office_text_from_preview_pdf(version, force_ocr=force_ocr, _defer_async_enqueue=True)
         elif ext in {".pptx", ".xlsx", ".docm"} and _compat(
             "_is_office_archive", _is_office_archive, _ORIG_IS_OFFICE_ARCHIVE
         )(path, ext):
@@ -1907,7 +2042,7 @@ def process_version(version_id, *, force=False, force_ocr=False):
                 )
                 version.error_message = f"{ext.lstrip('.').upper()} 原件已保存；在线转换预览暂不可用，可下载原件查看。"
             if ext in _PDF_PREVIEWED_OFFICE_EXTENSIONS:
-                _enrich_office_text_from_preview_pdf(version)
+                _enrich_office_text_from_preview_pdf(version, force_ocr=force_ocr, _defer_async_enqueue=True)
         elif ext in LEGACY_OFFICE_PREVIEW_EXTENSIONS and _compat(
             "_is_office_archive", _is_office_archive, _ORIG_IS_OFFICE_ARCHIVE
         )(path, ext):
@@ -1926,7 +2061,7 @@ def process_version(version_id, *, force=False, force_ocr=False):
                     _sanitize_log(type(exc).__name__),
                 )
                 version.error_message = f"{ext.lstrip('.').upper()} 原件已保存；在线转换预览暂不可用，可下载原件查看。"
-            _enrich_office_text_from_preview_pdf(version)
+            _enrich_office_text_from_preview_pdf(version, force_ocr=force_ocr, _defer_async_enqueue=True)
         elif ext in IPYNB_PREVIEW_EXTENSIONS:
             version.content_type = "application/x-ipynb+json"
             try:
@@ -2049,6 +2184,8 @@ def process_version(version_id, *, force=False, force_ocr=False):
         new_preview_name = version.preview_file.name or ""
         _schedule_old_preview_cleanup(old_preview_name, new_preview_name)
     sync_version_text_chunks(version)
+    if version.status == MaterialVersion.Status.READY and getattr(version, "_pending_office_preview_ocr", False):
+        _enqueue_office_preview_ocr(version.pk, force_ocr=force_ocr)
     UploadBatchItem.objects.filter(
         material_id=version.material_id,
         material__current_version_id=version.pk,

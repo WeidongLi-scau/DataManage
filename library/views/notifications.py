@@ -423,7 +423,30 @@ def manage_webhooks(request):
                 return redirect(urls["manage_webhooks_url"])
 
             if action == "test_ping":
-                if not _check_webhook_test_ping_rate_limit(request.user.pk, hook.pk):
+                if not getattr(settings, "NOTIFICATION_WEBHOOK_ENABLED", False):
+                    AuditLog.objects.create(
+                        actor=request.user,
+                        action="notification.webhook.test_ping",
+                        object_type="NotificationWebhook",
+                        object_id=str(hook.pk),
+                        details=scrub_sensitive_audit_value(
+                            {
+                                "test_ping": True,
+                                "name": hook.name,
+                                "provider": hook.provider,
+                                "group_id": hook.group_id,
+                                "ok": False,
+                                "status": "blocked_disabled",
+                                "reason": "NOTIFICATION_WEBHOOK_ENABLED is disabled",
+                            }
+                        ),
+                    )
+                    disabled_msg = "当前未启用 Webhook 外发开关（NOTIFICATION_WEBHOOK_ENABLED），已拒绝发送测试请求。"
+                    if _is_json_request(request):
+                        return JsonResponse({"ok": False, "error": disabled_msg}, status=403)
+                    messages.error(request, disabled_msg)
+                    response_status = 403
+                elif not _check_webhook_test_ping_rate_limit(request.user.pk, hook.pk):
                     AuditLog.objects.create(
                         actor=request.user,
                         action="notification.webhook.dispatch",

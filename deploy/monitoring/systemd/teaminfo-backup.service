@@ -1,3 +1,5 @@
+# Adjust /srv/teaminfo/app (and backup/data paths below) to match your actual
+# deployment directory and HOST_DATA_ROOT before installing into systemd.
 [Unit]
 Description=TeamInfo Scheduled Backup
 Documentation=file:///srv/teaminfo/app/docs/technical/deployment.md
@@ -6,6 +8,8 @@ Requires=docker.service
 
 [Service]
 Type=oneshot
+# Replace /srv/teaminfo/app below with your actual deployment directory;
+# systemd WorkingDirectory= and ExecStart= require literal absolute paths.
 WorkingDirectory=/srv/teaminfo/app
 ExecStart=/srv/teaminfo/app/scripts/backup.sh --mode postgres --env-file /srv/teaminfo/app/.env --output-dir /srv/teaminfo/backups --stage-dir /srv/teaminfo/data/backup-stage --keep-count 14
 Nice=10

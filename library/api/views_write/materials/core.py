@@ -8,6 +8,7 @@ from ....permissions import (
     accessible_materials,
     can_edit_material,
     can_manage_material,
+    can_modify_material_content,
     can_publish_to_group,
     requires_public_exposure_confirmation,
 )
@@ -65,6 +66,7 @@ def _material_update_view(request, material_id: int):
     accessible_collections_fn = _mat_pkg_attr("accessible_collections", accessible_collections)
     can_manage_material_fn = _mat_pkg_attr("can_manage_material", can_manage_material)
     can_edit_material_fn = _mat_pkg_attr("can_edit_material", can_edit_material)
+    can_modify_material_content_fn = _mat_pkg_attr("can_modify_material_content", can_modify_material_content)
     can_publish_to_group_fn = _mat_pkg_attr("can_publish_to_group", can_publish_to_group)
 
     preview = (
@@ -76,11 +78,12 @@ def _material_update_view(request, material_id: int):
     )
     if preview is None:
         return api_error("NOT_FOUND", "Material not found.", status=404)
-    can_edit_preview = (
-        can_manage_material_fn(user, preview, token=token)
-        if can_manage_material_fn is not can_manage_material
-        else can_edit_material_fn(user, preview, token=token)
-    )
+    if can_manage_material_fn is not can_manage_material:
+        can_edit_preview = can_manage_material_fn(user, preview, token=token)
+    elif can_edit_material_fn is not can_edit_material:
+        can_edit_preview = can_edit_material_fn(user, preview, token=token)
+    else:
+        can_edit_preview = can_modify_material_content_fn(user, preview, token=token)
     if not can_edit_preview:
         return api_error("PERMISSION_DENIED", "You do not have permission to update this material.", status=403)
 
@@ -255,11 +258,12 @@ def _material_update_view(request, material_id: int):
             or not accessible_materials_fn(user, token=token).filter(pk=locked.pk).exists()
         ):
             return api_error("NOT_FOUND", "Material not found.", status=404)
-        can_edit_locked = (
-            can_manage_material_fn(user, locked, token=token)
-            if can_manage_material_fn is not can_manage_material
-            else can_edit_material_fn(user, locked, token=token)
-        )
+        if can_manage_material_fn is not can_manage_material:
+            can_edit_locked = can_manage_material_fn(user, locked, token=token)
+        elif can_edit_material_fn is not can_edit_material:
+            can_edit_locked = can_edit_material_fn(user, locked, token=token)
+        else:
+            can_edit_locked = can_modify_material_content_fn(user, locked, token=token)
         if not can_edit_locked:
             return api_error("PERMISSION_DENIED", "You do not have permission to update this material.", status=403)
         if requested_group_ids is not None and not is_admin:

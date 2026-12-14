@@ -189,6 +189,7 @@ AUDIT_ACTION_GROUPS = {
         "system.dlq.retry",
         "system.dlq.discard",
         "system.maintenance",
+        "system.security.backfill",
         "system.totp_keys.rotate",
         "audit.export",
         "publication.export",
@@ -197,6 +198,7 @@ AUDIT_ACTION_GROUPS = {
         "notification.webhook.update",
         "notification.webhook.delete",
         "notification.webhook.dispatch",
+        "notification.webhook.test_ping",
     ),
 }
 
@@ -222,6 +224,7 @@ AUDIT_ACTION_LABELS = {
     "system.dlq.retry": "重试后台失败任务",
     "system.dlq.discard": "清理后台失败任务",
     "system.maintenance": "执行系统例行维护",
+    "system.security.backfill": "回扫历史文件安全标签",
     "system.totp_keys.rotate": "轮换 TOTP 加密密钥",
     "material.download": "下载资料",
     "material.bulk.download": "批量打包下载",
@@ -350,6 +353,7 @@ AUDIT_ACTION_LABELS = {
     "notification.webhook.update": "更新通知 Webhook",
     "notification.webhook.delete": "删除通知 Webhook",
     "notification.webhook.dispatch": "派发通知 Webhook",
+    "notification.webhook.test_ping": "测试通知 Webhook 连通性",
 }
 
 _ACTION_TO_GROUP_KEY = {action: group_key for group_key, actions in AUDIT_ACTION_GROUPS.items() for action in actions}

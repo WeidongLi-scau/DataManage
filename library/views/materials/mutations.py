@@ -4,7 +4,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import Q
-from django.http import Http404, JsonResponse
+from django.http import Http404, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -24,10 +24,10 @@ from ...permissions import (
     _material_is_locked,
     accessible_collections,
     accessible_materials,
-    can_edit_material,
     can_lock_object,
     can_manage_collection,
     can_manage_material,
+    can_modify_material_content,
     can_publish_to_group,
     is_restricted_security_role,
     is_unrestricted_staff,
@@ -40,8 +40,15 @@ from ...services.material_ops import (
     BulkOrganizeConflictError,
     BulkOrganizeError,
     BulkOrganizeNotFoundError,
+    ReextractBackpressureError,
+    ReextractConflictError,
+    ReextractCooldownError,
+    ReextractNotFoundError,
+    ReextractPermissionError,
+    ReextractValidationError,
     matches_version_token,
     replace_material_version,
+    request_material_reextract,
     set_object_lock,
     transition_material_lifecycle,
     upsert_collection_item,
@@ -131,121 +138,74 @@ def retry_processing(request, material_id, version_id):
 @require_POST
 def reextract_material(request, material_id):
     is_json = _is_json_request(request)
-    material = get_object_or_404(
-        accessible_materials(request.user)
-        .select_related("folder", "folder__group", "current_version")
-        .defer("current_version__extracted_text")
-        .prefetch_related("groups"),
-        pk=material_id,
+    queue_depth_fn = _compat(
+        "_rq_queue_depth", _rq_queue_depth, _ORIG_RQ_QUEUE_DEPTH, "library.views", "library.views._helpers"
     )
-    if is_restricted_security_role(request.user) or not can_edit_material(request.user, material):
-        if _material_is_locked(material):
-            msg = "该资料或所在目录已锁定，仅项目负责人或管理员可重新提取正文。"
-        else:
-            msg = "只有上传者、分组编辑者或管理员可重新提取正文与 OCR。"
-        if is_json:
-            return JsonResponse({"ok": False, "error": msg}, status=403)
-        raise PermissionDenied(msg)
-
-    cur_ver_ref = material.current_version
-    if cur_ver_ref is None or (cur_ver_ref.extension or "").lower() != ".pdf":
-        msg = "仅 PDF 资料支持单文件重新提取与强制 OCR。"
-        if is_json:
-            return JsonResponse({"ok": False, "error": msg}, status=400)
-        messages.error(request, msg)
-        return redirect("material_detail", material_id=material.pk)
-
-    if not settings.DEV_SYNC_FILE_PROCESSING:
-        max_depth = getattr(settings, "RQ_MAX_QUEUE_DEPTH", 500)
-        depth = _compat(
-            "_rq_queue_depth", _rq_queue_depth, _ORIG_RQ_QUEUE_DEPTH, "library.views", "library.views._helpers"
-        )()
-        if max_depth > 0 and depth is not None and depth >= max_depth:
-            msg = "后台处理队列繁忙，请稍后重试。"
-            if is_json:
-                return JsonResponse({"ok": False, "error": msg, "queue_depth": depth}, status=503)
-            messages.error(request, msg)
-            latest_material = get_object_or_404(
-                accessible_materials(request.user)
-                .select_related(
-                    "folder", "folder__group", "folder__parent", "category", "publication", "publication__journal"
-                )
-                .prefetch_related("collections", "groups"),
-                pk=material.pk,
-            )
-            return render(
-                request,
-                "library/detail.html",
-                _build_material_detail_context(request, latest_material),
-                status=503,
-            )
-
     call_audit_fn = _pkg_attr("_call_audit", _call_audit)
     audit_fn = _pkg_attr("_audit", _audit)
     enqueue_proc_fn = _pkg_attr("_call_enqueue_processing", _call_enqueue_processing)
     expected_token = (request.POST.get("expected_updated_at") or "").strip()
-    try:
-        with transaction.atomic():
-            if material.folder_id:
-                Folder.objects.select_for_update().filter(pk=material.folder_id, deleted_at__isnull=True).first()
-            locked = (
-                Material.objects.select_for_update(of=("self",))
-                .select_related("folder", "folder__group")
-                .prefetch_related("groups")
-                .filter(pk=material.pk, deleted_at__isnull=True)
-                .first()
-            )
-            if (
-                not locked
-                or (locked.folder_id and locked.folder.deleted_at is not None)
-                or not accessible_materials(request.user).filter(pk=locked.pk).exists()
-            ):
-                raise Http404
-            if is_restricted_security_role(request.user) or not can_edit_material(request.user, locked):
-                raise PermissionDenied("无权限对该资料执行重新提取与 OCR。")
-            if expected_token:
-                token_matched, _ = matches_version_token(expected_token, locked.updated_at)
-                if not token_matched:
-                    raise _ConcurrencyConflict(locked)
-            if not locked.current_version_id:
-                raise Http404
-            cur_ver = get_object_or_404(
-                MaterialVersion.objects.select_for_update().defer("extracted_text"),
-                pk=locked.current_version_id,
-                material=locked,
-            )
-            if (cur_ver.extension or "").lower() != ".pdf":
-                msg = "仅 PDF 资料支持单文件重新提取与强制 OCR。"
-                if is_json:
-                    return JsonResponse({"ok": False, "error": msg}, status=400)
-                messages.error(request, msg)
-                return redirect("material_detail", material_id=locked.pk)
 
-            cur_ver.status = MaterialVersion.Status.PENDING
-            cur_ver.error_message = ""
-            cur_ver.save(update_fields=["status", "error_message", "updated_at"])
-            UploadBatchItem.objects.filter(
-                material=locked,
-                material__current_version_id=cur_ver.pk,
-            ).update(status=MaterialVersion.Status.PENDING, error_message="")
-            call_audit_fn(
-                audit_fn,
-                request,
-                "material.processing.reextract",
-                locked,
-                version=cur_ver.version_number,
-                force_ocr=True,
-            )
-            transaction.on_commit(lambda vid=cur_ver.pk, fn=enqueue_proc_fn: fn(vid, force=True, force_ocr=True))
-    except _ConcurrencyConflict as exc:
-        latest_material = get_object_or_404(
+    def _load_latest_detail_material(pk: int):
+        return get_object_or_404(
             accessible_materials(request.user)
             .select_related(
                 "folder", "folder__group", "folder__parent", "category", "publication", "publication__journal"
             )
             .prefetch_related("collections", "groups"),
-            pk=exc.latest.pk,
+            pk=pk,
         )
+
+    def _audit_cb(locked, cur_ver):
+        call_audit_fn(
+            audit_fn,
+            request,
+            "material.processing.reextract",
+            locked,
+            version=cur_ver.version_number,
+            force_ocr=True,
+        )
+
+    try:
+        res = request_material_reextract(
+            request.user,
+            material_id,
+            expected_updated_at=expected_token,
+            queue_depth_fn=queue_depth_fn,
+            enqueue_processing_fn=enqueue_proc_fn,
+            audit_callback=_audit_cb,
+        )
+    except ReextractNotFoundError as exc:
+        raise Http404 from exc
+    except ReextractPermissionError as exc:
+        if exc.is_archived:
+            msg = "该资料已归档锁定，仅项目负责人或无限制管理员可重新提取正文。"
+        elif exc.is_locked:
+            msg = "该资料或所在目录已锁定，仅项目负责人或管理员可重新提取正文。"
+        else:
+            msg = "只有上传者、分组编辑者或管理员可重新提取正文与 OCR。"
+        if is_json:
+            return JsonResponse({"ok": False, "error": msg}, status=403)
+        raise PermissionDenied(msg) from exc
+    except ReextractValidationError:
+        msg = "仅 PDF、OCR 支持图片或已生成预览的 Office 资料支持单文件重新提取与强制 OCR。"
+        if is_json:
+            return JsonResponse({"ok": False, "error": msg}, status=400)
+        messages.error(request, msg)
+        return redirect("material_detail", material_id=material_id)
+    except ReextractBackpressureError as exc:
+        msg = "后台处理队列繁忙，请稍后重试。"
+        if is_json:
+            return JsonResponse({"ok": False, "error": msg, "queue_depth": exc.queue_depth}, status=503)
+        messages.error(request, msg)
+        return render(
+            request,
+            "library/detail.html",
+            _build_material_detail_context(request, _load_latest_detail_material(material_id)),
+            status=503,
+        )
+    except ReextractConflictError as exc:
+        latest_material = _load_latest_detail_material(exc.latest_material.pk)
         conflict_msg = "资料在你提交期间已被更新，请刷新页面后重试。"
         if is_json:
             return JsonResponse(
@@ -268,7 +228,23 @@ def reextract_material(request, material_id):
             ),
             status=409,
         )
+    except ReextractCooldownError as exc:
+        msg = f"该版本刚刚已提交重新提取任务，请 {exc.cooldown_seconds} 秒后再试。"
+        if is_json:
+            return JsonResponse(
+                {"ok": False, "error": msg, "cooldown_seconds": exc.cooldown_seconds},
+                status=429,
+            )
+        messages.warning(request, msg)
+        return render(
+            request,
+            "library/detail.html",
+            _build_material_detail_context(request, _load_latest_detail_material(material_id)),
+            status=429,
+        )
 
+    locked = res["material"]
+    cur_ver = res["version"]
     if is_json:
         return JsonResponse(
             {
@@ -330,7 +306,9 @@ def edit_material(request, material_id):
         accessible_materials(request.user).select_related("folder", "publication", "publication__journal"),
         pk=material_id,
     )
-    if not can_edit_material(request.user, material):
+    if not can_modify_material_content(request.user, material):
+        if material.lifecycle_status == Material.LifecycleStatus.ARCHIVED:
+            return HttpResponseForbidden("资料已归档锁定，仅项目负责人或无限制管理员可编辑。")
         if _material_is_locked(material):
             messages.error(request, "该资料或所在目录已锁定，仅项目负责人或管理员可编辑。")
         else:
@@ -426,8 +404,11 @@ def edit_material(request, material_id):
                     not locked
                     or (locked.folder_id and locked.folder.deleted_at is not None)
                     or not accessible_materials(request.user).filter(pk=locked.pk).exists()
-                    or not can_edit_material(request.user, locked)
                 ):
+                    raise Http404
+                if not can_modify_material_content(request.user, locked):
+                    if locked.lifecycle_status == Material.LifecycleStatus.ARCHIVED:
+                        return HttpResponseForbidden("资料已归档锁定，仅项目负责人或无限制管理员可编辑。")
                     raise Http404
                 submitted_token = request.POST.get("expected_updated_at", "").strip()
                 if (
@@ -582,7 +563,12 @@ def edit_material(request, material_id):
 @require_POST
 def replace_material(request, material_id):
     material = get_object_or_404(accessible_materials(request.user).select_related("folder"), pk=material_id)
-    if not can_edit_material(request.user, material):
+    if not can_modify_material_content(request.user, material):
+        if material.lifecycle_status == Material.LifecycleStatus.ARCHIVED:
+            msg = "资料已归档锁定，仅项目负责人或无限制管理员可替换文件。"
+            if _is_json_request(request):
+                return JsonResponse({"ok": False, "error": msg}, status=403)
+            return HttpResponseForbidden(msg)
         if _material_is_locked(material):
             messages.error(request, "该资料或所在目录已锁定，仅项目负责人或管理员可替换文件。")
         else:
@@ -638,8 +624,14 @@ def replace_material(request, material_id):
                         not locked
                         or (locked.folder_id and locked.folder.deleted_at is not None)
                         or not accessible_materials(request.user).filter(pk=locked.pk).exists()
-                        or not can_edit_material(request.user, locked)
                     ):
+                        raise Http404
+                    if not can_modify_material_content(request.user, locked):
+                        if locked.lifecycle_status == Material.LifecycleStatus.ARCHIVED:
+                            msg = "资料已归档锁定，仅项目负责人或无限制管理员可替换文件。"
+                            if _is_json_request(request):
+                                return JsonResponse({"ok": False, "error": msg}, status=403)
+                            return HttpResponseForbidden(msg)
                         raise Http404
                     submitted_token = request.POST.get("expected_updated_at", "").strip()
                     if (

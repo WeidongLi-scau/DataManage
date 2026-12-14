@@ -82,6 +82,7 @@ from ..services.exports import (
     preview_and_apply_bulk_metadata,
 )
 from ..services.journal_rankings import (
+    MAX_JOURNAL_IMPORT_BYTES,
     detect_duplicate_journals,
     export_journals_csv_xlsx,
     import_journals_csv_xlsx,
@@ -91,6 +92,7 @@ from ..services.journal_rankings import (
 )
 from ..services.material_ops import (
     BulkOrganizeError,
+    BulkOrganizeValidationError,
     batch_transfer_material_ownership,
     manage_group_membership,
     rename_or_merge_tag,
@@ -101,7 +103,6 @@ from ..services.material_query import (
     CCF_RANK_FILTER_CHOICES,
     CCF_UNCLASSIFIED_SENTINEL,
     PublicationFilterValidationError,
-    accessible_tag_counts,
     normalize_cas_partition,
     normalize_ccf_rank,
     parse_cas_partition_input,
@@ -189,7 +190,20 @@ def _journal_audit_snapshot(journal_obj) -> dict:
     }
 
 
-_SENSITIVITY_NAME_KEYWORDS = ("机密", "绝密", "confidential", "top secret", "secret")
+_SENSITIVITY_NAME_KEYWORDS = (
+    "机密",
+    "绝密",
+    "私密",
+    "受限",
+    "隐私",
+    "内部",
+    "confidential",
+    "top secret",
+    "secret",
+    "restricted",
+    "private",
+    "internal",
+)
 
 
 def _has_sensitivity_name_mismatch(group) -> bool:
@@ -931,18 +945,13 @@ def manage_groups(request, group_id=None):
             getattr(grp_item, "sensitivity", ArchiveGroup.Sensitivity.NORMAL), "普通"
         )
         grp_item.sensitivity_name_mismatch = _has_sensitivity_name_mismatch(grp_item)
-    mismatch_groups = list(
-        ArchiveGroup.objects.filter(sensitivity=ArchiveGroup.Sensitivity.NORMAL)
-        .filter(
-            Q(name__icontains="机密")
-            | Q(name__icontains="绝密")
-            | Q(name__icontains="confidential")
-            | Q(name__icontains="top secret")
-            | Q(name__icontains="secret")
-        )
+    mismatch_groups = [
+        grp
+        for grp in ArchiveGroup.objects.filter(sensitivity=ArchiveGroup.Sensitivity.NORMAL)
         .only("id", "name", "sensitivity")
-        .order_by("name", "pk")[:10]
-    )
+        .order_by("name", "pk")
+        if _has_sensitivity_name_mismatch(grp)
+    ][:10]
     return render(
         request,
         "library/manage_groups.html",
@@ -1050,20 +1059,17 @@ def group_membership_manage(request, group_id):
         if action == "add_member":
             if add_form.is_valid():
                 target_member = add_form.cleaned_data["user"]
-                if group.sensitivity == SENSITIVITY_SECRET and is_restricted_security_role(target_member):
-                    messages.error(request, "职责分离限制：系统运维员或安全审计员不能加入绝密分组。")
-                else:
-                    try:
-                        manage_group_membership(
-                            request.user,
-                            group,
-                            target_member,
-                            add_form.cleaned_data["role"],
-                        )
-                        messages.success(request, f"已更新成员 {target_member.username} 的分组角色。")
-                        return redirect("group_membership_manage", group_id=group.pk)
-                    except BulkOrganizeError as exc:
-                        messages.error(request, str(exc))
+                try:
+                    manage_group_membership(
+                        request.user,
+                        group,
+                        target_member,
+                        add_form.cleaned_data["role"],
+                    )
+                    messages.success(request, f"已更新成员 {target_member.username} 的分组角色。")
+                    return redirect("group_membership_manage", group_id=group.pk)
+                except (BulkOrganizeValidationError, BulkOrganizeError) as exc:
+                    messages.error(request, str(exc))
         elif action in {"set_role", "remove_member"}:
             target_uid = parse_ascii_int(request.POST.get("user_id"), min_value=1, max_value=MAX_DB_INT32)
             target_user = user_model.objects.filter(pk=target_uid).first() if target_uid else None
@@ -1071,25 +1077,18 @@ def group_membership_manage(request, group_id):
                 messages.error(request, "未找到指定的成员账号。")
             else:
                 role_val = None if action == "remove_member" else (request.POST.get("role") or "").strip()
-                if (
-                    role_val is not None
-                    and group.sensitivity == SENSITIVITY_SECRET
-                    and is_restricted_security_role(target_user)
-                ):
-                    messages.error(request, "职责分离限制：系统运维员或安全审计员不能加入绝密分组。")
-                else:
-                    try:
-                        result = manage_group_membership(request.user, group, target_user, role_val)
-                        if result.get("after_role") is None:
-                            messages.success(request, f"已将 {target_user.username} 移出分组。")
-                        else:
-                            messages.success(
-                                request,
-                                f"已将 {target_user.username} 的角色更新为 {result['after_role']}。",
-                            )
-                        return redirect("group_membership_manage", group_id=group.pk)
-                    except BulkOrganizeError as exc:
-                        messages.error(request, str(exc))
+                try:
+                    result = manage_group_membership(request.user, group, target_user, role_val)
+                    if result.get("after_role") is None:
+                        messages.success(request, f"已将 {target_user.username} 移出分组。")
+                    else:
+                        messages.success(
+                            request,
+                            f"已将 {target_user.username} 的角色更新为 {result['after_role']}。",
+                        )
+                    return redirect("group_membership_manage", group_id=group.pk)
+                except (BulkOrganizeValidationError, BulkOrganizeError) as exc:
+                    messages.error(request, str(exc))
         elif action == "transfer_ownership":
             if not can_transfer:
                 messages.error(request, "当前账户无权执行组内所有权批量移交。")
@@ -1449,8 +1448,13 @@ def manage_journals(request, journal_id=None):
                 if action == "import_preview":
                     if upload_file is None:
                         raise ValueError("请选择要导入的 CSV 或 XLSX 文件。")
+                    file_size = getattr(upload_file, "size", None)
+                    if isinstance(file_size, int) and file_size > MAX_JOURNAL_IMPORT_BYTES:
+                        raise ValueError("导入文件不能超过 5 MB。")
                     upload_file.seek(0)
-                    raw_bytes = upload_file.read()
+                    raw_bytes = upload_file.read(MAX_JOURNAL_IMPORT_BYTES + 1)
+                    if len(raw_bytes) > MAX_JOURNAL_IMPORT_BYTES:
+                        raise ValueError("导入文件不能超过 5 MB。")
                     upload_file.seek(0)
                     import_preview = import_journals_csv_xlsx(
                         upload_file,
@@ -1795,12 +1799,34 @@ def manage_tags(request):
                     messages.error(request, err)
 
     query = _clean_query(request)
-    tags = accessible_tag_counts(request.user, query=query, limit=120)
+    base_pks = accessible_materials(request.user).select_related(None).prefetch_related(None).defer(None).values("pk")
+    through_qs = Material.tag_items.through.objects.filter(material_id__in=base_pks)
+    if query:
+        through_qs = through_qs.filter(tag__name__icontains=query)
+    tag_rows_qs = (
+        through_qs.values("tag_id", "tag__name", "tag__slug")
+        .annotate(material_count=Count("material_id", distinct=True))
+        .order_by("-material_count", "tag__name", "tag_id")
+    )
+    paginator = Paginator(tag_rows_qs, 50)
+    page_obj = paginator.get_page(request.GET.get("page"))
+    tags = [
+        {
+            "id": row["tag_id"],
+            "name": row["tag__name"],
+            "slug": row["tag__slug"],
+            "count": int(row["material_count"]),
+        }
+        for row in page_obj.object_list
+    ]
+    filter_query = urlencode({"q": query}) if query else ""
     return render(
         request,
         "library/manage_tags.html",
         {
             "tags": tags,
+            "page_obj": page_obj,
+            "filter_query": filter_query,
             "query": query,
             "is_admin": is_admin,
         },

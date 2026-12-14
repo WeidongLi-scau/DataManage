@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+import fcntl
 import hashlib
 from io import BytesIO
 import logging
@@ -468,11 +469,47 @@ def apply_pdf_watermark(
     return output.getvalue()
 
 
-def _watermark_cache_dir() -> Path:
-    configured = getattr(settings, "WATERMARK_DISK_CACHE_DIR", "")
+def resolve_watermark_cache_dir() -> Path:
+    configured = str(getattr(settings, "WATERMARK_DISK_CACHE_DIR", "") or "").strip()
     if configured:
         return Path(configured)
     return Path(settings.MEDIA_ROOT) / "_watermark_cache"
+
+
+_ORIG_RESOLVE_WATERMARK_CACHE_DIR = resolve_watermark_cache_dir
+
+
+def _watermark_cache_dir() -> Path:
+    return resolve_watermark_cache_dir()
+
+
+_ORIG_WATERMARK_CACHE_DIR = _watermark_cache_dir
+
+
+def _effective_watermark_cache_dir() -> Path:
+    if _watermark_cache_dir is not _ORIG_WATERMARK_CACHE_DIR:
+        return _watermark_cache_dir()
+    return resolve_watermark_cache_dir()
+
+
+def is_watermark_disk_cache_enabled() -> bool:
+    ttl = max(
+        0,
+        int(
+            getattr(
+                settings,
+                "WATERMARK_DISK_CACHE_TTL_SECONDS",
+                WATERMARK_DISK_CACHE_TTL_SECONDS,
+            )
+            or 0
+        ),
+    )
+    if ttl <= 0:
+        return False
+    try:
+        return bool(str(resolve_watermark_cache_dir()).strip())
+    except Exception:
+        return False
 
 
 def _compute_file_sha256(path: Path) -> str:
@@ -518,20 +555,38 @@ def get_or_build_watermarked_pdf_file(
     cache_key = hashlib.sha256(
         f"v1|{effective_sha}|{watermark_identity}|{effective_user}|{bucket}".encode()
     ).hexdigest()
-    cache_dir = _watermark_cache_dir()
+    cache_dir = _effective_watermark_cache_dir()
     cache_dir.mkdir(parents=True, exist_ok=True)
     target_path = cache_dir / f"{cache_key}.pdf"
 
-    try:
-        if target_path.is_file() and not target_path.is_symlink():
-            st = target_path.stat()
-            if st.st_size > 0 and (now_ts - st.st_mtime) <= effective_ttl:
-                return target_path
-    except OSError:
-        pass
+    def _try_cache_hit() -> Path | None:
+        if effective_ttl <= 0:
+            return None
+        check_ts = time.time()
+        try:
+            if target_path.is_file() and not target_path.is_symlink():
+                st = target_path.stat()
+                if st.st_size > 0 and (check_ts - st.st_mtime) <= effective_ttl:
+                    return target_path
+        except OSError:
+            pass
+        return None
 
+    hit = _try_cache_hit()
+    if hit is not None:
+        return hit
+
+    lock_path = cache_dir / f"{cache_key}.lock"
     tmp_path: Path | None = None
+    lock_fd: int | None = None
     try:
+        lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+
+        hit = _try_cache_hit()
+        if hit is not None:
+            return hit
+
         with tempfile.NamedTemporaryFile(
             dir=cache_dir,
             prefix=f".wm_{cache_key[:12]}_",
@@ -557,6 +612,15 @@ def get_or_build_watermarked_pdf_file(
                 tmp_path.unlink(missing_ok=True)
             except OSError:
                 pass
+        if lock_fd is not None:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(lock_fd)
+            except OSError:
+                pass
 
 
 def prune_watermark_disk_cache(
@@ -565,7 +629,7 @@ def prune_watermark_disk_cache(
     max_age_seconds: int | None = None,
     max_bytes: int | None = None,
 ) -> dict[str, int]:
-    cache_dir = _watermark_cache_dir()
+    cache_dir = _effective_watermark_cache_dir()
     if not cache_dir.is_dir():
         return {"removed_files": 0, "reclaimed_bytes": 0}
 
@@ -611,6 +675,13 @@ def prune_watermark_disk_cache(
             continue
 
         age = now_ts - st.st_mtime
+        if entry.name.endswith(".lock"):
+            if age > max(300, eff_ttl):
+                try:
+                    entry.unlink()
+                except OSError:
+                    pass
+            continue
         if entry.name.endswith(".pdf.tmp"):
             if age > max(300, eff_ttl):
                 try:
