@@ -907,10 +907,19 @@
     if (!(detailsEl instanceof HTMLElement)) return 0;
     const summary = detailsEl.querySelector(":scope > summary");
     if (!summary) return 0;
-    const fieldsHost = detailsEl.querySelector(".advanced-filter-fields") || detailsEl;
-    const controls = fieldsHost.querySelectorAll(
-      'select[name], input[name]:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"])'
-    );
+    const fieldHosts = Array.from(detailsEl.querySelectorAll(".advanced-filter-fields"));
+    const controlSelector =
+      'select[name], input[name]:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"])';
+    const controls = [];
+    const seenControls = new Set();
+    (fieldHosts.length ? fieldHosts : [detailsEl]).forEach((host) => {
+      host.querySelectorAll(controlSelector).forEach((el) => {
+        if (!seenControls.has(el)) {
+          seenControls.add(el);
+          controls.push(el);
+        }
+      });
+    });
     let count = 0;
     controls.forEach((el) => {
       if (el.disabled) return;
@@ -943,8 +952,10 @@
   const initAdvancedFilterBadges = (root) => {
     if (!(root instanceof Document || root instanceof Element)) return;
     const list = [];
-    if (root instanceof Element && root.matches("details.advanced-filters")) list.push(root);
-    root.querySelectorAll("details.advanced-filters").forEach((el) => list.push(el));
+    if (root instanceof Element && root.matches("details.advanced-filters, details.advanced-filters-sub")) {
+      list.push(root);
+    }
+    root.querySelectorAll("details.advanced-filters, details.advanced-filters-sub").forEach((el) => list.push(el));
 
     list.forEach((detailsEl) => {
       updateAdvancedFilterCount(detailsEl);
@@ -1350,7 +1361,7 @@
 
     if (document.body && typeof MutationObserver !== "undefined") {
       const enhanceSelector =
-        "select, details.advanced-filters, [data-date-preset], [data-date-preset-group], [data-file-picker], fieldset[data-checklist-filter]";
+        "select, details.advanced-filters, details.advanced-filters-sub, [data-date-preset], [data-date-preset-group], [data-file-picker], fieldset[data-checklist-filter]";
       const pendingAdded = new Set();
       const pendingRemoved = new Set();
       let microtaskQueued = false;

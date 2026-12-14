@@ -39,7 +39,7 @@ from ..permissions import (
     _UNSET,
     accessible_collections,
     accessible_materials,
-    can_edit_material,
+    can_modify_material_content,
     is_restricted_security_role,
     is_unrestricted_staff,
     managed_group_id_set,
@@ -1549,6 +1549,77 @@ def build_material_notes_markdown(material, user, *, token=None) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def build_materials_notes_markdown_batch(materials, viewer, *, token=None) -> dict[int, str]:
+    """Build ACL-filtered Markdown reading notes for multiple materials in O(1) SQL queries."""
+    raw_ids: list[int] = []
+    seen_ids: set[int] = set()
+    for item in materials:
+        mid = getattr(item, "pk", None)
+        if mid and mid not in seen_ids:
+            seen_ids.add(mid)
+            raw_ids.append(mid)
+    if not raw_ids:
+        return {}
+
+    mats_by_id = {
+        m.pk: m
+        for m in accessible_materials(viewer, token=token)
+        .filter(pk__in=raw_ids)
+        .select_related(
+            "folder",
+            "folder__group",
+            "category",
+            "uploaded_by",
+            "current_version",
+            "publication",
+            "publication__journal",
+        )
+        .defer("current_version__extracted_text")
+        .prefetch_related("groups")
+    }
+    if not mats_by_id:
+        return {}
+
+    allowed_group_ids = visible_group_id_set(viewer, token=token)
+    accessible_cols = accessible_collections(viewer, token=token)
+    mat_pks = list(mats_by_id.keys())
+
+    curator_notes_by_mat: dict[int, list[tuple[str, str]]] = {}
+    for ci in (
+        CollectionItem.objects.filter(material_id__in=mat_pks, collection__in=accessible_cols)
+        .exclude(curator_note="")
+        .select_related("collection")
+        .order_by("collection__name", "pk")
+    ):
+        note_txt = (ci.curator_note or "").strip()
+        if note_txt:
+            curator_notes_by_mat.setdefault(ci.material_id, []).append((ci.collection.name, note_txt))
+
+    annotations_by_mat: dict[int, list[MaterialAnnotation]] = {}
+    for ann in (
+        MaterialAnnotation.objects.filter(material_id__in=mat_pks)
+        .select_related("author", "resolved_by")
+        .order_by("created_at", "pk")
+    ):
+        annotations_by_mat.setdefault(ann.material_id, []).append(ann)
+
+    result: dict[int, str] = {}
+    for mid in raw_ids:
+        mat = mats_by_id.get(mid)
+        if mat is None:
+            continue
+        lines = _render_material_notes_body(
+            mat,
+            user=viewer,
+            allowed_group_ids=allowed_group_ids,
+            curator_notes=curator_notes_by_mat.get(mid, []),
+            annotations=annotations_by_mat.get(mid, []),
+            heading_level=1,
+        )
+        result[mid] = "\n".join(lines).rstrip() + "\n"
+    return result
+
+
 def build_collection_notes_markdown(collection, user, *, token=None) -> str:
     """Build an ACL-filtered Markdown reading notes export for a MaterialCollection."""
     if (
@@ -2466,7 +2537,7 @@ def preview_and_apply_bulk_metadata(
                 )
                 continue
 
-            if not can_edit_material(user, mat, managed_group_ids=managed_ids, token=token):
+            if not can_modify_material_content(user, mat, managed_group_ids=managed_ids, token=token):
                 acl_error_count += 1
                 results.append(
                     {
@@ -2618,7 +2689,7 @@ def preview_and_apply_bulk_metadata(
                     )
                     continue
 
-                if not can_edit_material(user, locked, managed_group_ids=managed_ids, token=token):
+                if not can_modify_material_content(user, locked, managed_group_ids=managed_ids, token=token):
                     acl_error_count += 1
                     results.append(
                         {
@@ -2872,197 +2943,16 @@ def build_compilation_bundle(
     token=None,
 ) -> tuple[object, dict]:
     """Compile ACL-filtered publications into a ZIP bundle (summary.xlsx + REPORT.md + references.bib + attachments/)."""
-    raw_items = list(items)
-    if user is not None:
-        raw_ids = [m.pk for m in raw_items if getattr(m, "pk", None)]
-        if raw_ids:
-            accessible_by_id = {
-                m.pk: m
-                for m in accessible_materials(user, token=token)
-                .filter(pk__in=raw_ids)
-                .select_related(
-                    "folder", "folder__group", "publication", "publication__journal", "category", "current_version"
-                )
-                .prefetch_related("groups")
-            }
-            compiled_items = [accessible_by_id[mid] for mid in raw_ids if mid in accessible_by_id]
-        else:
-            compiled_items = []
-    else:
-        compiled_items = raw_items
+    from .publication_compile import build_configured_compilation_bundle
 
-    total_bytes = sum(m.current_version.file_size for m in compiled_items if m.current_version_id)
-    if len(compiled_items) > MAX_COMPILATION_ITEMS or total_bytes > MAX_COMPILATION_BYTES:
-        raise ValueError(
-            f"成果汇编超出安全上限（单次最多 {MAX_COMPILATION_ITEMS} 项、佐证附件总大小不超过 1 GB），请先缩小筛选范围。"
-        )
-
-    allowed_group_ids = visible_group_id_set(user, token=token) if user is not None else _UNSET
-    summary_headers = [
-        *HEADERS,
-        "中科院分区",
-        "CCF等级",
-        "影响因子",
-        "ISSN",
-        "佐证附件",
-    ]
-
-    output = tempfile.TemporaryFile()
-    attachment_count = 0
-    year_counts: dict[str, int] = {}
-    cas_counts: dict[str, int] = {}
-    ccf_counts: dict[str, int] = {}
-    role_counts: dict[str, int] = {}
-
-    try:
-        used_names: set[str] = {"summary.xlsx", "report.md", "references.bib", "readme_skipped.txt"}
-        detail_rows: list[list] = []
-        report_entries: list[str] = []
-        skipped_files: list[dict] = []
-
-        with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
-            for idx, item in enumerate(compiled_items, start=1):
-                pub = getattr(item, "publication", None)
-                journal_obj = getattr(pub, "journal", None) if pub and getattr(pub, "journal_id", None) else None
-                cas_val = (getattr(journal_obj, "cas_partition", "") or "").strip() if journal_obj else ""
-                ccf_val = (getattr(journal_obj, "ccf_rank", "") or "").strip() if journal_obj else ""
-                if_val = (
-                    str(journal_obj.impact_factor)
-                    if (journal_obj and getattr(journal_obj, "impact_factor", None) is not None)
-                    else ""
-                )
-                issn_val = (getattr(journal_obj, "issn", "") or "").strip() if journal_obj else ""
-
-                yr_key = str(pub.publication_year) if (pub and pub.publication_year) else "未标注年份"
-                year_counts[yr_key] = year_counts.get(yr_key, 0) + 1
-                cas_key = cas_val or "未标注"
-                cas_counts[cas_key] = cas_counts.get(cas_key, 0) + 1
-                ccf_key = f"CCF {ccf_val}" if ccf_val else "未标注"
-                ccf_counts[ccf_key] = ccf_counts.get(ccf_key, 0) + 1
-                role_key = (pub.author_role_label if pub else "") or "未标注"
-                role_counts[role_key] = role_counts.get(role_key, 0) + 1
-
-                ver = item.current_version if item.current_version_id else None
-                att_path = ""
-                att_skip_note = ""
-                if ver and ver.original_file:
-                    leaf = _safe_archive_leaf(ver.original_name, f"evidence_{item.pk}")
-                    candidate = f"attachments/{idx:03d}_{item.pk}_{leaf}"
-                    if candidate.casefold() in used_names:
-                        candidate = f"attachments/{idx:03d}_{item.pk}_{uuid.uuid4().hex[:6]}_{leaf}"
-                    try:
-                        _write_archive_material_file(archive, candidate, item, ver, user=user)
-                        used_names.add(candidate.casefold())
-                        att_path = candidate
-                        attachment_count += 1
-                    except EncryptedPdfWatermarkError:
-                        att_path = ""
-                        att_skip_note = "已跳过（加密 PDF 无法嵌入水印）"
-                        skipped_files.append(
-                            {
-                                "material_id": item.pk,
-                                "title": item.title,
-                                "original_name": ver.original_name,
-                                "reason": "encrypted_pdf_watermark_unsupported",
-                            }
-                        )
-                    except OSError:
-                        att_path = ""
-
-                base_row = publication_row(item, user=user, allowed_group_ids=allowed_group_ids)
-                detail_rows.append([*base_row, cas_val, ccf_val, if_val, issn_val, att_path or att_skip_note])
-
-                metrics_parts = []
-                if cas_val:
-                    metrics_parts.append(f"中科院 {cas_val}")
-                if ccf_val:
-                    metrics_parts.append(f"CCF {ccf_val}")
-                if if_val:
-                    metrics_parts.append(f"IF {if_val}")
-                if pub and pub.author_role_label:
-                    metrics_parts.append(pub.author_role_label)
-                metrics_str = " · ".join(metrics_parts)
-                att_display = f"`{att_path}`" if att_path else (att_skip_note or "无附件")
-                report_entries.append(
-                    "\n".join(
-                        [
-                            f"### {idx}. {item.title}",
-                            f"- **GB/T 7714**：{format_citation_gbt7714(item)}",
-                            f"- **IEEE**：{format_citation_ieee(item, index=idx)}",
-                            f"- **期刊指标 / 署名**：{metrics_str or '—'}",
-                            f"- **佐证附件**：{att_display}",
-                            "",
-                        ]
-                    )
-                )
-
-            # Build multi-sheet Excel workbook (成果明细 + 统计汇总)
-            wb = Workbook(write_only=True)
-            ws_detail = wb.create_sheet(title="成果明细")
-            _write_sheet_rows(ws_detail, [summary_headers, *detail_rows], styled=True, sanitize_formulas=True)
-
-            ws_stats = wb.create_sheet(title="统计汇总")
-            stat_rows: list[list] = [
-                ["统计维度", "分类项", "篇数"],
-                ["总计", "全部成果", len(compiled_items)],
-                ["总计", "含佐证附件", attachment_count],
-            ]
-            for yr_k, cnt in sorted(year_counts.items(), key=lambda kv: kv[0], reverse=True):
-                stat_rows.append(["发表年份", yr_k, cnt])
-            for cas_k, cnt in sorted(cas_counts.items()):
-                stat_rows.append(["中科院分区", cas_k, cnt])
-            for ccf_k, cnt in sorted(ccf_counts.items()):
-                stat_rows.append(["CCF等级", ccf_k, cnt])
-            for role_k, cnt in sorted(role_counts.items()):
-                stat_rows.append(["署名角色", role_k, cnt])
-            _write_sheet_rows(ws_stats, stat_rows, styled=True, sanitize_formulas=True)
-
-            xlsx_buf = io.BytesIO()
-            wb.save(xlsx_buf)
-            archive.writestr("summary.xlsx", xlsx_buf.getvalue())
-
-            # Build Markdown report
-            filter_desc = ", ".join(f"{k}={v}" for k, v in (filters or {}).items() if v) or "全部可访问成果"
-            report_lines = [
-                f"# {title or '年度 / 基金科研成果汇编'}",
-                "",
-                f"- 编制时间：{timezone.localtime(timezone.now()).strftime('%Y-%m-%d %H:%M:%S')}",
-                f"- 筛选条件：{filter_desc}",
-                f"- 收录成果总数：{len(compiled_items)}",
-                f"- 附带佐证原件：{attachment_count}",
-                "",
-                "## 分类统计概览",
-                "",
-                "| 维度 | 类别 | 数量 |",
-                "|---|---|---|",
-            ]
-            for dim, cat_label, cnt in stat_rows[1:]:
-                report_lines.append(f"| {dim} | {cat_label} | {cnt} |")
-            report_lines.extend(["", "## 成果目录与标准引文", "", *report_entries])
-            if skipped_files:
-                report_lines.extend(["", "## 已跳过加密 PDF 附件", ""])
-                for sk in skipped_files:
-                    report_lines.append(
-                        f"- {sk['title']}（`{sk['original_name']}`）：加密 PDF 无法嵌入动态水印，已跳过"
-                    )
-
-            archive.writestr("REPORT.md", ("\n".join(report_lines)).encode("utf-8"))
-            archive.writestr("references.bib", build_folder_bibtex(compiled_items).encode("utf-8"))
-            if skipped_files:
-                archive.writestr("README_SKIPPED.txt", _format_skipped_readme(skipped_files).encode("utf-8"))
-
-        output.seek(0)
-        stats = {
-            "item_count": len(compiled_items),
-            "attachment_count": attachment_count,
-            "skipped_count": len(skipped_files),
-            "skipped_files": skipped_files,
-            "year_counts": year_counts,
-            "cas_counts": cas_counts,
-            "ccf_counts": ccf_counts,
-            "role_counts": role_counts,
-        }
-        return output, stats
-    except Exception:
-        output.close()
-        raise
+    return build_configured_compilation_bundle(
+        items,
+        user=user,
+        title=title,
+        filters=filters,
+        token=token,
+        include_pdfs=True,
+        include_notes=False,
+        include_stats_sheet=True,
+        citation_format="bibtex",
+    )

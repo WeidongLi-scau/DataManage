@@ -1,10 +1,10 @@
 {% extends 'library/base.html' %}{% load library_extras %}
-{% block title %}批量导入 BibTeX · 组内资料库{% endblock %}
+{% block title %}批量导入 BibTeX / RIS · 组内资料库{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>
-    <h1>批量导入 BibTeX</h1>
-    <p>上传 <code>.bib</code> 文件或粘贴多条 BibTeX 条目，先核对与查重再批量录入已发表成果库。</p>
+    <h1>批量导入 BibTeX / RIS</h1>
+    <p>上传 <code>.bib</code> / <code>.ris</code> 文件或粘贴多条 BibTeX / RIS 条目，先核对与查重再批量录入已发表成果库。</p>
   </div>
   <div class="heading-actions">
     <a class="button ghost" href="{% url 'publications' %}">返回已发表成果</a>
@@ -28,7 +28,7 @@
   <section class="manage-panel" aria-labelledby="bib-preview-heading">
     <h2 id="bib-preview-heading">核对解析结果与重复预警 · 共 <span class="tabular">{{ entries|length }}</span> 条</h2>
     {% if failed_count %}
-      <div class="alert warning" role="status"><span>另有 <span class="tabular">{{ failed_count }}</span> 段原始文本未能识别为标准 BibTeX 条目，请核对后决定是否补充。</span></div>
+      <div class="alert warning" role="status"><span>另有 <span class="tabular">{{ failed_count }}</span> 段原始文本未能识别为标准 BibTeX / RIS 条目，请核对后决定是否补充。</span></div>
     {% endif %}
     <form method="post" action="{% url 'publications_import_bib' %}" class="manage-form">
       {% csrf_token %}
@@ -131,7 +131,7 @@
 
       <div class="table-wrap">
         <table class="manage-table bib-preview-table">
-          <caption>BibTeX 批量导入核对表</caption>
+          <caption>BibTeX / RIS 批量导入核对表</caption>
           <thead>
             <tr>
               <th scope="col">导入</th>
@@ -265,21 +265,21 @@
 
     <section class="bib-drop-section" aria-labelledby="bib-upload-heading">
       <div class="bib-drop-head">
-        <h2 id="bib-upload-heading">导入 .bib 文件或粘贴 BibTeX 文本</h2>
-        <label class="field-help" for="bib-file-input">选择 .bib 文件（最大 2 MB，单次最多 200 条）</label>
+        <h2 id="bib-upload-heading">导入 .bib / .ris 文件或粘贴书目文本</h2>
+        <label class="field-help" for="bib-file-input">选择 .bib 或 .ris 文件（最大 2 MB，单次最多 200 条）</label>
       </div>
       <div class="ui-file-picker bib-file-picker" data-file-picker>
-        <input id="bib-file-input" type="file" name="bib_file" accept=".bib,text/plain">
-        <span class="ui-file-picker-title" data-js-only aria-hidden="true">选择或拖放 .bib 文件</span>
-        <span class="ui-file-picker-meta" data-file-picker-status data-empty-text="支持 .bib 或纯文本文件，最大 2 MB" data-js-only>支持 .bib 或纯文本文件，最大 2 MB</span>
+        <input id="bib-file-input" type="file" name="bib_file" accept=".bib,.ris,text/plain">
+        <span class="ui-file-picker-title" data-js-only aria-hidden="true">选择或拖放 .bib / .ris 文件</span>
+        <span class="ui-file-picker-meta" data-file-picker-status data-empty-text="支持 .bib、.ris 或纯文本文件，最大 2 MB" data-js-only>支持 .bib、.ris 或纯文本文件，最大 2 MB</span>
         <button type="button" data-file-picker-clear data-js-only hidden>清除文件</button>
       </div>
     </section>
 
-    <section class="form-card manage-form" aria-label="粘贴 BibTeX 与默认分组">
+    <section class="form-card manage-form" aria-label="粘贴 BibTeX / RIS 与默认分组">
       <div class="field">
-        <label for="bib-text-input">或直接粘贴 BibTeX 内容</label>
-        <textarea id="bib-text-input" name="bibtex_text" rows="10" placeholder="@article{key2025,&#10;  title={Example Paper},&#10;  author={Zhang, Ming and Li, Hua},&#10;  journal={Nature},&#10;  year={2025},&#10;  doi={10.1000/xyz}&#10;}">{{ bibtex_text }}</textarea>
+        <label for="bib-text-input">或直接粘贴 BibTeX / RIS 内容</label>
+        <textarea id="bib-text-input" name="bibtex_text" rows="10" placeholder="@article{key2025,&#10;  title={Example Paper},&#10;  author={Zhang, Ming and Li, Hua},&#10;  journal={Nature},&#10;  year={2025},&#10;  doi={10.1000/xyz}&#10;}&#10;&#10;或 RIS 格式：&#10;TY  - JOUR&#10;TI  - Example Paper&#10;AU  - Zhang, Ming&#10;PY  - 2025&#10;ER  -">{{ bibtex_text }}</textarea>
       </div>
 
       <fieldset class="manage-checks">
@@ -320,7 +320,7 @@
         <div class="field">
           <label for="bib-pdf-files-input">附带批量 PDF 原文（可选，按 DOI / 标题自动匹配条目）</label>
           <input id="bib-pdf-files-input" type="file" name="pdf_files" accept=".pdf,application/pdf" multiple>
-          <span class="field-help">支持一次多选 PDF，系统将自动提取 DOI 与标题并匹配到 BibTeX 条目。</span>
+          <span class="field-help">支持一次多选 PDF，系统将自动提取 DOI 与标题并匹配到书目条目。</span>
         </div>
       </div>
 

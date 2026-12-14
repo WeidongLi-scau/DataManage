@@ -16,7 +16,7 @@ from django.utils import timezone
 from library.models import ChunkedUploadSession, MaterialVersion, StoredFile, UploadBatchItem
 
 logger = logging.getLogger(__name__)
-_THUMBNAIL_NAME_RE = re.compile(r"^([0-9a-f]{64})_\d+x\d+\.(?:png|jpg)$", re.IGNORECASE)
+_THUMBNAIL_NAME_RE = re.compile(r"^([0-9a-f]{64})_\d+x\d+\.(?:webp|png|jpg)$", re.IGNORECASE)
 _TIFF_PAGE_NAME_RE = re.compile(r"^([0-9a-f]{64})_p\d+\.png$", re.IGNORECASE)
 ORPHAN_STORAGE_CACHE_TTL = 3600
 EXCLUDED_WATERMARK_CACHE_DIR = "_watermark_cache"

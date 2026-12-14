@@ -8,6 +8,7 @@ from django.utils import timezone
 from openpyxl import Workbook
 
 from ..permissions import _UNSET, accessible_materials, visible_group_id_set
+from . import exports as _exports
 from .exports import (
     HEADERS,
     MAX_COMPILATION_BYTES,
@@ -18,7 +19,7 @@ from .exports import (
     _write_archive_material_file,
     _write_sheet_rows,
     build_folder_bibtex,
-    build_material_notes_markdown,
+    build_materials_notes_markdown_batch,
     format_citation_apa,
     format_citation_csljson,
     format_citation_gbt7714,
@@ -28,6 +29,34 @@ from .exports import (
 )
 from .validation import MAX_DB_INT32
 from .validation import parse_ascii_int as _parse_ascii_int
+
+_ORIG_HOOKS = {
+    "accessible_materials": accessible_materials,
+    "visible_group_id_set": visible_group_id_set,
+    "HEADERS": HEADERS,
+    "MAX_COMPILATION_BYTES": MAX_COMPILATION_BYTES,
+    "MAX_COMPILATION_ITEMS": MAX_COMPILATION_ITEMS,
+    "_format_skipped_readme": _format_skipped_readme,
+    "_safe_archive_leaf": _safe_archive_leaf,
+    "_write_archive_material_file": _write_archive_material_file,
+    "_write_sheet_rows": _write_sheet_rows,
+    "build_folder_bibtex": build_folder_bibtex,
+    "build_materials_notes_markdown_batch": build_materials_notes_markdown_batch,
+    "format_citation_apa": format_citation_apa,
+    "format_citation_csljson": format_citation_csljson,
+    "format_citation_gbt7714": format_citation_gbt7714,
+    "format_citation_ieee": format_citation_ieee,
+    "format_citation_ris": format_citation_ris,
+    "publication_row": publication_row,
+}
+
+
+def _hook(name: str):
+    local_val = globals()[name]
+    if local_val is not _ORIG_HOOKS[name]:
+        return local_val
+    return getattr(_exports, name, local_val)
+
 
 VALID_COMPILE_CITATION_FORMATS = ("bibtex", "gbt7714", "apa", "ieee", "ris", "csljson")
 
@@ -127,13 +156,28 @@ def build_configured_compilation_bundle(
     citation_format: str = "bibtex",
 ) -> tuple[object, dict]:
     """Build configurable publication compilation ZIP bundle."""
+    accessible_materials_fn = _hook("accessible_materials")
+    visible_group_id_set_fn = _hook("visible_group_id_set")
+    headers_list = _hook("HEADERS")
+    max_items = _hook("MAX_COMPILATION_ITEMS")
+    max_bytes = _hook("MAX_COMPILATION_BYTES")
+    write_archive_file_fn = _hook("_write_archive_material_file")
+    write_sheet_rows_fn = _hook("_write_sheet_rows")
+    safe_archive_leaf_fn = _hook("_safe_archive_leaf")
+    format_skipped_readme_fn = _hook("_format_skipped_readme")
+    build_folder_bibtex_fn = _hook("build_folder_bibtex")
+    batch_notes_fn = _hook("build_materials_notes_markdown_batch")
+    publication_row_fn = _hook("publication_row")
+    fmt_gbt_fn = _hook("format_citation_gbt7714")
+    fmt_ieee_fn = _hook("format_citation_ieee")
+
     raw_items = list(items)
     if user is not None:
         raw_ids = [m.pk for m in raw_items if getattr(m, "pk", None)]
         if raw_ids:
             accessible_by_id = {
                 m.pk: m
-                for m in accessible_materials(user, token=token)
+                for m in accessible_materials_fn(user, token=token)
                 .filter(pk__in=raw_ids)
                 .select_related(
                     "folder", "folder__group", "publication", "publication__journal", "category", "current_version"
@@ -147,14 +191,14 @@ def build_configured_compilation_bundle(
         compiled_items = raw_items
 
     total_bytes = sum(m.current_version.file_size for m in compiled_items if include_pdfs and m.current_version_id)
-    if len(compiled_items) > MAX_COMPILATION_ITEMS or total_bytes > MAX_COMPILATION_BYTES:
+    if len(compiled_items) > max_items or total_bytes > max_bytes:
         raise ValueError(
-            f"成果汇编超出安全上限（单次最多 {MAX_COMPILATION_ITEMS} 项、佐证附件总大小不超过 1 GB），请先缩小筛选范围。"
+            f"成果汇编超出安全上限（单次最多 {max_items} 项、佐证附件总大小不超过 1 GB），请先缩小筛选范围。"
         )
 
-    allowed_group_ids = visible_group_id_set(user, token=token) if user is not None else _UNSET
+    allowed_group_ids = visible_group_id_set_fn(user, token=token) if user is not None else _UNSET
     summary_headers = [
-        *HEADERS,
+        *headers_list,
         "中科院分区",
         "CCF等级",
         "影响因子",
@@ -176,6 +220,9 @@ def build_configured_compilation_bundle(
         report_entries: list[str] = []
         skipped_files: list[dict] = []
         notes_sections: list[str] = []
+        if include_notes and compiled_items:
+            notes_by_id = batch_notes_fn(compiled_items, user, token=token)
+            notes_sections = [notes_by_id[item.pk] for item in compiled_items if item.pk in notes_by_id]
 
         with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
             for idx, item in enumerate(compiled_items, start=1):
@@ -203,12 +250,12 @@ def build_configured_compilation_bundle(
                 att_path = ""
                 att_skip_note = ""
                 if include_pdfs and ver and ver.original_file:
-                    leaf = _safe_archive_leaf(ver.original_name, f"evidence_{item.pk}")
+                    leaf = safe_archive_leaf_fn(ver.original_name, f"evidence_{item.pk}")
                     candidate = f"attachments/{idx:03d}_{item.pk}_{leaf}"
                     if candidate.casefold() in used_names:
                         candidate = f"attachments/{idx:03d}_{item.pk}_{uuid.uuid4().hex[:6]}_{leaf}"
                     try:
-                        _write_archive_material_file(archive, candidate, item, ver, user=user)
+                        write_archive_file_fn(archive, candidate, item, ver, user=user)
                         used_names.add(candidate.casefold())
                         att_path = candidate
                         attachment_count += 1
@@ -228,10 +275,7 @@ def build_configured_compilation_bundle(
                 elif not include_pdfs and ver and ver.original_file:
                     att_skip_note = "未包含（已配置跳过 PDF 附件）"
 
-                if include_notes:
-                    notes_sections.append(build_material_notes_markdown(item, user, token=token))
-
-                base_row = publication_row(item, user=user, allowed_group_ids=allowed_group_ids)
+                base_row = publication_row_fn(item, user=user, allowed_group_ids=allowed_group_ids)
                 detail_rows.append([*base_row, cas_val, ccf_val, if_val, issn_val, att_path or att_skip_note])
 
                 metrics_parts = []
@@ -249,8 +293,8 @@ def build_configured_compilation_bundle(
                     "\n".join(
                         [
                             f"### {idx}. {item.title}",
-                            f"- **GB/T 7714**：{format_citation_gbt7714(item)}",
-                            f"- **IEEE**：{format_citation_ieee(item, index=idx)}",
+                            f"- **GB/T 7714**：{fmt_gbt_fn(item)}",
+                            f"- **IEEE**：{fmt_ieee_fn(item, index=idx)}",
                             f"- **期刊指标 / 署名**：{metrics_str or '—'}",
                             f"- **佐证附件**：{att_display}",
                             "",
@@ -260,7 +304,7 @@ def build_configured_compilation_bundle(
 
             wb = Workbook(write_only=True)
             ws_detail = wb.create_sheet(title="成果明细")
-            _write_sheet_rows(ws_detail, [summary_headers, *detail_rows], styled=True, sanitize_formulas=True)
+            write_sheet_rows_fn(ws_detail, [summary_headers, *detail_rows], styled=True, sanitize_formulas=True)
 
             stat_rows: list[list] = [
                 ["统计维度", "分类项", "篇数"],
@@ -278,7 +322,7 @@ def build_configured_compilation_bundle(
 
             if include_stats_sheet:
                 ws_stats = wb.create_sheet(title="统计汇总")
-                _write_sheet_rows(ws_stats, stat_rows, styled=True, sanitize_formulas=True)
+                write_sheet_rows_fn(ws_stats, stat_rows, styled=True, sanitize_formulas=True)
 
             xlsx_buf = io.BytesIO()
             wb.save(xlsx_buf)
@@ -314,7 +358,7 @@ def build_configured_compilation_bundle(
                     )
 
             archive.writestr("REPORT.md", ("\n".join(report_lines)).encode("utf-8"))
-            archive.writestr("references.bib", build_folder_bibtex(compiled_items).encode("utf-8"))
+            archive.writestr("references.bib", build_folder_bibtex_fn(compiled_items).encode("utf-8"))
 
             custom_name, custom_content = _render_custom_citations_file(compiled_items, citation_format)
             if custom_name and custom_content:
@@ -326,7 +370,7 @@ def build_configured_compilation_bundle(
                 archive.writestr("NOTES.md", notes_body.encode("utf-8"))
 
             if skipped_files:
-                archive.writestr("README_SKIPPED.txt", _format_skipped_readme(skipped_files).encode("utf-8"))
+                archive.writestr("README_SKIPPED.txt", format_skipped_readme_fn(skipped_files).encode("utf-8"))
 
         output.seek(0)
         stats = {

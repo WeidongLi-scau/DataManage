@@ -39,7 +39,7 @@ from ...services.bibliography import (
     infer_author_role,
     match_active_journal,
 )
-from ...services.bibliography import parse_bibtex as parse_entry
+from ...services.bibliography import parse_bibliography_entry as parse_entry
 from ...services.folders import folder_choices, visible_folders
 from ...services.uploads import StagedUploadedFile, clean_upload_filename
 from ...services.validation import parse_ascii_int as _parse_ascii_int
@@ -68,9 +68,9 @@ def parse_bibtex(request):
     try:
         values = parse_entry(strip_nul(request.POST.get("bibtex", "")))
     except Exception:
-        return JsonResponse({"error": "无法识别这段 BibTeX；可保留原文并手动填写书目信息。"}, status=400)
+        return JsonResponse({"error": "无法识别这段 BibTeX / RIS；可保留原文并手动填写书目信息。"}, status=400)
     journal_name = values.get("journal_name", "")
-    journal = match_active_journal(journal_name)
+    journal = match_active_journal(journal_name, issn=values.get("issn", ""))
     values["journal_id"] = journal.pk if journal else None
     values["journal_name"] = journal.name if journal else journal_name
     values["journal_matched"] = bool(journal)
@@ -328,6 +328,7 @@ def publications_import_bib(request):
             publisher = strip_nul(request.POST.get(f"{prefix}publisher") or "").strip()[:255]
             abstract = strip_nul(request.POST.get(f"{prefix}abstract") or "").strip()
             keywords = strip_nul(request.POST.get(f"{prefix}keywords") or "").strip()
+            issn = strip_nul(request.POST.get(f"{prefix}issn") or "").strip()[:64]
             raw_pdf_idx = strip_nul(request.POST.get(f"{prefix}pdf_index") or "").strip()
             matched_pdf_idx = None
             if raw_pdf_idx and staged_pdf_by_idx:
@@ -337,7 +338,7 @@ def publications_import_bib(request):
                 else:
                     matched_pdf_idx = parsed_pdf_idx
 
-            if bibtex_raw and not (entry_type and booktitle and publisher and abstract and keywords):
+            if bibtex_raw and not (entry_type and booktitle and publisher and abstract and keywords and issn):
                 try:
                     raw_parsed = parse_entry(bibtex_raw)
                 except Exception:
@@ -356,6 +357,8 @@ def publications_import_bib(request):
                     abstract = (raw_parsed.get("abstract") or "").strip()
                 if not keywords:
                     keywords = (raw_parsed.get("keywords") or "").strip()
+                if not issn:
+                    issn = (raw_parsed.get("issn") or "").strip()[:64]
 
             row_errors = []
             pub_year = None
@@ -442,6 +445,7 @@ def publications_import_bib(request):
                         "publisher": publisher,
                         "abstract": abstract,
                         "keywords": keywords,
+                        "issn": issn,
                         "bibtex_raw": bibtex_raw,
                     }
                 )
@@ -607,12 +611,17 @@ def publications_import_bib(request):
         context["entries"] = entries_for_render
         return render(request, "library/publications_import_bib.html", context)
 
-    # Preview step (upload .bib or paste BibTeX text + optional PDF files)
+    # Preview step (upload .bib/.ris or paste BibTeX/RIS text + optional PDF files)
     bibtex_text = strip_nul(request.POST.get("bibtex_text") or "").strip()
     bib_file = request.FILES.get("bib_file")
+    upload_filename = ""
     if bib_file is not None:
+        upload_filename = clean_upload_filename(getattr(bib_file, "name", "") or "")
         if bib_file.size > 2 * 1024 * 1024:
-            context["errors"].append("BibTeX 文件不能超过 2 MB。")
+            if upload_filename.lower().endswith(".ris"):
+                context["errors"].append("RIS 文件不能超过 2 MB。")
+            else:
+                context["errors"].append("BibTeX 文件不能超过 2 MB（.bib / .ris 均限制为 2 MB）。")
             return render(request, "library/publications_import_bib.html", context)
         raw_content = strip_nul(decode_bib_fn(bib_file.read())).strip()
         if raw_content:
@@ -620,7 +629,7 @@ def publications_import_bib(request):
     context["bibtex_text"] = bibtex_text
 
     if not bibtex_text:
-        context["errors"].append("请上传 .bib 文件或粘贴 BibTeX 内容。")
+        context["errors"].append("请上传 .bib / .ris 文件或粘贴 BibTeX / RIS 内容。")
         return render(request, "library/publications_import_bib.html", context)
 
     pdf_files = request.FILES.getlist("pdf_files")
@@ -638,12 +647,13 @@ def publications_import_bib(request):
             dup_maps_fn=build_dup_maps_fn,
             annotate_dup_fn=annotate_dup_fn,
             empty_date_value="",
+            filename=upload_filename,
         )
     except ValueError as exc:
         context["errors"].append(str(exc))
         return render(request, "library/publications_import_bib.html", context)
     except Exception:
-        context["errors"].append("BibTeX 内容解析失败，请检查条目语法是否完整。")
+        context["errors"].append("书目内容解析失败，请检查 BibTeX 或 RIS 条目语法是否完整。")
         return render(request, "library/publications_import_bib.html", context)
 
     if pdf_files:

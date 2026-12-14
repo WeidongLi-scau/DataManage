@@ -94,7 +94,17 @@
         <h2 id="wb-unassigned-reviews-heading">未指派审阅人的待审资料</h2>
         <div class="workbench-card-head-actions">
           <span class="workbench-card-count tabular">{{ unassigned_in_review|length }}</span>
-          <a class="table-action" href="{% url 'home' %}?lifecycle_status=in_review">全部待审</a>
+          <a class="table-action" href="{{ unassigned_review_queue_url|default:'/?lifecycle_status=in_review&view=table' }}">待审筛选队列</a>
+          {% if unassigned_in_review %}
+            <form method="post" action="{% url 'bulk_materials' %}" class="inline-action-form">
+              {% csrf_token %}
+              <input type="hidden" name="next" value="{{ request.get_full_path }}">
+              {% for item in unassigned_in_review %}
+                <input type="hidden" name="materials" value="{{ item.pk }}">
+              {% endfor %}
+              <button type="submit" class="button sm secondary">批量指派 / 整理</button>
+            </form>
+          {% endif %}
         </div>
       </div>
       {% if unassigned_in_review %}

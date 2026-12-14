@@ -4,6 +4,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import tempfile
+from types import SimpleNamespace
 from urllib.parse import quote
 
 from django.conf import settings
@@ -58,6 +59,7 @@ from ..services.preview import (
     validate_image_stream,
     validate_media_stream,
 )
+from ..services.preview.media import resolve_cached_thumbnail
 from ..services.search.passages import get_version_matched_pages
 from ..services.validation import MAX_DB_INT32, parse_ascii_int, strip_nul
 from ..services.watermark import (
@@ -192,15 +194,32 @@ def _etag_matches(if_none_match, etag):
     return False
 
 
-def _safe_x_accel_uri(file_field):
-    prefix = getattr(settings, "NGINX_X_ACCEL_REDIRECT_PREFIX", "")
-    if not prefix or not file_field or not file_field.name:
+def _resolve_thumbnail_x_accel_prefix() -> str:
+    raw_prefix = (getattr(settings, "NGINX_X_ACCEL_REDIRECT_PREFIX", "") or "").strip().rstrip("/")
+    use_flag = getattr(settings, "USE_X_ACCEL_REDIRECT", None)
+    if use_flag is False:
+        return ""
+    if raw_prefix:
+        return raw_prefix
+    if use_flag is True:
+        return "/internal-files"
+    return ""
+
+
+def _safe_x_accel_uri(file_field, *, prefix: str | None = None):
+    resolved_prefix = (
+        (getattr(settings, "NGINX_X_ACCEL_REDIRECT_PREFIX", "") or "").strip().rstrip("/")
+        if prefix is None
+        else prefix.strip().rstrip("/")
+    )
+    file_name = getattr(file_field, "name", None) if file_field is not None else None
+    if not resolved_prefix or not file_name:
         return None
-    normalized = file_field.name.replace("\\", "/").lstrip("/")
+    normalized = str(file_name).replace("\\", "/").lstrip("/")
     posix = PurePosixPath(normalized)
     if not posix.parts or any(part in {".", ".."} for part in posix.parts):
         return None
-    return f"{prefix}/{quote(posix.as_posix(), safe='/')}"
+    return f"{resolved_prefix}/{quote(posix.as_posix(), safe='/')}"
 
 
 def _file_size_and_mtime(file_field, version):
@@ -764,6 +783,34 @@ def preview_material(request, material_id, version_id=None):
     return render(request, "library/preview.html", context)
 
 
+def _is_valid_range_continuation(request, material, version) -> bool:
+    raw_range = (request.META.get("HTTP_RANGE", "") or "").strip()
+    if not raw_range or not version or not version.original_file:
+        return False
+    ext = (version.extension or "").lower()
+    if ext in TEXT_PREVIEW_EXTENSIONS or ext in IPYNB_PREVIEW_EXTENSIONS:
+        return False
+    if ext in TIFF_PREVIEW_EXTENSIONS and request.GET.get("raw") != "1":
+        return False
+    target_field = (
+        version.preview_file if (ext in OFFICE_PREVIEW_EXTENSIONS and version.preview_file) else version.original_file
+    )
+    if not target_field:
+        return False
+    file_size, _ = _file_size_and_mtime(target_field, version)
+    parsed = _parse_byte_range(raw_range, file_size)
+    if isinstance(parsed, tuple):
+        return True
+    if ext == ".pdf" and file_size > 0 and is_watermark_required_for_material(material):
+        match = _BYTE_RANGE_RE.fullmatch(raw_range)
+        if match:
+            start_str, end_str = match.groups()
+            if start_str and (not end_str or int(end_str) >= int(start_str)):
+                if int(start_str) < file_size + 65536:
+                    return True
+    return False
+
+
 @login_required
 def preview_content(request, material_id, version_id=None):
     material = get_object_or_404(accessible_materials(request.user).select_related("folder__group"), pk=material_id)
@@ -773,7 +820,10 @@ def preview_content(request, material_id, version_id=None):
         else material.current_version
     )
     try:
-        check_preview_rate_limit(request.user.pk)
+        if _is_valid_range_continuation(request, material, version):
+            check_preview_rate_limit(request.user.pk, bucket="range")
+        else:
+            check_preview_rate_limit(request.user.pk)
     except PreviewRateLimitError:
         return _rate_limit_response("Too Many Requests", csp=_PREVIEW_SANDBOX_CSP)
     try:
@@ -864,14 +914,46 @@ def material_thumbnail(request, material_id):
         resp_304["X-Content-Type-Options"] = "nosniff"
         resp_304["Content-Security-Policy"] = _PREVIEW_SANDBOX_CSP
         return resp_304
+
+    accel_prefix = _resolve_thumbnail_x_accel_prefix()
+    sha_hex = version.sha256 or ""
+    if accel_prefix and sha_hex:
+        cached_thumb = resolve_cached_thumbnail(sha_hex)
+        if cached_thumb is not None:
+            _, rel_path, cached_ctype = cached_thumb
+            accel_uri = _safe_x_accel_uri(SimpleNamespace(name=rel_path), prefix=accel_prefix)
+            if accel_uri:
+                response = HttpResponse(b"", content_type=cached_ctype)
+                response["X-Accel-Redirect"] = accel_uri
+                response["ETag"] = etag
+                response["Cache-Control"] = "private, max-age=300"
+                response["X-Content-Type-Options"] = "nosniff"
+                response["Content-Security-Policy"] = _PREVIEW_SANDBOX_CSP
+                return response
+
     try:
         payload, content_type = render_image_thumbnail(
             version.original_file,
             extension,
-            sha256=version.sha256 or "",
+            sha256=sha_hex,
         )
     except (OSError, ValueError) as exc:
         raise Http404 from exc
+
+    if accel_prefix and sha_hex:
+        cached_thumb = resolve_cached_thumbnail(sha_hex)
+        if cached_thumb is not None:
+            _, rel_path, cached_ctype = cached_thumb
+            accel_uri = _safe_x_accel_uri(SimpleNamespace(name=rel_path), prefix=accel_prefix)
+            if accel_uri:
+                response = HttpResponse(b"", content_type=cached_ctype)
+                response["X-Accel-Redirect"] = accel_uri
+                response["ETag"] = etag
+                response["Cache-Control"] = "private, max-age=300"
+                response["X-Content-Type-Options"] = "nosniff"
+                response["Content-Security-Policy"] = _PREVIEW_SANDBOX_CSP
+                return response
+
     response = HttpResponse(payload, content_type=content_type)
     response["ETag"] = etag
     response["Cache-Control"] = "private, max-age=300"

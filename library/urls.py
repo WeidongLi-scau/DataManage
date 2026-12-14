@@ -31,7 +31,12 @@ from .views.uploads import (
     chunked_upload_status,
     upload_check_hash,
 )
-from .views.workflows import collection_candidate_materials_search, compile_publications, export_search_results
+from .views.workflows import (
+    collection_candidate_materials_search,
+    compile_publications,
+    export_search_results,
+    publications_citations,
+)
 from .views.workspace import workbench
 
 urlpatterns = [
@@ -108,6 +113,7 @@ urlpatterns = [
     path("materials/bulk/", views.bulk_materials, name="bulk_materials"),
     path("materials/suggested-metadata/", suggested_metadata.suggested_metadata_queue, name="suggested_metadata_queue"),
     path("publications/", views.publications, name="publications"),
+    path("publications/citations/", publications_citations, name="publications_citations"),
     path("publications/compile/", compile_publications, name="publications_compile"),
     path("publications/import-bib/", views.publications_import_bib, name="publications_import_bib"),
     path("publications/match-pdfs/", publications_match.publications_match_pdfs, name="publications_match_pdfs"),

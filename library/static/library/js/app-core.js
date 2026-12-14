@@ -590,6 +590,7 @@
   };
 
   const usesNativeAnchorFor = (popover) =>
+    popover.id !== "pub-cite-menu-shared" &&
     supportsPopoverApi() &&
     supportsAnchorPos() &&
     (popover.id === "pub-export-popover" || popover.id === "pub-bulk-more-popover" || supportsAnchorScope());
@@ -1824,6 +1825,7 @@
         const targetId = btn.getAttribute("commandfor") || btn.dataset.popoverTrigger;
         const target = targetId ? document.getElementById(targetId) : null;
         if (!target) return;
+        popoverTriggerMap.set(target, btn);
         keyboardActivatedPopover.delete(target);
         if (!supportsPopoverApi() || typeof btn.commandForElement !== "undefined") return;
         clearTimeout(activePointerResetTimer);
@@ -1860,6 +1862,7 @@
 
       const isPopoverCmd = cmd === "toggle-popover" || cmd === "show-popover" || cmd === "hide-popover";
       if (isPopoverCmd) {
+        popoverTriggerMap.set(target, btn);
         if (!supportsPopoverApi()) {
           event.preventDefault();
           if (cmd === "toggle-popover") {
@@ -1958,6 +1961,7 @@
         const popId = trigger.getAttribute("commandfor") || trigger.dataset.popoverTrigger;
         const popover = popId ? document.getElementById(popId) : null;
         if (!(popover instanceof HTMLElement) || !popover.matches("[data-anchored-popover]")) return;
+        popoverTriggerMap.set(popover, trigger);
 
         if (event.key === "Escape" && isAnchoredPopoverOpen(popover)) {
           event.preventDefault();

@@ -95,6 +95,29 @@ def validate_image_stream(stream, extension: str, *, full_decode: bool = True) -
     return mime_type
 
 
+_THUMBNAIL_FORMATS = (("webp", "image/webp"), ("png", "image/png"), ("jpg", "image/jpeg"))
+
+
+def resolve_cached_thumbnail(sha256: str, *, max_size=(480, 300)) -> tuple[Path, str, str] | None:
+    """Return (disk_path, relative_media_path, content_type) for an existing cached thumbnail, if any."""
+    cfg = _pkg_attr("settings", settings)
+    norm_sha = (sha256 or "").strip().lower()
+    if not _SHA256_HEX_RE.fullmatch(norm_sha):
+        return None
+    thumb_w = max(1, int(max_size[0]))
+    thumb_h = max(1, int(max_size[1]))
+    thumb_dir = Path(cfg.MEDIA_ROOT) / "thumbnails" / norm_sha[:2]
+    for thumb_ext, ctype in _THUMBNAIL_FORMATS:
+        filename = f"{norm_sha}_{thumb_w}x{thumb_h}.{thumb_ext}"
+        candidate = thumb_dir / filename
+        try:
+            if candidate.is_file():
+                return candidate, f"thumbnails/{norm_sha[:2]}/{filename}", ctype
+        except OSError:
+            pass
+    return None
+
+
 def render_image_thumbnail(file_field, extension: str, *, sha256: str = "", max_size=(480, 300)):
     """Generate and cache a metadata-stripped, EXIF-oriented thumbnail for an image version."""
     ext = (extension or "").lower()
@@ -113,7 +136,7 @@ def render_image_thumbnail(file_field, extension: str, *, sha256: str = "", max_
     thumb_dir = None
     if valid_sha:
         thumb_dir = Path(cfg.MEDIA_ROOT) / "thumbnails" / valid_sha[:2]
-        for thumb_ext, ctype in (("png", "image/png"), ("jpg", "image/jpeg")):
+        for thumb_ext, ctype in _THUMBNAIL_FORMATS:
             candidate = thumb_dir / f"{valid_sha}_{thumb_w}x{thumb_h}.{thumb_ext}"
             try:
                 if candidate.is_file():
@@ -140,9 +163,15 @@ def render_image_thumbnail(file_field, extension: str, *, sha256: str = "", max_
                 img.thumbnail(max_size, image_mod.Resampling.LANCZOS)
                 buf = io.BytesIO()
                 if has_alpha:
-                    img.save(buf, format="PNG", optimize=True)
-                    content_type = "image/png"
-                    thumb_ext = "png"
+                    try:
+                        img.save(buf, format="WEBP", quality=82, method=4)
+                        content_type = "image/webp"
+                        thumb_ext = "webp"
+                    except (OSError, ValueError, KeyError):
+                        buf = io.BytesIO()
+                        img.save(buf, format="PNG", optimize=True)
+                        content_type = "image/png"
+                        thumb_ext = "png"
                 else:
                     img.save(buf, format="JPEG", quality=82, optimize=True)
                     content_type = "image/jpeg"
@@ -188,15 +217,25 @@ def render_image_thumbnail(file_field, extension: str, *, sha256: str = "", max_
     return payload, content_type
 
 
-def check_preview_rate_limit(user_id) -> None:
+def check_preview_rate_limit(user_id, *, bucket: str = "preview") -> None:
     cfg = _pkg_attr("settings", settings)
     cache_backend = _pkg_attr("cache", cache)
-    limit = int(getattr(cfg, "PREVIEW_RATE_LIMIT", 120))
+    base_limit = int(getattr(cfg, "PREVIEW_RATE_LIMIT", 120))
     window = int(getattr(cfg, "PREVIEW_RATE_WINDOW_SECONDS", 60))
-    if limit <= 0 or window <= 0 or not user_id:
+    if base_limit <= 0 or window <= 0 or not user_id:
         return
-    bucket = int(time.time() // window)
-    key = f"preview_rl:{user_id}:{bucket}"
+    normalized_bucket = "range" if bucket == "range" else "preview"
+    if normalized_bucket == "range":
+        range_limit = getattr(cfg, "PREVIEW_RANGE_RATE_LIMIT", None)
+        limit = int(range_limit) if range_limit is not None else max(1, base_limit * 5)
+        if limit <= 0:
+            return
+        key_prefix = f"preview_rl:range:{user_id}"
+    else:
+        limit = base_limit
+        key_prefix = f"preview_rl:{user_id}"
+    window_slot = int(time.time() // window)
+    key = f"{key_prefix}:{window_slot}"
     count = None
     try:
         if cache_backend.add(key, 1, timeout=window):
@@ -374,6 +413,7 @@ __all__ = [
     "inspect_tiff_pages",
     "render_image_thumbnail",
     "render_tiff_page_png",
+    "resolve_cached_thumbnail",
     "validate_image_stream",
     "validate_media_stream",
 ]

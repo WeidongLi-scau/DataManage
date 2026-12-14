@@ -498,6 +498,7 @@ def workbench(request):
 
     unassigned_in_review = []
     can_manage_any_group = False
+    managed_ids_for_queue = None
     if not is_restricted_security_role(request.user):
         if is_unrestricted_staff(request.user):
             can_manage_any_group = True
@@ -511,6 +512,7 @@ def workbench(request):
             managed_ids = managed_group_id_set(request.user)
             if managed_ids:
                 can_manage_any_group = True
+                managed_ids_for_queue = managed_ids
                 unassigned_in_review = list(
                     base_materials.filter(
                         lifecycle_status=Material.LifecycleStatus.IN_REVIEW,
@@ -528,6 +530,11 @@ def workbench(request):
                 )
     for item in unassigned_in_review:
         item.is_overdue = bool(item.due_date and item.due_date < today)
+    unassigned_queue_params = {"lifecycle_status": Material.LifecycleStatus.IN_REVIEW, "view": "table"}
+    if managed_ids_for_queue and len(managed_ids_for_queue) == 1:
+        unassigned_queue_params["group"] = str(next(iter(managed_ids_for_queue)))
+    home_base_url = _safe_reverse("home") or "/"
+    unassigned_review_queue_url = f"{home_base_url}?{urlencode(unassigned_queue_params)}"
 
     my_drafts = list(
         base_materials.filter(
@@ -736,6 +743,7 @@ def workbench(request):
             "now": now,
             "assigned_reviews": assigned_reviews,
             "unassigned_in_review": unassigned_in_review,
+            "unassigned_review_queue_url": unassigned_review_queue_url,
             "can_manage_any_group": can_manage_any_group,
             "my_drafts": my_drafts,
             "upcoming_deadlines": upcoming_deadlines,

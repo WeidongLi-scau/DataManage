@@ -12,13 +12,13 @@ from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Case, Count, Exists, IntegerField, OuterRef, Q, Value, When
 from django.db.models.functions import Coalesce, NullIf
-from django.http import FileResponse, Http404, HttpResponse, JsonResponse
+from django.http import FileResponse, Http404, HttpResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import NoReverseMatch, reverse
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
-from django.views.decorators.http import require_http_methods, require_POST
+from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from ..forms import BulkOrganizeForm, VersionNotesForm
 from ..models import (
@@ -43,6 +43,7 @@ from ..permissions import (
     can_manage_collection,
     can_manage_group_membership,
     can_manage_material,
+    can_modify_material_content,
     can_publish_to_group,
     is_restricted_security_role,
     is_unrestricted_staff,
@@ -56,9 +57,12 @@ from ..services.bibliography import (
 )
 from ..services.exports import (
     MAX_COMPILATION_ITEMS,
-    build_material_notes_markdown,
+    bibliography,
+    build_materials_notes_markdown_batch,
     export_response,
+    format_citation_apa,
     format_citation_csljson,
+    format_citation_gbt7714,
     format_citation_ieee,
     format_citation_ris,
     search_export_response,
@@ -222,7 +226,9 @@ def projects(request, group_id=None):
 @login_required
 def restore_version(request, material_id, version_id):
     material = get_object_or_404(accessible_materials(request.user), pk=material_id)
-    if not can_edit_material(request.user, material):
+    if not can_modify_material_content(request.user, material):
+        if material.lifecycle_status == Material.LifecycleStatus.ARCHIVED:
+            return HttpResponseForbidden("资料已归档锁定，仅项目负责人或无限制管理员可恢复历史版本。")
         raise Http404
     source = get_object_or_404(material.versions.defer("extracted_text"), pk=version_id)
     form = VersionNotesForm(request.POST if request.method == "POST" else None)
@@ -242,8 +248,11 @@ def restore_version(request, material_id, version_id):
                 not locked
                 or (locked.folder_id and locked.folder.deleted_at is not None)
                 or not accessible_materials(request.user).filter(pk=locked.pk).exists()
-                or not can_edit_material(request.user, locked)
             ):
+                raise Http404
+            if not can_modify_material_content(request.user, locked):
+                if locked.lifecycle_status == Material.LifecycleStatus.ARCHIVED:
+                    return HttpResponseForbidden("资料已归档锁定，仅项目负责人或无限制管理员可恢复历史版本。")
                 raise Http404
             source = get_object_or_404(locked.versions.select_for_update(), pk=version_id)
             version = restore_material_version(
@@ -987,7 +996,8 @@ def _handle_publications_bulk_post(request):
                 return JsonResponse({"ok": False, "error": msg}, status=404), None
             messages.error(request, msg)
             return None, {"status": 404}
-        sections = [build_material_notes_markdown(m, request.user) for m in ordered_mats]
+        notes_by_id = build_materials_notes_markdown_batch(ordered_mats, request.user)
+        sections = [notes_by_id[m.pk] for m in ordered_mats if m.pk in notes_by_id]
         header = f"# 科研成果笔记合集（共 {len(ordered_mats)} 篇）\n\n"
         body = header + "\n\n---\n\n".join(sections) + "\n"
         resp = HttpResponse(body.encode("utf-8"), content_type="text/markdown; charset=utf-8")
@@ -1092,10 +1102,7 @@ def _handle_publications_bulk_post(request):
             if cand is None or (cand.folder_id and cand.folder.deleted_at is not None):
                 not_found += 1
                 continue
-            if not can_edit_material(request.user, cand, managed_group_ids=managed_ids) or (
-                cand.lifecycle_status == Material.LifecycleStatus.ARCHIVED
-                and not can_manage_material(request.user, cand, managed_group_ids=managed_ids)
-            ):
+            if not can_modify_material_content(request.user, cand, managed_group_ids=managed_ids):
                 forbidden += 1
                 continue
             exp_tok = strip_nul(
@@ -1159,10 +1166,7 @@ def _handle_publications_bulk_post(request):
                 ):
                     not_found += 1
                     continue
-                if not can_edit_material(request.user, locked, managed_group_ids=managed_ids) or (
-                    locked.lifecycle_status == Material.LifecycleStatus.ARCHIVED
-                    and not can_manage_material(request.user, locked, managed_group_ids=managed_ids)
-                ):
+                if not can_modify_material_content(request.user, locked, managed_group_ids=managed_ids):
                     forbidden += 1
                     continue
                 if exp_tok and not matches_version_token(exp_tok, locked.updated_at)[0]:
@@ -1265,10 +1269,7 @@ def _handle_publications_bulk_post(request):
                 if locked is None or not accessible_materials(request.user).filter(pk=locked.pk).exists():
                     not_found += 1
                     continue
-                if not can_edit_material(request.user, locked, managed_group_ids=managed_ids) or (
-                    locked.lifecycle_status == Material.LifecycleStatus.ARCHIVED
-                    and not can_manage_material(request.user, locked, managed_group_ids=managed_ids)
-                ):
+                if not can_modify_material_content(request.user, locked, managed_group_ids=managed_ids):
                     forbidden += 1
                     continue
                 if exp_tok and not matches_version_token(exp_tok, locked.updated_at)[0]:
@@ -1377,10 +1378,7 @@ def _handle_publications_bulk_post(request):
                 if locked is None or not accessible_materials(request.user).filter(pk=locked.pk).exists():
                     not_found += 1
                     continue
-                if not can_edit_material(request.user, locked, managed_group_ids=managed_ids) or (
-                    locked.lifecycle_status == Material.LifecycleStatus.ARCHIVED
-                    and not can_manage_material(request.user, locked, managed_group_ids=managed_ids)
-                ):
+                if not can_modify_material_content(request.user, locked, managed_group_ids=managed_ids):
                     forbidden += 1
                     continue
                 if exp_tok and not matches_version_token(exp_tok, locked.updated_at)[0]:
@@ -1890,9 +1888,6 @@ def publications(request):
             }
             for tag in item.tag_list
         ]
-        item.citation_ris = format_citation_ris(item).strip()
-        item.citation_csljson = json.dumps(format_citation_csljson(item), ensure_ascii=False, indent=2)
-        item.citation_ieee = format_citation_ieee(item)
 
     filter_query = urlencode({k: v for k, v in params.items() if v and not (k == "sort" and v == "-year")})
     try:
@@ -1959,6 +1954,123 @@ def publications(request):
         },
         status=render_status,
     )
+
+
+_VALID_CITATION_ENDPOINT_FORMATS = frozenset({"all", "bibtex", "gbt7714", "apa", "ieee", "ris", "csljson"})
+
+
+def _format_single_citation(material, fmt: str) -> str:
+    if fmt == "bibtex":
+        return bibliography(material).strip()
+    if fmt == "gbt7714":
+        return format_citation_gbt7714(material)
+    if fmt == "apa":
+        return format_citation_apa(material)
+    if fmt == "ieee":
+        return format_citation_ieee(material)
+    if fmt == "ris":
+        return format_citation_ris(material).strip()
+    if fmt == "csljson":
+        return json.dumps(format_citation_csljson(material), ensure_ascii=False, indent=2)
+    raise ValueError(f"Unsupported citation format: {fmt}")
+
+
+@login_required
+@never_cache
+@require_GET
+def publications_citations(request):
+    if is_restricted_security_role(request.user):
+        resp = JsonResponse({"ok": False, "error": "Not found"}, status=404)
+        resp["Cache-Control"] = "private, no-store"
+        resp["X-Content-Type-Options"] = "nosniff"
+        return resp
+
+    raw_fmt = strip_nul(request.GET.get("format") or "all").strip().lower()
+    fmt = "gbt7714" if raw_fmt == "gbt" else raw_fmt
+    if fmt not in _VALID_CITATION_ENDPOINT_FORMATS:
+        resp = JsonResponse({"ok": False, "error": "不支持的引文格式。"}, status=400)
+        resp["Cache-Control"] = "private, no-store"
+        resp["X-Content-Type-Options"] = "nosniff"
+        return resp
+
+    qs = (
+        accessible_materials(request.user)
+        .select_related(None)
+        .prefetch_related(None)
+        .select_related("publication", "publication__journal")
+        .only(
+            "id",
+            "title",
+            "description",
+            "tags",
+            "record_type",
+            "publication__entry_type",
+            "publication__citation_key",
+            "publication__authors",
+            "publication__publication_year",
+            "publication__publication_month",
+            "publication__publication_date",
+            "publication__journal_name",
+            "publication__booktitle",
+            "publication__publisher",
+            "publication__journal__name",
+            "publication__journal__abbreviation",
+            "publication__journal__issn",
+            "publication__volume",
+            "publication__issue",
+            "publication__pages",
+            "publication__doi",
+            "publication__url",
+        )
+    )
+
+    raw_material_id = strip_nul(request.GET.get("material_id") or "").strip()
+    if "material_id" in request.GET and raw_material_id:
+        mid = _parse_ascii_int(raw_material_id, min_value=1, max_value=MAX_DB_INT32)
+        mat = qs.filter(pk=mid).first() if mid is not None else None
+        if mat is None:
+            resp = JsonResponse({"ok": False, "error": "Not found"}, status=404)
+            resp["Cache-Control"] = "private, no-store"
+            resp["X-Content-Type-Options"] = "nosniff"
+            return resp
+        ordered_mats = [mat]
+    else:
+        ids_list = parse_compile_ids(request.GET.getlist("ids"))
+        if ids_list:
+            mats_by_id = {m.pk: m for m in qs.filter(pk__in=ids_list)}
+            ordered_mats = [mats_by_id[mid] for mid in ids_list if mid in mats_by_id]
+        else:
+            ordered_mats = []
+
+    target_formats = ("bibtex", "gbt7714", "apa", "ieee", "ris", "csljson") if fmt == "all" else (fmt,)
+    items_payload = []
+    combined_entries = []
+    for mat in ordered_mats:
+        cites = {f_name: _format_single_citation(mat, f_name) for f_name in target_formats}
+        items_payload.append({"id": mat.pk, "title": mat.title, "citations": cites})
+        if fmt != "all":
+            combined_entries.append(cites[fmt])
+
+    if fmt == "all" or not combined_entries:
+        combined = ""
+    elif fmt == "csljson":
+        combined = f"[\n{',\n'.join(combined_entries)}\n]"
+    elif fmt in {"bibtex", "ris"}:
+        combined = "\n\n".join(combined_entries)
+    else:
+        combined = "\n".join(combined_entries)
+
+    resp = JsonResponse(
+        {
+            "ok": True,
+            "format": fmt,
+            "items": items_payload,
+            "combined": combined,
+        }
+    )
+    resp["Cache-Control"] = "private, no-store"
+    resp["X-Content-Type-Options"] = "nosniff"
+    return resp
 
 
 def _parse_publication_filter_params(request, *, data=None) -> dict[str, str]:

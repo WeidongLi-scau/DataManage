@@ -48,10 +48,35 @@
       });
     });
 
-    // §14 Publications Multi-Select Bulk Citation Copy ([data-pub-bulk-bar])
+    // §14 Publications On-Demand Citation Fetch + Multi-Select Bulk Copy ([data-pub-bulk-bar])
     const pubBulkBar = document.querySelector("[data-pub-bulk-bar]");
+    const pubList = document.querySelector(".pub-list");
+    const pubDisclosures = Array.from(document.querySelectorAll("details[data-pub-disclosure]"));
+    if (pubDisclosures.length) {
+      document.addEventListener("click", (event) => {
+        const target = event.target;
+        if (!(target instanceof Node)) return;
+        pubDisclosures.forEach((details) => {
+          if (details.open && !details.contains(target)) {
+            details.open = false;
+          }
+        });
+      });
+      document.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape" || core.isImeEvent?.(event)) return;
+        pubDisclosures.forEach((details) => {
+          if (details.open) {
+            details.open = false;
+            details.querySelector("summary")?.focus();
+          }
+        });
+      });
+    }
+
     if (!pubBulkBar) return;
 
+    const appCopyText = window.TeamInfoApp?.copyText || copyText;
+    const citationsUrl = (pubList?.dataset.citationsUrl || pubBulkBar.dataset.citationsUrl || "").trim();
     const selectAll = document.querySelector("[data-pub-select-all]");
     const countEl = pubBulkBar.querySelector("[data-pub-selected-count]");
     const clearBtn = pubBulkBar.querySelector("[data-pub-clear-selection]");
@@ -67,6 +92,95 @@
       ])
     );
     const boxes = Array.from(document.querySelectorAll("[data-pub-select]"));
+
+    const API_FORMAT_MAP = {
+      gbt: "gbt7714",
+      gbt7714: "gbt7714",
+      bibtex: "bibtex",
+      apa: "apa",
+      ieee: "ieee",
+      ris: "ris",
+      csljson: "csljson",
+    };
+    const FORMAT_LABELS = {
+      gbt: "GB/T 7714",
+      gbt7714: "GB/T 7714",
+      apa: "APA",
+      ieee: "IEEE",
+      bibtex: "BibTeX",
+      ris: "RIS",
+      csljson: "CSL-JSON",
+    };
+    const citationCache = new Map();
+
+    const normalizeCitationValue = (raw) => {
+      if (typeof raw === "string") return raw.trim();
+      if (raw && typeof raw === "object") return JSON.stringify(raw, null, 2);
+      return "";
+    };
+
+    const storeFetchedCitations = (items) => {
+      if (!Array.isArray(items)) return;
+      items.forEach((item) => {
+        const key = String(item?.id ?? "");
+        if (!key || !item?.citations || typeof item.citations !== "object") return;
+        const entry = citationCache.get(key) || {};
+        Object.entries(item.citations).forEach(([fmtKey, fmtVal]) => {
+          const text = normalizeCitationValue(fmtVal);
+          if (text) entry[fmtKey] = text;
+        });
+        citationCache.set(key, entry);
+      });
+    };
+
+    const fetchCitations = async (ids, apiFormat, { single = false } = {}) => {
+      if (!citationsUrl || !ids.length || typeof fetch !== "function") return null;
+      const baseOrigin =
+        typeof window !== "undefined" && window.location?.origin ? window.location.origin : "http://127.0.0.1";
+      const url = new URL(citationsUrl, baseOrigin);
+      if (single && ids.length === 1) {
+        url.searchParams.set("material_id", String(ids[0]));
+      } else {
+        url.searchParams.set("ids", ids.map(String).join(","));
+      }
+      url.searchParams.set("format", apiFormat);
+      const resp = await fetch(url.toString(), {
+        headers: {
+          Accept: "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        credentials: "same-origin",
+      });
+      if (!resp.ok) {
+        throw new Error(`Citation fetch failed: ${resp.status}`);
+      }
+      const data = await resp.json();
+      if (!data?.ok) {
+        throw new Error(data?.error || "Citation fetch rejected");
+      }
+      storeFetchedCitations(data.items);
+      return data;
+    };
+
+    const getCachedCitation = (materialId, uiFormat) => {
+      const entry = citationCache.get(String(materialId));
+      if (!entry) return "";
+      const apiFormat = API_FORMAT_MAP[uiFormat] || uiFormat;
+      return entry[apiFormat] || entry[uiFormat] || "";
+    };
+
+    let statusTimer = null;
+    const reportStatus = (msg, { level = "success" } = {}) => {
+      if (copyStatus) {
+        copyStatus.textContent = msg;
+        clearTimeout(statusTimer);
+        statusTimer = setTimeout(() => {
+          copyStatus.textContent = "";
+        }, 3500);
+      }
+      announce(msg);
+      showToast(msg, { level });
+    };
 
     const closeMorePopover = ({ restoreFocus = false } = {}) => {
       if (!morePopover) return;
@@ -137,24 +251,115 @@
       }
     });
 
-    let statusTimer = null;
+    // Single-row on-demand citation copy ([data-pub-row-copy]) & shared row menu sync
+    const sharedCiteMenu = document.getElementById("pub-cite-menu-shared");
+    const sharedDetailLink = sharedCiteMenu?.querySelector("[data-pub-cite-detail-link]");
+    const syncSharedCiteMenu = (trigger) => {
+      if (!sharedCiteMenu || !trigger) return;
+      const mid = (trigger.dataset.materialId || "").trim();
+      const detailUrl = (trigger.dataset.detailUrl || "").trim();
+      if (mid) sharedCiteMenu.dataset.materialId = mid;
+      if (sharedDetailLink && detailUrl) sharedDetailLink.setAttribute("href", detailUrl);
+    };
+    document.querySelectorAll('[data-popover-trigger="pub-cite-menu-shared"]').forEach((trigger) => {
+      trigger.addEventListener("pointerdown", () => syncSharedCiteMenu(trigger));
+      trigger.addEventListener("click", () => syncSharedCiteMenu(trigger));
+      trigger.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " " || event.key === "ArrowDown" || event.key === "ArrowUp") {
+          syncSharedCiteMenu(trigger);
+        }
+      });
+    });
+
+    document.querySelectorAll("[data-pub-row-copy]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const uiFormat = btn.dataset.pubRowCopy || "gbt";
+        const apiFormat = API_FORMAT_MAP[uiFormat] || uiFormat;
+        const enclosingMenu = btn.closest("#pub-cite-menu-shared");
+        const materialId = (btn.dataset.materialId || enclosingMenu?.dataset.materialId || "").trim();
+        if (!materialId) return;
+
+        let text = "";
+        const rowEl = btn.closest(".pub-list > li");
+        const domPanel = rowEl?.querySelector(`[data-cite-panel="${uiFormat}"]`);
+        if (domPanel?.textContent?.trim()) {
+          text = domPanel.textContent.trim();
+        } else {
+          text = getCachedCitation(materialId, uiFormat);
+          if (!text) {
+            btn.disabled = true;
+            try {
+              await fetchCitations([materialId], apiFormat, { single: true });
+              text = getCachedCitation(materialId, uiFormat);
+            } catch {
+              reportStatus("获取引用失败，请稍后重试或前往详情页查看", { level: "warning" });
+              return;
+            } finally {
+              btn.disabled = false;
+            }
+          }
+        }
+        if (!text) {
+          reportStatus("暂无可复制的引用内容", { level: "warning" });
+          return;
+        }
+        const copied = Boolean(await appCopyText(text, { trigger: btn, silent: true }));
+        const enclosingPopover = btn.closest(".pub-cite-menu, [data-anchored-popover]");
+        if (enclosingPopover && typeof core.closeAnchoredPopover === "function") {
+          core.closeAnchoredPopover(enclosingPopover, { restoreFocus: true });
+        }
+        const okMsg = btn.dataset.copySuccess || `已复制 ${FORMAT_LABELS[uiFormat] || uiFormat} 引用`;
+        reportStatus(copied ? okMsg : "复制失败，请检查剪贴板权限", { level: copied ? "success" : "warning" });
+      });
+    });
+
+    // Multi-select bulk citation copy
     bulkCopyBtns.forEach((btn) => {
       btn.addEventListener("click", async () => {
         const format = btn.dataset.pubBulkCopy || "gbt";
-        const checkedItems = boxes
-          .filter((box) => box.checked)
-          .map((box) => box.closest(".pub-list > li"))
-          .filter(Boolean);
-        if (!checkedItems.length) return;
-        const entries = checkedItems
+        const apiFormat = API_FORMAT_MAP[format] || format;
+        const checkedBoxes = boxes.filter((box) => box.checked);
+        const checkedItems = checkedBoxes.map((box) => box.closest(".pub-list > li")).filter(Boolean);
+        if (!checkedBoxes.length) return;
+
+        let entries = checkedItems
           .map((item) => item.querySelector(`[data-cite-panel="${format}"]`)?.textContent?.trim() || "")
           .filter(Boolean);
-        if (!entries.length) return;
-        const joined =
-          format === "csljson"
-            ? `[\n${entries.join(",\n")}\n]`
-            : entries.join(format === "bibtex" || format === "ris" ? "\n\n" : "\n");
-        const copied = Boolean(await copyText(joined, { trigger: btn, silent: true }));
+
+        let fetchedData = null;
+        if (entries.length < checkedBoxes.length) {
+          const checkedIds = checkedBoxes.map((box) => String(box.value || "").trim()).filter(Boolean);
+          const missingIds = checkedIds.filter((id) => !getCachedCitation(id, format));
+          if (missingIds.length) {
+            btn.disabled = true;
+            try {
+              fetchedData = await fetchCitations(missingIds, apiFormat);
+            } catch {
+              reportStatus("批量获取引文失败，请稍后重试", { level: "warning" });
+              syncPubSelection();
+              return;
+            } finally {
+              syncPubSelection();
+            }
+          }
+          entries = checkedIds.map((id) => getCachedCitation(id, format)).filter(Boolean);
+        }
+
+        let joined = "";
+        if (entries.length) {
+          joined =
+            format === "csljson"
+              ? `[\n${entries.join(",\n")}\n]`
+              : entries.join(format === "bibtex" || format === "ris" ? "\n\n" : "\n");
+        } else if (typeof fetchedData?.combined === "string" && fetchedData.combined.trim()) {
+          joined = fetchedData.combined.trim();
+        }
+        if (!joined) {
+          reportStatus("所选成果暂无可复制的引文内容", { level: "warning" });
+          return;
+        }
+
+        const copied = Boolean(await appCopyText(joined, { trigger: btn, silent: true }));
         const enclosingPopover = btn.closest("#pub-bulk-more-popover");
         if (enclosingPopover) {
           if (typeof core.closeAnchoredPopover === "function") {
@@ -163,25 +368,11 @@
             closeMorePopover({ restoreFocus: false });
           }
         }
-        const labels = {
-          gbt: "GB/T 7714",
-          apa: "APA",
-          ieee: "IEEE",
-          bibtex: "BibTeX",
-          ris: "RIS",
-          csljson: "CSL-JSON",
-        };
+        const countCopied = entries.length || checkedBoxes.length;
         const msg = copied
-          ? `已批量复制 ${entries.length} 篇 ${labels[format] || format} 参考文献`
+          ? `已批量复制 ${countCopied} 篇 ${FORMAT_LABELS[format] || format} 参考文献`
           : "批量复制失败，请检查剪贴板权限";
-        if (copyStatus) {
-          copyStatus.textContent = msg;
-          clearTimeout(statusTimer);
-          statusTimer = setTimeout(() => {
-            copyStatus.textContent = "";
-          }, 3500);
-        }
-        showToast(msg, { level: copied ? "success" : "warning" });
+        reportStatus(msg, { level: copied ? "success" : "warning" });
       });
     });
 

@@ -18,7 +18,7 @@ from ..permissions import (
     accessible_groups,
     accessible_materials,
     can_edit_material,
-    can_manage_material,
+    can_modify_material_content,
     is_folder_tree_locked,
     is_restricted_security_role,
     requires_public_upload_confirmation,
@@ -34,7 +34,7 @@ from .bibliography import (
     normalize_bib_keywords,
     normalize_doi,
     normalize_title,
-    parse_bibtex_batch,
+    parse_bibliography_batch,
     save_publication,
 )
 from .content_security import apply_content_security_scan
@@ -227,8 +227,9 @@ def prepare_bibtex_preview_entries(
     dup_maps_fn=None,
     annotate_dup_fn=None,
     empty_date_value=None,
+    filename: str = "",
 ) -> dict:
-    parsed_batch = parse_bibtex_batch(bibtex_text, max_entries=max_entries)
+    parsed_batch = parse_bibliography_batch(bibtex_text, max_entries=max_entries, filename=filename)
     entries = parsed_batch["entries"]
     journal_lookup = build_active_journal_lookup()
     overrides = entry_overrides or {}
@@ -244,9 +245,14 @@ def prepare_bibtex_preview_entries(
                 entry.get("journal_abbreviation") or extra_tags["journal_abbreviation"] or default_journal_abbreviation
             )
         )
-        journal = match_active_journal(entry.get("journal_name", ""), journal_lookup=journal_lookup)
+        entry_issn = (entry.get("issn") or "").strip()
+        journal = match_active_journal(
+            entry.get("journal_name", ""),
+            journal_lookup=journal_lookup,
+            issn=entry_issn,
+        )
         if journal is None and abbr_hint:
-            journal = match_active_journal(abbr_hint, journal_lookup=journal_lookup)
+            journal = match_active_journal(abbr_hint, journal_lookup=journal_lookup, issn=entry_issn)
         if journal is not None:
             orig_journal_name = (entry.get("journal_name") or "").strip()
             entry["journal_obj"] = journal
@@ -415,6 +421,7 @@ def validate_bib_import_rows(
                 "publisher": (entry.get("publisher") or entry.get("school") or entry.get("institution") or "")[:255],
                 "abstract": (entry.get("abstract") or "").strip(),
                 "keywords": (entry.get("keywords") or "").strip(),
+                "issn": (entry.get("issn") or "").strip()[:64],
                 "bibtex_raw": entry.get("bibtex_raw", ""),
             }
         )
@@ -759,11 +766,7 @@ def _filter_editable_match_candidates(user, qs, *, token=None) -> list[Material]
             continue
         if mat.folder_id and is_folder_tree_locked(mat.folder):
             continue
-        if mat.lifecycle_status == Material.LifecycleStatus.ARCHIVED and not can_manage_material(
-            user, mat, token=token
-        ):
-            continue
-        if can_edit_material(user, mat, token=token):
+        if can_modify_material_content(user, mat, token=token):
             candidates.append(mat)
     return candidates
 
@@ -1180,10 +1183,7 @@ def attach_matched_pdfs(
                 if (
                     locked.is_locked
                     or is_folder_tree_locked(locked.folder)
-                    or (
-                        locked.lifecycle_status == Material.LifecycleStatus.ARCHIVED
-                        and not can_manage_material(user, locked, token=token)
-                    )
+                    or not can_modify_material_content(user, locked, token=token)
                 ):
                     raise PdfMatchBatchError(
                         f"目标成果或所在目录已锁定 (material_id={mat_id})。",

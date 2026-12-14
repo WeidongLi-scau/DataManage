@@ -4,7 +4,7 @@ from urllib.parse import urlencode
 from django.contrib.auth.decorators import login_required
 from django.http import Http404
 from django.shortcuts import render
-from django.urls import reverse
+from django.urls import NoReverseMatch, reverse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET
 
@@ -294,6 +294,11 @@ def research_stats(request):
         return f"{home_url}?{urlencode(merged)}" if merged else home_url
 
     publications_filtered_url = _build_pub_url()
+    try:
+        compile_base_url = reverse("publications_compile")
+    except NoReverseMatch:
+        compile_base_url = "/publications/compile/"
+    compile_filtered_url = f"{compile_base_url}?{urlencode(pub_query_params)}" if pub_query_params else compile_base_url
 
     for row in stats["year_series"]:
         yr = row.get("year")
@@ -346,6 +351,7 @@ def research_stats(request):
             "has_active_filters": has_active_filters,
             "filter_error": filter_error,
             "publications_filtered_url": publications_filtered_url,
+            "compile_filtered_url": compile_filtered_url,
             "can_manage_journals": can_manage_journals,
             "manage_journals_unclassified_url": manage_journals_unclassified_url,
             "publications_unclassified_cas_url": _build_pub_url(cas_partition=CAS_UNCLASSIFIED_SENTINEL),

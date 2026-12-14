@@ -2789,6 +2789,8 @@ export function mountPdfViewer(root) {
         cMapUrl: cmapsUrl,
         cMapPacked: true,
         isEvalSupported: false,
+        disableAutoFetch: true,
+        rangeChunkSize: 262144,
       });
       pdfDoc = await loadingTask.promise;
       if (disposed) {

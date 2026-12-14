@@ -268,9 +268,10 @@
 
   .workbench-card-head-actions {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 0.5rem;
-    flex-shrink: 0;
+    max-inline-size: 100%;
   }
 
   .workbench-card-count {
