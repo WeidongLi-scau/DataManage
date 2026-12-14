@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily timer for TeamInfo Scheduled Backup
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+RandomizedDelaySec=15m
+Persistent=true
+Unit=teaminfo-backup.service
+
+[Install]
+WantedBy=timers.target

@@ -4,6 +4,7 @@
 __pycache__
 *.py[cod]
 *.sqlite3
+*.sqlite3-*
 data
 media
 staticfiles
@@ -15,11 +16,15 @@ staticfiles
 .impeccable
 docs/*
 !docs/guide
-tests/e2e
-tests/integration
+tests
+library/tests
 backups
 .ruff_cache
 .pytest_cache
-.coverage
+.mypy_cache
+.coverage*
 htmlcov
 outputs/
+*.tmp
+.DS_Store
+node_modules

@@ -1,0 +1,128 @@
+groups:
+  - name: teaminfo-alerts
+    rules:
+      - alert: TeamInfoInstanceDown
+        expr: up{job="teaminfo"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "TeamInfo metrics scrape target is down"
+          description: "Prometheus cannot scrape {{ $labels.instance }} for more than 2 minutes."
+
+      - alert: TeamInfoHigh5xxRate
+        expr: >
+          (
+            sum(rate(teaminfo_http_requests_total{status_class="5xx"}[5m]))
+            /
+            clamp_min(sum(rate(teaminfo_http_requests_total[5m])), 0.001)
+          ) > 0.05
+          and sum(rate(teaminfo_http_requests_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "TeamInfo HTTP 5xx error rate exceeds 5%"
+          description: "More than 5% of HTTP responses returned 5xx over the past 5 minutes."
+
+      - alert: TeamInfoHighLatencyP95
+        expr: >
+          histogram_quantile(
+            0.95,
+            sum(rate(teaminfo_http_request_duration_seconds_bucket[5m])) by (le)
+          ) > 2.0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "TeamInfo HTTP P95 request latency above 2s"
+          description: "95th percentile request latency has remained above 2.0 seconds for 5 minutes."
+
+      - alert: TeamInfoRQQueueBacklog
+        expr: sum(teaminfo_rq_queue_depth) > 200
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "TeamInfo RQ queue backlog exceeds 200 jobs"
+          description: "Combined RQ queue depth is {{ $value }} across default, search, notifications, and ocr."
+
+      - alert: TeamInfoRQWorkersDown
+        expr: teaminfo_rq_workers_active == 0 and sum(teaminfo_rq_queue_depth) > 0
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No active RQ workers while jobs are queued"
+          description: "RQ queues have pending jobs but zero active workers are registered."
+
+      - alert: TeamInfoRQFailedJobsPresent
+        expr: teaminfo_rq_failed_jobs > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "TeamInfo RQ DLQ contains failed jobs"
+          description: "{{ $value }} failed job(s) are currently in the RQ FailedJobRegistry."
+
+      - alert: TeamInfoOCRHighFailureRate
+        expr: >
+          (
+            sum(rate(teaminfo_ocr_runs_total{outcome=~"failed|unavailable"}[15m]))
+            /
+            clamp_min(sum(rate(teaminfo_ocr_runs_total[15m])), 0.001)
+          ) > 0.25
+          and sum(rate(teaminfo_ocr_runs_total[15m])) > 0.01
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "TeamInfo OCR failure/unavailable rate exceeds 25%"
+          description: "OCR runs are failing or unavailable at a high rate over the last 15 minutes."
+
+      - alert: TeamInfoLibreOfficeHighFailureRate
+        expr: >
+          (
+            sum(rate(teaminfo_libreoffice_runs_total{outcome=~"failed|timeout"}[15m]))
+            /
+            clamp_min(sum(rate(teaminfo_libreoffice_runs_total[15m])), 0.001)
+          ) > 0.25
+          and sum(rate(teaminfo_libreoffice_runs_total[15m])) > 0.01
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "TeamInfo LibreOffice preview failure/timeout rate exceeds 25%"
+          description: "Office document preview conversions are failing or timing out frequently."
+
+      - alert: TeamInfoMeilisearchCircuitOpen
+        expr: teaminfo_meili_circuit_open == 1
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "TeamInfo Meilisearch circuit breaker is open"
+          description: "Search has degraded to PostgreSQL/SQLite fallback while Meilisearch circuit is open."
+
+      - alert: TeamInfoRedisHighMemoryUsage
+        expr: teaminfo_redis_memory_usage_ratio > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "TeamInfo Redis memory usage ratio exceeds 85% ({{ $labels.role }})"
+          description: "Redis role {{ $labels.role }} is using {{ $value | humanizePercentage }} of maxmemory."
+
+      - alert: TeamInfoLowDiskSpace
+        expr: >
+          (
+            teaminfo_disk_free_bytes / clamp_min(teaminfo_disk_total_bytes, 1) < 0.10
+            and teaminfo_disk_total_bytes > 0
+          )
+          or teaminfo_disk_free_bytes < 2147483648
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "TeamInfo DATA_ROOT free disk space critically low"
+          description: "DATA_ROOT has less than 10% or 2 GiB free space remaining."

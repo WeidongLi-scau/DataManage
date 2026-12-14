@@ -1,0 +1,12 @@
+services:
+  web:
+    networks: [backend, egress]
+  worker:
+    networks: [backend, egress]
+  maintenance:
+    networks: [backend, egress]
+
+networks:
+  egress:
+    driver: bridge
+    internal: false

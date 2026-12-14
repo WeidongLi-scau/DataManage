@@ -1,4 +1,4 @@
-FROM python:3.13-slim-bookworm AS base
+FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3 AS base
 
 ARG PIP_INDEX_URL="https://pypi.org/simple"
 ARG APT_MIRROR=""
@@ -11,12 +11,8 @@ RUN if [ -n "${APT_MIRROR}" ] && [ "${APT_MIRROR}" != "deb.debian.org" ]; then \
         sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources; \
     fi \
     && apt-get -o Acquire::Retries=5 update && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
-    poppler-utils \
     7zip \
     libarchive-tools \
-    tesseract-ocr \
-    tesseract-ocr-chi-sim \
-    tesseract-ocr-eng \
     fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/*
 
@@ -24,7 +20,7 @@ RUN useradd --system --uid 10001 --create-home appuser
 
 WORKDIR /app
 COPY requirements.txt /app/requirements.txt
-RUN pip install --no-cache-dir --retries 5 --timeout 60 \
+RUN pip install --no-cache-dir --require-hashes --retries 5 --timeout 60 \
     --index-url "${PIP_INDEX_URL:-https://pypi.org/simple}" -r /app/requirements.txt
 
 
@@ -47,6 +43,10 @@ RUN if [ -n "${APT_MIRROR}" ] && [ "${APT_MIRROR}" != "deb.debian.org" ]; then \
         sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources; \
     fi \
     && apt-get -o Acquire::Retries=5 update && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+    poppler-utils \
+    tesseract-ocr \
+    tesseract-ocr-chi-sim \
+    tesseract-ocr-eng \
     libreoffice-writer \
     libreoffice-impress \
     libreoffice-calc \

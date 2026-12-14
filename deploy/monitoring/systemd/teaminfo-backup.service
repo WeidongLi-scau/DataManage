@@ -1,0 +1,19 @@
+[Unit]
+Description=TeamInfo Scheduled Backup
+Documentation=file:///srv/teaminfo/app/docs/technical/deployment.md
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/teaminfo/app
+ExecStart=/srv/teaminfo/app/scripts/backup.sh --mode postgres --env-file /srv/teaminfo/app/.env --output-dir /srv/teaminfo/backups --stage-dir /srv/teaminfo/data/backup-stage --keep-count 14
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+TimeoutStartSec=3600
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

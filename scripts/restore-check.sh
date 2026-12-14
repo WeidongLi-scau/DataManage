@@ -13,11 +13,14 @@ Non-destructively verify a DataManage (TeamInfo) backup archive created by scrip
 inside an isolated temporary directory without modifying the live database or DATA_ROOT.
 
 Options:
-  --archive PATH       Path to teaminfo-backup-*.tar.gz (required, or positional arg)
+  --archive PATH       Path to teaminfo-backup-*.tar.gz[.age|.gpg] (required, or positional arg)
   --mode MODE          auto | sqlite | postgres (default: auto, read from metadata.txt)
   --env-file PATH      Optional environment file (.env or .env.local)
   --compose-file PATH  Docker Compose file for pg_restore fallback (default: compose.yaml)
   --db-service NAME    Compose PostgreSQL service name (default: db)
+  --stage-dir DIR      Staging directory for decryption / format 1-2 media archive check
+  --decrypt [MODE]     Decrypt archive (auto | age | gpg | none; auto-detected by extension)
+  --identity PATH      Private key / identity / passphrase file for decryption
   -h, --help           Show this help message
 EOF
 }
@@ -27,6 +30,10 @@ MODE="auto"
 ENV_FILE=""
 CLI_COMPOSE_FILE=""
 CLI_DB_SERVICE=""
+CLI_STAGE_DIR=""
+DECRYPT_MODE="auto"
+DECRYPT_REQUESTED="0"
+IDENTITY_FILE=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -48,6 +55,27 @@ while [[ $# -gt 0 ]]; do
       ;;
     --db-service)
       CLI_DB_SERVICE="${2:?--db-service requires a name}"
+      shift 2
+      ;;
+    --stage-dir)
+      CLI_STAGE_DIR="${2:?--stage-dir requires a path}"
+      shift 2
+      ;;
+    --decrypt)
+      DECRYPT_REQUESTED="1"
+      case "${2:-}" in
+        auto|age|gpg|none)
+          DECRYPT_MODE="$2"
+          shift 2
+          ;;
+        *)
+          DECRYPT_MODE="auto"
+          shift
+          ;;
+      esac
+      ;;
+    --identity)
+      IDENTITY_FILE="${2:?--identity requires a path}"
       shift 2
       ;;
     -h|--help)
@@ -86,14 +114,7 @@ if [[ -z "$ARCHIVE" || ! -f "$ARCHIVE" ]]; then
 fi
 
 if [[ -n "$ENV_FILE" ]]; then
-  if [[ ! -f "$ENV_FILE" ]]; then
-    echo "Environment file not found: $ENV_FILE" >&2
-    exit 1
-  fi
-  set -a
-  # shellcheck disable=SC1090
-  source "$ENV_FILE"
-  set +a
+  load_env_file_safe "$ENV_FILE"
 fi
 
 COMPOSE_FILE="${CLI_COMPOSE_FILE:-${COMPOSE_FILE:-compose.yaml}}"
@@ -104,27 +125,37 @@ if [[ -n "$ENV_FILE" ]]; then
 fi
 
 verify_archive_sidecar_sha256 "$ARCHIVE"
-check_tar_safety "$ARCHIVE" "gz"
 
 WORK_DIR="$(mktemp -d -- "${TMPDIR:-/tmp}/teaminfo-restore-check.XXXXXX")"
+STAGE_WORK=""
 chmod 700 "$WORK_DIR"
-trap 'rm -rf -- "$WORK_DIR"' EXIT
+trap 'rm -rf -- "${WORK_DIR:-}" ${STAGE_WORK:+"$STAGE_WORK"}' EXIT
 
-tar -C "$WORK_DIR" -xzf "$ARCHIVE"
-
-BUNDLE_DIR=""
-if [[ -f "$WORK_DIR/SHA256SUMS" ]]; then
-  BUNDLE_DIR="$WORK_DIR"
-else
-  for candidate in "$WORK_DIR"/*; do
-    if [[ -d "$candidate" && -f "$candidate/SHA256SUMS" ]]; then
-      BUNDLE_DIR="$candidate"
-      break
-    fi
-  done
+DECRYPT_WORK_DIR="$WORK_DIR"
+if [[ -n "$CLI_STAGE_DIR" ]]; then
+  mkdir -p "$CLI_STAGE_DIR"
+  STAGE_WORK="$(mktemp -d -- "${CLI_STAGE_DIR%/}/teaminfo-restore-check-stage.XXXXXX")"
+  chmod 700 "$STAGE_WORK"
+  DECRYPT_WORK_DIR="$STAGE_WORK"
 fi
 
-if [[ -z "$BUNDLE_DIR" || ! -f "$BUNDLE_DIR/metadata.txt" || ! -f "$BUNDLE_DIR/SHA256SUMS" ]]; then
+decrypt_archive_if_needed "$ARCHIVE" "$DECRYPT_MODE" "$DECRYPT_REQUESTED" "$IDENTITY_FILE" "$DECRYPT_WORK_DIR"
+ARCHIVE_TAR="$DECRYPTED_ARCHIVE_PATH"
+
+check_tar_safety "$ARCHIVE_TAR" "gz"
+discover_bundle_layout
+
+META_EXTRACT_ENTRIES=("$META_TAR_ENTRY" "$SUMS_TAR_ENTRY")
+if [[ -n "$DB_SQLITE_TAR_ENTRY" ]]; then
+  META_EXTRACT_ENTRIES+=("$DB_SQLITE_TAR_ENTRY")
+fi
+if [[ -n "$DB_DUMP_TAR_ENTRY" ]]; then
+  META_EXTRACT_ENTRIES+=("$DB_DUMP_TAR_ENTRY")
+fi
+tar -C "$WORK_DIR" -xzf "$ARCHIVE_TAR" "${META_EXTRACT_ENTRIES[@]}"
+
+BUNDLE_DIR="${WORK_DIR}${BUNDLE_REL_PREFIX:+/${BUNDLE_REL_PREFIX}}"
+if [[ ! -f "$BUNDLE_DIR/metadata.txt" || ! -f "$BUNDLE_DIR/SHA256SUMS" ]]; then
   echo "Invalid backup bundle: missing SHA256SUMS or metadata.txt" >&2
   exit 1
 fi
@@ -150,6 +181,8 @@ fi
 
 ARCHIVE_FORMAT="$(awk -F= '$1=="format" {print $2}' "$BUNDLE_DIR/metadata.txt" | head -n 1 | tr -d '\r')"
 ARCHIVE_FORMAT="${ARCHIVE_FORMAT:-1}"
+MEDIA_MEMBER=""
+MEDIA_COMPRESS=""
 case "$ARCHIVE_FORMAT" in
   1)
     MEDIA_MEMBER="files.tar.gz"
@@ -159,13 +192,42 @@ case "$ARCHIVE_FORMAT" in
     MEDIA_MEMBER="files.tar"
     MEDIA_COMPRESS="raw"
     ;;
+  3)
+    ;;
   *)
     echo "Unsupported backup format: $ARCHIVE_FORMAT" >&2
     exit 1
     ;;
 esac
 
-verify_bundle_manifest "$BUNDLE_DIR" "$DB_MEMBER" "$MEDIA_MEMBER"
+if [[ "$ARCHIVE_FORMAT" == "3" ]]; then
+  verify_bundle_manifest "$BUNDLE_DIR" "$DB_MEMBER" "" "3" "" "$BUNDLE_REL_PREFIX"
+  FILES_COUNT="$(count_tar_files_regular "$BUNDLE_REL_PREFIX")"
+else
+  if ! MEDIA_TAR_ENTRY="$(find_bundle_member_tar_entry "$MEDIA_MEMBER")"; then
+    echo "Backup bundle does not contain ${MEDIA_MEMBER}." >&2
+    exit 1
+  fi
+  MEDIA_STAGE_TARGET="${STAGE_WORK:-$WORK_DIR}/media_blob"
+  mkdir -p "$MEDIA_STAGE_TARGET"
+  MEDIA_EXTRACT_ARGS=()
+  if [[ "$BUNDLE_STRIP_COMPONENTS" -gt 0 ]]; then
+    MEDIA_EXTRACT_ARGS+=(--strip-components="$BUNDLE_STRIP_COMPONENTS")
+  fi
+  tar "${MEDIA_EXTRACT_ARGS[@]}" -C "$MEDIA_STAGE_TARGET" -xzf "$ARCHIVE_TAR" "$MEDIA_TAR_ENTRY"
+
+  if [[ ! -f "$MEDIA_STAGE_TARGET/$MEDIA_MEMBER" ]]; then
+    echo "Backup bundle does not contain ${MEDIA_MEMBER}." >&2
+    exit 1
+  fi
+  verify_bundle_manifest "$BUNDLE_DIR" "$DB_MEMBER" "$MEDIA_MEMBER" "$ARCHIVE_FORMAT" "$MEDIA_STAGE_TARGET" "$BUNDLE_REL_PREFIX"
+  check_tar_safety "$MEDIA_STAGE_TARGET/$MEDIA_MEMBER" "$MEDIA_COMPRESS"
+  if ! tar_has_files_subtree ""; then
+    echo "Unexpected ${MEDIA_MEMBER} layout: expected top-level 'files/' directory." >&2
+    exit 1
+  fi
+  FILES_COUNT="$(count_tar_files_regular "")"
+fi
 
 if [[ "$MODE" == "sqlite" ]]; then
   if ! command -v sqlite3 >/dev/null 2>&1; then
@@ -206,24 +268,4 @@ else
   fi
 fi
 
-if [[ ! -f "$BUNDLE_DIR/$MEDIA_MEMBER" ]]; then
-  echo "Backup bundle does not contain ${MEDIA_MEMBER}." >&2
-  exit 1
-fi
-check_tar_safety "$BUNDLE_DIR/$MEDIA_MEMBER" "$MEDIA_COMPRESS"
-
-MEDIA_STAGE="$WORK_DIR/media_stage"
-mkdir -p "$MEDIA_STAGE"
-if [[ "$ARCHIVE_FORMAT" == "1" ]]; then
-  tar -C "$MEDIA_STAGE" -xzf "$BUNDLE_DIR/$MEDIA_MEMBER"
-else
-  tar -C "$MEDIA_STAGE" -xf "$BUNDLE_DIR/$MEDIA_MEMBER"
-fi
-if [[ ! -d "$MEDIA_STAGE/files" ]]; then
-  echo "Unexpected ${MEDIA_MEMBER} layout: expected top-level 'files/' directory." >&2
-  exit 1
-fi
-
-FILES_COUNT="$(find "$MEDIA_STAGE/files" -type f | wc -l | tr -d ' ')"
-
-echo "Restore check PASSED: archive=${ARCHIVE} mode=${MODE} db_check=ok files_count=${FILES_COUNT}"
+echo "Restore check PASSED: archive=${ARCHIVE} mode=${MODE} format=${ARCHIVE_FORMAT} db_check=ok files_count=${FILES_COUNT}"

@@ -70,7 +70,7 @@ export COMPOSE_PROJECT_NAME="teaminfo-verify-$$"
 ENV_FILE="$WORK_DIR/.env"
 OVERRIDE_FILE="$WORK_DIR/compose.override.yaml"
 DATA_DIR="$WORK_DIR/data"
-mkdir -p "$DATA_DIR/files" "$DATA_DIR/postgres" "$DATA_DIR/meilisearch" "$WORK_DIR/backups"
+mkdir -p "$DATA_DIR/files" "$DATA_DIR/postgres" "$DATA_DIR/meilisearch" "$DATA_DIR/backup-status" "$WORK_DIR/backups"
 
 cleanup() {
   local exit_code=$?
@@ -97,7 +97,8 @@ DJANGO_SECRET_KEY=${SECRET_VAL}
 DJANGO_DEBUG=0
 DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,web
 ENABLE_HTTPS=0
-TRUSTED_PROXY_CIDRS=127.0.0.1/32,10.250.10.0/24
+TRUSTED_PROXY_CIDRS=${TRUSTED_PROXY_CIDRS:-127.0.0.1/32,${DOCKER_BACKEND_SUBNET:-10.250.10.0/24}}
+DOCKER_BACKEND_SUBNET=${DOCKER_BACKEND_SUBNET:-10.250.10.0/24}
 LAN_BIND_IP=127.0.0.1
 DATABASE_NAME=teaminfo
 DATABASE_USER=teaminfo
@@ -134,8 +135,10 @@ dc run --rm --no-deps -T --user 0:0 --entrypoint sh web -c 'chown 10001:10001 /a
 dc up -d --wait
 
 echo "[2/6] Running PostgreSQL/Redis/RQ/Meilisearch integration tests inside web container..."
+dc stop worker
 dc exec -T -e RUN_TOPOLOGY_TESTS=1 web \
   python manage.py test tests.integration.test_topology.PostgresAndServicesTopologyTests -v 2
+dc start worker
 
 echo "[3/6] Seeding ephemeral user for live Nginx edge tests..."
 EDGE_USER="topo_edge_user"
@@ -162,6 +165,19 @@ TOPOLOGY_GROUP_ID="${GROUP_ID}" \
   "$PYTHON_BIN" -m unittest tests.integration.test_nginx_edge.LiveNginxEdgeTopologyTests -v
 
 echo "[5/6] Verifying Meilisearch disconnect fallback and recovery..."
+dc restart nginx >/dev/null
+nginx_ready="0"
+for _ in $(seq 1 50); do
+  if curl -fsS "http://127.0.0.1:${PORT}/nginx-health" >/dev/null 2>&1; then
+    nginx_ready="1"
+    break
+  fi
+  sleep 0.2
+done
+if [[ "$nginx_ready" != "1" ]]; then
+  echo "Timed out waiting for Nginx /nginx-health after restart" >&2
+  exit 1
+fi
 dc stop meilisearch
 FALLBACK_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PORT}/health/")"
 if [[ "$FALLBACK_STATUS" != "200" ]]; then
@@ -208,7 +224,7 @@ assert "Edge PDF Preview" in cleaned, "Missing 'Edge PDF Preview' in DB fallback
 
 sys_resp = session.get(f"{base}/system/", timeout=10)
 assert sys_resp.status_code == 200, f"/system/ failed: {sys_resp.status_code}"
-assert "连接异常（数据库回退模式）" in sys_resp.text, "Expected Meilisearch outage status on /system/"
+assert "连接异常（已切换至数据库检索）" in sys_resp.text, "Expected Meilisearch outage status on /system/"
 
 with open(os.environ["COOKIE_JAR"], "w", encoding="utf-8") as fh:
     json.dump(requests.utils.dict_from_cookiejar(session.cookies), fh)

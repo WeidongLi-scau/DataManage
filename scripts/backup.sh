@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/_archive_verify.sh
+source "${SCRIPT_DIR}/_archive_verify.sh"
+
 usage() {
   cat <<'EOF'
 Usage: scripts/backup.sh [OPTIONS]
@@ -9,35 +13,49 @@ Create a consistent backup bundle (database dump + MEDIA_ROOT files + SHA-256 ma
 for DataManage (TeamInfo).
 
 Options:
-  --mode MODE          auto | sqlite | postgres (default: auto)
-  --env-file PATH      Path to environment file (.env or .env.local)
-  --output-dir DIR     Directory to store backup tarballs (default: ./backups)
-  --data-root DIR      Override DATA_ROOT / HOST_DATA_ROOT (expects <DIR>/files)
-  --sqlite-path PATH   Override SQLITE_PATH (sqlite mode)
-  --compose-file PATH  Docker Compose file (default: compose.yaml)
-  --db-service NAME    Compose PostgreSQL service name (default: db)
-  --exclude-previews   Exclude rebuildable files/previews/ from the media archive
-  --keep-count N       Retain only the newest N backups for this mode (default: 0 = keep all)
-  --dry-run            Validate inputs and print planned paths without writing
-  -h, --help           Show this help message
+  --mode MODE               auto | sqlite | postgres (default: auto)
+  --format FORMAT           2 | 3 (default: 3; format 3 streams files/ directly into .tar.gz)
+  --env-file PATH           Path to environment file (.env or .env.local)
+  --output-dir DIR          Directory to store backup archives (default: ./backups)
+  --data-root DIR           Override DATA_ROOT / HOST_DATA_ROOT (expects <DIR>/files)
+  --sqlite-path PATH        Override SQLITE_PATH (sqlite mode)
+  --compose-file PATH       Docker Compose file (default: compose.yaml)
+  --db-service NAME         Compose PostgreSQL service name (default: db)
+  --pg-direct               Connect directly with local pg_dump using DATABASE_HOST/PORT/USER/NAME
+  --stage-dir DIR           Staging directory for temporary metadata/DB files (default: TMPDIR or /tmp)
+  --exclude-previews        Exclude rebuildable previews/, thumbnails/, and tiff_pages/
+  --keep-count N            Retain only the newest N backups for this mode (default: 0 = keep all)
+  --encrypt TOOL            Optional encryption tool: age | gpg
+  --encrypt-recipient VAL   Recipient key/ID for --encrypt (required when --encrypt is set)
+  --dry-run                 Validate inputs and print planned paths without writing
+  -h, --help                Show this help message
 EOF
 }
 
 MODE="auto"
+ARCHIVE_FORMAT="3"
 ENV_FILE=""
 OUTPUT_DIR="./backups"
 CLI_DATA_ROOT=""
 CLI_SQLITE_PATH=""
 CLI_COMPOSE_FILE=""
 CLI_DB_SERVICE=""
+PG_DIRECT="0"
+CLI_STAGE_DIR=""
 EXCLUDE_PREVIEWS="0"
 KEEP_COUNT="0"
+ENCRYPT_TOOL=""
+ENCRYPT_RECIPIENT=""
 DRY_RUN="0"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --mode)
       MODE="${2:?--mode requires a value}"
+      shift 2
+      ;;
+    --format)
+      ARCHIVE_FORMAT="${2:?--format requires a value}"
       shift 2
       ;;
     --env-file)
@@ -64,12 +82,28 @@ while [[ $# -gt 0 ]]; do
       CLI_DB_SERVICE="${2:?--db-service requires a name}"
       shift 2
       ;;
+    --pg-direct)
+      PG_DIRECT="1"
+      shift
+      ;;
+    --stage-dir)
+      CLI_STAGE_DIR="${2:?--stage-dir requires a path}"
+      shift 2
+      ;;
     --exclude-previews)
       EXCLUDE_PREVIEWS="1"
       shift
       ;;
     --keep-count)
       KEEP_COUNT="${2:?--keep-count requires a number}"
+      shift 2
+      ;;
+    --encrypt)
+      ENCRYPT_TOOL="${2:?--encrypt requires a tool (age or gpg)}"
+      shift 2
+      ;;
+    --encrypt-recipient)
+      ENCRYPT_RECIPIENT="${2:?--encrypt-recipient requires a value}"
       shift 2
       ;;
     --dry-run)
@@ -96,38 +130,54 @@ case "$MODE" in
     ;;
 esac
 
+case "$ARCHIVE_FORMAT" in
+  2|3) ;;
+  *)
+    echo "Invalid --format '$ARCHIVE_FORMAT' (expected 2 or 3)." >&2
+    exit 2
+    ;;
+esac
+
 if [[ ! "$KEEP_COUNT" =~ ^[0-9]+$ ]]; then
   echo "Invalid --keep-count '$KEEP_COUNT' (expected a non-negative integer)." >&2
   exit 2
 fi
 
-if [[ -n "$ENV_FILE" ]]; then
-  if [[ ! -f "$ENV_FILE" ]]; then
-    echo "Environment file not found: $ENV_FILE" >&2
+ENCRYPTED_FLAG="0"
+if [[ -n "$ENCRYPT_TOOL" ]]; then
+  case "$ENCRYPT_TOOL" in
+    age|gpg) ;;
+    *)
+      echo "Invalid --encrypt '$ENCRYPT_TOOL' (expected age or gpg)." >&2
+      exit 2
+      ;;
+  esac
+  if [[ -z "$ENCRYPT_RECIPIENT" ]]; then
+    echo "--encrypt-recipient is required when --encrypt is specified." >&2
+    exit 2
+  fi
+  if ! command -v "$ENCRYPT_TOOL" >/dev/null 2>&1; then
+    echo "${ENCRYPT_TOOL} command is required when --encrypt ${ENCRYPT_TOOL} is specified." >&2
     exit 1
   fi
-  set -a
-  # shellcheck disable=SC1090
-  source "$ENV_FILE"
-  set +a
+  ENCRYPTED_FLAG="1"
+elif [[ -n "$ENCRYPT_RECIPIENT" ]]; then
+  echo "--encrypt-recipient requires --encrypt age|gpg." >&2
+  exit 2
+fi
+
+if [[ -n "$ENV_FILE" ]]; then
+  load_env_file_safe "$ENV_FILE"
 else
-  if [[ "$MODE" == "postgres" && -f ".env" ]]; then
-    set -a
-    source ".env"
-    set +a
+  if [[ "$MODE" == "postgres" && "$PG_DIRECT" != "1" && -z "${DATABASE_HOST:-}" && -f ".env" ]]; then
+    load_env_file_safe ".env"
   elif [[ "$MODE" == "sqlite" && -f ".env.local" ]]; then
-    set -a
-    source ".env.local"
-    set +a
+    load_env_file_safe ".env.local"
   elif [[ "$MODE" == "auto" ]]; then
     if [[ -z "${DB_ENGINE:-}" && -f ".env.local" ]]; then
-      set -a
-      source ".env.local"
-      set +a
-    elif [[ -z "${DB_ENGINE:-}" && -f ".env" ]]; then
-      set -a
-      source ".env"
-      set +a
+      load_env_file_safe ".env.local"
+    elif [[ -z "${DB_ENGINE:-}" && "$PG_DIRECT" != "1" && -z "${DATABASE_HOST:-}" && -f ".env" ]]; then
+      load_env_file_safe ".env"
     fi
   fi
 fi
@@ -171,52 +221,141 @@ if [[ "$MODE" == "sqlite" ]]; then
     exit 1
   fi
 else
-  if ! command -v docker >/dev/null 2>&1; then
-    echo "docker command is required for postgres backup." >&2
-    exit 1
+  if [[ "$PG_DIRECT" != "1" && -z "$CLI_COMPOSE_FILE" && -z "$CLI_DB_SERVICE" && -n "${DATABASE_HOST:-}" ]]; then
+    PG_DIRECT="1"
   fi
-  if [[ ! -f "$COMPOSE_FILE" ]]; then
-    echo "Compose file not found: $COMPOSE_FILE" >&2
-    exit 1
+  if [[ "$PG_DIRECT" == "1" ]]; then
+    if ! command -v pg_dump >/dev/null 2>&1; then
+      echo "pg_dump command is required for direct postgres backup." >&2
+      exit 1
+    fi
+  else
+    if ! command -v docker >/dev/null 2>&1; then
+      echo "docker command is required for postgres backup." >&2
+      exit 1
+    fi
+    if [[ ! -f "$COMPOSE_FILE" ]]; then
+      echo "Compose file not found: $COMPOSE_FILE" >&2
+      exit 1
+    fi
   fi
   : "${DATABASE_PASSWORD:?DATABASE_PASSWORD must be set (via --env-file or environment) for postgres backup}"
 fi
 
+STATUS_DIR="${BACKUP_STATUS_DIR:-${DATA_ROOT_RESOLVED%/}/backup-status}"
+STAGE_BASE="${CLI_STAGE_DIR:-${TMPDIR:-/tmp}}"
+
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 UTC_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 BUNDLE_NAME="teaminfo-backup-${MODE}-${STAMP}"
-OUT_ARCHIVE="${OUTPUT_DIR%/}/${BUNDLE_NAME}.tar.gz"
+OUT_ARCHIVE_TAR="${OUTPUT_DIR%/}/${BUNDLE_NAME}.tar.gz"
+if [[ -n "$ENCRYPT_TOOL" ]]; then
+  FINAL_ARCHIVE="${OUT_ARCHIVE_TAR}.${ENCRYPT_TOOL}"
+else
+  FINAL_ARCHIVE="${OUT_ARCHIVE_TAR}"
+fi
 
 if [[ "$DRY_RUN" == "1" ]]; then
   echo "[dry-run] mode=${MODE}"
+  echo "[dry-run] format=${ARCHIVE_FORMAT}"
   if [[ "$MODE" == "sqlite" ]]; then
     echo "[dry-run] sqlite_path=${SQLITE_PATH_RESOLVED}"
+  elif [[ "$PG_DIRECT" == "1" ]]; then
+    echo "[dry-run] pg_direct=1 host=${DATABASE_HOST:-127.0.0.1} port=${DATABASE_PORT:-5432} db=${DATABASE_NAME:-teaminfo} user=${DATABASE_USER:-teaminfo}"
   else
     echo "[dry-run] compose_file=${COMPOSE_FILE} db_service=${DB_SERVICE} db=${DATABASE_NAME:-teaminfo} user=${DATABASE_USER:-teaminfo}"
   fi
   echo "[dry-run] media_dir=${MEDIA_DIR}"
+  echo "[dry-run] stage_dir=${STAGE_BASE}"
   echo "[dry-run] exclude_previews=${EXCLUDE_PREVIEWS}"
   echo "[dry-run] keep_count=${KEEP_COUNT}"
-  echo "[dry-run] output_archive=${OUT_ARCHIVE}"
+  echo "[dry-run] encrypt=${ENCRYPT_TOOL:-none}"
+  echo "[dry-run] output_archive=${FINAL_ARCHIVE}"
   exit 0
 fi
 
 umask 077
 
+BACKUP_STARTED="1"
+BACKUP_SUCCEEDED="0"
 STAGE_PARENT=""
 TMP_ARCHIVE=""
+TMP_ENC=""
 TMP_SHA256=""
 TMP_STATUS=""
-trap 'rm -rf -- "${STAGE_PARENT:-}" "${TMP_ARCHIVE:-}" "${TMP_SHA256:-}" "${TMP_STATUS:-}"' EXIT
+TAR_ERR_FILE=""
 
-STAGE_PARENT="$(mktemp -d -- "${TMPDIR:-/tmp}/teaminfo-backup.XXXXXX")"
+cleanup_on_exit() {
+  local exit_code=$?
+  rm -rf -- "${STAGE_PARENT:-}" "${TMP_ARCHIVE:-}" "${TMP_ENC:-}" "${TMP_SHA256:-}" "${TMP_STATUS:-}" "${TAR_ERR_FILE:-}"
+  if [[ "$exit_code" -ne 0 && "$BACKUP_STARTED" == "1" && "$BACKUP_SUCCEEDED" == "0" && -n "${STATUS_DIR:-}" ]]; then
+    if mkdir -p "$STATUS_DIR" 2>/dev/null && [[ -w "$STATUS_DIR" ]]; then
+      chmod 755 "$STATUS_DIR" 2>/dev/null || true
+      local fail_tmp="${STATUS_DIR}/status.json.$$.tmp"
+      local fail_ts="${UTC_ISO:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+      if cat > "$fail_tmp" <<EOF 2>/dev/null
+{
+  "ok": false,
+  "timestamp": "${fail_ts}",
+  "mode": "${MODE}",
+  "error": "backup failed (exit ${exit_code})"
+}
+EOF
+      then
+        chmod 644 "$fail_tmp" 2>/dev/null || true
+        mv -f -- "$fail_tmp" "${STATUS_DIR}/status.json" 2>/dev/null || rm -f -- "$fail_tmp" 2>/dev/null || true
+      else
+        rm -f -- "$fail_tmp" 2>/dev/null || true
+      fi
+    fi
+  fi
+  exit "$exit_code"
+}
+trap cleanup_on_exit EXIT
+
+mkdir -p "$STAGE_BASE"
+STAGE_PARENT="$(mktemp -d -- "${STAGE_BASE%/}/teaminfo-backup.XXXXXX")"
 chmod 700 "$STAGE_PARENT"
+TAR_ERR_FILE="${STAGE_PARENT}/tar.stderr"
 
 sqlite_quote_dot_arg() {
   local value="$1"
   value="${value//\\/\\\\}"
   value="${value//\"/\\\"}"
   printf '"%s"' "$value"
+}
+
+run_tar_tolerate_changed() {
+  local err_file="$1"
+  shift
+  local rc=0
+  LC_ALL=C tar "$@" 2> "$err_file" || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    return 0
+  fi
+  if [[ "$rc" -eq 1 && -s "$err_file" ]]; then
+    local has_tar_warning=0
+    local line
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      [[ -z "$line" ]] && continue
+      if [[ "$line" == *tar:* ]]; then
+        has_tar_warning=1
+        if [[ "$line" != *"file changed as we read it"* ]]; then
+          cat "$err_file" >&2
+          return 1
+        fi
+      else
+        cat "$err_file" >&2
+        return 1
+      fi
+    done < "$err_file"
+    if [[ "$has_tar_warning" -eq 1 ]]; then
+      cat "$err_file" >&2
+      return 0
+    fi
+  fi
+  cat "$err_file" >&2
+  return "$rc"
 }
 
 STAGE="${STAGE_PARENT}/${BUNDLE_NAME}"
@@ -228,11 +367,12 @@ if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/n
 fi
 
 cat > "$STAGE/metadata.txt" <<EOF
-format=2
+format=${ARCHIVE_FORMAT}
 created_at=${UTC_ISO}
 mode=${MODE}
 exclude_previews=${EXCLUDE_PREVIEWS}
 git_sha=${GIT_SHA}
+encrypted=${ENCRYPTED_FLAG}
 EOF
 
 if [[ "$MODE" == "sqlite" ]]; then
@@ -243,46 +383,98 @@ if [[ "$MODE" == "sqlite" ]]; then
     exit 1
   fi
 else
-  PGPASSWORD="$DATABASE_PASSWORD" docker compose "${COMPOSE_ARGS[@]}" exec -T \
-    -e PGPASSWORD \
-    "$DB_SERVICE" \
-    pg_dump -U "${DATABASE_USER:-teaminfo}" -d "${DATABASE_NAME:-teaminfo}" -Fc \
-    > "$STAGE/db.dump"
+  if [[ "$PG_DIRECT" == "1" ]]; then
+    PGPASSWORD="$DATABASE_PASSWORD" pg_dump \
+      -h "${DATABASE_HOST:-127.0.0.1}" \
+      -p "${DATABASE_PORT:-5432}" \
+      -U "${DATABASE_USER:-teaminfo}" \
+      -d "${DATABASE_NAME:-teaminfo}" \
+      -Fc \
+      > "$STAGE/db.dump"
+  else
+    PGPASSWORD="$DATABASE_PASSWORD" docker compose "${COMPOSE_ARGS[@]}" exec -T \
+      -e PGPASSWORD \
+      "$DB_SERVICE" \
+      pg_dump -U "${DATABASE_USER:-teaminfo}" -d "${DATABASE_NAME:-teaminfo}" -Fc \
+      > "$STAGE/db.dump"
+  fi
   if [[ ! -s "$STAGE/db.dump" ]]; then
     echo "PostgreSQL pg_dump produced an empty archive." >&2
     exit 1
   fi
 fi
 
-TAR_MEDIA_ARGS=(-C "$(dirname "$MEDIA_DIR")")
-if [[ "$EXCLUDE_PREVIEWS" == "1" ]]; then
-  TAR_MEDIA_ARGS+=(--exclude="$(basename "$MEDIA_DIR")/previews")
-fi
-tar "${TAR_MEDIA_ARGS[@]}" -cf "$STAGE/files.tar" "$(basename "$MEDIA_DIR")"
-
-(
-  cd "$STAGE"
-  sha256sum metadata.txt db.* files.tar > SHA256SUMS
+MEDIA_PARENT="$(dirname "$MEDIA_DIR")"
+MEDIA_BASENAME="$(basename "$MEDIA_DIR")"
+TAR_EXCLUDES=(
+  --anchored
+  --exclude="${MEDIA_BASENAME}/_chunk_uploads"
+  --exclude="${MEDIA_BASENAME}/_pending_uploads"
+  --exclude="${MEDIA_BASENAME}/_watermark_cache"
+  --exclude="${MEDIA_BASENAME}/.gc_storage.lock"
 )
+if [[ "$EXCLUDE_PREVIEWS" == "1" ]]; then
+  TAR_EXCLUDES+=(
+    --exclude="${MEDIA_BASENAME}/previews"
+    --exclude="${MEDIA_BASENAME}/thumbnails"
+    --exclude="${MEDIA_BASENAME}/tiff_pages"
+  )
+fi
 
 mkdir -p "$OUTPUT_DIR"
 chmod 700 "$OUTPUT_DIR" || true
-TMP_ARCHIVE="${OUT_ARCHIVE}.$$.tmp"
-TMP_SHA256="${OUT_ARCHIVE}.sha256.$$.tmp"
-tar -C "$STAGE_PARENT" -czf "$TMP_ARCHIVE" "$BUNDLE_NAME"
-chmod 600 "$TMP_ARCHIVE"
-ARCHIVE_SHA="$(sha256sum "$TMP_ARCHIVE" | awk '{print $1}')"
-ARCHIVE_BYTES="$(wc -c < "$TMP_ARCHIVE" | tr -d ' ')"
-printf '%s  %s\n' "$ARCHIVE_SHA" "$(basename "$OUT_ARCHIVE")" > "$TMP_SHA256"
-chmod 600 "$TMP_SHA256"
-mv -f -- "$TMP_ARCHIVE" "$OUT_ARCHIVE"
-TMP_ARCHIVE=""
-mv -f -- "$TMP_SHA256" "${OUT_ARCHIVE}.sha256"
-TMP_SHA256=""
-chmod 600 "$OUT_ARCHIVE" "${OUT_ARCHIVE}.sha256"
+TMP_ARCHIVE="${OUT_ARCHIVE_TAR}.$$.tmp"
+TMP_SHA256="${FINAL_ARCHIVE}.sha256.$$.tmp"
 
-STATUS_DIR="${BACKUP_STATUS_DIR:-${DATA_ROOT_RESOLVED%/}/backup-status}"
-if mkdir -p "$STATUS_DIR" 2>/dev/null; then
+if [[ "$ARCHIVE_FORMAT" == "2" ]]; then
+  run_tar_tolerate_changed "$TAR_ERR_FILE" \
+    -C "$MEDIA_PARENT" "${TAR_EXCLUDES[@]}" -cf "$STAGE/files.tar" "$MEDIA_BASENAME"
+  (
+    cd "$STAGE"
+    sha256sum metadata.txt db.* files.tar > SHA256SUMS
+  )
+  tar -C "$STAGE_PARENT" -czf "$TMP_ARCHIVE" "$BUNDLE_NAME"
+else
+  (
+    cd "$STAGE"
+    sha256sum metadata.txt db.* > SHA256SUMS
+  )
+  ESC_MEDIA_BASENAME="$(printf '%s' "$MEDIA_BASENAME" | sed 's/[][\\.^$*|()+?{}]/\\&/g')"
+  run_tar_tolerate_changed "$TAR_ERR_FILE" \
+    -czf "$TMP_ARCHIVE" \
+    -C "$STAGE_PARENT" "$BUNDLE_NAME" \
+    "${TAR_EXCLUDES[@]}" \
+    --transform="flags=r;s|^${ESC_MEDIA_BASENAME}\(/\|$\)|${BUNDLE_NAME}/files\1|" \
+    -C "$MEDIA_PARENT" "$MEDIA_BASENAME"
+fi
+
+if [[ "$ENCRYPT_TOOL" == "age" ]]; then
+  TMP_ENC="${FINAL_ARCHIVE}.$$.tmp"
+  age -r "$ENCRYPT_RECIPIENT" -o "$TMP_ENC" "$TMP_ARCHIVE"
+  rm -f -- "$TMP_ARCHIVE"
+  TMP_ARCHIVE=""
+elif [[ "$ENCRYPT_TOOL" == "gpg" ]]; then
+  TMP_ENC="${FINAL_ARCHIVE}.$$.tmp"
+  gpg --batch --yes --trust-model always -e -r "$ENCRYPT_RECIPIENT" -o "$TMP_ENC" "$TMP_ARCHIVE"
+  rm -f -- "$TMP_ARCHIVE"
+  TMP_ARCHIVE=""
+else
+  TMP_ENC="$TMP_ARCHIVE"
+  TMP_ARCHIVE=""
+fi
+
+chmod 600 "$TMP_ENC"
+ARCHIVE_SHA="$(sha256sum "$TMP_ENC" | awk '{print $1}')"
+ARCHIVE_BYTES="$(wc -c < "$TMP_ENC" | tr -d ' ')"
+printf '%s  %s\n' "$ARCHIVE_SHA" "$(basename "$FINAL_ARCHIVE")" > "$TMP_SHA256"
+chmod 600 "$TMP_SHA256"
+mv -f -- "$TMP_ENC" "$FINAL_ARCHIVE"
+TMP_ENC=""
+mv -f -- "$TMP_SHA256" "${FINAL_ARCHIVE}.sha256"
+TMP_SHA256=""
+chmod 600 "$FINAL_ARCHIVE" "${FINAL_ARCHIVE}.sha256"
+
+if mkdir -p "$STATUS_DIR" 2>/dev/null && [[ -w "$STATUS_DIR" ]]; then
   chmod 755 "$STATUS_DIR" 2>/dev/null || true
   TMP_STATUS="${STATUS_DIR}/status.json.$$.tmp"
   cat > "$TMP_STATUS" <<EOF
@@ -292,17 +484,22 @@ if mkdir -p "$STATUS_DIR" 2>/dev/null; then
   "mode": "${MODE}",
   "sha256": "${ARCHIVE_SHA}",
   "bytes": ${ARCHIVE_BYTES},
-  "archive_name": "$(basename "$OUT_ARCHIVE")"
+  "archive_name": "$(basename "$FINAL_ARCHIVE")"
 }
 EOF
   chmod 644 "$TMP_STATUS"
   mv -f -- "$TMP_STATUS" "${STATUS_DIR}/status.json"
   TMP_STATUS=""
+else
+  echo "Warning: cannot write backup status to ${STATUS_DIR} (not writable)." >&2
 fi
+BACKUP_SUCCEEDED="1"
 
 if [[ "$KEEP_COUNT" -gt 0 ]]; then
   mapfile -t MODE_ARCHIVES < <(
-    find "${OUTPUT_DIR%/}" -maxdepth 1 -type f -name "teaminfo-backup-${MODE}-*.tar.gz" -printf '%f\n' | sort -r
+    find "${OUTPUT_DIR%/}" -maxdepth 1 -type f \
+      \( -name "teaminfo-backup-${MODE}-*.tar.gz" -o -name "teaminfo-backup-${MODE}-*.tar.gz.age" -o -name "teaminfo-backup-${MODE}-*.tar.gz.gpg" \) \
+      -printf '%f\n' | sort -r
   )
   if [[ "${#MODE_ARCHIVES[@]}" -gt "$KEEP_COUNT" ]]; then
     for old_name in "${MODE_ARCHIVES[@]:$KEEP_COUNT}"; do
@@ -312,5 +509,5 @@ if [[ "$KEEP_COUNT" -gt 0 ]]; then
   fi
 fi
 
-echo "Backup created: ${OUT_ARCHIVE}"
-echo "Checksum file:  ${OUT_ARCHIVE}.sha256"
+echo "Backup created: ${FINAL_ARCHIVE}"
+echo "Checksum file:  ${FINAL_ARCHIVE}.sha256"
