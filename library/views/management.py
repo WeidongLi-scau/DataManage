@@ -53,6 +53,7 @@ from ..permissions import (
     get_security_role,
     is_auditor,
     is_restricted_security_role,
+    is_unrestricted_staff,
     manageable_groups,
     managed_group_id_set,
     sync_group_membership_from_m2ms,
@@ -167,9 +168,7 @@ def _journal_audit_snapshot(journal_obj) -> dict:
 @login_required
 @never_cache
 def management_home(request):
-    is_admin = bool(
-        (request.user.is_staff or request.user.is_superuser) and not is_restricted_security_role(request.user)
-    )
+    is_admin = is_unrestricted_staff(request.user)
     managed_qs = ArchiveGroup.objects.none() if is_admin else manageable_groups(request.user)
     managed_group_count = 0 if is_admin else managed_qs.count()
     if not is_admin and managed_group_count == 0:
@@ -520,16 +519,33 @@ def manage_users(request, user_id=None):
             listed_user.effective_group_entries = []
             user_accessible_ids = set()
         elif listed_user.is_superuser or listed_user.is_staff:
-            listed_user.effective_access_status = (
-                "staff_restricted" if listed_sec_role in RESTRICTED_SECURITY_ROLES else "staff"
-            )
-            listed_user.effective_group_entries = [
-                {"name": g.name, "is_manager": True, "is_public": g.is_public}
-                for g in sorted(managed_map.values(), key=lambda g: (not g.is_public, g.name.casefold(), g.pk))
-            ]
-            user_accessible_ids = (
-                non_secret_active_group_ids if listed_sec_role in RESTRICTED_SECURITY_ROLES else all_active_group_ids
-            )
+            if listed_sec_role in RESTRICTED_SECURITY_ROLES:
+                listed_user.effective_access_status = "staff_restricted"
+                combined_restricted = {g.pk: g for g in public_groups}
+                combined_restricted.update(member_map)
+                combined_restricted.update(managed_map)
+                combined_restricted = {
+                    gid: g for gid, g in combined_restricted.items() if g.sensitivity != SENSITIVITY_SECRET
+                }
+                listed_user.effective_group_entries = [
+                    {
+                        "name": g.name,
+                        "is_manager": False,
+                        "is_public": g.is_public,
+                    }
+                    for g in sorted(
+                        combined_restricted.values(),
+                        key=lambda g: (not g.is_public, g.name.casefold(), g.pk),
+                    )
+                ]
+                user_accessible_ids = set(combined_restricted.keys())
+            else:
+                listed_user.effective_access_status = "staff"
+                listed_user.effective_group_entries = [
+                    {"name": g.name, "is_manager": True, "is_public": g.is_public}
+                    for g in sorted(managed_map.values(), key=lambda g: (not g.is_public, g.name.casefold(), g.pk))
+                ]
+                user_accessible_ids = all_active_group_ids
         else:
             listed_user.effective_access_status = "regular"
             combined = {g.pk: g for g in public_groups}
@@ -943,11 +959,10 @@ def group_membership_manage(request, group_id):
                 | Q(is_superuser=True)
             )
         )
+        .exclude(account_state__security_role__in=RESTRICTED_SECURITY_ROLES)
         .distinct()
         .order_by("username", "pk")
     )
-    if group.sensitivity == SENSITIVITY_SECRET:
-        to_candidates = to_candidates.exclude(account_state__security_role__in=RESTRICTED_SECURITY_ROLES)
 
     add_form = GroupMembershipAddForm(
         request.POST if (request.method == "POST" and request.POST.get("action") == "add_member") else None,
@@ -1082,7 +1097,7 @@ def group_membership_manage(request, group_id):
 @require_http_methods(["GET", "POST"])
 def manage_collections(request, collection_id=None):
     actor_restricted = is_restricted_security_role(request.user)
-    is_admin = bool((request.user.is_superuser or request.user.is_staff) and not actor_restricted)
+    is_admin = is_unrestricted_staff(request.user)
     groups = manageable_groups(request.user)
     if actor_restricted:
         groups = groups.exclude(sensitivity=SENSITIVITY_SECRET)
@@ -1220,6 +1235,8 @@ def manage_collections(request, collection_id=None):
 @never_cache
 @require_http_methods(["GET", "POST"])
 def manage_categories(request, category_id=None):
+    if is_restricted_security_role(request.user):
+        raise Http404
     category = get_object_or_404(MaterialCategory, pk=category_id) if category_id else None
     before_cat = _category_audit_snapshot(category) if (request.method == "POST" and category) else {}
     form = MaterialCategoryForm(request.POST or None, instance=category)
@@ -1271,6 +1288,8 @@ def manage_categories(request, category_id=None):
 @never_cache
 @require_http_methods(["GET", "POST"])
 def manage_journals(request, journal_id=None):
+    if is_restricted_security_role(request.user):
+        raise Http404
     journal = get_object_or_404(Journal, pk=journal_id) if journal_id else None
     before_journal = _journal_audit_snapshot(journal) if (request.method == "POST" and journal) else {}
     form = JournalForm(request.POST or None, instance=journal)
@@ -1449,9 +1468,7 @@ def manage_audit_export(request):
 @never_cache
 @require_http_methods(["GET", "POST"])
 def manage_tags(request):
-    is_admin = bool(
-        (request.user.is_staff or request.user.is_superuser) and not is_restricted_security_role(request.user)
-    )
+    is_admin = is_unrestricted_staff(request.user)
     managed = manageable_groups(request.user)
     if not (is_admin or managed.exists()):
         raise Http404
@@ -1518,7 +1535,7 @@ def _count_required_template_nodes(nodes) -> int:
 @require_http_methods(["GET", "POST"])
 def manage_folder_templates(request, template_id=None):
     actor_restricted = is_restricted_security_role(request.user)
-    is_admin = bool((request.user.is_staff or request.user.is_superuser) and not actor_restricted)
+    is_admin = is_unrestricted_staff(request.user)
     managed = manageable_groups(request.user)
     if not (is_admin or managed.exists()):
         raise Http404
@@ -1607,9 +1624,7 @@ def manage_folder_templates(request, template_id=None):
 @never_cache
 @require_http_methods(["GET", "POST"])
 def manage_bulk_metadata(request):
-    is_admin = bool(
-        (request.user.is_staff or request.user.is_superuser) and not is_restricted_security_role(request.user)
-    )
+    is_admin = is_unrestricted_staff(request.user)
     managed = manageable_groups(request.user)
     if not (is_admin or managed.exists()):
         raise Http404

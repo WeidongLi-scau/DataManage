@@ -14,8 +14,9 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods, require_POST
 
+from ..context_processors import invalidate_unread_notification_cache
 from ..models import ArchiveGroup, AuditLog, Notification, NotificationWebhook
-from ..permissions import is_restricted_security_role, manageable_groups
+from ..permissions import is_restricted_security_role, is_unrestricted_staff, manageable_groups
 from ..services.audit import scrub_sensitive_audit_value
 from ..services.notifications import (
     NOTIFICATION_KIND_LABELS,
@@ -83,8 +84,10 @@ def notification_list(request):
     page_obj = Paginator(list_qs, 20).get_page(request.GET.get("page"))
     notifications = sanitize_notifications_for_user(request.user, page_obj.object_list)
 
-    is_admin = bool(request.user.is_staff or request.user.is_superuser)
-    can_manage_webhooks = is_admin or manageable_groups(request.user).exists()
+    is_admin = is_unrestricted_staff(request.user)
+    can_manage_webhooks = (not is_restricted_security_role(request.user)) and (
+        is_admin or manageable_groups(request.user).exists()
+    )
     filter_query = urlencode({"filter": "unread"}) if active_filter == "unread" else ""
 
     return render(
@@ -136,6 +139,7 @@ def notification_mark_all_read(request):
         is_read=True,
         read_at=now,
     )
+    invalidate_unread_notification_cache(request.user.pk)
 
     if _is_json_request(request):
         return JsonResponse(
@@ -159,9 +163,9 @@ def notification_mark_all_read(request):
 @never_cache
 @require_http_methods(["GET", "POST"])
 def manage_webhooks(request):
-    is_admin = bool(
-        (request.user.is_staff or request.user.is_superuser) and not is_restricted_security_role(request.user)
-    )
+    if is_restricted_security_role(request.user):
+        raise Http404
+    is_admin = is_unrestricted_staff(request.user)
     managed_qs = (
         ArchiveGroup.objects.filter(is_active=True).order_by("name", "pk")
         if is_admin
@@ -237,6 +241,13 @@ def manage_webhooks(request):
             messages.success(request, f"已删除 Webhook「{hook_name}」。")
             return redirect(urls["manage_webhooks_url"])
 
+        edit_hook = None
+        if action in {"edit", "update"}:
+            webhook_id = parse_ascii_int(request.POST.get("webhook_id"), min_value=1)
+            if webhook_id is None:
+                raise Http404
+            edit_hook = get_object_or_404(scoped_webhooks, pk=webhook_id)
+
         name = strip_nul(request.POST.get("name") or "").strip()[:120]
         provider = strip_nul(request.POST.get("provider") or NotificationWebhook.Provider.GENERIC_JSON).strip()
         raw_url = strip_nul(request.POST.get("url") or "").strip()
@@ -258,17 +269,6 @@ def manage_webhooks(request):
             "is_active": is_active,
         }
 
-        if not name:
-            form_errors["name"] = "Webhook 名称不能为空。"
-        if provider not in set(NotificationWebhook.Provider.values):
-            form_errors["provider"] = "不支持的 Webhook 通道类型。"
-
-        validated_url = ""
-        try:
-            validated_url = validate_webhook_url(raw_url)
-        except WebhookSSRFError as exc:
-            form_errors["url"] = exc.messages[0] if getattr(exc, "messages", None) else str(exc)
-
         target_group = None
         if raw_group_id:
             gid = parse_ascii_int(raw_group_id, min_value=1)
@@ -280,7 +280,50 @@ def manage_webhooks(request):
         elif not is_admin:
             form_errors["group_id"] = "项目组负责人必须选择所负责的项目组。"
 
+        if not name:
+            form_errors["name"] = "Webhook 名称不能为空。"
+        if provider not in set(NotificationWebhook.Provider.values):
+            form_errors["provider"] = "不支持的 Webhook 通道类型。"
+
+        validated_url = ""
+        try:
+            validated_url = validate_webhook_url(raw_url)
+        except WebhookSSRFError as exc:
+            form_errors["url"] = exc.messages[0] if getattr(exc, "messages", None) else str(exc)
+
         if not form_errors:
+            if edit_hook is not None:
+                with transaction.atomic():
+                    edit_hook.name = name
+                    edit_hook.provider = provider
+                    edit_hook.url = validated_url
+                    edit_hook.group = target_group
+                    edit_hook.event_types = selected_events
+                    edit_hook.is_active = is_active
+                    update_fields = ["name", "provider", "url", "group", "event_types", "is_active", "updated_at"]
+                    if secret:
+                        edit_hook.secret = secret
+                        update_fields.append("secret")
+                    edit_hook.save(update_fields=update_fields)
+                    AuditLog.objects.create(
+                        actor=request.user,
+                        action="notification.webhook.update",
+                        object_type="NotificationWebhook",
+                        object_id=str(edit_hook.pk),
+                        details=scrub_sensitive_audit_value(
+                            {
+                                "name": edit_hook.name,
+                                "provider": edit_hook.provider,
+                                "group_id": edit_hook.group_id,
+                                "event_types": edit_hook.event_types,
+                                "is_active": edit_hook.is_active,
+                                "has_secret": bool(edit_hook.secret),
+                            }
+                        ),
+                    )
+                messages.success(request, f"Webhook「{edit_hook.name}」已更新。")
+                return redirect(urls["manage_webhooks_url"])
+
             with transaction.atomic():
                 hook = NotificationWebhook.objects.create(
                     name=name,

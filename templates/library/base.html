@@ -20,6 +20,8 @@
   <link rel="apple-touch-icon" href="{% static 'library/icons/apple-touch-icon.png' %}">
   <link rel="manifest" href="{% static 'library/icons/site.webmanifest' %}">
   <link rel="stylesheet" href="{% static 'library/css/app.css' %}">
+  <link rel="stylesheet" href="{% static 'library/css/app-overlays.css' %}">
+  <link rel="stylesheet" href="{% static 'library/css/app-widgets.css' %}">
   {% block extra_css %}{% endblock %}
   <script nonce="{{ request.csp_nonce }}">
     (function () {
@@ -128,9 +130,13 @@
                         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H10l2 2h7.5A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>
                         <span>项目资料</span>
                       </a>
-                      <a href="{% url 'publications' %}" {% if url_name == 'publications' or url_name == 'publications_import_bib' %}aria-current="page"{% endif %} title="已发表成果">
+                      <a href="{% url 'publications' %}" {% if url_name == 'publications' or url_name == 'publications_import_bib' or url_name == 'publications_match_pdfs' %}aria-current="page"{% endif %} title="已发表成果">
                         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v18H6.5A2.5 2.5 0 0 1 4 18.5z"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>
                         <span>已发表成果</span>
+                      </a>
+                      <a href="{% url 'research_stats' %}" {% if url_name == 'research_stats' %}aria-current="page"{% endif %} title="科研统计">
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h16M7 16v-5M12 16V7M17 16v-8"/></svg>
+                        <span>科研统计</span>
                       </a>
                       <a href="{% url 'upload' %}" {% if url_name == 'upload' or url_name == 'upload_batch_detail' or url_name == 'my_upload_batches' %}aria-current="page"{% endif %} title="上传资料">
                         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0-4 4m4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
@@ -154,7 +160,7 @@
                         <span>使用手册</span>
                       </a>
                     </div>
-                    {% if can_access_recycle_bin or can_manage_any_group or request.user.is_staff or request.user.is_superuser or can_manage_system_ops or can_view_audit_logs %}
+                    {% if can_access_recycle_bin or can_manage_any_group or is_unrestricted_staff or can_manage_system_ops or can_view_audit_logs %}
                       <div class="nav-group">
                         <div class="nav-section-label">系统治理</div>
                         {% if can_access_recycle_bin %}
@@ -163,13 +169,13 @@
                             <span>回收站</span>
                           </a>
                         {% endif %}
-                        {% if request.user.is_staff or request.user.is_superuser or can_manage_system_ops or can_view_audit_logs %}
+                        {% if is_unrestricted_staff or can_manage_system_ops or can_view_audit_logs %}
                           <a href="{% url 'system_status' %}" {% if url_name == 'system_status' %}aria-current="page"{% endif %} title="系统状态">
                             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>
                             <span>系统状态</span>
                           </a>
                         {% endif %}
-                        {% if request.user.is_staff or request.user.is_superuser %}
+                        {% if is_unrestricted_staff %}
                           <a href="{% url 'management_home' %}" {% if url_name == 'management_home' or url_name == 'manage_users' or url_name == 'edit_managed_user' or url_name == 'manage_groups' or url_name == 'edit_managed_group' or url_name == 'manage_categories' or url_name == 'edit_category' or url_name == 'manage_journals' or url_name == 'edit_journal' or url_name == 'reset_member_password' or url_name == 'manage_audit' or url_name == 'manage_tags' or url_name == 'manage_folder_templates' or url_name == 'edit_folder_template' or url_name == 'manage_webhooks' or url_name == 'manage_synonyms' or url_name == 'manage_bulk_metadata' %}aria-current="page"{% endif %} title="系统管理">
                             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="var(--rail)"/><circle cx="15" cy="12" r="2" fill="var(--rail)"/><circle cx="11" cy="18" r="2" fill="var(--rail)"/></svg>
                             <span>系统管理</span>
@@ -309,6 +315,7 @@
         <a class="cmd-item" role="option" href="{% url 'projects' %}" data-cmd-keywords="项目 目录 文件夹 projects folders"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H10l2 2h7.5A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>项目资料与目录</span><small>目录</small></a>
         <a class="cmd-item" role="option" href="{% url 'publications' %}" data-cmd-keywords="成果 论文 引用 publications bibtex"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v18H6.5A2.5 2.5 0 0 1 4 18.5z"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>已发表成果</span><small>书目与引用</small></a>
         <a class="cmd-item" role="option" href="{% url 'publications_import_bib' %}" data-cmd-keywords="导入 bibtex 批量 import"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0-4 4m4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>批量导入 BibTeX</span><small>成果录入</small></a>
+        <a class="cmd-item" role="option" href="{% url 'research_stats' %}" data-cmd-keywords="科研 统计 看板 分区 ccf stats"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h16M7 16v-5M12 16V7M17 16v-8"/></svg>科研统计看板</span><small>年度发文与审阅</small></a>
         <a class="cmd-item" role="option" href="{% url 'upload' %}" data-cmd-keywords="上传 新增 文件 upload"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0-4 4m4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>上传资料</span><small>批量上传</small></a>
         <a class="cmd-item" role="option" href="{% url 'my_upload_batches' %}" data-cmd-keywords="我的上传 批次 batches"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>我的上传批次</span><small>上传记录</small></a>
         <div class="cmd-group-title">协作与工具</div>
@@ -321,23 +328,23 @@
         <a class="cmd-item" role="option" href="{% url 'agent_skill' %}" data-cmd-keywords="agent skill pat token api 令牌 cli"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>Agent API 与 Skill</span><small>令牌与 CLI 接入</small></a>
         <a class="cmd-item" role="option" href="{% url 'user_guide' %}" data-cmd-keywords="教程 手册 指南 帮助 wiki guide docs skill"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v17H6.5A2.5 2.5 0 0 0 4 21z"/><path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12v17h5.5a2.5 2.5 0 0 1 2.5 1z"/></svg>使用手册</span><small>课题组指南、检索与 AI 接入</small></a>
         <button type="button" class="cmd-item" role="option" data-open-shortcut-help data-cmd-keywords="快捷键 键盘 帮助 keyboard shortcuts ?"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M8 13h8"/></svg>键盘快捷键说明</span><small>?</small></button>
-        {% if can_access_recycle_bin or can_manage_any_group or request.user.is_staff or request.user.is_superuser or can_manage_system_ops or can_view_audit_logs %}
+        {% if can_access_recycle_bin or can_manage_any_group or is_unrestricted_staff or can_manage_system_ops or can_view_audit_logs %}
           <div class="cmd-group-title">系统治理</div>
           {% if can_access_recycle_bin %}
-            <a class="cmd-item" role="option" href="{% url 'recycle_bin' %}" data-cmd-keywords="回收站 删除 恢复 recycle"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>回收站</span><small>{% if can_purge or request.user.is_staff or request.user.is_superuser %}恢复与清理{% else %}负责组恢复{% endif %}</small></a>
+            <a class="cmd-item" role="option" href="{% url 'recycle_bin' %}" data-cmd-keywords="回收站 删除 恢复 recycle"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>回收站</span><small>{% if can_purge or can_purge_recycle_bin or is_unrestricted_staff %}恢复与清理{% else %}负责组恢复{% endif %}</small></a>
           {% endif %}
-          {% if request.user.is_staff or request.user.is_superuser or can_manage_any_group %}
+          {% if is_unrestricted_staff or can_manage_any_group %}
             <a class="cmd-item" role="option" href="{% url 'manage_tags' %}" data-cmd-keywords="标签 治理 合并 重命名 tags merge"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/></svg>标签治理与合并</span><small>规范化标签</small></a>
             <a class="cmd-item" role="option" href="{% url 'manage_folder_templates' %}" data-cmd-keywords="目录 模板 预设 folder templates"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H10l2 2h7.5A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>目录结构模板</span><small>预设项目目录</small></a>
             <a class="cmd-item" role="option" href="{% url 'manage_webhooks' %}" data-cmd-keywords="通知 webhook 飞书 企微 钉钉"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/></svg>通知 Webhook</span><small>外发集成</small></a>
           {% endif %}
-          {% if request.user.is_staff or request.user.is_superuser or can_manage_system_ops or can_view_audit_logs %}
+          {% if is_unrestricted_staff or can_manage_system_ops or can_view_audit_logs %}
             <a class="cmd-item" role="option" href="{% url 'system_status' %}" data-cmd-keywords="状态 队列 磁盘 system status"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>系统状态</span><small>运行状态</small></a>
           {% endif %}
-          {% if request.user.is_staff or request.user.is_superuser or can_view_audit_logs %}
+          {% if is_unrestricted_staff or can_view_audit_logs %}
             <a class="cmd-item" role="option" href="{% url 'manage_audit' %}" data-cmd-keywords="审计 日志 安全 导出 audit log"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 12h6M9 16h6M7 4h10a2 2 0 0 1 2 2v14l-3-2-3 2-3-2-3 2V6a2 2 0 0 1 2-2z"/></svg>审计日志中心</span><small>合规检索</small></a>
           {% endif %}
-          {% if request.user.is_staff or request.user.is_superuser %}
+          {% if is_unrestricted_staff %}
             <a class="cmd-item" role="option" href="{% url 'manage_synonyms' %}" data-cmd-keywords="同义词 中英 词典 synonyms"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 12h10M4 19h7"/></svg>中英同义词词典</span><small>检索扩展</small></a>
             <a class="cmd-item" role="option" href="{% url 'management_home' %}" data-cmd-keywords="系统管理 用户 分组 分类 期刊 manage"><span class="cmd-item-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>系统管理</span><small>后台维护</small></a>
           {% elif can_manage_any_group %}

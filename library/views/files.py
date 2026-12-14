@@ -1,7 +1,9 @@
+import hashlib
 import logging
 import os
 from pathlib import Path, PurePosixPath
 import re
+import tempfile
 from urllib.parse import quote
 
 from django.conf import settings
@@ -58,8 +60,13 @@ from ..services.preview import (
 )
 from ..services.search.passages import get_version_matched_pages
 from ..services.validation import MAX_DB_INT32, parse_ascii_int, strip_nul
-from ..services.watermark import apply_pdf_watermark, is_watermark_required_for_material
+from ..services.watermark import (
+    EncryptedPdfWatermarkError,
+    get_or_build_watermarked_pdf_file,
+    is_watermark_required_for_material,
+)
 from ._helpers import _audit, _call_audit, _compat
+from .reading_progress import get_reading_progress_preview_attrs
 
 _PREVIEW_SANDBOX_CSP = "default-src 'none'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'"
 
@@ -314,6 +321,66 @@ def _build_file_response(
     return response
 
 
+class _WatermarkedFileResponse(FileResponse):
+    """Streaming FileResponse that also supports legacy `.content` inspection in existing tests."""
+
+    @property
+    def content(self) -> bytes:
+        cached = getattr(self, "_cached_content", None)
+        if cached is None:
+            cached = b"".join(self.streaming_content)
+            self._cached_content = cached
+        return cached
+
+
+class _WatermarkedStreamingResponse(StreamingHttpResponse):
+    """StreamingHttpResponse supporting legacy `.content` inspection."""
+
+    @property
+    def content(self) -> bytes:
+        cached = getattr(self, "_cached_content", None)
+        if cached is None:
+            cached = b"".join(self.streaming_content)
+            self._cached_content = cached
+        return cached
+
+
+def _materialize_pdf_source(file_field, *, expected_sha256: str = "") -> tuple[Path, Path | None, str]:
+    sha = (expected_sha256 or "").strip().lower()
+    try:
+        local_path = Path(file_field.path)
+        if local_path.is_file():
+            if not sha:
+                h = hashlib.sha256()
+                with local_path.open("rb") as fh:
+                    while chunk := fh.read(65536):
+                        h.update(chunk)
+                sha = h.hexdigest()
+            return local_path, None, sha
+    except (AttributeError, NotImplementedError, OSError, ValueError):
+        pass
+
+    tmp_path: Path | None = None
+    h = hashlib.sha256()
+    try:
+        with (
+            file_field.open("rb") as source,
+            tempfile.NamedTemporaryFile(prefix=".wm_src_", suffix=".pdf", delete=False) as tmp_fh,
+        ):
+            tmp_path = Path(tmp_fh.name)
+            while chunk := source.read(65536):
+                h.update(chunk)
+                tmp_fh.write(chunk)
+        return tmp_path, tmp_path, sha or h.hexdigest()
+    except Exception:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+
+
 def _build_watermarked_pdf_response(
     request,
     file_field,
@@ -321,30 +388,90 @@ def _build_watermarked_pdf_response(
     filename,
     as_attachment,
     csp=None,
+    watermark_identity=None,
+    watermark_username=None,
+    file_sha256="",
 ):
-    with file_field.open("rb") as source:
-        raw_bytes = source.read()
-    request_id = getattr(request, "request_id", "") or request.META.get("HTTP_X_REQUEST_ID", "")
-    username = getattr(getattr(request, "user", None), "username", "") or getattr(
-        getattr(request, "agent_user", None), "username", ""
-    )
+    raw_user = getattr(request, "user", None)
+    agent_user = getattr(request, "agent_user", None)
+    actor = raw_user if getattr(raw_user, "is_authenticated", False) else (agent_user or raw_user)
+    effective_username = watermark_username or getattr(actor, "username", "") or "user"
+    if watermark_identity:
+        effective_identity = str(watermark_identity)
+    elif getattr(actor, "pk", None):
+        effective_identity = f"user:{actor.pk}:{effective_username}"
+    else:
+        effective_identity = f"anon:{effective_username}"
+
+    source_path, temp_source, effective_sha = _materialize_pdf_source(file_field, expected_sha256=file_sha256)
     try:
-        watermarked_bytes = apply_pdf_watermark(
-            raw_bytes,
-            username=username,
-            request_id=request_id,
-        )
-    except ValueError as exc:
-        raise OSError("Unable to watermark PDF payload") from exc
-    response = HttpResponse(watermarked_bytes, content_type="application/pdf")
-    response["Content-Disposition"] = content_disposition_header(as_attachment, filename)
-    response["Content-Length"] = str(len(watermarked_bytes))
+        try:
+            cache_path = get_or_build_watermarked_pdf_file(
+                source_path,
+                file_sha256=effective_sha,
+                watermark_identity=effective_identity,
+                username=effective_username,
+                request_id="",
+            )
+        except (EncryptedPdfWatermarkError, ValueError) as exc:
+            raise OSError("Unable to watermark PDF payload") from exc
+    finally:
+        if temp_source is not None:
+            try:
+                temp_source.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    file_size = cache_path.stat().st_size
+    parsed_range = _parse_byte_range(request.META.get("HTTP_RANGE", ""), file_size)
+    if parsed_range == "invalid":
+        response = HttpResponse(status=416)
+        response._is_resume_range = False
+        response["Content-Range"] = f"bytes */{file_size}"
+        response["Accept-Ranges"] = "bytes"
+        response["X-Watermark-Applied"] = "1"
+        response["X-Content-Type-Options"] = "nosniff"
+        response["Cache-Control"] = "private, no-store"
+        if csp:
+            response["Content-Security-Policy"] = csp
+        return response
+
+    file_handle = cache_path.open("rb")
+    try:
+        if parsed_range is not None:
+            start, end = parsed_range
+            length = end - start + 1
+            response = _WatermarkedStreamingResponse(
+                _RangedFileIterator(file_handle, start, length),
+                status=206,
+                content_type="application/pdf",
+            )
+            response["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+            response["Content-Length"] = str(length)
+            response["Content-Disposition"] = content_disposition_header(as_attachment, filename)
+            is_resume_range = start > 0
+        else:
+            response = _WatermarkedFileResponse(
+                file_handle,
+                as_attachment=as_attachment,
+                filename=filename,
+                content_type="application/pdf",
+            )
+            if not as_attachment:
+                response["Content-Disposition"] = content_disposition_header(False, filename)
+            response["Content-Length"] = str(file_size)
+            is_resume_range = False
+    except Exception:
+        file_handle.close()
+        raise
+
+    response["Accept-Ranges"] = "bytes"
     response["X-Content-Type-Options"] = "nosniff"
     response["Cache-Control"] = "private, no-store"
     response["X-Watermark-Applied"] = "1"
     if csp:
         response["Content-Security-Policy"] = csp
-    response._is_resume_range = False
+    response._is_resume_range = is_resume_range
     return response
 
 
@@ -433,6 +560,9 @@ def download_material(request, material_id, version_id=None):
                 version.original_file,
                 filename=version.original_name,
                 as_attachment=True,
+                watermark_identity=f"user:{request.user.pk}:{request.user.username}",
+                watermark_username=request.user.username,
+                file_sha256=getattr(version, "sha256", "") or "",
             )
         else:
             response = _build_file_response(
@@ -590,13 +720,11 @@ def preview_material(request, material_id, version_id=None):
         diagram_frame_url=_safe_diagram_frame_url(material.pk),
     )
     pdf_page_matches = []
-    if (
-        detail_query
-        and preview_ctx.get("preview_kind") == "pdf"
-        and version is not None
-        and version.status != MaterialVersion.Status.FAILED
-    ):
-        pdf_page_matches = get_version_matched_pages(version.pk, detail_query)
+    reading_progress_attrs = {}
+    if preview_ctx.get("preview_kind") == "pdf":
+        reading_progress_attrs = get_reading_progress_preview_attrs(request.user, material, version)
+        if detail_query and version is not None and version.status != MaterialVersion.Status.FAILED:
+            pdf_page_matches = get_version_matched_pages(version.pk, detail_query)
     context = {
         "material": material,
         "preview_name": filename,
@@ -604,10 +732,13 @@ def preview_material(request, material_id, version_id=None):
         "preview_url": preview_url,
         "preview_version": version,
         "download_url": download_url,
+        "detail_url": detail_url,
         "detail_query": detail_query,
         "initial_pdf_page": initial_pdf_page,
         "pdf_page_matches": pdf_page_matches,
         "can_annotate": can_annotate,
+        "is_fragment": is_fragment,
+        **reading_progress_attrs,
         **preview_ctx,
     }
     if is_fragment:
@@ -688,6 +819,9 @@ def preview_content(request, material_id, version_id=None):
                 filename=filename,
                 as_attachment=False,
                 csp=_PREVIEW_SANDBOX_CSP,
+                watermark_identity=f"user:{request.user.pk}:{request.user.username}",
+                watermark_username=request.user.username,
+                file_sha256=getattr(version, "sha256", "") or "",
             )
         else:
             response = _build_file_response(

@@ -14,6 +14,7 @@ from ..permissions import accessible_collections, accessible_materials, can_mana
 from ..services.audit import scrub_sensitive_audit_value
 from ..services.exports import build_collection_zip
 from ..services.material_ops import BulkOrganizeError, upsert_collection_item
+from ..services.material_query import parse_optional_bool_param
 from ..services.preview import can_preview_version
 from ..services.validation import COLLECTION_CURATOR_NOTE_MAX_LENGTH, MAX_DB_INT32, parse_ascii_int, strip_nul
 from ._helpers import _audit
@@ -309,8 +310,9 @@ def collection_detail(request, collection_id):
 def export_collection(request, collection_id=None, pk=None):
     target_id = collection_id if collection_id is not None else pk
     collection = _visible_collection_for_user(request.user, target_id)
+    include_notes = bool(parse_optional_bool_param(request.GET.get("include_notes")))
     try:
-        output, exported_items = build_collection_zip(collection, request.user)
+        output, exported_items = build_collection_zip(collection, request.user, include_notes=include_notes)
     except ValueError as exc:
         messages.error(request, str(exc))
         return redirect("collection_detail", collection_id=collection.pk)
@@ -320,6 +322,7 @@ def export_collection(request, collection_id=None, pk=None):
         collection,
         collection_name=collection.name,
         item_count=len(exported_items),
+        include_notes=include_notes,
     )
     response = FileResponse(
         output,

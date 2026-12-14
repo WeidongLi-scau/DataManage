@@ -18,12 +18,15 @@
       {% for sf in saved_filters %}
         <li class="saved-filter-manage-row">
           <div class="saved-filter-manage-info">
-            <a class="saved-filter-name" href="{% url 'home' %}?{{ sf.query_string }}">{{ sf.name }}</a>
+            <div class="saved-filter-title-row">
+              <a class="saved-filter-name" href="{{ sf.target_base_url }}?{{ sf.query_string }}">{{ sf.name }}</a>
+              <span class="tag">{{ sf.scope_label }}</span>
+            </div>
             <small class="muted tabular">更新于 <time datetime="{{ sf.updated_at|date:'c' }}">{{ sf.updated_at|date:'Y-m-d H:i' }}</time></small>
             <code class="saved-filter-query">{{ sf.query_string }}</code>
           </div>
           <div class="saved-filter-manage-actions">
-            <a class="button sm secondary" href="{% url 'home' %}?{{ sf.query_string }}">应用筛选</a>
+            <a class="button sm secondary" href="{{ sf.target_base_url }}?{{ sf.query_string }}">应用筛选</a>
             <details class="saved-filter-rename-disclosure">
               <summary class="button sm ghost">重命名<span class="visually-hidden"> {{ sf.name }}</span></summary>
               <form method="post" action="{% url 'saved_filter_edit' sf.pk %}" class="saved-filter-rename-form">

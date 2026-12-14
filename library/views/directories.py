@@ -22,6 +22,7 @@ from ..permissions import (
     accessible_groups,
     accessible_materials,
     can_apply_folder_template,
+    can_create_folder_in_group,
     can_cross_group_move,
     can_lock_object,
     can_manage_group_membership,
@@ -29,12 +30,14 @@ from ..permissions import (
     can_publish_to_group,
     can_write_folder,
     is_restricted_security_role,
+    is_unrestricted_staff,
+    locked_folder_tree_id_set,
     managed_group_id_set,
     requires_public_exposure_confirmation,
     requires_public_upload_confirmation,
 )
 from ..services.audit import build_audit_diff
-from ..services.exports import build_folder_archive_zip
+from ..services.exports import _format_skipped_readme, _write_archive_material_file, build_folder_archive_zip
 from ..services.folders import (
     annotate_folder_material_counts,
     apply_folder_template,
@@ -67,7 +70,7 @@ from ..services.material_query import (
 from ..services.search import search_materials_page
 from ..services.validation import parse_ascii_int as _parse_ascii_int
 from ..services.validation import strip_nul
-from ..services.watermark import apply_pdf_watermark, is_watermark_required_for_material
+from ..services.watermark import EncryptedPdfWatermarkError
 from ..templatetags.library_extras import split_tags
 from . import search as search_views
 from ._helpers import (
@@ -173,7 +176,7 @@ def browse(request, group_id, folder_id=None):
     else:
         folder_ids = set(by_id.keys())
 
-    is_admin = request.user.is_staff or request.user.is_superuser
+    is_admin = is_unrestricted_staff(request.user)
     allowed_group_ids = None
     if not is_admin:
         allowed_group_ids = list(accessible_groups(request.user).values_list("pk", flat=True))
@@ -378,16 +381,15 @@ def browse(request, group_id, folder_id=None):
     user_can_create = can_create(request.user, group, parent=folder)
     user_can_manage_folder = bool(folder and can_manage_folder(request.user, folder))
     user_can_publish = can_write_folder(request.user, folder) if folder else can_publish_to_group(request.user, group)
-    is_group_mgr = bool(
-        request.user.is_staff or request.user.is_superuser or (managed_ids is not None and group.pk in managed_ids)
-    )
+    is_group_mgr = bool(is_unrestricted_staff(request.user) or (managed_ids is not None and group.pk in managed_ids))
     can_publish_group = (
         True
         if (is_group_mgr or user_can_publish)
         else (False if folder is None else can_publish_to_group(request.user, group))
     )
+    tree_locked_ids = locked_folder_tree_id_set(all_folders)
     for node in nodes.values():
-        node["can_write"] = is_group_mgr or (can_publish_group and not node["folder"].is_locked)
+        node["can_write"] = is_group_mgr or (can_publish_group and node["folder"].pk not in tree_locked_ids)
     user_can_lock_folder = bool(folder and can_lock_object(request.user, folder))
     user_can_manage_group = can_manage_group_membership(request.user, group)
     user_can_apply_templates = can_apply_folder_template(request.user, group, target_folder=folder)
@@ -407,6 +409,12 @@ def browse(request, group_id, folder_id=None):
     max_batch_mb_cap = max(1, int(getattr(settings, "MAX_BATCH_UPLOAD_SIZE", 1024 * 1024 * 1024)) // (1024 * 1024))
     chunk_max_files = max(1, min(int(getattr(settings, "UPLOAD_CHUNK_MAX_FILES", 50)), max_files_cap))
     chunk_max_size_mb = max(1, min(int(getattr(settings, "UPLOAD_CHUNK_MAX_SIZE_MB", 200)), max_batch_mb_cap))
+    max_upload_size_bytes = max(1, int(getattr(settings, "MAX_UPLOAD_SIZE", 100 * 1024 * 1024)))
+    max_chunked_file_size = max(
+        max_upload_size_bytes, int(getattr(settings, "MAX_CHUNKED_FILE_SIZE", 2 * 1024 * 1024 * 1024))
+    )
+    chunked_part_size_bytes = max(1024 * 1024, int(getattr(settings, "UPLOAD_CHUNKED_PART_SIZE", 20 * 1024 * 1024)))
+    chunked_init_url = reverse("chunked_upload_init")
 
     unfiled_page_obj = None
     unfiled_count = 0
@@ -487,6 +495,10 @@ def browse(request, group_id, folder_id=None):
             "public_confirm_required": public_confirm_required,
             "chunk_max_files": chunk_max_files,
             "chunk_max_size_mb": chunk_max_size_mb,
+            "max_upload_size_bytes": max_upload_size_bytes,
+            "max_chunked_file_size": max_chunked_file_size,
+            "chunked_part_size_bytes": chunked_part_size_bytes,
+            "chunked_init_url": chunked_init_url,
             "unfiled_page_obj": unfiled_page_obj,
             "unfiled_count": unfiled_count,
             "cross_materials": cross,
@@ -516,9 +528,7 @@ def folder_action(request, group_id, folder_id=None, action="create"):
     elif not folder or not can_manage_folder(request.user, folder):
         raise Http404
     managed_ids = managed_group_id_set(request.user)
-    is_mgr_or_admin = (
-        request.user.is_staff or request.user.is_superuser or (managed_ids is not None and group.pk in managed_ids)
-    )
+    is_mgr_or_admin = is_unrestricted_staff(request.user) or (managed_ids is not None and group.pk in managed_ids)
     affected_ids, records = (
         _compat("subtree_records", subtree_records, _ORIG_SUBTREE_RECORDS, "library.views")(folder)
         if folder
@@ -536,7 +546,7 @@ def folder_action(request, group_id, folder_id=None, action="create"):
         return redirect("folder_browse", group_id=group.pk, folder_id=folder.pk)
     targets = (
         choices(request.user)
-        if action == "move" and (request.user.is_staff or request.user.is_superuser)
+        if action == "move" and is_unrestricted_staff(request.user)
         else choices(request.user, group)
     )
     targets = [item for item in targets if item.pk not in affected_ids]
@@ -641,6 +651,13 @@ def folder_action(request, group_id, folder_id=None, action="create"):
                         or request.POST.get("authorization_confirmed") != "yes"
                     ):
                         raise ValidationError("跨项目移动需要管理员或双方项目负责人明确确认授权变化。")
+                    if (
+                        action == "move"
+                        and not cross
+                        and parent is not None
+                        and not can_create_folder_in_group(request.user, target_group, parent=parent)
+                    ):
+                        raise ValidationError("目标目录已锁定，仅项目组负责人或管理员可移入子目录。")
                     if (
                         Folder.objects.filter(
                             group=target_group, parent=parent, normalized_name=name.casefold(), deleted_at__isnull=True
@@ -1060,9 +1077,12 @@ def folder_download(request, folder_id, selected_roots=None):
             for node in folders.values():
                 archive.writestr(relative(node) + "/", b"")
             used = set()
+            skipped_files = []
+            included_count = 0
+            req_id = getattr(request, "request_id", "") or request.META.get("HTTP_X_REQUEST_ID", "")
             for item in items:
                 version = item.current_version
-                if not version:
+                if not version or not version.original_file:
                     continue
                 name = Path(version.original_name.replace("\\", "/")).name
                 archive_name = relative(folders[item.folder_id]) + "/" + name
@@ -1070,30 +1090,41 @@ def folder_download(request, folder_id, selected_roots=None):
                     archive_name = relative(folders[item.folder_id]) + f"/{item.pk}-" + name
                 while archive_name.casefold() in used:
                     archive_name = relative(folders[item.folder_id]) + f"/{uuid.uuid4().hex[:8]}-" + name
-                used.add(archive_name.casefold())
-                if (version.extension or "").lower() == ".pdf" and is_watermark_required_for_material(item):
-                    with version.original_file.open("rb") as source:
-                        raw_bytes = source.read()
-                    watermarked = apply_pdf_watermark(
-                        raw_bytes,
-                        username=request.user.username,
-                        request_id=getattr(request, "request_id", "") or request.META.get("HTTP_X_REQUEST_ID", ""),
+                try:
+                    _write_archive_material_file(
+                        archive,
+                        archive_name,
+                        item,
+                        version,
+                        user=request.user,
+                        request_id=req_id,
                     )
-                    with archive.open(archive_name, "w", force_zip64=True) as destination:
-                        destination.write(watermarked)
-                else:
-                    with (
-                        version.original_file.open("rb") as source,
-                        archive.open(archive_name, "w", force_zip64=True) as destination,
-                    ):
-                        while chunk := source.read(1024 * 1024):
-                            destination.write(chunk)
+                except EncryptedPdfWatermarkError:
+                    skipped_files.append(
+                        {
+                            "material_id": item.pk,
+                            "title": item.title,
+                            "original_name": version.original_name,
+                            "archive_path": archive_name,
+                            "reason": "encrypted_pdf_watermark_unsupported",
+                        }
+                    )
+                    continue
+                used.add(archive_name.casefold())
+                included_count += 1
+            if skipped_files:
+                skip_name = "README_SKIPPED.txt" if "readme_skipped.txt" not in used else "_README_SKIPPED.txt"
+                archive.writestr(
+                    skip_name,
+                    _format_skipped_readme(skipped_files).encode("utf-8"),
+                    compress_type=zipfile.ZIP_DEFLATED,
+                )
         output.seek(0)
     except OSError:
         output.close()
         messages.error(request, "部分原文件暂时无法读取，请检查后重试。")
         return redirect("folder_browse", group_id=folder.group_id, folder_id=folder.pk)
-    _call_public_audit(audit, request.user, "folder.download", folder, count=len(items))
+    _call_public_audit(audit, request.user, "folder.download", folder, count=included_count)
     response = FileResponse(output, as_attachment=True, filename=f"{folder.name}.zip", content_type="application/zip")
     response["Cache-Control"] = "private, no-store"
     return response
@@ -1144,9 +1175,9 @@ def apply_group_folder_template(request, group_id, folder_id=None):
 
 @login_required
 def folder_restore(request, folder_id):
-    is_admin = bool(
-        (request.user.is_staff or request.user.is_superuser) and not is_restricted_security_role(request.user)
-    )
+    if is_restricted_security_role(request.user):
+        raise Http404
+    is_admin = is_unrestricted_staff(request.user)
     managed_ids = None if is_admin else managed_group_id_set(request.user)
     folder = get_object_or_404(
         Folder.objects.select_related("group", "parent"),
@@ -1296,12 +1327,10 @@ def batch_folders(request):
     if operation == "download":
         return folder_download(request, roots[0].pk, roots)
 
-    is_admin = bool(
-        (request.user.is_staff or request.user.is_superuser) and not is_restricted_security_role(request.user)
-    )
+    is_admin = is_unrestricted_staff(request.user)
     managed_group_ids = None if is_admin else managed_group_id_set(request.user)
     if not is_admin:
-        if any(item.created_by_id != request.user.pk and item.group_id not in managed_group_ids for item in roots):
+        if any(not can_manage_folder(request.user, item) for item in roots):
             raise Http404
 
     children_map = {}
@@ -1381,10 +1410,7 @@ def batch_folders(request):
                     raise Http404
                 if not is_admin:
                     managed_group_ids = managed_group_id_set(request.user)
-                    if any(
-                        item.created_by_id != request.user.pk and item.group_id not in managed_group_ids
-                        for item in locked_roots
-                    ):
+                    if any(not can_manage_folder(request.user, item) for item in locked_roots):
                         raise Http404
                 locked_materials = list(
                     Material.objects.select_for_update(of=("self",))
@@ -1415,6 +1441,8 @@ def batch_folders(request):
                         raise ValidationError("不能移动到所选文件夹或其子目录。")
                     if any(item.group_id != target.group_id for item in locked_roots):
                         raise ValidationError("批量目录移动仅限同一项目，跨项目请逐目录确认授权。")
+                    if not is_admin and not can_create_folder_in_group(request.user, target.group, parent=target):
+                        raise ValidationError("目标目录已锁定，仅项目组负责人或管理员可移入子目录。")
                     existing_names = set(
                         Folder.objects.filter(
                             group=target.group,

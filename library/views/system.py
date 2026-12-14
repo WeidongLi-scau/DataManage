@@ -14,6 +14,7 @@ from django.contrib import messages
 from django.contrib.auth import get_user, get_user_model
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import AnonymousUser
+from django.core.cache import cache
 from django.db import connection
 from django.db.models import Count, Q, Sum
 from django.http import Http404, HttpResponse, JsonResponse
@@ -35,13 +36,22 @@ from ..models import (
     StoredFile,
     UserAccountState,
 )
-from ..permissions import accessible_materials
+from ..permissions import accessible_materials, get_security_role, is_restricted_security_role
 from ..services.search.meili import get_meili_circuit_state, reset_meili_circuit
 from ..services.storage_governance import (
     ORPHAN_STORAGE_CACHE_TTL,
     estimate_orphan_storage,
     get_cached_orphan_storage,
+    get_cached_orphan_storage_readonly,
     refresh_orphan_storage_cache,
+)
+from ..services.telemetry import (
+    HTTP_LATENCY_BUCKETS,
+    LIBREOFFICE_OUTCOMES,
+    OCR_OUTCOMES,
+    RQ_JOB_STATUSES,
+    RQ_QUEUES_TELEMETRY,
+    read_prometheus_telemetry,
 )
 from ._helpers import _audit, _call_audit, _compat
 from .auth import _get_client_ip
@@ -56,7 +66,8 @@ _SECRET_KV_RE = re.compile(
     r"(?i)\b(password|passwd|secret|token|authorization|bearer|api_key)\b(\s*[:=]\s*)([^\s,;'\"]+)"
 )
 _PAT_RE = re.compile(r"ti_pat_[0-9a-fA-F]+_[A-Za-z0-9_-]+")
-_ALLOWED_DLQ_QUEUES = ("default", "search")
+_ALLOWED_DLQ_QUEUES = ("default", "search", "notifications", "ocr")
+_METRICS_DB_AGGREGATES_CACHE_KEY = "teaminfo:metrics:db_aggregates:v1"
 
 
 def _scrub_traceback(raw_exc: str | None, max_len: int = 1200) -> str:
@@ -77,16 +88,7 @@ def _system_access_flags(user) -> tuple[bool, bool, bool]:
     """Return (can_view_system, can_manage_system, is_auditor) enforcing Separation of Duties."""
     if user is None or not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", False):
         return False, False, False
-    role = getattr(user, "_cached_security_role", None)
-    if role not in {
-        UserAccountState.SecurityRole.STANDARD,
-        UserAccountState.SecurityRole.OPS_ADMIN,
-        UserAccountState.SecurityRole.AUDITOR,
-    }:
-        role = (
-            UserAccountState.objects.filter(user_id=user.pk).values_list("security_role", flat=True).first()
-        ) or UserAccountState.SecurityRole.STANDARD
-        user._cached_security_role = role
+    role = get_security_role(user)
     is_auditor = role == UserAccountState.SecurityRole.AUDITOR
     can_view = bool(
         user.is_superuser
@@ -105,6 +107,139 @@ def _valid_redis_url() -> str:
     if parsed is None or not parsed.hostname or parsed.port == 0:
         return ""
     return redis_url
+
+
+def _safe_int_metric(value) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            num = int(value)
+        except (ValueError, OverflowError):
+            return None
+        return num if num >= 0 else None
+    if isinstance(value, (str, bytes, bytearray)):
+        try:
+            text = value.decode("utf-8") if isinstance(value, (bytes, bytearray)) else value
+            num = int(float(text.strip()))
+        except (ValueError, OverflowError):
+            return None
+        return num if num >= 0 else None
+    return None
+
+
+def _extract_redis_memory_stats(conn) -> tuple[int, int, float] | None:
+    try:
+        info = conn.info("memory")
+    except Exception:
+        return None
+    if not isinstance(info, dict):
+        return None
+    used = _safe_int_metric(info.get("used_memory"))
+    if used is None:
+        return None
+    max_mem = _safe_int_metric(info.get("maxmemory"))
+    max_bytes = max_mem if max_mem is not None else 0
+    ratio = round(used / max_bytes, 6) if max_bytes > 0 else 0.0
+    return used, max_bytes, ratio
+
+
+def _redis_host_port(url: str) -> tuple[str, int] | None:
+    if not url:
+        return None
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return None
+    if parsed.scheme == "unix":
+        return (parsed.path or "", 0)
+    if not parsed.hostname or parsed.port == 0:
+        return None
+    return (parsed.hostname.lower(), int(parsed.port or 6379))
+
+
+def _collect_cache_redis_memory(
+    rq_redis_url: str,
+    rq_memory: tuple[int, int, float] | None,
+) -> tuple[int, int, float] | None:
+    default_cache = (getattr(settings, "CACHES", {}) or {}).get("default", {})
+    backend = str(default_cache.get("BACKEND", "") or "").lower()
+    if "redis" not in backend:
+        return None
+    location = default_cache.get("LOCATION", "")
+    if isinstance(location, (list, tuple)):
+        cache_url = str(location[0] or "").strip() if location else ""
+    else:
+        cache_url = str(location or "").strip()
+
+    rq_hp = _redis_host_port(rq_redis_url)
+    cache_hp = _redis_host_port(cache_url)
+    if rq_memory is not None and rq_hp is not None and cache_hp is not None and rq_hp == cache_hp:
+        return rq_memory
+
+    try:
+        cache_backend = getattr(cache, "_cache", None)
+        if cache_backend is not None and callable(getattr(cache_backend, "get_client", None)):
+            client = cache_backend.get_client(write=False)
+            stats = _extract_redis_memory_stats(client)
+            if stats is not None:
+                return stats
+    except Exception:
+        pass
+
+    if not cache_url or cache_hp is None:
+        return None
+    conn = None
+    try:
+        import redis
+
+        conn = redis.from_url(cache_url, socket_connect_timeout=1, socket_timeout=1)
+        if conn.ping():
+            return _extract_redis_memory_stats(conn)
+    except Exception:
+        logger.debug("Metrics cache Redis memory check failed", exc_info=True)
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    return None
+
+
+def _get_metrics_db_aggregates() -> dict:
+    use_cache = not getattr(settings, "TESTING", False)
+    ttl = max(0, int(getattr(settings, "METRICS_DB_CACHE_TTL_SECONDS", 15)))
+    if use_cache and ttl > 0:
+        try:
+            cached = cache.get(_METRICS_DB_AGGREGATES_CACHE_KEY)
+            if isinstance(cached, dict):
+                return cached
+        except Exception:
+            logger.debug("Metrics DB aggregates cache read failed", exc_info=True)
+
+    now = timezone.now()
+    data = {
+        "materials_total": Material.objects.filter(deleted_at__isnull=True).count(),
+        "versions_total": MaterialVersion.objects.count(),
+        "status_counts": dict(
+            MaterialVersion.objects.values("status").annotate(c=Count("pk")).values_list("status", "c")
+        ),
+        "users_active": get_user_model().objects.filter(is_active=True).count(),
+        "groups_active": ArchiveGroup.objects.filter(is_active=True).count(),
+        "stored_bytes": int(StoredFile.objects.aggregate(total=Sum("file_size"))["total"] or 0),
+        "active_shares": ExternalShareLink.objects.filter(is_revoked=False, expires_at__gt=now).count(),
+        "active_chunk_uploads": ChunkedUploadSession.objects.filter(
+            status=ChunkedUploadSession.Status.ACTIVE,
+            expires_at__gt=now,
+        ).count(),
+    }
+    if use_cache and ttl > 0:
+        try:
+            cache.set(_METRICS_DB_AGGREGATES_CACHE_KEY, data, timeout=ttl)
+        except Exception:
+            logger.debug("Metrics DB aggregates cache write failed", exc_info=True)
+    return data
 
 
 def _read_backup_status() -> dict | None:
@@ -326,14 +461,15 @@ def metrics_view(request):
         resp["X-Content-Type-Options"] = "nosniff"
         return resp
 
-    materials_total = Material.objects.filter(deleted_at__isnull=True).count()
-    versions_total = MaterialVersion.objects.count()
-    status_counts_raw = dict(
-        MaterialVersion.objects.values("status").annotate(c=Count("pk")).values_list("status", "c")
-    )
-    users_active = get_user_model().objects.filter(is_active=True).count()
-    groups_active = ArchiveGroup.objects.filter(is_active=True).count()
-    stored_bytes = int(StoredFile.objects.aggregate(total=Sum("file_size"))["total"] or 0)
+    db_agg = _get_metrics_db_aggregates()
+    materials_total = int(db_agg["materials_total"])
+    versions_total = int(db_agg["versions_total"])
+    status_counts_raw = db_agg["status_counts"]
+    users_active = int(db_agg["users_active"])
+    groups_active = int(db_agg["groups_active"])
+    stored_bytes = int(db_agg["stored_bytes"])
+    active_shares = int(db_agg["active_shares"])
+    active_chunk_uploads = int(db_agg["active_chunk_uploads"])
 
     root = Path(settings.DATA_ROOT)
     try:
@@ -345,31 +481,34 @@ def metrics_view(request):
         disk_free = 0
         disk_total = 0
 
-    rq_default_depth = 0
-    rq_search_depth = 0
+    rq_queue_depths = {qname: 0 for qname in RQ_QUEUES_TELEMETRY}
+    rq_failed_by_queue = {qname: 0 for qname in RQ_QUEUES_TELEMETRY}
     rq_workers_active = 0
     rq_failed_jobs = 0
+    redis_memory: dict[str, tuple[int, int, float]] = {}
+    rq_redis_url = ""
+    rq_mem_stats: tuple[int, int, float] | None = None
     if not settings.DEV_SYNC_FILE_PROCESSING:
-        redis_url = _valid_redis_url()
-        if redis_url:
+        rq_redis_url = _valid_redis_url()
+        if rq_redis_url:
             conn = None
             try:
                 import redis
                 from rq import Queue, Worker
                 from rq.registry import FailedJobRegistry
 
-                conn = redis.from_url(redis_url, socket_connect_timeout=2, socket_timeout=2)
+                conn = redis.from_url(rq_redis_url, socket_connect_timeout=2, socket_timeout=2)
                 if conn.ping():
                     rq_workers_active = len(Worker.all(connection=conn))
-                    d_cnt = Queue("default", connection=conn).count
-                    s_cnt = Queue("search", connection=conn).count
-                    rq_default_depth = d_cnt if isinstance(d_cnt, int) else 0
-                    rq_search_depth = s_cnt if isinstance(s_cnt, int) else 0
-                    df_cnt = FailedJobRegistry("default", connection=conn).count
-                    sf_cnt = FailedJobRegistry("search", connection=conn).count
-                    rq_failed_jobs = (df_cnt if isinstance(df_cnt, int) else 0) + (
-                        sf_cnt if isinstance(sf_cnt, int) else 0
-                    )
+                    for qname in RQ_QUEUES_TELEMETRY:
+                        q_cnt = Queue(qname, connection=conn).count
+                        rq_queue_depths[qname] = q_cnt if isinstance(q_cnt, int) else 0
+                        f_cnt = FailedJobRegistry(qname, connection=conn).count
+                        rq_failed_by_queue[qname] = f_cnt if isinstance(f_cnt, int) else 0
+                    rq_failed_jobs = sum(rq_failed_by_queue.values())
+                    rq_mem_stats = _extract_redis_memory_stats(conn)
+                    if rq_mem_stats is not None:
+                        redis_memory["rq"] = rq_mem_stats
             except Exception:
                 logger.warning("Metrics Redis/RQ collection failed", exc_info=True)
             finally:
@@ -379,20 +518,20 @@ def metrics_view(request):
                     except Exception:
                         pass
 
+    cache_mem_stats = _collect_cache_redis_memory(rq_redis_url, rq_mem_stats)
+    if cache_mem_stats is not None:
+        redis_memory["cache"] = cache_mem_stats
+
     circuit = get_meili_circuit_state()
-    orphan_stats = get_cached_orphan_storage(
-        grace_hours=None,
-        ttl_seconds=ORPHAN_STORAGE_CACHE_TTL,
-        use_cache=not getattr(settings, "TESTING", False),
-        estimator=estimate_orphan_storage,
-    )
-    orphan_bytes = int(orphan_stats.get("orphan_reclaimable_bytes") or 0)
-    now = timezone.now()
-    active_shares = ExternalShareLink.objects.filter(is_revoked=False, expires_at__gt=now).count()
-    active_chunk_uploads = ChunkedUploadSession.objects.filter(
-        status=ChunkedUploadSession.Status.ACTIVE,
-        expires_at__gt=now,
-    ).count()
+    orphan_stats = get_cached_orphan_storage_readonly()
+    if orphan_stats is not None:
+        orphan_bytes = int(orphan_stats.get("orphan_reclaimable_bytes") or 0)
+        orphan_cache_hit = 1
+    else:
+        orphan_bytes = -1
+        orphan_cache_hit = 0
+
+    telemetry_snap = read_prometheus_telemetry()
 
     lines = [
         "# HELP teaminfo_materials_total Active non-deleted materials.",
@@ -425,12 +564,24 @@ def metrics_view(request):
             f"teaminfo_disk_total_bytes {disk_total}",
             "# HELP teaminfo_rq_queue_depth Queued RQ jobs per queue.",
             "# TYPE teaminfo_rq_queue_depth gauge",
-            f'teaminfo_rq_queue_depth{{queue="default"}} {rq_default_depth}',
-            f'teaminfo_rq_queue_depth{{queue="search"}} {rq_search_depth}',
+        ]
+    )
+    for qname in RQ_QUEUES_TELEMETRY:
+        lines.append(f'teaminfo_rq_queue_depth{{queue="{qname}"}} {rq_queue_depths[qname]}')
+    lines.extend(
+        [
             "# HELP teaminfo_rq_workers_active Active RQ workers.",
             "# TYPE teaminfo_rq_workers_active gauge",
             f"teaminfo_rq_workers_active {rq_workers_active}",
-            "# HELP teaminfo_rq_failed_jobs Total jobs in RQ FailedJobRegistry.",
+            "# HELP teaminfo_rq_failed_jobs_by_queue Failed RQ jobs per queue in FailedJobRegistry.",
+            "# TYPE teaminfo_rq_failed_jobs_by_queue gauge",
+        ]
+    )
+    for qname in RQ_QUEUES_TELEMETRY:
+        lines.append(f'teaminfo_rq_failed_jobs_by_queue{{queue="{qname}"}} {rq_failed_by_queue[qname]}')
+    lines.extend(
+        [
+            "# HELP teaminfo_rq_failed_jobs Total jobs in RQ FailedJobRegistry across all queues.",
             "# TYPE teaminfo_rq_failed_jobs gauge",
             f"teaminfo_rq_failed_jobs {rq_failed_jobs}",
             "# HELP teaminfo_meili_circuit_open Whether Meilisearch circuit breaker is open (1) or closed (0).",
@@ -439,17 +590,123 @@ def metrics_view(request):
             "# HELP teaminfo_meili_circuit_failures Current Meilisearch consecutive failure count.",
             "# TYPE teaminfo_meili_circuit_failures gauge",
             f"teaminfo_meili_circuit_failures {int(circuit['failure_count'])}",
-            "# HELP teaminfo_orphan_storage_bytes Cached reclaimable orphan storage bytes.",
+            "# HELP teaminfo_orphan_storage_bytes Cached reclaimable orphan storage bytes (-1 when cache cold).",
             "# TYPE teaminfo_orphan_storage_bytes gauge",
             f"teaminfo_orphan_storage_bytes {orphan_bytes}",
+            "# HELP teaminfo_orphan_storage_cache_hit Whether orphan storage cache was populated (1) or cold (0).",
+            "# TYPE teaminfo_orphan_storage_cache_hit gauge",
+            f"teaminfo_orphan_storage_cache_hit {orphan_cache_hit}",
             "# HELP teaminfo_external_shares_active Active non-revoked external share links.",
             "# TYPE teaminfo_external_shares_active gauge",
             f"teaminfo_external_shares_active {active_shares}",
             "# HELP teaminfo_chunked_uploads_active Active resumable chunked upload sessions.",
             "# TYPE teaminfo_chunked_uploads_active gauge",
             f"teaminfo_chunked_uploads_active {active_chunk_uploads}",
+            "# HELP teaminfo_http_requests_total Total HTTP requests grouped by method and status class.",
+            "# TYPE teaminfo_http_requests_total counter",
         ]
     )
+    for key in sorted(telemetry_snap["http_requests"]):
+        method_part, status_part = key.split("|", 1)
+        lines.append(
+            f'teaminfo_http_requests_total{{method="{method_part}",status_class="{status_part}"}} '
+            f"{int(telemetry_snap['http_requests'][key])}"
+        )
+    lines.extend(
+        [
+            "# HELP teaminfo_http_request_duration_seconds HTTP request duration in seconds.",
+            "# TYPE teaminfo_http_request_duration_seconds histogram",
+        ]
+    )
+    for bound in HTTP_LATENCY_BUCKETS:
+        label = str(bound)
+        lines.append(
+            f'teaminfo_http_request_duration_seconds_bucket{{le="{label}"}} '
+            f"{int(telemetry_snap['http_latency_buckets'].get(label, 0))}"
+        )
+    lines.append(
+        f'teaminfo_http_request_duration_seconds_bucket{{le="+Inf"}} '
+        f"{int(telemetry_snap['http_latency_buckets'].get('+Inf', 0))}"
+    )
+    lines.append(f"teaminfo_http_request_duration_seconds_sum {float(telemetry_snap['http_latency_sum']):.6f}")
+    lines.append(f"teaminfo_http_request_duration_seconds_count {int(telemetry_snap['http_latency_count'])}")
+
+    lines.extend(
+        [
+            "# HELP teaminfo_rq_jobs_total Total RQ jobs processed grouped by queue and status.",
+            "# TYPE teaminfo_rq_jobs_total counter",
+        ]
+    )
+    for qname in RQ_QUEUES_TELEMETRY:
+        for st in RQ_JOB_STATUSES:
+            lines.append(
+                f'teaminfo_rq_jobs_total{{queue="{qname}",status="{st}"}} '
+                f"{int(telemetry_snap['rq_jobs'].get(f'{qname}|{st}', 0))}"
+            )
+    lines.extend(
+        [
+            "# HELP teaminfo_rq_job_duration_seconds Total RQ job execution duration and count per queue.",
+            "# TYPE teaminfo_rq_job_duration_seconds summary",
+        ]
+    )
+    for qname in RQ_QUEUES_TELEMETRY:
+        lines.append(
+            f'teaminfo_rq_job_duration_seconds_sum{{queue="{qname}"}} '
+            f"{float(telemetry_snap['rq_duration_sum'].get(qname, 0.0)):.6f}"
+        )
+        lines.append(
+            f'teaminfo_rq_job_duration_seconds_count{{queue="{qname}"}} '
+            f"{int(telemetry_snap['rq_duration_count'].get(qname, 0))}"
+        )
+
+    lines.extend(
+        [
+            "# HELP teaminfo_ocr_runs_total Total OCR runs grouped by outcome.",
+            "# TYPE teaminfo_ocr_runs_total counter",
+        ]
+    )
+    for outcome in OCR_OUTCOMES:
+        lines.append(
+            f'teaminfo_ocr_runs_total{{outcome="{outcome}"}} {int(telemetry_snap["ocr_runs"].get(outcome, 0))}'
+        )
+
+    lines.extend(
+        [
+            "# HELP teaminfo_libreoffice_runs_total Total LibreOffice preview conversions grouped by outcome.",
+            "# TYPE teaminfo_libreoffice_runs_total counter",
+        ]
+    )
+    for outcome in LIBREOFFICE_OUTCOMES:
+        lines.append(
+            f'teaminfo_libreoffice_runs_total{{outcome="{outcome}"}} '
+            f"{int(telemetry_snap['libreoffice_runs'].get(outcome, 0))}"
+        )
+
+    if redis_memory:
+        lines.extend(
+            [
+                "# HELP teaminfo_redis_memory_used_bytes Redis used_memory in bytes.",
+                "# TYPE teaminfo_redis_memory_used_bytes gauge",
+            ]
+        )
+        for role, (used_b, _, _) in sorted(redis_memory.items()):
+            lines.append(f'teaminfo_redis_memory_used_bytes{{role="{role}"}} {used_b}')
+        lines.extend(
+            [
+                "# HELP teaminfo_redis_memory_max_bytes Redis maxmemory in bytes (0 if unlimited).",
+                "# TYPE teaminfo_redis_memory_max_bytes gauge",
+            ]
+        )
+        for role, (_, max_b, _) in sorted(redis_memory.items()):
+            lines.append(f'teaminfo_redis_memory_max_bytes{{role="{role}"}} {max_b}')
+        lines.extend(
+            [
+                "# HELP teaminfo_redis_memory_usage_ratio Redis used_memory / maxmemory ratio.",
+                "# TYPE teaminfo_redis_memory_usage_ratio gauge",
+            ]
+        )
+        for role, (_, _, ratio) in sorted(redis_memory.items()):
+            lines.append(f'teaminfo_redis_memory_usage_ratio{{role="{role}"}} {ratio:.6f}')
     response = HttpResponse("\n".join(lines) + "\n", content_type="text/plain; version=0.0.4; charset=utf-8")
     response["Cache-Control"] = "no-store"
     response["X-Content-Type-Options"] = "nosniff"
@@ -560,6 +817,8 @@ def system_status(request):
     rq_worker_count = 0
     rq_queue_depth = 0
     rq_search_queue_depth = 0
+    rq_notifications_queue_depth = 0
+    rq_ocr_queue_depth = 0
     rq_failed_job_count = 0
     rq_dlq_jobs: list[dict] = []
     if not settings.DEV_SYNC_FILE_PROCESSING:
@@ -575,25 +834,25 @@ def system_status(request):
                 conn = redis.from_url(redis_url, socket_connect_timeout=2, socket_timeout=2)
                 redis_available = bool(conn.ping())
                 rq_worker_count = len(Worker.all(connection=conn))
+                queue_depths_map: dict[str, int] = {}
+                for qname in _ALLOWED_DLQ_QUEUES:
+                    try:
+                        q_depth = Queue(qname, connection=conn).count
+                        queue_depths_map[qname] = q_depth if isinstance(q_depth, int) else 0
+                    except Exception:
+                        queue_depths_map[qname] = 0
+                rq_queue_depth = queue_depths_map["default"]
+                rq_search_queue_depth = queue_depths_map["search"]
+                rq_notifications_queue_depth = queue_depths_map["notifications"]
+                rq_ocr_queue_depth = queue_depths_map["ocr"]
                 try:
-                    depth = Queue("default", connection=conn).count
-                    rq_queue_depth = depth if isinstance(depth, int) else 0
-                except Exception:
-                    rq_queue_depth = 0
-                try:
-                    search_depth = Queue("search", connection=conn).count
-                    rq_search_queue_depth = search_depth if isinstance(search_depth, int) else 0
-                except Exception:
-                    rq_search_queue_depth = 0
-                try:
-                    default_reg = FailedJobRegistry("default", connection=conn)
-                    search_reg = FailedJobRegistry("search", connection=conn)
-                    default_failed = default_reg.count
-                    search_failed = search_reg.count
-                    rq_failed_job_count = (default_failed if isinstance(default_failed, int) else 0) + (
-                        search_failed if isinstance(search_failed, int) else 0
+                    failed_registries = [
+                        (qname, FailedJobRegistry(qname, connection=conn)) for qname in _ALLOWED_DLQ_QUEUES
+                    ]
+                    rq_failed_job_count = sum(
+                        reg.count if isinstance(reg.count, int) else 0 for _, reg in failed_registries
                     )
-                    for qname, reg in (("default", default_reg), ("search", search_reg)):
+                    for qname, reg in failed_registries:
                         if len(rq_dlq_jobs) >= 20:
                             break
                         try:
@@ -732,9 +991,12 @@ def system_status(request):
                 group_bytes_map[int(group_id)] = int(total_bytes or 0)
 
     group_storage_rows = []
-    for group in ArchiveGroup.objects.annotate(
+    groups_storage_qs = ArchiveGroup.objects.annotate(
         material_count=Count("materials", filter=Q(materials__deleted_at__isnull=True), distinct=True)
-    ).order_by("name"):
+    ).order_by("name")
+    if is_restricted_security_role(request.user):
+        groups_storage_qs = groups_storage_qs.exclude(sensitivity=ArchiveGroup.Sensitivity.SECRET)
+    for group in groups_storage_qs:
         group_bytes = group_bytes_map.get(group.pk, 0)
         if not group.is_active and group_bytes <= 0:
             continue
@@ -839,6 +1101,8 @@ def system_status(request):
         "rq_worker_count": rq_worker_count,
         "rq_queue_depth": rq_queue_depth,
         "rq_search_queue_depth": rq_search_queue_depth,
+        "rq_notifications_queue_depth": rq_notifications_queue_depth,
+        "rq_ocr_queue_depth": rq_ocr_queue_depth,
         "rq_failed_job_count": rq_failed_job_count,
         "rq_dlq_jobs": rq_dlq_jobs,
         "backup_status": _read_backup_status(),

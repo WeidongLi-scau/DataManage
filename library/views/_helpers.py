@@ -7,7 +7,7 @@ from django.http import Http404
 from django.shortcuts import redirect
 
 from ..models import AuditLog, Material, MaterialVersion, UploadBatchItem
-from ..permissions import accessible_groups, accessible_materials
+from ..permissions import accessible_groups, accessible_materials, is_auditor
 from ..services.audit import scrub_sensitive_audit_value
 from ..services.validation import parse_ascii_int as _parse_ascii_int
 
@@ -57,9 +57,15 @@ def _rq_queue_depth():
     try:
         from django_rq import get_queue
 
-        queue = get_queue("default")
-        depth = queue.count
-        return depth if isinstance(depth, int) else None
+        rq_queues = getattr(settings, "RQ_QUEUES", {}) or {}
+        queue_names = ("default", "ocr") if isinstance(rq_queues, dict) and "ocr" in rq_queues else ("default",)
+        total = 0
+        for qname in queue_names:
+            depth = get_queue(qname).count
+            if not isinstance(depth, int):
+                return None
+            total += depth
+        return total
     except Exception:
         return None
 
@@ -91,7 +97,7 @@ def _enqueue_processing(version_id):
                 material__current_version_id=version.pk,
             ).update(status=version.status, error_message=version.error_message)
         return
-    from django_rq import enqueue
+    import django_rq
 
     max_depth = getattr(settings, "RQ_MAX_QUEUE_DEPTH", 500)
     depth = _compat(
@@ -127,14 +133,34 @@ def _enqueue_processing(version_id):
         return
 
     try:
+        from ..services.ocr import OCR_IMAGE_EXTENSIONS
         from ..services.tasks import build_rq_retry
 
-        enqueue(
-            "library.tasks.process_version",
-            version_id,
-            job_timeout=getattr(settings, "RQ_PROCESS_TIMEOUT", 600),
-            retry=build_rq_retry(),
-        )
+        rq_queues = getattr(settings, "RQ_QUEUES", {}) or {}
+        target_queue = "default"
+        if isinstance(rq_queues, dict) and "ocr" in rq_queues:
+            ext = (
+                MaterialVersion.objects.filter(pk=version_id).values_list("extension", flat=True).first() or ""
+            ).lower()
+            if ext == ".pdf" or ext in OCR_IMAGE_EXTENSIONS:
+                target_queue = "ocr"
+
+        retry_cfg = build_rq_retry()
+        job_timeout = getattr(settings, "RQ_PROCESS_TIMEOUT", 600)
+        if target_queue == "ocr":
+            django_rq.get_queue("ocr").enqueue(
+                "library.tasks.process_version",
+                version_id,
+                job_timeout=job_timeout,
+                retry=retry_cfg,
+            )
+        else:
+            django_rq.enqueue(
+                "library.tasks.process_version",
+                version_id,
+                job_timeout=job_timeout,
+                retry=retry_cfg,
+            )
     except Exception:
         logger.exception("Could not enqueue material processing job %s", version_id)
         version = MaterialVersion.objects.defer("extracted_text").get(pk=version_id)
@@ -165,6 +191,8 @@ def staff_view(view):
         if not request.user.is_authenticated:
             return redirect("login")
         if not (request.user.is_staff or request.user.is_superuser):
+            raise Http404
+        if is_auditor(request.user):
             raise Http404
         return view(request, *args, **kwargs)
 

@@ -1,0 +1,302 @@
+import math
+from urllib.parse import urlencode
+
+from django.contrib.auth.decorators import login_required
+from django.http import Http404
+from django.shortcuts import render
+from django.urls import reverse
+from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_GET
+
+from ..services.stats import (
+    MAX_STATS_YEAR,
+    MIN_STATS_YEAR,
+    StatsGroupNotFoundError,
+    StatsValidationError,
+    build_research_stats,
+    parse_stats_filter_params,
+)
+from ..services.validation import MAX_DB_INT32, parse_ascii_int, strip_nul
+
+
+def _nice_axis_max(max_value: int) -> int:
+    if max_value <= 4:
+        return max(1, max_value)
+    magnitude = 10 ** int(math.floor(math.log10(max_value)))
+    for step in (1, 2, 2.5, 5, 10):
+        candidate = int(math.ceil(max_value / (step * magnitude)) * (step * magnitude))
+        if candidate >= max_value:
+            return max(1, candidate)
+    return max_value
+
+
+def _build_year_bar_chart(year_series: list[dict]) -> dict | None:
+    if not year_series:
+        return None
+    width = 640
+    height = 240
+    left = 48
+    right = 620
+    top = 24
+    bottom = 198
+    plot_w = right - left
+    plot_h = bottom - top
+
+    max_count = max((int(row.get("count") or 0) for row in year_series), default=0)
+    y_max = _nice_axis_max(max_count)
+
+    raw_ticks = sorted({0, max(1, y_max // 4), max(1, y_max // 2), max(1, (y_max * 3) // 4), y_max})
+    if y_max <= 4:
+        raw_ticks = list(range(0, y_max + 1))
+
+    gridlines: list[dict] = []
+    for tick in raw_ticks:
+        y_pos = round(bottom - (tick / y_max) * plot_h, 1)
+        gridlines.append(
+            {
+                "value": tick,
+                "x1": left,
+                "x2": right,
+                "y": y_pos,
+                "label_x": left - 8,
+                "label_y": round(y_pos + 4, 1),
+            }
+        )
+
+    n = len(year_series)
+    slot_w = plot_w / max(1, n)
+    bar_w = round(min(44.0, max(8.0, slot_w * 0.56)), 1)
+    show_every = 1 if n <= 12 else (2 if n <= 24 else 3)
+
+    bars: list[dict] = []
+    for idx, row in enumerate(year_series):
+        cnt = int(row.get("count") or 0)
+        bar_h = round((cnt / y_max) * plot_h, 1) if cnt > 0 else 0.0
+        if cnt > 0 and bar_h < 3.0:
+            bar_h = 3.0
+        bar_x = round(left + idx * slot_w + (slot_w - bar_w) / 2.0, 1)
+        bar_y = round(bottom - bar_h, 1)
+        center_x = round(left + idx * slot_w + slot_w / 2.0, 1)
+        show_label = (idx % show_every == 0) or (idx == n - 1)
+        bars.append(
+            {
+                "label": str(row.get("label") or row.get("year") or ""),
+                "count": cnt,
+                "with_file": int(row.get("with_file") or 0),
+                "x": bar_x,
+                "y": bar_y,
+                "width": bar_w,
+                "height": bar_h,
+                "center_x": center_x,
+                "value_y": max(14.0, round(bar_y - 6.0, 1)),
+                "label_y": bottom + 20,
+                "show_x_label": show_label,
+            }
+        )
+
+    return {
+        "width": width,
+        "height": height,
+        "baseline_y": bottom,
+        "axis_left": left,
+        "axis_right": right,
+        "axis_top": top,
+        "gridlines": gridlines,
+        "bars": bars,
+        "total": sum(int(row.get("count") or 0) for row in year_series),
+    }
+
+
+def _build_horizontal_bar_chart(rows: list[dict], *, bar_class: str = "is-accent") -> dict | None:
+    if not rows:
+        return None
+    total = sum(int(r.get("count") or 0) for r in rows)
+    if total <= 0:
+        return None
+
+    width = 640
+    height = 240
+    label_x = 128
+    bar_x = 140
+    max_bar_w = 368
+    value_x = 520
+    top = 18
+    bottom_pad = 14
+    avail_h = height - top - bottom_pad
+    row_step = avail_h / max(1, len(rows))
+    bar_h = round(min(24.0, max(12.0, row_step * 0.56)), 1)
+    max_cnt = max((int(r.get("count") or 0) for r in rows), default=1) or 1
+
+    items: list[dict] = []
+    for idx, row in enumerate(rows):
+        cnt = int(row.get("count") or 0)
+        pct = float(row.get("percent") or 0.0)
+        row_center_y = top + idx * row_step + row_step / 2.0
+        rect_y = round(row_center_y - bar_h / 2.0, 1)
+        text_y = round(row_center_y + 4.0, 1)
+        bar_w = round((cnt / max_cnt) * max_bar_w, 1) if cnt > 0 else 0.0
+        if cnt > 0 and bar_w < 4.0:
+            bar_w = 4.0
+        items.append(
+            {
+                "key": row.get("key", ""),
+                "label": row.get("label", ""),
+                "count": cnt,
+                "percent": pct,
+                "value_text": f"{cnt} 篇 ({pct:.1f}%)",
+                "label_x": label_x,
+                "text_y": text_y,
+                "bar_x": bar_x,
+                "rect_y": rect_y,
+                "track_w": max_bar_w,
+                "bar_w": bar_w,
+                "bar_h": bar_h,
+                "value_x": value_x,
+                "bar_class": bar_class,
+            }
+        )
+
+    return {
+        "width": width,
+        "height": height,
+        "items": items,
+        "total": total,
+    }
+
+
+def _build_sla_bar_chart(review_sla: dict) -> dict | None:
+    with_due = int(review_sla.get("with_due_date_count") or 0)
+    if with_due <= 0:
+        return None
+    on_track = int(review_sla.get("on_track_count") or 0)
+    due_soon = int(review_sla.get("due_soon_count") or 0)
+    overdue = int(review_sla.get("overdue_count") or 0)
+
+    width = 640
+    height = 76
+    bar_x = 16
+    bar_y = 20
+    bar_w = 608
+    bar_h = 26
+
+    segments: list[dict] = []
+    curr_x = float(bar_x)
+    raw_parts = [
+        ("on_track", "按期推进", on_track, "stats-bar-ok"),
+        ("due_soon", "即将到期", due_soon, "stats-bar-warn"),
+        ("overdue", "已逾期", overdue, "stats-bar-bad"),
+    ]
+    non_zero = [(k, lbl, cnt, cls) for k, lbl, cnt, cls in raw_parts if cnt > 0]
+    for idx, (key, label, cnt, css_cls) in enumerate(non_zero):
+        if idx == len(non_zero) - 1:
+            seg_w = round((bar_x + bar_w) - curr_x, 1)
+        else:
+            seg_w = round((cnt / with_due) * bar_w, 1)
+        segments.append(
+            {
+                "key": key,
+                "label": label,
+                "count": cnt,
+                "percent": round(cnt * 100.0 / with_due, 1),
+                "x": round(curr_x, 1),
+                "y": bar_y,
+                "width": max(2.0, seg_w),
+                "height": bar_h,
+                "css_class": css_cls,
+            }
+        )
+        curr_x += seg_w
+
+    return {
+        "width": width,
+        "height": height,
+        "bar_x": bar_x,
+        "bar_y": bar_y,
+        "bar_w": bar_w,
+        "bar_h": bar_h,
+        "segments": segments,
+        "total": with_due,
+    }
+
+
+@login_required
+@never_cache
+@require_GET
+def research_stats(request):
+    filter_error = ""
+    raw_group = strip_nul(request.GET.get("group", "")).strip()
+    raw_year_from = strip_nul(request.GET.get("year_from", "")).strip()
+    raw_year_to = strip_nul(request.GET.get("year_to", "")).strip()
+
+    group_id: int | None = None
+    if raw_group:
+        group_id = parse_ascii_int(raw_group, min_value=1, max_value=MAX_DB_INT32)
+        if group_id is None:
+            raise Http404
+
+    year_from: int | None = None
+    year_to: int | None = None
+    try:
+        _, year_from, year_to = parse_stats_filter_params(request.GET)
+    except StatsValidationError as exc:
+        filter_error = exc.message
+        year_from = None
+        year_to = None
+
+    try:
+        stats = build_research_stats(
+            request.user,
+            group_id=group_id,
+            year_from=year_from,
+            year_to=year_to,
+        )
+    except StatsGroupNotFoundError as exc:
+        raise Http404 from exc
+
+    selected_group_obj = None
+    if group_id is not None:
+        selected_group_obj = next((g for g in stats["groups"] if g["id"] == group_id), None)
+
+    pub_query_params: dict[str, str] = {}
+    if group_id is not None:
+        pub_query_params["group"] = str(group_id)
+    if year_from is not None:
+        pub_query_params["year_from"] = str(year_from)
+    if year_to is not None:
+        pub_query_params["year_to"] = str(year_to)
+    publications_filtered_url = (
+        f"{reverse('publications')}?{urlencode(pub_query_params)}" if pub_query_params else reverse("publications")
+    )
+
+    year_chart = _build_year_bar_chart(stats["year_series"])
+    cas_chart = _build_horizontal_bar_chart(stats["cas_distribution"], bar_class="is-accent")
+    ccf_chart = _build_horizontal_bar_chart(stats["ccf_distribution"], bar_class="is-indigo")
+    role_chart = _build_horizontal_bar_chart(stats["author_role_summary"], bar_class="is-teal")
+    sla_chart = _build_sla_bar_chart(stats["review_sla"])
+
+    has_active_filters = bool(group_id is not None or year_from is not None or year_to is not None)
+
+    return render(
+        request,
+        "library/stats.html",
+        {
+            "stats": stats,
+            "groups": stats["groups"],
+            "selected_group": selected_group_obj,
+            "filter_values": {
+                "group": str(group_id) if group_id is not None else "",
+                "year_from": str(year_from) if year_from is not None else raw_year_from,
+                "year_to": str(year_to) if year_to is not None else raw_year_to,
+            },
+            "min_stats_year": MIN_STATS_YEAR,
+            "max_stats_year": MAX_STATS_YEAR,
+            "has_active_filters": has_active_filters,
+            "filter_error": filter_error,
+            "publications_filtered_url": publications_filtered_url,
+            "year_chart": year_chart,
+            "cas_chart": cas_chart,
+            "ccf_chart": ccf_chart,
+            "role_chart": role_chart,
+            "sla_chart": sla_chart,
+        },
+    )

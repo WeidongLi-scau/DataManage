@@ -11,8 +11,9 @@ from django.contrib import messages
 from django.contrib.auth import get_user_model, login, logout, update_session_auth_hash
 from django.contrib.auth.decorators import login_required
 from django.contrib.sessions.models import Session
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
-from django.db import connection, transaction
+from django.db import transaction
 from django.db.models import Prefetch, Q
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -28,12 +29,13 @@ from ..forms import LoginForm, PersonalAccessTokenCreateForm, PersonalProfileFor
 from ..models import (
     ArchiveGroup,
     AuditLog,
+    GroupMembership,
     PersonalAccessToken,
     UserAccountState,
     UserSession,
     UserTOTPDevice,
 )
-from ..permissions import accessible_groups
+from ..permissions import accessible_groups, is_auditor, is_ops_admin, is_restricted_security_role
 from ..services.audit import build_audit_diff
 from ..services.oidc_ldap import (
     OIDCAuthError,
@@ -41,6 +43,7 @@ from ..services.oidc_ldap import (
     build_oidc_authorize_url,
     exchange_oidc_code,
     fetch_oidc_claims,
+    generate_pkce_pair,
     is_oidc_enabled,
     resolve_oidc_redirect_uri,
     resolve_oidc_user,
@@ -180,6 +183,12 @@ def record_user_session(request, user, *, client_ip: str = "") -> UserSession | 
             "revoked_at": None,
         },
     )
+    throttle_seconds = max(0, int(getattr(settings, "USER_SESSION_LAST_SEEN_THROTTLE_SECONDS", 300)))
+    if throttle_seconds > 0:
+        try:
+            cache.set(f"usess_seen:v1:{session_key}", 1, timeout=throttle_seconds)
+        except Exception:
+            pass
     return sess_obj
 
 
@@ -220,16 +229,12 @@ def _is_login_throttled(username, client_ip):
         return False
 
     cutoff = timezone.now() - timedelta(seconds=window_seconds)
-    ip_filter = (
-        {"details__contains": {"remote_ip": client_ip}}
-        if connection.features.supports_json_field_contains
-        else {"details__remote_ip": client_ip}
-    )
+    norm_ip = str(client_ip or "").strip()[:64]
     if ip_limit > 0:
         ip_failures = AuditLog.objects.filter(
             action="login.failure",
             created_at__gte=cutoff,
-            **ip_filter,
+            remote_ip=norm_ip,
         ).count()
         if ip_failures >= ip_limit:
             return True
@@ -238,26 +243,23 @@ def _is_login_throttled(username, client_ip):
     user_key = raw_username.casefold()
     if user_limit > 0 and user_key:
         entries = (
-            AuditLog.objects.filter(created_at__gte=cutoff)
-            .filter(
-                Q(action="login.failure", **ip_filter)
-                | Q(action="login.success", actor__username__iexact=raw_username, **ip_filter)
+            AuditLog.objects.filter(
+                created_at__gte=cutoff,
+                remote_ip=norm_ip,
             )
+            .filter(Q(action="login.failure") | Q(action="login.success", actor__username__iexact=raw_username))
             .select_related("actor")
             .order_by("-created_at", "-pk")
         )
         consecutive_user_failures = 0
         for entry in entries:
             details = entry.details or {}
+            entry_ip = entry.remote_ip or details.get("remote_ip") or ""
             if entry.action == "login.success":
-                if (
-                    entry.actor_id
-                    and entry.actor.username.casefold() == user_key
-                    and details.get("remote_ip") == client_ip
-                ):
+                if entry.actor_id and entry.actor.username.casefold() == user_key and entry_ip == norm_ip:
                     break
                 continue
-            if (details.get("username") or "").strip().casefold() == user_key and details.get("remote_ip") == client_ip:
+            if (details.get("username") or "").strip().casefold() == user_key and entry_ip == norm_ip:
                 consecutive_user_failures += 1
                 if consecutive_user_failures >= user_limit:
                     return True
@@ -418,14 +420,15 @@ def login_2fa(request):
         else:
             raw_code = strip_nul(request.POST.get("code") or "").strip()
             compact = re.sub(r"[\s-]+", "", raw_code)
+            is_six_digit_totp = bool(re.fullmatch(r"\d{6}", compact))
             verified = False
-            if re.fullmatch(r"\d{6}", compact):
+            if is_six_digit_totp:
                 try:
                     verified = verify_device_totp(device, compact)
                 except ValueError:
                     logger.warning("TOTP device verification raised ValueError for user_id=%s", user.pk)
                     verified = False
-            if not verified and compact:
+            elif compact:
                 if consume_recovery_code(device, raw_code):
                     verified = True
                     AuditLog.objects.create(
@@ -478,8 +481,10 @@ def oidc_login(request):
         return redirect("home")
     state = secrets.token_urlsafe(24)
     nonce = secrets.token_urlsafe(24)
+    code_verifier, code_challenge = generate_pkce_pair()
     request.session["_oidc_state"] = state
     request.session["_oidc_nonce"] = nonce
+    request.session["_oidc_code_verifier"] = code_verifier
     next_url = (request.GET.get("next") or "").strip()
     if next_url and url_has_allowed_host_and_scheme(next_url, {request.get_host()}, require_https=request.is_secure()):
         request.session["_oidc_next"] = next_url
@@ -491,6 +496,8 @@ def oidc_login(request):
             request,
             state=state,
             nonce=nonce,
+            code_challenge=code_challenge,
+            code_challenge_method="S256",
             callback_path=callback_path,
         )
     except OIDCAuthError:
@@ -506,10 +513,16 @@ def oidc_callback(request):
     client_ip = _compat("_get_client_ip", _get_client_ip, _ORIG_GET_CLIENT_IP, "library.views")(request)
     expected_state = request.session.pop("_oidc_state", "")
     expected_nonce = request.session.pop("_oidc_nonce", "")
+    code_verifier = request.session.pop("_oidc_code_verifier", "")
     next_url = request.session.pop("_oidc_next", "")
 
     received_state = strip_nul(request.GET.get("state") or "").strip()
-    if not expected_state or not received_state or not hmac.compare_digest(expected_state, received_state):
+    if (
+        not expected_state
+        or not received_state
+        or not hmac.compare_digest(expected_state, received_state)
+        or not expected_nonce
+    ):
         AuditLog.objects.create(
             action="login.failure",
             details={"remote_ip": client_ip, "reason": "oidc_state_mismatch"},
@@ -533,7 +546,7 @@ def oidc_callback(request):
     callback_path = _safe_reverse("login_oidc_callback") or "/login/oidc/callback/"
     redirect_uri = resolve_oidc_redirect_uri(request, callback_path=callback_path)
     try:
-        token_payload = exchange_oidc_code(code, redirect_uri=redirect_uri)
+        token_payload = exchange_oidc_code(code, redirect_uri=redirect_uri, code_verifier=code_verifier)
         claims = fetch_oidc_claims(token_payload, expected_nonce=expected_nonce)
         user = resolve_oidc_user(claims)
     except OIDCAuthError:
@@ -1235,10 +1248,24 @@ def agent_skill_sha256sums(request):
 @staff_view
 @never_cache
 def reset_member_password(request, user_id):
+    if is_auditor(request.user):
+        raise Http404
     member = get_object_or_404(get_user_model(), pk=user_id)
     if member.pk == request.user.pk:
         return redirect("personal_settings")
-    if not request.user.is_superuser and (member.is_superuser or member.is_staff):
+    if is_ops_admin(request.user) or is_restricted_security_role(request.user):
+        in_secret_group = (
+            GroupMembership.objects.filter(
+                user=member,
+                group__sensitivity=ArchiveGroup.Sensitivity.SECRET,
+            ).exists()
+            or ArchiveGroup.objects.filter(sensitivity=ArchiveGroup.Sensitivity.SECRET)
+            .filter(Q(members=member) | Q(managers=member))
+            .exists()
+        )
+        if member.is_superuser or member.is_staff or is_restricted_security_role(member) or in_secret_group:
+            raise Http404
+    elif not request.user.is_superuser and (member.is_superuser or member.is_staff):
         raise Http404
     credentials = None
     if request.method == "POST":

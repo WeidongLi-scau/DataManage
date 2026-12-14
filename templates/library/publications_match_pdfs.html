@@ -1,0 +1,161 @@
+{% extends 'library/base.html' %}{% load static %}
+{% block title %}批量智能匹配 PDF · 组内资料库{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/upload.css' %}">{% endblock %}
+{% block extra_js %}<script src="{% static 'library/js/publications-match.js' %}" defer></script>{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <h1 id="match-pdf-page-title">批量智能匹配 PDF</h1>
+    <p>为暂无附件（<code>has_file=0</code>）的已发表成果批量自动匹配并挂载 PDF 原件。</p>
+  </div>
+  <div class="heading-actions">
+    <a class="button ghost" href="{% url 'publications' %}">返回已发表成果</a>
+  </div>
+</div>
+
+{% if errors %}
+  <div class="alert error" role="alert">
+    <div>
+      <strong>操作未能完成：</strong>
+      <ul>
+        {% for err in errors %}
+          <li>{{ err }}</li>
+        {% endfor %}
+      </ul>
+    </div>
+  </div>
+{% endif %}
+
+{% if is_restricted %}
+  <section class="manage-panel">
+    <h2>权限受限</h2>
+    <p class="muted">当前安全审计或运维角色不可修改或挂载成果附件。</p>
+  </section>
+{% elif step == 'confirm' %}
+  <section class="manage-panel" aria-labelledby="match-confirm-heading">
+    <div class="upload-section-head">
+      <h2 id="match-confirm-heading">核对匹配结果 · 已上传 <span class="tabular">{{ staged_items|length }}</span> 份 PDF（自动匹配 <span class="tabular">{{ matched_count }}</span> 份）</h2>
+      <p class="field-help">支持按 DOI、arXiv ID 与规范化标题自动匹配；可在下方下拉框手动调整或取消挂载，同一成果不可重复挂载多份 PDF。</p>
+    </div>
+
+    <form method="post" action="{% url 'publications_match_pdfs' %}" class="manage-form" data-match-confirm-form>
+      {% csrf_token %}
+      <input type="hidden" name="step" value="confirm">
+      <input type="hidden" name="staging_token" value="{{ staging_token }}">
+
+      <div id="match-pdf-dup-target-alert" class="alert error" role="alert" hidden>
+        <span>检测到多份 PDF 选择了同一条目标成果，请调整后再提交。</span>
+      </div>
+
+      <div class="table-wrap">
+        <table class="manage-table">
+          <caption>PDF 与无附件成果配对核对表</caption>
+          <thead>
+            <tr>
+              <th scope="col">PDF 文件</th>
+              <th scope="col">提取线索（DOI / arXiv / 标题）</th>
+              <th scope="col">匹配方式</th>
+              <th scope="col">挂载目标成果（has_file=0）</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for item in staged_items %}
+              <tr>
+                <td data-label="PDF 文件">
+                  <strong>{{ item.original_name }}</strong>
+                  <div class="muted tabular">{{ item.file_size|filesizeformat }}</div>
+                </td>
+                <td data-label="提取线索">
+                  <div class="bib-cell-stack">
+                    {% if item.title %}<span>{{ item.title|truncatechars:90 }}</span>{% endif %}
+                    {% if item.doi %}<small class="muted">DOI: <code>{{ item.doi }}</code></small>{% endif %}
+                    {% if item.arxiv_id %}<small class="muted">arXiv: <code>{{ item.arxiv_id }}</code></small>{% endif %}
+                  </div>
+                </td>
+                <td data-label="匹配方式">
+                  {% if item.match_method == 'doi' %}
+                    <span class="processing-pill ready">DOI 精确匹配</span>
+                  {% elif item.match_method == 'arxiv_id' %}
+                    <span class="processing-pill ready">arXiv ID 精确匹配</span>
+                  {% elif item.match_method == 'title' %}
+                    <span class="processing-pill ready">标题相似度 {{ item.match_score }}</span>
+                  {% else %}
+                    <span class="processing-pill pending">未自动匹配</span>
+                  {% endif %}
+                </td>
+                <td data-label="挂载目标成果">
+                  <label class="visually-hidden" for="match-pdf-select-{{ item.pdf_index }}">为 {{ item.original_name }} 选择目标成果</label>
+                  <select id="match-pdf-select-{{ item.pdf_index }}" name="match_pdf_{{ item.pdf_index }}" data-match-target-select data-searchable="true">
+                    <option value="">暂不挂载（跳过此 PDF）</option>
+                    {% for cand in candidates %}
+                      <option value="{{ cand.material_id }}" {% if item.matched_material_id == cand.material_id %}selected{% endif %}>
+                        {{ cand.title|truncatechars:72 }}{% if cand.publication_year %} ({{ cand.publication_year }}){% endif %}{% if cand.doi %} · {{ cand.doi }}{% endif %}
+                      </option>
+                    {% endfor %}
+                  </select>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="form-actions">
+        <a class="button ghost" href="{% url 'publications_match_pdfs' %}">重新上传 PDF</a>
+        <button type="submit" class="button primary" data-match-confirm-submit>确认挂载并入队解析</button>
+      </div>
+    </form>
+  </section>
+{% elif step == 'done' and attach_result %}
+  <section class="manage-panel" aria-labelledby="match-done-heading">
+    <h2 id="match-done-heading">批量挂载结果</h2>
+    <p>已成功挂载 <strong class="tabular">{{ attach_result.attached_count }}</strong> 份 PDF，未挂载 <strong class="tabular">{{ attach_result.conflict_count|add:attach_result.error_count }}</strong> 份。</p>
+    {% if attach_result.attached %}
+      <ul class="relation-list">
+        {% for row in attach_result.attached %}
+          <li class="relation-item">
+            <a href="{% url 'material_detail' row.material_id %}">{{ row.title }}</a>
+            <span class="muted">{{ row.filename }} (v{{ row.version_number }})</span>
+          </li>
+        {% endfor %}
+      </ul>
+    {% endif %}
+    <div class="form-actions">
+      <a class="button secondary" href="{% url 'publications_match_pdfs' %}">继续匹配更多 PDF</a>
+      <a class="button primary" href="{% url 'publications' %}">返回已发表成果</a>
+    </div>
+  </section>
+{% else %}
+  <form method="post" enctype="multipart/form-data" action="{% url 'publications_match_pdfs' %}" class="form-layout" aria-labelledby="match-pdf-page-title">
+    {% csrf_token %}
+    <input type="hidden" name="step" value="preview">
+
+    <section class="form-card">
+      <div class="upload-section-head">
+        <h2>选择待匹配的 PDF 原件</h2>
+        <span class="muted tabular">当前可挂载无附件成果：{{ candidates_count }} 条 · 单批上限 {{ max_batch_files }} 份（单文件 ≤ {{ max_upload_size_label }}）</span>
+      </div>
+      {% if candidates_count == 0 %}
+        <div class="alert warning" role="status">
+          <span>当前没有可编辑的无附件已发表成果（<code>has_file=0</code>）。</span>
+        </div>
+      {% endif %}
+      <div class="drop-zone" id="match-pdf-drop-zone">
+        <span class="upload-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v5h14v-5"/></svg></span>
+        <label for="match-pdf-files"><strong>选择一个或多个 PDF 文件<span data-drop-hint data-js-only>，或拖放到这里</span></strong></label>
+        <small id="match-pdf-help">系统将自动解析 PDF 前两页 DOI、arXiv ID 与标题进行智能配对，并在下一步人工确认。</small>
+        <input id="match-pdf-files" type="file" name="pdf_files" multiple accept=".pdf,application/pdf" required aria-describedby="match-pdf-help match-pdf-selected-summary">
+        <div class="drop-zone-actions">
+          <label for="match-pdf-files" class="button sm secondary" data-js-only>选择 PDF 文件</label>
+        </div>
+      </div>
+      <p id="match-pdf-selected-summary" class="selected-files" role="status">尚未选择 PDF 文件</p>
+      <ul id="match-pdf-selected-list" class="match-pdf-preview-list" hidden></ul>
+      <div class="form-actions">
+        <a class="button ghost" href="{% url 'publications' %}">取消</a>
+        <button type="submit" class="button primary">上传并智能匹配</button>
+      </div>
+    </section>
+  </form>
+{% endif %}
+{% endblock %}

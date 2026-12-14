@@ -1,9 +1,13 @@
+import hashlib
+import hmac
 import logging
+from pathlib import Path
+import time
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
-from django.http import FileResponse, Http404, HttpResponse, JsonResponse
+from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import NoReverseMatch, reverse
 from django.utils import timezone
@@ -14,7 +18,14 @@ from django.views.decorators.http import require_http_methods
 
 from ..models import AuditLog, ExternalShareLink
 from ..permissions import accessible_materials, can_manage_material
-from ..services.preview import TEXT_PREVIEW_MIME_TYPES, can_preview_version, read_bounded_text
+from ..services.preview import (
+    TEXT_PREVIEW_MIME_TYPES,
+    TIFF_PREVIEW_EXTENSIONS,
+    build_preview_context,
+    can_preview_version,
+    read_bounded_text,
+    render_tiff_page_png,
+)
 from ..services.shares import (
     DEFAULT_SHARE_TTL_HOURS,
     ShareLinkError,
@@ -26,14 +37,65 @@ from ..services.shares import (
     verify_share_passcode,
 )
 from ..services.validation import MAX_DB_INT32, parse_ascii_int, strip_nul
-from ..services.watermark import apply_pdf_watermark, is_watermark_required_for_material
+from ..services.watermark import EncryptedPdfWatermarkError, is_watermark_required_for_material
 from .auth import _get_client_ip
-from .files import _PREVIEW_SANDBOX_CSP, _preview_asset
+from .files import (
+    _PREVIEW_SANDBOX_CSP,
+    _build_file_response,
+    _build_watermarked_pdf_response,
+    _preview_asset,
+)
 
 logger = logging.getLogger(__name__)
 
 _SHARE_DENY_AUDIT_LIMIT = 20
 _SHARE_DENY_AUDIT_WINDOW = 60
+_SHARE_VIEW_GRANT_TTL_SECONDS = 600
+
+
+def _passcode_session_digest(passcode_hash: str) -> str:
+    return hashlib.sha256((passcode_hash or "").encode("utf-8")).hexdigest()[:32]
+
+
+def _active_share_view_grant(request, link: ExternalShareLink, *, now_ts: float | None = None) -> dict | None:
+    grant_key = f"_share_view_granted_{link.pk}"
+    grant = request.session.get(grant_key)
+    if not isinstance(grant, dict):
+        return None
+    expires_at = grant.get("expires_at")
+    remaining_downloads = grant.get("remaining_downloads")
+    passcode_digest = grant.get("passcode_digest")
+    if (
+        isinstance(expires_at, bool)
+        or not isinstance(expires_at, (int, float))
+        or isinstance(remaining_downloads, bool)
+        or not isinstance(remaining_downloads, int)
+    ):
+        return None
+    current_ts = time.time() if now_ts is None else now_ts
+    if expires_at <= current_ts:
+        return None
+    expected_digest = _passcode_session_digest(link.passcode_hash) if link.passcode_hash else ""
+    if not isinstance(passcode_digest, str) or not hmac.compare_digest(passcode_digest, expected_digest):
+        return None
+    return grant
+
+
+def _store_share_view_grant(
+    request,
+    link: ExternalShareLink,
+    *,
+    remaining_downloads: int,
+    now_ts: float | None = None,
+) -> None:
+    grant_key = f"_share_view_granted_{link.pk}"
+    current_ts = time.time() if now_ts is None else now_ts
+    expected_digest = _passcode_session_digest(link.passcode_hash) if link.passcode_hash else ""
+    request.session[grant_key] = {
+        "expires_at": current_ts + _SHARE_VIEW_GRANT_TTL_SECONDS,
+        "remaining_downloads": max(0, int(remaining_downloads)),
+        "passcode_digest": expected_digest,
+    }
 
 
 def _safe_share_public_url(token: str) -> str:
@@ -91,47 +153,52 @@ def _serve_share_file(request, link: ExternalShareLink, *, as_attachment: bool) 
             resp["Cache-Control"] = "private, no-store"
             resp["Content-Security-Policy"] = csp
             return resp
+        if (version.extension or "").lower() in TIFF_PREVIEW_EXTENSIONS and request.GET.get("raw") != "1":
+            page_num = parse_ascii_int(request.GET.get("page"), min_value=1, max_value=1000) or 1
+            try:
+                png_bytes = render_tiff_page_png(
+                    version.original_file,
+                    page_num,
+                    sha256=getattr(version, "sha256", "") or "",
+                )
+            except (OSError, ValueError) as exc:
+                raise Http404 from exc
+            resp = HttpResponse(png_bytes, content_type="image/png")
+            resp["Content-Disposition"] = content_disposition_header(False, f"{Path(filename).stem}_p{page_num}.png")
+            resp["X-Content-Type-Options"] = "nosniff"
+            resp["Cache-Control"] = "private, no-store"
+            resp["Content-Security-Policy"] = csp
+            return resp
 
     if is_pdf and is_watermark_required_for_material(material):
         try:
-            with file_field.open("rb") as fh:
-                raw_bytes = fh.read()
-            request_id = getattr(request, "request_id", "") or request.META.get("HTTP_X_REQUEST_ID", "")
-            wm_bytes = apply_pdf_watermark(
-                raw_bytes,
-                username=f"share:{link.token_prefix}",
-                request_id=request_id,
+            return _build_watermarked_pdf_response(
+                request,
+                file_field,
+                filename=filename,
+                as_attachment=as_attachment,
+                csp=csp,
+                watermark_identity=f"share:{link.pk}:{link.token_prefix}",
+                watermark_username=f"share:{link.token_prefix}",
+                file_sha256=getattr(version, "sha256", "") or "",
             )
-        except Exception as exc:
+        except (EncryptedPdfWatermarkError, ValueError, OSError) as exc:
             logger.warning("Failed to watermark shared PDF link=%s material=%s", link.pk, material.pk, exc_info=True)
             raise Http404 from exc
-        resp = HttpResponse(wm_bytes, content_type="application/pdf")
-        resp["Content-Disposition"] = content_disposition_header(as_attachment, filename)
-        resp["Content-Length"] = str(len(wm_bytes))
-        resp["X-Content-Type-Options"] = "nosniff"
-        resp["Cache-Control"] = "private, no-store"
-        resp["X-Watermark-Applied"] = "1"
-        if csp:
-            resp["Content-Security-Policy"] = csp
-        return resp
 
     try:
-        fh = file_field.open("rb")
+        return _build_file_response(
+            request,
+            file_field,
+            version=version,
+            filename=filename,
+            content_type=content_type,
+            as_attachment=as_attachment,
+            is_preview=not as_attachment,
+            csp=csp,
+        )
     except OSError as exc:
         raise Http404 from exc
-    resp = FileResponse(
-        fh,
-        as_attachment=as_attachment,
-        filename=filename,
-        content_type=content_type,
-    )
-    if not as_attachment:
-        resp["Content-Disposition"] = content_disposition_header(False, filename)
-    resp["X-Content-Type-Options"] = "nosniff"
-    resp["Cache-Control"] = "private, no-store"
-    if csp:
-        resp["Content-Security-Policy"] = csp
-    return resp
 
 
 @never_cache
@@ -156,11 +223,23 @@ def public_share_view(request, token):
 
     wants_download = request.GET.get("download") in {"1", "true", "yes"}
     wants_preview = request.GET.get("preview") in {"1", "true", "yes"}
-    is_subresource = bool(wants_download or wants_preview)
-    grant_key = f"_share_view_granted_{link.pk}"
-    has_session_grant = bool(request.session.get(grant_key))
+    has_subresource_nav = (
+        not wants_preview
+        and not wants_download
+        and any(param in request.GET for param in ("tiff_page", "sheet", "tpage"))
+    )
+    now_ts = time.time()
+    active_grant = _active_share_view_grant(request, link, now_ts=now_ts)
+    can_reuse_grant_when_exhausted = bool(
+        active_grant is not None
+        and (
+            (wants_preview and not wants_download)
+            or (wants_download and active_grant["remaining_downloads"] >= 1)
+            or has_subresource_nav
+        )
+    )
 
-    if link.max_views is not None and link.view_count >= link.max_views and not (is_subresource and has_session_grant):
+    if link.max_views is not None and link.view_count >= link.max_views and not can_reuse_grant_when_exhausted:
         AuditLog.objects.create(
             actor=None,
             action="share_link.access_denied",
@@ -177,17 +256,19 @@ def public_share_view(request, token):
     share_url = _safe_share_public_url(token)
 
     if link.passcode_hash:
+        expected_digest = _passcode_session_digest(link.passcode_hash)
         verified_map = request.session.get("verified_share_links") or {}
         if not isinstance(verified_map, dict):
             verified_map = {}
-        is_unlocked = verified_map.get(str(link.pk)) == link.passcode_hash[:16]
+        stored_digest = verified_map.get(str(link.pk))
+        is_unlocked = isinstance(stored_digest, str) and hmac.compare_digest(stored_digest, expected_digest)
 
         if request.method == "POST":
             submitted = request.POST.get("passcode", "")
             ok, fail_reason = verify_share_passcode(link, submitted, client_ip=client_ip)
             if ok:
                 new_map = dict(verified_map)
-                new_map[str(link.pk)] = link.passcode_hash[:16]
+                new_map[str(link.pk)] = expected_digest
                 request.session["verified_share_links"] = new_map
                 return redirect(share_url)
             AuditLog.objects.create(
@@ -249,21 +330,58 @@ def public_share_view(request, token):
         )
         raise Http404
 
-    if not (is_subresource and has_session_grant):
-        if not consume_share_view(link):
-            AuditLog.objects.create(
-                actor=None,
-                action="share_link.access_denied",
-                object_type="ExternalShareLink",
-                object_id=str(link.pk),
-                details={
-                    "reason": "max_views_or_expired",
-                    "token_prefix": link.token_prefix,
-                    "remote_ip": client_ip,
-                },
-            )
-            raise Http404
-        request.session[grant_key] = True
+    if wants_download:
+        if active_grant is not None and active_grant["remaining_downloads"] >= 1:
+            updated_grant = dict(active_grant)
+            updated_grant["remaining_downloads"] = active_grant["remaining_downloads"] - 1
+            request.session[f"_share_view_granted_{link.pk}"] = updated_grant
+        else:
+            if not consume_share_view(link):
+                AuditLog.objects.create(
+                    actor=None,
+                    action="share_link.access_denied",
+                    object_type="ExternalShareLink",
+                    object_id=str(link.pk),
+                    details={
+                        "reason": "max_views_or_expired",
+                        "token_prefix": link.token_prefix,
+                        "remote_ip": client_ip,
+                    },
+                )
+                raise Http404
+            _store_share_view_grant(request, link, remaining_downloads=0, now_ts=now_ts)
+    elif wants_preview:
+        if active_grant is None:
+            if not consume_share_view(link):
+                AuditLog.objects.create(
+                    actor=None,
+                    action="share_link.access_denied",
+                    object_type="ExternalShareLink",
+                    object_id=str(link.pk),
+                    details={
+                        "reason": "max_views_or_expired",
+                        "token_prefix": link.token_prefix,
+                        "remote_ip": client_ip,
+                    },
+                )
+                raise Http404
+            _store_share_view_grant(request, link, remaining_downloads=1, now_ts=now_ts)
+    else:
+        if not (active_grant is not None and has_subresource_nav):
+            if not consume_share_view(link):
+                AuditLog.objects.create(
+                    actor=None,
+                    action="share_link.access_denied",
+                    object_type="ExternalShareLink",
+                    object_id=str(link.pk),
+                    details={
+                        "reason": "max_views_or_expired",
+                        "token_prefix": link.token_prefix,
+                        "remote_ip": client_ip,
+                    },
+                )
+                raise Http404
+            _store_share_view_grant(request, link, remaining_downloads=1, now_ts=now_ts)
 
     mode = "download" if wants_download else ("preview" if wants_preview else "page")
     AuditLog.objects.create(
@@ -288,6 +406,33 @@ def public_share_view(request, token):
     material = link.material
     version = material.current_version
     remaining_views = max(0, link.max_views - link.view_count) if link.max_views is not None else None
+    can_preview = bool(version and can_preview_version(version))
+    preview_context: dict = {}
+    if can_preview:
+        sheet_index = parse_ascii_int(request.GET.get("sheet"), min_value=0, max_value=100) or 0
+        table_page = parse_ascii_int(request.GET.get("tpage"), min_value=1, max_value=1000) or 1
+        tiff_page = parse_ascii_int(request.GET.get("tiff_page"), min_value=1, max_value=1000) or 1
+        initial_pdf_page = parse_ascii_int(request.GET.get("page"), min_value=1, max_value=MAX_DB_INT32)
+        preview_content_url = f"{share_url}?preview=1"
+        preview_context = build_preview_context(
+            version,
+            preview_url=preview_content_url,
+            include_extracted_text=False,
+            sheet_index=sheet_index,
+            table_page=table_page,
+            tiff_page=tiff_page,
+            diagram_frame_url="",
+        )
+        preview_context.update(
+            {
+                "preview_version": version,
+                "preview_content_url": preview_content_url,
+                "download_url": f"{share_url}?download=1" if link.allow_download else "",
+                "preview_is_share": True,
+                "initial_pdf_page": initial_pdf_page,
+                "can_annotate": False,
+            }
+        )
     return render(
         request,
         "library/share_public.html",
@@ -297,13 +442,14 @@ def public_share_view(request, token):
             "material": material,
             "version": version,
             "allow_download": link.allow_download,
-            "can_preview": bool(version and can_preview_version(version)),
+            "can_preview": can_preview,
             "watermark_applied": bool(
                 version and (version.extension or "").lower() == ".pdf" and is_watermark_required_for_material(material)
             ),
             "remaining_views": remaining_views,
             "share_url": share_url,
             "expires_at": link.expires_at,
+            **preview_context,
         },
     )
 

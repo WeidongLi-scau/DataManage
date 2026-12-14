@@ -52,7 +52,7 @@
         {% for item in resume_items %}
           <li class="workbench-item workbench-continue-item">
             <div class="workbench-item-top">
-              <a class="workbench-item-title" href="{% url 'material_detail' item.material_id %}" data-resume-link>{{ item.title }}</a>
+              <a class="workbench-item-title" href="{% url 'material_detail' item.material_id %}{% if item.is_pdf and item.resume_page and item.resume_page > 1 %}?page={{ item.resume_page }}#sec-preview{% endif %}" data-resume-link>{{ item.title }}</a>
               {% if item.extension %}
                 <span class="file-badge" data-ext="{{ item.extension|lower }}" aria-hidden="true">{{ item.extension|upper }}</span>
               {% endif %}
@@ -63,8 +63,10 @@
                 data-resume-material-id="{{ item.material_id }}"
                 data-resume-version-id="{{ item.version_id|default:'' }}"
                 data-resume-is-pdf="{% if item.is_pdf %}1{% else %}0{% endif %}"
-                hidden
-              ></span>
+                data-resume-page="{{ item.resume_page|default:'' }}"
+                data-resume-ts="{% if item.resume_page and item.progress_updated_at %}{{ item.progress_updated_at|date:'U' }}{{ item.progress_updated_at|date:'u'|slice:':3' }}{% else %}0{% endif %}"
+                {% if not item.is_pdf or not item.resume_page or item.resume_page <= 1 %}hidden{% endif %}
+              >{% if item.is_pdf and item.resume_page and item.resume_page > 1 %}读至第 {{ item.resume_page }} 页 · 续读{% endif %}</span>
               {% if item.accessed_at %}
                 <span>最近访问：<time class="tabular" datetime="{{ item.accessed_at|date:'c' }}">{{ item.accessed_at|date:"Y-m-d H:i" }}</time></span>
               {% endif %}

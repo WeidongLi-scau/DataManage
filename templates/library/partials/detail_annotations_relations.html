@@ -1,0 +1,373 @@
+{% load library_extras %}
+<span id="sec-annotations" class="detail-sec-anchor" aria-hidden="true"></span>
+<section id="annotations-section" class="detail-card collab-section" aria-labelledby="annotations-heading">
+  <div class="collab-head">
+    <h2 id="annotations-heading">版本批注与讨论 · <span class="tabular">{{ annotations|length }}</span> 条</h2>
+    <div class="annotation-filter-controls">
+      <a
+        class="button sm {% if ann_filter == 'unresolved' %}primary{% else %}ghost{% endif %}"
+        href="{% if ann_filter == 'unresolved' %}{% url 'material_detail' material.pk %}{% if ann_version_filter %}?ann_version={{ ann_version_filter }}{% endif %}#annotations-section{% else %}{% url 'material_detail' material.pk %}?ann_filter=unresolved{% if ann_version_filter %}&amp;ann_version={{ ann_version_filter }}{% endif %}#annotations-section{% endif %}"
+        data-ann-unresolved-toggle
+        data-active="{% if ann_filter == 'unresolved' %}1{% else %}0{% endif %}"
+        {% if ann_filter == 'unresolved' %}aria-current="true"{% endif %}
+      >仅看未解决 (<span class="tabular" data-unresolved-count>{{ unresolved_annotation_count }}</span>)</a>
+      {% if versions|length > 1 %}
+        <nav class="filter-tabs" aria-label="按版本筛选批注">
+          <a href="{% url 'material_detail' material.pk %}{% if ann_filter == 'unresolved' %}?ann_filter=unresolved{% endif %}#annotations-section" {% if not ann_version_filter %}aria-current="true"{% endif %}>全部</a>
+          {% for ver in versions %}
+            <a href="{% url 'material_detail' material.pk %}?ann_version={{ ver.version_number }}{% if ann_filter == 'unresolved' %}&amp;ann_filter=unresolved{% endif %}#annotations-section" {% if ann_version_filter == ver.version_number %}aria-current="true"{% endif %}>v{{ ver.version_number }}</a>
+          {% endfor %}
+        </nav>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if can_annotate %}
+    <form method="post" action="{% url 'material_annotation_create' material.pk %}" class="annotation-create-form">
+      {% csrf_token %}
+      <div class="annotation-form-grid">
+        <div class="field">
+          <label for="ann-version-select">绑定版本</label>
+          <select id="ann-version-select" name="version_id">
+            {% for ver in versions %}
+              <option value="{{ ver.pk }}" {% if ver.pk == material.current_version_id %}selected{% endif %}>v{{ ver.version_number }} · {{ ver.original_name|truncatechars:40 }}</option>
+            {% empty %}
+              <option value="">v1（仅书目记录）</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="field">
+          <label for="ann-location-input">位置线索（选填）</label>
+          <input id="ann-location-input" type="text" name="location_hint" maxlength="120" placeholder="如：第 3 页 / 2.1 节 / 图 4">
+        </div>
+        <div class="field annotation-body-field">
+          <label for="ann-body-input">批注内容</label>
+          <textarea id="ann-body-input" name="body" rows="3" maxlength="5000" required placeholder="记录实验复核要点、审稿意见或版本修改说明…"></textarea>
+        </div>
+      </div>
+      <div class="form-actions">
+        <button type="submit" class="button secondary">发布批注</button>
+      </div>
+    </form>
+  {% else %}
+    <p class="muted collab-empty">当前账户在该资料所属分组为只读权限，不可新增批注。</p>
+  {% endif %}
+
+  {% if root_annotations %}
+    <ul class="annotation-list">
+      {% for ann in root_annotations %}
+        <li class="annotation-item{% if ann.is_resolved %} is-resolved{% endif %}" id="annotation-{{ ann.pk }}">
+          <div class="annotation-item-head">
+            <div class="annotation-item-meta">
+              <strong>{{ ann.author|display_name|default:'已注销成员' }}</strong>
+              <span class="version-number">v{{ ann.version_number }}</span>
+              {% if ann.location_hint %}
+                {% with hint_target=ann.location_hint|location_hint_target %}
+                  {% if hint_target %}
+                    <a class="tag location-hint-badge location-hint-link" href="{{ hint_target.href }}" {% if hint_target.kind == 'page' %}data-pdf-jump-page="{{ hint_target.num }}"{% else %}data-code-jump-line="{{ hint_target.num }}"{% endif %} data-location-hint="{{ ann.location_hint }}">{{ ann.location_hint }}</a>
+                  {% else %}
+                    <span class="tag location-hint-badge">{{ ann.location_hint }}</span>
+                  {% endif %}
+                {% endwith %}
+              {% endif %}
+              {% if ann.is_resolved %}
+                <span class="resolved-badge">已解决{% if ann.resolved_by %} · {{ ann.resolved_by|display_name }}{% endif %}</span>
+              {% endif %}
+              <span class="muted"><time datetime="{{ ann.created_at|date:'c' }}">{{ ann.created_at|date:'Y-m-d H:i' }}</time></span>
+              {% if ann.edited_by_id %}
+                <span class="muted">· 由 {{ ann.edited_by|display_name }} 编辑</span>
+              {% endif %}
+            </div>
+            {% if ann.can_resolve or ann.can_modify %}
+              <div class="annotation-item-actions">
+                {% if ann.can_resolve %}
+                  <form method="post" action="{% url 'material_annotation_resolve' ann.pk %}" class="inline-action-form" data-ann-resolve-form data-annotation-id="{{ ann.pk }}">
+                    {% csrf_token %}
+                    <input type="hidden" name="is_resolved" value="{% if ann.is_resolved %}0{% else %}1{% endif %}">
+                    <button type="submit" class="link-button">{% if ann.is_resolved %}重新打开{% else %}标记已解决{% endif %}</button>
+                  </form>
+                {% endif %}
+                {% if ann.can_modify %}
+                  {% url 'material_annotation_delete' ann.pk as ann_del_url %}
+                  {% include 'library/partials/confirm_inline_fallback.html' with action_url=ann_del_url trigger_class='link-button danger' trigger_label='删除' trigger_sr_suffix='批注' confirm_title='确认删除此批注？' confirm_body='删除后该批注及关联回复将被永久移除，无法自动恢复。' confirm_submit='确认删除' %}
+                {% endif %}
+              </div>
+            {% endif %}
+          </div>
+          <p class="annotation-body prewrap">{{ ann.body }}</p>
+          <div class="annotation-thread-controls">
+            {% if can_annotate and not ann.parent_id %}
+              <details class="annotation-reply-disclosure">
+                <summary class="table-action">回复<span class="visually-hidden">批注 #{{ ann.pk }}</span></summary>
+                <form method="post" action="{% url 'material_annotation_create' material.pk %}" class="annotation-edit-form">
+                  {% csrf_token %}
+                  <input type="hidden" name="parent_id" value="{{ ann.pk }}">
+                  <input type="hidden" name="version_id" value="{{ ann.version_id|default:'' }}">
+                  <div class="field">
+                    <label for="ann-reply-loc-{{ ann.pk }}">位置线索（选填）</label>
+                    <input id="ann-reply-loc-{{ ann.pk }}" type="text" name="location_hint" maxlength="120" value="{{ ann.location_hint }}">
+                  </div>
+                  <div class="field">
+                    <label for="ann-reply-body-{{ ann.pk }}">回复内容</label>
+                    <textarea id="ann-reply-body-{{ ann.pk }}" name="body" rows="2" maxlength="5000" required placeholder="输入回复…"></textarea>
+                  </div>
+                  <div class="form-actions">
+                    <button type="submit" class="button sm primary">发布回复</button>
+                  </div>
+                </form>
+              </details>
+            {% endif %}
+            {% if ann.can_modify %}
+              <details class="annotation-edit-disclosure">
+                <summary class="table-action">编辑批注<span class="visually-hidden"> #{{ ann.pk }}</span></summary>
+                <form method="post" action="{% url 'material_annotation_edit' ann.pk %}" class="annotation-edit-form">
+                  {% csrf_token %}
+                  <div class="field">
+                    <label for="ann-edit-loc-{{ ann.pk }}">位置线索</label>
+                    <input id="ann-edit-loc-{{ ann.pk }}" type="text" name="location_hint" maxlength="120" value="{{ ann.location_hint }}">
+                  </div>
+                  <div class="field">
+                    <label for="ann-edit-body-{{ ann.pk }}">修改批注内容</label>
+                    <textarea id="ann-edit-body-{{ ann.pk }}" name="body" rows="3" maxlength="5000" required>{{ ann.body }}</textarea>
+                  </div>
+                  <div class="form-actions">
+                    <button type="submit" class="button sm primary">保存修改</button>
+                  </div>
+                </form>
+              </details>
+            {% endif %}
+          </div>
+          {% if ann.reply_list %}
+            <ul class="annotation-reply-list">
+              {% for reply in ann.reply_list %}
+                <li class="annotation-reply-item" id="annotation-{{ reply.pk }}">
+                  <div class="annotation-item-head">
+                    <div class="annotation-item-meta">
+                      <strong>{{ reply.author|display_name|default:'已注销成员' }}</strong>
+                      {% if reply.location_hint %}
+                        {% with hint_target=reply.location_hint|location_hint_target %}
+                          {% if hint_target %}
+                            <a class="tag location-hint-badge location-hint-link" href="{{ hint_target.href }}" {% if hint_target.kind == 'page' %}data-pdf-jump-page="{{ hint_target.num }}"{% else %}data-code-jump-line="{{ hint_target.num }}"{% endif %} data-location-hint="{{ reply.location_hint }}">{{ reply.location_hint }}</a>
+                          {% else %}
+                            <span class="tag location-hint-badge">{{ reply.location_hint }}</span>
+                          {% endif %}
+                        {% endwith %}
+                      {% endif %}
+                      <span class="muted"><time datetime="{{ reply.created_at|date:'c' }}">{{ reply.created_at|date:'Y-m-d H:i' }}</time></span>
+                      {% if reply.edited_by_id %}<span class="muted">· 已编辑</span>{% endif %}
+                    </div>
+                    {% if reply.can_modify %}
+                      {% url 'material_annotation_delete' reply.pk as reply_del_url %}
+                      {% include 'library/partials/confirm_inline_fallback.html' with action_url=reply_del_url trigger_class='link-button danger' trigger_label='删除' trigger_sr_suffix='回复' confirm_title='确认删除此回复？' confirm_body='删除后该批注回复将被移除，无法撤销。' confirm_submit='确认删除' %}
+                    {% endif %}
+                  </div>
+                  <p class="annotation-body prewrap">{{ reply.body }}</p>
+                  {% if reply.can_modify %}
+                    <details class="annotation-edit-disclosure">
+                      <summary class="table-action">编辑回复</summary>
+                      <form method="post" action="{% url 'material_annotation_edit' reply.pk %}" class="annotation-edit-form">
+                        {% csrf_token %}
+                        <label for="ann-edit-body-{{ reply.pk }}">修改回复内容</label>
+                        <textarea id="ann-edit-body-{{ reply.pk }}" name="body" rows="2" maxlength="5000" required>{{ reply.body }}</textarea>
+                        <div class="form-actions">
+                          <button type="submit" class="button sm primary">保存修改</button>
+                        </div>
+                      </form>
+                    </details>
+                  {% endif %}
+                </li>
+              {% endfor %}
+            </ul>
+          {% endif %}
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p class="muted collab-empty">当前暂无版本批注；可在上方选择版本号后添加首条批注。</p>
+  {% endif %}
+</section>
+
+<span id="sec-relations" class="detail-sec-anchor" aria-hidden="true"></span>
+<section id="relations-section" class="detail-card collab-section" aria-labelledby="relations-heading">
+  <div class="collab-head">
+    <h2 id="relations-heading">关联资料 · <span class="tabular">{{ relation_pairs|length }}</span> 项</h2>
+  </div>
+
+  {% if relation_pairs %}
+    <ul class="relation-list" data-relation-list>
+      {% for item in relation_pairs %}
+        <li class="relation-item">
+          <div class="relation-item-main">
+            <a href="{% url 'material_detail' item.target.pk %}">{{ item.target.title }}</a>
+            <div class="relation-item-meta">
+              <span class="record-type-label">{{ item.relation.get_relation_type_display }}</span>
+              {% if item.target.extension %}<span class="tag">{{ item.target.extension|slice:'1:'|upper }}</span>{% endif %}
+              <span class="muted">{{ item.target.uploaded_by|display_name }}</span>
+            </div>
+          </div>
+          {% if item.can_delete %}
+            {% url 'material_relation_delete' material.pk item.relation.pk as rel_del_url %}
+            {% include 'library/partials/confirm_inline_fallback.html' with action_url=rel_del_url trigger_class='link-button danger' trigger_label='移除' trigger_sr_suffix=item.target.title confirm_title='确认移除关联资料？' confirm_body='将解除当前资料与目标资料的双向关联，原资料记录不会被删除。' confirm_submit='确认移除' %}
+          {% endif %}
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p class="muted collab-empty">暂无可访问的关联资料；可将论文、实验数据集、复现脚本与组会汇报建立双向关联。</p>
+  {% endif %}
+
+  {% include 'library/partials/relation_graph.html' with graph=relation_graph %}
+
+  {% if citation_candidates %}
+    <div class="citation-suggestions-box" data-citation-suggestions>
+      <h3 class="citation-suggestions-heading">参考文献库内引用推荐 · <span class="tabular">{{ citation_candidates|length }}</span> 项</h3>
+      <p class="muted">从当前资料引文识别出以下同库可见成果，可一键建立「引用 (cites)」关联：</p>
+      <ul class="relation-list">
+        {% for cand in citation_candidates %}
+          <li class="relation-item">
+            <div class="relation-item-main">
+              <a href="{% url 'material_detail' cand.material_id %}">{{ cand.title }}</a>
+              <div class="relation-item-meta">
+                <span class="tag">{{ cand.match_label }}</span>
+                {% if cand.publication_year %}<span class="muted tabular">{{ cand.publication_year }}</span>{% endif %}
+                {% if cand.authors %}<span class="muted">{{ cand.authors|truncatechars:60 }}</span>{% endif %}
+              </div>
+            </div>
+            {% if can_add_relation %}
+              <form method="post" action="{% url 'material_relation_add' material.pk %}" class="inline-action-form">
+                {% csrf_token %}
+                <input type="hidden" name="relation_type" value="cites">
+                <input type="hidden" name="target_material_id" value="{{ cand.material_id }}">
+                <button type="submit" class="button sm secondary">一键添加引用</button>
+              </form>
+            {% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    </div>
+  {% endif %}
+
+  <div class="relation-add-box">
+    <form method="get" action="{% url 'material_detail' material.pk %}#relations-section" class="relation-filter-form" data-no-js-only>
+      <div class="field">
+        <label for="rel-q-input">筛选候选资料</label>
+        <div class="relation-filter-row">
+          <input id="rel-q-input" type="search" name="rel_q" value="{{ rel_q }}" placeholder="输入标题、文件名或标签筛选…">
+          <button type="submit" class="button sm secondary">筛选</button>
+        </div>
+      </div>
+    </form>
+
+    <form method="post" action="{% url 'material_relation_add' material.pk %}" class="relation-add-form" data-relation-add-form data-search-url="{% url 'material_relation_search' material.pk %}">
+      {% csrf_token %}
+      <div class="relation-add-grid">
+        <div class="field">
+          <label for="rel-type-select">关联类型</label>
+          <select id="rel-type-select" name="relation_type">
+            {% for val, label in relation_types %}
+              <option value="{{ val }}">{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="field relation-search-field" data-js-only>
+          <label for="rel-search-input">快速联想检索</label>
+          <input id="rel-search-input" type="search" role="combobox" autocomplete="off" placeholder="输入关键词联想并自动选定目标资料…" data-relation-search aria-autocomplete="list" aria-controls="rel-search-results" aria-expanded="false">
+          <div id="rel-search-results" class="relation-suggest-list" role="listbox" aria-label="候选关联资料" data-relation-results hidden></div>
+          <p id="rel-search-status" class="relation-suggest-empty muted" role="status" data-relation-empty hidden>未找到匹配的可关联资料</p>
+        </div>
+        <div class="field">
+          <label for="rel-target-select">目标资料（联想回填或直接选择）</label>
+          <select id="rel-target-select" name="target_material_id" required data-relation-select>
+            <option value="">请选择可访问的关联资料</option>
+            {% for cand in relation_candidates %}
+              <option value="{{ cand.pk }}">{{ cand.title }}{% if cand.extension %} ({{ cand.extension|upper }}){% endif %}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+      <div class="form-actions">
+        <button type="submit" class="button secondary">建立双向关联</button>
+      </div>
+    </form>
+  </div>
+</section>
+
+<section id="similar-materials-section" class="detail-card collab-section" aria-labelledby="similar-materials-heading">
+  <div class="collab-head">
+    <h2 id="similar-materials-heading">相似资料推荐 · <span class="tabular">{{ similar_materials|length }}</span> 项</h2>
+  </div>
+  {% if similar_materials %}
+    <ul class="relation-list">
+      {% for sim in similar_materials %}
+        <li class="relation-item">
+          <div class="relation-item-main">
+            <a href="{% url 'material_detail' sim.pk %}">{{ sim.title }}</a>
+            <div class="relation-item-meta">
+              <span class="record-type-label">{{ sim.get_record_type_display }}</span>
+              {% if sim.extension %}<span class="tag">{{ sim.extension|slice:'1:'|upper }}</span>{% endif %}
+              {% if sim.category and sim.category.name != sim.get_record_type_display %}<span class="tag">{{ sim.category.name }}</span>{% endif %}
+              {% for tag in sim.tags|split_tags|slice:":3" %}<span class="tag">{{ tag }}</span>{% endfor %}
+            </div>
+          </div>
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p class="muted collab-empty">暂无同主题或相似标签的可访问资料推荐。</p>
+  {% endif %}
+</section>
+
+{% if can_manage or can_edit %}
+  <span id="sec-changelog" class="detail-sec-anchor" aria-hidden="true"></span>
+  <section id="audit-history-section" class="detail-card collab-section" aria-labelledby="audit-history-heading">
+    <div class="collab-head">
+      <h2 id="audit-history-heading">变更审计历史 · <span class="tabular">{{ audit_history|length }}</span> 条</h2>
+    </div>
+    {% if audit_history %}
+      <ul class="audit-history-list">
+        {% for entry in audit_history %}
+          <li class="audit-history-item">
+            <details class="audit-entry-details"{% if forloop.first and entry.has_diffs %} open{% endif %}>
+              <summary class="audit-entry-summary">
+                <span class="audit-entry-title">
+                  <strong>{{ entry.action_label }}</strong>
+                  <span class="muted">· {{ entry.actor_display }}</span>
+                </span>
+                <time class="muted tabular" datetime="{{ entry.created_at|date:'c' }}">{{ entry.created_at|date:'Y-m-d H:i' }}</time>
+              </summary>
+              {% if entry.diffs %}
+                <dl class="audit-diff-list">
+                  {% for diff in entry.diffs %}
+                    <div class="audit-diff-row">
+                      <dt>{{ diff.label }}</dt>
+                      <dd>
+                        <del class="audit-diff-before">{{ diff.before_display|default:'（空）' }}</del>
+                        <span class="audit-diff-arrow" aria-hidden="true">→</span>
+                        <ins class="audit-diff-after">{{ diff.after_display|default:'（空）' }}</ins>
+                      </dd>
+                    </div>
+                  {% endfor %}
+                </dl>
+              {% endif %}
+              {% if entry.metadata %}
+                <dl class="audit-meta-list">
+                  {% for meta in entry.metadata %}
+                    <div class="audit-meta-row">
+                      <dt>{{ meta.label }}</dt>
+                      <dd>{{ meta.display }}</dd>
+                    </div>
+                  {% endfor %}
+                </dl>
+              {% endif %}
+              {% if not entry.diffs and not entry.metadata %}
+                <p class="muted">已记录操作，无字段变更详情。</p>
+              {% endif %}
+            </details>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="muted collab-empty">暂无相关变更审计记录。</p>
+    {% endif %}
+  </section>
+{% endif %}

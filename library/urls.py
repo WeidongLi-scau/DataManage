@@ -1,7 +1,7 @@
 from django.urls import path
 
 from . import views
-from .views import files
+from .views import files, notes, publications_match, reading_progress, stats
 from .views.auth import (
     account_onboarding_dismiss,
     account_security,
@@ -92,11 +92,14 @@ urlpatterns = [
         name="collection_candidate_materials_search",
     ),
     path("collections/<int:pk>/export/", export_collection, name="collection_export"),
+    path("collections/<int:collection_id>/notes.md", notes.collection_export_notes, name="collection_export_notes"),
     path("my/uploads/", views.my_upload_batches, name="my_upload_batches"),
     path("materials/bulk/", views.bulk_materials, name="bulk_materials"),
     path("publications/", views.publications, name="publications"),
     path("publications/compile/", compile_publications, name="publications_compile"),
     path("publications/import-bib/", views.publications_import_bib, name="publications_import_bib"),
+    path("publications/match-pdfs/", publications_match.publications_match_pdfs, name="publications_match_pdfs"),
+    path("publications/stats/", stats.research_stats, name="research_stats"),
     path("export/search/", export_search_results, name="export_search"),
     path("workspace/starred/", views.workspace_starred, name="workspace_starred"),
     path("workbench/", workbench, name="workbench"),
@@ -134,6 +137,12 @@ urlpatterns = [
     path("batches/<int:batch_id>/", views.upload_batch_detail, name="upload_batch_detail"),
     path("batches/<int:batch_id>/status/", views.upload_batch_status, name="upload_batch_status"),
     path("materials/<int:material_id>/", views.material_detail, name="material_detail"),
+    path("materials/<int:material_id>/notes.md", notes.material_export_notes, name="material_export_notes"),
+    path(
+        "materials/<int:material_id>/reading-progress/",
+        reading_progress.material_reading_progress,
+        name="material_reading_progress",
+    ),
     path("materials/<int:material_id>/status/", views.material_processing_status, name="material_processing_status"),
     path("materials/<int:material_id>/edit/", views.edit_material, name="edit_material"),
     path("materials/<int:material_id>/shares/", material_shares_view, name="material_shares"),

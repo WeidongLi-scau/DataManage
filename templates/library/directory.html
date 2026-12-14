@@ -82,6 +82,10 @@
       data-drop-upload-url="{% url 'upload' %}"
       data-drop-folder-id="{{ folder.pk|default:'' }}"
       data-drop-group-id="{{ group.pk }}"
+      data-single-request-max-bytes="{{ max_upload_size_bytes }}"
+      data-max-chunked-file-bytes="{{ max_chunked_file_size }}"
+      data-chunked-part-size="{{ chunked_part_size_bytes }}"
+      data-chunked-init-url="{{ chunked_init_url }}"
     {% endif %}
   >
     {% if can_publish %}
@@ -265,7 +269,7 @@
       {% endif %}
       <ul class="directory-folders">
         {% for child in folder_page_obj %}
-          <li>
+          <li data-folder-card-id="{{ child.id }}">
             <label class="folder-select"><input type="checkbox" name="folders" value="{{ child.pk }}"><span class="visually-hidden">选择文件夹 {{ child.name }}</span></label>
             <a href="{% url 'folder_browse' child.group_id child.pk %}">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z"/></svg>

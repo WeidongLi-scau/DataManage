@@ -9,7 +9,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Exists, F, OuterRef, Prefetch, Q
-from django.http import JsonResponse, QueryDict
+from django.http import HttpResponse, JsonResponse, QueryDict
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import NoReverseMatch, reverse
 from django.utils import timezone
@@ -63,6 +63,8 @@ SAVED_FILTER_KEYS = (
     "tags",
     "record_type",
     "year",
+    "year_from",
+    "year_to",
     "after",
     "before",
     "document_after",
@@ -142,18 +144,41 @@ def _default_filter_name(clean_params):
     role_label = AUTHOR_ROLE_FILTER_LABELS.get(clean_params.get("author_role", ""))
     if role_label:
         parts.append(role_label)
+    if clean_params.get("cas_partition"):
+        parts.append(clean_params["cas_partition"])
+    if clean_params.get("ccf_rank"):
+        parts.append(f"CCF {clean_params['ccf_rank']}")
     if clean_params.get("type"):
         parts.append(clean_params["type"].upper())
     if clean_params.get("year"):
         parts.append(clean_params["year"])
+    elif clean_params.get("year_from") or clean_params.get("year_to"):
+        parts.append(f"{clean_params.get('year_from', '')}–{clean_params.get('year_to', '')}".strip("–"))
     label = " · ".join(parts).strip()
     return (label or "常用筛选")[:80]
+
+
+VALID_SAVED_FILTER_SCOPES = frozenset(SavedFilter.Scope.values)
+
+
+def parse_saved_filter_scope(raw_scope, *, default: str | None = SavedFilter.Scope.HOME) -> str | None:
+    if raw_scope is None:
+        return default
+    if not isinstance(raw_scope, str):
+        return None
+    cleaned = strip_nul(raw_scope).strip().lower()
+    if not cleaned:
+        return default
+    if cleaned in VALID_SAVED_FILTER_SCOPES:
+        return cleaned
+    return None
 
 
 def _serialize_saved_filter(sf):
     return {
         "id": sf.pk,
         "name": sf.name,
+        "scope": sf.scope,
         "query_string": sf.query_string,
         "query_params": sf.query_params,
         "updated_at": sf.updated_at.isoformat() if sf.updated_at else "",
@@ -608,6 +633,11 @@ def workbench(request):
         ext_label = ext_badge_label(mat)
         is_pdf = bool(ver is not None and (ver.extension or "").lower() == ".pdf")
         can_prev = _is_version_previewable(ver)
+        resume_page = (
+            entry.last_page
+            if (entry.last_page and entry.last_version_id and entry.last_version_id == mat.current_version_id)
+            else None
+        )
         recent_visits.append(
             {
                 "material_id": mat.pk,
@@ -618,6 +648,11 @@ def workbench(request):
                 "title": mat.title,
                 "visited_at": entry.accessed_at,
                 "accessed_at": entry.accessed_at,
+                "last_page": entry.last_page,
+                "last_scale": entry.last_scale,
+                "last_version_id": entry.last_version_id,
+                "progress_updated_at": entry.progress_updated_at,
+                "resume_page": resume_page,
                 "can_preview": can_prev,
                 "detail_url": _safe_reverse("material_detail", mat.pk),
                 "preview_url": _safe_reverse("preview_material", mat.pk) if can_prev else "",
@@ -675,9 +710,29 @@ def saved_filters(request):
     is_json = _is_json_request(request)
     if request.method == "POST":
         payload = _request_payload(request)
+        if "scope" in payload:
+            raw_scope = payload.get("scope")
+            if raw_scope == "":
+                scope = SavedFilter.Scope.HOME
+            else:
+                scope = parse_saved_filter_scope(raw_scope, default=None)
+        else:
+            scope = SavedFilter.Scope.HOME
+        if scope is None:
+            if is_json:
+                return JsonResponse(
+                    {"ok": False, "error": "无效的筛选作用域（仅支持 home 或 publications）。"},
+                    status=400,
+                )
+            return HttpResponse(
+                "无效的筛选作用域（仅支持 home 或 publications）。",
+                status=400,
+                content_type="text/plain; charset=utf-8",
+            )
+
         raw_query = payload.get("query_string", "")
         clean_qs, clean_params = sanitize_filter_query(raw_query)
-        fallback = reverse("home")
+        fallback = reverse("publications") if scope == SavedFilter.Scope.PUBLICATIONS else reverse("home")
         next_url = _safe_redirect_url(request, payload.get("next"), f"{fallback}?{clean_qs}" if clean_qs else fallback)
 
         if not clean_qs:
@@ -691,7 +746,7 @@ def saved_filters(request):
 
         if mode == "quick":
             existing_same = (
-                SavedFilter.objects.filter(user=request.user, query_string=clean_qs)
+                SavedFilter.objects.filter(user=request.user, scope=scope, query_string=clean_qs)
                 .order_by("-updated_at", "-pk")
                 .first()
             )
@@ -705,7 +760,7 @@ def saved_filters(request):
             base_name = name or _default_filter_name(clean_params)
             candidate = base_name
             suffix = 2
-            while SavedFilter.objects.filter(user=request.user, name=candidate).exists():
+            while SavedFilter.objects.filter(user=request.user, scope=scope, name=candidate).exists():
                 tag = f" ({suffix})"
                 candidate = f"{base_name[: 80 - len(tag)]}{tag}"
                 suffix += 1
@@ -716,7 +771,7 @@ def saved_filters(request):
                     return JsonResponse({"ok": False, "error": "请输入筛选组合名称。"}, status=400)
                 messages.error(request, "请输入筛选组合名称。")
                 return redirect(next_url)
-            if SavedFilter.objects.filter(user=request.user, name=name).exists():
+            if SavedFilter.objects.filter(user=request.user, scope=scope, name=name).exists():
                 if is_json:
                     return JsonResponse({"ok": False, "error": "已存在同名筛选组合，请使用其他名称。"}, status=400)
                 messages.error(request, "已存在同名筛选组合，请使用其他名称。")
@@ -726,6 +781,7 @@ def saved_filters(request):
             with transaction.atomic():
                 sf = SavedFilter.objects.create(
                     user=request.user,
+                    scope=scope,
                     name=name,
                     query_string=clean_qs,
                     query_params=clean_params,
@@ -741,9 +797,30 @@ def saved_filters(request):
         messages.success(request, f"已保存筛选组合“{sf.name}”。")
         return redirect(next_url)
 
-    filters = list(SavedFilter.objects.filter(user=request.user).order_by("-updated_at", "-pk"))
+    qs = SavedFilter.objects.filter(user=request.user)
+    raw_scope_filter = request.GET.get("scope")
+    if raw_scope_filter is not None and strip_nul(raw_scope_filter).strip():
+        scope_filter = parse_saved_filter_scope(raw_scope_filter, default=None)
+        if scope_filter is None:
+            if is_json:
+                return JsonResponse(
+                    {"ok": False, "error": "无效的筛选作用域（仅支持 home 或 publications）。"},
+                    status=400,
+                )
+            return HttpResponse(
+                "无效的筛选作用域（仅支持 home 或 publications）。",
+                status=400,
+                content_type="text/plain; charset=utf-8",
+            )
+        qs = qs.filter(scope=scope_filter)
+    filters = list(qs.order_by("-updated_at", "-pk"))
     if is_json:
         return JsonResponse({"ok": True, "filters": [_serialize_saved_filter(sf) for sf in filters]})
+    home_url = reverse("home")
+    pub_url = reverse("publications")
+    for sf in filters:
+        sf.target_base_url = pub_url if sf.scope == SavedFilter.Scope.PUBLICATIONS else home_url
+        sf.scope_label = sf.get_scope_display()
     return render(request, "library/saved_filters.html", {"saved_filters": filters})
 
 
@@ -762,7 +839,26 @@ def saved_filter_edit(request, filter_id):
         messages.error(request, "筛选组合名称不能为空。")
         return redirect(next_url)
 
+    target_scope = sf.scope
     update_fields = ["name", "updated_at"]
+    if "scope" in payload and payload.get("scope") not in (None, ""):
+        parsed_scope = parse_saved_filter_scope(payload.get("scope"), default=None)
+        if parsed_scope is None:
+            if is_json:
+                return JsonResponse(
+                    {"ok": False, "error": "无效的筛选作用域（仅支持 home 或 publications）。"},
+                    status=400,
+                )
+            return HttpResponse(
+                "无效的筛选作用域（仅支持 home 或 publications）。",
+                status=400,
+                content_type="text/plain; charset=utf-8",
+            )
+        if parsed_scope != sf.scope:
+            target_scope = parsed_scope
+            sf.scope = parsed_scope
+            update_fields.append("scope")
+
     if "query_string" in payload:
         clean_qs, clean_params = sanitize_filter_query(str(payload.get("query_string") or ""))
         if not clean_qs:
@@ -776,7 +872,7 @@ def saved_filter_edit(request, filter_id):
 
     try:
         with transaction.atomic():
-            if SavedFilter.objects.filter(user=request.user, name=name).exclude(pk=sf.pk).exists():
+            if SavedFilter.objects.filter(user=request.user, scope=target_scope, name=name).exclude(pk=sf.pk).exists():
                 if is_json:
                     return JsonResponse({"ok": False, "error": "已存在同名筛选组合，请使用其他名称。"}, status=400)
                 messages.error(request, "已存在同名筛选组合，请使用其他名称。")

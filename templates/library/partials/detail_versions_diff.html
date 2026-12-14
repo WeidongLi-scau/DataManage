@@ -1,0 +1,66 @@
+{% if versions|length >= 2 %}
+  <span id="sec-versions" class="detail-sec-anchor" aria-hidden="true"></span>
+  <section id="version-diff-section" class="detail-card collab-section" aria-labelledby="version-diff-heading">
+    <div class="collab-head">
+      <h2 id="version-diff-heading">版本文本差异对比</h2>
+      <form method="get" action="{% url 'material_detail' material.pk %}#version-diff-section" class="version-diff-form">
+        <label for="diff-v1-select">基准版本
+          <select id="diff-v1-select" name="v1">
+            {% for ver in versions %}
+              <option value="{{ ver.pk }}" {% if diff_v1_id == ver.pk %}selected{% endif %}>v{{ ver.version_number }} ({{ ver.original_name|truncatechars:24 }})</option>
+            {% endfor %}
+          </select>
+        </label>
+        <span aria-hidden="true">→</span>
+        <label for="diff-v2-select">对比版本
+          <select id="diff-v2-select" name="v2">
+            {% for ver in versions %}
+              <option value="{{ ver.pk }}" {% if diff_v2_id == ver.pk %}selected{% endif %}>v{{ ver.version_number }} ({{ ver.original_name|truncatechars:24 }})</option>
+            {% endfor %}
+          </select>
+        </label>
+        <button type="submit" class="button sm secondary">对比差异</button>
+      </form>
+    </div>
+    {% if version_diff %}
+      {% if not version_diff.comparable %}
+        <p class="muted">{{ version_diff.reason|default:'所选版本暂不支持文本对比（可能为二进制文件或尚未完成文本提取）。' }}</p>
+      {% elif version_diff.is_identical %}
+        <p class="muted">v{{ version_diff.left.version_number }} 与 v{{ version_diff.right.version_number }} 的已提取文本完全一致。</p>
+      {% else %}
+        <div class="diff-stats-bar" role="status">
+          <span>对比：<strong>v{{ version_diff.left.version_number }}</strong> → <strong>v{{ version_diff.right.version_number }}</strong></span>
+          <span class="diff-stat-add tabular">+{{ version_diff.stats.added_lines }} 行</span>
+          <span class="diff-stat-del tabular">-{{ version_diff.stats.removed_lines }} 行</span>
+          {% if version_diff.truncated %}<span class="muted">（文本过长，已截断展示）</span>{% endif %}
+        </div>
+        {% if version_diff.side_by_side %}
+          <div class="diff-table-wrap" tabindex="0" role="region" aria-label="版本文本对照差异">
+            <table class="diff-table">
+              <thead>
+                <tr>
+                  <th scope="col" class="diff-ln-col">旧行</th>
+                  <th scope="col">v{{ version_diff.left.version_number }}</th>
+                  <th scope="col" class="diff-ln-col">新行</th>
+                  <th scope="col">v{{ version_diff.right.version_number }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for row in version_diff.side_by_side %}
+                  <tr class="diff-row is-{{ row.kind }}">
+                    <td class="diff-ln tabular" data-diff-label="旧行">{{ row.left_line|default:'' }}</td>
+                    <td class="diff-cell diff-left" data-diff-label="v{{ version_diff.left.version_number }}">{% if row.kind == 'delete' or row.kind == 'replace' %}<del>{{ row.left_text }}</del>{% else %}{{ row.left_text }}{% endif %}</td>
+                    <td class="diff-ln tabular" data-diff-label="新行">{{ row.right_line|default:'' }}</td>
+                    <td class="diff-cell diff-right" data-diff-label="v{{ version_diff.right.version_number }}">{% if row.kind == 'insert' or row.kind == 'replace' %}<ins>{{ row.right_text }}</ins>{% else %}{{ row.right_text }}{% endif %}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        {% endif %}
+      {% endif %}
+    {% else %}
+      <p class="muted">选择任意两个版本点击“对比差异”，即可逐行查看代码、Markdown、LaTeX 或文档已提取文本的变更。</p>
+    {% endif %}
+  </section>
+{% endif %}

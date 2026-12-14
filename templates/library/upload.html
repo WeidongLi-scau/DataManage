@@ -59,6 +59,25 @@
           </li>
         {% endfor %}
       </ul>
+      {% if publication_duplicate_matches %}
+        <div class="alert warning publication-duplicate-alert" role="alert" data-publication-duplicate-alert>
+          <div>
+            <strong>检测到已有相同的学术成果记录</strong>
+            <ul class="upload-duplicate-match-links">
+              {% for hit in publication_duplicate_matches %}
+                <li>
+                  <a class="table-action" href="{% url 'material_detail' hit.material_id %}" target="_blank" rel="noopener">{{ hit.title }}</a>
+                  <span class="muted">（{{ hit.reason }}）</span>
+                </li>
+              {% endfor %}
+            </ul>
+            <label class="checkbox-field" for="id_confirm_duplicate_interstitial">
+              <input id="id_confirm_duplicate_interstitial" type="checkbox" name="confirm_duplicate" value="1">
+              <span>仍作为新记录上传</span>
+            </label>
+          </div>
+        </div>
+      {% endif %}
       <div class="form-actions">
         <a class="button ghost" href="{% url 'upload' %}">取消并重新选择</a>
         <button class="button primary" type="submit">确认并继续上传</button>
@@ -66,7 +85,7 @@
     </form>
   </section>
 {% else %}
-<form method="post" action="{% url 'upload' %}" enctype="multipart/form-data" class="form-layout upload-layout material-fields-form" aria-labelledby="upload-page-title" data-check-hash-url="{% url 'upload_check_hash' %}" data-chunked-init-url="{{ chunked_init_url }}">
+<form method="post" action="{% url 'upload' %}" enctype="multipart/form-data" class="form-layout upload-layout material-fields-form" aria-labelledby="upload-page-title" data-user-id="{{ request.user.pk|default:'' }}" data-check-hash-url="{% url 'upload_check_hash' %}" data-chunked-init-url="{{ chunked_init_url }}">
   {% csrf_token %}
   {% if form.non_field_errors %}
     <div class="alert error" role="alert">
@@ -314,6 +333,26 @@
     </div>
   </section>
 
+  {% if publication_duplicate_matches %}
+    <div class="alert warning publication-duplicate-alert" role="alert" data-publication-duplicate-alert>
+      <div>
+        <strong>检测到已有相同 DOI / arXiv ID / 标题的学术成果</strong>
+        <ul class="upload-duplicate-match-links">
+          {% for hit in publication_duplicate_matches %}
+            <li>
+              <a class="table-action" href="{% url 'material_detail' hit.material_id %}" target="_blank" rel="noopener">{{ hit.title }}</a>
+              <span class="muted">（{{ hit.reason }}）</span>
+            </li>
+          {% endfor %}
+        </ul>
+        <label class="checkbox-field" for="id_confirm_duplicate">
+          <input id="id_confirm_duplicate" type="checkbox" name="confirm_duplicate" value="1">
+          <span>仍作为新记录上传</span>
+        </label>
+      </div>
+    </div>
+  {% endif %}
+
   <div class="form-actions upload-sticky-bar" data-upload-sticky-bar>
     <span class="upload-sticky-summary muted tabular" id="upload-sticky-summary" role="status">尚未选择文件</span>
     <div class="upload-sticky-actions">
@@ -327,6 +366,8 @@
 <script type="application/json" id="category-options">[{% for category in categories %}{"id":"{{ category.id }}","name":"{{ category.name|escapejs }}"}{% if not forloop.last %},{% endif %}{% endfor %}]</script>
 <script type="application/json" id="journal-catalog-data">[{% for journal in journals %}{"id":"{{ journal.id }}","name":"{{ journal.name|escapejs }}","abbreviation":"{{ journal.abbreviation|escapejs }}"}{% if not forloop.last %},{% endif %}{% endfor %}]</script>
 <script src="{% static 'library/js/bibtex.js' %}" defer></script>
+<script src="{% static 'library/js/upload-hasher.js' %}" defer></script>
+<script src="{% static 'library/js/upload-chunked.js' %}" defer></script>
 <script src="{% static 'library/js/upload-queue.js' %}" defer></script>
 <script src="{% static 'library/js/tag-autocomplete.js' %}" defer></script>
 <script src="{% static 'library/js/upload.js' %}" defer></script>

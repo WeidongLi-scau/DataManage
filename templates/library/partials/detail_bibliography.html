@@ -1,0 +1,101 @@
+{% load library_extras %}
+{% if material.record_type == 'publication' and material.publication or extra_metadata_rows %}
+  <span id="sec-metadata" class="detail-sec-anchor" aria-hidden="true"></span>
+  <section id="bibliography-section" class="detail-card detail-bib-card">
+    {% if material.record_type == 'publication' and material.publication %}
+      <section class="detail-section detail-section-first">
+        <h2>成果书目与一键引用</h2>
+        <dl class="publication-details">
+          {% if material.publication.authors %}
+            <div class="pub-authors"><dt>作者</dt><dd>{{ material.publication.authors|format_authors }}</dd></div>
+          {% endif %}
+          {% if material.publication.author_role_label %}
+            <div><dt>署名角色</dt><dd><span class="tag-row">{% for badge in material.publication.author_role_badges %}<span class="author-role-badge {{ badge.css_class }}">{{ badge.label }}</span>{% endfor %}</span></dd></div>
+          {% endif %}
+          {% if material.publication.corresponding_authors %}
+            <div><dt>通讯作者</dt><dd>{{ material.publication.corresponding_authors }}</dd></div>
+          {% endif %}
+          {% if material.publication.displayed_journal_with_abbr %}
+            <div><dt>期刊 / 来源</dt><dd>{{ material.publication.displayed_journal_with_abbr }}</dd></div>
+          {% endif %}
+          {% if material.publication.volume or material.publication.issue %}
+            <div><dt>卷 / 期</dt><dd class="tabular">{{ material.publication.volume|default:'—' }} / {{ material.publication.issue|default:'—' }}</dd></div>
+          {% endif %}
+          {% if material.publication.pages %}
+            <div><dt>页码</dt><dd class="tabular">{{ material.publication.pages|format_pages }}</dd></div>
+          {% endif %}
+          {% if material.publication.doi %}
+            <div><dt>DOI</dt><dd>{{ material.publication.doi }}</dd></div>
+          {% endif %}
+          {% if material.publication.url %}
+            <div><dt>链接</dt><dd><a href="{{ material.publication.url }}" rel="noopener noreferrer">{{ material.publication.doi|default:material.publication.url }}</a></dd></div>
+          {% endif %}
+        </dl>
+
+        <div class="citation-box" data-citation-box>
+          <div class="citation-tabs" data-js-only>
+            <div class="citation-tab-list" role="tablist" aria-label="引用格式">
+              <button type="button" class="citation-tab" role="tab" aria-selected="true" aria-controls="cite-bibtex-{{ material.pk }}" data-cite-tab="bibtex">BibTeX</button>
+              <button type="button" class="citation-tab" role="tab" aria-selected="false" aria-controls="cite-gbt-{{ material.pk }}" data-cite-tab="gbt">GB/T 7714</button>
+              <button type="button" class="citation-tab" role="tab" aria-selected="false" aria-controls="cite-apa-{{ material.pk }}" data-cite-tab="apa">APA</button>
+              <button type="button" class="citation-tab" role="tab" aria-selected="false" aria-controls="cite-ieee-{{ material.pk }}" data-cite-tab="ieee">IEEE</button>
+              <button type="button" class="citation-tab" role="tab" aria-selected="false" aria-controls="cite-ris-{{ material.pk }}" data-cite-tab="ris">RIS</button>
+              <button type="button" class="citation-tab" role="tab" aria-selected="false" aria-controls="cite-csljson-{{ material.pk }}" data-cite-tab="csljson">CSL-JSON</button>
+            </div>
+            <div class="copy-control">
+              <button type="button" class="button sm secondary copy-button" command="--copy" commandfor="cite-bibtex-{{ material.pk }}" data-copy-target="cite-bibtex-{{ material.pk }}" data-copy-success="已复制引用内容" data-js-only>复制引用</button>
+              <span class="copy-status" role="status" aria-live="polite"></span>
+            </div>
+          </div>
+          <div class="citation-nojs-label" data-no-js-only>BibTeX</div>
+          <pre id="cite-bibtex-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="bibtex">{{ material|citation_bibtex }}</pre>
+          <div class="citation-nojs-label" data-no-js-only>GB/T 7714</div>
+          <pre id="cite-gbt-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="gbt">{{ material|citation_gbt7714 }}</pre>
+          <div class="citation-nojs-label" data-no-js-only>APA</div>
+          <pre id="cite-apa-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="apa">{{ material|citation_apa }}</pre>
+          <div class="citation-nojs-label" data-no-js-only>IEEE</div>
+          <pre id="cite-ieee-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="ieee">{{ material|citation_ieee }}</pre>
+          <div class="citation-nojs-label" data-no-js-only>RIS</div>
+          <pre id="cite-ris-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="ris">{{ material|citation_ris }}</pre>
+          <div class="citation-nojs-label" data-no-js-only>CSL-JSON</div>
+          <pre id="cite-csljson-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="csljson">{{ material|citation_csljson }}</pre>
+        </div>
+
+        {% if material.publication.bibtex_raw %}
+          <details class="bibtex-details detail-bibtex-details">
+            <summary>查看导入时的原始 BibTeX</summary>
+            <pre>{{ material.publication.bibtex_raw }}</pre>
+          </details>
+        {% endif %}
+      </section>
+    {% endif %}
+
+    {% if extra_metadata_rows %}
+      <section class="detail-section{% if not material.publication or material.record_type != 'publication' %} detail-section-first{% endif %}" aria-labelledby="extra-metadata-heading">
+        <h2 id="extra-metadata-heading">扩展结构化属性</h2>
+        <dl class="publication-details extra-metadata-details">
+          {% for row in extra_metadata_rows %}
+            <div{% if row.wide %} class="extra-meta-wide"{% endif %}>
+              <dt>{{ row.label }}</dt>
+              <dd>
+                {% if row.copyable %}
+                  <span class="extra-meta-copy-row">
+                    <code id="extra-meta-{{ row.key }}-{{ material.pk }}" class="extra-meta-code">{{ row.value }}</code>
+                    <span class="copy-control">
+                      <button type="button" class="button sm ghost copy-button" command="--copy" commandfor="extra-meta-{{ row.key }}-{{ material.pk }}" data-copy-target="extra-meta-{{ row.key }}-{{ material.pk }}" data-copy-success="已复制{{ row.label }}" data-js-only>复制</button>
+                      <span class="copy-status" role="status" aria-live="polite"></span>
+                    </span>
+                  </span>
+                {% elif row.mono %}
+                  <code class="extra-meta-code">{{ row.value }}</code>
+                {% else %}
+                  {{ row.value }}
+                {% endif %}
+              </dd>
+            </div>
+          {% endfor %}
+        </dl>
+      </section>
+    {% endif %}
+  </section>
+{% endif %}

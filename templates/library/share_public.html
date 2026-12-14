@@ -1,8 +1,9 @@
 {% extends 'library/base.html' %}{% load static library_extras %}
 {% block title %}{% if needs_passcode %}受保护的外部分享{% else %}{{ material.title }} · 外部分享{% endif %} · 组内资料库{% endblock %}
-{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/auth.css' %}">{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/auth.css' %}">{% if not needs_passcode and can_preview %}<link rel="stylesheet" href="{% static 'library/css/detail.css' %}"><link rel="stylesheet" href="{% static 'library/css/pygments.css' %}">{% endif %}{% endblock %}
+{% block extra_js %}{% if not needs_passcode and can_preview %}<script src="{% static 'library/js/detail-workspace.js' %}" defer></script>{% if preview_kind == 'markdown' or preview_kind == 'ipynb' %}<script src="{% static 'library/vendor/katex/katex.min.js' %}" defer></script><script src="{% static 'library/vendor/katex/katex-render.js' %}" defer></script>{% endif %}{% if preview_kind == 'pdf' %}<script type="module" src="{% static 'library/vendor/pdfjs/teaminfo-pdf-viewer.mjs' %}"></script>{% endif %}{% endif %}{% endblock %}
 {% block content %}
-<section class="form-card" aria-labelledby="share-public-title">
+<section class="form-card{% if not needs_passcode and can_preview %} share-public-card{% endif %}" aria-labelledby="share-public-title">
   {% if needs_passcode %}
     <div class="page-heading">
       <div>
@@ -82,6 +83,29 @@
         <span class="muted">此分享链接已关闭原件下载权限。</span>
       {% endif %}
     </div>
+
+    {% if can_preview %}
+      <div class="inline-preview-panel share-preview-panel" data-preview-workspace aria-label="{{ material.title }} 在线预览">
+        <div class="preview-toolbar">
+          <span class="preview-toolbar-title">
+            <span class="file-badge" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{{ material|ext_badge_label }}</span>
+            <span>{{ version.original_name }} · v{{ version.version_number }}</span>
+          </span>
+          <div class="preview-toolbar-controls" data-js-only>
+            {% if preview_kind == 'image' or preview_kind == 'tiff' %}
+              <button type="button" class="button sm ghost" data-preview-zoom-out data-js-only aria-label="缩小预览">−</button>
+              <span class="muted tabular preview-zoom-label" data-preview-zoom-label data-js-only>100%</span>
+              <button type="button" class="button sm ghost" data-preview-zoom-in data-js-only aria-label="放大预览">+</button>
+              <button type="button" class="button sm ghost" data-preview-fit data-js-only>适应宽度</button>
+            {% endif %}
+            <button type="button" class="button sm ghost" data-preview-fullscreen data-js-only>全屏</button>
+          </div>
+        </div>
+        <div class="preview-stage share-preview-stage" data-preview-stage tabindex="0" role="region" aria-label="{{ material.title }} 预览画布">
+          {% include 'library/partials/preview_stage.html' %}
+        </div>
+      </div>
+    {% endif %}
   {% endif %}
 </section>
 {% endblock %}

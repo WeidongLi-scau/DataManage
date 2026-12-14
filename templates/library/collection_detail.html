@@ -24,6 +24,8 @@
   </div>
   <div class="heading-actions">
     <a class="button secondary" href="{{ export_collection_url|default:'/collections/' }}">导出档案包 (.zip)</a>
+    <a class="button secondary" href="{{ export_collection_url|default:'/collections/' }}?include_notes=1">导出含笔记档案包 (.zip)</a>
+    <a class="button secondary" href="{% url 'collection_export_notes' collection.pk %}">导出阅读笔记 (.md)</a>
     {% if user_can_manage %}
       <a class="button secondary" href="{% url 'edit_collection' collection.pk %}">编辑信息</a>
     {% endif %}

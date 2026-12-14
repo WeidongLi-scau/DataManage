@@ -39,6 +39,8 @@ from ..permissions import (
     can_manage_group_membership,
     can_manage_material,
     can_publish_to_group,
+    is_restricted_security_role,
+    is_unrestricted_staff,
     managed_group_id_set,
 )
 from ..services.bibliography import (
@@ -66,21 +68,30 @@ from ..services.material_ops import (
     restore_material_version,
 )
 from ..services.material_query import (
+    CAS_PARTITION_CHOICES,
+    CCF_RANK_CHOICES,
     MATERIAL_SORT_KEYS,
     PUBLICATION_SORT_CHOICES,
     PUBLICATION_SORT_KEYS,
     VALID_LIFECYCLE_STATUS_FILTERS,
     VALID_MATERIAL_STATUS_FILTERS,
+    PublicationFilterValidationError,
+    PublicationGroupNotFoundError,
     apply_material_list_filters,
     apply_material_list_sort,
     apply_material_queryset_filters,
     apply_material_queryset_sort,
     build_meili_material_filters,
     build_publication_queryset,
+    cas_partition_bucket,
     map_sort_to_meili,
+    normalize_cas_partition,
+    normalize_ccf_rank,
     parse_optional_bool_param,
     parse_tag_filter_values,
+    parse_year_bound,
     resolve_folder_filter_ids,
+    validate_year_range,
 )
 from ..services.search import search_collection_candidate_materials
 from ..services.validation import MAX_DB_INT32, parse_safe_date, strip_nul
@@ -100,12 +111,13 @@ from ._helpers import (
     audit,
     selected_materials,
 )
+from .workspace import _default_filter_name, sanitize_filter_query
 
 
 @login_required
 def projects(request, group_id=None):
     groups = accessible_groups(request.user).prefetch_related("managers")
-    is_admin = bool(request.user.is_staff or request.user.is_superuser)
+    is_admin = is_unrestricted_staff(request.user)
     managed_ids = None if is_admin else (managed_group_id_set(request.user) or set())
     if group_id is None:
         counts = dict(
@@ -768,35 +780,63 @@ def _pub_toggle_tag_url(request, tag_name: str, active_tags: list[str]) -> str:
 
 @login_required
 def publications(request):
-    params = {
-        key: strip_nul(request.GET.get(key, "")).strip()[:200]
-        for key in ("q", "year", "author", "journal", "group", "author_role", "sort", "starred", "has_file", "status")
-    }
+    params = _parse_publication_filter_params(request)
     raw_tags_inputs = [*request.GET.getlist("tag"), *request.GET.getlist("tags")]
     parsed_tags = parse_tag_filter_values(raw_tags_inputs)
-    display_tags = []
-    seen_display_tags = set()
-    for raw_tag_str in raw_tags_inputs:
-        for t in split_tags(strip_nul(str(raw_tag_str or ""))):
-            k = t.casefold()
-            if k and k not in seen_display_tags:
-                seen_display_tags.add(k)
-                display_tags.append(t)
-    params["tags"] = ", ".join(display_tags)
-    if params["author_role"] not in AUTHOR_ROLE_FILTER_VALUES:
-        params["author_role"] = ""
-    if params["sort"] not in PUBLICATION_SORT_KEYS:
-        params["sort"] = "-year"
-    starred_bool = parse_optional_bool_param(params["starred"])
-    params["starred"] = "1" if starred_bool is True else ("0" if starred_bool is False else "")
-    has_file_bool = parse_optional_bool_param(params["has_file"])
-    params["has_file"] = "1" if has_file_bool is True else ("0" if has_file_bool is False else "")
-    status_cleaned = params["status"].lower()
-    params["status"] = status_cleaned if status_cleaned in VALID_MATERIAL_STATUS_FILTERS else ""
+    display_tags = [t for t in split_tags(params["tags"]) if t]
 
-    items = build_publication_queryset(request.user, params, search_fn=_call_search_materials).annotate(
-        _is_starred=Exists(StarredMaterial.objects.filter(user=request.user, material_id=OuterRef("pk")))
-    )
+    filter_warnings: list[str] = []
+    if params["group"]:
+        parsed_group_id = _parse_ascii_int(params["group"], min_value=1, max_value=2_147_483_647)
+        params["group"] = str(parsed_group_id) if parsed_group_id is not None else ""
+    if params["cas_partition"]:
+        try:
+            cas_canon, _ = normalize_cas_partition(params["cas_partition"])
+            params["cas_partition"] = cas_canon
+        except PublicationFilterValidationError:
+            filter_warnings.append("无效的中科院分区筛选条件，已忽略。")
+            params["cas_partition"] = ""
+    if params["ccf_rank"]:
+        try:
+            params["ccf_rank"] = normalize_ccf_rank(params["ccf_rank"])
+        except PublicationFilterValidationError:
+            filter_warnings.append("无效的 CCF 等级筛选条件，已忽略。")
+            params["ccf_rank"] = ""
+    parsed_year_from = None
+    if params["year_from"]:
+        try:
+            parsed_year_from = parse_year_bound(params["year_from"], field_name="year_from")
+            params["year_from"] = str(parsed_year_from)
+        except PublicationFilterValidationError:
+            filter_warnings.append("起始年份须为 1900–2100 之间的 4 位整数，已忽略。")
+            params["year_from"] = ""
+    parsed_year_to = None
+    if params["year_to"]:
+        try:
+            parsed_year_to = parse_year_bound(params["year_to"], field_name="year_to")
+            params["year_to"] = str(parsed_year_to)
+        except PublicationFilterValidationError:
+            filter_warnings.append("结束年份须为 1900–2100 之间的 4 位整数，已忽略。")
+            params["year_to"] = ""
+    if parsed_year_from is not None and parsed_year_to is not None and parsed_year_from > parsed_year_to:
+        filter_warnings.append("起始年份不能大于结束年份，已忽略年份区间。")
+        params["year_from"] = ""
+        params["year_to"] = ""
+    for warn_msg in filter_warnings:
+        messages.warning(request, warn_msg)
+
+    try:
+        items = build_publication_queryset(request.user, params, search_fn=_call_search_materials).annotate(
+            _is_starred=Exists(StarredMaterial.objects.filter(user=request.user, material_id=OuterRef("pk")))
+        )
+    except PublicationGroupNotFoundError:
+        raise Http404
+    except PublicationFilterValidationError as exc:
+        messages.warning(request, exc.message)
+        params[exc.field] = ""
+        items = build_publication_queryset(request.user, params, search_fn=_call_search_materials).annotate(
+            _is_starred=Exists(StarredMaterial.objects.filter(user=request.user, material_id=OuterRef("pk")))
+        )
 
     export_format = strip_nul(request.GET.get("format") or "").strip().lower()
     if export_format in _PUBLICATION_EXPORT_FORMATS:
@@ -859,12 +899,16 @@ def publications(request):
             ),
             resolved_abbr=Coalesce("publication__journal__abbreviation", Value("")),
             resolved_role=Coalesce("publication__author_role", Value("")),
+            resolved_cas=Coalesce("publication__journal__cas_partition", Value("")),
+            resolved_ccf=Coalesce("publication__journal__ccf_rank", Value("")),
         )
         .values(
             "publication__publication_year",
             "resolved_journal",
             "resolved_abbr",
             "resolved_role",
+            "resolved_cas",
+            "resolved_ccf",
         )
         .annotate(total=Count("pk", distinct=True))
     )
@@ -872,6 +916,8 @@ def publications(request):
     journal_totals: dict[str, int] = {}
     journal_abbrs: dict[str, str] = {}
     role_counts: dict[str, int] = {}
+    partition_totals: dict[str, int] = {}
+    ccf_totals: dict[str, int] = {}
     for row in summary_rows:
         cnt = row["total"]
         year_val = row["publication__publication_year"]
@@ -886,6 +932,12 @@ def publications(request):
         role_val = (row["resolved_role"] or "").strip()
         if role_val:
             role_counts[role_val] = role_counts.get(role_val, 0) + cnt
+        cas_val = cas_partition_bucket(row["resolved_cas"])
+        if cas_val:
+            partition_totals[cas_val] = partition_totals.get(cas_val, 0) + cnt
+        ccf_val = (row["resolved_ccf"] or "").strip().upper()
+        if ccf_val:
+            ccf_totals[ccf_val] = ccf_totals.get(ccf_val, 0) + cnt
 
     year_summary = [
         {"publication__publication_year": yr, "total": total}
@@ -920,9 +972,11 @@ def publications(request):
                 {"key": "co_first", "label": "共同第一作者", "total": co_first_total, "css_class": "role-co-first"}
             )
     groups_qs = accessible_groups(request.user)
+    user_restricted = is_restricted_security_role(request.user)
     annotate_managed = (
         request.user.is_authenticated
-        and not (request.user.is_staff or request.user.is_superuser)
+        and not is_unrestricted_staff(request.user)
+        and not user_restricted
         and getattr(groups_qs, "model", None) is ArchiveGroup
         and hasattr(groups_qs, "annotate")
     )
@@ -955,7 +1009,9 @@ def publications(request):
             )
         )
     accessible_groups_list = list(groups_qs)
-    if annotate_managed:
+    if user_restricted:
+        request._cached_can_manage_any_group = False
+    elif annotate_managed:
         can_manage_any = any(bool(getattr(g, "_is_managed", False)) for g in accessible_groups_list)
         request._cached_can_manage_any_group = can_manage_any
         if can_manage_any:
@@ -981,6 +1037,35 @@ def publications(request):
     for row in role_summary:
         row["toggle_url"] = _pub_toggle_param_url(request, "author_role", row["key"], params["author_role"])
 
+    partition_order = {"1区": 1, "2区": 2, "3区": 3, "4区": 4}
+    partition_summary = [
+        {
+            "key": part_key,
+            "label": f"中科院 {part_key}",
+            "total": total,
+            "toggle_url": _pub_toggle_param_url(request, "cas_partition", part_key, params["cas_partition"]),
+            "is_active": params["cas_partition"] == part_key,
+        }
+        for part_key, total in sorted(
+            partition_totals.items(),
+            key=lambda kv: (partition_order.get(kv[0], 99), kv[0]),
+        )
+    ]
+    ccf_order = {"A": 1, "B": 2, "C": 3}
+    ccf_summary = [
+        {
+            "key": ccf_key,
+            "label": f"CCF {ccf_key}",
+            "total": total,
+            "toggle_url": _pub_toggle_param_url(request, "ccf_rank", ccf_key, params["ccf_rank"]),
+            "is_active": params["ccf_rank"] == ccf_key,
+        }
+        for ccf_key, total in sorted(
+            ccf_totals.items(),
+            key=lambda kv: (ccf_order.get(kv[0], 99), kv[0]),
+        )
+    ]
+
     active_filter_chips = []
     if params["q"]:
         active_filter_chips.append(
@@ -989,6 +1074,22 @@ def publications(request):
     if params["year"]:
         active_filter_chips.append(
             {"label": "发表年份", "value": params["year"], "remove_url": _pub_remove_filter_url(request, ["year"])}
+        )
+    if params["year_from"]:
+        active_filter_chips.append(
+            {
+                "label": "起始年份",
+                "value": params["year_from"],
+                "remove_url": _pub_remove_filter_url(request, ["year_from"]),
+            }
+        )
+    if params["year_to"]:
+        active_filter_chips.append(
+            {
+                "label": "结束年份",
+                "value": params["year_to"],
+                "remove_url": _pub_remove_filter_url(request, ["year_to"]),
+            }
         )
     if params["author"]:
         active_filter_chips.append(
@@ -1008,6 +1109,22 @@ def publications(request):
                 "label": "期刊 / 来源",
                 "value": params["journal"],
                 "remove_url": _pub_remove_filter_url(request, ["journal"]),
+            }
+        )
+    if params["cas_partition"]:
+        active_filter_chips.append(
+            {
+                "label": "中科院分区",
+                "value": params["cas_partition"],
+                "remove_url": _pub_remove_filter_url(request, ["cas_partition"]),
+            }
+        )
+    if params["ccf_rank"]:
+        active_filter_chips.append(
+            {
+                "label": "CCF 等级",
+                "value": f"CCF {params['ccf_rank']}",
+                "remove_url": _pub_remove_filter_url(request, ["ccf_rank"]),
             }
         )
     if params["group"]:
@@ -1086,19 +1203,34 @@ def publications(request):
         compile_base_url = "/publications/compile/"
     compile_publications_url = f"{compile_base_url}?{filter_query}" if filter_query else compile_base_url
 
-    user_saved_filters = list(SavedFilter.objects.filter(user=request.user).order_by("-updated_at", "-pk")[:12])
+    user_saved_filters = list(
+        SavedFilter.objects.filter(user=request.user, scope=SavedFilter.Scope.PUBLICATIONS).order_by(
+            "-updated_at", "-pk"
+        )[:12]
+    )
+    for sf in user_saved_filters:
+        sf.edit_url = reverse("saved_filter_edit", args=[sf.pk])
+        sf.delete_url = reverse("saved_filter_delete", args=[sf.pk])
+    clean_filter_qs, clean_filter_params = sanitize_filter_query(filter_query)
     return render(
         request,
         "library/publications.html",
         {
             "page_obj": page_obj,
+            "publications_url": reverse("publications"),
             "filters": params,
             "filter_query": filter_query,
+            "current_filter_query": clean_filter_qs,
+            "default_filter_name": _default_filter_name(clean_filter_params) if clean_filter_qs else "",
             "compile_publications_url": compile_publications_url,
             "groups": accessible_groups_list,
             "year_summary": year_summary,
             "journal_summary": journal_summary,
             "role_summary": role_summary,
+            "partition_summary": partition_summary,
+            "ccf_summary": ccf_summary,
+            "cas_partition_choices": CAS_PARTITION_CHOICES,
+            "ccf_rank_choices": CCF_RANK_CHOICES,
             "author_role_choices": AUTHOR_ROLE_FILTER_CHOICES,
             "sort_choices": PUBLICATION_SORT_CHOICES,
             "active_filter_chips": active_filter_chips,
@@ -1112,7 +1244,22 @@ def publications(request):
 def _parse_publication_filter_params(request) -> dict[str, str]:
     params = {
         key: strip_nul(request.GET.get(key, "")).strip()[:200]
-        for key in ("q", "year", "author", "journal", "group", "author_role", "sort", "starred", "has_file", "status")
+        for key in (
+            "q",
+            "year",
+            "year_from",
+            "year_to",
+            "author",
+            "journal",
+            "group",
+            "author_role",
+            "cas_partition",
+            "ccf_rank",
+            "sort",
+            "starred",
+            "has_file",
+            "status",
+        )
     }
     raw_tags_inputs = [*request.GET.getlist("tag"), *request.GET.getlist("tags")]
     display_tags = []
@@ -1142,7 +1289,13 @@ def _parse_publication_filter_params(request) -> dict[str, str]:
 @require_http_methods(["GET"])
 def compile_publications(request):
     params = _parse_publication_filter_params(request)
-    items = build_publication_queryset(request.user, params, search_fn=_call_search_materials)
+    try:
+        items = build_publication_queryset(request.user, params, search_fn=_call_search_materials)
+    except PublicationGroupNotFoundError:
+        raise Http404
+    except PublicationFilterValidationError as exc:
+        messages.warning(request, exc.message)
+        return redirect("publications")
     compiled_items = list(items[: MAX_COMPILATION_ITEMS + 1])
     active_filters = {k: v for k, v in params.items() if v and not (k == "sort" and v == "-year")}
     try:
@@ -1235,7 +1388,28 @@ def export_search_results(request):
     if author_role_filter not in AUTHOR_ROLE_FILTER_VALUES:
         author_role_filter = ""
     journal_filter = strip_nul(request.GET.get("journal", "")).strip()[:200]
+    try:
+        cas_partition, _ = normalize_cas_partition(request.GET.get("cas_partition", ""))
+    except PublicationFilterValidationError:
+        cas_partition = ""
+    try:
+        ccf_rank = normalize_ccf_rank(request.GET.get("ccf_rank", ""))
+    except PublicationFilterValidationError:
+        ccf_rank = ""
     year_filter = strip_nul(request.GET.get("year", "")).strip()
+    try:
+        year_from = parse_year_bound(request.GET.get("year_from"), field_name="year_from")
+    except PublicationFilterValidationError:
+        year_from = None
+    try:
+        year_to = parse_year_bound(request.GET.get("year_to"), field_name="year_to")
+    except PublicationFilterValidationError:
+        year_to = None
+    if year_from is not None and year_to is not None:
+        try:
+            validate_year_range(year_from, year_to)
+        except PublicationFilterValidationError:
+            year_from, year_to = None, None
     uploader_pk = _parse_ascii_int(uploader_id, min_value=1, max_value=MAX_DB_INT32)
     collection_pk = _parse_ascii_int(collection_id)
     year_int = _parse_ascii_int(year_filter, min_value=1, max_value=9999)
@@ -1283,7 +1457,11 @@ def export_search_results(request):
         document_after=document_after,
         document_before=document_before,
         year_int=year_int,
+        year_from=year_from,
+        year_to=year_to,
         author_role_filter=author_role_filter,
+        cas_partition=cas_partition,
+        ccf_rank=ccf_rank,
         has_file=has_file,
         status_filter=status_filter,
         tag_filters=tag_filters,
@@ -1324,9 +1502,13 @@ def export_search_results(request):
             document_after=document_after,
             document_before=document_before,
             year_int=year_int,
+            year_from=year_from,
+            year_to=year_to,
             author_filter=author_filter,
             author_role_filter=author_role_filter,
             journal_filter=journal_filter,
+            cas_partition=cas_partition,
+            ccf_rank=ccf_rank,
             volume_filter=volume_filter,
             issue_filter=issue_filter,
             doi_filter=doi_filter,
@@ -1359,9 +1541,13 @@ def export_search_results(request):
             document_after=document_after,
             document_before=document_before,
             year_int=year_int,
+            year_from=year_from,
+            year_to=year_to,
             author_filter=author_filter,
             author_role_filter=author_role_filter,
             journal_filter=journal_filter,
+            cas_partition=cas_partition,
+            ccf_rank=ccf_rank,
             volume_filter=volume_filter,
             issue_filter=issue_filter,
             doi_filter=doi_filter,

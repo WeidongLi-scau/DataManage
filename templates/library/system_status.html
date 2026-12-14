@@ -56,7 +56,7 @@
         <span class="processing-pill failed">{{ failed_count }} 个解析失败</span>
       {% endif %}
     </div>
-    <span>排队或处理中{% if not failed_count %} · 0 个解析失败{% endif %}{% if queue_mode == 'async' and redis_available %} · 队列积压 {{ rq_queue_depth }}（检索 {{ rq_search_queue_depth }} · 失败 {{ rq_failed_job_count }}）{% endif %}</span>
+    <span>排队或处理中{% if not failed_count %} · 0 个解析失败{% endif %}{% if queue_mode == 'async' and redis_available %} · 队列积压 {{ rq_queue_depth }}（OCR {{ rq_ocr_queue_depth }} · 检索 {{ rq_search_queue_depth }} · 通知 {{ rq_notifications_queue_depth }} · 失败 {{ rq_failed_job_count }}）{% endif %}</span>
     {% if failed_count %}
       <a class="table-action" href="#failed-versions">查看失败记录</a>
     {% endif %}
@@ -131,7 +131,9 @@
     {% if queue_mode == 'async' %}
       <div class="service-telemetry">
         <span>处理队列 (default) <strong class="tabular">{{ rq_queue_depth }}</strong></span>
+        <span>OCR 队列 (ocr) <strong class="tabular">{{ rq_ocr_queue_depth }}</strong></span>
         <span>索引队列 (search) <strong class="tabular">{{ rq_search_queue_depth }}</strong></span>
+        <span>通知队列 (notifications) <strong class="tabular">{{ rq_notifications_queue_depth }}</strong></span>
         <span>失败任务 (failed) <strong class="tabular">{{ rq_failed_job_count }}</strong></span>
       </div>
     {% endif %}

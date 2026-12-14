@@ -86,6 +86,7 @@
               {% endfor %}
             </select>
           </label>
+          <button type="submit" class="button sm secondary" data-facet-apply hidden>应用筛选</button>
           <button type="submit" class="button sm secondary" data-no-js-only>筛选</button>
         </div>
         {% if contextual_facets.tags %}
@@ -106,8 +107,8 @@
       {% if folder_error %}<div class="alert error" role="alert"><span>{{ folder_error }}</span></div>{% endif %}
 
       <div class="filter-footer">
-        <details class="advanced-filters" {% if collection_filter or uploader_filter or uploaded_after or uploaded_before or document_after or document_before or author_filter or author_role_filter or journal_filter or year_filter or volume_filter or issue_filter or doi_filter or tags_filter or starred_filter or recursive_filter == '0' or has_file_filter or status_filter %}open{% endif %}>
-          <summary>更多筛选{% if collection_filter or uploader_filter or uploaded_after or uploaded_before or document_after or document_before or author_filter or author_role_filter or journal_filter or year_filter or volume_filter or issue_filter or doi_filter or tags_filter or starred_filter or recursive_filter == '0' or has_file_filter or status_filter %}<span class="filter-active">已应用</span>{% endif %}</summary>
+        <details class="advanced-filters" {% if collection_filter or uploader_filter or uploaded_after or uploaded_before or document_after or document_before or author_filter or author_role_filter or journal_filter or cas_partition_filter or ccf_rank_filter or year_filter or year_from_filter or year_to_filter or volume_filter or issue_filter or doi_filter or tags_filter or starred_filter or recursive_filter == '0' or has_file_filter or status_filter %}open{% endif %}>
+          <summary>更多筛选{% if collection_filter or uploader_filter or uploaded_after or uploaded_before or document_after or document_before or author_filter or author_role_filter or journal_filter or cas_partition_filter or ccf_rank_filter or year_filter or year_from_filter or year_to_filter or volume_filter or issue_filter or doi_filter or tags_filter or starred_filter or recursive_filter == '0' or has_file_filter or status_filter %}<span class="filter-active">已应用</span>{% endif %}</summary>
           <div class="advanced-filter-fields">
             <div class="advanced-filter-field tag-suggest-host" data-tag-suggest-url="{% url 'tags_suggest' %}">
               <label for="search-tags">标签</label>
@@ -157,7 +158,25 @@
               </select>
             </label>
             <label for="search-journal">期刊 / 来源<input id="search-journal" type="search" name="journal" value="{{ journal_filter }}" placeholder="全称或缩写，如 TEVC、TWC"></label>
+            <label for="search-cas-partition">中科院分区
+              <select id="search-cas-partition" name="cas_partition" data-searchable="false">
+                <option value="">全部分区</option>
+                {% for val, label in cas_partition_choices %}
+                  <option value="{{ val }}" {% if cas_partition_filter == val %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label for="search-ccf-rank">CCF 等级
+              <select id="search-ccf-rank" name="ccf_rank" data-searchable="false">
+                <option value="">全部等级</option>
+                {% for val, label in ccf_rank_choices %}
+                  <option value="{{ val }}" {% if ccf_rank_filter == val %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+            </label>
             <label>年份<input type="text" inputmode="numeric" name="year" value="{{ year_filter }}" maxlength="4"></label>
+            <label for="search-year-from">起始年份<input id="search-year-from" type="text" inputmode="numeric" name="year_from" value="{{ year_from_filter }}" maxlength="4" placeholder="如 2020"></label>
+            <label for="search-year-to">结束年份<input id="search-year-to" type="text" inputmode="numeric" name="year_to" value="{{ year_to_filter }}" maxlength="4" placeholder="如 2025"></label>
             <label>卷<input type="search" name="volume" value="{{ volume_filter }}"></label>
             <label>期<input type="search" name="issue" value="{{ issue_filter }}"></label>
             <label>DOI<input type="search" name="doi" value="{{ doi_filter }}"></label>
@@ -182,7 +201,7 @@
     </details>
   </form>
 
-  <div class="preset-bar" data-saved-presets data-server-synced="1" data-user-id="{{ request.user.pk|default:'' }}" data-save-url="{% url 'saved_filters' %}" data-has-filters="{% if has_filters %}1{% else %}0{% endif %}"{% if not saved_filters and not has_filters %} hidden{% endif %}>
+  <div class="preset-bar" data-saved-presets data-server-synced="1" data-user-id="{{ request.user.pk|default:'' }}" data-filter-scope="home" data-base-url="{{ home_url }}" data-save-url="{% url 'saved_filters' %}" data-has-filters="{% if has_filters %}1{% else %}0{% endif %}"{% if not saved_filters and not has_filters %} hidden{% endif %}>
     <span class="preset-bar-label">已存：</span>
     <div class="tag-row" data-preset-list>
       {% for sf in saved_filters %}
@@ -217,6 +236,7 @@
           <summary class="button sm ghost" data-save-preset>保存筛选组合</summary>
           <form method="post" action="{% url 'saved_filters' %}" class="save-filter-form" data-save-filter-form>
             {% csrf_token %}
+            <input type="hidden" name="scope" value="home">
             <input type="hidden" name="query_string" value="{{ current_filter_query }}">
             <input type="hidden" name="next" value="{{ request.get_full_path }}">
             <label for="save-filter-name">筛选名称</label>

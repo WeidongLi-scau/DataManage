@@ -34,6 +34,8 @@ from ..permissions import (
     accessible_collections,
     accessible_materials,
     can_access_recycle_bin,
+    is_restricted_security_role,
+    is_unrestricted_staff,
     visible_group_id_set,
 )
 from ..services.audit import scrub_sensitive_audit_value
@@ -44,9 +46,12 @@ from ..services.bibliography import (
 )
 from ..services.folders import folder_choices
 from ..services.material_query import (
+    CAS_PARTITION_CHOICES,
+    CCF_RANK_CHOICES,
     MATERIAL_SORT_KEYS,
     VALID_LIFECYCLE_STATUS_FILTERS,
     VALID_MATERIAL_STATUS_FILTERS,
+    PublicationFilterValidationError,
     accessible_tag_counts,
     apply_material_list_filters,
     apply_material_list_sort,
@@ -55,9 +60,13 @@ from ..services.material_query import (
     build_meili_material_filters,
     compute_contextual_facets,
     map_sort_to_meili,
+    normalize_cas_partition,
+    normalize_ccf_rank,
     parse_optional_bool_param,
     parse_tag_filter_values,
+    parse_year_bound,
     resolve_folder_filter_ids,
+    validate_year_range,
 )
 from ..services.material_query import (
     SAFE_EXTENSION_RE as _SAFE_EXTENSION_RE,
@@ -337,9 +346,11 @@ def _build_view_url(request, target_view: str, *, base_url: str) -> str:
 @login_required
 def home(request):
     groups_qs = _call_group_queryset(_group_queryset, request.user)
+    user_restricted = is_restricted_security_role(request.user)
     annotate_managed = (
         request.user.is_authenticated
-        and not (request.user.is_staff or request.user.is_superuser)
+        and not is_unrestricted_staff(request.user)
+        and not user_restricted
         and getattr(groups_qs, "model", None) is ArchiveGroup
         and hasattr(groups_qs, "annotate")
     )
@@ -372,7 +383,9 @@ def home(request):
             )
         )
     allowed_groups = list(groups_qs)
-    if annotate_managed:
+    if user_restricted:
+        request._cached_can_manage_any_group = False
+    elif annotate_managed:
         request._cached_can_manage_any_group = any(bool(getattr(g, "_is_managed", False)) for g in allowed_groups)
     request._cached_can_access_recycle_bin = can_access_recycle_bin(request.user)
     allowed_group_ids = [group.pk for group in allowed_groups]
@@ -424,7 +437,35 @@ def home(request):
     if author_role_filter not in AUTHOR_ROLE_FILTER_VALUES:
         author_role_filter = ""
     journal_filter = strip_nul(request.GET.get("journal", "")).strip()[:200]
+    try:
+        cas_partition, _ = normalize_cas_partition(request.GET.get("cas_partition", ""))
+    except PublicationFilterValidationError:
+        messages.warning(request, "无效的中科院分区筛选条件，已忽略。")
+        cas_partition = ""
+    try:
+        ccf_rank = normalize_ccf_rank(request.GET.get("ccf_rank", ""))
+    except PublicationFilterValidationError:
+        messages.warning(request, "无效的 CCF 等级筛选条件，已忽略。")
+        ccf_rank = ""
     year_filter = strip_nul(request.GET.get("year", "")).strip()
+    try:
+        year_from = parse_year_bound(request.GET.get("year_from"), field_name="year_from")
+    except PublicationFilterValidationError:
+        messages.warning(request, "起始年份须为 1900–2100 之间的 4 位整数，已忽略。")
+        year_from = None
+    try:
+        year_to = parse_year_bound(request.GET.get("year_to"), field_name="year_to")
+    except PublicationFilterValidationError:
+        messages.warning(request, "结束年份须为 1900–2100 之间的 4 位整数，已忽略。")
+        year_to = None
+    if year_from is not None and year_to is not None:
+        try:
+            validate_year_range(year_from, year_to)
+        except PublicationFilterValidationError:
+            messages.warning(request, "起始年份不能大于结束年份，已忽略年份区间。")
+            year_from, year_to = None, None
+    year_from_filter = str(year_from) if year_from is not None else ""
+    year_to_filter = str(year_to) if year_to is not None else ""
     uploader_pk = _parse_ascii_int(uploader_id, min_value=1, max_value=MAX_DB_INT32)
     collection_pk = _parse_ascii_int(collection_id)
     year_int = _parse_ascii_int(year_filter, min_value=1, max_value=9999)
@@ -491,7 +532,11 @@ def home(request):
         document_after=document_after,
         document_before=document_before,
         year_int=year_int,
+        year_from=year_from,
+        year_to=year_to,
         author_role_filter=author_role_filter,
+        cas_partition=cas_partition,
+        ccf_rank=ccf_rank,
         has_file=has_file,
         status_filter=status_filter,
         tag_filters=tag_filters,
@@ -536,9 +581,13 @@ def home(request):
                 document_after=document_after,
                 document_before=document_before,
                 year_int=year_int,
+                year_from=year_from,
+                year_to=year_to,
                 author_filter=author_filter,
                 author_role_filter=author_role_filter,
                 journal_filter=journal_filter,
+                cas_partition=cas_partition,
+                ccf_rank=ccf_rank,
                 volume_filter=volume_filter,
                 issue_filter=issue_filter,
                 doi_filter=doi_filter,
@@ -738,9 +787,13 @@ def home(request):
                 document_after=document_after,
                 document_before=document_before,
                 year_int=year_int,
+                year_from=year_from,
+                year_to=year_to,
                 author_filter=author_filter,
                 author_role_filter=author_role_filter,
                 journal_filter=journal_filter,
+                cas_partition=cas_partition,
+                ccf_rank=ccf_rank,
                 volume_filter=volume_filter,
                 issue_filter=issue_filter,
                 doi_filter=doi_filter,
@@ -773,9 +826,13 @@ def home(request):
                 document_after=document_after,
                 document_before=document_before,
                 year_int=year_int,
+                year_from=year_from,
+                year_to=year_to,
                 author_filter=author_filter,
                 author_role_filter=author_role_filter,
                 journal_filter=journal_filter,
+                cas_partition=cas_partition,
+                ccf_rank=ccf_rank,
                 volume_filter=volume_filter,
                 issue_filter=issue_filter,
                 doi_filter=doi_filter,
@@ -1116,7 +1173,11 @@ def home(request):
         ("author", "作者", author_filter),
         ("author_role", "署名", AUTHOR_ROLE_FILTER_LABELS.get(author_role_filter, "")),
         ("journal", "期刊", journal_filter),
+        ("cas_partition", "中科院分区", cas_partition),
+        ("ccf_rank", "CCF 等级", f"CCF {ccf_rank}" if ccf_rank else ""),
         ("year", "年份", year_filter),
+        ("year_from", "起始年份", year_from_filter),
+        ("year_to", "结束年份", year_to_filter),
         ("volume", "卷", volume_filter),
         ("issue", "期", issue_filter),
         ("doi", "DOI", doi_filter),
@@ -1220,7 +1281,9 @@ def home(request):
     active_contextual_value = contextual_values.get(contextual_facets.get("contextual_key") or "", "")
 
     clean_filter_qs, clean_filter_params = sanitize_filter_query(request.GET.urlencode())
-    user_saved_filters = list(SavedFilter.objects.filter(user=request.user).order_by("-updated_at", "-pk"))
+    user_saved_filters = list(
+        SavedFilter.objects.filter(user=request.user, scope=SavedFilter.Scope.HOME).order_by("-updated_at", "-pk")
+    )
     for sf in user_saved_filters:
         sf.edit_url = reverse("saved_filter_edit", args=[sf.pk])
         sf.delete_url = reverse("saved_filter_delete", args=[sf.pk])
@@ -1253,7 +1316,11 @@ def home(request):
                 "author",
                 "author_role",
                 "journal",
+                "cas_partition",
+                "ccf_rank",
                 "year",
+                "year_from",
+                "year_to",
                 "volume",
                 "issue",
                 "doi",
@@ -1309,7 +1376,13 @@ def home(request):
         "author_role_filter": author_role_filter,
         "author_role_choices": AUTHOR_ROLE_FILTER_CHOICES,
         "journal_filter": journal_filter,
+        "cas_partition_filter": cas_partition,
+        "ccf_rank_filter": ccf_rank,
+        "cas_partition_choices": CAS_PARTITION_CHOICES,
+        "ccf_rank_choices": CCF_RANK_CHOICES,
         "year_filter": year_filter,
+        "year_from_filter": year_from_filter,
+        "year_to_filter": year_to_filter,
         "volume_filter": volume_filter,
         "issue_filter": issue_filter,
         "doi_filter": doi_filter,
@@ -1391,6 +1464,8 @@ def _safe_reverse(name: str, fallback: str) -> str:
 @never_cache
 @require_http_methods(["GET", "POST"])
 def manage_synonyms(request):
+    if is_restricted_security_role(request.user):
+        raise Http404
     manage_synonyms_url = _safe_reverse("manage_synonyms", request.path or "/manage/synonyms/")
     management_home_url = _safe_reverse("management_home", "/manage/")
 
