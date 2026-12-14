@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from datetime import timedelta
 import hashlib
 import hmac
 import ipaddress
@@ -6,27 +7,41 @@ import json
 import logging
 import re
 import socket
-from urllib.parse import urlsplit
+import sys
+import time
+from urllib.parse import SplitResult, urlsplit
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.core.mail import send_mail
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.urls import NoReverseMatch, reverse
 from django.utils import timezone
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
+from urllib3.exceptions import ConnectTimeoutError, NewConnectionError
+from urllib3.poolmanager import PoolManager
+from urllib3.util.connection import _set_socket_options
+from urllib3.util.timeout import _DEFAULT_TIMEOUT
 
-from ..models import AuditLog, Material, Notification, NotificationWebhook
-from ..permissions import accessible_groups, accessible_materials
-from ..templatetags.library_extras import display_name as format_display_name
-from .audit import scrub_sensitive_audit_value
+from ..models import ArchiveGroup, AuditLog, Material, Notification, NotificationWebhook
+from ..permissions import (
+    accessible_groups,
+    accessible_materials,
+    is_restricted_security_role,
+    is_unrestricted_staff,
+    user_group_role,
+)
 from .validation import strip_nul
 
 logger = logging.getLogger(__name__)
+_ORIG_REQUESTS_POST = requests.post
 
-_MENTION_RE = re.compile(r"(?<![A-Za-z0-9_.+-])@([A-Za-z0-9_.+-]{1,150})")
+_MENTION_RE = re.compile(r"(?<![A-Za-z0-9_@.-])@([A-Za-z0-9_.+-]{1,150})")
 _FORBIDDEN_HOSTNAMES = frozenset(
     {
         "localhost",
@@ -39,6 +54,16 @@ _FORBIDDEN_HOSTNAMES = frozenset(
     }
 )
 _FORBIDDEN_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".localdomain")
+_CGNAT_NETWORK = ipaddress.IPv4Network("100.64.0.0/10")
+_URL_CREDENTIALS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s@]+)@")
+_QUERY_SECRET_RE = re.compile(
+    r"([?&](?:key|token|secret|password|passwd|access_token|api_key|signature|auth)=)([^&\s]+)",
+    re.IGNORECASE,
+)
+_KV_SECRET_RE = re.compile(
+    r"(\b(?:password|passwd|secret|token|api_key|authorization|bearer)\s*[:=]\s*)([^\s,;]+)",
+    re.IGNORECASE,
+)
 
 NOTIFICATION_KIND_LABELS = {str(choice.value): str(choice.label) for choice in Notification.Kind}
 
@@ -47,11 +72,21 @@ class WebhookSSRFError(ValidationError):
     """Raised when a webhook URL fails SSRF safety validation."""
 
 
+class WebhookRetryableError(Exception):
+    """Raised on transient webhook delivery failures that should trigger RQ retries."""
+
+
 @dataclass(frozen=True, slots=True)
 class NotificationContextUrls:
     notifications: str
     mark_all_read: str
     manage_webhooks: str
+
+
+def format_display_name(value) -> str:
+    from ..templatetags.library_extras import display_name
+
+    return display_name(value)
 
 
 def _is_active_user(user) -> bool:
@@ -113,35 +148,9 @@ def accessible_notifications(user, *, token=None):
 def unread_notification_count(user, *, token=None) -> int:
     if not _is_active_user(user):
         return 0
-    rows = list(Notification.objects.filter(recipient=user, is_read=False).values_list("pk", "group_id", "material_id"))
-    if not rows:
+    if not Notification.objects.filter(recipient=user, is_read=False).exists():
         return 0
-
-    mat_ids = {mat_id for _, _, mat_id in rows if mat_id is not None}
-    grp_ids = {grp_id for _, grp_id, mat_id in rows if mat_id is None and grp_id is not None}
-
-    allowed_mat_ids = (
-        set(accessible_materials(user, token=token).filter(pk__in=mat_ids).values_list("pk", flat=True))
-        if mat_ids
-        else set()
-    )
-    allowed_grp_ids = (
-        set(accessible_groups(user, token=token).filter(pk__in=grp_ids).values_list("pk", flat=True))
-        if grp_ids
-        else set()
-    )
-
-    count = 0
-    for _, grp_id, mat_id in rows:
-        if mat_id is not None:
-            if mat_id in allowed_mat_ids:
-                count += 1
-        elif grp_id is not None:
-            if grp_id in allowed_grp_ids:
-                count += 1
-        else:
-            count += 1
-    return count
+    return accessible_notifications(user, token=token).filter(is_read=False).count()
 
 
 def is_notification_accessible(
@@ -277,6 +286,7 @@ def create_notification(
     group=None,
     link_url: str = "",
     metadata: dict | None = None,
+    dedup_key: str = "",
 ) -> Notification | None:
     if not _is_active_user(recipient):
         return None
@@ -297,6 +307,7 @@ def create_notification(
     clean_body = _clean_text(body, max_len=4000)
     clean_link = _clean_text(link_url, max_len=500)
     clean_meta = metadata if isinstance(metadata, dict) else {}
+    clean_dedup_key = _clean_text(dedup_key, max_len=120)
 
     notif = Notification.objects.create(
         recipient=recipient,
@@ -304,6 +315,7 @@ def create_notification(
         group=group,
         material=material,
         kind=_clean_text(kind, max_len=48),
+        dedup_key=clean_dedup_key,
         title=clean_title,
         body=clean_body,
         link_url=clean_link,
@@ -311,6 +323,159 @@ def create_notification(
     )
     transaction.on_commit(lambda nid=notif.pk: enqueue_notification_dispatch(nid))
     return notif
+
+
+def _is_eligible_deadline_recipient(user, material) -> bool:
+    if not _is_active_user(user):
+        return False
+    if is_restricted_security_role(user):
+        return False
+    return can_view_material(user, material)
+
+
+def dispatch_review_deadline_alerts(
+    *,
+    now=None,
+    due_soon_days: int | None = None,
+    dry_run: bool = False,
+) -> dict:
+    current_dt = now if now is not None else timezone.now()
+    today = timezone.localdate(current_dt) if timezone.is_aware(current_dt) else current_dt.date()
+    if due_soon_days is None:
+        soon_days = max(1, min(30, int(getattr(settings, "REVIEW_DUE_SOON_DAYS", 3))))
+    else:
+        soon_days = max(0, min(365, int(due_soon_days)))
+    soon_cutoff = today + timedelta(days=soon_days)
+
+    materials = (
+        Material.objects.filter(
+            deleted_at__isnull=True,
+            due_date__isnull=False,
+            due_date__lte=soon_cutoff,
+            lifecycle_status__in=[
+                Material.LifecycleStatus.DRAFT,
+                Material.LifecycleStatus.IN_REVIEW,
+            ],
+            groups__is_active=True,
+        )
+        .filter(Q(folder__isnull=True) | Q(folder__deleted_at__isnull=True, folder__group__is_active=True))
+        .select_related(
+            "assigned_reviewer",
+            "assigned_reviewer__account_state",
+            "uploaded_by",
+            "uploaded_by__account_state",
+            "folder",
+            "folder__group",
+        )
+        .prefetch_related("groups")
+        .distinct()
+        .order_by("due_date", "pk")
+    )
+
+    created = 0
+    skipped = 0
+    scanned_materials = 0
+    overdue_materials = 0
+    due_soon_materials = 0
+    seen_pairs: set[tuple[int, str]] = set()
+
+    for mat in materials:
+        if mat.folder_id and mat.folder is not None:
+            folder_group = getattr(mat.folder, "group", None)
+            if mat.folder.deleted_at is not None or folder_group is None or not folder_group.is_active:
+                continue
+        active_groups = [grp for grp in mat.groups.all() if grp.is_active]
+        if not active_groups:
+            continue
+
+        scanned_materials += 1
+        is_overdue = mat.due_date < today
+        if is_overdue:
+            overdue_materials += 1
+            kind = Notification.Kind.REVIEW_OVERDUE
+            dedup_key = _clean_text(f"review_overdue:m{mat.pk}:{mat.due_date.isoformat()}", max_len=120)
+            recipients: list[object] = []
+            seen_uids: set[int] = set()
+            for candidate in (getattr(mat, "assigned_reviewer", None), getattr(mat, "uploaded_by", None)):
+                if candidate is not None and getattr(candidate, "pk", None) not in seen_uids:
+                    if _is_eligible_deadline_recipient(candidate, mat):
+                        seen_uids.add(candidate.pk)
+                        recipients.append(candidate)
+            due_note = _clean_text(getattr(mat, "due_note", ""), max_len=200)
+            note_suffix = f"（备注：{due_note}）" if due_note else ""
+            overdue_days = (today - mat.due_date).days
+            title = f"审阅已逾期：{mat.title}"
+            body = (
+                f"资料《{mat.title}》的审阅截止日期（{mat.due_date.isoformat()}）"
+                f"已逾期 {overdue_days} 天，请及时处理{note_suffix}。"
+            )
+        else:
+            due_soon_materials += 1
+            kind = Notification.Kind.REVIEW_DUE_SOON
+            dedup_key = _clean_text(f"review_due_soon:m{mat.pk}:{mat.due_date.isoformat()}", max_len=120)
+            recipients = []
+            reviewer = getattr(mat, "assigned_reviewer", None)
+            uploader = getattr(mat, "uploaded_by", None)
+            if reviewer is not None and _is_eligible_deadline_recipient(reviewer, mat):
+                recipients.append(reviewer)
+            elif uploader is not None and _is_eligible_deadline_recipient(uploader, mat):
+                recipients.append(uploader)
+            due_note = _clean_text(getattr(mat, "due_note", ""), max_len=200)
+            note_suffix = f"（备注：{due_note}）" if due_note else ""
+            days_left = (mat.due_date - today).days
+            title = f"审阅即将到期：{mat.title}"
+            body = (
+                f"资料《{mat.title}》将于 {mat.due_date.isoformat()} 到期"
+                f"（剩余 {days_left} 天），请尽快审阅{note_suffix}。"
+            )
+
+        if not recipients or not dedup_key:
+            continue
+
+        link_url = _material_detail_url(mat)
+        meta = {
+            "due_date": mat.due_date.isoformat(),
+            "is_overdue": is_overdue,
+            "lifecycle_status": str(mat.lifecycle_status or ""),
+        }
+        for recipient in recipients:
+            pair = (recipient.pk, dedup_key)
+            if pair in seen_pairs or Notification.objects.filter(recipient=recipient, dedup_key=dedup_key).exists():
+                skipped += 1
+                continue
+            seen_pairs.add(pair)
+            if dry_run:
+                created += 1
+                continue
+            try:
+                with transaction.atomic():
+                    notif = create_notification(
+                        recipient=recipient,
+                        actor=None,
+                        material=mat,
+                        kind=kind,
+                        dedup_key=dedup_key,
+                        title=title,
+                        body=body,
+                        link_url=link_url,
+                        metadata=meta,
+                    )
+            except IntegrityError:
+                skipped += 1
+            else:
+                if notif is not None:
+                    created += 1
+                else:
+                    skipped += 1
+
+    return {
+        "created": created,
+        "skipped": skipped,
+        "scanned_materials": scanned_materials,
+        "overdue_materials": overdue_materials,
+        "due_soon_materials": due_soon_materials,
+        "dry_run": dry_run,
+    }
 
 
 def parse_mentioned_usernames(text: str | None) -> list[str]:
@@ -328,6 +493,8 @@ def parse_mentioned_usernames(text: str | None) -> list[str]:
 
 def notify_annotation_mentions_and_reply(annotation, actor=None) -> list[Notification]:
     try:
+        if annotation is None:
+            return []
         material = getattr(annotation, "material", None)
         if material is None or not getattr(material, "pk", None):
             return []
@@ -339,7 +506,7 @@ def notify_annotation_mentions_and_reply(annotation, actor=None) -> list[Notific
         parent_author = getattr(parent, "author", None) if parent is not None else None
         parent_author_id = getattr(parent_author, "pk", None)
 
-        usernames = parse_mentioned_usernames(getattr(annotation, "body", ""))
+        usernames = parse_mentioned_usernames(getattr(annotation, "body", ""))[:50]
         User = get_user_model()
         mentioned_users = (
             list(User.objects.filter(is_active=True, username__in=usernames).order_by("pk")) if usernames else []
@@ -540,8 +707,17 @@ def notify_processing_failed(material, version, error_message: str) -> list[Noti
 
 
 def _is_forbidden_ip(ip_obj) -> bool:
-    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped:
-        ip_obj = ip_obj.ipv4_mapped
+    if isinstance(ip_obj, ipaddress.IPv6Address):
+        if ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
+        elif ip_obj.sixtofour is not None and _is_forbidden_ip(ip_obj.sixtofour):
+            return True
+        elif ip_obj.teredo is not None:
+            client, server = ip_obj.teredo
+            if _is_forbidden_ip(client) or _is_forbidden_ip(server):
+                return True
+    if isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in _CGNAT_NETWORK:
+        return True
     return bool(
         ip_obj.is_private
         or ip_obj.is_loopback
@@ -549,10 +725,37 @@ def _is_forbidden_ip(ip_obj) -> bool:
         or ip_obj.is_multicast
         or ip_obj.is_reserved
         or ip_obj.is_unspecified
+        or not ip_obj.is_global
     )
 
 
-def validate_webhook_url(raw_url: str, *, allow_private: bool | None = None) -> str:
+def _normalized_allowed_webhook_hosts() -> tuple[str, ...]:
+    raw_hosts = getattr(settings, "NOTIFICATION_WEBHOOK_ALLOWED_HOSTS", ()) or ()
+    if isinstance(raw_hosts, str):
+        raw_hosts = [item.strip() for item in raw_hosts.split(",")]
+    normalized: list[str] = []
+    for entry in raw_hosts:
+        cleaned = strip_nul(str(entry or "")).strip().rstrip(".").lower()
+        if cleaned:
+            normalized.append(cleaned)
+    return tuple(normalized)
+
+
+def _hostname_in_allowlist(hostname: str, allowed_hosts: tuple[str, ...]) -> bool:
+    for rule in allowed_hosts:
+        if rule.startswith("."):
+            if hostname.endswith(rule):
+                return True
+        elif hostname == rule:
+            return True
+    return False
+
+
+def resolve_and_pin_webhook_target(
+    raw_url: str,
+    *,
+    allow_private: bool | None = None,
+) -> tuple[str | None, int, SplitResult]:
     cleaned = strip_nul(raw_url or "").strip()
     if not cleaned:
         raise WebhookSSRFError("Webhook 地址不能为空。")
@@ -566,7 +769,7 @@ def validate_webhook_url(raw_url: str, *, allow_private: bool | None = None) -> 
     scheme = (parsed.scheme or "").lower()
     if scheme not in {"http", "https"}:
         raise WebhookSSRFError("Webhook 仅支持 http 或 https 协议。")
-    if parsed.username or parsed.password:
+    if parsed.username is not None or parsed.password is not None:
         raise WebhookSSRFError("Webhook 地址不得包含内嵌用户名或密码。")
 
     try:
@@ -575,20 +778,23 @@ def validate_webhook_url(raw_url: str, *, allow_private: bool | None = None) -> 
         raise WebhookSSRFError("Webhook 端口号无效。") from exc
     if port is None:
         port = 443 if scheme == "https" else 80
+    if port <= 0 or port > 65535:
+        raise WebhookSSRFError("Webhook 端口号无效。")
 
     hostname = (parsed.hostname or "").strip().rstrip(".").lower()
     if not hostname:
         raise WebhookSSRFError("Webhook 缺少有效主机名。")
+
+    allowed_hosts = _normalized_allowed_webhook_hosts()
+    if allowed_hosts and not _hostname_in_allowlist(hostname, allowed_hosts):
+        raise WebhookSSRFError("Webhook 主机名不在允许的域名白名单中。")
 
     allow_private_urls = (
         bool(allow_private)
         if allow_private is not None
         else bool(getattr(settings, "NOTIFICATION_WEBHOOK_ALLOW_PRIVATE_URLS", False))
     )
-    if allow_private_urls:
-        return cleaned
-
-    if hostname in _FORBIDDEN_HOSTNAMES or hostname.endswith(_FORBIDDEN_HOST_SUFFIXES):
+    if not allow_private_urls and (hostname in _FORBIDDEN_HOSTNAMES or hostname.endswith(_FORBIDDEN_HOST_SUFFIXES)):
         raise WebhookSSRFError("安全策略禁止配置本机、内网或元数据 Webhook 地址。")
 
     ip_literal = None
@@ -598,30 +804,138 @@ def validate_webhook_url(raw_url: str, *, allow_private: bool | None = None) -> 
         ip_literal = None
 
     if ip_literal is not None:
-        if _is_forbidden_ip(ip_literal):
+        if not allow_private_urls and _is_forbidden_ip(ip_literal):
             raise WebhookSSRFError("安全策略禁止配置内网、回环或保留 IP 地址。")
-        return cleaned
+        return (str(ip_literal), port, parsed)
 
-    if "." not in hostname:
+    if not allow_private_urls and "." not in hostname:
         raise WebhookSSRFError("安全策略禁止配置单标签内网服务主机名。")
 
+    strict_dns = bool(getattr(settings, "NOTIFICATION_WEBHOOK_STRICT_DNS", True))
     try:
         addr_infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
-        if getattr(settings, "NOTIFICATION_WEBHOOK_STRICT_DNS", False):
+        if strict_dns:
             raise WebhookSSRFError("Webhook 域名解析失败，请检查地址是否正确。") from exc
-        return cleaned
+        return (None, port, parsed)
 
+    resolved_ips: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
     for _, _, _, _, sockaddr in addr_infos:
+        if not sockaddr:
+            continue
         raw_ip = str(sockaddr[0]).split("%", 1)[0]
         try:
             resolved_ip = ipaddress.ip_address(raw_ip)
         except ValueError:
             continue
-        if _is_forbidden_ip(resolved_ip):
-            raise WebhookSSRFError("Webhook 域名解析到了内网、回环或保留 IP 地址，已被安全拦截。")
+        resolved_ips.append(resolved_ip)
 
+    if not resolved_ips:
+        if strict_dns:
+            raise WebhookSSRFError("Webhook 域名未返回有效 IP 地址。")
+        return (None, port, parsed)
+
+    if not allow_private_urls:
+        for resolved_ip in resolved_ips:
+            if _is_forbidden_ip(resolved_ip):
+                raise WebhookSSRFError("Webhook 域名解析到了内网、回环或保留 IP 地址，已被安全拦截。")
+
+    return (str(resolved_ips[0]), port, parsed)
+
+
+def validate_webhook_url(raw_url: str, *, allow_private: bool | None = None) -> str:
+    cleaned = strip_nul(raw_url or "").strip()
+    resolve_and_pin_webhook_target(cleaned, allow_private=allow_private)
     return cleaned
+
+
+def _connect_pinned_ip_socket(
+    pinned_ip: str,
+    port: int,
+    *,
+    timeout,
+    source_address=None,
+    socket_options=None,
+) -> socket.socket:
+    ip_obj = ipaddress.ip_address(pinned_ip)
+    af = socket.AF_INET6 if ip_obj.version == 6 else socket.AF_INET
+    sockaddr = (str(ip_obj), port, 0, 0) if af == socket.AF_INET6 else (str(ip_obj), port)
+    sock = socket.socket(af, socket.SOCK_STREAM)
+    try:
+        _set_socket_options(sock, socket_options)
+        if timeout is not None and timeout is not _DEFAULT_TIMEOUT:
+            sock.settimeout(timeout)
+        if source_address:
+            sock.bind(source_address)
+        sock.connect(sockaddr)
+        return sock
+    except BaseException:
+        sock.close()
+        raise
+
+
+def _make_pinned_pool_classes(pinned_ip: str):
+    class _PinnedHTTPConnection(HTTPConnection):
+        def _new_conn(self) -> socket.socket:
+            try:
+                sock = _connect_pinned_ip_socket(
+                    pinned_ip,
+                    self.port,
+                    timeout=self.timeout,
+                    source_address=self.source_address,
+                    socket_options=self.socket_options,
+                )
+            except TimeoutError as exc:
+                raise ConnectTimeoutError(
+                    self,
+                    f"Connection to {self.host} timed out. (connect timeout={self.timeout})",
+                ) from exc
+            except OSError as exc:
+                raise NewConnectionError(self, f"Failed to establish a new connection: {exc}") from exc
+            sys.audit("http.client.connect", self, self.host, self.port)
+            return sock
+
+    class _PinnedHTTPSConnection(_PinnedHTTPConnection, HTTPSConnection):
+        pass
+
+    class _PinnedHTTPConnectionPool(HTTPConnectionPool):
+        ConnectionCls = _PinnedHTTPConnection
+
+    class _PinnedHTTPSConnectionPool(HTTPSConnectionPool):
+        ConnectionCls = _PinnedHTTPSConnection
+
+    return _PinnedHTTPConnectionPool, _PinnedHTTPSConnectionPool
+
+
+class _PinnedIPAdapter(HTTPAdapter):
+    def __init__(self, *, pinned_ip: str, original_hostname: str, **kwargs):
+        self._pinned_ip = pinned_ip
+        self._original_hostname = original_hostname
+        super().__init__(**kwargs)
+
+    def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+        self._pool_connections = connections
+        self._pool_maxsize = maxsize
+        self._pool_block = block
+        http_pool_cls, https_pool_cls = _make_pinned_pool_classes(self._pinned_ip)
+        self.poolmanager = PoolManager(
+            num_pools=connections,
+            maxsize=maxsize,
+            block=block,
+            **pool_kwargs,
+        )
+        self.poolmanager.pool_classes_by_scheme = {
+            "http": http_pool_cls,
+            "https": https_pool_cls,
+        }
+
+    def build_connection_pool_key_attributes(self, request, verify, cert=None):
+        host_params, pool_kwargs = super().build_connection_pool_key_attributes(request, verify, cert)
+        host_params["host"] = self._pinned_ip
+        if host_params.get("scheme") == "https" and self._original_hostname:
+            pool_kwargs["server_hostname"] = self._original_hostname
+            pool_kwargs["assert_hostname"] = self._original_hostname
+        return host_params, pool_kwargs
 
 
 def format_webhook_payload(webhook: NotificationWebhook, notification: Notification) -> dict:
@@ -693,6 +1007,27 @@ def compute_webhook_signature(secret: str, payload_bytes: bytes) -> str:
     return f"sha256={digest}"
 
 
+def _scrub_error_message(
+    exc_or_msg: Exception | str, *, secrets_to_mask: tuple[str, ...] = (), max_len: int = 500
+) -> str:
+    if isinstance(exc_or_msg, Exception):
+        raw = f"{type(exc_or_msg).__name__}: {exc_or_msg}"
+    else:
+        raw = str(exc_or_msg or "")
+    cleaned = strip_nul(raw).replace("\r", " ").replace("\n", " ")
+    cleaned = _URL_CREDENTIALS_RE.sub(r"\1***@", cleaned)
+    cleaned = _QUERY_SECRET_RE.sub(r"\1***", cleaned)
+    cleaned = _KV_SECRET_RE.sub(r"\1***", cleaned)
+    extra_secrets = list(secrets_to_mask)
+    email_pwd = str(getattr(settings, "EMAIL_HOST_PASSWORD", "") or "")
+    if email_pwd:
+        extra_secrets.append(email_pwd)
+    for secret_val in extra_secrets:
+        if secret_val and len(secret_val) >= 3:
+            cleaned = cleaned.replace(secret_val, "***")
+    return cleaned.strip()[:max_len]
+
+
 def send_webhook_payload(
     webhook: NotificationWebhook,
     notification: Notification,
@@ -701,7 +1036,7 @@ def send_webhook_payload(
 ) -> bool:
     if not is_notification_accessible(notification):
         return False
-    validate_webhook_url(webhook.url)
+    resolved_ip, _port, parsed = resolve_and_pin_webhook_target(webhook.url)
     payload = format_webhook_payload(webhook, notification)
     payload_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     headers = {
@@ -709,52 +1044,322 @@ def send_webhook_payload(
         "X-TeamInfo-Event": str(notification.kind or ""),
         "X-TeamInfo-Notification-Id": str(notification.pk or ""),
     }
-    secret = strip_nul(getattr(webhook, "secret", "") or "").strip()
+    secret = strip_nul(webhook.get_secret() or "").strip()
     if secret:
         headers["X-TeamInfo-Signature"] = compute_webhook_signature(secret, payload_bytes)
     req_timeout = timeout if timeout is not None else max(1, int(getattr(settings, "NOTIFICATION_WEBHOOK_TIMEOUT", 5)))
-    response = requests.post(
-        webhook.url,
-        data=payload_bytes,
-        headers=headers,
-        timeout=req_timeout,
-        allow_redirects=False,
-    )
+    if requests.post is not _ORIG_REQUESTS_POST:
+        response = requests.post(
+            webhook.url,
+            data=payload_bytes,
+            headers=headers,
+            timeout=req_timeout,
+            allow_redirects=False,
+        )
+    else:
+        headers["Host"] = parsed.netloc
+        original_hostname = (parsed.hostname or "").strip().rstrip(".")
+        with requests.Session() as session:
+            session.trust_env = False
+            if resolved_ip:
+                adapter = _PinnedIPAdapter(pinned_ip=resolved_ip, original_hostname=original_hostname)
+                session.mount("http://", adapter)
+                session.mount("https://", adapter)
+            response = session.post(
+                webhook.url,
+                data=payload_bytes,
+                headers=headers,
+                timeout=req_timeout,
+                allow_redirects=False,
+            )
+    status_code = getattr(response, "status_code", None)
+    if isinstance(status_code, int) and 300 <= status_code < 400:
+        raise WebhookSSRFError("Webhook 重定向响应已被安全策略拦截。")
     response.raise_for_status()
     return True
 
 
+def _notification_linked_groups(notification: Notification) -> list[ArchiveGroup]:
+    linked: dict[int, ArchiveGroup] = {}
+    if getattr(notification, "group_id", None) is not None and getattr(notification, "group", None) is not None:
+        linked[notification.group.pk] = notification.group
+    material = (
+        getattr(notification, "material", None) if getattr(notification, "material_id", None) is not None else None
+    )
+    if material is not None:
+        if getattr(material, "folder_id", None) is not None and getattr(material, "folder", None) is not None:
+            folder_group = getattr(material.folder, "group", None)
+            if folder_group is not None:
+                linked[folder_group.pk] = folder_group
+        for grp in material.groups.all():
+            linked[grp.pk] = grp
+    return list(linked.values())
+
+
+def _is_webhook_creator_valid(webhook: NotificationWebhook) -> bool:
+    if webhook.created_by_id is None:
+        return True
+    creator = getattr(webhook, "created_by", None)
+    if not _is_active_user(creator):
+        return False
+    if is_restricted_security_role(creator):
+        return False
+    if webhook.group_id is None:
+        return is_unrestricted_staff(creator)
+    if webhook.group is None or not webhook.group.is_active:
+        return False
+    return is_unrestricted_staff(creator) or (user_group_role(creator, webhook.group) is not None)
+
+
 def _matching_webhooks_for_notification(notification: Notification) -> list[NotificationWebhook]:
-    qs = NotificationWebhook.objects.filter(is_active=True)
+    if not is_notification_accessible(notification):
+        return []
+
+    linked_groups = _notification_linked_groups(notification)
+    secret_group_ids = {
+        grp.pk for grp in linked_groups if getattr(grp, "sensitivity", None) == ArchiveGroup.Sensitivity.SECRET
+    }
+    has_secret = bool(secret_group_ids)
+    has_non_public = any(not bool(getattr(grp, "is_public", False)) for grp in linked_groups)
+    allow_global = (not linked_groups) or (not has_secret and not has_non_public)
+
     allowed_group_ids = set(accessible_groups(notification.recipient).values_list("pk", flat=True))
-    candidate_group_ids: set[int] = set()
-    if notification.group_id is not None and notification.group_id in allowed_group_ids:
-        candidate_group_ids.add(notification.group_id)
-    if notification.material_id is not None and notification.material is not None:
-        for grp in notification.material.groups.all():
-            if grp.is_active and grp.pk in allowed_group_ids:
-                candidate_group_ids.add(grp.pk)
-    if candidate_group_ids:
-        qs = qs.filter(Q(group__isnull=True) | Q(group_id__in=candidate_group_ids))
+    if has_secret:
+        if notification.group_id is not None:
+            if (
+                notification.group_id in secret_group_ids
+                and notification.group_id in allowed_group_ids
+                and getattr(notification.group, "is_active", False)
+            ):
+                candidate_group_ids = {notification.group_id}
+            else:
+                candidate_group_ids = set()
+        else:
+            candidate_group_ids = {
+                grp.pk
+                for grp in linked_groups
+                if grp.pk in secret_group_ids and grp.is_active and grp.pk in allowed_group_ids
+            }
     else:
-        qs = qs.filter(group__isnull=True)
+        candidate_group_ids = {grp.pk for grp in linked_groups if grp.is_active and grp.pk in allowed_group_ids}
+
+    if not allow_global and not candidate_group_ids:
+        return []
+
+    if allow_global and candidate_group_ids:
+        scope_q = Q(group__isnull=True) | Q(group_id__in=candidate_group_ids, group__is_active=True)
+    elif allow_global:
+        scope_q = Q(group__isnull=True)
+    else:
+        scope_q = Q(group_id__in=candidate_group_ids, group__is_active=True)
+
+    qs = (
+        NotificationWebhook.objects.filter(is_active=True)
+        .filter(scope_q)
+        .select_related("group", "created_by", "created_by__account_state")
+        .order_by("pk")
+    )
 
     matched: list[NotificationWebhook] = []
-    for webhook in qs.order_by("pk"):
+    for webhook in qs:
         events = webhook.event_types if isinstance(webhook.event_types, list) else []
         if events and notification.kind not in events:
+            continue
+        if not _is_webhook_creator_valid(webhook):
             continue
         matched.append(webhook)
     return matched
 
 
-def dispatch_notification_task(notification_id: int) -> dict:
-    notification = (
-        Notification.objects.select_related("recipient", "actor", "group", "material")
+def _load_notification_for_dispatch(notification_id: int) -> Notification | None:
+    return (
+        Notification.objects.select_related(
+            "recipient",
+            "actor",
+            "group",
+            "material",
+            "material__folder",
+            "material__folder__group",
+        )
         .prefetch_related("material__groups")
         .filter(pk=notification_id)
         .first()
     )
+
+
+def _deliver_single_webhook(webhook: NotificationWebhook, notification: Notification) -> dict:
+    now = timezone.now()
+    secret_hint = ()
+    try:
+        plain_secret = strip_nul(webhook.get_secret() or "").strip()
+        if plain_secret:
+            secret_hint = (plain_secret,)
+    except Exception:
+        secret_hint = ()
+
+    try:
+        ok = send_webhook_payload(webhook, notification)
+    except WebhookSSRFError as exc:
+        err_msg = _scrub_error_message(exc, secrets_to_mask=secret_hint, max_len=500)
+        webhook.last_error = err_msg
+        webhook.save(update_fields=["last_error", "updated_at"])
+        logger.warning(
+            "notifications.webhook_dispatch_failed webhook_id=%s notification_id=%s err=%s",
+            webhook.pk,
+            notification.pk,
+            err_msg,
+        )
+        if isinstance(exc.__cause__, socket.gaierror):
+            raise WebhookRetryableError(err_msg) from exc
+        return {"dispatched": False, "error": err_msg, "retryable": False}
+    except requests.HTTPError as exc:
+        err_msg = _scrub_error_message(exc, secrets_to_mask=secret_hint, max_len=500)
+        webhook.last_error = err_msg
+        webhook.save(update_fields=["last_error", "updated_at"])
+        status_code = getattr(getattr(exc, "response", None), "status_code", None)
+        logger.warning(
+            "notifications.webhook_dispatch_failed webhook_id=%s notification_id=%s status=%s err=%s",
+            webhook.pk,
+            notification.pk,
+            status_code,
+            err_msg,
+        )
+        if status_code is None or status_code == 429 or (isinstance(status_code, int) and 500 <= status_code < 600):
+            raise WebhookRetryableError(err_msg) from exc
+        return {"dispatched": False, "error": err_msg, "retryable": False}
+    except Exception as exc:
+        err_msg = _scrub_error_message(exc, secrets_to_mask=secret_hint, max_len=500)
+        webhook.last_error = err_msg
+        webhook.save(update_fields=["last_error", "updated_at"])
+        logger.warning(
+            "notifications.webhook_dispatch_failed webhook_id=%s notification_id=%s err=%s",
+            webhook.pk,
+            notification.pk,
+            err_msg,
+        )
+        raise WebhookRetryableError(err_msg) from exc
+
+    if ok:
+        from .audit import scrub_sensitive_audit_value
+
+        webhook.last_dispatched_at = now
+        webhook.last_error = ""
+        webhook.save(update_fields=["last_dispatched_at", "last_error", "updated_at"])
+        AuditLog.objects.create(
+            actor=notification.actor,
+            action="notification.webhook.dispatch",
+            object_type="NotificationWebhook",
+            object_id=str(webhook.pk),
+            details=scrub_sensitive_audit_value(
+                {
+                    "notification_id": notification.pk,
+                    "provider": webhook.provider,
+                    "kind": notification.kind,
+                    "status": "ok",
+                }
+            ),
+        )
+        return {"dispatched": True}
+    return {"dispatched": False}
+
+
+def _record_notifications_metric(status: str, elapsed: float) -> None:
+    try:
+        from .telemetry import record_rq_job_metric
+
+        record_rq_job_metric("notifications", status, elapsed)
+    except Exception:
+        pass
+
+
+def dispatch_webhook_delivery_task(notification_id: int, webhook_id: int) -> dict:
+    t0 = time.monotonic()
+    outcome = "ok"
+    try:
+        if not getattr(settings, "NOTIFICATION_WEBHOOK_ENABLED", False):
+            return {"dispatched": False, "skipped": "disabled"}
+
+        notification = _load_notification_for_dispatch(notification_id)
+        if notification is None:
+            return {"dispatched": False, "skipped": "not_found"}
+        if not is_notification_accessible(notification):
+            return {"dispatched": False, "skipped": "acl_denied"}
+
+        webhook = next((w for w in _matching_webhooks_for_notification(notification) if w.pk == webhook_id), None)
+        if webhook is None:
+            return {"dispatched": False, "skipped": "webhook_not_matched"}
+
+        res = _deliver_single_webhook(webhook, notification)
+        if not res.get("dispatched"):
+            outcome = "failed"
+        return res
+    except WebhookRetryableError:
+        outcome = "retried"
+        raise
+    except Exception:
+        outcome = "failed"
+        raise
+    finally:
+        _record_notifications_metric(outcome, time.monotonic() - t0)
+
+
+def dispatch_email_notification_task(notification_id: int) -> dict:
+    t0 = time.monotonic()
+    outcome = "ok"
+    try:
+        if not bool(getattr(settings, "NOTIFICATION_EMAIL_ENABLED", False)):
+            return {"email_sent": False, "skipped": "disabled"}
+
+        notification = _load_notification_for_dispatch(notification_id)
+        if notification is None:
+            return {"email_sent": False, "skipped": "not_found"}
+        if not is_notification_accessible(notification):
+            return {"email_sent": False, "skipped": "acl_denied"}
+
+        recipient_email = (getattr(notification.recipient, "email", "") or "").strip()
+        if not recipient_email:
+            return {"email_sent": False, "skipped": "no_email"}
+
+        body_lines = [notification.body or notification.title]
+        if notification.link_url:
+            base_url = str(getattr(settings, "PUBLIC_BASE_URL", "") or "").strip().rstrip("/")
+            link = (
+                f"{base_url}{notification.link_url}"
+                if base_url and notification.link_url.startswith("/")
+                else notification.link_url
+            )
+            body_lines.append(f"相关路径：{link}")
+
+        try:
+            sent_count = send_mail(
+                subject=f"[TeamInfo] {notification.title}"[:200],
+                message="\n\n".join(body_lines),
+                from_email=getattr(settings, "DEFAULT_FROM_EMAIL", None),
+                recipient_list=[recipient_email],
+                fail_silently=False,
+            )
+            if not sent_count:
+                outcome = "failed"
+            return {"email_sent": bool(sent_count)}
+        except Exception as exc:
+            scrubbed = _scrub_error_message(exc, max_len=500)
+            logger.warning(
+                "notifications.email_dispatch_failed notification_id=%s err=%s",
+                notification.pk,
+                scrubbed,
+            )
+            outcome = "retried"
+            raise
+    except Exception:
+        if outcome == "ok":
+            outcome = "failed"
+        raise
+    finally:
+        _record_notifications_metric(outcome, time.monotonic() - t0)
+
+
+def dispatch_notification_task(notification_id: int) -> dict:
+    notification = _load_notification_for_dispatch(notification_id)
     if notification is None:
         return {"dispatched": 0, "email_sent": False, "skipped": "not_found"}
 
@@ -766,71 +1371,30 @@ def dispatch_notification_task(notification_id: int) -> dict:
     if getattr(settings, "NOTIFICATION_WEBHOOK_ENABLED", False):
         webhooks = _matching_webhooks_for_notification(notification)
         for webhook in webhooks:
-            now = timezone.now()
             try:
-                ok = send_webhook_payload(webhook, notification)
-                if ok:
+                res = _deliver_single_webhook(webhook, notification)
+                if res.get("dispatched"):
                     dispatched += 1
-                    webhook.last_dispatched_at = now
-                    webhook.last_error = ""
-                    webhook.save(update_fields=["last_dispatched_at", "last_error", "updated_at"])
-                    AuditLog.objects.create(
-                        actor=notification.actor,
-                        action="notification.webhook.dispatch",
-                        object_type="NotificationWebhook",
-                        object_id=str(webhook.pk),
-                        details=scrub_sensitive_audit_value(
-                            {
-                                "notification_id": notification.pk,
-                                "provider": webhook.provider,
-                                "kind": notification.kind,
-                                "status": "ok",
-                            }
-                        ),
-                    )
-            except Exception as exc:
+                else:
+                    errors += 1
+            except Exception:
                 errors += 1
-                err_msg = _clean_text(f"{type(exc).__name__}: {exc}", max_len=500)
-                webhook.last_error = err_msg
-                webhook.save(update_fields=["last_error", "updated_at"])
-                logger.warning(
-                    "notifications.webhook_dispatch_failed webhook_id=%s notification_id=%s err=%s",
-                    webhook.pk,
-                    notification.pk,
-                    type(exc).__name__,
-                )
 
     email_sent = False
-    if getattr(settings, "NOTIFICATION_EMAIL_ENABLED", False):
-        recipient_email = (getattr(notification.recipient, "email", "") or "").strip()
-        if recipient_email:
-            try:
-                body_lines = [notification.body or notification.title]
-                if notification.link_url:
-                    body_lines.append(f"相关路径：{notification.link_url}")
-                sent_count = send_mail(
-                    subject=f"[TeamInfo] {notification.title}"[:200],
-                    message="\n\n".join(body_lines),
-                    from_email=getattr(settings, "DEFAULT_FROM_EMAIL", None),
-                    recipient_list=[recipient_email],
-                    fail_silently=True,
-                )
-                email_sent = bool(sent_count)
-            except Exception:
-                logger.warning(
-                    "notifications.email_dispatch_failed notification_id=%s",
-                    notification.pk,
-                    exc_info=True,
-                )
+    if bool(getattr(settings, "NOTIFICATION_EMAIL_ENABLED", False)):
+        try:
+            email_res = dispatch_email_notification_task(notification.pk)
+            email_sent = bool(email_res.get("email_sent"))
+        except Exception:
+            email_sent = False
 
     return {"dispatched": dispatched, "errors": errors, "email_sent": email_sent}
 
 
 def enqueue_notification_dispatch(notification_id: int) -> None:
-    if not (
-        getattr(settings, "NOTIFICATION_WEBHOOK_ENABLED", False)
-        or getattr(settings, "NOTIFICATION_EMAIL_ENABLED", False)
-    ):
+    webhook_enabled = bool(getattr(settings, "NOTIFICATION_WEBHOOK_ENABLED", False))
+    email_enabled = bool(getattr(settings, "NOTIFICATION_EMAIL_ENABLED", False))
+    if not (webhook_enabled or email_enabled):
         return
     if getattr(settings, "DEV_SYNC_FILE_PROCESSING", False):
         try:
@@ -839,16 +1403,37 @@ def enqueue_notification_dispatch(notification_id: int) -> None:
             logger.warning("notifications.sync_dispatch_failed notification_id=%s", notification_id, exc_info=True)
         return
 
+    notification = _load_notification_for_dispatch(notification_id)
+    if notification is None or not is_notification_accessible(notification):
+        return
+
     try:
         import django_rq
         from rq import Retry
 
-        django_rq.enqueue(
-            "library.services.notifications.dispatch_notification_task",
-            notification_id,
-            retry=Retry(max=3, interval=[10, 60, 300]),
-            job_timeout=30,
+        rq_queues = getattr(settings, "RQ_QUEUES", {}) or {}
+        enqueue_fn = (
+            django_rq.get_queue("notifications").enqueue
+            if isinstance(rq_queues, dict) and "notifications" in rq_queues
+            else django_rq.enqueue
         )
+
+        if webhook_enabled:
+            for webhook in _matching_webhooks_for_notification(notification):
+                enqueue_fn(
+                    "library.services.notifications.dispatch_webhook_delivery_task",
+                    notification.pk,
+                    webhook.pk,
+                    retry=Retry(max=3, interval=[10, 60, 300]),
+                    job_timeout=30,
+                )
+        if email_enabled:
+            enqueue_fn(
+                "library.services.notifications.dispatch_email_notification_task",
+                notification.pk,
+                retry=Retry(max=3, interval=[10, 60, 300]),
+                job_timeout=30,
+            )
     except Exception:
         logger.warning(
             "notifications.enqueue_failed notification_id=%s; skipping async dispatch",

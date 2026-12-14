@@ -7,6 +7,7 @@ import uuid
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, models, transaction
+from django.db.models.functions import Greatest, Least, Lower
 from django.utils import timezone
 from django.utils.text import slugify
 
@@ -217,6 +218,10 @@ class Folder(models.Model):
                 condition=models.Q(deleted_at__isnull=True, parent__isnull=True),
                 name="unique_active_root_folder",
             ),
+            models.CheckConstraint(
+                condition=models.Q(parent__isnull=True) | ~models.Q(parent=models.F("pk")),
+                name="folder_no_self_parent",
+            ),
         ]
 
     def __str__(self):
@@ -264,6 +269,9 @@ class Tag(models.Model):
 
     class Meta:
         ordering = ["name", "pk"]
+        constraints = [
+            models.UniqueConstraint(Lower("name"), name="uniq_tag_name_ci"),
+        ]
 
     def __str__(self):
         return self.name
@@ -286,7 +294,14 @@ class Tag(models.Model):
             with transaction.atomic():
                 return cls.objects.create(name=cleaned, slug=build_unique_tag_slug(cleaned))
         except IntegrityError:
-            return cls.objects.filter(name__iexact=cleaned).order_by("pk").first() or cls.objects.get(name=cleaned)
+            return (
+                cls.objects.filter(name__iexact=cleaned).order_by("pk").first()
+                or cls.objects.annotate(_name_lower=Lower("name"))
+                .filter(_name_lower=cleaned.lower())
+                .order_by("pk")
+                .first()
+                or cls.objects.get(name=cleaned)
+            )
 
 
 class FolderTemplate(models.Model):
@@ -484,6 +499,7 @@ class Material(models.Model):
             models.Index(fields=["deleted_at", "record_type", "document_date"], name="mat_del_type_docdate_idx"),
             models.Index(fields=["deleted_at", "category"], name="mat_del_cat_idx"),
             models.Index(fields=["deleted_at", "uploaded_by"], name="mat_del_uploader_idx"),
+            models.Index(fields=["deleted_at", "lifecycle_status"], name="mat_del_lifecycle_idx"),
             models.Index(fields=["due_date"], name="mat_due_date_idx"),
             models.Index(fields=["assigned_reviewer"], name="mat_reviewer_idx"),
         ]
@@ -567,6 +583,8 @@ class MaterialVersion(models.Model):
         ]
         constraints = [models.UniqueConstraint(fields=["material", "version_number"], name="unique_material_version")]
 
+    _loaded_extracted_text_hash: str | None = None
+
     def __str__(self):
         return f"{self.material.title} v{self.version_number}"
 
@@ -574,19 +592,53 @@ class MaterialVersion(models.Model):
         is_new = self._state.adding
         update_fields = kwargs.get("update_fields")
         skip_sync = getattr(self, "_skip_text_chunk_sync", False)
+        loaded_hash = getattr(self, "_loaded_extracted_text_hash", None)
+        text_deferred = "extracted_text" in self.get_deferred_fields()
+
         super().save(*args, **kwargs)
+
+        current_hash = None if text_deferred else self._hash_extracted_text(self.extracted_text)
+        if not text_deferred and (is_new or update_fields is None or "extracted_text" in update_fields):
+            self._loaded_extracted_text_hash = current_hash
+
         if skip_sync:
             return
         if is_new:
-            should_sync = bool((self.extracted_text or "").strip())
+            should_sync = (not text_deferred) and bool((self.extracted_text or "").strip())
+        elif text_deferred:
+            should_sync = False
+        elif loaded_hash is not None and current_hash == loaded_hash:
+            should_sync = False
         elif update_fields is not None:
             should_sync = "extracted_text" in update_fields
         else:
-            should_sync = "extracted_text" not in self.get_deferred_fields()
+            should_sync = True
         if should_sync:
             from .services.search import sync_version_text_chunks
 
             sync_version_text_chunks(self)
+
+    @staticmethod
+    def _hash_extracted_text(value: str | None) -> str:
+        return hashlib.sha256((value or "").encode("utf-8")).hexdigest()
+
+    @classmethod
+    def from_db(cls, db, field_names, values):
+        instance = super().from_db(db, field_names, values)
+        if "extracted_text" in field_names:
+            idx = field_names.index("extracted_text")
+            raw_text = values[idx]
+            instance._loaded_extracted_text_hash = (
+                cls._hash_extracted_text(raw_text) if raw_text is not models.DEFERRED else None
+            )
+        else:
+            instance._loaded_extracted_text_hash = None
+        return instance
+
+    def refresh_from_db(self, using=None, fields=None, **kwargs):
+        super().refresh_from_db(using=using, fields=fields, **kwargs)
+        if "extracted_text" not in self.get_deferred_fields() and (fields is None or "extracted_text" in fields):
+            self._loaded_extracted_text_hash = self._hash_extracted_text(self.extracted_text)
 
 
 class MaterialTextChunk(models.Model):
@@ -601,8 +653,10 @@ class MaterialTextChunk(models.Model):
     class Meta:
         ordering = ["version_id", "seq"]
         indexes = [
-            models.Index(fields=["version", "seq"], name="mtc_ver_seq_idx"),
             models.Index(fields=["version", "page_number"], name="mtc_ver_page_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(fields=["version", "seq"], name="uniq_material_text_chunk_version_seq"),
         ]
 
     def __str__(self):
@@ -666,6 +720,7 @@ class PublicationMetadata(models.Model):
         indexes = [
             models.Index(fields=["publication_year", "publication_date"], name="pub_year_date_idx"),
             models.Index(fields=["publication_date"], name="pub_date_idx"),
+            models.Index(fields=["doi"], name="pub_doi_idx"),
         ]
 
     def save(self, *args, **kwargs):
@@ -805,6 +860,16 @@ class RecentMaterialAccess(models.Model):
     )
     material = models.ForeignKey(Material, on_delete=models.CASCADE, related_name="recent_accesses")
     accessed_at = models.DateTimeField(default=timezone.now)
+    last_page = models.PositiveIntegerField(null=True, blank=True)
+    last_scale = models.CharField(max_length=24, blank=True, default="")
+    last_version = models.ForeignKey(
+        "MaterialVersion",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+    progress_updated_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["-accessed_at", "-pk"]
@@ -827,9 +892,28 @@ class RecentMaterialAccess(models.Model):
             defaults={"accessed_at": accessed_at if accessed_at is not None else timezone.now()},
         )
 
+    @classmethod
+    def record_reading_progress(cls, user, material, *, page, scale="", version=None, updated_at=None):
+        now = updated_at if updated_at is not None else timezone.now()
+        return cls.objects.update_or_create(
+            user=user,
+            material=material,
+            defaults={
+                "last_page": page,
+                "last_scale": (scale or "")[:24],
+                "last_version": version,
+                "progress_updated_at": now,
+            },
+        )
+
 
 class SavedFilter(models.Model):
+    class Scope(models.TextChoices):
+        HOME = "home", "资料检索"
+        PUBLICATIONS = "publications", "已发表成果"
+
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="saved_filters")
+    scope = models.CharField(max_length=24, choices=Scope.choices, default=Scope.HOME, db_index=True)
     name = models.CharField(max_length=80)
     query_string = models.TextField(blank=True)
     query_params = models.JSONField(default=dict, blank=True)
@@ -840,9 +924,10 @@ class SavedFilter(models.Model):
         ordering = ["-updated_at", "-pk"]
         indexes = [
             models.Index(fields=["user", "-updated_at"], name="savedfilter_user_upd_idx"),
+            models.Index(fields=["user", "scope", "-updated_at"], name="savedfilter_user_scope_upd_idx"),
         ]
         constraints = [
-            models.UniqueConstraint(fields=["user", "name"], name="unique_user_saved_filter"),
+            models.UniqueConstraint(fields=["user", "scope", "name"], name="unique_user_scoped_saved_filter"),
         ]
 
     def __str__(self):
@@ -887,6 +972,7 @@ class MaterialAnnotation(models.Model):
         indexes = [
             models.Index(fields=["material", "created_at"], name="annot_mat_created_idx"),
             models.Index(fields=["material", "version_number"], name="annot_mat_vernum_idx"),
+            models.Index(fields=["material", "is_resolved"], name="annot_mat_resolved_idx"),
         ]
 
     def __str__(self):
@@ -970,7 +1056,11 @@ class MaterialRelation(models.Model):
             models.CheckConstraint(
                 condition=~models.Q(from_material=models.F("to_material")), name="matrel_no_self_loop"
             ),
-            models.UniqueConstraint(fields=["from_material", "to_material"], name="unique_material_relation_edge"),
+            models.UniqueConstraint(
+                Least("from_material", "to_material"),
+                Greatest("from_material", "to_material"),
+                name="uniq_material_relation_undirected",
+            ),
         ]
 
     def __str__(self):
@@ -1268,6 +1358,8 @@ class Notification(models.Model):
         LIFECYCLE_CHANGED = "lifecycle_changed", "状态变更"
         OWNERSHIP_TRANSFERRED = "ownership_transferred", "所有权移交"
         PROCESSING_FAILED = "processing_failed", "解析失败"
+        REVIEW_DUE_SOON = "review_due_soon", "审阅即将到期"
+        REVIEW_OVERDUE = "review_overdue", "审阅已逾期"
 
     recipient = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -1296,6 +1388,7 @@ class Notification(models.Model):
         related_name="notifications",
     )
     kind = models.CharField(max_length=48)
+    dedup_key = models.CharField(max_length=120, blank=True, default="")
     title = models.CharField(max_length=200)
     body = models.TextField(blank=True, default="")
     link_url = models.CharField(max_length=500, blank=True, default="")
@@ -1308,6 +1401,13 @@ class Notification(models.Model):
         ordering = ["-created_at", "-pk"]
         indexes = [
             models.Index(fields=["recipient", "is_read", "-created_at"], name="notif_recip_read_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["recipient", "dedup_key"],
+                condition=~models.Q(dedup_key=""),
+                name="uniq_notif_recipient_dedup_key",
+            ),
         ]
 
     def __str__(self):
@@ -1332,7 +1432,7 @@ class NotificationWebhook(models.Model):
         default=Provider.GENERIC_JSON,
     )
     url = models.URLField(max_length=500)
-    secret = models.CharField(max_length=255, blank=True, default="")
+    secret = models.CharField(max_length=512, blank=True, default="")
     group = models.ForeignKey(
         ArchiveGroup,
         null=True,
@@ -1357,6 +1457,27 @@ class NotificationWebhook(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.provider})"
+
+    def save(self, *args, **kwargs):
+        from .services.crypto import encrypt_secret, is_encrypted_secret, resolve_webhook_secret_key
+
+        update_fields = kwargs.get("update_fields")
+        should_encrypt = update_fields is None or "secret" in update_fields
+        if should_encrypt and self.secret and not is_encrypted_secret(self.secret):
+            key = resolve_webhook_secret_key(settings)
+            self.secret = encrypt_secret(self.secret, key=key, purpose="webhook")
+        super().save(*args, **kwargs)
+
+    def get_secret(self) -> str:
+        from .services.crypto import decrypt_secret, is_encrypted_secret, resolve_webhook_decryption_keys
+
+        raw = str(self.secret or "")
+        if not raw:
+            return ""
+        if is_encrypted_secret(raw):
+            keys = resolve_webhook_decryption_keys(settings)
+            return decrypt_secret(raw, keys=keys, purpose="webhook")
+        return raw
 
 
 class SearchSynonym(models.Model):
@@ -1396,6 +1517,7 @@ class UserSession(models.Model):
         ordering = ["-last_seen_at", "-pk"]
         indexes = [
             models.Index(fields=["user", "-last_seen_at"], name="usess_user_seen_idx"),
+            models.Index(fields=["revoked_at", "last_seen_at"], name="usess_rev_seen_idx"),
         ]
 
     def __str__(self):
@@ -1418,6 +1540,35 @@ class UserTOTPDevice(models.Model):
 
     def __str__(self):
         return f"UserTOTPDevice(user={self.user_id}, confirmed={self.is_confirmed})"
+
+
+class ExternalIdentity(models.Model):
+    provider = models.CharField(max_length=32, default="oidc")
+    issuer = models.CharField(max_length=512)
+    subject = models.CharField(max_length=255)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="external_identities",
+    )
+    email_at_link = models.EmailField(blank=True, default="")
+    last_login_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["provider", "issuer", "subject"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["provider", "issuer", "subject"],
+                name="uniq_external_identity_subject",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["user", "provider"], name="ext_id_user_prov_idx"),
+        ]
+
+    def __str__(self):
+        return f"ExternalIdentity({self.provider}:{self.issuer}:{self.subject} -> {self.user_id})"
 
 
 class ExternalShareLink(models.Model):
@@ -1455,7 +1606,6 @@ class ExternalShareLink(models.Model):
     class Meta:
         ordering = ["-created_at", "-pk"]
         indexes = [
-            models.Index(fields=["token_hash"], name="share_tok_hash_idx"),
             models.Index(fields=["material", "is_revoked"], name="share_mat_rev_idx"),
         ]
 
@@ -1466,6 +1616,7 @@ class ExternalShareLink(models.Model):
 class ChunkedUploadSession(models.Model):
     class Status(models.TextChoices):
         ACTIVE = "active", "进行中"
+        COMPLETING = "completing", "合并中"
         COMPLETED = "completed", "已完成"
         ABORTED = "aborted", "已中止"
         EXPIRED = "expired", "已过期"
@@ -1513,6 +1664,10 @@ class ChunkedUploadSession(models.Model):
         ordering = ["-created_at", "-pk"]
         indexes = [
             models.Index(fields=["user", "status", "-created_at"], name="chunkup_user_stat_idx"),
+            models.Index(fields=["status", "expires_at"], name="chunkup_stat_exp_idx"),
+        ]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(total_size__gte=0), name="chunkup_total_size_nonneg"),
         ]
 
     def __str__(self):

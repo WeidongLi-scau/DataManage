@@ -82,8 +82,10 @@ def create_external_share_link(
     passcode: str = "",
     allow_download: bool = True,
     label: str = "",
+    emit_audit: bool = True,
+    token=None,
 ) -> tuple[ExternalShareLink, str]:
-    if not can_manage_material(created_by, material):
+    if not can_manage_material(created_by, material, token=token):
         raise ShareLinkPermissionError("当前账户无权为该资料创建外部分享链接。")
 
     blocked, reason = is_material_share_blocked(material)
@@ -132,27 +134,34 @@ def create_external_share_link(
             max_views=max_views,
             allow_download=bool(allow_download),
         )
-        AuditLog.objects.create(
-            actor=created_by,
-            action="share_link.create",
-            object_type="ExternalShareLink",
-            object_id=str(link.pk),
-            details={
-                "material_id": material.pk,
-                "token_prefix": prefix,
-                "expires_at": expires_at.isoformat(),
-                "max_views": max_views,
-                "has_passcode": bool(passcode_hash),
-                "allow_download": bool(allow_download),
-            },
-        )
+        if emit_audit:
+            AuditLog.objects.create(
+                actor=created_by,
+                action="share_link.create",
+                object_type="ExternalShareLink",
+                object_id=str(link.pk),
+                details={
+                    "material_id": material.pk,
+                    "token_prefix": prefix,
+                    "expires_at": expires_at.isoformat(),
+                    "max_views": max_views,
+                    "has_passcode": bool(passcode_hash),
+                    "allow_download": bool(allow_download),
+                },
+            )
     return link, raw_token
 
 
-def revoke_external_share_link(link: ExternalShareLink, *, revoked_by) -> ExternalShareLink:
+def revoke_external_share_link(
+    link: ExternalShareLink,
+    *,
+    revoked_by,
+    emit_audit: bool = True,
+    token=None,
+) -> ExternalShareLink:
     if link is None or not getattr(link, "pk", None):
         raise ShareLinkValidationError("外部分享链接不存在。")
-    if not can_manage_material(revoked_by, link.material):
+    if not can_manage_material(revoked_by, link.material, token=token):
         raise ShareLinkPermissionError("当前账户无权吊销该外部分享链接。")
     now = timezone.now()
     with transaction.atomic():
@@ -162,16 +171,17 @@ def revoke_external_share_link(link: ExternalShareLink, *, revoked_by) -> Extern
             locked.revoked_at = now
             locked.revoked_by = revoked_by
             locked.save(update_fields=["is_revoked", "revoked_at", "revoked_by"])
-            AuditLog.objects.create(
-                actor=revoked_by,
-                action="share_link.revoke",
-                object_type="ExternalShareLink",
-                object_id=str(locked.pk),
-                details={
-                    "material_id": locked.material_id,
-                    "token_prefix": locked.token_prefix,
-                },
-            )
+            if emit_audit:
+                AuditLog.objects.create(
+                    actor=revoked_by,
+                    action="share_link.revoke",
+                    object_type="ExternalShareLink",
+                    object_id=str(locked.pk),
+                    details={
+                        "material_id": locked.material_id,
+                        "token_prefix": locked.token_prefix,
+                    },
+                )
     return locked
 
 

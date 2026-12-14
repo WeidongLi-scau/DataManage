@@ -7,15 +7,19 @@ from django.urls import reverse
 
 from library.models import ArchiveGroup, AuditLog, Folder, FolderTemplate
 from library.permissions import (
-    ROLE_CONTRIBUTOR,
     ROLE_MANAGER,
     accessible_groups,
     accessible_materials,
     can_apply_folder_template,
+    can_create_folder_in_group,
+    can_publish_to_group,
+    can_write_folder,
+    is_folder_tree_locked,
     is_restricted_security_role,
+    is_unrestricted_staff,
+    locked_folder_tree_id_set,
     token_allowed_group_id_set,
     user_group_role,
-    user_has_group_role,
 )
 
 MAX_FOLDER_DEPTH = 20
@@ -73,6 +77,7 @@ def folder_choices(user, group=None, *, allowed_group_ids=None, group_verified=F
         )
         folders = list(qs.filter(group=group) if group else qs)
     by_id = {folder.pk: folder for folder in folders}
+    tree_locked_ids = locked_folder_tree_id_set(folders)
     for folder in folders:
         names, seen, current = [], set(), folder
         while current and current.pk not in seen:
@@ -80,38 +85,30 @@ def folder_choices(user, group=None, *, allowed_group_ids=None, group_verified=F
             names.append(current.name)
             current = by_id.get(current.parent_id)
         folder.display_path = " / ".join(reversed(names))
+        folder.tree_is_locked = folder.pk in tree_locked_ids
     return sorted(folders, key=lambda folder: (folder.group_id, folder.display_path.casefold()))
 
 
 def can_create(user, group, *, parent=None, token=None):
-    if user is None or not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", False):
-        return False
-    if group is None or not group.is_active:
-        return False
-    if token is not None and token.is_group_scoped:
-        if group.pk not in token.configured_allowed_group_ids():
-            return False
-    if (user.is_staff or user.is_superuser) and not is_restricted_security_role(user):
-        return True
-    if parent is not None and getattr(parent, "is_locked", False):
-        return user_group_role(user, group, token=token) == ROLE_MANAGER
-    return user_has_group_role(user, group, ROLE_CONTRIBUTOR, token=token)
+    return can_create_folder_in_group(user, group, parent=parent, token=token)
 
 
 def can_manage_folder(user, folder, *, token=None):
     if user is None or not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", False):
         return False
-    if folder is None or not folder.group.is_active:
+    if folder is None or folder.deleted_at is not None or not folder.group.is_active:
+        return False
+    if is_restricted_security_role(user):
         return False
     if token is not None and token.is_group_scoped:
         if folder.group_id not in token.configured_allowed_group_ids():
             return False
-    if (user.is_staff or user.is_superuser) and not is_restricted_security_role(user):
+    if is_unrestricted_staff(user, token=token):
         return True
     role = user_group_role(user, folder.group, token=token)
     if role == ROLE_MANAGER:
         return True
-    if getattr(folder, "is_locked", False):
+    if is_folder_tree_locked(folder):
         return False
     return bool(folder.created_by_id == user.pk and role is not None and role != "viewer")
 
@@ -353,6 +350,8 @@ def annotate_folder_material_counts(
 def create_folder(group, parent, name, user, description=""):
     name = clean_name(name)
     normalized = name.casefold()
+    if user is not None and is_restricted_security_role(user):
+        raise ValidationError("系统运维员或安全审计员无权创建业务目录。")
     if parent is not None and parent.group_id != group.pk:
         raise ValidationError("上级目录不属于当前项目或已删除。")
     with transaction.atomic():
@@ -364,13 +363,10 @@ def create_folder(group, parent, name, user, description=""):
             )
             if locked_parent is None:
                 raise ValidationError("上级目录不属于当前项目或已删除。")
-            if (
-                locked_parent.is_locked
-                and user is not None
-                and not ((user.is_staff or user.is_superuser) and not is_restricted_security_role(user))
-                and user_group_role(user, group) != ROLE_MANAGER
-            ):
+        if user is not None and not can_create_folder_in_group(user, group, parent=locked_parent):
+            if locked_parent is not None and is_folder_tree_locked(locked_parent):
                 raise ValidationError("上级目录已锁定，仅项目组负责人或管理员可创建子目录。")
+            raise ValidationError("你没有权限在该项目组创建目录。")
         validate_folder_depth_and_path(locked_parent, name)
         if Folder.objects.filter(
             group=group, parent=locked_parent, normalized_name=normalized, deleted_at__isnull=True
@@ -385,7 +381,15 @@ def create_folder(group, parent, name, user, description=""):
             raise ValidationError("同级目录已有相同名称，请更换名称。") from exc
 
 
-def get_or_create_folder(group, parent, name, user, description=""):
+def get_or_create_folder(
+    group,
+    parent,
+    name,
+    user,
+    description="",
+    *,
+    allow_public_root_inbox: bool = False,
+):
     name = clean_name(name)
     normalized = name.casefold()
     if parent is not None and parent.group_id != group.pk:
@@ -410,7 +414,20 @@ def get_or_create_folder(group, parent, name, user, description=""):
             .first()
         )
         if existing is not None:
+            if not can_write_folder(user, existing):
+                raise ValidationError("目标目录已锁定或你没有写入权限。")
             return existing, False
+        if locked_parent is not None and is_folder_tree_locked(locked_parent):
+            if not can_create_folder_in_group(user, group, parent=locked_parent):
+                raise ValidationError("上级目录已锁定，仅项目组负责人或管理员可创建子目录。")
+        is_allowed_public_inbox = bool(
+            allow_public_root_inbox
+            and locked_parent is None
+            and name == "待整理资料"
+            and can_publish_to_group(user, group)
+        )
+        if not is_allowed_public_inbox and not can_create_folder_in_group(user, group, parent=locked_parent):
+            raise ValidationError("你没有权限在该项目组创建目录。")
         validate_folder_depth_and_path(locked_parent, name)
         try:
             with transaction.atomic():
@@ -430,6 +447,8 @@ def get_or_create_folder(group, parent, name, user, description=""):
                 deleted_at__isnull=True,
             ).first()
             if existing is not None:
+                if not can_write_folder(user, existing):
+                    raise ValidationError("目标目录已锁定或你没有写入权限。")
                 return existing, False
             raise
 
@@ -459,8 +478,10 @@ def resolve_upload_folder(base, parts, user):
         )
         if parent is None:
             raise ValidationError("目标文件夹已删除或不可用。")
+        if not can_write_folder(user, parent):
+            raise ValidationError("目标文件夹已锁定或你没有写入权限。")
         for name in parts[:-1]:
-            parent, _ = get_or_create_folder(base.group, parent, name, user)
+            parent, _ = get_or_create_folder(base.group, parent, name, user, allow_public_root_inbox=False)
         return parent
 
 
@@ -577,6 +598,8 @@ def apply_folder_template(
             )
             if locked_parent is None:
                 raise ValidationError("目标上级目录已删除或不可用。")
+            if not can_apply_folder_template(user, group, target_folder=locked_parent, token=token):
+                raise PermissionDenied("仅项目组负责人或管理员可应用目录模板。")
 
         def _create_level(nodes: list[dict], curr_parent: Folder | None):
             nonlocal created_count, reused_count
@@ -587,6 +610,7 @@ def apply_folder_template(
                     node["name"],
                     user,
                     description=node["description"],
+                    allow_public_root_inbox=False,
                 )
                 if folder_obj.template_id != template.pk:
                     folder_obj.template = template

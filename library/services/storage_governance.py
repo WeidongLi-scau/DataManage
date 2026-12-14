@@ -17,7 +17,9 @@ from library.models import ChunkedUploadSession, MaterialVersion, StoredFile, Up
 
 logger = logging.getLogger(__name__)
 _THUMBNAIL_NAME_RE = re.compile(r"^([0-9a-f]{64})_\d+x\d+\.(?:png|jpg)$", re.IGNORECASE)
+_TIFF_PAGE_NAME_RE = re.compile(r"^([0-9a-f]{64})_p\d+\.png$", re.IGNORECASE)
 ORPHAN_STORAGE_CACHE_TTL = 3600
+EXCLUDED_WATERMARK_CACHE_DIR = "_watermark_cache"
 
 
 class StorageGCLockError(RuntimeError):
@@ -35,7 +37,10 @@ def _active_chunk_upload_ids(now: datetime) -> set[str]:
         return {
             str(uid)
             for uid in ChunkedUploadSession.objects.filter(
-                status=ChunkedUploadSession.Status.ACTIVE,
+                status__in=[
+                    ChunkedUploadSession.Status.ACTIVE,
+                    ChunkedUploadSession.Status.COMPLETING,
+                ],
                 expires_at__gt=now,
             ).values_list("upload_id", flat=True)
         }
@@ -85,9 +90,13 @@ def _prune_empty_dirs(start_dir: Path, stop_root: Path) -> None:
 def _iter_files_under(directory: Path):
     if not directory.is_dir():
         return
+    if directory.name == EXCLUDED_WATERMARK_CACHE_DIR:
+        return
     for root, dirnames, filenames in os.walk(directory, followlinks=False):
         root_path = Path(root)
-        dirnames[:] = sorted(d for d in dirnames if not (root_path / d).is_symlink())
+        dirnames[:] = sorted(
+            d for d in dirnames if d != EXCLUDED_WATERMARK_CACHE_DIR and not (root_path / d).is_symlink()
+        )
         for name in sorted(filenames):
             path = root_path / name
             if not path.is_symlink() and path.is_file():
@@ -114,7 +123,7 @@ def _prune_stale_empty_dirs(root_dir: Path, cutoff: datetime) -> None:
 
 
 def estimate_orphan_storage(*, grace_hours: float | None = None) -> dict:
-    """Estimate reclaimable orphan storage across unreferenced StoredFiles, untracked objects, originals, previews, thumbnails, and expired pending uploads."""
+    """Estimate reclaimable orphan storage across unreferenced StoredFiles, untracked objects, originals, previews, thumbnails, TIFF pages, and expired pending uploads."""
     if grace_hours is not None and grace_hours < 0:
         raise ValueError("grace_hours must be >= 0")
 
@@ -194,7 +203,7 @@ def estimate_orphan_storage(*, grace_hours: float | None = None) -> dict:
         orphan_preview_count += 1
         orphan_preview_bytes += stat.st_size
 
-    referenced_thumb_shas = {
+    referenced_artifact_shas = {
         s.lower()
         for s in (
             set(MaterialVersion.objects.exclude(sha256="").values_list("sha256", flat=True))
@@ -206,7 +215,7 @@ def estimate_orphan_storage(*, grace_hours: float | None = None) -> dict:
     orphan_thumbnail_bytes = 0
     for path in _iter_files_under(media_root / "thumbnails"):
         match = _THUMBNAIL_NAME_RE.match(path.name)
-        if match and match.group(1).lower() in referenced_thumb_shas:
+        if match and match.group(1).lower() in referenced_artifact_shas:
             continue
         try:
             stat = path.stat()
@@ -216,6 +225,21 @@ def estimate_orphan_storage(*, grace_hours: float | None = None) -> dict:
             continue
         orphan_thumbnail_count += 1
         orphan_thumbnail_bytes += stat.st_size
+
+    orphan_tiff_page_count = 0
+    orphan_tiff_page_bytes = 0
+    for path in _iter_files_under(media_root / "tiff_pages"):
+        match = _TIFF_PAGE_NAME_RE.match(path.name)
+        if match and match.group(1).lower() in referenced_artifact_shas:
+            continue
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        if cutoff is not None and datetime.fromtimestamp(stat.st_mtime, tz=UTC) > cutoff:
+            continue
+        orphan_tiff_page_count += 1
+        orphan_tiff_page_bytes += stat.st_size
 
     orphan_pending_count = 0
     orphan_pending_bytes = 0
@@ -249,6 +273,8 @@ def estimate_orphan_storage(*, grace_hours: float | None = None) -> dict:
         "orphan_preview_bytes": orphan_preview_bytes,
         "orphan_thumbnail_count": orphan_thumbnail_count,
         "orphan_thumbnail_bytes": orphan_thumbnail_bytes,
+        "orphan_tiff_page_count": orphan_tiff_page_count,
+        "orphan_tiff_page_bytes": orphan_tiff_page_bytes,
         "orphan_pending_upload_count": orphan_pending_count,
         "orphan_pending_upload_bytes": orphan_pending_bytes,
         "orphan_file_count": (
@@ -257,6 +283,7 @@ def estimate_orphan_storage(*, grace_hours: float | None = None) -> dict:
             + orphan_original_count
             + orphan_preview_count
             + orphan_thumbnail_count
+            + orphan_tiff_page_count
             + orphan_pending_count
         ),
         "orphan_reclaimable_bytes": (
@@ -265,6 +292,7 @@ def estimate_orphan_storage(*, grace_hours: float | None = None) -> dict:
             + orphan_original_bytes
             + orphan_preview_bytes
             + orphan_thumbnail_bytes
+            + orphan_tiff_page_bytes
             + orphan_pending_bytes
         ),
     }
@@ -319,6 +347,7 @@ def run_storage_gc(*, dry_run: bool = False, grace_hours: float = 24.0) -> dict:
             "orphan_originals_deleted": 0,
             "orphan_previews_deleted": 0,
             "orphan_thumbnails_deleted": 0,
+            "orphan_tiff_pages_deleted": 0,
             "orphan_pending_uploads_deleted": 0,
             "reclaimed_bytes": 0,
         }
@@ -506,7 +535,7 @@ def run_storage_gc(*, dry_run: bool = False, grace_hours: float = 24.0) -> dict:
 
         # Phase 4: Orphan thumbnails under MEDIA_ROOT/thumbnails/
         thumbs_root = media_root / "thumbnails"
-        referenced_thumb_shas = {
+        referenced_artifact_shas = {
             s.lower()
             for s in (
                 set(MaterialVersion.objects.exclude(sha256="").values_list("sha256", flat=True))
@@ -517,7 +546,7 @@ def run_storage_gc(*, dry_run: bool = False, grace_hours: float = 24.0) -> dict:
         for path in _iter_files_under(thumbs_root):
             match = _THUMBNAIL_NAME_RE.match(path.name)
             thumb_sha = match.group(1).lower() if match else ""
-            if thumb_sha and thumb_sha in referenced_thumb_shas:
+            if thumb_sha and thumb_sha in referenced_artifact_shas:
                 continue
             try:
                 stat = path.stat()
@@ -534,7 +563,9 @@ def run_storage_gc(*, dry_run: bool = False, grace_hours: float = 24.0) -> dict:
                 MaterialVersion.objects.filter(sha256=thumb_sha).exists()
                 or StoredFile.objects.filter(sha256=thumb_sha).exists()
             )
-            if not still_referenced:
+            if still_referenced:
+                stats["skipped_referenced"] += 1
+            else:
                 try:
                     st = path.stat()
                     if datetime.fromtimestamp(st.st_mtime, tz=UTC) > cutoff:
@@ -549,6 +580,46 @@ def run_storage_gc(*, dry_run: bool = False, grace_hours: float = 24.0) -> dict:
                     continue
                 except OSError:
                     logger.warning("Failed to unlink orphan thumbnail %s", path.name, exc_info=True)
+
+        # Phase 4b: Orphan TIFF page PNGs under MEDIA_ROOT/tiff_pages/
+        tiff_pages_root = media_root / "tiff_pages"
+        for path in _iter_files_under(tiff_pages_root):
+            match = _TIFF_PAGE_NAME_RE.match(path.name)
+            tiff_sha = match.group(1).lower() if match else ""
+            if tiff_sha and tiff_sha in referenced_artifact_shas:
+                continue
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            if datetime.fromtimestamp(stat.st_mtime, tz=UTC) > cutoff:
+                stats["skipped_grace"] += 1
+                continue
+            if dry_run:
+                stats["orphan_tiff_pages_deleted"] += 1
+                stats["reclaimed_bytes"] += stat.st_size
+                continue
+            still_referenced = bool(tiff_sha) and (
+                MaterialVersion.objects.filter(sha256=tiff_sha).exists()
+                or StoredFile.objects.filter(sha256=tiff_sha).exists()
+            )
+            if still_referenced:
+                stats["skipped_referenced"] += 1
+            else:
+                try:
+                    st = path.stat()
+                    if datetime.fromtimestamp(st.st_mtime, tz=UTC) > cutoff:
+                        stats["skipped_grace"] += 1
+                        continue
+                    size = st.st_size
+                    path.unlink()
+                    stats["orphan_tiff_pages_deleted"] += 1
+                    stats["reclaimed_bytes"] += size
+                    _prune_empty_dirs(path.parent, tiff_pages_root)
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    logger.warning("Failed to unlink orphan TIFF page %s", path.name, exc_info=True)
 
         # Phase 5: Expired staging files under MEDIA_ROOT/_pending_uploads/ (and _chunk_uploads/ if present)
         pending_ttl_seconds = max(
@@ -626,6 +697,24 @@ def refresh_orphan_storage_cache(
         except Exception:
             logger.warning("Failed to write orphan storage cache", exc_info=True)
     return stats
+
+
+def get_cached_orphan_storage_readonly(
+    *,
+    grace_hours: float | None = None,
+    use_cache: bool = True,
+) -> dict | None:
+    """Read cached orphan storage estimate without ever triggering a synchronous os.walk."""
+    _ = grace_hours
+    if not use_cache:
+        return None
+    try:
+        cached = cache.get(orphan_storage_cache_key())
+        if isinstance(cached, dict):
+            return cached
+    except Exception:
+        logger.debug("Readonly orphan storage cache lookup failed", exc_info=True)
+    return None
 
 
 def get_cached_orphan_storage(

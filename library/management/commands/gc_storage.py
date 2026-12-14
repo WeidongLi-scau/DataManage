@@ -57,6 +57,7 @@ class Command(BaseCommand):
             f"  orphan_originals_deleted: {stats['orphan_originals_deleted']}",
             f"  orphan_previews_deleted: {stats['orphan_previews_deleted']}",
             f"  orphan_thumbnails_deleted: {stats['orphan_thumbnails_deleted']}",
+            f"  orphan_tiff_pages_deleted: {stats['orphan_tiff_pages_deleted']}",
             f"  orphan_pending_uploads_deleted: {stats['orphan_pending_uploads_deleted']}",
             f"  reclaimed_bytes: {stats['reclaimed_bytes']}",
         ]

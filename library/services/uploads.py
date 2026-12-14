@@ -1,19 +1,25 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import timedelta
+import errno
 import hashlib
 import inspect
 import logging
 import os
 from pathlib import Path
 import re
+import shutil
 import time as time_mod
+import uuid
 
 from django.conf import settings
-from django.core.exceptions import ValidationError
+from django.contrib.auth import get_user_model
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.base import File
-from django.core.files.storage import default_storage
+from django.core.files.storage import FileSystemStorage, default_storage
 from django.db import IntegrityError, transaction
+from django.db.models import Count, Sum
+from django.db.models.functions import Coalesce
 from django.urls import NoReverseMatch, reverse
 from django.utils import timezone
 
@@ -39,6 +45,7 @@ from library.permissions import (
     can_publish_to_group,
     can_write_folder,
     find_accessible_hash_matches,
+    is_restricted_security_role,
     requires_public_upload_confirmation,
 )
 from library.services.content_security import scan_file_content_security
@@ -56,6 +63,8 @@ PENDING_UPLOAD_TTL_SECONDS = 1800
 CHUNK_UPLOAD_STAGING_DIR = "_chunk_uploads"
 DEFAULT_CHUNK_SESSION_TTL_HOURS = 24
 MAX_CHUNKED_PARTS = 10000
+CHUNK_STREAM_READ_SIZE = 65536
+WHOLE_FILE_HASH_CHUNK_SIZE = 1024 * 1024
 
 _ZIP_SIGS = (b"PK\x03\x04", b"PK\x05\x06")
 _OLE2_SIG = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
@@ -124,6 +133,11 @@ class ChunkUploadConflictError(ChunkUploadError):
 class ChunkUploadTooLargeError(ChunkUploadError):
     def __init__(self, message: str, *, details: dict | None = None):
         super().__init__(message, code="PAYLOAD_TOO_LARGE", status=413, details=details)
+
+
+class ChunkUploadQuotaError(ChunkUploadError):
+    def __init__(self, message: str, *, details: dict | None = None):
+        super().__init__(message, code="QUOTA_EXCEEDED", status=429, details=details)
 
 
 class StagedUploadedFile(File):
@@ -283,7 +297,10 @@ def cleanup_unreferenced_blob(blob_name):
     if not blob_name:
         return
     try:
-        if not StoredFile.objects.filter(file=blob_name).exists():
+        if (
+            not StoredFile.objects.filter(file=blob_name).exists()
+            and not MaterialVersion.objects.filter(original_file=blob_name).exists()
+        ):
             default_storage.delete(blob_name)
     except Exception:
         logger.warning("Failed to clean up unreferenced blob %s", blob_name, exc_info=True)
@@ -357,6 +374,127 @@ def record_security_flag_audit(
     )
 
 
+def _touch_file_mtime(path: Path) -> bool:
+    """Refresh mtime to now. Returns False if file disappeared before utime."""
+    try:
+        os.utime(path, None)
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def _atomically_write_blob_from_stream(target_path: Path, sha256: str, open_file_cb) -> bool:
+    """Atomically write stream contents to exact target_path without collision suffixing.
+
+    Returns True if target_path was newly created, False if a concurrent writer won.
+    """
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target_path.parent / f".tmp.{sha256}.{uuid.uuid4().hex}"
+    try:
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        with os.fdopen(fd, "wb") as dst_fh, open_file_cb() as src_file:
+            if hasattr(src_file, "seek"):
+                try:
+                    src_file.seek(0)
+                except Exception:
+                    pass
+            if hasattr(src_file, "chunks"):
+                for chunk in src_file.chunks():
+                    if chunk:
+                        dst_fh.write(chunk)
+            else:
+                while True:
+                    block = src_file.read(WHOLE_FILE_HASH_CHUNK_SIZE)
+                    if not block:
+                        break
+                    dst_fh.write(block)
+            dst_fh.flush()
+        try:
+            os.link(tmp_path, target_path)
+            newly_created = True
+        except FileExistsError:
+            newly_created = False
+        except OSError:
+            if target_path.exists():
+                newly_created = False
+            else:
+                os.replace(tmp_path, target_path)
+                newly_created = True
+        _touch_file_mtime(target_path)
+        return newly_created
+    finally:
+        _unlink_part_file(tmp_path)
+
+
+def _atomically_place_blob_from_path(src_path: Path, target_path: Path, sha256: str) -> bool:
+    """Atomically place src_path at exact target_path. Returns True if newly created."""
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    if target_path.exists() and _touch_file_mtime(target_path):
+        return False
+
+    try:
+        os.link(src_path, target_path)
+        _touch_file_mtime(target_path)
+        return True
+    except FileExistsError:
+        _touch_file_mtime(target_path)
+        return False
+    except OSError as exc:
+        if exc.errno not in (errno.EXDEV, errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EACCES):
+            raise
+
+    tmp_cas = target_path.parent / f".tmp.{sha256}.{uuid.uuid4().hex}"
+    try:
+        fd = os.open(tmp_cas, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        with os.fdopen(fd, "wb") as dst_fh, src_path.open("rb") as src_fh:
+            while True:
+                block = src_fh.read(WHOLE_FILE_HASH_CHUNK_SIZE)
+                if not block:
+                    break
+                dst_fh.write(block)
+            dst_fh.flush()
+        try:
+            os.link(tmp_cas, target_path)
+            _touch_file_mtime(target_path)
+            return True
+        except FileExistsError:
+            _touch_file_mtime(target_path)
+            return False
+        except OSError:
+            if target_path.exists() and _touch_file_mtime(target_path):
+                return False
+            os.replace(tmp_cas, target_path)
+            _touch_file_mtime(target_path)
+            return True
+    finally:
+        _unlink_part_file(tmp_cas)
+
+
+def _ensure_stream_blob_on_disk(stored_file: StoredFile, open_file_cb, created_blobs: list[str] | None) -> None:
+    blob_name = stored_file.file.name if stored_file.file else ""
+    if not blob_name:
+        return
+    if not _can_use_local_cas_storage():
+        if not default_storage.exists(blob_name):
+            with open_file_cb() as file_for_save:
+                default_storage.save(blob_name, file_for_save)
+        return
+    media_root = Path(settings.MEDIA_ROOT).resolve()
+    try:
+        blob_path = (media_root / blob_name).resolve()
+    except (OSError, ValueError):
+        return
+    if not blob_path.is_relative_to(media_root):
+        return
+    if blob_path.is_file() and _touch_file_mtime(blob_path):
+        return
+    newly_rebuilt = _atomically_write_blob_from_stream(blob_path, stored_file.sha256, open_file_cb)
+    if newly_rebuilt and created_blobs is not None and blob_name not in created_blobs:
+        created_blobs.append(blob_name)
+
+
 def _get_or_create_stored_file_from_stream(
     *,
     sha256: str,
@@ -365,38 +503,169 @@ def _get_or_create_stored_file_from_stream(
     open_file_cb,
 ) -> tuple[StoredFile, str | None]:
     created_blobs = _active_created_blobs.get()
-    stored_file_qs = StoredFile.objects.filter(sha256=sha256)
-    if transaction.get_connection().in_atomic_block:
-        stored_file_qs = stored_file_qs.select_for_update()
-    stored_file = stored_file_qs.first()
-    newly_saved_blob = None
-    if stored_file is None:
+    with transaction.atomic():
+        stored_file = StoredFile.objects.filter(sha256=sha256).select_for_update().first()
+        newly_saved_blob = None
+        if stored_file is None:
+            candidate = StoredFile(
+                sha256=sha256,
+                file_size=file_size,
+                content_type=content_type or "application/octet-stream",
+            )
+            with open_file_cb() as file_for_save:
+                candidate.file.save(sha256, file_for_save, save=False)
+            newly_saved_blob = candidate.file.name
+            if created_blobs is not None and newly_saved_blob:
+                created_blobs.append(newly_saved_blob)
+            try:
+                with transaction.atomic():
+                    candidate.save()
+                stored_file = candidate
+                _ensure_stream_blob_on_disk(stored_file, open_file_cb, created_blobs)
+            except IntegrityError:
+                stored_file = StoredFile.objects.filter(sha256=sha256).select_for_update().get()
+                if newly_saved_blob and newly_saved_blob != stored_file.file.name:
+                    if created_blobs is not None and newly_saved_blob in created_blobs:
+                        created_blobs.remove(newly_saved_blob)
+                    cleanup_unreferenced_blob(newly_saved_blob)
+                newly_saved_blob = None
+                _ensure_stream_blob_on_disk(stored_file, open_file_cb, created_blobs)
+            except Exception:
+                if created_blobs is None and newly_saved_blob:
+                    cleanup_unreferenced_blob(newly_saved_blob)
+                raise
+        else:
+            _ensure_stream_blob_on_disk(stored_file, open_file_cb, created_blobs)
+        return stored_file, newly_saved_blob
+
+
+def _can_use_local_cas_storage() -> bool:
+    if not isinstance(default_storage, FileSystemStorage):
+        return False
+    try:
+        return Path(default_storage.location).resolve() == Path(settings.MEDIA_ROOT).resolve()
+    except OSError:
+        return False
+
+
+def _place_cas_blob(src_path: Path, sha256: str) -> tuple[str, bool]:
+    """Atomically place a verified file at objects/{sha[:2]}/{sha} without overwriting existing blobs."""
+    rel_name = f"objects/{sha256[:2]}/{sha256}"
+    media_root = Path(settings.MEDIA_ROOT).resolve()
+    target_path = media_root / rel_name
+    newly_placed = _atomically_place_blob_from_path(src_path, target_path, sha256)
+    return rel_name, newly_placed
+
+
+def _get_or_create_stored_file_for_cas(
+    *,
+    sha256: str,
+    file_size: int,
+    content_type: str,
+    cas_rel_path: str,
+    completing_path: Path | None = None,
+) -> StoredFile:
+    created_blobs = _active_created_blobs.get()
+    media_root = Path(settings.MEDIA_ROOT).resolve()
+    canonical_cas_rel = f"objects/{sha256[:2]}/{sha256}"
+
+    def _ensure_blob_on_disk(rel_path: str) -> str:
+        if not rel_path:
+            return rel_path
+        try:
+            target_path = (media_root / rel_path).resolve()
+        except (OSError, ValueError):
+            return rel_path
+        if not target_path.is_relative_to(media_root):
+            return rel_path
+        if target_path.is_file() and _touch_file_mtime(target_path):
+            return rel_path
+        if completing_path is not None and completing_path.is_file():
+            if rel_path == canonical_cas_rel:
+                placed_rel, newly_placed = _place_cas_blob(completing_path, sha256)
+                if newly_placed and created_blobs is not None and placed_rel not in created_blobs:
+                    created_blobs.append(placed_rel)
+                return placed_rel
+            newly_placed = _atomically_place_blob_from_path(completing_path, target_path, sha256)
+            if newly_placed and created_blobs is not None and rel_path not in created_blobs:
+                created_blobs.append(rel_path)
+            return rel_path
+        return rel_path
+
+    with transaction.atomic():
+        stored_file = StoredFile.objects.filter(sha256=sha256).select_for_update().first()
+        if stored_file is not None:
+            if stored_file.file:
+                _ensure_blob_on_disk(stored_file.file.name)
+            if created_blobs is not None and cas_rel_path in created_blobs and cas_rel_path != stored_file.file.name:
+                created_blobs.remove(cas_rel_path)
+                cleanup_unreferenced_blob(cas_rel_path)
+            return stored_file
+
+        resolved_rel_path = _ensure_blob_on_disk(cas_rel_path)
         candidate = StoredFile(
             sha256=sha256,
             file_size=file_size,
             content_type=content_type or "application/octet-stream",
         )
-        with open_file_cb() as file_for_save:
-            candidate.file.save(sha256, file_for_save, save=False)
-        newly_saved_blob = candidate.file.name
-        if created_blobs is not None and newly_saved_blob:
-            created_blobs.append(newly_saved_blob)
+        candidate.file.name = resolved_rel_path
         try:
             with transaction.atomic():
                 candidate.save()
-            stored_file = candidate
         except IntegrityError:
-            stored_file = StoredFile.objects.get(sha256=sha256)
-            if newly_saved_blob and newly_saved_blob != stored_file.file.name:
-                if created_blobs is not None and newly_saved_blob in created_blobs:
-                    created_blobs.remove(newly_saved_blob)
-                cleanup_unreferenced_blob(newly_saved_blob)
-            newly_saved_blob = None
-        except Exception:
-            if created_blobs is None and newly_saved_blob:
-                cleanup_unreferenced_blob(newly_saved_blob)
-            raise
-    return stored_file, newly_saved_blob
+            stored_file = StoredFile.objects.filter(sha256=sha256).select_for_update().get()
+            if stored_file.file:
+                _ensure_blob_on_disk(stored_file.file.name)
+            if (
+                created_blobs is not None
+                and resolved_rel_path in created_blobs
+                and resolved_rel_path != stored_file.file.name
+            ):
+                created_blobs.remove(resolved_rel_path)
+                cleanup_unreferenced_blob(resolved_rel_path)
+            return stored_file
+
+        if candidate.file:
+            _ensure_blob_on_disk(candidate.file.name)
+        return candidate
+
+
+def _create_version_from_cas(
+    *,
+    material,
+    cas_rel_path: str,
+    completing_path: Path | None = None,
+    original_name: str,
+    user,
+    version_number: int,
+    content_type: str,
+    file_size: int,
+    sha256: str,
+    security_flags: dict | None = None,
+) -> MaterialVersion:
+    cleaned_name = clean_upload_filename(original_name)
+    extension = Path(cleaned_name).suffix.lower()[:20]
+    with transaction.atomic():
+        stored_file = _get_or_create_stored_file_for_cas(
+            sha256=sha256,
+            file_size=file_size,
+            content_type=content_type,
+            cas_rel_path=cas_rel_path,
+            completing_path=completing_path,
+        )
+        return MaterialVersion.objects.create(
+            material=material,
+            version_number=version_number,
+            original_file=stored_file.file.name,
+            stored_file=stored_file,
+            original_name=cleaned_name,
+            extension=extension,
+            content_type=content_type or "application/octet-stream",
+            file_size=file_size,
+            sha256=sha256,
+            security_flags=dict(security_flags) if isinstance(security_flags, dict) else {},
+            created_by=user,
+        )
 
 
 @contextmanager
@@ -423,29 +692,30 @@ def create_version(
     created_blobs = _active_created_blobs.get()
     sha256 = sha256_override or checksum(uploaded_file)
     content_type = getattr(uploaded_file, "content_type", "") or "application/octet-stream"
-    stored_file, newly_saved_blob = _get_or_create_stored_file_from_stream(
-        sha256=sha256,
-        file_size=uploaded_file.size,
-        content_type=content_type,
-        open_file_cb=lambda: _open_uploaded_for_save(uploaded_file),
-    )
-
     original_name = clean_upload_filename(uploaded_file.name)
     extension = Path(original_name).suffix.lower()[:20]
+    newly_saved_blob = None
     try:
-        return MaterialVersion.objects.create(
-            material=material,
-            version_number=version_number,
-            original_file=stored_file.file.name,
-            stored_file=stored_file,
-            original_name=original_name,
-            extension=extension,
-            content_type=content_type,
-            file_size=uploaded_file.size,
-            sha256=sha256,
-            security_flags=dict(security_flags) if isinstance(security_flags, dict) else {},
-            created_by=user,
-        )
+        with transaction.atomic():
+            stored_file, newly_saved_blob = _get_or_create_stored_file_from_stream(
+                sha256=sha256,
+                file_size=uploaded_file.size,
+                content_type=content_type,
+                open_file_cb=lambda: _open_uploaded_for_save(uploaded_file),
+            )
+            return MaterialVersion.objects.create(
+                material=material,
+                version_number=version_number,
+                original_file=stored_file.file.name,
+                stored_file=stored_file,
+                original_name=original_name,
+                extension=extension,
+                content_type=content_type,
+                file_size=uploaded_file.size,
+                sha256=sha256,
+                security_flags=dict(security_flags) if isinstance(security_flags, dict) else {},
+                created_by=user,
+            )
     except Exception:
         if created_blobs is None and newly_saved_blob:
             cleanup_unreferenced_blob(newly_saved_blob)
@@ -469,28 +739,30 @@ def create_version_from_path(
     resolved_size = int(file_size if file_size is not None else path_obj.stat().st_size)
     resolved_sha = sha256 or stream_file_sha256(path_obj)
     resolved_ct = content_type or "application/octet-stream"
-    stored_file, newly_saved_blob = _get_or_create_stored_file_from_stream(
-        sha256=resolved_sha,
-        file_size=resolved_size,
-        content_type=resolved_ct,
-        open_file_cb=lambda: _open_path_for_save(path_obj, resolved_sha),
-    )
     cleaned_name = clean_upload_filename(original_name)
     extension = Path(cleaned_name).suffix.lower()[:20]
+    newly_saved_blob = None
     try:
-        return MaterialVersion.objects.create(
-            material=material,
-            version_number=version_number,
-            original_file=stored_file.file.name,
-            stored_file=stored_file,
-            original_name=cleaned_name,
-            extension=extension,
-            content_type=resolved_ct,
-            file_size=resolved_size,
-            sha256=resolved_sha,
-            security_flags=dict(security_flags) if isinstance(security_flags, dict) else {},
-            created_by=user,
-        )
+        with transaction.atomic():
+            stored_file, newly_saved_blob = _get_or_create_stored_file_from_stream(
+                sha256=resolved_sha,
+                file_size=resolved_size,
+                content_type=resolved_ct,
+                open_file_cb=lambda: _open_path_for_save(path_obj, resolved_sha),
+            )
+            return MaterialVersion.objects.create(
+                material=material,
+                version_number=version_number,
+                original_file=stored_file.file.name,
+                stored_file=stored_file,
+                original_name=cleaned_name,
+                extension=extension,
+                content_type=resolved_ct,
+                file_size=resolved_size,
+                sha256=resolved_sha,
+                security_flags=dict(security_flags) if isinstance(security_flags, dict) else {},
+                created_by=user,
+            )
     except Exception:
         if created_blobs is None and newly_saved_blob:
             cleanup_unreferenced_blob(newly_saved_blob)
@@ -542,6 +814,7 @@ def create_material_with_initial_version(
     publication_values: dict | None = None,
     save_publication_fn=None,
     create_version_fn=None,
+    cas_rel_path: str = "",
 ) -> tuple[Material, MaterialVersion]:
     resolved_lifecycle = resolve_upload_lifecycle_status(lifecycle_status, locked_groups, target_folder)
     material = Material.objects.create(
@@ -561,7 +834,20 @@ def create_material_with_initial_version(
     if collections:
         material.collections.set(collections)
 
-    if file_path is not None:
+    if cas_rel_path:
+        version = _create_version_from_cas(
+            material=material,
+            cas_rel_path=cas_rel_path,
+            completing_path=Path(file_path) if file_path is not None else None,
+            original_name=original_name,
+            user=user,
+            version_number=1,
+            content_type=content_type,
+            file_size=int(file_size or 0),
+            sha256=sha256,
+            security_flags=security_flags,
+        )
+    elif file_path is not None:
         version = create_version_from_path(
             material=material,
             file_path=file_path,
@@ -636,6 +922,10 @@ def chunk_staging_dir() -> Path:
 
 def chunk_part_path(upload_id) -> Path:
     return chunk_staging_dir() / f"{upload_id}.part"
+
+
+def chunk_completing_path(upload_id) -> Path:
+    return chunk_staging_dir() / f"{upload_id}.completing"
 
 
 def _unlink_part_file(part_path: Path) -> None:
@@ -1025,53 +1315,144 @@ def init_chunked_upload(
     if confirm_public:
         normalized_meta["confirm_public"] = True
 
-    expires_at = timezone.now() + timedelta(hours=max(1, int(ttl_hours or DEFAULT_CHUNK_SESSION_TTL_HOURS)))
-    session = ChunkedUploadSession.objects.create(
-        user=user,
-        group=primary_group,
-        folder=selected_folder,
-        material=target_material,
-        filename=cleaned_name,
-        total_size=total_size,
-        chunk_size=resolved_chunk_size,
-        total_chunks=total_chunks,
-        expected_sha256=cleaned_sha,
-        received_chunks=[],
-        metadata=normalized_meta,
-        status=ChunkedUploadSession.Status.ACTIVE,
-        expires_at=expires_at,
-    )
-
+    media_root = Path(settings.MEDIA_ROOT).resolve()
+    media_root.mkdir(parents=True, exist_ok=True)
     staging_dir = chunk_staging_dir()
     staging_dir.mkdir(parents=True, exist_ok=True)
-    part_path = chunk_part_path(session.upload_id)
-    fd = os.open(part_path, os.O_RDWR | os.O_CREAT, 0o644)
-    os.close(fd)
+    min_free = max(0, int(getattr(settings, "MEDIA_MIN_FREE_BYTES", 100 * 1024 * 1024)))
+    max_active_per_user = max(1, int(getattr(settings, "MAX_ACTIVE_CHUNKED_UPLOADS_PER_USER", 5)))
+    max_bytes_per_user = max(1, int(getattr(settings, "MAX_CHUNKED_STAGED_BYTES_PER_USER", 4 * 1024 * 1024 * 1024)))
+    max_bytes_total = max(1, int(getattr(settings, "MAX_CHUNKED_STAGED_BYTES_TOTAL", 16 * 1024 * 1024 * 1024)))
+    in_flight_statuses = [ChunkedUploadSession.Status.ACTIVE, ChunkedUploadSession.Status.COMPLETING]
 
-    AuditLog.objects.create(
-        actor=user,
-        action="upload.chunked.init",
-        object_type="ChunkedUploadSession",
-        object_id=str(session.pk),
-        details={
-            "upload_id": str(session.upload_id),
-            "filename": cleaned_name,
-            "total_size": total_size,
-            "chunk_size": resolved_chunk_size,
-            "total_chunks": total_chunks,
-            "group_id": primary_group.pk,
-            "folder_id": selected_folder.pk if selected_folder else None,
-            "material_id": target_material.pk if target_material else None,
-        },
-    )
+    with transaction.atomic():
+        get_user_model().objects.select_for_update().get(pk=user.pk)
+        now = timezone.now()
+        stale_qs = ChunkedUploadSession.objects.filter(
+            user=user,
+            status=ChunkedUploadSession.Status.ACTIVE,
+            expires_at__lte=now,
+        )
+        stale_ids = [str(uid) for uid in stale_qs.values_list("upload_id", flat=True)]
+        if stale_ids:
+            stale_qs.update(status=ChunkedUploadSession.Status.EXPIRED, updated_at=now)
+            for uid in stale_ids:
+                stale_part = chunk_part_path(uid)
+                transaction.on_commit(lambda p=stale_part: _unlink_part_file(p))
+
+        user_agg = ChunkedUploadSession.objects.filter(
+            user=user,
+            status__in=in_flight_statuses,
+            expires_at__gt=now,
+        ).aggregate(
+            cnt=Count("pk"),
+            total=Coalesce(Sum("total_size"), 0),
+        )
+        active_user_count = int(user_agg["cnt"] or 0)
+        user_staged_bytes = int(user_agg["total"] or 0)
+        if active_user_count >= max_active_per_user:
+            raise ChunkUploadQuotaError(
+                f"Active chunked upload limit exceeded (max {max_active_per_user} per user).",
+                details={
+                    "limit": max_active_per_user,
+                    "active_sessions": active_user_count,
+                    "quota_type": "max_active_sessions_per_user",
+                },
+            )
+        if user_staged_bytes + total_size > max_bytes_per_user:
+            raise ChunkUploadQuotaError(
+                f"Per-user staged chunked upload byte quota exceeded (max {max_bytes_per_user} bytes).",
+                details={
+                    "limit_bytes": max_bytes_per_user,
+                    "staged_bytes": user_staged_bytes,
+                    "requested_bytes": total_size,
+                    "quota_type": "max_staged_bytes_per_user",
+                },
+            )
+
+        global_agg = ChunkedUploadSession.objects.filter(
+            status__in=in_flight_statuses,
+            expires_at__gt=now,
+        ).aggregate(total=Coalesce(Sum("total_size"), 0))
+        global_staged_bytes = int(global_agg["total"] or 0)
+        if global_staged_bytes + total_size > max_bytes_total:
+            raise ChunkUploadQuotaError(
+                f"Global staged chunked upload byte quota exceeded (max {max_bytes_total} bytes).",
+                details={
+                    "limit_bytes": max_bytes_total,
+                    "staged_bytes": global_staged_bytes,
+                    "requested_bytes": total_size,
+                    "quota_type": "max_staged_bytes_total",
+                },
+            )
+
+        try:
+            disk_free = shutil.disk_usage(media_root).free
+        except OSError:
+            disk_free = None
+        if disk_free is not None and (disk_free - total_size) < min_free:
+            raise ChunkUploadError(
+                "Insufficient server disk space for chunked upload.",
+                code="INSUFFICIENT_STORAGE",
+                status=507,
+                details={
+                    "free_bytes": int(disk_free),
+                    "required_headroom_bytes": int(total_size + min_free),
+                },
+            )
+
+        expires_at = now + timedelta(hours=max(1, int(ttl_hours or DEFAULT_CHUNK_SESSION_TTL_HOURS)))
+        session = ChunkedUploadSession.objects.create(
+            user=user,
+            group=primary_group,
+            folder=selected_folder,
+            material=target_material,
+            filename=cleaned_name,
+            total_size=total_size,
+            chunk_size=resolved_chunk_size,
+            total_chunks=total_chunks,
+            expected_sha256=cleaned_sha,
+            received_chunks=[],
+            metadata=normalized_meta,
+            status=ChunkedUploadSession.Status.ACTIVE,
+            expires_at=expires_at,
+        )
+
+        part_path = chunk_part_path(session.upload_id)
+        try:
+            fd = os.open(part_path, os.O_RDWR | os.O_CREAT, 0o644)
+            os.close(fd)
+            AuditLog.objects.create(
+                actor=user,
+                action="upload.chunked.init",
+                object_type="ChunkedUploadSession",
+                object_id=str(session.pk),
+                details={
+                    "upload_id": str(session.upload_id),
+                    "filename": cleaned_name,
+                    "total_size": total_size,
+                    "chunk_size": resolved_chunk_size,
+                    "total_chunks": total_chunks,
+                    "group_id": primary_group.pk,
+                    "folder_id": selected_folder.pk if selected_folder else None,
+                    "material_id": target_material.pk if target_material else None,
+                },
+            )
+        except Exception:
+            _unlink_part_file(part_path)
+            raise
     return session
 
 
 def get_chunked_upload_status(user, upload_id, *, token=None, is_api: bool = False) -> dict:
     session = _load_accessible_chunk_session(user, upload_id, token=token)
     if session.status == ChunkedUploadSession.Status.ACTIVE and session.expires_at <= timezone.now():
-        session.status = ChunkedUploadSession.Status.EXPIRED
-        session.save(update_fields=["status", "updated_at"])
+        with transaction.atomic():
+            locked = _load_accessible_chunk_session(user, upload_id, token=token, for_update=True)
+            if locked.status == ChunkedUploadSession.Status.ACTIVE and locked.expires_at <= timezone.now():
+                locked.status = ChunkedUploadSession.Status.EXPIRED
+                locked.save(update_fields=["status", "updated_at"])
+            session = locked
     return serialize_chunked_session_status(session, is_api=is_api)
 
 
@@ -1088,8 +1469,12 @@ def store_chunk(
     session = _load_accessible_chunk_session(user, upload_id, token=token)
     now = timezone.now()
     if session.status == ChunkedUploadSession.Status.ACTIVE and session.expires_at <= now:
-        session.status = ChunkedUploadSession.Status.EXPIRED
-        session.save(update_fields=["status", "updated_at"])
+        with transaction.atomic():
+            locked = _load_accessible_chunk_session(user, upload_id, token=token, for_update=True)
+            if locked.status == ChunkedUploadSession.Status.ACTIVE and locked.expires_at <= timezone.now():
+                locked.status = ChunkedUploadSession.Status.EXPIRED
+                locked.save(update_fields=["status", "updated_at"])
+            session = locked
     if session.status != ChunkedUploadSession.Status.ACTIVE:
         raise ChunkUploadConflictError(
             f"Upload session is {session.status} and cannot accept chunks.",
@@ -1117,95 +1502,178 @@ def store_chunk(
     else:
         expected_len = session.chunk_size
 
-    if isinstance(chunk_data, (bytes, bytearray, memoryview)):
-        raw_bytes = bytes(chunk_data)
-        actual_len = len(raw_bytes)
-        actual_sha = hashlib.sha256(raw_bytes).hexdigest() if cleaned_chunk_sha else ""
-        write_blocks = [raw_bytes] if actual_len else []
-    else:
-        # Read bounded chunk stream (single chunk <= max_part_size) and verify size & hash before touching .part
-        buf = bytearray()
-        digest = hashlib.sha256() if cleaned_chunk_sha else None
-        read_limit = expected_len + 1
-        if hasattr(chunk_data, "seek"):
-            try:
-                chunk_data.seek(0)
-            except Exception:
-                pass
-        if hasattr(chunk_data, "chunks"):
-            for block in chunk_data.chunks():
-                if len(buf) + len(block) > read_limit:
-                    raise ChunkUploadValidationError(
-                        f"Chunk {chunk_index} size exceeds expected {expected_len} bytes.",
-                        details={"expected_bytes": expected_len},
-                    )
-                buf.extend(block)
-                if digest is not None:
-                    digest.update(block)
-        else:
-            while True:
-                block = chunk_data.read(min(1024 * 1024, max(1, read_limit - len(buf))))
-                if not block:
-                    break
-                if len(buf) + len(block) > read_limit:
-                    raise ChunkUploadValidationError(
-                        f"Chunk {chunk_index} size exceeds expected {expected_len} bytes.",
-                        details={"expected_bytes": expected_len},
-                    )
-                buf.extend(block)
-                if digest is not None:
-                    digest.update(block)
-        actual_len = len(buf)
-        actual_sha = digest.hexdigest() if digest is not None else ""
-        write_blocks = [bytes(buf)] if actual_len else []
-
-    if actual_len != expected_len:
-        raise ChunkUploadValidationError(
-            f"Chunk {chunk_index} size mismatch: expected {expected_len} bytes, got {actual_len}.",
-            details={"chunk_index": chunk_index, "expected_bytes": expected_len, "received_bytes": actual_len},
-        )
-    if cleaned_chunk_sha and actual_sha != cleaned_chunk_sha:
-        raise ChunkUploadValidationError(
-            f"Chunk {chunk_index} SHA-256 checksum mismatch.",
-            details={"chunk_index": chunk_index},
+    media_root = Path(settings.MEDIA_ROOT).resolve()
+    media_root.mkdir(parents=True, exist_ok=True)
+    min_free = max(0, int(getattr(settings, "MEDIA_MIN_FREE_BYTES", 100 * 1024 * 1024)))
+    try:
+        disk_free = shutil.disk_usage(media_root).free
+    except OSError:
+        disk_free = None
+    if disk_free is not None and (disk_free - expected_len) < min_free:
+        raise ChunkUploadError(
+            "Insufficient server disk space for chunk upload.",
+            code="INSUFFICIENT_STORAGE",
+            status=507,
+            details={"free_bytes": int(disk_free), "required_headroom_bytes": int(expected_len + min_free)},
         )
 
     staging_dir = chunk_staging_dir()
     staging_dir.mkdir(parents=True, exist_ok=True)
-    part_path = chunk_part_path(session.upload_id)
-    offset = chunk_index * session.chunk_size
-    fd = os.open(part_path, os.O_RDWR | os.O_CREAT, 0o644)
-    try:
-        with os.fdopen(fd, "r+b", buffering=0) as fh:
-            fh.seek(offset)
-            for blk in write_blocks:
-                fh.write(blk)
-            fh.flush()
-    except OSError as exc:
-        raise ChunkUploadError(f"Failed to write chunk {chunk_index}: {exc}", status=500) from exc
+    tmp_chunk_path = staging_dir / f"{session.upload_id}.chunk_{chunk_index}.{uuid.uuid4().hex}.tmp"
 
-    with transaction.atomic():
-        locked = _load_accessible_chunk_session(user, upload_id, token=token, for_update=True)
-        if locked.status == ChunkedUploadSession.Status.ACTIVE and locked.expires_at <= timezone.now():
-            locked.status = ChunkedUploadSession.Status.EXPIRED
-            locked.save(update_fields=["status", "updated_at"])
-        if locked.status != ChunkedUploadSession.Status.ACTIVE:
-            raise ChunkUploadConflictError(
-                f"Upload session is {locked.status} and cannot accept chunks.",
-                details={"status": locked.status},
+    try:
+        actual_len = 0
+        digest = hashlib.sha256() if cleaned_chunk_sha else None
+        read_limit = expected_len + 1
+
+        tmp_fd = os.open(tmp_chunk_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(tmp_fd, "wb") as tmp_fh:
+                if isinstance(chunk_data, (bytes, bytearray, memoryview)):
+                    mv = memoryview(chunk_data)
+                    if len(mv) > read_limit:
+                        raise ChunkUploadValidationError(
+                            f"Chunk {chunk_index} size exceeds expected {expected_len} bytes.",
+                            details={"expected_bytes": expected_len},
+                        )
+                    for pos in range(0, len(mv), CHUNK_STREAM_READ_SIZE):
+                        block = mv[pos : pos + CHUNK_STREAM_READ_SIZE]
+                        tmp_fh.write(block)
+                        actual_len += len(block)
+                        if digest is not None:
+                            digest.update(block)
+                elif hasattr(chunk_data, "chunks"):
+                    if hasattr(chunk_data, "seek"):
+                        try:
+                            chunk_data.seek(0)
+                        except Exception:
+                            pass
+                    for block in chunk_data.chunks(chunk_size=CHUNK_STREAM_READ_SIZE):
+                        if not block:
+                            continue
+                        if actual_len + len(block) > read_limit:
+                            raise ChunkUploadValidationError(
+                                f"Chunk {chunk_index} size exceeds expected {expected_len} bytes.",
+                                details={"expected_bytes": expected_len},
+                            )
+                        tmp_fh.write(block)
+                        actual_len += len(block)
+                        if digest is not None:
+                            digest.update(block)
+                else:
+                    if hasattr(chunk_data, "seek"):
+                        try:
+                            chunk_data.seek(0)
+                        except Exception:
+                            pass
+                    while True:
+                        to_read = min(CHUNK_STREAM_READ_SIZE, max(1, read_limit - actual_len))
+                        block = chunk_data.read(to_read)
+                        if not block:
+                            break
+                        if actual_len + len(block) > read_limit:
+                            raise ChunkUploadValidationError(
+                                f"Chunk {chunk_index} size exceeds expected {expected_len} bytes.",
+                                details={"expected_bytes": expected_len},
+                            )
+                        tmp_fh.write(block)
+                        actual_len += len(block)
+                        if digest is not None:
+                            digest.update(block)
+                        if actual_len >= read_limit:
+                            break
+                tmp_fh.flush()
+        except OSError as exc:
+            raise ChunkUploadError(f"Failed to stage chunk {chunk_index}: {exc}", status=500) from exc
+
+        actual_sha = digest.hexdigest() if digest is not None else ""
+        if actual_len != expected_len:
+            raise ChunkUploadValidationError(
+                f"Chunk {chunk_index} size mismatch: expected {expected_len} bytes, got {actual_len}.",
+                details={"chunk_index": chunk_index, "expected_bytes": expected_len, "received_bytes": actual_len},
             )
-        received = sorted(
-            {
-                int(idx)
-                for idx in (locked.received_chunks or [])
-                if isinstance(idx, int) and 0 <= idx < locked.total_chunks
-            }
-            | {chunk_index}
-        )
-        locked.received_chunks = received
-        locked.save(update_fields=["received_chunks", "updated_at"])
+        if cleaned_chunk_sha and actual_sha != cleaned_chunk_sha:
+            raise ChunkUploadValidationError(
+                f"Chunk {chunk_index} SHA-256 checksum mismatch.",
+                details={"chunk_index": chunk_index},
+            )
+
+        with transaction.atomic():
+            locked = _load_accessible_chunk_session(user, upload_id, token=token, for_update=True)
+            if locked.status == ChunkedUploadSession.Status.ACTIVE and locked.expires_at <= timezone.now():
+                locked.status = ChunkedUploadSession.Status.EXPIRED
+                locked.save(update_fields=["status", "updated_at"])
+            if locked.status != ChunkedUploadSession.Status.ACTIVE:
+                raise ChunkUploadConflictError(
+                    f"Upload session is {locked.status} and cannot accept chunks.",
+                    details={"status": locked.status},
+                )
+
+            try:
+                disk_free_now = shutil.disk_usage(media_root).free
+            except OSError:
+                disk_free_now = None
+            if disk_free_now is not None and disk_free_now < min_free:
+                raise ChunkUploadError(
+                    "Insufficient server disk space for chunk upload.",
+                    code="INSUFFICIENT_STORAGE",
+                    status=507,
+                    details={"free_bytes": int(disk_free_now), "min_free_bytes": int(min_free)},
+                )
+
+            part_path = chunk_part_path(locked.upload_id)
+            offset = chunk_index * locked.chunk_size
+            try:
+                part_fd = os.open(part_path, os.O_RDWR | os.O_CREAT, 0o644)
+                with os.fdopen(part_fd, "r+b") as part_fh, tmp_chunk_path.open("rb") as src_fh:
+                    part_fh.seek(offset)
+                    while True:
+                        block = src_fh.read(CHUNK_STREAM_READ_SIZE)
+                        if not block:
+                            break
+                        part_fh.write(block)
+                    part_fh.flush()
+            except OSError as exc:
+                raise ChunkUploadError(f"Failed to write chunk {chunk_index}: {exc}", status=500) from exc
+
+            received = sorted(
+                {
+                    int(idx)
+                    for idx in (locked.received_chunks or [])
+                    if isinstance(idx, int) and 0 <= idx < locked.total_chunks
+                }
+                | {chunk_index}
+            )
+            locked.received_chunks = received
+            locked.save(update_fields=["received_chunks", "updated_at"])
+    finally:
+        _unlink_part_file(tmp_chunk_path)
 
     return serialize_chunked_session_status(locked, is_api=is_api)
+
+
+class _ChunkSessionExpiredDuringComplete(Exception):
+    pass
+
+
+def _revert_completing_session(session_pk: int, completing_path: Path, part_path: Path) -> None:
+    try:
+        with transaction.atomic():
+            locked = ChunkedUploadSession.objects.select_for_update().filter(pk=session_pk).first()
+            if locked is None or locked.status != ChunkedUploadSession.Status.COMPLETING:
+                return
+            now = timezone.now()
+            if locked.expires_at <= now:
+                locked.status = ChunkedUploadSession.Status.EXPIRED
+                locked.save(update_fields=["status", "updated_at"])
+                _unlink_part_file(completing_path)
+                return
+            if completing_path.is_file():
+                os.replace(completing_path, part_path)
+            locked.status = ChunkedUploadSession.Status.ACTIVE
+            locked.save(update_fields=["status", "updated_at"])
+    except Exception:
+        logger.warning("Failed to revert COMPLETING chunked session %s to ACTIVE", session_pk, exc_info=True)
 
 
 def complete_chunked_upload(
@@ -1222,76 +1690,9 @@ def complete_chunked_upload(
     save_publication_fn=None,
     is_api: bool = False,
 ) -> dict:
-    session = _load_accessible_chunk_session(user, upload_id, token=token)
-    now = timezone.now()
-    if session.status == ChunkedUploadSession.Status.ACTIVE and session.expires_at <= now:
-        session.status = ChunkedUploadSession.Status.EXPIRED
-        session.save(update_fields=["status", "updated_at"])
-    if session.status != ChunkedUploadSession.Status.ACTIVE:
-        raise ChunkUploadConflictError(
-            f"Upload session is {session.status} and cannot be completed.",
-            details={"status": session.status},
-        )
-
-    received_set = {
-        int(idx) for idx in (session.received_chunks or []) if isinstance(idx, int) and 0 <= idx < session.total_chunks
-    }
-    missing = [idx for idx in range(session.total_chunks) if idx not in received_set]
-    if missing:
-        raise ChunkUploadValidationError(
-            f"Upload is incomplete; missing {len(missing)} chunk(s).",
-            details={"missing_chunks": missing[:50], "missing_count": len(missing)},
-        )
-
-    part_path = chunk_part_path(session.upload_id)
-    if not part_path.is_file():
-        raise ChunkUploadValidationError("Staged upload file is missing; please re-upload.")
-    actual_file_size = part_path.stat().st_size
-    if actual_file_size != session.total_size:
-        raise ChunkUploadValidationError(
-            f"Assembled file size mismatch: expected {session.total_size} bytes, got {actual_file_size}.",
-            details={"expected_bytes": session.total_size, "actual_bytes": actual_file_size},
-        )
-
     cleaned_complete_sha = strip_nul(expected_sha256 or "").strip().lower()
     if cleaned_complete_sha and not SHA256_HEX_RE.fullmatch(cleaned_complete_sha):
         raise ChunkUploadValidationError("Invalid expected_sha256 digest.", details={"field": "expected_sha256"})
-    if session.expected_sha256 and cleaned_complete_sha and session.expected_sha256 != cleaned_complete_sha:
-        raise ChunkUploadValidationError("expected_sha256 does not match session initialization digest.")
-    target_sha = cleaned_complete_sha or session.expected_sha256
-
-    computed_sha = stream_file_sha256(part_path)
-    if target_sha and computed_sha != target_sha:
-        raise ChunkUploadValidationError(
-            "Assembled file SHA-256 verification failed.",
-            details={"expected_sha256": target_sha, "actual_sha256": computed_sha},
-        )
-
-    meta = dict(session.metadata or {})
-    ext = Path(session.filename).suffix.lower()[:20]
-    content_type = str(meta.get("content_type") or "application/octet-stream")
-
-    try:
-        sec_flags = scan_upload_content_security(
-            part_path,
-            filename=session.filename,
-            extension=ext,
-            content_type=content_type,
-        )
-    except ContentSecurityBlockedError as exc:
-        record_security_flag_audit(
-            actor=user,
-            obj=session,
-            flags=exc.flags,
-            filename=session.filename,
-        )
-        _unlink_part_file(part_path)
-        session.status = ChunkedUploadSession.Status.ABORTED
-        session.save(update_fields=["status", "updated_at"])
-        raise ChunkUploadValidationError(
-            exc.detail_message,
-            details={"reason": "content_security_blocked", "security_flags": exc.flags},
-        ) from exc
 
     dup_mode, dup_target_pk, ok_dup_parse = parse_duplicate_resolution(
         duplicate_resolution,
@@ -1300,270 +1701,469 @@ def complete_chunked_upload(
     if not ok_dup_parse:
         raise ChunkUploadValidationError("Invalid duplicate_resolution parameter.")
 
-    if session.material_id is None and dup_mode is None and not allow_duplicate:
-        if has_valid_upload_signature_path(part_path, session.filename):
-            matches = find_accessible_hash_matches(user, [computed_sha], include_can_manage=True, token=token).get(
-                computed_sha, []
-            )
-            non_failed_vids = set(
-                MaterialVersion.objects.filter(pk__in=[m["version_id"] for m in matches if m.get("version_id")])
-                .exclude(status=MaterialVersion.Status.FAILED)
-                .values_list("pk", flat=True)
-            )
-            hits = [m for m in matches if m.get("version_id") in non_failed_vids]
-            if hits:
-                for entry in hits:
-                    entry["detail_url"] = _safe_url_for_chunk(
-                        "material_detail", entry["material_id"], fallback=f"/materials/{entry['material_id']}/"
-                    )
+    # Phase 1: Atomic claim ACTIVE -> COMPLETING and freeze staging file (.part -> .completing)
+    renamed_to_completing = False
+    part_path = None
+    completing_path = None
+    try:
+        with transaction.atomic():
+            session = _load_accessible_chunk_session(user, upload_id, token=token, for_update=True)
+            now = timezone.now()
+            if session.status == ChunkedUploadSession.Status.ACTIVE and session.expires_at <= now:
+                session.status = ChunkedUploadSession.Status.EXPIRED
+                session.save(update_fields=["status", "updated_at"])
+            if session.status != ChunkedUploadSession.Status.ACTIVE:
                 raise ChunkUploadConflictError(
-                    "Uploaded file duplicates existing accessible material(s).",
-                    code="HASH_DUPLICATE",
-                    details={
-                        "duplicate_confirmation_required": True,
-                        "sha256": computed_sha,
-                        "duplicates": [
-                            {
-                                "index": 0,
-                                "filename": session.filename,
-                                "sha256": computed_sha,
-                                "matches": hits,
-                            }
-                        ],
-                    },
+                    f"Upload session is {session.status} and cannot be completed.",
+                    details={"status": session.status},
                 )
 
-    rel_parts: list[str] = []
-    if meta.get("relative_path"):
-        from library.services.folders import upload_parts
+            if session.expected_sha256 and cleaned_complete_sha and session.expected_sha256 != cleaned_complete_sha:
+                raise ChunkUploadValidationError("expected_sha256 does not match session initialization digest.")
 
-        try:
-            rel_parts = upload_parts(str(meta["relative_path"]))
-        except ValidationError as exc:
-            raise ChunkUploadValidationError("; ".join(exc.messages)) from exc
+            meta = dict(session.metadata or {})
+            rel_parts: list[str] = []
+            if meta.get("relative_path"):
+                from library.services.folders import upload_parts
 
+                try:
+                    rel_parts = upload_parts(str(meta["relative_path"]))
+                except ValidationError as exc:
+                    raise ChunkUploadValidationError("; ".join(exc.messages)) from exc
+
+            received_set = {
+                int(idx)
+                for idx in (session.received_chunks or [])
+                if isinstance(idx, int) and 0 <= idx < session.total_chunks
+            }
+            missing = [idx for idx in range(session.total_chunks) if idx not in received_set]
+            if missing:
+                raise ChunkUploadValidationError(
+                    f"Upload is incomplete; missing {len(missing)} chunk(s).",
+                    details={"missing_chunks": missing[:50], "missing_count": len(missing)},
+                )
+
+            part_path = chunk_part_path(session.upload_id)
+            if not part_path.is_file():
+                raise ChunkUploadValidationError("Staged upload file is missing; please re-upload.")
+            actual_file_size = part_path.stat().st_size
+            if actual_file_size != session.total_size:
+                raise ChunkUploadValidationError(
+                    f"Assembled file size mismatch: expected {session.total_size} bytes, got {actual_file_size}.",
+                    details={"expected_bytes": session.total_size, "actual_bytes": actual_file_size},
+                )
+
+            completing_path = chunk_completing_path(session.upload_id)
+            session.status = ChunkedUploadSession.Status.COMPLETING
+            session.save(update_fields=["status", "updated_at"])
+            try:
+                os.replace(part_path, completing_path)
+                renamed_to_completing = True
+            except OSError as exc:
+                raise ChunkUploadError(f"Failed to freeze staged upload file: {exc}", status=500) from exc
+
+            session_pk = session.pk
+            session_uid = session.upload_id
+            session_filename = session.filename
+            session_total_size = session.total_size
+            session_material_id = session.material_id
+            session_expires_at = session.expires_at
+            target_sha = cleaned_complete_sha or session.expected_sha256
+    except BaseException:
+        if (
+            renamed_to_completing
+            and completing_path is not None
+            and part_path is not None
+            and completing_path.is_file()
+            and not part_path.exists()
+        ):
+            try:
+                os.replace(completing_path, part_path)
+            except OSError:
+                logger.warning(
+                    "Failed to restore %s back to %s after Phase 1 failure",
+                    completing_path,
+                    part_path,
+                    exc_info=True,
+                )
+        raise
+
+    ext = Path(session_filename).suffix.lower()[:20]
+    content_type = str(meta.get("content_type") or "application/octet-stream")
     effective_confirm_public = bool(confirm_public or meta.get("confirm_public"))
     change_note = str(meta.get("change_note") or "")
     version_label = str(meta.get("version_label") or "")
 
-    created_batch: UploadBatch | None = None
-    with rollback_blob_cleanup(), transaction.atomic():
-        locked_session = _load_accessible_chunk_session(user, upload_id, token=token, for_update=True)
-        if locked_session.status != ChunkedUploadSession.Status.ACTIVE:
-            raise ChunkUploadConflictError(
-                f"Upload session is {locked_session.status}.",
-                details={"status": locked_session.status},
+    cas_rel_path = ""
+    created_new_blob = False
+    phase3_entered = False
+
+    try:
+        # Phase 2: Pre-TX heavy I/O on frozen .completing file (no DB locks held)
+        computed_sha = stream_file_sha256(completing_path, chunk_size=WHOLE_FILE_HASH_CHUNK_SIZE)
+        if target_sha and computed_sha != target_sha:
+            raise ChunkUploadValidationError(
+                "Assembled file SHA-256 verification failed.",
+                details={"expected_sha256": target_sha, "actual_sha256": computed_sha},
             )
 
-        replace_target_id = locked_session.material_id or (dup_target_pk if dup_mode == "new_version" else None)
-        if replace_target_id is not None:
-            locked_mat = (
-                Material.objects.select_for_update(of=("self",))
-                .select_related("folder", "folder__group")
-                .prefetch_related("groups")
-                .filter(pk=replace_target_id, deleted_at__isnull=True)
-                .first()
-            )
-            if (
-                locked_mat is None
-                or (locked_mat.folder_id and locked_mat.folder.deleted_at is not None)
-                or not accessible_materials(user, token=token).filter(pk=locked_mat.pk).exists()
-            ):
-                raise ChunkUploadNotFoundError("Target material not found.")
-            if locked_session.material_id is not None:
-                if not can_edit_material(user, locked_mat, token=token):
-                    raise ChunkUploadPermissionError("You do not have permission to replace this material.")
-                if "expected_updated_at" in meta:
-                    from library.api.auth import matches_expected_updated_at
-
-                    matched, _reason = matches_expected_updated_at(
-                        meta.get("expected_updated_at"),
-                        locked_mat.updated_at,
-                    )
-                    if not matched:
-                        raise ChunkUploadConflictError(
-                            "Material was modified concurrently.",
-                            code="CONFLICT_OPTIMISTIC_LOCK",
-                        )
-            else:
-                if not can_manage_material(user, locked_mat, token=token):
-                    raise ChunkUploadNotFoundError("Target material not found.")
-
-            next_ver = (
-                locked_mat.versions.order_by("-version_number").values_list("version_number", flat=True).first() or 0
-            ) + 1
-            version = create_version_from_path(
-                material=locked_mat,
-                file_path=part_path,
-                original_name=locked_session.filename,
-                user=user,
-                version_number=next_ver,
+        with completing_path.open("rb") as fh:
+            sec_flags = scan_upload_content_security(
+                fh,
+                filename=session_filename,
+                extension=ext,
                 content_type=content_type,
-                file_size=locked_session.total_size,
-                sha256=computed_sha,
-                security_flags=sec_flags,
             )
-            attach_version_notes_and_set_current(
-                material=locked_mat,
-                version=version,
-                change_note=change_note,
-                version_label=version_label,
-                set_as_current=True,
-            )
-            if sec_flags.get("risk_level") == "warning":
-                record_security_flag_audit(
-                    actor=user,
-                    obj=version,
-                    flags=sec_flags,
-                    filename=version.original_name,
-                    material_id=locked_mat.pk,
-                    version_number=version.version_number,
+
+        if session_material_id is None and dup_mode is None and not allow_duplicate:
+            if has_valid_upload_signature_path(completing_path, session_filename):
+                matches = find_accessible_hash_matches(user, [computed_sha], include_can_manage=True, token=token).get(
+                    computed_sha, []
                 )
-            AuditLog.objects.create(
-                actor=user,
-                action="material.replace",
-                object_type="Material",
-                object_id=str(locked_mat.pk),
-                details={
-                    "version": version.version_number,
-                    "version_id": version.pk,
-                    "sha256": computed_sha,
-                    "chunked_upload_id": str(locked_session.upload_id),
-                },
-            )
-            material_obj = locked_mat
-        else:
-            req_group_ids = sorted({int(gid) for gid in (meta.get("group_ids") or [locked_session.group_id])})
-            locked_groups = list(
-                ArchiveGroup.objects.select_for_update().filter(pk__in=req_group_ids, is_active=True).order_by("pk")
-            )
-            if len(locked_groups) != len(req_group_ids) or not all(
-                accessible_groups(user, token=token).filter(pk=g.pk).exists() for g in locked_groups
-            ):
-                raise ChunkUploadNotFoundError("One or more target groups are unavailable.")
-            for grp in locked_groups:
-                if not can_publish_to_group(user, grp, token=token):
-                    raise ChunkUploadPermissionError(f"You do not have permission to upload to group {grp.pk}.")
-            if (
-                requires_public_upload_confirmation(accessible_groups(user, token=token), locked_groups)
-                and not effective_confirm_public
-            ):
-                raise ChunkUploadValidationError(
-                    "Uploading into a public group exposes materials to all active users; set confirm_public=true.",
+                non_failed_vids = set(
+                    MaterialVersion.objects.filter(pk__in=[m["version_id"] for m in matches if m.get("version_id")])
+                    .exclude(status=MaterialVersion.Status.FAILED)
+                    .values_list("pk", flat=True)
+                )
+                hits = [m for m in matches if m.get("version_id") in non_failed_vids]
+                if hits:
+                    for entry in hits:
+                        entry["detail_url"] = _safe_url_for_chunk(
+                            "material_detail", entry["material_id"], fallback=f"/materials/{entry['material_id']}/"
+                        )
+                    raise ChunkUploadConflictError(
+                        "Uploaded file duplicates existing accessible material(s).",
+                        code="HASH_DUPLICATE",
+                        details={
+                            "duplicate_confirmation_required": True,
+                            "sha256": computed_sha,
+                            "duplicates": [
+                                {
+                                    "index": 0,
+                                    "filename": session_filename,
+                                    "sha256": computed_sha,
+                                    "matches": hits,
+                                }
+                            ],
+                        },
+                    )
+
+        if session_expires_at <= timezone.now():
+            raise _ChunkSessionExpiredDuringComplete()
+
+        use_local_cas = _can_use_local_cas_storage()
+        if use_local_cas:
+            cas_rel_path, created_new_blob = _place_cas_blob(completing_path, computed_sha)
+
+        # Phase 3: Short atomic DB commit (COMPLETING -> COMPLETED)
+        created_batch: UploadBatch | None = None
+        phase3_entered = True
+        with rollback_blob_cleanup() as created_blobs, transaction.atomic():
+            if created_new_blob and cas_rel_path:
+                created_blobs.append(cas_rel_path)
+
+            locked_session = _load_accessible_chunk_session(user, upload_id, token=token, for_update=True)
+            if locked_session.expires_at <= timezone.now():
+                raise _ChunkSessionExpiredDuringComplete()
+            if locked_session.status != ChunkedUploadSession.Status.COMPLETING:
+                raise ChunkUploadConflictError(
+                    f"Upload session is {locked_session.status}.",
+                    details={"status": locked_session.status},
+                )
+            if not getattr(user, "is_active", False) or is_restricted_security_role(user):
+                raise ChunkUploadPermissionError("You do not have permission to complete this upload.")
+
+            replace_target_id = locked_session.material_id or (dup_target_pk if dup_mode == "new_version" else None)
+            if replace_target_id is not None:
+                if locked_session.folder_id:
+                    Folder.objects.select_for_update(of=("self",)).filter(
+                        pk=locked_session.folder_id, deleted_at__isnull=True
+                    ).first()
+                locked_mat = (
+                    Material.objects.select_for_update(of=("self",))
+                    .select_related("folder", "folder__group")
+                    .prefetch_related("groups")
+                    .filter(pk=replace_target_id, deleted_at__isnull=True)
+                    .first()
+                )
+                if (
+                    locked_mat is None
+                    or (locked_mat.folder_id and locked_mat.folder.deleted_at is not None)
+                    or not accessible_materials(user, token=token).filter(pk=locked_mat.pk).exists()
+                ):
+                    raise ChunkUploadNotFoundError("Target material not found.")
+                if locked_session.material_id is not None:
+                    if not can_edit_material(user, locked_mat, token=token):
+                        raise ChunkUploadPermissionError("You do not have permission to replace this material.")
+                    if "expected_updated_at" in meta:
+                        from library.api.auth import matches_expected_updated_at
+
+                        matched, _reason = matches_expected_updated_at(
+                            meta.get("expected_updated_at"),
+                            locked_mat.updated_at,
+                        )
+                        if not matched:
+                            raise ChunkUploadConflictError(
+                                "Material was modified concurrently.",
+                                code="CONFLICT_OPTIMISTIC_LOCK",
+                            )
+                else:
+                    if not can_manage_material(user, locked_mat, token=token):
+                        raise ChunkUploadNotFoundError("Target material not found.")
+
+                next_ver = (
+                    locked_mat.versions.order_by("-version_number").values_list("version_number", flat=True).first()
+                    or 0
+                ) + 1
+                if cas_rel_path:
+                    version = _create_version_from_cas(
+                        material=locked_mat,
+                        cas_rel_path=cas_rel_path,
+                        completing_path=completing_path,
+                        original_name=locked_session.filename,
+                        user=user,
+                        version_number=next_ver,
+                        content_type=content_type,
+                        file_size=locked_session.total_size,
+                        sha256=computed_sha,
+                        security_flags=sec_flags,
+                    )
+                else:
+                    version = create_version_from_path(
+                        material=locked_mat,
+                        file_path=completing_path,
+                        original_name=locked_session.filename,
+                        user=user,
+                        version_number=next_ver,
+                        content_type=content_type,
+                        file_size=locked_session.total_size,
+                        sha256=computed_sha,
+                        security_flags=sec_flags,
+                    )
+                attach_version_notes_and_set_current(
+                    material=locked_mat,
+                    version=version,
+                    change_note=change_note,
+                    version_label=version_label,
+                    set_as_current=True,
+                )
+                if sec_flags.get("risk_level") == "warning":
+                    record_security_flag_audit(
+                        actor=user,
+                        obj=version,
+                        flags=sec_flags,
+                        filename=version.original_name,
+                        material_id=locked_mat.pk,
+                        version_number=version.version_number,
+                    )
+                AuditLog.objects.create(
+                    actor=user,
+                    action="material.replace",
+                    object_type="Material",
+                    object_id=str(locked_mat.pk),
                     details={
-                        "field": "confirm_public",
-                        "reason": "public_exposure_confirmation_required",
-                        "public_group_ids": [g.pk for g in locked_groups if g.is_public],
+                        "version": version.version_number,
+                        "version_id": version.pk,
+                        "sha256": computed_sha,
+                        "chunked_upload_id": str(locked_session.upload_id),
+                    },
+                )
+                material_obj = locked_mat
+            else:
+                req_group_ids = sorted({int(gid) for gid in (meta.get("group_ids") or [locked_session.group_id])})
+                locked_groups = list(
+                    ArchiveGroup.objects.select_for_update().filter(pk__in=req_group_ids, is_active=True).order_by("pk")
+                )
+                if len(locked_groups) != len(req_group_ids) or not all(
+                    accessible_groups(user, token=token).filter(pk=g.pk).exists() for g in locked_groups
+                ):
+                    raise ChunkUploadNotFoundError("One or more target groups are unavailable.")
+                for grp in locked_groups:
+                    if not can_publish_to_group(user, grp, token=token):
+                        raise ChunkUploadPermissionError(f"You do not have permission to upload to group {grp.pk}.")
+                if (
+                    requires_public_upload_confirmation(accessible_groups(user, token=token), locked_groups)
+                    and not effective_confirm_public
+                ):
+                    raise ChunkUploadValidationError(
+                        "Uploading into a public group exposes materials to all active users; set confirm_public=true.",
+                        details={
+                            "field": "confirm_public",
+                            "reason": "public_exposure_confirmation_required",
+                            "public_group_ids": [g.pk for g in locked_groups if g.is_public],
+                        },
+                    )
+
+                if locked_session.folder_id:
+                    locked_folder = (
+                        Folder.objects.select_for_update(of=("self",))
+                        .select_related("group")
+                        .filter(pk=locked_session.folder_id, deleted_at__isnull=True)
+                        .first()
+                    )
+                    if locked_folder is None or not locked_folder.group.is_active:
+                        raise ChunkUploadNotFoundError("Target folder was deleted or is unavailable.")
+                    if not can_publish_to_group(user, locked_folder.group, token=token) or not can_write_folder(
+                        user, locked_folder, token=token
+                    ):
+                        raise ChunkUploadPermissionError("Target folder is locked or read-only.")
+                    try:
+                        target_folder = resolve_upload_folder(locked_folder, rel_parts, user)
+                    except PermissionDenied as exc:
+                        raise ChunkUploadPermissionError(str(exc) or "Permission denied.") from exc
+                    except ValidationError as exc:
+                        raise ChunkUploadValidationError("; ".join(exc.messages)) from exc
+                else:
+                    primary_grp = sorted(locked_groups, key=lambda g: (g.is_public, g.pk))[0]
+                    if len(rel_parts) > 1:
+                        curr_parent = None
+                        try:
+                            for part in rel_parts[:-1]:
+                                curr_parent, _ = get_or_create_folder(primary_grp, curr_parent, part, user)
+                        except PermissionDenied as exc:
+                            raise ChunkUploadPermissionError(str(exc) or "Permission denied.") from exc
+                        except ValidationError as exc:
+                            raise ChunkUploadValidationError("; ".join(exc.messages)) from exc
+                        target_folder = curr_parent
+                    else:
+                        try:
+                            target_folder, _ = get_or_create_folder(
+                                primary_grp,
+                                None,
+                                "待整理资料",
+                                user,
+                                allow_public_root_inbox=True,
+                            )
+                        except PermissionDenied as exc:
+                            raise ChunkUploadPermissionError(str(exc) or "Permission denied.") from exc
+                        except ValidationError as exc:
+                            raise ChunkUploadValidationError("; ".join(exc.messages)) from exc
+
+                if target_folder is not None and not can_write_folder(user, target_folder, token=token):
+                    raise ChunkUploadPermissionError("Target folder is locked or read-only.")
+
+                batch_id = meta.get("batch_id")
+                if batch_id:
+                    created_batch = UploadBatch.objects.filter(pk=batch_id, created_by=user).first()
+                if created_batch is None:
+                    created_batch = UploadBatch.objects.create(
+                        created_by=user,
+                        title=f"分片上传 {timezone.localtime():%Y-%m-%d %H:%M}",
+                    )
+
+                selected_category = (
+                    MaterialCategory.objects.filter(pk=meta["category_id"], is_active=True).first()
+                    if meta.get("category_id")
+                    else None
+                )
+                col_ids = meta.get("collection_ids") or []
+                selected_collections = (
+                    list(accessible_collections(user, token=token).filter(pk__in=col_ids)) if col_ids else []
+                )
+                item_title = (
+                    str(meta.get("title") or "").strip()
+                    or Path(locked_session.filename).stem
+                    or locked_session.filename
+                )[:255]
+                doc_date = parse_safe_date(str(meta.get("document_date") or "")) if meta.get("document_date") else None
+
+                material_obj, version = create_material_with_initial_version(
+                    user=user,
+                    locked_groups=locked_groups,
+                    target_folder=target_folder,
+                    collections=selected_collections,
+                    batch=created_batch,
+                    title=item_title,
+                    description=str(meta.get("description") or ""),
+                    category=selected_category,
+                    tags=str(meta.get("tags") or ""),
+                    record_type=str(meta.get("record_type") or Material.RecordType.MATERIAL),
+                    lifecycle_status=str(meta.get("lifecycle_status") or ""),
+                    document_date=doc_date,
+                    extra_metadata=meta.get("extra_metadata") or {},
+                    file_path=completing_path,
+                    cas_rel_path=cas_rel_path,
+                    original_name=locked_session.filename,
+                    content_type=content_type,
+                    file_size=session_total_size,
+                    sha256=computed_sha,
+                    security_flags=sec_flags,
+                    change_note=change_note,
+                    version_label=version_label,
+                    publication_values=meta.get("publication"),
+                    save_publication_fn=save_publication_fn,
+                )
+                AuditLog.objects.create(
+                    actor=user,
+                    action="material.upload",
+                    object_type="Material",
+                    object_id=str(material_obj.pk),
+                    details={
+                        "file_name": locked_session.filename,
+                        "size": locked_session.total_size,
+                        "sha256": computed_sha,
+                        "batch": created_batch.pk,
+                        "chunked_upload_id": str(locked_session.upload_id),
                     },
                 )
 
-            if locked_session.folder_id:
-                locked_folder = (
-                    Folder.objects.select_for_update(of=("self",))
-                    .select_related("group")
-                    .filter(pk=locked_session.folder_id, deleted_at__isnull=True)
-                    .first()
-                )
-                if locked_folder is None or not locked_folder.group.is_active:
-                    raise ChunkUploadNotFoundError("Target folder was deleted or is unavailable.")
-                target_folder = resolve_upload_folder(locked_folder, rel_parts, user)
-            else:
-                primary_grp = sorted(locked_groups, key=lambda g: (g.is_public, g.pk))[0]
-                if len(rel_parts) > 1:
-                    curr_parent = None
-                    for part in rel_parts[:-1]:
-                        curr_parent, _ = get_or_create_folder(primary_grp, curr_parent, part, user)
-                    target_folder = curr_parent
-                else:
-                    target_folder, _ = get_or_create_folder(primary_grp, None, "待整理资料", user)
+            locked_session.status = ChunkedUploadSession.Status.COMPLETED
+            locked_session.material = material_obj
+            locked_session.save(update_fields=["status", "material", "updated_at"])
 
-            if target_folder is not None and not can_write_folder(user, target_folder, token=token):
-                raise ChunkUploadPermissionError("Target folder is locked or read-only.")
-
-            batch_id = meta.get("batch_id")
-            if batch_id:
-                created_batch = UploadBatch.objects.filter(pk=batch_id, created_by=user).first()
-            if created_batch is None:
-                created_batch = UploadBatch.objects.create(
-                    created_by=user,
-                    title=f"分片上传 {timezone.localtime():%Y-%m-%d %H:%M}",
-                )
-
-            selected_category = (
-                MaterialCategory.objects.filter(pk=meta["category_id"], is_active=True).first()
-                if meta.get("category_id")
-                else None
-            )
-            col_ids = meta.get("collection_ids") or []
-            selected_collections = (
-                list(accessible_collections(user, token=token).filter(pk__in=col_ids)) if col_ids else []
-            )
-            item_title = (
-                str(meta.get("title") or "").strip() or Path(locked_session.filename).stem or locked_session.filename
-            )[:255]
-            doc_date = parse_safe_date(str(meta.get("document_date") or "")) if meta.get("document_date") else None
-
-            material_obj, version = create_material_with_initial_version(
-                user=user,
-                locked_groups=locked_groups,
-                target_folder=target_folder,
-                collections=selected_collections,
-                batch=created_batch,
-                title=item_title,
-                description=str(meta.get("description") or ""),
-                category=selected_category,
-                tags=str(meta.get("tags") or ""),
-                record_type=str(meta.get("record_type") or Material.RecordType.MATERIAL),
-                lifecycle_status=str(meta.get("lifecycle_status") or ""),
-                document_date=doc_date,
-                extra_metadata=meta.get("extra_metadata") or {},
-                file_path=part_path,
-                original_name=locked_session.filename,
-                content_type=content_type,
-                file_size=locked_session.total_size,
-                sha256=computed_sha,
-                security_flags=sec_flags,
-                change_note=change_note,
-                version_label=version_label,
-                publication_values=meta.get("publication"),
-                save_publication_fn=save_publication_fn,
-            )
             AuditLog.objects.create(
                 actor=user,
-                action="material.upload",
-                object_type="Material",
-                object_id=str(material_obj.pk),
+                action="upload.chunked.complete",
+                object_type="ChunkedUploadSession",
+                object_id=str(locked_session.pk),
                 details={
-                    "file_name": locked_session.filename,
-                    "size": locked_session.total_size,
+                    "upload_id": str(locked_session.upload_id),
+                    "material_id": material_obj.pk,
+                    "version_id": version.pk,
+                    "version_number": version.version_number,
                     "sha256": computed_sha,
-                    "batch": created_batch.pk,
-                    "chunked_upload_id": str(locked_session.upload_id),
+                    "total_size": locked_session.total_size,
                 },
             )
 
-        locked_session.status = ChunkedUploadSession.Status.COMPLETED
-        locked_session.material = material_obj
-        locked_session.save(update_fields=["status", "material", "updated_at"])
-
-        AuditLog.objects.create(
+            transaction.on_commit(lambda p=completing_path: _unlink_part_file(p))
+            if enqueue_processing_fn is not None:
+                transaction.on_commit(lambda vid=version.pk, fn=enqueue_processing_fn: fn(vid))
+    except ContentSecurityBlockedError as exc:
+        record_security_flag_audit(
             actor=user,
-            action="upload.chunked.complete",
-            object_type="ChunkedUploadSession",
-            object_id=str(locked_session.pk),
-            details={
-                "upload_id": str(locked_session.upload_id),
-                "material_id": material_obj.pk,
-                "version_id": version.pk,
-                "version_number": version.version_number,
-                "sha256": computed_sha,
-                "total_size": locked_session.total_size,
-            },
+            obj=ChunkedUploadSession(pk=session_pk, upload_id=session_uid),
+            flags=exc.flags,
+            filename=session_filename,
         )
-
-        transaction.on_commit(lambda p=part_path: _unlink_part_file(p))
-        if enqueue_processing_fn is not None:
-            transaction.on_commit(lambda vid=version.pk, fn=enqueue_processing_fn: fn(vid))
+        with transaction.atomic():
+            locked = ChunkedUploadSession.objects.select_for_update().filter(pk=session_pk).first()
+            if locked is not None and locked.status == ChunkedUploadSession.Status.COMPLETING:
+                locked.status = ChunkedUploadSession.Status.ABORTED
+                locked.save(update_fields=["status", "updated_at"])
+        _unlink_part_file(completing_path)
+        raise ChunkUploadValidationError(
+            exc.detail_message,
+            details={"reason": "content_security_blocked", "security_flags": exc.flags},
+        ) from exc
+    except _ChunkSessionExpiredDuringComplete as exc:
+        if not phase3_entered and created_new_blob and cas_rel_path:
+            cleanup_unreferenced_blob(cas_rel_path)
+        with transaction.atomic():
+            locked = ChunkedUploadSession.objects.select_for_update().filter(pk=session_pk).first()
+            if locked is not None and locked.status == ChunkedUploadSession.Status.COMPLETING:
+                locked.status = ChunkedUploadSession.Status.EXPIRED
+                locked.save(update_fields=["status", "updated_at"])
+        _unlink_part_file(completing_path)
+        raise ChunkUploadConflictError(
+            "Upload session has expired and cannot be completed.",
+            details={"status": ChunkedUploadSession.Status.EXPIRED},
+        ) from exc
+    except Exception:
+        if not phase3_entered and created_new_blob and cas_rel_path:
+            cleanup_unreferenced_blob(cas_rel_path)
+        _revert_completing_session(session_pk, completing_path, part_path)
+        raise
 
     material_url = _safe_url_for_chunk("material_detail", material_obj.pk, fallback=f"/materials/{material_obj.pk}/")
     batch_url = (
@@ -1593,11 +2193,16 @@ def complete_chunked_upload(
 def abort_chunked_upload(user, upload_id, *, token=None, is_api: bool = False) -> dict:
     with transaction.atomic():
         session = _load_accessible_chunk_session(user, upload_id, token=token, for_update=True)
-        if session.status == ChunkedUploadSession.Status.COMPLETED:
+        if session.status in {
+            ChunkedUploadSession.Status.COMPLETED,
+            ChunkedUploadSession.Status.COMPLETING,
+        }:
             raise ChunkUploadConflictError(
-                "Completed upload session cannot be aborted.", details={"status": session.status}
+                f"Upload session is {session.status} and cannot be aborted.",
+                details={"status": session.status},
             )
         part_path = chunk_part_path(session.upload_id)
+        completing_path = chunk_completing_path(session.upload_id)
         if session.status != ChunkedUploadSession.Status.ABORTED:
             session.status = ChunkedUploadSession.Status.ABORTED
             session.save(update_fields=["status", "updated_at"])
@@ -1612,5 +2217,5 @@ def abort_chunked_upload(user, upload_id, *, token=None, is_api: bool = False) -
                     "total_size": session.total_size,
                 },
             )
-        transaction.on_commit(lambda p=part_path: _unlink_part_file(p))
+        transaction.on_commit(lambda p=part_path, cp=completing_path: (_unlink_part_file(p), _unlink_part_file(cp)))
     return serialize_chunked_session_status(session, is_api=is_api)

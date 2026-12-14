@@ -155,6 +155,7 @@ def _inspect_tar_archive(file_field, archive_format: str, max_entries: int) -> d
     dir_count = 0
     total_uncompressed = 0
     ext_counter: Counter[str] = Counter()
+    limit_exceeded = False
 
     try:
         with file_field.open("rb") as source:
@@ -193,6 +194,15 @@ def _inspect_tar_archive(file_field, archive_format: str, max_entries: int) -> d
 
                     display_path = raw_name.replace("\x00", "").replace("\\", "/")
                     total_uncompressed += size
+                    if total_uncompressed > max_total_size or (
+                        archive_format != "tar"
+                        and total_uncompressed > 64 * 1024
+                        and archive_size > 0
+                        and (total_uncompressed / archive_size) > max_ratio
+                    ):
+                        is_safe = False
+                        unsafe_reason = "压缩包总大小或压缩比超出安全限制"
+                        limit_exceeded = True
                     ext = PurePosixPath(display_path).suffix.lower()
                     ext_counter[ext if ext else "(无扩展名)"] += 1
                     file_rows.append(
@@ -206,16 +216,20 @@ def _inspect_tar_archive(file_field, archive_format: str, max_entries: int) -> d
                             "unsafe_reason": unsafe_reason,
                         }
                     )
-                    if len(file_rows) > max_entries + 1000:
+                    if limit_exceeded or len(file_rows) > max_entries + 1000:
                         break
     except (OSError, tarfile.TarError, EOFError, zlib.error, ValueError) as exc:
         raise ValueError(f"Invalid {archive_format} archive") from exc
 
-    if total_uncompressed > max_total_size or (
-        archive_format != "tar"
-        and total_uncompressed > 64 * 1024
-        and archive_size > 0
-        and (total_uncompressed / archive_size) > max_ratio
+    if (
+        limit_exceeded
+        or total_uncompressed > max_total_size
+        or (
+            archive_format != "tar"
+            and total_uncompressed > 64 * 1024
+            and archive_size > 0
+            and (total_uncompressed / archive_size) > max_ratio
+        )
     ):
         for row in file_rows:
             if row["is_safe"]:
@@ -1024,7 +1038,15 @@ def extract_archive_to_folder(
 ) -> dict:
     """Atomically extract .zip/.tar*/.7z into group/target_folder preserving directory tree."""
     from ..models import ArchiveGroup, AuditLog, Folder, Material
-    from ..permissions import ROLE_MANAGER, can_publish_to_group, can_write_folder, user_group_role
+    from ..permissions import (
+        ROLE_MANAGER,
+        can_create_folder_in_group,
+        can_publish_to_group,
+        can_write_folder,
+        is_folder_tree_locked,
+        is_unrestricted_staff,
+        user_group_role,
+    )
     from .folders import MAX_FOLDER_DEPTH, MAX_FOLDER_PATH_LENGTH, get_or_create_folder
     from .material_ops import normalize_tags_value
     from .preview import extract_zip_to_folder
@@ -1072,7 +1094,7 @@ def extract_archive_to_folder(
         raise ValidationError("无效的生命周期状态。")
 
     is_manager_or_staff = bool(
-        user.is_staff or user.is_superuser or user_group_role(user, group, token=token) == ROLE_MANAGER
+        is_unrestricted_staff(user, token=token) or user_group_role(user, group, token=token) == ROLE_MANAGER
     )
     created_folders: list[Folder] = []
     created_materials: list[Material] = []
@@ -1096,8 +1118,21 @@ def extract_archive_to_folder(
         dir_map: dict[tuple[str, ...], Folder | None] = {(): locked_target}
         for dir_tuple in plan["dirs"]:
             parent_folder = dir_map[dir_tuple[:-1]]
-            folder_obj, was_created = get_or_create_folder(group, parent_folder, dir_tuple[-1], user)
-            if not was_created and folder_obj.is_locked and not is_manager_or_staff:
+            if parent_folder is not None and is_folder_tree_locked(parent_folder) and not is_manager_or_staff:
+                raise PermissionDenied(f"上级目录“{parent_folder.name}”已锁定，禁止写入或创建子目录。")
+            folder_obj, was_created = get_or_create_folder(
+                group,
+                parent_folder,
+                dir_tuple[-1],
+                user,
+                allow_public_root_inbox=False,
+            )
+            if was_created and not can_create_folder_in_group(user, group, parent=parent_folder, token=token):
+                raise PermissionDenied("你没有权限在该项目组创建目录。")
+            if not was_created and (
+                not can_write_folder(user, folder_obj, token=token)
+                or (is_folder_tree_locked(folder_obj) and not is_manager_or_staff)
+            ):
                 raise PermissionDenied(f"子目录“{folder_obj.name}”已锁定，禁止写入。")
             dir_map[dir_tuple] = folder_obj
             if was_created:
@@ -1106,7 +1141,10 @@ def extract_archive_to_folder(
         for entry, raw_payload in entry_iterator:
             actual_total_bytes += len(raw_payload)
             dest_folder = dir_map[entry["rel_dirs"]]
-            if dest_folder is not None and dest_folder.is_locked and not is_manager_or_staff:
+            if dest_folder is not None and (
+                not can_write_folder(user, dest_folder, token=token)
+                or (is_folder_tree_locked(dest_folder) and not is_manager_or_staff)
+            ):
                 raise PermissionDenied(f"目录“{dest_folder.name}”已锁定，禁止写入。")
             item_name = entry["filename"]
             base_title = Path(item_name).stem[:220] or item_name[:220]

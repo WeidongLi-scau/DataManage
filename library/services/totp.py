@@ -16,6 +16,8 @@ from django.db import transaction
 from django.utils import timezone
 from django.utils.safestring import mark_safe
 
+from .crypto import decrypt_secret, dedupe_secret_keys, is_encrypted_secret
+
 logger = logging.getLogger(__name__)
 
 TOTP_DEFAULT_ISSUER = "TeamInfo"
@@ -29,10 +31,38 @@ _TOTP_CODE_RE = re.compile(r"^\d{6}$")
 _DERIVED_KEY_CACHE: dict[str, tuple[bytes, bytes]] = {}
 
 
-def _get_encryption_keys() -> tuple[bytes, bytes]:
+def get_primary_totp_encryption_key() -> str:
+    primary = str(getattr(settings, "TOTP_ENCRYPTION_KEY", "") or "")
+    if primary:
+        return primary
     secret_key = str(getattr(settings, "SECRET_KEY", "") or "")
+    if secret_key:
+        return secret_key
+    raise ValueError("TOTP_ENCRYPTION_KEY or SECRET_KEY must be configured for TOTP encryption.")
+
+
+def get_totp_decryption_keys() -> list[str]:
+    primary = str(getattr(settings, "TOTP_ENCRYPTION_KEY", "") or "")
+    fallback_keys = getattr(settings, "TOTP_ENCRYPTION_FALLBACK_KEYS", ()) or ()
+    allow_secret_fallback = bool(getattr(settings, "TOTP_ALLOW_SECRET_KEY_FALLBACK", True))
+    secret_key = str(getattr(settings, "SECRET_KEY", "") or "")
+    candidates: list[str] = []
+    if primary:
+        candidates.append(primary)
+        candidates.extend(fallback_keys)
+        if allow_secret_fallback and secret_key:
+            candidates.append(secret_key)
+    else:
+        if secret_key:
+            candidates.append(secret_key)
+        candidates.extend(fallback_keys)
+    return dedupe_secret_keys(candidates)
+
+
+def _get_encryption_keys(key_str: str | None = None) -> tuple[bytes, bytes]:
+    secret_key = key_str if key_str is not None else get_primary_totp_encryption_key()
     if not secret_key:
-        raise ValueError("SECRET_KEY must be configured for TOTP encryption.")
+        raise ValueError("TOTP encryption key must be non-empty.")
     cached = _DERIVED_KEY_CACHE.get(secret_key)
     if cached is not None:
         return cached
@@ -44,7 +74,7 @@ def _get_encryption_keys() -> tuple[bytes, bytes]:
         dklen=64,
     )
     keys = (derived[:32], derived[32:])
-    if len(_DERIVED_KEY_CACHE) > 8:
+    if len(_DERIVED_KEY_CACHE) >= 32:
         _DERIVED_KEY_CACHE.clear()
     _DERIVED_KEY_CACHE[secret_key] = keys
     return keys
@@ -66,7 +96,7 @@ def encrypt_totp_secret(secret: str) -> str:
     cleaned = normalize_base32_secret(secret)
     if not cleaned:
         raise ValueError("TOTP secret cannot be empty.")
-    enc_key, mac_key = _get_encryption_keys()
+    enc_key, mac_key = _get_encryption_keys(get_primary_totp_encryption_key())
     plaintext = cleaned.encode("ascii")
     iv = secrets.token_bytes(16)
     stream = _keystream(enc_key, iv, len(plaintext))
@@ -76,8 +106,17 @@ def encrypt_totp_secret(secret: str) -> str:
     return f"v1:{payload}"
 
 
-def decrypt_totp_secret(token: str) -> str:
-    if not isinstance(token, str) or not token.startswith("v1:"):
+def decrypt_totp_secret(token: str, *, keys: list[str] | tuple[str, ...] | None = None) -> str:
+    if not isinstance(token, str):
+        raise ValueError("Invalid encrypted TOTP secret format.")
+    candidate_keys = dedupe_secret_keys(keys) if keys is not None else get_totp_decryption_keys()
+    if not candidate_keys:
+        raise ValueError("No TOTP decryption keys configured.")
+
+    if is_encrypted_secret(token):
+        return decrypt_secret(token, keys=candidate_keys, purpose="totp")
+
+    if not token.startswith("v1:"):
         raise ValueError("Invalid encrypted TOTP secret format.")
     try:
         raw = base64.urlsafe_b64decode(token[3:].encode("ascii"))
@@ -88,13 +127,27 @@ def decrypt_totp_secret(token: str) -> str:
     iv = raw[:16]
     tag = raw[16:48]
     ciphertext = raw[48:]
-    enc_key, mac_key = _get_encryption_keys()
-    expected_tag = hmac.new(mac_key, b"v1|" + iv + ciphertext, hashlib.sha256).digest()
-    if not hmac.compare_digest(tag, expected_tag):
-        raise ValueError("TOTP secret MAC verification failed.")
-    stream = _keystream(enc_key, iv, len(ciphertext))
-    plaintext = bytes(a ^ b for a, b in zip(ciphertext, stream, strict=True))
-    return plaintext.decode("ascii")
+    for key_str in candidate_keys:
+        enc_key, mac_key = _get_encryption_keys(key_str)
+        expected_tag = hmac.new(mac_key, b"v1|" + iv + ciphertext, hashlib.sha256).digest()
+        if hmac.compare_digest(tag, expected_tag):
+            stream = _keystream(enc_key, iv, len(ciphertext))
+            plaintext = bytes(a ^ b for a, b in zip(ciphertext, stream, strict=True))
+            try:
+                return plaintext.decode("ascii")
+            except UnicodeDecodeError as exc:
+                raise ValueError("Corrupted decrypted TOTP secret payload.") from exc
+    raise ValueError("TOTP secret MAC verification failed.")
+
+
+def is_totp_secret_encrypted_with_primary(token: str) -> bool:
+    if not isinstance(token, str) or not token.startswith("v1:"):
+        return False
+    try:
+        decrypt_totp_secret(token, keys=[get_primary_totp_encryption_key()])
+    except ValueError:
+        return False
+    return True
 
 
 def normalize_base32_secret(secret: str) -> str:

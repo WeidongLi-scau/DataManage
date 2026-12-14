@@ -1,9 +1,10 @@
 from contextvars import ContextVar
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import json
 import logging
 import re
 import secrets
+import time
 import uuid
 
 from django.conf import settings
@@ -18,6 +19,9 @@ from django.core.exceptions import (
 )
 from django.http import Http404, RawPostDataException, UnreadablePostError
 from django.http.multipartparser import MultiPartParserError
+from django.utils import timezone
+
+from .services.telemetry import record_http_metric
 
 logger = logging.getLogger(__name__)
 
@@ -71,10 +75,18 @@ class RequestIDMiddleware:
         req_id = _sanitize_request_id(request.META.get("HTTP_X_REQUEST_ID"))
         request.request_id = req_id
         token = _REQUEST_ID_CTX.set(req_id)
+        started = time.monotonic()
+        response = None
         try:
             response = self.get_response(request)
         finally:
             _REQUEST_ID_CTX.reset(token)
+            elapsed = max(0.0, time.monotonic() - started)
+            status_code = getattr(response, "status_code", 500) if response is not None else 500
+            try:
+                record_http_metric(getattr(request, "method", "OTHER"), status_code, elapsed)
+            except Exception:
+                pass
         response["X-Request-ID"] = req_id
         return response
 
@@ -153,6 +165,30 @@ class PasswordChangeRequiredMiddleware:
     def __init__(self, get_response):
         self.get_response = get_response
 
+    @staticmethod
+    def _touch_active_user_session(session_key: str) -> None:
+        throttle_seconds = max(0, int(getattr(settings, "USER_SESSION_LAST_SEEN_THROTTLE_SECONDS", 300)))
+        seen_cache_key = f"usess_seen:v1:{session_key}"
+        if throttle_seconds > 0:
+            try:
+                if cache.get(seen_cache_key):
+                    return
+            except Exception:
+                pass
+
+        from .models import UserSession
+
+        now = timezone.now()
+        qs = UserSession.objects.filter(session_key=session_key, revoked_at__isnull=True)
+        if throttle_seconds > 0:
+            qs = qs.filter(last_seen_at__lte=now - timedelta(seconds=throttle_seconds))
+        qs.update(last_seen_at=now)
+        if throttle_seconds > 0:
+            try:
+                cache.set(seen_cache_key, 1, timeout=throttle_seconds)
+            except Exception:
+                pass
+
     def __call__(self, request):
         path = request.path
         if (
@@ -172,6 +208,9 @@ class PasswordChangeRequiredMiddleware:
         if user is not None and getattr(user, "is_authenticated", False):
             session = getattr(request, "session", None)
             use_cache = not getattr(settings, "TESTING", False)
+            session_key = str(getattr(session, "session_key", "") or "")[:64] if session is not None else ""
+            if use_cache and session_key:
+                self._touch_active_user_session(session_key)
             cache_key = f"must_change_pw:v1:{user.pk}"
             cached = None
             if use_cache:

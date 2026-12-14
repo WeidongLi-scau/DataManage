@@ -38,19 +38,32 @@ _MAX_SCAN_BYTES = 50 * 1024 * 1024
 _CHUNK_SIZE = 65536
 
 
-def _scan_zip_for_macros(source) -> bool:
+def _scan_zip_for_macros_detail(source) -> tuple[bool, bool]:
+    truncated = False
     try:
         with zipfile.ZipFile(source, "r") as archive:
             for idx, name in enumerate(archive.namelist()):
                 if idx >= 5000:
+                    truncated = True
                     break
-                lowered = (name or "").replace("\\", "/").strip().lower()
+                lowered = (name or "").replace("\\", "/").strip().lstrip("/").lower()
                 base = lowered.rsplit("/", 1)[-1]
-                if base in {"vbaproject.bin", "vbadata.xml"}:
-                    return True
+                if (
+                    base in {"vbaproject.bin", "vbadata.xml"}
+                    or lowered.startswith("xl/macrosheets/")
+                    or "/xl/macrosheets/" in lowered
+                    or lowered.startswith("embeddings/")
+                    or "/embeddings/" in lowered
+                ):
+                    return True, truncated
     except (OSError, zipfile.BadZipFile, zipfile.LargeZipFile):
-        return False
-    return False
+        return False, truncated
+    return False, truncated
+
+
+def _scan_zip_for_macros(source) -> bool:
+    has_macro, _ = _scan_zip_for_macros_detail(source)
+    return has_macro
 
 
 def _scan_ole2_for_macros(head_bytes: bytes) -> bool:
@@ -102,13 +115,14 @@ def _scan_pdf_objects_recursive(obj, *, visited: set[int], budget: list[int]) ->
     return has_js, has_launch
 
 
-def _scan_pdf_bytes(raw_stream) -> tuple[bool, bool]:
+def _scan_pdf_bytes_detail(raw_stream, *, stream_size: int | None = None) -> tuple[bool, bool, bool]:
     has_js = False
     has_launch = False
+    truncated = False
     overlap = b""
     scanned = 0
     while scanned < _MAX_SCAN_BYTES:
-        chunk = raw_stream.read(_CHUNK_SIZE)
+        chunk = raw_stream.read(min(_CHUNK_SIZE, _MAX_SCAN_BYTES - scanned))
         if not chunk:
             break
         scanned += len(chunk)
@@ -118,8 +132,13 @@ def _scan_pdf_bytes(raw_stream) -> tuple[bool, bool]:
         if not has_launch and _PDF_LAUNCH_RE.search(buf):
             has_launch = True
         if has_js and has_launch:
-            return True, True
+            return True, True, truncated
         overlap = buf[-32:]
+
+    if stream_size is not None and stream_size > _MAX_SCAN_BYTES:
+        truncated = True
+    elif scanned >= _MAX_SCAN_BYTES and raw_stream.read(1):
+        truncated = True
 
     if not (has_js and has_launch):
         try:
@@ -134,14 +153,24 @@ def _scan_pdf_bytes(raw_stream) -> tuple[bool, bool]:
                 obj_js, obj_launch = _scan_pdf_objects_recursive(trailer_root, visited=visited, budget=budget)
                 has_js = has_js or obj_js
                 has_launch = has_launch or obj_launch
-                for page in list(getattr(reader, "pages", []) or [])[:50]:
+                pages = list(getattr(reader, "pages", []) or [])
+                if len(pages) > 50:
+                    truncated = True
+                for page in pages[:50]:
                     if budget[0] <= 0 or (has_js and has_launch):
                         break
                     p_js, p_launch = _scan_pdf_objects_recursive(page, visited=visited, budget=budget)
                     has_js = has_js or p_js
                     has_launch = has_launch or p_launch
+                if budget[0] <= 0 and not (has_js and has_launch):
+                    truncated = True
         except Exception:
             pass
+    return has_js, has_launch, truncated
+
+
+def _scan_pdf_bytes(raw_stream) -> tuple[bool, bool]:
+    has_js, has_launch, _ = _scan_pdf_bytes_detail(raw_stream)
     return has_js, has_launch
 
 
@@ -197,6 +226,8 @@ def scan_file_content_security(
     clamav_status = "skipped"
     clamav_signature = ""
     reasons: list[str] = []
+    scan_truncated = False
+    skipped_size_limit = False
 
     close_needed = False
     if isinstance(source, (bytes, bytearray)):
@@ -209,26 +240,42 @@ def scan_file_content_security(
         stream = source
 
     try:
+        stream.seek(0, os.SEEK_END)
+        stream_size = stream.tell()
         stream.seek(0)
+        if stream_size > _MAX_SCAN_BYTES:
+            skipped_size_limit = True
+            scan_truncated = True
+
         head = stream.read(16)
         stream.seek(0)
 
         if ext in _OOXML_OR_ZIP_EXTS or head.startswith(_ZIP_MAGIC):
-            has_macro = _scan_zip_for_macros(stream)
+            has_macro, zip_truncated = _scan_zip_for_macros_detail(stream)
+            if zip_truncated:
+                scan_truncated = True
             stream.seek(0)
         elif ext in _OLE2_EXTS or head.startswith(_OLE2_MAGIC):
-            ole_head = stream.read(5 * 1024 * 1024)
+            ole_limit = 5 * 1024 * 1024
+            ole_head = stream.read(ole_limit)
+            if stream_size > ole_limit:
+                scan_truncated = True
             has_macro = _scan_ole2_for_macros(ole_head)
             stream.seek(0)
 
         if ext == ".pdf" or head.startswith(b"%PDF-"):
-            pdf_js, pdf_launch = _scan_pdf_bytes(stream)
+            pdf_js, pdf_launch, pdf_truncated = _scan_pdf_bytes_detail(stream, stream_size=stream_size)
+            if pdf_truncated:
+                scan_truncated = True
             stream.seek(0)
 
         clamav_status, clamav_signature = _scan_clamav_instream(stream)
     finally:
         if close_needed:
             stream.close()
+
+    clamav_configured = bool((getattr(settings, "CLAMAV_HOST", "") or "").strip())
+    clamav_fail_closed = bool(getattr(settings, "CLAMAV_FAIL_CLOSED", True))
 
     if has_macro:
         reasons.append("ooxml_or_ole2_macro")
@@ -238,6 +285,8 @@ def scan_file_content_security(
         reasons.append("pdf_launch_action")
     if clamav_status == "infected":
         reasons.append(f"clamav_infected:{clamav_signature}" if clamav_signature else "clamav_infected")
+    elif clamav_configured and clamav_status == "error":
+        reasons.append("clamav_error")
 
     block_macros = bool(getattr(settings, "UPLOAD_BLOCK_MACROS", False))
     block_malware = bool(getattr(settings, "UPLOAD_BLOCK_MALWARE", True))
@@ -246,7 +295,15 @@ def scan_file_content_security(
         risk_level = "blocked"
     elif (has_macro or pdf_js or pdf_launch) and block_macros:
         risk_level = "blocked"
-    elif has_macro or pdf_js or pdf_launch or clamav_status == "infected":
+    elif clamav_configured and clamav_status == "error" and clamav_fail_closed:
+        risk_level = "blocked"
+    elif (
+        has_macro
+        or pdf_js
+        or pdf_launch
+        or clamav_status == "infected"
+        or (clamav_configured and clamav_status == "error")
+    ):
         risk_level = "warning"
     else:
         risk_level = "clean"
@@ -258,6 +315,8 @@ def scan_file_content_security(
         "clamav_status": clamav_status,
         "risk_level": risk_level,
         "reasons": reasons,
+        "scan_truncated": bool(scan_truncated),
+        "skipped_size_limit": bool(skipped_size_limit),
     }
     if clamav_signature:
         result["clamav_signature"] = clamav_signature
@@ -276,6 +335,8 @@ def apply_content_security_scan(version, file_path=None, *, actor=None) -> dict:
             "clamav_status": "skipped",
             "risk_level": "clean",
             "reasons": [],
+            "scan_truncated": False,
+            "skipped_size_limit": False,
         }
 
     flags = scan_file_content_security(
