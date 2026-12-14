@@ -351,7 +351,7 @@ if (
   throw new Error(`Detail No-JS citation check failed: ${JSON.stringify(detailNoJs)}`);
 }
 
-// 4) Publications page without JS: open disclosure, verify all 3 formats visible and checkboxes hidden
+// 4) Publications page without JS: open disclosure, verify all 3 formats visible and checkboxes visible for No-JS bulk form
 await helpers.gotoReady(page, `${payload.baseUrl}/publications/`);
 await page.click(".pub-cite-disclosure summary");
 const pubNoJs = await page.evaluate(() => {
@@ -367,7 +367,8 @@ const pubNoJs = await page.evaluate(() => {
   };
 });
 if (
-  pubNoJs.selectDisplay !== "none" ||
+  !pubNoJs.selectDisplay ||
+  pubNoJs.selectDisplay === "none" ||
   pubNoJs.tabsDisplay !== "none" ||
   pubNoJs.gbtHeight <= 0 ||
   pubNoJs.apaHeight <= 0

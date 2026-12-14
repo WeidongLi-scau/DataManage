@@ -558,7 +558,11 @@ class TrackFCoverageViewsAndSharesTests(TestCase):
 
         # workflows: compile_publications formats + export_search_results
         for fmt in ("bibtex", "gbt7714", "apa", "ieee", "ris", "csljson"):
-            res_comp = self.client.get(reverse("publications_compile") + f"?ids={self.mat_zip.pk}&format={fmt}")
+            res_cfg = self.client.get(reverse("publications_compile") + f"?ids={self.mat_zip.pk}&format={fmt}")
+            self.assertEqual(res_cfg.status_code, 200, fmt)
+            res_comp = self.client.get(
+                reverse("publications_compile") + f"?ids={self.mat_zip.pk}&format={fmt}&download=1"
+            )
             self.assertEqual(res_comp.status_code, 200, fmt)
         self.assertEqual(self.client.get(reverse("export_search") + "?format=csv").status_code, 200)
 
@@ -1229,6 +1233,7 @@ class TrackF7ViewsBranchExpansionTests(TestCase):
             self.assertEqual(c.get(reverse("publications"), {"cas_partition": "1区", "ccf_rank": "A"}).status_code, 200)
             self.assertEqual(c.get(reverse("publications"), {"format": "bib"}).status_code, 200)
             self.assertEqual(c.get(reverse("publications_compile")).status_code, 200)
+            self.assertEqual(c.get(reverse("publications_compile"), {"download": "1"}).status_code, 200)
 
             res_bib_conf = c.post(
                 reverse("publications_import_bib"),

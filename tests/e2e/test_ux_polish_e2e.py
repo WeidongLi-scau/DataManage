@@ -883,7 +883,7 @@ try {
     };
   }, payload.outlineMatId);
   if (
-    wbAudit.statCount !== 6 ||
+    wbAudit.statCount !== 7 ||
     wbAudit.zeroCount < 1 ||
     wbAudit.resumeHidden !== false ||
     !wbAudit.resumeText.includes("读至第 3 页") ||

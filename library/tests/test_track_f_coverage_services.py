@@ -881,82 +881,81 @@ class TrackFCoverageTasksMeiliOidcAndLifecycleTests(TestCase):
     def test_storage_governance_gc_all_artifact_categories_and_chunked_replace(self):
         import os
 
-        from django.conf import settings
+        with tempfile.TemporaryDirectory() as tmp_media, override_settings(MEDIA_ROOT=tmp_media):
+            media_root = Path(tmp_media).resolve()
+            old_ts = timezone.now().timestamp() - 48 * 3600
+            # Create old orphan preview, thumbnail, tiff_page, pending upload, and fresh grace-protected file
+            orphan_preview = media_root / "previews" / "2026" / "orphan.pdf"
+            orphan_preview.parent.mkdir(parents=True, exist_ok=True)
+            orphan_preview.write_bytes(b"%PDF-1.4\n%%EOF\n")
+            os.utime(orphan_preview, (old_ts, old_ts))
 
-        media_root = Path(settings.MEDIA_ROOT).resolve()
-        old_ts = timezone.now().timestamp() - 48 * 3600
-        # Create old orphan preview, thumbnail, tiff_page, pending upload, and fresh grace-protected file
-        orphan_preview = media_root / "previews" / "2026" / "orphan.pdf"
-        orphan_preview.parent.mkdir(parents=True, exist_ok=True)
-        orphan_preview.write_bytes(b"%PDF-1.4\n%%EOF\n")
-        os.utime(orphan_preview, (old_ts, old_ts))
+            orphan_thumb = media_root / "thumbnails" / "ab" / (f"{'a' * 64}.jpg")
+            orphan_thumb.parent.mkdir(parents=True, exist_ok=True)
+            orphan_thumb.write_bytes(b"thumb")
+            os.utime(orphan_thumb, (old_ts, old_ts))
 
-        orphan_thumb = media_root / "thumbnails" / "ab" / (f"{'a' * 64}.jpg")
-        orphan_thumb.parent.mkdir(parents=True, exist_ok=True)
-        orphan_thumb.write_bytes(b"thumb")
-        os.utime(orphan_thumb, (old_ts, old_ts))
+            orphan_tiff = media_root / "tiff_pages" / "ab" / (f"{'b' * 64}_p1.png")
+            orphan_tiff.parent.mkdir(parents=True, exist_ok=True)
+            orphan_tiff.write_bytes(b"tiffpng")
+            os.utime(orphan_tiff, (old_ts, old_ts))
 
-        orphan_tiff = media_root / "tiff_pages" / "ab" / (f"{'b' * 64}_p1.png")
-        orphan_tiff.parent.mkdir(parents=True, exist_ok=True)
-        orphan_tiff.write_bytes(b"tiffpng")
-        os.utime(orphan_tiff, (old_ts, old_ts))
+            fresh_preview = media_root / "previews" / "2026" / "fresh.pdf"
+            fresh_preview.write_bytes(b"%PDF-1.4\n%%EOF\n")
 
-        fresh_preview = media_root / "previews" / "2026" / "fresh.pdf"
-        fresh_preview.write_bytes(b"%PDF-1.4\n%%EOF\n")
+            dry_stats = storage_governance.run_storage_gc(dry_run=True, grace_hours=12.0)
+            self.assertGreaterEqual(dry_stats["orphan_previews_deleted"], 1)
+            self.assertGreaterEqual(dry_stats["orphan_thumbnails_deleted"], 1)
+            self.assertGreaterEqual(dry_stats["orphan_tiff_pages_deleted"], 1)
+            self.assertGreaterEqual(dry_stats["skipped_grace"], 1)
+            self.assertTrue(orphan_preview.exists())
 
-        dry_stats = storage_governance.run_storage_gc(dry_run=True, grace_hours=12.0)
-        self.assertGreaterEqual(dry_stats["orphan_previews_deleted"], 1)
-        self.assertGreaterEqual(dry_stats["orphan_thumbnails_deleted"], 1)
-        self.assertGreaterEqual(dry_stats["orphan_tiff_pages_deleted"], 1)
-        self.assertGreaterEqual(dry_stats["skipped_grace"], 1)
-        self.assertTrue(orphan_preview.exists())
+            real_stats = storage_governance.run_storage_gc(dry_run=False, grace_hours=12.0)
+            self.assertGreaterEqual(real_stats["orphan_previews_deleted"], 1)
+            self.assertFalse(orphan_preview.exists())
+            self.assertFalse(orphan_thumb.exists())
+            self.assertFalse(orphan_tiff.exists())
+            self.assertTrue(fresh_preview.exists())
 
-        real_stats = storage_governance.run_storage_gc(dry_run=False, grace_hours=12.0)
-        self.assertGreaterEqual(real_stats["orphan_previews_deleted"], 1)
-        self.assertFalse(orphan_preview.exists())
-        self.assertFalse(orphan_thumb.exists())
-        self.assertFalse(orphan_tiff.exists())
-        self.assertTrue(fresh_preview.exists())
+            # Chunked upload replace + optimistic lock conflict + disk space 507
+            mat = Material.objects.create(title="ChunkRep", uploaded_by=self.user, category=self.cat)
+            mat.groups.add(self.grp)
+            payload_bytes = b"chunked replace content bytes"
+            sha = hashlib.sha256(payload_bytes).hexdigest()
 
-        # Chunked upload replace + optimistic lock conflict + disk space 507
-        mat = Material.objects.create(title="ChunkRep", uploaded_by=self.user, category=self.cat)
-        mat.groups.add(self.grp)
-        payload_bytes = b"chunked replace content bytes"
-        sha = hashlib.sha256(payload_bytes).hexdigest()
+            sess_bad_lock = uploads.init_chunked_upload(
+                self.user,
+                filename="v2.txt",
+                total_size=len(payload_bytes),
+                material=mat,
+                metadata={"expected_updated_at": "1999-01-01T00:00:00+00:00"},
+            )
+            # Insufficient disk space check -> 507
+            with patch("library.services.uploads.shutil.disk_usage", return_value=SimpleNamespace(free=1)):
+                with override_settings(MEDIA_MIN_FREE_BYTES=1024 * 1024):
+                    with self.assertRaises(uploads.ChunkUploadError) as ctx_507:
+                        uploads.store_chunk(self.user, sess_bad_lock.upload_id, 0, payload_bytes)
+                    self.assertEqual(ctx_507.exception.status, 507)
 
-        sess_bad_lock = uploads.init_chunked_upload(
-            self.user,
-            filename="v2.txt",
-            total_size=len(payload_bytes),
-            material=mat,
-            metadata={"expected_updated_at": "1999-01-01T00:00:00+00:00"},
-        )
-        # Insufficient disk space check -> 507
-        with patch("library.services.uploads.shutil.disk_usage", return_value=SimpleNamespace(free=1)):
-            with override_settings(MEDIA_MIN_FREE_BYTES=1024 * 1024):
-                with self.assertRaises(uploads.ChunkUploadError) as ctx_507:
-                    uploads.store_chunk(self.user, sess_bad_lock.upload_id, 0, payload_bytes)
-                self.assertEqual(ctx_507.exception.status, 507)
+            uploads.store_chunk(self.user, sess_bad_lock.upload_id, 0, payload_bytes)
+            with self.assertRaises(uploads.ChunkUploadConflictError):
+                uploads.complete_chunked_upload(self.user, sess_bad_lock.upload_id, expected_sha256=sha)
 
-        uploads.store_chunk(self.user, sess_bad_lock.upload_id, 0, payload_bytes)
-        with self.assertRaises(uploads.ChunkUploadConflictError):
-            uploads.complete_chunked_upload(self.user, sess_bad_lock.upload_id, expected_sha256=sha)
-
-        sess_ok = uploads.init_chunked_upload(
-            self.user,
-            filename="v2.txt",
-            total_size=len(payload_bytes),
-            material=mat,
-            metadata={"expected_updated_at": mat.updated_at.isoformat(), "change_note": "chunk replace"},
-        )
-        uploads.store_chunk(self.user, sess_ok.upload_id, 0, payload_bytes)
-        res = uploads.complete_chunked_upload(
-            self.user,
-            sess_ok.upload_id,
-            expected_sha256=sha,
-            enqueue_processing_fn=lambda _vid: None,
-        )
-        self.assertEqual(res["version_number"], 1)
+            sess_ok = uploads.init_chunked_upload(
+                self.user,
+                filename="v2.txt",
+                total_size=len(payload_bytes),
+                material=mat,
+                metadata={"expected_updated_at": mat.updated_at.isoformat(), "change_note": "chunk replace"},
+            )
+            uploads.store_chunk(self.user, sess_ok.upload_id, 0, payload_bytes)
+            res = uploads.complete_chunked_upload(
+                self.user,
+                sess_ok.upload_id,
+                expected_sha256=sha,
+                enqueue_processing_fn=lambda _vid: None,
+            )
+            self.assertEqual(res["version_number"], 1)
 
     def test_oidc_ldap_ber_socket_exports_and_lifecycle_bulk(self):
         from library.services import exports

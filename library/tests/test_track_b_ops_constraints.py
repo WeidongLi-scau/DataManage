@@ -455,39 +455,42 @@ import django
 django.setup()
 from datetime import timedelta
 from django.contrib.auth import get_user_model
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
 from django.utils import timezone
-from library.models import (
-    ArchiveGroup,
-    ChunkedUploadSession,
-    Material,
-    MaterialRelation,
-    MaterialTextChunk,
-    MaterialVersion,
-    Tag,
-)
+
+executor = MigrationExecutor(connection)
+apps_0026 = executor.loader.project_state(list(executor.loader.applied_migrations)).apps
+ArchiveGroup = apps_0026.get_model("library", "ArchiveGroup")
+ChunkedUploadSession = apps_0026.get_model("library", "ChunkedUploadSession")
+Material = apps_0026.get_model("library", "Material")
+MaterialRelation = apps_0026.get_model("library", "MaterialRelation")
+MaterialTextChunk = apps_0026.get_model("library", "MaterialTextChunk")
+MaterialVersion = apps_0026.get_model("library", "MaterialVersion")
+Tag = apps_0026.get_model("library", "Tag")
 
 User = get_user_model()
 u = User.objects.create_user(username="u1", password="Password123!")
 g = ArchiveGroup.objects.create(name="G1", is_public=True)
-m1 = Material.objects.create(title="M1", uploaded_by=u)
-m2 = Material.objects.create(title="M2", uploaded_by=u)
+m1 = Material.objects.create(title="M1", uploaded_by_id=u.pk)
+m2 = Material.objects.create(title="M2", uploaded_by_id=u.pk)
 m1.groups.add(g)
 m2.groups.add(g)
-v = MaterialVersion.objects.create(material=m1, version_number=1, original_name="a.txt", created_by=u)
+v = MaterialVersion.objects.create(material=m1, version_number=1, original_name="a.txt", created_by_id=u.pk)
 MaterialTextChunk.objects.bulk_create([
     MaterialTextChunk(version=v, seq=0, content="keep"),
     MaterialTextChunk(version=v, seq=0, content="drop"),
 ])
-t_keep = Tag.objects.create(name="Optics")
-t_dup = Tag.objects.create(name="optics")
+t_keep = Tag.objects.create(name="Optics", slug="optics")
+t_dup = Tag.objects.create(name="optics", slug="optics-2")
 m1.tag_items.add(t_keep)
 m2.tag_items.add(t_dup)
 MaterialRelation.objects.bulk_create([
-    MaterialRelation(from_material=m1, to_material=m2, created_by=u),
-    MaterialRelation(from_material=m2, to_material=m1, created_by=u),
+    MaterialRelation(from_material=m1, to_material=m2, created_by_id=u.pk),
+    MaterialRelation(from_material=m2, to_material=m1, created_by_id=u.pk),
 ])
 ChunkedUploadSession.objects.create(
-    user=u,
+    user_id=u.pk,
     group=g,
     filename="neg.bin",
     total_size=-50,

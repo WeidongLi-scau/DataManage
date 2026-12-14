@@ -202,9 +202,16 @@ class TrackEPublicationsFiltersAndSavedScopeTests(TestCase):
         self.assertContains(home_resp, "Classical Clustering Note")
         self.assertNotContains(home_resp, "Vision Transformer Survey")
 
-        compile_resp = self.client.get(
+        compile_cfg_resp = self.client.get(
             reverse("publications_compile"),
             {"cas_partition": "1区", "ccf_rank": "A", "year_from": "2023", "year_to": "2025"},
+        )
+        self.assertEqual(compile_cfg_resp.status_code, 200)
+        self.assertContains(compile_cfg_resp, "配置年度 / 基金科研成果汇编包")
+
+        compile_resp = self.client.get(
+            reverse("publications_compile"),
+            {"cas_partition": "1区", "ccf_rank": "A", "year_from": "2023", "year_to": "2025", "download": "1"},
         )
         self.assertEqual(compile_resp.status_code, 200)
         compile_zip = b"".join(compile_resp.streaming_content)

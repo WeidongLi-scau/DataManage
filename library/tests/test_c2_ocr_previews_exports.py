@@ -1228,7 +1228,9 @@ class TestC2ExportsJournalsAndAgentSurfaces(TrackC2TempMediaMixin, TestCase):
         # Annual / Grant compilation ZIP via web & API across cas_partition, ccf_rank, year_from..year_to
         self.client.force_login(self.manager)
         for query in ("?cas_partition=1%E5%8C%BA", "?cas_partition=Q1", "?ccf_rank=A", "?year_from=2024&year_to=2025"):
-            comp_resp = self.client.get(reverse("publications_compile") + query)
+            cfg_resp = self.client.get(reverse("publications_compile") + query)
+            self.assertEqual(cfg_resp.status_code, 200, query)
+            comp_resp = self.client.get(reverse("publications_compile") + query + "&download=1")
             self.assertEqual(comp_resp.status_code, 200, query)
             _assert_filtered_bundle(b"".join(comp_resp.streaming_content))
 

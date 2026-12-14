@@ -688,7 +688,7 @@ class TrackFMcpUpgradeTests(SimpleTestCase):
         self.mcp = _load_mod("track_f_teaminfo_mcp", MCP_PATH)
 
     def test_profiles_tools_filtering_annotations_and_new_parity_tools(self):
-        self.assertEqual(len(self.mcp.TOOL_SPECS), 80)
+        self.assertEqual(len(self.mcp.TOOL_SPECS), 88)
         for new_tool in (
             "teaminfo_share_list",
             "teaminfo_share_create",
