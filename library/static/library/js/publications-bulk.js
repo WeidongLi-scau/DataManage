@@ -3,6 +3,7 @@
     const core = window.TeamInfoCore || {};
     const copyText = core.copyText || (async () => false);
     const showToast = core.showToast || (() => null);
+    const announce = core.announce || (() => {});
 
     // Mobile responsive publication filter disclosure (< 48rem collapsed unless active)
     const pubFilters = document.querySelector("[data-pub-filters]");
@@ -29,9 +30,14 @@
       pubFilters.dataset.filtersReady = "1";
     }
 
-    // [data-pub-sort] autosubmit progressive enhancement
+    // [data-pub-sort] autosubmit progressive enhancement (pointer only; keyboard confirms via "应用筛选")
     document.querySelectorAll("[data-pub-sort]").forEach((select) => {
       select.addEventListener("change", () => {
+        const source = window.TeamInfoUIControls?.getLastSelectChangeSource?.(select) || "keyboard";
+        if (source !== "pointer") {
+          announce("排序方式已更改，请点击“应用筛选”确认");
+          return;
+        }
         const form = select.closest("form");
         if (!form) return;
         if (typeof form.requestSubmit === "function") {
@@ -62,11 +68,22 @@
     );
     const boxes = Array.from(document.querySelectorAll("[data-pub-select]"));
 
-    const closeMorePopover = () => {
-      if (morePopover && typeof morePopover.hidePopover === "function") {
+    const closeMorePopover = ({ restoreFocus = false } = {}) => {
+      if (!morePopover) return;
+      if (typeof core.closeAnchoredPopover === "function") {
+        core.closeAnchoredPopover(morePopover, { restoreFocus });
+        return;
+      }
+      if (typeof morePopover.hidePopover === "function") {
         try {
           morePopover.hidePopover();
         } catch {}
+      }
+      morePopover.hidden = true;
+      morePopover.classList.remove("is-popover-open", "is-open", "is-fallback-positioned");
+      moreTrigger?.setAttribute("aria-expanded", "false");
+      if (restoreFocus && moreTrigger?.isConnected) {
+        moreTrigger.focus({ preventScroll: true });
       }
     };
 
@@ -129,7 +146,11 @@
         const copied = Boolean(await copyText(joined, { trigger: btn, silent: true }));
         const enclosingPopover = btn.closest("#pub-bulk-more-popover");
         if (enclosingPopover) {
-          enclosingPopover.hidePopover?.();
+          if (typeof core.closeAnchoredPopover === "function") {
+            core.closeAnchoredPopover(enclosingPopover, { restoreFocus: false });
+          } else {
+            closeMorePopover({ restoreFocus: false });
+          }
         }
         const labels = {
           gbt: "GB/T 7714",

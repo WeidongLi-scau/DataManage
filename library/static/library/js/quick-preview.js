@@ -92,27 +92,58 @@
         const existing = Array.from(document.querySelectorAll("script[src]")).find(
           (el) => el.src === resolvedUrl.href
         );
+        const attachWithTimeout = (scriptEl) => {
+          let settled = false;
+          const timerId = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            scriptEl.dataset.loaded = "error";
+            reject(new Error("Script load timeout"));
+          }, 15000);
+          scriptEl.addEventListener(
+            "load",
+            () => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timerId);
+              scriptEl.dataset.loaded = "1";
+              resolve(true);
+            },
+            { once: true }
+          );
+          scriptEl.addEventListener(
+            "error",
+            () => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timerId);
+              scriptEl.dataset.loaded = "error";
+              reject(new Error("Script load failed"));
+            },
+            { once: true }
+          );
+        };
         if (existing) {
-          if (existing.dataset.loaded === "1") {
+          if (
+            existing.dataset.loaded === "1" ||
+            (existing.dataset.dynamicScript !== "1" && document.readyState !== "loading")
+          ) {
             resolve(true);
             return;
           }
-          existing.addEventListener("load", () => resolve(true), { once: true });
-          existing.addEventListener("error", () => reject(new Error("Script load failed")), { once: true });
+          if (existing.dataset.loaded === "error") {
+            reject(new Error("Script load failed"));
+            return;
+          }
+          attachWithTimeout(existing);
           return;
         }
         const script = document.createElement("script");
         script.src = resolvedUrl.href;
         script.defer = true;
-        script.addEventListener(
-          "load",
-          () => {
-            script.dataset.loaded = "1";
-            resolve(true);
-          },
-          { once: true }
-        );
-        script.addEventListener("error", () => reject(new Error("Script load failed")), { once: true });
+        script.dataset.dynamicScript = "1";
+        script.dataset.loaded = "0";
+        attachWithTimeout(script);
         document.head.append(script);
       });
 
@@ -238,8 +269,40 @@
         nextBtn?.addEventListener("click", () => goTiffPage(curPage + 1));
       });
 
+      syncMermaidFrameThemes(container);
       ensureKatexRendered(container);
     };
+
+    const syncMermaidFrameThemes = (container = qpBody) => {
+      if (!container) return;
+      const theme = (document.documentElement.dataset.theme || "").trim().toLowerCase();
+      container.querySelectorAll(".mermaid-diagram-frame").forEach((frame) => {
+        const rawSrc = frame.getAttribute("src") || "";
+        if (!rawSrc) return;
+        try {
+          const url = new URL(rawSrc, window.location.origin);
+          if (theme === "light" || theme === "dark") {
+            if (url.searchParams.get("theme") !== theme) {
+              url.searchParams.set("theme", theme);
+              frame.setAttribute("src", `${url.pathname}${url.search}`);
+            }
+          } else if (url.searchParams.has("theme")) {
+            url.searchParams.delete("theme");
+            frame.setAttribute("src", `${url.pathname}${url.search}`);
+          }
+        } catch {}
+      });
+    };
+
+    if (typeof MutationObserver === "function") {
+      const themeObserver = new MutationObserver((mutations) => {
+        if (!qpDialog.open) return;
+        if (mutations.some((m) => m.attributeName === "data-theme")) {
+          syncMermaidFrameThemes(qpBody);
+        }
+      });
+      themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    }
 
     const ensureBodyFocus = () => {
       if (!qpDialog.open || !qpBody) return;
@@ -456,7 +519,11 @@
       cleanupActiveViewers();
       qpDialog.returnValue = "";
       if (qpBody) qpBody.replaceChildren();
-      if (qpLastTrigger && qpLastTrigger.isConnected && document.activeElement === document.body) {
+      if (
+        qpLastTrigger &&
+        qpLastTrigger.isConnected &&
+        (!document.activeElement || document.activeElement === document.body || qpDialog.contains(document.activeElement))
+      ) {
         qpLastTrigger.focus({ preventScroll: true });
       }
       qpLastTrigger = null;

@@ -16,21 +16,24 @@
     const stickyBar = form.querySelector("[data-sticky-bar]");
     const clearBtn = form.querySelector("[data-clear-selection]");
 
+    const getActiveBoxes = () => checkboxes.filter((box) => box.isConnected);
+
     const getGroupBoxes = (groupKey) =>
-      checkboxes.filter((box) => (box.dataset.selectionGroup || box.name || "") === groupKey);
+      getActiveBoxes().filter((box) => (box.dataset.selectionGroup || box.name || "") === groupKey);
 
     const update = () => {
-      const checkedCount = checkboxes.filter((box) => box.checked).length;
+      const activeBoxes = getActiveBoxes();
+      const checkedCount = activeBoxes.filter((box) => box.checked).length;
       masterToggles.forEach((toggle) => {
         const targetGroup = toggle.dataset.selectTarget || "";
-        const targetBoxes = targetGroup ? getGroupBoxes(targetGroup) : checkboxes;
+        const targetBoxes = targetGroup ? getGroupBoxes(targetGroup) : activeBoxes;
         const gCount = targetBoxes.filter((b) => b.checked).length;
         toggle.checked = targetBoxes.length > 0 && gCount === targetBoxes.length;
         toggle.indeterminate = gCount > 0 && gCount < targetBoxes.length;
       });
       groupToggles.forEach((toggle) => {
         const targetGroup = toggle.dataset.selectGroup || "";
-        const targetBoxes = targetGroup ? getGroupBoxes(targetGroup) : checkboxes;
+        const targetBoxes = targetGroup ? getGroupBoxes(targetGroup) : activeBoxes;
         const gCount = targetBoxes.filter((b) => b.checked).length;
         toggle.checked = targetBoxes.length > 0 && gCount === targetBoxes.length;
         toggle.indeterminate = gCount > 0 && gCount < targetBoxes.length;
@@ -52,19 +55,20 @@
           stickyBar.removeAttribute("data-sticky-active");
         }
       }
-      if (checkboxes[0]) {
+      checkboxes.forEach((box) => box.setCustomValidity(""));
+      if (activeBoxes.length > 0 && checkedCount === 0) {
         const emptyMsg =
           scope === "folders" || form.classList.contains("folder-select-form")
             ? "请先选择至少一个文件夹。"
             : "请先选择至少一项资料。";
-        checkboxes[0].setCustomValidity(checkedCount > 0 ? "" : emptyMsg);
+        activeBoxes[0].setCustomValidity(emptyMsg);
       }
     };
 
     masterToggles.forEach((toggle) => {
       toggle.addEventListener("change", () => {
         const targetGroup = toggle.dataset.selectTarget || "";
-        const targetBoxes = targetGroup ? getGroupBoxes(targetGroup) : checkboxes;
+        const targetBoxes = targetGroup ? getGroupBoxes(targetGroup) : getActiveBoxes();
         targetBoxes.forEach((box) => {
           box.checked = toggle.checked;
         });
@@ -75,7 +79,7 @@
     groupToggles.forEach((toggle) => {
       toggle.addEventListener("change", () => {
         const targetGroup = toggle.dataset.selectGroup || "";
-        const targetBoxes = targetGroup ? getGroupBoxes(targetGroup) : checkboxes;
+        const targetBoxes = targetGroup ? getGroupBoxes(targetGroup) : getActiveBoxes();
         targetBoxes.forEach((box) => {
           box.checked = toggle.checked;
         });
@@ -84,7 +88,7 @@
     });
 
     clearBtn?.addEventListener("click", () => {
-      checkboxes.forEach((box) => {
+      getActiveBoxes().forEach((box) => {
         box.checked = false;
       });
       update();

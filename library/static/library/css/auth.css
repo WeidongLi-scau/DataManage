@@ -445,4 +445,33 @@
       fill: HighlightText;
     }
   }
+
+  /* Public Share Page Embedded Preview */
+  .share-public-card {
+    inline-size: 100%;
+    max-inline-size: 64rem;
+    margin-inline: auto;
+    min-inline-size: 0;
+  }
+
+  .share-public-card .detail-meta-list dd,
+  .share-public-card .page-heading h1 {
+    overflow-wrap: anywhere;
+  }
+
+  .share-public-card .form-actions {
+    flex-wrap: wrap;
+    gap: 0.625rem;
+  }
+
+  .share-preview-panel {
+    margin-block-start: 1.25rem;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+
+  .share-preview-stage {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
 }

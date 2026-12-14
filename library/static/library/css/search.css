@@ -191,73 +191,6 @@
     gap: 0.5rem;
   }
 
-  .clear-filters {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-inline-size: 1.5rem;
-    min-block-size: 1.5rem;
-    padding-inline: 0.25rem;
-    border-radius: var(--radius-sm);
-    color: var(--muted);
-    font-size: 0.8125rem;
-    text-decoration: none;
-    white-space: nowrap;
-  }
-
-  .clear-filters:hover {
-    color: var(--text);
-    text-decoration: underline;
-  }
-
-  /* Active Filter Chips & Saved Presets */
-  .filter-chips-bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.375rem;
-    padding-block-start: 0.5rem;
-    border-block-start: 1px solid var(--border);
-  }
-
-  .filter-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.3125rem;
-    min-block-size: 1.5rem;
-    max-inline-size: 100%;
-    padding: 0.1875rem 0.375rem 0.1875rem 0.5625rem;
-    border: 1px solid var(--border-strong);
-    border-radius: 999px;
-    background: var(--surface-subtle);
-    color: var(--text);
-    font-size: 0.75rem;
-    text-decoration: none;
-    overflow-wrap: anywhere;
-    transition: border-color 120ms ease, background-color 120ms ease;
-  }
-
-  .filter-chip:hover {
-    border-color: var(--bad-border);
-    background: var(--bad-bg);
-    color: var(--bad-ink);
-  }
-
-  .filter-chip-key {
-    color: var(--muted);
-    font-weight: 500;
-  }
-
-  .filter-chip-x {
-    display: inline-grid;
-    place-items: center;
-    inline-size: 1rem;
-    block-size: 1rem;
-    border-radius: 999px;
-    font-size: 0.75rem;
-    line-height: 1;
-  }
-
   .preset-bar {
     display: flex;
     flex-wrap: wrap;
@@ -1145,7 +1078,6 @@
     .view-toggle :is(button, a),
     .search-filters-summary,
     .advanced-filters summary,
-    a.filter-chip,
     .save-filter-form input[type="text"],
     .preset-rename-inline input {
       min-block-size: var(--target-size);
@@ -1222,14 +1154,6 @@
       padding-inline: 0.625rem;
     }
 
-    a.clear-filters {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      min-inline-size: var(--target-size);
-      min-block-size: var(--target-size);
-    }
-
     .material-select {
       min-inline-size: var(--target-size);
       min-block-size: var(--target-size);
@@ -1254,7 +1178,6 @@
 
   @media (forced-colors: active) {
     .material-list,
-    .filter-chip,
     .view-toggle,
     .search-filters-summary,
     .card-thumb-ext[data-ext] {
@@ -1279,15 +1202,6 @@
       background: Highlight;
       color: HighlightText;
       border: 1px solid Highlight;
-    }
-
-    .tag-suggest-dropdown {
-      border: 1px solid CanvasText;
-    }
-
-    .tag-suggest-option.is-active {
-      outline: 2px solid Highlight;
-      outline-offset: -2px;
     }
 
     .material-card:not(:last-child) {
@@ -1371,51 +1285,6 @@
     background: var(--surface-accent);
     color: var(--accent-ink);
     font-weight: 620;
-  }
-
-  /* WAI-ARIA 1.2 Tag Autocomplete Combobox */
-  .tag-suggest-host {
-    position: relative;
-    min-inline-size: 0;
-  }
-
-  .tag-suggest-dropdown {
-    position: absolute;
-    inset-inline: 0;
-    inset-block-start: 100%;
-    z-index: 30;
-    margin: 0.25rem 0 0;
-    padding: 0.25rem;
-    list-style: none;
-    max-block-size: 14rem;
-    overflow: auto;
-    border: 1px solid var(--border-strong);
-    border-radius: var(--radius-md);
-    background: var(--surface);
-    box-shadow: var(--shadow-md, 0 8px 20px rgba(0, 0, 0, 0.12));
-  }
-
-  .tag-suggest-option {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    padding: 0.4375rem 0.625rem;
-    border-radius: var(--radius-sm);
-    cursor: pointer;
-    font-size: 0.875rem;
-    color: var(--text);
-  }
-
-  .tag-suggest-option:hover,
-  .tag-suggest-option.is-active {
-    background: var(--surface-accent);
-    color: var(--accent-ink);
-  }
-
-  .tag-suggest-count {
-    font-size: 0.75rem;
-    color: var(--muted);
   }
 
   .tag-merge-form {

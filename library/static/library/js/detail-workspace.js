@@ -8,10 +8,20 @@
       core.debounce ||
       ((fn, ms = 200) => {
         let timer = null;
-        return (...args) => {
+        const debounced = (...args) => {
           clearTimeout(timer);
-          timer = setTimeout(() => fn(...args), ms);
+          timer = setTimeout(() => {
+            timer = null;
+            fn(...args);
+          }, ms);
         };
+        debounced.cancel = () => {
+          if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+          }
+        };
+        return debounced;
       });
     const showToast = core.showToast || (() => null);
     const announce = core.announce || (() => {});
@@ -337,15 +347,19 @@
       const searchUrl = form.dataset.searchUrl;
       if (!searchInput || !resultsList || !targetSelect || !searchUrl) return;
 
-      let debounceId = null;
-      let controller = null;
+      let activeController = null;
+      let lazyController = null;
       let activeIdx = -1;
       let lazyCandidatesLoaded = targetSelect.options.length > 1;
       let lazyLoading = false;
+      let pointerDownInsideResults = false;
 
       const ensureSelectCandidatesLoaded = async () => {
         if (lazyCandidatesLoaded || lazyLoading || targetSelect.options.length > 1) return;
         lazyLoading = true;
+        lazyController?.abort();
+        lazyController = new AbortController();
+        const { signal } = lazyController;
         try {
           const url = new URL(searchUrl, window.location.origin);
           url.searchParams.set("q", "");
@@ -354,9 +368,11 @@
               Accept: "application/json",
               "X-Requested-With": "XMLHttpRequest",
             },
+            signal,
           });
-          if (!response.ok) return;
+          if (!response.ok || signal.aborted) return;
           const data = await response.json();
+          if (signal.aborted) return;
           const items = Array.isArray(data.results) ? data.results : [];
           items.forEach((item) => {
             const val = String(item.id);
@@ -368,10 +384,14 @@
           });
           lazyCandidatesLoaded = true;
           window.TeamInfoUIControls?.refreshSelect(targetSelect);
-        } catch {
+        } catch (err) {
+          if (err?.name === "AbortError") return;
           // Ignore transient fetch failures
         } finally {
           lazyLoading = false;
+          if (lazyController?.signal === signal) {
+            lazyController = null;
+          }
         }
       };
 
@@ -380,6 +400,9 @@
       selectHost.addEventListener("focusin", ensureSelectCandidatesLoaded);
 
       const closeResults = () => {
+        debouncedSearch.cancel?.();
+        activeController?.abort();
+        activeController = null;
         resultsList.hidden = true;
         resultsList.replaceChildren();
         if (emptyStatus) emptyStatus.hidden = true;
@@ -417,8 +440,9 @@
       };
 
       const runSearch = async (query) => {
-        controller?.abort();
-        controller = new AbortController();
+        activeController?.abort();
+        activeController = new AbortController();
+        const { signal } = activeController;
         try {
           const url = new URL(searchUrl, window.location.origin);
           url.searchParams.set("q", query);
@@ -427,13 +451,15 @@
               Accept: "application/json",
               "X-Requested-With": "XMLHttpRequest",
             },
-            signal: controller.signal,
+            signal,
           });
+          if (signal.aborted) return;
           if (!response.ok) {
             closeResults();
             return;
           }
           const data = await response.json();
+          if (signal.aborted) return;
           const items = Array.isArray(data.results) ? data.results : [];
           resultsList.replaceChildren();
           searchInput.removeAttribute("aria-activedescendant");
@@ -491,6 +517,30 @@
         } else if (event.key === "Escape") {
           closeResults();
         }
+      });
+
+      resultsList.addEventListener("pointerdown", () => {
+        pointerDownInsideResults = true;
+      });
+      const clearPointerDownInsideResults = () => {
+        pointerDownInsideResults = false;
+      };
+      window.addEventListener("pointerup", clearPointerDownInsideResults);
+      window.addEventListener("pointercancel", clearPointerDownInsideResults);
+
+      form.addEventListener("focusout", (event) => {
+        if (pointerDownInsideResults) return;
+        const nextTarget = event.relatedTarget;
+        if (nextTarget instanceof Node && form.contains(nextTarget)) return;
+        closeResults();
+      });
+
+      window.addEventListener("pagehide", () => {
+        debouncedSearch.cancel?.();
+        activeController?.abort();
+        activeController = null;
+        lazyController?.abort();
+        lazyController = null;
       });
 
       document.addEventListener("click", (event) => {
@@ -788,7 +838,10 @@
       };
 
       const applyLifecycleDom = (statusVal, labelText, nextToken) => {
-        if (selectEl) selectEl.value = statusVal;
+        if (selectEl) {
+          selectEl.value = statusVal;
+          window.TeamInfoUIControls?.refreshSelect?.(selectEl);
+        }
         if (heroBadge) {
           heroBadge.className = `lifecycle-badge is-${statusVal}`;
           heroBadge.textContent = labelText;
@@ -828,16 +881,27 @@
             onUndo:
               prevStatus && prevStatus !== res.data.lifecycle_status
                 ? async () => {
-                    const undoRes = await postLifecycle(prevStatus, { force: false });
-                    if (undoRes.ok && undoRes.data?.ok) {
-                      applyLifecycleDom(
-                        undoRes.data.lifecycle_status,
-                        undoRes.data.lifecycle_label,
-                        undoRes.data.expected_updated_at
-                      );
-                      showToast(`已撤销，恢复为「${undoRes.data.lifecycle_label}」`, { level: "info" });
-                    } else {
-                      showToast(undoRes.data?.error || "撤销生命周期状态失败", { level: "error" });
+                    try {
+                      const undoRes = await postLifecycle(prevStatus, { force: false });
+                      if (undoRes.status === 409 && undoRes.data?.conflict) {
+                        if (conflictAlert) conflictAlert.hidden = false;
+                        if (forceWrap) forceWrap.hidden = false;
+                        if (undoRes.data.expected_updated_at) syncTokenInputs(undoRes.data.expected_updated_at);
+                        showToast(undoRes.data.error || "资料状态已变更，请确认后再覆盖", { level: "warning" });
+                        return;
+                      }
+                      if (undoRes.ok && undoRes.data?.ok) {
+                        applyLifecycleDom(
+                          undoRes.data.lifecycle_status,
+                          undoRes.data.lifecycle_label,
+                          undoRes.data.expected_updated_at
+                        );
+                        showToast(`已撤销，恢复为「${undoRes.data.lifecycle_label}」`, { level: "info" });
+                      } else {
+                        showToast(undoRes.data?.error || "撤销生命周期状态失败", { level: "error" });
+                      }
+                    } catch {
+                      showToast("网络异常，撤销生命周期状态失败", { level: "error" });
                     }
                   }
                 : null,
@@ -1049,7 +1113,9 @@
       const goTiffPage = (pageNum) => {
         curPage = Math.max(1, Math.min(total, pageNum));
         viewer.dataset.tiffCurrentPage = String(curPage);
-        imgEl.src = `${baseUrl}?page=${curPage}`;
+        const nextUrl = new URL(baseUrl, window.location.origin);
+        nextUrl.searchParams.set("page", String(curPage));
+        imgEl.src = nextUrl.pathname + nextUrl.search;
         imgEl.alt = `第 ${curPage} 页`;
         if (labelEl) labelEl.textContent = String(curPage);
         if (prevBtn) prevBtn.disabled = curPage <= 1;

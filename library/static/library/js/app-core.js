@@ -172,7 +172,9 @@
 
   // --- Light-dismiss fallback for <dialog closedby="any"> ---
   const bindLightDismiss = (dialog) => {
-    if (!dialog || "closedBy" in HTMLDialogElement.prototype) return;
+    if (!dialog || dialog.dataset?.lightDismissReady === "1") return;
+    if (dialog.dataset) dialog.dataset.lightDismissReady = "1";
+    if (typeof HTMLDialogElement !== "undefined" && "closedBy" in HTMLDialogElement.prototype) return;
     const isBackdropEvent = (event) => {
       if (event.target !== dialog) return false;
       if (event.detail === 0 && event.clientX === 0 && event.clientY === 0) return false;
@@ -536,6 +538,287 @@
     return Promise.resolve(ok);
   };
 
+  const supportsPopoverApi = () =>
+    typeof HTMLElement !== "undefined" && typeof HTMLElement.prototype.showPopover === "function";
+
+  const supportsAnchorPos = () =>
+    typeof CSS !== "undefined" &&
+    typeof CSS.supports === "function" &&
+    CSS.supports("position-area: block-end") &&
+    CSS.supports("position-anchor: --a");
+
+  const supportsAnchorScope = () =>
+    typeof CSS !== "undefined" &&
+    typeof CSS.supports === "function" &&
+    CSS.supports("anchor-scope: --a");
+
+  const popoverTriggerMap = new WeakMap();
+  const popoverFallbackState = new WeakMap();
+  const keyboardActivatedPopover = new WeakMap();
+  const triggerPointerOpenMap = new WeakMap();
+  let anchoredPopoverSeq = 0;
+
+  const isAnchoredPopoverOpen = (popover) => {
+    if (!popover) return false;
+    if (supportsPopoverApi()) {
+      try {
+        return popover.matches(":popover-open");
+      } catch {
+        return false;
+      }
+    }
+    return !popover.hidden && (popover.classList.contains("is-popover-open") || popover.classList.contains("is-open"));
+  };
+
+  const isAnyAnchoredPopoverOpen = () => {
+    const list = document.querySelectorAll("[data-anchored-popover]");
+    for (const el of list) {
+      if (isAnchoredPopoverOpen(el)) return true;
+    }
+    return false;
+  };
+
+  const resolveAnchoredTrigger = (popover) => {
+    if (!popover) return null;
+    const mapped = popoverTriggerMap.get(popover);
+    if (mapped && mapped.isConnected) return mapped;
+    if (!popover.id) return mapped || null;
+    const escapedId = CSS.escape(popover.id);
+    return document.querySelector(
+      `[data-popover-trigger="${escapedId}"], [commandfor="${escapedId}"], [popovertarget="${escapedId}"]`
+    );
+  };
+
+  const usesNativeAnchorFor = (popover) =>
+    supportsPopoverApi() &&
+    supportsAnchorPos() &&
+    (popover.id === "pub-export-popover" || popover.id === "pub-bulk-more-popover" || supportsAnchorScope());
+
+  const isGeometricAnchorSane = (popover, trigger) => {
+    if (!popover || !trigger) return false;
+    const tr = trigger.getBoundingClientRect();
+    const pr = popover.getBoundingClientRect();
+    if (pr.width <= 0 || pr.height <= 0) return false;
+    const verticallyNear = Math.abs(pr.top - tr.bottom) <= 48 || Math.abs(tr.top - pr.bottom) <= 48;
+    const horizontallyNear = pr.left <= tr.right + 48 && pr.right >= tr.left - 48;
+    return verticallyNear && horizontallyNear;
+  };
+
+  const positionAnchoredPopoverFallback = (popover, trigger) => {
+    if (!popover || !trigger) return;
+    if (!popover.id) {
+      anchoredPopoverSeq += 1;
+      popover.id = `anchored-popover-${anchoredPopoverSeq}`;
+    }
+    popover.classList.add("is-fallback-positioned");
+    if (!dynamicCssRules.has(`anchored-popover:${popover.id}`)) {
+      setCssRule(
+        `anchored-popover:${popover.id}`,
+        `#${CSS.escape(popover.id)}.is-fallback-positioned`,
+        "position: fixed; position-anchor: auto; position-area: none; inset: auto; margin: 0;"
+      );
+    }
+    const tr = trigger.getBoundingClientRect();
+    const popRect = popover.getBoundingClientRect();
+    const popW = Math.max(popRect.width || 184, 184);
+    const popH = Math.max(popRect.height || 112, 80);
+    const gap = 4;
+    const spaceBelow = window.innerHeight - tr.bottom - 8;
+    const spaceAbove = tr.top - 8;
+    const flipBlock = spaceBelow < popH && spaceAbove > spaceBelow;
+    const top = flipBlock
+      ? Math.max(8, tr.top - popH - gap)
+      : Math.min(window.innerHeight - popH - 8, tr.bottom + gap);
+    const preferredLeft = tr.right - popW;
+    const left = Math.max(8, Math.min(preferredLeft, window.innerWidth - popW - 8));
+    setCssRule(
+      `anchored-popover:${popover.id}`,
+      `#${CSS.escape(popover.id)}.is-fallback-positioned`,
+      `position: fixed; position-anchor: auto; position-area: none; inset: auto; margin: 0; top: ${Math.round(top)}px; left: ${Math.round(left)}px;`
+    );
+  };
+
+  const cleanupAnchoredPopoverFallback = (popover) => {
+    if (!popover) return;
+    const state = popoverFallbackState.get(popover);
+    if (state) {
+      if (state.syncRaf) cancelAnimationFrame(state.syncRaf);
+      if (state.syncListener) {
+        window.removeEventListener("resize", state.syncListener);
+        window.removeEventListener("scroll", state.syncListener, { capture: true });
+      }
+      if (state.onOutsidePointerDown) {
+        document.removeEventListener("pointerdown", state.onOutsidePointerDown);
+      }
+      if (state.onEscapeKeydown) {
+        document.removeEventListener("keydown", state.onEscapeKeydown, true);
+      }
+      popoverFallbackState.delete(popover);
+    }
+    popover.classList.remove("is-fallback-positioned");
+    if (popover.id) {
+      deleteCssRule(`anchored-popover:${popover.id}`);
+    }
+  };
+
+  const getPopoverMenuItems = (popover) =>
+    Array.from(popover.querySelectorAll('[role="menuitem"], .action-popover-item, a[href], button')).filter(
+      (el) =>
+        el instanceof HTMLElement &&
+        !el.hidden &&
+        !el.hasAttribute("disabled") &&
+        el.getAttribute("aria-disabled") !== "true"
+    );
+
+  const dispatchSyntheticToggle = (popover, newState) => {
+    const oldState = newState === "open" ? "closed" : "open";
+    const toggleEvt =
+      typeof ToggleEvent === "function"
+        ? new ToggleEvent("toggle", { oldState, newState })
+        : Object.assign(new Event("toggle"), { oldState, newState });
+    popover.dispatchEvent(toggleEvt);
+  };
+
+  const attachPopoverFallbackSync = (popover, trigger, { bindLightDismissListeners = false } = {}) => {
+    const prev = popoverFallbackState.get(popover);
+    if (prev) {
+      if (prev.syncRaf) cancelAnimationFrame(prev.syncRaf);
+      if (prev.syncListener) {
+        window.removeEventListener("resize", prev.syncListener);
+        window.removeEventListener("scroll", prev.syncListener, { capture: true });
+      }
+      if (prev.onOutsidePointerDown) {
+        document.removeEventListener("pointerdown", prev.onOutsidePointerDown);
+      }
+      if (prev.onEscapeKeydown) {
+        document.removeEventListener("keydown", prev.onEscapeKeydown, true);
+      }
+      popoverFallbackState.delete(popover);
+    }
+
+    const state = {
+      syncRaf: 0,
+      syncListener: null,
+      onOutsidePointerDown: null,
+      onEscapeKeydown: null,
+    };
+
+    if (trigger) {
+      state.syncListener = () => {
+        if (state.syncRaf) return;
+        state.syncRaf = requestAnimationFrame(() => {
+          state.syncRaf = 0;
+          if (popover.isConnected && isAnchoredPopoverOpen(popover)) {
+            positionAnchoredPopoverFallback(popover, trigger);
+          } else {
+            cleanupAnchoredPopoverFallback(popover);
+          }
+        });
+      };
+      window.addEventListener("resize", state.syncListener, { passive: true });
+      window.addEventListener("scroll", state.syncListener, { passive: true, capture: true });
+    }
+
+    if (bindLightDismissListeners) {
+      state.onOutsidePointerDown = (ev) => {
+        const t = ev.target;
+        if (!(t instanceof Node)) return;
+        if (popover.contains(t) || (trigger && trigger.contains(t))) return;
+        closeAnchoredPopover(popover, { restoreFocus: false });
+      };
+      state.onEscapeKeydown = (ev) => {
+        if (ev.key !== "Escape" || isImeEvent(ev)) return;
+        if (!isAnchoredPopoverOpen(popover)) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeAnchoredPopover(popover, { restoreFocus: true });
+      };
+      document.addEventListener("pointerdown", state.onOutsidePointerDown);
+      document.addEventListener("keydown", state.onEscapeKeydown, true);
+    }
+
+    popoverFallbackState.set(popover, state);
+  };
+
+  const closeAnchoredPopover = (popover, { restoreFocus = false } = {}) => {
+    if (!popover) return;
+    const trigger = resolveAnchoredTrigger(popover);
+    if (supportsPopoverApi()) {
+      try {
+        if (popover.matches(":popover-open")) {
+          popover.hidePopover();
+        }
+      } catch {}
+      trigger?.setAttribute("aria-expanded", "false");
+      if (restoreFocus && trigger?.isConnected) {
+        trigger.focus({ preventScroll: true });
+      }
+      return;
+    }
+
+    const wasOpen = isAnchoredPopoverOpen(popover);
+    popover.hidden = true;
+    popover.classList.remove("is-popover-open", "is-open");
+    cleanupAnchoredPopoverFallback(popover);
+    trigger?.setAttribute("aria-expanded", "false");
+    if (wasOpen) {
+      dispatchSyntheticToggle(popover, "closed");
+    }
+    if (restoreFocus && trigger?.isConnected) {
+      trigger.focus({ preventScroll: true });
+    }
+  };
+
+  const openAnchoredPopoverFallback = (popover, explicitTrigger = null) => {
+    if (!popover) return;
+    const trigger = explicitTrigger || resolveAnchoredTrigger(popover);
+    if (trigger && !popoverTriggerMap.has(popover)) {
+      popoverTriggerMap.set(popover, trigger);
+    }
+    if (isAnchoredPopoverOpen(popover)) return;
+
+    document.querySelectorAll("[data-anchored-popover]").forEach((other) => {
+      if (other !== popover && isAnchoredPopoverOpen(other)) {
+        closeAnchoredPopover(other, { restoreFocus: false });
+      }
+    });
+
+    popover.classList.add("is-fallback-positioned", "is-popover-open", "is-open");
+    popover.hidden = false;
+    trigger?.setAttribute("aria-expanded", "true");
+    if (trigger) {
+      positionAnchoredPopoverFallback(popover, trigger);
+    }
+    attachPopoverFallbackSync(popover, trigger, { bindLightDismissListeners: true });
+    dispatchSyntheticToggle(popover, "open");
+    requestAnimationFrame(() => {
+      if (popover.isConnected && isAnchoredPopoverOpen(popover) && trigger) {
+        positionAnchoredPopoverFallback(popover, trigger);
+      }
+    });
+  };
+
+  const registerAnchoredPopover = (popover, trigger = null) => {
+    if (!popover || typeof popover.setAttribute !== "function") return null;
+    if (trigger) {
+      popoverTriggerMap.set(popover, trigger);
+    }
+    const resolvedTrigger = trigger || resolveAnchoredTrigger(popover);
+    popover.dataset.anchoredPopoverReady = "1";
+    if (!supportsPopoverApi()) {
+      if (!popover.classList.contains("is-popover-open") && !popover.classList.contains("is-open")) {
+        popover.hidden = true;
+      }
+    }
+    if (resolvedTrigger) {
+      resolvedTrigger.setAttribute("aria-expanded", String(isAnchoredPopoverOpen(popover)));
+      if (popover.id && !resolvedTrigger.hasAttribute("aria-controls")) {
+        resolvedTrigger.setAttribute("aria-controls", popover.id);
+      }
+    }
+    return popover;
+  };
+
   window.TeamInfoCore = {
     setCssRule,
     deleteCssRule,
@@ -552,6 +835,9 @@
     confirmAction,
     bindLightDismiss,
     initStatusPolling,
+    registerAnchoredPopover,
+    closeAnchoredPopover,
+    handlesAnchoredPopovers: true,
   };
 
   window.TeamInfoUI = {
@@ -615,6 +901,7 @@
 
     const topbar = document.getElementById("workspace-topbar");
     const navPanel = document.getElementById("workspace-nav-panel");
+    const contentCol = document.querySelector(".workspace-content-col");
     const mobileBtn = document.querySelector("[data-mobile-drawer-toggle]");
     const drawerCloseBtn = document.querySelector("[data-mobile-drawer-close]");
     const drawerBackdrop = document.querySelector("[data-mobile-drawer-backdrop]");
@@ -635,6 +922,10 @@
         mobileBtn.setAttribute("aria-expanded", String(activeOpen));
         if (drawerBackdrop) drawerBackdrop.hidden = !activeOpen;
         if (activeOpen) {
+          navPanel.setAttribute("role", "dialog");
+          navPanel.setAttribute("aria-modal", "true");
+          navPanel.setAttribute("aria-label", "工作区导航");
+          if (contentCol) contentCol.inert = true;
           requestAnimationFrame(() => {
             if (!topbar.classList.contains("is-drawer-open")) return;
             const focusTarget =
@@ -642,8 +933,17 @@
               getDrawerFocusables()[0];
             focusTarget?.focus({ preventScroll: true });
           });
-        } else if (restoreFocus) {
-          mobileBtn.focus({ preventScroll: true });
+        } else {
+          navPanel.removeAttribute("role");
+          navPanel.removeAttribute("aria-modal");
+          navPanel.removeAttribute("aria-label");
+          if (contentCol) {
+            contentCol.inert = false;
+            contentCol.removeAttribute("inert");
+          }
+          if (restoreFocus) {
+            mobileBtn.focus({ preventScroll: true });
+          }
         }
       };
 
@@ -685,7 +985,7 @@
         }
       });
       desktopMedia?.addEventListener?.("change", (ev) => {
-        if (ev.matches && topbar.classList.contains("is-drawer-open")) {
+        if (ev.matches) {
           setDrawer(false, { restoreFocus: false });
         }
       });
@@ -1078,7 +1378,8 @@
         event.key === "Escape" &&
         !openDialog &&
         !isTypingTarget(event.target) &&
-        !document.querySelector('.ui-select-trigger[aria-expanded="true"]')
+        !document.querySelector('.ui-select-trigger[aria-expanded="true"]') &&
+        !isAnyAnchoredPopoverOpen()
       ) {
         const checkedBoxes = document.querySelectorAll(
           '.bulk-select-form input[name="materials"]:checked, .folder-select-form input[name="folders"]:checked, input[data-pub-select]:checked'
@@ -1143,48 +1444,55 @@
     }
 
     // 6. Contextual Floating Sticky Bulk Selection Bar (fallback when list-actions.js is absent)
-    document.querySelectorAll(".bulk-select-form").forEach((form) => {
-      if (form.dataset.selectionReady === "1") return;
-      form.dataset.selectionReady = "1";
-      const all = form.querySelector("[data-select-page]");
-      const countEls = Array.from(form.querySelectorAll("[data-selection-count]"));
-      const stickyBar = form.querySelector("[data-sticky-bar]");
-      const clearBtn = form.querySelector("[data-clear-selection]");
-      const boxes = Array.from(form.querySelectorAll('[name="materials"]'));
-      if (!boxes.length) return;
-      const update = () => {
-        const count = boxes.filter((box) => box.checked).length;
-        if (all) {
-          all.checked = count === boxes.length;
-          all.indeterminate = count > 0 && count < boxes.length;
-        }
-        countEls.forEach((el) => {
-          el.textContent = `已选 ${count} 项`;
-        });
-        if (stickyBar) {
-          if (count > 0) {
-            stickyBar.setAttribute("data-sticky-active", "");
-          } else {
-            stickyBar.removeAttribute("data-sticky-active");
+    if (!window.TeamInfoListActions) {
+      document.querySelectorAll(".bulk-select-form").forEach((form) => {
+        if (form.dataset.selectionReady === "1") return;
+        form.dataset.selectionReady = "1";
+        const all = form.querySelector("[data-select-page]");
+        const countEls = Array.from(form.querySelectorAll("[data-selection-count]"));
+        const stickyBar = form.querySelector("[data-sticky-bar]");
+        const clearBtn = form.querySelector("[data-clear-selection]");
+        const boxes = Array.from(form.querySelectorAll('[name="materials"]'));
+        if (!boxes.length) return;
+        const getActiveBoxes = () => boxes.filter((box) => box.isConnected);
+        const update = () => {
+          const activeBoxes = getActiveBoxes();
+          const count = activeBoxes.filter((box) => box.checked).length;
+          if (all) {
+            all.checked = activeBoxes.length > 0 && count === activeBoxes.length;
+            all.indeterminate = count > 0 && count < activeBoxes.length;
           }
-        }
-        boxes[0]?.setCustomValidity(count ? "" : "请先选择至少一份资料。");
-      };
-      all?.addEventListener("change", () => {
-        boxes.forEach((box) => {
-          box.checked = all.checked;
+          countEls.forEach((el) => {
+            el.textContent = `已选 ${count} 项`;
+          });
+          if (stickyBar) {
+            if (count > 0) {
+              stickyBar.setAttribute("data-sticky-active", "");
+            } else {
+              stickyBar.removeAttribute("data-sticky-active");
+            }
+          }
+          boxes.forEach((box) => box.setCustomValidity(""));
+          if (activeBoxes.length > 0 && count === 0) {
+            activeBoxes[0].setCustomValidity("请先选择至少一份资料。");
+          }
+        };
+        all?.addEventListener("change", () => {
+          getActiveBoxes().forEach((box) => {
+            box.checked = all.checked;
+          });
+          update();
         });
+        clearBtn?.addEventListener("click", () => {
+          getActiveBoxes().forEach((box) => {
+            box.checked = false;
+          });
+          update();
+        });
+        boxes.forEach((box) => box.addEventListener("change", update));
         update();
       });
-      clearBtn?.addEventListener("click", () => {
-        boxes.forEach((box) => {
-          box.checked = false;
-        });
-        update();
-      });
-      boxes.forEach((box) => box.addEventListener("change", update));
-      update();
-    });
+    }
 
     // 7. Native modal <dialog> triggers & progressive enhancement (delete + all workspace modals)
     const openDeleteBtn = document.querySelector("[data-open-delete-dialog]");
@@ -1349,11 +1657,9 @@
         if (!text) return;
         const ok = await copyText(text, { trigger: button, silent: true });
         reportCopy(button, ok);
-        const parentPopover = button.closest("[popover]");
-        if (parentPopover && typeof parentPopover.hidePopover === "function") {
-          try {
-            parentPopover.hidePopover();
-          } catch {}
+        const parentPopover = button.closest("[popover], [data-anchored-popover]");
+        if (parentPopover) {
+          closeAnchoredPopover(parentPopover, { restoreFocus: true });
         }
       };
 
@@ -1441,136 +1747,253 @@
       });
     });
 
-    // 16. Lightweight Invoker Commands Click Fallback & Non-Anchor Popover Positioning Fallback
-    const supportsAnchorPos =
-      typeof CSS !== "undefined" &&
-      typeof CSS.supports === "function" &&
-      CSS.supports("position-anchor: --a") &&
-      CSS.supports("position-area: block-end");
-    const supportsAnchorScope =
-      typeof CSS !== "undefined" &&
-      typeof CSS.supports === "function" &&
-      CSS.supports("anchor-scope: --a");
+    // 16. Unified Anchored Popover, Non-Popover/Non-Anchor Fallback & ARIA Menu Keyboard Navigation
+    document.querySelectorAll("[data-anchored-popover][popover]").forEach((popover) => {
+      registerAnchoredPopover(popover);
+    });
 
-    const positionAnchoredPopoverFallback = (popover, trigger) => {
-      if (!popover || !trigger) return;
-      const tr = trigger.getBoundingClientRect();
-      const popRect = popover.getBoundingClientRect();
-      const popW = Math.max(popRect.width || 184, 184);
-      const popH = Math.max(popRect.height || 112, 80);
-      const gap = 4;
-      const spaceBelow = window.innerHeight - tr.bottom - 8;
-      const spaceAbove = tr.top - 8;
-      const flipBlock = spaceBelow < popH && spaceAbove > spaceBelow;
-      const top = flipBlock
-        ? Math.max(8, tr.top - popH - gap)
-        : Math.min(window.innerHeight - popH - 8, tr.bottom + gap);
-      const preferredLeft = tr.right - popW;
-      const left = Math.max(8, Math.min(preferredLeft, window.innerWidth - popW - 8));
-      popover.classList.add("is-fallback-positioned");
-      setCssRule(
-        `anchored-popover:${popover.id}`,
-        `#${CSS.escape(popover.id)}.is-fallback-positioned`,
-        `position: fixed; position-anchor: auto; position-area: none; inset: auto; margin: 0; top: ${Math.round(top)}px; left: ${Math.round(left)}px;`
-      );
-    };
-
-    const popoverFallbackState = new WeakMap();
-
-    const cleanupAnchoredPopoverFallback = (popover) => {
-      const state = popoverFallbackState.get(popover);
-      if (state) {
-        if (state.syncRaf) cancelAnimationFrame(state.syncRaf);
-        if (state.syncListener) {
-          window.removeEventListener("resize", state.syncListener);
-          window.removeEventListener("scroll", state.syncListener, { capture: true });
+    document.addEventListener(
+      "toggle",
+      (event) => {
+        const popover = event.target;
+        if (!(popover instanceof HTMLElement) || !popover.matches("[data-anchored-popover]")) {
+          return;
         }
-        popoverFallbackState.delete(popover);
-      }
-      popover.classList.remove("is-fallback-positioned");
-      if (popover.id) {
-        deleteCssRule(`anchored-popover:${popover.id}`);
-      }
-    };
+        const isOpen = event.newState === "open";
+        const trigger = resolveAnchoredTrigger(popover);
+        trigger?.setAttribute("aria-expanded", String(isOpen));
 
-    const resolveAnchoredTrigger = (popover) => {
-      if (!popover?.id) return null;
-      const escapedId = CSS.escape(popover.id);
-      return document.querySelector(
-        `[data-popover-trigger="${escapedId}"], [commandfor="${escapedId}"], [popovertarget="${escapedId}"]`
-      );
-    };
-
-    const initAnchoredPopovers = () => {
-      document.addEventListener(
-        "toggle",
-        (event) => {
-          const popover = event.target;
-          if (!(popover instanceof HTMLElement) || !popover.matches("[data-anchored-popover][popover]") || !popover.id) {
-            return;
-          }
-          const usesNativeAnchor = supportsAnchorPos && (popover.id === "pub-export-popover" || supportsAnchorScope);
-          if (usesNativeAnchor) return;
-          if (event.newState === "open") {
-            const trigger = resolveAnchoredTrigger(popover);
-            if (!trigger) return;
-            cleanupAnchoredPopoverFallback(popover);
-            positionAnchoredPopoverFallback(popover, trigger);
+        if (isOpen) {
+          const kbdMode = keyboardActivatedPopover.get(popover);
+          if (kbdMode) {
+            keyboardActivatedPopover.delete(popover);
+            const focusKbdItem = () => {
+              if (!isAnchoredPopoverOpen(popover)) return;
+              const items = getPopoverMenuItems(popover);
+              const focusEl = kbdMode === "last" ? items[items.length - 1] : items[0];
+              focusEl?.focus({ preventScroll: true });
+            };
+            focusKbdItem();
             requestAnimationFrame(() => {
-              if (popover.isConnected && popover.matches(":popover-open")) {
-                positionAnchoredPopoverFallback(popover, trigger);
+              if (isAnchoredPopoverOpen(popover) && !popover.contains(document.activeElement)) {
+                focusKbdItem();
               }
             });
-            const state = { syncRaf: 0, syncListener: null };
-            state.syncListener = () => {
-              if (state.syncRaf) return;
-              state.syncRaf = requestAnimationFrame(() => {
-                state.syncRaf = 0;
-                if (popover.isConnected && popover.matches(":popover-open")) {
-                  positionAnchoredPopoverFallback(popover, trigger);
-                } else {
+          }
+
+          if (supportsPopoverApi()) {
+            if (!usesNativeAnchorFor(popover)) {
+              if (trigger) {
+                cleanupAnchoredPopoverFallback(popover);
+                positionAnchoredPopoverFallback(popover, trigger);
+                attachPopoverFallbackSync(popover, trigger, { bindLightDismissListeners: false });
+                requestAnimationFrame(() => {
+                  if (popover.isConnected && isAnchoredPopoverOpen(popover)) {
+                    positionAnchoredPopoverFallback(popover, trigger);
+                  }
+                });
+              }
+            } else if (trigger) {
+              requestAnimationFrame(() => {
+                if (popover.isConnected && isAnchoredPopoverOpen(popover) && !isGeometricAnchorSane(popover, trigger)) {
                   cleanupAnchoredPopoverFallback(popover);
+                  positionAnchoredPopoverFallback(popover, trigger);
+                  attachPopoverFallbackSync(popover, trigger, { bindLightDismissListeners: false });
                 }
               });
-            };
-            popoverFallbackState.set(popover, state);
-            window.addEventListener("resize", state.syncListener, { passive: true });
-            window.addEventListener("scroll", state.syncListener, { passive: true, capture: true });
-          } else {
-            cleanupAnchoredPopoverFallback(popover);
+            }
           }
-        },
-        true
-      );
-    };
-    initAnchoredPopovers();
+        } else if (supportsPopoverApi()) {
+          cleanupAnchoredPopoverFallback(popover);
+        }
+      },
+      true
+    );
 
-    if (!("commandForElement" in HTMLButtonElement.prototype)) {
-      document.addEventListener("click", (event) => {
-        const btn = event.target.closest("button[command][commandfor]");
+    let activePointerTrigger = null;
+    let activePointerResetTimer = 0;
+
+    document.addEventListener(
+      "pointerdown",
+      (event) => {
+        const btn =
+          event.target instanceof Element
+            ? event.target.closest('button[command="toggle-popover"][commandfor], [data-popover-trigger]')
+            : null;
         if (!btn) return;
-        const cmd = btn.getAttribute("command");
-        const targetId = btn.getAttribute("commandfor");
+        const targetId = btn.getAttribute("commandfor") || btn.dataset.popoverTrigger;
         const target = targetId ? document.getElementById(targetId) : null;
         if (!target) return;
-        if (cmd === "toggle-popover" && typeof target.togglePopover === "function") {
+        keyboardActivatedPopover.delete(target);
+        if (!supportsPopoverApi() || typeof btn.commandForElement !== "undefined") return;
+        clearTimeout(activePointerResetTimer);
+        activePointerResetTimer = 0;
+        triggerPointerOpenMap.set(btn, isAnchoredPopoverOpen(target));
+        activePointerTrigger = btn;
+      },
+      true
+    );
+
+    const scheduleTriggerPointerReset = () => {
+      if (!activePointerTrigger) return;
+      const btnRef = activePointerTrigger;
+      clearTimeout(activePointerResetTimer);
+      activePointerResetTimer = setTimeout(() => {
+        activePointerResetTimer = 0;
+        triggerPointerOpenMap.delete(btnRef);
+        if (activePointerTrigger === btnRef) activePointerTrigger = null;
+      }, 0);
+    };
+    window.addEventListener("pointerup", scheduleTriggerPointerReset, true);
+    window.addEventListener("pointercancel", scheduleTriggerPointerReset, true);
+
+    document.addEventListener("click", (event) => {
+      const btn =
+        event.target instanceof Element
+          ? event.target.closest("button[command][commandfor], [data-popover-trigger]")
+          : null;
+      if (!btn || btn.disabled) return;
+      const cmd = btn.getAttribute("command") || (btn.hasAttribute("data-popover-trigger") ? "toggle-popover" : "");
+      const targetId = btn.getAttribute("commandfor") || btn.dataset.popoverTrigger;
+      const target = targetId ? document.getElementById(targetId) : null;
+      if (!target) return;
+
+      const isPopoverCmd = cmd === "toggle-popover" || cmd === "show-popover" || cmd === "hide-popover";
+      if (isPopoverCmd) {
+        if (!supportsPopoverApi()) {
           event.preventDefault();
-          target.togglePopover();
-        } else if (cmd === "show-popover" && typeof target.showPopover === "function") {
-          event.preventDefault();
-          target.showPopover();
-        } else if (cmd === "hide-popover" && typeof target.hidePopover === "function") {
-          event.preventDefault();
-          target.hidePopover();
-        } else if (cmd === "show-modal" && typeof target.showModal === "function") {
+          if (cmd === "toggle-popover") {
+            if (isAnchoredPopoverOpen(target)) {
+              closeAnchoredPopover(target, { restoreFocus: false });
+            } else {
+              openAnchoredPopoverFallback(target, btn);
+            }
+          } else if (cmd === "show-popover") {
+            openAnchoredPopoverFallback(target, btn);
+          } else if (cmd === "hide-popover") {
+            closeAnchoredPopover(target, { restoreFocus: false });
+          }
+          return;
+        }
+
+        if (typeof btn.commandForElement === "undefined") {
+          if (cmd === "toggle-popover" && triggerPointerOpenMap.get(btn)) {
+            clearTimeout(activePointerResetTimer);
+            activePointerResetTimer = 0;
+            triggerPointerOpenMap.delete(btn);
+            if (activePointerTrigger === btn) activePointerTrigger = null;
+            event.preventDefault();
+            if (isAnchoredPopoverOpen(target)) {
+              closeAnchoredPopover(target, { restoreFocus: false });
+            }
+            return;
+          }
+          if (cmd === "toggle-popover" && typeof target.togglePopover === "function") {
+            event.preventDefault();
+            target.togglePopover();
+          } else if (cmd === "show-popover" && typeof target.showPopover === "function") {
+            event.preventDefault();
+            target.showPopover();
+          } else if (cmd === "hide-popover" && typeof target.hidePopover === "function") {
+            event.preventDefault();
+            target.hidePopover();
+          }
+        }
+        return;
+      }
+
+      if (!("commandForElement" in HTMLButtonElement.prototype)) {
+        if (cmd === "show-modal" && typeof target.showModal === "function") {
           event.preventDefault();
           target.showModal();
         } else if (cmd === "close" && typeof target.close === "function") {
           event.preventDefault();
           target.close();
         }
-      });
-    }
+      }
+    });
+
+    document.addEventListener("keydown", (event) => {
+      if (isImeEvent(event)) return;
+      const targetEl = event.target instanceof Element ? event.target : null;
+      if (!targetEl) return;
+
+      const openPopover = targetEl.closest("[data-anchored-popover]");
+      if (openPopover instanceof HTMLElement && isAnchoredPopoverOpen(openPopover)) {
+        const items = getPopoverMenuItems(openPopover);
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          closeAnchoredPopover(openPopover, { restoreFocus: true });
+          return;
+        }
+        if (event.key === "Tab") {
+          closeAnchoredPopover(openPopover, { restoreFocus: true });
+          return;
+        }
+        if (!items.length) return;
+        const currentIdx = items.indexOf(document.activeElement);
+        let nextIdx = -1;
+        if (event.key === "ArrowDown") {
+          nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % items.length;
+        } else if (event.key === "ArrowUp") {
+          nextIdx = currentIdx < 0 ? items.length - 1 : (currentIdx - 1 + items.length) % items.length;
+        } else if (event.key === "Home") {
+          nextIdx = 0;
+        } else if (event.key === "End") {
+          nextIdx = items.length - 1;
+        }
+        if (nextIdx >= 0) {
+          event.preventDefault();
+          event.stopPropagation();
+          items[nextIdx].focus({ preventScroll: true });
+        }
+        return;
+      }
+
+      const trigger = targetEl.closest(
+        'button[command="toggle-popover"][commandfor], button[command="show-popover"][commandfor], [data-popover-trigger]'
+      );
+      if (trigger instanceof HTMLElement) {
+        const popId = trigger.getAttribute("commandfor") || trigger.dataset.popoverTrigger;
+        const popover = popId ? document.getElementById(popId) : null;
+        if (!(popover instanceof HTMLElement) || !popover.matches("[data-anchored-popover]")) return;
+
+        if (event.key === "Escape" && isAnchoredPopoverOpen(popover)) {
+          event.preventDefault();
+          event.stopPropagation();
+          closeAnchoredPopover(popover, { restoreFocus: true });
+          return;
+        }
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          const mode = event.key === "ArrowUp" ? "last" : "first";
+          if (!isAnchoredPopoverOpen(popover)) {
+            keyboardActivatedPopover.set(popover, mode);
+            if (supportsPopoverApi()) {
+              try {
+                popover.showPopover?.();
+              } catch {}
+            } else {
+              openAnchoredPopoverFallback(popover, trigger);
+            }
+          } else {
+            const items = getPopoverMenuItems(popover);
+            const focusEl = mode === "last" ? items[items.length - 1] : items[0];
+            focusEl?.focus({ preventScroll: true });
+          }
+          return;
+        }
+        if ((event.key === "Enter" || event.key === " ") && !isAnchoredPopoverOpen(popover)) {
+          keyboardActivatedPopover.set(popover, "first");
+          setTimeout(() => {
+            if (keyboardActivatedPopover.get(popover) === "first" && !isAnchoredPopoverOpen(popover)) {
+              keyboardActivatedPopover.delete(popover);
+            }
+          }, 150);
+        }
+      }
+    });
 
     // 17. Reusable Confirmation Dialog (<dialog id="confirm-action-dialog"> + No-JS <details> fallback)
     const confirmDialog = document.getElementById("confirm-action-dialog");

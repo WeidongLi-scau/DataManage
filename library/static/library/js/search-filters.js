@@ -63,8 +63,9 @@
   const viewToggle = document.querySelector("[data-view-toggle]");
   const materialList = document.getElementById?.("material-results-list");
   let viewInput = document.querySelector("[data-view-input]");
-  const searchFormEl = document.getElementById?.("home-search-form");
-  const searchQueryInput = document.getElementById?.("search-query");
+  const searchFormEl =
+    document.getElementById?.("home-search-form") || document.querySelector?.("[data-saved-filter-source-form]") || null;
+  const searchQueryInput = document.getElementById?.("search-query") || document.getElementById?.("pub-filter-q") || null;
 
   const ensurePassageHintEl = () => {
     let hintEl = document.querySelector("[data-passage-empty-hint]");
@@ -85,9 +86,9 @@
     return hintEl;
   };
 
-  if (searchQueryInput instanceof HTMLInputElement) {
+  if (searchQueryInput && "value" in searchQueryInput && typeof searchQueryInput.addEventListener === "function") {
     searchQueryInput.addEventListener("input", () => {
-      if (searchQueryInput.value.trim() !== "") {
+      if (String(searchQueryInput.value || "").trim() !== "") {
         const hintEl = document.querySelector("[data-passage-empty-hint]");
         if (hintEl) hintEl.hidden = true;
       }
@@ -236,7 +237,9 @@
     const saveUrl = presetBar.dataset.saveUrl || "/filters/saved/";
     const isServerSynced = presetBar.dataset.serverSynced === "1";
     const userId = presetBar.dataset.userId || "";
-    const presetStorageKey = userId ? `${PRESET_KEY}:u${userId}` : PRESET_KEY;
+    const filterScope = presetBar.dataset.filterScope || "home";
+    const presetBaseUrl = presetBar.dataset.baseUrl || window.location?.pathname || "/";
+    const presetStorageKey = userId ? `${PRESET_KEY}:u${userId}:${filterScope}` : `${PRESET_KEY}:${filterScope}`;
 
     const SAVED_FILTER_KEYS = [
       "q",
@@ -251,6 +254,8 @@
       "tags",
       "record_type",
       "year",
+      "year_from",
+      "year_to",
       "after",
       "before",
       "document_after",
@@ -396,7 +401,12 @@
       "author",
       "author_role",
       "journal",
+      "ext",
+      "cas_partition",
+      "ccf_rank",
       "year",
+      "year_from",
+      "year_to",
       "volume",
       "issue",
       "doi",
@@ -456,7 +466,7 @@
         if (preset.id) chip.dataset.filterId = String(preset.id);
 
         const link = document.createElement("a");
-        link.href = `${window.location?.pathname || "/"}?${preset.query}`;
+        link.href = `${presetBaseUrl}?${preset.query}`;
         link.textContent = preset.label;
 
         const renameBtn = document.createElement("button");
@@ -529,6 +539,7 @@
         removeBtn.textContent = "×";
         removeBtn.setAttribute("aria-label", `删除已存筛选 ${preset.label}`);
         removeBtn.addEventListener("click", async () => {
+          const snapshot = currentPresets.slice();
           const target = currentPresets[idx];
           currentPresets.splice(idx, 1);
           saveLocalPresets(currentPresets);
@@ -537,8 +548,12 @@
             const deleteUrl = target.deleteUrl || `/filters/saved/${target.id}/delete/`;
             try {
               await postServerFilter(deleteUrl, {});
-            } catch {
-              // Keep local state consistent even if offline
+            } catch (err) {
+              currentPresets = snapshot;
+              saveLocalPresets(currentPresets);
+              renderPresets();
+              showToast(err?.message || "删除已存筛选失败，请稍后重试", { level: "error" });
+              return;
             }
           }
           announceMsg(`已删除筛选组合 ${target?.label || ""}`);
@@ -554,6 +569,7 @@
         const data = await postServerFilter(saveUrl, {
           name: preset.label,
           query_string: preset.query,
+          scope: filterScope,
           mode: "quick",
         });
         if (data?.filter?.id) {
@@ -622,11 +638,13 @@
           saveNameInput.focus();
           return;
         }
+        const formScope = saveForm.querySelector?.('input[name="scope"]')?.value || filterScope;
         saving = true;
         try {
           const data = await postServerFilter(saveUrl, {
             name: customName,
             query_string: queryStr,
+            scope: formScope,
           });
           if (data?.filter?.id) {
             const savedPreset = {
@@ -684,20 +702,6 @@
     const sortForm = sortSelect.form || document.getElementById?.("home-search-form");
     const sortApplyBtn = document.querySelector("[data-sort-apply]");
     const initialSortValue = sortSelect.value;
-    let lastPointerOptionAt = 0;
-
-    document.addEventListener(
-      "pointerdown",
-      (event) => {
-        const opt = event.target instanceof Element ? event.target.closest(".ui-select-option") : null;
-        if (!opt) return;
-        const pop = opt.closest(".ui-select-popover");
-        if (pop && sortSelect.closest(".ui-select-wrap")?.querySelector(".ui-select-trigger")?.getAttribute("aria-controls") === pop.querySelector('[role="listbox"]')?.id) {
-          lastPointerOptionAt = Date.now();
-        }
-      },
-      true
-    );
 
     const submitSortForm = () => {
       if (!sortForm) return;
@@ -714,9 +718,15 @@
 
     sortSelect.addEventListener("change", () => {
       const changed = sortSelect.value !== initialSortValue;
-      if (sortApplyBtn) sortApplyBtn.hidden = !changed;
-      if (changed && Date.now() - lastPointerOptionAt < 400) {
+      const source = window.TeamInfoUIControls?.getLastSelectChangeSource?.(sortSelect) || "keyboard";
+      if (changed && source === "pointer") {
+        if (sortApplyBtn) sortApplyBtn.hidden = true;
         submitSortForm();
+        return;
+      }
+      if (sortApplyBtn) sortApplyBtn.hidden = !changed;
+      if (changed) {
+        announceMsg("排序方式已更改，请点击“应用排序”确认");
       }
     });
   }
@@ -767,10 +777,12 @@
           });
           contextualSelect.replaceChildren(...opts);
           contextualWrap.hidden = false;
+          window.TeamInfoUIControls?.refreshSelect?.(contextualSelect);
         } else {
           contextualSelect.name = "legal_status";
           contextualSelect.value = "";
           contextualWrap.hidden = true;
+          window.TeamInfoUIControls?.refreshSelect?.(contextualSelect);
         }
 
         if (contextualTagsWrap && Array.isArray(data.tags)) {
@@ -844,6 +856,7 @@
     }
 
     const lifecycleSelect = document.querySelector("#search-lifecycle-status");
+    const facetApplyBtn = document.querySelector("[data-facet-apply]");
     const submitFacetForm = () => {
       if (typeof searchForm.requestSubmit === "function") {
         searchForm.requestSubmit();
@@ -851,9 +864,19 @@
         searchForm.submit();
       }
     };
+    const handleFacetSelectChange = (selectEl) => {
+      const source = window.TeamInfoUIControls?.getLastSelectChangeSource?.(selectEl) || "keyboard";
+      if (source === "pointer") {
+        if (facetApplyBtn) facetApplyBtn.hidden = true;
+        submitFacetForm();
+        return;
+      }
+      if (facetApplyBtn) facetApplyBtn.hidden = false;
+      announceMsg("筛选条件已更改，请点击“应用筛选”确认");
+    };
     if (lifecycleSelect) {
-      lifecycleSelect.addEventListener("change", submitFacetForm);
+      lifecycleSelect.addEventListener("change", () => handleFacetSelectChange(lifecycleSelect));
     }
-    contextualSelect.addEventListener("change", submitFacetForm);
+    contextualSelect.addEventListener("change", () => handleFacetSelectChange(contextualSelect));
   }
 })();

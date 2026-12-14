@@ -13,6 +13,7 @@
 
   const selectRegistry = new WeakMap();
   const selectDestroyMap = new WeakMap();
+  const nativeSelectPointerMap = new WeakMap();
   let uidCounter = 0;
   let initDone = false;
   let mutationObserver = null;
@@ -110,6 +111,24 @@
 
   const isFolderSelect = (select) =>
     FOLDER_SELECT_IDS.has(select.id) || select.dataset.folderPath === "true";
+
+  const getLastSelectChangeSource = (select) => {
+    if (!select || typeof select !== "object" || !("dataset" in select)) return "keyboard";
+    const now = Date.now();
+    const recordedAt = Number(select.dataset?.uiLastChangeAt || 0);
+    const recordedSource = select.dataset?.uiLastChangeSource;
+    if (recordedSource === "keyboard" && recordedAt > 0 && now - recordedAt <= 2000) {
+      return "keyboard";
+    }
+    if (recordedSource === "pointer" && recordedAt > 0 && now - recordedAt <= 2000) {
+      return "pointer";
+    }
+    const nativePointerAt = nativeSelectPointerMap.get(select) || 0;
+    if (nativePointerAt > 0 && now - nativePointerAt <= 400) {
+      return "pointer";
+    }
+    return "keyboard";
+  };
 
   const isSearchableSelect = (select) => {
     if (select.dataset.searchable === "false") return false;
@@ -214,9 +233,11 @@
     let typeaheadBuffer = "";
     let typeaheadTimer = null;
     let cleanupPositionListeners = null;
+    let wasOpenOnPointerDown = false;
+    let pointerDownResetTimer = 0;
 
     const usePopover = supportsPopoverApi();
-    const useAnchor = supportsAnchorPositioning();
+    const useAnchor = usePopover && supportsAnchorPositioning();
 
     trigger.dataset.uiAnchor = anchorUid;
     if (useAnchor) {
@@ -380,6 +401,14 @@
 
     const positionFallback = () => {
       if (!popover || useAnchor) return;
+      popover.classList.add("is-positioned");
+      if (!dynamicCssRules.has(`popover:${anchorUid}`)) {
+        setDynamicCssRule(
+          `popover:${anchorUid}`,
+          `.ui-select-popover[data-ui-anchor="${anchorUid}"]`,
+          "position: fixed; inset: auto; margin: 0; position-area: none"
+        );
+      }
       const rect = trigger.getBoundingClientRect();
       const popWidth = Math.max(rect.width, 176);
       const maxPopWidth = Math.min(416, window.innerWidth - 16);
@@ -394,7 +423,6 @@
         : Math.min(window.innerHeight - 16, rect.bottom + 4);
       const left = Math.max(8, Math.min(rect.left, window.innerWidth - resolvedMinWidth - 8));
 
-      popover.classList.add("is-positioned");
       setDynamicCssRule(
         `popover:${anchorUid}`,
         `.ui-select-popover[data-ui-anchor="${anchorUid}"]`,
@@ -430,7 +458,7 @@
         });
       };
       const onDocClick = (event) => {
-        if (!usePopover && isOpen && !wrap.contains(event.target)) {
+        if (!usePopover && isOpen && !wrap.contains(event.target) && !popover?.contains(event.target)) {
           closePopover({ restoreFocus: false });
         }
       };
@@ -448,7 +476,7 @@
       };
     };
 
-    const commitOptionItem = (item) => {
+    const commitOptionItem = (item, source = "keyboard") => {
       if (!item || item.getAttribute("aria-disabled") === "true") return;
       const targetIdx = Number(item.dataset.optIndex);
       const targetOpt = Number.isFinite(targetIdx) ? select.options[targetIdx] : null;
@@ -459,6 +487,8 @@
       }
       syncTriggerDisplay();
       closePopover({ restoreFocus: true });
+      select.dataset.uiLastChangeSource = source === "pointer" ? "pointer" : "keyboard";
+      select.dataset.uiLastChangeAt = String(Date.now());
       select.dispatchEvent(new Event("input", { bubbles: true }));
       select.dispatchEvent(new Event("change", { bubbles: true }));
     };
@@ -481,7 +511,7 @@
         return;
       }
       if (event.key === "Tab") {
-        closePopover({ restoreFocus: false });
+        closePopover({ restoreFocus: Boolean(inSearch) });
         return;
       }
       if (event.key === "ArrowDown") {
@@ -510,12 +540,12 @@
       }
       if (event.key === "Enter") {
         event.preventDefault();
-        if (visible[activeIndex]) commitOptionItem(visible[activeIndex]);
+        if (visible[activeIndex]) commitOptionItem(visible[activeIndex], "keyboard");
         return;
       }
       if (!inSearch && event.key === " ") {
         event.preventDefault();
-        if (visible[activeIndex]) commitOptionItem(visible[activeIndex]);
+        if (visible[activeIndex]) commitOptionItem(visible[activeIndex], "keyboard");
         return;
       }
       if (!inSearch && event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
@@ -583,7 +613,12 @@
       emptyMsg.hidden = true;
 
       popover.append(searchWrap, listbox, emptyMsg);
-      wrap.append(popover);
+      if (usePopover) {
+        wrap.append(popover);
+      } else {
+        const fallbackHost = select.closest("dialog") || document.body || wrap;
+        fallbackHost.append(popover);
+      }
 
       searchInput.addEventListener("input", applyFilter, { signal: ac.signal });
       searchInput.addEventListener("keydown", handleOpenKeydown, { signal: ac.signal });
@@ -592,7 +627,7 @@
         "click",
         (event) => {
           const opt = event.target.closest('[role="option"]');
-          if (opt) commitOptionItem(opt);
+          if (opt) commitOptionItem(opt, "pointer");
         },
         { signal: ac.signal }
       );
@@ -656,6 +691,11 @@
           } catch {}
         }
       } else {
+        const fallbackHost = select.closest("dialog") || document.body || wrap;
+        if (popover.parentElement !== fallbackHost) {
+          fallbackHost.append(popover);
+        }
+        if (!useAnchor) popover.classList.add("is-positioned");
         popover.hidden = false;
         popover.classList.add("is-popover-open");
       }
@@ -689,9 +729,41 @@
       if (restoreFocus) trigger.focus({ preventScroll: true });
     };
 
+    const schedulePointerDownReset = () => {
+      if (!wasOpenOnPointerDown && !pointerDownResetTimer) return;
+      clearTimeout(pointerDownResetTimer);
+      pointerDownResetTimer = setTimeout(() => {
+        pointerDownResetTimer = 0;
+        wasOpenOnPointerDown = false;
+      }, 0);
+    };
+
+    trigger.addEventListener(
+      "pointerdown",
+      () => {
+        clearTimeout(pointerDownResetTimer);
+        pointerDownResetTimer = 0;
+        wasOpenOnPointerDown = isOpen;
+      },
+      { signal: ac.signal }
+    );
+
+    window.addEventListener("pointerup", schedulePointerDownReset, { signal: ac.signal });
+    window.addEventListener("pointercancel", schedulePointerDownReset, { signal: ac.signal });
+
     trigger.addEventListener(
       "click",
-      () => {
+      (event) => {
+        if (wasOpenOnPointerDown) {
+          clearTimeout(pointerDownResetTimer);
+          pointerDownResetTimer = 0;
+          wasOpenOnPointerDown = false;
+          event.preventDefault();
+          if (isOpen) {
+            closePopover({ restoreFocus: false });
+          }
+          return;
+        }
         if (isOpen) {
           closePopover({ restoreFocus: false });
         } else {
@@ -733,6 +805,8 @@
           if (matchOpt) {
             matchOpt.selected = true;
             syncTriggerDisplay();
+            select.dataset.uiLastChangeSource = "keyboard";
+            select.dataset.uiLastChangeAt = String(Date.now());
             select.dispatchEvent(new Event("input", { bubbles: true }));
             select.dispatchEvent(new Event("change", { bubbles: true }));
           }
@@ -781,6 +855,9 @@
       selectObserver.disconnect();
       detachPositionListeners();
       clearTimeout(typeaheadTimer);
+      clearTimeout(pointerDownResetTimer);
+      pointerDownResetTimer = 0;
+      wasOpenOnPointerDown = false;
       popover?.remove();
       popover = null;
       searchWrap = null;
@@ -1247,39 +1324,93 @@
     if (initDone) return;
     initDone = true;
 
+    const recordNativePointer = (event) => {
+      const sel = event.target instanceof Element ? event.target.closest("select") : null;
+      if (sel) {
+        delete sel.dataset.uiLastChangeSource;
+        delete sel.dataset.uiLastChangeAt;
+        nativeSelectPointerMap.set(sel, Date.now());
+      }
+    };
+    document.addEventListener("pointerdown", recordNativePointer, true);
+    document.addEventListener("mousedown", recordNativePointer, true);
+    document.addEventListener(
+      "keydown",
+      (event) => {
+        if (["Tab", "Shift", "Control", "Alt", "Meta", "Escape"].includes(event.key)) return;
+        const sel = event.target instanceof Element ? event.target.closest("select") : null;
+        if (sel) {
+          nativeSelectPointerMap.delete(sel);
+          sel.dataset.uiLastChangeSource = "keyboard";
+          sel.dataset.uiLastChangeAt = String(Date.now());
+        }
+      },
+      true
+    );
+
     if (document.body && typeof MutationObserver !== "undefined") {
       const enhanceSelector =
         "select, details.advanced-filters, [data-date-preset], [data-date-preset-group], [data-file-picker], fieldset[data-checklist-filter]";
-      const handleAddedNode = (node) => {
-        if (!(node instanceof Element)) return;
-        if (node.closest(".ui-select-wrap, .ui-select-popover")) return;
-        if (node.matches(enhanceSelector) || node.querySelector(enhanceSelector)) {
-          enhanceAll(node);
-        }
+      const pendingAdded = new Set();
+      const pendingRemoved = new Set();
+      let microtaskQueued = false;
+
+      const flushMutations = () => {
+        microtaskQueued = false;
+        const addedNodes = Array.from(pendingAdded);
+        const removedSelects = Array.from(pendingRemoved);
+        pendingAdded.clear();
+        pendingRemoved.clear();
+
+        const addedSet = new Set(addedNodes);
+        addedNodes.forEach((node) => {
+          if (!(node instanceof Element) || !node.isConnected) return;
+          if (node.closest(".ui-select-wrap, .ui-select-popover")) return;
+          let parent = node.parentElement;
+          while (parent) {
+            if (addedSet.has(parent)) return;
+            parent = parent.parentElement;
+          }
+          if (node.matches(enhanceSelector) || node.querySelector(enhanceSelector)) {
+            enhanceAll(node);
+          }
+        });
+
+        removedSelects.forEach((sel) => {
+          if (!sel.isConnected) {
+            selectDestroyMap.get(sel)?.();
+          }
+        });
       };
 
       mutationObserver = new MutationObserver((records) => {
+        let hasWork = false;
         records.forEach((record) => {
           if (record.target instanceof Element && record.target.closest(".ui-select-wrap, .ui-select-popover")) {
             return;
           }
-          record.addedNodes.forEach(handleAddedNode);
+          record.addedNodes.forEach((node) => {
+            if (node instanceof Element) {
+              pendingAdded.add(node);
+              hasWork = true;
+            }
+          });
           record.removedNodes.forEach((node) => {
             if (!(node instanceof Element)) return;
-            const removedSelects = [];
             if (node.matches('select[data-ui-anchor], select[data-ui-select-ready="1"]')) {
-              removedSelects.push(node);
+              pendingRemoved.add(node);
+              hasWork = true;
             }
             node.querySelectorAll('select[data-ui-anchor], select[data-ui-select-ready="1"]').forEach((sel) => {
-              removedSelects.push(sel);
-            });
-            removedSelects.forEach((sel) => {
-              if (!sel.isConnected) {
-                selectDestroyMap.get(sel)?.();
-              }
+              pendingRemoved.add(sel);
+              hasWork = true;
             });
           });
         });
+        if (hasWork && !microtaskQueued) {
+          microtaskQueued = true;
+          queueMicrotask(flushMutations);
+        }
       });
       mutationObserver.observe(document.body, { childList: true, subtree: true });
     }
@@ -1292,6 +1423,7 @@
     enhanceAll,
     updateAdvancedFilterCount,
     initOnboardingDismiss,
+    getLastSelectChangeSource,
   };
 
   document.addEventListener("DOMContentLoaded", () => {
