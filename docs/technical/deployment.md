@@ -8,7 +8,7 @@
 - **镜像内置组件（多阶段构建与供应链锁定）**：[`Dockerfile`](../../Dockerfile) 基于固定 SHA-256 摘要的 `python:3.13-slim-bookworm@sha256:...` 拆分为 `base`、`web` 与 `worker` 三个阶段（[`compose.yaml`](../../compose.yaml) 分别指定 `target: web` 与 `target: worker`），并通过 `pip install --require-hashes` 校验 [`requirements.txt`](../../requirements.txt) 全量依赖哈希及 `COPY --chown=appuser:appuser . /app` 避免产生双倍层体积：
   - `base`：通过 `--require-hashes` 安装 Python 依赖、Web 同步期必需的系统工具（`7zip`、`libarchive-tools`、`fonts-noto-cjk`——供 CJK PDF 水印及同步归档格式检验/清单查看使用）并创建非 root 用户 `appuser`（UID `10001`）。
   - `web`（`target: web`）：不包含 LibreOffice、Tesseract OCR 与 Poppler，面向轻量、低攻击面的 Web / API 服务（亦用于按需启用的 `maintenance` 服务）。
-  - `worker`（`target: worker`）：额外安装后台任务依赖 `poppler-utils`（`pdftotext`/`pdftoppm`/`pdfinfo`）、`tesseract-ocr` 含 `chi_sim`/`eng` 语言包及 `libreoffice-writer`、`libreoffice-impress`、`libreoffice-calc`（支持 Office 转 PDF 在线预览与扫描件逐页 OCR）。
+  - `worker`（`target: worker`）：额外安装后台任务依赖 `poppler-utils`（`pdftotext`/`pdftoppm`/`pdfinfo`）、`tesseract-ocr` 含 `chi_sim`/`eng` 语言包及 `libreoffice-writer`、`libreoffice-impress`、`libreoffice-calc`（支持 Office 转 PDF 在线预览与扫描件逐页 OCR），镜像默认入口与 `compose.yaml` 一致，按 `search notifications default ocr` 队列顺序消费任务。
   - 两个镜像构建时均通过 `.dockerignore` 排除 `tests/` 与 `library/tests/`，并打包 `skills/teaminfo-library/`（驱动 `/account/agent-skill/` 离线包）与 `docs/guide/`（驱动站内 `/guide/` 使用手册）。
   - **容器日志轮转与 Nginx 进程上限**：[`compose.yaml`](../../compose.yaml) 为全部服务（`db`、`redis`、`redis-cache`、`meilisearch`、`web`、`worker`、可选 `scaled` `worker-heavy`、`nginx` 及可选 `maintenance`）统一配置 `json-file` 日志驱动与轮转上限（`max-size: "20m"`、`max-file: "5"`），并通过 [`deploy/nginx-main.conf`](../../deploy/nginx-main.conf) 固定 Nginx `worker_processes`，防止高核数宿主机触发 `pids_limit` 耗尽。
   - **可选内网出站网络（[`compose.egress.yaml`](../../compose.egress.yaml)）**：`compose.yaml` 默认将 `backend` 网络设为 `internal: true`，仅 `nginx` 挂载 `edge` 网络以实现最小暴露面；若需从 `web`/`worker`/`maintenance` 访问内网 OIDC、LDAP、SMTP、Webhook、外部 OCR、ClamAV 或（在显式开启时）外部元数据补全服务，可叠加 `compose.egress.yaml`（`docker compose -f compose.yaml -f compose.egress.yaml up -d`）为应用层容器附加 `egress` 网桥（`internal: false`），同时保持 `db`、`redis`、`redis-cache`、`meilisearch` 严格隔离在 `backend` 内网。
@@ -72,7 +72,7 @@ sudo chmod -R o-rwx /srv/teaminfo/data/files
 | `MEILI_CB_FAILURE_THRESHOLD` / `OPEN_SECONDS` / `FAILURE_WINDOW_SECONDS` | `5` / `30` / `60` | Meilisearch 熔断器触发失败次数（兼容旧别名 `MEILI_CIRCUIT_FAILURE_THRESHOLD`）、开路时长（秒）与滑窗时长（秒） |
 | `HOST_DATA_ROOT` | `/srv/teaminfo/data` | 宿主机数据挂载根目录 |
 | `DOCKER_BACKEND_SUBNET` / `DOCKER_EDGE_SUBNET` | `10.250.10.0/24` / `10.250.11.0/24` | Compose 内部与边缘网桥子网，避开常见校园网 `172.16.0.0/12` 路由冲突 |
-| `NGINX_X_ACCEL_REDIRECT_PREFIX` | `""`（Compose 内设 `/internal-files`） | 非空时下载与预览通过 Nginx `X-Accel-Redirect` 内部转流 |
+| `NGINX_X_ACCEL_REDIRECT_PREFIX` | `""`（Compose 内设 `/internal-files`） | 非空时下载、预览与缩略图（`thumbnails/`）通过 Nginx `X-Accel-Redirect` 内部转流 |
 | `MAX_UPLOAD_SIZE` / `MAX_BATCH_UPLOAD_SIZE` | `104857600` / `1073741824` | 单文件上限（100 MB）与单批次上限（1 GB） |
 | `MAX_UPLOAD_FILES` | `500` | 单批次最多文件数 |
 | `UPLOAD_CHUNK_MAX_FILES` / `SIZE_MB` | `50` / `200` | 前端分片队列每片文件数与体积上限（MB） |
@@ -82,7 +82,7 @@ sudo chmod -R o-rwx /srv/teaminfo/data/files
 | `PREVIEW_TIFF_MAX_PAGES` / `XLSX_MAX_SHEETS` | `50` / `10` | 多页 TIFF 预览最大页数与 XLSX 预览最大工作表数 |
 | `PREVIEW_ZIP_MAX_ENTRIES` / `COMPRESSION_RATIO` | `500` / `100` | 压缩包目录预览最大条目数与解压压缩比上限 |
 | `MAX_IMAGE_PIXELS` | `25000000` | 图像解码/OCR/预览最大像素上限（防止解码炸弹） |
-| `PREVIEW_RATE_LIMIT` / `WINDOW_SECONDS` | `120` / `60` | 在线预览速率限制（次数 / 窗口秒数） |
+| `PREVIEW_RATE_LIMIT` / `WINDOW_SECONDS` | `120` / `60` | 在线预览速率限制（次数 / 窗口秒数）；合法 `HTTP_RANGE` 续传请求使用独立更高配额桶 |
 | `PUBLICATION_EXPORT_MAX_ROWS` / `SEARCH_EXPORT_MAX_ROWS` | `2000` / `2000` | 成果库与检索结果 CSV/BibTeX 导出最大行数 |
 | `LOGIN_THROTTLE_LIMIT` / `IP_LIMIT` / `WINDOW_SECONDS` | `5` / `20` / `300` | 登录防暴力破解阈值（单账号+IP / 单 IP / 窗口秒数） |
 | `RQ_PROCESS_TIMEOUT` / `MAX_QUEUE_DEPTH` / `MIN_WORKERS` | `600` / `500` / `0` | 后台文件处理任务超时（秒）、队列背压深度上限与 `/health/ready` 最低存活 Worker 数要求 |
@@ -129,6 +129,7 @@ sudo chmod -R o-rwx /srv/teaminfo/data/files
 | `ENABLE_EXTERNAL_METADATA_ENRICHER` / `TIMEOUT` / `MAX_BYTES` / `ALLOWED_HOSTS` | `0` / `5` / `262144` / `api.crossref.org,export.arxiv.org` | 默认关闭的外部 DOI/arXiv 元数据补全开关及 SSRF 主机白名单/超时/字节上限 |
 | `REVIEW_DUE_SOON_DAYS` / `RESEARCH_STATS_CACHE_TTL` | `3` / `900` | `run_maintenance` 审阅临期提醒天数阈值与 `/publications/stats/` 聚合缓存 TTL（秒） |
 | `BACKUP_STATUS_DIR` / `BACKUP_STATUS_FILE` | `${DATA_ROOT}/backup-status` | 备份状态文件 `status.json` 目录（由 `scripts/backup.sh` 写入，`web` 以 `:ro` 挂载在 `/system/` 展示） |
+| `BACKUP_STALE_HOURS` / `MAINTENANCE_STALE_HOURS` / `SYSTEM_OPS_MAX_QUEUE_DEPTH` | `36` / `24` / `500` | `/system/` 最近备份过期告警阈值（小时）、周期维护心跳告警阈值（小时）及受控在线重索引/OCR 队列背压深度上限 |
 | `<SERVICE>_MEM_LIMIT` / `CPUS` / `PIDS_LIMIT` | 见 `compose.yaml` | 支持按服务（`DB`/`REDIS`/`REDIS_CACHE`/`MEILI`/`WEB`/`WORKER`/`WORKER_HEAVY`/`NGINX`/`MAINTENANCE`）通过 `.env` 覆写容器内存、CPU 与进程数上限 |
 
 > **多 Worker 共享缓存与 4 队列隔离**：`compose.yaml` 默认启动 3 个 Gunicorn `gthread` Worker（`--workers 3 --threads 4 --worker-tmp-dir /dev/shm`，`DB_ENGINE=postgres` 启用 `CONN_HEALTH_CHECKS`，默认 `DEV_SYNC_FILE_PROCESSING=0`）并显式注入 `RUNNING_UNDER_COMPOSE=1`（生产级密码哈希保护，限制 `TEAMINFO_TEST_FAST_HASHERS` 仅在 `TESTING` 或 `DEBUG` 态生效）。`redis` 服务（`--maxmemory-policy noeviction`、AOF + RDB 持久化）专用于 RQ 任务队列（`REDIS_HOST=redis`，由 `config/settings.py` 对 `REDIS_PASSWORD` 执行 URL 编码组装），而独立的 `redis-cache` 服务（`--save "" --appendonly no --maxmemory-policy allkeys-lru`）专用于 Django 共享缓存，避免缓存打满拖垮 RQ 队列；`worker` 服务依次消费 `search`、`notifications`、`default` 与 `ocr` 四个独立队列（避免重 OCR/转码阻塞搜索索引与通知推送；`--profile scaled` 可额外拉起 `worker-heavy` 专门分担 `default`/`ocr`）并设置 `stop_grace_period: 120s`。非测试态下 `CACHES["default"]` 自动使用 `redis-cache`（或派生 `/1` 库）的 `RedisCache`（配置 1s 连接/读写超时且不重试超时，保障单 PAT 限流、IP 失败限流、强制改密状态与首页分面版本缓存一致；登录限流优先基于 `AuditLog.remote_ip` 查询）。本地 `DEV_SYNC_FILE_PROCESSING=1`、端口为 `0` 的占位 `REDIS_URL` 或测试态自动回退 `LocMemCache`（本地 SQLite 模式由 `config/settings.py` 与 `LibraryConfig.ready()` 自动启用 `WAL`、`busy_timeout=15000`、`synchronous=NORMAL`、`foreign_keys=ON` 与 `IMMEDIATE` 事务），亦可通过 `CACHE_BACKEND=locmem|redis` 显式覆盖。
@@ -192,7 +193,7 @@ docker compose exec web python manage.py bootstrap_admin
 
 - **健康探针与 `redis-cache` 可观测性**：`curl -fsS http://${LAN_BIND_IP:-127.0.0.1}:8080/health/`、`http://${LAN_BIND_IP:-127.0.0.1}:8080/health/ready` 与 `/nginx-health`。`/health/ready` 校验 `database`、`redis`/`rq_worker`、`meilisearch`（受 `MEILI_REQUIRED_FOR_READY` 控制）及 `media_root`（可写且剩余空间满足 `MEDIA_MIN_FREE_BYTES`），同时以**非阻塞观测项**报告 `redis_cache` 状态与内存使用率（`redis-cache` 降级不影响服务就绪状态，`status=degraded` 会同步体现在 `/system/` 与 `/metrics` `teaminfo_redis_memory_*` 指标中）。
 - **Nginx 网关限流、静态缓存与耗时日志（`deploy/nginx.conf`）**：Nginx 关闭 `server_tokens`、通过 `upstream teaminfo_web`（`keepalive 32`）连接后端，通过 `$teaminfo_forwarded_proto` 安全透传外置 TLS 代理协议头并支持可选 `/etc/nginx/realip*.conf`（默认保持单跳 `X-Forwarded-For $remote_addr` 防伪造），并对 `text/csv` 与 `application/x-bibtex` 启用 gzip 压缩及为带 12 位内容哈希的静态资产设置 1 年 `immutable` 缓存；`/login/`、`/password/change/`、`/account/`、`/account/agent-skill/` 与 `/admin/` 通过 `map $request_method $limit_post_key` 仅对 `POST` 提交实施 `limit_req` 防暴力破解，完全放行 `GET`/`HEAD` 页面浏览与重定向（触发限流返带 `Retry-After: 60` 与 Strict CSP 的中文 HTML `429`）；`/api/v1/` 独立启用 `api_limit`（`120r/m`，`burst=40`）并通过 `@api_rate_limited` 返回标准化 JSON `429` 响应；访问日志采用 `teaminfo_timing` 格式记录 `rt=$request_time` 与 `urt="$upstream_response_time"`，且请求行仅记录 `$request_method $uri $server_protocol`，不记录查询字符串、Cookie 与 `Authorization` 请求头。
-- **系统状态页（`/system/`）、7 类冗余存储明细、配置矩阵与受控运维触发**：管理员、`ops_admin`（系统运维员）及 `auditor`（仅只读，所有运维写操作返回 `403`）可访问 `/system/`，集中查看磁盘空间、**7 类可清理冗余存储**（失效文件记录、冗余预览文件、未关联磁盘文件、冗余原件、冗余缩略图、冗余 TIFF 分页、过期临时文件；非测试态缓存，可通过 `POST action="refresh_storage"` 刷新扫描）、`redis-cache` 状态、RQ 4 队列（`default`/`search`/`notifications`/`ocr`）与 DLQ 失败任务（支持 `dlq_retry`/`dlq_discard`）、Meilisearch 索引漂移与语义向量覆盖率/熔断器、最近备份 `status.json`，以及底部**严格脱敏的 8 模块只读配置生效总览矩阵**（OCR、ClamAV、Webhook、SMTP、OIDC/LDAP、外部元数据补全、混合语义向量检索、动态水印磁盘缓存）。非审计员的运维/管理员还可通过带 `confirm_ops=1` 二次确认的受控表单直接触发 `gc_storage`（支持 `preview` Dry-Run 与 `execute`）、`reindex_pdf_pages`（单次上限 200 份缺页码活跃 PDF）与 `ocr_backfill`（单次上限 200 份空文本活跃 PDF，`force_ocr=True`），所有动作均记录 `system.maintenance` 审计日志。
+- **系统状态页（`/system/`）、7 类冗余存储明细、配置矩阵与受控运维触发**：管理员、`ops_admin`（系统运维员）及 `auditor`（仅只读，所有运维写操作返回 `403`）可访问 `/system/`，集中查看磁盘空间、**7 类可清理冗余存储**（失效文件记录、冗余预览文件、未关联磁盘文件、冗余原件、冗余缩略图、冗余 TIFF 分页、过期临时文件；非测试态缓存，可通过 `POST action="refresh_storage"` 刷新扫描）、`redis-cache` 状态、RQ 4 队列（`default`/`search`/`notifications`/`ocr`）与 DLQ 失败任务（支持 `dlq_retry`/`dlq_discard`）、Meilisearch 索引漂移与语义向量覆盖率/熔断器、最近备份 `status.json`（超过 `BACKUP_STALE_HOURS` 显示过期告警）、最近周期维护心跳（`system.maintenance` 审计缺失或超过 `MAINTENANCE_STALE_HOURS` 显示告警提示检查 `maintenance` 服务）、未扫描安全标签统计、分组密级名称不匹配告警，以及底部**严格脱敏的 8 模块只读配置生效总览矩阵**（OCR、ClamAV、Webhook、SMTP、OIDC/LDAP、外部元数据补全、混合语义向量检索、动态水印磁盘缓存；`WATERMARK_DISK_CACHE_DIR` 留空时默认落盘 `${DATA_ROOT}/files/_watermark_cache` 并通过按键文件锁消除并发 Range 渲染惊群）。非审计员的运维/管理员还可通过带 `confirm_ops=1` 二次确认的受控表单直接触发 `gc_storage`（支持 `preview` Dry-Run 与 `execute`）、`reindex_pdf_pages`（单次上限 200 份缺页码活跃 PDF）与 `ocr_backfill`（单次上限 200 份空文本活跃 PDF，`force_ocr=True`），后两者受队列深度上限（`SYSTEM_OPS_MAX_QUEUE_DEPTH`）与 60 秒防连点冷却保护，所有动作均记录 `system.maintenance` 审计日志。
 - **数据库搜索与存储索引迁移（`0017`）**：迁移 `0017_search_and_storage_indexes`（保持 `0011` 历史迁移不变）为 `MaterialVersion.sha256` 建立 B-Tree 索引 `mv_sha256_idx`，在 PostgreSQL 上为 `PublicationMetadata.authors_search` 与 `corresponding_authors` 建立 trigram GIN 索引，并删除已由 `MaterialTextChunk` 替代的 `pg_mat_search_tsv_idx` / `pg_mv_search_tsv_idx` 索引，消除 1 MB 正文更新时的 GIN 写入放大。
 - **命令行零停机重建搜索索引**：`web` 容器启动时会自动执行 `configure_search`；升级或灾难恢复后可手动全量重建（通过 `--batch-size` 控制每批文档数，默认 `50`；底层写入临时索引并通过 `/swap-indexes` 原子切换，重建期间在线检索不中断，同时覆盖纯 BibTeX 成果）：
   ```bash
@@ -213,14 +214,20 @@ docker compose exec web python manage.py bootstrap_admin
   docker compose exec -T web python manage.py ocr_backfill --dry-run
   docker compose exec -T web python manage.py ocr_backfill --limit 200
   docker compose exec -T web python manage.py rebuild_search_index --batch-size 50
+
+  # 4. 历史文件安全标签无损回填演练与落库（--dry-run 绝不写库）
+  docker compose exec -T web python manage.py backfill_security_flags --dry-run
+  docker compose exec -T web python manage.py backfill_security_flags
   ```
 - **内置 `maintenance` 定时维护服务（`compose.yaml` `--profile maintenance`）**：[`compose.yaml`](../../compose.yaml) 已声明按需启用的 `maintenance` 服务（`profiles: ["maintenance"]`），基于 `target: web` 以非 root 用户运行 `python manage.py run_maintenance`（默认每 `3600` 秒执行一次，可通过 `MAINTENANCE_INTERVAL_SECONDS` 调整）。服务捕获 `SIGTERM`/`SIGINT` 并设置 `stop_grace_period: 120s`，收到停止信号时立即终止后台 `sleep` 子进程并等待当前周期 `run_maintenance` 安全收尾后退出；每轮执行完毕向 `/tmp/maintenance-heartbeat` 写入当前时间戳，配合 `healthcheck`（`start_period: 120s`）校验守护循环存活与心跳新鲜度。单次运行依次执行：`run_storage_gc`（含过期 `_pending_uploads` / `_chunk_uploads` 及 `tiff_pages/`）、将过期 `ChunkedUploadSession` 标记为 `EXPIRED` 并清理暂存分片、回收超时 `UserSession` 及其 `django_session`、按配置清理旧 `AuditLog`/`Notification`/已完结分片记录、发送 `REVIEW_DUE_SOON_DAYS` 审阅截止期幂等提醒、调用 `recover_stale_processing_versions` 恢复僵死处理任务、刷新 `/system/` 孤儿存储缓存（`/metrics` 严禁抓取线程同步扫盘）并写入 `system.maintenance` 审计日志。
-  - **现状与启用方式**：默认 `docker compose up -d` 不自动拉起 `maintenance`，以免在未规划时额外占用后台资源；团队核查确认后可通过如下命令独立启停，或使用宿主机 `cron` / [`deploy/monitoring/systemd/`](../../deploy/monitoring/systemd/) 定时器模板（含 `teaminfo-backup.service` / `teaminfo-backup.timer`）及 [`deploy/monitoring/prometheus_alerts.yml`](../../deploy/monitoring/prometheus_alerts.yml) 告警规则：
+  - **现状与启用方式**：默认 `docker compose up -d` 不自动拉起 `maintenance`，以免在未规划时额外占用后台资源；团队核查确认后可通过 `--profile maintenance` 独立启停该周期维护服务（`/system/` 监控面板会核查最近 `system.maintenance` 心跳是否及时），或使用宿主机 `cron` / [`deploy/monitoring/systemd/`](../../deploy/monitoring/systemd/) 定时器模板（含 `teaminfo-backup.service` / `teaminfo-backup.timer`）及 [`deploy/monitoring/prometheus_alerts.yml`](../../deploy/monitoring/prometheus_alerts.yml) 告警规则：
   ```bash
   # 预览一次维护影响（不修改数据与文件）
   docker compose exec -T web python manage.py run_maintenance --dry-run --json
   # 启用 Compose 内置定时维护守护容器（同时保留既有业务容器运行）
   docker compose --profile maintenance up -d
+  # 如已叠加 compose.egress.yaml 允许出站，请保持相同的 compose 文件组合启停 maintenance：
+  # docker compose -f compose.yaml -f compose.egress.yaml --profile maintenance up -d
   ```
 - **物理存储垃圾回收与完整性校验**：在回收站彻底清理记录后，可先预览再回收超过宽限期的未引用物理文件（覆盖 `objects/`、历史 `originals/`、`previews/`、`thumbnails/` 与 `tiff_pages/`；采用 `~Exists` 与预加载引用集合 O(1) 常量数据库查询，仅在 `unlink` 前在事务内复核引用与 `st_mtime`），并核验磁盘 SHA-256：
   ```bash
@@ -228,14 +235,14 @@ docker compose exec web python manage.py bootstrap_admin
   docker compose exec web python manage.py gc_storage --grace-hours 24
   docker compose exec web python manage.py verify_storage
   ```
-- **定时维护任务（`clearsessions` 与 `gc_storage`）**：建议在宿主机通过 `cron` 或 `systemd timer` 定期清理过期数据库会话与孤儿物理文件：
+- **定时维护任务（`clearsessions` 与 `gc_storage`）**：建议在宿主机通过 `cron` 或 `systemd timer` 定期清理过期数据库会话与孤儿物理文件（将下方示例中的 `/opt/TeamInfo` 替换为实际部署目录）：
   ```cron
   # /etc/cron.d/teaminfo-maintenance（示例：每日凌晨清理过期会话，每周日回收 24 小时前孤儿文件）
   15 3 * * * root cd /opt/TeamInfo && docker compose exec -T web python manage.py clearsessions >/dev/null
   30 3 * * 0 root cd /opt/TeamInfo && docker compose exec -T web python manage.py gc_storage --grace-hours 24 >/var/log/teaminfo-gc.log 2>&1
   ```
   如需使用 `systemd` 定时器，可分别创建 `teaminfo-maintenance.service`（`ExecStart=/usr/bin/docker compose -f /opt/TeamInfo/compose.yaml exec -T web sh -c "python manage.py clearsessions && python manage.py gc_storage --grace-hours 24"`）与每日 `OnCalendar=03:30` 的 `teaminfo-maintenance.timer`。
-- **拓扑验证、恢复演练与规模基准门禁脚本**：[`scripts/verify_topology.sh`](../../scripts/verify_topology.sh) 用于验证完整容器拓扑（临时环境变量对齐 `compose.yaml` 的 `TRUSTED_PROXY_CIDRS=127.0.0.1/32,10.250.10.0/24`，并以只读挂载 `./tests/integration:/app/tests/integration:ro` 向 `web` 容器注入集成测试），[`scripts/restore-check.sh`](../../scripts/restore-check.sh) 用于执行非破坏性恢复演练；[`scripts/benchmark_scale.py`](../../scripts/benchmark_scale.py) 支持 SQLite 与临时 PostgreSQL 引擎（`--db-engine sqlite|postgres`）、真实 UTF-8 大正文与分块造数（`--realistic-text-kb`、`--stored-files`）及 21 条核心 Web/API 路由的 SQL 查询上限校验（`--assert-sql-budget`，覆盖 `SQL_QUERY_BUDGETS`）。CI（[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)）在每次构建自动执行 `pip-audit` 依赖审计、`Validate Agent Skill, CLI, and Plugin Manifest`（校验 `SKILL.md < 500` 词、`marketplace.json`、CLI/安装器、`teaminfo_mcp.py` JSON-RPC `initialize`+`tools/list`+`resources/templates/list`+`prompts/list`+`--profile read` 禁令牌/禁硬删 Schema 与 `install.py --home` 安装/校验/卸载闭环）、真跑 `scripts/backup.sh --mode postgres` → `restore-check.sh` → `pg_restore` DR 演练，以及 `Scale SQL regression benchmark`（SQLite 与 PostgreSQL 32 KB 真实正文 `--assert-sql-budget` 门禁）。
+- **拓扑验证、恢复演练与规模基准门禁脚本**：[`scripts/verify_topology.sh`](../../scripts/verify_topology.sh) 用于验证完整容器拓扑（临时环境变量对齐 `compose.yaml` 的 `TRUSTED_PROXY_CIDRS=127.0.0.1/32,10.250.10.0/24`，并以只读挂载 `./tests/integration:/app/tests/integration:ro` 向 `web` 容器注入集成测试），[`scripts/restore-check.sh`](../../scripts/restore-check.sh) 用于执行非破坏性恢复演练；[`scripts/benchmark_scale.py`](../../scripts/benchmark_scale.py) 支持 SQLite 与临时 PostgreSQL 引擎（`--db-engine sqlite|postgres`）、真实 UTF-8 大正文与分块造数（`--realistic-text-kb`、`--stored-files`）及 33 条核心 Web/API 路由的 SQL 查询上限校验（`--assert-sql-budget`，覆盖 `SQL_QUERY_BUDGETS`）。CI（[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)）在每次构建自动执行 `pip-audit` 依赖审计、`Validate Agent Skill, CLI, and Plugin Manifest`（校验 `SKILL.md < 500` 词、`marketplace.json`、CLI/安装器、`teaminfo_mcp.py` JSON-RPC `initialize`+`tools/list`+`resources/templates/list`+`prompts/list`+`--profile read` 禁令牌/禁硬删 Schema 与 `install.py --home` 安装/校验/卸载闭环）、真跑 `scripts/backup.sh --mode postgres` → `restore-check.sh` → `pg_restore` DR 演练，以及 `Scale SQL regression benchmark`（SQLite 与 PostgreSQL 32 KB 真实正文 `--assert-sql-budget` 门禁）。
 
 ## 7. 备份与恢复
 
@@ -243,6 +250,8 @@ docker compose exec web python manage.py bootstrap_admin
 
 - **归档格式、原子落盘、凭证安全与校验（`format=3` + `scripts/_archive_verify.sh`）**：
   - `backup.sh` 每次成功生成归档后，会自动以临时文件 + `mv -f` 方式原子写入 `${BACKUP_STATUS_DIR:-${DATA_ROOT_RESOLVED}/backup-status}/status.json`（包含 `ok`、`timestamp`、`mode`、`sha256`、`bytes`、`archive_name`）；若中途失败则通过 `trap` 原子回写 `"ok": false` 至 `status.json`。`web` 与 `maintenance` 容器已以 `:ro` 只读方式挂载该目录，管理员可在 `/system/` 页面实时核查最近一次备份状态。
+  - `backup.sh` 默认 `--mode auto` 在未显式传入 `--env-file` 时，若检测到 `.env` 中配置了 `DB_ENGINE=postgres` 或存在运行中的 `db` 容器，将优先读取 `.env` 并执行 PostgreSQL 备份，仅在其余场景回退至 `.env.local`（显式 `--mode sqlite` / `--mode postgres` 行为不变）。
+  - 使用 [`deploy/monitoring/systemd/teaminfo-backup.service`](../../deploy/monitoring/systemd/teaminfo-backup.service) 与 `teaminfo-backup.timer`（或宿主机 `cron`，例如 `0 2 * * * root cd <实际部署目录> && bash scripts/backup.sh --mode postgres --env-file <实际部署目录>/.env --output-dir <备份目录> --keep-count 14`）配置定时备份时，**请务必将单元文件或示例中的 `/srv/teaminfo/app`（含 `Documentation=`、`WorkingDirectory=`、`ExecStart=` 与 `--env-file` 参数）以及 `/srv/teaminfo/backups`、`/srv/teaminfo/data/backup-stage` 替换为实际部署目录与 `HOST_DATA_ROOT`**（`systemd` 的 `WorkingDirectory=` 需使用绝对路径），再启用定时器。
   - `backup.sh` 默认生成 **`format=3`** 归档（直接将 `files/` 流式写入最终 `.tar.gz`，彻底消除 `/tmp` 2× 爆盘，同时保留 `--format 2` 可选兼容），自动排除 `_chunk_uploads/`、`_pending_uploads/` 与 `.gc_storage.lock`，`--exclude-previews` 时同步排除 `previews/`、`thumbnails/` 与 `tiff_pages/`；优雅容忍在线写入的 GNU tar exit 1（仅限 `file changed as we read it`）；采用安全键值解析替代直接 `source .env`，支持 `--stage-dir`、`--pg-direct`（当指定 `--pg-direct` 或设置 `DATABASE_HOST` 且非 Compose 场景时直接使用本机 `pg_dump -Fc`）、`--encrypt age|gpg`（配合 `--encrypt-recipient`）以及 `--keep-count N`。
   - 归档压缩包与 `.sha256` 伴生校验文件均先写入目标目录临时文件（`TMP_ARCHIVE` / `TMP_SHA256` `*.tmp`），校验完成后通过 `mv -f` 原子切换到位，并在 `EXIT` 清理陷阱中自动清除中途失败遗留的临时文件。
   - SQLite 备份与恢复均通过 `sqlite_quote_dot_arg` 对路径参数（含单引号如 `lab's src`、双引号及反斜杠）进行安全转义，同时严格保留 `.timeout 15000` 与 `PRAGMA integrity_check;` 校验。

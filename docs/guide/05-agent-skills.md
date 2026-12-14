@@ -7,7 +7,7 @@
 系统不要求也禁止 AI 助手抓取网页或保存登录密码，而是通过以下三层协同保障安全与稳定：
 
 - **个人访问接口（`/api/v1/`）**：所有读写均通过规范接口执行，仅接受个人访问令牌（PAT），与网页端遵守完全一致的项目组权限边界、保密级别与操作审计规则，并且不开放永久删除回收站的接口。
-- **本地命令行工具与 MCP 适配层（`teaminfo_cli.py` / `teaminfo_mcp.py`）**：纯 Python 3.9+ 标准库实现，零第三方依赖。支持普通检索、段落检索、文内页码匹配、分片读取、上传前查重、超过 100 MB 大文件断点续传、受控外链分享管理、多格式归档成员单取（`.zip`/`.tar.gz`/`.7z`/`.rar`）、安全的双向文件夹同步、期刊分级同步合并、待核对建议元数据批处理、单文件 PDF 强制重提/OCR、批量审阅指派、项目模板缺口补齐、全批原子元数据更新以及多种引文与自定义成果汇编导出；同时内置了标准 **MCP** 服务模式（支持 `--profile` 工具裁剪、`resources` 与 `prompts`），可直接挂载到支持 MCP 的客户端中运行。
+- **本地命令行工具与 MCP 适配层（`teaminfo_cli.py` / `teaminfo_mcp.py`）**：纯 Python 3.9+ 标准库实现，零第三方依赖。支持普通检索、段落检索、文内页码匹配、分片读取、上传前查重、超过 100 MB 大文件断点续传、受控外链分享管理、多格式归档成员单取（`.zip`/`.tar.gz`/`.7z`/`.rar`）、安全的双向文件夹同步、科研统计查询（`stats-research`）、期刊分级同步合并、待核对建议元数据批处理、单文件 PDF 强制重提/OCR、批量审阅指派、项目模板缺口补齐、全批原子元数据更新以及多种引文与自定义成果汇编导出；同时内置了标准 **MCP** 服务模式（支持 `--profile` 工具裁剪、`resources`、`prompts` 以及只读高阶科研复合工具），可直接挂载到支持 MCP 的客户端中运行。
 - **安全操作规范（`SKILL.md`）**：明确约束 AI 助手的行为准则——先核对合法的项目组和目录编号、批量修改或同步前必须先运行预检预览、遇到编辑冲突时不强制覆盖、严禁在对话中打印或传输令牌明文。
 
 ## 2. 第一步：创建最小权限访问令牌
@@ -105,17 +105,18 @@ python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py doctor
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py me
 ```
 
-如需在支持 **MCP** 协议的客户端中直接以工具方式调用，将启动命令配置为以下形式即可（支持 `2025-06-18` / `2025-03-26` / `2024-11-05` 协议协商，默认低延迟进程内调度并暴露 **88 个**带只读/破坏性标注的工具、`resources` 与科研 `prompts`）：
+如需在支持 **MCP** 协议的客户端中直接以工具方式调用，将启动命令配置为以下形式即可（支持 `2025-06-18` / `2025-03-26` / `2024-11-05` 协议协商，默认低延迟进程内调度并暴露带只读/破坏性标注的工具集、`resources` 与科研 `prompts`）：
 
 ```bash
-# 全量 88 工具（或按场景用 --profile 收窄上下文占用，显著减少提示词 Token 消耗）
-python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py
+# 推荐日常科研对话使用 --profile core（精简核心高频工具集，大幅压缩上下文 Token 占用）
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py --profile core
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py --profile read
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py --profile research
-# 也可使用 --tools 工具1,工具2 精确过滤，或加 --subprocess 强制逐次拉起子进程
+# 全量工具集，也可使用 --tools 工具1,工具2 精确过滤，或加 --subprocess 强制逐次拉起子进程
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_mcp.py
 ```
 
-可用的 `--profile` 档位包括：`read`（30 个只读检索与阅读工具）、`research`（53 个检索、上传、笔记、建议元数据与同步工具）、`collab`（49 个批注、关联、合集、外链与批量审阅工具）、`admin`（62 个目录、模板补齐、标签、期刊分级、分组与治理工具）以及 `all`（默认全量 88 工具）。
+可用的 `--profile` 档位包括：`core`（日常科研极简高频工具集，工具数精简且 Schema 体积严格控制在 15 KB 内）、`read`（只读检索与阅读工具，含科研统计与只读证据综合/治理体检复合工具）、`research`（检索、上传、笔记、建议元数据与同步工具）、`collab`（批注、关联、合集、外链与批量审阅工具）、`admin`（目录、模板补齐、标签、期刊分级、分组与治理工具）以及 `all`（默认全量工具集）。其中新增的只读复合工具 `teaminfo_stats_research`、`teaminfo_synthesize_evidence` 与 `teaminfo_governance_audit` 可直接汇总科研产出统计、多篇文献命中段落与规范引文，以及待核对队列与未分区期刊概览。
 
 ## 5. 常见科研协作与文件同步示例
 
@@ -174,8 +175,9 @@ python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py journals sync 
 # 5. 现有项目关联目录模板与缺失必交目录补齐（支持 --dry-run）
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py template-backfill 3 --template-id 2 --dry-run
 
-# 6. 全批原子提交批量元数据与自定义成果汇编导出
+# 6. 全批原子提交批量元数据、科研统计与自定义成果汇编导出
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py bulk-metadata --file updates.xlsx --dry-run --atomic
+python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py stats-research --year-from 2024 --year-to 2026
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py publications-compile --cas-partition unclassified --no-pdfs --include-notes --format gbt7714 --output ./report.zip
 ```
 
