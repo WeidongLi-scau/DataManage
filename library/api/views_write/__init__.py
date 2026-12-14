@@ -81,6 +81,7 @@ from .groups import (
     _folder_templates_create_view,
     _folder_templates_list_view,
     _project_apply_template_view,
+    _project_backfill_template_view,
     _project_membership_delete_view,
     _project_membership_detail_delete_view,
     _project_membership_detail_patch_view,
@@ -88,6 +89,14 @@ from .groups import (
     _project_memberships_list_view,
     _project_settings_update_view,
     _project_transfer_ownership_view,
+)
+from .journals import (
+    _journal_create_view,
+    _journal_delete_view,
+    _journal_io_import_view,
+    _journal_merge_view,
+    _journal_sync_view,
+    _journal_update_view,
 )
 from .materials import (
     _material_cross_group_move_view,
@@ -178,6 +187,7 @@ folder_templates = agent_method_dispatch(
     }
 )
 project_apply_template = agent_method_dispatch({"POST": ("write", _project_apply_template_view)})
+project_backfill_template = agent_method_dispatch({"POST": ("write", _project_backfill_template_view)})
 collections_list = agent_method_dispatch(
     {
         "GET": ("read", _collections_list_view),
@@ -195,6 +205,8 @@ collection_items = agent_method_dispatch({"POST": ("write", _collection_items_mu
 collection_item_detail = agent_method_dispatch({"DELETE": ("write", _collection_item_remove_view)})
 tags_list = agent_method_dispatch({"GET": ("read", _tags_list_view)})
 tags_merge = agent_method_dispatch({"POST": ("write", _tags_merge_view)})
+journal_sync = agent_method_dispatch({"POST": ("write", _journal_sync_view)})
+journal_merge = agent_method_dispatch({"POST": ("write", _journal_merge_view)})
 folder_lock = agent_method_dispatch({"POST": ("write", _folder_lock_view)})
 material_lock = agent_method_dispatch({"POST": ("write", _material_lock_view)})
 material_lifecycle = agent_method_dispatch({"POST": ("write", _material_lifecycle_view)})
@@ -232,6 +244,14 @@ __all__ = [
     "_folder_templates_create_view",
     "_folder_templates_list_view",
     "_folder_update_view",
+    "_journal_create_view",
+    "_journal_delete_view",
+    "_journal_io_import_view",
+    "_journal_merge_view",
+    "_journal_sync_view",
+    "_journal_update_view",
+    "journal_merge",
+    "journal_sync",
     "_material_annotation_create_view",
     "_material_annotations_list_view",
     "_material_cross_group_move_view",
@@ -257,6 +277,7 @@ __all__ = [
     "_parse_multipart_int_list",
     "_parse_publication_dict",
     "_project_apply_template_view",
+    "_project_backfill_template_view",
     "_project_folders_create_view",
     "_project_membership_delete_view",
     "_project_membership_detail_delete_view",
@@ -318,6 +339,7 @@ __all__ = [
     "materials_check_hash",
     "materials_upload",
     "project_apply_template",
+    "project_backfill_template",
     "project_folders",
     "project_membership_detail",
     "project_memberships",

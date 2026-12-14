@@ -16,7 +16,14 @@ from ...permissions import (
     is_unrestricted_staff,
 )
 from ...services.audit import audit_agent_api
-from ...services.folders import MAX_FOLDER_DEPTH, clean_name, folder_path, visible_folders
+from ...services.folders import (
+    MAX_FOLDER_DEPTH,
+    backfill_missing_template_folders,
+    clean_name,
+    folder_path,
+    preview_folder_template_application,
+    visible_folders,
+)
 from ...services.folders import apply_folder_template as apply_folder_template_service
 from ...services.material_ops import (
     BulkOrganizeNotFoundError,
@@ -612,6 +619,21 @@ def _project_apply_template_view(request, group_id: int):
             status=403,
         )
 
+    dry_run, err = parse_bool_value(payload.get("dry_run"), field_name="dry_run", default=False)
+    if err is not None:
+        return err
+
+    if dry_run:
+        try:
+            preview = preview_folder_template_application(
+                user, group, template, parent_folder=parent_folder, token=token
+            )
+        except PermissionDenied as exc:
+            return api_error("PERMISSION_DENIED", str(exc) or "Permission denied.", status=403)
+        except ValidationError as exc:
+            return api_error("VALIDATION_ERROR", "; ".join(exc.messages), status=400)
+        return api_json_response({"ok": True, "dry_run": True, **preview})
+
     try:
         result = apply_folder_template_service(user, group, template, parent_folder=parent_folder, token=token)
     except PermissionDenied as exc:
@@ -643,6 +665,129 @@ def _project_apply_template_view(request, group_id: int):
             "parent_folder_id": parent_folder.pk if parent_folder else None,
             "created_count": result["created_count"],
             "reused_count": result["reused_count"],
+            "folders": folders_payload,
+        }
+    )
+
+
+def _project_backfill_template_view(request, group_id: int):
+    user = request.agent_user
+    token = request.agent_token
+    group = _pkg_attr("accessible_groups", accessible_groups)(user, token=token).filter(pk=group_id).first()
+    if group is None:
+        return api_error("NOT_FOUND", "Project group not found.", status=404)
+
+    payload = {}
+    if request.body:
+        payload, err = parse_json_body(request, required=False)
+        if err is not None:
+            return err
+
+    template = None
+    raw_template_id = payload.get("template_id")
+    if raw_template_id is not None and raw_template_id != "":
+        template_id, err = _parse_int_value(raw_template_id, field_name="template_id")
+        if err is not None:
+            return err
+        template = (
+            FolderTemplate.objects.filter(is_active=True, pk=template_id)
+            .filter(Q(group__isnull=True) | Q(group=group))
+            .first()
+        )
+        if template is None:
+            return api_error("NOT_FOUND", "Folder template not found.", status=404)
+
+    parent_folder = None
+    raw_parent_id = payload.get("parent_folder_id")
+    if raw_parent_id is not None and raw_parent_id != "":
+        parent_id, err = _parse_int_value(raw_parent_id, field_name="parent_folder_id")
+        if err is not None:
+            return err
+        parent_folder = (
+            _pkg_attr("visible_folders", visible_folders)(user, token=token).filter(group=group, pk=parent_id).first()
+        )
+        if parent_folder is None:
+            return api_error("NOT_FOUND", "Parent folder not found.", status=404)
+
+    if not can_apply_folder_template(user, group, target_folder=parent_folder, token=token):
+        return api_error(
+            "PERMISSION_DENIED",
+            "You do not have permission to backfill folder templates in this group.",
+            status=403,
+        )
+
+    dry_run, err = parse_bool_value(payload.get("dry_run"), field_name="dry_run", default=False)
+    if err is not None:
+        return err
+
+    if dry_run:
+        target_tpl = template
+        if target_tpl is None:
+            from ...models import Folder
+
+            bound_ids = list(
+                Folder.objects.filter(group=group, deleted_at__isnull=True, template_id__isnull=False)
+                .values_list("template_id", flat=True)
+                .distinct()
+            )
+            if not bound_ids:
+                return api_error(
+                    "VALIDATION_ERROR",
+                    "当前项目尚未关联任何目录模板，请先选择一个目录模板并应用。",
+                    status=400,
+                )
+            target_tpl = FolderTemplate.objects.filter(pk__in=bound_ids, is_active=True).order_by("name", "pk").first()
+            if target_tpl is None:
+                return api_error(
+                    "VALIDATION_ERROR",
+                    "当前项目关联的目录模板已停用或不存在，请重新选择模板。",
+                    status=400,
+                )
+        try:
+            preview = preview_folder_template_application(
+                user, group, target_tpl, parent_folder=parent_folder, token=token
+            )
+        except PermissionDenied as exc:
+            return api_error("PERMISSION_DENIED", str(exc) or "Permission denied.", status=403)
+        except ValidationError as exc:
+            return api_error("VALIDATION_ERROR", "; ".join(exc.messages), status=400)
+        return api_json_response({"ok": True, "dry_run": True, **preview})
+
+    try:
+        result = backfill_missing_template_folders(
+            user, group, template=template, parent_folder=parent_folder, token=token
+        )
+    except PermissionDenied as exc:
+        return api_error("PERMISSION_DENIED", str(exc) or "Permission denied.", status=403)
+    except ValidationError as exc:
+        return api_error("VALIDATION_ERROR", "; ".join(exc.messages), status=400)
+
+    folders_payload = []
+    for folder in result["folders"]:
+        item = serialize_folder(folder, display_path=folder_path(folder))
+        item["is_locked"] = bool(folder.is_locked)
+        folders_payload.append(item)
+
+    _pkg_attr("audit_agent_api", audit_agent_api)(
+        request,
+        "folder.template.backfill",
+        group,
+        details={
+            "template_ids": result["template_ids"],
+            "parent_folder_id": result["parent_folder_id"],
+            "created_count": result["created_count"],
+            "reused_count": result["reused_count"],
+        },
+    )
+    return api_json_response(
+        {
+            "ok": True,
+            "group_id": group.pk,
+            "template_ids": result["template_ids"],
+            "parent_folder_id": result["parent_folder_id"],
+            "created_count": result["created_count"],
+            "reused_count": result["reused_count"],
+            "matched_count": result["matched_count"],
             "folders": folders_payload,
         }
     )

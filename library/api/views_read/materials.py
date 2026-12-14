@@ -3,18 +3,23 @@ from django.db.models import Q, prefetch_related_objects
 from django.db.models.functions import Length, Substr
 
 from ...models import (
+    Material,
     MaterialRelation,
     MaterialVersion,
     RecentMaterialAccess,
     StarredMaterial,
 )
 from ...permissions import (
+    _material_is_locked,
     accessible_collections,
     accessible_groups,
     accessible_materials,
     accessible_recycle_bin_materials,
+    can_edit_material,
     can_manage_material,
     can_restore_deleted_material,
+    is_restricted_security_role,
+    is_unrestricted_staff,
     managed_group_id_set,
 )
 from ...services.audit import audit_agent_api
@@ -34,7 +39,9 @@ from ...services.search import (
 from ...services.search.passages import get_version_matched_pages
 from ...services.validation import MAX_DB_INT32, strip_nul
 from ...services.watermark import is_watermark_required_for_material
+from ...views._helpers import _version_token
 from ...views.files import _build_file_response, _build_watermarked_pdf_response, _should_record_file_access
+from ...views.materials._helpers import _build_suggested_metadata_card
 from ..auth import api_error, api_json_response
 from ..serializers import (
     iso_dt,
@@ -720,6 +727,128 @@ def _collection_candidate_materials_view(request, collection_id: int):
     )
 
 
+def _materials_suggested_metadata_view(request):
+    user = request.agent_user
+    token = request.agent_token
+    if _pkg_attr("is_restricted_security_role", is_restricted_security_role)(user):
+        return api_error(
+            "PERMISSION_DENIED",
+            "Security roles cannot access or review the suggested metadata queue.",
+            status=403,
+        )
+
+    pagination_params, err = _parse_pagination(request)
+    if err is not None:
+        return err
+    page, page_size = pagination_params
+
+    group_pk, err = _parse_optional_int(request, "group")
+    if err is not None:
+        return err
+
+    _, allowed_group_ids, allowed_group_id_set, _ = _user_access_context(user, token=token)
+    is_admin = is_unrestricted_staff(user, token=token)
+    if group_pk is not None:
+        group_ok = (
+            _pkg_attr("accessible_groups", accessible_groups)(user, token=token).filter(pk=group_pk).exists()
+            if is_admin
+            else (group_pk in allowed_group_id_set)
+        )
+        if not group_ok:
+            return api_error("NOT_FOUND", "Project group not found.", status=404)
+
+    query_text = strip_nul(request.GET.get("q") or "").strip()[:120]
+    managed_ids = (
+        None if is_admin else (_pkg_attr("managed_group_id_set", managed_group_id_set)(user, token=token) or set())
+    )
+
+    qs = (
+        _pkg_attr("accessible_materials", accessible_materials)(user, token=token)
+        .filter(deleted_at__isnull=True, current_version__isnull=False)
+        .exclude(current_version__suggested_metadata={})
+        .exclude(current_version__suggested_metadata__isnull=True)
+        .select_related(
+            "folder",
+            "folder__group",
+            "folder__parent",
+            "current_version",
+            "publication",
+            "publication__journal",
+        )
+        .defer("current_version__extracted_text")
+        .prefetch_related("groups")
+        .order_by("-updated_at", "-pk")
+    )
+    if group_pk is not None:
+        qs = qs.filter(groups__id=group_pk).distinct()
+    if query_text:
+        qs = qs.filter(Q(title__icontains=query_text) | Q(publication__authors__icontains=query_text))
+
+    entries = []
+    for mat in qs[:250]:
+        ver = mat.current_version
+        sugg_raw = getattr(ver, "suggested_metadata", None)
+        if not isinstance(sugg_raw, dict) or not sugg_raw or sugg_raw.get("queue_dismissed"):
+            continue
+        if not can_edit_material(user, mat, managed_group_ids=managed_ids, token=token):
+            continue
+        card = _build_suggested_metadata_card(mat, ver)
+        if not card or not card.get("fields"):
+            continue
+        blank_fields = [f for f in card["fields"] if f["is_blank"]]
+        if not blank_fields:
+            continue
+        existing_fields = [f for f in card["fields"] if not f["is_blank"]]
+        is_archived = mat.lifecycle_status == Material.LifecycleStatus.ARCHIVED
+        is_locked = _material_is_locked(mat) or (
+            is_archived
+            and not _pkg_attr("can_manage_material", can_manage_material)(
+                user, mat, managed_group_ids=managed_ids, token=token
+            )
+        )
+        visible_gids = sorted(
+            g.pk for g in mat.groups.all() if allowed_group_id_set is None or g.pk in allowed_group_id_set
+        )
+        entries.append(
+            {
+                "material_id": mat.pk,
+                "title": mat.title,
+                "record_type": mat.record_type,
+                "version_id": ver.pk,
+                "version_number": ver.version_number,
+                "group_ids": visible_gids,
+                "source_label": str(sugg_raw.get("enriched_source") or sugg_raw.get("source") or "提取"),
+                "is_locked": is_locked,
+                "updated_at": iso_dt(mat.updated_at),
+                "expected_updated_at": _version_token(mat.updated_at),
+                "version_token": _version_token(mat.updated_at),
+                "blank_fields": [
+                    {
+                        "key": f["key"],
+                        "label": f["label"],
+                        "suggested_value": f["suggested_value"],
+                        "current_value": f.get("current_value", ""),
+                        "is_blank": True,
+                    }
+                    for f in blank_fields
+                ],
+                "existing_fields": [
+                    {
+                        "key": f["key"],
+                        "label": f["label"],
+                        "suggested_value": f["suggested_value"],
+                        "current_value": f.get("current_value", ""),
+                        "is_blank": False,
+                    }
+                    for f in existing_fields
+                ],
+            }
+        )
+
+    page_items, pagination = _paginate_sequence(entries, page, page_size)
+    return api_json_response({"ok": True, "items": page_items, "pagination": pagination})
+
+
 __all__ = [
     "_collection_candidate_materials_view",
     "_material_detail_view",
@@ -731,4 +860,5 @@ __all__ = [
     "_materials_deleted_view",
     "_materials_export_view",
     "_materials_list_view",
+    "_materials_suggested_metadata_view",
 ]

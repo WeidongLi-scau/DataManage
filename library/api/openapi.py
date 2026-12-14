@@ -135,8 +135,12 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
             _qparam("year", "integer", "Filter by effective year (publication, document, project, or graduation year)"),
             _qparam("year_from", "integer", "Filter by minimum effective/publication year (1900-2100)"),
             _qparam("year_to", "integer", "Filter by maximum effective/publication year (1900-2100)"),
-            _qparam("cas_partition", "string", "Filter publications by CAS partition (e.g. 1区..4区 or Q1..Q4)"),
-            _qparam("ccf_rank", "string", "Filter publications by CCF rank (A, B, or C)"),
+            _qparam(
+                "cas_partition",
+                "string",
+                "Filter publications by CAS partition (e.g. 1区..4区, Q1..Q4, or unclassified)",
+            ),
+            _qparam("ccf_rank", "string", "Filter publications by CCF rank (A, B, C, or unclassified)"),
             _qparam("after", "string", "Filter uploaded on or after YYYY-MM-DD"),
             _qparam("before", "string", "Filter uploaded on or before YYYY-MM-DD"),
             _qparam("document_after", "string", "Filter document/publication date on or after YYYY-MM-DD"),
@@ -145,7 +149,7 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
             _qparam(
                 "author_role",
                 "string",
-                "Filter publications by authorship role (first, corresponding, first_corresponding, co_first, first_or_corresponding)",
+                "Filter publications by authorship role (first, corresponding, first_corresponding, co_first, first_or_corresponding, unspecified)",
             ),
             _qparam("journal", "string", "Filter publications by journal name or abbreviation"),
             _qparam("volume", "string", "Filter publications by volume"),
@@ -270,8 +274,12 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
             _qparam("year", "integer", "Filter by effective year"),
             _qparam("year_from", "integer", "Filter by minimum effective/publication year (1900-2100)"),
             _qparam("year_to", "integer", "Filter by maximum effective/publication year (1900-2100)"),
-            _qparam("cas_partition", "string", "Filter publications by CAS partition (e.g. 1区..4区 or Q1..Q4)"),
-            _qparam("ccf_rank", "string", "Filter publications by CCF rank (A, B, or C)"),
+            _qparam(
+                "cas_partition",
+                "string",
+                "Filter publications by CAS partition (e.g. 1区..4区, Q1..Q4, or unclassified)",
+            ),
+            _qparam("ccf_rank", "string", "Filter publications by CCF rank (A, B, C, or unclassified)"),
             _qparam("after", "string", "Filter uploaded on or after YYYY-MM-DD"),
             _qparam("before", "string", "Filter uploaded on or before YYYY-MM-DD"),
             _qparam("author", "string", "Filter publications by author"),
@@ -305,6 +313,12 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
                         "required": ["rows"],
                         "properties": {
                             "dry_run": {"type": "boolean", "default": True},
+                            "atomic": {
+                                "type": "boolean",
+                                "default": False,
+                                "description": "Roll back entire batch if any row fails validation, ACL, or optimistic lock checks",
+                            },
+                            "atomic_batch": {"type": "boolean", "default": False},
                             "rows": {
                                 "type": "array",
                                 "items": {
@@ -320,6 +334,9 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
                                         "record_type": {"type": "string"},
                                         "document_date": {"type": "string"},
                                         "lifecycle_status": {"type": "string"},
+                                        "assigned_reviewer": {"type": "string"},
+                                        "due_date": {"type": "string"},
+                                        "due_note": {"type": "string"},
                                         "authors": {"type": "string"},
                                         "author_role": {"type": "string"},
                                         "corresponding_authors": {"type": "string"},
@@ -366,6 +383,16 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
                             "record_type": {"type": "string"},
                             "document_date": {"type": ["string", "null"]},
                             "clear_document_date": {"type": "boolean"},
+                            "lifecycle_status": {
+                                "type": "string",
+                                "enum": ["draft", "in_review", "approved", "final", "archived"],
+                            },
+                            "assigned_reviewer": {"type": ["integer", "string", "null"]},
+                            "clear_assigned_reviewer": {"type": "boolean"},
+                            "due_date": {"type": ["string", "null"], "format": "date"},
+                            "clear_due_date": {"type": "boolean"},
+                            "due_note": {"type": ["string", "null"], "maxLength": 200},
+                            "clear_due_note": {"type": "boolean"},
                             "tags_mode": {"type": "string"},
                             "tags": {"type": ["string", "array"]},
                             "add_tags": {"type": "array", "items": {"type": "string"}},
@@ -798,6 +825,80 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
             }
         ),
     ),
+    ("material_reextract", "POST"): _op(
+        "Trigger single-file PDF text re-extraction and forced OCR across all pages (queues ocr task and returns extraction_meta)",
+        "Materials Write",
+        request_body=_json_body(
+            required=False,
+            schema={
+                "type": "object",
+                "properties": {
+                    "expected_updated_at": {"type": "string"},
+                },
+            },
+        ),
+        success_status="202",
+        success_desc="Re-extraction / OCR job accepted",
+        response_schema={"$ref": "#/components/schemas/MaterialReextractResponse"},
+        extra_responses={
+            "400": _error_response("Non-PDF material or invalid expected_updated_at (VALIDATION_ERROR)"),
+            "409": _error_response("Optimistic lock conflict (CONFLICT_OPTIMISTIC_LOCK)"),
+            "503": _error_response("RQ processing queue backpressure (SERVICE_UNAVAILABLE)"),
+        },
+    ),
+    ("materials_suggested_metadata", "GET"): _op(
+        "List pending suggested_metadata candidates (fill-blanks-only) across materials editable by caller",
+        "Materials Read",
+        query_params=[
+            _qparam("group", "integer", "Filter by ArchiveGroup ID"),
+            _qparam("q", "string", "Filter by title or author substring"),
+            _qparam("page", "integer", "Page number"),
+            _qparam("page_size", "integer", "Page size (max 100)"),
+        ],
+        response_schema={
+            "type": "object",
+            "properties": {
+                "ok": {"type": "boolean"},
+                "items": {"type": "array", "items": {"$ref": "#/components/schemas/SuggestedMetadataQueueEntry"}},
+                "pagination": {"type": "object"},
+            },
+        },
+        extra_responses={"400": _ERROR_RESPONSE_REF},
+    ),
+    ("materials_suggested_metadata_review", "POST"): _op(
+        "Accept (fill-blanks-only) or dismiss pending suggested_metadata for one or more editable materials",
+        "Materials Write",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": {"type": "string", "enum": ["accept", "dismiss"]},
+                    "material_id": {"type": "integer"},
+                    "material_ids": {"type": "array", "items": {"type": "integer"}},
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["material_id"],
+                            "properties": {
+                                "material_id": {"type": "integer"},
+                                "expected_updated_at": {"type": ["string", "null"]},
+                            },
+                        },
+                    },
+                    "fields": {"type": "array", "items": {"type": "string"}},
+                    "selected_fields": {"type": "array", "items": {"type": "string"}},
+                    "expected_updated_at": {"type": ["string", "null"]},
+                    "expected_updated_ats": {"type": "object"},
+                },
+            }
+        ),
+        extra_responses={
+            "400": _ERROR_RESPONSE_REF,
+            "409": _error_response("Optimistic lock conflict (CONFLICT_OPTIMISTIC_LOCK)"),
+        },
+    ),
     ("project_memberships", "GET"): _op(
         "List explicit role memberships for a project group (managers/staff)",
         "Projects & Governance",
@@ -904,7 +1005,7 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
         success_status="201",
     ),
     ("project_apply_template", "POST"): _op(
-        "Apply a folder template into a project group or target parent folder",
+        "Apply (or preview via dry_run) a folder template into a project group or target parent folder",
         "Folders",
         request_body=_json_body(
             schema={
@@ -913,9 +1014,57 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
                 "properties": {
                     "template_id": {"type": "integer"},
                     "parent_folder_id": {"type": ["integer", "null"]},
+                    "dry_run": {"type": "boolean", "default": False},
                 },
             }
         ),
+    ),
+    ("project_backfill_template", "POST"): _op(
+        "Backfill missing required template folders on an existing project group",
+        "Folders",
+        request_body=_json_body(
+            required=False,
+            schema={
+                "type": "object",
+                "properties": {
+                    "template_id": {"type": ["integer", "null"]},
+                    "parent_folder_id": {"type": ["integer", "null"]},
+                    "dry_run": {"type": "boolean", "default": False},
+                },
+            },
+        ),
+        extra_responses={"400": _ERROR_RESPONSE_REF},
+    ),
+    ("group_apply_template", "POST"): _op(
+        "Apply (or preview via dry_run) a folder template into an existing project group (alias of projects/{group_id}/apply-template/)",
+        "Folders",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "required": ["template_id"],
+                "properties": {
+                    "template_id": {"type": "integer"},
+                    "parent_folder_id": {"type": ["integer", "null"]},
+                    "dry_run": {"type": "boolean", "default": False},
+                },
+            }
+        ),
+    ),
+    ("group_backfill_template", "POST"): _op(
+        "Backfill missing required template folders on an existing project group (alias of projects/{group_id}/backfill-template/)",
+        "Folders",
+        request_body=_json_body(
+            required=False,
+            schema={
+                "type": "object",
+                "properties": {
+                    "template_id": {"type": ["integer", "null"]},
+                    "parent_folder_id": {"type": ["integer", "null"]},
+                    "dry_run": {"type": "boolean", "default": False},
+                },
+            },
+        ),
+        extra_responses={"400": _ERROR_RESPONSE_REF},
     ),
     ("collections_list", "GET"): _op(
         "List accessible personal and group reading lists / collections",
@@ -1124,14 +1273,21 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
             _qparam("year", "integer", "Filter by publication year"),
             _qparam("year_from", "integer", "Filter by minimum publication year (1900-2100)"),
             _qparam("year_to", "integer", "Filter by maximum publication year (1900-2100)"),
-            _qparam("cas_partition", "string", "Filter by CAS partition (1区..4区 or Q1..Q4)"),
-            _qparam("ccf_rank", "string", "Filter by CCF rank (A, B, or C)"),
+            _qparam("cas_partition", "string", "Filter by CAS partition (1区..4区, Q1..Q4, or unclassified)"),
+            _qparam("ccf_rank", "string", "Filter by CCF rank (A, B, C, or unclassified)"),
             _qparam("author", "string", "Filter by author (format-agnostic)"),
             _qparam(
                 "author_role",
                 "string",
-                "Filter by authorship role (first, corresponding, first_corresponding, co_first, first_or_corresponding)",
-                enum=["first", "corresponding", "first_corresponding", "co_first", "first_or_corresponding"],
+                "Filter by authorship role (first, corresponding, first_corresponding, co_first, first_or_corresponding, unspecified)",
+                enum=[
+                    "first",
+                    "corresponding",
+                    "first_corresponding",
+                    "co_first",
+                    "first_or_corresponding",
+                    "unspecified",
+                ],
             ),
             _qparam("journal", "string", "Filter by journal name or abbreviation"),
             _qparam("group", "integer", "Filter by ArchiveGroup ID"),
@@ -1147,18 +1303,35 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
         "tags": ["Publications"],
         "parameters": [
             _qparam("ids", "string", "Comma-separated publication material IDs"),
-            _qparam("title", "string", "Report heading inside REPORT.md"),
+            _qparam("bundle_title", "string", "Custom compilation title inside REPORT.md and NOTES.md"),
+            _qparam("title", "string", "Legacy alias of bundle_title"),
+            _qparam("include_pdfs", "boolean", "Include PDF/attachment files inside ZIP (default true)"),
+            _qparam("include_notes", "boolean", "Include compiled NOTES.md reading notes inside ZIP (default false)"),
+            _qparam("include_stats_sheet", "boolean", "Include summary statistics sheet/section (default true)"),
+            _qparam(
+                "format",
+                "string",
+                "Optional extra citation export format inside ZIP (bibtex, gbt7714, apa, ieee, ris, csljson, md, markdown)",
+                enum=["bibtex", "gbt7714", "apa", "ieee", "ris", "csljson", "md", "markdown"],
+            ),
             _qparam("year", "integer", "Filter by publication year"),
             _qparam("year_from", "integer", "Filter by minimum publication year (1900-2100)"),
             _qparam("year_to", "integer", "Filter by maximum publication year (1900-2100)"),
-            _qparam("cas_partition", "string", "Filter by CAS partition (1区..4区 or Q1..Q4)"),
-            _qparam("ccf_rank", "string", "Filter by CCF rank (A, B, or C)"),
+            _qparam("cas_partition", "string", "Filter by CAS partition (1区..4区, Q1..Q4, or unclassified)"),
+            _qparam("ccf_rank", "string", "Filter by CCF rank (A, B, C, or unclassified)"),
             _qparam("author", "string", "Filter by author"),
             _qparam(
                 "author_role",
                 "string",
                 "Filter by authorship role",
-                enum=["first", "corresponding", "first_corresponding", "co_first", "first_or_corresponding"],
+                enum=[
+                    "first",
+                    "corresponding",
+                    "first_corresponding",
+                    "co_first",
+                    "first_or_corresponding",
+                    "unspecified",
+                ],
             ),
             _qparam("journal", "string", "Filter by journal name or abbreviation"),
             _qparam("group", "integer", "Filter by ArchiveGroup ID"),
@@ -1563,6 +1736,110 @@ OPERATION_SPECS: dict[tuple[str, str], dict] = {
         response_schema={"$ref": "#/components/schemas/ExternalShareRevokeResponse"},
         extra_responses={"400": _ERROR_RESPONSE_REF},
     ),
+    ("journals_list_create", "GET"): _op(
+        "List and filter journals with CAS partition, Top status, CCF rank, aliases, and publication counts",
+        "Journals",
+        query_params=[
+            _qparam("q", "string", "Search journal name, abbreviation, alias, or ISSN"),
+            _qparam("filter", "string", "Special filter mode (unclassified)", enum=["unclassified"]),
+            _qparam("cas_partition", "string", "Filter by CAS partition (1区..4区, Q1..Q4, or unclassified)"),
+            _qparam("ccf_rank", "string", "Filter by CCF rank (A, B, C, or unclassified)"),
+            _qparam("is_top", "boolean", "Filter by CAS Top journal flag"),
+            _qparam("include_inactive", "boolean", "Include inactive journals (staff only)"),
+            _qparam("page", "integer", "Page number"),
+            _qparam("page_size", "integer", "Page size (max 100)"),
+        ],
+        response_schema={
+            "type": "object",
+            "properties": {
+                "items": {"type": "array", "items": {"$ref": "#/components/schemas/JournalDetail"}},
+                "pagination": {"type": "object"},
+            },
+        },
+        extra_responses={"400": _ERROR_RESPONSE_REF},
+    ),
+    ("journals_list_create", "POST"): _op(
+        "Create a new journal ranking entry (unrestricted staff only)",
+        "Journals",
+        request_body=_json_body(schema={"$ref": "#/components/schemas/JournalWriteRequest"}),
+        success_status="201",
+        response_schema={"$ref": "#/components/schemas/JournalMutationResponse"},
+        extra_responses={"400": _ERROR_RESPONSE_REF},
+    ),
+    ("journal_detail", "GET"): _op(
+        "Retrieve full journal metadata, aliases, and ranking details",
+        "Journals",
+        response_schema={
+            "type": "object",
+            "properties": {"journal": {"$ref": "#/components/schemas/JournalDetail"}},
+        },
+    ),
+    ("journal_detail", "PATCH"): _op(
+        "Partially update journal metadata, aliases, CAS partition, Top status, CCF rank, or IF (unrestricted staff only)",
+        "Journals",
+        request_body=_json_body(schema={"$ref": "#/components/schemas/JournalWriteRequest"}),
+        response_schema={"$ref": "#/components/schemas/JournalMutationResponse"},
+        extra_responses={"400": _ERROR_RESPONSE_REF},
+    ),
+    ("journal_detail", "DELETE"): _op(
+        "Deactivate a journal entry (sets is_active=false; unrestricted staff only)",
+        "Journals",
+        extra_responses={"400": _ERROR_RESPONSE_REF},
+    ),
+    ("journal_sync", "POST"): _op(
+        "Preview (dry_run) or sync journal rankings from the built-in offline CCF/CAS dictionary (unrestricted staff only)",
+        "Journals",
+        request_body=_json_body(
+            required=False,
+            schema={
+                "type": "object",
+                "properties": {
+                    "dry_run": {"type": "boolean", "default": True},
+                    "overwrite": {"type": "boolean", "default": False},
+                    "merge_conferences": {"type": "boolean", "default": False},
+                    "create_missing": {"type": "boolean", "default": True},
+                },
+            },
+        ),
+        extra_responses={"400": _ERROR_RESPONSE_REF},
+    ),
+    ("journal_merge", "POST"): _op(
+        "Merge duplicate journal/conference records into a canonical target journal and re-point publications (unrestricted staff only)",
+        "Journals",
+        request_body=_json_body(
+            schema={
+                "type": "object",
+                "required": ["target_id", "source_ids"],
+                "properties": {
+                    "target_id": {"type": "integer"},
+                    "source_ids": {"type": "array", "items": {"type": "integer"}, "minItems": 1},
+                },
+            }
+        ),
+        extra_responses={"400": _ERROR_RESPONSE_REF},
+    ),
+    ("journal_io", "GET"): {
+        "summary": "Export journal ranking catalog or blank template as CSV or XLSX",
+        "tags": ["Journals"],
+        "parameters": [
+            _qparam("format", "string", "Export format: csv, xlsx, or template", enum=["csv", "xlsx", "template"]),
+            _qparam("q", "string", "Filter exported journals by keyword"),
+            _qparam("filter", "string", "Special filter mode (unclassified)", enum=["unclassified"]),
+            _qparam("cas_partition", "string", "Filter by CAS partition"),
+            _qparam("ccf_rank", "string", "Filter by CCF rank"),
+            _qparam("is_top", "boolean", "Filter by Top status"),
+        ],
+        "responses": {
+            "200": {"description": "CSV or XLSX attachment stream"},
+            **_COMMON_ERROR_RESPONSES,
+        },
+    },
+    ("journal_io", "POST"): _op(
+        "Preview (dry_run) or apply CSV/XLSX journal ranking import (unrestricted staff only)",
+        "Journals",
+        request_body=_multipart_body("Multipart CSV/XLSX upload with 'file', optional 'dry_run' and 'overwrite'"),
+        extra_responses={"400": _ERROR_RESPONSE_REF},
+    ),
 }
 
 
@@ -1682,6 +1959,7 @@ def build_openapi_schema() -> dict:
                                         "QUOTA_EXCEEDED",
                                         "RATE_LIMITED",
                                         "INSUFFICIENT_STORAGE",
+                                        "SERVICE_UNAVAILABLE",
                                         "METHOD_NOT_ALLOWED",
                                         "INTERNAL_ERROR",
                                     ],
@@ -1726,6 +2004,52 @@ def build_openapi_schema() -> dict:
                         "ccf_rank": {"type": "string"},
                         "impact_factor": {"type": ["number", "null"]},
                         "issn": {"type": "string"},
+                    },
+                },
+                "JournalDetail": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer"},
+                        "name": {"type": "string"},
+                        "normalized_name": {"type": "string"},
+                        "abbreviation": {"type": "string"},
+                        "aliases": {"type": "array", "items": {"type": "string"}},
+                        "cas_partition": {"type": "string"},
+                        "is_top": {"type": "boolean"},
+                        "ccf_rank": {"type": "string"},
+                        "impact_factor": {"type": ["number", "null"]},
+                        "issn": {"type": "string"},
+                        "ranking_source": {"type": "string"},
+                        "ranking_updated_at": {"type": ["string", "null"]},
+                        "is_active": {"type": "boolean"},
+                        "publication_count": {"type": "integer"},
+                    },
+                },
+                "JournalWriteRequest": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string", "maxLength": 255},
+                        "abbreviation": {"type": "string", "maxLength": 80},
+                        "aliases": {
+                            "oneOf": [
+                                {"type": "array", "items": {"type": "string"}},
+                                {"type": "string"},
+                            ]
+                        },
+                        "cas_partition": {"type": "string"},
+                        "is_top": {"type": "boolean"},
+                        "ccf_rank": {"type": "string"},
+                        "impact_factor": {"type": ["number", "string", "null"]},
+                        "issn": {"type": "string", "maxLength": 32},
+                        "ranking_source": {"type": "string", "maxLength": 120},
+                        "is_active": {"type": "boolean"},
+                    },
+                },
+                "JournalMutationResponse": {
+                    "type": "object",
+                    "properties": {
+                        "ok": {"type": "boolean"},
+                        "journal": {"$ref": "#/components/schemas/JournalDetail"},
                     },
                 },
                 "PublicationMetadata": {
@@ -2180,6 +2504,132 @@ def build_openapi_schema() -> dict:
                         "token_prefix": {"type": "string"},
                         "is_revoked": {"type": "boolean"},
                         "revoked_at": {"type": ["string", "null"]},
+                    },
+                },
+                "SuggestedMetadataQueueEntry": {
+                    "type": "object",
+                    "properties": {
+                        "material_id": {"type": "integer"},
+                        "title": {"type": "string"},
+                        "record_type": {"type": "string"},
+                        "version_id": {"type": "integer"},
+                        "version_number": {"type": "integer"},
+                        "group_ids": {"type": "array", "items": {"type": "integer"}},
+                        "source_label": {"type": "string"},
+                        "is_locked": {"type": "boolean"},
+                        "updated_at": {"type": ["string", "null"]},
+                        "expected_updated_at": {"type": "string"},
+                        "version_token": {"type": "string"},
+                        "blank_fields": {"type": "array", "items": {"type": "object"}},
+                        "existing_fields": {"type": "array", "items": {"type": "object"}},
+                    },
+                },
+                "MaterialReextractResponse": {
+                    "type": "object",
+                    "properties": {
+                        "ok": {"type": "boolean"},
+                        "material_id": {"type": "integer"},
+                        "version_id": {"type": "integer"},
+                        "version_number": {"type": "integer"},
+                        "status": {"type": "string"},
+                        "queued": {"type": "boolean"},
+                        "force": {"type": "boolean"},
+                        "force_ocr": {"type": "boolean"},
+                        "extraction_meta": {"type": "object"},
+                    },
+                },
+                "HealthReadyResponse": {
+                    "type": "object",
+                    "description": "Response schema for GET /health/ready (non-Bearer probe; checks.redis_cache is optional and non-blocking).",
+                    "required": ["status", "checks"],
+                    "properties": {
+                        "status": {"type": "string", "enum": ["ok", "error"]},
+                        "checks": {
+                            "type": "object",
+                            "required": ["database", "redis", "rq_worker", "redis_cache", "meilisearch", "media_root"],
+                            "properties": {
+                                "database": {
+                                    "type": "object",
+                                    "required": ["ok", "status"],
+                                    "properties": {
+                                        "ok": {"type": "boolean"},
+                                        "status": {"type": "string", "enum": ["ok", "unavailable"]},
+                                    },
+                                },
+                                "redis": {
+                                    "type": "object",
+                                    "required": ["ok", "status"],
+                                    "properties": {
+                                        "ok": {"type": "boolean"},
+                                        "status": {
+                                            "type": "string",
+                                            "enum": ["ok", "skipped_sync_mode", "unavailable"],
+                                        },
+                                    },
+                                },
+                                "rq_worker": {
+                                    "type": "object",
+                                    "required": ["ok", "status", "workers"],
+                                    "properties": {
+                                        "ok": {"type": "boolean"},
+                                        "status": {
+                                            "type": "string",
+                                            "enum": [
+                                                "ok",
+                                                "idle",
+                                                "insufficient",
+                                                "skipped_sync_mode",
+                                                "redis_unavailable",
+                                            ],
+                                        },
+                                        "workers": {"type": "integer"},
+                                    },
+                                },
+                                "redis_cache": {
+                                    "type": "object",
+                                    "description": "Non-blocking shared Django cache Redis health and memory usage object (cache degradation never fails readiness).",
+                                    "required": ["ok", "status", "backend"],
+                                    "properties": {
+                                        "ok": {"type": "boolean"},
+                                        "status": {
+                                            "type": "string",
+                                            "enum": ["ok", "skipped_non_redis", "degraded"],
+                                        },
+                                        "backend": {"type": "string"},
+                                        "used_bytes": {"type": ["integer", "null"]},
+                                        "max_bytes": {"type": ["integer", "null"]},
+                                        "usage_ratio": {"type": ["number", "null"]},
+                                    },
+                                },
+                                "meilisearch": {
+                                    "type": "object",
+                                    "required": ["ok", "status", "circuit"],
+                                    "properties": {
+                                        "ok": {"type": "boolean"},
+                                        "status": {
+                                            "type": "string",
+                                            "enum": ["ok", "degraded", "disabled", "circuit_open"],
+                                        },
+                                        "circuit": {"type": "string"},
+                                        "retry_after_seconds": {"type": "integer"},
+                                    },
+                                },
+                                "media_root": {
+                                    "type": "object",
+                                    "required": ["ok", "status", "writable", "free_bytes", "min_free_bytes"],
+                                    "properties": {
+                                        "ok": {"type": "boolean"},
+                                        "status": {
+                                            "type": "string",
+                                            "enum": ["ok", "low_disk", "not_writable"],
+                                        },
+                                        "writable": {"type": "boolean"},
+                                        "free_bytes": {"type": "integer"},
+                                        "min_free_bytes": {"type": "integer"},
+                                    },
+                                },
+                            },
+                        },
                     },
                 },
             },

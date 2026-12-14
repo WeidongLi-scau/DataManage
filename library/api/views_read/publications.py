@@ -23,6 +23,8 @@ from ...services.exports import (
 )
 from ...services.folders import build_folder_path_map
 from ...services.material_query import (
+    CAS_UNCLASSIFIED_SENTINEL,
+    CCF_UNCLASSIFIED_SENTINEL,
     VALID_MATERIAL_STATUS_FILTERS,
     PublicationFilterValidationError,
     apply_material_list_filters,
@@ -33,6 +35,10 @@ from ...services.material_query import (
     parse_year_bound,
     validate_year_range,
     year_date_bounds,
+)
+from ...services.publication_compile import (
+    VALID_COMPILE_CITATION_FORMATS,
+    build_configured_compilation_bundle,
 )
 from ...services.search import search_materials
 from ...services.validation import MAX_DB_INT32, parse_ascii_int, strip_nul
@@ -230,8 +236,10 @@ def _publications_list_view(request):
         )
     journal_filter = strip_nul(request.GET.get("journal", "")).strip()[:200]
     try:
-        cas_partition, cas_variants = normalize_cas_partition(request.GET.get("cas_partition", ""))
-        ccf_rank = normalize_ccf_rank(request.GET.get("ccf_rank", ""))
+        cas_partition, cas_variants = normalize_cas_partition(
+            request.GET.get("cas_partition", ""), allow_unclassified=True
+        )
+        ccf_rank = normalize_ccf_rank(request.GET.get("ccf_rank", ""), allow_unclassified=True)
         year_from = parse_year_bound(request.GET.get("year_from"), field_name="year_from")
         year_to = parse_year_bound(request.GET.get("year_to"), field_name="year_to")
         validate_year_range(year_from, year_to)
@@ -307,12 +315,16 @@ def _publications_list_view(request):
             results = results.filter(build_author_role_filter_q(author_role_filter))
         if journal_filter:
             results = results.filter(build_journal_filter_q(journal_filter))
-        if cas_variants:
+        if cas_partition == CAS_UNCLASSIFIED_SENTINEL:
+            results = results.filter(Q(publication__journal__isnull=True) | Q(publication__journal__cas_partition=""))
+        elif cas_variants:
             cas_q = Q()
             for variant in cas_variants:
                 cas_q |= Q(publication__journal__cas_partition__iexact=variant)
             results = results.filter(cas_q)
-        if ccf_rank:
+        if ccf_rank == CCF_UNCLASSIFIED_SENTINEL:
+            results = results.filter(Q(publication__journal__isnull=True) | Q(publication__journal__ccf_rank=""))
+        elif ccf_rank:
             results = results.filter(publication__journal__ccf_rank__iexact=ccf_rank)
         if query:
             results = results.order_by("-publication__publication_year", "-created_at", "-pk")
@@ -385,7 +397,30 @@ def _publications_compile_view(request):
         .defer("current_version__extracted_text")
         .prefetch_related("groups")
     )
-    compile_title = strip_nul(request.GET.get("title") or "").strip()[:120] or "年度 / 基金科研成果汇编"
+    raw_bundle_title = request.GET.get("bundle_title") if "bundle_title" in request.GET else request.GET.get("title")
+    compile_title = strip_nul(raw_bundle_title or "").strip()[:120] or "年度 / 基金科研成果汇编"
+    include_pdfs, err = _parse_optional_bool(request.GET.get("include_pdfs"), field_name="include_pdfs", default=True)
+    if err is not None:
+        return err
+    include_notes, err = _parse_optional_bool(
+        request.GET.get("include_notes"), field_name="include_notes", default=False
+    )
+    if err is not None:
+        return err
+    include_stats_sheet, err = _parse_optional_bool(
+        request.GET.get("include_stats_sheet"), field_name="include_stats_sheet", default=True
+    )
+    if err is not None:
+        return err
+    raw_citation_format = strip_nul(request.GET.get("format") or "").strip().lower()
+    allowed_compile_formats = (*VALID_COMPILE_CITATION_FORMATS, "md", "markdown")
+    if raw_citation_format and raw_citation_format not in allowed_compile_formats:
+        return api_error(
+            "VALIDATION_ERROR",
+            f"Unsupported citation format: {raw_citation_format!r}.",
+            details={"field": "format", "allowed_formats": list(allowed_compile_formats)},
+        )
+    citation_format = "bibtex" if raw_citation_format in {"", "md", "markdown"} else raw_citation_format
     active_filters: dict[str, str] = {}
 
     if "ids" in request.GET:
@@ -426,8 +461,8 @@ def _publications_compile_view(request):
             )
         journal_filter = strip_nul(request.GET.get("journal", "")).strip()[:200]
         try:
-            cas_partition, _ = normalize_cas_partition(request.GET.get("cas_partition", ""))
-            ccf_rank = normalize_ccf_rank(request.GET.get("ccf_rank", ""))
+            cas_partition, _ = normalize_cas_partition(request.GET.get("cas_partition", ""), allow_unclassified=True)
+            ccf_rank = normalize_ccf_rank(request.GET.get("ccf_rank", ""), allow_unclassified=True)
             year_from = parse_year_bound(request.GET.get("year_from"), field_name="year_from")
             year_to = parse_year_bound(request.GET.get("year_to"), field_name="year_to")
             validate_year_range(year_from, year_to)
@@ -545,13 +580,30 @@ def _publications_compile_view(request):
                 compiled_items = list(results[: MAX_COMPILATION_ITEMS + 1])
 
     try:
-        output, stats = _pkg_attr("build_compilation_bundle", build_compilation_bundle)(
-            compiled_items,
-            user=user,
-            title=compile_title,
-            filters=active_filters,
-            token=token,
+        patched_compile = _pkg_attr("build_compilation_bundle", build_compilation_bundle)
+        is_default_bundle = (
+            bool(include_pdfs) and not bool(include_notes) and bool(include_stats_sheet) and citation_format == "bibtex"
         )
+        if patched_compile is not build_compilation_bundle and is_default_bundle:
+            output, stats = patched_compile(
+                compiled_items,
+                user=user,
+                title=compile_title,
+                filters=active_filters,
+                token=token,
+            )
+        else:
+            output, stats = build_configured_compilation_bundle(
+                compiled_items,
+                user=user,
+                title=compile_title,
+                filters=active_filters,
+                token=token,
+                include_pdfs=bool(include_pdfs),
+                include_notes=bool(include_notes),
+                include_stats_sheet=bool(include_stats_sheet),
+                citation_format=citation_format,
+            )
     except ValueError as exc:
         return api_error("VALIDATION_ERROR", str(exc), status=400)
 
@@ -562,6 +614,11 @@ def _publications_compile_view(request):
             "count": stats["item_count"],
             "attachment_count": stats["attachment_count"],
             "filters": active_filters,
+            "bundle_title": compile_title,
+            "include_pdfs": bool(include_pdfs),
+            "include_notes": bool(include_notes),
+            "include_stats_sheet": bool(include_stats_sheet),
+            "citation_format": citation_format,
         },
     )
     response = FileResponse(

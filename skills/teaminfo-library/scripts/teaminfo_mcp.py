@@ -66,12 +66,16 @@ def _build_search_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
         ("q", "--q"),
         ("record_type", "--record-type"),
         ("type", "--type"),
+        ("cas_partition", "--cas-partition"),
+        ("ccf_rank", "--ccf-rank"),
         ("after", "--after"),
         ("before", "--before"),
         ("document_after", "--document-after"),
         ("document_before", "--document-before"),
         ("author", "--author"),
         ("author_role", "--author-role"),
+        ("cas_partition", "--cas-partition"),
+        ("ccf_rank", "--ccf-rank"),
         ("journal", "--journal"),
         ("volume", "--volume"),
         ("issue", "--issue"),
@@ -92,6 +96,8 @@ def _build_search_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
         ("collection", "--collection"),
         ("uploader", "--uploader"),
         ("year", "--year"),
+        ("year_from", "--year-from"),
+        ("year_to", "--year-to"),
         ("page", "--page"),
         ("page_size", "--page-size"),
     )
@@ -157,6 +163,8 @@ def _build_bulk_metadata_args(args: dict[str, Any]) -> tuple[list[str], str | No
     dry_run = True if args.get("dry_run") is None else bool(args.get("dry_run"))
     if dry_run:
         cli.append("--dry-run")
+    if args.get("atomic"):
+        cli.append("--atomic")
     if has_file:
         cli.append(f"--file={args['file']}")
     else:
@@ -192,6 +200,8 @@ def _build_cite_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
     cli.extend(_csv_int_arg("--ids", args.get("ids")))
     for key, flag in (
         ("format", "--format"),
+        ("cas_partition", "--cas-partition"),
+        ("ccf_rank", "--ccf-rank"),
         ("author", "--author"),
         ("author_role", "--author-role"),
         ("journal", "--journal"),
@@ -203,7 +213,14 @@ def _build_cite_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
             cli.append(f"{flag}={args[key]}")
     if args.get("force"):
         cli.append("--force")
-    for key, flag in (("year", "--year"), ("group", "--group"), ("page", "--page"), ("page_size", "--page-size")):
+    for key, flag in (
+        ("year", "--year"),
+        ("year_from", "--year-from"),
+        ("year_to", "--year-to"),
+        ("group", "--group"),
+        ("page", "--page"),
+        ("page_size", "--page-size"),
+    ):
         if args.get(key) is not None:
             cli.append(f"{flag}={int(args[key])}")
     return cli, None
@@ -216,7 +233,11 @@ def _build_publications_compile_args(args: dict[str, Any]) -> tuple[list[str], s
     cli = ["publications-compile"]
     cli.extend(_csv_int_arg("--ids", args.get("ids")))
     for key, flag in (
+        ("bundle_title", "--bundle-title"),
         ("title", "--title"),
+        ("format", "--format"),
+        ("cas_partition", "--cas-partition"),
+        ("ccf_rank", "--ccf-rank"),
         ("author", "--author"),
         ("author_role", "--author-role"),
         ("journal", "--journal"),
@@ -226,10 +247,23 @@ def _build_publications_compile_args(args: dict[str, Any]) -> tuple[list[str], s
     ):
         if args.get(key) is not None:
             cli.append(f"{flag}={args[key]}")
-    for key, flag in (("year", "--year"), ("group", "--group")):
+    for key, flag in (
+        ("year", "--year"),
+        ("year_from", "--year-from"),
+        ("year_to", "--year-to"),
+        ("group", "--group"),
+    ):
         if args.get(key) is not None:
             cli.append(f"{flag}={int(args[key])}")
     cli.extend(_str_list_arg("--tag", args.get("tags")))
+    if args.get("include_pdfs") is False:
+        cli.append("--no-pdfs")
+    if args.get("include_notes"):
+        cli.append("--include-notes")
+    if args.get("include_stats_sheet") is True:
+        cli.append("--include-stats-sheet")
+    elif args.get("include_stats_sheet") is False:
+        cli.append("--no-stats-sheet")
     if args.get("starred") is True:
         cli.append("--starred")
     elif args.get("starred") is False:
@@ -253,12 +287,16 @@ def _build_materials_export_args(args: dict[str, Any]) -> tuple[list[str], str |
         ("q", "--q"),
         ("record_type", "--record-type"),
         ("type", "--type"),
+        ("cas_partition", "--cas-partition"),
+        ("ccf_rank", "--ccf-rank"),
         ("after", "--after"),
         ("before", "--before"),
         ("document_after", "--document-after"),
         ("document_before", "--document-before"),
         ("author", "--author"),
         ("author_role", "--author-role"),
+        ("cas_partition", "--cas-partition"),
+        ("ccf_rank", "--ccf-rank"),
         ("journal", "--journal"),
         ("volume", "--volume"),
         ("issue", "--issue"),
@@ -281,6 +319,8 @@ def _build_materials_export_args(args: dict[str, Any]) -> tuple[list[str], str |
         ("collection", "--collection"),
         ("uploader", "--uploader"),
         ("year", "--year"),
+        ("year_from", "--year-from"),
+        ("year_to", "--year-to"),
     ):
         if args.get(key) is not None:
             cli.append(f"{flag}={int(args[key])}")
@@ -508,6 +548,20 @@ def _build_organize_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
         cli.append("--clear-document-date")
     elif args.get("document_date") is not None:
         cli.append(f"--document-date={args['document_date']}")
+    if args.get("lifecycle_status") is not None:
+        cli.append(f"--lifecycle-status={args['lifecycle_status']}")
+    if args.get("clear_assigned_reviewer"):
+        cli.append("--clear-assigned-reviewer")
+    elif args.get("assigned_reviewer") is not None:
+        cli.append(f"--assigned-reviewer={args['assigned_reviewer']}")
+    if args.get("clear_due_date"):
+        cli.append("--clear-due-date")
+    elif args.get("due_date") is not None:
+        cli.append(f"--due-date={args['due_date']}")
+    if args.get("clear_due_note"):
+        cli.append("--clear-due-note")
+    elif args.get("due_note") is not None:
+        cli.append(f"--due-note={args['due_note']}")
     dry_run = True if args.get("dry_run") is None else bool(args.get("dry_run"))
     if dry_run:
         cli.append("--dry-run")
@@ -876,7 +930,21 @@ def _build_folder_template_apply_args(args: dict[str, Any]) -> tuple[list[str], 
     cli = ["folder-template", "apply"]
     if args.get("parent_folder_id") is not None:
         cli.append(f"--parent-folder-id={int(args['parent_folder_id'])}")
+    if args.get("dry_run"):
+        cli.append("--dry-run")
     cli.extend(["--", str(int(args["group_id"])), str(int(args["template_id"]))])
+    return cli, None
+
+
+def _build_folder_template_backfill_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["folder-template", "backfill"]
+    if args.get("template_id") is not None:
+        cli.append(f"--template-id={int(args['template_id'])}")
+    if args.get("parent_folder_id") is not None:
+        cli.append(f"--parent-folder-id={int(args['parent_folder_id'])}")
+    if args.get("dry_run"):
+        cli.append("--dry-run")
+    cli.extend(["--", str(int(args["group_id"]))])
     return cli, None
 
 
@@ -1134,6 +1202,117 @@ def _build_bulk_lifecycle_args(args: dict[str, Any]) -> tuple[list[str], str | N
     return cli, None
 
 
+def _build_journals_list_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["journals", "list"]
+    for key, flag in (
+        ("q", "--q"),
+        ("filter", "--filter"),
+        ("cas_partition", "--cas-partition"),
+        ("ccf_rank", "--ccf-rank"),
+    ):
+        if args.get(key) is not None:
+            cli.append(f"{flag}={args[key]}")
+    if args.get("is_top") is True:
+        cli.append("--is-top")
+    elif args.get("is_top") is False:
+        cli.append("--no-is-top")
+    if args.get("include_inactive"):
+        cli.append("--include-inactive")
+    for key, flag in (("page", "--page"), ("page_size", "--page-size")):
+        if args.get(key) is not None:
+            cli.append(f"{flag}={int(args[key])}")
+    return cli, None
+
+
+def _build_journals_sync_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["journals", "sync"]
+    dry_run = True if args.get("dry_run") is None else bool(args.get("dry_run"))
+    cli.append("--dry-run" if dry_run else "--apply")
+    if args.get("overwrite"):
+        cli.append("--overwrite")
+    if args.get("merge_conferences"):
+        cli.append("--merge-conferences")
+    if args.get("create_missing") is False:
+        cli.append("--no-create-missing")
+    return cli, None
+
+
+def _build_journals_merge_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    source_ids = args.get("source_ids") or []
+    if not source_ids:
+        raise ValueError("source_ids must be a non-empty list of integers.")
+    cli = ["journals", "merge"]
+    cli.extend(_csv_int_arg("--source-ids", source_ids))
+    cli.extend(["--", str(int(args["target_id"]))])
+    return cli, None
+
+
+def _build_suggested_metadata_list_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["suggested-metadata", "list"]
+    if args.get("group") is not None:
+        cli.append(f"--group={int(args['group'])}")
+    if args.get("q") is not None:
+        cli.append(f"--q={args['q']}")
+    for key, flag in (("page", "--page"), ("page_size", "--page-size")):
+        if args.get(key) is not None:
+            cli.append(f"{flag}={int(args[key])}")
+    return cli, None
+
+
+def _build_suggested_metadata_review_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    action = str(args["action"]).strip().lower()
+    if action not in {"accept", "dismiss"}:
+        raise ValueError("action must be 'accept' or 'dismiss'.")
+    cli = ["suggested-metadata", action]
+    ids: list[int] = []
+    if args.get("material_id") is not None:
+        ids.append(int(args["material_id"]))
+    for mid in args.get("material_ids") or []:
+        ids.append(int(mid))
+    ids = list(dict.fromkeys(ids))
+    if not ids:
+        raise ValueError("Provide material_id or material_ids.")
+    cli.extend(_csv_int_arg("--material-ids", ids))
+    if action == "accept" and args.get("fields"):
+        cli.extend(_str_list_arg("--fields", args.get("fields")))
+    if args.get("expected_updated_at") is not None:
+        cli.append(f"--expected-updated-at={args['expected_updated_at']}")
+    return cli, None
+
+
+def _build_material_reextract_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["reextract"]
+    if args.get("expected_updated_at") is not None:
+        cli.append(f"--expected-updated-at={args['expected_updated_at']}")
+    cli.extend(["--", str(int(args["material_id"]))])
+    return cli, None
+
+
+def _build_bulk_review_args(args: dict[str, Any]) -> tuple[list[str], str | None]:
+    cli = ["bulk-review"]
+    cli.extend(_csv_int_arg("--ids", args.get("ids")))
+    if args.get("expected_updated_at") is not None:
+        cli.append(f"--expected-updated-at={args['expected_updated_at']}")
+    if args.get("lifecycle_status") is not None:
+        cli.append(f"--lifecycle-status={args['lifecycle_status']}")
+    if args.get("clear_assigned_reviewer"):
+        cli.append("--clear-assigned-reviewer")
+    elif args.get("assigned_reviewer") is not None:
+        cli.append(f"--assigned-reviewer={args['assigned_reviewer']}")
+    if args.get("clear_due_date"):
+        cli.append("--clear-due-date")
+    elif args.get("due_date") is not None:
+        cli.append(f"--due-date={args['due_date']}")
+    if args.get("clear_due_note"):
+        cli.append("--clear-due-note")
+    elif args.get("due_note") is not None:
+        cli.append(f"--due-note={args['due_note']}")
+    dry_run = True if args.get("dry_run") is None else bool(args.get("dry_run"))
+    if dry_run:
+        cli.append("--dry-run")
+    return cli, None
+
+
 TOOL_SPECS: dict[str, dict[str, Any]] = {
     "teaminfo_whoami": {
         "description": "Show active profile, server URL, current user, and token scopes via /api/v1/me/.",
@@ -1161,6 +1340,10 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "record_type": {"type": "string"},
                 "type": {"type": "string"},
                 "year": {"type": "integer"},
+                "year_from": {"type": "integer"},
+                "year_to": {"type": "integer"},
+                "cas_partition": {"type": "string"},
+                "ccf_rank": {"type": "string"},
                 "after": {"type": "string"},
                 "before": {"type": "string"},
                 "document_after": {"type": "string"},
@@ -1244,6 +1427,10 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
                     "enum": ["gbt7714", "apa", "bibtex", "json", "ris", "csljson", "ieee", "csv", "xlsx"],
                 },
                 "year": {"type": "integer"},
+                "year_from": {"type": "integer"},
+                "year_to": {"type": "integer"},
+                "cas_partition": {"type": "string"},
+                "ccf_rank": {"type": "string"},
                 "author": {"type": "string"},
                 "author_role": {"type": "string"},
                 "journal": {"type": "string"},
@@ -1260,13 +1447,25 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "builder": _build_cite_args,
     },
     "teaminfo_publications_compile": {
-        "description": "Compile filtered accessible publications into an annual/grant ZIP bundle (summary.xlsx, REPORT.md, references.bib, attachments).",
+        "description": "Compile filtered accessible publications into an annual/grant ZIP bundle (summary.xlsx, REPORT.md, references.bib, optional NOTES.md, attachments).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "ids": {"type": "array", "items": {"type": "integer"}},
+                "bundle_title": {"type": "string"},
                 "title": {"type": "string"},
+                "include_pdfs": {"type": "boolean", "default": True},
+                "include_notes": {"type": "boolean", "default": False},
+                "include_stats_sheet": {"type": "boolean", "default": True},
+                "format": {
+                    "type": "string",
+                    "enum": ["bibtex", "gbt7714", "apa", "ieee", "ris", "csljson"],
+                },
                 "year": {"type": "integer"},
+                "year_from": {"type": "integer"},
+                "year_to": {"type": "integer"},
+                "cas_partition": {"type": "string"},
+                "ccf_rank": {"type": "string"},
                 "author": {"type": "string"},
                 "author_role": {"type": "string"},
                 "journal": {"type": "string"},
@@ -1300,6 +1499,10 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "record_type": {"type": "string"},
                 "type": {"type": "string"},
                 "year": {"type": "integer"},
+                "year_from": {"type": "integer"},
+                "year_to": {"type": "integer"},
+                "cas_partition": {"type": "string"},
+                "ccf_rank": {"type": "string"},
                 "after": {"type": "string"},
                 "before": {"type": "string"},
                 "document_after": {"type": "string"},
@@ -1463,6 +1666,16 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "record_type": {"type": "string"},
                 "document_date": {"type": "string"},
                 "clear_document_date": {"type": "boolean"},
+                "lifecycle_status": {
+                    "type": "string",
+                    "enum": ["draft", "in_review", "approved", "final", "archived"],
+                },
+                "assigned_reviewer": {"type": "string"},
+                "clear_assigned_reviewer": {"type": "boolean"},
+                "due_date": {"type": "string"},
+                "clear_due_date": {"type": "boolean"},
+                "due_note": {"type": "string"},
+                "clear_due_note": {"type": "boolean"},
                 "dry_run": {"type": "boolean", "default": True},
                 "authorization_confirmed": {"type": "boolean"},
                 "confirm_public": {"type": "boolean"},
@@ -1965,6 +2178,7 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "file": {"type": "string"},
                 "rows_json": {"type": "string"},
                 "dry_run": {"type": "boolean", "default": True},
+                "atomic": {"type": "boolean", "default": False},
             },
             "additionalProperties": False,
         },
@@ -2009,7 +2223,7 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "builder": _build_folder_template_create_args,
     },
     "teaminfo_folder_template_apply": {
-        "description": "Apply a folder template into a project group or target parent folder.",
+        "description": "Apply (or preview via dry_run) a folder template into a project group or target parent folder.",
         "inputSchema": {
             "type": "object",
             "required": ["group_id", "template_id"],
@@ -2017,10 +2231,26 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "group_id": {"type": "integer"},
                 "template_id": {"type": "integer"},
                 "parent_folder_id": {"type": "integer"},
+                "dry_run": {"type": "boolean"},
             },
             "additionalProperties": False,
         },
         "builder": _build_folder_template_apply_args,
+    },
+    "teaminfo_folder_template_backfill": {
+        "description": "Backfill missing required template folders on an existing project group.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["group_id"],
+            "properties": {
+                "group_id": {"type": "integer"},
+                "template_id": {"type": "integer"},
+                "parent_folder_id": {"type": "integer"},
+                "dry_run": {"type": "boolean"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_folder_template_backfill_args,
     },
     "teaminfo_collection_list": {
         "description": "List accessible personal and group reading lists / collections.",
@@ -2432,6 +2662,118 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         },
         "builder": _build_share_revoke_args,
     },
+    "teaminfo_journals_list": {
+        "description": "List and filter journal rankings (CAS partition, Top status, CCF rank, aliases, or unclassified).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "q": {"type": "string"},
+                "filter": {"type": "string", "enum": ["unclassified"]},
+                "cas_partition": {"type": "string"},
+                "ccf_rank": {"type": "string"},
+                "is_top": {"type": "boolean"},
+                "include_inactive": {"type": "boolean"},
+                "page": {"type": "integer", "minimum": 1},
+                "page_size": {"type": "integer", "minimum": 1, "maximum": 100},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_journals_list_args,
+    },
+    "teaminfo_journals_sync": {
+        "description": "Preview (dry_run=true default) or sync journal rankings from built-in offline CCF/CAS dictionary.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "dry_run": {"type": "boolean", "default": True},
+                "overwrite": {"type": "boolean", "default": False},
+                "merge_conferences": {"type": "boolean", "default": False},
+                "create_missing": {"type": "boolean", "default": True},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_journals_sync_args,
+    },
+    "teaminfo_journals_merge": {
+        "description": "Merge duplicate journal/conference records into a canonical target journal (staff only).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["target_id", "source_ids"],
+            "properties": {
+                "target_id": {"type": "integer"},
+                "source_ids": {"type": "array", "items": {"type": "integer"}, "minItems": 1},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_journals_merge_args,
+    },
+    "teaminfo_suggested_metadata_list": {
+        "description": "List pending suggested_metadata candidates across editable materials.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "group": {"type": "integer"},
+                "q": {"type": "string"},
+                "page": {"type": "integer", "minimum": 1},
+                "page_size": {"type": "integer", "minimum": 1, "maximum": 100},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_suggested_metadata_list_args,
+    },
+    "teaminfo_suggested_metadata_review": {
+        "description": "Accept (fill-blanks-only) or dismiss pending suggested_metadata for editable materials.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["action"],
+            "properties": {
+                "action": {"type": "string", "enum": ["accept", "dismiss"]},
+                "material_id": {"type": "integer"},
+                "material_ids": {"type": "array", "items": {"type": "integer"}},
+                "fields": {"type": "array", "items": {"type": "string"}},
+                "expected_updated_at": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_suggested_metadata_review_args,
+    },
+    "teaminfo_material_reextract": {
+        "description": "Trigger single-file PDF text re-extraction and forced OCR across all pages.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["material_id"],
+            "properties": {
+                "material_id": {"type": "integer"},
+                "expected_updated_at": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_material_reextract_args,
+    },
+    "teaminfo_bulk_review": {
+        "description": "Batch assign review metadata (lifecycle_status, assigned_reviewer, due_date, due_note) atomically (defaults to dry_run=true).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["ids"],
+            "properties": {
+                "ids": {"type": "array", "items": {"type": "integer"}, "minItems": 1},
+                "expected_updated_at": {"type": "string"},
+                "lifecycle_status": {
+                    "type": "string",
+                    "enum": ["draft", "in_review", "approved", "final", "archived"],
+                },
+                "assigned_reviewer": {"type": "string"},
+                "clear_assigned_reviewer": {"type": "boolean"},
+                "due_date": {"type": "string"},
+                "clear_due_date": {"type": "boolean"},
+                "due_note": {"type": "string"},
+                "clear_due_note": {"type": "boolean"},
+                "dry_run": {"type": "boolean", "default": True},
+            },
+            "additionalProperties": False,
+        },
+        "builder": _build_bulk_review_args,
+    },
 }
 
 _READ_ONLY_TOOLS = frozenset(
@@ -2467,6 +2809,8 @@ _READ_ONLY_TOOLS = frozenset(
         "teaminfo_group_memberships",
         "teaminfo_materials_export",
         "teaminfo_publications_compile",
+        "teaminfo_journals_list",
+        "teaminfo_suggested_metadata_list",
     }
 )
 
@@ -2481,6 +2825,7 @@ _DESTRUCTIVE_TOOLS = frozenset(
         "teaminfo_tag_merge",
         "teaminfo_group_remove_member",
         "teaminfo_share_revoke",
+        "teaminfo_journals_merge",
     }
 )
 
@@ -2492,17 +2837,23 @@ _IDEMPOTENT_MUTATIONS = frozenset(
         "teaminfo_folder_lock",
         "teaminfo_notification_read",
         "teaminfo_review",
+        "teaminfo_bulk_review",
         "teaminfo_update_material",
         "teaminfo_folder_rename",
         "teaminfo_folder_move",
         "teaminfo_folder_restore",
+        "teaminfo_folder_template_apply",
+        "teaminfo_folder_template_backfill",
         "teaminfo_restore",
         "teaminfo_version_restore",
         "teaminfo_version_retry",
+        "teaminfo_material_reextract",
         "teaminfo_lifecycle_transition",
         "teaminfo_bulk_lifecycle",
         "teaminfo_bulk_metadata",
         "teaminfo_adopt_metadata",
+        "teaminfo_suggested_metadata_review",
+        "teaminfo_journals_sync",
         "teaminfo_collection_add_item",
         "teaminfo_collection_reorder",
         "teaminfo_group_set_role",
@@ -2568,6 +2919,8 @@ _PROFILE_READ = frozenset(
         "teaminfo_collection_export",
         "teaminfo_tag_list",
         "teaminfo_folder_template_list",
+        "teaminfo_journals_list",
+        "teaminfo_suggested_metadata_list",
     }
 )
 
@@ -2581,6 +2934,8 @@ TOOL_PROFILES: dict[str, frozenset[str]] = {
             "teaminfo_update_material",
             "teaminfo_version_replace",
             "teaminfo_adopt_metadata",
+            "teaminfo_suggested_metadata_review",
+            "teaminfo_material_reextract",
             "teaminfo_convert_to_zip",
             "teaminfo_publications_compile",
             "teaminfo_materials_export",
@@ -2616,6 +2971,8 @@ TOOL_PROFILES: dict[str, frozenset[str]] = {
             "teaminfo_star",
             "teaminfo_unstar",
             "teaminfo_review",
+            "teaminfo_bulk_review",
+            "teaminfo_suggested_metadata_review",
             "teaminfo_lifecycle_transition",
             "teaminfo_share_create",
             "teaminfo_share_revoke",
@@ -2625,6 +2982,7 @@ TOOL_PROFILES: dict[str, frozenset[str]] = {
     | frozenset(
         {
             "teaminfo_organize_materials",
+            "teaminfo_bulk_review",
             "teaminfo_folder_create",
             "teaminfo_folder_rename",
             "teaminfo_folder_move",
@@ -2633,7 +2991,12 @@ TOOL_PROFILES: dict[str, frozenset[str]] = {
             "teaminfo_folder_lock",
             "teaminfo_folder_template_create",
             "teaminfo_folder_template_apply",
+            "teaminfo_folder_template_backfill",
+            "teaminfo_journals_sync",
+            "teaminfo_journals_merge",
             "teaminfo_material_lock",
+            "teaminfo_material_reextract",
+            "teaminfo_suggested_metadata_review",
             "teaminfo_soft_delete",
             "teaminfo_restore",
             "teaminfo_version_restore",

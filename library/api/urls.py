@@ -19,6 +19,16 @@ urlpatterns = [
     path("materials/bulk/lifecycle/", views_write_materials.materials_bulk_lifecycle, name="materials_bulk_lifecycle"),
     path("materials/batch-organize/", views_write.materials_batch_organize, name="materials_batch_organize"),
     path(
+        "materials/suggested-metadata/",
+        views_read.materials_suggested_metadata,
+        name="materials_suggested_metadata",
+    ),
+    path(
+        "materials/suggested-metadata/review/",
+        views_write_materials.materials_suggested_metadata_review,
+        name="materials_suggested_metadata_review",
+    ),
+    path(
         "materials/<int:material_id>/",
         auth.agent_method_dispatch(
             {
@@ -58,6 +68,11 @@ urlpatterns = [
         "materials/<int:material_id>/convert-to-zip/",
         views_write_materials.material_convert_to_zip,
         name="material_convert_to_zip",
+    ),
+    path(
+        "materials/<int:material_id>/reextract/",
+        views_write_materials.material_reextract,
+        name="material_reextract",
     ),
     path("materials/<int:material_id>/star/", views_write.material_star, name="material_star"),
     path("materials/<int:material_id>/annotations/", views_write.material_annotations, name="material_annotations"),
@@ -125,6 +140,17 @@ urlpatterns = [
         name="project_transfer_ownership",
     ),
     path("projects/<int:group_id>/apply-template/", views_write.project_apply_template, name="project_apply_template"),
+    path(
+        "projects/<int:group_id>/backfill-template/",
+        views_write.project_backfill_template,
+        name="project_backfill_template",
+    ),
+    path("groups/<int:group_id>/apply-template/", views_write.project_apply_template, name="group_apply_template"),
+    path(
+        "groups/<int:group_id>/backfill-template/",
+        views_write.project_backfill_template,
+        name="group_backfill_template",
+    ),
     path("folder-templates/", views_write.folder_templates, name="folder_templates"),
     path("folders/<int:folder_id>/", views_write.folder_detail, name="folder_detail"),
     path("folders/<int:folder_id>/lock/", views_write.folder_lock, name="folder_lock"),
@@ -167,6 +193,39 @@ urlpatterns = [
         "publications/match-pdfs/",
         views_write_publications_match.publications_match_pdfs,
         name="publications_match_pdfs",
+    ),
+    path(
+        "journals/",
+        auth.agent_method_dispatch(
+            {
+                "GET": ("read", views_read._journals_list_view),
+                "POST": ("write", views_write._journal_create_view),
+            }
+        ),
+        name="journals_list_create",
+    ),
+    path("journals/sync/", views_write.journal_sync, name="journal_sync"),
+    path("journals/merge/", views_write.journal_merge, name="journal_merge"),
+    path(
+        "journals/io/",
+        auth.agent_method_dispatch(
+            {
+                "GET": ("read", views_read._journal_io_export_view),
+                "POST": ("write", views_write._journal_io_import_view),
+            }
+        ),
+        name="journal_io",
+    ),
+    path(
+        "journals/<int:journal_id>/",
+        auth.agent_method_dispatch(
+            {
+                "GET": ("read", views_read._journal_detail_view),
+                "PATCH": ("write", views_write._journal_update_view),
+                "DELETE": ("write", views_write._journal_delete_view),
+            }
+        ),
+        name="journal_detail",
     ),
     path("stats/research/", views_stats.research_stats, name="research_stats"),
     path("search/passages/", views_read.search_passages, name="search_passages"),

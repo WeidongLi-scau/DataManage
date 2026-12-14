@@ -117,6 +117,11 @@ from .archives_diff import (
     _material_zip_entries_view,
     _material_zip_entry_download_view,
 )
+from .journals import (
+    _journal_detail_view,
+    _journal_io_export_view,
+    _journals_list_view,
+)
 from .materials import (
     _collection_candidate_materials_view,
     _material_detail_view,
@@ -128,6 +133,7 @@ from .materials import (
     _materials_deleted_view,
     _materials_export_view,
     _materials_list_view,
+    _materials_suggested_metadata_view,
 )
 from .publications import (
     _collection_export_view,
@@ -172,6 +178,7 @@ publications_list = agent_method_dispatch({"GET": ("read", _publications_list_vi
 publications_compile = agent_method_dispatch({"GET": ("read", _publications_compile_view)})
 collection_export = agent_method_dispatch({"GET": ("read", _collection_export_view)})
 materials_export = agent_method_dispatch({"GET": ("read", _materials_export_view)})
+materials_suggested_metadata = agent_method_dispatch({"GET": ("read", _materials_suggested_metadata_view)})
 
 __all__ = [
     "MATERIAL_SORT_KEYS",
@@ -206,6 +213,9 @@ __all__ = [
     "_format_citations_response",
     "_is_search_materials_patched",
     "_item_document_date",
+    "_journal_detail_view",
+    "_journal_io_export_view",
+    "_journals_list_view",
     "_material_detail_view",
     "_material_diff_view",
     "_material_download_view",
@@ -219,6 +229,7 @@ __all__ = [
     "_materials_deleted_view",
     "_materials_export_view",
     "_materials_list_view",
+    "_materials_suggested_metadata_view",
     "_notifications_list_view",
     "_paginate_sequence",
     "_parse_fields_or_error",
@@ -295,6 +306,7 @@ __all__ = [
     "materials_deleted",
     "materials_export",
     "materials_list",
+    "materials_suggested_metadata",
     "normalize_cas_partition",
     "normalize_ccf_rank",
     "notifications_list",

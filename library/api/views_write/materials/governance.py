@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import transaction
@@ -7,11 +8,13 @@ from django.utils import timezone
 from django.utils.dateparse import parse_date
 
 from ....context_processors import invalidate_unread_notification_cache
-from ....models import Folder, Material, MaterialCategory, PublicationMetadata
+from ....models import Folder, Material, MaterialCategory, MaterialVersion, PublicationMetadata, UploadBatchItem
 from ....permissions import (
+    _material_is_locked,
     accessible_groups,
     accessible_materials,
     can_edit_material,
+    is_restricted_security_role,
     is_unrestricted_staff,
     managed_group_id_set,
 )
@@ -47,11 +50,19 @@ from ....services.material_ops import (
     transition_material_lifecycle,
     update_material_review_metadata,
 )
+from ....services.metadata_extract import _match_journal_by_issn_or_name
 from ....services.metadata_schemas import normalize_extra_metadata
 from ....services.notifications import accessible_notifications, serialize_notification, unread_notification_count
 from ....services.uploads import rollback_blob_cleanup
 from ....services.validation import parse_ascii_int, strip_nul
-from ....views._helpers import _call_enqueue_index_materials, _call_enqueue_processing, _version_token
+from ....views._helpers import (
+    _ORIG_RQ_QUEUE_DEPTH,
+    _call_enqueue_index_materials,
+    _call_enqueue_processing,
+    _compat,
+    _rq_queue_depth,
+    _version_token,
+)
 from ....views.materials import (
     _append_unique_note,
     _build_suggested_metadata_card,
@@ -1018,6 +1029,7 @@ def _materials_bulk_metadata_view(request):
         )
 
     content_type = (request.content_type or "").split(";")[0].strip().lower()
+    atomic_batch = False
     if content_type.startswith("multipart/"):
         post_data, files_data, err = parse_multipart_request(request)
         if err is not None:
@@ -1025,6 +1037,11 @@ def _materials_bulk_metadata_view(request):
         dry_run, err = parse_bool_value(post_data.get("dry_run"), field_name="dry_run", default=True)
         if err is not None:
             return err
+        raw_atomic = post_data.get("atomic") if "atomic" in post_data else post_data.get("atomic_batch")
+        if raw_atomic is not None and str(raw_atomic).strip() != "":
+            atomic_batch, err = parse_bool_value(raw_atomic, field_name="atomic", default=False)
+            if err is not None:
+                return err
         uploaded_file = files_data.get("metadata_file") or files_data.get("file")
         if uploaded_file is None:
             return api_error(
@@ -1050,6 +1067,11 @@ def _materials_bulk_metadata_view(request):
         dry_run, err = parse_bool_value(payload.get("dry_run"), field_name="dry_run", default=True)
         if err is not None:
             return err
+        raw_atomic = payload.get("atomic") if "atomic" in payload else payload.get("atomic_batch")
+        if raw_atomic is not None:
+            atomic_batch, err = parse_bool_value(raw_atomic, field_name="atomic", default=False)
+            if err is not None:
+                return err
         raw_rows = payload.get("rows")
         if not isinstance(raw_rows, list) or not raw_rows:
             return api_error(
@@ -1088,6 +1110,7 @@ def _materials_bulk_metadata_view(request):
         token=token,
         enqueue_index_fn=_reindex,
         scope_group_ids=managed_ids,
+        atomic_batch=bool(atomic_batch),
     )
     if not dry_run and result["updated_count"] > 0:
         bump_facet_catalog_version()
@@ -1096,6 +1119,8 @@ def _materials_bulk_metadata_view(request):
             request,
             "material.bulk_metadata.update",
             details={
+                "atomic_batch": bool(atomic_batch),
+                "rolled_back": bool(result.get("rolled_back")),
                 "total_rows": result["total_rows"],
                 "updated_count": result["updated_count"],
                 "error_count": result["error_count"],
@@ -1109,6 +1134,20 @@ def _materials_bulk_metadata_view(request):
             "CONFLICT_OPTIMISTIC_LOCK",
             "One or more rows failed optimistic lock verification.",
             status=409,
+            details=result,
+        )
+    if not dry_run and result.get("rolled_back"):
+        if result["acl_error_count"] > 0 and result["error_count"] == 0:
+            return api_error(
+                "PERMISSION_DENIED",
+                "Atomic bulk metadata update rolled back due to permission or lock restrictions.",
+                status=403,
+                details=result,
+            )
+        return api_error(
+            "VALIDATION_ERROR",
+            "Atomic bulk metadata update rolled back due to row validation errors.",
+            status=400,
             details=result,
         )
     return api_json_response(result)
@@ -1339,12 +1378,770 @@ def _material_review_view(request, material_id: int):
     )
 
 
+def _review_single_suggested_metadata(
+    request,
+    *,
+    user,
+    token,
+    material_id: int,
+    norm_action: str,
+    expected_updated_at: str = "",
+    selected_fields: set[str] | None = None,
+    managed_ids: set[int] | None = None,
+    accessible_materials_fn,
+    can_edit_material_fn,
+    audit_fn,
+    enqueue_index_fn,
+) -> dict:
+    with transaction.atomic():
+        raw_folder_id = (
+            Material.objects.filter(pk=material_id, deleted_at__isnull=True).values_list("folder_id", flat=True).first()
+        )
+        if raw_folder_id:
+            Folder.objects.select_for_update().filter(pk=raw_folder_id, deleted_at__isnull=True).first()
+        locked = (
+            Material.objects.select_for_update(of=("self",))
+            .select_related(
+                "folder", "folder__group", "folder__parent", "publication", "publication__journal", "current_version"
+            )
+            .defer("current_version__extracted_text")
+            .prefetch_related("groups", "collections")
+            .filter(pk=material_id, deleted_at__isnull=True)
+            .first()
+        )
+        if (
+            locked is None
+            or (locked.folder_id and locked.folder.deleted_at is not None)
+            or not accessible_materials_fn(user, token=token).filter(pk=locked.pk).exists()
+        ):
+            return {"status": "not_found", "material_id": material_id}
+
+        if is_restricted_security_role(user):
+            return {
+                "status": "forbidden",
+                "material_id": material_id,
+                "title": locked.title,
+                "error": "Security roles cannot review suggested metadata.",
+            }
+
+        if not can_edit_material_fn(user, locked, managed_group_ids=managed_ids, token=token):
+            return {
+                "status": "forbidden",
+                "material_id": material_id,
+                "title": locked.title,
+                "error": "Material or folder is locked, or you lack edit permission.",
+            }
+
+        if locked.lifecycle_status == Material.LifecycleStatus.ARCHIVED and not (
+            is_unrestricted_staff(user, token=token)
+            or (
+                managed_ids is not None
+                and bool({g.pk for g in locked.groups.all() if g.is_active}.issubset(managed_ids))
+            )
+        ):
+            return {
+                "status": "forbidden",
+                "material_id": material_id,
+                "title": locked.title,
+                "error": "Material is archived and locked; only managers or staff can edit.",
+            }
+
+        if expected_updated_at:
+            matched, reason = matches_expected_updated_at(expected_updated_at, locked.updated_at)
+            if not matched:
+                return {
+                    "status": "conflict",
+                    "material_id": locked.pk,
+                    "title": locked.title,
+                    "reason": reason,
+                    "expected_updated_at": expected_updated_at,
+                    "current_updated_at": iso_dt(locked.updated_at),
+                    "current_version_token": _version_token(locked.updated_at),
+                    "locked": locked,
+                }
+
+        ver = locked.current_version
+        if ver is None or not isinstance(ver.suggested_metadata, dict) or not ver.suggested_metadata:
+            return {"status": "noop", "material_id": locked.pk, "title": locked.title, "adopted_fields": []}
+
+        if norm_action == "dismiss":
+            sugg_meta = dict(ver.suggested_metadata or {})
+            if not sugg_meta.get("queue_dismissed"):
+                sugg_meta["queue_dismissed"] = True
+                sugg_meta["dismissed_by"] = user.pk
+                sugg_meta["dismissed_at"] = timezone.now().isoformat()
+                ver.suggested_metadata = sugg_meta
+                ver.save(update_fields=["suggested_metadata", "updated_at"])
+                audit_fn(
+                    request,
+                    "material.suggested_metadata.dismiss",
+                    locked,
+                    details={"version_id": ver.pk},
+                )
+            return {
+                "status": "dismissed",
+                "material_id": locked.pk,
+                "title": locked.title,
+                "adopted_fields": [],
+                "expected_updated_at": _version_token(locked.updated_at),
+            }
+
+        sugg = _extract_suggested_field_values(ver.suggested_metadata)
+        card = _build_suggested_metadata_card(locked, ver)
+        if not sugg or not card:
+            return {"status": "noop", "material_id": locked.pk, "title": locked.title, "adopted_fields": []}
+
+        blank_keys = [f["key"] for f in card["fields"] if f["is_blank"]]
+        if selected_fields is not None:
+            blank_keys = [k for k in blank_keys if k in selected_fields]
+        if not blank_keys:
+            return {"status": "noop", "material_id": locked.pk, "title": locked.title, "adopted_fields": []}
+
+        before_map = _material_audit_snapshot(locked)
+        adopted_fields: list[str] = []
+        mat_update_fields: set[str] = set()
+        extra = dict(locked.extra_metadata or {})
+        extra_changed = False
+        pub = getattr(locked, "publication", None)
+        pub_changed = False
+        pub_created = False
+
+        def _ensure_pub():
+            nonlocal pub, pub_created
+            if pub is None:
+                pub = PublicationMetadata(material=locked)
+                pub_created = True
+            return pub
+
+        for key in blank_keys:
+            val = sugg.get(key, "")
+            if not val:
+                continue
+            if key == "title":
+                orig_name = (getattr(ver, "original_name", "") or "").strip()
+                orig_stem = Path(orig_name).stem if orig_name else ""
+                title_is_auto = bool(
+                    orig_name and locked.title.strip().casefold() in {orig_name.casefold(), orig_stem.casefold()}
+                )
+                if (title_is_auto or not locked.title.strip()) and locked.title != val[:255]:
+                    locked.title = val[:255]
+                    mat_update_fields.add("title")
+                    adopted_fields.append("title")
+            elif key == "description":
+                if not (locked.description or "").strip():
+                    locked.description = val
+                    mat_update_fields.add("description")
+                    adopted_fields.append("description")
+            elif key == "keywords":
+                if not (locked.tags or "").strip():
+                    merged = normalize_tags_value(val)
+                    if merged:
+                        locked.tags = merged[:500]
+                        mat_update_fields.add("tags")
+                        adopted_fields.append("keywords")
+            elif key == "document_date":
+                if locked.record_type != Material.RecordType.PUBLICATION and locked.document_date is None:
+                    parsed = parse_date(val[:10])
+                    if parsed is not None:
+                        locked.document_date = parsed
+                        mat_update_fields.add("document_date")
+                        adopted_fields.append("document_date")
+            elif key == "author":
+                if locked.record_type == Material.RecordType.PUBLICATION or pub is not None:
+                    p = _ensure_pub()
+                    if not (p.authors or "").strip():
+                        p.authors = val
+                        pub_changed = True
+                        adopted_fields.append("author")
+                elif locked.record_type == Material.RecordType.THESIS:
+                    if not str(extra.get("student_name") or "").strip():
+                        extra["student_name"] = val[:120]
+                        extra_changed = True
+                        adopted_fields.append("author")
+                else:
+                    new_note = _append_unique_note(str(extra.get("source_note") or ""), f"作者: {val}")
+                    if new_note != str(extra.get("source_note") or ""):
+                        extra["source_note"] = new_note
+                        extra_changed = True
+                        adopted_fields.append("author")
+            elif key == "doi":
+                if locked.record_type == Material.RecordType.PUBLICATION or pub is not None:
+                    p = _ensure_pub()
+                    if not (p.doi or "").strip():
+                        p.doi = val[:255]
+                        if not (p.url or "").strip():
+                            p.url = f"https://doi.org/{val}"[:500]
+                        pub_changed = True
+                        adopted_fields.append("doi")
+                else:
+                    new_note = _append_unique_note(str(extra.get("source_note") or ""), f"DOI: {val}")
+                    if new_note != str(extra.get("source_note") or ""):
+                        extra["source_note"] = new_note
+                        extra_changed = True
+                        adopted_fields.append("doi")
+            elif key == "arxiv_id":
+                if not str(extra.get("arxiv_id") or "").strip():
+                    extra["arxiv_id"] = val[:120]
+                    extra_changed = True
+                    adopted_fields.append("arxiv_id")
+                if locked.record_type == Material.RecordType.PUBLICATION or pub is not None:
+                    p = _ensure_pub()
+                    if not (p.url or "").strip():
+                        p.url = f"https://arxiv.org/abs/{val}"[:500]
+                        pub_changed = True
+            elif key == "year":
+                y_int = parse_ascii_int(val, min_value=1500, max_value=2200)
+                if y_int is not None:
+                    if locked.record_type == Material.RecordType.PUBLICATION or pub is not None:
+                        p = _ensure_pub()
+                        if not p.publication_year:
+                            p.publication_year = y_int
+                            pub_changed = True
+                            adopted_fields.append("year")
+                    elif locked.record_type == Material.RecordType.PROJECT:
+                        if not str(extra.get("project_year") or "").strip():
+                            extra["project_year"] = str(y_int)
+                            extra_changed = True
+                            adopted_fields.append("year")
+                    elif locked.record_type == Material.RecordType.THESIS:
+                        if not str(extra.get("graduation_year") or "").strip():
+                            extra["graduation_year"] = str(y_int)
+                            extra_changed = True
+                            adopted_fields.append("year")
+                    else:
+                        new_note = _append_unique_note(str(extra.get("source_note") or ""), f"年份: {y_int}")
+                        if new_note != str(extra.get("source_note") or ""):
+                            extra["source_note"] = new_note
+                            extra_changed = True
+                            adopted_fields.append("year")
+            elif key == "publication_month":
+                if locked.record_type == Material.RecordType.PUBLICATION or pub is not None:
+                    m_int = parse_ascii_int(val, min_value=1, max_value=12)
+                    if m_int is not None:
+                        p = _ensure_pub()
+                        if not p.publication_month:
+                            p.publication_month = m_int
+                            pub_changed = True
+                            adopted_fields.append("publication_month")
+            elif key == "publication_date":
+                if locked.record_type == Material.RecordType.PUBLICATION or pub is not None:
+                    parsed_pd = parse_date(val[:10])
+                    if parsed_pd is not None:
+                        p = _ensure_pub()
+                        if p.publication_date is None:
+                            p.publication_date = parsed_pd
+                            if not p.publication_year:
+                                p.publication_year = parsed_pd.year
+                            if not p.publication_month:
+                                p.publication_month = parsed_pd.month
+                            pub_changed = True
+                            adopted_fields.append("publication_date")
+            elif key == "journal_name":
+                if locked.record_type == Material.RecordType.PUBLICATION or pub is not None:
+                    p = _ensure_pub()
+                    if not (p.journal_name or "").strip():
+                        p.journal_name = val[:255]
+                        pub_changed = True
+                        adopted_fields.append("journal_name")
+            elif key == "issn":
+                if not str(extra.get("issn") or "").strip():
+                    extra["issn"] = val[:32]
+                    extra_changed = True
+                    adopted_fields.append("issn")
+            elif key == "volume":
+                if locked.record_type == Material.RecordType.PUBLICATION or pub is not None:
+                    p = _ensure_pub()
+                    if not (p.volume or "").strip():
+                        p.volume = val[:80]
+                        pub_changed = True
+                        adopted_fields.append("volume")
+            elif key == "issue":
+                if locked.record_type == Material.RecordType.PUBLICATION or pub is not None:
+                    p = _ensure_pub()
+                    if not (p.issue or "").strip():
+                        p.issue = val[:80]
+                        pub_changed = True
+                        adopted_fields.append("issue")
+            elif key == "pages":
+                if locked.record_type == Material.RecordType.PUBLICATION or pub is not None:
+                    p = _ensure_pub()
+                    if not (p.pages or "").strip():
+                        p.pages = val[:120]
+                        pub_changed = True
+                        adopted_fields.append("pages")
+            elif key == "url":
+                if locked.record_type == Material.RecordType.PUBLICATION or pub is not None:
+                    p = _ensure_pub()
+                    if not (p.url or "").strip():
+                        p.url = val[:500]
+                        pub_changed = True
+                        adopted_fields.append("url")
+
+        if (locked.record_type == Material.RecordType.PUBLICATION or pub is not None) and any(
+            k in adopted_fields for k in ("journal_name", "issn")
+        ):
+            p = _ensure_pub()
+            if p.journal_id is None:
+                matched_j, clean_issn = _match_journal_by_issn_or_name(
+                    issn=sugg.get("issn", "") or str(extra.get("issn") or ""),
+                    journal_name=p.journal_name or sugg.get("journal_name", ""),
+                )
+                if matched_j is not None:
+                    p.journal = matched_j
+                    pub_changed = True
+                    if not (p.journal_name or "").strip():
+                        p.journal_name = matched_j.name[:255]
+                    if clean_issn and not (matched_j.issn or "").strip():
+                        matched_j.issn = clean_issn[:32]
+                        matched_j.save(update_fields=["issn"])
+
+        if extra_changed:
+            cleaned_extra, _ = normalize_extra_metadata(extra, strict=False)
+            locked.extra_metadata = cleaned_extra
+            mat_update_fields.add("extra_metadata")
+
+        if pub is not None and pub_changed:
+            pub.save()
+            if pub_created:
+                locked.publication = pub
+
+        if adopted_fields:
+            sugg_meta = dict(ver.suggested_metadata or {})
+            sugg_meta["queue_dismissed"] = True
+            sugg_meta["queue_accepted_at"] = timezone.now().isoformat()
+            ver.suggested_metadata = sugg_meta
+            ver.save(update_fields=["suggested_metadata", "updated_at"])
+
+            mat_update_fields.add("updated_at")
+            locked.save(update_fields=sorted(mat_update_fields))
+            after_map = _material_audit_snapshot(locked)
+            audit_fn(
+                request,
+                "material.metadata.adopt",
+                locked,
+                details={
+                    "queue": True,
+                    "adopted_fields": adopted_fields,
+                    **build_audit_diff(before_map, after_map),
+                },
+            )
+            vids = [locked.current_version_id] if locked.current_version_id else []
+            transaction.on_commit(
+                lambda mid=locked.pk, version_ids=vids: enqueue_index_fn([mid], version_ids=version_ids)
+            )
+            transaction.on_commit(bump_facet_catalog_version)
+
+        return {
+            "status": "adopted" if adopted_fields else "noop",
+            "material_id": locked.pk,
+            "title": locked.title,
+            "adopted_fields": adopted_fields,
+            "expected_updated_at": _version_token(locked.updated_at),
+        }
+
+
+def _materials_suggested_metadata_review_view(request):
+    user = request.agent_user
+    token = request.agent_token
+    if is_restricted_security_role(user):
+        return api_error(
+            "PERMISSION_DENIED",
+            "Security roles cannot review suggested metadata.",
+            status=403,
+        )
+
+    payload, err = parse_json_body(request, required=True)
+    if err is not None:
+        return err
+
+    raw_action = strip_nul(str(payload.get("action") or "")).strip().lower()
+    action_map = {
+        "accept": "accept",
+        "accept_one": "accept",
+        "batch_accept": "accept",
+        "dismiss": "dismiss",
+        "dismiss_one": "dismiss",
+        "batch_dismiss": "dismiss",
+    }
+    norm_action = action_map.get(raw_action)
+    if not norm_action:
+        return api_error(
+            "VALIDATION_ERROR",
+            "Invalid action; expected 'accept' or 'dismiss'.",
+            details={"field": "action", "allowed": ["accept", "dismiss"]},
+        )
+
+    raw_fields = payload.get("fields") if "fields" in payload else payload.get("selected_fields")
+    selected_fields: set[str] | None = None
+    if raw_fields is not None:
+        if not isinstance(raw_fields, list) or not all(isinstance(f, str) and f.strip() for f in raw_fields):
+            return api_error(
+                "VALIDATION_ERROR",
+                "fields must be a list of non-empty field names.",
+                details={"field": "fields"},
+            )
+        selected_fields = {f.strip() for f in raw_fields}
+
+    targets: list[tuple[int, str]] = []
+    single_mode = False
+    raw_expected_map = payload.get("expected_updated_ats")
+    if raw_expected_map is not None and not isinstance(raw_expected_map, dict):
+        return api_error(
+            "VALIDATION_ERROR",
+            "expected_updated_ats must be an object mapping material_id to token.",
+            details={"field": "expected_updated_ats"},
+        )
+
+    if "items" in payload and payload["items"] is not None:
+        raw_items = payload["items"]
+        if not isinstance(raw_items, list) or not raw_items:
+            return api_error("VALIDATION_ERROR", "items must be a non-empty list.", details={"field": "items"})
+        if len(raw_items) > _MAX_BATCH_ITEMS:
+            return api_error(
+                "VALIDATION_ERROR",
+                f"Maximum {_MAX_BATCH_ITEMS} items per request.",
+                details={"field": "items", "max_items": _MAX_BATCH_ITEMS},
+            )
+        seen_ids: set[int] = set()
+        for idx, entry in enumerate(raw_items):
+            if not isinstance(entry, dict):
+                return api_error(
+                    "VALIDATION_ERROR",
+                    f"items[{idx}] must be an object.",
+                    details={"field": "items", "index": idx},
+                )
+            mid, err = _parse_int_value(entry.get("material_id", entry.get("id")), field_name="material_id")
+            if err is not None:
+                return err
+            if mid not in seen_ids:
+                seen_ids.add(mid)
+                exp_tok = strip_nul(str(entry.get("expected_updated_at") or "")).strip()
+                targets.append((mid, exp_tok))
+    elif "material_ids" in payload and payload["material_ids"] is not None:
+        id_list, err = _parse_int_list(payload["material_ids"], field_name="material_ids")
+        if err is not None:
+            return err
+        if not id_list:
+            return api_error(
+                "VALIDATION_ERROR",
+                "material_ids must be a non-empty list.",
+                details={"field": "material_ids"},
+            )
+        if len(id_list) > _MAX_BATCH_ITEMS:
+            return api_error(
+                "VALIDATION_ERROR",
+                f"Maximum {_MAX_BATCH_ITEMS} items per request.",
+                details={"field": "material_ids", "max_items": _MAX_BATCH_ITEMS},
+            )
+        exp_map = raw_expected_map or {}
+        for mid in id_list:
+            exp_tok = strip_nul(str(exp_map.get(str(mid)) or exp_map.get(mid) or "")).strip()
+            targets.append((mid, exp_tok))
+    elif "material_id" in payload and payload["material_id"] is not None:
+        single_mode = True
+        mid, err = _parse_int_value(payload["material_id"], field_name="material_id")
+        if err is not None:
+            return err
+        exp_tok = strip_nul(str(payload.get("expected_updated_at") or "")).strip()
+        targets.append((mid, exp_tok))
+    else:
+        return api_error(
+            "VALIDATION_ERROR",
+            "Provide material_id, material_ids, or items.",
+            details={"fields": ["material_id", "material_ids", "items"]},
+        )
+
+    accessible_materials_fn = _mat_pkg_attr("accessible_materials", accessible_materials)
+    can_edit_material_fn = _mat_pkg_attr("can_edit_material", can_edit_material)
+    audit_fn = _mat_pkg_attr("audit_agent_api", audit_agent_api)
+    enqueue_index_fn = _mat_pkg_attr("_call_enqueue_index_materials", _call_enqueue_index_materials)
+    is_admin = is_unrestricted_staff(user, token=token)
+    managed_ids = None if is_admin else (managed_group_id_set(user, token=token) or set())
+    _, allowed_group_id_set, allowed_collection_id_set = _mat_pkg_attr("_user_access_sets", _user_access_sets)(
+        user, token=token
+    )
+
+    results = []
+    succeeded = 0
+    adopted_count = 0
+    dismissed_count = 0
+    conflicts = 0
+    forbidden = 0
+    not_found = 0
+    noop_count = 0
+    conflict_details = []
+
+    for mid, exp_tok in targets:
+        res = _review_single_suggested_metadata(
+            request,
+            user=user,
+            token=token,
+            material_id=mid,
+            norm_action=norm_action,
+            expected_updated_at=exp_tok,
+            selected_fields=selected_fields,
+            managed_ids=managed_ids,
+            accessible_materials_fn=accessible_materials_fn,
+            can_edit_material_fn=can_edit_material_fn,
+            audit_fn=audit_fn,
+            enqueue_index_fn=enqueue_index_fn,
+        )
+        st = res.get("status")
+        if st == "conflict":
+            locked_obj = res.pop("locked", None)
+            conflicts += 1
+            if single_mode and locked_obj is not None:
+                latest = _enrich_detail_payload(
+                    serialize_material_detail_for_user(
+                        locked_obj,
+                        user=user,
+                        allowed_group_id_set=allowed_group_id_set,
+                        allowed_collection_id_set=allowed_collection_id_set,
+                        token=token,
+                    ),
+                    locked_obj,
+                )
+                return optimistic_lock_error(
+                    res["expected_updated_at"],
+                    locked_obj.updated_at,
+                    latest_snapshot=latest,
+                    reason=res["reason"],
+                )
+            conflict_details.append(res)
+        elif st == "adopted":
+            succeeded += 1
+            adopted_count += 1
+        elif st == "dismissed":
+            succeeded += 1
+            dismissed_count += 1
+        elif st == "forbidden":
+            forbidden += 1
+        elif st == "not_found":
+            not_found += 1
+        else:
+            noop_count += 1
+        results.append(res)
+
+    if single_mode:
+        only = results[0]
+        if only["status"] == "not_found":
+            return api_error("NOT_FOUND", "Material not found.", status=404)
+        if only["status"] == "forbidden":
+            return api_error("PERMISSION_DENIED", only.get("error", "Permission denied."), status=403)
+    elif succeeded == 0:
+        if conflicts > 0 and forbidden == 0 and not_found == 0:
+            return api_error(
+                "CONFLICT_OPTIMISTIC_LOCK",
+                "One or more materials failed optimistic lock verification.",
+                status=409,
+                details={"conflicts": conflict_details, "results": results},
+            )
+        if forbidden > 0 and conflicts == 0 and not_found == 0:
+            return api_error(
+                "PERMISSION_DENIED",
+                "One or more materials are locked or not editable.",
+                status=403,
+                details={"results": results},
+            )
+        if not_found > 0 and conflicts == 0 and forbidden == 0:
+            return api_error(
+                "NOT_FOUND",
+                "One or more materials were not found.",
+                status=404,
+                details={"results": results},
+            )
+
+    out = {
+        "ok": True,
+        "action": norm_action,
+        "succeeded": succeeded,
+        "adopted_count": adopted_count,
+        "dismissed_count": dismissed_count,
+        "conflicts": conflicts,
+        "forbidden": forbidden,
+        "not_found": not_found,
+        "noop": noop_count,
+        "results": results,
+    }
+    if single_mode:
+        out["material_id"] = results[0]["material_id"]
+        out["status"] = results[0]["status"]
+        out["adopted_fields"] = results[0].get("adopted_fields", [])
+        if results[0].get("expected_updated_at"):
+            out["expected_updated_at"] = results[0]["expected_updated_at"]
+    return api_json_response(out)
+
+
+def _material_reextract_view(request, material_id: int):
+    user = request.agent_user
+    token = request.agent_token
+    accessible_materials_fn = _mat_pkg_attr("accessible_materials", accessible_materials)
+    can_edit_material_fn = _mat_pkg_attr("can_edit_material", can_edit_material)
+    audit_fn = _mat_pkg_attr("audit_agent_api", audit_agent_api)
+    enqueue_proc_fn = _mat_pkg_attr("_call_enqueue_processing", _call_enqueue_processing)
+
+    preview = (
+        accessible_materials_fn(user, token=token)
+        .select_related("folder", "folder__group", "current_version")
+        .defer("current_version__extracted_text")
+        .prefetch_related("groups")
+        .filter(pk=material_id)
+        .first()
+    )
+    if preview is None:
+        return api_error("NOT_FOUND", "Material not found.", status=404)
+
+    if is_restricted_security_role(user) or not can_edit_material_fn(user, preview, token=token):
+        msg = (
+            "Material or folder is locked; only group managers or staff can trigger re-extraction."
+            if _material_is_locked(preview)
+            else "You do not have permission to re-extract text or trigger OCR for this material."
+        )
+        return api_error("PERMISSION_DENIED", msg, status=403)
+
+    payload = {}
+    if request.body:
+        payload, err = parse_json_body(request, required=False)
+        if err is not None:
+            return err
+
+    cur_ver_ref = preview.current_version
+    if cur_ver_ref is None or (cur_ver_ref.extension or "").lower() != ".pdf":
+        return api_error(
+            "VALIDATION_ERROR",
+            "Only PDF materials support single-file re-extraction and forced OCR.",
+            details={"material_id": preview.pk},
+        )
+
+    if not settings.DEV_SYNC_FILE_PROCESSING:
+        max_depth = getattr(settings, "RQ_MAX_QUEUE_DEPTH", 500)
+        depth = _compat(
+            "_rq_queue_depth", _rq_queue_depth, _ORIG_RQ_QUEUE_DEPTH, "library.views", "library.views._helpers"
+        )()
+        if max_depth > 0 and depth is not None and depth >= max_depth:
+            return api_error(
+                "SERVICE_UNAVAILABLE",
+                "Background processing queue is busy; please retry later.",
+                status=503,
+                details={"queue_depth": depth, "max_depth": max_depth},
+            )
+
+    raw_expected = payload.get("expected_updated_at")
+    if raw_expected is not None and not isinstance(raw_expected, str):
+        return api_error(
+            "VALIDATION_ERROR",
+            "expected_updated_at must be a string.",
+            details={"field": "expected_updated_at"},
+        )
+    expected_token = strip_nul(raw_expected or "").strip()
+
+    _, allowed_group_id_set, allowed_collection_id_set = _mat_pkg_attr("_user_access_sets", _user_access_sets)(
+        user, token=token
+    )
+
+    with transaction.atomic():
+        if preview.folder_id:
+            Folder.objects.select_for_update().filter(pk=preview.folder_id, deleted_at__isnull=True).first()
+        locked = (
+            Material.objects.select_for_update(of=("self",))
+            .select_related("folder", "folder__group")
+            .prefetch_related("groups")
+            .filter(pk=preview.pk, deleted_at__isnull=True)
+            .first()
+        )
+        if (
+            locked is None
+            or (locked.folder_id and locked.folder.deleted_at is not None)
+            or not accessible_materials_fn(user, token=token).filter(pk=locked.pk).exists()
+        ):
+            return api_error("NOT_FOUND", "Material not found.", status=404)
+        if is_restricted_security_role(user) or not can_edit_material_fn(user, locked, token=token):
+            return api_error(
+                "PERMISSION_DENIED",
+                "You do not have permission to re-extract text or trigger OCR for this material.",
+                status=403,
+            )
+        if expected_token:
+            matched, reason = matches_expected_updated_at(expected_token, locked.updated_at)
+            if not matched:
+                latest = _enrich_detail_payload(
+                    serialize_material_detail_for_user(
+                        locked,
+                        user=user,
+                        allowed_group_id_set=allowed_group_id_set,
+                        allowed_collection_id_set=allowed_collection_id_set,
+                        token=token,
+                    ),
+                    locked,
+                )
+                return optimistic_lock_error(expected_token, locked.updated_at, latest_snapshot=latest, reason=reason)
+        if not locked.current_version_id:
+            return api_error(
+                "VALIDATION_ERROR",
+                "Only PDF materials support single-file re-extraction and forced OCR.",
+                details={"material_id": locked.pk},
+            )
+        cur_ver = (
+            MaterialVersion.objects.select_for_update()
+            .defer("extracted_text")
+            .filter(pk=locked.current_version_id, material=locked)
+            .first()
+        )
+        if cur_ver is None or (cur_ver.extension or "").lower() != ".pdf":
+            return api_error(
+                "VALIDATION_ERROR",
+                "Only PDF materials support single-file re-extraction and forced OCR.",
+                details={"material_id": locked.pk},
+            )
+
+        cur_ver.status = MaterialVersion.Status.PENDING
+        cur_ver.error_message = ""
+        cur_ver.save(update_fields=["status", "error_message", "updated_at"])
+        UploadBatchItem.objects.filter(
+            material=locked,
+            material__current_version_id=cur_ver.pk,
+        ).update(status=MaterialVersion.Status.PENDING, error_message="")
+        audit_fn(
+            request,
+            "material.processing.reextract",
+            locked,
+            details={
+                "version": cur_ver.version_number,
+                "version_id": cur_ver.pk,
+                "force": True,
+                "force_ocr": True,
+            },
+        )
+        transaction.on_commit(lambda vid=cur_ver.pk, fn=enqueue_proc_fn: fn(vid, force=True, force_ocr=True))
+
+    cur_ver.refresh_from_db(fields=["status", "extraction_meta", "updated_at"])
+    extraction_meta = dict(cur_ver.extraction_meta) if isinstance(cur_ver.extraction_meta, dict) else {}
+    return api_json_response(
+        {
+            "ok": True,
+            "material_id": locked.pk,
+            "version_id": cur_ver.pk,
+            "version_number": cur_ver.version_number,
+            "status": cur_ver.status,
+            "queued": True,
+            "force": True,
+            "force_ocr": True,
+            "extraction_meta": extraction_meta,
+        },
+        status=202,
+    )
+
+
 material_lock = agent_method_dispatch({"POST": ("write", _material_lock_view)})
 material_lifecycle = agent_method_dispatch({"POST": ("write", _material_lifecycle_view)})
 material_cross_group_move = agent_method_dispatch({"POST": ("write", _material_cross_group_move_view)})
 material_extract_zip = agent_method_dispatch({"POST": ("write", _material_extract_zip_view)})
 material_adopt_metadata = agent_method_dispatch({"POST": ("write", _material_adopt_metadata_view)})
 material_convert_to_zip = agent_method_dispatch({"POST": ("write", _material_convert_to_zip_view)})
+material_reextract = agent_method_dispatch({"POST": ("write", _material_reextract_view)})
+materials_suggested_metadata_review = agent_method_dispatch(
+    {"POST": ("write", _materials_suggested_metadata_review_view)}
+)
 materials_bulk_metadata = agent_method_dispatch({"POST": ("write", _materials_bulk_metadata_view)})
 materials_bulk_lifecycle = agent_method_dispatch({"POST": ("write", _materials_bulk_lifecycle_view)})
 material_review = agent_method_dispatch({"POST": ("write", _material_review_view)})

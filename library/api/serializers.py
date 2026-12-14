@@ -149,6 +149,27 @@ def serialize_journal_summary(journal) -> dict:
     }
 
 
+def serialize_journal_detail(journal) -> dict | None:
+    if journal is None:
+        return None
+    return {
+        "id": journal.pk,
+        "name": journal.name,
+        "normalized_name": journal.normalized_name,
+        "abbreviation": journal.abbreviation,
+        "aliases": list(journal.aliases or []),
+        "cas_partition": journal.cas_partition,
+        "is_top": bool(journal.is_top),
+        "ccf_rank": journal.ccf_rank,
+        "impact_factor": float(journal.impact_factor) if journal.impact_factor is not None else None,
+        "issn": journal.issn,
+        "ranking_source": journal.ranking_source,
+        "ranking_updated_at": iso_dt(journal.ranking_updated_at),
+        "is_active": bool(journal.is_active),
+        "publication_count": int(getattr(journal, "publication_count", 0) or 0),
+    }
+
+
 def serialize_folder(folder, *, display_path=None, material_count=None, children=None) -> dict:
     data = {
         "id": folder.pk,

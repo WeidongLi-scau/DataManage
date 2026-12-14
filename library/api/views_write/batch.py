@@ -26,7 +26,7 @@ from ..auth import (
     parse_bool_value,
     parse_json_body,
 )
-from ..serializers import serialize_folder, serialize_material_summary
+from ..serializers import serialize_folder, serialize_material_summary, serialize_user_summary
 from ._common import (
     _MAX_BATCH_ITEMS,
     _parse_int_list,
@@ -100,6 +100,13 @@ def _materials_batch_organize_view(request):
         "category_id",
         "record_type",
         "document_date",
+        "lifecycle_status",
+        "assigned_reviewer",
+        "clear_assigned_reviewer",
+        "due_date",
+        "clear_due_date",
+        "due_note",
+        "clear_due_note",
         "add_group_ids",
         "remove_group_ids",
         "set_group_ids",
@@ -160,6 +167,50 @@ def _materials_batch_organize_view(request):
 
     record_type = operations["record_type"] if "record_type" in operations else _OPS_UNSET
     document_date = operations["document_date"] if "document_date" in operations else _OPS_UNSET
+    lifecycle_status = operations["lifecycle_status"] if "lifecycle_status" in operations else _OPS_UNSET
+
+    clear_reviewer, err = parse_bool_value(
+        operations.get("clear_assigned_reviewer"), field_name="operations.clear_assigned_reviewer", default=False
+    )
+    if err is not None:
+        return err
+    if clear_reviewer and operations.get("assigned_reviewer") not in (None, ""):
+        return api_error(
+            "VALIDATION_ERROR",
+            "assigned_reviewer and clear_assigned_reviewer conflict.",
+            details={"field": "operations"},
+        )
+    assigned_reviewer = (
+        None
+        if clear_reviewer
+        else (operations["assigned_reviewer"] if "assigned_reviewer" in operations else _OPS_UNSET)
+    )
+
+    clear_due_date, err = parse_bool_value(
+        operations.get("clear_due_date"), field_name="operations.clear_due_date", default=False
+    )
+    if err is not None:
+        return err
+    if clear_due_date and operations.get("due_date") not in (None, ""):
+        return api_error(
+            "VALIDATION_ERROR",
+            "due_date and clear_due_date conflict.",
+            details={"field": "operations"},
+        )
+    due_date = None if clear_due_date else (operations["due_date"] if "due_date" in operations else _OPS_UNSET)
+
+    clear_due_note, err = parse_bool_value(
+        operations.get("clear_due_note"), field_name="operations.clear_due_note", default=False
+    )
+    if err is not None:
+        return err
+    if clear_due_note and operations.get("due_note") not in (None, ""):
+        return api_error(
+            "VALIDATION_ERROR",
+            "due_note and clear_due_note conflict.",
+            details={"field": "operations"},
+        )
+    due_note = "" if clear_due_note else (operations["due_note"] if "due_note" in operations else _OPS_UNSET)
 
     add_group_ids, err = _parse_int_list(operations.get("add_group_ids"), field_name="operations.add_group_ids")
     if err is not None:
@@ -218,6 +269,10 @@ def _materials_batch_organize_view(request):
                 "category_id": category_id,
                 "record_type": record_type,
                 "document_date": document_date,
+                "lifecycle_status": lifecycle_status,
+                "assigned_reviewer": assigned_reviewer,
+                "due_date": due_date,
+                "due_note": due_note,
                 "add_tags": add_tags,
                 "remove_tags": remove_tags,
                 "set_tags": set_tags,
@@ -302,6 +357,12 @@ def _materials_batch_organize_view(request):
                         "document_date": plan["final_document_date"].isoformat()
                         if plan["final_document_date"]
                         else None,
+                        "lifecycle_status": plan["final_lifecycle_status"],
+                        "assigned_reviewer": (
+                            serialize_user_summary(plan["final_reviewer"]) if plan["final_reviewer"] else None
+                        ),
+                        "due_date": plan["final_due_date"].isoformat() if plan["final_due_date"] else None,
+                        "due_note": plan["final_due_note"],
                         "group_ids": sorted(g.pk for g in plan["final_groups"]),
                         "collection_ids": sorted(c.pk for c in plan["final_cols"]),
                         "tags": split_tags(plan["final_tags"]),
@@ -324,6 +385,7 @@ def _materials_batch_organize_view(request):
             "folder__group",
             "category",
             "uploaded_by",
+            "assigned_reviewer",
             "current_version",
             "current_version__created_by",
             "publication",
@@ -342,6 +404,12 @@ def _materials_batch_organize_view(request):
             extra_fields={
                 "has_file": mat_obj.current_version_id is not None,
                 "status": mat_obj.current_version.status if mat_obj.current_version_id else "none",
+                "lifecycle_status": mat_obj.lifecycle_status,
+                "assigned_reviewer": (
+                    serialize_user_summary(mat_obj.assigned_reviewer) if mat_obj.assigned_reviewer_id else None
+                ),
+                "due_date": mat_obj.due_date.isoformat() if mat_obj.due_date else None,
+                "due_note": mat_obj.due_note,
             },
         )
         cur_ver = entry.get("current_version")

@@ -1448,6 +1448,37 @@ def _extract_table_from_payload(command: str, data: Any) -> tuple[list[str], lis
             for item in data["links"]
         ]
         return headers, rows
+    if command == "journals" and isinstance(data.get("items"), list):
+        headers = ["ID", "NAME", "ABBR", "CAS", "TOP", "CCF", "IF", "ISSN", "PUBS"]
+        rows = [
+            [
+                item.get("id"),
+                item.get("name"),
+                item.get("abbreviation"),
+                item.get("cas_partition"),
+                item.get("is_top"),
+                item.get("ccf_rank"),
+                item.get("impact_factor"),
+                item.get("issn"),
+                item.get("publication_count"),
+            ]
+            for item in data["items"]
+        ]
+        return headers, rows
+    if command == "suggested-metadata" and isinstance(data.get("items"), list):
+        headers = ["MATERIAL_ID", "TITLE", "VERSION", "SOURCE", "LOCKED", "BLANK_FIELDS"]
+        rows = [
+            [
+                item.get("material_id"),
+                item.get("title"),
+                item.get("version_number"),
+                item.get("source_label"),
+                item.get("is_locked"),
+                ", ".join(f.get("key", "") for f in (item.get("blank_fields") or [])),
+            ]
+            for item in data["items"]
+        ]
+        return headers, rows
     return None
 
 
@@ -1767,6 +1798,10 @@ def _collect_search_query_items(args: argparse.Namespace) -> list[tuple[str, str
         ("record_type", "record_type"),
         ("type", "type"),
         ("year", "year"),
+        ("year_from", "year_from"),
+        ("year_to", "year_to"),
+        ("cas_partition", "cas_partition"),
+        ("ccf_rank", "ccf_rank"),
         ("after", "after"),
         ("before", "before"),
         ("document_after", "document_after"),
@@ -2933,6 +2968,24 @@ def _cmd_organize(args: argparse.Namespace) -> int:
         operations["document_date"] = None
     elif getattr(args, "document_date", None) is not None:
         operations["document_date"] = str(args.document_date)
+    if getattr(args, "lifecycle_status", None) is not None:
+        operations["lifecycle_status"] = str(args.lifecycle_status)
+    if getattr(args, "clear_assigned_reviewer", False):
+        operations["clear_assigned_reviewer"] = True
+    elif getattr(args, "assigned_reviewer", None) is not None:
+        raw_rev = str(args.assigned_reviewer).strip()
+        try:
+            operations["assigned_reviewer"] = int(raw_rev)
+        except ValueError:
+            operations["assigned_reviewer"] = raw_rev
+    if getattr(args, "clear_due_date", False):
+        operations["clear_due_date"] = True
+    elif getattr(args, "due_date", None) is not None:
+        operations["due_date"] = str(args.due_date)
+    if getattr(args, "clear_due_note", False):
+        operations["clear_due_note"] = True
+    elif getattr(args, "due_note", None) is not None:
+        operations["due_note"] = str(args.due_note)
 
     if not operations:
         raise CLIError(EXIT_USAGE, "MISSING_OPERATIONS", "Specify at least one organize operation.")
@@ -3405,7 +3458,21 @@ def _cmd_cite(args: argparse.Namespace) -> int:
     if unique_ids:
         query_items.append(("ids", ",".join(str(i) for i in unique_ids)))
     else:
-        for key in ("year", "author", "author_role", "journal", "group", "q", "page", "page_size", "fields"):
+        for key in (
+            "year",
+            "year_from",
+            "year_to",
+            "cas_partition",
+            "ccf_rank",
+            "author",
+            "author_role",
+            "journal",
+            "group",
+            "q",
+            "page",
+            "page_size",
+            "fields",
+        ):
             val = getattr(args, key, None)
             if val is not None and val != "":
                 query_items.append((key, str(val)))
@@ -3463,12 +3530,35 @@ def _cmd_publications_compile(args: argparse.Namespace) -> int:
     unique_ids = list(dict.fromkeys(combined_ids))
 
     query_items: list[tuple[str, str]] = []
-    if getattr(args, "title", None):
-        query_items.append(("title", str(args.title)))
+    bundle_title = getattr(args, "bundle_title", None) or getattr(args, "title", None)
+    if bundle_title:
+        query_items.append(("bundle_title", str(bundle_title)))
+    if getattr(args, "no_pdfs", False):
+        query_items.append(("include_pdfs", "false"))
+    if getattr(args, "include_notes", False):
+        query_items.append(("include_notes", "true"))
+    if getattr(args, "include_stats_sheet", None) is True:
+        query_items.append(("include_stats_sheet", "true"))
+    elif getattr(args, "include_stats_sheet", None) is False:
+        query_items.append(("include_stats_sheet", "false"))
+    if getattr(args, "format", None):
+        query_items.append(("format", str(args.format)))
     if unique_ids:
         query_items.append(("ids", ",".join(str(i) for i in unique_ids)))
     else:
-        for key in ("year", "author", "author_role", "journal", "group", "q", "status"):
+        for key in (
+            "year",
+            "year_from",
+            "year_to",
+            "cas_partition",
+            "ccf_rank",
+            "author",
+            "author_role",
+            "journal",
+            "group",
+            "q",
+            "status",
+        ):
             val = getattr(args, key, None)
             if val is not None and val != "":
                 query_items.append((key, str(val)))
@@ -4130,6 +4220,7 @@ def _cmd_bulk_metadata(args: argparse.Namespace) -> int:
             "Specify either --file <csv|xlsx> or --rows-json <json>, not both.",
         )
     dry_run = bool(getattr(args, "dry_run", False))
+    atomic = bool(getattr(args, "atomic", False))
     creds = _resolve_credentials(args)
     timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
     if file_arg:
@@ -4139,8 +4230,11 @@ def _cmd_bulk_metadata(args: argparse.Namespace) -> int:
         ):
             raise CLIError(EXIT_USAGE, "FILE_NOT_FOUND", f"Metadata file not found: '{file_arg}'.")
         guessed_type, _ = mimetypes.guess_type(path.name)
+        form_fields = [("dry_run", "true" if dry_run else "false")]
+        if atomic:
+            form_fields.append(("atomic", "true"))
         streaming_body = _StreamingMultipartBody(
-            [("dry_run", "true" if dry_run else "false")],
+            form_fields,
             [("metadata_file", path, path.name, guessed_type or "application/octet-stream")],
         )
         data = _api_request_json(
@@ -4158,13 +4252,16 @@ def _cmd_bulk_metadata(args: argparse.Namespace) -> int:
             raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", f"--rows-json is not valid JSON: {exc}") from exc
         if not isinstance(parsed_rows, list) or not parsed_rows:
             raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", "--rows-json must be a non-empty JSON array.")
+        json_payload: dict[str, Any] = {"dry_run": dry_run, "rows": parsed_rows}
+        if atomic:
+            json_payload["atomic"] = True
         data = _api_request_json(
             base_url=creds["base_url"],
             token=creds["token"],
             method="POST",
             path="/api/v1/materials/bulk-metadata/",
             timeout=timeout,
-            json_body={"dry_run": dry_run, "rows": parsed_rows},
+            json_body=json_payload,
         )
     _emit_output(args, "bulk-metadata", data)
     return EXIT_OK
@@ -4452,6 +4549,8 @@ def _cmd_folder_template(args: argparse.Namespace) -> int:
         payload = {"template_id": args.template_id}
         if getattr(args, "parent_folder_id", None) is not None:
             payload["parent_folder_id"] = args.parent_folder_id
+        if getattr(args, "dry_run", False):
+            payload["dry_run"] = True
         data = _api_request_json(
             base_url=creds["base_url"],
             token=creds["token"],
@@ -4460,9 +4559,218 @@ def _cmd_folder_template(args: argparse.Namespace) -> int:
             timeout=timeout,
             json_body=payload,
         )
+    elif sub == "backfill":
+        payload = {}
+        if getattr(args, "template_id", None) is not None:
+            payload["template_id"] = args.template_id
+        if getattr(args, "parent_folder_id", None) is not None:
+            payload["parent_folder_id"] = args.parent_folder_id
+        if getattr(args, "dry_run", False):
+            payload["dry_run"] = True
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path=f"/api/v1/projects/{args.group_id}/backfill-template/",
+            timeout=timeout,
+            json_body=payload,
+        )
     else:
         raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", f"Unknown folder-template action: {sub}")
     _emit_output(args, "folder-template", data)
+    return EXIT_OK
+
+
+def _cmd_journals(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    sub = args.journals_action
+    if sub == "list":
+        query_items: list[tuple[str, str]] = []
+        for key, param in (
+            ("q", "q"),
+            ("filter", "filter"),
+            ("cas_partition", "cas_partition"),
+            ("ccf_rank", "ccf_rank"),
+            ("page", "page"),
+            ("page_size", "page_size"),
+        ):
+            val = getattr(args, key, None)
+            if val is not None and val != "":
+                query_items.append((param, str(val)))
+        if getattr(args, "is_top", None) is True:
+            query_items.append(("is_top", "true"))
+        elif getattr(args, "is_top", None) is False:
+            query_items.append(("is_top", "false"))
+        if getattr(args, "include_inactive", False):
+            query_items.append(("include_inactive", "true"))
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="GET",
+            path="/api/v1/journals/",
+            timeout=timeout,
+            query_items=query_items,
+        )
+    elif sub == "sync":
+        dry_run = not bool(getattr(args, "apply", False))
+        if getattr(args, "dry_run", False):
+            dry_run = True
+        payload: dict[str, Any] = {
+            "dry_run": dry_run,
+            "overwrite": bool(getattr(args, "overwrite", False)),
+            "merge_conferences": bool(getattr(args, "merge_conferences", False)),
+            "create_missing": not bool(getattr(args, "no_create_missing", False)),
+        }
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path="/api/v1/journals/sync/",
+            timeout=timeout,
+            json_body=payload,
+        )
+    elif sub == "merge":
+        source_ids = _parse_int_tokens(getattr(args, "source_ids", None), flag_name="--source-ids")
+        if not source_ids:
+            raise CLIError(EXIT_USAGE, "MISSING_INPUT", "Specify at least one --source-ids journal ID.")
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path="/api/v1/journals/merge/",
+            timeout=timeout,
+            json_body={"target_id": args.target_id, "source_ids": source_ids},
+        )
+    else:
+        raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", f"Unknown journals action: {sub}")
+    _emit_output(args, "journals", data)
+    return EXIT_OK
+
+
+def _cmd_suggested_metadata(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    sub = args.suggested_action
+    if sub == "list":
+        query_items: list[tuple[str, str]] = []
+        for key in ("group", "q", "page", "page_size"):
+            val = getattr(args, key, None)
+            if val is not None and val != "":
+                query_items.append((key, str(val)))
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="GET",
+            path="/api/v1/materials/suggested-metadata/",
+            timeout=timeout,
+            query_items=query_items,
+        )
+    elif sub in {"accept", "dismiss"}:
+        combined_ids: list[int] = list(getattr(args, "pos_ids", None) or [])
+        combined_ids.extend(_parse_int_tokens(getattr(args, "material_ids", None), flag_name="--material-ids"))
+        unique_ids = list(dict.fromkeys(combined_ids))
+        if not unique_ids:
+            raise CLIError(EXIT_USAGE, "MISSING_INPUT", "Provide one or more material IDs.")
+        payload: dict[str, Any] = {"action": sub}
+        raw_expected = (getattr(args, "expected_updated_at", None) or "").strip()
+        if len(unique_ids) == 1:
+            payload["material_id"] = unique_ids[0]
+            if raw_expected:
+                payload["expected_updated_at"] = raw_expected
+        else:
+            payload["material_ids"] = unique_ids
+            if raw_expected:
+                if raw_expected.startswith("{"):
+                    try:
+                        parsed_map = json.loads(raw_expected)
+                    except json.JSONDecodeError as exc:
+                        raise CLIError(
+                            EXIT_USAGE, "INVALID_JSON", f"--expected-updated-at is not valid JSON: {exc}"
+                        ) from exc
+                    if not isinstance(parsed_map, dict):
+                        raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", "--expected-updated-at JSON must be an object.")
+                    payload["expected_updated_ats"] = parsed_map
+                else:
+                    payload["expected_updated_ats"] = {str(mid): raw_expected for mid in unique_ids}
+        if sub == "accept" and getattr(args, "fields", None):
+            payload["fields"] = _parse_str_tokens(args.fields)
+        data = _api_request_json(
+            base_url=creds["base_url"],
+            token=creds["token"],
+            method="POST",
+            path="/api/v1/materials/suggested-metadata/review/",
+            timeout=timeout,
+            json_body=payload,
+        )
+    else:
+        raise CLIError(EXIT_USAGE, "CLI_USAGE_ERROR", f"Unknown suggested-metadata action: {sub}")
+    _emit_output(args, "suggested-metadata", data)
+    return EXIT_OK
+
+
+def _cmd_reextract(args: argparse.Namespace) -> int:
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    payload: dict[str, Any] = {}
+    expected = (getattr(args, "expected_updated_at", None) or "").strip()
+    if expected:
+        payload["expected_updated_at"] = expected
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="POST",
+        path=f"/api/v1/materials/{args.material_id}/reextract/",
+        timeout=timeout,
+        json_body=payload or None,
+    )
+    _emit_output(args, "reextract", data)
+    return EXIT_OK
+
+
+def _cmd_bulk_review(args: argparse.Namespace) -> int:
+    items = _parse_organize_items(args)
+    operations: dict[str, Any] = {}
+    if getattr(args, "lifecycle_status", None) is not None:
+        operations["lifecycle_status"] = str(args.lifecycle_status)
+    if getattr(args, "clear_assigned_reviewer", False):
+        operations["clear_assigned_reviewer"] = True
+    elif getattr(args, "assigned_reviewer", None) is not None:
+        raw_rev = str(args.assigned_reviewer).strip()
+        try:
+            operations["assigned_reviewer"] = int(raw_rev)
+        except ValueError:
+            operations["assigned_reviewer"] = raw_rev
+    if getattr(args, "clear_due_date", False):
+        operations["clear_due_date"] = True
+    elif getattr(args, "due_date", None) is not None:
+        operations["due_date"] = str(args.due_date)
+    if getattr(args, "clear_due_note", False):
+        operations["clear_due_note"] = True
+    elif getattr(args, "due_note", None) is not None:
+        operations["due_note"] = str(args.due_note)
+    if not operations:
+        raise CLIError(
+            EXIT_USAGE,
+            "MISSING_OPERATIONS",
+            "Specify at least one of --lifecycle-status, --assigned-reviewer/--clear-assigned-reviewer, --due-date/--clear-due-date, or --due-note/--clear-due-note.",
+        )
+    payload: dict[str, Any] = {
+        "items": items,
+        "operations": operations,
+        "dry_run": bool(getattr(args, "dry_run", False)),
+    }
+    creds = _resolve_credentials(args)
+    timeout = float(getattr(args, "timeout", _DEFAULT_TIMEOUT))
+    data = _api_request_json(
+        base_url=creds["base_url"],
+        token=creds["token"],
+        method="POST",
+        path="/api/v1/materials/batch-organize/",
+        timeout=timeout,
+        json_body=payload,
+    )
+    _emit_output(args, "bulk-review", data)
     return EXIT_OK
 
 
@@ -5630,6 +5938,13 @@ def build_parser() -> _CLIArgumentParser:
     p_search.add_argument("--record-type", choices=_RECORD_TYPE_CHOICES, help="Filter by record_type")
     p_search.add_argument("--type", help="Filter by file extension (e.g. pdf)")
     p_search.add_argument("--year", type=int, help="Filter by year")
+    p_search.add_argument("--year-from", type=int, help="Filter by minimum year (1900-2100)")
+    p_search.add_argument("--year-to", type=int, help="Filter by maximum year (1900-2100)")
+    p_search.add_argument(
+        "--cas-partition",
+        help="Filter publications by CAS partition (1区..4区, Q1..Q4, or unclassified)",
+    )
+    p_search.add_argument("--ccf-rank", help="Filter publications by CCF rank (A, B, C, or unclassified)")
     p_search.add_argument("--after", help="Created after YYYY-MM-DD")
     p_search.add_argument("--before", help="Created before YYYY-MM-DD")
     p_search.add_argument("--document-after", help="Document date after YYYY-MM-DD")
@@ -5637,7 +5952,7 @@ def build_parser() -> _CLIArgumentParser:
     p_search.add_argument("--author", help="Filter by publication author (format-agnostic)")
     p_search.add_argument(
         "--author-role",
-        choices=("first", "corresponding", "first_corresponding", "co_first", "first_or_corresponding"),
+        choices=("first", "corresponding", "first_corresponding", "co_first", "first_or_corresponding", "unspecified"),
         help="Filter publications by authorship role",
     )
     p_search.add_argument("--journal", help="Filter by publication journal name or abbreviation")
@@ -5966,6 +6281,26 @@ def build_parser() -> _CLIArgumentParser:
     org_date = p_org.add_mutually_exclusive_group()
     org_date.add_argument("--document-date", help="Set document date YYYY-MM-DD")
     org_date.add_argument("--clear-document-date", action="store_true", help="Clear document date")
+    p_org.add_argument(
+        "--lifecycle-status",
+        choices=("draft", "in_review", "approved", "final", "archived"),
+        help="Transition lifecycle status",
+    )
+    org_rev = p_org.add_mutually_exclusive_group()
+    org_rev.add_argument("--assigned-reviewer", help="Assign reviewer user ID or username")
+    org_rev.add_argument(
+        "--clear-assigned-reviewer",
+        "--clear-reviewer",
+        dest="clear_assigned_reviewer",
+        action="store_true",
+        help="Clear assigned reviewer",
+    )
+    org_ddate = p_org.add_mutually_exclusive_group()
+    org_ddate.add_argument("--due-date", help="Set review due date (YYYY-MM-DD)")
+    org_ddate.add_argument("--clear-due-date", action="store_true", help="Clear review due_date")
+    org_dnote = p_org.add_mutually_exclusive_group()
+    org_dnote.add_argument("--due-note", help="Set review due note (max 200 chars)")
+    org_dnote.add_argument("--clear-due-note", action="store_true", help="Clear review due_note")
     p_org.add_argument("--dry-run", action="store_true", help="Preview batch changes without committing")
     p_org.add_argument(
         "--confirm-cross-group",
@@ -6178,10 +6513,24 @@ def build_parser() -> _CLIArgumentParser:
             help="Citation or table export format",
         )
         p_cite.add_argument("--year", type=int, help="Filter by publication year")
+        p_cite.add_argument("--year-from", type=int, help="Filter by minimum publication year (1900-2100)")
+        p_cite.add_argument("--year-to", type=int, help="Filter by maximum publication year (1900-2100)")
+        p_cite.add_argument(
+            "--cas-partition",
+            help="Filter by CAS partition (1区..4区, Q1..Q4, or unclassified)",
+        )
+        p_cite.add_argument("--ccf-rank", help="Filter by CCF rank (A, B, C, or unclassified)")
         p_cite.add_argument("--author", help="Filter by author (format-agnostic)")
         p_cite.add_argument(
             "--author-role",
-            choices=("first", "corresponding", "first_corresponding", "co_first", "first_or_corresponding"),
+            choices=(
+                "first",
+                "corresponding",
+                "first_corresponding",
+                "co_first",
+                "first_or_corresponding",
+                "unspecified",
+            ),
             help="Filter by authorship role",
         )
         p_cite.add_argument("--journal", help="Filter by journal name or abbreviation")
@@ -6202,12 +6551,42 @@ def build_parser() -> _CLIArgumentParser:
     )
     p_pcomp.add_argument("pos_ids", nargs="*", type=int, help="Publication material ID(s)")
     p_pcomp.add_argument("--ids", action="append", help="Publication ID(s) (repeatable/CSV)")
-    p_pcomp.add_argument("--title", help="Compilation report title inside REPORT.md")
+    p_pcomp.add_argument("--bundle-title", help="Custom compilation title inside REPORT.md and NOTES.md")
+    p_pcomp.add_argument("--title", help="Legacy alias of --bundle-title")
+    p_pcomp.add_argument("--no-pdfs", action="store_true", help="Exclude PDF/attachment files from ZIP bundle")
+    p_pcomp.add_argument("--include-notes", action="store_true", help="Include compiled NOTES.md reading notes")
+    pc_stats = p_pcomp.add_mutually_exclusive_group()
+    pc_stats.add_argument(
+        "--include-stats-sheet",
+        dest="include_stats_sheet",
+        action="store_const",
+        const=True,
+        help="Include statistics summary sheet in summary.xlsx (default)",
+    )
+    pc_stats.add_argument(
+        "--no-stats-sheet",
+        dest="include_stats_sheet",
+        action="store_const",
+        const=False,
+        help="Exclude statistics summary sheet from summary.xlsx",
+    )
+    p_pcomp.add_argument(
+        "--format",
+        choices=("bibtex", "gbt7714", "apa", "ieee", "ris", "csljson"),
+        help="Optional extra formatted citation file inside ZIP",
+    )
     p_pcomp.add_argument("--year", type=int, help="Filter by publication year")
+    p_pcomp.add_argument("--year-from", type=int, help="Filter by minimum publication year (1900-2100)")
+    p_pcomp.add_argument("--year-to", type=int, help="Filter by maximum publication year (1900-2100)")
+    p_pcomp.add_argument(
+        "--cas-partition",
+        help="Filter by CAS partition (1区..4区, Q1..Q4, or unclassified)",
+    )
+    p_pcomp.add_argument("--ccf-rank", help="Filter by CCF rank (A, B, C, or unclassified)")
     p_pcomp.add_argument("--author", help="Filter by author")
     p_pcomp.add_argument(
         "--author-role",
-        choices=("first", "corresponding", "first_corresponding", "co_first", "first_or_corresponding"),
+        choices=("first", "corresponding", "first_corresponding", "co_first", "first_or_corresponding", "unspecified"),
         help="Filter by authorship role",
     )
     p_pcomp.add_argument("--journal", help="Filter by journal name or abbreviation")
@@ -6534,6 +6913,13 @@ def build_parser() -> _CLIArgumentParser:
     p_mexp.add_argument("--record-type", choices=_RECORD_TYPE_CHOICES, help="Filter by record_type")
     p_mexp.add_argument("--type", help="Filter by file extension")
     p_mexp.add_argument("--year", type=int, help="Filter by year")
+    p_mexp.add_argument("--year-from", type=int, help="Filter by minimum year (1900-2100)")
+    p_mexp.add_argument("--year-to", type=int, help="Filter by maximum year (1900-2100)")
+    p_mexp.add_argument(
+        "--cas-partition",
+        help="Filter publications by CAS partition (1区..4区, Q1..Q4, or unclassified)",
+    )
+    p_mexp.add_argument("--ccf-rank", help="Filter publications by CCF rank (A, B, C, or unclassified)")
     p_mexp.add_argument("--after", help="Created after YYYY-MM-DD")
     p_mexp.add_argument("--before", help="Created before YYYY-MM-DD")
     p_mexp.add_argument("--document-after", help="Document date after YYYY-MM-DD")
@@ -6541,7 +6927,7 @@ def build_parser() -> _CLIArgumentParser:
     p_mexp.add_argument("--author", help="Filter by publication author")
     p_mexp.add_argument(
         "--author-role",
-        choices=("first", "corresponding", "first_corresponding", "co_first", "first_or_corresponding"),
+        choices=("first", "corresponding", "first_corresponding", "co_first", "first_or_corresponding", "unspecified"),
         help="Filter by authorship role",
     )
     p_mexp.add_argument("--journal", help="Filter by journal")
@@ -6596,6 +6982,11 @@ def build_parser() -> _CLIArgumentParser:
     p_bmeta.add_argument("--file", help="Path to CSV/XLSX bulk metadata file")
     p_bmeta.add_argument("--rows-json", help="JSON array of bulk metadata update objects")
     p_bmeta.add_argument("--dry-run", action="store_true", help="Preview diffs/conflicts without saving changes")
+    p_bmeta.add_argument(
+        "--atomic",
+        action="store_true",
+        help="Roll back the entire batch if any row fails validation, ACL, or optimistic lock checks",
+    )
     p_bmeta.set_defaults(handler=_cmd_bulk_metadata)
 
     p_col = subparsers.add_parser("collection", parents=[sub_parent], help="Manage reading lists and collections")
@@ -6742,7 +7133,37 @@ def build_parser() -> _CLIArgumentParser:
     p_tpl_a.add_argument("group_id", type=int, help="Target ArchiveGroup ID")
     p_tpl_a.add_argument("template_id", type=int, help="FolderTemplate ID")
     p_tpl_a.add_argument("--parent-folder-id", type=int, help="Optional parent folder ID")
+    p_tpl_a.add_argument("--dry-run", action="store_true", help="Preview template matching without creating folders")
     p_tpl_a.set_defaults(handler=_cmd_folder_template)
+
+    p_tpl_b = tpl_subs.add_parser(
+        "backfill", parents=[sub_parent], help="Backfill missing required template folders on an existing project group"
+    )
+    p_tpl_b.add_argument("group_id", type=int, help="Target ArchiveGroup ID")
+    p_tpl_b.add_argument("--template-id", type=int, help="Optional FolderTemplate ID to bind/backfill")
+    p_tpl_b.add_argument("--parent-folder-id", type=int, help="Optional parent folder ID")
+    p_tpl_b.add_argument("--dry-run", action="store_true", help="Preview missing folders without creating folders")
+    p_tpl_b.set_defaults(handler=_cmd_folder_template)
+
+    p_tpl_apply_flat = subparsers.add_parser(
+        "apply-template", parents=[sub_parent], help="Apply a folder template to a project group"
+    )
+    p_tpl_apply_flat.add_argument("group_id", type=int, help="Target ArchiveGroup ID")
+    p_tpl_apply_flat.add_argument("template_id", type=int, help="FolderTemplate ID")
+    p_tpl_apply_flat.add_argument("--parent-folder-id", type=int, help="Optional parent folder ID")
+    p_tpl_apply_flat.add_argument("--dry-run", action="store_true", help="Preview without creating folders")
+    p_tpl_apply_flat.set_defaults(handler=_cmd_folder_template, template_action="apply")
+
+    p_tpl_backfill_flat = subparsers.add_parser(
+        "template-backfill",
+        parents=[sub_parent],
+        help="Backfill missing required template folders on an existing project group",
+    )
+    p_tpl_backfill_flat.add_argument("group_id", type=int, help="Target ArchiveGroup ID")
+    p_tpl_backfill_flat.add_argument("--template-id", type=int, help="Optional FolderTemplate ID to bind/backfill")
+    p_tpl_backfill_flat.add_argument("--parent-folder-id", type=int, help="Optional parent folder ID")
+    p_tpl_backfill_flat.add_argument("--dry-run", action="store_true", help="Preview without creating folders")
+    p_tpl_backfill_flat.set_defaults(handler=_cmd_folder_template, template_action="backfill")
 
     p_sync = subparsers.add_parser("sync", parents=[sub_parent], help="Incremental SHA-256 folder sync (push/pull)")
     sync_subs = p_sync.add_subparsers(dest="sync_action", required=True, metavar="<action>")
@@ -6880,6 +7301,130 @@ def build_parser() -> _CLIArgumentParser:
     rev_user_group.add_argument("--clear-reviewer", action="store_true", help="Unassign reviewer")
     p_rev.add_argument("--expected-updated-at", help="Optional optimistic lock version_token or ISO updated_at")
     p_rev.set_defaults(handler=_cmd_review)
+
+    # journals
+    p_jrn = subparsers.add_parser("journals", parents=[sub_parent], help="List, sync, or merge journal ranking records")
+    jrn_subs = p_jrn.add_subparsers(dest="journals_action", required=True, metavar="<action>")
+
+    p_jrn_l = jrn_subs.add_parser("list", parents=[sub_parent], help="List and filter journal rankings")
+    p_jrn_l.add_argument("--q", help="Search name, abbreviation, alias, or ISSN")
+    p_jrn_l.add_argument("--filter", choices=("unclassified",), help="Show only unclassified journals")
+    p_jrn_l.add_argument("--cas-partition", help="Filter by CAS partition (1区..4区, Q1..Q4, or unclassified)")
+    p_jrn_l.add_argument("--ccf-rank", help="Filter by CCF rank (A, B, C, or unclassified)")
+    jrn_top = p_jrn_l.add_mutually_exclusive_group()
+    jrn_top.add_argument("--is-top", dest="is_top", action="store_const", const=True, help="Only CAS Top journals")
+    jrn_top.add_argument("--no-is-top", dest="is_top", action="store_const", const=False, help="Exclude CAS Top")
+    p_jrn_l.add_argument("--include-inactive", action="store_true", help="Include inactive journals (staff only)")
+    p_jrn_l.add_argument("--page", type=int, help="Page number")
+    p_jrn_l.add_argument("--page-size", type=int, help="Page size (1..100)")
+    p_jrn_l.set_defaults(handler=_cmd_journals)
+
+    p_jrn_s = jrn_subs.add_parser(
+        "sync", parents=[sub_parent], help="Preview or sync rankings from built-in offline dictionary"
+    )
+    sync_mode = p_jrn_s.add_mutually_exclusive_group()
+    sync_mode.add_argument("--dry-run", action="store_true", help="Preview changes without committing (default)")
+    sync_mode.add_argument("--apply", action="store_true", help="Apply ranking updates to database")
+    p_jrn_s.add_argument("--overwrite", action="store_true", help="Overwrite non-empty existing journal ranking fields")
+    p_jrn_s.add_argument(
+        "--merge-conferences", action="store_true", help="Detect and merge duplicate conference series"
+    )
+    p_jrn_s.add_argument("--no-create-missing", action="store_true", help="Do not create missing dictionary journals")
+    p_jrn_s.set_defaults(handler=_cmd_journals)
+
+    p_jrn_m = jrn_subs.add_parser(
+        "merge", parents=[sub_parent], help="Merge duplicate journal/conference records into a target journal"
+    )
+    p_jrn_m.add_argument("target_id", type=int, help="Canonical target Journal ID")
+    p_jrn_m.add_argument(
+        "--source-ids",
+        action="append",
+        required=True,
+        help="Duplicate source Journal ID(s) to merge (repeatable or comma-separated)",
+    )
+    p_jrn_m.set_defaults(handler=_cmd_journals)
+
+    # suggested-metadata
+    p_sm = subparsers.add_parser(
+        "suggested-metadata",
+        parents=[sub_parent],
+        help="List, accept (fill-blanks-only), or dismiss pending suggested metadata",
+    )
+    sm_subs = p_sm.add_subparsers(dest="suggested_action", required=True, metavar="<action>")
+
+    p_sm_l = sm_subs.add_parser("list", parents=[sub_parent], help="List pending suggested metadata queue")
+    p_sm_l.add_argument("--group", type=int, help="Filter by ArchiveGroup ID")
+    p_sm_l.add_argument("--q", help="Filter by title or author")
+    p_sm_l.add_argument("--page", type=int, help="Page number")
+    p_sm_l.add_argument("--page-size", type=int, help="Page size (1..100)")
+    p_sm_l.set_defaults(handler=_cmd_suggested_metadata)
+
+    p_sm_a = sm_subs.add_parser(
+        "accept", parents=[sub_parent], help="Accept pending suggested metadata (fill-blanks-only)"
+    )
+    p_sm_a.add_argument("pos_ids", nargs="*", type=int, help="Material ID(s)")
+    p_sm_a.add_argument("--material-ids", action="append", help="Material ID(s) (repeatable/CSV)")
+    p_sm_a.add_argument("--fields", action="append", help="Optional subset of field keys to adopt (repeatable/CSV)")
+    p_sm_a.add_argument(
+        "--expected-updated-at",
+        help="Optional optimistic lock version_token/ISO or JSON map {material_id: token}",
+    )
+    p_sm_a.set_defaults(handler=_cmd_suggested_metadata)
+
+    p_sm_d = sm_subs.add_parser("dismiss", parents=[sub_parent], help="Dismiss pending suggested metadata")
+    p_sm_d.add_argument("pos_ids", nargs="*", type=int, help="Material ID(s)")
+    p_sm_d.add_argument("--material-ids", action="append", help="Material ID(s) (repeatable/CSV)")
+    p_sm_d.add_argument(
+        "--expected-updated-at",
+        help="Optional optimistic lock version_token/ISO or JSON map {material_id: token}",
+    )
+    p_sm_d.set_defaults(handler=_cmd_suggested_metadata)
+
+    # reextract
+    p_re = subparsers.add_parser(
+        "reextract",
+        parents=[sub_parent],
+        help="Trigger single-file PDF text re-extraction and forced OCR",
+    )
+    p_re.add_argument("material_id", type=int, help="PDF Material ID")
+    p_re.add_argument("--expected-updated-at", help="Optional optimistic lock version_token or ISO updated_at")
+    p_re.set_defaults(handler=_cmd_reextract)
+
+    # bulk-review
+    p_brev = subparsers.add_parser(
+        "bulk-review",
+        parents=[sub_parent],
+        help="Batch assign review metadata and lifecycle status via batch-organize",
+    )
+    p_brev.add_argument("--ids", action="append", help="Material ID(s) (repeatable or comma-separated)")
+    p_brev.add_argument(
+        "--expected-updated-at",
+        help="Single version_token/ISO timestamp or JSON map {id: token} when using --ids",
+    )
+    p_brev.add_argument("--item", action="append", help="Material item in ID:TOKEN format (repeatable)")
+    p_brev.add_argument("--items-file", help="JSON file with items list or {id: token} map")
+    p_brev.add_argument(
+        "--lifecycle-status",
+        choices=("draft", "in_review", "approved", "final", "archived"),
+        help="Target lifecycle status",
+    )
+    brev_rev = p_brev.add_mutually_exclusive_group()
+    brev_rev.add_argument("--assigned-reviewer", help="Reviewer user ID or username")
+    brev_rev.add_argument(
+        "--clear-assigned-reviewer",
+        "--clear-reviewer",
+        dest="clear_assigned_reviewer",
+        action="store_true",
+        help="Clear assigned reviewer",
+    )
+    brev_dd = p_brev.add_mutually_exclusive_group()
+    brev_dd.add_argument("--due-date", help="Review due date (YYYY-MM-DD)")
+    brev_dd.add_argument("--clear-due-date", action="store_true", help="Clear review due_date")
+    brev_dn = p_brev.add_mutually_exclusive_group()
+    brev_dn.add_argument("--due-note", help="Review due note (max 200 chars)")
+    brev_dn.add_argument("--clear-due-note", action="store_true", help="Clear review due_note")
+    p_brev.add_argument("--dry-run", action="store_true", help="Preview batch review changes without committing")
+    p_brev.set_defaults(handler=_cmd_bulk_review)
 
     return parser
 

@@ -329,8 +329,8 @@ def _query_and_filter_materials(
         )
     journal_filter = strip_nul(request.GET.get("journal", "")).strip()[:200]
     try:
-        cas_partition, _ = normalize_cas_partition(request.GET.get("cas_partition", ""))
-        ccf_rank = normalize_ccf_rank(request.GET.get("ccf_rank", ""))
+        cas_partition, _ = normalize_cas_partition(request.GET.get("cas_partition", ""), allow_unclassified=True)
+        ccf_rank = normalize_ccf_rank(request.GET.get("ccf_rank", ""), allow_unclassified=True)
         year_from = parse_year_bound(request.GET.get("year_from"), field_name="year_from")
         year_to = parse_year_bound(request.GET.get("year_to"), field_name="year_to")
         validate_year_range(year_from, year_to)
