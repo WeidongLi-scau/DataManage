@@ -27,7 +27,7 @@ Every file in this directory (179 files total, including `pdfjs/cmaps/*.bcmap`) 
 - `pdfjs/pdf.worker.min.mjs`: `1baa1844c89c80a5b2797c916e75ab29254be46d8e9cb53cb6364d7aad84be36`
 - `pdfjs/LICENSE`: `0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594`
 - `pdfjs/cmaps/LICENSE`: `aa92ab5a472974865a96fd4a4e9c13bb41bf6fe1b309cb6b8da48bc9e19839a2`
-- `pdfjs/teaminfo-pdf-viewer.mjs`: `a6145457758392dad921b79824aae1ce216d4464eb761310bf66a04f20407aa3`
+- `pdfjs/teaminfo-pdf-viewer.mjs`: `9325daf198a9dcf381994e6805992cbab53cb498b29fc5fd989c6e829f1cf7c6`
 - `mermaid/mermaid.min.js`: `581ed7d74bd9048d0e3a91363927d72ef22942d7722546b27f7cc29e35390eb`
 - `mermaid/LICENSE`: `ec9fb67dcb25eccc416ed56e1aab819222c805a2a4bfe4cb19e7556bf2ffde80`
 - `mermaid/mermaid-frame.js`: `afad351e81639db87e82767563b7b9c62391f24ccbfb7e7cc393633399588864`

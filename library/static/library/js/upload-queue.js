@@ -656,7 +656,7 @@
             hintSpan.textContent = hintParts.join(" · ");
             const undoInferBtn = document.createElement("button");
             undoInferBtn.type = "button";
-            undoInferBtn.className = "link-button file-infer-undo";
+            undoInferBtn.className = "button sm ghost file-infer-undo";
             undoInferBtn.textContent = "撤销智能填充";
             undoInferBtn.addEventListener("click", () => {
               if (titleCtrl) {
@@ -900,6 +900,8 @@
             publicConfirmBox.hidden = false;
           }
           const target = form.querySelector(`[name="${escapeName(fieldName)}"]`);
+          const parentDetails = target?.closest("details");
+          if (parentDetails) parentDetails.open = true;
           const container = target?.closest("#public-confirm-box, fieldset, .field, .form-card") || form;
           (Array.isArray(msgs) ? msgs : [msgs]).forEach((msg) => {
             const err = document.createElement("small");

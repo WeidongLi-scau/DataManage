@@ -2,7 +2,7 @@
   .upload-files-section {
     display: flex;
     flex-direction: column;
-    gap: 0.625rem;
+    gap: var(--space-2);
     min-inline-size: 0;
   }
 
@@ -11,17 +11,17 @@
     flex-wrap: wrap;
     align-items: baseline;
     justify-content: space-between;
-    gap: 0.25rem 0.75rem;
+    gap: var(--space-1) var(--space-3);
   }
 
   .upload-section-head h2 {
     margin: 0;
-    font-size: 0.96875rem;
-    font-weight: 650;
+    font-size: var(--fs-16);
+    font-weight: var(--fw-strong);
   }
 
   .upload-folder-field {
-    margin-block-end: 0.75rem;
+    margin-block-end: var(--space-3);
   }
 
   .drop-zone {
@@ -30,14 +30,14 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 0.5rem;
-    padding: 1.5rem 1.25rem;
+    gap: var(--space-2);
+    padding: var(--space-6) var(--space-5);
     border: 1.5px dashed var(--border-control);
     border-radius: var(--radius-lg);
     background: var(--surface);
     box-shadow: var(--specular-top);
     text-align: center;
-    transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+    transition: border-color var(--dur-2) var(--ease-standard), background-color var(--dur-2) var(--ease-standard);
   }
 
   .drop-zone:hover {
@@ -68,7 +68,7 @@
     background: var(--surface-subtle);
     box-shadow: var(--shadow-xs), var(--specular-top);
     color: var(--text-secondary);
-    transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease, transform 150ms var(--ease-out-expo);
+    transition: border-color var(--dur-2) var(--ease-standard), background-color var(--dur-2) var(--ease-standard), color var(--dur-2) var(--ease-standard), transform var(--dur-2) var(--ease-out);
   }
 
   .drop-zone:hover .upload-icon,
@@ -93,13 +93,13 @@
   }
 
   .drop-zone label {
-    font-size: 0.90625rem;
+    font-size: var(--fs-14);
     color: var(--text);
   }
 
   .drop-zone small {
     color: var(--muted);
-    font-size: 0.78125rem;
+    font-size: var(--fs-12);
   }
 
   .has-js #id_files,
@@ -146,8 +146,8 @@
     display: flex;
     flex-wrap: wrap;
     justify-content: center;
-    gap: 0.5rem;
-    margin-block-start: 0.25rem;
+    gap: var(--space-2);
+    margin-block-start: var(--space-1);
   }
 
   .file-queue-toolbar {
@@ -155,44 +155,44 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 0.5rem;
-    margin-block-start: 0.75rem;
+    gap: var(--space-2);
+    margin-block-start: var(--space-3);
   }
 
   .selected-files {
     color: var(--text-secondary);
-    font-size: 0.8125rem;
-    font-weight: 580;
+    font-size: var(--fs-13);
+    font-weight: var(--fw-regular);
     font-variant-numeric: tabular-nums;
   }
 
   .queue-warnings {
-    margin-block-start: 0.5rem;
-    padding: 0.625rem 0.75rem;
+    margin-block-start: var(--space-2);
+    padding: var(--space-2) var(--space-3);
     border: 1px solid var(--warn-border);
     border-radius: var(--radius-md);
     background: var(--warn-bg);
     color: var(--warn-ink);
-    font-size: 0.8125rem;
+    font-size: var(--fs-13);
   }
 
   .per-file-metadata {
     display: flex;
     flex-direction: column;
-    gap: 0.625rem;
-    margin-block-start: 0.625rem;
+    gap: var(--space-2);
+    margin-block-start: var(--space-2);
   }
 
   .file-metadata-row {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(11.5rem, 100%), 1fr));
-    gap: 0.625rem 0.75rem;
-    padding: 0.875rem;
+    gap: var(--space-2) var(--space-3);
+    padding: var(--space-3);
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     background: var(--surface);
     box-shadow: var(--specular-top);
-    transition: border-color 120ms ease, background-color 120ms ease;
+    transition: border-color var(--dur-1) var(--ease-standard), background-color var(--dur-1) var(--ease-standard);
   }
 
   .file-metadata-row.is-failed {
@@ -209,26 +209,26 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.5rem;
-    padding-block-end: 0.5rem;
+    gap: var(--space-2);
+    padding-block-end: var(--space-2);
     border-block-end: 1px solid var(--border);
   }
 
   .file-metadata-header h3 {
     flex: 1 1 12rem;
-    font-size: 0.84375rem;
-    font-weight: 620;
+    font-size: var(--fs-13);
+    font-weight: var(--fw-medium);
     overflow-wrap: anywhere;
   }
 
   .file-size {
     color: var(--muted);
-    font-size: 0.75rem;
+    font-size: var(--fs-12);
   }
 
   .file-row-status {
-    font-size: 0.75rem;
-    font-weight: 560;
+    font-size: var(--fs-12);
+    font-weight: var(--fw-regular);
   }
 
   .file-row-details {
@@ -238,10 +238,10 @@
   .file-row-summary {
     display: inline-flex;
     align-items: center;
-    gap: 0.375rem;
+    gap: var(--space-1_5);
     cursor: pointer;
-    font-size: 0.8125rem;
-    font-weight: 580;
+    font-size: var(--fs-13);
+    font-weight: var(--fw-regular);
     color: var(--accent-ink);
     list-style: none;
   }
@@ -258,7 +258,7 @@
     -webkit-mask: var(--icon-chevron-down) no-repeat center / contain;
     mask: var(--icon-chevron-down) no-repeat center / contain;
     transform: rotate(-90deg);
-    transition: transform 140ms ease;
+    transition: transform var(--dur-2) var(--ease-standard);
   }
 
   .file-row-details[open] > .file-row-summary::before {
@@ -268,8 +268,8 @@
   .file-row-fields-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr));
-    gap: 0.625rem 0.75rem;
-    margin-block-start: 0.625rem;
+    gap: var(--space-2) var(--space-3);
+    margin-block-start: var(--space-2);
   }
 
   .file-infer-hint {
@@ -277,12 +277,12 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.5rem;
-    margin-block-start: 0.25rem;
-    padding: 0.375rem 0.625rem;
+    gap: var(--space-2);
+    margin-block-start: var(--space-1);
+    padding: var(--space-1_5) var(--space-2);
     border-radius: var(--radius-sm);
     background: var(--surface-subtle);
-    font-size: 0.75rem;
+    font-size: var(--fs-12);
     color: var(--muted);
   }
 
@@ -292,8 +292,8 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 0.75rem;
-    padding: 0.75rem 1rem;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     background: var(--surface);
@@ -302,7 +302,7 @@
   .upload-sticky-bar.is-floating {
     position: sticky;
     bottom: 0.5rem;
-    z-index: 12;
+    z-index: var(--z-raised);
     box-shadow: var(--shadow-md);
   }
 
@@ -310,16 +310,16 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.5rem;
+    gap: var(--space-2);
   }
 
   .file-metadata-row label {
     display: flex;
     flex-direction: column;
-    gap: 0.25rem;
+    gap: var(--space-1);
     color: var(--muted);
-    font-size: 0.75rem;
-    font-weight: 550;
+    font-size: var(--fs-12);
+    font-weight: var(--fw-regular);
   }
 
   .file-title-field {
@@ -336,41 +336,47 @@
   .bibtex-input {
     display: flex;
     flex-direction: column;
-    gap: 0.5rem;
-    margin-block-end: 1rem;
+    gap: var(--space-2);
+    margin-block-end: var(--space-4);
   }
 
   .bibtex-actions {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.5rem;
+    gap: var(--space-2);
   }
 
   .bibtex-preview {
-    padding: 0.75rem 0.875rem;
+    padding: var(--space-3) var(--space-3);
     border: 0;
     border-radius: var(--radius-md);
     background: var(--surface-subtle);
-    font-size: 0.8125rem;
+    font-size: var(--fs-13);
+    min-inline-size: 0;
+    max-inline-size: 100%;
   }
 
   .bibtex-preview-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
-    gap: 0.375rem 0.75rem;
-    margin-block-start: 0.5rem;
+    gap: var(--space-1_5) var(--space-3);
+    margin-block-start: var(--space-2);
+    min-inline-size: 0;
+    max-inline-size: 100%;
   }
 
   .bibtex-preview-item {
     display: flex;
     flex-direction: column;
-    gap: 0.0625rem;
+    gap: var(--space-0_5);
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
   }
 
   .bibtex-preview-item small {
     color: var(--muted);
-    font-size: 0.75rem;
+    font-size: var(--fs-12);
   }
 
   html.has-js #publication-fields:not([data-record-ready]):not([data-initial-publication]),
@@ -381,6 +387,8 @@
   .extra-metadata-disclosure {
     display: flex;
     flex-direction: column;
+    min-inline-size: 0;
+    max-inline-size: 100%;
   }
 
   .extra-metadata-summary {
@@ -388,7 +396,7 @@
     flex-wrap: wrap;
     align-items: baseline;
     justify-content: space-between;
-    gap: 0.25rem 0.75rem;
+    gap: var(--space-1) var(--space-3);
     cursor: pointer;
     list-style: none;
   }
@@ -400,9 +408,9 @@
   .extra-metadata-summary-title {
     display: inline-flex;
     align-items: center;
-    gap: 0.375rem;
-    font-size: 0.9375rem;
-    font-weight: 650;
+    gap: var(--space-1_5);
+    font-size: var(--fs-14);
+    font-weight: var(--fw-strong);
     color: var(--text);
   }
 
@@ -415,7 +423,7 @@
     -webkit-mask: var(--icon-chevron-down) no-repeat center / contain;
     mask: var(--icon-chevron-down) no-repeat center / contain;
     transform: rotate(-90deg);
-    transition: transform 140ms ease;
+    transition: transform var(--dur-2) var(--ease-standard);
   }
 
   .extra-metadata-disclosure[open] .extra-metadata-summary-title::before {
@@ -424,14 +432,28 @@
 
   .extra-metadata-summary-hint {
     color: var(--muted);
-    font-size: 0.75rem;
+    font-size: var(--fs-12);
+  }
+
+  .required-mark {
+    color: var(--bad-ink);
+    font-weight: var(--fw-strong);
+    margin-inline-start: var(--space-0_5);
+  }
+
+  .upload-more-body {
+    margin-block-start: var(--space-3);
+    padding-block-start: var(--space-3);
+    border-block-start: 1px solid var(--border-subtle);
+    min-inline-size: 0;
+    max-inline-size: 100%;
   }
 
   .extra-metadata-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr));
-    gap: 0.75rem;
-    margin-block-start: 0.875rem;
+    gap: var(--space-3);
+    margin-block-start: var(--space-3);
   }
 
   .material-fields-form .form-grid.extra-metadata-grid {
@@ -445,29 +467,34 @@
   .bibtex-preview-jump {
     justify-content: flex-start;
     padding: 0;
+    white-space: normal;
+    text-align: start;
+    overflow-wrap: anywhere;
+    max-inline-size: 100%;
+    block-size: auto;
   }
 
   .bibtex-warnings {
-    margin-block-start: 0.5rem;
-    padding-inline-start: 1.125rem;
+    margin-block-start: var(--space-2);
+    padding-inline-start: var(--space-4);
     color: var(--warn-ink);
-    font-size: 0.78125rem;
+    font-size: var(--fs-12);
   }
 
   .publication-grid {
-    margin-block-start: 0.5rem;
+    margin-block-start: var(--space-2);
   }
 
   .journal-control {
     display: flex;
-    gap: 0.375rem;
+    gap: var(--space-1_5);
   }
 
   .publication-date-summary {
     display: block;
     color: var(--accent-ink);
-    font-size: 0.75rem;
-    font-weight: 560;
+    font-size: var(--fs-12);
+    font-weight: var(--fw-regular);
   }
 
   /* Upload Progress & Cancel/Retry Bar */
@@ -485,8 +512,8 @@
   .upload-progress {
     display: flex;
     flex-direction: column;
-    gap: 0.5rem;
-    padding: 0.875rem 1rem;
+    gap: var(--space-2);
+    padding: var(--space-3) var(--space-4);
     border: 1px solid var(--border-strong);
     border-radius: var(--radius-md);
     background: var(--surface);
@@ -498,7 +525,7 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 0.5rem;
+    gap: var(--space-2);
   }
 
   .upload-progress progress {
@@ -506,7 +533,7 @@
     inline-size: 100%;
     block-size: 0.5rem;
     border: 0;
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     background: var(--surface-strong);
     overflow: clip;
     accent-color: var(--accent);
@@ -518,64 +545,64 @@
 
   .upload-progress progress::-webkit-progress-value {
     background: var(--accent);
-    border-radius: 999px;
-    transition: inline-size 160ms ease;
+    border-radius: var(--radius-pill);
+    transition: none;
   }
 
   .upload-progress progress::-moz-progress-bar {
     background: var(--accent);
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
   }
 
   .upload-help-top {
-    margin-block-start: 0.375rem;
+    margin-block-start: var(--space-1_5);
   }
 
   .upload-help-bottom {
-    margin-block-end: 0.625rem;
+    margin-block-end: var(--space-2);
   }
 
   .upload-checks-spaced {
-    margin-block-start: 0.625rem;
+    margin-block-start: var(--space-2);
   }
 
   .upload-collections-manage {
-    margin-block-start: 0.5rem;
+    margin-block-start: var(--space-2);
   }
 
   .queue-batch-bar {
-    margin-block-start: 0.625rem;
-    padding: 0.75rem 0.875rem;
+    margin-block-start: var(--space-2);
+    padding: var(--space-3) var(--space-3);
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     background: var(--surface-subtle);
   }
 
   .queue-batch-bar legend {
-    padding-inline: 0.375rem;
+    padding-inline: var(--space-1_5);
     color: var(--text-secondary);
-    font-size: 0.75rem;
-    font-weight: 620;
+    font-size: var(--fs-12);
+    font-weight: var(--fw-medium);
   }
 
   .queue-batch-fields {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr));
-    gap: 0.625rem 0.75rem;
+    gap: var(--space-2) var(--space-3);
     align-items: end;
   }
 
   .queue-batch-field {
     display: flex;
     flex-direction: column;
-    gap: 0.25rem;
+    gap: var(--space-1);
     min-inline-size: 0;
   }
 
   .queue-batch-field label {
     color: var(--muted);
-    font-size: 0.75rem;
-    font-weight: 560;
+    font-size: var(--fs-12);
+    font-weight: var(--fw-regular);
   }
 
   .queue-batch-field select,
@@ -598,7 +625,7 @@
   }
 
   .queue-batch-status {
-    margin-block-start: 0.5rem;
+    margin-block-start: var(--space-2);
   }
 
   .file-metadata-row.is-paused {
@@ -609,9 +636,9 @@
   .upload-progress-meta {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.375rem 1rem;
+    gap: var(--space-1_5) var(--space-4);
     color: var(--text-secondary);
-    font-size: 0.78125rem;
+    font-size: var(--fs-12);
   }
 
   .upload-progress-meta > span:empty {
@@ -622,13 +649,13 @@
   .upload-duplicate-interstitial {
     display: flex;
     flex-direction: column;
-    gap: 0.75rem;
+    gap: var(--space-3);
   }
 
   .upload-duplicate-list {
     display: flex;
     flex-direction: column;
-    gap: 0.75rem;
+    gap: var(--space-3);
     list-style: none;
     margin: 0;
     padding: 0;
@@ -637,8 +664,8 @@
   .upload-duplicate-item {
     display: flex;
     flex-direction: column;
-    gap: 0.5rem;
-    padding: 0.75rem;
+    gap: var(--space-2);
+    padding: var(--space-3);
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     background: var(--surface);
@@ -649,14 +676,14 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 0.5rem;
+    gap: var(--space-2);
     overflow-wrap: anywhere;
   }
 
   .upload-duplicate-match-links {
     display: flex;
     flex-direction: column;
-    gap: 0.25rem;
+    gap: var(--space-1);
     list-style: none;
     margin: 0;
     padding: 0;
@@ -665,31 +692,31 @@
   .upload-duplicate-choices {
     display: flex;
     flex-direction: column;
-    gap: 0.375rem;
+    gap: var(--space-1_5);
     margin: 0;
-    padding: 0.5rem 0.75rem;
+    padding: var(--space-2) var(--space-3);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
   }
 
   .upload-duplicate-choices legend {
-    padding-inline: 0.25rem;
-    font-size: 0.75rem;
-    font-weight: 600;
+    padding-inline: var(--space-1);
+    font-size: var(--fs-12);
+    font-weight: var(--fw-medium);
     color: var(--text-secondary);
   }
 
   .radio-choice {
     display: flex;
     align-items: flex-start;
-    gap: 0.5rem;
-    font-size: 0.875rem;
+    gap: var(--space-2);
+    font-size: var(--fs-14);
     cursor: pointer;
     overflow-wrap: anywhere;
   }
 
   .radio-choice input[type="radio"] {
-    margin-block-start: 0.2rem;
+    margin-block-start: var(--space-1);
     flex: 0 0 auto;
   }
 
@@ -744,7 +771,7 @@
   }
 
   .upload-extract-zip-field {
-    margin-block-start: 0.5rem;
+    margin-block-start: var(--space-2);
   }
 
   .has-js #match-pdf-files {
@@ -758,9 +785,9 @@
   .match-pdf-preview-list {
     display: flex;
     flex-direction: column;
-    gap: 0.375rem;
+    gap: var(--space-1_5);
     list-style: none;
-    margin: 0.5rem 0 0;
+    margin: var(--space-2) 0 0;
     padding: 0;
   }
 
@@ -769,12 +796,12 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 0.5rem;
-    padding: 0.5rem 0.75rem;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     background: var(--surface-subtle);
-    font-size: 0.8125rem;
+    font-size: var(--fs-13);
   }
 
   .is-invalid-match {
@@ -782,6 +809,6 @@
   }
 
   .publication-duplicate-alert {
-    margin-block-start: 0.75rem;
+    margin-block-start: var(--space-3);
   }
 }

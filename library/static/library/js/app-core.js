@@ -98,6 +98,7 @@
 
   const isTypingTarget = (el) => {
     if (!(el instanceof Element)) return false;
+    if (el.closest("dialog:not([open])")) return false;
     if (el instanceof HTMLElement && el.isContentEditable) return true;
     const ce = el.closest("[contenteditable]");
     if (ce && ce.getAttribute("contenteditable") !== "false") return true;
@@ -664,11 +665,15 @@
 
   const getPopoverMenuItems = (popover) =>
     Array.from(popover.querySelectorAll('[role="menuitem"], .action-popover-item, a[href], button')).filter(
-      (el) =>
-        el instanceof HTMLElement &&
-        !el.hidden &&
-        !el.hasAttribute("disabled") &&
-        el.getAttribute("aria-disabled") !== "true"
+      (el) => {
+        if (!(el instanceof HTMLElement)) return false;
+        if (el.hidden || el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true") return false;
+        if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+          const style = window.getComputedStyle(el);
+          if (style.display === "none" || style.visibility === "hidden") return false;
+        }
+        return true;
+      }
     );
 
   const dispatchSyntheticToggle = (popover, newState) => {
@@ -873,6 +878,67 @@
       if (event.key === THEME_KEY) {
         applyTheme(getSavedTheme(), { persist: false, silent: true });
       }
+      if (event.key === "teaminfo:density") {
+        const d = localStorage.getItem("teaminfo:density") === "compact" ? "compact" : "default";
+        document.documentElement.dataset.density = d;
+        document.querySelectorAll("[data-density-set]").forEach((el) => {
+          el.setAttribute("aria-pressed", String(el.dataset.densitySet === d));
+        });
+      }
+    });
+
+    // 2b. Platform shortcut hint (SSR defaults to Ctrl K; Mac switches to ⌘K)
+    const navObj = typeof navigator !== "undefined" ? navigator : null;
+    const isApplePlatform = Boolean(
+      navObj &&
+        /(Mac|iPhone|iPad|iPod)/i.test(
+          (navObj.userAgentData && navObj.userAgentData.platform) || navObj.platform || navObj.userAgent || ""
+        )
+    );
+    if (isApplePlatform) {
+      document.querySelectorAll("[data-shortcut-mod-k]").forEach((el) => {
+        el.textContent = "⌘K";
+      });
+    }
+
+    // 2c. List density progressive toggle (default 56px / compact 44px; cookie-backed for No-JS)
+    const syncDensityButtons = (mode) => {
+      const normalized = mode === "compact" ? "compact" : "default";
+      document.documentElement.dataset.density = normalized;
+      document.querySelectorAll("[data-density-set]").forEach((btn) => {
+        btn.setAttribute("aria-pressed", String(btn.dataset.densitySet === normalized));
+      });
+    };
+    const initialDensity =
+      document.documentElement.dataset.density === "compact" ? "compact" : "default";
+    syncDensityButtons(initialDensity);
+    document.addEventListener("click", (event) => {
+      const btn = event.target.closest("[data-density-set]");
+      if (!btn) return;
+      event.preventDefault();
+      const nextDensity = btn.dataset.densitySet === "compact" ? "compact" : "default";
+      syncDensityButtons(nextDensity);
+      try {
+        localStorage.setItem("teaminfo:density", nextDensity);
+      } catch {}
+      const form = btn.closest("form.density-form");
+      const densityUrl = form?.action || btn.closest("[data-density-url]")?.getAttribute("data-density-url") || "";
+      if (densityUrl) {
+        const fd = form ? new FormData(form) : new FormData();
+        if (!form) {
+          fd.set("section", "density");
+        }
+        fd.set("density", nextDensity);
+        fetch(densityUrl, {
+          method: "POST",
+          body: fd,
+          headers: { "X-CSRFToken": getCsrfToken(), "X-Requested-With": "XMLHttpRequest" },
+          credentials: "same-origin",
+        })
+          .then((r) => r.text())
+          .catch(() => {});
+      }
+      announce(nextDensity === "compact" ? "已切换为紧凑行高（44px）" : "已切换为默认行高（56px）");
     });
 
     // 3. Desktop Sidebar Collapse & Mobile Nav Drawer
@@ -998,6 +1064,7 @@
     const cmdList = document.getElementById("cmd-palette-results");
     const cmdDynamic = document.getElementById("cmd-palette-dynamic");
     let openCommandPalette = () => {};
+    let closeCommandPalette = () => {};
 
     if (cmdDialog && cmdInput && cmdList) {
       bindLightDismiss(cmdDialog);
@@ -1015,6 +1082,7 @@
       let quickAbort = null;
       let quickReqSeq = 0;
       let recentCache = null;
+      let cmdPreviousFocus = null;
 
       invalidateQuickSearchCacheImpl = () => {
         recentCache = null;
@@ -1170,8 +1238,32 @@
         }
       };
 
+      const restoreCommandPaletteFocus = () => {
+        const active = document.activeElement;
+        if (active instanceof HTMLElement && cmdDialog.contains(active)) {
+          active.blur();
+        }
+        const prev = cmdPreviousFocus;
+        cmdPreviousFocus = null;
+        if (prev && prev.isConnected && prev !== document.body && !cmdDialog.contains(prev)) {
+          try {
+            prev.focus({ preventScroll: true });
+          } catch {}
+        }
+      };
+
+      closeCommandPalette = () => {
+        if (cmdDialog.open) {
+          cmdDialog.close();
+        }
+        restoreCommandPaletteFocus();
+      };
+
       openCommandPalette = () => {
         if (typeof cmdDialog.showModal !== "function") return;
+        const active = document.activeElement;
+        cmdPreviousFocus =
+          active instanceof HTMLElement && !cmdDialog.contains(active) ? active : null;
         cmdDialog.showModal();
         cmdInput.setAttribute("aria-expanded", "true");
         syncActive(0);
@@ -1290,13 +1382,14 @@
         groupTitles.forEach((title) => {
           title.hidden = false;
         });
+        restoreCommandPaletteFocus();
       });
 
       cmdInput.addEventListener("keydown", (event) => {
         if (isImeEvent(event)) return;
         if (event.key === "Escape") {
           event.preventDefault();
-          cmdDialog.close();
+          closeCommandPalette();
           return;
         }
         if (event.key === "ArrowDown") {
@@ -1319,7 +1412,7 @@
         const themeBtn = event.target.closest("[data-cmd-theme]");
         if (themeBtn) {
           applyTheme(themeBtn.dataset.cmdTheme, { persist: true });
-          cmdDialog.close();
+          closeCommandPalette();
         }
       });
     }
@@ -1337,7 +1430,7 @@
         if (cmdDialog && typeof cmdDialog.showModal === "function") {
           event.preventDefault();
           if (cmdDialog.open) {
-            cmdDialog.close();
+            closeCommandPalette();
           } else {
             openCommandPalette();
           }

@@ -130,7 +130,7 @@
           sm.textContent = label;
           const btn = document.createElement("button");
           btn.type = "button";
-          btn.className = "link-button bibtex-preview-jump";
+          btn.className = "button sm ghost bibtex-preview-jump";
           btn.textContent = val || "未识别（点击补充）";
           btn.addEventListener("click", () => {
             const target = document.getElementById(targetId);

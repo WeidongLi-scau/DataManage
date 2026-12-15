@@ -536,7 +536,19 @@
 
         const removeBtn = document.createElement("button");
         removeBtn.type = "button";
-        removeBtn.textContent = "×";
+        const spriteUrl =
+          document.querySelector('meta[name="ui-sprite-url"]')?.getAttribute("content") || "";
+        if (typeof document.createElementNS === "function" && spriteUrl) {
+          const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+          svg.setAttribute("class", "icon");
+          svg.setAttribute("aria-hidden", "true");
+          const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+          use.setAttribute("href", `${spriteUrl}#i-x`);
+          svg.append(use);
+          removeBtn.append(svg);
+        } else {
+          removeBtn.textContent = "删除";
+        }
         removeBtn.setAttribute("aria-label", `删除已存筛选 ${preset.label}`);
         removeBtn.addEventListener("click", async () => {
           const snapshot = currentPresets.slice();

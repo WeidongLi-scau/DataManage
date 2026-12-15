@@ -304,12 +304,36 @@ function formatTextContentForCopy(textContent) {
   return chunks.join("").replace(/\n{3,}/g, "\n\n").trim();
 }
 
+function makeSpriteIcon(spriteUrl, symbolId, fallbackText) {
+  if (typeof document.createElementNS === "function" && spriteUrl) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "icon");
+    svg.setAttribute("aria-hidden", "true");
+    const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+    use.setAttribute("href", `${spriteUrl}#${symbolId}`);
+    svg.appendChild(use);
+    return svg;
+  }
+  const span = document.createElement("span");
+  span.setAttribute("aria-hidden", "true");
+  span.textContent = fallbackText || "";
+  return span;
+}
+
+function makeToolbarDivider(extraClass) {
+  const sep = document.createElement("span");
+  sep.className = extraClass ? `toolbar-divider ${extraClass}` : "toolbar-divider";
+  sep.setAttribute("aria-hidden", "true");
+  return sep;
+}
+
 function ensureControls(root, instanceId, { previewIsShare, isFragment, detailUrl }) {
   const popoverId = `pdf-more-popover-${instanceId}`;
   const outlineDrawerId = `pdf-outline-drawer-${instanceId}`;
   const thumbsDrawerId = `pdf-thumbs-drawer-${instanceId}`;
   const textDrawerId = `pdf-text-drawer-${instanceId}`;
   const allowAnnotate = canAnnotateViewer(root, previewIsShare);
+  const spriteUrl = root.getAttribute("data-sprite-url") || "";
 
   root.dataset.pdfViewerId = String(instanceId);
 
@@ -374,10 +398,11 @@ function ensureControls(root, instanceId, { previewIsShare, isFragment, detailUr
 
     prevBtn = document.createElement("button");
     prevBtn.type = "button";
-    prevBtn.className = "button sm ghost";
+    prevBtn.className = "icon-button sm";
     prevBtn.setAttribute("data-pdf-prev", "");
     prevBtn.setAttribute("aria-label", "上一页");
-    prevBtn.textContent = "上一页";
+    prevBtn.title = "上一页";
+    prevBtn.append(makeSpriteIcon(spriteUrl, "i-chevron-left", "上一页"));
 
     const pageLabel = document.createElement("label");
     pageLabel.className = "pdf-viewer-page-field";
@@ -401,10 +426,11 @@ function ensureControls(root, instanceId, { previewIsShare, isFragment, detailUr
 
     nextBtn = document.createElement("button");
     nextBtn.type = "button";
-    nextBtn.className = "button sm ghost";
+    nextBtn.className = "icon-button sm";
     nextBtn.setAttribute("data-pdf-next", "");
     nextBtn.setAttribute("aria-label", "下一页");
-    nextBtn.textContent = "下一页";
+    nextBtn.title = "下一页";
+    nextBtn.append(makeSpriteIcon(spriteUrl, "i-chevron-right", "下一页"));
 
     navGroup.append(prevBtn, pageLabel, nextBtn);
 
@@ -413,10 +439,11 @@ function ensureControls(root, instanceId, { previewIsShare, isFragment, detailUr
 
     zoomOutBtn = document.createElement("button");
     zoomOutBtn.type = "button";
-    zoomOutBtn.className = "button sm ghost";
+    zoomOutBtn.className = "icon-button sm";
     zoomOutBtn.setAttribute("data-pdf-zoom-out", "");
     zoomOutBtn.setAttribute("aria-label", "缩小 PDF");
-    zoomOutBtn.textContent = "−";
+    zoomOutBtn.title = "缩小";
+    zoomOutBtn.append(makeSpriteIcon(spriteUrl, "i-minus", "−"));
 
     zoomLabel = document.createElement("span");
     zoomLabel.className = "pdf-viewer-zoom-label tabular";
@@ -425,42 +452,56 @@ function ensureControls(root, instanceId, { previewIsShare, isFragment, detailUr
 
     zoomInBtn = document.createElement("button");
     zoomInBtn.type = "button";
-    zoomInBtn.className = "button sm ghost";
+    zoomInBtn.className = "icon-button sm";
     zoomInBtn.setAttribute("data-pdf-zoom-in", "");
     zoomInBtn.setAttribute("aria-label", "放大 PDF");
-    zoomInBtn.textContent = "+";
+    zoomInBtn.title = "放大";
+    zoomInBtn.append(makeSpriteIcon(spriteUrl, "i-plus", "+"));
 
     zoomResetBtn = document.createElement("button");
     zoomResetBtn.type = "button";
-    zoomResetBtn.className = "button sm ghost";
+    zoomResetBtn.className = "icon-button sm pdf-tb-secondary";
     zoomResetBtn.setAttribute("data-pdf-zoom-reset", "");
     zoomResetBtn.setAttribute("aria-pressed", "true");
-    zoomResetBtn.textContent = "适应宽度";
+    zoomResetBtn.setAttribute("aria-label", "适应宽度");
+    zoomResetBtn.title = "适应宽度";
+    zoomResetBtn.append(makeSpriteIcon(spriteUrl, "i-fit-width", "适应宽度"));
 
     zoomFitPageBtn = document.createElement("button");
     zoomFitPageBtn.type = "button";
-    zoomFitPageBtn.className = "button sm ghost";
+    zoomFitPageBtn.className = "icon-button sm pdf-tb-secondary";
     zoomFitPageBtn.setAttribute("data-pdf-zoom-fit-page", "");
     zoomFitPageBtn.setAttribute("aria-pressed", "false");
-    zoomFitPageBtn.textContent = "适应整页";
+    zoomFitPageBtn.setAttribute("aria-label", "适应整页");
+    zoomFitPageBtn.title = "适应整页";
+    zoomFitPageBtn.append(makeSpriteIcon(spriteUrl, "i-fit-page", "适应整页"));
 
     rotateCcwBtn = document.createElement("button");
     rotateCcwBtn.type = "button";
-    rotateCcwBtn.className = "button sm ghost";
+    rotateCcwBtn.className = "icon-button sm pdf-tb-secondary";
     rotateCcwBtn.setAttribute("data-pdf-rotate-ccw", "");
     rotateCcwBtn.setAttribute("aria-label", "逆时针旋转 90°");
     rotateCcwBtn.title = "逆时针旋转 90°";
-    rotateCcwBtn.textContent = "↺";
+    rotateCcwBtn.append(makeSpriteIcon(spriteUrl, "i-rotate-ccw", "↺"));
 
     rotateCwBtn = document.createElement("button");
     rotateCwBtn.type = "button";
-    rotateCwBtn.className = "button sm ghost";
+    rotateCwBtn.className = "icon-button sm pdf-tb-secondary";
     rotateCwBtn.setAttribute("data-pdf-rotate-cw", "");
     rotateCwBtn.setAttribute("aria-label", "顺时针旋转 90°");
     rotateCwBtn.title = "顺时针旋转 90°";
-    rotateCwBtn.textContent = "↻";
+    rotateCwBtn.append(makeSpriteIcon(spriteUrl, "i-rotate-cw", "↻"));
 
-    zoomGroup.append(zoomOutBtn, zoomLabel, zoomInBtn, zoomResetBtn, zoomFitPageBtn, rotateCcwBtn, rotateCwBtn);
+    zoomGroup.append(
+      zoomOutBtn,
+      zoomLabel,
+      zoomInBtn,
+      makeToolbarDivider("pdf-tb-secondary"),
+      zoomResetBtn,
+      zoomFitPageBtn,
+      rotateCcwBtn,
+      rotateCwBtn
+    );
 
     searchForm = document.createElement("form");
     searchForm.className = "pdf-viewer-search";
@@ -472,23 +513,26 @@ function ensureControls(root, instanceId, { previewIsShare, isFragment, detailUr
     searchInput.type = "search";
     searchInput.className = "pdf-viewer-search-input";
     searchInput.setAttribute("data-pdf-search-input", "");
-    searchInput.placeholder = "文内查页…";
+    searchInput.placeholder = "查页…";
     searchInput.setAttribute("aria-label", "文内查页");
     searchInput.autocomplete = "off";
     searchInput.maxLength = 200;
 
     searchSubmitBtn = document.createElement("button");
     searchSubmitBtn.type = "submit";
-    searchSubmitBtn.className = "button sm secondary";
+    searchSubmitBtn.className = "icon-button sm";
     searchSubmitBtn.setAttribute("data-pdf-search-submit", "");
-    searchSubmitBtn.textContent = "查页";
+    searchSubmitBtn.setAttribute("aria-label", "查页");
+    searchSubmitBtn.title = "文内查页";
+    searchSubmitBtn.append(makeSpriteIcon(spriteUrl, "i-search", "查页"));
 
     searchClearBtn = document.createElement("button");
     searchClearBtn.type = "button";
-    searchClearBtn.className = "button sm ghost";
+    searchClearBtn.className = "icon-button sm";
     searchClearBtn.setAttribute("data-pdf-search-clear", "");
     searchClearBtn.setAttribute("aria-label", "清除文内查页");
-    searchClearBtn.textContent = "清除";
+    searchClearBtn.title = "清除查页";
+    searchClearBtn.append(makeSpriteIcon(spriteUrl, "i-x", "清除"));
     searchClearBtn.hidden = true;
 
     searchForm.append(searchInput, searchSubmitBtn, searchClearBtn);
@@ -499,10 +543,11 @@ function ensureControls(root, instanceId, { previewIsShare, isFragment, detailUr
     if (allowAnnotate) {
       annotateBtn = document.createElement("button");
       annotateBtn.type = "button";
-      annotateBtn.className = "button sm secondary";
+      annotateBtn.className = "icon-button sm pdf-tb-secondary";
       annotateBtn.setAttribute("data-pdf-annotate-page", "");
       annotateBtn.setAttribute("aria-label", "批注当前页");
-      annotateBtn.textContent = "批注当前页";
+      annotateBtn.title = "批注当前页";
+      annotateBtn.append(makeSpriteIcon(spriteUrl, "i-message-square", "批注当前页"));
       actionsGroup.append(annotateBtn);
     }
 
@@ -530,39 +575,46 @@ function ensureControls(root, instanceId, { previewIsShare, isFragment, detailUr
 
     thumbsToggleBtn = document.createElement("button");
     thumbsToggleBtn.type = "button";
-    thumbsToggleBtn.className = "button sm ghost";
+    thumbsToggleBtn.className = "icon-button sm pdf-tb-secondary";
     thumbsToggleBtn.setAttribute("data-pdf-thumbs-toggle", "");
     thumbsToggleBtn.setAttribute("aria-expanded", "false");
     thumbsToggleBtn.setAttribute("aria-controls", thumbsDrawerId);
-    thumbsToggleBtn.textContent = "缩略图";
+    thumbsToggleBtn.setAttribute("aria-label", "缩略图");
+    thumbsToggleBtn.title = "缩略图";
+    thumbsToggleBtn.append(makeSpriteIcon(spriteUrl, "i-grid", "缩略图"));
     actionsGroup.append(thumbsToggleBtn);
 
     outlineToggleBtn = document.createElement("button");
     outlineToggleBtn.type = "button";
-    outlineToggleBtn.className = "button sm ghost";
+    outlineToggleBtn.className = "icon-button sm pdf-tb-secondary";
     outlineToggleBtn.setAttribute("data-pdf-outline-toggle", "");
     outlineToggleBtn.setAttribute("aria-expanded", "false");
     outlineToggleBtn.setAttribute("aria-controls", outlineDrawerId);
-    outlineToggleBtn.textContent = "目录";
+    outlineToggleBtn.setAttribute("aria-label", "目录");
+    outlineToggleBtn.title = "目录";
+    outlineToggleBtn.append(makeSpriteIcon(spriteUrl, "i-list", "目录"));
     outlineToggleBtn.hidden = true;
     actionsGroup.append(outlineToggleBtn);
 
     textToggleBtn = document.createElement("button");
     textToggleBtn.type = "button";
-    textToggleBtn.className = "button sm ghost";
+    textToggleBtn.className = "icon-button sm pdf-tb-secondary";
     textToggleBtn.setAttribute("data-pdf-text-toggle", "");
     textToggleBtn.setAttribute("aria-expanded", "false");
     textToggleBtn.setAttribute("aria-controls", textDrawerId);
-    textToggleBtn.textContent = "页文摘录";
+    textToggleBtn.setAttribute("aria-label", "页文摘录");
+    textToggleBtn.title = "页文摘录";
+    textToggleBtn.append(makeSpriteIcon(spriteUrl, "i-text", "页文摘录"));
     actionsGroup.append(textToggleBtn);
 
     scrollModeBtn = document.createElement("button");
     scrollModeBtn.type = "button";
-    scrollModeBtn.className = "button sm ghost";
+    scrollModeBtn.className = "icon-button sm pdf-tb-secondary";
     scrollModeBtn.setAttribute("data-pdf-scroll-mode-toggle", "");
     scrollModeBtn.setAttribute("aria-pressed", "false");
+    scrollModeBtn.setAttribute("aria-label", "切换为连续滚动模式");
     scrollModeBtn.title = "切换为连续滚动模式";
-    scrollModeBtn.textContent = "连续滚动";
+    scrollModeBtn.append(makeSpriteIcon(spriteUrl, "i-scroll", "连续滚动"));
     actionsGroup.append(scrollModeBtn);
 
     const moreWrap = document.createElement("span");
@@ -570,14 +622,16 @@ function ensureControls(root, instanceId, { previewIsShare, isFragment, detailUr
 
     moreTrigger = document.createElement("button");
     moreTrigger.type = "button";
-    moreTrigger.className = "button sm ghost pdf-more-trigger";
+    moreTrigger.className = "icon-button sm pdf-more-trigger";
     moreTrigger.setAttribute("command", "toggle-popover");
     moreTrigger.setAttribute("commandfor", popoverId);
     moreTrigger.setAttribute("data-popover-trigger", popoverId);
     moreTrigger.setAttribute("data-pdf-more-trigger", "");
     moreTrigger.setAttribute("aria-expanded", "false");
     moreTrigger.setAttribute("aria-controls", popoverId);
-    moreTrigger.textContent = "更多 ▾";
+    moreTrigger.setAttribute("aria-label", "更多阅读器操作");
+    moreTrigger.title = "更多阅读器操作";
+    moreTrigger.append(makeSpriteIcon(spriteUrl, "i-more-horizontal", "更多"));
 
     morePopover = document.createElement("div");
     morePopover.id = popoverId;
@@ -586,6 +640,37 @@ function ensureControls(root, instanceId, { previewIsShare, isFragment, detailUr
     morePopover.setAttribute("data-pdf-more-popover", "");
     morePopover.setAttribute("popover", "auto");
     morePopover.setAttribute("aria-label", "更多阅读器操作");
+
+    const mobileOverflowItems = [];
+    const isMobileToolbarViewport = () =>
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(max-width: 47.999rem)").matches;
+    const syncMobileOverflowItems = () => {
+      const showMobile = isMobileToolbarViewport();
+      for (const el of mobileOverflowItems) {
+        el.hidden = !showMobile;
+      }
+    };
+
+    const addOverflowProxy = (label, targetBtn) => {
+      if (!targetBtn) return;
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "action-popover-item pdf-mobile-only-item";
+      item.textContent = label;
+      item.hidden = !isMobileToolbarViewport();
+      item.addEventListener("click", () => {
+        if (typeof morePopover.hidePopover === "function") {
+          try {
+            morePopover.hidePopover();
+          } catch (_e) {}
+        }
+        targetBtn.click();
+      });
+      mobileOverflowItems.push(item);
+      morePopover.append(item);
+    };
 
     sepiaToggleBtn = document.createElement("button");
     sepiaToggleBtn.type = "button";
@@ -609,6 +694,21 @@ function ensureControls(root, instanceId, { previewIsShare, isFragment, detailUr
     moreResetBtn.textContent = "回到第 1 页";
 
     morePopover.append(sepiaToggleBtn, copyLinkBtn, moreResetBtn);
+    addOverflowProxy("适应宽度", zoomResetBtn);
+    addOverflowProxy("适应整页", zoomFitPageBtn);
+    addOverflowProxy("顺时针旋转 90°", rotateCwBtn);
+    addOverflowProxy("逆时针旋转 90°", rotateCcwBtn);
+    if (allowAnnotate) addOverflowProxy("批注当前页", annotateBtn);
+    addOverflowProxy("缩略图", thumbsToggleBtn);
+    addOverflowProxy("页文摘录", textToggleBtn);
+    addOverflowProxy("连续滚动", scrollModeBtn);
+    if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+      const mql = window.matchMedia("(max-width: 47.999rem)");
+      if (typeof mql.addEventListener === "function") {
+        mql.addEventListener("change", syncMobileOverflowItems);
+      }
+    }
+    moreTrigger.addEventListener("click", syncMobileOverflowItems);
     moreWrap.append(moreTrigger, morePopover);
 
     copyStatusEl = document.createElement("span");
@@ -620,12 +720,21 @@ function ensureControls(root, instanceId, { previewIsShare, isFragment, detailUr
     actionsGroup.append(moreWrap, copyStatusEl);
 
     statusEl = document.createElement("span");
-    statusEl.className = "pdf-viewer-status muted";
+    statusEl.className = "pdf-viewer-status visually-hidden";
     statusEl.setAttribute("data-pdf-status", "");
     statusEl.setAttribute("aria-live", "polite");
     statusEl.textContent = "正在加载 PDF…";
 
-    toolbar.append(navGroup, zoomGroup, searchForm, actionsGroup, statusEl);
+    toolbar.append(
+      navGroup,
+      makeToolbarDivider(),
+      zoomGroup,
+      makeToolbarDivider(),
+      searchForm,
+      makeToolbarDivider("pdf-tb-secondary"),
+      actionsGroup,
+      statusEl
+    );
     root.prepend(toolbar);
   }
 
@@ -655,7 +764,7 @@ function ensureControls(root, instanceId, { previewIsShare, isFragment, detailUr
     restoreDismissBtn.className = "icon-button pdf-restore-dismiss";
     restoreDismissBtn.setAttribute("data-pdf-restore-dismiss", "");
     restoreDismissBtn.setAttribute("aria-label", "关闭提示");
-    restoreDismissBtn.textContent = "×";
+    restoreDismissBtn.append(makeSpriteIcon(spriteUrl, "i-x", "关闭"));
 
     restoreActions.append(resetProgressBtn, restoreDismissBtn);
     restoreBanner.append(restoreTextEl, restoreActions);
@@ -761,7 +870,7 @@ function ensureControls(root, instanceId, { previewIsShare, isFragment, detailUr
     textCloseBtn.className = "icon-button pdf-text-close";
     textCloseBtn.setAttribute("data-pdf-text-close", "");
     textCloseBtn.setAttribute("aria-label", "关闭页文摘录");
-    textCloseBtn.textContent = "×";
+    textCloseBtn.append(makeSpriteIcon(spriteUrl, "i-x", "关闭"));
 
     head.append(textTitleEl, textCloseBtn);
 
@@ -855,6 +964,7 @@ function ensureControls(root, instanceId, { previewIsShare, isFragment, detailUr
     copyLinkBtn,
     moreResetBtn,
     copyStatusEl,
+    spriteUrl,
   };
 }
 
@@ -1239,8 +1349,9 @@ export function mountPdfViewer(root) {
       const isCont = scrollMode === "continuous";
       controls.scrollModeBtn.setAttribute("aria-pressed", String(isCont));
       controls.scrollModeBtn.classList.toggle("is-active", isCont);
-      controls.scrollModeBtn.textContent = isCont ? "单页" : "连续滚动";
-      controls.scrollModeBtn.title = isCont ? "切换为单页模式" : "切换为连续滚动模式";
+      const label = isCont ? "切换为单页模式" : "切换为连续滚动模式";
+      controls.scrollModeBtn.setAttribute("aria-label", label);
+      controls.scrollModeBtn.title = label;
     }
     syncAnnotationBadge();
   };
@@ -2092,7 +2203,7 @@ export function mountPdfViewer(root) {
     closeBtn.type = "button";
     closeBtn.className = "icon-button pdf-thumbs-close";
     closeBtn.setAttribute("aria-label", "关闭缩略图");
-    closeBtn.textContent = "×";
+    closeBtn.append(makeSpriteIcon(controls.spriteUrl, "i-x", "关闭"));
     closeBtn.addEventListener("click", () => {
       drawer.hidden = true;
       controls.thumbsToggleBtn?.setAttribute("aria-expanded", "false");
@@ -2335,7 +2446,7 @@ export function mountPdfViewer(root) {
     closeBtn.type = "button";
     closeBtn.className = "icon-button pdf-outline-close";
     closeBtn.setAttribute("aria-label", "关闭文档目录");
-    closeBtn.textContent = "×";
+    closeBtn.append(makeSpriteIcon(controls.spriteUrl, "i-x", "关闭"));
     closeBtn.addEventListener("click", () => {
       drawer.hidden = true;
       controls.outlineToggleBtn?.setAttribute("aria-expanded", "false");
