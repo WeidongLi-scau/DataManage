@@ -398,6 +398,9 @@ await Promise.all([
 
 // CJK IME-safe tag autocomplete on /upload/
 await helpers.gotoReady(page, `${payload.baseUrl}/upload/`);
+if (await page.locator("details.upload-more-details:not([open]) > summary").count()) {
+  await page.click("details.upload-more-details:not([open]) > summary");
+}
 const tagInput = page.locator("#id_tags");
 await tagInput.focus();
 await page.evaluate(() => {

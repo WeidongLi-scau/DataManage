@@ -353,6 +353,9 @@ await helpers.gotoReady(page, `${payload.baseUrl}/upload/`);
 const initialQueueEmpty = await page.evaluate(() =>
   document.getElementById("upload-submit-btn").classList.contains("is-queue-empty")
 );
+if (await page.locator("details.upload-more-details:not([open]) > summary").count()) {
+  await page.click("details.upload-more-details:not([open]) > summary");
+}
 await page.selectOption("#id_record_type", "publication");
 await page.fill(
   "#id_bibtex_raw",

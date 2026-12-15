@@ -29,6 +29,7 @@ from library.models import (
     PersonalAccessToken,
     UserAccountState,
 )
+from library.services.search import chunk_search_tokens
 from library.services.shares import create_external_share_link
 
 User = get_user_model()
@@ -453,29 +454,35 @@ class PreviewPageMatchesAPIParityTests(TrackFAPIBase):
         self.mat_pdf.current_version = self.ver2
         self.mat_pdf.save(update_fields=["current_version"])
 
+        v1_text = "Legacy v1 transformer baseline text"
         MaterialTextChunk.objects.create(
             version=self.ver1,
             seq=0,
             page_number=1,
             char_start=0,
             char_end=35,
-            content="Legacy v1 transformer baseline text",
+            content=v1_text,
+            search_tokens=chunk_search_tokens(v1_text),
         )
+        v2_p2_text = "Quantum attention architecture on page two."
         MaterialTextChunk.objects.create(
             version=self.ver2,
             seq=0,
             page_number=2,
             char_start=0,
             char_end=45,
-            content="Quantum attention architecture on page two.",
+            content=v2_p2_text,
+            search_tokens=chunk_search_tokens(v2_p2_text),
         )
+        v2_p5_text = "Experimental attention ablation results on page 5."
         MaterialTextChunk.objects.create(
             version=self.ver2,
             seq=1,
             page_number=5,
             char_start=46,
             char_end=95,
-            content="Experimental attention ablation results on page 5.",
+            content=v2_p5_text,
+            search_tokens=chunk_search_tokens(v2_p5_text),
         )
 
         self.mat_meta_only, _ = self._create_material(title="Metadata Only", groups=[self.group_a], with_file=False)

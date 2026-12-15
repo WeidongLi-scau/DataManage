@@ -426,6 +426,7 @@ class TrackB2ConstraintsSignalsAndNotificationsTests(TestCase):
 
             env = {
                 **os.environ,
+                "DB_ENGINE": "sqlite",
                 "SQLITE_PATH": str(db_path),
                 "DATA_ROOT": str(data_root),
                 "STATIC_ROOT": str(static_root),
@@ -1198,6 +1199,15 @@ sys.exit(0)
             )
             self.assertEqual(res_pg_bk.returncode, 0, msg=res_pg_bk.stderr)
             pg_archive = next(pg_out.glob("teaminfo-backup-postgres-*.tar.gz"))
+
+            # Ensure explicit --compose-file routes pg_restore through Docker Compose
+            # even when an incompatible host pg_restore binary is installed on PATH.
+            bad_pg_restore = bin_dir / "pg_restore"
+            bad_pg_restore.write_text(
+                "#!/usr/bin/env sh\necho 'pg_restore: error: unsupported version in file header' >&2\nexit 1\n",
+                encoding="utf-8",
+            )
+            bad_pg_restore.chmod(0o755)
 
             res_pg_rc = self._run_bash(
                 [

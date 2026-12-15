@@ -1710,7 +1710,6 @@ class TrackF7ViewsBranchExpansionTests(TestCase):
                 res_wm = c.get(reverse("download_material", args=[m_pdf.pk]))
                 self.assertEqual(res_wm.status_code, 200)
                 wm_bytes = b"".join(res_wm.streaming_content) if res_wm.streaming else res_wm.content
-                res_wm.close()
                 self.assertTrue(wm_bytes.startswith(b"%PDF-"))
 
             from PIL import Image

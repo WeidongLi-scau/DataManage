@@ -223,12 +223,13 @@ class M2FrontendRegressionTests(TestCase):
         home_html = self.client.get(reverse("home")).content.decode()
         self.assertIn('<span class="tag">红外光谱</span>', home_html)
         self.assertIn('<span class="tag">论文草稿</span>', home_html)
-        self.assertIn('<span class="tag">实验A</span>', home_html)
+        self.assertIn('title="实验A">+1</span>', home_html)
         self.assertRegex(home_html, r'<time datetime="[^"]+">\d{4}-\d{2}-\d{2}</time>')
 
         detail_html = self.client.get(reverse("material_detail", args=[material.pk])).content.decode()
         self.assertIn('<span class="tag">红外光谱</span>', detail_html)
         self.assertIn('<span class="tag">论文草稿</span>', detail_html)
+        self.assertIn('<span class="tag">实验A</span>', detail_html)
         self.assertRegex(detail_html, r'<time datetime="[^"]+">\d{4}-\d{2}-\d{2} \d{2}:\d{2}</time>')
 
         recycle_html = self.client.get(reverse("recycle_bin")).content.decode()
@@ -427,8 +428,8 @@ class M2FrontendRegressionTests(TestCase):
     def test_app_css_hidden_cascade_button_contrast_and_overflow_rules(self):
         css = Path(__file__).resolve().parent.parent.joinpath("static/library/css/app.css").read_text(encoding="utf-8")
         self.assertRegex(css, r"\[hidden\]\s*\{[^}]*display:\s*none\s*!important\s*[;}]")
-        self.assertRegex(css, r"\.button\.secondary\s*\{[^}]*border-color:\s*var\(--border-control\)\s*[;}]")
-        self.assertRegex(css, r"\.button\.ghost\s*\{[^}]*border-color:\s*var\(--border-control\)\s*[;}]")
+        self.assertRegex(css, r"\.button\.secondary\s*\{[^}]*border-color:\s*var\(--hairline-strong\)\s*[;}]")
+        self.assertRegex(css, r"\.button\.ghost\s*\{[^}]*border-color:\s*transparent\s*[;}]")
         self.assertRegex(css, r"\.manage-panel\s+h2\s*\{[^}]*overflow-wrap:\s*anywhere\s*[;}]")
 
         # Design tokens, focus rings, dark/forced-colors, and responsive rules

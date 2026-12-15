@@ -173,6 +173,9 @@ await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }), page.cl
 //    and #id_document_date must be disabled when publication is active
 await page.goto(`${payload.baseUrl}/upload/`, { waitUntil: "networkidle" });
 await page.setInputFiles("#id_files", { name: "bug1_upload.pdf", mimeType: "application/pdf", buffer: Buffer.from(payload.pdfBase64, "base64") });
+if (await page.locator("details.upload-more-details:not([open]) > summary").count()) {
+  await page.click("details.upload-more-details:not([open]) > summary");
+}
 await page.selectOption("#id_record_type", "publication");
 const pubState = await page.evaluate(() => ({
   docDateDisabled: document.querySelector("#id_document_date").disabled,
@@ -236,6 +239,9 @@ for (const m of ["413", "500", "abort"]) {
   }
 }
 mode = "pass";
+if (await page.locator("details.upload-more-details:not([open]) > summary").count()) {
+  await page.click("details.upload-more-details:not([open]) > summary");
+}
 await page.check(`input[name="collections"][value="${payload.colBId}"]`);
 await page.click('.material-fields-form button[type="submit"]');
 await page.waitForSelector("[data-server-field-error]");

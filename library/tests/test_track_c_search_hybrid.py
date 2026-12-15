@@ -20,6 +20,7 @@ from library.models import (
     MaterialTextChunk,
     MaterialVersion,
     PublicationMetadata,
+    SearchSynonym,
 )
 from library.services import uploads as uploads_service
 from library.services.search import (
@@ -30,6 +31,7 @@ from library.services.search import (
     _build_chunk_tsquery,
     _build_clause_tsqueries,
     build_hybrid_search_params,
+    build_search_snippet,
     fetch_embedding,
     fetch_embeddings_batch,
     fetch_query_embedding,
@@ -214,12 +216,13 @@ class TrackCSearchPassagesAndHybridTests(TestCase):
             )
 
         # SQLite path keeps icontains behavior intact
-        qs_sqlite = _apply_chunk_query_filters(
-            MaterialTextChunk.objects.all(),
-            [["quantum computing", "量子计算"]],
-        )
-        self.assertTrue(_has_icontains_lookup(qs_sqlite.query.where))
-        self.assertEqual(_collect_raw_sqls(qs_sqlite.query.where), [])
+        with mock.patch.object(connection, "vendor", "sqlite"):
+            qs_sqlite = _apply_chunk_query_filters(
+                MaterialTextChunk.objects.all(),
+                [["quantum computing", "量子计算"]],
+            )
+            self.assertTrue(_has_icontains_lookup(qs_sqlite.query.where))
+            self.assertEqual(_collect_raw_sqls(qs_sqlite.query.where), [])
 
     def test_search_passages_page_postgresql_ts_rank_cd_pagination_and_sqlite_fallback(self):
         mat_a, ver_a = self._create_material(
@@ -304,6 +307,134 @@ class TrackCSearchPassagesAndHybridTests(TestCase):
         with mock.patch.object(connection, "vendor", "postgresql"):
             res_unindexable = search_passages_page("@", self.member, limit=10, offset=0)
         self.assertEqual(res_unindexable["total_items"], 1)
+
+    def test_fetch_extracted_text_windows_and_matched_pages_edge_cases(self):
+        from library.services.search.passages import fetch_extracted_text_windows_and_matched_pages
+
+        # Empty query or empty version lists short-circuit with zero queries
+        with CaptureQueriesContext(connection) as empty_ctx:
+            self.assertEqual(fetch_extracted_text_windows_and_matched_pages([], [], "photonics"), ({}, {}))
+            self.assertEqual(fetch_extracted_text_windows_and_matched_pages([1], [1], "   "), ({}, {}))
+        self.assertEqual(len(empty_ctx), 0)
+
+        _, ver_pdf = self._create_material(
+            title="Mixed PDF",
+            groups=[self.group_a],
+            extracted_text="Intro page.\fPhotonics hit on page two.\fPhotonics hit on page three.",
+        )
+        MaterialTextChunk.objects.filter(version=ver_pdf, seq=0).update(page_number=1)
+        MaterialTextChunk.objects.filter(version=ver_pdf, seq=1).update(page_number=2)
+        MaterialTextChunk.objects.filter(version=ver_pdf, seq=2).update(page_number=3)
+
+        _, ver_unchunked = self._create_material(
+            title="Legacy Unchunked",
+            groups=[self.group_a],
+            extracted_text="Legacy unchunked photonics payload",
+        )
+        MaterialTextChunk.objects.filter(version=ver_unchunked).delete()
+
+        # Combined call returns snippet windows for both chunked & unchunked and matched pages for PDF
+        snips, pages = fetch_extracted_text_windows_and_matched_pages(
+            [ver_pdf.pk, ver_unchunked.pk], [ver_pdf.pk], "photonics"
+        )
+        self.assertIn("Photonics", snips[ver_pdf.pk])
+        self.assertIn("photonics", snips[ver_unchunked.pk])
+        self.assertEqual(pages[ver_pdf.pk]["matched_page"], 2)
+        self.assertEqual(pages[ver_pdf.pk]["matched_page_count"], 2)
+        self.assertEqual(pages[ver_pdf.pk]["matched_pages"], [2, 3])
+        self.assertNotIn(ver_unchunked.pk, pages)
+
+        # Unindexable '@' query still works without crashing on either backend
+        _, ver_sym = self._create_material(
+            title="Symbol Doc",
+            groups=[self.group_a],
+            extracted_text="Header.\fMarker @ symbol on page 2.",
+        )
+        MaterialTextChunk.objects.filter(version=ver_sym, seq=1).update(page_number=2)
+        sym_snips, sym_pages = fetch_extracted_text_windows_and_matched_pages([ver_sym.pk], [ver_sym.pk], "@")
+        self.assertIn("@", sym_snips[ver_sym.pk])
+        self.assertEqual(sym_pages[ver_sym.pk]["matched_page"], 2)
+
+        # Cross-page multi-term query: no single page matches all clauses, yet snippet window still resolves
+        mat_cross, ver_cross = self._create_material(
+            title="Cross Page Multi Term",
+            groups=[self.group_a],
+            extracted_text="quantum annealing optimization\fphotonic waveguide modulation",
+        )
+        cross_snips, cross_pages = fetch_extracted_text_windows_and_matched_pages(
+            [ver_cross.pk], [ver_cross.pk], "quantum photonic"
+        )
+        self.assertIn(ver_cross.pk, cross_snips)
+        self.assertNotIn(ver_cross.pk, cross_pages)
+        cross_snippet, _ = build_search_snippet(
+            mat_cross, "quantum photonic", extracted_text=cross_snips.get(ver_cross.pk, "")
+        )
+        self.assertIn("<mark", cross_snippet)
+
+        # Synonym on page 1 + literal query on page 2: matched_pages keeps [1, 2], snippet picks literal page 2
+        SearchSynonym.objects.update_or_create(
+            term="large language model", defaults={"synonyms": "LLM", "is_active": True}
+        )
+        mat_syn, ver_syn = self._create_material(
+            title="Synonym Order Paper",
+            groups=[self.group_a],
+            extracted_text="large language model survey\fEvaluating LLM benchmarks",
+        )
+        syn_snips, syn_pages = fetch_extracted_text_windows_and_matched_pages([ver_syn.pk], [ver_syn.pk], "LLM")
+        self.assertEqual(syn_pages[ver_syn.pk]["matched_pages"], [1, 2])
+        self.assertIn("LLM", syn_snips[ver_syn.pk])
+        syn_snippet, _ = build_search_snippet(mat_syn, "LLM", extracted_text=syn_snips.get(ver_syn.pk, ""))
+        self.assertIn("<mark", syn_snippet)
+
+        # Mixed unindexable + indexable cross-page ('@ C++') + NULL page_number chunk mixed with paginated chunk
+        mat_mix, ver_mix = self._create_material(
+            title="Mixed Symbol Paper",
+            groups=[self.group_a],
+            extracted_text="contact @ admin\fmodern C++ kernel",
+        )
+        MaterialTextChunk.objects.filter(version=ver_mix, seq=0).update(page_number=None)
+        mix_snips, mix_pages = fetch_extracted_text_windows_and_matched_pages([ver_mix.pk], [ver_mix.pk], "@ C++")
+        self.assertIn(ver_mix.pk, mix_snips)
+        self.assertNotIn(ver_mix.pk, mix_pages)
+        mix_snippet, _ = build_search_snippet(mat_mix, "@ C++", extracted_text=mix_snips.get(ver_mix.pk, ""))
+        self.assertIn("<mark", mix_snippet)
+
+        # NULL page_number chunk matching alongside paginated chunk returns only non-NULL page numbers
+        null_snips, null_pages = fetch_extracted_text_windows_and_matched_pages([ver_mix.pk], [ver_mix.pk], "C++")
+        self.assertIn("C++", null_snips[ver_mix.pk])
+        self.assertEqual(null_pages[ver_mix.pk]["matched_pages"], [2])
+
+    def test_suggested_metadata_queue_locked_grandparent_and_cycle_guard(self):
+        from library.permissions import _material_is_locked
+        from library.services.material_ops.suggested_metadata import collect_suggested_metadata_queue_entries
+
+        gp_locked = Folder.objects.create(group=self.group_a, name="LockedGP", is_locked=True, created_by=self.staff)
+        parent = Folder.objects.create(group=self.group_a, name="MidFolder", parent=gp_locked, created_by=self.staff)
+        leaf = Folder.objects.create(group=self.group_a, name="LeafFolder", parent=parent, created_by=self.staff)
+        mat_deep, ver_deep = self._create_material(title="deep_scan_001.pdf", groups=[self.group_a])
+        mat_deep.folder = leaf
+        mat_deep.save(update_fields=["folder"])
+        ver_deep.suggested_metadata = {"title": "Deep Locked Grandparent Title", "source": "pdf"}
+        ver_deep.save(update_fields=["suggested_metadata"])
+
+        # Unlocked 2-node cycle (defensive DB state check)
+        cyc_a = Folder.objects.create(group=self.group_a, name="CycA", created_by=self.staff)
+        cyc_b = Folder.objects.create(group=self.group_a, name="CycB", parent=cyc_a, created_by=self.staff)
+        Folder.objects.filter(pk=cyc_a.pk).update(parent=cyc_b)
+        mat_cyc, ver_cyc = self._create_material(title="cyc_scan_002.pdf", groups=[self.group_a])
+        mat_cyc.folder = cyc_b
+        mat_cyc.save(update_fields=["folder"])
+        ver_cyc.suggested_metadata = {"title": "Cyclic Folder Title", "source": "pdf"}
+        ver_cyc.save(update_fields=["suggested_metadata"])
+
+        entries = collect_suggested_metadata_queue_entries(self.staff, group_id=self.group_a.pk)
+        by_id = {e["material"].pk: e for e in entries}
+        self.assertIn(mat_deep.pk, by_id)
+        self.assertIn(mat_cyc.pk, by_id)
+        self.assertTrue(by_id[mat_deep.pk]["is_locked"])
+        self.assertEqual(by_id[mat_deep.pk]["is_locked"], _material_is_locked(mat_deep))
+        self.assertFalse(by_id[mat_cyc.pk]["is_locked"])
+        self.assertEqual(by_id[mat_cyc.pk]["is_locked"], _material_is_locked(mat_cyc))
 
     def test_fetch_embeddings_batch_openai_cache_ollama_fallback_and_dimensions_flag(self):
         requests_seen: list[tuple[str, dict]] = []

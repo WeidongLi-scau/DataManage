@@ -252,6 +252,9 @@ await page.reload({ waitUntil: "networkidle" });
 await runAxe(page, "zip-detail-dark");
 
 await page.goto(`${payload.baseUrl}/upload/`, { waitUntil: "networkidle" });
+if (await page.locator("details.upload-more-details:not([open]) > summary").count()) {
+  await page.click("details.upload-more-details:not([open]) > summary");
+}
 await page.selectOption("#id_record_type", "patent");
 const uploadToggle = await page.evaluate(() => ({
   patentHidden: document.querySelector('[data-extra-record-type="patent"]')?.hidden,

@@ -486,8 +486,9 @@ try {
   }
 
   await page.goto(`${payload.baseUrl}/publications/match-pdfs/?mode=replace_existing`, { waitUntil: "networkidle" });
-  const replaceActive = await page.locator('a.button.primary[href*="mode=replace_existing"]').count();
-  if (replaceActive === 0) {
+  const replaceActive = await page.locator('a.button.is-active[aria-current="true"][href*="mode=replace_existing"]').count();
+  const unattachedActive = await page.locator('a.button[aria-current="true"][href*="mode=unattached"]').count();
+  if (replaceActive === 0 || unattachedActive !== 0) {
     throw new Error("Match PDFs replace_existing mode not active in UI");
   }
 

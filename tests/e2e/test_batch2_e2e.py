@@ -326,6 +326,9 @@ await Promise.all([noJsPage.waitForNavigation({ waitUntil: "load" }), noJsPage.c
 
 await noJsPage.goto(`${payload.baseUrl}/upload/`, { waitUntil: "load" });
 await noJsPage.setInputFiles("#id_files", payload.pdfPath);
+if (await noJsPage.locator("details.upload-more-details:not([open]) > summary").count()) {
+  await noJsPage.click("details.upload-more-details:not([open]) > summary");
+}
 await noJsPage.fill("#id_title", "B2 NoJS Public Upload");
 await noJsPage.check(`input[name="groups"][value="${payload.pubGroupId}"]`);
 await Promise.all([noJsPage.waitForNavigation({ waitUntil: "load" }), noJsPage.click('form.upload-layout button[type="submit"]')]);

@@ -331,3 +331,43 @@ class DirectoryTests(TestCase):
         self.assertContains(response, old.title)
         response = self.client.get(reverse("material_detail", args=[old.pk]))
         self.assertNotContains(response, "归档位置")
+
+    def test_directory_tree_counts_match_folder_list_row_counts(self):
+        # Root has direct material + nested materials in child and year folders
+        self.material(folder=self.root, content=b"root-doc")
+        self.material(folder=self.child, content=b"child-doc-1")
+        self.material(folder=self.child, content=b"child-doc-2")
+        self.material(folder=self.year, content=b"year-doc")
+        sibling = create_folder(self.group, self.root, "参考资料", self.alice)
+        self.material(folder=sibling, content=b"sibling-doc")
+
+        for url in (
+            reverse("folder_root", args=[self.group.pk]),
+            reverse("folder_browse", args=[self.group.pk, self.root.pk]),
+        ):
+            response = self.client.get(url)
+            self.assertEqual(response.status_code, 200)
+            html = response.content.decode("utf-8")
+            tree_counts = {}
+            for node in response.context["tree_nodes"]:
+                stack = [node]
+                while stack:
+                    cur = stack.pop()
+                    f = cur["folder"]
+                    tree_counts[f.pk] = (f.direct_material_count, f.subtree_material_count)
+                    stack.extend(cur["children"])
+            folder_page = response.context["folder_page_obj"]
+            self.assertTrue(list(folder_page), f"Expected non-empty folder rows on {url}")
+            for row_folder in folder_page:
+                expected_direct, expected_subtree = tree_counts[row_folder.pk]
+                self.assertEqual(row_folder.direct_material_count, expected_direct)
+                self.assertEqual(row_folder.subtree_material_count, expected_subtree)
+                self.assertGreater(expected_subtree, 0)
+                self.assertIn(
+                    f'data-folder-card-id="{row_folder.pk}"',
+                    html,
+                )
+                self.assertIn(
+                    f'title="直接资料 {expected_direct} 项，含子目录共 {expected_subtree} 项"',
+                    html,
+                )

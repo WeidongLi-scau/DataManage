@@ -1402,6 +1402,9 @@ await helpers.gotoReady(page, `${payload.baseUrl}/upload/`);
 const pubVisible = await page.locator("#publication-fields").isVisible();
 if (!pubVisible) throw new Error("#publication-fields hidden in no-JS mode");
 
+if (await page.locator("details.upload-more-details:not([open]) > summary").count()) {
+  await page.click("details.upload-more-details:not([open]) > summary");
+}
 await page.selectOption("#id_record_type", "publication");
 await page.fill("#id_title", "W8 Mobile NoJS Paper");
 const grpBox = page.locator('input[name="groups"]').first();

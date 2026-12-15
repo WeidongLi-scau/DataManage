@@ -270,6 +270,9 @@ const cdp = await ctx.newCDPSession(page);
 
 // 1) Real <textarea> on /upload/ (#id_description) & /materials/<id>/ (#ann-body-input)
 await helpers.gotoReady(page, `${payload.baseUrl}/upload/`);
+if (await page.locator("details.upload-more-details:not([open]) > summary").count()) {
+  await page.click("details.upload-more-details:not([open]) > summary");
+}
 await page.focus("#id_description");
 await page.keyboard.press("?");
 const uploadTa = await page.evaluate(() => ({
@@ -480,6 +483,9 @@ await page.setInputFiles("#id_files", {
   mimeType: "application/pdf",
   buffer: Buffer.from(payload.pdfBase64, "base64"),
 });
+if (await page.locator("details.upload-more-details:not([open]) > summary").count()) {
+  await page.click("details.upload-more-details:not([open]) > summary");
+}
 await page.selectOption("#id_record_type", "publication");
 await page.fill("#id_title", "NoJS Full Journey Paper");
 await page.check('#upload-groups input[type="checkbox"]');

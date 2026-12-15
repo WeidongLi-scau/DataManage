@@ -260,6 +260,9 @@ await Promise.all([noJsPage.waitForNavigation({ waitUntil: "load" }), noJsPage.c
 // 1a) No-JS upload duplicate interstitial (3 choices, choose "separate")
 await helpers.gotoReady(noJsPage, `${payload.baseUrl}/upload/`, { selector: "#id_files" });
 await noJsPage.setInputFiles("#id_files", payload.dupPdfPath);
+if (await noJsPage.locator("details.upload-more-details:not([open]) > summary").count()) {
+  await noJsPage.click("details.upload-more-details:not([open]) > summary");
+}
 await noJsPage.fill("#id_title", "B1 NoJS Dup Separate");
 await noJsPage.check(`input[name="groups"][value="${payload.groupAId}"]`);
 await Promise.all([
@@ -414,6 +417,9 @@ await helpers.gotoReady(ownerPage, `${payload.baseUrl}/upload/`, { selector: "#i
 await ownerPage.setInputFiles("#id_files", payload.dupPdfPath);
 await ownerPage.waitForSelector('.file-metadata-row [data-file-field="title"]');
 await ownerPage.check(`input[name="groups"][value="${payload.groupAId}"]`);
+if (await ownerPage.locator("details.upload-more-details:not([open]) > summary").count()) {
+  await ownerPage.click("details.upload-more-details:not([open]) > summary");
+}
 await ownerPage.fill("#id_change_note", "JS v2 E2E note");
 await ownerPage.fill("#id_version_label", "E2E-v2");
 await ownerPage.click("#upload-submit-btn");

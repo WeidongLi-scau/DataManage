@@ -1,0 +1,494 @@
+#!/usr/bin/env python3
+"""Boot an isolated E2E server, seed realistic data, and capture UI snapshots.
+
+Usage:
+    .venv/bin/python scripts/ui_snapshots.py --out outputs/ui-baseline
+    .venv/bin/python scripts/ui_snapshots.py --out outputs/ui-after --routes home,detail_pdf
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import os
+from pathlib import Path
+import sys
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+os.chdir(REPO_ROOT)
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Capture TeamInfo UI snapshots across viewports and themes.")
+    parser.add_argument(
+        "--out",
+        default="outputs/ui-baseline",
+        help="Output directory for PNG snapshots and metrics.json (default: outputs/ui-baseline).",
+    )
+    parser.add_argument(
+        "--routes",
+        default="",
+        help="Comma-separated route names to capture (default: all 15 routes). Login always runs if auth is needed.",
+    )
+    parser.add_argument(
+        "--contexts",
+        default="",
+        help="Comma-separated context labels from {1440-light,1440-dark,390-light} (default: all 3).",
+    )
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    out_dir = Path(args.out)
+    if not out_dir.is_absolute():
+        out_dir = REPO_ROOT / out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    from tests.e2e.harness import (
+        DEFAULT_E2E_PASSWORD,
+        LiveE2EServer,
+        SeedFactory,
+        ensure_e2e_django,
+        make_docx_bytes,
+        make_pdf_bytes,
+        make_png_bytes,
+        make_text_bytes,
+        make_xlsx_bytes,
+        make_zip_bytes,
+        run_node_playwright,
+    )
+
+    ensure_e2e_django()
+
+    server = LiveE2EServer(isolated=True).start()
+    try:
+        from django.contrib.sessions.models import Session
+
+        from library.models import (
+            AuditLog,
+            Material,
+            MaterialAnnotation,
+            RecentMaterialAccess,
+            UserAccountState,
+            UserSession,
+        )
+
+        admin = SeedFactory.create_user("zhang_pi", is_staff=True, is_superuser=True, last_name="张", first_name="伟")
+        li = SeedFactory.create_user("li_phd", last_name="李", first_name="明")
+        wang = SeedFactory.create_user("wang_ms", last_name="王", first_name="芳")
+        for u in (admin, li, wang):
+            UserAccountState.objects.filter(user=u).update(onboarding_dismissed=True)
+
+        g1 = SeedFactory.create_group(
+            "触觉感知课题组",
+            members=[li, wang],
+            managers=[admin],
+            created_by=admin,
+            description="柔性触觉传感器与机器人抓取",
+        )
+        g2 = SeedFactory.create_group(
+            "多模态大模型项目",
+            members=[li],
+            managers=[admin],
+            created_by=admin,
+            description="国家自然科学基金面上项目",
+        )
+        g3 = SeedFactory.create_group(
+            "公共资料", is_public=True, members=[li, wang], managers=[admin], created_by=admin
+        )
+
+        f = {}
+        f["papers"] = SeedFactory.create_folder(g1, "01_论文", created_by=admin)
+        f["drafts"] = SeedFactory.create_folder(g1, "投稿草稿", parent=f["papers"], created_by=admin)
+        f["final"] = SeedFactory.create_folder(g1, "终稿与录用通知", parent=f["papers"], created_by=admin)
+        f["data"] = SeedFactory.create_folder(g1, "02_实验数据", created_by=admin)
+        f["raw"] = SeedFactory.create_folder(g1, "2025-03_raw_tactile_capture", parent=f["data"], created_by=admin)
+        f["code"] = SeedFactory.create_folder(g1, "03_代码", created_by=admin)
+        f["slides"] = SeedFactory.create_folder(g1, "04_组会汇报", created_by=admin)
+        f["g2docs"] = SeedFactory.create_folder(g2, "申请书与任务书", created_by=admin)
+        f["g2fund"] = SeedFactory.create_folder(g2, "经费台账", created_by=admin)
+        f["g3"] = SeedFactory.create_folder(g3, "写作模板", created_by=admin)
+
+        R = Material.RecordType
+        today = datetime.date(2025, 11, 2)
+
+        def add(title, folder, group, user, fname, data, rt=R.MATERIAL, tags="", text="", pub=None, desc=""):
+            m, _v = SeedFactory.create_material_with_version(
+                title=title,
+                uploaded_by=user,
+                groups=[group],
+                folder=folder,
+                file_name=fname,
+                file_bytes=data,
+                record_type=rt,
+                tags=tags,
+                extracted_text=text or title,
+                pub_kwargs=pub,
+                description=desc,
+                document_date=today,
+            )
+            return m
+
+        pdf_main = add(
+            "Flexible Tactile Skin for Dexterous Robotic Grasping via Multimodal Fusion",
+            f["final"],
+            g1,
+            li,
+            "tactile_skin_TRO_2025_camera_ready.pdf",
+            make_pdf_bytes("Flexible Tactile Skin for Dexterous Robotic Grasping"),
+            R.PUBLICATION,
+            "tactile, robotics, grasping",
+            "tactile sensing robotics grasping multimodal fusion benchmark",
+            {
+                "authors": "Ming Li and Fang Wang and Wei Zhang",
+                "publication_year": 2025,
+                "journal_name": "IEEE Transactions on Robotics",
+                "doi": "10.1109/TRO.2025.1234567",
+            },
+            desc="T-RO 录用终稿，含补充材料。",
+        )
+        add(
+            "基于图神经网络的触觉滑移检测方法",
+            f["final"],
+            g1,
+            wang,
+            "slip_detection_gnn_自动化学报.pdf",
+            make_pdf_bytes("Slip detection GNN"),
+            R.PUBLICATION,
+            "tactile, GNN",
+            "触觉 滑移 检测 图神经网络",
+            {"authors": "王芳 and 李明 and 张伟", "publication_year": 2024, "journal_name": "自动化学报"},
+        )
+        add(
+            "Visuo-Tactile Pretraining for Manipulation",
+            f["drafts"],
+            g1,
+            li,
+            "vt_pretrain_corl_draft_v3.pdf",
+            make_pdf_bytes("Visuo-Tactile Pretraining"),
+            R.PUBLICATION,
+            "tactile, pretraining",
+            "visuo tactile pretraining",
+            {
+                "authors": "Ming Li and Wei Zhang",
+                "publication_year": 2025,
+                "journal_name": "Conference on Robot Learning",
+            },
+        )
+        add(
+            "一种柔性压阻式触觉传感阵列及其制备方法",
+            f["final"],
+            g1,
+            admin,
+            "patent_CN2025_tactile_array.pdf",
+            make_pdf_bytes("Patent"),
+            R.PATENT,
+            "patent, tactile",
+        )
+        add(
+            "王芳 硕士学位论文 — 触觉滑移检测",
+            f["papers"],
+            g1,
+            wang,
+            "thesis_wangfang_final.pdf",
+            make_pdf_bytes("Thesis"),
+            R.THESIS,
+            "thesis",
+        )
+        add(
+            "Tactile capture session 2025-03-14 (raw)",
+            f["raw"],
+            g1,
+            li,
+            "capture_20250314_session01.zip",
+            make_zip_bytes({"readme.txt": b"raw data", "s01/frame_0001.csv": b"1,2,3"}),
+            R.CODE_DATA,
+            "dataset, raw",
+        )
+        add(
+            "标定结果汇总表",
+            f["data"],
+            g1,
+            wang,
+            "calibration_summary_v2.xlsx",
+            make_xlsx_bytes([["sensor", "gain", "offset"], ["A1", 1.02, 0.01], ["A2", 0.98, -0.02]]),
+            R.CODE_DATA,
+            "calibration",
+        )
+        add(
+            "grasp_policy_train.py",
+            f["code"],
+            g1,
+            li,
+            "grasp_policy_train.py",
+            make_text_bytes("import torch\n\nclass Policy(torch.nn.Module):\n    pass\n"),
+            R.CODE_DATA,
+            "code, policy",
+        )
+        add(
+            "实验记录 README",
+            f["code"],
+            g1,
+            li,
+            "README.md",
+            make_text_bytes("# Experiments\n\n- run 1\n"),
+            R.CODE_DATA,
+        )
+        add(
+            "组会汇报 2025-10-28 李明",
+            f["slides"],
+            g1,
+            li,
+            "group_meeting_20251028_liming.pdf",
+            make_pdf_bytes("Group meeting"),
+            R.MATERIAL,
+            "组会",
+        )
+        add(
+            "组会汇报 2025-10-21 王芳",
+            f["slides"],
+            g1,
+            wang,
+            "group_meeting_20251021_wangfang.docx",
+            make_docx_bytes(["组会汇报", "本周进展"]),
+            R.MATERIAL,
+            "组会",
+        )
+        add(
+            "传感器阵列显微照片",
+            f["data"],
+            g1,
+            wang,
+            "array_microscope_x40.png",
+            make_png_bytes(64, 48),
+            R.MATERIAL,
+            "image",
+        )
+        add(
+            "国家自然科学基金面上项目申请书（终稿）",
+            f["g2docs"],
+            g2,
+            admin,
+            "NSFC_2025_申请书_终稿.pdf",
+            make_pdf_bytes("NSFC proposal"),
+            R.PROJECT,
+            "NSFC, 申请书",
+        )
+        add(
+            "项目任务书",
+            f["g2docs"],
+            g2,
+            admin,
+            "任务书_签字版.pdf",
+            make_pdf_bytes("Task"),
+            R.PROJECT,
+        )
+        add(
+            "2025 年度经费台账",
+            f["g2fund"],
+            g2,
+            admin,
+            "经费台账_2025.xlsx",
+            make_xlsx_bytes([["日期", "科目", "金额"], ["2025-01-05", "设备费", 12000]]),
+            R.PROJECT,
+            "经费",
+        )
+        add(
+            "Multimodal LLM for Embodied Agents: A Survey",
+            f["g2docs"],
+            g2,
+            li,
+            "mllm_embodied_survey.pdf",
+            make_pdf_bytes("Survey"),
+            R.PUBLICATION,
+            "survey, LLM",
+            "multimodal llm embodied survey",
+            {"authors": "Ming Li and Wei Zhang", "publication_year": 2025, "journal_name": "ACM Computing Surveys"},
+        )
+        add(
+            "IEEE 期刊 LaTeX 模板",
+            f["g3"],
+            g3,
+            admin,
+            "IEEEtran_template.zip",
+            make_zip_bytes({"main.tex": b"\\documentclass{IEEEtran}"}),
+            R.TEACHING,
+            "template",
+        )
+        add(
+            "学位论文写作规范（2025 版）",
+            f["g3"],
+            g3,
+            admin,
+            "thesis_writing_guide_2025.pdf",
+            make_pdf_bytes("Guide"),
+            R.TEACHING,
+            "规范",
+        )
+        add(
+            "机器人学导论 课件 第3章",
+            f["g3"],
+            g3,
+            admin,
+            "robotics_intro_ch3.pdf",
+            make_pdf_bytes("Slides ch3"),
+            R.TEACHING,
+            "课件",
+        )
+        add(
+            "tactile_dataset_loader.py",
+            f["code"],
+            g1,
+            wang,
+            "tactile_dataset_loader.py",
+            make_text_bytes("def load():\n    return []\n"),
+            R.CODE_DATA,
+            "code, dataset",
+        )
+        MaterialAnnotation.objects.create(
+            material=pdf_main,
+            version=pdf_main.current_version,
+            author=wang,
+            body="第 3 节实验设置需要补充传感器采样率。",
+            is_resolved=False,
+        )
+
+        all_routes = [
+            ("login", "/login/", False),
+            ("home", "/", True),
+            ("workbench", "/workbench/", True),
+            ("projects", "/projects/", True),
+            ("directory_root", f"/projects/{g1.pk}/files/", True),
+            ("directory_folder", f"/projects/{g1.pk}/files/{f['papers'].pk}/", True),
+            ("search_tactile", "/?q=tactile", True),
+            ("search_empty", "/?q=zzqqxx_nohit", True),
+            ("detail_pdf", f"/materials/{pdf_main.pk}/", True),
+            ("publications", "/publications/", True),
+            ("stats", "/publications/stats/", True),
+            ("manage_home", "/manage/", True),
+            ("upload", "/upload/", True),
+            ("starred", "/workspace/starred/", True),
+            ("account", "/account/", True),
+        ]
+        all_contexts = [
+            {"label": "1440-light", "w": 1440, "h": 900, "scheme": "light"},
+            {"label": "1440-dark", "w": 1440, "h": 900, "scheme": "dark"},
+            {"label": "390-light", "w": 390, "h": 844, "scheme": "light"},
+        ]
+
+        selected_route_names = {r.strip() for r in args.routes.split(",") if r.strip()}
+        if selected_route_names:
+            routes = [r for r in all_routes if r[0] == "login" or r[0] in selected_route_names]
+            capture_login = "login" in selected_route_names
+        else:
+            routes = all_routes
+            capture_login = True
+
+        selected_context_labels = {c.strip() for c in args.contexts.split(",") if c.strip()}
+        contexts = [c for c in all_contexts if not selected_context_labels or c["label"] in selected_context_labels]
+
+        js = r"""
+const results = [];
+const metrics = {};
+for (const c of payload.contexts) {
+  const ctx = await browser.newContext({
+    viewport: { width: c.w, height: c.h },
+    colorScheme: c.scheme,
+    deviceScaleFactor: 1,
+  });
+  const page = await ctx.newPage();
+  for (const [name, path, auth] of payload.routes) {
+    if (!auth) {
+      await helpers.gotoReady(page, payload.baseUrl + path);
+      if (payload.captureLogin) {
+        await page.screenshot({ path: `${payload.out}/${name}__${c.label}.png`, fullPage: true });
+        results.push(`${name}__${c.label}`);
+      }
+      await page.fill('input[name="username"]', payload.user);
+      await page.fill('input[name="password"]', payload.pw);
+      await Promise.all([page.waitForNavigation({ waitUntil: "load" }), page.click('button[type="submit"]')]);
+      continue;
+    }
+    try {
+      await helpers.gotoReady(page, payload.baseUrl + path);
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: `${payload.out}/${name}__${c.label}.png`, fullPage: true });
+      const m = await page.evaluate(({ routeName, vw, vh }) => {
+        const overflow = Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        const h1 = document.querySelector("main h1, h1");
+        const h1Top = h1 ? Math.round(h1.getBoundingClientRect().top) : null;
+        const out = { overflow, h1Top };
+        if (routeName === "home") {
+          const list = document.querySelector("#material-results-list, .material-list, .results-list");
+          out.resultsTop = list ? Math.round(list.getBoundingClientRect().top) : null;
+          const rows = Array.from(document.querySelectorAll(".material-row, .material-card, [data-material-row]"));
+          const visibleAboveFold = rows.filter((el) => {
+            const r = el.getBoundingClientRect();
+            return r.height > 0 && r.top >= 0 && r.bottom <= vh;
+          });
+          out.rowsTotal = rows.length;
+          out.rowsVisibleAboveFold = visibleAboveFold.length;
+          out.firstRowHeight = rows[0] ? Math.round(rows[0].getBoundingClientRect().height) : null;
+        }
+        if (routeName === "detail_pdf") {
+          const canvas = document.querySelector(".pdf-viewer-canvas, [data-pdf-canvas], .preview-stage");
+          if (canvas) {
+            const r = canvas.getBoundingClientRect();
+            out.pdfTop = Math.round(r.top);
+            out.pdfVisibleInFirstScreen = r.top < vh && r.bottom > 0 && r.height > 40;
+          }
+        }
+        return out;
+      }, { routeName: name, vw: c.w, vh: c.h });
+      metrics[`${name}__${c.label}`] = m;
+      results.push(`${name}__${c.label} ${page.url()}`);
+    } catch (e) {
+      results.push(`ERR ${name}__${c.label}: ${e.message}`);
+    }
+  }
+  await ctx.close();
+}
+return { results, metrics };
+"""
+        all_results: list[str] = []
+        all_metrics: dict[str, dict] = {}
+        for ctx_cfg in contexts:
+            # Reset cross-context DB side effects (e.g. detail_pdf access/audit logs & active sessions)
+            # so every viewport/theme captures identical deterministic state (especially /workbench/, /detail/, & /account/).
+            AuditLog.objects.all().delete()
+            RecentMaterialAccess.objects.all().delete()
+            UserSession.objects.all().delete()
+            Session.objects.all().delete()
+            res = run_node_playwright(
+                None,
+                js,
+                {
+                    "baseUrl": server.base_url,
+                    "routes": routes,
+                    "contexts": [ctx_cfg],
+                    "out": str(out_dir),
+                    "user": admin.username,
+                    "pw": DEFAULT_E2E_PASSWORD,
+                    "captureLogin": capture_login,
+                },
+                timeout=900,
+            )
+            all_results.extend(res.get("results", []))
+            all_metrics.update(res.get("metrics", {}))
+
+        (out_dir / "metrics.json").write_text(
+            json.dumps(all_metrics, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        print(json.dumps({"results": all_results, "metrics": all_metrics}, ensure_ascii=False, indent=1))
+        return 0
+    finally:
+        server.stop()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

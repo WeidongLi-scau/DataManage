@@ -332,9 +332,17 @@ class Phase3CssAndHomeDietTests(TestCase):
                 for token in required_tokens:
                     self.assertIn(token, html)
                 for _, rel_asset in static_url_re.findall(html):
-                    self.assertIsNotNone(
-                        finders.find(rel_asset), f"Missing static asset {rel_asset} referenced on {url}"
-                    )
+                    asset_path, _, fragment = rel_asset.partition("#")
+                    asset_path = asset_path.split("?", 1)[0]
+                    resolved = finders.find(asset_path)
+                    self.assertIsNotNone(resolved, f"Missing static asset {rel_asset} referenced on {url}")
+                    if fragment and asset_path.endswith(".svg"):
+                        svg_text = Path(resolved).read_text(encoding="utf-8")
+                        self.assertIn(
+                            f'id="{fragment}"',
+                            svg_text,
+                            f"Missing SVG symbol #{fragment} in {asset_path} referenced on {url}",
+                        )
 
 
 class Phase3JsModularAndCsrfTests(TestCase):

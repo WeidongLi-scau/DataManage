@@ -1078,6 +1078,9 @@ await page.evaluate(() => {
     }
   });
 });
+if (await page.locator("details.upload-more-details:not([open]) > summary").count()) {
+  await page.click("details.upload-more-details:not([open]) > summary");
+}
 await page.focus("#id_tags");
 await cdp.send("Input.imeSetComposition", { text: "biaoqian", selectionStart: 8, selectionEnd: 8 });
 await cdp.send("Input.dispatchKeyEvent", {

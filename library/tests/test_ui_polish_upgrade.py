@@ -435,7 +435,7 @@ class UiPolishUpgradeTests(TestCase):
         # Confirm dialog must retain non-zero padding (not beaten by dialog.confirm-dialog { padding: 0; })
         self.assertRegex(
             app_css,
-            r"dialog\.confirm-dialog\s*\{[^}]*padding:\s*(?!0(?:\s|;|}))[0-9.]+(?:rem|em|px)",
+            r"dialog\.confirm-dialog\s*\{[^}]*padding:\s*(?:var\(--space-[0-9_]+\)|(?!0(?:\s|;|}))[0-9.]+(?:rem|em|px))",
         )
         # Collapsed sidebar sticky bar selector must target :root.has-js[data-sidebar="collapsed"]
         self.assertNotRegex(app_css, r':root\[data-sidebar="collapsed"\]\s+\.has-js')
@@ -446,7 +446,10 @@ class UiPolishUpgradeTests(TestCase):
         # Scrollable table wrappers must trap position:absolute .visually-hidden descendants
         self.assertRegex(app_css, r"\.table-wrap\s*\{[^}]*position:\s*relative\s*[;}]")
         # Sidebar nav-top-block must separate command trigger from navigation groups
-        self.assertRegex(app_css, r"\.nav-top-block\s*\{[^}]*gap:\s*[0-9.]+(?:rem|em|px)\s*[;}]")
+        self.assertRegex(
+            app_css,
+            r"\.nav-top-block\s*\{[^}]*gap:\s*(?:var\(--space-[0-9_]+\)|[0-9.]+(?:rem|em|px))\s*[;}]",
+        )
 
     def test_site_icons_manifest_and_auth_shell_completeness(self):
         # /favicon.ico works unauthenticated and even while must_change_password is active
@@ -732,3 +735,70 @@ class UiPolishUpgradeTests(TestCase):
         q_html = q_resp.content.decode("utf-8")
         self.assertEqual(q_resp.context["page_obj"].paginator.count, 100)
         self.assertIn("q=BatchTag0&amp;page=1", q_html)
+
+    def test_density_preference_ajax_json_and_nojs_redirect(self):
+        self.client.force_login(self.member_a)
+        settings_url = reverse("personal_settings")
+
+        # AJAX density toggle returns 200 JSON + cookie without queueing flash message
+        ajax_resp = self.client.post(
+            settings_url,
+            {"section": "density", "density": "compact", "next": settings_url},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(ajax_resp.status_code, 200)
+        self.assertEqual(ajax_resp.json(), {"ok": True, "density": "compact"})
+        self.assertEqual(ajax_resp.cookies["teaminfo_density"].value, "compact")
+
+        # No-JS POST redirects cleanly and blocks external next URLs
+        nojs_resp = self.client.post(
+            settings_url,
+            {"section": "density", "density": "default", "next": "https://evil.example/phish"},
+        )
+        self.assertEqual(nojs_resp.status_code, 302)
+        self.assertEqual(nojs_resp["Location"], settings_url)
+        self.assertEqual(nojs_resp.cookies["teaminfo_density"].value, "default")
+
+    def test_workspace_recent_resume_badge_for_draft_pdf_and_no_team_access_leak(self):
+        draft_pdf, _ = _mk_material(
+            title="Draft Reading Resume Paper",
+            uploaded_by=self.member_a,
+            groups=[self.pub_group],
+            file_name="draft_resume.pdf",
+            content=b"%PDF-1.4\n%fake\n",
+            content_type="application/pdf",
+        )
+        draft_pdf.lifecycle_status = Material.LifecycleStatus.DRAFT
+        draft_pdf.save(update_fields=["lifecycle_status"])
+        RecentMaterialAccess.objects.update_or_create(
+            user=self.member_a,
+            material=draft_pdf,
+            defaults={"last_page": 5, "last_version": draft_pdf.current_version},
+        )
+
+        teammate_pdf, _ = _mk_material(
+            title="Teammate Approved PDF",
+            uploaded_by=self.admin,
+            groups=[self.pub_group],
+            file_name="teammate.pdf",
+            content=b"%PDF-1.4\n%fake2\n",
+            content_type="application/pdf",
+        )
+        teammate_pdf.lifecycle_status = Material.LifecycleStatus.APPROVED
+        teammate_pdf.save(update_fields=["lifecycle_status"])
+        RecentMaterialAccess.objects.update_or_create(
+            user=self.admin,
+            material=teammate_pdf,
+            defaults={"last_page": 7, "last_version": teammate_pdf.current_version},
+        )
+
+        self.client.force_login(self.member_a)
+        personal_html = self.client.get(reverse("workspace_recent"), {"tab": "personal"}).content.decode("utf-8")
+        self.assertIn("Draft Reading Resume Paper", personal_html)
+        self.assertIn(f'data-resume-material-id="{draft_pdf.pk}"', personal_html)
+        self.assertIn("读至第 5 页 · 续读", personal_html)
+
+        team_html = self.client.get(reverse("workspace_recent"), {"tab": "team"}).content.decode("utf-8")
+        self.assertIn("Teammate Approved PDF", team_html)
+        self.assertNotIn(f'data-resume-material-id="{teammate_pdf.pk}"', team_html)
+        self.assertNotIn("data-resume-link", team_html)

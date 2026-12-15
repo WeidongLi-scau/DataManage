@@ -693,6 +693,9 @@ if (fileState.clearHidden || !fileState.titleHidden || fileState.relPaths !== '[
 }
 
 // Toggle record_type -> publication
+if (await page.locator("details.upload-more-details:not([open]) > summary").count()) {
+  await page.click("details.upload-more-details:not([open]) > summary");
+}
 await page.selectOption("#id_record_type", "publication");
 const pubVisible = await page.evaluate(() => ({
   pubHidden: document.querySelector("#publication-fields")?.hidden,
@@ -930,6 +933,9 @@ await page.evaluate(() => {
   });
 });
 
+if (await page.locator("details.upload-more-details:not([open]) > summary").count()) {
+  await page.click("details.upload-more-details:not([open]) > summary");
+}
 await page.focus("#id_tags");
 await cdp.send("Input.imeSetComposition", { text: "ziliao", selectionStart: 6, selectionEnd: 6 });
 await cdp.send("Input.dispatchKeyEvent", {

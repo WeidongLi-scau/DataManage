@@ -182,6 +182,9 @@ const results = {};
 
 // 1) /upload/ with queued files + publication + BibTeX preview open
 await page.goto(`${payload.baseUrl}/upload/`, { waitUntil: "networkidle" });
+if (await page.locator("details.upload-more-details:not([open]) > summary").count()) {
+  await page.click("details.upload-more-details:not([open]) > summary");
+}
 await page.selectOption("#id_record_type", "publication");
 await page.setInputFiles("#id_files", {
   name: "queued_sample.pdf",

@@ -443,6 +443,9 @@ await mobPage.setInputFiles("#id_files", {
   mimeType: "application/pdf",
   buffer: Buffer.from(payload.pdfBase64, "base64"),
 });
+if (await mobPage.locator("details.upload-more-details:not([open]) > summary").count()) {
+  await mobPage.click("details.upload-more-details:not([open]) > summary");
+}
 await mobPage.selectOption("#id_record_type", "publication");
 await mobPage.fill("#id_title", "NoJS Mobile 320 Publication");
 await mobPage.check('#upload-groups input[type="checkbox"]');
@@ -1320,3 +1323,279 @@ return { ok: true };
             )
         finally:
             long_sf.delete()
+
+    def test_compact_density_a11y_mobile_table_and_pub_actions_regression(self) -> None:
+        """Permanent regression guard for compact 44px density (WCAG 2.2 AA),
+        mobile /?view=table auto row height (no vertical clipping),
+        mobile /publications/ single-row actions (no orphan wrap),
+        and /account/ segmented control parity under Strict CSP.
+        """
+        scenario_js = r"""
+const errors = [];
+const cspViolations = [];
+
+const runAxe = async (page, label) => {
+  await page.evaluate(payload.axeSrc);
+  const violations = await page.evaluate(async () => {
+    const settleAnimations = __WAIT_FOR_SETTLED_ANIMATIONS_JS__;
+    await settleAnimations();
+    const report = await window.axe.run(document, {
+      runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] },
+      iframes: false,
+    });
+    return (report.violations || [])
+      .filter((v) => ["critical", "serious"].includes(v.impact))
+      .map((v) => ({ id: v.id, impact: v.impact, nodes: v.nodes.slice(0, 3).map((n) => n.target) }));
+  });
+  if (violations.length) {
+    throw new Error(`Axe WCAG 2.2 AA violations on ${label}: ${JSON.stringify(violations)}`);
+  }
+};
+
+const attachListeners = (page, tag) => {
+  page.on("pageerror", (e) => errors.push(`${tag}: ${e.message}`));
+  page.addInitScript((t) => {
+    document.addEventListener("securitypolicyviolation", (e) => {
+      window.__cspLog = window.__cspLog || [];
+      window.__cspLog.push(`${t}:${e.violatedDirective}:${e.blockedURI}`);
+    });
+  }, tag);
+};
+
+// 1) Desktop 1440x900: default 56px -> compact 44px toggle, axe-core AA, and /account/ segmented control parity
+{
+  const ctx = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    storageState: helpers.storageState || undefined,
+  });
+  const page = await ctx.newPage();
+  attachListeners(page, "desktop-compact");
+
+  await helpers.gotoReady(page, `${payload.baseUrl}/`);
+  const defaultRowH = await page.evaluate(() => {
+    const r = document.querySelector(".material-row");
+    return r ? Math.round(r.getBoundingClientRect().height) : 0;
+  });
+  if (defaultRowH < 50 || defaultRowH > 62) {
+    throw new Error(`Expected default .material-row height ~56px, got ${defaultRowH}px`);
+  }
+
+  // Toggle compact density directly from home toolbar (must POST /account/, never enclosing /materials/bulk/)
+  const homePosts = [];
+  const onHomeReq = (req) => {
+    if (req.method() === "POST") homePosts.push(req.url());
+  };
+  page.on("request", onHomeReq);
+  const [homeDensityResp] = await Promise.all([
+    page.waitForResponse((r) => r.url().includes("/account/") && r.request().method() === "POST", { timeout: 5000 }),
+    page.click('.density-switch [data-density-set="compact"]'),
+  ]);
+  page.off("request", onHomeReq);
+  const homeDensityJson = await homeDensityResp.json();
+  if (
+    homeDensityResp.status() !== 200 ||
+    homeDensityJson?.density !== "compact" ||
+    homePosts.some((u) => u.includes("/bulk/"))
+  ) {
+    throw new Error(`Home density toggle misrouted: status=${homeDensityResp.status()} json=${JSON.stringify(homeDensityJson)} posts=${JSON.stringify(homePosts)}`);
+  }
+  const homeDensityCookie = (await ctx.cookies()).find((c) => c.name === "teaminfo_density")?.value || "";
+  if (homeDensityCookie !== "compact") {
+    throw new Error(`Expected teaminfo_density cookie=compact after home toggle, got ${JSON.stringify(homeDensityCookie)}`);
+  }
+  // Reset back to default via home toolbar before verifying /account/ segmented control
+  await Promise.all([
+    page.waitForResponse((r) => r.url().includes("/account/") && r.request().method() === "POST", { timeout: 5000 }),
+    page.click('.density-switch [data-density-set="default"]'),
+  ]);
+
+  // Toggle compact density via /account/ segmented control and check visual parity with theme switch
+  await helpers.gotoReady(page, `${payload.baseUrl}/account/`);
+  const switchParity = await page.evaluate(() => {
+    const tBtn = document.querySelector(".settings-theme-switch button");
+    const dBtn = document.querySelector(".settings-density-switch button");
+    if (!tBtn || !dBtn) return { ok: false, tBtn: Boolean(tBtn), dBtn: Boolean(dBtn) };
+    const th = Math.round(tBtn.getBoundingClientRect().height);
+    const dh = Math.round(dBtn.getBoundingClientRect().height);
+    return { ok: Math.abs(th - dh) <= 2 && dh >= 28, th, dh };
+  });
+  if (!switchParity.ok) {
+    throw new Error(`Settings density-switch parity failed: ${JSON.stringify(switchParity)}`);
+  }
+  await page.click('.settings-density-switch button[data-density-set="compact"]');
+  await page.waitForFunction(() => document.documentElement.getAttribute("data-density") === "compact", null, { timeout: 5000 });
+
+  // Verify / in compact density: 44px row height + 0 overflow + 0 axe violations
+  await helpers.gotoReady(page, `${payload.baseUrl}/`);
+  const compactHome = await page.evaluate(() => {
+    const row = document.querySelector(".material-row");
+    return {
+      density: document.documentElement.getAttribute("data-density"),
+      rowH: row ? Math.round(row.getBoundingClientRect().height) : 0,
+      overflow: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
+    };
+  });
+  if (compactHome.density !== "compact" || compactHome.rowH < 40 || compactHome.rowH > 48 || compactHome.overflow > 0) {
+    throw new Error(`Compact home row audit failed: ${JSON.stringify(compactHome)}`);
+  }
+  await runAxe(page, "home-compact-1440");
+
+  // Verify /?view=table in compact density: compact cell padding (4px) + 0 overflow + 0 axe violations
+  await helpers.gotoReady(page, `${payload.baseUrl}/?view=table`);
+  const compactTable = await page.evaluate((mdId) => {
+    const tr = document.querySelector(`.material-table tbody tr[data-material-id="${mdId}"]`) || document.querySelector(".material-table tbody tr");
+    const td = tr ? tr.querySelector("td[data-label]") : null;
+    return {
+      density: document.documentElement.getAttribute("data-density"),
+      padTop: td ? parseFloat(getComputedStyle(td).paddingTop) : -1,
+      overflow: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
+    };
+  }, payload.mdId);
+  if (compactTable.density !== "compact" || compactTable.padTop !== 4 || compactTable.overflow > 0) {
+    throw new Error(`Compact desktop table audit failed: ${JSON.stringify(compactTable)}`);
+  }
+  await runAxe(page, "home-table-compact-1440");
+
+  // Verify /?view=cards (both default and compact density): no card-in-card, no stray duplicate icon, wrapped metadata, 0 axe violations
+  await helpers.gotoReady(page, `${payload.baseUrl}/?view=cards`);
+  const cardsAudit = await page.evaluate(() => {
+    const list = document.querySelector("#material-results-list.material-list.is-cards");
+    const card = list ? list.querySelector(".material-card") : null;
+    const strayIcon = card ? card.querySelector(".material-file-icon") : null;
+    const meta = card ? card.querySelector(".material-row-meta") : null;
+    const listStyle = list ? getComputedStyle(list) : null;
+    const cardStyle = card ? getComputedStyle(card) : null;
+    return {
+      hasList: Boolean(list),
+      listShadow: listStyle ? listStyle.boxShadow : "",
+      listBorderWidth: listStyle ? listStyle.borderTopWidth : "",
+      cardPos: cardStyle ? cardStyle.position : "",
+      strayIconDisplay: strayIcon ? getComputedStyle(strayIcon).display : "none",
+      metaWrap: meta ? getComputedStyle(meta).flexWrap : "",
+      overflow: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
+    };
+  });
+  if (
+    !cardsAudit.hasList ||
+    cardsAudit.listShadow !== "none" ||
+    cardsAudit.listBorderWidth !== "0px" ||
+    cardsAudit.cardPos !== "relative" ||
+    cardsAudit.strayIconDisplay !== "none" ||
+    cardsAudit.metaWrap !== "wrap" ||
+    cardsAudit.overflow > 0
+  ) {
+    throw new Error(`Card view layout regression: ${JSON.stringify(cardsAudit)}`);
+  }
+  await runAxe(page, "home-cards-compact-1440");
+
+  // Verify /publications/ in compact density: 0 overflow + 0 axe violations
+  await helpers.gotoReady(page, `${payload.baseUrl}/publications/`);
+  await runAxe(page, "publications-compact-1440");
+
+  // Verify partially populated /workbench/ keeps horizontal .workbench-empty-summary (not clobbered to column)
+  await helpers.gotoReady(page, `${payload.baseUrl}/materials/${payload.mdId}/`);
+  await helpers.gotoReady(page, `${payload.baseUrl}/workbench/`);
+  const wbSummary = await page.evaluate(() => {
+    const el = document.querySelector(".workbench-empty-summary");
+    if (!el) return { present: false };
+    const cs = getComputedStyle(el);
+    return { present: true, flexDirection: cs.flexDirection, justifyContent: cs.justifyContent };
+  });
+  if (wbSummary.present && wbSummary.flexDirection !== "row") {
+    throw new Error(`Workbench empty-summary flexDirection regression: ${JSON.stringify(wbSummary)}`);
+  }
+
+  const dCsp = await page.evaluate(() => window.__cspLog || []);
+  cspViolations.push(...dCsp);
+  await ctx.close();
+}
+
+// 2) Mobile 390x844: /?view=table in both default and compact density (auto row height, no vertical clipping)
+//    + /publications/ row actions on a single line without orphan wrap
+{
+  const ctx = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    storageState: helpers.storageState || undefined,
+  });
+  const page = await ctx.newPage();
+  attachListeners(page, "mobile-table");
+
+  for (const density of ["default", "compact"]) {
+    await helpers.gotoReady(page, `${payload.baseUrl}/`);
+    await page.evaluate((d) => {
+      localStorage.setItem("teaminfo:density", d);
+      document.documentElement.dataset.density = d;
+    }, density);
+    await helpers.gotoReady(page, `${payload.baseUrl}/?view=table`);
+    const mobileTable = await page.evaluate(() => {
+      const rows = Array.from(document.querySelectorAll(".material-table tbody tr"));
+      const clipped = [];
+      for (const tr of rows) {
+        const rect = tr.getBoundingClientRect();
+        if (rect.height < 60 || tr.scrollHeight > tr.clientHeight + 2) {
+          clipped.push({
+            h: Math.round(rect.height),
+            sh: tr.scrollHeight,
+            ch: tr.clientHeight,
+          });
+        }
+      }
+      return {
+        density: document.documentElement.getAttribute("data-density"),
+        rowCount: rows.length,
+        overflow: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
+        clipped,
+      };
+    });
+    if (mobileTable.rowCount < 1 || mobileTable.overflow > 0 || mobileTable.clipped.length > 0) {
+      throw new Error(`Mobile /?view=table (${density}) clipping/overflow failed: ${JSON.stringify(mobileTable)}`);
+    }
+    await runAxe(page, `mobile-table-${density}-390`);
+  }
+
+  // Mobile /publications/ 390px: row action buttons fit on 1 row without orphan "详情" wrap
+  await helpers.gotoReady(page, `${payload.baseUrl}/publications/`);
+  const mobilePub = await page.evaluate(() => {
+    const actions = document.querySelector(".pub-item-actions");
+    if (!actions) return { ok: false, reason: "missing .pub-item-actions" };
+    const items = Array.from(actions.querySelectorAll("a, button")).filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    });
+    const tops = items.map((el) => Math.round(el.getBoundingClientRect().top));
+    const spread = tops.length ? Math.max(...tops) - Math.min(...tops) : 0;
+    return {
+      ok: items.length >= 5 && spread <= 6,
+      count: items.length,
+      tops,
+      spread,
+      overflow: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
+    };
+  });
+  if (!mobilePub.ok || mobilePub.overflow > 0) {
+    throw new Error(`Mobile /publications/ action row layout failed: ${JSON.stringify(mobilePub)}`);
+  }
+  await runAxe(page, "publications-mobile-390");
+
+  const mCsp = await page.evaluate(() => window.__cspLog || []);
+  cspViolations.push(...mCsp);
+  await ctx.close();
+}
+
+if (errors.length) {
+  throw new Error(`Page errors detected: ${errors.join("; ")}`);
+}
+if (cspViolations.length) {
+  throw new Error(`CSP violations detected: ${cspViolations.join("; ")}`);
+}
+return { ok: true };
+""".replace("__WAIT_FOR_SETTLED_ANIMATIONS_JS__", WAIT_FOR_SETTLED_ANIMATIONS_JS)
+        run_playwright_script(
+            self,
+            scenario_js,
+            {"baseUrl": self.server.base_url, "mdId": self.md_mat.pk},
+            include_axe=True,
+            credentials=(self.staff.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=True,
+        )
