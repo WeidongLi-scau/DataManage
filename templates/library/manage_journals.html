@@ -3,18 +3,17 @@
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
 {% block extra_js %}<script src="{% static 'library/js/table-filter.js' %}" defer></script>{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>期刊目录</h1>
-    <p>成果录入与 BibTeX 导入时自动匹配目录期刊/会议系列；支持离线分级库同步、表格导入导出与重复会议合并。</p>
-  </div>
-  <div class="heading-actions">
-    <a class="button secondary" href="{% url 'manage_journals' %}?{% if filter_query %}{{ filter_query }}&amp;{% endif %}export=csv">导出 CSV</a>
-    <a class="button secondary" href="{% url 'manage_journals' %}?{% if filter_query %}{{ filter_query }}&amp;{% endif %}export=xlsx">导出 Excel</a>
-    <a class="button ghost" href="{% url 'manage_journals' %}?export=template">下载导入模板</a>
-    <a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a>
-  </div>
-</div>
+{% url 'manage_journals' as journals_base_url %}
+{% url 'management_home' as mgmt_home_url %}
+{% if filter_query %}
+  {% with csv_url=journals_base_url|add:'?'|add:filter_query|add:'&export=csv' xlsx_url=journals_base_url|add:'?'|add:filter_query|add:'&export=xlsx' tpl_url=journals_base_url|add:'?export=template' %}
+    {% include 'library/partials/page_header.html' with header_title="期刊目录" header_secondary_url=csv_url header_secondary_label="导出 CSV" header_secondary2_url=xlsx_url header_secondary2_label="导出 Excel" header_ghost_url=tpl_url header_ghost_label="下载导入模板" header_ghost2_url=mgmt_home_url header_ghost2_label="返回管理首页" %}
+  {% endwith %}
+{% else %}
+  {% with csv_url=journals_base_url|add:'?export=csv' xlsx_url=journals_base_url|add:'?export=xlsx' tpl_url=journals_base_url|add:'?export=template' %}
+    {% include 'library/partials/page_header.html' with header_title="期刊目录" header_secondary_url=csv_url header_secondary_label="导出 CSV" header_secondary2_url=xlsx_url header_secondary2_label="导出 Excel" header_ghost_url=tpl_url header_ghost_label="下载导入模板" header_ghost2_url=mgmt_home_url header_ghost2_label="返回管理首页" %}
+  {% endwith %}
+{% endif %}
 
 <div class="manage-workspace-stack">
   {% if editing %}

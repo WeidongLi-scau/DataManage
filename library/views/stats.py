@@ -39,12 +39,14 @@ def _nice_axis_max(max_value: int) -> int:
 def _build_year_bar_chart(year_series: list[dict]) -> dict | None:
     if not year_series:
         return None
-    width = 640
-    height = 240
-    left = 48
-    right = 620
+    n = len(year_series)
+    is_compact = n <= 3
+    width = min(480, 120 + n * 120) if is_compact else max(560, min(920, 88 + n * 56))
+    height = 176 if is_compact else 224
+    left = 40
+    right = width - 20
     top = 24
-    bottom = 198
+    bottom = height - 32
     plot_w = right - left
     plot_h = bottom - top
 
@@ -69,9 +71,8 @@ def _build_year_bar_chart(year_series: list[dict]) -> dict | None:
             }
         )
 
-    n = len(year_series)
     slot_w = plot_w / max(1, n)
-    bar_w = round(min(44.0, max(8.0, slot_w * 0.56)), 1)
+    bar_w = round(min(44.0, max(12.0, slot_w * 0.45)), 1)
     show_every = 1 if n <= 12 else (2 if n <= 24 else 3)
 
     bars: list[dict] = []
@@ -105,6 +106,7 @@ def _build_year_bar_chart(year_series: list[dict]) -> dict | None:
     return {
         "width": width,
         "height": height,
+        "is_compact": is_compact,
         "baseline_y": bottom,
         "axis_left": left,
         "axis_right": right,
@@ -122,17 +124,18 @@ def _build_horizontal_bar_chart(rows: list[dict], *, bar_class: str = "is-accent
     if total <= 0:
         return None
 
-    width = 640
-    height = 240
-    label_x = 128
-    bar_x = 140
-    max_bar_w = 368
-    value_x = 520
-    top = 18
-    bottom_pad = 14
-    avail_h = height - top - bottom_pad
-    row_step = avail_h / max(1, len(rows))
-    bar_h = round(min(24.0, max(12.0, row_step * 0.56)), 1)
+    n = len(rows)
+    is_compact = n <= 3
+    width = 460
+    row_step = 30.0
+    top = 12
+    bottom_pad = 12
+    height = int(round(top + n * row_step + bottom_pad))
+    label_x = 96
+    bar_x = 106
+    max_bar_w = 244
+    value_x = 358
+    bar_h = 16.0
     max_cnt = max((int(r.get("count") or 0) for r in rows), default=1) or 1
 
     items: list[dict] = []
@@ -168,6 +171,7 @@ def _build_horizontal_bar_chart(rows: list[dict], *, bar_class: str = "is-accent
     return {
         "width": width,
         "height": height,
+        "is_compact": is_compact,
         "items": items,
         "total": total,
     }
@@ -181,11 +185,11 @@ def _build_sla_bar_chart(review_sla: dict) -> dict | None:
     due_soon = int(review_sla.get("due_soon_count") or 0)
     overdue = int(review_sla.get("overdue_count") or 0)
 
-    width = 640
+    width = 460
     height = 76
-    bar_x = 16
+    bar_x = 12
     bar_y = 20
-    bar_w = 608
+    bar_w = 436
     bar_h = 26
 
     segments: list[dict] = []

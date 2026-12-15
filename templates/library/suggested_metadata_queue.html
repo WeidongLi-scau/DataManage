@@ -2,16 +2,9 @@
 {% block title %}建议元数据待核对队列 · 组内资料库{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/publications.css' %}">{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>建议元数据待核对队列</h1>
-    <p>集中核对 PDF/BibTeX/DOI 自动提取的待填充空白字段。批量与单条采纳均严格遵循“只填空白，不覆盖已有手动值”。</p>
-  </div>
-  <div class="heading-actions">
-    <a class="button secondary" href="{% url 'workbench' %}">返回工作台</a>
-    <a class="button secondary" href="{% url 'publications' %}">已发表成果</a>
-  </div>
-</div>
+{% url 'workbench' as smq_wb_url %}
+{% url 'publications' as smq_pub_url %}
+{% include 'library/partials/page_header.html' with header_title="建议元数据待核对队列" header_meta="仅填充空白字段，不覆盖已有值" header_meta_inline=True header_secondary_url=smq_pub_url header_secondary_label="已发表成果" header_ghost_url=smq_wb_url header_ghost_label="返回工作台" %}
 
 {% if forbidden %}
   <div class="empty-state">
@@ -34,7 +27,7 @@
             {% endfor %}
           </select>
         </label>
-        <button type="submit" class="button primary">筛选</button>
+        <button type="submit" class="button secondary">筛选</button>
         {% if group_filter or query_text %}
           <a class="button ghost" href="{% url 'suggested_metadata_queue' %}">重置</a>
         {% endif %}
@@ -104,16 +97,16 @@
               <button
                 type="submit"
                 form="single-accept-{{ entry.material.pk }}"
-                class="button primary small"
+                class="button sm secondary"
                 {% if entry.is_locked %}disabled{% endif %}
               >仅填空白采纳</button>
               <button
                 type="submit"
                 form="single-dismiss-{{ entry.material.pk }}"
-                class="button ghost small"
+                class="button sm ghost"
                 {% if entry.is_locked %}disabled{% endif %}
               >忽略此条</button>
-              <a class="button secondary small" href="{% url 'material_detail' entry.material.pk %}">进入详情逐项核对</a>
+              <a class="button sm secondary" href="{% url 'material_detail' entry.material.pk %}">进入详情逐项核对</a>
             </div>
           </article>
         {% endfor %}

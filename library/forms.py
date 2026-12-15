@@ -192,13 +192,13 @@ class UploadMetadataForm(MaterialFieldsMixin, forms.Form):
     tags = forms.CharField(label="标签（逗号分隔）", max_length=500, required=False)
     document_date = forms.DateField(label="资料日期", required=False, widget=forms.DateInput(attrs={"type": "date"}))
     version_label = forms.CharField(
-        label="版本标签（选填）",
+        label="版本标签",
         max_length=MAX_VERSION_LABEL_LENGTH,
         required=False,
         widget=forms.TextInput(attrs={"placeholder": "例如：初稿、投稿版、R1返修（最多 64 字）"}),
     )
     change_note = forms.CharField(
-        label="版本说明（选填）",
+        label="版本说明",
         max_length=MAX_VERSION_CHANGE_NOTE_LENGTH,
         required=False,
         widget=forms.TextInput(attrs={"placeholder": "记录本版本更新说明（最多 300 字）"}),
@@ -251,23 +251,23 @@ class UploadMetadataForm(MaterialFieldsMixin, forms.Form):
     doi = forms.CharField(label="DOI", max_length=255, required=False)
     url = forms.URLField(label="成果链接", max_length=500, required=False, assume_scheme="https")
     lifecycle_status = forms.ChoiceField(
-        label="生命周期状态（选填）",
+        label="生命周期状态",
         choices=[("", "按分组默认（默认草稿）"), *Material.LifecycleStatus.choices],
         required=False,
     )
     assigned_reviewer = BoundedModelChoiceField(
-        label="指派审阅人（选填）",
+        label="指派审阅人",
         queryset=get_user_model().objects.none(),
         required=False,
         empty_label="暂不指定",
     )
     due_date = forms.DateField(
-        label="审阅截止日期（选填）",
+        label="审阅截止日期",
         required=False,
         widget=forms.DateInput(attrs={"type": "date"}),
     )
     due_note = forms.CharField(
-        label="审阅备注（选填）",
+        label="审阅备注",
         max_length=255,
         required=False,
         widget=forms.TextInput(attrs={"placeholder": "例如：请核对实验参数与附图数据"}),
@@ -309,13 +309,13 @@ class UploadMetadataForm(MaterialFieldsMixin, forms.Form):
 
 class VersionNotesForm(forms.Form):
     version_label = forms.CharField(
-        label="版本标签（选填）",
+        label="版本标签",
         max_length=MAX_VERSION_LABEL_LENGTH,
         required=False,
         widget=forms.TextInput(attrs={"placeholder": "例如：投稿版、R1返修（最多 64 字）"}),
     )
     change_note = forms.CharField(
-        label="版本说明（选填）",
+        label="版本说明",
         max_length=MAX_VERSION_CHANGE_NOTE_LENGTH,
         required=False,
         widget=forms.TextInput(attrs={"placeholder": "例如：补充实验数据与格式校对（最多 300 字）"}),
@@ -521,13 +521,13 @@ class MaterialMetadataForm(MaterialFieldsMixin, forms.Form):
     tags = forms.CharField(label="标签（逗号分隔）", max_length=500, required=False)
     document_date = forms.DateField(label="资料日期", required=False, widget=forms.DateInput(attrs={"type": "date"}))
     version_label = forms.CharField(
-        label="版本标签（选填）",
+        label="版本标签",
         max_length=MAX_VERSION_LABEL_LENGTH,
         required=False,
         widget=forms.TextInput(attrs={"placeholder": "例如：初稿、投稿版、R1返修（最多 64 字）"}),
     )
     change_note = forms.CharField(
-        label="版本说明（选填）",
+        label="版本说明",
         max_length=MAX_VERSION_CHANGE_NOTE_LENGTH,
         required=False,
         widget=forms.TextInput(attrs={"placeholder": "记录本版本更新说明（最多 300 字）"}),
@@ -580,23 +580,23 @@ class MaterialMetadataForm(MaterialFieldsMixin, forms.Form):
     doi = forms.CharField(label="DOI", max_length=255, required=False)
     url = forms.URLField(label="成果链接", max_length=500, required=False, assume_scheme="https")
     lifecycle_status = forms.ChoiceField(
-        label="生命周期状态（选填）",
+        label="生命周期状态",
         choices=[("", "按分组默认（默认草稿）"), *Material.LifecycleStatus.choices],
         required=False,
     )
     assigned_reviewer = BoundedModelChoiceField(
-        label="指派审阅人（选填）",
+        label="指派审阅人",
         queryset=get_user_model().objects.none(),
         required=False,
         empty_label="暂不指定",
     )
     due_date = forms.DateField(
-        label="审阅截止日期（选填）",
+        label="审阅截止日期",
         required=False,
         widget=forms.DateInput(attrs={"type": "date"}),
     )
     due_note = forms.CharField(
-        label="审阅备注（选填）",
+        label="审阅备注",
         max_length=255,
         required=False,
         widget=forms.TextInput(attrs={"placeholder": "例如：请核对实验参数与附图数据"}),

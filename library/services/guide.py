@@ -375,7 +375,7 @@ def _enhance_code_blocks(html_text: str) -> str:
             '<div class="guide-code-bar">'
             f'<span class="guide-code-lang">{escape(lang_label)}</span>'
             '<span class="guide-copy-wrap" data-js-only>'
-            f'<button type="button" class="guide-copy-btn" command="--guide-copy" commandfor="{code_id}" aria-label="{aria}">'
+            f'<button type="button" class="button sm secondary" command="--guide-copy" commandfor="{code_id}" aria-label="{aria}">'
             "复制</button>"
             '<span class="guide-copy-status" role="status"></span>'
             "</span>"

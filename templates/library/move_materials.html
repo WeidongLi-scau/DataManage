@@ -1,12 +1,7 @@
 {% extends 'library/base.html' %}
 {% block title %}移动资料{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>移动资料</h1>
-    <p>只调整目录位置，资料编号与版本历史保留。</p>
-  </div>
-</div>
+{% include 'library/partials/page_header.html' with header_title="移动资料" %}
 <section class="manage-panel account-credentials">
   {% if error %}
     <div class="alert error" role="alert"><span>{{ error }}</span></div>

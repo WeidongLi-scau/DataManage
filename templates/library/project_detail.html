@@ -2,8 +2,8 @@
 {% block title %}{{ group.name }} · 项目资料{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/workbench.css' %}">{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
+<header class="page-heading page-header">
+  <div class="page-header-main">
     <div class="heading-title-row">
       <h1>{{ group.name }}</h1>
       {% if group.is_public %}
@@ -13,7 +13,9 @@
       {% endif %}
       {% include 'library/partials/sensitivity_badge.html' with group=group %}
     </div>
-    <p>{{ group.description|default:'暂无项目说明' }}</p>
+    {% if group.description %}
+      <p class="page-header-meta">{{ group.description }}</p>
+    {% endif %}
   </div>
   <div class="heading-actions">
     <a class="button primary" href="{% url 'folder_root' group.pk %}">打开项目目录</a>
@@ -22,7 +24,7 @@
     {% endif %}
     <a class="button ghost" href="{% url 'projects' %}">返回项目列表</a>
   </div>
-</div>
+</header>
 <section class="manage-panel">
   <h2>项目归档与负责人</h2>
   <p class="muted project-managers-line">负责人：{% for manager in group.managers.all %}{{ manager|display_name }}{% if not forloop.last %}、{% endif %}{% empty %}未指定{% endfor %}</p>
@@ -61,7 +63,7 @@
               </select>
             </label>
             <button type="submit" name="action" value="preview" class="button sm secondary">预览匹配与缺口</button>
-            <button type="submit" name="action" value="apply" class="button sm primary">应用并关联模板</button>
+            <button type="submit" name="action" value="apply" class="button sm secondary">应用并关联模板</button>
           </form>
         {% endif %}
         {% if has_bound_templates or deliverable_missing_count %}

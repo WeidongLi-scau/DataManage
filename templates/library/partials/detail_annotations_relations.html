@@ -5,7 +5,7 @@
     <h2 id="annotations-heading">版本批注与讨论 · <span class="tabular">{{ annotations|length }}</span> 条</h2>
     <div class="annotation-filter-controls">
       <a
-        class="button sm {% if ann_filter == 'unresolved' %}primary{% else %}ghost{% endif %}"
+        class="button sm {% if ann_filter == 'unresolved' %}secondary{% else %}ghost{% endif %}"
         href="{% if ann_filter == 'unresolved' %}{% url 'material_detail' material.pk %}{% if ann_version_filter %}?ann_version={{ ann_version_filter }}{% endif %}#annotations-section{% else %}{% url 'material_detail' material.pk %}?ann_filter=unresolved{% if ann_version_filter %}&amp;ann_version={{ ann_version_filter }}{% endif %}#annotations-section{% endif %}"
         data-ann-unresolved-toggle
         data-active="{% if ann_filter == 'unresolved' %}1{% else %}0{% endif %}"
@@ -13,7 +13,7 @@
       >仅看未解决 (<span class="tabular" data-unresolved-count>{{ unresolved_annotation_count }}</span>)</a>
       <button type="button" class="button sm secondary" data-ann-page-filter-badge hidden>
         <span>仅看 <strong data-ann-page-filter-label></strong></span>
-        <span aria-hidden="true">×</span>
+        {% ui_icon 'i-x' %}
       </button>
       {% if versions|length > 1 %}
         <nav class="filter-tabs" aria-label="按版本筛选批注">
@@ -41,7 +41,7 @@
           </select>
         </div>
         <div class="field">
-          <label for="ann-location-input">位置线索（选填）</label>
+          <label for="ann-location-input">位置线索</label>
           <input id="ann-location-input" type="text" name="location_hint" maxlength="120" placeholder="如：第 3 页 / 2.1 节 / 图 4">
         </div>
         <div class="field annotation-body-field">
@@ -88,12 +88,12 @@
                   <form method="post" action="{% url 'material_annotation_resolve' ann.pk %}" class="inline-action-form" data-ann-resolve-form data-annotation-id="{{ ann.pk }}">
                     {% csrf_token %}
                     <input type="hidden" name="is_resolved" value="{% if ann.is_resolved %}0{% else %}1{% endif %}">
-                    <button type="submit" class="link-button">{% if ann.is_resolved %}重新打开{% else %}标记已解决{% endif %}</button>
+                    <button type="submit" class="button sm ghost">{% if ann.is_resolved %}重新打开{% else %}标记已解决{% endif %}</button>
                   </form>
                 {% endif %}
                 {% if ann.can_modify %}
                   {% url 'material_annotation_delete' ann.pk as ann_del_url %}
-                  {% include 'library/partials/confirm_inline_fallback.html' with action_url=ann_del_url trigger_class='link-button danger' trigger_label='删除' trigger_sr_suffix='批注' confirm_title='确认删除此批注？' confirm_body='删除后该批注及关联回复将被永久移除，无法自动恢复。' confirm_submit='确认删除' %}
+                  {% include 'library/partials/confirm_inline_fallback.html' with action_url=ann_del_url trigger_class='button sm ghost danger' trigger_label='删除' trigger_sr_suffix='批注' confirm_title='确认删除此批注？' confirm_body='删除后该批注及关联回复将被永久移除，无法自动恢复。' confirm_submit='确认删除' %}
                 {% endif %}
               </div>
             {% endif %}
@@ -108,7 +108,7 @@
                   <input type="hidden" name="parent_id" value="{{ ann.pk }}">
                   <input type="hidden" name="version_id" value="{{ ann.version_id|default:'' }}">
                   <div class="field">
-                    <label for="ann-reply-loc-{{ ann.pk }}">位置线索（选填）</label>
+                    <label for="ann-reply-loc-{{ ann.pk }}">位置线索</label>
                     <input id="ann-reply-loc-{{ ann.pk }}" type="text" name="location_hint" maxlength="120" value="{{ ann.location_hint }}">
                   </div>
                   <div class="field">
@@ -162,7 +162,7 @@
                     </div>
                     {% if reply.can_modify %}
                       {% url 'material_annotation_delete' reply.pk as reply_del_url %}
-                      {% include 'library/partials/confirm_inline_fallback.html' with action_url=reply_del_url trigger_class='link-button danger' trigger_label='删除' trigger_sr_suffix='回复' confirm_title='确认删除此回复？' confirm_body='删除后该批注回复将被移除，无法撤销。' confirm_submit='确认删除' %}
+                      {% include 'library/partials/confirm_inline_fallback.html' with action_url=reply_del_url trigger_class='button sm ghost danger' trigger_label='删除' trigger_sr_suffix='回复' confirm_title='确认删除此回复？' confirm_body='删除后该批注回复将被移除，无法撤销。' confirm_submit='确认删除' %}
                     {% endif %}
                   </div>
                   <p class="annotation-body prewrap">{{ reply.body }}</p>
@@ -211,7 +211,7 @@
           </div>
           {% if item.can_delete %}
             {% url 'material_relation_delete' material.pk item.relation.pk as rel_del_url %}
-            {% include 'library/partials/confirm_inline_fallback.html' with action_url=rel_del_url trigger_class='link-button danger' trigger_label='移除' trigger_sr_suffix=item.target.title confirm_title='确认移除关联资料？' confirm_body='将解除当前资料与目标资料的双向关联，原资料记录不会被删除。' confirm_submit='确认移除' %}
+            {% include 'library/partials/confirm_inline_fallback.html' with action_url=rel_del_url trigger_class='button sm ghost danger' trigger_label='移除' trigger_sr_suffix=item.target.title confirm_title='确认移除关联资料？' confirm_body='将解除当前资料与目标资料的双向关联，原资料记录不会被删除。' confirm_submit='确认移除' %}
           {% endif %}
         </li>
       {% endfor %}
@@ -301,19 +301,9 @@
     <h2 id="similar-materials-heading">相似资料推荐 · <span class="tabular">{{ similar_materials|length }}</span> 项</h2>
   </div>
   {% if similar_materials %}
-    <ul class="relation-list">
+    <ul class="similar-material-list" data-quick-preview-scope>
       {% for sim in similar_materials %}
-        <li class="relation-item">
-          <div class="relation-item-main">
-            <a href="{% url 'material_detail' sim.pk %}">{{ sim.title }}</a>
-            <div class="relation-item-meta">
-              <span class="record-type-label">{{ sim.get_record_type_display }}</span>
-              {% if sim.extension %}<span class="tag">{{ sim.extension|slice:'1:'|upper }}</span>{% endif %}
-              {% if sim.category and sim.category.name != sim.get_record_type_display %}<span class="tag">{{ sim.category.name }}</span>{% endif %}
-              {% for tag in sim.tags|split_tags|slice:":3" %}<span class="tag">{{ tag }}</span>{% endfor %}
-            </div>
-          </div>
-        </li>
+        {% include 'library/partials/material_row.html' with material=sim row_as='li' row_mode='similar' %}
       {% endfor %}
     </ul>
   {% else %}
@@ -346,7 +336,7 @@
                       <dt>{{ diff.label }}</dt>
                       <dd>
                         <del class="audit-diff-before">{{ diff.before_display|default:'（空）' }}</del>
-                        <span class="audit-diff-arrow" aria-hidden="true">→</span>
+                        <span class="audit-diff-arrow" aria-hidden="true">{% ui_icon 'i-arrow-right' %}</span>
                         <ins class="audit-diff-after">{{ diff.after_display|default:'（空）' }}</ins>
                       </dd>
                     </div>

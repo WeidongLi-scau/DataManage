@@ -1,17 +1,10 @@
-{% extends 'library/base.html' %}{% load static %}
+{% extends 'library/base.html' %}{% load static library_extras %}
 {% block title %}个人设置 · 组内资料库{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/account.css' %}">{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>个人设置</h1>
-    <p>账户：<span class="tabular">{{ request.user.username }}</span>。项目组与权限由管理员维护。</p>
-  </div>
-  <div class="heading-actions">
-    <a class="button secondary" href="{% url 'agent_skill' %}">Agent Skill 接入引导</a>
-    <a class="button ghost" href="{% url 'home' %}">返回资料库</a>
-  </div>
-</div>
+{% url 'agent_skill' as agent_skill_url %}
+{% url 'home' as home_url %}
+{% include 'library/partials/page_header.html' with header_title="个人设置" header_meta=request.user.username header_meta_inline=True header_secondary_url=agent_skill_url header_secondary_label="Agent Skill 接入引导" header_ghost_url=home_url header_ghost_label="返回资料库" %}
 
 <div class="settings-columns">
   <div class="settings-col-stack">
@@ -53,19 +46,56 @@
       </div>
       <div class="theme-switch settings-theme-switch" role="group" aria-labelledby="appearance-heading" data-theme-group data-js-only>
         <button type="button" data-theme-set="light" aria-pressed="false">
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+          {% ui_icon 'i-sun' %}
           <span>浅色</span>
         </button>
         <button type="button" data-theme-set="system" aria-pressed="true">
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+          {% ui_icon 'i-monitor' %}
           <span>跟随系统</span>
         </button>
         <button type="button" data-theme-set="dark" aria-pressed="false">
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>
+          {% ui_icon 'i-moon' %}
           <span>深色</span>
         </button>
       </div>
       <p class="muted" data-no-js-only>未启用 JavaScript 时页面自动跟随操作系统浅色/深色主题。</p>
+      <div class="settings-density-block">
+        <div class="settings-appearance-copy">
+          <h3 id="density-heading">列表密度</h3>
+          <p class="muted settings-appearance-desc">调整资料列表与表格行高（默认 56px / 紧凑 44px）。</p>
+        </div>
+        <form method="post" action="{% url 'personal_settings' %}" class="density-form" aria-labelledby="density-heading">
+          {% csrf_token %}
+          <input type="hidden" name="section" value="density">
+          <input type="hidden" name="next" value="{% url 'personal_settings' %}">
+          <div class="density-switch settings-density-switch" role="group" aria-labelledby="density-heading">
+            <button type="submit" name="density" value="default" data-density-set="default" aria-pressed="{% if ui_density != 'compact' %}true{% else %}false{% endif %}">
+              {% ui_icon 'i-density-default' %}
+              <span>默认</span>
+            </button>
+            <button type="submit" name="density" value="compact" data-density-set="compact" aria-pressed="{% if ui_density == 'compact' %}true{% else %}false{% endif %}">
+              {% ui_icon 'i-density-compact' %}
+              <span>紧凑</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </section>
+  </div>
+
+  <div class="settings-col-stack">
+    <section class="manage-panel settings-password-panel">
+      <h2 id="change-heading">修改密码</h2>
+      <p class="muted settings-note">修改后当前登录保持有效，其他设备需要使用新密码重新登录。</p>
+      <form method="post" action="{% url 'personal_settings' %}" class="manage-form" aria-labelledby="change-heading">
+        {% csrf_token %}
+        <input type="hidden" name="section" value="password">
+        <input type="hidden" name="revoke_existing_tokens_present" value="1">
+        {% include 'library/manage_form_fields.html' with form=password_form %}
+        <div class="form-actions-start">
+          <button class="button secondary" type="submit">保存新密码</button>
+        </div>
+      </form>
     </section>
 
     <section class="manage-panel" aria-labelledby="account-security-summary-heading">
@@ -86,20 +116,6 @@
       {% endif %}
     </section>
   </div>
-
-  <section class="manage-panel settings-password-panel">
-    <h2 id="change-heading">修改密码</h2>
-    <p class="muted settings-note">修改后当前登录保持有效，其他设备需要使用新密码重新登录。</p>
-    <form method="post" action="{% url 'personal_settings' %}" class="manage-form" aria-labelledby="change-heading">
-      {% csrf_token %}
-      <input type="hidden" name="section" value="password">
-      <input type="hidden" name="revoke_existing_tokens_present" value="1">
-      {% include 'library/manage_form_fields.html' with form=password_form %}
-      <div class="form-actions-start">
-        <button class="button secondary" type="submit">保存新密码</button>
-      </div>
-    </form>
-  </section>
 </div>
 
 {% include 'library/partials/pat_panel.html' with action_url='personal_settings' id_prefix='' heading_text='个人访问令牌（PAT）' lead_text='用于 AI Agent 或命令行工具通过 Authorization: Bearer 访问您的授权资料；系统仅保存令牌哈希。' create_heading='创建新令牌' create_aria_label='创建个人访问令牌' list_heading='我的令牌列表' empty_heading='暂无个人访问令牌' empty_hint='在上方填写名称并选择最小必要权限后即可生成。' show_full_times=True %}

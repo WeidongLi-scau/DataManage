@@ -1,13 +1,14 @@
 {% extends 'library/base.html' %}{% load static %}
 {% block title %}站内通知 · 组内资料库{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>
-      站内通知
-      <span class="badge-count tabular" data-notif-heading-badge{% if not unread_count %} hidden{% endif %}><span data-notif-unread>{{ unread_count }}</span> 未读</span>
-    </h1>
-    <p>接收批注提及、审阅指派、状态变更与文件处理异常提醒。</p>
+<header class="page-heading page-header">
+  <div class="page-header-main">
+    <div class="heading-title-row">
+      <h1>
+        站内通知
+        <span class="badge-count tabular" data-notif-heading-badge{% if not unread_count %} hidden{% endif %}><span data-notif-unread>{{ unread_count }}</span> 未读</span>
+      </h1>
+    </div>
   </div>
   <div class="heading-actions">
     {% if unread_count %}
@@ -21,7 +22,7 @@
       <a class="button ghost" href="{{ manage_webhooks_url|default:'/manage/webhooks/' }}">Webhook 推送配置</a>
     {% endif %}
   </div>
-</div>
+</header>
 
 <nav class="filter-tabs workspace-tabs" aria-label="通知状态筛选">
   <a href="{{ notifications_url|default:'/notifications/' }}" {% if active_filter == 'all' %}aria-current="true"{% endif %}>

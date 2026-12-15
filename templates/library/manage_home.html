@@ -1,16 +1,27 @@
-{% extends 'library/base.html' %}{% load static %}
+{% extends 'library/base.html' %}{% load static library_extras %}
 {% block title %}{% if is_admin %}系统管理{% else %}管理首页{% endif %} · 组内资料库{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>{% if is_admin %}系统管理{% else %}项目组管理首页{% endif %}</h1>
-    <p>{% if is_admin %}集中管理团队成员、项目分组、分类标签与系统运维。{% else %}管理所负责项目组的标签与目录模板。{% endif %}</p>
-  </div>
-  <div class="heading-actions">
-    <a class="button ghost" href="{% url 'user_guide_chapter' 'admin-and-faq' %}">管理指南</a>
-  </div>
-</div>
+{% url 'user_guide_chapter' 'admin-and-faq' as admin_guide_url %}
+{% if is_admin %}
+  {% include 'library/partials/page_header.html' with header_title="系统管理" header_ghost_url=admin_guide_url header_ghost_label="管理指南" %}
+{% else %}
+  {% include 'library/partials/page_header.html' with header_title="项目组管理首页" header_ghost_url=admin_guide_url header_ghost_label="管理指南" %}
+{% endif %}
+
+{% if is_admin and system_health %}
+  <section class="manage-health-strip" aria-label="系统健康摘要">
+    <div class="manage-health-items">
+      <span class="manage-health-title">{% ui_icon 'i-activity' %} 系统健康</span>
+      <span>检索：<strong>{{ system_health.search_mode }}</strong></span>
+      <span>队列：<strong>{{ system_health.queue_mode }}</strong></span>
+      <span>存储：<strong class="tabular">{{ system_health.storage_bytes|filesizeformat }}</strong>{% if system_health.disk_free_bytes is not None %}（可用 <span class="tabular">{{ system_health.disk_free_bytes|filesizeformat }}</span>）{% endif %}</span>
+      <span>解析任务：<strong class="tabular{% if system_health.failed_count %} is-bad{% endif %}">{% if system_health.failed_count %}失败 {{ system_health.failed_count }}{% elif system_health.pending_count %}处理中 {{ system_health.pending_count }}{% else %}正常{% endif %}</strong></span>
+    </div>
+    <a class="button sm ghost" href="{% url 'system_status' %}">查看详情 {% ui_icon 'i-arrow-right' %}</a>
+  </section>
+{% endif %}
+
 <section class="manage-overview" aria-label="管理概况">
   {% if is_admin %}
     <span>启用成员 <strong>{{ user_count }}</strong></span>
@@ -26,19 +37,20 @@
     <span>可用目录模板 <strong>{{ folder_template_count }}</strong></span>
   {% endif %}
 </section>
+
 <div aria-labelledby="manage-modules-heading">
   <h2 id="manage-modules-heading" class="visually-hidden">管理模块</h2>
   {% if is_admin %}
     <section class="manage-section" aria-labelledby="manage-sec-access">
       <h3 id="manage-sec-access" class="manage-section-heading">成员与权限</h3>
-      <nav class="manage-links is-2col" aria-label="成员与权限管理">
+      <nav class="manage-links" aria-label="成员与权限管理">
         <a href="{% url 'manage_users' %}">
           <span><strong>成员账户</strong><small>创建账户、分配项目授权与重置密码</small></span>
-          <svg class="icon manage-link-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+          {% ui_icon 'i-chevron-right' 'icon manage-link-chevron' %}
         </a>
         <a href="{% url 'manage_groups' %}">
           <span><strong>项目 / 课题组</strong><small>维护授权分组、成员列表与负责人</small></span>
-          <svg class="icon manage-link-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+          {% ui_icon 'i-chevron-right' 'icon manage-link-chevron' %}
         </a>
       </nav>
     </section>
@@ -50,28 +62,28 @@
       {% if is_admin %}
         <a href="{% url 'manage_collections' %}">
           <span><strong>专题合集</strong><small>按专题维护跨目录合集关联</small></span>
-          <svg class="icon manage-link-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+          {% ui_icon 'i-chevron-right' 'icon manage-link-chevron' %}
         </a>
         <a href="{% url 'manage_categories' %}">
           <span><strong>资料分类</strong><small>维护上传、编辑与检索使用的分类</small></span>
-          <svg class="icon manage-link-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+          {% ui_icon 'i-chevron-right' 'icon manage-link-chevron' %}
         </a>
         <a href="{% url 'manage_journals' %}">
           <span><strong>期刊目录</strong><small>维护成果与 BibTeX 自动匹配期刊库</small></span>
-          <svg class="icon manage-link-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+          {% ui_icon 'i-chevron-right' 'icon manage-link-chevron' %}
         </a>
       {% endif %}
       <a href="{% url 'manage_tags' %}">
         <span><strong>标签治理与合并</strong><small>规范化标签名称并合并同义标签</small></span>
-        <svg class="icon manage-link-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        {% ui_icon 'i-chevron-right' 'icon manage-link-chevron' %}
       </a>
       <a href="{% url 'manage_folder_templates' %}">
         <span><strong>目录结构模板</strong><small>预设标准项目目录，一键批量生成子文件夹</small></span>
-        <svg class="icon manage-link-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        {% ui_icon 'i-chevron-right' 'icon manage-link-chevron' %}
       </a>
       <a href="{% url 'manage_bulk_metadata' %}">
         <span><strong>批量导入与更新资料信息</strong><small>导出检索结果或通过表格批量预览并更新资料信息</small></span>
-        <svg class="icon manage-link-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        {% ui_icon 'i-chevron-right' 'icon manage-link-chevron' %}
       </a>
     </nav>
   </section>
@@ -79,25 +91,25 @@
   {% if is_admin or can_manage_any_group %}
     <section class="manage-section" aria-labelledby="manage-sec-ops">
       <h3 id="manage-sec-ops" class="manage-section-heading">{% if is_admin %}运维、检索与通知{% else %}团队通知配置{% endif %}</h3>
-      <nav class="manage-links is-2col" aria-label="系统运维与通知功能">
+      <nav class="manage-links" aria-label="系统运维与通知功能">
         {% if is_admin %}
           <a href="{% url 'manage_synonyms' %}">
             <span><strong>中英同义词词典</strong><small>维护中英文术语映射，提升跨语言检索准确度</small></span>
-            <svg class="icon manage-link-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+            {% ui_icon 'i-chevron-right' 'icon manage-link-chevron' %}
           </a>
         {% endif %}
         <a href="{% url 'manage_webhooks' %}">
           <span><strong>通知 Webhook</strong><small>配置飞书、企微或自定义 Webhook 接收团队通知与审阅提醒</small></span>
-          <svg class="icon manage-link-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+          {% ui_icon 'i-chevron-right' 'icon manage-link-chevron' %}
         </a>
         {% if is_admin %}
           <a href="{% url 'system_status' %}">
             <span><strong>系统状态与队列</strong><small>查看存储占用、后台队列、检索与备份状态</small></span>
-            <svg class="icon manage-link-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+            {% ui_icon 'i-chevron-right' 'icon manage-link-chevron' %}
           </a>
           <a href="{% url 'manage_audit' %}">
             <span><strong>审计日志</strong><small>按成员、动作、日期与关键词检索并导出 CSV</small></span>
-            <svg class="icon manage-link-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+            {% ui_icon 'i-chevron-right' 'icon manage-link-chevron' %}
           </a>
         {% endif %}
       </nav>

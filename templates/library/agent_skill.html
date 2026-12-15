@@ -2,16 +2,11 @@
 {% block title %}Agent API 与 Skill 接入引导 · 组内资料库{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/account.css' %}">{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>Agent API 与 Skill 接入引导</h1>
-    <p>生成个人访问令牌，通过命令行或 AI 助手调用资料库接口。当前 Skill 版本 <span class="tabular">{{ skill_version }}</span>（最低兼容 <span class="tabular">{{ min_skill_version }}</span>）。</p>
-  </div>
-  <div class="heading-actions">
-    <a class="button ghost" href="{% url 'user_guide_chapter' 'agent-skills' %}">查看接入教程</a>
-    <a class="button ghost" href="{% url 'personal_settings' %}">返回个人设置</a>
-  </div>
-</div>
+{% url 'user_guide_chapter' 'agent-skills' as skill_guide_url %}
+{% url 'personal_settings' as skill_settings_url %}
+{% with meta_str="Skill v"|add:skill_version|add:"（最低兼容 v"|add:min_skill_version|add:"）" %}
+  {% include 'library/partials/page_header.html' with header_title="Agent API 与 Skill 接入引导" header_meta=meta_str header_meta_inline=True header_ghost_url=skill_guide_url header_ghost_label="查看接入教程" header_ghost2_url=skill_settings_url header_ghost2_label="返回个人设置" %}
+{% endwith %}
 
 {% include 'library/partials/pat_panel.html' with action_url='agent_skill' id_prefix='skill-' heading_text='访问令牌（PAT）' lead_text='默认仅勾选 read 只读权限，可按需收窄至指定项目组；Agent API 不提供永久清理回收站接口。' create_heading='快速生成令牌' create_aria_label='生成 Agent 访问令牌' list_heading='我的令牌' empty_heading='尚未生成访问令牌' empty_hint='在上方填写名称生成后，即可在下方完成 CLI 与 Agent 接入。' show_full_times=False %}
 

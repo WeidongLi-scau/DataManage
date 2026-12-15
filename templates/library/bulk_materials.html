@@ -1,13 +1,14 @@
 {% extends 'library/base.html' %}{% load library_extras %}
 {% block title %}批量整理 · 组内资料库{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>{% if confirm %}确认批量操作{% else %}批量整理与下载{% endif %}</h1>
-    <p>已选择 {{ materials|length }} 份资料。修改将记录操作日志。</p>
-  </div>
-  <a class="button ghost" href="{% url 'home' %}">取消并返回资料库</a>
-</div>
+{% url 'home' as bulk_home_url %}
+{% with count_str=materials|length|stringformat:"d" %}
+  {% if confirm %}
+    {% include 'library/partials/page_header.html' with header_title="确认批量操作" header_meta="已选择 "|add:count_str|add:" 份资料" header_meta_inline=True header_ghost_url=bulk_home_url header_ghost_label="取消并返回资料库" %}
+  {% else %}
+    {% include 'library/partials/page_header.html' with header_title="批量整理与下载" header_meta="已选择 "|add:count_str|add:" 份资料" header_meta_inline=True header_ghost_url=bulk_home_url header_ghost_label="取消并返回资料库" %}
+  {% endif %}
+{% endwith %}
 {% if concurrency_conflict %}
   <div class="conflict-banner" role="alert">
     <strong>检测到并发修改冲突（HTTP 409）</strong>

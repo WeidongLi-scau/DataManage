@@ -6,22 +6,17 @@
   <script src="{% static 'library/js/list-actions.js' %}" defer></script>
 {% endblock %}
 {% block content %}
-<section class="page-heading">
-  <div>
-    <h1>我的星标</h1>
-    <p>共 <span class="tabular">{{ page_obj.paginator.count }}</span> 项已星标资料。</p>
-  </div>
-  <div class="heading-actions">
-    <a class="button secondary" href="{% url 'workspace_recent' %}">最近动态</a>
-    <a class="button ghost" href="{% url 'home' %}">返回资料检索</a>
-  </div>
-</section>
+{% url 'workspace_recent' as recent_url %}
+{% url 'home' as home_url %}
+{% with count_str=page_obj.paginator.count|stringformat:"s" %}
+  {% include 'library/partials/page_header.html' with header_title="我的星标" header_meta="共 "|add:count_str|add:" 项已星标资料" header_meta_inline=True header_secondary_url=recent_url header_secondary_label="最近动态" header_ghost_url=home_url header_ghost_label="返回资料检索" %}
+{% endwith %}
 
 <search class="search-surface">
   <form class="search-form" method="get" action="{% url 'workspace_starred' %}" aria-label="在星标资料中筛选">
     <div class="search-box">
       <label class="visually-hidden" for="starred-query">筛选星标资料</label>
-      <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.2 4.2"/></svg>
+      {% ui_icon 'i-search' 'icon search-icon' %}
       <input id="starred-query" type="search" name="q" value="{{ query }}" placeholder="按标题、文件名、作者或标签筛选星标资料…" autocomplete="off">
       <button class="button secondary" type="submit">筛选</button>
       {% if query %}<a class="button ghost" href="{% url 'workspace_starred' %}">清除</a>{% endif %}
@@ -34,62 +29,18 @@
     <h2 id="starred-list-heading">星标清单 · <span class="tabular">{{ page_obj.paginator.count }}</span> 项</h2>
   </div>
   {% if page_obj.object_list %}
-    <div class="material-list" data-kbd-list data-quick-preview-scope>
+    <div class="material-list material-row-list" data-kbd-list data-quick-preview-scope>
       {% for material in page_obj.object_list %}
-        <article class="material-card workspace-material-card">
-          {% with thumb_url=material|thumbnail_url %}<div class="file-badge{% if thumb_url %} has-thumb{% endif %}" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{% if thumb_url %}<img class="file-badge-thumb" src="{{ thumb_url }}" alt="" loading="lazy" decoding="async" width="44" height="32">{% else %}{{ material|ext_badge_label }}{% endif %}</div>{% endwith %}
-          <div class="material-main">
-            <div class="material-title-row">
-              <a class="material-title" href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
-              {% if material.record_type != 'material' %}<span class="record-type-label {{ material.record_type }}">{{ material.get_record_type_display }}</span>{% endif %}
-              {% if material.record_type == 'publication' and material.publication %}
-                {% for badge in material.publication.author_role_badges %}<span class="author-role-badge {{ badge.css_class }}">{{ badge.label }}</span>{% endfor %}
-              {% endif %}
-            </div>
-            <p class="material-description">{{ material.description|default:material.original_name|truncatechars:140 }}</p>
-            <div class="meta-line">
-              <span class="mobile-ext-badge" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{{ material|ext_badge_label }}</span>
-              {% archive_location material as location %}{% if location %}<span class="archive-path"><a href="{% url 'folder_browse' location.folder.group_id location.folder.pk %}"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z"/></svg><span>{{ location.path }}</span></a></span>{% endif %}
-              {% if material.category %}<span>{{ material.category.name }}</span>{% endif %}
-              <span>{{ material.uploaded_by|display_name }}</span>
-              <span>星标于 <time datetime="{{ material.starred_at|date:'c' }}">{{ material.starred_at|date:'Y-m-d H:i' }}</time></span>
-              {% if material.current_version_id %}<span class="tabular">{{ material.current_version.file_size|filesizeformat }}</span>{% endif %}
-            </div>
-            {% visible_groups material as material_groups %}
-            {% if material_groups or material.tags %}
-              <div class="tag-row">
-                {% for group in material_groups|slice:":1" %}<span class="tag group-tag">{{ group.name }}</span>{% endfor %}
-                {% for tag in material.tags|split_tags|slice:":3" %}<span class="tag">{{ tag }}</span>{% endfor %}
-              </div>
-            {% endif %}
-          </div>
-          <div class="card-actions">
-            {% if material.is_previewable %}
-              <a class="icon-button card-quick-btn" href="{% url 'preview_material' material.pk %}" data-quick-preview data-preview-title="{{ material.title }}" data-detail-url="{% url 'material_detail' material.pk %}" data-download-url="{% url 'download_material' material.pk %}" aria-label="在线预览：{{ material.title }}" title="在线预览">
-                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
-              </a>
-            {% endif %}
-            <form method="post" action="{% url 'material_star_toggle' material.pk %}" class="inline-action-form" data-star-form>
-              {% csrf_token %}
-              <input type="hidden" name="next" value="{{ request.get_full_path }}">
-              <button type="submit" class="button sm ghost" data-star-toggle data-star-title="{{ material.title }}" aria-pressed="true">取消星标<span class="visually-hidden"> {{ material.title }}</span></button>
-            </form>
-            <a class="card-action" href="{% url 'material_detail' material.pk %}" aria-label="查看详情：{{ material.title }}">
-              <span>查看</span>
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
-            </a>
-          </div>
-        </article>
+        {% include 'library/partials/material_row.html' with material=material row_mode='starred' row_class='workspace-material-card' row_badge_tag='div' %}
       {% endfor %}
     </div>
     {% include 'library/simple_pagination.html' %}
   {% else %}
     {% url 'workspace_starred' as starred_url %}
-    {% url 'home' as home_url %}
     {% if query %}
-      {% include 'library/partials/empty_state.html' with empty_icon="star" empty_title="没有匹配的星标资料" empty_description="尝试调整关键词或查看全部星标。" empty_primary_url=starred_url empty_primary_label="查看全部星标" empty_primary_variant="secondary" %}
+      {% include 'library/partials/empty_state.html' with empty_icon="star" empty_title="未找到匹配的星标资料" empty_description="调整关键词或查看全部星标。" empty_primary_url=starred_url empty_primary_label="查看全部星标" empty_primary_variant="secondary" %}
     {% else %}
-      {% include 'library/partials/empty_state.html' with empty_icon="star" empty_title="暂无星标资料" empty_description="在资料检索列表、项目目录、最近动态或详情页点击星标按钮，即可将常用文献或数据集收入此处。" empty_primary_url=home_url empty_primary_label="前往资料检索" %}
+      {% include 'library/partials/empty_state.html' with empty_icon="star" empty_title="暂无星标资料" empty_description="在资料检索列表、项目目录、最近动态或详情页点击星标按钮，即可收入此处。" empty_primary_url=home_url empty_primary_label="前往资料检索" %}
     {% endif %}
   {% endif %}
 </section>

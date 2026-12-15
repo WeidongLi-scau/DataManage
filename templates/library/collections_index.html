@@ -2,15 +2,8 @@
 {% block title %}阅读清单与专题合集 · 组内资料库{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>阅读清单与专题合集</h1>
-    <p>管理个人阅读清单，或浏览所在项目组的专题合集。</p>
-  </div>
-  <div class="heading-actions">
-    <a class="button ghost" href="{% url 'home' %}">返回资料检索</a>
-  </div>
-</div>
+{% url 'home' as home_url %}
+{% include 'library/partials/page_header.html' with header_title="阅读清单与专题合集" header_ghost_url=home_url header_ghost_label="返回资料检索" %}
 
 <nav class="filter-tabs" aria-label="合集视图切换">
   <a href="{% url 'collections_index' %}" aria-current="true">公开/可见合集</a>
@@ -59,7 +52,7 @@
             {% if col.description %}<p class="muted collection-card-desc">{{ col.description }}</p>{% endif %}
             <div class="collection-card-meta">
               <span class="tabular">{{ col.item_count }} 份资料</span>
-              <a class="table-action" href="{% url 'collection_detail' col.pk %}">打开阅读清单 →</a>
+              <a class="table-action" href="{% url 'collection_detail' col.pk %}">打开阅读清单 {% ui_icon 'i-arrow-right' %}</a>
             </div>
           </li>
         {% endfor %}
@@ -87,7 +80,7 @@
             {% if col.description %}<p class="muted collection-card-desc">{{ col.description }}</p>{% endif %}
             <div class="collection-card-meta">
               <span class="tabular">{{ col.item_count }} 份可见资料</span>
-              <a class="table-action" href="{% url 'collection_detail' col.pk %}">查看与排序 →</a>
+              <a class="table-action" href="{% url 'collection_detail' col.pk %}">查看与排序 {% ui_icon 'i-arrow-right' %}</a>
             </div>
           </li>
         {% endfor %}

@@ -9,7 +9,7 @@
       <details class="extra-metadata-disclosure"{% if section.is_active or section.has_values %} open{% endif %}>
         <summary class="extra-metadata-summary">
           <span class="extra-metadata-summary-title">{{ section.title }}</span>
-          <span class="extra-metadata-summary-hint">选填 · 将展示于详情页并参与检索</span>
+          <span class="extra-metadata-summary-hint">将展示于详情页并参与检索</span>
         </summary>
         <div class="form-grid extra-metadata-grid">
           {% for f in section.fields %}
@@ -42,7 +42,7 @@
     <details class="extra-metadata-disclosure"{% if extra_metadata_form.common_has_values %} open{% endif %}>
       <summary class="extra-metadata-summary">
         <span class="extra-metadata-summary-title">冷存储与归档备注</span>
-        <span class="extra-metadata-summary-hint">选填 · 记录大实验数据冷存储路径、SHA-256 与来源说明</span>
+        <span class="extra-metadata-summary-hint">记录大实验数据冷存储路径、SHA-256 与来源说明</span>
       </summary>
       <div class="form-grid extra-metadata-grid">
         {% for f in extra_metadata_form.common_fields %}

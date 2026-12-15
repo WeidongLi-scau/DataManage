@@ -2,17 +2,10 @@
 {% block title %}科研统计 · 组内资料库{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/stats.css' %}">{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>课题组科研统计</h1>
-    <p>仅汇总当前账号已授权项目组内的年度发文、分区/CCF 分布、署名角色、必交目录齐套率与审阅 SLA。</p>
-  </div>
-  <div class="heading-actions">
-    <a class="button primary" href="{{ compile_filtered_url }}">打包结题汇编</a>
-    <a class="button secondary" href="{{ publications_filtered_url }}">在成果库中查看</a>
-    <a class="button ghost" href="{% url 'publications' %}">返回已发表成果</a>
-  </div>
-</div>
+{% url 'publications' as publications_url %}
+{% with g_cnt=stats.overview.target_group_count|stringformat:"s" p_cnt=stats.overview.total_publications|stringformat:"s" %}
+  {% include 'library/partials/page_header.html' with header_title="课题组科研统计" header_meta=g_cnt|add:" 个项目组 · "|add:p_cnt|add:" 篇成果" header_meta_inline=True header_primary_url=compile_filtered_url header_primary_label="打包结题汇编" header_secondary_url=publications_filtered_url header_secondary_label="在成果库中查看" header_ghost_url=publications_url header_ghost_label="返回已发表成果" %}
+{% endwith %}
 
 {% if filter_error %}
   <div class="alert warning" role="status">
@@ -40,7 +33,7 @@
       <input id="stats-filter-year-to" name="year_to" type="number" min="{{ min_stats_year }}" max="{{ max_stats_year }}" inputmode="numeric" value="{{ filter_values.year_to }}" placeholder="如 2026">
     </label>
     <div class="stats-filter-actions">
-      <button class="button primary" type="submit">应用筛选</button>
+      <button class="button secondary" type="submit">应用筛选</button>
       {% if has_active_filters %}
         <a class="button ghost" href="{% url 'research_stats' %}">重置</a>
       {% endif %}
@@ -87,8 +80,8 @@
         <span class="stats-panel-scope tabular">共 {{ stats.overview.total_publications }} 篇{% if stats.overview.undated_publications %}（含未标注年份 {{ stats.overview.undated_publications }} 篇）{% endif %}</span>
       </div>
       {% if year_chart %}
-        <div class="stats-chart-frame">
-          <svg role="group" aria-labelledby="year-chart-title" viewBox="0 0 {{ year_chart.width }} {{ year_chart.height }}" class="stats-svg-chart">
+        <div class="stats-chart-frame{% if year_chart.is_compact %} is-compact{% endif %}">
+          <svg role="group" aria-labelledby="year-chart-title" width="{{ year_chart.width }}" height="{{ year_chart.height }}" viewBox="0 0 {{ year_chart.width }} {{ year_chart.height }}" class="stats-svg-chart{% if year_chart.is_compact %} is-compact{% endif %}">
             <title id="year-chart-title">年度发文数量柱状图，共 {{ year_chart.total }} 篇带年份成果</title>
             {% for tick in year_chart.gridlines %}
               <line class="stats-gridline" x1="{{ tick.x1 }}" y1="{{ tick.y }}" x2="{{ tick.x2 }}" y2="{{ tick.y }}"/>
@@ -149,8 +142,8 @@
         <span class="stats-panel-scope">按关联期刊分区统计</span>
       </div>
       {% if cas_chart %}
-        <div class="stats-chart-frame">
-          <svg role="group" aria-labelledby="cas-chart-title" viewBox="0 0 {{ cas_chart.width }} {{ cas_chart.height }}" class="stats-svg-chart">
+        <div class="stats-chart-frame{% if cas_chart.is_compact %} is-compact{% endif %}">
+          <svg role="group" aria-labelledby="cas-chart-title" width="{{ cas_chart.width }}" height="{{ cas_chart.height }}" viewBox="0 0 {{ cas_chart.width }} {{ cas_chart.height }}" class="stats-svg-chart{% if cas_chart.is_compact %} is-compact{% endif %}">
             <title id="cas-chart-title">中科院分区分布横向条形图</title>
             {% for item in cas_chart.items %}
               <text class="stats-bar-label" x="{{ item.label_x }}" y="{{ item.text_y }}" text-anchor="end">{{ item.label }}</text>
@@ -210,8 +203,8 @@
         <span class="stats-panel-scope">按关联期刊/会议 CCF 分级统计</span>
       </div>
       {% if ccf_chart %}
-        <div class="stats-chart-frame">
-          <svg role="group" aria-labelledby="ccf-chart-title" viewBox="0 0 {{ ccf_chart.width }} {{ ccf_chart.height }}" class="stats-svg-chart">
+        <div class="stats-chart-frame{% if ccf_chart.is_compact %} is-compact{% endif %}">
+          <svg role="group" aria-labelledby="ccf-chart-title" width="{{ ccf_chart.width }}" height="{{ ccf_chart.height }}" viewBox="0 0 {{ ccf_chart.width }} {{ ccf_chart.height }}" class="stats-svg-chart{% if ccf_chart.is_compact %} is-compact{% endif %}">
             <title id="ccf-chart-title">CCF 等级分布横向条形图</title>
             {% for item in ccf_chart.items %}
               <text class="stats-bar-label" x="{{ item.label_x }}" y="{{ item.text_y }}" text-anchor="end">{{ item.label }}</text>
@@ -271,8 +264,8 @@
         <span class="stats-panel-scope">第一作者 / 通讯作者归属统计</span>
       </div>
       {% if role_chart %}
-        <div class="stats-chart-frame">
-          <svg role="group" aria-labelledby="role-chart-title" viewBox="0 0 {{ role_chart.width }} {{ role_chart.height }}" class="stats-svg-chart">
+        <div class="stats-chart-frame{% if role_chart.is_compact %} is-compact{% endif %}">
+          <svg role="group" aria-labelledby="role-chart-title" width="{{ role_chart.width }}" height="{{ role_chart.height }}" viewBox="0 0 {{ role_chart.width }} {{ role_chart.height }}" class="stats-svg-chart{% if role_chart.is_compact %} is-compact{% endif %}">
             <title id="role-chart-title">作者署名角色分布横向条形图</title>
             {% for item in role_chart.items %}
               <text class="stats-bar-label" x="{{ item.label_x }}" y="{{ item.text_y }}" text-anchor="end">{{ item.label }}</text>
@@ -330,7 +323,7 @@
       </div>
       {% if sla_chart %}
         <div class="stats-chart-frame">
-          <svg role="group" aria-labelledby="sla-chart-title" viewBox="0 0 {{ sla_chart.width }} {{ sla_chart.height }}" class="stats-svg-chart">
+          <svg role="group" aria-labelledby="sla-chart-title" width="{{ sla_chart.width }}" height="{{ sla_chart.height }}" viewBox="0 0 {{ sla_chart.width }} {{ sla_chart.height }}" class="stats-svg-chart">
             <title id="sla-chart-title">审阅截止期按期与逾期占比图，共 {{ sla_chart.total }} 项设定期限资料</title>
             <rect class="stats-bar-track" x="{{ sla_chart.bar_x }}" y="{{ sla_chart.bar_y }}" width="{{ sla_chart.bar_w }}" height="{{ sla_chart.bar_h }}" rx="4"/>
             {% for seg in sla_chart.segments %}
@@ -391,7 +384,7 @@
 
     <section class="manage-panel stats-panel is-wide" aria-labelledby="stats-template-heading">
       <div class="stats-panel-head">
-        <h2 id="stats-template-heading">FolderTemplate 必交目录齐套率</h2>
+        <h2 id="stats-template-heading">目录模板必交齐套率</h2>
         <span class="stats-panel-scope tabular">共 {{ stats.template_completeness.total_groups_with_templates }} 个配置必交模板的项目组 · 总体 {{ stats.template_completeness.completed_required }}/{{ stats.template_completeness.total_required }}</span>
       </div>
       {% if stats.template_completeness.groups %}
@@ -432,7 +425,7 @@
           </table>
         </div>
       {% else %}
-        <div class="stats-empty-note">所选项目组尚未应用包含必交项的目录模板（FolderTemplate）。</div>
+        <div class="stats-empty-note">所选项目组尚未应用包含必交项的目录模板。</div>
       {% endif %}
     </section>
   </div>

@@ -9,14 +9,16 @@
   <script src="{% static 'library/js/tag-autocomplete.js' %}" defer></script>
 {% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>已发表成果</h1>
-    <p>按年份、作者、期刊与项目检索已发表成果，支持多种引文格式复制与导出。</p>
+<header class="page-heading page-header">
+  <div class="page-header-main">
+    <div class="heading-title-row">
+      <h1>已发表成果</h1>
+      <p class="page-header-meta"><span class="tabular">{{ page_obj.paginator.count }}</span> 篇成果</p>
+    </div>
   </div>
   <div class="heading-actions">
     <a class="button primary" href="{% url 'publications_import_bib' %}">批量导入 BibTeX / RIS</a>
-    <button type="button" class="button secondary pub-export-trigger" command="toggle-popover" commandfor="pub-export-popover" data-popover-trigger="pub-export-popover" aria-haspopup="menu" aria-expanded="false" aria-controls="pub-export-popover" data-js-only>导出 <span aria-hidden="true">▾</span></button>
+    <button type="button" class="button secondary pub-export-trigger" command="toggle-popover" commandfor="pub-export-popover" data-popover-trigger="pub-export-popover" aria-haspopup="menu" aria-expanded="false" aria-controls="pub-export-popover" data-js-only>导出 {% ui_icon 'i-chevron-down' %}</button>
     <div id="pub-export-popover" popover="auto" class="action-popover" data-anchored-popover role="menu" aria-label="导出成果格式">
       <a class="action-popover-item" role="menuitem" href="{% if filter_query %}?{{ filter_query }}&amp;format=xlsx{% else %}?format=xlsx{% endif %}"><span>导出 Excel</span><small>.xlsx</small></a>
       <a class="action-popover-item" role="menuitem" href="{% if filter_query %}?{{ filter_query }}&amp;format=csv{% else %}?format=csv{% endif %}"><span>导出 CSV</span><small>.csv</small></a>
@@ -29,7 +31,7 @@
       <a class="action-popover-item" role="menuitem" href="{{ compile_publications_url|default:'/publications/compile/' }}"><span>年度/基金汇编包</span><small>.zip</small></a>
     </div>
     <details class="action-disclosure-fallback" data-no-js-only>
-      <summary class="button secondary">导出 ▾</summary>
+      <summary class="button secondary">导出 {% ui_icon 'i-chevron-down' %}</summary>
       <div class="action-disclosure-menu">
         <a class="action-popover-item" href="{% if filter_query %}?{{ filter_query }}&amp;format=xlsx{% else %}?format=xlsx{% endif %}"><span>导出 Excel</span><small>.xlsx</small></a>
         <a class="action-popover-item" href="{% if filter_query %}?{{ filter_query }}&amp;format=csv{% else %}?format=csv{% endif %}"><span>导出 CSV</span><small>.csv</small></a>
@@ -43,7 +45,7 @@
       </div>
     </details>
     <details class="pub-header-more-disclosure" data-pub-disclosure>
-      <summary class="button ghost">更多工具 <span aria-hidden="true">▾</span></summary>
+      <summary class="button ghost">更多工具 {% ui_icon 'i-chevron-down' %}</summary>
       <div class="pub-header-more-menu">
         {% include 'library/partials/publications_match_action.html' %}
         {% include 'library/partials/publications_stats_action.html' %}
@@ -53,7 +55,7 @@
       </div>
     </details>
   </div>
-</div>
+</header>
 
 <search class="search-surface" aria-label="筛选成果">
   <details class="pub-filters-disclosure" data-pub-filters open{% if has_filters %} data-keep-open="1"{% endif %}>
@@ -161,7 +163,7 @@
           <form method="post" action="{{ sf.delete_url }}" class="preset-delete-form" data-preset-delete-form>
             {% csrf_token %}
             <input type="hidden" name="next" value="{{ request.get_full_path }}">
-            <button type="submit" aria-label="删除已存筛选 {{ sf.name }}">×</button>
+            <button type="submit" aria-label="删除已存筛选 {{ sf.name }}">{% ui_icon 'i-x' %}</button>
           </form>
         </span>
       {% empty %}
@@ -176,7 +178,7 @@
         <a class="filter-chip" href="{{ chip.remove_url }}" aria-label="移除筛选：{{ chip.label }} {{ chip.value }}">
           <span class="filter-chip-key">{{ chip.label }}:</span>
           <span>{{ chip.value }}</span>
-          <span class="filter-chip-x" aria-hidden="true">×</span>
+          <span class="filter-chip-x" aria-hidden="true">{% ui_icon 'i-x' %}</span>
         </a>
       {% endfor %}
       <a class="clear-filters" href="{% url 'publications' %}">重置全部</a>
@@ -305,7 +307,7 @@
         </div>
         <div class="pub-bulk-bar-actions">
           <button type="button" class="button sm secondary" data-pub-bulk-copy="gbt" data-js-only disabled>复制 GB/T 7714</button>
-          <button type="button" class="button sm ghost pub-bulk-more-trigger" command="toggle-popover" commandfor="pub-bulk-more-popover" data-popover-trigger="pub-bulk-more-popover" aria-haspopup="menu" aria-expanded="false" aria-controls="pub-bulk-more-popover" data-js-only disabled>更多格式 <span aria-hidden="true">▾</span></button>
+          <button type="button" class="button sm ghost pub-bulk-more-trigger" command="toggle-popover" commandfor="pub-bulk-more-popover" data-popover-trigger="pub-bulk-more-popover" aria-haspopup="menu" aria-expanded="false" aria-controls="pub-bulk-more-popover" data-js-only disabled>更多格式 {% ui_icon 'i-chevron-down' %}</button>
           <div id="pub-bulk-more-popover" popover="auto" class="action-popover pub-bulk-popover" data-anchored-popover role="menu" aria-label="更多引文格式">
             <button type="button" class="action-popover-item" role="menuitem" data-pub-bulk-copy="apa" disabled><span>复制 APA</span><small>APA</small></button>
             <button type="button" class="action-popover-item" role="menuitem" data-pub-bulk-copy="bibtex" disabled><span>复制 BibTeX</span><small>.bib</small></button>
@@ -316,7 +318,7 @@
           <button type="submit" name="action" value="bulk_export_notes" class="button sm secondary">批量导出笔记 (.md)</button>
           {% if not is_restricted_role %}
             <details class="pub-bulk-manage-disclosure" data-pub-disclosure>
-              <summary class="button sm ghost">批量整理 / 署名 <span aria-hidden="true">▾</span></summary>
+              <summary class="button sm ghost">批量整理 / 署名 {% ui_icon 'i-chevron-down' %}</summary>
               <div class="pub-bulk-manage-menu">
                 {% if external_enricher_enabled %}
                   <div class="pub-bulk-group">
@@ -359,42 +361,7 @@
     </form>
     <ul class="pub-list" data-kbd-list data-quick-preview-scope data-citations-url="{{ citations_url|default:'/publications/citations/' }}">
       {% for material in page_obj %}
-        <li><div><a href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>{% if material.publication.author_role_badges %}<span class="pub-role-badges">{% for badge in material.publication.author_role_badges %}<span class="author-role-badge {{ badge.css_class }}">{{ badge.label }}</span>{% endfor %}</span>{% endif %}{% with j=material.publication.journal %}{% if j and j.cas_partition or j and j.ccf_rank or j and j.impact_factor %}<span class="pub-role-badges">{% if j.cas_partition %}<span class="tag">{{ j.cas_partition }}</span>{% endif %}{% if j.ccf_rank %}<span class="tag">CCF {{ j.ccf_rank }}</span>{% endif %}{% if j.impact_factor %}<span class="tag tabular">IF {{ j.impact_factor }}</span>{% endif %}</span>{% endif %}{% endwith %}
-            <small class="muted">{{ material.publication.authors|format_authors|default:'作者未填写' }}</small>
-            <small class="muted tabular">{{ material.publication.publication_year|default:'年份未填写' }} · {{ material.publication.displayed_journal_with_abbr|default:'期刊未填写' }}{% if material.publication.volume %} · Vol. {{ material.publication.volume }}{% endif %}{% if material.publication.pages %} · pp. {{ material.publication.pages|format_pages }}{% endif %}{% if material.publication.doi %} · DOI {{ material.publication.doi }}{% endif %}</small>
-            {% if material.tag_links %}
-              <div class="tag-row pub-tag-row">
-                {% for tag_obj in material.tag_links %}
-                  <a class="tag-link{% if tag_obj.is_active %} is-active{% endif %}" href="{{ tag_obj.url }}"><span class="tag{% if tag_obj.is_active %} is-active{% endif %}">{{ tag_obj.name }}</span></a>
-                {% endfor %}
-              </div>
-            {% endif %}
-          </div>
-          <span class="file-badge pub-file-badge" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{{ material|ext_badge_label }}</span>
-          <label class="pub-select-label"><input type="checkbox" form="pub-bulk-form" name="material_ids" value="{{ material.pk }}" data-pub-select><span class="visually-hidden">选择 {{ material.title }}</span></label>
-          <input type="hidden" form="pub-bulk-form" name="expected_updated_at_{{ material.pk }}" value="{{ material.expected_updated_at }}">
-          <div class="heading-actions pub-item-actions">
-            <form method="post" action="{% url 'material_star_toggle' material.pk %}" class="inline-action-form" data-star-form>
-              {% csrf_token %}
-              <input type="hidden" name="next" value="{{ request.get_full_path }}">
-              <button type="submit" class="icon-button card-quick-btn card-star-btn{% if material.is_starred %} is-starred{% endif %}" data-star-toggle data-star-title="{{ material.title }}" aria-pressed="{{ material.is_starred|yesno:'true,false' }}" aria-label="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}：{{ material.title }}" title="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %} (s)">
-                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>
-              </button>
-            </form>
-            <button type="button" class="button sm secondary" data-pub-row-copy="gbt" data-material-id="{{ material.pk }}" data-copy-success="已复制 GB/T 7714 引用" aria-label="复制 GB/T 7714：{{ material.title }}" data-js-only>复制 GB/T 7714</button>
-            <button type="button" class="button sm ghost pub-cite-menu-trigger" command="toggle-popover" commandfor="pub-cite-menu-shared" data-popover-trigger="pub-cite-menu-shared" data-material-id="{{ material.pk }}" data-detail-url="{% url 'material_detail' material.pk %}#sec-citations" aria-haspopup="menu" aria-expanded="false" aria-controls="pub-cite-menu-shared" aria-label="更多引用：{{ material.title }}" data-js-only>更多引用 <span aria-hidden="true">▾</span></button>
-            <a class="button sm ghost" href="{% url 'material_detail' material.pk %}#sec-citations" aria-label="引用：{{ material.title }}" data-no-js-only>引用</a>
-            {% if material.is_previewable %}
-              <a class="button sm ghost" href="{% url 'preview_material' material.pk %}" data-quick-preview data-preview-title="{{ material.title }}" data-detail-url="{% url 'material_detail' material.pk %}" data-download-url="{% url 'download_material' material.pk %}" aria-label="预览：{{ material.title }}">预览</a>
-            {% endif %}
-            {% if material.current_version_id %}
-              <a class="button sm ghost" href="{% url 'download_material' material.pk %}" aria-label="下载：{{ material.title }}">下载</a>
-            {% else %}
-              <span class="record-type-label">仅书目记录</span>
-            {% endif %}
-            <a class="button sm ghost" href="{% url 'material_detail' material.pk %}">详情<span class="visually-hidden"> {{ material.title }}</span></a>
-          </div>
-        </li>
+        {% include 'library/partials/material_row.html' with material=material row_as='li' row_mode='publication' row_class='is-pub-row' show_checkbox=True checkbox_form='pub-bulk-form' checkbox_name='material_ids' %}
       {% endfor %}
     </ul>
     <div id="pub-cite-menu-shared" popover="auto" class="action-popover pub-cite-menu" data-anchored-popover role="menu" aria-label="更多引用格式" data-js-only>

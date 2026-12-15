@@ -366,9 +366,25 @@ def _build_material_detail_context(
     else:
         move_folder_targets = []
 
+    find_similar_fn = _pkg_attr("find_similar_materials", find_similar_materials)
+    orig_find_similar = _pkg_attr("_ORIG_FIND_SIMILAR", _ORIG_FIND_SIMILAR)
+    if find_similar_fn is orig_find_similar:
+        similar_materials = _fast_detail_similar_materials(material, accessible_qs, limit=5)
+    else:
+        similar_materials = find_similar_fn(material, request.user, limit=5)
+
+    for sm in similar_materials:
+        sm_folder = sm.folder if sm.folder_id else None
+        if sm_folder is not None and sm_folder.pk not in folder_path_map and sm_folder.parent_id is None:
+            folder_path_map[sm_folder.pk] = f"{sm_folder.group.name} / {sm_folder.name}"
+
     missing_folder_ids = [
         fid
-        for fid in [material.folder_id, *(item["target"].folder_id for item in relation_pairs)]
+        for fid in [
+            material.folder_id,
+            *(item["target"].folder_id for item in relation_pairs),
+            *(sm.folder_id for sm in similar_materials),
+        ]
         if fid is not None and fid not in folder_path_map
     ]
     if missing_folder_ids:
@@ -386,13 +402,6 @@ def _build_material_detail_context(
             relation_graph = build_graph_fn(material, request.user, hops=1, preloaded_pairs=raw_relation_pairs)
     else:
         relation_graph = build_graph_fn(material, request.user, hops=graph_hops)
-
-    find_similar_fn = _pkg_attr("find_similar_materials", find_similar_materials)
-    orig_find_similar = _pkg_attr("_ORIG_FIND_SIMILAR", _ORIG_FIND_SIMILAR)
-    if find_similar_fn is orig_find_similar:
-        similar_materials = _fast_detail_similar_materials(material, accessible_qs, limit=5)
-    else:
-        similar_materials = find_similar_fn(material, request.user, limit=5)
 
     active_group_objs = [g for g in material.groups.all() if g.is_active]
     if can_edit and active_gids:

@@ -24,9 +24,9 @@
             <button type="button" class="button sm ghost" data-preview-fit data-js-only>适应宽度</button>
           </span>
         {% endif %}
-        <button type="button" class="button sm ghost preview-ann-split-btn" aria-pressed="false" data-preview-ann-split-toggle data-js-only>对照批注</button>
-        <button type="button" class="button sm ghost" data-preview-fullscreen data-js-only>全屏</button>
-        <a class="button sm secondary" href="{% url 'preview_material' material.id %}" target="_blank" rel="noopener">独立窗口打开</a>
+        <button type="button" class="button sm ghost" aria-pressed="false" data-preview-ann-split-toggle data-js-only>{% ui_icon 'i-columns' %}<span>对照批注</span></button>
+        <button type="button" class="icon-button sm" data-preview-fullscreen data-js-only aria-label="全屏预览" title="全屏预览">{% ui_icon 'i-maximize' %}</button>
+        <a class="icon-button sm" href="{% url 'preview_material' material.id %}" target="_blank" rel="noopener" aria-label="独立窗口打开" title="独立窗口打开">{% ui_icon 'i-external-link' %}</a>
       </div>
     </div>
     <div id="panel-preview-original" role="tabpanel" aria-labelledby="tab-preview-original" data-preview-panel="original"{% if active_preview_mode == 'text' %} hidden{% endif %}>
@@ -126,7 +126,7 @@
             <form method="post" action="{{ reextract_url }}" class="inline-action-form" data-reextract-form>
               {% csrf_token %}
               <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}" data-expected-token-input>
-              <button type="submit" class="button sm {% if extraction_summary.needs_reextract %}primary{% else %}secondary{% endif %}" data-reextract-submit>重新提取 / OCR</button>
+              <button type="submit" class="button sm secondary" data-reextract-submit>重新提取 / OCR</button>
             </form>
           {% endif %}
         </div>
@@ -158,7 +158,7 @@
           <form method="post" action="{{ reextract_url }}" class="inline-action-form" data-reextract-form>
             {% csrf_token %}
             <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}" data-expected-token-input>
-            <button type="submit" class="button sm primary" data-reextract-submit>重新提取 / OCR</button>
+            <button type="submit" class="button sm secondary" data-reextract-submit>重新提取 / OCR</button>
           </form>
         {% endif %}
       </div>
@@ -182,7 +182,7 @@
           <form method="post" action="{{ reextract_url }}" class="inline-action-form" data-reextract-form>
             {% csrf_token %}
             <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}" data-expected-token-input>
-            <button type="submit" class="button sm primary" data-reextract-submit>重新提取 / OCR</button>
+            <button type="submit" class="button sm secondary" data-reextract-submit>重新提取 / OCR</button>
           </form>
         {% endif %}
       </div>

@@ -1,9 +1,48 @@
 {% load directory_tags library_extras %}
 <aside class="detail-inspector">
-  {% if not material.record_type == 'publication' or not material.publication %}
+  {% if material.record_type != 'publication' or not material.publication %}
     {% if not extra_metadata_rows %}
       <span id="sec-metadata" class="detail-sec-anchor" aria-hidden="true"></span>
     {% endif %}
+  {% endif %}
+
+  {% if material.record_type == 'publication' and material.publication %}
+    <details class="detail-card inspector-group inspector-citation-card" open>
+      <summary class="inspector-group-summary">
+        <span class="detail-inspector-heading">引用</span>
+        <span class="inspector-group-chevron" aria-hidden="true"></span>
+      </summary>
+      <div class="inspector-group-body">
+        <div id="sec-citations" class="citation-box" data-citation-box>
+          <div class="citation-tabs" data-js-only>
+            <div class="citation-tab-list" role="tablist" aria-label="引用格式">
+              <button type="button" class="citation-tab" role="tab" aria-selected="true" aria-controls="cite-bibtex-{{ material.pk }}" data-cite-tab="bibtex">BibTeX</button>
+              <button type="button" class="citation-tab" role="tab" aria-selected="false" aria-controls="cite-gbt-{{ material.pk }}" data-cite-tab="gbt">GB/T</button>
+              <button type="button" class="citation-tab" role="tab" aria-selected="false" aria-controls="cite-apa-{{ material.pk }}" data-cite-tab="apa">APA</button>
+              <button type="button" class="citation-tab" role="tab" aria-selected="false" aria-controls="cite-ieee-{{ material.pk }}" data-cite-tab="ieee">IEEE</button>
+              <button type="button" class="citation-tab" role="tab" aria-selected="false" aria-controls="cite-ris-{{ material.pk }}" data-cite-tab="ris">RIS</button>
+              <button type="button" class="citation-tab" role="tab" aria-selected="false" aria-controls="cite-csljson-{{ material.pk }}" data-cite-tab="csljson">CSL</button>
+            </div>
+            <div class="copy-control">
+              <button type="button" class="button sm secondary copy-button" command="--copy" commandfor="cite-bibtex-{{ material.pk }}" data-copy-target="cite-bibtex-{{ material.pk }}" data-copy-success="已复制引用内容" data-js-only>{% ui_icon 'i-copy' %} 复制引用</button>
+              <span class="copy-status" role="status" aria-live="polite"></span>
+            </div>
+          </div>
+          <div class="citation-nojs-label" data-no-js-only>BibTeX</div>
+          <pre id="cite-bibtex-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="bibtex" tabindex="0">{{ material|citation_bibtex }}</pre>
+          <div class="citation-nojs-label" data-no-js-only>GB/T 7714</div>
+          <pre id="cite-gbt-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="gbt" tabindex="0">{{ material|citation_gbt7714 }}</pre>
+          <div class="citation-nojs-label" data-no-js-only>APA</div>
+          <pre id="cite-apa-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="apa" tabindex="0">{{ material|citation_apa }}</pre>
+          <div class="citation-nojs-label" data-no-js-only>IEEE</div>
+          <pre id="cite-ieee-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="ieee" tabindex="0">{{ material|citation_ieee }}</pre>
+          <div class="citation-nojs-label" data-no-js-only>RIS</div>
+          <pre id="cite-ris-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="ris" tabindex="0">{{ material|citation_ris }}</pre>
+          <div class="citation-nojs-label" data-no-js-only>CSL-JSON</div>
+          <pre id="cite-csljson-{{ material.pk }}" class="citation-panel" role="tabpanel" data-cite-panel="csljson" tabindex="0">{{ material|citation_csljson }}</pre>
+        </div>
+      </div>
+    </details>
   {% endif %}
   {% if can_edit and suggested_metadata_card %}
     <section class="detail-card suggested-metadata-card" aria-labelledby="suggested-metadata-heading">
@@ -62,7 +101,7 @@
           {% endfor %}
         </ul>
         <div class="suggested-metadata-actions">
-          <button type="submit" name="mode" value="selected" class="button sm primary">采纳所选建议</button>
+          <button type="submit" name="mode" value="selected" class="button sm secondary">采纳所选建议</button>
           {% if suggested_metadata_card.has_blank_targets %}
             <button type="submit" name="mode" value="blank_only" class="button sm secondary">仅填充空白字段</button>
           {% endif %}
@@ -90,8 +129,12 @@
       </form>
     </section>
   {% endif %}
-  <section class="detail-card">
-    <h2 class="detail-inspector-heading">元数据与归属</h2>
+  <details class="detail-card inspector-group" open>
+    <summary class="inspector-group-summary">
+      <h2 class="detail-inspector-heading">元数据</h2>
+      <span class="inspector-group-chevron" aria-hidden="true"></span>
+    </summary>
+    <div class="inspector-group-body">
     <div class="detail-meta">
       <div class="detail-meta-wide">
         <small>原始文件</small>
@@ -188,8 +231,140 @@
       {% endif %}
     </section>
 
-    <section class="detail-section detail-governance-section">
-      <h2>生命周期、锁定与阅读清单</h2>
+    {% if can_edit or can_manage %}
+      <div class="detail-footer">
+        <div class="detail-manage-actions">
+          {% if can_edit %}<a class="button sm secondary" href="{% url 'edit_material' material.id %}">编辑资料信息</a>{% endif %}
+          {% if can_manage %}
+            <form method="post" action="{% url 'move_materials' %}" class="inline-action-form" data-fallback-move-detail>
+              {% csrf_token %}
+              <input type="hidden" name="materials" value="{{ material.pk }}">
+              <button class="button sm ghost" type="submit">移动到文件夹</button>
+            </form>
+            <button type="button" class="button sm ghost" command="show-modal" commandfor="detail-move-dialog" data-modal-open="detail-move-dialog" data-modal-replaces="[data-fallback-move-detail]" data-js-only hidden>移动到文件夹</button>
+            <dialog id="detail-move-dialog" class="modal-dialog" closedby="any" aria-labelledby="detail-move-title">
+              <div class="dialog-head">
+                <h1 id="detail-move-title">移动到文件夹</h1>
+                <form method="dialog"><button type="submit" class="icon-button" aria-label="关闭">{% ui_icon 'i-x' %}</button></form>
+              </div>
+              <form method="post" action="{% url 'move_materials' %}">
+                {% csrf_token %}
+                <input type="hidden" name="confirmed" value="yes">
+                <input type="hidden" name="materials" value="{{ material.pk }}">
+                <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}" data-expected-token-input>
+                <div class="dialog-body manage-form">
+                  <p class="muted">将“<strong>{{ material.title }}</strong>”移入目标文件夹，原文件及版本历史完整保留。</p>
+                  <div class="field">
+                    <label for="detail-move-folder-select">目标文件夹</label>
+                    {% if move_folder_targets %}
+                      <select id="detail-move-folder-select" name="folder" required data-searchable="true">
+                        <option value="">请选择目标文件夹</option>
+                        {% for target in move_folder_targets %}
+                          <option value="{{ target.pk }}">{{ target.group.name }} / {{ target.display_path }}</option>
+                        {% endfor %}
+                      </select>
+                    {% else %}
+                      <p class="muted">暂无可移入的其他目标文件夹。</p>
+                    {% endif %}
+                  </div>
+                </div>
+                <div class="dialog-actions">
+                  <button type="button" class="button ghost" data-dialog-close>取消</button>
+                  {% if move_folder_targets %}
+                    <button type="submit" class="button primary">确认移动</button>
+                  {% endif %}
+                </div>
+              </form>
+            </dialog>
+          {% endif %}
+        </div>
+        {% if can_edit %}
+        <details class="quick-edit-details"{% if quick_edit_conflict or quick_edit_error %} open{% endif %}>
+          <summary>快速编辑元数据</summary>
+          <form method="post" action="{% url 'material_detail' material.pk %}" class="quick-edit-form" data-quick-edit-form>
+            {% csrf_token %}
+            <input type="hidden" name="action" value="quick_edit">
+            <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}" data-expected-token-input>
+            <div class="alert error" role="alert" data-quick-edit-alert{% if not quick_edit_conflict and not quick_edit_error %} hidden{% endif %}>
+              <span data-quick-edit-error-text>{% if quick_edit_conflict %}该资料在你编辑期间已被他人更新，请确认后再覆盖。{% elif quick_edit_error %}{{ quick_edit_error }}{% endif %}</span>
+            </div>
+            <label class="checkbox-field" for="id_quick_edit_force" data-quick-edit-force-wrap{% if not quick_edit_conflict %} hidden{% endif %}>
+              <input id="id_quick_edit_force" type="checkbox" name="force_overwrite" value="1">
+              <span>确认覆盖他人最新修改</span>
+            </label>
+            <div class="field">
+              <label for="id_quick_title">资料标题</label>
+              <input id="id_quick_title" type="text" name="title" maxlength="255" required value="{{ material.title }}">
+            </div>
+            <div class="field">
+              <label for="id_quick_category">资料分类</label>
+              <select id="id_quick_category" name="category">
+                <option value="">未分类</option>
+                {% for cat in quick_edit_categories %}
+                  <option value="{{ cat.pk }}" {% if material.category_id == cat.pk %}selected{% endif %}>{{ cat.name }}</option>
+                {% endfor %}
+              </select>
+            </div>
+            <div class="field">
+              <label for="id_quick_tags">标签（逗号分隔）</label>
+              <input id="id_quick_tags" type="text" name="tags" maxlength="500" value="{{ material.tags }}" placeholder="如：实验数据, 2026, 论文">
+            </div>
+            {% if material.record_type != 'publication' %}
+              <div class="field">
+                <label for="id_quick_doc_date">资料日期</label>
+                <input id="id_quick_doc_date" type="date" name="document_date" value="{% if material.document_date %}{{ material.document_date|date:'Y-m-d' }}{% endif %}">
+              </div>
+            {% endif %}
+            <button class="button sm secondary" type="submit">保存修改</button>
+          </form>
+        </details>
+        <details class="replace-details"{% if replace_conflict %} open{% endif %}>
+          <summary>替换文件（上传新版本）</summary>
+          <form method="post" enctype="multipart/form-data" action="{% url 'replace_material' material.id %}">
+            {% csrf_token %}
+            <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}" data-expected-token-input>
+            {% if replace_conflict %}
+              <div class="alert error" role="alert">
+                <span>该资料在您打开页面后已被其他成员或会话更新，请确认最新状态后再决定是否覆盖当前最新版本。</span>
+              </div>
+              <label class="checkbox-field" for="id_replace_force_overwrite">
+                <input id="id_replace_force_overwrite" type="checkbox" name="force_overwrite" value="1">
+                <span>确认覆盖当前最新版本（忽略并发修改提示）</span>
+              </label>
+            {% endif %}
+            <div class="field">
+              <label for="replace-file-input">选择新版本文件（单次上限 {{ max_upload_size_label }}）</label>
+              <div class="ui-file-picker" data-file-picker>
+                <input id="replace-file-input" type="file" name="file" required>
+                <span class="ui-file-picker-title" data-js-only>选择或拖放新版本文件</span>
+                <span class="ui-file-picker-meta" data-file-picker-status data-empty-text="最大 {{ max_upload_size_label }}，将作为新版本保存" data-js-only>最大 {{ max_upload_size_label }}，将作为新版本保存</span>
+                <button type="button" data-file-picker-clear data-js-only hidden>清除文件</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="id_replace_version_label">版本标签（最多 64 字）</label>
+              <input id="id_replace_version_label" type="text" name="version_label" maxlength="64" placeholder="如：v2-审稿修订稿">
+            </div>
+            <div class="field">
+              <label for="id_replace_change_note">变更说明（最多 300 字）</label>
+              <textarea id="id_replace_change_note" name="change_note" rows="2" maxlength="300" placeholder="简述此版本的修订要点…"></textarea>
+            </div>
+            <button class="button sm secondary" type="submit">上传新版本</button>
+          </form>
+        </details>
+        {% endif %}
+      </div>
+    {% endif %}
+    </div>
+  </details>
+
+  <details class="detail-card inspector-group" open>
+    <summary class="inspector-group-summary">
+      <h2 class="detail-inspector-heading">生命周期</h2>
+      <span class="inspector-group-chevron" aria-hidden="true"></span>
+    </summary>
+    <div class="inspector-group-body">
+    <section class="detail-section detail-section-first detail-governance-section">
       {% if can_edit %}
         <form method="post" action="{% url 'material_lifecycle_transition' material.pk %}" class="lifecycle-form" data-lifecycle-form>
           {% csrf_token %}
@@ -272,7 +447,7 @@
               <input id="id_review_due_date" type="date" name="due_date" value="{% if material.due_date %}{{ material.due_date|date:'Y-m-d' }}{% endif %}">
             </div>
             <div class="field">
-              <label for="id_review_due_note">审阅备注（选填）</label>
+              <label for="id_review_due_note">审阅备注</label>
               <input id="id_review_due_note" type="text" name="due_note" maxlength="200" value="{{ material.due_note }}" placeholder="例如：请核对实验参数与图 3 数据">
             </div>
             <button class="button sm secondary" type="submit">保存审阅设置</button>
@@ -297,23 +472,23 @@
               <label for="detail-col-select">选择清单 / 合集</label>
               <select id="detail-col-select" name="collection_id" required>
                 {% for col in manageable_reading_lists %}
-                  <option value="{{ col.pk }}">{{ col.name }}{% if col.is_personal %}（个人）{% endif %}{% if col.pk in current_collection_ids %} ✓{% endif %}</option>
+                  <option value="{{ col.pk }}">{{ col.name }}{% if col.is_personal %}（个人）{% endif %}{% if col.pk in current_collection_ids %}（已加入）{% endif %}</option>
                 {% endfor %}
               </select>
             </div>
             <div class="field">
-              <label for="detail-col-pos">排序位置（选填）</label>
+              <label for="detail-col-pos">排序位置</label>
               <input id="detail-col-pos" type="number" name="position" min="0" placeholder="例如：1">
             </div>
             <div class="field">
-              <label for="detail-col-note">阅读备注（选填）</label>
+              <label for="detail-col-note">阅读备注</label>
               <input id="detail-col-note" type="text" name="curator_note" maxlength="1000" placeholder="为什么推荐读这份资料…">
             </div>
-            <button type="submit" class="button sm primary">保存至清单</button>
+            <button type="submit" class="button sm secondary">保存至清单</button>
           </form>
         </details>
       {% else %}
-        <p class="muted"><a class="table-action" href="{% url 'collections_index' %}">前往创建个人阅读清单 →</a></p>
+        <p class="muted"><a class="table-action" href="{% url 'collections_index' %}">前往创建个人阅读清单 {% ui_icon 'i-arrow-right' %}</a></p>
       {% endif %}
     </section>
 
@@ -333,7 +508,7 @@
               <input type="hidden" name="allow_download_present" value="1">
               <div class="share-form-grid">
                 <div class="field">
-                  <label for="id_share_label">链接备注（选填）</label>
+                  <label for="id_share_label">链接备注</label>
                   <input id="id_share_label" type="text" name="label" maxlength="120" placeholder="例如：发给合作实验室审阅">
                 </div>
                 <div class="field">
@@ -349,7 +524,7 @@
                   <input id="id_share_max_views" type="number" name="max_views" min="1" max="1000000" placeholder="不限">
                 </div>
                 <div class="field">
-                  <label for="id_share_passcode">提取码（选填）</label>
+                  <label for="id_share_passcode">提取码</label>
                   <input id="id_share_passcode" type="text" name="passcode" maxlength="64" autocomplete="off" placeholder="留空免密">
                 </div>
               </div>
@@ -379,170 +554,52 @@
       </section>
     {% endif %}
 
-    {% if can_edit or can_manage %}
-      <div class="detail-footer">
-        <div class="detail-manage-actions">
-          {% if can_edit %}<a class="button sm secondary" href="{% url 'edit_material' material.id %}">编辑资料信息</a>{% endif %}
-          {% if can_manage %}
-            <form method="post" action="{% url 'move_materials' %}" class="inline-action-form" data-fallback-move-detail>
+    {% if can_manage %}
+      <div class="detail-danger-zone">
+        <details class="delete-details" data-delete-fallback>
+          <summary class="button sm ghost danger">移入回收站</summary>
+          <div class="delete-fallback-confirm">
+            <p>确认将“{{ material.title }}”移入回收站？原文件与版本历史会保留，管理员可随时恢复。</p>
+            <form method="post" action="{% url 'delete_material' material.id %}">
               {% csrf_token %}
-              <input type="hidden" name="materials" value="{{ material.pk }}">
-              <button class="button sm ghost" type="submit">移动到文件夹</button>
+              <button class="button sm danger" type="submit">确认移入回收站</button>
             </form>
-            <button type="button" class="button sm ghost" command="show-modal" commandfor="detail-move-dialog" data-modal-open="detail-move-dialog" data-modal-replaces="[data-fallback-move-detail]" data-js-only hidden>移动到文件夹</button>
-            <dialog id="detail-move-dialog" class="modal-dialog" closedby="any" aria-labelledby="detail-move-title">
-              <div class="dialog-head">
-                <h1 id="detail-move-title">移动到文件夹</h1>
-                <form method="dialog"><button type="submit" class="icon-button" aria-label="关闭"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></form>
-              </div>
-              <form method="post" action="{% url 'move_materials' %}">
-                {% csrf_token %}
-                <input type="hidden" name="confirmed" value="yes">
-                <input type="hidden" name="materials" value="{{ material.pk }}">
-                <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}" data-expected-token-input>
-                <div class="dialog-body manage-form">
-                  <p class="muted">将“<strong>{{ material.title }}</strong>”移入目标文件夹，原文件及版本历史完整保留。</p>
-                  <div class="field">
-                    <label for="detail-move-folder-select">目标文件夹</label>
-                    {% if move_folder_targets %}
-                      <select id="detail-move-folder-select" name="folder" required data-searchable="true">
-                        <option value="">请选择目标文件夹</option>
-                        {% for target in move_folder_targets %}
-                          <option value="{{ target.pk }}">{{ target.group.name }} / {{ target.display_path }}</option>
-                        {% endfor %}
-                      </select>
-                    {% else %}
-                      <p class="muted">暂无可移入的其他目标文件夹。</p>
-                    {% endif %}
-                  </div>
-                </div>
-                <div class="dialog-actions">
-                  <button type="button" class="button ghost" data-dialog-close>取消</button>
-                  {% if move_folder_targets %}
-                    <button type="submit" class="button primary">确认移动</button>
-                  {% endif %}
-                </div>
-              </form>
-            </dialog>
-          {% endif %}
-        </div>
-        {% if can_edit %}
-        <details class="quick-edit-details"{% if quick_edit_conflict or quick_edit_error %} open{% endif %}>
-          <summary>快速编辑元数据</summary>
-          <form method="post" action="{% url 'material_detail' material.pk %}" class="quick-edit-form" data-quick-edit-form>
-            {% csrf_token %}
-            <input type="hidden" name="action" value="quick_edit">
-            <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}" data-expected-token-input>
-            <div class="alert error" role="alert" data-quick-edit-alert{% if not quick_edit_conflict and not quick_edit_error %} hidden{% endif %}>
-              <span data-quick-edit-error-text>{% if quick_edit_conflict %}该资料在你编辑期间已被他人更新，请确认后再覆盖。{% elif quick_edit_error %}{{ quick_edit_error }}{% endif %}</span>
-            </div>
-            <label class="checkbox-field" for="id_quick_edit_force" data-quick-edit-force-wrap{% if not quick_edit_conflict %} hidden{% endif %}>
-              <input id="id_quick_edit_force" type="checkbox" name="force_overwrite" value="1">
-              <span>确认覆盖他人最新修改</span>
-            </label>
-            <div class="field">
-              <label for="id_quick_title">资料标题</label>
-              <input id="id_quick_title" type="text" name="title" maxlength="255" required value="{{ material.title }}">
-            </div>
-            <div class="field">
-              <label for="id_quick_category">资料分类</label>
-              <select id="id_quick_category" name="category">
-                <option value="">未分类</option>
-                {% for cat in quick_edit_categories %}
-                  <option value="{{ cat.pk }}" {% if material.category_id == cat.pk %}selected{% endif %}>{{ cat.name }}</option>
-                {% endfor %}
-              </select>
-            </div>
-            <div class="field">
-              <label for="id_quick_tags">标签（逗号分隔）</label>
-              <input id="id_quick_tags" type="text" name="tags" maxlength="500" value="{{ material.tags }}" placeholder="如：实验数据, 2026, 论文">
-            </div>
-            {% if material.record_type != 'publication' %}
-              <div class="field">
-                <label for="id_quick_doc_date">资料日期</label>
-                <input id="id_quick_doc_date" type="date" name="document_date" value="{% if material.document_date %}{{ material.document_date|date:'Y-m-d' }}{% endif %}">
-              </div>
-            {% endif %}
-            <button class="button sm primary" type="submit">保存修改</button>
-          </form>
+          </div>
         </details>
-        <details class="replace-details"{% if replace_conflict %} open{% endif %}>
-          <summary>替换文件（上传新版本）</summary>
-          <form method="post" enctype="multipart/form-data" action="{% url 'replace_material' material.id %}">
-            {% csrf_token %}
-            <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}" data-expected-token-input>
-            {% if replace_conflict %}
-              <div class="alert error" role="alert">
-                <span>该资料在您打开页面后已被其他成员或会话更新，请确认最新状态后再决定是否覆盖当前最新版本。</span>
-              </div>
-              <label class="checkbox-field" for="id_replace_force_overwrite">
-                <input id="id_replace_force_overwrite" type="checkbox" name="force_overwrite" value="1">
-                <span>确认覆盖当前最新版本（忽略并发修改提示）</span>
-              </label>
-            {% endif %}
-            <div class="field">
-              <label for="replace-file-input">选择新版本文件（单次上限 {{ max_upload_size_label }}）</label>
-              <div class="ui-file-picker" data-file-picker>
-                <input id="replace-file-input" type="file" name="file" required>
-                <span class="ui-file-picker-title" data-js-only>选择或拖放新版本文件</span>
-                <span class="ui-file-picker-meta" data-file-picker-status data-empty-text="最大 {{ max_upload_size_label }}，将作为新版本保存" data-js-only>最大 {{ max_upload_size_label }}，将作为新版本保存</span>
-                <button type="button" data-file-picker-clear data-js-only hidden>清除文件</button>
-              </div>
-            </div>
-            <div class="field">
-              <label for="id_replace_version_label">版本标签（选填，最多 64 字）</label>
-              <input id="id_replace_version_label" type="text" name="version_label" maxlength="64" placeholder="如：v2-审稿修订稿">
-            </div>
-            <div class="field">
-              <label for="id_replace_change_note">变更说明（选填，最多 300 字）</label>
-              <textarea id="id_replace_change_note" name="change_note" rows="2" maxlength="300" placeholder="简述此版本的修订要点…"></textarea>
-            </div>
-            <button class="button sm secondary" type="submit">上传新版本</button>
-          </form>
-        </details>
-        {% endif %}
-        {% if can_manage %}
-        <div class="detail-danger-zone">
-          <details class="delete-details" data-delete-fallback>
-            <summary class="link-button danger">移入回收站</summary>
-            <div class="delete-fallback-confirm">
-              <p>确认将“{{ material.title }}”移入回收站？原文件与版本历史会保留，管理员可随时恢复。</p>
-              <form method="post" action="{% url 'delete_material' material.id %}">
-                {% csrf_token %}
-                <button class="button sm danger" type="submit">确认移入回收站</button>
-              </form>
-            </div>
-          </details>
-          <button class="link-button danger" type="button" command="show-modal" commandfor="delete-material-dialog" data-open-delete-dialog hidden>移入回收站</button>
-          <dialog id="delete-material-dialog" class="confirm-dialog" closedby="any" aria-labelledby="delete-dialog-title">
-            <h1 id="delete-dialog-title">确认移入回收站？</h1>
-            <p class="dialog-body">将把“<strong>{{ material.title }}</strong>”移入回收站。关联项目将暂时无法访问此资料；原文件与版本历史仍保留，管理员可随时恢复。</p>
-            <div class="dialog-actions">
-              <form method="dialog">
-                <button class="button ghost" type="submit" value="cancel" autofocus>取消</button>
-              </form>
-              <form method="post" action="{% url 'delete_material' material.id %}">
-                {% csrf_token %}
-                <button class="button danger" type="submit">确认移入回收站</button>
-              </form>
-            </div>
-          </dialog>
-        </div>
-        {% endif %}
+        <button class="button sm ghost danger" type="button" command="show-modal" commandfor="delete-material-dialog" data-open-delete-dialog hidden>移入回收站</button>
+        <dialog id="delete-material-dialog" class="confirm-dialog" closedby="any" aria-labelledby="delete-dialog-title">
+          <h1 id="delete-dialog-title">确认移入回收站？</h1>
+          <p class="dialog-body">将把“<strong>{{ material.title }}</strong>”移入回收站。关联项目将暂时无法访问此资料；原文件与版本历史仍保留，管理员可随时恢复。</p>
+          <div class="dialog-actions">
+            <form method="dialog">
+              <button class="button ghost" type="submit" value="cancel" autofocus>取消</button>
+            </form>
+            <form method="post" action="{% url 'delete_material' material.id %}">
+              {% csrf_token %}
+              <button class="button danger" type="submit">确认移入回收站</button>
+            </form>
+          </div>
+        </dialog>
       </div>
     {% endif %}
-  </section>
+    </div>
+  </details>
 
   {% if versions|length < 2 %}<span id="sec-versions" class="detail-sec-anchor" aria-hidden="true"></span>{% endif %}
-  <section class="versions-card">
-    <h2>版本历史（{{ versions|length }}）</h2>
+  <details class="detail-card inspector-group" open>
+    <summary class="inspector-group-summary">
+      <h2 class="detail-inspector-heading">版本 <span class="muted tabular">({{ versions|length }})</span></h2>
+      <span class="inspector-group-chevron" aria-hidden="true"></span>
+    </summary>
+    <div class="inspector-group-body">
+    <div class="versions-card">
     <div class="version-list">
       {% for version in versions %}
         <div class="version-row{% if version.pk == material.current_version_id %} is-current{% endif %}">
           <div class="version-row-top">
             <span class="version-number">v{{ version.version_number }}{% if version.pk == material.current_version_id %} · 当前{% endif %}</span>
-            {% if version.version_label %}<span class="tag version-label-badge">{{ version.version_label }}</span>{% endif %}
-            <span class="processing-pill {{ version.status }}">{{ version.get_status_display }}</span>
+            {% if version.version_label %}<span class="badge-neutral version-label-badge">{{ version.version_label }}</span>{% endif %}
+            {% if version.status != 'ready' %}<span class="badge-status processing-pill {{ version.status }}">{{ version.get_status_display }}</span>{% endif %}
           </div>
           <div class="version-meta">
             <span>{{ version.original_name }}</span>
@@ -563,7 +620,7 @@
             {% endif %}
             {% if can_edit and version.pk != material.current_version_id %}
               <a class="table-action" href="{% url 'restore_version' material.pk version.pk %}" data-fallback-restore-v="{{ version.pk }}">恢复为新版本<span class="visually-hidden">（来源 v{{ version.version_number }}）</span></a>
-              <button type="button" class="table-action table-action-button" command="show-modal" commandfor="restore-version-dialog-{{ version.pk }}" data-modal-open="restore-version-dialog-{{ version.pk }}" data-modal-replaces="[data-fallback-restore-v='{{ version.pk }}']" hidden>回滚到此版本</button>
+              <button type="button" class="button sm ghost" command="show-modal" commandfor="restore-version-dialog-{{ version.pk }}" data-modal-open="restore-version-dialog-{{ version.pk }}" data-modal-replaces="[data-fallback-restore-v='{{ version.pk }}']" hidden>回滚到此版本</button>
               <dialog id="restore-version-dialog-{{ version.pk }}" class="confirm-dialog" closedby="any" aria-labelledby="restore-v-title-{{ version.pk }}">
                 <h1 id="restore-v-title-{{ version.pk }}">确认将 v{{ version.version_number }} 恢复为新版本？</h1>
                 <p class="dialog-body">将基于 <strong>v{{ version.version_number }}</strong>（{{ version.original_name }}）生成新的当前版本，所有已有版本历史均会完整保留。</p>
@@ -571,11 +628,11 @@
                   {% csrf_token %}
                   <div class="dialog-body">
                     <div class="field">
-                      <label for="restore-version-label-{{ version.pk }}">版本标签（选填）</label>
+                      <label for="restore-version-label-{{ version.pk }}">版本标签</label>
                       <input id="restore-version-label-{{ version.pk }}" type="text" name="version_label" maxlength="64" placeholder="如：回滚至 v{{ version.version_number }}">
                     </div>
                     <div class="field">
-                      <label for="restore-change-note-{{ version.pk }}">变更说明（选填）</label>
+                      <label for="restore-change-note-{{ version.pk }}">变更说明</label>
                       <textarea id="restore-change-note-{{ version.pk }}" name="change_note" rows="2" maxlength="300" placeholder="说明恢复原因…"></textarea>
                     </div>
                   </div>
@@ -589,7 +646,7 @@
             {% if version.can_retry %}
               <form method="post" action="{% url 'retry_processing' material.id version.id %}">
                 {% csrf_token %}
-                <button class="table-action table-action-button" type="submit">重试<span class="visually-hidden"> v{{ version.version_number }}</span></button>
+                <button class="button sm ghost" type="submit">重试<span class="visually-hidden"> v{{ version.version_number }}</span></button>
               </form>
             {% endif %}
           </div>
@@ -598,5 +655,7 @@
         <p class="muted">暂无版本记录。</p>
       {% endfor %}
     </div>
-  </section>
+    </div>
+    </div>
+  </details>
 </aside>

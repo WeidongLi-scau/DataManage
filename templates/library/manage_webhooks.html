@@ -2,16 +2,7 @@
 {% block title %}通知 Webhook 配置 · 系统管理{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>通知 Webhook 配置</h1>
-    <p>配置企业微信、飞书、钉钉或通用 JSON 通知推送，支持签名校验与地址安全检查。</p>
-  </div>
-  <div class="heading-actions">
-    <a class="button secondary" href="{{ notifications_url|default:'/notifications/' }}">返回通知中心</a>
-    <a class="button ghost" href="{{ management_home_url|default:'/manage/' }}">返回管理首页</a>
-  </div>
-</div>
+{% include 'library/partials/page_header.html' with header_title="通知 Webhook 配置" header_secondary_url=notifications_url|default:'/notifications/' header_secondary_label="返回通知中心" header_ghost_url=management_home_url|default:'/manage/' header_ghost_label="返回管理首页" %}
 
 {% if not webhook_feature_enabled %}
   <div class="alert info" role="status">

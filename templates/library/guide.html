@@ -1,4 +1,4 @@
-{% extends 'library/base.html' %}{% load static %}
+{% extends 'library/base.html' %}{% load static library_extras %}
 {% block title %}{% if search_query %}搜索“{{ search_query }}” · 使用手册{% else %}{{ page_title }} · 使用手册{% endif %} · 组内资料库{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/guide.css' %}">{% endblock %}
 {% block extra_js %}<script src="{% static 'library/js/guide.js' %}" defer></script>{% endblock %}
@@ -40,7 +40,7 @@
       <form method="get" action="{% url 'user_guide' %}" class="guide-search-form" role="search" aria-label="搜索使用手册">
         <label for="guide-search-input" class="visually-hidden">搜索使用手册内容</label>
         <div class="guide-search-field">
-          <svg class="icon guide-search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          {% ui_icon 'i-search' 'icon guide-search-icon' %}
           <input id="guide-search-input" type="search" name="q" value="{{ search_query }}" placeholder="搜索手册：检索、上传、BibTeX、令牌…" autocomplete="off">
           <button type="submit" class="button sm primary">搜索</button>
           {% if search_query %}

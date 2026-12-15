@@ -9,8 +9,8 @@
   <script src="{% static 'library/js/quick-preview.js' %}" defer></script>
 {% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
+<header class="page-heading page-header">
+  <div class="page-header-main">
     <div class="heading-title-row">
       <h1>{{ collection.name }}</h1>
       {% if is_personal %}
@@ -20,11 +20,13 @@
         {% for g in col_groups %}<span class="acl-badge is-private">{{ g.name }}</span>{% endfor %}
       {% endif %}
     </div>
-    <p>{{ collection.description|default:'按自定义顺序与阅读备注整理的资料清单。' }}</p>
+    {% if collection.description %}
+      <p class="page-header-meta">{{ collection.description }}</p>
+    {% endif %}
   </div>
   <div class="heading-actions">
     <details class="export-popover toolbar-disclosure">
-      <summary class="button secondary">导出 <span aria-hidden="true">▾</span></summary>
+      <summary class="button secondary">导出 {% ui_icon 'i-chevron-down' %}</summary>
       <div class="export-popover-menu" role="menu" aria-label="导出阅读清单">
         <a class="action-popover-item" role="menuitem" href="{{ export_collection_url|default:'/collections/' }}"><span>导出档案包 (.zip)</span><small>.zip</small></a>
         <a class="action-popover-item" role="menuitem" href="{{ export_collection_url|default:'/collections/' }}?include_notes=1"><span>导出含笔记档案包 (.zip)</span><small>.zip</small></a>
@@ -36,7 +38,7 @@
     {% endif %}
     <a class="button ghost" href="{% url 'collections_index' %}">返回列表</a>
   </div>
-</div>
+</header>
 
 <div class="manage-workspace-stack">
   <section class="manage-panel">
@@ -60,11 +62,11 @@
           </select>
         </div>
         <div class="field">
-          <label for="add-item-position">排序序号（选填）</label>
+          <label for="add-item-position">排序序号</label>
           <input id="add-item-position" type="number" name="position" min="0" placeholder="如：1">
         </div>
         <div class="field">
-          <label for="add-item-note">阅读备注（选填）</label>
+          <label for="add-item-note">阅读备注</label>
           <input id="add-item-note" type="text" name="curator_note" maxlength="1000" placeholder="阅读重点或背景提示…">
         </div>
         <div class="form-actions">
@@ -76,7 +78,7 @@
           <h1 id="collection-picker-title">检索并添加资料</h1>
           <form method="dialog">
             <button type="submit" class="icon-button" aria-label="关闭">
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+              {% ui_icon 'i-x' %}
             </button>
           </form>
         </div>
@@ -96,11 +98,11 @@
               <input id="collection-picker-selected" type="text" readonly value="" placeholder="尚未选择资料" data-collection-picker-selected>
             </div>
             <div class="field">
-              <label for="collection-picker-pos">排序序号（选填）</label>
+              <label for="collection-picker-pos">排序序号</label>
               <input id="collection-picker-pos" type="number" name="position" min="0" placeholder="如：1">
             </div>
             <div class="field">
-              <label for="collection-picker-note">阅读备注（选填）</label>
+              <label for="collection-picker-note">阅读备注</label>
               <input id="collection-picker-note" type="text" name="curator_note" maxlength="1000" placeholder="阅读重点或背景提示…">
             </div>
           </div>
@@ -152,7 +154,7 @@
                   {% csrf_token %}
                   <input type="hidden" name="action" value="remove_item">
                   <input type="hidden" name="material_id" value="{{ item.material_id }}">
-                  <button type="submit" class="link-button danger">移出</button>
+                  <button type="submit" class="button sm ghost danger">移出</button>
                 </form>
               {% endif %}
             </div>
@@ -177,7 +179,7 @@
                   {% csrf_token %}
                   <input type="hidden" name="action" value="remove_item">
                   <input type="hidden" name="material_id" value="{{ mat.pk }}">
-                  <button type="submit" class="link-button danger">移出</button>
+                  <button type="submit" class="button sm ghost danger">移出</button>
                 </form>
               {% endif %}
             </div>

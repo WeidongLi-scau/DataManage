@@ -1,12 +1,9 @@
 {% extends 'library/base.html' %}
 {% block title %}恢复文件夹{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>恢复文件夹</h1>
-    <p>{{ folder.group.name }} / {{ folder.name }}</p>
-  </div>
-</div>
+{% with fr_meta=folder.group.name|add:' / '|add:folder.name %}
+  {% include 'library/partials/page_header.html' with header_title="恢复文件夹" header_meta=fr_meta header_meta_inline=True %}
+{% endwith %}
 <section class="manage-panel account-credentials">
   {% if error %}
     <div class="alert error" role="alert"><span>{{ error }}</span></div>

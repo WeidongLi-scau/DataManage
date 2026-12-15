@@ -1051,6 +1051,32 @@ def personal_settings(request):
     pat_form = PersonalAccessTokenCreateForm(user=request.user)
     created_token = None
     if request.method == "POST":
+        if section == "density":
+            density_val = "compact" if request.POST.get("density") == "compact" else "default"
+            is_ajax = request.headers.get("X-Requested-With") == "XMLHttpRequest"
+            if is_ajax:
+                resp = JsonResponse({"ok": True, "density": density_val})
+            else:
+                raw_next = (request.POST.get("next") or "").strip()
+                default_next = reverse("personal_settings")
+                if raw_next and url_has_allowed_host_and_scheme(
+                    raw_next, {request.get_host()}, require_https=request.is_secure()
+                ):
+                    next_url = raw_next
+                else:
+                    next_url = default_next
+                resp = redirect(next_url)
+                if next_url == default_next:
+                    messages.success(request, "列表密度偏好已更新。")
+            resp.set_cookie(
+                "teaminfo_density",
+                density_val,
+                max_age=365 * 24 * 3600,
+                samesite="Lax",
+                httponly=False,
+                secure=request.is_secure(),
+            )
+            return resp
         if section == "profile" and profile_form.is_valid():
             before_profile = {
                 "first_name": request.user.first_name,

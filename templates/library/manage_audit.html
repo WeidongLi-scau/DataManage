@@ -2,21 +2,15 @@
 {% block title %}审计日志中心 · 系统管理{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>审计日志中心</h1>
-    <p>按成员、操作类型、来源与时间追溯系统关键记录，支持 CSV 与 JSONL 导出。</p>
-  </div>
-  <div class="heading-actions">
-    <a class="button secondary" href="?{{ csv_export_query }}">导出 CSV</a>
-    <a class="button secondary" href="{{ jsonl_export_url }}">导出 JSONL</a>
-    {% if request.user.is_staff or request.user.is_superuser or can_manage_any_group %}
-      <a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a>
-    {% else %}
-      <a class="button ghost" href="{% url 'home' %}">返回首页</a>
-    {% endif %}
-  </div>
-</div>
+{% url 'management_home' as mgmt_home_url %}
+{% url 'home' as ma_home_url %}
+{% with csv_url="?"|add:csv_export_query %}
+  {% if request.user.is_staff or request.user.is_superuser or can_manage_any_group %}
+    {% include 'library/partials/page_header.html' with header_title="审计日志中心" header_secondary_url=csv_url header_secondary_label="导出 CSV" header_secondary2_url=jsonl_export_url header_secondary2_label="导出 JSONL" header_ghost_url=mgmt_home_url header_ghost_label="返回管理首页" %}
+  {% else %}
+    {% include 'library/partials/page_header.html' with header_title="审计日志中心" header_secondary_url=csv_url header_secondary_label="导出 CSV" header_secondary2_url=jsonl_export_url header_secondary2_label="导出 JSONL" header_ghost_url=ma_home_url header_ghost_label="返回首页" %}
+  {% endif %}
+{% endwith %}
 
 {% if export_truncated %}
   <div class="alert warning manage-note-gap" role="status">

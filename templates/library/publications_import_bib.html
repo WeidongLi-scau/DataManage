@@ -1,15 +1,8 @@
 {% extends 'library/base.html' %}{% load library_extras %}
 {% block title %}批量导入 BibTeX / RIS · 组内资料库{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>批量导入 BibTeX / RIS</h1>
-    <p>上传 <code>.bib</code> / <code>.ris</code> 文件或粘贴多条 BibTeX / RIS 条目，先核对与查重再批量录入已发表成果库。</p>
-  </div>
-  <div class="heading-actions">
-    <a class="button ghost" href="{% url 'publications' %}">返回已发表成果</a>
-  </div>
-</div>
+{% url 'publications' as pub_list_url %}
+{% include 'library/partials/page_header.html' with header_title="批量导入 BibTeX / RIS" header_ghost_url=pub_list_url header_ghost_label="返回已发表成果" %}
 
 {% if errors %}
   <div class="alert error" role="alert">
@@ -192,7 +185,7 @@
                         {% endfor %}
                       </select>
                       <label class="visually-hidden" for="entry-{{ entry.index }}-corr">第 {{ forloop.counter }} 条通讯作者</label>
-                      <input id="entry-{{ entry.index }}-corr" type="text" name="entry_{{ entry.index }}_corresponding_authors" value="{{ entry.corresponding_authors|default:'' }}" maxlength="500" placeholder="通讯作者（选填）">
+                      <input id="entry-{{ entry.index }}-corr" type="text" name="entry_{{ entry.index }}_corresponding_authors" value="{{ entry.corresponding_authors|default:'' }}" maxlength="500" placeholder="通讯作者">
                     </div>
                   </div>
                 </td>

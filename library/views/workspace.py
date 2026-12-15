@@ -217,11 +217,19 @@ def material_star_toggle(request, material_id):
 @never_cache
 def workspace_starred(request):
     query = strip_nul(request.GET.get("q", "")).strip()[:120]
+    allowed_group_ids = visible_group_id_set(request.user)
     qs = (
-        accessible_materials(request.user)
+        accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
         .filter(starred_by__user=request.user)
-        .select_related("folder", "folder__group", "category", "publication", "publication__journal")
-        .prefetch_related("collections")
+        .select_related(
+            "current_version",
+            "folder",
+            "folder__group",
+            "category",
+            "uploaded_by",
+            "publication",
+            "publication__journal",
+        )
         .annotate(starred_at=F("starred_by__created_at"))
         .order_by("-starred_at", "-pk")
     )
@@ -236,7 +244,11 @@ def workspace_starred(request):
             | (Q(publication__author_role__in=matched_roles) if matched_roles else Q(pk__in=[]))
         )
     page_obj = Paginator(qs, 20).get_page(request.GET.get("page"))
-    for item in page_obj.object_list:
+    page_items = list(page_obj.object_list)
+    page_obj.object_list = page_items
+    folder_ids = [item.folder_id for item in page_items if item.folder_id]
+    folder_path_map = build_folder_path_map(folder_ids) if folder_ids else {}
+    for item in page_items:
         item.is_previewable = _is_version_previewable(item.current_version)
     filter_query = urlencode({"q": query}) if query else ""
     return render(
@@ -246,6 +258,8 @@ def workspace_starred(request):
             "page_obj": page_obj,
             "query": query,
             "filter_query": filter_query,
+            "allowed_group_ids": allowed_group_ids,
+            "folder_path_map": folder_path_map,
         },
     )
 
@@ -277,20 +291,37 @@ def workspace_recent(request):
             )
         personal_qs = (
             recent_base.filter(user=request.user)
-            .select_related("material", "material__current_version", "material__uploaded_by")
+            .select_related(
+                "material",
+                "material__current_version",
+                "material__uploaded_by",
+                "material__category",
+                "material__folder",
+                "material__folder__group",
+            )
             .defer("material__current_version__extracted_text")
             .order_by("-accessed_at", "-pk")
         )
         team_accesses_qs = (
-            recent_base.select_related("user", "material", "material__current_version")
+            recent_base.select_related(
+                "user",
+                "material",
+                "material__current_version",
+                "material__uploaded_by",
+                "material__category",
+                "material__folder",
+                "material__folder__group",
+            )
             .defer("material__current_version__extracted_text")
             .prefetch_related(
                 Prefetch("material__groups", queryset=ArchiveGroup.objects.filter(is_active=True)),
             )
             .order_by("-accessed_at", "-pk")
         )
-        team_updates_qs = accessible_materials(request.user, allowed_group_ids=allowed_group_ids).order_by(
-            "-updated_at", "-pk"
+        team_updates_qs = (
+            accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
+            .select_related("current_version", "uploaded_by", "category", "folder", "folder__group")
+            .order_by("-updated_at", "-pk")
         )
 
     page_obj = None
@@ -342,6 +373,17 @@ def workspace_recent(request):
         mat.is_starred = mat.pk in starred_ids
         mat.is_previewable = _is_version_previewable(mat.current_version)
 
+    folder_ids = [
+        fid
+        for fid in (
+            *(entry.material.folder_id for entry in personal_items),
+            *(entry.material.folder_id for entry in team_accesses),
+            *(mat.folder_id for mat in team_updates),
+        )
+        if fid
+    ]
+    folder_path_map = build_folder_path_map(folder_ids) if folder_ids else {}
+
     return render(
         request,
         "library/workspace_recent.html",
@@ -352,6 +394,7 @@ def workspace_recent(request):
             "team_updates": team_updates,
             "page_obj": page_obj,
             "allowed_group_ids": allowed_group_ids,
+            "folder_path_map": folder_path_map,
             "filter_query": urlencode({"tab": active_tab}) if active_tab != "all" else "",
         },
     )
@@ -734,6 +777,20 @@ def workbench(request):
     if not expiring_pats:
         wb_empty_cards.append({"key": "tokens", "anchor_id": "wb-tokens", "label": "即将过期令牌", "count": 0})
 
+    workbench_is_all_empty = not any(
+        (
+            assigned_reviews,
+            unassigned_in_review,
+            my_drafts,
+            upcoming_deadlines,
+            unresolved_annotations,
+            unread_notifications,
+            expiring_pats,
+            pending_batches,
+            recent_visits,
+        )
+    )
+
     notifications_url = _safe_reverse("notifications")
     return render(
         request,
@@ -741,6 +798,7 @@ def workbench(request):
         {
             "today": today,
             "now": now,
+            "workbench_is_all_empty": workbench_is_all_empty,
             "assigned_reviews": assigned_reviews,
             "unassigned_in_review": unassigned_in_review,
             "unassigned_review_queue_url": unassigned_review_queue_url,

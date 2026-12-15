@@ -3,22 +3,21 @@
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
 {% block extra_js %}<script src="{% static 'library/js/table-filter.js' %}" defer></script>{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>系统状态</h1>
-    <p>查看存储占用、后台文件队列、全文检索与数据备份状态。</p>
-  </div>
-  <div class="heading-actions">
-    {% if is_auditor %}
-      <span class="status-word neutral">安全审计只读视图</span>
-    {% endif %}
-    {% if request.user.is_staff or request.user.is_superuser or can_manage_any_group %}
-      <a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a>
-    {% else %}
-      <a class="button ghost" href="{% url 'home' %}">返回首页</a>
-    {% endif %}
-  </div>
-</div>
+{% if request.user.is_staff or request.user.is_superuser or can_manage_any_group %}
+  {% url 'management_home' as sys_back_url %}
+  {% if is_auditor %}
+    {% include 'library/partials/page_header.html' with header_title="系统状态" header_badge_text="安全审计只读视图" header_badge_class="status-word neutral" header_ghost_url=sys_back_url header_ghost_label="返回管理首页" %}
+  {% else %}
+    {% include 'library/partials/page_header.html' with header_title="系统状态" header_ghost_url=sys_back_url header_ghost_label="返回管理首页" %}
+  {% endif %}
+{% else %}
+  {% url 'home' as sys_back_url %}
+  {% if is_auditor %}
+    {% include 'library/partials/page_header.html' with header_title="系统状态" header_badge_text="安全审计只读视图" header_badge_class="status-word neutral" header_ghost_url=sys_back_url header_ghost_label="返回首页" %}
+  {% else %}
+    {% include 'library/partials/page_header.html' with header_title="系统状态" header_ghost_url=sys_back_url header_ghost_label="返回首页" %}
+  {% endif %}
+{% endif %}
 
 {% if low_disk %}
   <div class="alert warning status-alert"><span>可用磁盘空间低于 2 GB，请尽快清理或扩容，并定期验证离线数据备份。</span></div>

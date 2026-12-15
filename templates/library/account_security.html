@@ -2,18 +2,7 @@
 {% block title %}双因素认证与账户安全 · 组内资料库{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/account.css' %}">{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>双因素认证 (TOTP 2FA)</h1>
-    <p>账户：<span class="tabular">{{ request.user.username }}</span>。启用后登录需额外验证动态验证码或一次性恢复码。</p>
-  </div>
-  <div class="heading-actions">
-    {% if account_sessions_url %}
-      <a class="button secondary" href="{{ account_sessions_url }}">活跃会话管理</a>
-    {% endif %}
-    <a class="button ghost" href="{{ personal_settings_url }}">返回个人设置</a>
-  </div>
-</div>
+{% include 'library/partials/page_header.html' with header_title="双因素认证 (TOTP 2FA)" header_meta="账户："|add:request.user.username header_meta_inline=True header_secondary_url=account_sessions_url header_secondary_label="活跃会话管理" header_ghost_url=personal_settings_url header_ghost_label="返回个人设置" %}
 
 {% if form_error %}
   <div class="alert error" role="alert">{{ form_error }}</div>

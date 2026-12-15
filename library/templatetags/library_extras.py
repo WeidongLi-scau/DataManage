@@ -4,7 +4,9 @@ import re
 
 from django import template
 from django.db.models import Q
+from django.templatetags.static import static as static_url
 from django.urls import reverse
+from django.utils.html import format_html
 
 from library.models import Material, MaterialVersion
 from library.permissions import (
@@ -84,6 +86,78 @@ def ext_badge_key(material):
 @register.filter(name="ext_badge_label")
 def ext_badge_label(material):
     return ext_badge_key(material).upper()
+
+
+_EXT_ICON_MAP = {
+    "pdf": "i-file-pdf",
+    "doc": "i-file-doc",
+    "docx": "i-file-doc",
+    "docm": "i-file-doc",
+    "rtf": "i-file-doc",
+    "odt": "i-file-doc",
+    "xls": "i-file-sheet",
+    "xlsx": "i-file-sheet",
+    "csv": "i-file-sheet",
+    "ods": "i-file-sheet",
+    "ppt": "i-file-slides",
+    "pptx": "i-file-slides",
+    "odp": "i-file-slides",
+    "png": "i-file-image",
+    "jpg": "i-file-image",
+    "jpeg": "i-file-image",
+    "gif": "i-file-image",
+    "webp": "i-file-image",
+    "svg": "i-file-image",
+    "bmp": "i-file-image",
+    "tif": "i-file-image",
+    "tiff": "i-file-image",
+    "img": "i-file-image",
+    "py": "i-file-code",
+    "js": "i-file-code",
+    "ts": "i-file-code",
+    "c": "i-file-code",
+    "cpp": "i-file-code",
+    "h": "i-file-code",
+    "java": "i-file-code",
+    "go": "i-file-code",
+    "rs": "i-file-code",
+    "sh": "i-file-code",
+    "m": "i-file-code",
+    "r": "i-file-code",
+    "ipynb": "i-file-code",
+    "json": "i-file-code",
+    "yaml": "i-file-code",
+    "yml": "i-file-code",
+    "toml": "i-file-code",
+    "xml": "i-file-code",
+    "html": "i-file-code",
+    "css": "i-file-code",
+    "sql": "i-file-code",
+    "md": "i-file-code",
+    "txt": "i-file-doc",
+    "tex": "i-file-code",
+    "zip": "i-file-archive",
+    "tar": "i-file-archive",
+    "gz": "i-file-archive",
+    "tgz": "i-file-archive",
+    "bz2": "i-file-archive",
+    "xz": "i-file-archive",
+    "7z": "i-file-archive",
+    "rar": "i-file-archive",
+    "bib": "i-file-bib",
+}
+
+
+@register.filter(name="ext_icon_name")
+def ext_icon_name(material):
+    key = ext_badge_key(material) if not isinstance(material, str) else material.lstrip(".").strip().lower()
+    return _EXT_ICON_MAP.get(key, "i-file-generic")
+
+
+@register.simple_tag
+def ui_icon(name, cls="icon"):
+    sprite_href = f"{static_url('library/icons/sprite.svg')}#{name}"
+    return format_html('<svg class="{}" aria-hidden="true"><use href="{}"></use></svg>', cls, sprite_href)
 
 
 @register.filter(name="thumbnail_url")

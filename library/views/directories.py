@@ -187,7 +187,7 @@ def browse(request, group_id, folder_id=None):
         allowed_group_ids = list(accessible_groups(request.user).values_list("pk", flat=True))
 
     materials = accessible_materials(request.user, allowed_group_ids=allowed_group_ids).select_related(
-        "folder__group", "category", "publication", "publication__journal", "current_version"
+        "folder__group", "category", "uploaded_by", "publication", "publication__journal", "current_version"
     )
     ordered_materials = None
     requested_page = _parse_ascii_int(request.GET.get("page"), min_value=1) or 1
@@ -333,12 +333,9 @@ def browse(request, group_id, folder_id=None):
     )
     requested_folder_page = _parse_ascii_int(request.GET.get("folder_page"), min_value=1) or 1
     folder_page_obj = Paginator(found_folders, 30).get_page(requested_folder_page)
-    folder_count_targets = list(all_folders)
-    seen_count_ids = {item.pk for item in folder_count_targets}
-    for item in folder_page_obj.object_list:
-        if item.pk not in seen_count_ids:
-            folder_count_targets.append(item)
-            seen_count_ids.add(item.pk)
+    page_folders = list(folder_page_obj.object_list)
+    folder_page_obj.object_list = page_folders
+    folder_count_targets = [*all_folders, *page_folders]
     direct_counts, subtree_counts = annotate_folder_material_counts(
         request.user,
         folder_count_targets,
@@ -468,7 +465,9 @@ def browse(request, group_id, folder_id=None):
         unfiled_qs = apply_material_queryset_sort(
             accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
             .filter(groups=group, folder__isnull=True)
-            .select_related("folder__group", "category", "publication", "publication__journal", "current_version"),
+            .select_related(
+                "folder__group", "category", "uploaded_by", "publication", "publication__journal", "current_version"
+            ),
             sort_key,
         )
         requested_unfiled_page = _parse_ascii_int(request.GET.get("unfiled_page"), min_value=1) or 1

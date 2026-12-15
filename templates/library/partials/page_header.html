@@ -1,0 +1,58 @@
+{% load library_extras %}
+<header class="page-heading page-header{% if header_class %} {{ header_class }}{% endif %}">
+  <div class="page-header-main">
+    {% if header_back_url %}
+      <a class="back-link" href="{{ header_back_url }}">{% ui_icon 'i-arrow-left' %}<span>{{ header_back_label|default:'返回' }}</span></a>
+    {% endif %}
+    {% if header_breadcrumbs %}
+      <nav class="page-header-breadcrumb" aria-label="当前位置">
+        <ol>
+          {% for crumb in header_breadcrumbs %}
+            <li>
+              {% if crumb.url %}
+                <a href="{{ crumb.url }}">{{ crumb.label }}</a>
+                <span class="crumb-sep" aria-hidden="true">/</span>
+              {% else %}
+                <span aria-current="location">{{ crumb.label }}</span>
+              {% endif %}
+            </li>
+          {% endfor %}
+        </ol>
+      </nav>
+    {% endif %}
+    <div class="heading-title-row">
+      <h1{% if header_title_id %} id="{{ header_title_id }}"{% endif %}>{{ header_title }}</h1>
+      {% if header_badge_text %}
+        <span class="{{ header_badge_class|default:'badge-neutral' }}">{{ header_badge_text }}</span>
+      {% endif %}
+      {% if header_meta and header_meta_inline %}
+        <p class="page-header-meta">{{ header_meta }}</p>
+      {% endif %}
+    </div>
+    {% if header_meta and not header_meta_inline %}
+      <p class="page-header-meta">{{ header_meta }}</p>
+    {% endif %}
+  </div>
+  {% if header_primary_url or header_secondary_url or header_secondary2_url or header_ghost_url or header_ghost2_url %}
+    <div class="heading-actions">
+      {% if header_primary_url %}
+        <a class="button primary" href="{{ header_primary_url }}">
+          {% if header_primary_icon %}{% ui_icon header_primary_icon %}{% endif %}
+          <span>{{ header_primary_label }}</span>
+        </a>
+      {% endif %}
+      {% if header_secondary_url %}
+        <a class="button secondary" href="{{ header_secondary_url }}">{{ header_secondary_label }}</a>
+      {% endif %}
+      {% if header_secondary2_url %}
+        <a class="button secondary" href="{{ header_secondary2_url }}">{{ header_secondary2_label }}</a>
+      {% endif %}
+      {% if header_ghost_url %}
+        <a class="button ghost" href="{{ header_ghost_url }}">{{ header_ghost_label }}</a>
+      {% endif %}
+      {% if header_ghost2_url %}
+        <a class="button ghost" href="{{ header_ghost2_url }}">{{ header_ghost2_label }}</a>
+      {% endif %}
+    </div>
+  {% endif %}
+</header>

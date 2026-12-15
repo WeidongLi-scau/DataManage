@@ -1,4 +1,4 @@
-{% if versions|length >= 2 %}
+{% load library_extras %}{% if versions|length >= 2 %}
   <span id="sec-versions" class="detail-sec-anchor" aria-hidden="true"></span>
   <section id="version-diff-section" class="detail-card collab-section" aria-labelledby="version-diff-heading">
     <div class="collab-head">
@@ -11,7 +11,7 @@
             {% endfor %}
           </select>
         </label>
-        <span aria-hidden="true">→</span>
+        {% ui_icon 'i-arrow-right' %}
         <label for="diff-v2-select">对比版本
           <select id="diff-v2-select" name="v2">
             {% for ver in versions %}

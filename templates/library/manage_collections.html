@@ -3,19 +3,13 @@
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
 {% block extra_js %}<script src="{% static 'library/js/table-filter.js' %}" defer></script>{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>专题合集</h1>
-    <p>按研究专题跨目录整理资料，严格遵循各项目组访问权限。</p>
-  </div>
-  <div class="heading-actions">
-    {% if request.user.is_staff or request.user.is_superuser %}
-      <a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a>
-    {% else %}
-      <a class="button ghost" href="{% url 'home' %}">返回资料检索</a>
-    {% endif %}
-  </div>
-</div>
+{% url 'management_home' as mgmt_home_url %}
+{% url 'home' as mc_home_url %}
+{% if request.user.is_staff or request.user.is_superuser %}
+  {% include 'library/partials/page_header.html' with header_title="专题合集" header_ghost_url=mgmt_home_url header_ghost_label="返回管理首页" %}
+{% else %}
+  {% include 'library/partials/page_header.html' with header_title="专题合集" header_ghost_url=mc_home_url header_ghost_label="返回资料检索" %}
+{% endif %}
 
 <nav class="filter-tabs" aria-label="合集视图切换">
   <a href="{% url 'collections_index' %}">公开/可见合集</a>

@@ -2,18 +2,7 @@
 {% block title %}活跃会话管理 · 组内资料库{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/account.css' %}">{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>活跃登录会话</h1>
-    <p>账户：<span class="tabular">{{ request.user.username }}</span>。可随时注销异常或不再使用的登录设备。</p>
-  </div>
-  <div class="heading-actions">
-    {% if account_security_url %}
-      <a class="button secondary" href="{{ account_security_url }}">双因素认证 (2FA)</a>
-    {% endif %}
-    <a class="button ghost" href="{{ personal_settings_url }}">返回个人设置</a>
-  </div>
-</div>
+{% include 'library/partials/page_header.html' with header_title="活跃登录会话" header_meta="账户："|add:request.user.username header_meta_inline=True header_secondary_url=account_security_url header_secondary_label="双因素认证 (2FA)" header_ghost_url=personal_settings_url header_ghost_label="返回个人设置" %}
 
 <section class="manage-panel" aria-labelledby="sessions-list-heading">
   <div class="pat-list-head">

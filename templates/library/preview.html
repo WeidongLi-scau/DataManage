@@ -1,11 +1,11 @@
-{% extends 'library/base.html' %}{% load static %}
+{% extends 'library/base.html' %}{% load static library_extras %}
 {% block title %}在线预览 · {{ material.title }}{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/detail.css' %}"><link rel="stylesheet" href="{% static 'library/css/pygments.css' %}">{% endblock %}
 {% block extra_js %}<script src="{% static 'library/js/detail-workspace.js' %}" defer></script>{% if preview_kind == 'markdown' or preview_kind == 'ipynb' %}<script src="{% static 'library/vendor/katex/katex.min.js' %}" defer></script><script src="{% static 'library/vendor/katex/katex-render.js' %}" defer></script>{% endif %}{% if preview_kind == 'pdf' %}<script type="module" src="{% static 'library/vendor/pdfjs/teaminfo-pdf-viewer.mjs' %}"></script>{% endif %}{% endblock %}
 {% block content %}
 <div class="preview-heading">
   <div class="preview-heading-copy">
-    <a class="back-link" href="{% url 'material_detail' material.id %}">← 返回资料详情</a>
+    <a class="back-link" href="{% url 'material_detail' material.id %}">{% ui_icon 'i-arrow-left' %} 返回资料详情</a>
     <h1>{{ material.title }}</h1>
     <p>{{ preview_name }} · <span class="tabular">v{{ preview_version.version_number }}</span></p>
   </div>

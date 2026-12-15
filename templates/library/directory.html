@@ -10,18 +10,17 @@
   <script src="{% static 'library/js/directory.js' %}" defer></script>
 {% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
+<header class="page-heading page-header">
+  <div class="page-header-main">
     <div class="directory-heading-title">
       <h1>{{ group.name }}</h1>
       {% if group.is_public %}
-        <span class="acl-badge is-public">公开</span>
+        <span class="badge-neutral acl-badge is-public">公开</span>
       {% else %}
-        <span class="acl-badge is-private">受限私有</span>
+        <span class="badge-neutral acl-badge is-private">受限私有</span>
       {% endif %}
       {% include 'library/partials/sensitivity_badge.html' with group=group %}
     </div>
-    <p>项目组控制授权边界，多级文件夹用于日常资料归档与协作。</p>
   </div>
   <div class="heading-actions">
     {% if can_manage_group %}
@@ -29,7 +28,7 @@
     {% endif %}
     <a class="button ghost" href="{% url 'projects' %}">返回项目列表</a>
   </div>
-</div>
+</header>
 <nav class="directory-breadcrumb" aria-label="当前位置">
   <a href="{% url 'folder_root' group.pk %}">{{ group.name }}</a>
   {% for crumb in breadcrumbs %}
@@ -58,7 +57,7 @@
         </div>
         <nav id="project-folder-tree" class="directory-tree" aria-label="项目文件夹树">
           <a class="directory-tree-root" href="{% url 'folder_root' group.pk %}" {% if not folder %}aria-current="true"{% endif %}>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z"/></svg>
+            {% ui_icon 'i-folder' %}
             <span>项目根目录</span>
           </a>
           {% include 'library/directory_tree.html' %}
@@ -91,7 +90,7 @@
   >
     {% if can_publish %}
       <div class="directory-drop-overlay" data-drop-overlay hidden>
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0-4 4m4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
+        {% ui_icon 'i-upload' %}
         <span>{% if folder %}释放文件或文件夹，直接上传到“{{ folder.name }}”{% else %}释放文件或文件夹，直接上传到项目“{{ group.name }}”{% endif %}</span>
       </div>
     {% endif %}
@@ -336,9 +335,9 @@
           <li data-folder-card-id="{{ child.id }}">
             <label class="folder-select"><input type="checkbox" name="folders" value="{{ child.pk }}"><span class="visually-hidden">选择文件夹 {{ child.name }}</span></label>
             <a href="{% url 'folder_browse' child.group_id child.pk %}">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z"/></svg>
+              {% ui_icon 'i-folder' %}
               <span>{{ child.name }}</span>
-              {% if child.is_locked %}<span class="lock-badge">锁定</span>{% endif %}
+              {% if child.is_locked %}<span class="badge-neutral lock-badge">{% ui_icon 'i-lock' %} 锁定</span>{% endif %}
               <span class="folder-count-badge tabular" title="直接资料 {{ child.direct_material_count|default:0 }} 项，含子目录共 {{ child.subtree_material_count|default:0 }} 项">{{ child.subtree_material_count|default:0 }} 项{% if child.direct_material_count != child.subtree_material_count %}（含子目录，直属 {{ child.direct_material_count|default:0 }}）{% endif %}</span>
             </a>
             {% if child.description %}<small>{{ child.description }}</small>{% endif %}
@@ -353,11 +352,11 @@
     {% if folder_page_obj.paginator.num_pages > 1 %}
       <nav class="pagination" aria-label="子文件夹分页">
         {% if folder_page_obj.has_previous %}
-          <a href="{% if folder_page_base_query %}?{{ folder_page_base_query }}&amp;folder_page={{ folder_page_obj.previous_page_number }}{% else %}?folder_page={{ folder_page_obj.previous_page_number }}{% endif %}">← 上一页</a>
+          <a href="{% if folder_page_base_query %}?{{ folder_page_base_query }}&amp;folder_page={{ folder_page_obj.previous_page_number }}{% else %}?folder_page={{ folder_page_obj.previous_page_number }}{% endif %}">{% ui_icon 'i-arrow-left' %} 上一页</a>
         {% endif %}
         <span class="tabular">目录第 {{ folder_page_obj.number }} / {{ folder_page_obj.paginator.num_pages }} 页</span>
         {% if folder_page_obj.has_next %}
-          <a href="{% if folder_page_base_query %}?{{ folder_page_base_query }}&amp;folder_page={{ folder_page_obj.next_page_number }}{% else %}?folder_page={{ folder_page_obj.next_page_number }}{% endif %}">下一页 →</a>
+          <a href="{% if folder_page_base_query %}?{{ folder_page_base_query }}&amp;folder_page={{ folder_page_obj.next_page_number }}{% else %}?folder_page={{ folder_page_obj.next_page_number }}{% endif %}">下一页 {% ui_icon 'i-arrow-right' %}</a>
         {% endif %}
       </nav>
     {% endif %}
@@ -402,51 +401,9 @@
             <button type="button" class="button sm ghost" data-clear-selection data-js-only>取消选择</button>
           </div>
         </div>
-        <ul class="directory-files" data-quick-preview-scope data-kbd-list>
+        <ul class="directory-files material-list" data-quick-preview-scope data-kbd-list>
           {% for material in page_obj %}
-            <li {% if material.can_manage %}draggable="true"{% endif %} data-material-id="{{ material.pk }}" data-material-title="{{ material.title }}" data-current-folder-id="{{ material.folder_id|default:'' }}" data-updated-token="{{ material.expected_updated_token }}">
-              <input type="hidden" name="expected_updated_at_{{ material.pk }}" value="{{ material.expected_updated_token }}">
-              <label class="material-select"><input type="checkbox" name="materials" value="{{ material.pk }}"><span class="visually-hidden">选择 {{ material.title }}</span></label>
-              {% with thumb_url=material|thumbnail_url %}<span class="file-badge{% if thumb_url %} has-thumb{% endif %}" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{% if thumb_url %}<img class="file-badge-thumb" src="{{ thumb_url }}" alt="" loading="lazy" decoding="async" width="44" height="32">{% else %}{{ material|ext_badge_label }}{% endif %}</span>{% endwith %}
-              <div>
-                <div class="dir-title-row">
-                  <a href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
-                  {% if material.is_locked %}<span class="lock-badge">已锁定</span>{% endif %}
-                  {% if material.lifecycle_status and material.lifecycle_status != 'approved' %}<span class="lifecycle-badge is-{{ material.lifecycle_status }}">{{ material.get_lifecycle_status_display }}</span>{% endif %}
-                  {% if material.record_type == 'publication' and material.publication %}
-                    {% for badge in material.publication.author_role_badges %}<span class="author-role-badge {{ badge.css_class }}">{{ badge.label }}</span>{% endfor %}
-                  {% endif %}
-                </div>
-                <small>{{ material.original_name|default:'仅书目记录' }}{% if material.current_version_id %} · <span class="tabular">{{ material.current_version.file_size|filesizeformat }}</span>{% endif %} · <time datetime="{{ material.updated_at|date:'c' }}">{{ material.updated_at|date:'Y-m-d H:i' }}</time></small>
-                {% if query or not folder or material.folder_id != folder.pk or not material.can_open_folder %}
-                  <small class="archive-path">{{ material.visible_path }}</small>
-                {% endif %}
-                {% if material.can_open_folder %}
-                  {% if query or not folder or material.folder_id != folder.pk %}
-                    <a class="table-action" href="{% url 'folder_browse' material.folder.group_id material.folder_id %}">打开所在文件夹</a>
-                  {% endif %}
-                {% endif %}
-                {% if material.tag_list %}
-                  <div class="tag-row">
-                    {% for tag in material.tag_list %}<a class="tag tag-link" href="{% url 'home' %}?tags={{ tag|urlencode }}">{{ tag }}</a>{% endfor %}
-                  </div>
-                {% endif %}
-              </div>
-              <div class="directory-file-actions">
-                {% if material.is_previewable %}
-                  <a class="icon-button card-quick-btn" href="{% url 'preview_material' material.pk %}" data-quick-preview data-preview-title="{{ material.title }}" data-detail-url="{% url 'material_detail' material.pk %}" data-download-url="{% url 'download_material' material.pk %}" aria-label="在线预览：{{ material.title }}" title="在线预览">
-                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
-                  </a>
-                {% endif %}
-                <button type="button" class="icon-button card-quick-btn card-star-btn{% if material.is_starred %} is-starred{% endif %}" data-star-url="{% url 'material_star_toggle' material.pk %}" data-star-title="{{ material.title }}" aria-pressed="{{ material.is_starred|yesno:'true,false' }}" aria-label="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}：{{ material.title }}" title="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}" data-js-only>
-                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>
-                </button>
-                <button type="submit" formaction="{% url 'material_star_toggle' material.pk %}?next={{ request.get_full_path|urlencode }}" formmethod="post" formnovalidate class="icon-button card-quick-btn card-star-btn{% if material.is_starred %} is-starred{% endif %}" aria-pressed="{{ material.is_starred|yesno:'true,false' }}" aria-label="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}：{{ material.title }}" title="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}" data-no-js-only>
-                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>
-                </button>
-                <a class="table-action" href="{% url 'download_material' material.pk %}">下载<span class="visually-hidden"> {{ material.title }}</span></a>
-              </div>
-            </li>
+            {% include 'library/partials/material_row.html' with row_as='li' row_mode='directory' show_checkbox=True row_draggable=True row_query=query current_folder=folder %}
           {% endfor %}
         </ul>
       </form>
@@ -484,51 +441,20 @@
               <button type="button" class="button sm ghost" data-clear-selection>取消选择</button>
             </div>
           </div>
-          <ul class="directory-files" data-quick-preview-scope{% if not page_obj.object_list %} data-kbd-list{% endif %}>
+          <ul class="directory-files material-list" data-quick-preview-scope{% if not page_obj.object_list %} data-kbd-list{% endif %}>
             {% for material in unfiled_page_obj %}
-              <li {% if material.can_manage %}draggable="true"{% endif %} data-material-id="{{ material.pk }}" data-material-title="{{ material.title }}" data-current-folder-id="" data-updated-token="{{ material.expected_updated_token }}">
-                <label class="material-select"><input type="checkbox" name="materials" value="{{ material.pk }}"><span class="visually-hidden">选择 {{ material.title }}</span></label>
-                {% with thumb_url=material|thumbnail_url %}<span class="file-badge{% if thumb_url %} has-thumb{% endif %}" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{% if thumb_url %}<img class="file-badge-thumb" src="{{ thumb_url }}" alt="" loading="lazy" decoding="async" width="44" height="32">{% else %}{{ material|ext_badge_label }}{% endif %}</span>{% endwith %}
-                <div>
-                  <div class="dir-title-row">
-                    <a href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
-                    {% if material.record_type == 'publication' and material.publication %}
-                      {% for badge in material.publication.author_role_badges %}<span class="author-role-badge {{ badge.css_class }}">{{ badge.label }}</span>{% endfor %}
-                    {% endif %}
-                  </div>
-                  <small>{{ material.original_name|default:'仅书目记录' }}{% if material.current_version_id %} · <span class="tabular">{{ material.current_version.file_size|filesizeformat }}</span>{% endif %} · <time datetime="{{ material.updated_at|date:'c' }}">{{ material.updated_at|date:'Y-m-d H:i' }}</time></small>
-                  {% if material.tag_list %}
-                    <div class="tag-row">
-                      {% for tag in material.tag_list %}<a class="tag-link" href="{% url 'home' %}?tags={{ tag|urlencode }}"><span class="tag">{{ tag }}</span></a>{% endfor %}
-                    </div>
-                  {% endif %}
-                </div>
-                <div class="directory-file-actions">
-                  {% if material.is_previewable %}
-                    <a class="icon-button card-quick-btn" href="{% url 'preview_material' material.pk %}" data-quick-preview data-preview-title="{{ material.title }}" data-detail-url="{% url 'material_detail' material.pk %}" data-download-url="{% url 'download_material' material.pk %}" aria-label="在线预览：{{ material.title }}" title="在线预览">
-                      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
-                    </a>
-                  {% endif %}
-                  <button type="button" class="icon-button card-quick-btn card-star-btn{% if material.is_starred %} is-starred{% endif %}" data-star-url="{% url 'material_star_toggle' material.pk %}" data-star-title="{{ material.title }}" aria-pressed="{{ material.is_starred|yesno:'true,false' }}" aria-label="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}：{{ material.title }}" title="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}" data-js-only>
-                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>
-                  </button>
-                  <button type="submit" formaction="{% url 'material_star_toggle' material.pk %}?next={{ request.get_full_path|urlencode }}" formmethod="post" formnovalidate class="icon-button card-quick-btn card-star-btn{% if material.is_starred %} is-starred{% endif %}" aria-pressed="{{ material.is_starred|yesno:'true,false' }}" aria-label="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}：{{ material.title }}" title="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}" data-no-js-only>
-                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/></svg>
-                  </button>
-                  <a class="table-action" href="{% url 'download_material' material.pk %}">下载<span class="visually-hidden"> {{ material.title }}</span></a>
-                </div>
-              </li>
+              {% include 'library/partials/material_row.html' with row_as='li' row_mode='directory' show_checkbox=True row_draggable=True row_query='' current_folder=folder %}
             {% endfor %}
           </ul>
         </form>
         {% if unfiled_page_obj.paginator.num_pages > 1 %}
           <nav class="pagination" aria-label="待整理资料分页">
             {% if unfiled_page_obj.has_previous %}
-              <a href="{% if unfiled_page_base_query %}?{{ unfiled_page_base_query }}&amp;unfiled_page={{ unfiled_page_obj.previous_page_number }}{% else %}?unfiled_page={{ unfiled_page_obj.previous_page_number }}{% endif %}">← 上一页</a>
+              <a href="{% if unfiled_page_base_query %}?{{ unfiled_page_base_query }}&amp;unfiled_page={{ unfiled_page_obj.previous_page_number }}{% else %}?unfiled_page={{ unfiled_page_obj.previous_page_number }}{% endif %}">{% ui_icon 'i-arrow-left' %} 上一页</a>
             {% endif %}
             <span class="tabular">待整理第 {{ unfiled_page_obj.number }} / {{ unfiled_page_obj.paginator.num_pages }} 页</span>
             {% if unfiled_page_obj.has_next %}
-              <a href="{% if unfiled_page_base_query %}?{{ unfiled_page_base_query }}&amp;unfiled_page={{ unfiled_page_obj.next_page_number }}{% else %}?unfiled_page={{ unfiled_page_obj.next_page_number }}{% endif %}">下一页 →</a>
+              <a href="{% if unfiled_page_base_query %}?{{ unfiled_page_base_query }}&amp;unfiled_page={{ unfiled_page_obj.next_page_number }}{% else %}?unfiled_page={{ unfiled_page_obj.next_page_number }}{% endif %}">下一页 {% ui_icon 'i-arrow-right' %}</a>
             {% endif %}
           </nav>
         {% endif %}
@@ -552,7 +478,7 @@
   <dialog id="new-folder-dialog" class="modal-dialog" closedby="any" aria-labelledby="new-folder-title">
     <div class="dialog-head">
       <h1 id="new-folder-title">新建文件夹</h1>
-      <form method="dialog"><button type="submit" class="icon-button" aria-label="关闭"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></form>
+      <form method="dialog"><button type="submit" class="icon-button" aria-label="关闭">{% ui_icon 'i-x' %}</button></form>
     </div>
     <form method="post" action="{% if folder %}{% url 'folder_create' group.pk folder.pk %}{% else %}{% url 'root_folder_create' group.pk %}{% endif %}">
       {% csrf_token %}
@@ -563,7 +489,7 @@
           <input id="modal-new-folder-name" type="text" name="name" maxlength="160" required placeholder="例如：2026 实验原始数据">
         </div>
         <div class="field">
-          <label for="modal-new-folder-desc">说明（选填）</label>
+          <label for="modal-new-folder-desc">说明</label>
           <textarea id="modal-new-folder-desc" name="description" rows="2" maxlength="500"></textarea>
         </div>
       </div>
@@ -579,7 +505,7 @@
   <dialog id="rename-folder-dialog" class="modal-dialog" closedby="any" aria-labelledby="rename-folder-title">
     <div class="dialog-head">
       <h1 id="rename-folder-title">重命名 / 修改说明</h1>
-      <form method="dialog"><button type="submit" class="icon-button" aria-label="关闭"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></form>
+      <form method="dialog"><button type="submit" class="icon-button" aria-label="关闭">{% ui_icon 'i-x' %}</button></form>
     </div>
     <form method="post" action="{% url 'folder_rename' group.pk folder.pk %}">
       {% csrf_token %}
@@ -590,7 +516,7 @@
           <input id="modal-rename-folder-name" type="text" name="name" maxlength="160" required value="{{ folder.name }}">
         </div>
         <div class="field">
-          <label for="modal-rename-folder-desc">说明（选填）</label>
+          <label for="modal-rename-folder-desc">说明</label>
           <textarea id="modal-rename-folder-desc" name="description" rows="3" maxlength="500">{{ folder.description }}</textarea>
         </div>
       </div>
@@ -604,7 +530,7 @@
   <dialog id="move-folder-dialog" class="modal-dialog" closedby="any" aria-labelledby="move-folder-title">
     <div class="dialog-head">
       <h1 id="move-folder-title">移动文件夹</h1>
-      <form method="dialog"><button type="submit" class="icon-button" aria-label="关闭"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></form>
+      <form method="dialog"><button type="submit" class="icon-button" aria-label="关闭">{% ui_icon 'i-x' %}</button></form>
     </div>
     <form method="post" action="{% url 'folder_move' group.pk folder.pk %}">
       {% csrf_token %}
@@ -648,7 +574,7 @@
   <dialog id="move-materials-dialog" class="modal-dialog" closedby="any" aria-labelledby="move-materials-title">
     <div class="dialog-head">
       <h1 id="move-materials-title">移动所选资料</h1>
-      <form method="dialog"><button type="submit" class="icon-button" aria-label="关闭"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></form>
+      <form method="dialog"><button type="submit" class="icon-button" aria-label="关闭">{% ui_icon 'i-x' %}</button></form>
     </div>
     <form method="post" action="{% url 'move_materials' %}" id="modal-move-materials-form">
       {% csrf_token %}
@@ -677,7 +603,7 @@
   <dialog id="drop-public-confirm-dialog" class="modal-dialog drop-public-confirm-dialog" closedby="any" aria-labelledby="drop-public-confirm-title">
     <div class="dialog-head">
       <h1 id="drop-public-confirm-title">确认上传至公共资料组</h1>
-      <button type="button" class="icon-button" data-dialog-close aria-label="关闭"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+      <button type="button" class="icon-button" data-dialog-close aria-label="关闭">{% ui_icon 'i-x' %}</button>
     </div>
     <form method="dialog" data-drop-public-form>
       <div class="dialog-body drop-public-confirm-body">

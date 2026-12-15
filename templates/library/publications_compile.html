@@ -2,18 +2,20 @@
 {% block title %}配置并导出成果汇编包 · 组内资料库{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/publications.css' %}">{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>配置年度 / 基金科研成果汇编包</h1>
-    <p>预览筛选命中的成果数、佐证附件数与预估体积，按需配置汇编标题、附件 PDF、科研笔记与 CAS/CCF 统计表后导出 ZIP。</p>
-  </div>
-  <div class="heading-actions">
-    <a class="button secondary" href="{% url 'publications' %}{% if filter_query %}?{{ filter_query }}{% endif %}">返回已发表成果</a>
-    {% if summary.item_count %}
-      <a class="button ghost" href="{{ quick_download_url }}">一键快速下载默认 ZIP</a>
-    {% endif %}
-  </div>
-</div>
+{% url 'publications' as compile_pub_base %}
+{% if filter_query %}{% with back_pub_url=compile_pub_base|add:'?'|add:filter_query %}
+  {% if summary.item_count %}
+    {% include 'library/partials/page_header.html' with header_title="配置年度 / 基金科研成果汇编包" header_secondary_url=back_pub_url header_secondary_label="返回已发表成果" header_ghost_url=quick_download_url header_ghost_label="一键快速下载默认 ZIP" %}
+  {% else %}
+    {% include 'library/partials/page_header.html' with header_title="配置年度 / 基金科研成果汇编包" header_secondary_url=back_pub_url header_secondary_label="返回已发表成果" %}
+  {% endif %}
+{% endwith %}{% else %}
+  {% if summary.item_count %}
+    {% include 'library/partials/page_header.html' with header_title="配置年度 / 基金科研成果汇编包" header_secondary_url=compile_pub_base header_secondary_label="返回已发表成果" header_ghost_url=quick_download_url header_ghost_label="一键快速下载默认 ZIP" %}
+  {% else %}
+    {% include 'library/partials/page_header.html' with header_title="配置年度 / 基金科研成果汇编包" header_secondary_url=compile_pub_base header_secondary_label="返回已发表成果" %}
+  {% endif %}
+{% endif %}
 
 <section class="pub-compile-summary card" aria-label="汇编包预览统计">
   <div class="pub-compile-metrics">

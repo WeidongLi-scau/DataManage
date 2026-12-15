@@ -1,14 +1,9 @@
-{% extends 'library/base.html' %}{% load static %}
+{% extends 'library/base.html' %}{% load static library_extras %}
 {% block title %}编辑资料 · 组内资料库{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/upload.css' %}">{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>编辑资料信息</h1>
-    <p>{{ material.original_name }}</p>
-  </div>
-  <a class="back-link" href="{% url 'material_detail' material.id %}">← 返回详情</a>
-</div>
+{% url 'material_detail' material.id as edit_detail_url %}
+{% include 'library/partials/page_header.html' with header_back_url=edit_detail_url header_back_label="返回详情" header_title="编辑资料信息" header_meta=material.original_name %}
 
 <form method="post" class="form-layout material-fields-form" aria-labelledby="metadata-heading">
   {% csrf_token %}

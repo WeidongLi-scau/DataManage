@@ -1,13 +1,28 @@
 {% extends 'library/base.html' %}
 {% block title %}维护文件夹 · 组内资料库{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>{% if action == 'create' %}新建文件夹{% elif action == 'rename' %}重命名与说明{% elif action == 'move' %}移动文件夹{% else %}删除文件夹{% endif %}</h1>
-    <p>{{ group.name }}{% if folder %} / {{ folder.name }}{% endif %}</p>
-  </div>
-  <a class="button ghost" href="{% if folder %}{% url 'folder_browse' group.pk folder.pk %}{% else %}{% url 'folder_root' group.pk %}{% endif %}">返回项目目录</a>
-</div>
+{% if folder %}{% url 'folder_browse' group.pk folder.pk as fa_back_url %}{% else %}{% url 'folder_root' group.pk as fa_back_url %}{% endif %}
+{% if folder %}{% with fa_meta=group.name|add:' / '|add:folder.name %}
+  {% if action == 'create' %}
+    {% include 'library/partials/page_header.html' with header_title="新建文件夹" header_meta=fa_meta header_meta_inline=True header_ghost_url=fa_back_url header_ghost_label="返回项目目录" %}
+  {% elif action == 'rename' %}
+    {% include 'library/partials/page_header.html' with header_title="重命名与说明" header_meta=fa_meta header_meta_inline=True header_ghost_url=fa_back_url header_ghost_label="返回项目目录" %}
+  {% elif action == 'move' %}
+    {% include 'library/partials/page_header.html' with header_title="移动文件夹" header_meta=fa_meta header_meta_inline=True header_ghost_url=fa_back_url header_ghost_label="返回项目目录" %}
+  {% else %}
+    {% include 'library/partials/page_header.html' with header_title="删除文件夹" header_meta=fa_meta header_meta_inline=True header_ghost_url=fa_back_url header_ghost_label="返回项目目录" %}
+  {% endif %}
+{% endwith %}{% else %}
+  {% if action == 'create' %}
+    {% include 'library/partials/page_header.html' with header_title="新建文件夹" header_meta=group.name header_meta_inline=True header_ghost_url=fa_back_url header_ghost_label="返回项目目录" %}
+  {% elif action == 'rename' %}
+    {% include 'library/partials/page_header.html' with header_title="重命名与说明" header_meta=group.name header_meta_inline=True header_ghost_url=fa_back_url header_ghost_label="返回项目目录" %}
+  {% elif action == 'move' %}
+    {% include 'library/partials/page_header.html' with header_title="移动文件夹" header_meta=group.name header_meta_inline=True header_ghost_url=fa_back_url header_ghost_label="返回项目目录" %}
+  {% else %}
+    {% include 'library/partials/page_header.html' with header_title="删除文件夹" header_meta=group.name header_meta_inline=True header_ghost_url=fa_back_url header_ghost_label="返回项目目录" %}
+  {% endif %}
+{% endif %}
 <section class="manage-panel account-credentials">
   <form method="post" class="manage-form">
     {% csrf_token %}
@@ -54,7 +69,7 @@
         {% endif %}
       {% else %}
         <div class="field">
-          <label for="folder-description">说明（选填）</label>
+          <label for="folder-description">说明</label>
           <textarea id="folder-description" name="description" rows="3" maxlength="500">{{ form_description }}</textarea>
         </div>
       {% endif %}

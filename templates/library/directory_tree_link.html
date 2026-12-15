@@ -1,5 +1,5 @@
-<a class="directory-tree-link" href="{% url 'folder_browse' group.pk node.folder.pk %}" {% if folder.pk == node.folder.pk %}aria-current="true"{% endif %}>
-  <svg class="tree-folder-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z"/></svg>
+{% load library_extras %}<a class="directory-tree-link" href="{% url 'folder_browse' group.pk node.folder.pk %}" {% if folder.pk == node.folder.pk %}aria-current="true"{% endif %}>
+  {% ui_icon 'i-folder' 'tree-folder-icon' %}
   <span class="tree-folder-name">{{ node.folder.name }}</span>
   <span class="tree-folder-count tabular" title="直接 {{ node.folder.direct_material_count|default:0 }} · 含子目录 {{ node.folder.subtree_material_count|default:0 }}">{{ node.folder.subtree_material_count|default:0 }}</span>
   {% if folder.pk == node.folder.pk %}<span class="tree-current-label">当前</span>{% endif %}

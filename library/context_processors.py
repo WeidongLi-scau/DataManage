@@ -165,6 +165,7 @@ def account_flags(request):
         can_view_audit_logs = SimpleLazyObject(lambda req=request, u=user: _resolve_can_view_audit_logs(req, u))
         show_onboarding_card = SimpleLazyObject(lambda req=request, u=user: _resolve_show_onboarding_card(req, u))
         unread_notif_count = SimpleLazyObject(lambda req=request, u=user: _resolve_unread_notification_count(req, u))
+    ui_density = "compact" if request.COOKIES.get("teaminfo_density") == "compact" else "default"
     return {
         "must_change_password": must_change,
         "undo_deleted_material": undo_deleted,
@@ -176,4 +177,5 @@ def account_flags(request):
         "can_view_audit_logs": can_view_audit_logs,
         "show_onboarding_card": show_onboarding_card,
         "unread_notification_count": unread_notif_count,
+        "ui_density": ui_density,
     }

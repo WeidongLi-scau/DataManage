@@ -5,12 +5,12 @@
 {% block content %}
 <section class="form-card{% if not needs_passcode and can_preview %} share-public-card{% endif %}" aria-labelledby="share-public-title">
   {% if needs_passcode %}
-    <div class="page-heading">
-      <div>
+    <header class="page-heading page-header">
+      <div class="page-header-main">
         <h1 id="share-public-title">{{ share_label|default:"受保护的外部分享" }}</h1>
         <p class="muted">此资料需要验证提取码后方可查看或下载。有效期至 <time datetime="{{ expires_at|date:'c' }}">{{ expires_at|date:'Y-m-d H:i' }}</time>。</p>
       </div>
-    </div>
+    </header>
 
     {% if passcode_error %}
       <div class="alert error" role="alert">{{ passcode_error }}</div>
@@ -41,12 +41,12 @@
       </form>
     {% endif %}
   {% else %}
-    <div class="page-heading">
-      <div>
+    <header class="page-heading page-header">
+      <div class="page-header-main">
         <h1 id="share-public-title">{{ material.title }}</h1>
         <p class="muted">外部分享（只读） · 有效期至 <time datetime="{{ expires_at|date:'c' }}">{{ expires_at|date:'Y-m-d H:i' }}</time>{% if remaining_views is not None %} · 剩余可访问 <strong class="tabular">{{ remaining_views }}</strong> 次{% endif %}</p>
       </div>
-    </div>
+    </header>
 
     {% if watermark_applied %}
       <div class="alert info" role="status">该资料属于高密分级，在线预览与下载的 PDF 将自动嵌入追溯水印。</div>

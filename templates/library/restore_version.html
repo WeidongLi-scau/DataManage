@@ -1,12 +1,7 @@
 {% extends 'library/base.html' %}
 {% block title %}恢复历史版本{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>恢复历史版本</h1>
-    <p>{{ material.title }}</p>
-  </div>
-</div>
+{% include 'library/partials/page_header.html' with header_title="恢复历史版本" header_meta=material.title %}
 <section class="manage-panel">
   <h2>将 <span class="tabular">v{{ source.version_number }}</span> 恢复为新版本</h2>
   <p class="muted">{{ source.original_name }} · <time datetime="{{ source.created_at|date:'c' }}">{{ source.created_at|date:'Y-m-d H:i' }}</time></p>

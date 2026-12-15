@@ -4,10 +4,11 @@
   <link rel="stylesheet" href="{% static 'library/css/manage.css' %}">
 {% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>中英双语检索同义词</h1>
-    <p>维护中英文学术术语映射，保存后自动同步至全文检索与数据库检索。</p>
+<header class="page-heading page-header">
+  <div class="page-header-main">
+    <div class="heading-title-row">
+      <h1>中英双语检索同义词</h1>
+    </div>
   </div>
   <div class="heading-actions">
     <form method="post" action="{{ manage_synonyms_url }}" class="inline-action-form">
@@ -17,7 +18,7 @@
     </form>
     <a class="button ghost" href="{{ management_home_url }}">返回管理首页</a>
   </div>
-</div>
+</header>
 
 <section class="manage-overview" aria-label="同义词词典概况">
   <span>已配置词条 <strong>{{ total_count }}</strong></span>

@@ -8,12 +8,11 @@
   <script src="{% static 'library/js/list-actions.js' %}" defer></script>
 {% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>回收站</h1>
-    <p>{% if can_purge %}已删除的资料与文件夹集中保留在此，支持筛选、批量恢复及确认后永久清理。{% elif has_manageable_folders %}所负责项目组内已删除的资料与文件夹保留在此，支持筛选与恢复（永久清理仅限系统管理员）。{% else %}你删除或上传且当前授权可管理的已删除资料保留在此，支持筛选与一键恢复（永久清理仅限系统管理员）。{% endif %}</p>
-  </div>
-</div>
+{% if can_purge %}
+  {% include 'library/partials/page_header.html' with header_title="回收站" header_meta="支持恢复与永久清理" header_meta_inline=True %}
+{% else %}
+  {% include 'library/partials/page_header.html' with header_title="回收站" header_meta="支持筛选与恢复" header_meta_inline=True %}
+{% endif %}
 
 <section class="manage-panel recycle-filter-panel">
   <div class="results-head">

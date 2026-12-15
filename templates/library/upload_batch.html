@@ -3,17 +3,19 @@
 {% block title %}上传批次 · 组内资料库{% endblock %}
 {% block extra_js %}<script src="{% static 'library/js/detail-workspace.js' %}" defer></script>{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>批量上传结果</h1>
-    <p>{{ batch.title }} · <time datetime="{{ batch.created_at|date:'c' }}">{{ batch.created_at|date:'Y-m-d H:i' }}</time> · 共 <span class="tabular">{{ total_count }} 个文件</span>（完成 <span data-batch-ready-count>{{ ready_count }}</span> · 处理中 <span data-batch-pending-count>{{ pending_count }}</span> · 失败 <span data-batch-failed-count>{{ failed_count }}</span>）</p>
+<header class="page-heading page-header">
+  <div class="page-header-main">
+    <div class="heading-title-row">
+      <h1>批量上传结果</h1>
+    </div>
+    <p class="page-header-meta">{{ batch.title }} · <time datetime="{{ batch.created_at|date:'c' }}">{{ batch.created_at|date:'Y-m-d H:i' }}</time> · 共 <span class="tabular">{{ total_count }} 个文件</span>（完成 <span data-batch-ready-count>{{ ready_count }}</span> · 处理中 <span data-batch-pending-count>{{ pending_count }}</span> · 失败 <span data-batch-failed-count>{{ failed_count }}</span>）</p>
   </div>
   <div class="heading-actions">
     <a class="button secondary" href="{{ reupload_url }}">{% if failed_count %}重新上传 / 补传{% else %}继续上传{% endif %}</a>
     <a class="button ghost" href="{% url 'my_upload_batches' %}">我的上传</a>
     <a class="button ghost" href="{% url 'home' %}">返回资料库</a>
   </div>
-</div>
+</header>
 
 {% if pending_count > 0 %}
   <div class="alert info processing-poll-banner" role="status" data-processing-poll-url="{% url 'upload_batch_status' batch.pk %}" data-poll-mode="batch">

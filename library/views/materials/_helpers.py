@@ -105,20 +105,39 @@ def _fast_detail_similar_materials(material, accessible_qs, *, limit: int = 5) -
         accessible_qs.exclude(pk=material.pk)
         .filter(signal_q)
         .select_related(None)
-        .select_related("current_version", "category")
+        .select_related("current_version", "category", "uploaded_by", "folder", "folder__group")
         .prefetch_related(None)
         .only(
             "id",
             "title",
             "record_type",
+            "lifecycle_status",
+            "is_locked",
             "tags",
             "description",
             "category_id",
             "category__name",
+            "uploaded_by_id",
+            "uploaded_by__username",
+            "uploaded_by__first_name",
+            "uploaded_by__last_name",
             "folder_id",
+            "folder__name",
+            "folder__parent_id",
+            "folder__group_id",
+            "folder__deleted_at",
+            "folder__group__name",
+            "folder__group__is_active",
             "updated_at",
             "created_at",
+            "current_version_id",
             "current_version__extension",
+            "current_version__original_name",
+            "current_version__file_size",
+            "current_version__status",
+            "current_version__preview_file",
+            "current_version__original_file",
+            "current_version__content_type",
         )
         .order_by("-updated_at", "-pk")[:40]
     )

@@ -2,8 +2,8 @@
 {% block title %}{{ group.name }} · 成员与权限管理{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
+<header class="page-heading page-header">
+  <div class="page-header-main">
     <div class="heading-title-row">
       <h1>{{ group.name }} · 成员与权限管理</h1>
       {% if group.is_public %}
@@ -12,13 +12,12 @@
         <span class="acl-badge is-private">受限私有</span>
       {% endif %}
     </div>
-    <p>细粒度分组角色：只读浏览者 (viewer)、贡献者 (contributor)、编辑者 (editor) 与负责人 (manager)。</p>
   </div>
   <div class="heading-actions">
     <a class="button secondary" href="{% url 'folder_root' group.pk %}">打开项目目录</a>
     <a class="button ghost" href="{% url 'project_detail' group.pk %}">返回项目概览</a>
   </div>
-</div>
+</header>
 
 <div class="manage-workspace-stack">
   {% if group.is_public %}
@@ -92,7 +91,7 @@
                     <button type="submit" class="button sm secondary">更新角色</button>
                   </form>
                   {% url 'group_membership_manage' group.pk as gm_remove_url %}
-                  {% include 'library/partials/confirm_inline_fallback.html' with action_url=gm_remove_url field_name='action' field_value='remove_member' extra_name='user_id' extra_value=membership.user_id trigger_class='link-button danger' trigger_label='移出分组' trigger_sr_suffix=membership.user.username confirm_title='确认移出分组成员？' confirm_body='移出后该成员将失去此分组及其私有目录的访问权限，其历史上传资料仍保留。' confirm_submit='确认移出' %}
+                  {% include 'library/partials/confirm_inline_fallback.html' with action_url=gm_remove_url field_name='action' field_value='remove_member' extra_name='user_id' extra_value=membership.user_id trigger_class='button sm ghost danger' trigger_label='移出分组' trigger_sr_suffix=membership.user.username confirm_title='确认移出分组成员？' confirm_body='移出后该成员将失去此分组及其私有目录的访问权限，其历史上传资料仍保留。' confirm_submit='确认移出' %}
                 </div>
               </td>
             </tr>

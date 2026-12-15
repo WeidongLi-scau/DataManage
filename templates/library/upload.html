@@ -1,18 +1,11 @@
-{% extends 'library/base.html' %}{% load static %}
+{% extends 'library/base.html' %}{% load static library_extras %}
 {% block title %}上传资料 · 组内资料库{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/upload.css' %}">{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1 id="upload-page-title">上传资料</h1>
-    <p>批量上传会为每个文件建立独立资料记录，重复文件自动去重保存。</p>
-  </div>
-  <div class="heading-actions">
-    <a class="button secondary" href="{% url 'my_upload_batches' %}">我的上传</a>
-    <a class="button ghost" href="{% url 'user_guide_chapter' 'upload-and-folders' %}">上传指南</a>
-    <a class="button ghost" href="{% url 'home' %}">返回资料列表</a>
-  </div>
-</div>
+{% url 'my_upload_batches' as batches_url %}
+{% url 'user_guide_chapter' 'upload-and-folders' as upload_guide_url %}
+{% url 'home' as home_url %}
+{% include 'library/partials/page_header.html' with header_title="上传资料" header_title_id="upload-page-title" header_secondary_url=batches_url header_secondary_label="我的上传" header_ghost_url=upload_guide_url header_ghost_label="上传指南" header_ghost2_url=home_url header_ghost2_label="返回资料列表" %}
 
 {% if duplicate_confirmation_items %}
   <section class="manage-panel upload-duplicate-interstitial" aria-labelledby="dup-interstitial-title">
@@ -96,11 +89,11 @@
 
   <section class="upload-files-section" aria-labelledby="upload-heading">
     <div class="upload-section-head">
-      <h2 id="upload-heading">选择文件</h2>
+      <h2 id="upload-heading">选择文件 <span class="required-mark" aria-hidden="true">*</span><span class="visually-hidden">（必填）</span></h2>
       <p class="field-help">单文件直传上限 {{ single_request_limit_label }}，更大文件自动分片续传（最高 {{ chunked_limit_label }}）；每批最多 {{ max_files_cap }} 个 / {{ max_batch_limit_label }}。</p>
     </div>
     <div class="drop-zone" id="upload-drop-zone" data-max-file-size="{{ max_size_mb }}" data-single-request-max-bytes="{{ max_upload_size_bytes }}" data-max-chunked-file-bytes="{{ max_chunked_file_size }}" data-max-chunked-size-label="{{ chunked_limit_label }}" data-chunked-part-size="{{ chunked_part_size_bytes }}" data-max-batch-size-mb="1024" data-max-files="{{ max_files_cap }}" data-chunk-max-files="{{ chunk_max_files }}" data-chunk-max-size-mb="{{ chunk_max_size_mb }}" data-chunk-concurrency="1">
-      <span class="upload-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v5h14v-5"/></svg></span>
+      <span class="upload-icon" aria-hidden="true">{% ui_icon 'i-upload' %}</span>
       <label for="id_files"><strong>选择一个或多个文件<span data-drop-hint data-js-only>，或拖放到这里</span></strong></label>
       <small id="file-help">不限制文件类型；单文件自定义标题/标签优先于下方公共信息。</small>
       <input id="id_files" type="file" name="files" multiple required aria-describedby="file-help selected-files file-selection-error">
@@ -171,21 +164,13 @@
     {% for field in form %}
       {% if field.name == 'groups' %}
         <fieldset class="manage-checks" data-public-group-ids="{{ public_group_ids|join:',' }}" data-has-private-groups="{% if has_private_groups %}1{% else %}0{% endif %}" id="upload-groups" aria-describedby="group-help{% if field.errors %} group-error{% endif %}">
-          <legend>{{ field.label }} <span class="required-label">必选 · 至少一项</span></legend>
+          <legend>{{ field.label }} <span class="required-mark" aria-hidden="true">*</span><span class="required-label">必选 · 至少一项</span></legend>
           <p class="field-help upload-help-bottom" id="group-help">必须选择至少一个所属项目/课题组；选择公共资料组将对全体成员可见。</p>
           {{ field }}
           {% if not field.field.queryset.exists %}
             <p class="field-error">当前没有可用分组，请联系管理员分配项目组后再上传。</p>
           {% endif %}
           <p id="group-error" class="field-error" {% if not field.errors %}hidden{% endif %}>{% for error in field.errors %}{{ error }}{% endfor %}</p>
-        </fieldset>
-      {% elif field.name == 'collections' %}
-        <fieldset class="manage-checks upload-checks-spaced">
-          <legend>{{ field.label }}（选填）</legend>
-          {{ field }}
-          {% for error in field.errors %}
-            <small class="field-error">{{ error }}</small>
-          {% endfor %}
         </fieldset>
       {% endif %}
     {% endfor %}
@@ -201,25 +186,41 @@
         </div>
       </div>
     {% endif %}
-    <div class="upload-collections-manage"><a class="table-action" href="{% url 'manage_collections' %}">管理专题合集</a></div>
   </section>
 
-  <section class="form-card">
-    <h2>归档信息</h2>
-    <div class="form-grid">
+  <details class="form-card extra-metadata-disclosure upload-more-details" data-upload-more-details{% if form.is_bound or form.errors or form.record_type.value and form.record_type.value != 'material' %} open{% endif %}>
+    <summary class="extra-metadata-summary">
+      <span class="extra-metadata-summary-title">更多信息</span>
+      <span class="extra-metadata-summary-hint">类型、标题、标签、专题合集、版本与审阅设置</span>
+    </summary>
+    <div class="upload-more-body">
+      <div class="form-grid">
+        {% for field in form %}
+          {% if field.name == 'record_type' or field.name == 'title' or field.name == 'description' or field.name == 'category' or field.name == 'tags' or field.name == 'document_date' or field.name == 'version_label' or field.name == 'change_note' or field.name == 'lifecycle_status' or field.name == 'assigned_reviewer' or field.name == 'due_date' or field.name == 'due_note' %}
+            <div class="field {% if field.name == 'description' or field.name == 'change_note' or field.name == 'due_note' %}wide{% endif %}" data-field="{{ field.name }}"{% if field.name == 'tags' %} data-tag-suggest-url="{% url 'tags_suggest' %}"{% endif %}>
+              <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+              {{ field }}
+              {% for error in field.errors %}
+                <small class="field-error">{{ error }}</small>
+              {% endfor %}
+            </div>
+          {% endif %}
+        {% endfor %}
+      </div>
       {% for field in form %}
-        {% if field.name == 'record_type' or field.name == 'title' or field.name == 'description' or field.name == 'category' or field.name == 'tags' or field.name == 'document_date' or field.name == 'version_label' or field.name == 'change_note' or field.name == 'lifecycle_status' or field.name == 'assigned_reviewer' or field.name == 'due_date' or field.name == 'due_note' %}
-          <div class="field {% if field.name == 'description' or field.name == 'change_note' or field.name == 'due_note' %}wide{% endif %}" data-field="{{ field.name }}"{% if field.name == 'tags' %} data-tag-suggest-url="{% url 'tags_suggest' %}"{% endif %}>
-            <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+        {% if field.name == 'collections' %}
+          <fieldset class="manage-checks upload-checks-spaced">
+            <legend>{{ field.label }}</legend>
             {{ field }}
             {% for error in field.errors %}
               <small class="field-error">{{ error }}</small>
             {% endfor %}
-          </div>
+          </fieldset>
         {% endif %}
       {% endfor %}
+      <div class="upload-collections-manage"><a class="table-action" href="{% url 'manage_collections' %}">管理专题合集</a></div>
     </div>
-  </section>
+  </details>
 
   {% include 'library/partials/extra_metadata_fields.html' %}
 

@@ -1,13 +1,8 @@
 {% extends 'library/base.html' %}
 {% block title %}我的上传 · 组内资料库{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>我的上传批次</h1>
-    <p>按批次追踪每次上传的成功、处理中与失败明细，支持一键补传。</p>
-  </div>
-  <a class="button primary" href="{% url 'upload' %}">上传资料</a>
-</div>
+{% url 'upload' as mub_upload_url %}
+{% include 'library/partials/page_header.html' with header_title="我的上传批次" header_primary_url=mub_upload_url header_primary_label="上传资料" %}
 <section class="manage-panel">
   <h2>上传历史</h2>
   <div class="table-wrap" tabindex="0" role="region" aria-label="我的上传批次列表">

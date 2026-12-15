@@ -94,6 +94,7 @@ from ..services.search import (
 )
 from ..services.search.passages import (
     _PDF_PREVIEWED_OFFICE_EXTENSIONS,
+    fetch_extracted_text_windows_and_matched_pages,
     get_material_matched_pages_map,
     search_passages_page,
 )
@@ -931,6 +932,12 @@ def home(request):
                 and item.current_version.status != MaterialVersion.Status.FAILED
                 and can_preview_version(item.current_version)
             )
+        matched_version_ids = [
+            item.current_version_id
+            for item in page_items
+            if item.current_version_id and (item.current_version.extension or "").lower() in _PAGINATED_MATCH_EXTENSIONS
+        ]
+        matched_pages_map = {}
         if query and page_items:
             fallback_items = []
             for item in page_items:
@@ -941,31 +948,29 @@ def home(request):
                     item.search_snippet_source = meili_entry[2]
                 else:
                     fallback_items.append((item, meili_entry[0] if meili_entry else None))
-            if fallback_items:
-                version_ids = [
-                    item.current_version_id
-                    for item, _ in fallback_items
-                    if needs_extracted_text_for_snippet(item, query)
-                ]
+            version_ids = (
+                [item.current_version_id for item, _ in fallback_items if needs_extracted_text_for_snippet(item, query)]
+                if fallback_items
+                else []
+            )
+            if version_ids and matched_version_ids:
+                extracted_map, matched_pages_map = fetch_extracted_text_windows_and_matched_pages(
+                    version_ids, matched_version_ids, query
+                )
+            else:
                 extracted_map = fetch_extracted_text_windows(version_ids, query) if version_ids else {}
-                for item, pre_title in fallback_items:
-                    item.highlighted_title = pre_title if pre_title is not None else highlight_text(item.title, query)
-                    snippet, source_label = build_search_snippet(
-                        item,
-                        query,
-                        extracted_text=extracted_map.get(item.current_version_id, ""),
-                    )
-                    item.search_snippet = snippet
-                    item.search_snippet_source = source_label
-
-        matched_version_ids = [
-            item.current_version_id
-            for item in page_items
-            if item.current_version_id and (item.current_version.extension or "").lower() in _PAGINATED_MATCH_EXTENSIONS
-        ]
-        matched_pages_map = (
-            get_material_matched_pages_map(matched_version_ids, query) if query and matched_version_ids else {}
-        )
+                matched_pages_map = (
+                    get_material_matched_pages_map(matched_version_ids, query) if matched_version_ids else {}
+                )
+            for item, pre_title in fallback_items:
+                item.highlighted_title = pre_title if pre_title is not None else highlight_text(item.title, query)
+                snippet, source_label = build_search_snippet(
+                    item,
+                    query,
+                    extracted_text=extracted_map.get(item.current_version_id, ""),
+                )
+                item.search_snippet = snippet
+                item.search_snippet_source = source_label
         for item in page_items:
             item.ext_data = ext_badge_key(item)
             item.ext_badge = ext_badge_label(item)
@@ -1050,12 +1055,11 @@ def home(request):
                 key=lambda g: (g.name.casefold(), g.pk),
             )
             item.primary_group_list = item.visible_group_list[:1]
-            extra_group_count = max(0, len(item.visible_group_list) - 1)
             item.pub_journal_display = pub.displayed_journal_with_abbr if pub is not None else ""
             item.pub_author_role_badges = pub.author_role_badges if pub is not None else []
             active_tag_key_set = set(tag_filters)
             all_tags = split_tags(item.tags)
-            item.tag_list = all_tags[:3]
+            item.tag_list = all_tags[:2]
             item.tag_links = [
                 {
                     "name": tag,
@@ -1064,10 +1068,9 @@ def home(request):
                 }
                 for tag in item.tag_list
             ]
-            item.overflow_tag_count = extra_group_count + max(0, len(all_tags) - 3)
-            item.has_tag_row = bool(
-                item.primary_group_list or item.tag_list or item.pub_journal_display or item.overflow_tag_count
-            )
+            item.overflow_tag_count = max(0, len(all_tags) - 2)
+            item.overflow_tag_names = "、".join(all_tags[2:])
+            item.has_tag_row = bool(item.tag_list or item.overflow_tag_count)
 
     pagination_params = request.GET.copy()
     pagination_params.pop("page", None)

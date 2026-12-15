@@ -1,7 +1,9 @@
 from decimal import Decimal, InvalidOperation
 import json
 import secrets
+import shutil
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
@@ -9,7 +11,7 @@ from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Count, Exists, OuterRef, Prefetch, Q, Value
+from django.db.models import Count, Exists, OuterRef, Prefetch, Q, Sum, Value
 from django.db.models.functions import Concat
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
@@ -40,7 +42,9 @@ from ..models import (
     Material,
     MaterialCategory,
     MaterialCollection,
+    MaterialVersion,
     PersonalAccessToken,
+    StoredFile,
     Tag,
     UserAccountState,
 )
@@ -229,6 +233,31 @@ def management_home(request):
             .count()
         )
         folder_template_count = FolderTemplate.objects.filter(is_active=True).count()
+        visible_version_q = Q(material__deleted_at__isnull=True) & (
+            Q(material__folder__isnull=True) | Q(material__folder__deleted_at__isnull=True)
+        )
+        ver_agg = MaterialVersion.objects.aggregate(
+            failed_count=Count("pk", filter=visible_version_q & Q(status=MaterialVersion.Status.FAILED)),
+            pending_count=Count(
+                "pk",
+                filter=visible_version_q
+                & Q(status__in=[MaterialVersion.Status.PENDING, MaterialVersion.Status.PROCESSING]),
+            ),
+        )
+        storage_bytes = int(StoredFile.objects.aggregate(total=Sum("file_size")).get("total") or 0)
+        disk_free_bytes = None
+        try:
+            disk_free_bytes = shutil.disk_usage(settings.MEDIA_ROOT).free
+        except OSError:
+            disk_free_bytes = None
+        system_health = {
+            "search_mode": "Meilisearch" if getattr(settings, "MEILI_ENABLED", False) else "数据库检索",
+            "queue_mode": "RQ 异步队列" if getattr(settings, "USE_RQ", False) else "同步处理",
+            "storage_bytes": storage_bytes,
+            "disk_free_bytes": disk_free_bytes,
+            "pending_count": int(ver_agg.get("pending_count") or 0),
+            "failed_count": int(ver_agg.get("failed_count") or 0),
+        }
         context = {
             "is_admin": True,
             "user_count": get_user_model().objects.filter(is_active=True).count(),
@@ -238,6 +267,7 @@ def management_home(request):
             "journal_count": Journal.objects.filter(is_active=True).count(),
             "tag_count": tag_count,
             "folder_template_count": folder_template_count,
+            "system_health": system_health,
         }
     else:
         base_pks = (

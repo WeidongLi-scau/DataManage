@@ -2,17 +2,10 @@
 {% block title %}批量元数据导入与更新 · 系统管理{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <h1>批量导入与更新资料信息</h1>
-    <p>通过 CSV 或 XLSX 批量修改资料标题、标签、分类与书目信息，提交前自动检查差异与权限。</p>
-  </div>
-  <div class="heading-actions">
-    <a class="button secondary" href="{{ bulk_metadata_url }}?download_template=xlsx">下载当前可编辑模板 (.xlsx)</a>
-    <a class="button secondary" href="{{ bulk_metadata_url }}?download_template=csv">下载 CSV 模板 (.csv)</a>
-    <a class="button ghost" href="{% url 'management_home' %}">返回管理首页</a>
-  </div>
-</div>
+{% url 'management_home' as mgmt_home_url %}
+{% with xlsx_url=bulk_metadata_url|add:"?download_template=xlsx" csv_url=bulk_metadata_url|add:"?download_template=csv" %}
+  {% include 'library/partials/page_header.html' with header_title="批量导入与更新资料信息" header_secondary_url=xlsx_url header_secondary_label="下载当前可编辑模板 (.xlsx)" header_secondary2_url=csv_url header_secondary2_label="下载 CSV 模板 (.csv)" header_ghost_url=mgmt_home_url header_ghost_label="返回管理首页" %}
+{% endwith %}
 
 <div class="manage-workspace-stack">
   <section class="manage-panel" aria-labelledby="bulk-meta-upload-title">

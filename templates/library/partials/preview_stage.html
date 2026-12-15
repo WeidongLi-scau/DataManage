@@ -50,6 +50,7 @@
     data-worker-url="{% static 'library/vendor/pdfjs/pdf.worker.min.mjs' %}"
     data-cmaps-url="{% static 'library/vendor/pdfjs/cmaps/' %}"
     data-viewer-url="{% static 'library/vendor/pdfjs/teaminfo-pdf-viewer.mjs' %}"
+    data-sprite-url="{% static 'library/icons/sprite.svg' %}"
     data-page-matches-url="{% if not preview_is_share %}{% url 'material_preview_page_matches' material.id %}{% endif %}"
     data-detail-url="{% if preview_is_share %}{{ share_url }}{% else %}{% url 'material_detail' material.id %}{% endif %}"
     data-material-id="{{ material.id }}"

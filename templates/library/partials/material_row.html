@@ -1,0 +1,326 @@
+{% load static directory_tags library_extras %}
+{% comment %}
+Unified Material Row (56px default / 44px compact) reused across:
+home, directory, starred, recent, publications, and similar recommendations.
+{% endcomment %}
+{% if row_mode == 'publication' %}
+{# Keep literal <li><div><a prefix for Phase 2/3 E2E _extract_pub_titles DOM contract; styled via .pub-list > li #}
+<li><div><a href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>{% if material.publication %}{% if material.publication.author_role_badges %}{% for badge in material.publication.author_role_badges %}<span class="badge-neutral author-role-badge {{ badge.css_class }}">{{ badge.label }}</span>{% endfor %}{% endif %}{% with j=material.publication.journal %}{% if j and j.cas_partition %}<span class="badge-neutral">{{ j.cas_partition }}</span>{% endif %}{% if j and j.ccf_rank %}<span class="badge-neutral">CCF {{ j.ccf_rank }}</span>{% endif %}{% endwith %}{% endif %}
+    <div class="material-row-meta meta-line">
+      {% if material.publication %}
+        <span class="row-meta-item">{{ material.publication.authors|format_authors|default:'作者未填写' }}</span>
+        <span class="row-meta-sep" aria-hidden="true">·</span>
+        <span class="row-meta-item tabular">{{ material.publication.publication_year|default:'年份未填写' }}</span>
+        <span class="row-meta-sep" aria-hidden="true">·</span>
+        <span class="row-meta-item">{{ material.publication.displayed_journal_with_abbr|default:'期刊未填写' }}</span>
+        {% if material.publication.doi %}
+          <span class="row-meta-sep" aria-hidden="true">·</span>
+          <span class="row-meta-item tabular">DOI {{ material.publication.doi }}</span>
+        {% endif %}
+        {% if not material.current_version_id %}
+          <span class="row-meta-sep" aria-hidden="true">·</span>
+          <span class="badge-neutral">仅书目</span>
+        {% endif %}
+      {% endif %}
+      {% if material.tag_links %}
+        <span class="row-meta-tags">
+          {% for tag_obj in material.tag_links|slice:":2" %}
+            <a class="tag-link{% if tag_obj.is_active %} is-active{% endif %}" href="{{ tag_obj.url }}"><span class="tag{% if tag_obj.is_active %} is-active{% endif %}">{{ tag_obj.name }}</span></a>
+          {% endfor %}
+          {% if material.tag_links|length > 2 %}
+            <span class="badge-neutral tag-overflow" title="{% for t in material.tag_links|slice:'2:' %}{% if not forloop.first %}、{% endif %}{{ t.name }}{% endfor %}">+{{ material.tag_links|length|add:"-2" }}</span>
+          {% endif %}
+        </span>
+      {% endif %}
+    </div>
+  </div>
+  <span class="material-file-icon file-badge pub-file-badge" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">{% ui_icon material|ext_icon_name %}</span>
+  {% if show_checkbox %}
+    <label class="material-select pub-select-label"><input type="checkbox" form="{{ checkbox_form|default:'pub-bulk-form' }}" name="{{ checkbox_name|default:'material_ids' }}" value="{{ material.pk }}" data-pub-select><span class="visually-hidden">选择 {{ material.title }}</span></label>
+  {% endif %}
+  <input type="hidden" form="pub-bulk-form" name="expected_updated_at_{{ material.pk }}" value="{{ material.expected_updated_at }}">
+  <div class="card-actions pub-item-actions" data-row-actions>
+    <form method="post" action="{% url 'material_star_toggle' material.pk %}" class="inline-action-form" data-star-form>
+      {% csrf_token %}
+      <input type="hidden" name="next" value="{{ request.get_full_path }}">
+      <button type="submit" class="icon-button sm{% if material.is_starred %} is-starred{% endif %}" data-star-toggle data-star-title="{{ material.title }}" aria-pressed="{{ material.is_starred|yesno:'true,false' }}" aria-label="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}：{{ material.title }}" title="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %} (s)">
+        {% ui_icon 'i-star' %}
+      </button>
+    </form>
+    <button type="button" class="button sm secondary" data-pub-row-copy="gbt" data-material-id="{{ material.pk }}" data-copy-success="已复制 GB/T 7714 引用" aria-label="复制 GB/T 7714：{{ material.title }}" data-js-only>复制 GB/T 7714</button>
+    <button type="button" class="button sm ghost pub-cite-menu-trigger" command="toggle-popover" commandfor="pub-cite-menu-shared" data-popover-trigger="pub-cite-menu-shared" data-material-id="{{ material.pk }}" data-detail-url="{% url 'material_detail' material.pk %}#sec-citations" aria-haspopup="menu" aria-expanded="false" aria-controls="pub-cite-menu-shared" aria-label="更多引用：{{ material.title }}" data-js-only>更多引用 {% ui_icon 'i-chevron-down' %}</button>
+    <a class="button sm ghost" href="{% url 'material_detail' material.pk %}#sec-citations" aria-label="引用：{{ material.title }}" data-no-js-only>引用</a>
+    {% if material.is_previewable %}
+      <a class="icon-button sm" href="{% url 'preview_material' material.pk %}" data-quick-preview data-preview-title="{{ material.title }}" data-detail-url="{% url 'material_detail' material.pk %}" data-download-url="{% url 'download_material' material.pk %}" aria-label="预览：{{ material.title }}" title="预览">{% ui_icon 'i-eye' %}</a>
+    {% endif %}
+    {% if material.current_version_id %}
+      <a class="icon-button sm" href="{% url 'download_material' material.pk %}" aria-label="下载：{{ material.title }}" title="下载">{% ui_icon 'i-download' %}</a>
+    {% endif %}
+    <a class="button sm ghost" href="{% url 'material_detail' material.pk %}">详情<span class="visually-hidden"> {{ material.title }}</span></a>
+  </div>
+</li>
+{% else %}
+{% if row_as == 'li' %}
+<li class="material-row material-card{% if row_class %} {{ row_class }}{% endif %}" data-material-row data-material-id="{{ material.pk }}"{% if row_draggable and material.can_manage %} draggable="true"{% endif %}{% if row_mode == 'directory' %} data-material-title="{{ material.title }}" data-current-folder-id="{{ material.folder_id|default:'' }}" data-updated-token="{{ material.expected_updated_token }}"{% endif %}>
+{% else %}
+<article class="material-row material-card{% if row_class %} {{ row_class }}{% endif %}" data-material-row data-material-id="{{ material.pk }}">
+{% endif %}
+  {% if row_mode == 'directory' and material.expected_updated_token %}
+    <input type="hidden" name="expected_updated_at_{{ material.pk }}" value="{{ material.expected_updated_token }}">
+  {% endif %}
+
+  {% if show_checkbox %}
+    <label class="material-select">
+      <input type="checkbox"{% if checkbox_form %} form="{{ checkbox_form }}"{% endif %} name="{{ checkbox_name|default:'materials' }}" value="{{ material.pk }}">
+      <span class="visually-hidden">选择 {{ material.title }}</span>
+    </label>
+  {% endif %}
+
+  {% if row_mode == 'home' %}
+    {# Card view thumbnail (hidden in default 56/44px list mode, visible only in .is-cards mode) #}
+    {% if material.thumbnail_url %}
+      <div class="card-thumb is-photo" aria-hidden="true">
+        <img class="card-thumb-img" src="{{ material.thumbnail_url }}" alt="" loading="lazy" decoding="async" width="480" height="270">
+        <span class="card-thumb-ext" data-ext="{{ material.ext_data }}">{{ material.ext_badge }}</span>
+      </div>
+    {% else %}
+      <div class="card-thumb is-sheet" data-thumb-kind="{{ material.thumb_kind }}" data-ext="{{ material.ext_data }}" aria-hidden="true">
+        <div class="card-thumb-sheet">
+          <div class="card-thumb-sheet-head">
+            <span class="card-thumb-ext" data-ext="{{ material.ext_data }}">{{ material.ext_badge }}</span>
+            {% if material.thumb_meta %}<span class="card-thumb-meta tabular">{{ material.thumb_meta }}</span>{% endif %}
+          </div>
+          <div class="card-thumb-sheet-body">
+            <div class="card-thumb-glyph" data-thumb-kind="{{ material.thumb_kind }}"></div>
+            <div class="card-thumb-sheet-info">
+              <span class="card-thumb-sheet-file">{{ material.thumb_subtitle|truncatechars:64 }}</span>
+              <span class="card-thumb-lines"><span></span><span></span></span>
+            </div>
+          </div>
+        </div>
+      </div>
+    {% endif %}
+  {% endif %}
+
+  {# 16px file-type sprite icon #}
+  {% if row_badge_tag == 'div' %}
+    <div class="material-file-icon file-badge" data-ext="{{ material|ext_badge_key }}" aria-hidden="true">
+      {% ui_icon material|ext_icon_name %}
+    </div>
+  {% else %}
+    <span class="material-file-icon file-badge{% if row_mode == 'home' %} row-ext-icon{% endif %}" data-ext="{{ material.ext_data|default:'' }}{% if not material.ext_data %}{{ material|ext_badge_key }}{% endif %}" aria-hidden="true">
+      {% ui_icon material|ext_icon_name %}
+    </span>
+  {% endif %}
+
+  <div class="material-main material-row-body">
+    {# Line 1: Title (14/22, 500) + at most 1 non-default status badge #}
+    <div class="material-title-row material-row-head">
+      {% if row_mode == 'recent' and row_recent_kind == 'personal' and row_entry %}
+        <a class="material-title" href="{% url 'material_detail' material.pk %}{% if row_entry.is_pdf and row_entry.resume_page and row_entry.resume_page > 1 %}?page={{ row_entry.resume_page }}#sec-preview{% endif %}" data-resume-link>{{ material.title }}</a>
+      {% elif row_mode == 'home' %}
+        <a class="material-title" href="{{ material.detail_url }}">{{ material.highlighted_title|default:material.title }}</a>
+      {% else %}
+        <a class="material-title" href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
+      {% endif %}
+
+      {# At most 1 status badge (only for non-default status) #}
+      {% if material.current_version_id and material.processing_status and material.processing_status != 'ready' %}
+        <span class="badge-status processing-pill {{ material.processing_status }}">{{ material.processing_status_label }}</span>
+      {% elif material.is_locked %}
+        <span class="badge-status lock-badge">已锁定</span>
+      {% elif material.lifecycle_status and material.lifecycle_status != 'approved' %}
+        <span class="badge-status lifecycle-badge is-{{ material.lifecycle_status }}">{{ material.get_lifecycle_status_display }}</span>
+      {% endif %}
+
+      {# Personal recent PDF reading-resume badge (independent of lifecycle/lock status so workbench.js can hydrate localStorage progress) #}
+      {% if row_mode == 'recent' and row_recent_kind == 'personal' and row_entry %}
+        <span
+          class="badge-status workbench-resume-badge"
+          data-resume-material-id="{{ row_entry.material_id }}"
+          data-resume-version-id="{{ material.current_version_id|default:'' }}"
+          data-resume-is-pdf="{% if row_entry.is_pdf %}1{% else %}0{% endif %}"
+          data-resume-page="{{ row_entry.resume_page|default:'' }}"
+          data-resume-ts="{% if row_entry.resume_page and row_entry.progress_updated_at %}{{ row_entry.progress_updated_at|date:'U' }}{{ row_entry.progress_updated_at|date:'u'|slice:':3' }}{% else %}0{% endif %}"
+          {% if not row_entry.is_pdf or not row_entry.resume_page or row_entry.resume_page <= 1 %}hidden{% endif %}
+        >{% if row_entry.is_pdf and row_entry.resume_page and row_entry.resume_page > 1 %}读至第 {{ row_entry.resume_page }} 页 · 续读{% endif %}</span>
+      {% endif %}
+
+      {# Publication author-role badges (neutral) #}
+      {% if row_mode == 'home' and material.pub_author_role_badges %}
+        {% for badge in material.pub_author_role_badges %}<span class="badge-neutral author-role-badge {{ badge.css_class }}">{{ badge.label }}</span>{% endfor %}
+      {% elif row_mode == 'directory' or row_mode == 'starred' %}
+        {% if material.record_type == 'publication' and material.publication and material.publication.author_role_badges %}
+          {% for badge in material.publication.author_role_badges %}<span class="badge-neutral author-role-badge {{ badge.css_class }}">{{ badge.label }}</span>{% endfor %}
+        {% endif %}
+      {% endif %}
+    </div>
+
+    {# Line 2: 12/18 muted ·-separated metadata + max 2 tags (+N) #}
+    <div class="material-row-meta material-description meta-line">
+      <span class="mobile-ext-badge visually-hidden" data-ext="{% if material.ext_data %}{{ material.ext_data }}{% else %}{{ material|ext_badge_key }}{% endif %}" aria-hidden="true">{% if material.ext_badge %}{{ material.ext_badge }}{% else %}{{ material|ext_badge_label }}{% endif %}</span>
+
+      {# Path (already includes project group name; fallback to visible groups when unfiled) #}
+      {% if row_mode == 'home' and material.location_path %}
+        <a class="row-meta-path" href="{{ material.location_url }}">{{ material.location_path }}</a>
+        <span class="row-meta-sep" aria-hidden="true">·</span>
+      {% elif row_mode == 'directory' and material.visible_path %}
+        {% if row_query or not current_folder or material.folder_id != current_folder.pk %}
+          {% if material.can_open_folder %}
+            <a class="row-meta-path" href="{% url 'folder_browse' material.folder.group_id material.folder_id %}" title="打开所在文件夹">{{ material.visible_path }}<span class="visually-hidden">（打开所在文件夹）</span></a>
+          {% else %}
+            <span class="row-meta-item">{{ material.visible_path }}</span>
+          {% endif %}
+          <span class="row-meta-sep" aria-hidden="true">·</span>
+        {% endif %}
+      {% elif row_mode == 'starred' or row_mode == 'recent' or row_mode == 'similar' %}
+        {% archive_location material as location %}
+        {% if location %}
+          <a class="row-meta-path" href="{% url 'folder_browse' location.folder.group_id location.folder.pk %}">{{ location.path }}</a>
+          <span class="row-meta-sep" aria-hidden="true">·</span>
+        {% elif row_mode == 'starred' or row_recent_kind == 'team_access' or row_recent_kind == 'team_update' %}
+          {% visible_groups material as row_groups %}
+          {% if row_groups %}
+            <span class="row-meta-item">{% for grp in row_groups %}{% if not forloop.first %}、{% endif %}{{ grp.name }}{% endfor %}</span>
+            <span class="row-meta-sep" aria-hidden="true">·</span>
+          {% endif %}
+        {% endif %}
+      {% endif %}
+
+      {# Publication journal abbreviation when present #}
+      {% if row_mode == 'home' and material.pub_journal_display %}
+        <span class="row-meta-item">{{ material.pub_journal_display }}</span>
+        <span class="row-meta-sep" aria-hidden="true">·</span>
+      {% elif row_mode == 'directory' or row_mode == 'starred' %}
+        {% if material.record_type == 'publication' and material.publication and material.publication.displayed_journal_with_abbr %}
+          <span class="row-meta-item">{{ material.publication.displayed_journal_with_abbr }}</span>
+          <span class="row-meta-sep" aria-hidden="true">·</span>
+        {% endif %}
+      {% endif %}
+
+      {# Original filename in directory mode #}
+      {% if row_mode == 'directory' and material.original_name %}
+        <span class="row-meta-item">{{ material.original_name }}</span>
+        <span class="row-meta-sep" aria-hidden="true">·</span>
+      {% endif %}
+
+      {# Uploader / Actor #}
+      {% if row_mode == 'recent' and row_entry and row_recent_kind == 'team_access' %}
+        <span class="row-meta-item">{{ row_entry.user|display_name }} 访问</span>
+      {% elif row_mode == 'home' %}
+        <span class="row-meta-item">{{ material.uploader_display }}</span>
+      {% else %}
+        <span class="row-meta-item">{{ material.uploaded_by|display_name }}</span>
+      {% endif %}
+
+      {# Date #}
+      <span class="row-meta-sep" aria-hidden="true">·</span>
+      {% if row_mode == 'home' %}
+        <span class="row-meta-item tabular"><time datetime="{{ material.created_iso }}">{{ material.created_ymd }}</time></span>
+      {% elif row_mode == 'starred' and material.starred_at %}
+        <span class="row-meta-item tabular"><time datetime="{{ material.starred_at|date:'c' }}">{{ material.starred_at|date:'Y-m-d' }}</time></span>
+      {% elif row_mode == 'recent' and row_entry %}
+        <span class="row-meta-item tabular"><time datetime="{{ row_entry.accessed_at|date:'c' }}">{{ row_entry.accessed_at|date:'Y-m-d H:i' }}</time></span>
+      {% else %}
+        <span class="row-meta-item tabular"><time datetime="{{ material.updated_at|date:'c' }}">{{ material.updated_at|date:'Y-m-d' }}</time></span>
+      {% endif %}
+
+      {# Size #}
+      {% if material.current_version_id %}
+        <span class="row-meta-sep" aria-hidden="true">·</span>
+        <span class="row-meta-item tabular">{% if material.file_size_display %}{{ material.file_size_display }}{% else %}{{ material.current_version.file_size|filesizeformat }}{% endif %}</span>
+      {% endif %}
+
+      {# Category (neutral color only) #}
+      {% if material.category %}
+        <span class="row-meta-sep" aria-hidden="true">·</span>
+        <span class="badge-neutral">{{ material.category.name }}</span>
+      {% endif %}
+
+      {# Matched page hit when searching #}
+      {% if row_mode == 'home' and material.matched_page %}
+        <span class="row-meta-sep" aria-hidden="true">·</span>
+        <a class="matched-page-link" href="{{ material.matched_detail_url }}" aria-label="命中第 {{ material.matched_page }} 页{% if material.matched_page_count > 1 %} · 共 {{ material.matched_page_count }} 页{% endif %}：{{ material.title }}">命中第 {{ material.matched_page }} 页{% if material.matched_page_count > 1 %} · 共 {{ material.matched_page_count }} 页{% endif %}</a>
+      {% endif %}
+
+      {# Tags: max 2 visible + "+N" overflow #}
+      {% if row_mode == 'home' and material.tag_links %}
+        <span class="row-meta-tags">
+          {% for tag_obj in material.tag_links|slice:":2" %}
+            <a class="tag-link{% if tag_obj.is_active %} is-active{% endif %}" href="{{ tag_obj.url }}" data-card-tag="{{ tag_obj.name }}"><span class="tag{% if tag_obj.is_active %} is-active{% endif %}">{{ tag_obj.name }}</span></a>
+          {% endfor %}
+          {% if material.overflow_tag_count %}
+            <span class="badge-neutral tag-overflow" title="{{ material.overflow_tag_names|default:'更多标签' }}">+{{ material.overflow_tag_count }}</span>
+          {% endif %}
+        </span>
+      {% elif material.tags %}
+        {% with tags_all=material.tags|split_tags %}
+          {% if tags_all %}
+            <span class="row-meta-tags">
+              {% for tag in tags_all|slice:":2" %}
+                {% if row_mode == 'directory' %}
+                  <a class="tag-link" href="{% url 'home' %}?tags={{ tag|urlencode }}"><span class="tag">{{ tag }}</span></a>
+                {% else %}
+                  <span class="tag">{{ tag }}</span>
+                {% endif %}
+              {% endfor %}
+              {% if tags_all|length > 2 %}
+                <span class="badge-neutral tag-overflow" title="{% for t in tags_all|slice:'2:' %}{% if not forloop.first %}、{% endif %}{{ t }}{% endfor %}">+{{ tags_all|length|add:"-2" }}</span>
+              {% endif %}
+            </span>
+          {% endif %}
+        {% endwith %}
+      {% endif %}
+    </div>
+
+    {% if row_mode == 'home' and material.search_snippet %}
+      <p class="material-row-snippet">{% if material.search_snippet_source %}<span class="snippet-source">{{ material.search_snippet_source }}</span> {% endif %}{{ material.search_snippet }}</p>
+    {% endif %}
+  </div>
+
+  {# Inline row actions: revealed on :hover / :focus-within; always visible on touch & No-JS #}
+  <div class="card-actions{% if row_mode == 'directory' %} directory-file-actions{% endif %}" data-row-actions>
+    {% if row_mode == 'similar' %}
+      {% if material.current_version and material.current_version|can_preview %}
+        <a class="icon-button sm" href="{% url 'preview_material' material.pk %}" data-quick-preview data-preview-title="{{ material.title }}" data-detail-url="{% url 'material_detail' material.pk %}" data-download-url="{% url 'download_material' material.pk %}" aria-label="在线预览：{{ material.title }}" title="快速预览">{% ui_icon 'i-eye' %}</a>
+      {% endif %}
+      <a class="button sm ghost" href="{% url 'material_detail' material.pk %}" aria-label="查看详情：{{ material.title }}">查看</a>
+    {% else %}
+      {% if material.is_previewable %}
+        <a class="icon-button sm" href="{% if row_mode == 'home' %}{{ material.preview_url }}{% else %}{% url 'preview_material' material.pk %}{% endif %}" data-quick-preview data-preview-title="{{ material.title }}" data-detail-url="{% if row_mode == 'home' %}{{ material.detail_url }}{% else %}{% url 'material_detail' material.pk %}{% endif %}" data-download-url="{% if row_mode == 'home' %}{{ material.download_url }}{% else %}{% url 'download_material' material.pk %}{% endif %}"{% if row_query %} data-quick-preview-query="{{ row_query }}"{% endif %}{% if row_mode == 'home' and material.matched_page %} data-quick-preview-page="{{ material.matched_page }}"{% elif row_mode == 'recent' and row_recent_kind == 'personal' and row_entry and row_entry.is_pdf and row_entry.resume_page and row_entry.resume_page > 1 %} data-quick-preview-page="{{ row_entry.resume_page }}"{% endif %} aria-label="在线预览：{{ material.title }}" title="快速预览 (p)">
+          {% ui_icon 'i-eye' %}
+        </a>
+      {% endif %}
+
+      {% if row_mode == 'starred' or row_mode == 'recent' %}
+        <form method="post" action="{% url 'material_star_toggle' material.pk %}" class="inline-action-form" data-star-form>
+          {% csrf_token %}
+          <input type="hidden" name="next" value="{{ request.get_full_path }}">
+          <button type="submit" class="icon-button sm{% if material.is_starred or row_mode == 'starred' %} is-starred{% endif %}" data-star-toggle data-star-title="{{ material.title }}" aria-pressed="{% if material.is_starred or row_mode == 'starred' %}true{% else %}false{% endif %}" aria-label="{% if material.is_starred or row_mode == 'starred' %}取消星标{% else %}加入星标{% endif %}：{{ material.title }}" title="{% if material.is_starred or row_mode == 'starred' %}取消星标{% else %}加入星标{% endif %}">
+            {% ui_icon 'i-star' %}<span class="visually-hidden">{% if material.is_starred or row_mode == 'starred' %}取消星标{% else %}加入星标{% endif %}</span>
+          </button>
+        </form>
+      {% else %}
+        <button type="button" class="icon-button sm{% if material.is_starred %} is-starred{% endif %}" data-star-url="{% if row_mode == 'home' %}{{ material.star_url }}{% else %}{% url 'material_star_toggle' material.pk %}{% endif %}" data-star-title="{{ material.title }}" aria-pressed="{{ material.is_starred|yesno:'true,false' }}" aria-label="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}：{{ material.title }}" title="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %} (s)" data-js-only>
+          {% ui_icon 'i-star' %}
+        </button>
+        <button type="submit" formaction="{% if row_mode == 'home' %}{{ material.star_url }}?next={{ next_encoded }}{% else %}{% url 'material_star_toggle' material.pk %}?next={{ request.get_full_path|urlencode }}{% endif %}" formmethod="post" formnovalidate class="icon-button sm{% if material.is_starred %} is-starred{% endif %}" aria-pressed="{{ material.is_starred|yesno:'true,false' }}" aria-label="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}：{{ material.title }}" title="{% if material.is_starred %}取消星标{% else %}加入星标{% endif %}" data-no-js-only>
+          {% ui_icon 'i-star' %}
+        </button>
+      {% endif %}
+
+      {% if row_mode == 'directory' and material.current_version_id %}
+        <a class="button sm ghost" href="{% url 'download_material' material.pk %}">下载<span class="visually-hidden"> {{ material.title }}</span></a>
+      {% elif row_mode == 'starred' or row_mode == 'recent' %}
+        <a class="card-action" href="{% url 'material_detail' material.pk %}" aria-label="查看详情：{{ material.title }}">查看</a>
+      {% else %}
+        <a class="button sm ghost" href="{% if row_mode == 'home' %}{{ material.detail_url }}{% else %}{% url 'material_detail' material.pk %}{% endif %}" aria-label="查看详情：{{ material.title }}">查看</a>
+      {% endif %}
+    {% endif %}
+  </div>
+{% if row_as == 'li' %}
+</li>
+{% else %}
+</article>
+{% endif %}
+{% endif %}

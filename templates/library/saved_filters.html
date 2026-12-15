@@ -1,15 +1,8 @@
 {% extends 'library/base.html' %}{% load library_extras %}
 {% block title %}已存筛选组合 · 组内资料库{% endblock %}
 {% block content %}
-<section class="page-heading">
-  <div>
-    <h1>已存筛选组合</h1>
-    <p>保存常用检索条件，支持跨设备同步、重命名与一键打开。</p>
-  </div>
-  <div class="heading-actions">
-    <a class="button secondary" href="{% url 'home' %}">返回资料检索</a>
-  </div>
-</section>
+{% url 'home' as sf_home_url %}
+{% include 'library/partials/page_header.html' with header_title="已存筛选组合" header_secondary_url=sf_home_url header_secondary_label="返回资料检索" %}
 
 <section class="manage-panel" aria-labelledby="saved-filters-list-heading">
   <h2 id="saved-filters-list-heading">我的筛选组合 · <span class="tabular">{{ saved_filters|length }}</span> 项</h2>
