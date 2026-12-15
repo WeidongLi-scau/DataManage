@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-10T00:24:30+08:00",
+  "generatedAt": "2026-12-15T02:28:00+08:00",
   "title": "Design System: TeamInfo Research Workspace",
   "extensions": {
     "colorMeta": {
@@ -14,13 +14,13 @@
         "role": "neutral",
         "displayName": "Paper Canvas",
         "canonical": "#f7f7f8",
-        "tonalRamp": ["#0d0f12", "#15181e", "#252b36", "#525968", "#858d9e", "#cdd2dc", "#f1f2f4", "#ffffff"]
+        "tonalRamp": ["#0d0f12", "#14171d", "#232833", "#525968", "#858d9e", "#cdd2dc", "#f0f1f4", "#ffffff"]
       },
       "graphite-canvas": {
         "role": "neutral",
         "displayName": "Deep Graphite Canvas",
         "canonical": "#0d0f12",
-        "tonalRamp": ["#07080a", "#0d0f12", "#101318", "#15181e", "#1b1f27", "#252b36", "#353d4d", "#6c7589"]
+        "tonalRamp": ["#090b0e", "#0d0f12", "#14171d", "#181c24", "#1b2028", "#232833", "#353d4d", "#6c7589"]
       },
       "status-ok-ink": {
         "role": "semantic",
@@ -42,12 +42,34 @@
       }
     },
     "typographyMeta": {
-      "display": { "displayName": "Display", "purpose": "Focused auth and primary workspace page titles." },
-      "headline": { "displayName": "Headline", "purpose": "Material detail headings and major workspace panels." },
-      "title": { "displayName": "Title", "purpose": "Section headers, material list titles, and dialog headings." },
-      "body": { "displayName": "Body", "purpose": "Primary descriptions, metadata, and form inputs." },
-      "label": { "displayName": "Label", "purpose": "Form labels, table headers, rail groups, and chips." },
-      "mono": { "displayName": "Monospace", "purpose": "Version badges, BibTeX/citation blocks, and keyboard shortcut hints." }
+      "metric": { "displayName": "Metric (24/32, 600)", "purpose": "Large numeric KPI counters only (tabular-nums)." },
+      "headline": { "displayName": "Headline (20/28, 600)", "purpose": "Primary page H1 titles aligned at 24px top inset." },
+      "section": { "displayName": "Section (16/24, 600)", "purpose": "Section H2 headings and dialog titles." },
+      "body": { "displayName": "Body (14/22, 400/500)", "purpose": "Default reading copy, form values (400), and material row titles (500)." },
+      "compact": { "displayName": "Compact (13/20, 400/500)", "purpose": "Compact buttons, navigation links, and secondary controls." },
+      "label": { "displayName": "Label (12/18, 400/500)", "purpose": "Table headers (500), row metadata, badges, and helper text." },
+      "mono": { "displayName": "Monospace (12/18, 400)", "purpose": "Version badges, BibTeX/citation blocks, and keyboard shortcut hints." }
+    },
+    "controls": {
+      "sm": "1.75rem (28px, toolbar & inline table controls)",
+      "md": "2rem (32px, default buttons & inputs)",
+      "lg": "2.25rem (36px, primary search bar & auth inputs)",
+      "touch": "2.75rem (44px under pointer: coarse)"
+    },
+    "zIndex": {
+      "base": 0,
+      "raised": 10,
+      "rail": 20,
+      "sticky": 30,
+      "dropdown": 40,
+      "overlay": 90,
+      "toast": 120
+    },
+    "icons": {
+      "sprite": "library/static/library/icons/sprite.svg",
+      "strokeWidth": 1.5,
+      "uiSize": "16px",
+      "navSize": "20px"
     },
     "shadows": [
       { "name": "shadow-xs", "value": "0 1px 2px rgb(17 19 24 / 5%), 0 1px 1px rgb(17 19 24 / 3%)", "purpose": "Controls, secondary buttons, segmented control active segment, and subtle micro-lift." },
@@ -58,11 +80,13 @@
       { "name": "specular-overlay", "value": "inset 0 1px 0 rgb(255 255 255 / 88%) (light) / inset 0 1px 0 rgb(255 255 255 / 8%) (dark)", "purpose": "Crisp 1px top inner specular edge on elevated popovers, dialogs, and login card." }
     ],
     "motion": [
-      { "name": "ease-out-expo", "value": "cubic-bezier(0.16, 1, 0.3, 1)", "purpose": "Sub-200ms decelerating physics curve for top-layer overlays, popovers, and sticky bulk bars." },
-      { "name": "ease-out-fast", "value": "cubic-bezier(0.2, 0, 0, 1)", "purpose": "110-140ms tactile hover, press, and backdrop micro-interactions." },
-      { "name": "transition-dialog", "value": "160ms var(--ease-out-expo)", "purpose": "Dialog, command palette, quick preview, popover, and toast entrance/exit using @starting-style and allow-discrete." },
-      { "name": "reduced-motion", "value": "Targeted @media (prefers-reduced-motion: reduce)", "purpose": "Disables transform translations, shimmer sweeps, and view transitions without blanket 0.01ms !important resets." },
-      { "name": "view-transition-mpa", "value": "150ms root cross-fade", "purpose": "MPA @view-transition { navigation: auto; } inside @media (prefers-reduced-motion: no-preference) with reduce override to none." }
+      { "name": "dur-1", "value": "100ms", "purpose": "Micro hover, press, and focus feedback." },
+      { "name": "dur-2", "value": "150ms", "purpose": "Standard dropdown, popover, and panel transitions." },
+      { "name": "dur-3", "value": "200ms", "purpose": "Dialog and drawer entrance/exit transitions." },
+      { "name": "dur-4", "value": "300ms", "purpose": "Skeleton reveal delay and longer layout settle transitions." },
+      { "name": "ease-out", "value": "cubic-bezier(0.16, 1, 0.3, 1)", "purpose": "Entrance deceleration for overlays and popovers." },
+      { "name": "ease-in", "value": "cubic-bezier(0.4, 0, 1, 1)", "purpose": "Exit acceleration for dismissing overlays." },
+      { "name": "ease-standard", "value": "cubic-bezier(0.2, 0, 0, 1)", "purpose": "Balanced state transitions for color, opacity, and transform." }
     ],
     "breakpoints": [
       { "name": "xs", "value": "23.75rem (380px)" },
@@ -78,49 +102,57 @@
       "name": "Primary Button",
       "kind": "button",
       "refersTo": "button-primary",
-      "description": "Single high-emphasis action per toolbar or form.",
-      "html": "<button class=\"ds-btn-primary\" type=\"button\">上传资料</button>",
-      "css": ".ds-btn-primary { display: inline-flex; align-items: center; gap: 0.375rem; min-block-size: 2.25rem; padding: 0.4375rem 0.875rem; border: 1px solid transparent; border-radius: var(--radius-sm, 0.375rem); background: var(--accent, #2254d1); color: var(--accent-on, #ffffff); font-size: 0.84375rem; font-weight: 560; transition: background-color 120ms ease; cursor: pointer; } .ds-btn-primary:hover { background: var(--accent-hover, #1a43ad); } .ds-btn-primary:focus-visible { outline: 2px solid var(--focus-ring, #2254d1); outline-offset: 2px; }"
+      "description": "Single high-emphasis action per view (.button.primary, 32px md / 28px sm).",
+      "html": "<button class=\"button primary\" type=\"button\">上传资料</button>",
+      "css": ".button.primary { display: inline-flex; align-items: center; gap: var(--space-1_5); min-block-size: var(--control-md); padding: var(--space-1) var(--space-3); border: 1px solid transparent; border-radius: var(--radius-sm); background: var(--accent); color: var(--accent-on); font-size: var(--fs-13); line-height: var(--lh-13); font-weight: var(--fw-regular); transition: background-color var(--dur-1) var(--ease-standard); cursor: pointer; } .button.primary:hover { background: var(--accent-hover); } .button.primary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }"
     },
     {
       "name": "Secondary Button",
       "kind": "button",
       "refersTo": "button-secondary",
-      "description": "Default neutral action with WCAG 3:1 control border.",
-      "html": "<button class=\"ds-btn-secondary\" type=\"button\">在线预览</button>",
-      "css": ".ds-btn-secondary { display: inline-flex; align-items: center; gap: 0.375rem; min-block-size: 2.25rem; padding: 0.4375rem 0.875rem; border: 1px solid var(--border-control, #858d9e); border-radius: var(--radius-sm, 0.375rem); background: var(--surface, #ffffff); color: var(--text, #111318); font-size: 0.84375rem; font-weight: 550; transition: background-color 120ms ease, border-color 120ms ease; cursor: pointer; } .ds-btn-secondary:hover { background: var(--surface-subtle, #f4f5f7); } .ds-btn-secondary:focus-visible { outline: 2px solid var(--focus-ring, #2254d1); outline-offset: 2px; }"
+      "description": "Default neutral action with quiet --hairline-strong border and --shadow-xs.",
+      "html": "<button class=\"button secondary\" type=\"button\">在线预览</button>",
+      "css": ".button.secondary { display: inline-flex; align-items: center; gap: var(--space-1_5); min-block-size: var(--control-md); padding: var(--space-1) var(--space-3); border: 1px solid var(--hairline-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: var(--fs-13); line-height: var(--lh-13); font-weight: var(--fw-regular); box-shadow: var(--shadow-xs); transition: background-color var(--dur-1) var(--ease-standard), border-color var(--dur-1) var(--ease-standard); cursor: pointer; } .button.secondary:hover { background: var(--surface-hover); } .button.secondary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }"
+    },
+    {
+      "name": "Unified Material Row",
+      "kind": "list-item",
+      "refersTo": "material-row",
+      "description": "56px default / 44px compact row shared across home, directory, starred, recent, publications, and similar materials.",
+      "html": "<article class=\"material-row\"><span class=\"material-file-icon\" data-ext=\"pdf\"></span><div class=\"material-row-body\"><div class=\"material-row-head\"><a class=\"material-row-link\" href=\"#\">资料标题</a></div><div class=\"material-row-meta\"><span>项目组 / 目录</span> · <span>上传者</span> · <span class=\"tabular\">2026-12-14</span> · <span class=\"tabular\">1.2 MB</span></div></div></article>",
+      "css": ".material-row { display: flex; align-items: center; gap: var(--space-3); min-block-size: 3.5rem; padding: var(--space-1_5) var(--space-3); border-block-end: 1px solid var(--border-subtle); background: var(--surface); } :root[data-density=\"compact\"] .material-row { min-block-size: 2.75rem; padding: var(--space-0_5) var(--space-3); }"
     },
     {
       "name": "Removable Filter Chip",
       "kind": "chip",
       "refersTo": "filter-chip",
       "description": "Active query filter with single-click removal.",
-      "html": "<a class=\"ds-filter-chip\" href=\"#\"><span>关键词:</span> <span>tactile</span> <span aria-hidden=\"true\">×</span></a>",
-      "css": ".ds-filter-chip { display: inline-flex; align-items: center; gap: 0.3125rem; padding: 0.1875rem 0.625rem; border: 1px solid var(--border, #e2e5eb); border-radius: 999px; background: var(--surface-subtle, #f4f5f7); color: var(--text-secondary, #343a46); font-size: 0.75rem; font-weight: 550; text-decoration: none; transition: border-color 120ms ease, background-color 120ms ease; } .ds-filter-chip:hover { border-color: var(--border-control, #858d9e); background: var(--surface-strong, #e9ecf0); } .ds-filter-chip:focus-visible { outline: 2px solid var(--focus-ring, #2254d1); outline-offset: 2px; }"
+      "html": "<a class=\"chip-filter\" href=\"#\"><span>关键词:</span> <span>tactile</span><svg class=\"icon\" aria-hidden=\"true\"><use href=\"/static/library/icons/sprite.svg#i-x\"></use></svg></a>",
+      "css": ".chip-filter { display: inline-flex; align-items: center; gap: var(--space-1); padding: var(--space-0_5) var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-pill); background: var(--surface-subtle); color: var(--text-secondary); font-size: var(--fs-12); line-height: var(--lh-12); font-weight: var(--fw-regular); text-decoration: none; transition: border-color var(--dur-1) var(--ease-standard), background-color var(--dur-1) var(--ease-standard); } .chip-filter:hover { border-color: var(--hairline-strong); background: var(--surface-strong); } .chip-filter:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }"
     },
     {
       "name": "Search Input with Shortcut Hint",
       "kind": "input",
       "refersTo": "input-field",
-      "description": "Primary search control with inline / focus shortcut indicator.",
-      "html": "<div class=\"ds-search-wrap\"><svg class=\"ds-search-ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"10.8\" cy=\"10.8\" r=\"6.8\"/><path d=\"m16 16 4.2 4.2\"/></svg><input class=\"ds-search-input\" type=\"search\" placeholder=\"搜索标题、文件名或正文…\" /><kbd class=\"ds-kbd\">/</kbd></div>",
-      "css": ".ds-search-wrap { position: relative; display: flex; align-items: center; } .ds-search-ico { position: absolute; inset-inline-start: 0.75rem; inline-size: 1rem; block-size: 1rem; stroke: var(--muted, #525968); stroke-width: 1.8; fill: none; pointer-events: none; } .ds-search-input { inline-size: 100%; min-block-size: 2.5rem; padding: 0.4375rem 2.5rem 0.4375rem 2.25rem; border: 1px solid var(--border-control, #858d9e); border-radius: var(--radius-sm, 0.375rem); background: var(--surface, #ffffff); color: var(--text, #111318); font-size: 0.875rem; } .ds-search-input:focus-visible { border-color: var(--focus-ring, #2254d1); outline: 2px solid var(--focus-ring, #2254d1); outline-offset: 1px; } .ds-kbd { position: absolute; inset-inline-end: 0.625rem; padding: 0.0625rem 0.375rem; border: 1px solid var(--border-strong, #cdd2dc); border-radius: 0.25rem; background: var(--surface-subtle, #f4f5f7); color: var(--muted, #525968); font-family: var(--font-mono, monospace); font-size: 0.75rem; }"
+      "description": "Primary 36px search control with inline / focus shortcut indicator.",
+      "html": "<div class=\"search-box\"><svg class=\"icon\" aria-hidden=\"true\"><use href=\"/static/library/icons/sprite.svg#i-search\"></use></svg><input type=\"search\" placeholder=\"搜索标题、文件名或正文…\" /><kbd>/</kbd></div>",
+      "css": ".search-box { position: relative; display: flex; align-items: center; } .search-box input { inline-size: 100%; min-block-size: var(--control-lg); padding: var(--space-1) var(--space-8); border: 1px solid var(--border-control); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: var(--fs-14); line-height: var(--lh-14); font-weight: var(--fw-regular); } .search-box input:focus-visible { border-color: var(--focus-ring); outline: 2px solid var(--focus-ring); outline-offset: 2px; }"
     },
     {
       "name": "Workspace Rail Navigation Item",
       "kind": "nav",
       "refersTo": "workspace-card",
-      "description": "Compact left-rail link with monochrome SVG icon and restrained cobalt active fill.",
-      "html": "<a class=\"ds-nav-item\" href=\"#\" aria-current=\"page\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"10.8\" cy=\"10.8\" r=\"6.8\"/><path d=\"m16 16 4.2 4.2\"/></svg><span>资料检索</span></a>",
-      "css": ".ds-nav-item { display: flex; align-items: center; gap: 0.5625rem; min-block-size: 2.125rem; padding: 0.375rem 0.625rem; border-radius: var(--radius-sm, 0.375rem); color: var(--text-secondary, #343a46); font-size: 0.84375rem; font-weight: 500; text-decoration: none; transition: background-color 120ms ease, color 120ms ease; } .ds-nav-item svg { inline-size: 1rem; block-size: 1rem; stroke: currentColor; stroke-width: 1.7; fill: none; } .ds-nav-item:hover { background: var(--surface-strong, #e9ecf0); color: var(--text, #111318); } .ds-nav-item[aria-current=\"page\"] { background: var(--surface-accent, #eef2ff); color: var(--accent-ink, #1d44ab); font-weight: 600; }"
+      "description": "Compact left-rail link with 20px SVG sprite icon and restrained cobalt active fill.",
+      "html": "<a class=\"nav-item\" href=\"#\" aria-current=\"page\"><svg class=\"icon\" aria-hidden=\"true\"><use href=\"/static/library/icons/sprite.svg#i-search\"></use></svg><span>资料检索</span></a>",
+      "css": ".nav-item { display: flex; align-items: center; gap: var(--space-2); min-block-size: var(--control-md); padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); color: var(--text-secondary); font-size: var(--fs-13); line-height: var(--lh-13); font-weight: var(--fw-regular); text-decoration: none; transition: background-color var(--dur-1) var(--ease-standard), color var(--dur-1) var(--ease-standard); } .nav-item[aria-current=\"page\"] { background: var(--surface-accent); color: var(--accent-ink); font-weight: var(--fw-medium); }"
     },
     {
       "name": "Sticky Contextual Bulk Action Bar",
       "kind": "custom",
       "refersTo": "workspace-card",
       "description": "Floating high-contrast pill bar appearing only when >= 1 item is selected.",
-      "html": "<div class=\"ds-bulk-bar\" role=\"region\" aria-label=\"批量操作\"><span>已选 3 项</span><button type=\"button\" class=\"ds-bulk-primary\">批量操作 / 下载</button><button type=\"button\" class=\"ds-bulk-ghost\">取消选择</button></div>",
-      "css": ".ds-bulk-bar { display: inline-flex; align-items: center; gap: 0.625rem; padding: 0.5rem 0.75rem 0.5rem 1rem; border: 1px solid var(--border-strong, #cdd2dc); border-radius: var(--radius-lg, 0.75rem); background: var(--surface, #ffffff); color: var(--text, #111318); box-shadow: var(--shadow-float, 0 14px 36px rgb(17 19 24 / 14%)); font-size: 0.8125rem; font-variant-numeric: tabular-nums; } .ds-bulk-primary { padding: 0.3125rem 0.75rem; border: 0; border-radius: var(--radius-md, 0.5rem); background: var(--accent, #2254d1); color: var(--accent-on, #ffffff); font-weight: 580; cursor: pointer; } .ds-bulk-ghost { padding: 0.3125rem 0.625rem; border: 1px solid var(--border-control, #858d9e); border-radius: var(--radius-md, 0.5rem); background: transparent; color: var(--text-secondary, #343a46); cursor: pointer; }"
+      "html": "<div class=\"bulk-selection-toolbar\" role=\"region\" aria-label=\"批量操作\"><span>已选 3 项</span><button type=\"button\" class=\"button sm primary\">批量操作 / 下载</button><button type=\"button\" class=\"button sm ghost\">取消选择</button></div>",
+      "css": ".bulk-selection-toolbar { display: inline-flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border: 1px solid var(--hairline-strong); border-radius: var(--radius-lg); background: var(--surface-elevated); color: var(--text); box-shadow: var(--shadow-float); font-size: var(--fs-13); font-variant-numeric: tabular-nums; }"
     }
   ],
   "narrative": {

@@ -7,10 +7,10 @@ colors:
   cobalt-ink: "#1d44ab"
   cobalt-dark: "#6c9eff"
   paper-canvas: "#f7f7f8"
-  paper-rail: "#f1f2f4"
+  paper-rail: "#f0f1f4"
   paper-surface: "#ffffff"
   paper-elevated: "#ffffff"
-  paper-hover: "#f8f9fb"
+  paper-hover: "#f5f6f8"
   paper-subtle: "#f4f5f7"
   paper-strong: "#e9ecf0"
   paper-accent-tint: "#eef2ff"
@@ -18,20 +18,21 @@ colors:
   ink-secondary: "#343a46"
   ink-muted: "#525968"
   ink-placeholder: "#596070"
-  hairline-border: "#e2e5eb"
-  hairline-subtle: "#ebedf2"
+  hairline-border: "#e5e8ee"
+  hairline-subtle: "#eef0f4"
   hairline-strong: "#cdd2dc"
   accent-border-subtle: "#c5d4f5"
   control-border: "#858d9e"
   graphite-canvas: "#0d0f12"
-  graphite-rail: "#101318"
-  graphite-surface: "#15181e"
-  graphite-elevated: "#191d25"
-  graphite-hover: "#1a1e26"
-  graphite-subtle: "#1b1f27"
+  graphite-rail: "#090b0e"
+  graphite-surface: "#14171d"
+  graphite-elevated: "#1b2028"
+  graphite-hover: "#1c212b"
+  graphite-subtle: "#181c24"
   graphite-text: "#eef0f4"
-  graphite-border: "#252b36"
-  graphite-border-subtle: "#1e232d"
+  graphite-border: "#232833"
+  graphite-border-subtle: "#1b2029"
+  graphite-hairline-strong: "#353d4d"
   pdf-paper-bg: "#ffffff"
   media-backdrop: "#0b0d10"
   status-ok-ink: "#156235"
@@ -42,38 +43,50 @@ colors:
   status-bad-bg: "#fef2f2"
   highlight-bg: "#fef3c7"
 typography:
-  display:
+  metric:
     fontFamily: "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Noto Sans SC\", \"Microsoft YaHei\", sans-serif"
-    fontSize: "1.375rem"
-    fontWeight: 680
-    lineHeight: 1.3
-    letterSpacing: "-0.015em"
+    fontSize: "1.5rem"
+    fontWeight: 600
+    lineHeight: "2rem"
   headline:
     fontFamily: "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Noto Sans SC\", \"Microsoft YaHei\", sans-serif"
     fontSize: "1.25rem"
-    fontWeight: 680
-    lineHeight: 1.3
-    letterSpacing: "-0.01em"
-  title:
+    fontWeight: 600
+    lineHeight: "1.75rem"
+  section:
     fontFamily: "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Noto Sans SC\", \"Microsoft YaHei\", sans-serif"
-    fontSize: "0.9375rem"
-    fontWeight: 620
-    lineHeight: 1.4
+    fontSize: "1rem"
+    fontWeight: 600
+    lineHeight: "1.5rem"
   body:
     fontFamily: "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Noto Sans SC\", \"Microsoft YaHei\", sans-serif"
     fontSize: "0.875rem"
     fontWeight: 400
-    lineHeight: 1.55
+    lineHeight: "1.375rem"
+  compact:
+    fontFamily: "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Noto Sans SC\", \"Microsoft YaHei\", sans-serif"
+    fontSize: "0.8125rem"
+    fontWeight: 400
+    lineHeight: "1.25rem"
   label:
     fontFamily: "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Noto Sans SC\", \"Microsoft YaHei\", sans-serif"
     fontSize: "0.75rem"
-    fontWeight: 560
-    lineHeight: 1.35
+    fontWeight: 400
+    lineHeight: "1.125rem"
   mono:
     fontFamily: "ui-monospace, \"SFMono-Regular\", Menlo, Consolas, \"Liberation Mono\", monospace"
-    fontSize: "0.78125rem"
-    fontWeight: 500
-    lineHeight: 1.5
+    fontSize: "0.75rem"
+    fontWeight: 400
+    lineHeight: "1.125rem"
+fontWeights:
+  regular: 400
+  medium: 500
+  strong: 600
+controls:
+  sm: "1.75rem"
+  md: "2rem"
+  lg: "2.25rem"
+  touchMin: "2.75rem"
 rounded:
   xs: "0.25rem"
   sm: "0.375rem"
@@ -81,17 +94,38 @@ rounded:
   lg: "0.75rem"
   pill: "999px"
 spacing:
-  xs: "0.25rem"
-  sm: "0.5rem"
-  md: "0.75rem"
-  lg: "1rem"
-  xl: "1.5rem"
+  space-0_5: "0.125rem"
+  space-1: "0.25rem"
+  space-1_5: "0.375rem"
+  space-2: "0.5rem"
+  space-3: "0.75rem"
+  space-4: "1rem"
+  space-5: "1.25rem"
+  space-6: "1.5rem"
+  space-8: "2rem"
+  space-12: "3rem"
+motion:
+  dur-1: "100ms"
+  dur-2: "150ms"
+  dur-3: "200ms"
+  dur-4: "300ms"
+  ease-out: "cubic-bezier(0.16, 1, 0.3, 1)"
+  ease-in: "cubic-bezier(0.4, 0, 1, 1)"
+  ease-standard: "cubic-bezier(0.2, 0, 0, 1)"
+zIndex:
+  base: 0
+  raised: 10
+  rail: 20
+  sticky: 30
+  dropdown: 40
+  overlay: 90
+  toast: 120
 components:
   button-primary:
     backgroundColor: "{colors.cobalt-primary}"
     textColor: "{colors.paper-surface}"
     rounded: "{rounded.sm}"
-    padding: "0.4375rem 0.875rem"
+    padding: "0.25rem 0.75rem"
   button-primary-hover:
     backgroundColor: "{colors.cobalt-primary-hover}"
     textColor: "{colors.paper-surface}"
@@ -99,27 +133,42 @@ components:
     backgroundColor: "{colors.paper-surface}"
     textColor: "{colors.ink-primary}"
     rounded: "{rounded.sm}"
-    padding: "0.4375rem 0.875rem"
+    padding: "0.25rem 0.75rem"
   button-ghost:
     backgroundColor: "transparent"
     textColor: "{colors.ink-secondary}"
     rounded: "{rounded.sm}"
-    padding: "0.4375rem 0.75rem"
+    padding: "0.25rem 0.75rem"
+  button-danger:
+    backgroundColor: "{colors.status-bad-bg}"
+    textColor: "{colors.status-bad-ink}"
+    rounded: "{rounded.sm}"
+    padding: "0.25rem 0.75rem"
+  icon-button:
+    backgroundColor: "transparent"
+    textColor: "{colors.ink-muted}"
+    rounded: "{rounded.sm}"
+    padding: "0"
   input-field:
     backgroundColor: "{colors.paper-surface}"
     textColor: "{colors.ink-primary}"
     rounded: "{rounded.sm}"
-    padding: "0.4375rem 0.6875rem"
+    padding: "0.25rem 0.75rem"
   filter-chip:
     backgroundColor: "{colors.paper-subtle}"
     textColor: "{colors.ink-secondary}"
     rounded: "{rounded.pill}"
-    padding: "0.1875rem 0.625rem"
+    padding: "0.125rem 0.5rem"
+  material-row:
+    backgroundColor: "{colors.paper-surface}"
+    textColor: "{colors.ink-primary}"
+    rounded: "{rounded.md}"
+    padding: "0.375rem 0.75rem"
   workspace-card:
     backgroundColor: "{colors.paper-surface}"
     textColor: "{colors.ink-primary}"
-    rounded: "{rounded.lg}"
-    padding: "1rem 1.125rem"
+    rounded: "{rounded.md}"
+    padding: "1rem 1.25rem"
 ---
 
 # 设计系统与前端规范：TeamInfo 科研工作区
@@ -138,16 +187,23 @@ Map: library/static/library/css/app-overlays.css
 Map: library/static/library/css/app-widgets.css
 Map: library/static/library/css/search.css
 Map: library/static/library/css/detail.css
+Map: library/static/library/css/directory.css
 Map: library/static/library/css/publications.css
 Map: library/static/library/css/stats.css
 Map: library/static/library/css/workbench.css
+Map: library/static/library/css/upload.css
+Map: library/static/library/css/manage.css
+Map: library/static/library/css/guide.css
 Map: library/static/library/css/auth.css
 Map: library/static/library/css/account.css
+Map: library/static/library/icons/sprite.svg
 Full: .impeccable/design-full.md (read a section when you need its detail)
 
 ## 关键架构约定速览
 
-- **样式分层与模板拆包**：[`base.html`](templates/library/base.html) 按 `@layer` 级联顺序依次加载核心样式 [`app.css`](library/static/library/css/app.css)、浮层样式 [`app-overlays.css`](library/static/library/css/app-overlays.css) 与组件样式 [`app-widgets.css`](library/static/library/css/app-widgets.css)（兼容 `ManifestStaticFilesStorage`）；科研统计看板使用 [`stats.css`](library/static/library/css/stats.css) 渲染服务端原生语义 `<svg role="img">` 图表（零外部图表库）。资料详情页 [`detail.html`](templates/library/detail.html) 拆分为 6 个语义局部模板（`templates/library/partials/detail_{preview_workspace,notes_export_action,bibliography,versions_diff,annotations_relations,inspector_sidebar}.html`）。
+- **设计 Token 与静态单测强制约束**：全站 CSS（除 `pygments.css` 外）严格收敛为 3 档字重（`--fw-regular: 400` / `--fw-medium: 500` / `--fw-strong: 600`）、6 档字号与固定行高（`--fs-12/lh-12` 至 `--fs-24/lh-24`）、10 档间距（`--space-0_5` 至 `--space-12`）、3 档控件高度（`--control-sm: 28px` / `md: 32px` / `lg: 36px`，触控 `>= 44px`）、5 档圆角（`--radius-xs/sm/md/lg/pill`）、4 档动效时长（`--dur-1..4`）与 7 档 z-index（`--z-base..toast`），由 [`test_css_tokens.py`](library/tests/test_css_tokens.py) 强制校验。全站图标收敛至同源 SVG Sprite [`sprite.svg`](library/static/library/icons/sprite.svg)（描边 1.5，UI 16px、侧栏导航 20px）。
+- **收敛组件约定**：按钮收敛为 `.button` + `{primary | secondary | ghost | danger}` × `{sm | md}` 与 `.icon-button`（每视图至多 1 个 `primary`）；徽章收敛为 `.badge-status` / `.badge-neutral` / `.chip-filter`（“受限私有”使用中性色加锁图标）；所有资料列表复用 [`material_row.html`](templates/library/partials/material_row.html)（默认 56px / 紧凑 44px，支持个人密度偏好与无 JS 服务端 Cookie 持久化），页头复用 [`page_header.html`](templates/library/partials/page_header.html)（固定距顶 24px）。
+- **样式分层与模板拆包**：[`base.html`](templates/library/base.html) 按 `@layer` 级联顺序依次加载核心样式 [`app.css`](library/static/library/css/app.css)、浮层样式 [`app-overlays.css`](library/static/library/css/app-overlays.css) 与组件样式 [`app-widgets.css`](library/static/library/css/app-widgets.css)（兼容 `ManifestStaticFilesStorage`）；科研统计看板使用 [`stats.css`](library/static/library/css/stats.css) 渲染非缩放 12px 标签与自适应高度的原生 `<svg role="group">` 图表（零外部图表库）。资料详情页 [`detail.html`](templates/library/detail.html) 拆分为 6 个语义局部模板（`templates/library/partials/detail_{preview_workspace,notes_export_action,bibliography,versions_diff,annotations_relations,inspector_sidebar}.html`），采用通栏标题、单行 40px PDF 工具栏与右侧可折叠检查器（引用 / 元数据 / 生命周期 / 版本）。
 - **光学与阅读表面令牌**：全局 `:root` 在 [`app.css`](library/static/library/css/app.css) 定义 `--pdf-paper-bg: #ffffff` 与 `--media-backdrop: #0b0d10`，页面 CSS（如 [`detail.css`](library/static/library/css/detail.css)）严禁硬编码 `#fff` / `#000`。PDF 阅读器（[`teaminfo-pdf-viewer.mjs`](library/static/library/vendor/pdfjs/teaminfo-pdf-viewer.mjs)）支持 Strict-CSP 独立叠加 `<canvas>` 命中高亮、可复制当前页文本摘录抽屉、90° 顺/逆时针旋转、带视口虚拟化的连续垂直滚动模式、缩略图侧栏、当前页批注数量徽章、跨设备续读进度同步，以及纯 CSS 类 `.is-eyecare-paper` 护眼纸面切换（`@media (forced-colors: active)` 下强制重置为 `filter: none; background: Canvas; border-color: CanvasText;`）。
 - **跨浏览器 Popover / Anchor Positioning 与移动端抽屉无障碍**：严禁 `.detail-card` 嵌套 `.detail-card`（如详情页外部分享收拢为 `.detail-section` + `<details class="detail-shares-details">`）。全局唯一菜单使用 `@supports ((position-area: block-end) and (position-anchor: --a))`，同一列表多实例作用域菜单使用 `@supports ((position-area: block-end) and (position-anchor: --a) and (anchor-scope: --a))`，并在缺失支持时由 [`app-core.js`](library/static/library/js/app-core.js) 与 [`teaminfo-pdf-viewer.mjs`](library/static/library/vendor/pdfjs/teaminfo-pdf-viewer.mjs) 统一执行无内联 `style` 的定位回退与无 Popover API 回退（`ui-controls.js` 对挂入 `document.body` 的回退浮层排除 `popover.contains(event.target)` 点击误闭）。移动端导航抽屉展开时，为 `#workspace-nav-panel` 设置 `aria-modal="true"` 并对 `.workspace-content-col` 设置 `inert`。
 - **严格 `aria-current` 语义分层**：全页严格保持**唯一 1 个 `aria-current="page"`**（仅作用于左侧壳层 `<nav class="main-nav">` 或 `<nav class="sidebar-account-nav">` 当前路由）；`<main>` 内面包屑使用 `aria-current="location"`，筛选标签页、视图切换器、目录树节点、版本标签与目录大纲激活项使用 `aria-current="true"`。
