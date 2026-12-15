@@ -254,7 +254,9 @@ else
     exit 1
   fi
   TOC_OUTPUT=""
-  if command -v pg_restore >/dev/null 2>&1; then
+  if [[ -n "$CLI_COMPOSE_FILE" ]] && command -v docker >/dev/null 2>&1 && [[ -f "$COMPOSE_FILE" ]]; then
+    TOC_OUTPUT="$(docker compose "${COMPOSE_ARGS[@]}" exec -T "$DB_SERVICE" pg_restore --list < "$BUNDLE_DIR/db.dump")"
+  elif command -v pg_restore >/dev/null 2>&1; then
     TOC_OUTPUT="$(pg_restore --list "$BUNDLE_DIR/db.dump")"
   elif command -v docker >/dev/null 2>&1 && [[ -f "$COMPOSE_FILE" ]]; then
     TOC_OUTPUT="$(docker compose "${COMPOSE_ARGS[@]}" exec -T "$DB_SERVICE" pg_restore --list < "$BUNDLE_DIR/db.dump")"

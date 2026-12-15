@@ -536,6 +536,188 @@ def get_material_matched_pages_map(version_ids: list[int], query: str) -> dict[i
     }
 
 
+def fetch_extracted_text_windows_and_matched_pages(
+    snippet_version_ids,
+    matched_page_version_ids,
+    query: str,
+    *,
+    window_len: int = 800,
+    lead: int = 180,
+) -> tuple[dict[int, str], dict[int, dict]]:
+    """Fetch snippet windows and matched page summaries in one PG chunk query when both are needed."""
+    unique_snippet_ids = list(dict.fromkeys(int(vid) for vid in (snippet_version_ids or []) if vid))
+    unique_page_ids = list(dict.fromkeys(int(vid) for vid in (matched_page_version_ids or []) if vid))
+    cleaned_query = (query or "").replace("\x00", "").strip()[:200]
+    if not cleaned_query or (not unique_snippet_ids and not unique_page_ids):
+        return {}, {}
+
+    if connection.vendor != "postgresql" or not unique_snippet_ids or not unique_page_ids:
+        extracted_map = (
+            fetch_extracted_text_windows(unique_snippet_ids, cleaned_query, window_len=window_len, lead=lead)
+            if unique_snippet_ids
+            else {}
+        )
+        matched_pages_map = get_material_matched_pages_map(unique_page_ids, cleaned_query) if unique_page_ids else {}
+        return extracted_map, matched_pages_map
+
+    clauses = expand_query_clauses_with_synonyms(cleaned_query)
+    snippet_terms = _query_terms(cleaned_query)[:4]
+    if not clauses and not snippet_terms:
+        return {}, {}
+
+    all_vids = list(dict.fromkeys([*unique_snippet_ids, *unique_page_ids]))
+    snippet_vid_set = set(unique_snippet_ids)
+    page_vid_set = set(unique_page_ids)
+
+    page_clause_sqls: list[str] = []
+    page_params: list = []
+    for variants in clauses:
+        clause_tsquery, unindexable_vars = _build_clause_tsquery_parts(variants)
+        or_parts: list[str] = []
+        if clause_tsquery is not None:
+            or_parts.append("to_tsvector('simple', search_tokens) @@ to_tsquery('simple', %s)")
+            page_params.append(clause_tsquery)
+        for var in unindexable_vars:
+            or_parts.append("STRPOS(LOWER(content), LOWER(%s)) > 0")
+            page_params.append(var)
+        if or_parts:
+            page_clause_sqls.append("(" + " OR ".join(or_parts) + ")")
+    page_pred_sql = " AND ".join(page_clause_sqls) if page_clause_sqls else "FALSE"
+
+    snippet_tsquery, unindexable_snippet_terms = _build_clause_tsquery_parts(snippet_terms)
+    snippet_or_parts: list[str] = []
+    snippet_params: list = []
+    if snippet_tsquery is not None:
+        snippet_or_parts.append("to_tsvector('simple', search_tokens) @@ to_tsquery('simple', %s)")
+        snippet_params.append(snippet_tsquery)
+    for var in unindexable_snippet_terms:
+        snippet_or_parts.append("STRPOS(LOWER(content), LOWER(%s)) > 0")
+        snippet_params.append(var)
+    snippet_pred_sql = "(" + " OR ".join(snippet_or_parts) + ")" if snippet_or_parts else "FALSE"
+
+    if snippet_tsquery is not None and unindexable_snippet_terms:
+        snippet_idx_sql = "to_tsvector('simple', search_tokens) @@ to_tsquery('simple', %s)"
+        snippet_idx_params: list = [snippet_tsquery]
+    else:
+        snippet_idx_sql = "TRUE"
+        snippet_idx_params = []
+
+    same_pred = page_pred_sql == snippet_pred_sql and page_params == snippet_params
+    params: list = []
+    if same_pred:
+        # Single-clause query without synonyms: evaluate predicate once per row in WHERE.
+        candidates_cte = (
+            "WITH matched AS ("
+            "  SELECT id, version_id, seq, page_number, "
+            "         (version_id = ANY(%s)) AS is_page_match, "
+            "         (version_id = ANY(%s)) AS is_snippet_match, "
+            f"         ({snippet_idx_sql}) AS is_idx_match "
+            "  FROM library_materialtextchunk "
+            f"  WHERE version_id = ANY(%s) AND ({page_pred_sql})"
+            "), "
+        )
+        params.extend([unique_page_ids, unique_snippet_ids, *snippet_idx_params, all_vids, *page_params])
+    else:
+        candidates_cte = (
+            "WITH matched AS ("
+            "  SELECT id, version_id, seq, page_number, "
+            f"         (version_id = ANY(%s) AND ({page_pred_sql})) AS is_page_match, "
+            f"         (version_id = ANY(%s) AND ({snippet_pred_sql})) AS is_snippet_match, "
+            f"         ({snippet_idx_sql}) AS is_idx_match "
+            "  FROM library_materialtextchunk "
+            "  WHERE version_id = ANY(%s) "
+            f"    AND ((version_id = ANY(%s) AND ({page_pred_sql})) "
+            f"         OR (version_id = ANY(%s) AND ({snippet_pred_sql})))"
+            "), "
+        )
+        params.extend(
+            [
+                unique_page_ids,
+                *page_params,
+                unique_snippet_ids,
+                *snippet_params,
+                *snippet_idx_params,
+                all_vids,
+                unique_page_ids,
+                *page_params,
+                unique_snippet_ids,
+                *snippet_params,
+            ]
+        )
+
+    sql = (
+        candidates_cte + "first_chunk AS ("
+        "  SELECT DISTINCT ON (version_id) version_id, id "
+        "  FROM matched "
+        "  WHERE is_snippet_match "
+        "  ORDER BY version_id, is_page_match DESC, is_idx_match DESC, seq"
+        "), "
+        "pages AS ("
+        "  SELECT version_id, "
+        "         ARRAY_AGG(DISTINCT page_number ORDER BY page_number) "
+        "           FILTER (WHERE page_number IS NOT NULL) AS matched_pages "
+        "  FROM matched "
+        "  WHERE is_page_match "
+        "  GROUP BY version_id"
+        "), "
+        "chunked_snips AS ("
+        "  SELECT DISTINCT version_id "
+        "  FROM library_materialtextchunk "
+        "  WHERE version_id = ANY(%s)"
+        ") "
+        "SELECT v.version_id, p.matched_pages, "
+        "       CASE WHEN v.version_id = ANY(%s) THEN SUBSTRING(c.content, 1, %s) ELSE NULL END, "
+        "       (cs.version_id IS NOT NULL) AS has_chunks "
+        "FROM UNNEST(%s::bigint[]) AS v(version_id) "
+        "LEFT JOIN pages p ON p.version_id = v.version_id "
+        "LEFT JOIN first_chunk fc ON fc.version_id = v.version_id "
+        "LEFT JOIN library_materialtextchunk c ON c.id = fc.id "
+        "LEFT JOIN chunked_snips cs ON cs.version_id = v.version_id"
+    )
+    params.extend([unique_snippet_ids, unique_snippet_ids, TEXT_CHUNK_SIZE, all_vids])
+
+    with connection.cursor() as cursor:
+        cursor.execute(sql, params)
+        rows = cursor.fetchall()
+
+    pattern = _highlight_pattern(cleaned_query)
+    extracted_map: dict[int, str] = {}
+    matched_pages_map: dict[int, dict] = {}
+    unchunked_snippet_ids: list[int] = []
+    for vid, pages_arr, chunk, has_chunks in rows:
+        vid = int(vid)
+        if vid in snippet_vid_set:
+            if chunk is not None:
+                text = chunk or ""
+                if len(text) > window_len:
+                    match = pattern.search(text) if pattern is not None else None
+                    start = max(0, match.start() - lead) if match is not None else 0
+                    text = text[start : start + window_len]
+                extracted_map[vid] = text
+            elif not has_chunks:
+                unchunked_snippet_ids.append(vid)
+        if vid in page_vid_set and pages_arr:
+            pages = [int(p) for p in pages_arr if p is not None]
+            if pages:
+                matched_pages_map[vid] = {
+                    "matched_page": pages[0],
+                    "matched_page_count": len(pages),
+                    "matched_pages": pages[:3],
+                }
+
+    if unchunked_snippet_ids:
+        terms = _query_terms(cleaned_query)[:4]
+        if terms:
+            substr_fn = _compat(
+                "_fetch_extracted_text_windows_substr",
+                _fetch_extracted_text_windows_substr,
+                _ORIG_FETCH_EXTRACTED_TEXT_WINDOWS_SUBSTR,
+            )
+            extracted_map.update(substr_fn(unchunked_snippet_ids, terms, window_len=window_len, lead=lead))
+
+    return extracted_map, matched_pages_map
+
+
 def search_passages_page(
     query: str,
     user,

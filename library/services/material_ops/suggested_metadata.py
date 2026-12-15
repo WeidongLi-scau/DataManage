@@ -9,12 +9,12 @@ from django.utils.dateparse import parse_date, parse_datetime
 from ...models import Folder, Material, PublicationMetadata
 from ...permissions import (
     _UNSET,
-    _material_is_locked,
     accessible_materials,
     can_edit_material,
     can_modify_material_content,
     is_restricted_security_role,
     is_unrestricted_staff,
+    locked_folder_tree_id_set,
     managed_group_id_set,
 )
 from ..audit import build_audit_diff
@@ -1082,6 +1082,14 @@ def collect_suggested_metadata_queue_entries(
         batch = list(qs[offset : offset + step])
         if not batch:
             break
+        batch_folders = []
+        for mat in batch:
+            if mat.folder_id and mat.folder is not None and not mat.is_locked:
+                batch_folders.append(mat.folder)
+                f_cache = getattr(getattr(mat.folder, "_state", None), "fields_cache", None)
+                if isinstance(f_cache, dict) and f_cache.get("parent") is not None:
+                    batch_folders.append(f_cache["parent"])
+        locked_folder_ids = locked_folder_tree_id_set(batch_folders) if batch_folders else set()
         for mat in batch:
             ver = mat.current_version
             sugg_raw = getattr(ver, "suggested_metadata", None)
@@ -1103,8 +1111,10 @@ def collect_suggested_metadata_queue_entries(
             if not is_pub_or_thesis and {f["key"] for f in blank_fields} <= {"author"}:
                 continue
             is_archived = mat.lifecycle_status == Material.LifecycleStatus.ARCHIVED
-            is_locked = _material_is_locked(mat) or (
-                is_archived and not mod_fn(user, mat, managed_group_ids=resolved_managed_ids, token=token)
+            is_locked = (
+                bool(mat.is_locked)
+                or (mat.folder_id in locked_folder_ids)
+                or (is_archived and not mod_fn(user, mat, managed_group_ids=resolved_managed_ids, token=token))
             )
             entries.append(
                 {

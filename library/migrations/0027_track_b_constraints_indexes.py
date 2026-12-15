@@ -79,6 +79,11 @@ def cleanup_track_b_data(apps, schema_editor):
     ChunkedUploadSession = apps.get_model("library", "ChunkedUploadSession")
     ChunkedUploadSession.objects.using(db_alias).filter(total_size__lt=0).update(total_size=0)
 
+    # Flush deferred FK triggers before AddConstraint creates unique indexes in the same PG transaction.
+    if schema_editor.connection.vendor == "postgresql":
+        with schema_editor.connection.cursor() as cursor:
+            cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
+
 
 class Migration(migrations.Migration):
     dependencies = [
