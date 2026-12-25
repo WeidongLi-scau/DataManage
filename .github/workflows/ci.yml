@@ -591,7 +591,7 @@ jobs:
           " | tail -n 1 | tr -d '\r')
           gunicorn config.wsgi:application --bind 127.0.0.1:18000 --workers 2 --timeout 60 &
           GUNICORN_PID=$!
-          python manage.py rqworker search default &
+          python manage.py rqworker search notifications default ocr &
           WORKER_PID=$!
           python - <<'PY'
           from pathlib import Path

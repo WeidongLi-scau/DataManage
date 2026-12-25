@@ -460,17 +460,28 @@ class LiveNginxEdgeTopologyTests(unittest.TestCase):
 
     @classmethod
     def _wait_until_ready(cls, material_id: str, timeout: float = 45.0):
-        detail_url = urljoin(cls.base_url, f"materials/{material_id}/")
+        status_url = urljoin(cls.base_url, f"materials/{material_id}/status/")
         deadline = time.monotonic() + timeout
+        last_status = None
         while time.monotonic() < deadline:
-            resp = cls.session.get(detail_url, timeout=10)
+            resp = cls.session.get(status_url, timeout=10)
             resp.raise_for_status()
-            if 'class="processing-pill ready"' in resp.text or "已完成" in resp.text:
+            payload = resp.json()
+            status = payload.get("status") or payload.get("processing_status")
+            last_status = status
+            if status == "ready":
                 return
-            if 'class="processing-pill failed"' in resp.text or "解析失败" in resp.text:
-                raise AssertionError(f"Worker marked material {material_id} as FAILED")
-            time.sleep(0.5)
-        raise TimeoutError(f"Timed out waiting for worker to process material {material_id}")
+            if status == "failed":
+                err = payload.get("error_message") or ""
+                detail = f": {err}" if err else ""
+                raise AssertionError(f"Worker marked material {material_id} as FAILED{detail}")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(0.5, remaining))
+        raise TimeoutError(
+            f"Timed out waiting for worker to process material {material_id} (last_status={last_status!r})"
+        )
 
     def _assert_aligned_security_headers(self, headers):
         self.assertEqual(headers.get("X-Content-Type-Options"), "nosniff")

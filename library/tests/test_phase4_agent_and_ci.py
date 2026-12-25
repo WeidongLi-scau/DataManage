@@ -1164,6 +1164,69 @@ class Phase4CliUploadAndHttpHardeningTests(LiveServerTestCase):
             tls_srv.shutdown()
             tls_srv.server_close()
 
+    def test_live_nginx_edge_wait_until_ready_uses_status_endpoint(self):
+        import re
+
+        import requests
+
+        from tests.integration.test_nginx_edge import LiveNginxEdgeTopologyTests
+
+        def _make_material(title: str, status: str, *, error_message: str = "") -> Material:
+            mat = Material.objects.create(title=title, uploaded_by=self.user, folder=self.folder)
+            mat.groups.add(self.private_group)
+            ver = MaterialVersion.objects.create(
+                material=mat,
+                version_number=1,
+                original_file=SimpleUploadedFile(f"{status}.txt", b"hello", content_type="text/plain"),
+                original_name=f"{status}.txt",
+                extension=".txt",
+                file_size=5,
+                status=status,
+                error_message=error_message,
+                created_by=self.user,
+            )
+            mat.current_version = ver
+            mat.save(update_fields=["current_version"])
+            return mat
+
+        with override_settings(MEDIA_ROOT=self.temp_dir / "files"):
+            ready_mat = _make_material("Ready Edge Sample", MaterialVersion.Status.READY)
+            failed_mat = _make_material(
+                "Failed Edge Sample",
+                MaterialVersion.Status.FAILED,
+                error_message="mock ocr failure",
+            )
+            pending_mat = _make_material("Pending Edge Sample", MaterialVersion.Status.PENDING)
+
+        base_url = self.live_server_url.rstrip("/") + "/"
+        sess = requests.Session()
+        self.addCleanup(sess.close)
+        login_url = f"{base_url}login/"
+        login_page = sess.get(login_url, timeout=10)
+        login_page.raise_for_status()
+        csrf = sess.cookies.get("csrftoken") or re.search(
+            r'name="csrfmiddlewaretoken"\s+value="([^"]+)"', login_page.text
+        ).group(1)
+        login_resp = sess.post(
+            login_url,
+            data={"username": self.user.username, "password": "Password123!", "csrfmiddlewaretoken": csrf},
+            headers={"Referer": login_url},
+            allow_redirects=True,
+            timeout=10,
+        )
+        self.assertEqual(login_resp.status_code, 200)
+        self.assertNotIn("/login/", login_resp.url)
+
+        with (
+            mock.patch.object(LiveNginxEdgeTopologyTests, "base_url", base_url),
+            mock.patch.object(LiveNginxEdgeTopologyTests, "session", sess, create=True),
+        ):
+            LiveNginxEdgeTopologyTests._wait_until_ready(str(ready_mat.pk), timeout=1.0)
+            with self.assertRaisesRegex(AssertionError, r"FAILED.*mock ocr failure"):
+                LiveNginxEdgeTopologyTests._wait_until_ready(str(failed_mat.pk), timeout=1.0)
+            with self.assertRaises(TimeoutError):
+                LiveNginxEdgeTopologyTests._wait_until_ready(str(pending_mat.pk), timeout=0.2)
+
 
 class Phase4McpServerTests(LiveServerTestCase):
     """R6.2 regressions for skills/teaminfo-library/scripts/teaminfo_mcp.py and skill_bundle_available."""
@@ -1585,6 +1648,16 @@ class Phase4BenchmarkAndCiRegressionTests(TestCase):
         self.assertIn("PostgresAndServicesTopologyTests", pg_runs)
         self.assertIn("NginxEdgeConfigTests", pg_runs)
         self.assertIn("LiveNginxEdgeTopologyTests", pg_runs)
+        rqworker_lines = [line.strip() for line in pg_runs.splitlines() if "manage.py rqworker" in line]
+        self.assertEqual(len(rqworker_lines), 1, f"Expected 1 rqworker command in CI, got: {rqworker_lines}")
+        rqworker_tokens = rqworker_lines[0].rstrip("&").split()
+        rqworker_queues = set(rqworker_tokens[rqworker_tokens.index("rqworker") + 1 :])
+        for required_queue in ("search", "notifications", "default", "ocr"):
+            self.assertIn(
+                required_queue,
+                rqworker_queues,
+                f"CI rqworker must consume '{required_queue}' queue (found: {rqworker_lines[0]})",
+            )
         self.assertIn("restore-check.sh", pg_runs)
         self.assertIn("restore.sh", pg_runs)
         bench_lines = [line.strip() for line in pg_runs.splitlines() if "benchmark_scale.py" in line]
