@@ -72,7 +72,10 @@ SQL_QUERY_BUDGETS: dict[str, int] = {
     "review_dispatch": 18,
     "dashboard": 22,
     "dashboard_overdue": 10,
+    "dashboard_unchecked": 10,
+    "dashboard_recheck": 16,
     "plan": 12,
+    "plan_responsibilities": 14,
     "timeline": 12,
     "targets": 10,
     "report": 16,
@@ -1098,6 +1101,9 @@ def _planning_routes(group_id: int) -> list[tuple[str, str]]:
     plan = f"/projects/{group_id}/plan/"
     return [
         ("plan", plan),
+        ("plan_responsibilities", f"{plan}?view=responsibilities&scope=all"),
+        ("dashboard_unchecked", f"/projects/dashboard/?project={group_id}&queue=unchecked"),
+        ("dashboard_recheck", f"/projects/dashboard/?project={group_id}&queue=recheck"),
         ("timeline", f"{plan}?view=timeline"),
         ("targets", f"{plan}?view=targets"),
         ("report", f"/projects/{group_id}/report/"),

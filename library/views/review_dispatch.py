@@ -1,3 +1,4 @@
+from datetime import timedelta
 from urllib.parse import urlencode
 
 from django.contrib import messages
@@ -83,6 +84,7 @@ def review_dispatch(request):
         return render(request, template, dict(context, conflict=True), status=409)
     stats = dispatch.projections(people, loads, rows)
     context.update(
+        filtered=bool(query or due),
         rows=rows,
         stats=stats,
         scale=max([s["after"] for s in stats] + [1]),
@@ -90,7 +92,9 @@ def review_dispatch(request):
         error=error,
         plan=plan,
         has_options=any(row.options for row in rows),
-        count=sum(s["added"] for s in stats),
+        batch=dispatch.batch_summary(rows, today),
+        quick_dates=[(days, today + timedelta(days=days)) for days in (3, 7)],
+        next_project=next((p for p in projects if p.pk != group.pk and p.pending), None),
         ticket=dispatch.ticket(user, group, items, plan if preview else None),
     )
     return render(request, template, context, status=400 if error else 200)

@@ -124,7 +124,7 @@ class DashboardDeliveryTests(TestCase):
         self.assert_queues(missing=[shared], unchecked=[shared])
         self.assertEqual(
             delivery_summary(self.member, self.other),
-            dict(total=0, complete=0, missing=0, changed=0, unchecked=0, folders=None),
+            dict(total=0, complete=0, missing=0, changed=0, unchecked=0, gap=0, recheck=0, folders=None),
         )
         self.assertFalse(delivery_queue(self.member, self.other, "missing").exists())
         self.other.members.add(self.member)

@@ -31,7 +31,7 @@
           <p class="pd-note">{{ item.get_record_type_display }} · {{ item.get_lifecycle_status_display }} · {{ item.updated_at|date:"Y-m-d" }} 更新</p>
         </div>
         {% if record_anchor %}
-          <a href="{% url 'research_record' item.pk %}?dashboard={{ item.dashboard_token|urlencode }}#{{ record_anchor }}">{% if record_anchor == 'delivery' %}交付核对{% else %}实验复验{% endif %}</a>
+          <a href="{% url 'research_record' item.pk %}?dashboard={{ item.dashboard_token|urlencode }}#{{ record_anchor }}">{% if queue == 'unchecked' %}首次核对{% elif queue == 'gap' %}查看缺项{% elif queue == 'recheck' %}复核补交{% elif record_anchor == 'delivery' %}交付核对{% else %}实验复验{% endif %}</a>
         {% elif item.lifecycle_status == 'in_review' %}
           {% include "library/partials/project_dashboard_due.html" with due=item.due_date %}
         {% endif %}

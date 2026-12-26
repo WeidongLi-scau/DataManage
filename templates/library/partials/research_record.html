@@ -31,19 +31,51 @@
     </details>
   {% endif %}
   <progress value="{{ complete }}" max="{{ rows|length }}" aria-label="已核对交付项"></progress>
-  <p class="muted">当前可见范围已核对 {{ complete }}/{{ rows|length }} 项（含说明不适用）。负责人按当前版本核对，换版后重新确认。缺少材料时请先上传并建立关联。</p>
+  <p class="muted">当前可见范围已核对 {{ complete }}/{{ rows|length }} 项（含说明不适用）。换版后需重新确认。负责人可先登记缺项，再安排补交。任务完成后仍需核验证据。</p>
   {% for row in rows %}
-  <div class="rd-item">
-    <div class="rd-line"><h3>{{ row.label }}{% if not row.optional or row.kind in material.delivery_required %} · 必交{% endif %}</h3>
+  <div class="rd-item" id="delivery-{{ row.kind }}">
+    <div class="rd-line"><h3>{{ row.label }}{% if row.required %} · 必交{% endif %}</h3>
       {% if row.valid %}<span class="badge-status is-ok">{% if row.check.waived %}不适用{% else %}已核对{% endif %}</span>
+      {% elif row.recheck %}<span class="badge-neutral">补交待复核</span>
+      {% elif row.in_progress %}<span class="badge-neutral">待补交</span>
+      {% elif row.gap %}<span class="badge-neutral">已登记缺项</span>
       {% elif row.check %}<span class="badge-neutral">需复核</span>{% else %}<span class="muted">待核对</span>{% endif %}
     </div>
-    {% if row.check %}<p>{{ row.check.checked_by|display_name }} · {{ row.check.created_at|date:"Y-m-d H:i" }} · v{{ row.check.version.version_number }} {{ row.check.note }}</p>
+    {% if row.check %}<p>{{ row.check.checked_by|display_name }} · {{ row.check.created_at|date:"Y-m-d H:i" }} · v{{ row.check.version.version_number }} {% if row.check.gap %}缺项说明 · {% endif %}{{ row.check.note }}</p>
       {% if row.evidence %}<a href="{% url 'version_preview' row.evidence.pk row.check.evidence_id %}">{{ row.evidence.title }} · v{{ row.check.evidence.version_number }}</a>{% endif %}
     {% endif %}
-    {% if can_check %}
-    <details><summary>{% if row.check %}重新核对{% else %}核对{{ row.label }}{% endif %}</summary>
+    {% if row.task %}
+      <div class="rd-line">
+        <a href="{% url 'project_plan' row.task.group_id %}?task={{ row.task.pk }}">补交任务 #{{ row.task.pk }} · {{ row.task.get_status_display }}</a>
+        <span>{{ row.task.group.name }} · {{ row.task.assignee|display_name }} · {{ row.task.deadline|date:"Y-m-d" }} 截止</span>
+      </div>
+      {% if row.in_progress %}<p class="muted">请先补齐资料，再到项目任务标记完成。</p>{% endif %}
+    {% endif %}
+    {% if can_check and not row.in_progress %}
+    {% if row.can_assign %}
+      <details><summary>创建补交任务</summary>
+        <p class="muted">选择一个项目安排补交。任务会出现在负责人的日程中，缺项说明仅在资料页展示。</p>
+        {% for group in groups %}
+          <form method="post">{% csrf_token %}
+            <input type="hidden" name="signature" value="{{ signature }}"><input type="hidden" name="version" value="{{ material.current_version_id }}">
+            <input type="hidden" name="kind" value="{{ row.kind }}"><input type="hidden" name="gap" value="{{ row.check.pk }}"><input type="hidden" name="group" value="{{ group.pk }}">
+            <strong>{{ group.name }}</strong>
+            {% if group.assignees %}
+              <div class="rd-grid">
+                <label>补交负责人<select name="assignee" required><option value="">请选择项目成员</option>
+                  {% for person in group.assignees %}<option value="{{ person.pk }}">{{ person|display_name }} · @{{ person.username }}</option>{% endfor %}
+                </select></label>
+                <label>补交截止日期<input type="date" name="deadline" required min="{{ today|date:'Y-m-d' }}" max="9998-12-31"></label>
+              </div>
+              <button class="button primary" name="action" value="followup">确认创建补交任务</button>
+            {% else %}<p class="muted">没有可选的项目成员。</p>{% endif %}
+          </form>
+        {% empty %}<p class="muted">当前没有可指派的项目。</p>{% endfor %}
+      </details>
+    {% endif %}
+    <details><summary>{% if row.recheck %}复核补交证据{% elif row.check %}重新核对{% else %}核对{{ row.label }}{% endif %}</summary>
       <form method="post">{% csrf_token %}<input type="hidden" name="signature" value="{{ signature }}"><input type="hidden" name="version" value="{{ material.current_version_id }}"><input type="hidden" name="kind" value="{{ row.kind }}">
+        <input type="hidden" name="previous" value="{{ row.previous }}">
         {% if row.optional %}
           <label>证据版本<select name="evidence"><option value="">选择已关联的附件</option>{% for obj in related %}<option value="{{ obj.current_version_id }}">{{ obj.title }} · v{{ obj.current_version.version_number }}</option>{% endfor %}</select></label>
           {% if row.kind not in material.delivery_required %}<label class="rd-check"><input type="checkbox" name="waived" value="1">本项不适用（须填写理由）</label>{% endif %}
@@ -52,11 +84,22 @@
         <button class="button secondary" name="action" value="check">确认核对</button>
       </form>
     </details>
+    {% if row.required and not row.can_assign %}
+      <details><summary>{% if row.gap %}重新登记缺项{% else %}登记缺项{% endif %}</summary>
+        <form method="post">{% csrf_token %}
+          <input type="hidden" name="signature" value="{{ signature }}"><input type="hidden" name="version" value="{{ material.current_version_id }}">
+          <input type="hidden" name="kind" value="{{ row.kind }}"><input type="hidden" name="previous" value="{{ row.previous }}">
+          <label>缺项说明<textarea name="note" required maxlength="500" rows="2" placeholder="请说明缺少的内容和补交要求"></textarea></label>
+          <p class="muted">保存后本项按未齐统计，暂不指派任务。</p>
+          <button class="button secondary" name="action" value="gap">确认登记缺项</button>
+        </form>
+      </details>
+    {% endif %}
     {% endif %}
   </div>
   {% endfor %}
   {% if history %}<details><summary>核对历史</summary>
-    {% for item in history %}<p>v{{ item.version.version_number }} · {{ item.get_kind_display }} · {{ item.required|yesno:"必交,可选" }} · {{ item.checked_by|display_name }} · {{ item.created_at|date:"Y-m-d H:i" }} {% if item.waived %}不适用{% endif %} {{ item.note }} {% if item.evidence_id %}<a href="{% url 'version_preview' item.evidence.material_id item.evidence_id %}">证据 v{{ item.evidence.version_number }}</a>{% endif %}</p>{% endfor %}
+    {% for item in history %}<p>v{{ item.version.version_number }} · {{ item.get_kind_display }} · {{ item.required|yesno:"必交,可选" }} · {{ item.checked_by|display_name }} · {{ item.created_at|date:"Y-m-d H:i" }} {% if item.gap %}登记缺项{% elif item.waived %}不适用{% else %}核对通过{% endif %} {{ item.note }} {% if item.evidence_id %}<a href="{% url 'version_preview' item.evidence.material_id item.evidence_id %}">证据 v{{ item.evidence.version_number }}</a>{% endif %}</p>{% endfor %}
   </details>{% endif %}
 </section>
 

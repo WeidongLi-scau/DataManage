@@ -1523,6 +1523,9 @@ class Phase4BenchmarkAndCiRegressionTests(TestCase):
                 "quick_search",
                 "api_materials",
                 "api_workspace_recent",
+                "plan_responsibilities",
+                "dashboard_unchecked",
+                "dashboard_recheck",
             ):
                 self.assertIn(required_label, sql_labels)
                 self.assertIn(required_label, http_labels)

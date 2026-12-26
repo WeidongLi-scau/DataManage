@@ -88,7 +88,12 @@ class ResearchDeskBrowserTests(unittest.TestCase):
             await p.getByRole('button',{name:'确认保存任务'}).click();
             await p.getByRole('link',{name:'我的任务',exact:true}).click();
             await p.locator('.task-search input[name=q]').fill('Repeat');
-            await p.locator('.task-search button.button.primary').click();
+            // With scripts disabled a click can resolve before the new page's stylesheets load.
+            await Promise.all([
+              p.waitForNavigation({waitUntil:'load'}),
+              p.locator('.task-search button.button.primary').click(),
+            ]);
+            await p.locator('.task-item').first().waitFor();
             if(await p.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('task overflow');
             const [file]=await Promise.all([p.waitForEvent('download'),p.getByRole('link',{name:'导出筛选日历'}).click()]);
             if(!file.suggestedFilename().endsWith('.ics'))throw Error('calendar extension');
@@ -97,7 +102,8 @@ class ResearchDeskBrowserTests(unittest.TestCase):
             await p.goto('/research/?q=Sample');
             await p.locator('select[name=status]').selectOption('missing');
             await p.locator('.rd-search').getByRole('button',{name:'搜索',exact:true}).click();
-            await p.getByText('缺必交项 · 定稿文件').waitFor();
+            await p.getByText('从未核对 · 首次核对').waitFor();
+            if(await p.getByText('缺必交项 · 定稿文件').count()) throw Error('unchecked mislabeled as missing');
             await p.locator('.rd-row .rd-title').first().click();
             await p.getByRole('link',{name:'返回筛选结果'}).click();
             if(!p.url().includes('#record-')||!p.url().includes('status=missing')) throw Error('lost list state');

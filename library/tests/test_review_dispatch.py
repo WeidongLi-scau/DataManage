@@ -6,7 +6,8 @@ from django.test import TestCase, TransactionTestCase, skipUnlessDBFeature
 from django.utils import timezone
 
 from library.models import ArchiveGroup, AuditLog, Material, Notification, UserAccountState
-from library.services.material_ops import BulkOrganizeConflictError, update_material_review_metadata
+from library.services.material_ops import BulkOrganizeConflictError
+from library.services.material_ops.lifecycle import _save_review_metadata
 
 User = get_user_model()
 
@@ -77,6 +78,138 @@ class ReviewDispatchTests(TestCase):
         self.assertEqual(AuditLog.objects.filter(action="material.reviewer.assign").count(), 2)
         self.assertEqual(Notification.objects.filter(kind=Notification.Kind.REVIEW_ASSIGNED).count(), 2)
 
+    def test_preview_counts_only_selected_final_dates_and_keeps_overdue(self):
+        self.second.due_date = self.today - timedelta(days=2)
+        self.second.save()
+        skipped = self.item("未选择")
+        for fields, expected in (
+            ({"deadline": ""}, (2, 1, 1, 1, 1)),
+            ({"deadline": "", f"reviewer_{self.second.pk}": ""}, (1, 0, 1, 2, 0)),
+            ({}, (2, 2, 0, 1, 1)),
+            ({"replace": "yes"}, (2, 2, 0, 1, 0)),
+        ):
+            with self.subTest(fields=fields):
+                preview = self.client.post(self.url, self.selection(**fields))
+                self.assertContains(preview, "可导出")
+                summary = preview.context["batch"]
+                self.assertEqual(
+                    tuple(summary[k] for k in ("selected", "dated", "undated", "skipped", "overdue")), expected
+                )
+                self.assertEqual(summary["selected"], summary["dated"] + summary["undated"])
+                edit = self.client.post(self.url, {"action": "edit", "ticket": preview.context["ticket"]})
+                self.assertEqual(edit.context["batch"], summary)
+                self.assertIsNone(next(r.selected for r in edit.context["rows"] if r.item == skipped))
+                self.assert_unchanged()
+
+    def test_next_project_uses_live_queue_without_exposing_unmanaged_projects(self):
+        self.private.managers.add(self.lead)
+        self.private.members.add(self.a)
+        shared = self.item("shared")
+        shared.groups.add(self.private)
+        next_item = self.item("next")
+        next_item.groups.set([self.private])
+        plan = self.plan(**{f"reviewer_{shared.pk}": self.a.pk})
+        response = self.client.post(self.url, plan, follow=True)
+        self.assertContains(response, "本项目剩余 0 份")
+        self.assertContains(response, "下一个项目")
+        self.assertEqual(response.context["next_project"].pending, 1)
+        self.assertEqual(response.context["next_project"].pk, self.private.pk)
+        self.private.managers.remove(self.lead)
+        self.assertNotContains(self.client.get(self.url), self.private.name)
+
+    def test_shared_and_undated_picks_match_agenda_calendar_for_reviewer(self):
+        self.private.managers.add(self.lead)
+        self.private.members.add(self.a)
+        self.second.groups.add(self.private)
+        preview = self.client.post(self.url, self.selection(deadline="", **{f"reviewer_{self.second.pk}": self.a.pk}))
+        result = preview.context["batch"]
+        self.assertEqual((result["selected"], result["dated"], result["undated"]), (2, 1, 1))
+        self.assertEqual(
+            self.client.post(self.url, dict(action="confirm", ticket=preview.context["ticket"])).status_code, 302
+        )
+        self.client.force_login(self.a)
+        agenda = self.client.get("/workbench/agenda/?source=review")
+        self.assertEqual(agenda.context["page"].paginator.count, result["selected"])
+        self.assertEqual(agenda.context["undated"], result["undated"])
+        calendar = self.client.get("/workbench/agenda/?source=review&export=ics").content
+        self.assertEqual(calendar.count(b"BEGIN:VEVENT"), result["dated"])
+        self.assertIn(f"/materials/{self.second.pk}/".encode(), calendar)
+        self.assertNotIn(b"agenda=", calendar)
+
+    def test_actor_account_checked_after_waiting_for_batch_lock(self):
+        from library.services import review_dispatch as dispatch
+
+        items = [self.first, self.second]
+        expected = dispatch.snapshot(items)
+        plan = dict(picks={str(self.first.pk): self.a.pk}, deadline="", replace=False)
+        lock = dispatch._lock_batch
+
+        def wait_for_role_change(snapshot):
+            lock(snapshot)
+            UserAccountState.objects.update_or_create(user=self.lead, defaults={"security_role": "auditor"})
+
+        with (
+            patch.object(dispatch, "_lock_batch", side_effect=wait_for_role_change),
+            self.assertRaises(dispatch.PlanChanged),
+        ):
+            dispatch.apply_plan(self.lead, self.group, expected, plan, self.today, None)
+        self.assert_unchanged()
+
+    def test_confirmation_query_growth_and_side_effects(self):
+        from django.db import connection, transaction
+        from django.test.utils import CaptureQueriesContext
+
+        from library.models import MaterialVersion
+
+        for i in range(23):
+            self.item(f"batch {i}")
+        Material.objects.update(due_date=None)
+        version = MaterialVersion.objects.create(material=self.first, created_by=self.lead, version_number=1)
+        Material.objects.filter(pk=self.first.pk).update(current_version=version)
+        self.client.get(self.url)
+        for n in (1, 5, 25):
+            with self.subTest(size=n), transaction.atomic():
+                page = self.client.get(self.url)
+                selected = page.context["rows"][:n]
+                preview = self.client.post(
+                    self.url,
+                    {
+                        "action": "preview",
+                        "ticket": page.context["ticket"],
+                        "deadline": str(self.today),
+                        **{f"reviewer_{r.item.pk}": r.suggested for r in selected},
+                    },
+                )
+                with (
+                    patch("library.views.review_dispatch._call_enqueue_index_materials") as index,
+                    patch("library.services.notifications.enqueue_notification_dispatch") as send,
+                    self.captureOnCommitCallbacks(execute=True),
+                    CaptureQueriesContext(connection) as queries,
+                ):
+                    result = self.client.post(self.url, {"action": "confirm", "ticket": preview.context["ticket"]})
+                    self.assertEqual(result.status_code, 302)
+                    index.assert_not_called()
+                    send.assert_not_called()
+                self.assertEqual(AuditLog.objects.filter(action="material.reviewer.assign").count(), n)
+                self.assertEqual(AuditLog.objects.filter(action="material.update").count(), n)
+                self.assertEqual(Notification.objects.filter(kind="review_assigned").count(), n)
+                self.assertEqual(send.call_count, n)
+                index.assert_called_once()
+                self.assertEqual(
+                    Material.objects.filter(assigned_reviewer__isnull=False, due_date=self.today).count(), n
+                )
+                self.assertCountEqual(
+                    [k for call in index.call_args_list for k in call.args[0]], [r.item.pk for r in selected]
+                )
+                self.assertCountEqual(
+                    [k for call in index.call_args_list for k in call.kwargs["version_ids"]],
+                    [version.pk] if n == 25 else [],
+                )
+                reads = sum(q["sql"].startswith("SELECT") for q in queries)
+                self.assertLessEqual(reads, 30)
+                self.assertLessEqual(len(queries), 34 + 4 * n)
+                transaction.set_rollback(True)
+
     def test_override_skip_and_edit(self):
         plan = self.plan(**{f"reviewer_{self.first.pk}": "", "replace": "yes"})
         edit = self.client.post(self.url, plan | {"action": "edit"})
@@ -93,12 +226,65 @@ class ReviewDispatchTests(TestCase):
         for change in [
             {f"reviewer_{self.first.pk}": self.other.pk},
             {f"reviewer_{self.first.pk}": self.lead.pk},
+            {f"reviewer_{self.first.pk}": [self.a.pk, self.b.pk]},
+            {"deadline": [str(self.today), str(self.today + timedelta(days=1))]},
+            {"replace": ["yes", "no"]},
             {"action": "confirm"},
             {"ticket": "broken"},
         ]:
             self.assertEqual(self.client.post(self.url, data | change).status_code, 409)
         for deadline in ["bad-date", str(self.today - timedelta(days=1))]:
             self.assertContains(self.client.post(self.url, data | {"deadline": deadline}), "截止日期", status_code=400)
+        self.assert_unchanged()
+
+    def test_reviewer_disabled_or_restricted_between_preview_and_commit(self):
+        plan = self.plan()
+        User.objects.filter(pk=self.b.pk).update(is_active=False)
+        self.assertEqual(self.client.post(self.url, plan).status_code, 409)
+        User.objects.filter(pk=self.b.pk).update(is_active=True, is_staff=True)
+        UserAccountState.objects.update_or_create(
+            user=self.b, defaults={"security_role": UserAccountState.SecurityRole.OPS_ADMIN}
+        )
+        self.assertEqual(self.client.post(self.url, plan).status_code, 409)
+        self.assert_unchanged()
+
+    def test_assignment_to_manager_skips_self_notification_and_preserves_notes(self):
+        self.first.uploaded_by = self.a
+        self.first.due_note = "原期限说明"
+        self.first.save()
+        self.second.due_note = "请核对附表"
+        self.second.save()
+        plan = self.plan(**{f"reviewer_{self.first.pk}": self.lead.pk})
+        self.assertEqual(self.client.post(self.url, plan).status_code, 302)
+        self.first.refresh_from_db()
+        self.assertEqual(self.first.assigned_reviewer_id, self.lead.pk)
+        self.assertEqual(self.first.due_note, "原期限说明")
+        notice = Notification.objects.get(kind="review_assigned")
+        self.assertEqual((notice.recipient, notice.material, notice.group), (self.b, self.second, self.group))
+        self.assertEqual(notice.metadata, {"due_note": "请核对附表", "due_date": self.second.due_date.isoformat()})
+
+    def test_shared_material_requires_current_access_to_every_private_project(self):
+        self.private.managers.add(self.lead)
+        self.private.members.add(self.a)
+        self.first.groups.add(self.private)
+        plan = self.plan()
+        self.private.members.remove(self.a)
+        self.assertEqual(self.client.post(self.url, plan).status_code, 409)
+        self.assert_unchanged()
+        self.private.members.add(self.a)
+        self.private.managers.remove(self.lead)
+        self.assertEqual(self.client.post(self.url, plan).status_code, 409)
+        self.assert_unchanged()
+
+    def test_locked_folder_outside_project_requires_management_by_actor(self):
+        from library.models import Folder
+
+        self.private.managers.add(self.a)
+        self.group.managers.add(self.a)
+        self.first.folder = Folder.objects.create(group=self.private, name="外部目录", is_locked=True)
+        self.first.save()
+        plan = self.plan()
+        self.assertEqual(self.client.post(self.url, plan).status_code, 409)
         self.assert_unchanged()
 
     def test_actor_and_project_bound_to_preview(self):
@@ -130,10 +316,14 @@ class ReviewDispatchTests(TestCase):
             calls.append(args[1].pk)
             if len(calls) == 2:
                 raise BulkOrganizeConflictError([])
-            return update_material_review_metadata(*args, **kwargs)
+            return _save_review_metadata(*args, **kwargs)
 
-        with patch("library.services.review_dispatch.update_material_review_metadata", side_effect=conflict):
+        with (
+            patch("library.services.review_dispatch._save_review_metadata", side_effect=conflict),
+            self.captureOnCommitCallbacks() as callbacks,
+        ):
             response = self.client.post(self.url, plan)
+        self.assertEqual(callbacks, [])
         self.assertEqual(response.status_code, 409)
         self.assertEqual(len(calls), 2)
         self.assert_unchanged()

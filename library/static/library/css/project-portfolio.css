@@ -105,7 +105,7 @@
     .pf-grid > :is(a, span) { flex-direction: column; min-block-size: 3.25rem; gap: var(--space-1); }
     .pf-label { font-size: var(--fs-12); color: var(--muted); }
     .pf-head { display: none; }
-    .pf-name { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+    .pf-name { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
     .pf-name > a { flex-shrink: 0; }
     .pf-person { grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
     .pf-person > div:first-child { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }

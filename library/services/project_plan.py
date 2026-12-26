@@ -9,7 +9,12 @@ from django.http import Http404
 from django.shortcuts import get_object_or_404
 
 from library.models import GroupMembership, ProjectMilestone, ProjectTask
-from library.permissions import RESTRICTED_SECURITY_ROLES, accessible_groups
+from library.permissions import (
+    RESTRICTED_SECURITY_ROLES,
+    accessible_groups,
+    is_restricted_security_role,
+    is_unrestricted_staff,
+)
 from library.services.research import group_people
 from library.services.validation import parse_ascii_int, parse_safe_date, strip_nul
 
@@ -30,6 +35,17 @@ def plan_people(group):
         .exclude(pk__in=viewers, is_staff=False, is_superuser=False)
         .only("pk", "username", "first_name", "last_name")
     )
+
+
+def assignable_projects(user):
+    """Inverse of plan_people for a user's own tasks, including staff with project membership."""
+    groups = plan_groups(user)
+    if is_restricted_security_role(user):
+        return groups.none()
+    if is_unrestricted_staff(user):
+        return groups.filter(Q(members=user) | Q(managers=user) | Q(memberships__user=user))
+    viewers = GroupMembership.objects.filter(user=user, role=GroupMembership.Role.VIEWER)
+    return groups.exclude(pk__in=viewers.values("group_id"))
 
 
 def milestones_for(group):

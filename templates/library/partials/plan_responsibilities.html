@@ -1,0 +1,85 @@
+{% load library_extras %}
+<div class="pp-list">
+  <div class="pp-between">
+    <h2>责任核查</h2>
+    <div class="pp-line">
+      <a href="{% url 'group_membership_manage' group.pk %}">成员与权限</a>
+      <a href="{% url 'research_handover' %}?group={{ group.pk }}">毕业交接</a>
+    </div>
+  </div>
+  <p class="pp-meta">成员离组、停用或降为只读后，名下未完成的任务需要改派。改派仅更换负责人，保留进度、期限和依赖关系。</p>
+  <nav class="pp-line" aria-label="核查范围">
+    <a class="button {% if scope == 'pending' %}primary{% else %}secondary{% endif %}" href="?view=responsibilities"{% if scope == 'pending' %} aria-current="page"{% endif %}>待改派 {{ pending }} 项</a>
+    <a class="button {% if scope == 'all' %}primary{% else %}secondary{% endif %}" href="?view=responsibilities&amp;scope=all"{% if scope == 'all' %} aria-current="page"{% endif %}>全部未完成 {{ active_count }} 项</a>
+  </nav>
+</div>
+{% if pending or scope == 'all' and active_count or query or owner_id %}
+  <form class="pp-filters pp-check-filters" method="get" aria-label="筛选核查任务">
+    <input type="hidden" name="view" value="responsibilities">
+    <input type="hidden" name="scope" value="{{ scope }}">
+    <label>搜索任务<input name="q" type="search" maxlength="120" value="{{ query }}" placeholder="标题或说明"></label>
+    <label>当前负责人<select name="owner" data-native-select="true">
+      <option value="">全部负责人</option>
+      {% for owner in owners %}
+        {% if scope == 'all' or owner.unavailable or owner.assignee_id == owner_id %}
+          <option value="{{ owner.assignee_id }}"{% if owner.assignee_id == owner_id %} selected{% endif %}>{{ owner|display_name }} · @{{ owner.username }} · {{ owner.total }} 项</option>
+        {% endif %}
+      {% endfor %}
+    </select></label>
+    <div class="pp-line"><button class="button secondary">筛选</button><a href="?view=responsibilities&amp;scope={{ scope }}">重置</a></div>
+  </form>
+{% endif %}
+{% if page %}
+  <div class="pp-list">
+    <p class="pp-meta">共 {{ page.paginator.count }} 项，按截止日期排序{% if page.has_other_pages %} · 本页 {{ page.start_index }}–{{ page.end_index }}{% endif %}</p>
+    {% for item in page %}
+      <article class="pp-box pp-reassign" aria-labelledby="task-title-{{ item.pk }}">
+        <div class="pp-list">
+          <h3 id="task-title-{{ item.pk }}"><a href="?task={{ item.pk }}">{{ item.title }}</a></h3>
+          <div class="pp-line pp-meta">
+            <span>{{ item.assignee|display_name }} · @{{ item.assignee.username }}</span>
+            {% if item.unavailable %}<strong class="pp-blocked">待改派</strong>{% endif %}
+            <span>{{ item.get_status_display }}</span>
+            <span{% if item.deadline < today %} class="pp-late"{% endif %}>{{ item.deadline|date:"Y-m-d" }} 截止{% if item.deadline < today %} · 已逾期{% endif %}</span>
+          </div>
+          {% if item.waiting_for or item.blocking %}
+          <details class="pp-meta">
+            <summary>未完成的依赖任务 · 前置 {{ item.waiting_for|length }} 项 · 后续 {{ item.blocking|length }} 项</summary>
+            {% for other in item.waiting_for %}
+              <div class="pp-line">前置 <a href="?task={{ other.pk }}">{{ other.title }}</a> {{ other.get_status_display }}</div>
+            {% endfor %}
+            {% for other in item.blocking %}
+              <div class="pp-line">后续 <a href="?task={{ other.pk }}">{{ other.title }}</a> {{ other.get_status_display }}</div>
+            {% endfor %}
+          </details>
+          {% endif %}
+        </div>
+        {% if people|length > 1 or item.unavailable and people %}
+          <form method="post" class="pp-line" aria-label="改派 {{ item.title }}">
+            {% csrf_token %}
+            <input type="hidden" name="kind" value="task">
+            <input type="hidden" name="item" value="{{ item.pk }}">
+            <input type="hidden" name="snapshot" value="{{ item.updated_at.isoformat }}">
+            <label><span class="sr-only">新负责人</span>
+              <select name="assignee" required data-native-select="true">
+                <option value="">选择新负责人</option>
+                {% for p in people %}{% if p.pk != item.assignee_id %}
+                  <option value="{{ p.pk }}">{{ p|display_name }} · @{{ p.username }}</option>
+                {% endif %}{% endfor %}
+              </select>
+            </label>
+            <button class="button secondary" name="action" value="reassign">确认改派</button>
+          </form>
+        {% else %}
+          <p class="pp-meta">暂无其他可选负责人。<a href="{% url 'group_membership_manage' group.pk %}">管理成员</a></p>
+        {% endif %}
+      </article>
+    {% endfor %}
+  </div>
+{% elif query or owner_id %}
+  <div class="empty-state">暂无符合条件的任务。<a href="?view=responsibilities&amp;scope={{ scope }}">清除筛选</a></div>
+{% elif scope == 'pending' %}
+  <div class="empty-state">暂无待改派任务。{% if active_count %}<a href="?view=responsibilities&amp;scope=all">核查全部未完成任务</a>{% endif %}</div>
+{% else %}
+  <div class="empty-state">暂无未完成任务。</div>
+{% endif %}

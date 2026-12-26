@@ -13,6 +13,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.views.decorators.cache import never_cache
 
+from library.services.agenda_navigation import agenda_origin
 from library.services.dashboard_navigation import dashboard_back
 from library.services.review_queue import navigation
 
@@ -30,6 +31,7 @@ from ...models import (
 )
 from ...permissions import (
     RESTRICTED_SECURITY_ROLES,
+    _material_is_locked,
     accessible_materials,
     can_annotate_material,
     can_manage_material,
@@ -660,12 +662,26 @@ def _build_material_detail_context(
         else None
     )
 
+    origin = agenda_origin(request, "review", material.pk)
+    review_nav = navigation(request, material, origin=origin)
+    agenda_back = None
+    reviewer_only = False
+    if origin:
+        assigned = (
+            material.assigned_reviewer_id == request.user.pk
+            and material.lifecycle_status == Material.LifecycleStatus.IN_REVIEW
+        )
+        agenda_back = origin.back() if assigned else origin.adjacent(request.user)
+        # The lifecycle service separately permits the assigned reviewer to
+        # decide an unlocked submission. This never grants metadata editing.
+        reviewer_only = assigned and not can_edit and not is_restricted and not _material_is_locked(material)
     return {
         "material": material,
         "versions": versions,
         "preview_version": current_version,
         "can_manage": can_manage,
         "can_edit": can_edit,
+        "reviewer_only": reviewer_only,
         "can_lock_material": can_lock_material,
         "can_annotate": can_annotate,
         "can_add_relation": not is_restricted,
@@ -734,7 +750,9 @@ def _build_material_detail_context(
         "reviewable_users": reviewable_users,
         "review_conflict": review_conflict,
         "review_error": review_error,
-        "review_nav": navigation(request, material),
+        "agenda_back": agenda_back,
+        "agenda_params": origin.params() if origin else "",
+        "review_nav": review_nav,
         "dashboard_back": dashboard_back(request, material_id=material.pk),
         "is_review_overdue": is_review_overdue,
         "extra_metadata_rows": build_extra_metadata_display(material),
@@ -950,8 +968,6 @@ def material_detail(request, material_id):
     if request.method == "POST" and request.POST.get("action") == "quick_edit":
         from django.utils.dateparse import parse_date
 
-        from ...permissions import _material_is_locked
-
         is_json = _is_json_request(request)
         if not can_modify_material_content(request.user, material):
             if material.lifecycle_status == Material.LifecycleStatus.ARCHIVED:
@@ -1137,6 +1153,8 @@ def material_detail(request, material_id):
             if is_json:
                 return JsonResponse({"ok": False, "error": str(exc)}, status=403)
             messages.error(request, str(exc))
+            if origin := agenda_origin(request, "review", material.pk):
+                return redirect(origin.url())
             return redirect("material_detail", material_id=material.pk)
         except BulkOrganizeValidationError as exc:
             if is_json:
@@ -1203,6 +1221,8 @@ def material_detail(request, material_id):
             from library.services.review_queue import advance
 
             return advance(request, material.pk)
+        if origin := agenda_origin(request, "review", material.pk):
+            return redirect(origin.url())
         return redirect("material_detail", material_id=material.pk)
 
     recent_cls = _pkg_attr("RecentMaterialAccess", RecentMaterialAccess)

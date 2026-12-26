@@ -62,7 +62,7 @@
           </h2>
           <ul>
             {% for row in batch.list %}
-              <li>
+              <li id="agenda-{{ row.source }}-{{ row.item_id }}" tabindex="-1">
                 <span class="ag-type ag-{{ row.source }}">
                   {% if row.source == 'task' %}{% ui_icon 'i-list' %}{% elif row.source == 'meeting' %}{% ui_icon 'i-calendar' %}{% else %}{% ui_icon 'i-book' %}{% endif %}
                   {{ row.label }}
@@ -70,6 +70,7 @@
                 <div class="ag-item">
                   <a href="{{ row.url }}">{{ row.title }}</a>
                   {% if row.project_names %}<span class="ag-note">{{ row.project_names|join:" · " }}</span>{% endif %}
+                  {% if row.needs_reassignment %}<strong class="ag-blocked">待改派 · 请联系项目负责人</strong>{% endif %}
                 </div>
                 {% if row.blocked %}<strong class="ag-state ag-blocked">前置未完成</strong>
                 {% elif row.doing %}<span class="ag-state">进行中</span>{% endif %}
@@ -86,6 +87,10 @@
         {% else %}
           <h2>暂无待办</h2>
           <p>分配给你的项目任务、组会任务和待审阅资料会显示在这里。</p>
+          {% if show_dispatch %}
+            <p>你管理的项目中还有待指派的审阅资料。</p>
+            <a class="button primary" href="{% url 'review_dispatch' %}">去审阅调度</a>
+          {% endif %}
           <a href="{% url 'project_portfolio' %}">查看项目总览</a>
         {% endif %}
       </div>

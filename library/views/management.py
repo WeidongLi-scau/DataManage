@@ -1022,6 +1022,8 @@ def manage_groups(request, group_id=None):
 @never_cache
 @require_http_methods(["GET", "POST"])
 def group_membership_manage(request, group_id):
+    from ..services.task_responsibilities import active_tasks, pending_reassignment
+
     group = get_object_or_404(ArchiveGroup, pk=group_id)
     if not can_manage_group_membership(request.user, group):
         raise Http404
@@ -1165,8 +1167,10 @@ def group_membership_manage(request, group_id):
         .values("uploaded_by_id")
         .annotate(total=Count("pk"))
     }
+    task_counts = dict(active_tasks(group).order_by().values_list("assignee_id").annotate(total=Count("pk")))
     for membership in memberships:
         membership.material_count = upload_counts.get(membership.user_id, 0)
+        membership.project_tasks = task_counts.get(membership.user_id, 0)
 
     return render(
         request,
@@ -1179,6 +1183,7 @@ def group_membership_manage(request, group_id):
             "transfer_form": transfer_form,
             "can_transfer": can_transfer,
             "total_group_materials": sum(upload_counts.values()),
+            "pending_tasks": pending_reassignment(group).count() if task_counts else 0,
         },
     )
 

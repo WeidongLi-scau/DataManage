@@ -33,6 +33,7 @@ from ...permissions import (
     is_unrestricted_staff,
     requires_public_exposure_confirmation,
 )
+from ...services.agenda_navigation import agenda_origin
 from ...services.archives import extract_archive_to_folder, is_extractable_archive
 from ...services.audit import build_audit_diff
 from ...services.folders import visible_folders
@@ -812,6 +813,8 @@ def material_lifecycle_transition(request, material_id):
             from library.services.review_queue import advance
 
             return advance(request, material.pk)
+        if origin := agenda_origin(request, "review", material.pk):
+            return redirect(origin.url())
         return redirect("material_detail", material_id=material.pk)
     except BulkOrganizeConflictError:
         latest_material = get_object_or_404(
@@ -849,6 +852,8 @@ def material_lifecycle_transition(request, material_id):
         if is_json:
             return JsonResponse({"ok": False, "error": str(exc)}, status=400)
         messages.error(request, str(exc))
+        if origin := agenda_origin(request, "review", material.pk):
+            return redirect(origin.url())
         return redirect("material_detail", material_id=material.pk)
 
 

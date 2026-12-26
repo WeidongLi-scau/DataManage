@@ -17,6 +17,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods, require_POST
 
 from ..models import (
+    ArchiveGroup,
     DeliveryCheck,
     FilterSubscription,
     MaterialAnnotation,
@@ -32,16 +33,18 @@ from ..permissions import (
     can_annotate_material,
     can_modify_material_content,
     can_transfer_group_ownership,
-    is_unrestricted_staff,
-    managed_group_id_set,
     user_group_role,
 )
 from ..research_forms import ExperimentForm, MeetingForm
+from ..services import delivery_followup
 from ..services import research as desk
+from ..services.agenda_navigation import agenda_origin
 from ..services.dashboard_navigation import dashboard_back
 from ..services.material_ops import BulkOrganizeError, batch_transfer_material_ownership
 from ..services.validation import parse_ascii_int, strip_nul
 from ._helpers import _audit, _call_enqueue_index_materials
+
+RECORD_FILTERS = {"missing", "changed", "verify", "gap", "unchecked", "recheck"}
 
 
 def _id(data, key):
@@ -69,11 +72,6 @@ def _page(qs, request, size=20):
 
 def _render(request, active, **context):
     return render(request, "library/research.html", dict(active=active, **context))
-
-
-def _lead(user, material):
-    ids = {g.pk for g in material.groups.all() if g.is_active}
-    return is_unrestricted_staff(user) or bool(ids and ids.issubset(managed_group_id_set(user) or set()))
 
 
 def _notify(user, material, title, actor):
@@ -109,20 +107,25 @@ def research_home(request):
     pending = desk.experiments_for(request.user).filter(version_id=OuterRef("current_version_id"), verified_at=None)
     if status == "verify":
         qs = qs.filter(Exists(pending))
-    elif status not in ("missing", "changed"):
+    elif status == "unchecked":
+        qs = qs.filter(~Exists(DeliveryCheck.objects.filter(material_id=OuterRef("pk"))))
+    elif status not in RECORD_FILTERS:
         status = ""
-    flags = None
-    if status in ("missing", "changed"):
+    flags = {} if status == "unchecked" else None
+    if status in ("missing", "changed", "gap", "recheck"):
         flags = desk.checked_flags(request.user, qs)
         if status == "missing":
-            qs = qs.exclude(pk__in=[k for k, v in flags.items() if not v[0]])
+            qs = qs.exclude(pk__in=[k for k, v in flags.items() if not v.missing])
         else:
-            qs = qs.filter(pk__in=[k for k, v in flags.items() if v[1]])
+            qs = qs.filter(pk__in=[k for k, v in flags.items() if getattr(v, status)])
     page = _page(qs.annotate(needs_verification=Exists(pending)).order_by("-updated_at", "-pk"), request)
     if flags is None:
         flags = desk.checked_flags(request.user, qs.filter(pk__in=[obj.pk for obj in page]))
     for obj in page:
-        obj.missing_label, obj.version_changed = flags.get(obj.pk, ("定稿文件", False))
+        obj.unchecked = obj.pk not in flags
+        obj.missing_label, obj.version_changed, obj.gap_kind, obj.recheck_kind = flags.get(
+            obj.pk, ("定稿文件", False, "", "")
+        )
     return _render(
         request,
         "records",
@@ -187,12 +190,25 @@ def quality(request):
     )
 
 
-def _check_delivery(request, material):
-    _require(_lead(request.user, material) and can_modify_material_content(request.user, material))
+def _check_delivery(request, material, *, register=False):
     data = request.POST
     kind = data.get("kind")
     if kind not in DeliveryCheck.Kind.values:
         raise Http404
+    delivery_followup.check_snapshot(material, data, kind, register=register)
+    if register:
+        if kind not in {"final", "source", *material.delivery_required}:
+            raise ValidationError("仅可对必交项登记缺项。")
+        return DeliveryCheck.objects.create(
+            material=material,
+            version=material.current_version,
+            kind=kind,
+            gap=True,
+            required=True,
+            note=_text(data, "note"),
+            checked_by=request.user,
+            fingerprint=desk.fingerprint(material),
+        )
     waived = data.get("waived") == "1"
     if waived and kind in {"final", "source", *material.delivery_required}:
         raise ValidationError("必交项不可豁免。")
@@ -239,7 +255,8 @@ def _revision(request, material, action):
         return response
     response = get_object_or_404(pending, pk=_id(data, "revision"))
     _require(
-        user != response.author and (user.pk in {ann.author_id, material.assigned_reviewer_id} or _lead(user, material))
+        user != response.author
+        and (user.pk in {ann.author_id, material.assigned_reviewer_id} or desk.is_lead(user, material))
     )
     response.decision = "accepted" if action == "accept" else "returned"
     response.feedback = _text(data, "feedback", required=action == "return")
@@ -255,17 +272,21 @@ def _revision(request, material, action):
     return response
 
 
-def _record_action(request, material, action):
+def _record_action(request, material, action, group=None):
     user, data = request.user, request.POST
-    if action in {"rules", "check"} and data.get("signature") and data.get("signature") != desk.fingerprint(material):
-        raise ValidationError("交付要求或书目信息已变化，请重新核对。")
+    if action in {"rules", "check", "gap", "followup"}:
+        _require(desk.is_lead(user, material) and can_modify_material_content(user, material))
+        signature = data.get("signature")
+        if (action == "followup" or action == "rules" and signature) and signature != desk.fingerprint(material):
+            raise ValidationError("交付要求或书目信息已变化，请重新核对。")
     if action == "rules":
-        _require(_lead(user, material) and can_modify_material_content(user, material))
         material.delivery_required = sorted(set(data.getlist("required")) & {"code", "data", "slides"})
         material.save(update_fields=["delivery_required"])
         return material
-    if action == "check":
-        return _check_delivery(request, material)
+    if action in {"check", "gap"}:
+        return _check_delivery(request, material, register=action == "gap")
+    if action == "followup":
+        return delivery_followup.assign(user, material, data, group)
     if action in {"respond", "accept", "return"}:
         return _revision(request, material, action)
     if action == "experiment":
@@ -327,7 +348,7 @@ def research_record(request, material_id):
         suffix = "?" + urlencode(
             {
                 "q": strip_nul(data.get("q", "")).strip()[:160],
-                "status": status if status in ("missing", "changed", "verify") else "",
+                "status": status if status in RECORD_FILTERS else "",
                 "collection": parse_ascii_int(data.get("collection"), min_value=1) or "",
                 "page": page,
             }
@@ -338,13 +359,22 @@ def research_record(request, material_id):
         action = request.POST.get("action")
         try:
             with transaction.atomic():
+                group = None
+                if action == "followup":
+                    group = get_object_or_404(
+                        ArchiveGroup.objects.select_for_update().filter(
+                            pk__in=accessible_groups(user, include_public=False)
+                        ),
+                        pk=_id(request.POST, "group"),
+                    )
                 material = get_object_or_404(qs.select_for_update(of=("self",)), pk=material_id)
                 if not material.current_version_id or _id(request.POST, "version") != material.current_version_id:
                     raise ValidationError("资料已换版，请重新核对后提交。")
-                item = _record_action(request, material, action)
-                _audit(
-                    request, f"research.{action}", material, record_id=item.pk, version_id=material.current_version_id
-                )
+                item = _record_action(request, material, action, group)
+                details = dict(record_id=item.pk, version_id=material.current_version_id)
+                if action == "followup":
+                    details.update(gap_id=item.gap_id, task_id=item.task_id)
+                _audit(request, f"research.{action}", material, **details)
         except ValidationError as exc:
             if action in {"experiment", "meeting"} and hasattr(exc, "error_dict"):
                 invalid = action
@@ -352,7 +382,12 @@ def research_record(request, material_id):
             else:
                 messages.error(request, " ".join(exc.messages))
         else:
-            messages.success(request, "科研记录已保存。")
+            if action == "gap":
+                messages.success(request, "已登记缺项。可继续创建补交任务，也可以补齐后直接核对。")
+            elif action == "followup":
+                messages.success(request, f"已创建补交任务 #{item.task_id}。完成后请复核交付证据。")
+            else:
+                messages.success(request, "科研记录已保存。")
         section = {
             "check": "delivery",
             "rules": "delivery",
@@ -360,6 +395,8 @@ def research_record(request, material_id):
             "verify": "experiments",
             "meeting": "schedule",
         }.get(action, "review")
+        if action in {"gap", "followup"} and request.POST.get("kind") in DeliveryCheck.Kind.values:
+            section = "delivery-" + request.POST["kind"]
         if not invalid:
             return redirect(reverse("research_record", args=[material_id]) + suffix + "#" + section)
     material = get_object_or_404(qs, pk=material_id)
@@ -379,7 +416,8 @@ def research_record(request, material_id):
                 dict(
                     kind=row["kind"],
                     valid=row["valid"],
-                    required=not row["optional"] or row["kind"] in material.delivery_required,
+                    required=row["required"],
+                    gap=row["gap"],
                     fingerprint=check.fingerprint if check else None,
                     evidence=check.evidence_id if check else None,
                     sha256=check.evidence.sha256 if check and check.evidence else None,
@@ -409,9 +447,10 @@ def research_record(request, material_id):
         )
     can_edit = can_modify_material_content(user, material)
     can_comment = can_annotate_material(user, material)
-    lead = _lead(user, material)
+    lead = desk.is_lead(user, material)
     groups = desk.writable_groups(user, material) if material.current_version_id else []
     people = desk.meeting_people(groups)
+    delivery_followup.attach_tasks(user, material, rows, groups, people, can_check=can_edit and lead)
     for group in groups:
         group.meeting_form = MeetingForm(
             request.POST if invalid == "meeting" and str(group.pk) == request.POST.get("group") else None,
@@ -456,6 +495,7 @@ def research_record(request, material_id):
         history=history,
         signature=desk.fingerprint(material),
         complete=sum(row["valid"] for row in rows),
+        today=timezone.localdate(),
         can_edit=can_edit,
         can_check=can_edit and lead,
         can_comment=can_comment,
@@ -651,11 +691,23 @@ def meetings(request):
     pending = desk.tasks_for(request.user).filter(closed_at=None)
     if request.GET.get("meeting"):
         pending = pending.filter(meeting__group__in=qs.values("group_id"))
+    origin = agenda_origin(request, "meeting", None, meeting_id) if meeting_id and page else None
+    agenda_back = None
+    if origin:
+        active = any(
+            task.pk == origin.item_id
+            and task.assignee_id == request.user.pk
+            and not task.closed_at
+            and not task.cancelled
+            for task in page[0].tasks.all()
+        )
+        agenda_back = origin.back() if active else origin.adjacent(request.user)
     return _render(
         request,
         "meetings",
         page=page,
         open_tasks=pending[:5],
+        agenda_back=agenda_back,
         dashboard_back=dashboard_back(request, meeting_id=meeting_id),
         status=status,
         params=urlencode({"status": status}),
@@ -805,6 +857,9 @@ def handover(request):
 
 def _populate_tickets(user, page, managed):
     """Load current data once per page and compare each ticket to its own snapshot."""
+    from ..models import ProjectTask
+    from ..services.project_plan import ACTIVE
+
     group_ids = {t.group_id for t in page}
     owners = {t.owner_id for t in page}
     ids = {row[0] for t in page for row in t.manifest}
@@ -827,9 +882,18 @@ def _populate_tickets(user, page, managed):
     tasks = {
         (g, o): n
         for g, o, n in desk.tasks_for(user)
-        .filter(closed_at=None, meeting__group_id__in=group_ids, assignee_id__in=owners)
+        .filter(closed_at=None, cancelled=False, meeting__group_id__in=group_ids, assignee_id__in=owners)
         .order_by()
         .values_list("meeting__group_id", "assignee_id")
+        .annotate(n=Count("pk"))
+    }
+    project_tasks = {
+        (g, o): n
+        for g, o, n in ProjectTask.objects.filter(
+            group_id__in=group_ids & managed, assignee_id__in=owners, status__in=ACTIVE
+        )
+        .order_by()
+        .values_list("group_id", "assignee_id")
         .annotate(n=Count("pk"))
     }
     for t in page:
@@ -846,6 +910,7 @@ def _populate_tickets(user, page, managed):
         t.missing = sum(1 for m, *_ in t.items if not m.current_version_id)
         t.reviews = reviews.get((t.group_id, t.owner_id), 0)
         t.tasks = tasks.get((t.group_id, t.owner_id), 0)
+        t.project_tasks = project_tasks.get((t.group_id, t.owner_id), 0)
 
 
 @login_required

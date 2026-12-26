@@ -326,6 +326,22 @@ def create_notification(
         if not accessible_groups(recipient).filter(pk=group.pk).exists():
             return None
 
+    return _store_notification(
+        recipient=recipient,
+        kind=kind,
+        title=title,
+        body=body,
+        actor=actor,
+        material=material,
+        group=group,
+        link_url=link_url,
+        metadata=metadata,
+        dedup_key=dedup_key,
+    )
+
+
+def _store_notification(*, recipient, kind, title, body, actor, material, group, link_url, metadata, dedup_key=""):
+    """Write after recipient and resource visibility have been checked, then dispatch on commit."""
     clean_title = _clean_text(title, max_len=200)
     if not clean_title:
         return None

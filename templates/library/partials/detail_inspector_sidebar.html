@@ -365,9 +365,9 @@
     </summary>
     <div class="inspector-group-body">
     <section class="detail-section detail-section-first detail-governance-section">
-      {% if can_edit %}
-        <form method="post" action="{% url 'material_lifecycle_transition' material.pk %}{% if review_nav %}?{{ review_nav.params }}{% endif %}" class="lifecycle-form" {% if not review_nav %}data-lifecycle-form{% endif %}>
-          {% csrf_token %}{% if review_nav %}<input type="hidden" name="review_position" value="{{ review_nav.position }}"><p class="muted">保存成功后继续审阅下一项。</p>{% endif %}
+      {% if can_edit or reviewer_only %}
+        <form method="post" action="{% url 'material_lifecycle_transition' material.pk %}{% if review_nav %}?{{ review_nav.params }}{% elif agenda_params %}?{{ agenda_params }}{% endif %}" class="lifecycle-form" {% if not review_nav and not agenda_params %}data-lifecycle-form{% endif %}>
+          {% csrf_token %}{% if review_nav %}<input type="hidden" name="review_position" value="{{ review_nav.position }}"><p class="muted">{% if review_nav.agenda and not review_nav.next %}保存成功后返回我的日程。{% else %}保存成功后继续审阅下一项。{% endif %}</p>{% endif %}
           <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}" data-expected-token-input>
           <div class="alert error" role="alert" data-lifecycle-conflict-alert{% if not lifecycle_conflict %} hidden{% endif %}>
             <span>该资料刚被其他成员更新，请确认后再覆盖生命周期状态。</span>
@@ -377,15 +377,22 @@
             <span>确认覆盖当前状态</span>
           </label>
           <div class="lifecycle-control-row">
-            <label for="detail-lifecycle-select" class="visually-hidden">生命周期状态</label>
-            <select id="detail-lifecycle-select" name="lifecycle_status">
+            <label for="detail-lifecycle-select" class="visually-hidden">{% if reviewer_only %}审阅结果{% else %}生命周期状态{% endif %}</label>
+            <select id="detail-lifecycle-select" name="lifecycle_status"{% if reviewer_only %} required{% endif %}{% if agenda_params %} data-native-select="true"{% endif %}>
+              {% if reviewer_only %}
+                <option value="" selected disabled>选择审阅结果</option>
+                <option value="approved">已审定</option>
+                <option value="final">定稿</option>
+                <option value="draft">退回草稿</option>
+              {% else %}
               {% for val, label in lifecycle_choices %}
                 {% if can_archive or val != 'archived' or material.lifecycle_status == 'archived' %}
                   <option value="{{ val }}" {% if material.lifecycle_status == val %}selected{% endif %}>{{ label }}</option>
                 {% endif %}
               {% endfor %}
+              {% endif %}
             </select>
-            <button type="submit" class="button sm secondary">更新状态</button>
+            <button type="submit" class="button sm secondary">{% if reviewer_only %}提交审阅{% else %}更新状态{% endif %}</button>
           </div>
         </form>
       {% else %}
@@ -418,8 +425,8 @@
       {% if can_edit %}
         <details class="quick-edit-details"{% if review_conflict or review_error %} open{% endif %}>
           <summary>设置审阅人 / 截止日期</summary>
-          <form method="post" action="{% url 'material_detail' material.pk %}{% if review_nav %}?{{ review_nav.params }}{% endif %}" class="quick-edit-form">
-            {% csrf_token %}{% if review_nav %}<input type="hidden" name="review_position" value="{{ review_nav.position }}"><p class="muted">保存成功后继续审阅下一项。</p>{% endif %}
+          <form method="post" action="{% url 'material_detail' material.pk %}{% if review_nav %}?{{ review_nav.params }}{% elif agenda_params %}?{{ agenda_params }}{% endif %}" class="quick-edit-form">
+            {% csrf_token %}{% if review_nav %}<input type="hidden" name="review_position" value="{{ review_nav.position }}"><p class="muted">{% if review_nav.agenda and not review_nav.next %}保存成功后返回我的日程。{% else %}保存成功后继续审阅下一项。{% endif %}</p>{% endif %}
             <input type="hidden" name="action" value="review_metadata">
             <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}" data-expected-token-input>
             {% if review_conflict or review_error %}

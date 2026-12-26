@@ -29,6 +29,6 @@
   {% endfor %}
   <div class="plan-actions plan-field-wide">
     <button class="button primary" type="submit">{% if form.instance.pk %}保存修改{% elif kind == 'task' %}创建任务{% else %}创建里程碑{% endif %}</button>
-    <a class="button secondary" href="{{ plan_url }}{% if kind == 'milestone' %}?view=milestones{% elif form.instance.pk %}?task={{ form.instance.pk }}{% endif %}">取消</a>
+    <a class="button secondary" href="{{ plan_url }}{% if kind == 'milestone' %}?view=milestones{% elif form.instance.pk %}?task={{ form.instance.pk }}{% if agenda_params %}&amp;{{ agenda_params }}{% endif %}{% endif %}">取消</a>
   </div>
 </form>

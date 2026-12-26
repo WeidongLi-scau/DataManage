@@ -1,11 +1,13 @@
 """Queue links are rebuilt from live permissions, never from submitted destinations."""
 
+from dataclasses import replace
 from urllib.parse import urlencode
 
 from django.db import connections
-from django.db.models import Count, Exists, F, OuterRef, Window
+from django.db.models import Count, Exists, F, OuterRef, Q, Window
 from django.db.models.functions import Lag, Lead, RowNumber
 from django.http import Http404
+from django.shortcuts import redirect
 from django.urls import reverse
 from django.utils import timezone
 
@@ -17,6 +19,8 @@ from library.permissions import (
     is_unrestricted_staff,
     managed_group_id_set,
 )
+from library.services.agenda import agenda_reviews
+from library.services.agenda_navigation import agenda_origin
 from library.services.validation import parse_ascii_int
 
 
@@ -95,8 +99,32 @@ def _neighbors(qs, pk):
         return cursor.fetchone()
 
 
-def navigation(request, material):
+def _agenda_navigation(user, material, origin):
+    qs = agenda_reviews(user, origin.filters, timezone.localdate())
+    row = _neighbors(qs, material.pk)
+    if not row:
+        return None
+    previous, following, position, total = row
+    origin = replace(origin, position=position, review_due=None)
+    original_due = material.due_date.isoformat() if material.due_date else ""
+    return dict(
+        previous=replace(origin, item_id=previous, position=position - 1).url() if previous else None,
+        next=replace(origin, item_id=following, position=position + 1).url() if following else None,
+        remaining=total - position,
+        total=total,
+        position=position,
+        params="focus=1&" + replace(origin, review_due=original_due).params(),
+        back=origin.back(),
+        agenda=True,
+    )
+
+
+def navigation(request, material, *, origin=None):
     data = request.GET
+    if "agenda" in data:
+        if origin and origin.filters.get("source") == "review":
+            return _agenda_navigation(request.user, material, origin)
+        return None
     if data.get("focus") != "1" or data.get("queue") not in ("reviews", "unassigned_reviews"):
         return None
     qs, params = scope(request.user, data, review_queues(request.user, accessible_materials(request.user)))
@@ -123,8 +151,32 @@ def navigation(request, material):
     )
 
 
+def _advance_agenda(request, material_id):
+    origin = agenda_origin(request, "review", material_id)
+    if origin is None:
+        return redirect("material_detail", material_id=material_id)
+    if origin.filters.get("source") != "review" or origin.review_due is None:
+        return redirect(origin.url())
+    # Resume after the original sort key, even when the current row has moved or
+    # another reviewer has completed or reassigned the following row meanwhile.
+    qs = agenda_reviews(request.user, origin.filters, timezone.localdate())
+    if due := origin.review_due:
+        later = Q(due_date__gt=due) | Q(due_date__isnull=True) | Q(due_date=due, pk__gt=material_id)
+    else:
+        later = Q(due_date__isnull=True, pk__gt=material_id)
+    following = qs.filter(later).exclude(pk=material_id).values_list("pk", flat=True).first()
+    if following:
+        return redirect(replace(origin, item_id=following, review_due=None).url())
+    # A completed last item may also have been the only item on its page.
+    last = qs.values_list("pk", flat=True).last()
+    if last:
+        return redirect(replace(origin, item_id=last, position=qs.count()).back())
+    return redirect(reverse("my_agenda") + "?" + urlencode(origin.filters))
+
+
 def advance(request, material_id):
-    from django.shortcuts import redirect
+    if "agenda" in request.GET:
+        return _advance_agenda(request, material_id)
 
     qs, params = scope(request.user, request.GET, review_queues(request.user, accessible_materials(request.user)))
     # When a completed row has left the queue, its successor takes the same slot.

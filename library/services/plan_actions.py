@@ -12,6 +12,7 @@ from django.utils import timezone
 from library.models import ArchiveGroup, Notification, ProjectTask
 from library.permissions import ROLE_CONTRIBUTOR, ROLE_EDITOR, ROLE_MANAGER, user_group_role
 from library.plan_forms import MilestoneForm, TaskForm
+from library.services.delivery_followup import task_transition
 from library.services.project_plan import CLOSED, Status, plan_people
 from library.services.validation import parse_ascii_int
 
@@ -99,19 +100,21 @@ def _locked_item(request, group, kind, item_id, *, action):
     return group, item
 
 
-def _record(user, kind, item, action):
+def _record(user, kind, item, action, *, previous_assignee=None):
     from library.views._helpers import audit
 
     details = {"group_id": item.group_id, "status": item.status}
     if kind == "task":
         details.update(assignee=item.assignee_id, milestone=item.milestone_id)
+        if previous_assignee is not None and previous_assignee != item.assignee_id:
+            details["previous_assignee"] = previous_assignee
         if item.assignee_id != user.pk and plan_people(item.group).filter(pk=item.assignee_id).exists():
             Notification.objects.create(
                 recipient_id=item.assignee_id,
                 actor=user,
                 group_id=item.group_id,
                 kind=Notification.Kind.RESEARCH,
-                title="你有新的项目任务" if action == "create" else "你的项目任务已更新",
+                title="你有新的项目任务" if action in {"create", "reassign"} else "你的项目任务已更新",
                 link_url=reverse("project_plan", args=[item.group_id]) + f"?task={item.pk}",
             )
     audit(user, f"project.{kind}.{action}", item, **details)
@@ -147,17 +150,41 @@ def _change_status(group, kind, item, action):
     item.save(update_fields=["status", "completed_at", "updated_at"])
 
 
+def _reassign(group, item, data):
+    if item.status in CLOSED:
+        raise PlanInvalid("已关闭的任务不能改派。")
+    recipient = parse_ascii_int(data.get("assignee"), min_value=1)
+    if (
+        not recipient
+        or len(data.getlist("assignee")) != 1
+        or recipient == item.assignee_id
+        or not plan_people(group).filter(pk=recipient).exists()
+    ):
+        raise PlanInvalid("请选择另一位有写入权限的项目成员。")
+    # Preserve all planning fields, including status, milestone and dependency edges.
+    item.assignee_id = recipient
+    item.save(update_fields=["assignee", "updated_at"])
+
+
 @transaction.atomic
 def apply_action(request, group):
     data = request.POST
     kind, action, item_id = data.get("kind"), data.get("action"), data.get("item")
-    if action != "save" and (action not in TRANSITIONS or item_id is None):
+    if action == "reassign":
+        if kind != "task" or item_id is None:
+            raise Http404
+    elif action != "save" and (action not in TRANSITIONS or item_id is None):
         raise Http404
     group, item = _locked_item(request, group, kind, item_id, action=action)
-    if action == "save":
+    previous_assignee = item.assignee_id if isinstance(item, ProjectTask) else None
+    if action == "reassign":
+        _reassign(group, item, data)
+    elif action == "save":
         action = "edit" if item else "create"
         item = _save(request, group, kind, item)
     else:
         _change_status(group, kind, item, action)
-    _record(request.user, kind, item, action)
+    if kind == "task" and action in {"finish", "reopen"}:
+        task_transition(request.user, item, action)
+    _record(request.user, kind, item, action, previous_assignee=previous_assignee)
     return item

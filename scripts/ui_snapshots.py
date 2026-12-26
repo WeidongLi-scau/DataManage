@@ -497,6 +497,27 @@ def main() -> int:
                 )
                 review.groups.add(g1)
             if not args.member:
+                # Exercise a second queue, an unassigned former member's work and an explicit delivery gap.
+                extra = Material.objects.create(
+                    title="项目中期进度报告", uploaded_by=admin, lifecycle_status="in_review"
+                )
+                extra.groups.add(g2)
+                former = SeedFactory.create_user("former_student", last_name="陈", first_name="晓")
+                predecessor = ProjectTask.objects.create(
+                    group=g1, title="整理跨设备标定文件", start_date=offset(-5), deadline=offset(1), assignee=former
+                )
+                planning[2].dependencies.add(predecessor)
+                pdf_main.refresh_from_db()
+                DeliveryCheck.objects.create(
+                    material=pdf_main,
+                    version=pdf_main.current_version,
+                    kind="source",
+                    gap=True,
+                    required=True,
+                    note="请补充录用证明和最终书目。",
+                    fingerprint=fingerprint(pdf_main),
+                    checked_by=admin,
+                )
                 for n, title in enumerate(
                     [
                         "柔性传感器标定实验记录与误差分析",
@@ -550,6 +571,8 @@ def main() -> int:
             ("account", "/account/", True),
         ]
         if not args.member:
+            all_routes.append(("responsibilities", f"/projects/{g1.pk}/plan/?view=responsibilities", True))
+            all_routes.append(("dashboard_gap", f"/projects/dashboard/?project={g1.pk}&queue=gap", True))
             all_routes.append(("plan_new", f"/projects/{g1.pk}/plan/?new=task", True))
             all_routes.append(("dispatch", f"/workbench/dispatch/?project={g1.pk}", True))
             if args.busy:

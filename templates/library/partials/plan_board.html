@@ -1,4 +1,12 @@
 {% load library_extras %}
+{% if pending %}
+  <div class="pp-box pp-reassign-notice">
+    <div class="pp-between">
+      <p><strong class="pp-blocked">待改派 {{ pending }} 项</strong> · 本项目有未完成任务的负责人已不在可选名单中。</p>
+      <a class="button secondary" href="?view=responsibilities">核查并改派</a>
+    </div>
+  </div>
+{% endif %}
 {% if milestone %}{% include 'library/partials/plan_milestone.html' %}{% endif %}
 <form method="get" class="pp-filters" aria-label="筛选项目任务">
   {% if view == 'archive' %}<input type="hidden" name="view" value="archive">{% endif %}

@@ -469,8 +469,6 @@ def update_material_review_metadata(
     parsed_due_note = _normalize_due_note_value(due_note) if due_note is not _UNSET else _UNSET
     match_fn = _pkg_attr("matches_version_token", matches_version_token)
     tok_fn = _pkg_attr("version_token_for_datetime", version_token_for_datetime)
-    diff_fn = _pkg_attr("build_audit_diff", build_audit_diff)
-
     with transaction.atomic():
         if material.folder_id:
             Folder.objects.select_for_update().filter(pk=material.folder_id, deleted_at__isnull=True).first()
@@ -514,81 +512,97 @@ def update_material_review_metadata(
         if not modify_fn(actor, locked, token=token):
             raise BulkOrganizePermissionError("You do not have permission to update this material's review settings.")
 
-        before_snapshot = {
-            "due_date": locked.due_date.isoformat() if locked.due_date else None,
-            "due_note": locked.due_note,
-            "assigned_reviewer_id": locked.assigned_reviewer_id,
-        }
-        update_fields: list[str] = []
-        reviewer_changed_to = None
-
-        if parsed_due_date is not _UNSET and locked.due_date != parsed_due_date:
-            locked.due_date = parsed_due_date
-            update_fields.append("due_date")
-        if parsed_due_note is not _UNSET and locked.due_note != parsed_due_note:
-            locked.due_note = parsed_due_note
-            update_fields.append("due_note")
         if assigned_reviewer is not _UNSET:
-            resolved_reviewer = _pkg_attr("_resolve_reviewer_user", _resolve_reviewer_user)(assigned_reviewer, locked)
-            new_rev_id = resolved_reviewer.pk if resolved_reviewer is not None else None
-            if locked.assigned_reviewer_id != new_rev_id:
-                locked.assigned_reviewer = resolved_reviewer
-                update_fields.append("assigned_reviewer")
-                if resolved_reviewer is not None:
-                    reviewer_changed_to = resolved_reviewer
-
-        if update_fields:
-            locked.save(update_fields=[*update_fields, "updated_at"])
-            after_snapshot = {
-                "due_date": locked.due_date.isoformat() if locked.due_date else None,
-                "due_note": locked.due_note,
-                "assigned_reviewer_id": locked.assigned_reviewer_id,
-            }
-            if "assigned_reviewer" in update_fields:
-                AuditLog.objects.create(
-                    actor=actor,
-                    action="material.reviewer.assign",
-                    object_type="Material",
-                    object_id=str(locked.pk),
-                    details=diff_fn(
-                        {"assigned_reviewer_id": before_snapshot["assigned_reviewer_id"]},
-                        {"assigned_reviewer_id": after_snapshot["assigned_reviewer_id"]},
-                    ),
-                )
-            if "due_date" in update_fields or "due_note" in update_fields:
-                AuditLog.objects.create(
-                    actor=actor,
-                    action="material.update",
-                    object_type="Material",
-                    object_id=str(locked.pk),
-                    details=diff_fn(
-                        {"due_date": before_snapshot["due_date"], "due_note": before_snapshot["due_note"]},
-                        {"due_date": after_snapshot["due_date"], "due_note": after_snapshot["due_note"]},
-                    ),
-                )
-            if reviewer_changed_to is not None:
-                primary_group = _primary_material_group(locked)
-                due_hint = f"（截止日期：{locked.due_date.isoformat()}）" if locked.due_date else ""
-                _pkg_attr("_notify_non_actor", _notify_non_actor)(
-                    recipient=reviewer_changed_to,
-                    actor=actor,
-                    group=primary_group,
-                    material=locked,
-                    kind=Notification.Kind.REVIEW_ASSIGNED,
-                    title=f"指派审阅：{locked.title[:120]}",
-                    body=f"{actor.username} 指派你审阅资料「{locked.title}」{due_hint}。",
-                    link_url=_safe_reverse_path("material_detail", locked.pk),
-                    metadata={
-                        "due_date": locked.due_date.isoformat() if locked.due_date else None,
-                        "due_note": locked.due_note,
-                    },
-                )
+            assigned_reviewer = _pkg_attr("_resolve_reviewer_user", _resolve_reviewer_user)(assigned_reviewer, locked)
+        if _save_review_metadata(
+            actor,
+            locked,
+            assigned_reviewer=assigned_reviewer,
+            parsed_due_date=parsed_due_date,
+            parsed_due_note=parsed_due_note,
+        ):
             vids = [locked.current_version_id] if locked.current_version_id else []
             _pkg_attr("_schedule_material_reindex", _schedule_material_reindex)(
                 [locked.pk], vids, enqueue_index_fn=enqueue_index_fn
             )
 
     return locked
+
+
+def _save_review_metadata(actor, locked, *, assigned_reviewer, parsed_due_date, parsed_due_note=_UNSET, notify=None):
+    """Persist one locked, permission-checked change inside the caller's atomic block."""
+    diff_fn = _pkg_attr("build_audit_diff", build_audit_diff)
+    if notify is None:
+        notify = _pkg_attr("_notify_non_actor", _notify_non_actor)
+    before_snapshot = {
+        "due_date": locked.due_date.isoformat() if locked.due_date else None,
+        "due_note": locked.due_note,
+        "assigned_reviewer_id": locked.assigned_reviewer_id,
+    }
+    update_fields: list[str] = []
+    reviewer_changed_to = None
+
+    if parsed_due_date is not _UNSET and locked.due_date != parsed_due_date:
+        locked.due_date = parsed_due_date
+        update_fields.append("due_date")
+    if parsed_due_note is not _UNSET and locked.due_note != parsed_due_note:
+        locked.due_note = parsed_due_note
+        update_fields.append("due_note")
+    if assigned_reviewer is not _UNSET:
+        new_rev_id = assigned_reviewer.pk if assigned_reviewer is not None else None
+        if locked.assigned_reviewer_id != new_rev_id:
+            locked.assigned_reviewer = assigned_reviewer
+            update_fields.append("assigned_reviewer")
+            if assigned_reviewer is not None:
+                reviewer_changed_to = assigned_reviewer
+
+    if update_fields:
+        locked.save(update_fields=[*update_fields, "updated_at"])
+        after_snapshot = {
+            "due_date": locked.due_date.isoformat() if locked.due_date else None,
+            "due_note": locked.due_note,
+            "assigned_reviewer_id": locked.assigned_reviewer_id,
+        }
+        if "assigned_reviewer" in update_fields:
+            AuditLog.objects.create(
+                actor=actor,
+                action="material.reviewer.assign",
+                object_type="Material",
+                object_id=str(locked.pk),
+                details=diff_fn(
+                    {"assigned_reviewer_id": before_snapshot["assigned_reviewer_id"]},
+                    {"assigned_reviewer_id": after_snapshot["assigned_reviewer_id"]},
+                ),
+            )
+        if "due_date" in update_fields or "due_note" in update_fields:
+            AuditLog.objects.create(
+                actor=actor,
+                action="material.update",
+                object_type="Material",
+                object_id=str(locked.pk),
+                details=diff_fn(
+                    {"due_date": before_snapshot["due_date"], "due_note": before_snapshot["due_note"]},
+                    {"due_date": after_snapshot["due_date"], "due_note": after_snapshot["due_note"]},
+                ),
+            )
+        if reviewer_changed_to is not None:
+            primary_group = _primary_material_group(locked)
+            due_hint = f"（截止日期：{locked.due_date.isoformat()}）" if locked.due_date else ""
+            notify(
+                recipient=reviewer_changed_to,
+                actor=actor,
+                group=primary_group,
+                material=locked,
+                kind=Notification.Kind.REVIEW_ASSIGNED,
+                title=f"指派审阅：{locked.title[:120]}",
+                body=f"{actor.username} 指派你审阅资料「{locked.title}」{due_hint}。",
+                link_url=_safe_reverse_path("material_detail", locked.pk),
+                metadata={
+                    "due_date": locked.due_date.isoformat() if locked.due_date else None,
+                    "due_note": locked.due_note,
+                },
+            )
+    return bool(update_fields)
 
 
 def transition_material_lifecycle(

@@ -70,17 +70,20 @@ def portfolio(user, today, query=""):
             return
         loads = [mine] if uid == user.pk else []
         # Membership in one managed project does not authorize viewing another team's assignments.
-        if uid in team:
-            eligible = {
-                gid
-                for gid in project_ids
-                if uid in members.get(gid, ()) and (kind != "tasks" or (gid, uid) not in viewers)
-            }
-            if eligible:
-                for gid in eligible:
-                    group = projects[gid]["group"]
-                    team[uid]["assignments"].setdefault(group, set()).add(kind)
-                loads.append(team[uid])
+        eligible = {
+            gid
+            for gid in project_ids
+            if uid in team and uid in members.get(gid, ()) and (kind != "tasks" or (gid, uid) not in viewers)
+        }
+        if eligible:
+            for gid in eligible:
+                group = projects[gid]["group"]
+                team[uid]["assignments"].setdefault(group, set()).add(kind)
+            loads.append(team[uid])
+        elif kind == "tasks" and project_ids[0] in managed:
+            # A project task has one group. Keep former assignees out of the team roster.
+            project = projects[project_ids[0]]
+            project["pending"] = project.get("pending", 0) + count
         for load in loads:
             load[kind] += count
             load["total"] += count

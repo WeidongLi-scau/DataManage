@@ -14,7 +14,14 @@ from library.services.review_queue import review_queues
 from library.services.validation import parse_ascii_int
 from library.templatetags.library_extras import display_name
 
-DELIVERY = {"complete": "必交项已核齐", "missing": "必交项未齐", "changed": "核对后版本有变", "unchecked": "从未核对"}
+DELIVERY = {
+    "complete": "必交项已核齐",
+    "missing": "必交项未齐",
+    "changed": "核对后版本有变",
+    "unchecked": "从未核对",
+    "gap": "已登记缺项",
+    "recheck": "补交待复核",
+}
 OUTSIDE = {"outside_reviews": "名单外的审阅", "outside_tasks": "名单外的组会任务"}
 PERSONAL = {"person_reviews": "待审阅", "person_tasks": "未完成的组会任务"}
 

@@ -6,6 +6,7 @@
   <header class="page-heading page-header">
     <div class="page-header-main"><h1>{% if material %}{{ material.title }}{% elif saved %}{{ saved.name }} · 订阅更新{% else %}科研协作{% endif %}</h1></div>
     <div class="heading-actions">
+      {% if agenda_back %}<a class="button secondary" href="{{ agenda_back }}">{% ui_icon 'i-arrow-left' %} 返回我的日程</a>{% endif %}
       {% if dashboard_back %}<a class="button secondary" href="{{ dashboard_back }}">{% ui_icon 'i-arrow-left' %} 返回驾驶舱明细</a>{% endif %}
       {% if material %}<a class="button secondary" href="{% url 'material_detail' material.pk %}">返回资料</a>
       {% else %}<a class="button secondary" href="{% url 'saved_filters' %}">管理订阅</a>{% endif %}
@@ -89,7 +90,10 @@
     {% elif active == 'records' %}
       {% if collection %}<div class="rd-line"><h2>阅读清单 · {{ collection.name }}</h2><a href="{% url 'collection_detail' collection.pk %}">返回清单</a></div>{% endif %}
       <form class="rd-panel rd-search" method="get">{% if collection %}<input type="hidden" name="collection" value="{{ collection.pk }}">{% endif %}<label>查找研究资料<input type="search" name="q" maxlength="160" placeholder="标题、文件名或 DOI" value="{{ query }}"></label><label>任务状态<select name="status">
-<option value="">全部资料</option><option value="missing"{% if status == 'missing' %} selected{% endif %}>缺必交项</option>
+<option value="">全部资料</option><option value="missing"{% if status == 'missing' %} selected{% endif %}>必交项未齐</option>
+<option value="unchecked"{% if status == 'unchecked' %} selected{% endif %}>从未核对</option>
+<option value="gap"{% if status == 'gap' %} selected{% endif %}>已登记缺项</option>
+<option value="recheck"{% if status == 'recheck' %} selected{% endif %}>补交待复核</option>
 <option value="changed"{% if status == 'changed' %} selected{% endif %}>版本已变</option>
 <option value="verify"{% if status == 'verify' %} selected{% endif %}>待复验</option></select></label><button class="button primary">搜索</button></form>
     {% endif %}
@@ -124,8 +128,11 @@
             <p class="muted">{{ item.get_record_type_display }} · {% if item.current_version_id %}v{{ item.current_version.version_number }}{% else %}仅书目{% endif %} · {{ item.get_lifecycle_status_display }} · {{ item.updated_at|date:"Y-m-d" }}</p>
 {% if active == 'records' %}
 {% if status == 'verify' or item.needs_verification and not item.missing_label and not item.version_changed %}<a href="{% url 'research_record' item.pk %}?{{ params }}&amp;page={{ page.number }}#experiments">待复验 · 查看实验</a>
+{% elif item.unchecked %}<a href="{% url 'research_record' item.pk %}?{{ params }}&amp;page={{ page.number }}#delivery">从未核对 · {% if item.current_version_id %}首次核对{% else %}查看附件要求{% endif %}</a>
+{% elif item.recheck_kind and status != 'changed' %}<a href="{% url 'research_record' item.pk %}?{{ params }}&amp;page={{ page.number }}#delivery-{{ item.recheck_kind }}">补交待复核 · 核验证据</a>
+{% elif item.gap_kind and status != 'changed' %}<a href="{% url 'research_record' item.pk %}?{{ params }}&amp;page={{ page.number }}#delivery-{{ item.gap_kind }}">已登记缺项 · 查看进度</a>
 {% elif item.version_changed %}<a href="{% url 'research_record' item.pk %}?{{ params }}&amp;page={{ page.number }}#delivery">版本已变 · 重新核对</a>
-{% elif item.missing_label %}<a href="{% url 'research_record' item.pk %}?{{ params }}&amp;page={{ page.number }}#delivery">缺必交项 · {{ item.missing_label }}</a>
+{% elif item.missing_label %}<a href="{% url 'research_record' item.pk %}?{{ params }}&amp;page={{ page.number }}#delivery">待核对 · {{ item.missing_label }}</a>
 {% else %}<span class="badge-neutral">必交项齐全</span>{% endif %}{% endif %}</div>
             {% if collection %}<a class="button sm ghost" href="{% url 'research_record' item.pk %}?{{ params }}&amp;page={{ page.number }}#schedule">安排导读</a>{% else %}<a class="button sm ghost" href="{% url 'material_detail' item.pk %}">查看资料</a>{% endif %}
           </div>

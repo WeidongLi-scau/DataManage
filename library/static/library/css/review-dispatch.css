@@ -14,7 +14,7 @@
   .dispatch h2 { font-size: var(--fs-16); line-height: var(--lh-16); }
   .dispatch :is(input:not([type=checkbox]), select) { inline-size: 100%; }
   .dispatch :is(label, summary) { font-weight: var(--fw-medium); }
-  .dispatch-line, .dispatch-actions, .dispatch-check, .dispatch-dates, .dispatch-tools > div:not([hidden]) {
+  .dispatch-line, .dispatch-actions, .dispatch-check, .dispatch-dates, .dispatch-shortcuts:not([hidden]), .dispatch-tools > div:not([hidden]) {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -27,6 +27,9 @@
     align-items: end;
   }
   .dispatch-filter label, .dispatch-dates > label { display: grid; gap: var(--space-1); }
+  .dispatch-queue { justify-content: start; column-gap: var(--space-4); color: var(--text-secondary); }
+  .dispatch-queue a + a { margin-inline-start: auto; }
+  .dispatch-queue a, .dispatch-actions a { display: inline-flex; align-items: center; min-block-size: var(--control-md); }
   .dispatch-grid { align-items: start; grid-template-columns: minmax(0, 1.9fr) minmax(19rem, 1fr); }
   .dispatch-sheet {
     padding: var(--dispatch-pad);
@@ -43,10 +46,22 @@
     padding: var(--space-3) var(--space-4);
     background: var(--surface-subtle);
     border-radius: var(--radius-md);
-    column-gap: var(--space-5);
+    column-gap: var(--space-3);
   }
   .dispatch-dates > label { flex: 1 1 10rem; }
-  .dispatch-dates > div { flex: 2 1 14rem; }
+  .dispatch-dates > div:last-child { flex: 1 1 13rem; }
+  .dispatch-dates > div:last-child, .dispatch-shortcuts { align-self: end; }
+  .dispatch-shortcuts:not([hidden]) { min-block-size: var(--control-md); }
+  .dispatch-shortcuts .button[aria-pressed=true] { color: var(--accent-ink); border-color: var(--accent); background: var(--surface-accent); }
+  #dispatch-date { scroll-margin-block-start: 8rem; }
+  .dispatch-summary dl { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); margin: 0; }
+  .dispatch-summary dl > div { padding-inline: var(--space-3); }
+  .dispatch-summary dl > div + div { border-inline-start: 1px solid var(--border); }
+  .dispatch-summary dt { color: var(--text-secondary); font-size: var(--fs-12); }
+  .dispatch-summary dd { margin: var(--space-1) 0 0; font-size: var(--fs-20); line-height: var(--lh-20); font-weight: var(--fw-strong); }
+  .dispatch-summary [data-pick-count], .dispatch-recap strong { color: var(--accent-ink); }
+  .dispatch-summary [data-dated] { color: var(--ok-ink); }
+  .dispatch-summary p { margin-block-start: var(--space-2); }
   .dispatch-check { min-block-size: var(--control-md); }
   .dispatch-hint, .dispatch-person small, .dispatch-load details p {
     font-size: var(--fs-12);
@@ -107,6 +122,11 @@
     .dispatch-list li { grid-template-columns: minmax(0,1fr); }
     .dispatch-tools > div:not([hidden]) { justify-content: space-between; inline-size: 100%; }
     .dispatch-actions .button.primary { flex-grow: 1; }
+    .dispatch-recap { flex-basis: 100%; }
+    .dispatch-queue { column-gap: var(--space-2); row-gap: 0; }
+    .dispatch-queue a + a { margin-inline-start: 0; }
+    .dispatch-queue a, .dispatch-actions a { min-block-size: 44px; }
+    .dispatch-summary dl > div { padding-inline: var(--space-1); text-align: center; }
     .dispatch-filter label:first-child { grid-column: 1 / -1; }
     .dispatch-filter > button { grid-column: 1 / -1; }
     .dispatch-dates { padding-inline: var(--space-3); }

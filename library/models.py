@@ -1748,6 +1748,7 @@ class DeliveryCheck(models.Model):
     evidence = models.ForeignKey(MaterialVersion, on_delete=models.SET_NULL, related_name="+", null=True)
     note = models.CharField(max_length=500, blank=True)
     waived = models.BooleanField(default=False)
+    gap = models.BooleanField(default=False, db_default=False)
     fingerprint = models.CharField(max_length=64)
     required = models.BooleanField(default=False)
     checked_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
@@ -1947,6 +1948,14 @@ class ProjectTask(ProjectPlanItem):
     dependencies = models.ManyToManyField(
         "self", symmetrical=False, blank=True, related_name="dependents", verbose_name="前置任务"
     )
+
+
+class DeliveryFollowUp(models.Model):
+    """A task follows a single recorded gap. Its completion never certifies evidence."""
+
+    gap = models.OneToOneField(DeliveryCheck, on_delete=models.CASCADE, related_name="follow_up")
+    task = models.OneToOneField(ProjectTask, on_delete=models.CASCADE, related_name="delivery_follow_up")
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
 
 
 class ProjectTarget(models.Model):

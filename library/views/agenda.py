@@ -8,8 +8,10 @@ from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET
 
-from library.services.agenda import agenda, enrich_rows
-from library.services.task_calendar import agenda_calendar_response, agenda_item_url
+from library.services.agenda import PAGE_SIZE, agenda, enrich_rows
+from library.services.agenda_navigation import attach_origins
+from library.services.review_dispatch import pending
+from library.services.task_calendar import agenda_calendar_response
 
 from ._helpers import _audit
 
@@ -42,14 +44,14 @@ def my_agenda(request):
     totals, counts = data["totals"], data["counts"]
     due, source = data["due"], data["source"]
     total = totals[due or "all"]
-    paginator = Paginator(rows, 20)
+    paginator = Paginator(rows, PAGE_SIZE)
     # The source queries already counted all matching rows, including undated reviews.
     paginator.count = total
     page = paginator.get_page(params.get("page"))
     items = list(page.object_list)
     enrich_rows(request.user, items)
+    attach_origins(request.user, data, page, items)
     for row in items:
-        row["url"] = agenda_item_url(row)
         row["label"] = SOURCES[row["source"]]
         if deadline := row["agenda_date"]:
             row["days"] = (deadline - today).days
@@ -61,6 +63,8 @@ def my_agenda(request):
     ]
     filters = [dict(key=key, label=label, count=counts[key]) for key, label in SOURCES.items()]
     dated = total - (totals["none"] if due in ("", "none") else 0)
+    filtered = bool(source or due or data["project"] or data["query"])
+    show_dispatch = not total and not filtered and pending(request.user).filter(groups__is_active=True).exists()
     return render(
         request,
         "library/agenda.html",
@@ -71,7 +75,8 @@ def my_agenda(request):
             deadlines=deadlines,
             sources=filters,
             all_sources=sum(counts.values()),
-            filtered=bool(source or due or data["project"] or data["query"]),
+            filtered=filtered,
+            show_dispatch=show_dispatch,
             dated=dated,
             undated=total - dated,
         ),

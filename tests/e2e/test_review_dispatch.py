@@ -78,27 +78,51 @@ class ReviewDispatchBrowserTests(unittest.TestCase):
                       await page.goto(payload.path);
                       await page.getByRole('heading', {name:'审阅调度', level:1}).waitFor();
                       const selectors = 'select[name^="reviewer_"]';
+                      const summary = async (...expected) => {
+                        const actual = await page.locator('.dispatch-summary dd').allTextContents();
+                        if (actual.join() !== expected.join()) throw Error('Batch summary: ' + actual);
+                      };
+                      await summary(2,1,1,0);
                       const picks = await page.locator(selectors).evaluateAll(nodes => nodes.map(n => n.value));
                       if (picks.length !== 2 || picks.some(id => !id))
                         throw Error('Expected two suggested reviewers, got ' + JSON.stringify(picks));
                       if (payload.js) {
+                        await page.getByRole('button', {name:'7 天后'}).click();
+                        if (await page.locator('input[name=deadline]').inputValue() !== payload.deadline)
+                          throw Error('Shortcut date differs from site date');
+                        await summary(2,2,0,0);
+                        const replace = page.locator('[name=replace]');
+                        await replace.check();
+                        await page.locator('[data-date=""]').click();
+                        if (await replace.isChecked() || !await replace.isDisabled())
+                          throw Error('Clearing the default date should also reset overwrite');
+                        await summary(2,1,1,0);
                         await page.getByRole('button', {name:'全部跳过'}).click();
-                        if ((await page.locator('[data-pick-count]').innerText()) !== '0')
-                          throw Error('Wrong batch count');
+                        await summary(0,0,0,2);
+                        if (!await page.getByRole('button', {name:'预览分配'}).isDisabled())
+                          throw Error('Empty selection allowed');
                         await page.getByRole('button', {name:'恢复建议'}).click();
                         const restored = await page.locator(selectors).evaluateAll(nodes => nodes.map(n => n.value));
                         if (restored.join() !== picks.join()) throw Error('Lost suggestions');
                         await page.locator(selectors).first().selectOption('');
+                        await summary(1,0,1,1);
                         const projected = await page.locator('[data-after]').allTextContents();
                         if (projected.reduce((n, val) => n + Number(val), 0) !== 2)
                           throw Error('Wrong projected workloads');
                         await page.locator(selectors).first().selectOption(picks[0]);
                       }
                       await page.locator('input[name=deadline]').fill(payload.deadline);
+                      if (payload.js) {
+                        await summary(2,2,0,0);
+                        await page.getByRole('link', {name:'调整截止日期'}).click();
+                        if (!await page.locator('#dispatch-date').evaluate(el => document.activeElement === el))
+                          throw Error('Date link did not focus the input');
+                      }
                       await checkWidth('selection');
                       await page.getByRole('button', {name:'预览分配'}).click();
                       const confirm = page.getByRole('button', {name:'确认指派'});
                       await confirm.waitFor();
+                      await summary(2,2,0,0);
                       await checkWidth('preview');
                       let preview = null;
                       if (payload.js) {
@@ -116,9 +140,12 @@ class ReviewDispatchBrowserTests(unittest.TestCase):
                       await page.getByRole('button', {name:'返回调整'}).click();
                       if ((await page.locator('input[name=deadline]').inputValue()) !== payload.deadline)
                         throw Error('Lost deadline');
+                      await summary(2,2,0,0);
                       await page.getByRole('button', {name:'预览分配'}).click();
                       await confirm.click();
                       await page.getByText(/已指派/).first().waitFor({state:'attached'});
+                      await page.getByText('本项目剩余 0 份待指派').waitFor();
+                      if (!payload.js) await page.getByRole('link', {name:/下一个项目/}).waitFor();
                       await page.goto(payload.path);
                       await page.getByRole('heading', {name:'审阅调度', level:1}).waitFor();
                       if (await page.locator(selectors).count()) throw Error('Unassigned rows after confirmation');

@@ -21,6 +21,7 @@
 </header>
 
 <div class="manage-workspace-stack">
+  {% url 'project_plan' group.pk as plan_url %}
   {% if group.is_public %}
     <section class="manage-panel">
       <h2>公开资料组写入策略</h2>
@@ -57,7 +58,11 @@
         <h2>成员与角色列表</h2>
         <span class="muted tabular">共 {{ memberships|length }} 名成员 · 本组共 {{ total_group_materials }} 份资料</span>
       </div>
+      <a class="button secondary" href="{{ plan_url }}?view=responsibilities{% if not pending_tasks %}&amp;scope=all{% endif %}">
+        责任核查{% if pending_tasks %} · 待改派 {{ pending_tasks }} 项{% endif %}
+      </a>
     </div>
+    <p class="muted">移出成员或降为只读不会自动改派项目任务。可先核查任务和依赖，也可在调整权限后处理待改派任务。</p>
     <div class="table-wrap" tabindex="0" role="region" aria-label="分组成员与角色表">
       <table class="manage-table">
         <caption>{{ group.name }} 成员角色分配</caption>
@@ -67,6 +72,7 @@
             <th scope="col">账号</th>
             <th scope="col">当前角色</th>
             <th scope="col">本组上传资料</th>
+            <th scope="col">未完成项目任务</th>
             <th scope="col">调整角色 / 移出</th>
           </tr>
         </thead>
@@ -77,6 +83,11 @@
               <td data-label="账号">{{ membership.user.username }}</td>
               <td data-label="当前角色"><span class="role-badge is-{{ membership.role }}">{{ membership.get_role_display }}</span></td>
               <td data-label="本组上传资料" class="tabular">{{ membership.material_count }}</td>
+              <td data-label="未完成项目任务" class="tabular">
+                {% if membership.project_tasks %}
+                  <a href="{{ plan_url }}?view=responsibilities&amp;scope=all&amp;owner={{ membership.user_id }}"><span class="sr-only">核查 {{ membership.user|display_name }} 的项目任务 </span>{{ membership.project_tasks }} 项</a>
+                {% else %}0 项{% endif %}
+              </td>
               <td data-label="调整角色">
                 <div class="member-role-actions">
                   <form method="post" action="{% url 'group_membership_manage' group.pk %}" class="inline-action-form">
@@ -98,7 +109,7 @@
             </tr>
           {% empty %}
             <tr>
-              <td colspan="5" class="muted">当前分组暂无显式成员记录。</td>
+              <td colspan="6" class="muted">当前分组暂无显式成员记录。</td>
             </tr>
           {% endfor %}
         </tbody>

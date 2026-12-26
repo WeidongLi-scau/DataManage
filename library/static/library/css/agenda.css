@@ -82,6 +82,13 @@
     padding-block: var(--space-4);
   }
   .ag-day li + li { border-block-start: 1px solid var(--border-subtle); }
+  .ag-day li:target {
+    scroll-margin-block: var(--space-5);
+    background: var(--surface-accent);
+    box-shadow: inset 3px 0 var(--accent);
+    padding-inline: var(--space-3);
+    border-radius: var(--radius-md);
+  }
   .ag-type { color: var(--text-secondary); gap: var(--space-1); }
   .ag-type .icon { color: var(--accent-ink); }
   .ag-meeting .icon { color: var(--ok-ink); }

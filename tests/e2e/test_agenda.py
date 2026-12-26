@@ -41,6 +41,10 @@ class AgendaBrowserTests(unittest.TestCase):
         review.lifecycle_status = "in_review"
         review.assigned_reviewer = member
         review.save()
+        next_review = Material.objects.create(
+            title="核对试验范围", uploaded_by=other, lifecycle_status="in_review", assigned_reviewer=member
+        )
+        next_review.groups.add(first)
         other_review = Material.objects.create(
             title="他人的资料审阅", uploaded_by=member, lifecycle_status="in_review", assigned_reviewer=other
         )
@@ -102,8 +106,19 @@ class AgendaBrowserTests(unittest.TestCase):
                       const detail = async (name,heading,path) => {
                         await click(link(name));
                         await check(heading);
-                        if (page.url()!==new URL(path,payload.baseUrl).href || !(await main.innerText()).includes(name))
+                        const url = new URL(page.url());
+                        if (!url.searchParams.has('agenda')) throw Error('Missing return link for '+name);
+                        url.searchParams.delete('agenda');
+                        if (url.href!==new URL(path,payload.baseUrl).href || !(await main.innerText()).includes(name))
                           throw Error('Wrong detail for '+name+' at '+page.url());
+                      };
+                      const back = async (name,...others) => {
+                        await click(link('返回我的日程'));
+                        await rows(name,...others);
+                        if (!(await main.locator('li:target').innerText()).includes(name))
+                          throw Error('Missing row target at '+page.url());
+                        await click(link('重置'));
+                        await rows(...payload.titles);
                       };
                       await page.goto('/login/');
                       await page.fill('input[name=username]',payload.user);
@@ -112,7 +127,7 @@ class AgendaBrowserTests(unittest.TestCase):
                       await page.goto('/workbench/');
                       await check('我的工作台');
                       await click(link('我的日程'));
-                      const [target,another,longTask,action,review] = payload.titles;
+                      const [target,another,longTask,action,review,nextReview] = payload.titles;
                       await rows(...payload.titles);
                       await click(facet('项目任务',3));
                       await rows(target,another,longTask);
@@ -133,9 +148,10 @@ class AgendaBrowserTests(unittest.TestCase):
                       for await (const chunk of await download.createReadStream()) chunks.push(chunk);
                       const ics = Buffer.concat(chunks).toString().replace(/\r\n /g,'');
                       if (ics.split('BEGIN:VEVENT').length!==2 || !ics.includes(payload.taskPath+'\r\n') ||
-                          ics.includes('核准') || ics.includes('声学实验')) throw Error('Wrong filtered calendar');
+                          ics.includes('核准') || ics.includes('声学实验') || ics.includes('agenda='))
+                        throw Error('Wrong filtered calendar');
                       await detail(target,'项目计划',payload.taskPath);
-                      await page.goto(payload.agenda);
+                      await back(target);
                       await click(facet('组会任务',1));
                       await rows(action);
                       await click(facet('今天',0));
@@ -147,13 +163,26 @@ class AgendaBrowserTests(unittest.TestCase):
                       await click(facet('已逾期',1));
                       await rows(action);
                       await detail(action,'科研协作',payload.actionPath);
-                      await page.goto(payload.agenda);
-                      await click(facet('资料审阅',1));
-                      await rows(review);
-                      await click(facet('无期限',1));
-                      await rows(review);
+                      await back(action);
+                      await click(facet('资料审阅',2));
+                      await rows(review,nextReview);
+                      await click(facet('无期限',2));
+                      await rows(review,nextReview);
                       if (await link('导出日历').count()) throw Error('Undated review offered calendar export');
                       await detail(review,review,payload.reviewPath);
+                      await click(link('处理下一份'));
+                      await check(nextReview);
+                      await click(link('上一篇'));
+                      await check(review);
+                      await back(review,nextReview);
+                      await click(facet('资料审阅',2));
+                      await detail(review,review,payload.reviewPath);
+                      await link('填写审阅结果').click();
+                      await main.locator('#detail-lifecycle-select').selectOption('approved');
+                      await click(main.getByRole('button',{name:'提交审阅',exact:true}));
+                      await check(nextReview);
+                      await click(link('返回我的日程'));
+                      await rows(nextReview);
                     } finally {await ctx.close();}
                     """,
                     dict(
@@ -162,13 +191,24 @@ class AgendaBrowserTests(unittest.TestCase):
                         user=member.username,
                         password=DEFAULT_E2E_PASSWORD,
                         agenda=agenda,
-                        titles=[target.title, another.title, long_task.title, action.description, review.title],
+                        titles=[
+                            target.title,
+                            another.title,
+                            long_task.title,
+                            action.description,
+                            review.title,
+                            next_review.title,
+                        ],
                         project=str(first.pk),
                         taskPath=f"/projects/{first.pk}/plan/?task={target.pk}",
                         actionPath=f"/research/meetings/?meeting={meeting.pk}#task-{action.pk}",
                         reviewPath=f"/materials/{review.pk}/",
                     ),
                 )
+                review.refresh_from_db()
+                self.assertEqual(review.lifecycle_status, "approved")
+                review.lifecycle_status = "in_review"
+                review.save(update_fields=["lifecycle_status"])
         reports = audit_routes_matrix(
             base_url=server.base_url,
             credentials=(member.username, DEFAULT_E2E_PASSWORD),

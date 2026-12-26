@@ -37,10 +37,11 @@
     <div class="dispatch-grid">
       <section class="dispatch-sheet dispatch-main" aria-labelledby="batch-title">
         <div class="dispatch-line">
-          <h2 id="batch-title" tabindex="-1">{% if preview %}核对分配 · {{ group.name }}{% else %}待指派 <span class="tabular">{{ page.paginator.count }}</span>{% endif %}</h2>
+          <h2 id="batch-title" tabindex="-1">{% if preview %}核对分配 · {{ group.name }}{% else %}本项目剩余 {{ group.pending }} 份待指派{% endif %}</h2>
           <a class="dispatch-jump" href="#load-heading">查看负载</a>
-          {% if rows and has_options %}<span class="dispatch-count" aria-live="polite">本批 <strong data-pick-count>{{ count }}</strong> / {{ rows|length }} 份</span>{% endif %}
+          {% if preview or page.has_other_pages %}<span class="dispatch-count">本批 {{ rows|length }} 份</span>{% endif %}
         </div>
+        {% if not preview and filtered %}<p class="dispatch-hint">筛选命中 {{ page.paginator.count }} 份 <a href="?project={{ group.pk }}">清除筛选</a></p>{% endif %}
         {% if rows %}
         <form method="post" action="{{ url }}&amp;page={{ page.number }}" class="dispatch-form">
           {% csrf_token %}<input type="hidden" name="ticket" value="{{ ticket }}">
@@ -48,10 +49,29 @@
             <p class="dispatch-hint">请核对审阅人和最终截止日期。确认后将保存指派并按现有规则通知审阅人。</p>
           {% elif has_options %}
             <div class="dispatch-dates">
-              <label>统一截止日期<input type="date" name="deadline" min="{{ today|date:'Y-m-d' }}" value="{{ plan.deadline }}"></label>
+              <label>统一截止日期<input id="dispatch-date" type="date" name="deadline" min="{{ today|date:'Y-m-d' }}" value="{{ plan.deadline }}"></label>
+              <div class="dispatch-shortcuts" hidden data-quick-dates>
+                {% for days, date in quick_dates %}<button type="button" class="button sm secondary" data-date="{{ date|date:'Y-m-d' }}">{{ days }} 天后</button>{% endfor %}
+                <button type="button" class="button sm ghost" data-date="">清除</button>
+              </div>
               <div><label class="dispatch-check"><input type="checkbox" name="replace" value="yes"{% if plan.replace %} checked{% endif %}>覆盖已有日期</label>
               <p class="dispatch-hint">默认仅补空缺，留空则保持原日期。</p></div>
             </div>
+            <noscript><p class="dispatch-hint">以下按当前建议或上次选择计算，修改后请在预览中核对。</p></noscript>
+          {% endif %}
+          {% if has_options %}
+            <div class="dispatch-summary" role="status" aria-atomic="true" data-total="{{ rows|length }}">
+              <dl>
+                <div><dt>加入日程</dt><dd data-pick-count>{{ batch.selected }}</dd></div>
+                <div><dt>可导出</dt><dd data-dated>{{ batch.dated }}</dd></div>
+                <div><dt>无期限</dt><dd data-undated>{{ batch.undated }}</dd></div>
+                <div><dt>跳过</dt><dd data-skipped>{{ batch.skipped }}</dd></div>
+              </dl>
+              <p class="dispatch-hint" data-undated-hint{% if not batch.undated %} hidden{% endif %}>无期限的审阅会出现在个人日程中，无法导出到日历。</p>
+              <p class="dispatch-hint dispatch-late" data-overdue-hint{% if not batch.overdue %} hidden{% endif %}>将保留 <strong data-overdue>{{ batch.overdue }}</strong> 份已逾期的原截止日期。</p>
+            </div>
+          {% endif %}
+          {% if not preview and has_options %}
             <div class="dispatch-line dispatch-tools">
               <p class="dispatch-hint">已按负载建议人选，可逐条修改或跳过。</p>
               <div hidden data-batch-tools>
@@ -73,24 +93,26 @@
                   <p>{% if row.deadline %}截止 {{ row.deadline|date:"Y-m-d" }}{% if row.deadline != row.item.due_date %} · 新日期{% endif %}{% else %}无期限{% endif %}</p>
                 </div>{% else %}<span class="dispatch-hint">本次跳过</span>{% endif %}
               {% elif row.options %}
-                <select data-native-select="true" name="reviewer_{{ row.item.pk }}" aria-label="{{ row.item.title }} 的审阅人" data-suggestion="{{ row.suggested }}">
+                <select data-native-select="true" name="reviewer_{{ row.item.pk }}" aria-label="{{ row.item.title }} 的审阅人" data-suggestion="{{ row.suggested }}" data-original-date="{{ row.item.due_date|date:'Y-m-d' }}">
                   <option value="">本次跳过</option>
                   {% for p in row.options %}<option value="{{ p.pk }}"{% if row.selected == p.pk %} selected{% endif %}>{{ p|display_name }}{% if p.first_name or p.last_name %} · {{ p.username }}{% endif %}{% if row.suggested == p.pk %}（建议）{% endif %}</option>{% endfor %}
                 </select>
-              {% else %}<span class="dispatch-hint">暂无合适的审阅人</span>{% endif %}
+              {% else %}<span class="dispatch-hint">暂无合适的审阅人。{{ row.unavailable }}</span>{% endif %}
             </li>
             {% endfor %}
           </ol>
           {% if has_options %}
             <div class="dispatch-actions">
+              <span class="dispatch-recap"{% if not preview %} hidden{% endif %}>已选 <strong data-recap-picks>{{ batch.selected }}</strong> 份 · 可导出 <strong data-recap-dated>{{ batch.dated }}</strong> 份</span>
               {% if preview %}
                 <button class="button secondary" name="action" value="edit">返回调整</button>
                 <button class="button primary" name="action" value="confirm">确认指派</button>
               {% else %}
-                <span class="dispatch-hint">仅处理本页，预览不会发送通知。</span>
+                <a href="#dispatch-date">调整截止日期</a>
                 <button class="button primary" name="action" value="preview">预览分配</button>
               {% endif %}
             </div>
+            {% if not preview %}<p class="dispatch-hint">仅处理本页，预览不会发送通知。</p>{% endif %}
           {% else %}<p class="dispatch-hint">请先核对成员资格。上传者、停用账号和受限角色不参与调度。</p>{% endif %}
         </form>
         {% if not preview and page.has_other_pages %}
@@ -101,8 +123,16 @@
           </nav>
         {% endif %}
         {% else %}
-          {% if query or due %}<p>没有符合筛选条件的待审资料。<a href="?project={{ group.pk }}">清除筛选</a></p>
-          {% else %}<p>本项目暂无待指派的资料。</p>{% endif %}
+          {% if filtered %}<p>没有符合筛选条件的待审资料。</p>
+          {% else %}<p>本项目暂无待指派的资料。<a href="{% url 'project_dashboard' %}?project={{ group.pk }}#team">查看团队负载</a></p>{% endif %}
+        {% endif %}
+        {% if not preview %}
+          {% if has_options or next_project %}
+          <nav class="dispatch-line dispatch-queue" aria-label="继续调度">
+            {% if rows and has_options %}<a href="#batch-title">↑ 返回本批</a>{% endif %}
+            {% if next_project %}<a href="?project={{ next_project.pk }}">下一个项目 · {{ next_project.name }}（{{ next_project.pending }}）→</a>{% endif %}
+          </nav>
+          {% endif %}
         {% endif %}
       </section>
       <aside class="dispatch-sheet dispatch-load" aria-labelledby="load-heading">

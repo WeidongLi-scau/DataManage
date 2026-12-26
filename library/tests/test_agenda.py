@@ -65,7 +65,8 @@ class AgendaViewTests(TestCase):
         self.assertContains(page, "前置未完成")
         self.assertNotContains(page, self.closed.name)
         self.assertContains(page, f"/projects/{self.group.pk}/plan/?task={self.phase.pk}")
-        self.assertContains(page, f"/research/meetings/?meeting={self.action.meeting_id}#task-{self.action.pk}")
+        self.assertContains(page, f"/research/meetings/?meeting={self.action.meeting_id}&amp;agenda=")
+        self.assertContains(page, f'#task-{self.action.pk}"')
         self.assertContains(page, f"/materials/{self.review.pk}/")
         for due, title in (
             ("late", self.action.description),
@@ -104,6 +105,7 @@ class AgendaViewTests(TestCase):
         body = calendar.content.decode().replace("\r\n ", "")
         self.assertEqual(body.count("BEGIN:VEVENT"), 23)
         self.assertNotIn("验证", body)
+        self.assertNotIn("agenda=", body)
         self.assertNotIn(self.group.name, body)
         self.assertNotIn("组会任务", body)
         self.assertNotIn(f"?task={self.next_task.pk}\r\n", body)

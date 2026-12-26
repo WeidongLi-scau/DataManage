@@ -70,6 +70,7 @@
             <div class="pf-name">
               <h3><a href="{{ dashboard }}?project={{ row.group.pk }}">{{ row.group.name }}</a></h3>
               <a href="{{ plan }}"><span class="sr-only">{{ row.group.name }}</span>项目计划 {% ui_icon 'i-chevron-right' %}</a>
+              {% if row.pending %}<a class="pf-late" href="{{ plan }}?view=responsibilities"><span class="sr-only">{{ row.group.name }} </span>待改派 {{ row.pending }} 项</a>{% endif %}
             </div>
             <span{% if row.overdue %} class="pf-late"{% endif %}><span class="pf-label">已逾期</span><b>{{ row.overdue }}</b></span>
             <a href="{{ plan }}?due=open"><span class="pf-label"><span class="sr-only">{{ row.group.name }} </span>项目任务</span><b>{{ row.tasks }}</b></a>

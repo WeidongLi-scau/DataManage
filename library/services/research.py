@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from typing import NamedTuple
 
 from django.contrib.auth import get_user_model
 from django.db import connection
@@ -10,15 +11,23 @@ from django.db.models import DateField, Exists, F, Func, OuterRef, Q, Value
 from library.models import (
     ArchiveGroup,
     DeliveryCheck,
+    DeliveryFollowUp,
     ExperimentRecord,
     GroupMembership,
     Material,
     MaterialRelation,
     MaterialVersion,
+    ProjectTask,
     QualityDecision,
     ReadingMeeting,
 )
-from library.permissions import _user_role_map_for_groups, accessible_groups, accessible_materials
+from library.permissions import (
+    _user_role_map_for_groups,
+    accessible_groups,
+    accessible_materials,
+    is_unrestricted_staff,
+    managed_group_id_set,
+)
 
 
 def visible_ids(user):
@@ -62,6 +71,11 @@ def fingerprint(material):
     return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
 
 
+def is_lead(user, material):
+    ids = {g.pk for g in material.groups.all() if g.is_active}
+    return is_unrestricted_staff(user) or bool(ids and ids.issubset(managed_group_id_set(user) or set()))
+
+
 def delivery_rows(material, related, checks=None):
     by_id = {obj.pk: obj for obj in related}
     if checks is None:
@@ -71,12 +85,15 @@ def delivery_rows(material, related, checks=None):
             .defer("version__extracted_text", "evidence__extracted_text")
         )
     latest = {}
+    previous = {}
     history = []
     for check in checks:
+        previous.setdefault(check.kind, check.pk)
         # Redact inaccessible checks only after determining which entry supersedes older evidence.
         if check.version.material_id != material.pk or (
             check.kind not in {"source", "final"}
             and not check.waived
+            and not check.gap
             and (not check.evidence_id or check.evidence.material_id not in by_id)
         ):
             latest.setdefault(check.kind, None)
@@ -88,10 +105,11 @@ def delivery_rows(material, related, checks=None):
     for kind, label in DeliveryCheck.Kind.choices:
         check = latest.get(kind)
         evidence = by_id.get(check.evidence.material_id) if check and check.evidence_id else None
+        current = check and check.version_id == material.current_version_id and check.fingerprint == signature
+        required = kind in {"final", "source", *material.delivery_required}
         valid = bool(
-            check
-            and check.version_id == material.current_version_id
-            and check.fingerprint == signature
+            current
+            and not check.gap
             and (not check.evidence_id or evidence and evidence.current_version_id == check.evidence_id)
         )
         rows.append(
@@ -99,8 +117,11 @@ def delivery_rows(material, related, checks=None):
                 kind=kind,
                 label=label,
                 check=check,
+                previous=previous.get(kind, 0),
                 evidence=evidence,
                 valid=valid,
+                required=required,
+                gap=bool(current and check.gap and required),
                 optional=kind not in {"final", "source"},
             )
         )
@@ -154,7 +175,12 @@ def meeting_people(groups):
     ]:
         for gid, uid in table.objects.filter(**{field + "__in": ids}).values_list(field, "user_id"):
             members[gid].add(uid)
-    people = get_user_model().objects.filter(is_active=True).in_bulk(set().union(*members.values()))
+    people = (
+        get_user_model()
+        .objects.filter(is_active=True)
+        .select_related("account_state")
+        .in_bulk(set().union(*members.values()))
+    )
     return {
         gid: sorted([people[uid] for uid in uids if uid in people], key=lambda u: u.username)
         for gid, uids in members.items()
@@ -279,13 +305,28 @@ def delivery_flags(rows, required, version_id):
     return missing, changed
 
 
-def checked_flags(user, qs):
+class DeliveryFlags(NamedTuple):
+    missing: str
+    changed: bool
+    gap: str
+    recheck: str
+
+
+def checked_flags(user, qs, *, project=None):
     """Inspect only previously checked records, in bounded batches, never load attachment text."""
     from collections import defaultdict
 
     from django.db.models import Max
 
     ids = qs.filter(Exists(DeliveryCheck.objects.filter(material_id=OuterRef("pk"))))
+    done = DeliveryFollowUp.objects.filter(
+        gap_id=OuterRef("pk"),
+        task__status=ProjectTask.Status.DONE,
+        task__group__in=accessible_groups(user, include_public=False),
+        task__group__materials=OuterRef("material_id"),
+    )
+    if project:
+        done = done.filter(task__group=project)
     flags = {}
     for batch in _batches(
         ids.order_by("pk")
@@ -304,6 +345,7 @@ def checked_flags(user, qs):
         checks = defaultdict(list)
         for check in (
             DeliveryCheck.objects.filter(pk__in=latest)
+            .annotate(recheck=Exists(done))
             .select_related("version", "evidence")
             .defer("version__extracted_text", "evidence__extracted_text")
         ):
@@ -327,7 +369,12 @@ def checked_flags(user, qs):
         )
         for obj in batch:
             rows, _ = delivery_rows(obj, [visible[k] for k in related[obj.pk] if k in visible], checks[obj.pk])
-            flags[obj.pk] = delivery_flags(rows, obj.delivery_required, obj.current_version_id)
+            gaps = [row for row in rows if row["gap"]]
+            flags[obj.pk] = DeliveryFlags(
+                *delivery_flags(rows, obj.delivery_required, obj.current_version_id),
+                gaps[0]["kind"] if gaps else "",
+                next((row["kind"] for row in gaps if row["check"].recheck), ""),
+            )
     return flags
 
 

@@ -4,12 +4,13 @@
 {% block content %}
 {% url 'project_plan' group.pk as plan_url %}
 <div class="pp">
+  {% if agenda_back %}<div class="pp-line"><a href="{{ agenda_back }}">{% ui_icon 'i-arrow-left' %} 返回我的日程</a></div>{% endif %}
   <header class="pp-between">
     <div>
       <nav aria-label="项目路径" class="pp-line pp-meta"><a href="{% url 'project_portfolio' %}">项目总览</a><span aria-hidden="true">/</span><a href="{% url 'project_dashboard' %}?project={{ group.pk }}">{{ group.name }}</a></nav>
       <h1>项目计划</h1>
     </div>
-    {% if can_manage and not form %}
+    {% if can_manage and not form and view != 'responsibilities' %}
     <div class="pp-line">
       <a class="button secondary" href="{{ plan_url }}?new=milestone">新建里程碑</a>
       {% if not milestone or milestone.status == 'todo' or milestone.status == 'doing' %}<a class="button primary" href="{{ plan_url }}?new=task{% if milestone %}&amp;milestone={{ milestone.pk }}{% endif %}">{% ui_icon 'i-plus' %} 新建任务</a>{% endif %}
@@ -23,7 +24,7 @@
     <a href="{% url 'project_report' group.pk %}">周月报 {% ui_icon 'i-arrow-right' %}</a>
   </nav>
   {% if error %}
-    <div class="pp-box pp-line pp-alert" role="alert">{{ error }} <a href="{{ request.get_full_path }}">重新加载</a></div>
+    <div class="pp-box pp-line pp-alert" role="alert">{{ error }} <a href="{% if view == 'responsibilities' %}?view=responsibilities&amp;scope=all{% else %}{{ request.get_full_path }}{% endif %}">重新加载</a></div>
   {% endif %}
   {% if form %}
     <section class="pp-box pp-editor">
@@ -44,7 +45,9 @@
   {% elif targets %}
     {% include 'library/partials/plan_targets.html' %}
   {% elif not error %}
-    {% if view == 'timeline' %}
+    {% if view == 'responsibilities' %}
+      {% include 'library/partials/plan_responsibilities.html' %}
+    {% elif view == 'timeline' %}
       {% include 'library/partials/plan_timeline.html' %}
     {% elif view == 'milestones' %}
       <div class="pp-between"><h2>{% if due == 'late' %}逾期{% elif due == 'open' %}未完成{% else %}全部{% endif %}里程碑 · {{ page.paginator.count }}</h2>

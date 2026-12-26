@@ -1,4 +1,20 @@
 @layer pages {
+  .detail-agenda {
+    padding-block-end: var(--space-3);
+    margin-block-end: var(--space-3);
+    border-block-end: 1px solid var(--border);
+  }
+
+  .detail-agenda .tabular {
+    margin-inline-end: auto;
+    font-size: var(--fs-13);
+    color: var(--text-secondary);
+  }
+
+  .detail-agenda ~ .detail-workspace .lifecycle-control-row {
+    margin-block-start: var(--space-2);
+  }
+
   .detail-top {
     display: flex;
     flex-wrap: wrap;

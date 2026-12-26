@@ -119,6 +119,8 @@
         <div class="pd-links">
           <a href="?project={{ group.pk }}&amp;queue=missing">必交项未齐 <b>{{ counts.missing }}</b></a>
           <a href="?project={{ group.pk }}&amp;queue=unchecked">其中从未核对 <b>{{ counts.unchecked }}</b></a>
+          <a href="?project={{ group.pk }}&amp;queue=gap">已登记缺项 <b>{{ counts.gap }}</b></a>
+          <a href="?project={{ group.pk }}&amp;queue=recheck">补交待复核 <b>{{ counts.recheck }}</b></a>
         </div>
       </div>
     {% endif %}
