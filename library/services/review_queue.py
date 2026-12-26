@@ -2,7 +2,9 @@
 
 from urllib.parse import urlencode
 
-from django.db.models import Exists, F, OuterRef
+from django.db import connections
+from django.db.models import Count, Exists, F, OuterRef, Window
+from django.db.models.functions import Lag, Lead, RowNumber
 from django.http import Http404
 from django.urls import reverse
 from django.utils import timezone
@@ -65,28 +67,59 @@ def scope(user, data, queues):
     return qs, params
 
 
+def _neighbors(qs, pk):
+    # Filtering by pk before windowing would erase the neighbors. Wrap the
+    # permission-scoped ORM query in one outer lookup instead.
+    order = qs.query.order_by
+    ranked = (
+        qs.order_by()
+        .annotate(
+            item_id=F("pk"),
+            prev_id=Window(Lag("pk"), order_by=order),
+            next_id=Window(Lead("pk"), order_by=order),
+            position=Window(RowNumber(), order_by=order),
+            total=Window(Count("pk")),
+        )
+        .values("item_id", "prev_id", "next_id", "position", "total")
+    )
+    from django.core.exceptions import EmptyResultSet
+
+    try:
+        sql, params = ranked.query.get_compiler(using=qs.db).as_sql()
+    except EmptyResultSet:
+        return None
+    with connections[qs.db].cursor() as cursor:
+        cursor.execute(
+            f"SELECT prev_id,next_id,position,total FROM ({sql}) ranked WHERE item_id=%s LIMIT 1", [*params, pk]
+        )
+        return cursor.fetchone()
+
+
 def navigation(request, material):
     data = request.GET
     if data.get("focus") != "1" or data.get("queue") not in ("reviews", "unassigned_reviews"):
         return None
     qs, params = scope(request.user, data, review_queues(request.user, accessible_materials(request.user)))
-    ids = list(qs.values_list("pk", flat=True))
-    if material.pk not in ids:
+    row = _neighbors(qs, material.pk)
+    if not row:
         return None
-    pos = ids.index(material.pk)
+    prev, next_id, position, total = row
 
-    def link(index):
-        if 0 <= index < len(ids):
-            return reverse("material_detail", args=[ids[index]]) + "?" + urlencode(params)
+    def link(pk):
+        if pk:
+            return reverse("material_detail", args=[pk]) + "?" + urlencode(params)
 
     return dict(
-        previous=link(pos - 1),
-        next=link(pos + 1),
-        remaining=len(ids) - pos - 1,
-        total=len(ids),
-        position=pos + 1,
-        params=urlencode(dict(params, successor=ids[pos + 1] if pos + 1 < len(ids) else "")),
-        back=reverse("workbench") + "?" + urlencode(dict(params, page=pos // 20 + 1)) + f"#review-{material.pk}",
+        previous=link(prev),
+        next=link(next_id),
+        remaining=total - position,
+        total=total,
+        position=position,
+        params=urlencode(dict(params, successor=next_id or "")),
+        back=reverse("workbench")
+        + "?"
+        + urlencode(dict(params, page=(position - 1) // 20 + 1))
+        + f"#review-{material.pk}",
     )
 
 
@@ -96,14 +129,10 @@ def advance(request, material_id):
     qs, params = scope(request.user, request.GET, review_queues(request.user, accessible_materials(request.user)))
     # When a completed row has left the queue, its successor takes the same slot.
     slot = parse_ascii_int(request.POST.get("review_position"), min_value=1) or 1
-    ids = list(qs.values_list("pk", flat=True))
     successor = parse_ascii_int(request.GET.get("successor"), min_value=1)
-    if successor in ids and successor != material_id:
-        index = ids.index(successor)
-    elif material_id in ids:
-        index = ids.index(material_id) + 1
-    else:
-        index = slot - 1
-    if index < len(ids):
-        return redirect(reverse("material_detail", args=[ids[index]]) + "?" + urlencode(params))
+    if not successor or successor == material_id or not qs.filter(pk=successor).exists():
+        row = _neighbors(qs, material_id)
+        successor = row[1] if row else qs.values_list("pk", flat=True)[slot - 1 : slot].first()
+    if successor:
+        return redirect(reverse("material_detail", args=[successor]) + "?" + urlencode(params))
     return redirect(reverse("workbench") + "?" + urlencode(dict(params, page=max(1, (slot - 1) // 20 + 1))))

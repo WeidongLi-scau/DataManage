@@ -835,3 +835,140 @@ class ResearchDeskTests(TestCase):
         page = self.client.get("/research/meetings/?status=mine&tasks_page=2")
         self.assertContains(page, "action-20")
         self.assertNotContains(page, "action-10")
+
+    def test_queue_neighbor_window(self):
+        from django.db import connection
+        from django.test import RequestFactory
+        from django.test.utils import CaptureQueriesContext
+
+        from library.services.review_queue import navigation
+
+        today = timezone.localdate()
+        items = [
+            self.material(
+                str(n),
+                assigned_reviewer=self.manager,
+                lifecycle_status="in_review",
+                due_date=today + timedelta(days=n % 3) if n % 4 else None,
+            )
+            for n in range(44)
+        ]
+        Material.objects.filter(pk__in=[obj.pk for obj in items]).update(updated_at=items[0].updated_at)
+        req = RequestFactory().get("/?focus=1&queue=reviews")
+        req.user = self.manager
+        ordered = list(Material.objects.order_by("due_date", "-updated_at", "-pk"))
+        ordered.sort(key=lambda o: o.due_date is None)
+        for i in (0, 1, 19, 20, 32, 33, 43):
+            with CaptureQueriesContext(connection) as queries:
+                nav = navigation(req, ordered[i])
+            self.assertEqual(nav["position"], i + 1)
+            self.assertEqual(nav["total"], 44)
+            if i:
+                self.assertIn(f"/{ordered[i - 1].pk}/", nav["previous"])
+            if i + 1 < len(items):
+                self.assertIn(f"/{ordered[i + 1].pk}/", nav["next"])
+            self.assertFalse(
+                any("ORDER BY" in q["sql"] and "LIMIT" not in q["sql"] and "OVER (" not in q["sql"] for q in queries)
+            )
+
+    def test_task_filters_notifications_and_calendar(self):
+        from library.models import MeetingTask, Notification, ReadingMeeting
+
+        m = self.material()
+        meet = ReadingMeeting.objects.create(
+            group=self.group,
+            version=self.version(m),
+            date=timezone.localdate(),
+            title="Seminar",
+            organizer=self.manager,
+            presenter=self.author,
+            closed_at=timezone.now(),
+        )
+        url = "/research/meetings/"
+        today = timezone.localdate()
+        for n in (-1, 0, 2, 9):
+            self.client.post(
+                url,
+                {
+                    "meeting": meet.pk,
+                    "task_action": "create",
+                    "assignee": self.author.pk,
+                    "description": f"分析结果 {n}，提交报告",
+                    "deadline": today + timedelta(days=n),
+                },
+            )
+        self.assertEqual(Notification.objects.filter(recipient=self.author, kind="research").count(), 4)
+        self.client.force_login(self.author)
+        path = url + f"?status=mine&project={self.group.pk}"
+        for due, n in (("late", -1), ("today", 0), ("soon", 2)):
+            page = self.client.get(path + "&due=" + due)
+            self.assertEqual(page.context["tasks_page"].paginator.count, 1)
+            self.assertContains(page, f"分析结果 {n}，提交报告")
+        task = MeetingTask.objects.first()
+        calendar = self.client.get(path + "&export=ics")
+        self.assertEqual(calendar["Content-Type"], "text/calendar; charset=utf-8")
+        self.assertEqual(calendar.content.count(b"BEGIN:VEVENT"), 4)
+        self.assertTrue(all(len(line) <= 75 for line in calendar.content.split(b"\r\n")))
+        self.assertNotIn(task.description.encode(), calendar.content)
+        self.assertEqual(self.client.get(path + "&q=提交&due=late").context["tasks_page"].paginator.count, 1)
+        self.client.post(
+            path,
+            {"task_action": "finish", "snapshot": task.updated_at.isoformat(), "task": task.pk, "meeting": meet.pk},
+        )
+        self.assertEqual(self.client.get(path + "&export=ics").content.count(b"BEGIN:VEVENT"), 3)
+        self.assertEqual(self.client.get(path + "&state=done").context["tasks_page"].paginator.count, 1)
+        self.assertTrue(Notification.objects.filter(recipient=self.manager, kind="research").exists())
+        self.group.members.remove(self.author)
+        self.assertEqual(self.client.get(path + "&export=ics").status_code, 404)
+
+    def test_handover_group_filter_and_task_summary(self):
+        from library.models import MeetingTask, ReadingMeeting, ResearchHandover
+
+        m = self.material("Scope")
+        v = self.version(m)
+        group2 = ArchiveGroup.objects.create(name="Other Lab")
+        meet = ReadingMeeting.objects.create(
+            group=self.group,
+            version=v,
+            date=timezone.localdate(),
+            title="discussion",
+            presenter=self.author,
+            organizer=self.manager,
+        )
+        MeetingTask.objects.create(
+            meeting=meet, assignee=self.author, description="pending", deadline=timezone.localdate()
+        )
+        for group in (self.group, group2):
+            ResearchHandover.objects.create(
+                group=group,
+                owner=self.author,
+                recipient=self.outside,
+                manager=self.manager,
+                manifest=[[m.pk, v.pk, m.lifecycle_status, None]],
+            )
+        path = f"/research/handover/?group={self.group.pk}"
+        response = self.client.get(path)
+        self.assertEqual(response.context["page"].paginator.count, 1)
+        self.assertContains(response, "1 条未完成组会任务")
+        m.lifecycle_status = "draft"
+        m.save()
+        self.assertContains(self.client.get(path), "状态已变")
+        m.groups.clear()
+        response = self.client.get(path)
+        self.assertNotContains(response, "Scope")
+        self.assertContains(response, "0 条未完成组会任务")
+
+    def test_record_returns_to_filtered_page_after_save(self):
+        m = self.material("A&B")
+        v = self.version(m)
+        for _ in range(20):
+            self.material("A&B")
+        query = "?q=A%26B&status=missing&collection=&page=2"
+        path = f"/research/materials/{m.pk}/"
+        self.assertContains(self.client.get("/research/" + query), (path + query).replace("&", "&amp;"))
+        saved = self.client.post(
+            path + query + "&next=elsewhere", {"action": "check", "version": v.pk, "kind": "final"}
+        )
+        self.assertEqual(saved.url, path + query + "#delivery")
+        back = self.client.get(saved.url).context["back_to_records"]
+        self.assertEqual(back, "/research/" + query + f"#record-{m.pk}")

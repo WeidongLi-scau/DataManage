@@ -384,6 +384,13 @@ def main() -> int:
                 description=meet.follow_up,
                 deadline=timezone.localdate() + datetime.timedelta(days=3),
             )
+            for days, label in [(-2, "检查传感器标定误差"), (0, "上传实验记录与环境配置")]:
+                MeetingTask.objects.create(
+                    meeting=meet,
+                    assignee=actor,
+                    description=label,
+                    deadline=timezone.localdate() + datetime.timedelta(days=days),
+                )
             for n in range(20):
                 review = Material.objects.create(
                     title=f"实验方案 {n + 1:02d} · 多传感器标定与多模态模型消融实验",
@@ -414,6 +421,7 @@ def main() -> int:
             ("quality", "/research/quality/", True),
             ("handover", f"/research/handover/?group={g1.pk}", True),
             ("meetings", "/research/meetings/", True),
+            ("tasks", "/research/meetings/?status=mine", True),
             ("account", "/account/", True),
         ]
         if args.member:

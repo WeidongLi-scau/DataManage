@@ -99,3 +99,23 @@
     .research form.rd-search label:first-of-type { grid-column: 1 / -1; }
   }
 }
+@layer pages {
+  .research form.task-search {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 2fr) auto;
+    align-items: end;
+  }
+  .task-item time { display: inline-block; font-variant-numeric: tabular-nums; }
+  @media (min-width: 48.01rem) {
+    .task-item { grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--space-4); }
+    .task-item > form { grid-area: 1 / 2 / 3; align-self: center; }
+    .task-item > .muted { grid-column: 1; }
+    .task-item > .rd-line { justify-content: start; }
+  }
+  .task-period a { flex: 1; font-variant-numeric: tabular-nums; }
+  .rd-row:target, .rd-item:target { outline: 2px solid var(--accent); outline-offset: var(--space-1); scroll-margin-block-start: var(--space-12); }
+  @media (max-width: 48rem) {
+    .research form.task-search, .task-period { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); }
+    .research form.task-search label:nth-of-type(3) { grid-column: 1 / -1; }
+    .research form.task-search button { grid-column: 1 / -1; justify-self: stretch; }
+  }
+}

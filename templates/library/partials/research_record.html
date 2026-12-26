@@ -1,6 +1,6 @@
 {% load library_extras %}
 <div class="rd-line">
-  <div class="rd-actions"><span class="badge-neutral">{{ material.get_lifecycle_status_display }}</span>
+  <div class="rd-actions">{% if back_to_records %}<a class="button sm secondary" href="{{ back_to_records }}">返回筛选结果</a>{% endif %}<span class="badge-neutral">{{ material.get_lifecycle_status_display }}</span>
     {% if material.current_version_id %}<span>v{{ material.current_version.version_number }}</span>{% endif %}
     <a href="{% url 'material_detail' material.pk %}#sec-relations">管理关联资料</a>
     <a href="{% url 'research_evidence' %}?material={{ material.pk }}">查找原文证据</a>

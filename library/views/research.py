@@ -8,7 +8,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Prefetch, Q
+from django.db.models import Count, Exists, F, OuterRef, Prefetch, Q
 from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -316,6 +316,18 @@ def _record_action(request, material, action):
 @require_http_methods(["GET", "POST"])
 def research_record(request, material_id):
     user = request.user
+    data = request.GET
+    suffix = ""
+    if page := parse_ascii_int(data.get("page"), min_value=1):
+        status = data.get("status")
+        suffix = "?" + urlencode(
+            {
+                "q": strip_nul(data.get("q", "")).strip()[:160],
+                "status": status if status in ("missing", "changed", "verify") else "",
+                "collection": parse_ascii_int(data.get("collection"), min_value=1) or "",
+                "page": page,
+            }
+        )
     qs = accessible_materials(user).select_related("publication", "folder")
     invalid = None
     if request.method == "POST":
@@ -345,7 +357,7 @@ def research_record(request, material_id):
             "meeting": "schedule",
         }.get(action, "review")
         if not invalid:
-            return redirect(reverse("research_record", args=[material_id]) + "#" + section)
+            return redirect(reverse("research_record", args=[material_id]) + suffix + "#" + section)
     material = get_object_or_404(qs, pk=material_id)
     related = list(desk.related_materials(user, material))
     rows, history = desk.delivery_rows(material, related)
@@ -432,6 +444,7 @@ def research_record(request, material_id):
     return _render(
         request,
         "records",
+        back_to_records=reverse("research_home") + suffix + f"#record-{material_id}" if suffix else None,
         material=material,
         related=related,
         rows=rows,
@@ -500,7 +513,81 @@ def _meeting_task(request, qs):
         else:
             raise Http404
         task.save()
+        # Inbox only. Keep task content and project details behind the meeting ACL.
+        recipients = {task.assignee}
+        if action in {"finish", "cancel"}:
+            recipients.update([meeting.presenter, meeting.organizer])
+        for recipient in recipients - {request.user}:
+            if recipient.is_active and desk.meetings_for(recipient).filter(pk=meeting.pk).exists():
+                Notification.objects.create(
+                    recipient=recipient,
+                    actor=request.user,
+                    group=meeting.group,
+                    material=meeting.version.material,
+                    kind=Notification.Kind.RESEARCH,
+                    title={
+                        "create": "你有新的组会任务",
+                        "edit": "组会任务已调整",
+                        "finish": "组会任务已完成",
+                        "cancel": "组会任务已取消",
+                    }[action],
+                    link_url=reverse("research_meetings") + f"?meeting={meeting.pk}#task-{task.pk}",
+                )
         _audit(request, "research.task", task, operation=action, assignee=task.assignee_id)
+
+
+def _task_list(request, status):
+    from ..services.task_calendar import calendar_response
+
+    tasks = desk.tasks_for(request.user, mine=status == "mine")
+    projects = accessible_groups(request.user)
+    project = None
+    if request.GET.get("project"):
+        project = get_object_or_404(projects, pk=_id(request.GET, "project"))
+        tasks = tasks.filter(meeting__group=project)
+    query = strip_nul(request.GET.get("q", "")).strip()[:120]
+    if query:
+        tasks = tasks.filter(Q(description__icontains=query) | Q(meeting__title__icontains=query))
+    state = request.GET.get("state", "open")
+    if state in ("done", "cancelled"):
+        tasks = tasks.filter(closed_at__isnull=False, cancelled=state == "cancelled").order_by("-closed_at", "-pk")
+    else:
+        state = "open"
+        tasks = tasks.filter(closed_at=None)
+    today = timezone.localdate()
+    dates = {
+        "late": Q(deadline__lt=today),
+        "today": Q(deadline=today),
+        "soon": Q(deadline__gt=today, deadline__lte=today + timedelta(days=7)),
+    }
+    due = request.GET.get("due", "") if state == "open" else ""
+    totals = {}
+    if state == "open":
+        totals = tasks.aggregate(all=Count("pk"), **{k: Count("pk", filter=v) for k, v in dates.items()})
+    if due in dates:
+        tasks = tasks.filter(dates[due])
+    else:
+        due = ""
+    if request.GET.get("export") == "ics":
+        if status != "mine" or state != "open":
+            raise Http404
+        response = calendar_response(request, tasks)
+        _audit(request, "research.calendar")
+        return response
+    return _render(
+        request,
+        "meetings",
+        status=status,
+        task_list=True,
+        state=state,
+        project=project,
+        projects=projects,
+        query=query,
+        due=due,
+        today=today,
+        totals=totals,
+        tasks_page=Paginator(tasks, 20).get_page(request.GET.get("tasks_page")),
+    )
 
 
 @login_required
@@ -539,14 +626,7 @@ def meetings(request):
         return redirect("research_meetings")
     status = request.GET.get("status", "")
     if status in {"tasks", "mine"}:
-        pending = desk.tasks_for(request.user, mine=status == "mine").filter(closed_at=None)
-        return _render(
-            request,
-            "meetings",
-            status=status,
-            open_tasks=[],
-            tasks_page=Paginator(pending, 20).get_page(request.GET.get("tasks_page")),
-        )
+        return _task_list(request, status)
     if status in ("open", "closed"):
         qs = qs.filter(closed_at__isnull=status == "open").order_by("date" if status == "open" else "-date", "-pk")
     else:
@@ -695,7 +775,7 @@ def handover(request):
             messages.error(request, exc.messages[0] if isinstance(exc, ValidationError) else str(exc))
         else:
             messages.success(request, "已更新交接记录。")
-        return redirect("research_handover")
+        return redirect(request.get_full_path())
     groups = manageable_groups(user)
     group = None
     people = []
@@ -707,20 +787,58 @@ def handover(request):
         .filter(Q(recipient=user) | Q(owner=user) | Q(group__in=groups))
         .select_related("group", "owner", "recipient", "manager")
     )
+    if group:
+        tickets = tickets.filter(group=group)
     page = _page(tickets, request, 8)
-    for t in page:
-        t.can_manage = can_transfer_group_ownership(user, t.group)
-        t.items = _handover_items(user, t.group, t.manifest)
-        if t.items:
-            for obj, snapshot in zip(t.items, t.manifest, strict=True):
-                obj.changed = obj.current_version_id != snapshot[1]
-        t.missing = sum(1 for m in t.items or () if not m.current_version_id)
-        t.reviews = (
-            accessible_materials(user)
-            .filter(groups=t.group, assigned_reviewer=t.owner, lifecycle_status="in_review")
-            .count()
+    if page:
+        _populate_tickets(user, page, {g.pk for g in groups})
+    params = urlencode({"group": group.pk}) if group else ""
+    return _render(request, "handover", page=page, groups=groups, group=group, people=people, params=params)
+
+
+def _populate_tickets(user, page, managed):
+    """Load current data once per page and compare each ticket to its own snapshot."""
+    group_ids = {t.group_id for t in page}
+    owners = {t.owner_id for t in page}
+    ids = {row[0] for t in page for row in t.manifest}
+    visible = accessible_materials(user).prefetch_related(None)
+    materials = {
+        (m.project_id, m.pk): m
+        for m in visible.filter(pk__in=ids, groups__pk__in=group_ids)
+        .annotate(project_id=F("groups__pk"))
+        .select_related("current_version")
+    }
+    reviews = {
+        (g, o): n
+        for g, o, n in visible.filter(
+            groups__pk__in=group_ids, assigned_reviewer_id__in=owners, lifecycle_status="in_review"
         )
-    return _render(request, "handover", page=page, groups=groups, group=group, people=people)
+        .order_by()
+        .values_list("groups__pk", "assigned_reviewer_id")
+        .annotate(n=Count("pk", distinct=True))
+    }
+    tasks = {
+        (g, o): n
+        for g, o, n in desk.tasks_for(user)
+        .filter(closed_at=None, meeting__group_id__in=group_ids, assignee_id__in=owners)
+        .order_by()
+        .values_list("meeting__group_id", "assignee_id")
+        .annotate(n=Count("pk"))
+    }
+    for t in page:
+        t.can_manage = t.group_id in managed
+        t.items = []
+        for mid, version, status, reviewer in t.manifest:
+            m = materials.get((t.group_id, mid))
+            if m is None:
+                t.items = []
+                break
+            t.items.append(
+                (m, m.current_version_id != version, m.lifecycle_status != status, m.assigned_reviewer_id != reviewer)
+            )
+        t.missing = sum(1 for m, *_ in t.items if not m.current_version_id)
+        t.reviews = reviews.get((t.group_id, t.owner_id), 0)
+        t.tasks = tasks.get((t.group_id, t.owner_id), 0)
 
 
 @login_required

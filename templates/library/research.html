@@ -23,16 +23,22 @@
   {% elif active == 'meetings' %}
     <section class="rd-panel">
       <h2>组会与导读</h2>
-      <nav class="rd-actions" aria-label="组会状态"><a class="button sm secondary" href="?" {% if not status %}aria-current="true"{% endif %}>全部</a><a class="button sm secondary" href="?status=open" {% if status == 'open' %}aria-current="true"{% endif %}>待讨论</a><a class="button sm secondary" href="?status=closed" {% if status == 'closed' %}aria-current="true"{% endif %}>已记录</a></nav><p class="muted">从科研档案选择资料并安排导读。每次讨论保留原始版本、结论和后续行动。</p>
-      {% if open_tasks or status == 'tasks' or status == 'mine' %}
-        <h3>{% if status == 'mine' %}我的{% endif %}未完成行动项</h3>
-        {% for task in tasks_page|default:open_tasks %}
+      <nav class="rd-actions" aria-label="组会状态">
+        <a class="button sm secondary" href="{% url 'research_meetings' %}" {% if not status %}aria-current="true"{% endif %}>全部组会</a>
+        <a class="button sm secondary" href="?status=open" {% if status == 'open' %}aria-current="true"{% endif %}>待讨论</a>
+        <a class="button sm secondary" href="?status=closed" {% if status == 'closed' %}aria-current="true"{% endif %}>已记录</a>
+        <a class="button sm secondary" href="?status=mine" {% if status == 'mine' %}aria-current="true"{% endif %}>我的任务</a>
+        <a class="button sm secondary" href="?status=tasks" {% if status == 'tasks' %}aria-current="true"{% endif %}>项目任务</a>
+      </nav>
+      {% if task_list %}{% include 'library/partials/meeting_task_list.html' %}
+      {% else %}<p class="muted">从科研档案选择资料并安排导读。每次讨论保留原始版本、结论和后续行动。</p>
+        {% if open_tasks %}
+          <h3>未完成行动项</h3>
+          {% for task in open_tasks %}
           <div class="rd-line"><a href="?meeting={{ task.meeting_id }}#task-{{ task.pk }}">{{ task.description }}</a><span>{{ task.meeting.group }} · {{ task.assignee|display_name }} · {{ task.deadline|date:"Y-m-d" }}</span></div>
-        {% empty %}<p>本范围行动项已处理完毕。</p>{% endfor %}
-        {% if status == 'tasks' or status == 'mine' %}
-          <nav class="rd-actions" aria-label="行动项翻页">{% if tasks_page.has_previous %}<a href="{% querystring tasks_page=tasks_page.previous_page_number %}">上一页</a>{% endif %}
-          {% if tasks_page.has_next %}<a href="{% querystring tasks_page=tasks_page.next_page_number %}">下一页</a>{% endif %}</nav>
-        {% else %}<a href="?status=tasks">全部未完成行动项</a>{% endif %}
+          {% endfor %}
+          <a href="?status=tasks">全部未完成行动项</a>
+        {% endif %}
       {% endif %}
       {% if page != None %}{% for meeting in page %}
         <article class="rd-item">
@@ -111,16 +117,16 @@
       <form action="{% url 'research_evidence' %}" method="get">
         <div class="rd-line"><p class="muted">打开档案核对交付、答复批注、登记复现或安排导读。</p><button class="button secondary">对比所选资料（最多 6 项）</button></div>
         {% for item in page %}
-          <div class="rd-row">
+          <div class="rd-row" id="record-{{ item.pk }}">
             <input aria-label="选择 {{ item.title }}" type="checkbox" name="material" value="{{ item.pk }}">
-            <div><a class="rd-title" href="{% url 'research_record' item.pk %}">{{ item.title }}</a>
+            <div><a class="rd-title" href="{% url 'research_record' item.pk %}?{{ params }}&amp;page={{ page.number }}">{{ item.title }}</a>
             <p class="muted">{{ item.get_record_type_display }} · {% if item.current_version_id %}v{{ item.current_version.version_number }}{% else %}仅书目{% endif %} · {{ item.get_lifecycle_status_display }} · {{ item.updated_at|date:"Y-m-d" }}</p>
 {% if active == 'records' %}
-{% if status == 'verify' or item.needs_verification and not item.missing_label and not item.version_changed %}<a href="{% url 'research_record' item.pk %}#experiments">待复验 · 查看实验</a>
-{% elif item.version_changed %}<a href="{% url 'research_record' item.pk %}#delivery">版本已变 · 重新核对</a>
-{% elif item.missing_label %}<a href="{% url 'research_record' item.pk %}#delivery">缺必交项 · {{ item.missing_label }}</a>
+{% if status == 'verify' or item.needs_verification and not item.missing_label and not item.version_changed %}<a href="{% url 'research_record' item.pk %}?{{ params }}&amp;page={{ page.number }}#experiments">待复验 · 查看实验</a>
+{% elif item.version_changed %}<a href="{% url 'research_record' item.pk %}?{{ params }}&amp;page={{ page.number }}#delivery">版本已变 · 重新核对</a>
+{% elif item.missing_label %}<a href="{% url 'research_record' item.pk %}?{{ params }}&amp;page={{ page.number }}#delivery">缺必交项 · {{ item.missing_label }}</a>
 {% else %}<span class="badge-neutral">必交项齐全</span>{% endif %}{% endif %}</div>
-            {% if collection %}<a class="button sm ghost" href="{% url 'research_record' item.pk %}#schedule">安排导读</a>{% else %}<a class="button sm ghost" href="{% url 'material_detail' item.pk %}">查看资料</a>{% endif %}
+            {% if collection %}<a class="button sm ghost" href="{% url 'research_record' item.pk %}?{{ params }}&amp;page={{ page.number }}#schedule">安排导读</a>{% else %}<a class="button sm ghost" href="{% url 'material_detail' item.pk %}">查看资料</a>{% endif %}
           </div>
         {% empty %}<p class="muted">当前范围内没有符合条件的资料。</p>{% endfor %}
       </form>

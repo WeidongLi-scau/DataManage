@@ -1,0 +1,44 @@
+{% load library_extras %}
+<div class="rd-line"><h3>{% if status == 'mine' %}我的任务{% else %}项目任务{% endif %} · {{ tasks_page.paginator.count }}</h3>
+  {% if status == 'mine' and state == 'open' and tasks_page %}
+    <a class="button sm secondary" href="{% querystring export='ics' tasks_page=None %}">导出筛选日历</a>
+  {% endif %}
+</div>
+{% if status == 'mine' and state == 'open' %}<p class="muted">日历包含筛选范围全部未完成任务的截止日和站内链接，不含任务描述。导出文件不会自动更新。</p>{% endif %}
+<form method="get" class="task-search">
+  <input type="hidden" name="status" value="{{ status }}">
+  <label>项目<select name="project"><option value="">全部项目</option>
+    {% for group in projects %}<option value="{{ group.pk }}"{% if project == group %} selected{% endif %}>{{ group.name }}</option>{% endfor %}
+  </select></label>
+  <label>任务状态<select name="state"><option value="open">未完成</option><option value="done"{% if state == 'done' %} selected{% endif %}>已完成</option><option value="cancelled"{% if state == 'cancelled' %} selected{% endif %}>已取消</option></select></label>
+  <label>关键词<input type="search" name="q" value="{{ query }}" maxlength="120" placeholder="任务内容或组会主题"></label>
+  {% if due %}<input type="hidden" name="due" value="{{ due }}">{% endif %}
+  <button class="button primary">筛选</button>
+</form>
+{% if state == 'open' %}
+<nav class="rd-nav task-period" aria-label="任务期限">
+  <a href="{% querystring due=None tasks_page=None %}" {% if not due %}aria-current="true"{% endif %}>全部 {{ totals.all }}</a>
+  <a href="{% querystring due='late' tasks_page=None %}" {% if due == 'late' %}aria-current="true"{% endif %}>已逾期 {{ totals.late }}</a>
+  <a href="{% querystring due='today' tasks_page=None %}" {% if due == 'today' %}aria-current="true"{% endif %}>今天 {{ totals.today }}</a>
+  <a href="{% querystring due='soon' tasks_page=None %}" {% if due == 'soon' %}aria-current="true"{% endif %}>未来七天 {{ totals.soon }}</a>
+</nav>
+{% endif %}
+{% for task in tasks_page %}
+  <article class="rd-item task-item" id="action-{{ task.pk }}">
+    <div class="rd-line"><a class="rd-title" href="?meeting={{ task.meeting_id }}#task-{{ task.pk }}">{{ task.description }}</a>
+      <span class="badge-status{% if task.cancelled %}{% elif task.closed_at %} is-ok{% elif task.deadline < today %} is-overdue{% elif task.deadline == today %} is-warn{% endif %}">{% if task.cancelled %}已取消{% elif task.closed_at %}已完成{% elif task.deadline < today %}已逾期{% elif task.deadline == today %}今天截止{% else %}待完成{% endif %}</span>
+    </div>
+    <p class="muted">{{ task.meeting.group }} · {{ task.meeting.title }} · {{ task.assignee|display_name }} · <time datetime="{{ task.deadline|date:'Y-m-d' }}">截止 {{ task.deadline|date:"Y-m-d" }}</time></p>
+    {% if not task.closed_at and task.assignee == request.user %}
+      <form method="post">{% csrf_token %}
+        <input type="hidden" name="meeting" value="{{ task.meeting_id }}"><input type="hidden" name="task" value="{{ task.pk }}"><input type="hidden" name="snapshot" value="{{ task.updated_at.isoformat }}">
+        <button class="button sm secondary" name="task_action" value="finish">标记完成</button>
+      </form>
+    {% endif %}
+  </article>
+{% empty %}<p>当前筛选范围内没有任务。<a href="?status={{ status }}">重置筛选</a></p>{% endfor %}
+{% if tasks_page.has_other_pages %}<nav class="rd-actions" aria-label="行动项翻页">
+  {% if tasks_page.has_previous %}<a href="{% querystring tasks_page=tasks_page.previous_page_number %}">上一页</a>{% endif %}
+  <span>{{ tasks_page.number }} / {{ tasks_page.paginator.num_pages }}</span>
+  {% if tasks_page.has_next %}<a href="{% querystring tasks_page=tasks_page.next_page_number %}">下一页</a>{% endif %}
+</nav>{% endif %}

@@ -54,6 +54,8 @@ class ResearchDeskBrowserTests(unittest.TestCase):
                 "/workbench/?queue=reviews&focus=1",
                 "/research/breakdown/?kind=missing_file",
                 "/research/meetings/",
+                "/research/meetings/?status=mine",
+                "/research/meetings/?status=tasks",
                 f"/research/handover/?group={group.pk}",
                 "/research/evidence/?question=accuracy",
             ],
@@ -84,12 +86,21 @@ class ResearchDeskBrowserTests(unittest.TestCase):
             await p.locator('select[name=assignee]').selectOption({index:1});
             await p.locator('input[name=deadline]').fill('2027-03-01');
             await p.getByRole('button',{name:'确认保存任务'}).click();
+            await p.getByRole('link',{name:'我的任务',exact:true}).click();
+            await p.locator('.task-search input[name=q]').fill('Repeat');
+            await p.locator('.task-search button.button.primary').click();
+            if(await p.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('task overflow');
+            const [file]=await Promise.all([p.waitForEvent('download'),p.getByRole('link',{name:'导出筛选日历'}).click()]);
+            if(!file.suggestedFilename().endsWith('.ics'))throw Error('calendar extension');
             await p.getByRole('button',{name:'标记完成'}).click();
-            await p.getByText('已完成',{exact:false}).first().waitFor();
+            await p.getByText('当前筛选范围内没有任务。',{exact:false}).waitFor();
             await p.goto('/research/?q=Sample');
             await p.locator('select[name=status]').selectOption('missing');
             await p.locator('.rd-search').getByRole('button',{name:'搜索',exact:true}).click();
             await p.getByText('缺必交项 · 定稿文件').waitFor();
+            await p.locator('.rd-row .rd-title').first().click();
+            await p.getByRole('link',{name:'返回筛选结果'}).click();
+            if(!p.url().includes('#record-')||!p.url().includes('status=missing')) throw Error('lost list state');
             await p.locator('.rd-row input[type=checkbox]').check();
             await p.getByText('对比所选资料',{exact:false}).click();
             await p.fill('input[name=question]','accuracy');
