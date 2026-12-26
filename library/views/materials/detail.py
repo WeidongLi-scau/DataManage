@@ -15,6 +15,7 @@ from django.views.decorators.cache import never_cache
 
 from library.services.agenda_navigation import agenda_origin
 from library.services.dashboard_navigation import dashboard_back
+from library.services.project_files import files_back
 from library.services.review_queue import advance, navigation, review_detail
 
 from ...forms import VersionNotesForm
@@ -763,6 +764,7 @@ def _build_material_detail_context(
         "agenda_params": origin.params() if origin else "",
         "review_nav": review_nav,
         "dashboard_back": dashboard_back(request, material_id=material.pk),
+        "files_back": files_back(request, material.pk),
         "is_review_overdue": is_review_overdue,
         "extra_metadata_rows": build_extra_metadata_display(material),
         "folder_path_map": folder_path_map,

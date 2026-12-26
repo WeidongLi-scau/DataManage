@@ -1,0 +1,12 @@
+{% load library_extras %}
+{% if page.paginator.num_pages > 1 %}
+  <nav class="pagination" aria-label="{{ label }}分页">
+    {% if page.has_previous %}
+      <a href="?{{ base_query }}&amp;{{ param }}={{ page.previous_page_number }}#{{ anchor }}">{% ui_icon 'i-arrow-left' %} 上一页</a>
+    {% endif %}
+    <span class="tabular">第 {{ page.number }} / {{ page.paginator.num_pages }} 页</span>
+    {% if page.has_next %}
+      <a href="?{{ base_query }}&amp;{{ param }}={{ page.next_page_number }}#{{ anchor }}">下一页 {% ui_icon 'i-arrow-right' %}</a>
+    {% endif %}
+  </nav>
+{% endif %}

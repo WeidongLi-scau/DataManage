@@ -8,7 +8,7 @@ from django.db.models.functions import Lower
 from django.utils import timezone
 
 from ..models import ArchiveGroup, Folder, GroupMembership, Material, MaterialVersion, StarredMaterial
-from ..permissions import _UNSET, accessible_groups, accessible_materials, can_manage_material, managed_group_id_set
+from ..permissions import _UNSET, accessible_groups, accessible_materials, manageable_material_ids, managed_group_id_set
 from ..templatetags.library_extras import can_preview_version, split_tags
 from .bibliography import (
     AUTHOR_ROLE_FILTER_VALUES,
@@ -1050,6 +1050,14 @@ def resolve_starred_ids(user, items) -> set[int]:
     )
 
 
+def is_material_previewable(item) -> bool:
+    return bool(
+        item.current_version_id
+        and item.current_version.status != MaterialVersion.Status.FAILED
+        and can_preview_version(item.current_version)
+    )
+
+
 def annotate_material_display_flags(
     items: list,
     user,
@@ -1111,6 +1119,7 @@ def annotate_material_display_flags(
         folder_path_map = build_folder_path_map([item.folder_id for item in items if item.folder_id])
     if starred_ids is None:
         starred_ids = resolve_starred_ids(user, items)
+    manageable = manageable_material_ids(user, items, managed_group_ids=managed_ids)
     for item in items:
         item.can_open_folder = bool(
             item.folder and item.folder.group_id in allowed_group_id_set and item.folder.deleted_at is None
@@ -1119,13 +1128,9 @@ def annotate_material_display_flags(
             item.visible_path = folder_path_map.get(item.folder_id) or folder_path(item.folder)
         else:
             item.visible_path = "原归档项目不可访问，可按现有资料授权查看"
-        item.can_manage = can_manage_material(user, item, managed_group_ids=managed_ids)
+        item.can_manage = item.pk in manageable
         item.is_starred = item.pk in starred_ids
-        item.is_previewable = bool(
-            item.current_version_id
-            and item.current_version.status != MaterialVersion.Status.FAILED
-            and can_preview_version(item.current_version)
-        )
+        item.is_previewable = is_material_previewable(item)
     return items
 
 

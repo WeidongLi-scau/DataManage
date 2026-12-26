@@ -22,6 +22,7 @@ from library.permissions import (
     user_group_role,
 )
 
+DEFAULT_INBOX_NAME = "待整理资料"
 MAX_FOLDER_DEPTH = 20
 MAX_FOLDER_PATH_LENGTH = 2048
 
@@ -423,7 +424,7 @@ def get_or_create_folder(
         is_allowed_public_inbox = bool(
             allow_public_root_inbox
             and locked_parent is None
-            and name == "待整理资料"
+            and name == DEFAULT_INBOX_NAME
             and can_publish_to_group(user, group)
         )
         if not is_allowed_public_inbox and not can_create_folder_in_group(user, group, parent=locked_parent):

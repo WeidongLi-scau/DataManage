@@ -8,45 +8,71 @@
   {% endif %}
   <form method="post" action="{% url 'move_materials' %}" class="manage-form">
     {% csrf_token %}
-    <ul class="selected-materials">
+    {% if inventory_group %}<p>已选 {{ materials|length }} 份资料，请逐项核对版本和位置。已在目标文件夹的资料会保留原状。</p>{% endif %}
+    <ul class="selected-materials workflow-material-list">
       {% for material in materials %}
         <li>
-          {{ material.title }}
+          <div class="workflow-item-main">
+            <span class="workflow-item-title-row">
+              {% if material.move_conflict %}<strong class="badge-status is-warn">请核对</strong>{% endif %}
+              <a href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
+            </span>
+            {% if inventory_group and material.current_version_id %}
+              <small>v{{ material.current_version.version_number }} · {{ material.current_version.original_name }}</small>
+            {% endif %}
+          </div>
+          <small class="muted">{{ material.visible_path }}</small>
           <input type="hidden" name="materials" value="{{ material.pk }}">
+          <input type="hidden" name="expected_updated_at_{{ material.pk }}" value="{{ material.expected_updated_token }}">
         </li>
       {% endfor %}
     </ul>
     <input type="hidden" name="confirmed" value="yes">
-    <div class="field">
-      <label for="move-target">目标文件夹</label>
-      <select id="move-target" name="folder" required data-searchable="true">
-        <option value="">请选择文件夹</option>
-        {% for target in targets %}
-          <option value="{{ target.pk }}"{% if selected_folder_id == target.pk %} selected{% endif %}>{{ target.group.name }} / {{ target.display_path }}</option>
-        {% endfor %}
-      </select>
-    </div>
-    <div class="field">
-      <label for="move-shared-group-mode">跨项目移动时的分组授权模式</label>
-      <select id="move-shared-group-mode" name="shared_group_mode">
-        <option value="replace"{% if shared_group_mode == 'replace' or not shared_group_mode %} selected{% endif %}>替换原项目授权（仅归属目标项目，推荐）</option>
-        <option value="preserve"{% if shared_group_mode == 'preserve' %} selected{% endif %}>替换原目录项目，保留其他共享项目授权</option>
-        <option value="append_source"{% if shared_group_mode == 'append_source' %} selected{% endif %}>保留原项目授权并追加目标项目</option>
-      </select>
-    </div>
-    <label class="checkbox-field"><input type="checkbox" name="authorization_confirmed" value="yes"{% if authorization_confirmed %} checked{% endif %}> <span>如跨项目移动，我确认调整项目授权边界（仅系统管理员或同时具备源/目标项目负责人权限可操作）。</span></label>
-    {% if public_confirm_required %}
-      <div class="alert warning" role="alert">
-        <p>目标目录所属分组（{{ public_group_names|join:"、" }}）为<strong>公共资料组</strong>，移动后所选私有资料将对全站成员公开可见。</p>
-        <label class="checkbox-field" for="id_confirm_public">
-          <input id="id_confirm_public" type="checkbox" name="confirm_public" value="yes">
-          <span>我已知晓并确认将所选资料公开至公共资料组</span>
-        </label>
+    {% if inventory_group %}<input type="hidden" name="project_files_group" value="{{ inventory_group.pk }}">{% endif %}
+    {% if files_origin %}<input type="hidden" name="files_origin" value="{{ files_origin }}">{% endif %}
+    {% if targets %}
+      <div class="field">
+        <label for="move-target">目标文件夹</label>
+        <select id="move-target" name="folder" required data-searchable="true">
+          <option value="">请选择文件夹</option>
+          {% for target in targets %}
+            <option value="{{ target.pk }}"{% if selected_folder_id == target.pk %} selected{% endif %}>{{ target.group.name }} / {{ target.display_path }}{% if target.tree_is_locked %}（{% if target.is_locked %}目录锁定{% else %}上级目录锁定{% endif %}）{% endif %}</option>
+          {% endfor %}
+        </select>
       </div>
+      {% if review_changes %}
+        <input type="hidden" name="review_changes" value="{{ review_changes|join:',' }}">
+        <label class="checkbox-field">
+          <input type="checkbox" name="reviewed" value="yes" required>
+          <span>我已核对标记资料的最新版本和位置，确认移动整批资料</span>
+        </label>
+      {% endif %}
+      {% if not inventory_group %}
+        <div class="field">
+          <label for="move-shared-group-mode">跨项目移动时的分组授权模式</label>
+          <select id="move-shared-group-mode" name="shared_group_mode">
+            <option value="replace"{% if shared_group_mode == 'replace' or not shared_group_mode %} selected{% endif %}>替换原项目授权（仅归属目标项目，推荐）</option>
+            <option value="preserve"{% if shared_group_mode == 'preserve' %} selected{% endif %}>替换原目录项目，保留其他共享项目授权</option>
+            <option value="append_source"{% if shared_group_mode == 'append_source' %} selected{% endif %}>保留原项目授权并追加目标项目</option>
+          </select>
+        </div>
+        <label class="checkbox-field"><input type="checkbox" name="authorization_confirmed" value="yes"{% if authorization_confirmed %} checked{% endif %}> <span>如跨项目移动，我确认调整项目授权边界（仅系统管理员或同时具备源/目标项目负责人权限可操作）。</span></label>
+      {% endif %}
+      {% if public_confirm_required %}
+        <div class="alert warning" role="alert">
+          <p>目标目录所属分组（{{ public_group_names|join:"、" }}）为<strong>公共资料组</strong>，移动后所选私有资料将对全站成员公开可见。</p>
+          <label class="checkbox-field" for="id_confirm_public">
+            <input id="id_confirm_public" type="checkbox" name="confirm_public" value="yes">
+            <span>我已知晓并确认将所选资料公开至公共资料组</span>
+          </label>
+        </div>
+      {% endif %}
+    {% else %}
+      <p class="muted">暂无可移入的文件夹，请先创建文件夹或联系项目负责人。</p>
     {% endif %}
     <div class="form-actions">
-      <a class="button ghost" href="{% url 'home' %}">取消</a>
-      <button type="submit" class="button primary">确认移动资料</button>
+      <a class="button ghost" href="{% if resume_url %}{{ resume_url }}{% elif inventory_group %}{% url 'project_files' inventory_group.pk %}{% else %}{% url 'home' %}{% endif %}">取消</a>
+      {% if targets %}<button type="submit" class="button primary">确认移动资料</button>{% endif %}
     </div>
   </form>
 </section>

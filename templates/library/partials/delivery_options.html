@@ -1,0 +1,3 @@
+{% for obj in attachments %}
+  <option value="{{ obj.current_version_id }}">#{{ obj.current_version_id }} · {{ obj.title }} · v{{ obj.current_version.version_number }}{% if obj.original_name %} · {{ obj.original_name }}{% endif %}</option>
+{% endfor %}

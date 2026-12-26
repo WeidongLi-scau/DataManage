@@ -51,6 +51,15 @@
     .detail-top-sep {
       display: none;
     }
+
+    .quick-edit-details > summary {
+      min-block-size: var(--target-size, var(--control-md));
+    }
+
+    .detail-manage-actions .button,
+    .quick-edit-details > summary {
+      scroll-margin-block-start: 7.25rem;
+    }
   }
 
   .detail-path-link {

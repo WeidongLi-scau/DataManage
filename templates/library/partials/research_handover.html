@@ -1,11 +1,17 @@
 {% load library_extras %}
+{% url 'project_dashboard' as dashboard %}
 {% if groups %}
 <section class="rd-panel">
   <h2>发起离组交接</h2>
   <p>发起后由接收人逐项核对，再由负责人执行。只移交单项目资料的所有权，跨项目资料须另行核查。审阅职责和成员权限保持不变。</p>
   <form method="get" class="rd-search"><label>项目<select name="group" required><option value="">请选择项目</option>{% for g in groups %}<option value="{{ g.pk }}" {% if group == g %}selected{% endif %}>{{ g }}</option>{% endfor %}</select></label><button class="button secondary">查看成员和记录</button></form>
   {% if group %}
-  <p><a href="{% url 'project_plan' group.pk %}?view=responsibilities&amp;scope=all">核查项目任务与依赖</a> · 未上传资料的成员也可核查。交接资料不会自动改派任务。</p>
+  <div class="rd-actions">
+    <a class="button sm secondary" href="{{ dashboard }}?project={{ group.pk }}#team">核查成员负载</a>
+    <a class="button sm secondary" href="{% url 'project_plan' group.pk %}?view=responsibilities&amp;scope=all">核查项目任务与依赖</a>
+    <a class="button sm secondary" href="{% url 'project_portfolio' %}#pf-team">跨项目核对</a>
+  </div>
+  <p class="muted">未上传资料的成员也可核查。共享资料的审阅在各项目分别显示，跨项目负载只计一次。移交资料不会改派任务。</p>
   <form method="post">{% csrf_token %}<input type="hidden" name="group" value="{{ group.pk }}">
     <div class="rd-grid">
     <label>离组成员<select name="owner" required><option value="">请选择</option>{% for person in people %}<option value="{{ person.pk }}">{{ person|display_name }} ({{ person.username }})</option>{% endfor %}</select></label>
@@ -21,7 +27,28 @@
   <article class="rd-item">
     <div class="rd-line"><h3>{{ t.group }} · {{ t.owner|display_name }} → {{ t.recipient|display_name }}</h3><span class="badge-neutral">{{ t.get_state_display }}</span></div>
     <p>发起人 {{ t.manager|display_name }} · {{ t.created_at|date:"Y-m-d H:i" }} {% if t.accepted_at %}· 接收确认 {{ t.accepted_at|date:"Y-m-d H:i" }}{% endif %}</p>
-    <p>当前可见范围内，原成员有 {{ t.reviews }} 条待审任务、{{ t.tasks }} 条未完成组会任务{% if t.can_manage %}、{% if t.project_tasks %}<a href="{% url 'project_plan' t.group_id %}?view=responsibilities&amp;scope=all&amp;owner={{ t.owner_id }}">{{ t.project_tasks }} 条未完成项目任务</a>{% else %}0 条未完成项目任务{% endif %}{% endif %}。{% if t.tasks or t.reviews or t.project_tasks %}请单独改派。{% endif %}</p>
+    <div class="rd-actions">
+      <span>原成员在本项目的可见待办</span>
+      {% if t.can_manage and t.owner_on_roster and t.reviews %}
+        <a class="button sm secondary" href="{{ dashboard }}?project={{ t.group_id }}&amp;queue=person_reviews&amp;member={{ t.owner_id }}">{{ t.reviews }} 条待审任务</a>
+      {% else %}<span>{{ t.reviews }} 条待审任务</span>{% endif %}
+      {% if t.can_manage and t.owner_on_roster and t.tasks %}
+        <a class="button sm secondary" href="{{ dashboard }}?project={{ t.group_id }}&amp;queue=person_tasks&amp;member={{ t.owner_id }}">{{ t.tasks }} 条未完成组会任务</a>
+      {% else %}<span>{{ t.tasks }} 条未完成组会任务</span>{% endif %}
+      {% if t.can_manage %}
+        {% if t.project_tasks %}<a class="button sm secondary" href="{% url 'project_plan' t.group_id %}?view=responsibilities&amp;scope=all&amp;owner={{ t.owner_id }}">{{ t.project_tasks }} 条未完成项目任务</a>{% else %}<span>0 条未完成项目任务</span>{% endif %}
+      {% endif %}
+    </div>
+    {% if t.can_manage and not t.owner_on_roster %}
+      {% if t.tasks or t.reviews %}
+        <div class="rd-actions">
+          <span>原成员已不在负载名单中</span>
+          {% if t.reviews %}<a class="button sm secondary" href="{{ dashboard }}?project={{ t.group_id }}&amp;queue=outside_reviews">查看全部名单外审阅</a>{% endif %}
+          {% if t.tasks %}<a class="button sm secondary" href="{{ dashboard }}?project={{ t.group_id }}&amp;queue=outside_tasks">查看全部名单外组会任务</a>{% endif %}
+        </div>
+      {% endif %}
+    {% endif %}
+    {% if t.tasks or t.reviews or t.project_tasks %}<p class="muted">请单独改派。{% if t.tasks %}组会任务请联系组织人或导读人。{% endif %}{% if t.reviews %}审阅人由有编辑权限的成员在资料详情中调整。{% endif %}</p>{% endif %}
     {% if t.items %}<p>缺附件 {{ t.missing }} 份 · 交接不补齐附件，请单独核查。</p><details><summary>核对 {{ t.items|length }} 份资料</summary>
       {% for m, changed, status_changed, reviewer_changed in t.items %}<p><a href="{% url 'research_record' m.pk %}">{{ m.title }}</a> · {% if m.current_version_id %}v{{ m.current_version.version_number }}{% else %}缺附件{% endif %} · {{ m.get_lifecycle_status_display }}{% if changed %} · 已换版{% endif %}{% if status_changed %} · 状态已变{% endif %}{% if reviewer_changed %} · 审阅人已变{% endif %}</p>{% endfor %}
     </details>{% else %}<p>清单范围已变化，请联系负责人。</p>{% endif %}

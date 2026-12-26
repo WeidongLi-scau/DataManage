@@ -19,6 +19,7 @@
   </div>
   <div class="heading-actions">
     <a class="button primary" href="{% url 'folder_root' group.pk %}">打开项目目录</a>
+    <a class="button secondary" href="{% url 'project_files' group.pk %}">文件清单</a>
     <a class="button secondary" href="{% url 'project_dashboard' %}?project={{ group.pk }}">项目驾驶舱</a>
     {% if can_plan %}<a class="button secondary" href="{% url 'project_plan' group.pk %}">项目计划</a>{% endif %}
     {% if can_manage_group %}

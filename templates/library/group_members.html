@@ -22,6 +22,7 @@
 
 <div class="manage-workspace-stack">
   {% url 'project_plan' group.pk as plan_url %}
+  {% url 'project_dashboard' as dashboard %}
   {% if group.is_public %}
     <section class="manage-panel">
       <h2>公开资料组写入策略</h2>
@@ -62,9 +63,16 @@
         责任核查{% if pending_tasks %} · 待改派 {{ pending_tasks }} 项{% endif %}
       </a>
     </div>
-    <p class="muted">移出成员或降为只读不会自动改派项目任务。可先核查任务和依赖，也可在调整权限后处理待改派任务。</p>
+    <p class="muted">移出成员或降为只读不会自动改派。点待办数查看详情，组会任务由组织人或导读人改派，审阅人在资料详情中调整。</p>
+    {% if outside_reviews or outside_tasks %}
+      <div class="member-work">
+        <strong>全组名单外待办</strong>
+        {% if outside_tasks %}<a href="{{ dashboard }}?project={{ group.pk }}&amp;queue=outside_tasks">组会任务 {{ outside_tasks }} 项</a>{% endif %}
+        {% if outside_reviews %}<a href="{{ dashboard }}?project={{ group.pk }}&amp;queue=outside_reviews">待审资料 {{ outside_reviews }} 份</a>{% endif %}
+      </div>
+    {% endif %}
     <div class="table-wrap" tabindex="0" role="region" aria-label="分组成员与角色表">
-      <table class="manage-table">
+      <table class="manage-table member-table">
         <caption>{{ group.name }} 成员角色分配</caption>
         <thead>
           <tr>
@@ -72,7 +80,7 @@
             <th scope="col">账号</th>
             <th scope="col">当前角色</th>
             <th scope="col">本组上传资料</th>
-            <th scope="col">未完成项目任务</th>
+            <th scope="col">本组可见待办</th>
             <th scope="col">调整角色 / 移出</th>
           </tr>
         </thead>
@@ -83,12 +91,29 @@
               <td data-label="账号">{{ membership.user.username }}</td>
               <td data-label="当前角色"><span class="role-badge is-{{ membership.role }}">{{ membership.get_role_display }}</span></td>
               <td data-label="本组上传资料" class="tabular">{{ membership.material_count }}</td>
-              <td data-label="未完成项目任务" class="tabular">
-                {% if membership.project_tasks %}
-                  <a href="{{ plan_url }}?view=responsibilities&amp;scope=all&amp;owner={{ membership.user_id }}"><span class="sr-only">核查 {{ membership.user|display_name }} 的项目任务 </span>{{ membership.project_tasks }} 项</a>
-                {% else %}0 项{% endif %}
+              <td data-label="本组可见待办">
+                <div class="member-work">
+                  {% if membership.project_tasks %}
+                    <a href="{{ plan_url }}?view=responsibilities&amp;scope=all&amp;owner={{ membership.user_id }}"><span class="sr-only">核查 {{ membership.user|display_name }} 的</span>项目任务 {{ membership.project_tasks }} 项</a>
+                  {% endif %}
+                  {% if membership.on_roster %}
+                    {% if membership.meeting_tasks %}
+                      <a href="{{ dashboard }}?project={{ group.pk }}&amp;queue=person_tasks&amp;member={{ membership.user_id }}"><span class="sr-only">核查 {{ membership.user|display_name }} 的</span>组会任务 {{ membership.meeting_tasks }} 项</a>
+                    {% endif %}
+                    {% if membership.reviews %}
+                      <a href="{{ dashboard }}?project={{ group.pk }}&amp;queue=person_reviews&amp;member={{ membership.user_id }}"><span class="sr-only">核查 {{ membership.user|display_name }} 的</span>待审资料 {{ membership.reviews }} 份</a>
+                    {% endif %}
+                  {% elif membership.meeting_tasks or membership.reviews %}
+                    <span>已计入名单外</span>
+                    {% if membership.meeting_tasks %}<span>组会任务 {{ membership.meeting_tasks }} 项</span>{% endif %}
+                    {% if membership.reviews %}<span>待审资料 {{ membership.reviews }} 份</span>{% endif %}
+                  {% endif %}
+                  {% if not membership.project_tasks and not membership.meeting_tasks and not membership.reviews %}
+                    <span class="muted">暂无待办</span>
+                  {% endif %}
+                </div>
               </td>
-              <td data-label="调整角色">
+              <td data-label="调整角色" class="member-role-cell">
                 <div class="member-role-actions">
                   <form method="post" action="{% url 'group_membership_manage' group.pk %}" class="inline-action-form">
                     {% csrf_token %}
@@ -103,7 +128,7 @@
                     <button type="submit" class="button sm secondary">更新角色</button>
                   </form>
                   {% url 'group_membership_manage' group.pk as gm_remove_url %}
-                  {% include 'library/partials/confirm_inline_fallback.html' with action_url=gm_remove_url field_name='action' field_value='remove_member' extra_name='user_id' extra_value=membership.user_id trigger_class='button sm ghost danger' trigger_label='移出分组' trigger_sr_suffix=membership.user.username confirm_title='确认移出分组成员？' confirm_body='移出后该成员将失去此分组及其私有目录的访问权限，其历史上传资料仍保留。' confirm_submit='确认移出' %}
+                  {% include 'library/partials/confirm_inline_fallback.html' with action_url=gm_remove_url field_name='action' field_value='remove_member' extra_name='user_id' extra_value=membership.user_id trigger_class='button sm ghost danger' trigger_label='移出分组' trigger_sr_suffix=membership.user.username confirm_title='确认移出分组成员？' confirm_body=membership.removal_message confirm_submit='确认移出' %}
                 </div>
               </td>
             </tr>

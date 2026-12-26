@@ -1,7 +1,10 @@
 {% load library_extras %}
 <section class="pd-panel pd-results" aria-labelledby="results-heading">
   <div class="pd-between">
-    <a class="pd-back" href="?project={{ group.pk }}">{% ui_icon 'i-arrow-left' %} 返回总览</a>
+    <div class="pd-line">
+      <a class="pd-back" href="?project={{ group.pk }}{% if assignments %}#team{% endif %}">{% ui_icon 'i-arrow-left' %} 返回总览</a>
+      {% if can_manage and assignments %}<a href="{% url 'research_handover' %}?group={{ group.pk }}">毕业交接</a>{% endif %}
+    </div>
     <span class="pd-note">{{ group.name }} · 共 {{ page.paginator.count }} {% if is_tasks %}项{% else %}份{% endif %}</span>
   </div>
   <div class="pd-between">

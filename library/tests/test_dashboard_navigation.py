@@ -3,10 +3,12 @@ import re
 from urllib.parse import parse_qs, urlsplit
 
 from django.contrib.auth import get_user_model
+from django.core import signing
 from django.test import TestCase
 from django.utils import timezone
 
 from library.models import ArchiveGroup, Material, MaterialVersion, MeetingTask, ReadingMeeting
+from library.services.dashboard_navigation import SALT
 
 
 class DashboardNavigationTests(TestCase):
@@ -83,6 +85,65 @@ class DashboardNavigationTests(TestCase):
         target = self.link(page, task.description)
         self.assertEqual(urlsplit(target).fragment, f"task-{task.pk}")
         self.check_back(self.client.get(target), params, task.pk)
+
+    def test_member_origin_keeps_old_token_shape_and_rechecks_permissions(self):
+        self.item.lifecycle_status = "in_review"
+        self.item.assigned_reviewer = self.member
+        self.item.save()
+        params = dict(project=self.group.pk, queue="person_reviews", member=str(self.member.pk), page=1)
+        old = signing.dumps([self.lead.pk, self.item.pk, None, params], salt=SALT, compress=True)
+        path = f"/materials/{self.item.pk}/"
+        self.check_back(self.client.get(path, {"dashboard": old}), params, self.item.pk)
+        page = self.client.get("/projects/dashboard/", params)
+        token = page.context["page"][0].dashboard_token
+        self.assertEqual(len(signing.loads(token, salt=SALT)), 4)
+        self.group.members.add(self.lead)
+        self.group.managers.remove(self.lead)
+        self.assertNotContains(self.client.get(path, {"dashboard": token}), "返回驾驶舱明细")
+        self.assertEqual(self.client.get("/projects/dashboard/", params).status_code, 404)
+
+    def test_review_settings_return_to_current_visible_member_queue(self):
+        self.item.lifecycle_status = "in_review"
+        self.item.assigned_reviewer = self.member
+        self.item.save()
+        others = []
+        for i in range(20):
+            other = Material.objects.create(
+                title=f"{self.title} {i}",
+                uploaded_by=self.member,
+                lifecycle_status="in_review",
+                assigned_reviewer=self.member,
+            )
+            other.groups.add(self.group)
+            others.append(other)
+        params = dict(project=self.group.pk, queue="person_reviews", member=self.member.pk, page=2, q=self.title)
+        dashboard = "/projects/dashboard/"
+        page = self.client.get(dashboard, params)
+        target = self.link(page, self.title)
+        detail = self.client.get(target)
+        self.check_back(detail, params, self.item.pk)
+        self.assertContains(detail, f'action="{target}"')
+        post = self.client.post(
+            target,
+            dict(
+                action="review_metadata",
+                assigned_reviewer=self.lead.pk,
+                expected_updated_at=detail.context["expected_updated_at"],
+            ),
+            follow=True,
+        )
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.assigned_reviewer, self.lead)
+        self.check_back(post, params | {"page": 1}, others[0].pk)
+        Material.objects.filter(assigned_reviewer=self.member).update(assigned_reviewer=None)
+        detail = self.client.get(target)
+        back = self.link(detail, "返回驾驶舱明细")
+        self.assertFalse(urlsplit(back).fragment)
+        self.assertEqual(parse_qs(urlsplit(back).query), {k: [str(v)] for k, v in (params | {"page": 1}).items()})
+        self.assertContains(self.client.get(back), "没有符合条件")
+        self.group.members.remove(self.member)
+        self.assertNotContains(self.client.get(target), "返回驾驶舱明细")
+        self.assertEqual(self.client.get(dashboard, params).status_code, 404)
 
     def test_unrelated_or_bad_arguments_leave_normal_navigation_in_place(self):
         detail = self.client.get(f"/materials/{self.item.pk}/", {"dashboard": "bad"})

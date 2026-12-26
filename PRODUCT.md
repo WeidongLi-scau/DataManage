@@ -47,7 +47,7 @@ DataManage（TeamInfo）是课题组内部的高信息密度科研归档与知�
 
 - 站内使用手册：`docs/guide/`（总览 + 6 章，共 7 篇，映射 `/guide/`）。
 - 架构与规范文档：`README.md`、`DESIGN.md`、`SECURITY.md`、`docs/technical/`。
-- 自动化基线：Django 并行单测（覆盖率门禁 `>= 85%`，涵盖迁移 `0001`–`0031`、全链路 SoD/SSRF/分片投毒安全对抗测试、科研工作流及页码分块/OCR/检索/阅读器回归套件）与 Playwright + 自托管 `axe-core` v4.14.1 端到端用例（支持 `run_e2e.py` `--shard k/N`、`-j N` 本地并行及 `--full-a11y` 全矩阵审计），以及 CI 3 分片并行流水线、`pip-audit`/哈希锁定供应链门禁、Agent Skill/CLI/MCP 门禁与 SQLite/PostgreSQL 规模 SQL 预算基准（`scripts/benchmark_scale.py`）。
+- 自动化基线：Django 并行单测（覆盖率门禁 `>= 85%`，涵盖迁移 `0001`–`0035`、全链路 SoD/SSRF/分片投毒安全对抗测试、科研工作流及页码分块/OCR/检索/阅读器回归套件）与 Playwright + 自托管 `axe-core` v4.14.1 端到端用例（支持 `run_e2e.py` `--shard k/N`、`-j N` 本地并行及 `--full-a11y` 全矩阵审计），以及 CI 3 分片并行流水线、`pip-audit`/哈希锁定供应链门禁、Agent Skill/CLI/MCP 门禁与 SQLite/PostgreSQL 规模 SQL 预算基准（`scripts/benchmark_scale.py`）。
 - 不得编造外部客户案例、指标背书或不存在的功能承诺。
 
 ## Research workflows

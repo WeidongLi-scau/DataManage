@@ -314,6 +314,14 @@ bash scripts/restore.sh --mode sqlite --archive ./backups/teaminfo-backup-sqlite
 2. 执行 `python manage.py collectstatic --noinput`，更新 Web、工作进程、维护服务和静态资源。检查 `python manage.py check --deploy`。使用隔离测试项目验证预览无写入、审阅指派与日程导出、离组改派、登记缺项、创建任务、完成后人工复核。确认迁移前已有的核对历史仍可查。
 3. 若尚未登记缺项，可以保留新增结构回退应用和静态资源。数据库为旧版写入提供了默认值。**已登记缺项后不要直接切换到旧应用**，旧代码无法区分缺项与通过的核对，逆迁移还会丢失标记和任务关联。暂停写入，保全升级后新增数据，优先修复新版。需要恢复时按第 7 节恢复配套副本，另行核对并处理增量数据。
 
+### 升级到补交候选版本
+
+`0035_delivery_candidate` 依赖 0034。它新建候选表，允许旧任务没有候选，原核对记录、任务和附件无需回填。清单返回和交接导航不增加表或配置项。
+
+1. 按第 7 节备份并在隔离副本验证恢复。用新代码执行 `python manage.py migrate --plan`，记录原任务和核对记录数量。暂停写入后执行 `python manage.py migrate --noinput`，用 `python manage.py showmigrations library` 确认 0035 已应用。先建表再接受新版请求。
+2. 执行 `python manage.py collectstatic --noinput`，同步更新应用、工作进程及静态资源，完成 `python manage.py check --deploy --fail-level WARNING`。复核原记录数量。在测试项目完成一项带候选的补交，检查复核前正式清单仍为缺项、手动复核后才有证据。再测试清单取消和交接返回。
+3. 需要回退时先暂停写入，保留候选表，应用和静态文件一并退回支持 0034 的版本。旧代码不显示候选，回退期间避免删除关联任务、版本或人员。**逆迁移会删除全部补交候选历史**。如需恢复数据库，先保全新增记录及附件并按第 7 节恢复配套副本。已有缺项记录时继续遵守上节关于 0034 的限制。
+
 ### 可选的 Nginx 直接 TLS
 
 已有 TLS 网关的环境继续使用第 5 节中的代理配置。没有网关的独立部署可使用 Docker Compose 2.24.4 或更新版本合并 [compose.https.yaml](../../compose.https.yaml)。默认 compose.yaml 仍提供原 HTTP 入口。切换前确保 443 可用、DNS 正确，客户端信任证书链；使用签发给实际域名的证书。不要将证书私钥放入仓库、构建目录或静态文件。将 fullchain.pem 和 privkey.pem 放到专用的外部目录中，挂载目录要能独立读取文件，不能包含指向挂载范围之外的符号链接。

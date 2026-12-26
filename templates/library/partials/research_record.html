@@ -33,7 +33,7 @@
   <progress value="{{ complete }}" max="{{ rows|length }}" aria-label="已核对交付项"></progress>
   <p class="muted">当前可见范围已核对 {{ complete }}/{{ rows|length }} 项（含说明不适用）。换版后需重新确认。负责人可先登记缺项，再安排补交。任务完成后仍需核验证据。</p>
   {% for row in rows %}
-  <div class="rd-item" id="delivery-{{ row.kind }}">
+  <div class="rd-item" id="delivery-{{ row.kind }}" tabindex="-1">
     <div class="rd-line"><h3>{{ row.label }}{% if row.required %} · 必交{% endif %}</h3>
       {% if row.valid %}<span class="badge-status is-ok">{% if row.check.waived %}不适用{% else %}已核对{% endif %}</span>
       {% elif row.recheck %}<span class="badge-neutral">补交待复核</span>
@@ -42,7 +42,7 @@
       {% elif row.check %}<span class="badge-neutral">需复核</span>{% else %}<span class="muted">待核对</span>{% endif %}
     </div>
     {% if row.check %}<p>{{ row.check.checked_by|display_name }} · {{ row.check.created_at|date:"Y-m-d H:i" }} · v{{ row.check.version.version_number }} {% if row.check.gap %}缺项说明 · {% endif %}{{ row.check.note }}</p>
-      {% if row.evidence %}<a href="{% url 'version_preview' row.evidence.pk row.check.evidence_id %}">{{ row.evidence.title }} · v{{ row.check.evidence.version_number }}</a>{% endif %}
+      {% if row.evidence %}<a href="{% url 'version_preview' row.evidence.pk row.check.evidence_id %}">#{{ row.check.evidence_id }} · {{ row.evidence.title }} · v{{ row.check.evidence.version_number }} · {{ row.check.evidence.original_name }}</a>{% endif %}
     {% endif %}
     {% if row.task %}
       <div class="rd-line">
@@ -50,6 +50,7 @@
         <span>{{ row.task.group.name }} · {{ row.task.assignee|display_name }} · {{ row.task.deadline|date:"Y-m-d" }} 截止</span>
       </div>
       {% if row.in_progress %}<p class="muted">请先补齐资料，再到项目任务标记完成。</p>{% endif %}
+      {% if row.candidate %}{% include 'library/partials/delivery_candidate.html' with candidate=row.candidate current=True only %}{% endif %}
     {% endif %}
     {% if can_check and not row.in_progress %}
     {% if row.can_assign %}
@@ -77,7 +78,7 @@
       <form method="post">{% csrf_token %}<input type="hidden" name="signature" value="{{ signature }}"><input type="hidden" name="version" value="{{ material.current_version_id }}"><input type="hidden" name="kind" value="{{ row.kind }}">
         <input type="hidden" name="previous" value="{{ row.previous }}">
         {% if row.optional %}
-          <label>证据版本<select name="evidence"><option value="">选择已关联的附件</option>{% for obj in related %}<option value="{{ obj.current_version_id }}">{{ obj.title }} · v{{ obj.current_version.version_number }}</option>{% endfor %}</select></label>
+          <label>证据版本<select name="evidence"><option value="">选择已关联的附件</option>{% include 'library/partials/delivery_options.html' with attachments=related only %}</select></label>
           {% if row.kind not in material.delivery_required %}<label class="rd-check"><input type="checkbox" name="waived" value="1">本项不适用（须填写理由）</label>{% endif %}
         {% endif %}
         <label>{% if row.kind == 'source' %}来源、DOI 或书目核查依据{% else %}核对说明{% endif %}<input maxlength="500" name="note" {% if row.kind == 'source' %}required{% endif %}></label>

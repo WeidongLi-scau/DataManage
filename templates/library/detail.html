@@ -18,6 +18,8 @@
   <div class="heading-actions detail-nav-group">
     {% if agenda_back and not review_nav %}
       <a class="back-link" href="{{ agenda_back }}">{% ui_icon 'i-arrow-left' %} 返回我的日程</a>
+    {% elif files_back and not review_nav %}
+      <a class="back-link" href="{{ files_back }}">{% ui_icon 'i-arrow-left' %} 返回文件清单</a>
     {% elif dashboard_back and not review_nav %}
       <a class="back-link" href="{{ dashboard_back }}">{% ui_icon 'i-arrow-left' %} 返回驾驶舱明细</a>
     {% elif not review_nav %}<a class="back-link" href="{% url 'home' %}{% if request.GET.results %}?{{ request.GET.results|urlencode:'=&%' }}#hit-{{ request.GET.hit|urlencode }}{% endif %}">{% ui_icon 'i-arrow-left' %} {% if request.GET.results %}返回段落结果 · 第 {{ request.GET.hit }} 处{% else %}返回资料列表{% endif %}</a>{% endif %}

@@ -1069,6 +1069,60 @@
     align-items: center;
   }
 
+  .member-work {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-3);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .member-work a {
+    display: inline-flex;
+    align-items: center;
+    min-block-size: var(--control-md);
+    scroll-margin-block-start: 7.25rem;
+  }
+
+  .member-table .member-work {
+    flex-direction: column;
+    align-items: start;
+    min-inline-size: 6rem;
+  }
+
+  body:has(.member-table) :is(.messages, .toast-body, [data-confirm-message]) {
+    overflow-wrap: anywhere;
+  }
+
+  .member-table .confirm-action-wrap {
+    max-inline-size: 22rem;
+    min-inline-size: 0;
+  }
+
+  .member-table .inline-action-form {
+    flex-wrap: wrap;
+    gap: var(--space-1_5);
+  }
+
+  .member-table select { inline-size: auto; }
+
+  @media (pointer: coarse) {
+    .member-work a { min-block-size: 44px; }
+  }
+
+  @container (inline-size < 36rem) {
+    .member-table .member-role-cell { flex-direction: column; }
+  }
+
+  @container (inline-size >= 36rem) {
+    .member-table tbody th { min-inline-size: 4rem; }
+    .member-table .role-badge { white-space: nowrap; }
+  }
+
+  @container (36rem <= inline-size < 46rem) {
+    .member-table :is(td, th) { padding-inline: var(--space-1); }
+  }
+
   .role-badge {
     display: inline-flex;
     align-items: center;

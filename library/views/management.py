@@ -1022,6 +1022,7 @@ def manage_groups(request, group_id=None):
 @never_cache
 @require_http_methods(["GET", "POST"])
 def group_membership_manage(request, group_id):
+    from ..services.dashboard_team import annotate_member_assignments
     from ..services.task_responsibilities import active_tasks, pending_reassignment
 
     group = get_object_or_404(ArchiveGroup, pk=group_id)
@@ -1168,9 +1169,15 @@ def group_membership_manage(request, group_id):
         .annotate(total=Count("pk"))
     }
     task_counts = dict(active_tasks(group).order_by().values_list("assignee_id").annotate(total=Count("pk")))
+    outside = annotate_member_assignments(request.user, group, memberships)
     for membership in memberships:
         membership.material_count = upload_counts.get(membership.user_id, 0)
         membership.project_tasks = task_counts.get(membership.user_id, 0)
+        membership.removal_message = (
+            f"移出 @{membership.user.username} 将撤销其本组成员权限，历史上传资料保留。"
+            f"页面加载时，该成员在本组的可见待办为项目任务 {membership.project_tasks} 项、"
+            f"组会任务 {membership.meeting_tasks} 项、待审资料 {membership.reviews} 份。移出不会自动改派。"
+        )
 
     return render(
         request,
@@ -1178,6 +1185,7 @@ def group_membership_manage(request, group_id):
         {
             "group": group,
             "memberships": memberships,
+            **outside,
             "role_choices": GroupMembership.Role.choices,
             "add_form": add_form,
             "transfer_form": transfer_form,

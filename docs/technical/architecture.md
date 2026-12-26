@@ -66,7 +66,8 @@ maintenance（按需启用 --profile maintenance，基于 target: web，支持 S
     - `notes.py`、`reading_progress.py`、`publications_match.py`、`stats.py`：分别提供单篇/合集 Markdown 阅读笔记导出（`notes.md`）、跨设备续读进度同步、无附件与替换模式（`mode=unattached|replace_existing`）书目批量拖拽 PDF 智能匹配向导（`/publications/match-pdfs/`）以及 ACL 隔离、全图表/图例可点击下钻至成果库/首页/期刊库的科研统计看板（`/publications/stats/`）。
     - `files.py`：授权下载、速率受限缩略图（`material_thumbnail` 返回 `Cache-Control: private, max-age=300`）、独立全文懒加载端点 `/materials/<id>/preview/text/`、PDF 文内页码匹配端点 `GET /materials/<id>/preview/page-matches/`、KaTeX/Mermaid 沙箱帧（`preview_diagram_frame`）与多格式在线预览（Quick Preview `fragment=1`、`Range`、`ETag`/`304`、`X-Accel-Redirect`、高密分组流式低内存 PDF 动态水印 `X-Watermark-Applied: 1`）。
     - `directories.py`：项目目录树、目录检索、增改移删（含 `is_folder_tree_locked` 递归锁与乐观锁）、现有项目 `FolderTemplate` 预览/关联复用/必交目录缺口补齐（`apply_group_folder_template` / `backfill_group_folder_template`）、跨项目及公共组确认移动、目录 ZIP 下载与按批次恢复。
-    - `workflows.py`：项目空间列表、历史版本恢复、批量资料操作（含批量流转状态与指派审阅人/截止日期）、成果目录（全链路接入 `cas_partition`/`ccf_rank`/`year_from`/`year_to` 与 `unclassified`/`unspecified` 筛选、分布芯片、作者署名角色智能预填预览 `infer_author_role`、批量笔记导出/DOI 补全/署名角色设置/标签合集整理、`PUBLICATION_EXPORT_MAX_ROWS` 及 `xlsx`/`csv`/`bib`/`gbt7714`/`apa` 导出）与交互式成果汇编配置页（`/publications/compile/`，`?download=1` 直下）。
+    - `projects.py` 负责项目列表、项目概览和 `/projects/<group_id>/files/list/` 文件清单。保留 `views.projects` 对外入口和原有路由名称。
+    - `workflows.py`：历史版本恢复、批量资料操作（含批量流转状态与指派审阅人/截止日期）、成果目录（全链路接入 `cas_partition`/`ccf_rank`/`year_from`/`year_to` 与 `unclassified`/`unspecified` 筛选、分布芯片、作者署名角色智能预填预览 `infer_author_role`、批量笔记导出/DOI 补全/署名角色设置/标签合集整理、`PUBLICATION_EXPORT_MAX_ROWS` 及 `xlsx`/`csv`/`bib`/`gbt7714`/`apa` 导出）与交互式成果汇编配置页（`/publications/compile/`，`?download=1` 直下）。
     - `management.py`、`notifications.py`：自有 `/manage/` 管理中心（成员/分组含密级徽章与名称不匹配告警/合集/分类/期刊含离线分级同步与重复合并及 CSV-XLSX 导入导出/同义词/标签/目录模板/支持 `atomic` 全批原子回滚的批量元数据 `/manage/bulk-metadata/` 与 `/manage/audit/` 审计日志中心）及支持编辑、`clear_secret`、`test_ping` 连通测试与项目组严格隔离的 `/manage/webhooks/`。
     - `system.py`：`/health/`、`/health/live`、`/health/ready`（含非阻塞 `redis_cache` 观测探针）、`/metrics`（Prometheus 指标采集严禁抓取线程同步 `os.walk` 扫盘，补充 HTTP 状态/延迟、RQ 队列耗时/失败率、OCR/LibreOffice 失败率与 Redis `rq`/`cache` 内存指标，配套 `deploy/monitoring/prometheus_alerts.yml`）与 `/system/` 运行诊断（展示 7 类孤儿存储明细、`redis-cache` 状态、严格脱敏的 8 模块只读配置生效总览矩阵、语义向量覆盖率、队列状态、Meilisearch 索引漂移、最近备份 `status.json`，并向非审计员运维/管理员提供带 `confirm_ops=1` 二次确认的 `gc_storage`、`reindex_pdf_pages` 与 `ocr_backfill` 受控运维触发入口，严格拦截 `auditor` 写操作返回 `403`）。
     - `guide.py`：登录受保护的站内使用手册门户（`/guide/`、`/guide/<slug>/`）。
@@ -98,6 +99,16 @@ maintenance（按需启用 --profile maintenance，基于 target: web，支持 S
 - **统一 404 隐匿与同级保护**：未授权的资料、目录、上传批次、`/manage/`、`/system/` 与 `/api/v1/` 资源均返回 `404`；普通 `is_staff` 管理员不可编辑、停用、重置密码或吊销其他同级 `is_staff` 与 `superuser` 账号的 PAT（仅允许自助维护本人信息）。
 - **结构化审计与公开二次确认**：管理与写入操作均记录脱敏后的 `before` / `after` / `changed_fields` 差异；将私有或无目录资料加入公共组，或存在私有组的成员上传/编辑/移动/批量整理/导入至公共组时，Web 与 `/api/v1/` 均强制要求显式二次确认（`confirm_public`）。
 - **公共组发布与建目录分离**：任何活跃账号均可向启用的公共组发布、移动或归属资料（`can_publish_to_group`），但公共组下新建文件夹仍由 `folders.can_create` 限定为显式成员、负责人或管理员。
+
+### 项目目录与文件清单
+
+- `services/project_files.py` 在项目访问校验之后，用同一个项目范围查询统计已入目录、待整理和跨项目共享项。存放位置与生命周期独立。项目列表及目录首页复用 `location_filter`。单文件、分片和 API 上传共用 `services/folders.py` 的 `DEFAULT_INBOX_NAME`。无需搬移旧文件或改变存储键。
+- `services/directory_sections.py` 负责根目录两组资料的独立分页，以及项目概览和目录页的模板预览。跨项目来源只为有权访问的活跃项目构造路径。清单只匹配本地目录，按当前资料、目录或祖先的锁定状态筛选时排除共享资料。
+- `permissions.manageable_material_ids` 为已授权的结果批量计算可操作项。资料权限和目录锁只在一次读取内复用。写入时重新核对资料、项目与目标目录权限。清单仅限项目内移动，原目录入口保留跨项目确认机制。带逐项版本的提交在行锁下逐份校验，任一冲突返回 HTTP 409，整批不写入。旧的无版本调用仍兼容。
+- 清单按当前筛选统计三类资料并复用对应计数分页。详情签名仍保留四个字段。`InventoryOrigin` 绑定用户、项目、规范化条件和本页序位。预览优先定位本页选中项的首行，若只勾选了其他页则取本页首行，结果已空仍保留筛选。成功后再绑定目标目录。签名仅供导航，无授权或冲突豁免作用。
+- `project_files` 的 GET 读取清单，POST 通过 `inventory_selection_page` 接收翻页方向对应的页码和显式勾选的逐份快照。选择不写入会话或查询参数。回到已选行保留最初的更新时间，其他页资料只取授权所需字段，逐次按本项目可见性和可移动范围复查。每批上限 200，标准表单超限返回 400 并保留可调整的选择。无选择时重定向回 GET。
+- `move_materials` 在项目、目录、资料依次加锁后批量重查管理范围与目录锁，校验整批快照后才拆出实际移动项。清单发生冲突时要求明确复核并使用最新逐项快照。已在目标的资料不更新时间、不追加移动审计、不加入提交后索引任务。大规模回归见 `scripts/benchmark_scale.py`。
+- 清单返回和驾驶舱责任明细共用 `services/list_navigation.resolve_position`。调用方按当前用户重新取有序查询集，窗口函数按列表的排序及并列规则只返回主键和序位。原行移出时取原序位或末行，空集回到第一页且不生成行锚点。无效目录筛选只在恢复已签名来源时降级。清单常规浏览无需排名查询。
 
 ### 内容寻址去重与存储治理
 
@@ -239,6 +250,8 @@ SQLite 对可直接计数的关键词第一页用窗口计数，带去重或分�
 - `library/services/review_queue.py` 统一截止日期、项目范围和管理权限。连续审阅对授权队列用窗口函数计算前后项、位置和总数，外层按主键只取一行。工作台保存后按提交前的截止日期、更新时间和主键重新定位后继项，无后继时返回当前队列末页。详情页中的审阅操作与来源链接分离，指定审阅人可对未锁定的待审资料提交结果。服务端在事务中再次检查指派、版本与状态。
 - 交付筛选只分批加载已有核对的记录，每个资料、每个种类取最新记录，再按当前关系和证据可见性计算有效性。未检查的资料默认缺定稿。当前版本实验的输入输出都可见时才显示待复验。全范围缺项筛选的成本随已核对数量上升。
 - `DeliveryCheck.gap` 记录当前必交项的人工缺项判断，不能充当有效证据。`delivery_followup.py` 在项目和资料锁内校验版本、要求、人员和最新记录。`DeliveryFollowUp` 保证每条缺项记录只建一个任务。任务完成后按项目可见性列入待复核，负责人确认后追加核对记录。任务标题不复制资料名和缺项说明。
+- 项目任务详情收到 `attachment_q` 后，`delivery_followup.task_candidates` 才按标题、原名、标签查询，限本项目可见、已有版本且尚未关联的其他资料，每页 8 项。`plan_actions.link_attachment` 只供有权完成相应补交任务的人使用。项目及任务锁内验证状态、权限、时间和前置任务，再按主键顺序锁定两份资料，复核缺项、项目可见性和附件当前版本。复用 `MaterialRelation.link`，仅新增普通双向关联时写一次审计。已有关系类型不变。该操作不改变任务、授权、候选、核对或通知。既有跨项目附件仍按当前查看人的可见性读取。
+- `DeliveryCandidate` 按补交关联与本次任务完成时间唯一，记录提交人和代码、数据或汇报的候选版本。完成任务时先锁项目和任务，按主键序锁来源与附件，复查最新缺项、授权、关联和当前版，和原审计、通知一起提交。完成审计只增加 `has_candidate`。重开后历史候选不能用于新一轮完成。显示前按当前项目、来源、关联及证据可见性过滤，版本变更需重新核实。交付导出和统计仍只使用正式核对。
 - 组会任务与原导读版本绑定，创建、改派、完成和取消都通过组会权限检查。行锁和更新时间防止旧表单覆盖新状态。个人待办只显示仍在项目中的负责人自己的未关闭任务。个人日历沿用筛选范围，导出记录写入审计，任务通知仅写站内收件箱。交接页按页批量加载资料，按项目与原成员统计可见任务，写入时仍在事务内重新检查清单。
 - 订阅按到期项加行锁，命中记录和单次通知在同一事务中写入。每轮每订阅最多 1,500 条，成功后记录时间；如有积压保留到期状态。出错回滚后再记失败时间，不推进周期。上一轮待补数仅用于提示，读取时重新核对范围。
 - PostgreSQL 段落过滤仍使用既有表达式 GIN 索引。可选加速仅替换排序时的向量来源，生成表达式与原查询一致。启用步骤和回退顺序见部署说明。默认关闭，SQLite 不受影响。
@@ -259,6 +272,8 @@ SQLite 对可直接计数的关键词第一页用窗口计数，带去重或分�
 - `/projects/portfolio/` 以同一份资料的主键对跨项目资料和待审阅去重。单项目明细保留各自的关联，个人负载与团队负载分开计算。团队负载仅来自本人管理项目中的有效成员。未指派审阅和里程碑计入项目，不计入个人。
 - `/projects/<id>/plan/` 使用单独的 `ProjectTask`、`ProjectMilestone` 和任务前置关系表。组会行动项仍绑定原导读版本。看板按优先级及截止日期排序，已完成任务排在未完成任务之后。甘特图按所选月相交区间绘制，首尾日期都计入。里程碑完成数和分母均排除已取消任务。
 - `task_responsibilities.py` 对照 `plan_people` 计算当前未完成且负责人已不符合条件的任务，仅负责人可核查。改派复用任务锁和更新时间校验，只更新负责人及更新时间，保留进度和依赖。审计记录原负责人和新负责人。
+- 毕业交接页用 `dashboard_team.with_owner_roster` 批量判断原成员是否仍在项目负载名单中。负责人从记录进入项目任务核查、个人组会和审阅明细。名单外后两项指向对应的全组名单外队列。审阅设置保存保留可验证的驾驶舱来源。入口只读，三类改派各走原表单和授权，移交资料不修改责任和成员权限。
+- `group_membership_manage` 先验证成员管理权限，项目任务沿用责任核查口径。`dashboard_team.annotate_member_assignments` 批量读取负载名单、可见组会任务和待审资料，给显式成员行补充数量，同时计算全组名单外两类合计。名单沿用驾驶舱规则，包含符合资格的历史成员关系。确认移出时显示页面加载快照，仅供人工核查。移出仍只更新原成员关系并写原审计，三类责任和资料所有权分别处理。
 - `plan_actions.apply_action` 在事务中先锁项目，再复核角色、项目归属和记录更新时间。指派、图依赖校验、状态、站内通知与审计同事务提交。管理者维护全图，可写成员仅能开始或完成本人任务。PostgreSQL 行锁串行化同一项目内相互影响的编辑，SQLite 用于本地开发，不提供等价的行锁保证。
 - 年度目标按项目、年份和成果类型唯一。保存时复核绑定用户、项目、年度及原记录状态的签名。冲突返回 409，校验失败返回 400。统计与明细复用相同查询，已发表成果按发表年份，专利与软著、学位论文、代码与数据按资料日期，限已审定、定稿和已归档的可见记录。
 - `/projects/<id>/report/` 按本地午夜构造左闭右开时间段，合并新增资料、完成的项目任务与组会任务、已完成里程碑、已复验实验。报告按当前可见记录重算，逾期按查看当日另列。管理者可流式下载当期全部明细，记录 `project.report.export`。无需配置定时任务。

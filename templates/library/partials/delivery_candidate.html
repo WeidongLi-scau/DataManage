@@ -1,0 +1,10 @@
+{% load library_extras %}
+<div>
+  <p><strong>{% if current %}本次补交候选{% else %}历史候选{% endif %}</strong> · {{ candidate.submitted_by|display_name }} · {{ candidate.completed_at|date:"Y-m-d H:i" }}</p>
+  <a href="{% url 'version_preview' candidate.version.material_id candidate.version_id %}">预览 #{{ candidate.version_id }} · {{ candidate.version.material.title }} · v{{ candidate.version.version_number }}{% if candidate.version.original_name %} · {{ candidate.version.original_name }}{% endif %}</a>
+  {% if current and candidate.version.material.current_version_id != candidate.version_id %}
+    <p>候选已换版，负责人需核实新版后重新选择证据。</p>
+  {% elif current %}
+    <p>候选尚未通过核对，需由负责人核实后手动选择证据。</p>
+  {% endif %}
+</div>

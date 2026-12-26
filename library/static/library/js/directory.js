@@ -304,14 +304,18 @@
     moveModalBtn.addEventListener("click", () => {
       const checked = Array.from(materialsForm.querySelectorAll('input[name="materials"]:checked'));
       if (!checked.length) return;
+      const hiddenInput = (name, value) => {
+        const input = document.createElement("input");
+        input.type = "hidden";
+        input.name = name;
+        input.value = value;
+        return input;
+      };
       moveInputsWrap.replaceChildren(
-        ...checked.map((box) => {
-          const hidden = document.createElement("input");
-          hidden.type = "hidden";
-          hidden.name = "materials";
-          hidden.value = box.value;
-          return hidden;
-        })
+        ...checked.flatMap((box) => [
+          hiddenInput("materials", box.value),
+          hiddenInput(`expected_updated_at_${box.value}`, box.closest("[data-material-id]")?.dataset.updatedToken || ""),
+        ])
       );
       if (moveSummary) {
         moveSummary.textContent = `已选择 ${checked.length} 份资料，选择目标文件夹后立即移动（版本历史保留）。`;
@@ -335,11 +339,11 @@
   const publicCheckbox = publicDialog?.querySelector("[data-drop-public-checkbox], input[type='checkbox']");
   const publicError = publicDialog?.querySelector("[data-drop-public-error]");
 
+  let isUploading = false;
   if (dropContainer && dropOverlay && dropProgress && window.XMLHttpRequest) {
     let dragDepth = 0;
     let activeXhr = null;
     const activeFetchControllers = new Set();
-    let isUploading = false;
     let userCancelled = false;
     let lastPayload = null;
     let dropUploadState = null;
@@ -1409,9 +1413,7 @@
       fd.append("confirmed", "yes");
       fd.append("folder", targetFolderId);
       fd.append("materials", dragData.id);
-      if (dragData.updatedToken) {
-        fd.append("expected_updated_at", dragData.updatedToken);
-      }
+      fd.append("expected_updated_at", dragData.updatedToken);
       if (confirmPublic) {
         fd.append("confirm_public", "yes");
       }
@@ -1521,72 +1523,67 @@
             result = await postMaterialMove(dragData, targetId, { confirmPublic: true });
           }
           if (result.status === 409 && result.data?.conflict) {
-            showToast(result.data.error || "资料状态已变更，请刷新目录后重试。", { level: "warning" });
+            showToast(result.data.error || "资料状态已变更，请刷新目录后重试。", {
+              level: "warning",
+              actionLabel: "刷新目录",
+              onUndo: () => window.location.reload(),
+            });
             return;
           }
           if (!result.ok || !result.data?.ok) {
             showToast(result.data?.error || "移动资料失败，请重试。", { level: "error" });
             return;
           }
+          const srcFolderId = dragData.currentFolderId || "";
+          // Search results may stay in scope, change paths or leave the list.
+          // Rebuild derived views, pagination and empty states from the server.
+          const refreshNeeded =
+            !srcFolderId ||
+            srcFolderId !== mainPanel.dataset.dropFolderId ||
+            document.getElementById("directory-query")?.defaultValue ||
+            mainPanel.querySelector(".pagination, .deliverable-checklist-bar") ||
+            materialsForm?.querySelectorAll('input[name="materials"]').length === 1;
+          if (refreshNeeded) {
+            if (isUploading) {
+              showToast("资料已移动，请在上传完成后刷新目录。", { level: "success" });
+            } else {
+              window.location.reload();
+            }
+            return;
+          }
           showToast(`已将“${dragData.title}”移入“${result.data.target_folder_name || targetName}”。`, {
             level: "success",
           });
-          const srcFolderId = dragData.currentFolderId || "";
-          const srcRow = srcFolderId
-            ? tree.querySelector(`[data-drop-target-folder="${CSS.escape(srcFolderId)}"]`)
-            : null;
+          const srcRow = tree.querySelector(`[data-drop-target-folder="${CSS.escape(srcFolderId)}"]`);
           const srcAncestors = srcRow ? new Set(getAncestorTreeRows(srcRow)) : new Set();
           const targetAncestors = new Set(getAncestorTreeRows(targetRow));
-          const subtreeDeltas = new Map();
-
-          targetAncestors.forEach((row) => {
-            if (!srcAncestors.has(row)) {
-              const countEl = row.querySelector(".tree-folder-count");
-              if (countEl) {
-                const cur = Number.parseInt(countEl.textContent || "0", 10);
-                if (Number.isFinite(cur)) countEl.textContent = String(cur + 1);
+          new Set([...srcAncestors, ...targetAncestors]).forEach((row) => {
+            const subDelta = Number(targetAncestors.has(row)) - Number(srcAncestors.has(row));
+            const dirDelta = Number(row === targetRow) - Number(row === srcRow);
+            const countEl = row.querySelector(".tree-folder-count");
+            if (countEl) {
+              const subtree = Math.max(0, Number(countEl.textContent) + subDelta);
+              const direct = countEl.getAttribute("title")?.match(/直接\s+(\d+)/);
+              countEl.textContent = String(subtree);
+              if (direct) {
+                countEl.setAttribute("title", `直接 ${Math.max(0, Number(direct[1]) + dirDelta)} · 含子目录 ${subtree}`);
               }
-              const fid = row.dataset?.dropTargetFolder || "";
-              if (fid) subtreeDeltas.set(fid, (subtreeDeltas.get(fid) || 0) + 1);
             }
-          });
-          srcAncestors.forEach((row) => {
-            if (!targetAncestors.has(row)) {
-              const countEl = row.querySelector(".tree-folder-count");
-              if (countEl) {
-                const cur = Number.parseInt(countEl.textContent || "0", 10);
-                if (Number.isFinite(cur)) countEl.textContent = String(Math.max(0, cur - 1));
-              }
-              const fid = row.dataset?.dropTargetFolder || "";
-              if (fid) subtreeDeltas.set(fid, (subtreeDeltas.get(fid) || 0) - 1);
-            }
+            updateFolderCardBadge(row.dataset.dropTargetFolder, subDelta, dirDelta);
           });
 
-          const affectedCardIds = new Set([
-            ...subtreeDeltas.keys(),
-            ...(srcFolderId ? [srcFolderId] : []),
-            ...(targetId ? [targetId] : []),
-          ]);
-          affectedCardIds.forEach((fid) => {
-            const subDelta = subtreeDeltas.get(fid) || 0;
-            const dirDelta = (fid === targetId ? 1 : 0) - (fid === srcFolderId ? 1 : 0);
-            updateFolderCardBadge(fid, subDelta, dirDelta);
+          dragData.row.remove();
+          dragData.row.querySelectorAll('input[type="checkbox"]').forEach((box) => {
+            box.checked = false;
+            box.dispatchEvent(new Event("change", { bubbles: true }));
           });
-
-          const pageFolderId = mainPanel.dataset.dropFolderId || "";
-          if (!dragData.currentFolderId || dragData.currentFolderId === pageFolderId) {
-            dragData.row.querySelectorAll('input[type="checkbox"]').forEach((box) => {
-              if (box.checked) {
-                box.checked = false;
-                box.dispatchEvent(new Event("change", { bubbles: true }));
-              }
-            });
-            dragData.row.remove();
+          const pageCount = materialsForm?.querySelector("[data-directory-material-count]");
+          const remaining = materialsForm?.querySelectorAll('input[name="materials"]').length;
+          if (pageCount) {
+            pageCount.textContent = String(remaining);
           } else {
-            dragData.row.dataset.currentFolderId = targetId;
-            if (result.data.expected_updated_at) {
-              dragData.row.dataset.updatedToken = result.data.expected_updated_at;
-            }
+            const label = materialsForm?.querySelector("[data-select-page]")?.nextSibling;
+            if (label?.nodeType === 3) label.textContent = label.textContent.replace(/（\d+）/, `（${remaining}）`);
           }
         } catch {
           showToast("网络异常，移动资料失败，请重试。", { level: "error" });

@@ -1,0 +1,165 @@
+{% extends 'library/base.html' %}{% load static library_extras %}
+{% block title %}文件清单 · {{ group.name }}{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/project-files.css' %}">{% endblock %}
+{% block extra_js %}
+  <script src="{% static 'library/js/quick-preview.js' %}" defer></script>
+  <script src="{% static 'library/js/list-actions.js' %}" defer></script>
+{% endblock %}
+{% block content %}
+<div class="inventory">
+  <header class="page-heading page-header">
+    <div class="page-header-main">
+      <h1>文件清单</h1>
+      <div class="inventory-note"><a href="{% url 'project_detail' group.pk %}">{{ group.name }}</a> · {{ folders|length }} 个目录</div>
+    </div>
+    <div class="heading-actions">
+      <a class="button secondary" href="{% if selected %}{% url 'folder_browse' group.pk selected.pk %}{% else %}{% url 'folder_root' group.pk %}{% endif %}">{% ui_icon 'i-folder' %} {% if selected %}打开当前目录{% else %}打开项目目录{% endif %}</a>
+      <a class="button ghost inventory-projects" href="{% url 'projects' %}">项目列表</a>
+    </div>
+  </header>
+  <section class="inventory-panel" aria-label="查找资料">
+    <nav class="inventory-tabs" aria-label="资料位置">
+      {% for tab in tabs %}
+        <a href="{% url 'project_files' group.pk %}{% if tab.query %}?{{ tab.query }}{% endif %}"{% if tab.current %} aria-current="true"{% endif %}>{{ tab.label }} <span>{{ tab.count }}</span></a>
+      {% endfor %}
+    </nav>
+    <details class="inventory-filters" data-compact-filters open>
+      <summary>查找与筛选{% if selected %} · {{ selected.display_path }}{% endif %}{% if filters.q %} · {{ filters.q }}{% endif %}{% if filters.lock or filters.record_type or filters.sort or filters.scope %}（已应用）{% endif %}</summary>
+      <form method="get" action="{% url 'project_files' group.pk %}" role="search" aria-label="搜索项目文件" class="inventory-search">
+        {% if location != 'all' %}<input type="hidden" name="location" value="{{ location }}">{% endif %}
+        <label class="inventory-keyword"><span>搜索</span>
+          <input type="search" name="q" maxlength="160" value="{{ filters.q }}" placeholder="标题、原文件名、标签或目录路径">
+        </label>
+        <label class="inventory-folder"><span>所在目录</span>
+          <select data-native-select="true" name="folder">
+            <option value="">整个项目</option>
+            {% for folder in folders %}<option value="{{ folder.pk }}"{% if selected.pk == folder.pk %} selected{% endif %}>{{ folder.display_path }}（{{ folder.subtree_material_count }}）</option>{% endfor %}
+          </select>
+        </label>
+        <label><span>目录范围</span>
+          <select data-native-select="true" name="scope"><option value="tree">含子目录</option><option value="direct"{% if filters.scope == 'direct' %} selected{% endif %}>仅本层</option></select>
+        </label>
+        <label><span>资料类型</span>
+          <select data-native-select="true" name="record_type">
+            <option value="">全部类型</option>
+            {% for key, label in record_types %}<option value="{{ key }}"{% if filters.record_type == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select>
+        </label>
+        <label><span>本项目锁定状态</span>
+          <select data-native-select="true" name="lock">
+            <option value="">全部状态</option>
+            <option value="locked"{% if filters.lock == 'locked' %} selected{% endif %}>已锁定</option>
+            <option value="unlocked"{% if filters.lock == 'unlocked' %} selected{% endif %}>未锁定</option>
+          </select>
+        </label>
+        <label><span>排序</span>
+          <select data-native-select="true" name="sort">
+            {% for key, label in sorts.items %}<option value="{{ key }}"{% if filters.sort == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select>
+        </label>
+        <div class="inventory-submit">
+          <button class="button primary" type="submit">{% ui_icon 'i-search' %} 查找</button>
+          <a class="button ghost" href="{% url 'project_files' group.pk %}">重置</a>
+        </div>
+      </form>
+    </details>
+  </section>
+  {% if location == "shared" %}<p class="inventory-note">共享资料保留在来源项目。可访问来源目录时，点击路径前往整理。</p>
+  {% elif location == "inbox" %}<p class="inventory-note">包括未指定文件夹的资料和直接存放在项目顶层「待整理资料」中的文件。</p>{% endif %}
+  {% if too_many %}
+    <p class="alert error" role="alert">每批最多选择 {{ selection_limit }} 份。请取消部分勾选后再翻页或移动，本次未移动任何资料。</p>
+  {% endif %}
+  {% if page_obj or other_selections %}
+    <form id="inventory-batch" class="inventory-results" method="post" action="{% url 'move_materials' %}" data-selection-scope="materials">
+      {% csrf_token %}
+      <input type="hidden" name="project_files_group" value="{{ group.pk }}">
+      {% if files_origin %}<input type="hidden" name="files_origin" value="{{ files_origin }}">{% endif %}
+      {% for pk, token in other_selections.items %}
+        <input type="hidden" name="materials" value="{{ pk }}" data-other-page>
+        <input type="hidden" name="expected_updated_at_{{ pk }}" value="{{ token }}">
+      {% endfor %}
+      <div class="inventory-tools" data-sticky-bar>
+        <h2>资料 <span>{{ page_obj.start_index }}–{{ page_obj.end_index }} / {{ page_obj.paginator.count }}</span></h2>
+        {% if no_destination %}<span class="muted">暂无可移入的文件夹，请先创建文件夹或联系项目负责人。</span>{% endif %}
+        {% if movable_count %}
+          <label data-js-only><input type="checkbox" data-select-page> 全选本页可移动资料（{{ movable_count }}）</label>
+        {% endif %}
+        {% if movable_count or other_selections %}
+          <span class="inventory-when-selected muted" data-selection-count data-js-only role="status">已选 0 项</span>
+          {% if other_selections %}
+            <a class="button sm ghost" href="{% url 'project_files' group.pk %}?{% if filter_query %}{{ filter_query }}&amp;{% endif %}page={{ page_obj.number }}">清除选择</a>
+          {% else %}
+            <button type="button" class="inventory-when-selected button sm ghost" data-clear-selection data-js-only>清除选择</button>
+          {% endif %}
+          <button type="submit" class="inventory-when-selected button sm secondary">移动所选资料</button>
+        {% endif %}
+      </div>
+      {% if other_selections or page_obj.has_other_pages and movable_count %}
+        <p class="inventory-note inventory-batch-note">
+          {% if not page_obj %}<strong>当前筛选结果已为空，先前勾选的 {{ other_selections|length }} 份仍保留。请在移动前核对。</strong>
+          {% elif other_selections %}<strong>其他页已选 {{ other_selections|length }} 份。</strong>{% endif %}
+          翻页保留勾选，每批最多 {{ selection_limit }} 份。更改筛选或离开清单会清空选择。
+        </p>
+      {% endif %}
+      <ul class="inventory-list" data-quick-preview-scope aria-label="项目资料">
+        {% for item in page_obj %}
+          {% url 'material_detail' item.pk as detail %}
+          <li class="inventory-row" id="file-{{ item.pk }}" tabindex="-1">
+            <div class="inventory-name">
+              {% if item.can_move %}
+                <label class="inventory-check">
+                  <input type="checkbox" name="materials" value="{{ item.pk }}"{% if item.selected_for_move %} checked{% endif %}>
+                  <span class="visually-hidden">选择 {{ item.title }}</span>
+                </label>
+                <input type="hidden" name="expected_updated_at_{{ item.pk }}" value="{{ item.expected_updated_token }}">
+              {% elif movable_count %}<span class="inventory-spacer" aria-hidden="true"></span>{% endif %}
+              <span class="material-file-icon file-badge" data-ext="{{ item|ext_badge_key }}" aria-hidden="true">{% ui_icon item|ext_icon_name %}</span>
+              <div>
+                <a class="inventory-title" href="{{ detail }}?files={{ item.files_token }}">{{ item.title }}</a>
+                <p>{{ item.get_record_type_display }} · {{ item.original_name|default:"无附件" }}</p>
+              </div>
+            </div>
+            <div class="inventory-location">
+              {% if item.visible_path %}
+                <a href="{% url 'folder_browse' item.folder.group_id item.folder_id %}">{% ui_icon 'i-folder' %} {{ item.visible_path }}</a>
+              {% elif item.is_shared %}<span>来源目录受限</span>
+              {% else %}<span>未指定文件夹</span>{% endif %}
+              {% if item.is_shared %}<span class="inventory-shared">跨项目共享</span>
+              {% elif item.lock_reason %}<span class="inventory-lock">{% ui_icon 'i-lock' %} {{ item.lock_reason }}</span>{% endif %}
+            </div>
+            <div class="inventory-meta">
+              <time datetime="{{ item.updated_at|date:'c' }}" title="{{ item.updated_at|date:'Y-m-d H:i' }}"><span class="visually-hidden">更新于</span>{{ item.updated_at|date:"Y-m-d" }}</time>
+              {% if item.current_version_id %}<span>{{ item.current_version.file_size|filesizeformat }}</span>{% endif %}
+            </div>
+            <div class="inventory-actions">
+              {% if item.is_previewable %}
+                <a class="icon-button sm" href="{% url 'preview_material' item.pk %}" data-quick-preview data-preview-title="{{ item.title }}" data-detail-url="{{ detail }}?files={{ item.files_token }}" data-download-url="{% url 'download_material' item.pk %}" aria-label="预览 {{ item.title }}" title="预览">{% ui_icon 'i-eye' %}</a>
+              {% endif %}
+              {% if item.current_version_id %}<a class="icon-button sm" href="{% url 'download_material' item.pk %}" aria-label="下载 {{ item.title }}" title="下载">{% ui_icon 'i-download' %}</a>{% endif %}
+            </div>
+          </li>
+        {% endfor %}
+      </ul>
+    </form>
+    {% if files_origin and page_obj.has_other_pages %}
+      {% url 'project_files' group.pk as files_url %}
+      <nav class="pagination" aria-label="列表分页">
+        {% if page_obj.has_previous %}
+          <button class="button secondary" type="submit" form="inventory-batch" formaction="{{ files_url }}" formnovalidate name="turn_page" value="{{ page_obj.previous_page_number }}">{% ui_icon 'i-arrow-left' %} 上一页</button>
+        {% endif %}
+        <span class="tabular">第 {{ page_obj.number }} / {{ page_obj.paginator.num_pages }} 页</span>
+        {% if page_obj.has_next %}
+          <button class="button secondary" type="submit" form="inventory-batch" formaction="{{ files_url }}" formnovalidate name="turn_page" value="{{ page_obj.next_page_number }}">下一页 {% ui_icon 'i-arrow-right' %}</button>
+        {% endif %}
+      </nav>
+    {% else %}
+      {% include 'library/simple_pagination.html' %}
+    {% endif %}
+  {% else %}
+    <section class="empty-state">
+      {% if is_filtered %}<h2>没有符合条件的资料</h2><a class="button secondary" href="{% url 'project_files' group.pk %}">查看全部资料</a>
+      {% else %}<h2>项目暂无资料</h2><a class="button secondary" href="{% url 'folder_root' group.pk %}">前往项目目录</a>{% endif %}
+    </section>
+  {% endif %}
+</div>
+{% endblock %}

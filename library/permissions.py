@@ -548,14 +548,44 @@ def _user_role_map_for_groups(user, group_ids: set[int]) -> dict[int, str]:
     return role_map
 
 
+def _can_manage_by_group_or_ownership(
+    user, material, active_groups, managed_group_ids, *, folder_locked: bool, role_map=None
+) -> bool:
+    group_ids = {group.pk for group in active_groups}
+    if group_ids and managed_group_ids and group_ids.issubset(managed_group_ids):
+        return not folder_locked or material.folder.group_id in managed_group_ids
+    if folder_locked or getattr(material, "is_locked", False) or material.uploaded_by_id != user.pk:
+        return False
+
+    targets = active_groups
+    if material.folder_id and material.folder is not None:
+        folder_group = material.folder.group
+        if not folder_group.is_active:
+            return False
+        group_ids.add(folder_group.pk)
+        targets = [folder_group]
+    if role_map is None:
+        role_map = _user_role_map_for_groups(user, group_ids)
+    # A viewer override in any associated project blocks the uploader, even in a writable folder.
+    if any(role_map.get(gid) == ROLE_VIEWER for gid in group_ids):
+        return False
+    for group in targets:
+        role = role_map.get(group.pk)
+        if role in {ROLE_CONTRIBUTOR, ROLE_EDITOR, ROLE_MANAGER}:
+            return True
+        if role is None and group.is_public and getattr(group, "allow_public_write", True):
+            return True
+    return False
+
+
 def can_manage_material(user, material, *, managed_group_ids=_UNSET, token=None):
     if not _is_active_user(user) or material is None:
         return False
     if is_restricted_security_role(user):
         return False
     active_groups = [group for group in material.groups.all() if group.is_active]
-    active_group_ids = {group.pk for group in active_groups}
     if token is not None and token.is_group_scoped:
+        active_group_ids = {group.pk for group in active_groups}
         token_allowed_ids = token_allowed_group_id_set(user, token)
         if not active_group_ids or not active_group_ids.issubset(token_allowed_ids):
             return False
@@ -563,43 +593,49 @@ def can_manage_material(user, material, *, managed_group_ids=_UNSET, token=None)
         return True
     if managed_group_ids is _UNSET:
         managed_group_ids = managed_group_id_set(user, token=token)
-    is_full_manager = (
-        bool(active_group_ids) and bool(managed_group_ids) and active_group_ids.issubset(managed_group_ids)
+    return _can_manage_by_group_or_ownership(
+        user,
+        material,
+        active_groups,
+        managed_group_ids,
+        folder_locked=bool(material.folder_id and is_folder_tree_locked(material.folder)),
     )
-    if is_full_manager and material.folder_id and material.folder is not None:
-        if is_folder_tree_locked(material.folder) and (
-            not managed_group_ids or material.folder.group_id not in managed_group_ids
-        ):
-            is_full_manager = False
-    if _material_is_locked(material):
-        return is_full_manager
-    if is_full_manager:
-        return True
-    if material.uploaded_by_id == user.pk:
-        check_group_ids = set(active_group_ids)
-        if material.folder_id and material.folder is not None and material.folder.group.is_active:
-            check_group_ids.add(material.folder.group_id)
-        role_map = _user_role_map_for_groups(user, check_group_ids)
-        if any(role_map.get(gid) == ROLE_VIEWER for gid in check_group_ids):
-            return False
-        if material.folder_id and material.folder is not None:
-            f_group = material.folder.group
-            if not f_group.is_active:
-                return False
-            f_role = role_map.get(f_group.pk)
-            if f_role is not None:
-                return f_role in {ROLE_CONTRIBUTOR, ROLE_EDITOR, ROLE_MANAGER}
-            return bool(f_group.is_public and getattr(f_group, "allow_public_write", True))
-        if not active_groups:
-            return False
-        for grp in active_groups:
-            g_role = role_map.get(grp.pk)
-            if g_role is not None and g_role in {ROLE_CONTRIBUTOR, ROLE_EDITOR, ROLE_MANAGER}:
-                return True
-            if g_role is None and grp.is_public and getattr(grp, "allow_public_write", True):
-                return True
-        return False
-    return False
+
+
+def manageable_material_ids(user, items, *, managed_group_ids=_UNSET) -> set[int]:
+    """Evaluate the management predicate for visible materials with folder__group and groups loaded.
+
+    Never authorize writes from display flags. Recompute on locked rows after acquiring group locks.
+    Token-scoped requests must call can_manage_material with their token.
+    """
+    if not items or not _is_active_user(user) or is_restricted_security_role(user):
+        return set()
+    if is_unrestricted_staff(user):
+        return {item.pk for item in items}
+    if managed_group_ids is _UNSET:
+        managed_group_ids = managed_group_id_set(user)
+
+    rows = [(item, [group for group in item.groups.all() if group.is_active]) for item in items]
+    locked_ids = locked_folder_tree_id_set([item.folder for item, _ in rows])
+    owner_group_ids = set()
+    for item, groups in rows:
+        if item.uploaded_by_id == user.pk and not item.is_locked and item.folder_id not in locked_ids:
+            owner_group_ids.update(group.pk for group in groups)
+            if item.folder_id and item.folder.group.is_active:
+                owner_group_ids.add(item.folder.group_id)
+    roles = _user_role_map_for_groups(user, owner_group_ids)
+    return {
+        item.pk
+        for item, groups in rows
+        if _can_manage_by_group_or_ownership(
+            user,
+            item,
+            groups,
+            managed_group_ids,
+            folder_locked=item.folder_id in locked_ids,
+            role_map=roles,
+        )
+    }
 
 
 def can_edit_material(user, material, *, managed_group_ids=_UNSET, token=None) -> bool:

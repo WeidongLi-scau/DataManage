@@ -26,7 +26,7 @@
             <p>{{ group.description|default:'暂无项目说明' }}</p>
           </div>
           <div class="project-row-foot">
-            <small class="muted tabular">{% if group.is_public %}全体已登录成员可见{% else %}负责人：{% for manager in group.managers.all %}{{ manager|display_name }}{% if not forloop.last %}、{% endif %}{% empty %}未指定{% endfor %}{% endif %} · {{ group.visible_material_count }} 份资料</small>
+            <small class="muted tabular">{% if group.is_public %}全体已登录成员可见{% else %}负责人：{% for manager in group.managers.all %}{{ manager|display_name }}{% if not forloop.last %}、{% endif %}{% empty %}未指定{% endfor %}{% endif %} · <a href="{% url 'project_files' group.pk %}">{{ group.visible_material_count }} 份资料<span class="visually-hidden"> · {{ group.name }}文件清单</span></a>{% if group.inbox_count %} · <a href="{% url 'project_files' group.pk %}?location=inbox">{{ group.inbox_count }} 份待整理<span class="visually-hidden"> · {{ group.name }}</span></a>{% endif %}</small>
             <div class="heading-actions">
               <a class="button sm ghost" href="{% url 'project_detail' group.pk %}">项目概览<span class="visually-hidden"> {{ group.name }}</span></a>
               <a class="button sm ghost" href="{% url 'project_dashboard' %}?project={{ group.pk }}">驾驶舱<span class="visually-hidden"> {{ group.name }}</span></a>

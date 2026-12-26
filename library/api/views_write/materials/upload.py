@@ -21,6 +21,7 @@ from ....permissions import (
 from ....services import uploads as uploads_service
 from ....services.audit import audit_agent_api
 from ....services.folders import (
+    DEFAULT_INBOX_NAME,
     ancestors,
     folder_path,
     get_or_create_folder,
@@ -701,7 +702,7 @@ def _materials_upload_view(request):
     ancestors_fn = _mat_pkg_attr("ancestors", ancestors)
     base_ancestors = ancestors_fn(selected_folder) if selected_folder is not None else []
     base_depth = len(base_ancestors) if selected_folder is not None else 1
-    base_path = "/".join(item.name for item in base_ancestors) if selected_folder is not None else "待整理资料"
+    base_path = "/".join(item.name for item in base_ancestors) if selected_folder is not None else DEFAULT_INBOX_NAME
     for idx, parts in enumerate(relative_paths):
         sub_folders = parts[:-1]
         sub_levels = len(sub_folders)
@@ -928,13 +929,13 @@ def _materials_upload_view(request):
                     elif len(rel_parts) <= 1:
                         if flat_inbox_folder is None:
                             flat_inbox_folder, _ = get_or_create_folder_fn(
-                                primary, None, "待整理资料", user, allow_public_root_inbox=True
+                                primary, None, DEFAULT_INBOX_NAME, user, allow_public_root_inbox=True
                             )
                         target_folder = flat_inbox_folder
                     else:
                         if nested_inbox_folder is None:
                             nested_inbox_folder, _ = get_or_create_folder_fn(
-                                primary, None, "待整理资料", user, allow_public_root_inbox=False
+                                primary, None, DEFAULT_INBOX_NAME, user, allow_public_root_inbox=False
                             )
                         target_folder = resolve_upload_folder_fn(nested_inbox_folder, rel_parts, user)
                 except PermissionDenied as exc:

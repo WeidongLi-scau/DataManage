@@ -12,7 +12,7 @@ from django.utils import timezone
 from library.models import ArchiveGroup, Notification, ProjectTask
 from library.permissions import ROLE_CONTRIBUTOR, ROLE_EDITOR, ROLE_MANAGER, user_group_role
 from library.plan_forms import MilestoneForm, TaskForm
-from library.services.delivery_followup import task_transition
+from library.services.delivery_followup import link_task_attachment, task_transition
 from library.services.project_plan import CLOSED, Status, plan_people
 from library.services.validation import parse_ascii_int
 
@@ -89,7 +89,7 @@ def _locked_item(request, group, kind, item_id, *, action):
             model.objects.select_for_update(), group=group, pk=parse_ascii_int(item_id, min_value=1)
         )
     if role != ROLE_MANAGER and not (
-        action in ("start", "finish")
+        action in ("start", "finish", "link_attachment")
         and role in (ROLE_CONTRIBUTOR, ROLE_EDITOR)
         and isinstance(item, ProjectTask)
         and item.assignee_id == request.user.pk
@@ -100,12 +100,14 @@ def _locked_item(request, group, kind, item_id, *, action):
     return group, item
 
 
-def _record(user, kind, item, action, *, previous_assignee=None):
+def _record(user, kind, item, action, *, previous_assignee=None, has_candidate=False):
     from library.views._helpers import audit
 
     details = {"group_id": item.group_id, "status": item.status}
     if kind == "task":
         details.update(assignee=item.assignee_id, milestone=item.milestone_id)
+        if has_candidate:
+            details["has_candidate"] = True
         if previous_assignee is not None and previous_assignee != item.assignee_id:
             details["previous_assignee"] = previous_assignee
         if item.assignee_id != user.pk and plan_people(item.group).filter(pk=item.assignee_id).exists():
@@ -167,6 +169,21 @@ def _reassign(group, item, data):
 
 
 @transaction.atomic
+def link_attachment(request, group, task_id):
+    data = request.POST
+    if data.get("kind") != "task" or data.getlist("item") != [task_id] or len(data.getlist("link_version")) != 1:
+        raise Http404
+    group, task = _locked_item(request, group, "task", task_id, action="link_attachment")
+    if task.status in CLOSED or not plan_people(group).filter(pk=task.assignee_id).exists():
+        raise PlanInvalid("任务已关闭或需要改派，无法在此关联附件。")
+    dependencies = list(task.dependencies.only("status"))
+    _check_task(task, dependencies, task.milestone)
+    if any(dep.status != Status.DONE for dep in dependencies):
+        raise PlanInvalid("请先完成全部前置任务。")
+    return link_task_attachment(request.user, task, parse_ascii_int(data["link_version"], min_value=1))
+
+
+@transaction.atomic
 def apply_action(request, group):
     data = request.POST
     kind, action, item_id = data.get("kind"), data.get("action"), data.get("item")
@@ -184,7 +201,10 @@ def apply_action(request, group):
         item = _save(request, group, kind, item)
     else:
         _change_status(group, kind, item, action)
+    candidate = data.get("candidate", "") if kind == "task" and action == "finish" else ""
     if kind == "task" and action in {"finish", "reopen"}:
-        task_transition(request.user, item, action)
-    _record(request.user, kind, item, action, previous_assignee=previous_assignee)
+        if len(data.getlist("candidate")) > 1:
+            raise Http404
+        task_transition(request.user, item, action, candidate=candidate)
+    _record(request.user, kind, item, action, previous_assignee=previous_assignee, has_candidate=bool(candidate))
     return item

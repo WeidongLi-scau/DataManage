@@ -1958,6 +1958,20 @@ class DeliveryFollowUp(models.Model):
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
 
 
+class DeliveryCandidate(models.Model):
+    """One suggested attachment per completion, independent of the lead's formal check."""
+
+    follow_up = models.ForeignKey(DeliveryFollowUp, on_delete=models.CASCADE, related_name="candidates")
+    version = models.ForeignKey(MaterialVersion, null=True, on_delete=models.SET_NULL, related_name="+")
+    submitted_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    completed_at = models.DateTimeField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["follow_up", "completed_at"], name="delivery_candidate_completion"),
+        ]
+
+
 class ProjectTarget(models.Model):
     group = models.ForeignKey(ArchiveGroup, on_delete=models.CASCADE)
     year = models.PositiveSmallIntegerField("年度")

@@ -25,6 +25,7 @@ from .views.project_dashboard import project_dashboard
 from .views.project_plan import project_plan
 from .views.project_portfolio import project_portfolio
 from .views.project_report import project_report
+from .views.projects import project_files
 from .views.review_dispatch import review_dispatch
 from .views.search import manage_synonyms
 from .views.shares import material_shares_view, public_share_view
@@ -57,6 +58,7 @@ urlpatterns = [
     path("filters/saved/<int:filter_id>/subscribe/", research.subscribe, name="research_subscribe"),
     path("folders/batch/", views.batch_folders, name="batch_folders"),
     path("projects/<int:group_id>/files/", views.browse, name="folder_root"),
+    path("projects/<int:group_id>/files/list/", project_files, name="project_files"),
     path("projects/<int:group_id>/files/<int:folder_id>/", views.browse, name="folder_browse"),
     path("projects/<int:group_id>/folders/new/", views.folder_action, name="root_folder_create"),
     path("projects/<int:group_id>/folders/<int:folder_id>/new/", views.folder_action, name="folder_create"),

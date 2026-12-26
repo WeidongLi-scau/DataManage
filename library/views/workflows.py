@@ -7,10 +7,9 @@ import zipfile
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Case, Count, Exists, IntegerField, OuterRef, Q, Value, When
+from django.db.models import Case, Count, Exists, IntegerField, OuterRef, Value, When
 from django.db.models.functions import Coalesce, NullIf
 from django.http import FileResponse, Http404, HttpResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -24,7 +23,6 @@ from ..forms import BulkOrganizeForm, VersionNotesForm
 from ..models import (
     ArchiveGroup,
     Folder,
-    FolderTemplate,
     GroupMembership,
     Material,
     MaterialCategory,
@@ -38,10 +36,8 @@ from ..permissions import (
     accessible_collections,
     accessible_groups,
     accessible_materials,
-    can_apply_folder_template,
     can_edit_material,
     can_manage_collection,
-    can_manage_group_membership,
     can_manage_material,
     can_modify_material_content,
     can_publish_to_group,
@@ -68,9 +64,7 @@ from ..services.exports import (
     search_export_response,
 )
 from ..services.folders import (
-    compute_deliverable_checklist,
     folder_choices,
-    preview_folder_template_application,
 )
 from ..services.material_ops import (
     BulkOrganizeConflictError,
@@ -121,7 +115,6 @@ from ..services.metadata_extract import (
     merge_suggested_metadata,
     normalize_doi_value,
 )
-from ..services.project_plan import plan_groups
 from ..services.publication_compile import (
     VALID_COMPILE_CITATION_FORMATS,
     build_configured_compilation_bundle,
@@ -148,81 +141,6 @@ from ._helpers import (
     selected_materials,
 )
 from .workspace import _default_filter_name, sanitize_filter_query
-
-
-@login_required
-def projects(request, group_id=None):
-    groups = accessible_groups(request.user).prefetch_related("managers")
-    is_admin = is_unrestricted_staff(request.user)
-    managed_ids = None if is_admin else (managed_group_id_set(request.user) or set())
-    if group_id is None:
-        counts = dict(
-            accessible_materials(request.user)
-            .values("groups")
-            .annotate(total=Count("pk", distinct=True))
-            .values_list("groups", "total")
-        )
-        for group in groups:
-            group.visible_material_count = counts.get(group.pk, 0)
-            group.can_manage_group = bool(is_admin or (managed_ids and group.pk in managed_ids))
-        return render(request, "library/projects.html", {"groups": groups})
-    group = get_object_or_404(groups, pk=group_id)
-    materials = (
-        accessible_materials(request.user)
-        .filter(groups=group)
-        .select_related("category", "publication")
-        .order_by("-updated_at")
-    )
-    collections = accessible_collections(request.user).filter(groups=group)
-    page_obj = Paginator(materials, 20).get_page(request.GET.get("page"))
-    deliverable_progress = compute_deliverable_checklist(request.user, group)
-    can_manage_grp = can_manage_group_membership(request.user, group)
-    can_apply_templates = can_apply_folder_template(request.user, group)
-    folder_templates = (
-        list(
-            FolderTemplate.objects.filter(is_active=True)
-            .filter(Q(group__isnull=True) | Q(group=group))
-            .order_by("group_id", "name", "pk")
-        )
-        if can_apply_templates
-        else []
-    )
-    preview_template_id = _parse_ascii_int(request.GET.get("preview_template_id"), min_value=1)
-    template_preview = None
-    if can_apply_templates and preview_template_id:
-        preview_tpl = next((t for t in folder_templates if t.pk == preview_template_id), None)
-        if preview_tpl is not None:
-            try:
-                template_preview = preview_folder_template_application(request.user, group, preview_tpl)
-            except (ValidationError, PermissionDenied):
-                template_preview = None
-    has_bound_templates = (
-        Folder.objects.filter(group=group, deleted_at__isnull=True, template__isnull=False).exists()
-        if can_apply_templates
-        else False
-    )
-    deliverable_missing_count = (
-        sum(1 for item in deliverable_progress["items"] if item.get("missing")) if deliverable_progress else 0
-    )
-    return render(
-        request,
-        "library/project_detail.html",
-        {
-            "group": group,
-            "collections": collections,
-            "page_obj": page_obj,
-            "material_count": page_obj.paginator.count,
-            "can_plan": can_manage_grp or plan_groups(request.user).filter(pk=group.pk).exists(),
-            "can_manage_group": can_manage_grp,
-            "can_apply_templates": can_apply_templates,
-            "folder_templates": folder_templates,
-            "preview_template_id": preview_template_id or 0,
-            "template_preview": template_preview,
-            "has_bound_templates": has_bound_templates,
-            "deliverable_missing_count": deliverable_missing_count,
-            "deliverable_progress": deliverable_progress,
-        },
-    )
 
 
 @login_required

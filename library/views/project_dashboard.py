@@ -11,9 +11,9 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET
 
 from library.permissions import accessible_groups, accessible_materials, can_manage_group_membership
-from library.services.dashboard_navigation import attach_returns
+from library.services.dashboard_navigation import PAGE_SIZE, attach_returns
 from library.services.exports import sanitize_csv_cell
-from library.services.project_dashboard import PERSONAL, drilldown, overview
+from library.services.project_dashboard import OUTSIDE, PERSONAL, drilldown, overview
 from library.services.validation import parse_ascii_int, strip_nul
 from library.templatetags.library_extras import display_name
 
@@ -130,10 +130,15 @@ def project_dashboard(request):
             member = params.get("member")
             query = strip_nul(params.get("q", "")).strip()[:120]
             details = drilldown(user, group, today, queue, member, query)
-            page = Paginator(details.pop("results"), 20).get_page(params.get("page"))
+            page = Paginator(details.pop("results"), PAGE_SIZE).get_page(params.get("page"))
             attach_returns(page, user, group, queue, member, query)
             context.update(
-                **details, page=page, member=member, query=query, can_manage=can_manage_group_membership(user, group)
+                **details,
+                page=page,
+                member=member,
+                query=query,
+                can_manage=can_manage_group_membership(user, group),
+                assignments=queue in PERSONAL or queue in OUTSIDE,
             )
         else:
             data = overview(user, group, today)

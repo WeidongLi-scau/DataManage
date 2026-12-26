@@ -68,6 +68,77 @@ class TaskResponsibilityTests(TestCase):
         )
         return self.client.post(url or self.queue, data | overrides)
 
+    def test_handover_links_respect_current_roster_and_manager_scope(self):
+        from library.models import MeetingTask, ReadingMeeting
+
+        handover = self.client.get(self.handover)
+        dashboard = f"/projects/dashboard/?project={self.group.pk}"
+        self.assertContains(handover, f'href="{dashboard}#team"')
+        self.assertContains(handover, 'href="/projects/portfolio/#pf-team"')
+        self.assertFalse(ResearchHandover.objects.exists())
+        item = Material.objects.create(
+            title="共享方案", uploaded_by=self.lead, lifecycle_status="in_review", assigned_reviewer=self.owner
+        )
+        item.groups.add(self.group, self.hidden)
+        version = MaterialVersion.objects.create(material=item, version_number=1, created_by=self.lead)
+        meeting = ReadingMeeting.objects.create(
+            group=self.group,
+            version=version,
+            date=self.today,
+            title="总结",
+            organizer=self.lead,
+            presenter=self.lead,
+            closed_at=timezone.now(),
+        )
+        action = MeetingTask.objects.create(
+            meeting=meeting, assignee=self.owner, description="准备", deadline=self.today
+        )
+        ticket = dict(group=self.group, owner=self.owner, manager=self.lead, recipient=self.next_owner)
+        ResearchHandover.objects.create(**ticket)
+        personal = [f"{dashboard}&queue=person_{kind}&member={self.owner.pk}" for kind in ("reviews", "tasks")]
+        outside = [f"{dashboard}&queue=outside_{kind}" for kind in ("reviews", "tasks")]
+
+        def check(response, urls, denied):
+            self.assertNotContains(response, self.hidden.name)
+            for target in denied:
+                self.assertNotContains(response, target.replace("&", "&amp;"))
+            for target, expected in zip(urls, (item, action), strict=True):
+                self.assertContains(response, target.replace("&", "&amp;"))
+                details = self.client.get(target)
+                self.assertEqual(list(details.context["page"]), [expected])
+                self.assertContains(details, f'href="{self.handover}"')
+
+        with CaptureQueriesContext(connection) as small:
+            page = self.client.get(self.handover)
+        check(page, personal, outside)
+        for _ in range(7):
+            ResearchHandover.objects.create(**ticket, state="completed")
+        with CaptureQueriesContext(connection) as large:
+            page = self.client.get(self.handover)
+        self.assertEqual(len(small), len(large))
+        check(page, personal, outside)
+
+        self.client.force_login(self.next_owner)
+        page = self.client.get("/research/handover/")
+        for target in personal + outside:
+            self.assertNotContains(page, target.replace("&", "&amp;"))
+            self.assertEqual(self.client.get(target).status_code, 404)
+        self.assertContains(page, "1 条未完成组会任务")
+        self.assertNotContains(page, "未完成项目任务")
+        own = self.client.get(f"{dashboard}&queue=person_reviews&member={self.next_owner.pk}")
+        self.assertNotContains(own, f'href="{self.handover}"')
+
+        self.client.force_login(self.lead)
+        self.group.members.remove(self.owner)
+        check(self.client.get(self.handover), outside, personal)
+        for target in personal:
+            self.assertEqual(self.client.get(target).status_code, 404)
+        GroupMembership.objects.create(user=self.owner, group=self.group, role="viewer")
+        check(self.client.get(self.handover), personal, outside)
+        UserAccountState.objects.update_or_create(user=self.owner, defaults={"security_role": "auditor"})
+        check(self.client.get(self.handover), outside, personal)
+        self.assertFalse(Notification.objects.exists())
+
     def test_active_member_can_be_checked_without_uploads_or_handover(self):
         sync_group_membership_from_m2ms(self.group)
         url = f"{self.queue}&scope=all&owner={self.owner.pk}"

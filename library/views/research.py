@@ -221,7 +221,7 @@ def _check_delivery(request, material, *, register=False):
     if not waived and kind not in {"final", "source"}:
         if not data.get("evidence"):
             raise ValidationError("请选择关联证据版本，或说明本项不适用。")
-        evidence = get_object_or_404(desk.version_options(request.user, material), pk=_id(data, "evidence"))
+        evidence = delivery_followup.evidence_version(request.user, material, _id(data, "evidence"))
     return DeliveryCheck.objects.create(
         material=material,
         version=material.current_version,
@@ -357,6 +357,7 @@ def research_record(request, material_id):
     invalid = None
     if request.method == "POST":
         action = request.POST.get("action")
+        delivery_error = False
         try:
             with transaction.atomic():
                 group = None
@@ -376,6 +377,7 @@ def research_record(request, material_id):
                     details.update(gap_id=item.gap_id, task_id=item.task_id)
                 _audit(request, f"research.{action}", material, **details)
         except ValidationError as exc:
+            delivery_error = action == "check" and request.POST.get("kind") in delivery_followup.ATTACHMENT_KINDS
             if action in {"experiment", "meeting"} and hasattr(exc, "error_dict"):
                 invalid = action
                 messages.error(request, "请修正下方标出的字段。")
@@ -395,7 +397,7 @@ def research_record(request, material_id):
             "verify": "experiments",
             "meeting": "schedule",
         }.get(action, "review")
-        if action in {"gap", "followup"} and request.POST.get("kind") in DeliveryCheck.Kind.values:
+        if (delivery_error or action in {"gap", "followup"}) and request.POST.get("kind") in DeliveryCheck.Kind.values:
             section = "delivery-" + request.POST["kind"]
         if not invalid:
             return redirect(reverse("research_record", args=[material_id]) + suffix + "#" + section)
@@ -814,6 +816,7 @@ def _handover_action(request):
 @require_http_methods(["GET", "POST"])
 def handover(request):
     from ..permissions import manageable_groups
+    from ..services.dashboard_team import with_owner_roster
 
     user = request.user
     if request.method == "POST":
@@ -838,7 +841,7 @@ def handover(request):
     )
     if group:
         tickets = tickets.filter(group=group)
-    page = _page(tickets, request, 8)
+    page = _page(with_owner_roster(tickets), request, 8)
     if page:
         _populate_tickets(user, page, {g.pk for g in groups})
     params = urlencode({"group": group.pk}) if group else ""

@@ -1,0 +1,68 @@
+{% load library_extras %}
+{% if unfiled_count %}
+  <section class="directory-unfiled-section" aria-labelledby="unfiled-heading">
+    <div class="directory-unfiled-head">
+      <h2 id="unfiled-heading">待整理资料 <span class="badge-count tabular">{{ unfiled_count }}</span></h2>
+      <a class="button sm ghost" href="{% url 'project_files' group.pk %}?location=inbox">筛选待整理资料 {% ui_icon 'i-arrow-right' %}</a>
+    </div>
+    <p class="muted">包括未指定文件夹的资料，以及项目根目录下“待整理资料”中的直属文件。</p>
+    <form method="post" action="{% url 'move_materials' %}" class="unfiled-triage-form"{% if unfiled_movable_count %} data-selection-scope="materials"{% endif %}>
+      {% csrf_token %}
+      {% if unfiled_movable_count %}
+        <input type="hidden" name="confirmed" value="yes">
+        <div class="unfiled-triage-bar">
+          <label for="unfiled-target-folder">移入目标文件夹
+            <select id="unfiled-target-folder" name="folder" required data-searchable="true">
+              <option value="">请选择目标文件夹</option>
+              {% for target in unfiled_targets %}
+                <option value="{{ target.pk }}">{{ target.display_path }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <button type="submit" class="button sm primary">批量移入所选目录</button>
+        </div>
+        <div class="results-head unfiled-results-head" data-js-only>
+          <label class="select-all-inline"><input type="checkbox" data-select-page> 全选本页可移动资料（{{ unfiled_movable_count }}）</label>
+          <div class="bulk-bar-actions">
+            <span class="batch-selection-count" data-selection-count role="status">已选 0 项</span>
+            <button type="button" class="button sm ghost" data-clear-selection>取消选择</button>
+          </div>
+        </div>
+      {% elif not unfiled_targets and can_publish %}
+        <p class="muted">暂无可移入的文件夹。{% if can_create %}请先新建文件夹。{% else %}请联系项目负责人创建或开放目录。{% endif %}</p>
+      {% else %}
+        <p class="muted">你可以查看本页资料，移动归档请联系上传者或项目负责人。</p>
+      {% endif %}
+      <ul class="directory-files material-list" data-quick-preview-scope data-kbd-list>
+        {% for material in unfiled_page_obj %}
+          {% include 'library/partials/material_row.html' with row_as='li' row_mode='directory' show_checkbox=material.can_move row_draggable=material.can_move row_query='' current_folder=folder %}
+        {% endfor %}
+      </ul>
+    </form>
+    {% include 'library/partials/directory_section_pages.html' with page=unfiled_page_obj label='待整理资料' param='unfiled_page' base_query=unfiled_page_base_query anchor='unfiled-heading' only %}
+  </section>
+{% endif %}
+{% if cross_materials %}
+  <section class="directory-shared-section" aria-labelledby="shared-heading">
+    <div class="directory-unfiled-head">
+      <h2 id="shared-heading">跨项目共享资料 <span class="badge-count tabular">{{ cross_page_obj.paginator.count }}</span></h2>
+      <a class="button sm ghost" href="{% url 'project_files' group.pk %}?location=shared">筛选共享资料 {% ui_icon 'i-arrow-right' %}</a>
+    </div>
+    <p class="muted">以下资料由其他项目共享。拥有来源项目访问权限时，可直接打开所在文件夹。</p>
+    <ul class="workflow-material-list">
+      {% for material in cross_materials %}
+        <li>
+          <a href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
+          <small class="muted">
+            {% if material.visible_path %}
+              <a href="{% url 'folder_browse' material.folder.group_id material.folder_id %}" title="打开所在文件夹">{% ui_icon 'i-folder' %} {{ material.visible_path }}</a>
+            {% else %}
+              来源目录受限
+            {% endif %}
+          </small>
+        </li>
+      {% endfor %}
+    </ul>
+    {% include 'library/partials/directory_section_pages.html' with page=cross_page_obj label='跨项目共享资料' param='cross_page' base_query=cross_page_base_query anchor='shared-heading' only %}
+  </section>
+{% endif %}

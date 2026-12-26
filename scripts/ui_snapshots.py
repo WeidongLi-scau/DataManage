@@ -552,6 +552,9 @@ def main() -> int:
             ("dashboard", f"/projects/dashboard/?project={g1.pk}", True),
             ("dashboard_overdue", f"/projects/dashboard/?project={g1.pk}&queue=overdue", True),
             ("directory_root", f"/projects/{g1.pk}/files/", True),
+            ("project_files", f"/projects/{g1.pk}/files/list/", True),
+            ("project_filed", f"/projects/{g1.pk}/files/list/?location=filed", True),
+            ("project_folder_files", f"/projects/{g1.pk}/files/list/?folder={f['papers'].pk}", True),
             ("directory_folder", f"/projects/{g1.pk}/files/{f['papers'].pk}/", True),
             ("search_tactile", "/?q=tactile", True),
             ("search_empty", "/?q=zzqqxx_nohit", True),
@@ -646,6 +649,9 @@ for (const c of payload.contexts) {
         }
         if (routeName === "dashboard_overdue") {
           out.resultsTop = document.querySelector(".pd-results")?.getBoundingClientRect().top;
+        }
+        if (["project_files", "project_filed", "project_folder_files"].includes(routeName)) {
+          out.firstMaterial = document.querySelector(".inventory-row")?.getBoundingClientRect().top;
         }
         if (routeName === "directory_folder") {
           out.firstFolder = document.querySelector(".folder-select-form li")?.getBoundingClientRect().top;

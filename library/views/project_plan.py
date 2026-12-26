@@ -11,8 +11,8 @@ from django.views.decorators.http import require_http_methods
 
 from library.permissions import ROLE_MANAGER, ROLE_VIEWER, user_group_role
 from library.services.agenda_navigation import agenda_origin
-from library.services.delivery_followup import task_source
-from library.services.plan_actions import FORMS, PlanConflict, PlanInvalid, apply_action
+from library.services.delivery_followup import task_candidates, task_source
+from library.services.plan_actions import FORMS, PlanConflict, PlanInvalid, apply_action, link_attachment
 from library.services.project_plan import ACTIVE, board, milestones_for, plan_groups, task_detail, timeline
 from library.services.project_targets import annual_progress, save_targets, target_year
 from library.services.task_responsibilities import (
@@ -43,6 +43,28 @@ def _form(group, params):
     return dict(kind=kind, form=FORMS[kind](group=group, instance=instance, initial=initial))
 
 
+def _task_context(user, group, params, role):
+    data = task_detail(group, params["task"])
+    can_manage = role == ROLE_MANAGER
+    task = data["task"]
+    data["delivery"] = task_source(user, task)
+    if can_manage:
+        task.unavailable = task.status in ACTIVE and pending_reassignment(group).filter(pk=task.pk).exists()
+    elif task.assignee_id == user.pk and task.status in ACTIVE:
+        task.unavailable = role == ROLE_VIEWER
+    can_finish = can_manage or (role != ROLE_VIEWER and task.assignee_id == user.pk)
+    data.update(
+        task_candidates(
+            user,
+            task,
+            data["delivery"],
+            can_finish=can_finish and not task.blocked and not getattr(task, "unavailable", False),
+            params=params,
+        )
+    )
+    return data
+
+
 @login_required
 @never_cache
 @require_http_methods(["GET", "POST"])
@@ -62,10 +84,20 @@ def project_plan(request, group_id):
     status = 200
     if request.method == "POST":
         kind = request.POST.get("kind")
+        linking = request.POST.get("action") == "link_attachment"
         reassign = request.POST.get("action") == "reassign"
         if reassign != (view == "responsibilities") or (reassign and kind != "task"):
             raise Http404
         try:
+            if linking:
+                if len(params.getlist("task")) != 1 or "edit" in params or "new" in params:
+                    raise Http404
+                created = link_attachment(request, group, params["task"])
+                messages.success(
+                    request, "已建立关联，请选择本次补交版本。" if created else "已有此关联，原关联类型不变。"
+                )
+                target = origin.url() if origin else f"{request.path}?task={int(params['task'])}"
+                return redirect(target + "#delivery-attachments")
             if kind == "targets":
                 year = target_year(request.POST.get("year"))
                 save_targets(request, group, year)
@@ -96,6 +128,10 @@ def project_plan(request, group_id):
             if kind == "targets":
                 view = "targets"
                 data.update(annual_progress(request, group, year, can_manage))
+        if linking:
+            data.update(_task_context(user, group, params, role))
+            if "attachment_page" in data:
+                data["link_error"] = data.pop("error")
     elif view == "responsibilities":
         data.update(responsibilities(group, params))
     elif "new" in params or "edit" in params:
@@ -103,13 +139,7 @@ def project_plan(request, group_id):
             raise Http404
         data.update(_form(group, params))
     elif "task" in params:
-        data.update(task_detail(group, params["task"]))
-        task = data["task"]
-        data["delivery"] = task_source(user, task)
-        if can_manage:
-            task.unavailable = task.status in ACTIVE and pending_reassignment(group).filter(pk=task.pk).exists()
-        elif task.assignee_id == user.pk and task.status in ACTIVE:
-            task.unavailable = role == ROLE_VIEWER
+        data.update(_task_context(user, group, params, role))
     elif view == "targets":
         data.update(annual_progress(request, group, target_year(params.get("year", today.year)), can_manage))
     elif view == "timeline":
@@ -129,6 +159,6 @@ def project_plan(request, group_id):
         if can_manage and view == "board":
             data["pending"] = mark_pending_tasks(group, data["page"])
     if origin:
-        data.update(agenda_back=origin.resolve_back(user), agenda_params=origin.params())
+        data.update(agenda_back=origin.resolve_back(user), agenda_params=origin.params(), agenda_token=params["agenda"])
     data.update(view=view, heading=views[view])
     return render(request, "library/project_plan.html", data, status=status)

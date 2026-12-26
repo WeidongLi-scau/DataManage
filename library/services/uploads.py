@@ -49,7 +49,7 @@ from library.permissions import (
     requires_public_upload_confirmation,
 )
 from library.services.content_security import scan_file_content_security
-from library.services.folders import get_or_create_folder, resolve_upload_folder, visible_folders
+from library.services.folders import DEFAULT_INBOX_NAME, get_or_create_folder, resolve_upload_folder, visible_folders
 from library.services.metadata_schemas import normalize_extra_metadata
 from library.services.validation import MAX_DB_INT32, parse_ascii_int, parse_safe_date, strip_nul
 
@@ -2033,7 +2033,7 @@ def complete_chunked_upload(
                             target_folder, _ = get_or_create_folder(
                                 primary_grp,
                                 None,
-                                "待整理资料",
+                                DEFAULT_INBOX_NAME,
                                 user,
                                 allow_public_root_inbox=True,
                             )

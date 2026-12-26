@@ -34,12 +34,13 @@ from ..permissions import (
     can_write_folder,
     is_restricted_security_role,
     is_unrestricted_staff,
-    locked_folder_tree_id_set,
+    manageable_material_ids,
     managed_group_id_set,
     requires_public_exposure_confirmation,
     requires_public_upload_confirmation,
 )
 from ..services.audit import build_audit_diff
+from ..services.directory_sections import directory_page_queries, directory_root_sections, directory_template_context
 from ..services.exports import _format_skipped_readme, _write_archive_material_file, build_folder_archive_zip
 from ..services.folders import (
     annotate_folder_material_counts,
@@ -52,7 +53,6 @@ from ..services.folders import (
     compute_deliverable_checklist,
     create_folder,
     descendants,
-    preview_folder_template_application,
     validate_subtree_depth_and_path,
     visible_folders,
 )
@@ -60,6 +60,7 @@ from ..services.folders import (
     folder_choices as choices,
 )
 from ..services.material_ops import (
+    MAX_BULK_ORGANIZE_ITEMS,
     BulkOrganizeError,
     BulkOrganizePublicConfirmationError,
     cross_group_move_material,
@@ -71,7 +72,9 @@ from ..services.material_query import (
     annotate_material_display_flags,
     apply_material_queryset_sort,
     map_sort_to_meili,
+    resolve_folder_filter_ids,
 )
+from ..services.project_files import InventoryOrigin, inventory_targets
 from ..services.search import search_materials_page
 from ..services.validation import parse_ascii_int as _parse_ascii_int
 from ..services.validation import strip_nul
@@ -89,6 +92,7 @@ from ._helpers import (
     audit,
     selected_materials,
 )
+from .projects import inventory_selection_page
 from .search import _PagedSearchPage, _PagedSearchPaginator
 
 
@@ -105,9 +109,10 @@ class _PublicConfirmRequired(Exception):
 
 
 class _MaterialMoveConflict(Exception):
-    def __init__(self, latest):
+    def __init__(self, latest, conflict_ids):
         super().__init__("material_move_conflict")
         self.latest = latest
+        self.conflict_ids = conflict_ids
 
 
 @login_required
@@ -120,6 +125,9 @@ def browse(request, group_id, folder_id=None):
         folder = by_id.get(folder_id)
         if folder is None:
             raise Http404
+
+    origin = InventoryOrigin.read(request.GET.get("from_files"), request.user, group)
+    resume_url = origin.resume_url() if origin and folder and origin.destination == folder.pk else None
 
     # Compute breadcrumbs in-memory from already-loaded all_folders (zero N+1 queries)
     breadcrumbs = []
@@ -142,10 +150,8 @@ def browse(request, group_id, folder_id=None):
         }
         for item in all_folders
     }
-    children_id_map = {}
     tree_nodes = []
     for item in all_folders:
-        children_id_map.setdefault(item.parent_id, []).append(item.pk)
         if item.parent_id in nodes:
             nodes[item.parent_id]["children"].append(nodes[item.pk])
         else:
@@ -168,18 +174,7 @@ def browse(request, group_id, folder_id=None):
     raw_sort = strip_nul(request.GET.get("sort", "-updated_at")).strip()
     sort_key = raw_sort if raw_sort in allowed_sorts else "-updated_at"
 
-    # Compute descendants in-memory (zero extra DB queries)
-    if folder:
-        folder_ids = set()
-        pending = [folder.pk]
-        while pending:
-            pk = pending.pop()
-            if pk in folder_ids:
-                continue
-            folder_ids.add(pk)
-            pending.extend(children_id_map.get(pk, []))
-    else:
-        folder_ids = set(by_id.keys())
+    folder_ids = resolve_folder_filter_ids(folder.pk, all_folders) if folder else set(by_id)
 
     is_admin = is_unrestricted_staff(request.user)
     allowed_group_ids = None
@@ -389,35 +384,12 @@ def browse(request, group_id, folder_id=None):
         if (is_group_mgr or user_can_publish)
         else (False if folder is None else can_publish_to_group(request.user, group))
     )
-    tree_locked_ids = locked_folder_tree_id_set(all_folders)
     for node in nodes.values():
-        node["can_write"] = is_group_mgr or (can_publish_group and node["folder"].pk not in tree_locked_ids)
+        node["can_write"] = is_group_mgr or (can_publish_group and not node["folder"].tree_is_locked)
     user_can_lock_folder = bool(folder and can_lock_object(request.user, folder))
     user_can_manage_group = can_manage_group_membership(request.user, group)
-    user_can_apply_templates = can_apply_folder_template(request.user, group, target_folder=folder)
-    available_folder_templates = (
-        list(
-            FolderTemplate.objects.filter(is_active=True)
-            .filter(Q(group__isnull=True) | Q(group=group))
-            .order_by("group_id", "name", "pk")
-        )
-        if user_can_apply_templates
-        else []
-    )
-    preview_template_id = _parse_ascii_int(request.GET.get("preview_template_id"), min_value=1)
-    template_preview = None
-    if user_can_apply_templates and preview_template_id:
-        preview_tpl = next((t for t in available_folder_templates if t.pk == preview_template_id), None)
-        if preview_tpl is not None:
-            try:
-                template_preview = preview_folder_template_application(
-                    request.user, group, preview_tpl, parent_folder=folder
-                )
-            except (ValidationError, PermissionDenied):
-                template_preview = None
-    has_bound_templates = any(getattr(f, "template_id", None) for f in all_folders)
-    deliverable_missing_count = (
-        sum(1 for item in deliverable_progress["items"] if item.get("missing")) if deliverable_progress else 0
+    template_context = directory_template_context(
+        request.user, group, request.GET, deliverable_progress, folder=folder, all_folders=all_folders
     )
     can_bulk_manage_page = bool(page_items and (is_group_mgr or any(item.can_manage for item in page_items)))
     reviewable_users = []
@@ -459,59 +431,20 @@ def browse(request, group_id, folder_id=None):
     chunked_part_size_bytes = max(1024 * 1024, int(getattr(settings, "UPLOAD_CHUNKED_PART_SIZE", 20 * 1024 * 1024)))
     chunked_init_url = reverse("chunked_upload_init")
 
-    unfiled_page_obj = None
-    unfiled_count = 0
+    root_sections = {"unfiled_page_obj": None, "unfiled_count": 0, "cross_page_obj": None, "cross_materials": []}
     if not folder and not query:
-        unfiled_qs = apply_material_queryset_sort(
-            accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
-            .filter(groups=group, folder__isnull=True)
-            .select_related(
-                "folder__group", "category", "uploaded_by", "publication", "publication__journal", "current_version"
-            ),
-            sort_key,
-        )
-        requested_unfiled_page = _parse_ascii_int(request.GET.get("unfiled_page"), min_value=1) or 1
-        unfiled_page_obj = Paginator(unfiled_qs, 20).get_page(requested_unfiled_page)
-        unfiled_items = list(unfiled_page_obj.object_list)
-        unfiled_count = unfiled_page_obj.paginator.count
-        annotate_material_display_flags(
-            unfiled_items,
+        root_sections = directory_root_sections(
             request.user,
-            allowed_group_id_set=allowed_group_id_set,
+            group,
+            request.GET,
+            sort_key=sort_key,
+            allowed_group_ids=allowed_group_ids,
             managed_ids=managed_ids,
             folder_path_map=folder_path_map,
+            writable_folders=(node["folder"] for node in nodes.values() if node["can_write"]),
         )
-        for item in unfiled_items:
-            item.tag_list = split_tags(item.tags)
-            item.expected_updated_token = _version_token(item.updated_at)
-        cross = (
-            accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
-            .filter(groups=group, folder__isnull=False)
-            .exclude(folder__group=group)
-            .select_related("folder__group", "current_version")
-            .order_by("-updated_at", "-pk")
-        )
-    else:
-        cross = Material.objects.none()
     folder_move_targets = [item for item in all_folders if item.pk not in folder_ids] if folder else []
     folder_updated_token = str(int(folder.updated_at.timestamp() * 1_000_000)) if folder and folder.updated_at else ""
-    base_filter_pairs = [("q", query), ("scope", scope), ("sort", sort_key)]
-    folder_page_param = request.GET.get("folder_page", "")
-    unfiled_page_param = request.GET.get("unfiled_page", "")
-    page_param = request.GET.get("page", "")
-    material_filter_query = urlencode(
-        [
-            (k, v)
-            for k, v in (*base_filter_pairs, ("folder_page", folder_page_param), ("unfiled_page", unfiled_page_param))
-            if v
-        ]
-    )
-    folder_page_base_query = urlencode(
-        [(k, v) for k, v in (*base_filter_pairs, ("page", page_param), ("unfiled_page", unfiled_page_param)) if v]
-    )
-    unfiled_page_base_query = urlencode(
-        [(k, v) for k, v in (*base_filter_pairs, ("page", page_param), ("folder_page", folder_page_param)) if v]
-    )
     return render(
         request,
         "library/directory.html",
@@ -519,6 +452,7 @@ def browse(request, group_id, folder_id=None):
             "group": group,
             "folder": folder,
             "breadcrumbs": breadcrumbs,
+            "resume_url": resume_url,
             "tree_nodes": tree_nodes,
             "folders": found_folders,
             "folder_page_obj": folder_page_obj,
@@ -526,20 +460,13 @@ def browse(request, group_id, folder_id=None):
             "query": query,
             "scope": scope,
             "sort_key": sort_key,
-            "filter_query": material_filter_query,
-            "folder_page_base_query": folder_page_base_query,
-            "unfiled_page_base_query": unfiled_page_base_query,
+            **directory_page_queries(request.GET, query=query, scope=scope, sort_key=sort_key),
             "can_create": user_can_create,
             "can_publish": user_can_publish,
             "can_manage_folder": user_can_manage_folder,
             "can_lock_folder": user_can_lock_folder,
             "can_manage_group": user_can_manage_group,
-            "can_apply_templates": user_can_apply_templates,
-            "folder_templates": available_folder_templates,
-            "preview_template_id": preview_template_id or 0,
-            "template_preview": template_preview,
-            "has_bound_templates": has_bound_templates,
-            "deliverable_missing_count": deliverable_missing_count,
+            **template_context,
             "can_bulk_manage_page": can_bulk_manage_page,
             "reviewable_users": reviewable_users,
             "lifecycle_choices": Material.LifecycleStatus.choices,
@@ -551,13 +478,10 @@ def browse(request, group_id, folder_id=None):
             "max_chunked_file_size": max_chunked_file_size,
             "chunked_part_size_bytes": chunked_part_size_bytes,
             "chunked_init_url": chunked_init_url,
-            "unfiled_page_obj": unfiled_page_obj,
-            "unfiled_count": unfiled_count,
-            "cross_materials": cross,
+            **root_sections,
             "folder_targets": all_folders,
             "folder_move_targets": folder_move_targets,
             "folder_updated_token": folder_updated_token,
-            "deliverable_progress": deliverable_progress,
         },
     )
 
@@ -839,14 +763,44 @@ def move_materials(request):
     is_ajax = request.headers.get("X-Requested-With") == "XMLHttpRequest" or "application/json" in request.headers.get(
         "Accept", ""
     )
+    inventory_group = None
+    origin = None
+    if "project_files_group" in request.POST:
+        group_pk = _parse_ascii_int(request.POST["project_files_group"], min_value=1)
+        inventory_group = get_object_or_404(accessible_groups(request.user), pk=group_pk)
+
+        origin = InventoryOrigin.read(request.POST.get("files_origin"), request.user, inventory_group)
+        if (
+            origin
+            and not is_ajax
+            and request.POST.get("confirmed") != "yes"
+            and len(request.POST.getlist("materials")) > MAX_BULK_ORGANIZE_ITEMS
+        ):
+            return inventory_selection_page(request, inventory_group, origin)
+        if not is_ajax and "materials" not in request.POST and request.POST.get("confirmed") != "yes":
+            messages.warning(request, "请先选择至少一份可移动资料。")
+            if origin:
+                return redirect(origin.resolve(request.user, inventory_group))
+            return redirect("project_files", group_id=inventory_group.pk)
     items = _call_selected_materials(selected_materials, request) if request.method == "POST" else None
     managed_ids = managed_group_id_set(request.user)
-    if not items or any(not can_manage_material(request.user, item, managed_group_ids=managed_ids) for item in items):
+    if not items or len(manageable_material_ids(request.user, items, managed_group_ids=managed_ids)) != len(items):
         if is_ajax:
             return JsonResponse({"ok": False, "error": "资料不存在或无移动权限。"}, status=404)
         raise Http404
-    targets = choices(request.user)
+
+    def in_inventory(item):
+        return inventory_group is None or (
+            (not item.folder_id or item.folder.group_id == inventory_group.pk)
+            and any(group.pk == inventory_group.pk for group in item.groups.all())
+        )
+
+    if not all(in_inventory(item) for item in items):
+        raise Http404
+    if origin:
+        origin = origin.for_selection(items)
     error = None
+    conflict_ids = set()
     selected_folder_id = None
     authorization_confirmed = request.POST.get("authorization_confirmed") == "yes"
     shared_group_mode = (request.POST.get("shared_group_mode") or "replace").strip()
@@ -854,8 +808,18 @@ def move_materials(request):
         shared_group_mode = "replace"
     public_confirm_required = False
     public_group_names = []
-    expected_updated_at = strip_nul(request.POST.get("expected_updated_at", "")).strip()
-    force_overwrite = request.POST.get("force_overwrite") == "1"
+    # Directory forms include hidden inputs for unchecked rows too. Only compare
+    # the selected rows, but never fill in a missing version from the database.
+    expected_tokens = {}
+    if inventory_group or any(key.startswith("expected_updated_at_") for key in request.POST):
+        expected_tokens = {
+            item.pk: strip_nul(request.POST.get(f"expected_updated_at_{item.pk}", "")).strip() for item in items
+        }
+    elif "expected_updated_at" in request.POST:
+        if len(items) > 1:
+            expected_tokens = dict.fromkeys((item.pk for item in items), "")
+        elif request.POST.get("force_overwrite") != "1":
+            expected_tokens[items[0].pk] = strip_nul(request.POST["expected_updated_at"]).strip()
     if request.POST.get("confirmed") == "yes":
         target_id = request.POST.get("folder", "")
         if not str(target_id).strip():
@@ -868,6 +832,15 @@ def move_materials(request):
                 raise Http404
             selected_folder_id = target_pk
             target_preview = get_object_or_404(visible_folders(request.user), pk=target_pk)
+            if inventory_group and target_preview.group_id != inventory_group.pk:
+                raise Http404
+    # The conflict page carries new item snapshots. Require an explicit review
+    # before using them, even on clients without native form validation.
+    if inventory_group and "review_changes" in request.POST:
+        changed = request.POST["review_changes"].split(",")
+        conflict_ids = {item.pk for item in items if str(item.pk) in changed}
+        if request.POST.get("reviewed") != "yes":
+            error = "请先核对标记资料的最新版本和位置，本次未移动任何资料。"
     if request.POST.get("confirmed") == "yes" and not error:
         try:
             if not can_write_folder(request.user, target_preview):
@@ -888,6 +861,7 @@ def move_materials(request):
                 if (
                     not target
                     or target.deleted_at is not None
+                    or (inventory_group and target.group_id != inventory_group.pk)
                     or not accessible_groups(request.user).filter(pk=target.group_id).exists()
                 ):
                     raise Http404
@@ -895,7 +869,8 @@ def move_materials(request):
                     raise ValidationError("你没有权限将资料移入该目标项目目录（或目标目录已锁定）。")
                 locked_items = list(
                     Material.objects.select_for_update(of=("self",))
-                    .select_related("folder", "folder__group")
+                    .select_related("folder", "folder__group", "current_version")
+                    .defer("current_version__extracted_text")
                     .prefetch_related("groups")
                     .filter(pk__in=item_pks, deleted_at__isnull=True)
                     .order_by("pk")
@@ -903,27 +878,34 @@ def move_materials(request):
                 visible_ids = set(
                     accessible_materials(request.user).filter(pk__in=item_pks).values_list("pk", flat=True)
                 )
+                # Management can change between the preview and acquisition of the group locks.
+                managed_ids = managed_group_id_set(request.user)
                 if (
                     len(locked_items) != len(items)
                     or len(visible_ids) != len(items)
-                    or any(
-                        not can_manage_material(request.user, locked, managed_group_ids=managed_ids)
-                        for locked in locked_items
-                    )
+                    or not all(in_inventory(item) for item in locked_items)
+                    or len(manageable_material_ids(request.user, locked_items, managed_group_ids=managed_ids))
+                    != len(locked_items)
                     or any(locked.folder_id and locked.folder.deleted_at is not None for locked in locked_items)
                 ):
                     raise Http404
-                if expected_updated_at and not force_overwrite and len(locked_items) == 1:
-                    if expected_updated_at != _version_token(locked_items[0].updated_at):
-                        raise _MaterialMoveConflict(locked_items[0])
+                if expected_tokens:
+                    mismatches = {
+                        item.pk for item in locked_items if expected_tokens[item.pk] != _version_token(item.updated_at)
+                    }
+                    if mismatches:
+                        raise _MaterialMoveConflict(locked_items, mismatches)
                 cross_items = [
                     locked for locked in locked_items if locked.folder_id and locked.folder.group_id != target.group_id
                 ]
+                # Even rows already in the destination must pass the whole-batch snapshot check.
                 same_items = [
                     locked
                     for locked in locked_items
-                    if not (locked.folder_id and locked.folder.group_id != target.group_id)
+                    if locked.folder_id != target.pk
+                    and (not locked.folder_id or locked.folder.group_id == target.group_id)
                 ]
+                moved_count = len(same_items) + len(cross_items)
                 if cross_items:
                     for locked in cross_items:
                         if not can_cross_group_move(request.user, locked.folder.group, target.group):
@@ -936,7 +918,7 @@ def move_materials(request):
                 confirm_public = request.POST.get("confirm_public") == "yes"
                 for locked in cross_items:
                     try:
-                        cross_group_move_material(
+                        moved = cross_group_move_material(
                             request.user,
                             locked,
                             target.group,
@@ -945,6 +927,7 @@ def move_materials(request):
                             confirm_public=confirm_public,
                             enqueue_index_fn=_call_enqueue_index_materials,
                         )
+                        locked.updated_at = moved["material"].updated_at
                     except BulkOrganizePublicConfirmationError as exc:
                         raise _PublicConfirmRequired([g.name for g in exc.public_groups]) from exc
                     except BulkOrganizeError as exc:
@@ -973,11 +956,9 @@ def move_materials(request):
                 for locked, before_groups, after_groups in planned:
                     before_folder_id = locked.folder_id
                     before_group_ids = sorted(g.pk for g in before_groups)
-                    if not locked.folder:
+                    if not locked.folder_id and target.group_id not in before_group_ids:
                         locked.groups.add(target.group)
-                        after_group_ids = sorted(g.pk for g in after_groups)
-                    else:
-                        after_group_ids = before_group_ids
+                    after_group_ids = sorted(g.pk for g in after_groups)
                     locked.folder = target
                     locked.updated_at = now
                     _call_public_audit(
@@ -1001,33 +982,46 @@ def move_materials(request):
                             mids, version_ids=vids
                         )
                     )
-                if locked_items:
+                if moved_count:
                     transaction.on_commit(lambda: search_views.bump_facet_catalog_version())
             if is_ajax:
                 return JsonResponse(
                     {
                         "ok": True,
-                        "moved_count": len(items),
+                        "moved_count": moved_count,
                         "target_folder_id": target.pk,
                         "target_folder_name": target.name,
                         "target_url": reverse("folder_browse", args=[target.group_id, target.pk]),
-                        "expected_updated_at": _version_token(now),
+                        "expected_updated_at": _version_token(locked_items[0].updated_at),
                     }
                 )
-            messages.success(request, f"已移动 {len(items)} 份资料，历史版本保留。")
+            if moved_count:
+                skipped = len(items) - moved_count
+                note = f"，{skipped} 份已在目标文件夹" if skipped else ""
+                messages.success(request, f"已移动 {moved_count} 份资料{note}，历史版本保留。")
+            else:
+                messages.info(request, "所选资料已在目标文件夹，无需移动。")
+            if origin:
+                return redirect(origin.destination_url(target))
             return redirect("folder_browse", group_id=target.group_id, folder_id=target.pk)
         except _MaterialMoveConflict as exc:
             if is_ajax:
+                first_conflict = next(item for item in exc.latest if item.pk in exc.conflict_ids)
                 return JsonResponse(
                     {
                         "ok": False,
                         "conflict": True,
                         "error": "资料状态已变更（可能被他人编辑或移动），请刷新页面后重试。",
-                        "expected_updated_at": _version_token(exc.latest.updated_at),
+                        "expected_updated_at": _version_token(first_conflict.updated_at),
+                        "conflict_ids": sorted(exc.conflict_ids),
                     },
                     status=409,
                 )
-            error = "资料状态已变更，请刷新后重试。"
+            items = exc.latest
+            conflict_ids = exc.conflict_ids
+            expected_tokens = {}
+            authorization_confirmed = False
+            error = "部分资料已变更或缺少版本信息，本次未移动任何资料。请核对下方标记的资料和最新位置，再确认移动。"
         except _PublicConfirmRequired as exc:
             public_confirm_required = True
             public_group_names = exc.group_names
@@ -1048,11 +1042,23 @@ def move_materials(request):
                 return JsonResponse({"ok": False, "error": error}, status=400)
     if is_ajax and error:
         return JsonResponse({"ok": False, "error": error}, status=400)
+    targets = choices(request.user, inventory_group, group_verified=inventory_group is not None)
+    visible_paths = {folder.pk: f"{folder.group.name} / {folder.display_path}" for folder in targets}
+    if inventory_group:
+        targets = inventory_targets(request.user, inventory_group, targets, managed_ids)
+    for item in items:
+        item.expected_updated_token = expected_tokens.get(item.pk, _version_token(item.updated_at))
+        item.move_conflict = item.pk in conflict_ids
+        item.visible_path = visible_paths.get(item.folder_id, "来源目录受限") if item.folder_id else "未指定文件夹"
     return render(
         request,
         "library/move_materials.html",
         {
             "materials": items,
+            "inventory_group": inventory_group,
+            "files_origin": origin.token() if origin else None,
+            "review_changes": sorted(conflict_ids) if inventory_group else None,
+            "resume_url": origin.resume_url() if origin else None,
             "targets": targets,
             "error": error,
             "selected_folder_id": selected_folder_id,
@@ -1061,6 +1067,7 @@ def move_materials(request):
             "public_confirm_required": public_confirm_required,
             "public_group_names": public_group_names,
         },
+        status=409 if conflict_ids else 200,
     )
 
 

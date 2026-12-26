@@ -5,7 +5,8 @@
     const checkboxes = Array.from(
       form.querySelectorAll('input[type="checkbox"][name="materials"], input[type="checkbox"][name="folders"], input[type="checkbox"][data-pub-select]')
     );
-    if (!checkboxes.length) return;
+    const otherPages = form.querySelectorAll("input[data-other-page]").length;
+    if (!checkboxes.length && !otherPages) return;
     form.dataset.selectionReady = "1";
 
     const masterToggles = Array.from(
@@ -27,7 +28,7 @@
 
     const update = () => {
       const activeBoxes = getActiveBoxes();
-      const checkedCount = activeBoxes.filter((box) => box.checked).length;
+      const checkedCount = otherPages + activeBoxes.filter((box) => box.checked).length;
       masterToggles.forEach((toggle) => {
         const targetGroup = toggle.dataset.selectTarget || "";
         const targetBoxes = targetGroup ? getGroupBoxes(targetGroup) : activeBoxes;
@@ -141,6 +142,11 @@
     const showToast = core.showToast || (() => null);
 
     initSelectionControllers(document);
+    document.querySelectorAll("details[data-compact-filters]").forEach((panel) => {
+      const narrow = window.matchMedia("(max-width: 48rem)");
+      if (narrow.matches) panel.open = false;
+      narrow.addEventListener("change", () => { panel.open = !narrow.matches; });
+    });
 
     const normalizeStarPath = (rawUrl) => {
       if (!rawUrl) return "";

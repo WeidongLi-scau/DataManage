@@ -47,6 +47,7 @@ from ...services import uploads as uploads_service
 from ...services.archives import detect_archive_format, extract_archive_to_folder
 from ...services.bibliography import find_publication_duplicates
 from ...services.folders import (
+    DEFAULT_INBOX_NAME,
     folder_choices,
     get_or_create_folder,
     resolve_upload_folder,
@@ -507,7 +508,7 @@ def upload(request):
                                             target_folder, _ = get_or_create_folder(
                                                 primary_group,
                                                 None,
-                                                "待整理资料",
+                                                DEFAULT_INBOX_NAME,
                                                 request.user,
                                                 allow_public_root_inbox=True,
                                             )
@@ -1314,7 +1315,7 @@ def upload(request):
                                         target_folder, _ = get_or_create_folder(
                                             primary_group,
                                             None,
-                                            "待整理资料",
+                                            DEFAULT_INBOX_NAME,
                                             request.user,
                                             allow_public_root_inbox=True,
                                         )

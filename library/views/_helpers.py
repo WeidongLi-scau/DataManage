@@ -226,7 +226,7 @@ def selected_materials(request):
     materials = list(
         accessible_materials(request.user)
         .filter(pk__in=ids)
-        .select_related("category", "publication")
+        .select_related("category", "publication", "folder__group")
         .prefetch_related("collections", "groups")
     )
     if len(materials) != len(ids):

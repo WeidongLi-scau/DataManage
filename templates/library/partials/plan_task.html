@@ -10,6 +10,13 @@
     {% if task.unavailable and not can_manage %}<p class="pp-blocked">当前仅可查看此任务，请联系项目负责人改派。</p>{% endif %}
     {% if delivery %}<a href="{% url 'research_record' delivery.material_id %}#delivery-{{ delivery.kind }}">查看交付要求 · {{ delivery.get_kind_display }}</a>
       <p class="pp-meta">{% if not delivery.current %}原缺项记录已更新，请以资料页的最新核对记录为准。{% elif task.status == 'done' %}补交已完成，待负责人复核证据。{% elif task.status == 'cancelled' %}补交任务已取消。{% else %}补交后请完成任务，由负责人复核资料。{% endif %}</p>{% endif %}
+    {% for candidate in candidate_history %}
+      {% if delivery.current and task.status == 'done' and task.completed_at == candidate.completed_at %}
+        {% include 'library/partials/delivery_candidate.html' with current=True %}
+      {% else %}
+        {% include 'library/partials/delivery_candidate.html' with current=False %}
+      {% endif %}
+    {% endfor %}
     {% if task.description %}<div class="pp-text">{{ task.description }}</div>{% endif %}
   {% else %}
     {% if view == 'archive' %}<h3 id="task-title-{{ task.pk }}"><a href="?task={{ task.pk }}">{{ task.title }}</a></h3>{% else %}<h4 id="task-title-{{ task.pk }}"><a href="?task={{ task.pk }}">{{ task.title }}</a></h4>{% endif %}
@@ -29,6 +36,9 @@
     </div>
     {% endif %}
   {% elif detail and task.completed_at %}<span class="pp-meta">完成于 {{ task.completed_at|date:"Y-m-d H:i" }}</span>{% endif %}
+  {% if detail and candidate_options != None %}
+    {% include 'library/partials/plan_attachment_link.html' %}
+  {% endif %}
   {% if can_manage or can_advance and task.assignee_id == user.pk and task.status != 'done' and task.status != 'cancelled' and not task.blocked %}
     {% include 'library/partials/plan_controls.html' with kind='task' item=task %}
   {% endif %}

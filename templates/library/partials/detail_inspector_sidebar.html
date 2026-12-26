@@ -427,7 +427,7 @@
       {% if can_edit %}
         <details class="quick-edit-details"{% if review_conflict or review_error %} open{% endif %}>
           <summary>设置审阅人 / 截止日期</summary>
-          <form method="post" action="{% url 'material_detail' material.pk %}{% if review_nav %}?{{ review_nav.params }}{% elif agenda_params %}?{{ agenda_params }}{% endif %}" class="quick-edit-form">
+          <form method="post" action="{% url 'material_detail' material.pk %}{% if review_nav %}?{{ review_nav.params }}{% elif agenda_params %}?{{ agenda_params }}{% elif dashboard_back %}?dashboard={{ request.GET.dashboard|urlencode }}{% endif %}" class="quick-edit-form">
             {% csrf_token %}{% if review_nav %}<input type="hidden" name="review_position" value="{{ review_nav.position }}"><p class="muted">{{ review_hint }}</p>{% endif %}
             <input type="hidden" name="action" value="review_metadata">
             <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}" data-expected-token-input>

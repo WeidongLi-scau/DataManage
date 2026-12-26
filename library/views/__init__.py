@@ -90,6 +90,7 @@ from .materials import (
     restore_material,
     retry_processing,
 )
+from .projects import projects
 from .search import home, search_contextual_facets, tags_suggest
 from .system import csrf_failure, favicon_ico, health, recover_stale_tasks, system_reindex_search, system_status
 from .uploads import (
@@ -101,7 +102,7 @@ from .uploads import (
     upload_batch_detail,
     upload_batch_status,
 )
-from .workflows import bulk_materials, projects, publications, restore_version
+from .workflows import bulk_materials, publications, restore_version
 from .workspace import (
     material_star_toggle,
     saved_filter_delete,

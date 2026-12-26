@@ -1,0 +1,41 @@
+<details class="pp-link-attachment" id="link-attachment"{% if attachment_page != None %} open{% endif %}>
+  <summary>查找本项目附件</summary>
+  <div class="pp-list">
+    {% if link_error %}<p class="pp-alert" role="alert">{{ link_error }}</p>{% endif %}
+    <p>关联到资料 #{{ delivery.material_id }} · <strong>{{ delivery.material.title }}</strong> · 版本 #{{ delivery.version_id }}</p>
+    <p class="pp-meta">查找尚未关联的资料。建立双向关联不会完成任务，也不会改变访问权限。</p>
+    <form method="get" action="#link-attachment" class="pp-filters" role="search" aria-label="查找本项目附件">
+      <input type="hidden" name="task" value="{{ task.pk }}">
+      {% if agenda_token %}<input type="hidden" name="agenda" value="{{ agenda_token }}">{% endif %}
+      <label>标题、原文件名或标签
+        <input type="search" name="attachment_q" value="{{ attachment_query }}" maxlength="120" placeholder="留空列出本项目可关联附件">
+      </label>
+      <button type="submit" class="button secondary">查找附件</button>
+    </form>
+    {% if attachment_page != None %}
+      {% for obj in attachment_page %}
+        <form method="post" action="#link-attachment" class="pp-between" aria-label="关联版本 #{{ obj.current_version_id }}">
+          {% csrf_token %}
+          <input type="hidden" name="kind" value="task">
+          <input type="hidden" name="item" value="{{ task.pk }}">
+          <input type="hidden" name="snapshot" value="{{ task.updated_at.isoformat }}">
+          <input type="hidden" name="action" value="link_attachment">
+          <div>
+            <strong>{{ obj.title }}</strong>
+            <p class="pp-meta">#{{ obj.current_version_id }} · v{{ obj.current_version.version_number }} · {{ obj.original_name }}</p>
+          </div>
+          <button type="submit" name="link_version" value="{{ obj.current_version_id }}" class="button secondary sm">建立关联<span class="sr-only"> · 版本 #{{ obj.current_version_id }}</span></button>
+        </form>
+      {% empty %}
+        <p class="pp-meta">没有匹配的可关联附件。请检查关键词，或先将文件上传至本项目。</p>
+      {% endfor %}
+      {% if attachment_page.has_other_pages %}
+        <nav class="pp-line" aria-label="附件翻页">
+          {% if attachment_page.has_previous %}<a href="{% querystring attachment_page=attachment_page.previous_page_number %}#link-attachment">上一页</a>{% endif %}
+          第 {{ attachment_page.number }} / {{ attachment_page.paginator.num_pages }} 页
+          {% if attachment_page.has_next %}<a href="{% querystring attachment_page=attachment_page.next_page_number %}#link-attachment">下一页</a>{% endif %}
+        </nav>
+      {% endif %}
+    {% endif %}
+  </div>
+</details>
