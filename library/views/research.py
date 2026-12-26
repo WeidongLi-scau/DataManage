@@ -692,22 +692,12 @@ def meetings(request):
     if request.GET.get("meeting"):
         pending = pending.filter(meeting__group__in=qs.values("group_id"))
     origin = agenda_origin(request, "meeting", None, meeting_id) if meeting_id and page else None
-    agenda_back = None
-    if origin:
-        active = any(
-            task.pk == origin.item_id
-            and task.assignee_id == request.user.pk
-            and not task.closed_at
-            and not task.cancelled
-            for task in page[0].tasks.all()
-        )
-        agenda_back = origin.back() if active else origin.adjacent(request.user)
     return _render(
         request,
         "meetings",
         page=page,
         open_tasks=pending[:5],
-        agenda_back=agenda_back,
+        agenda_back=origin.resolve_back(request.user) if origin else None,
         dashboard_back=dashboard_back(request, meeting_id=meeting_id),
         status=status,
         params=urlencode({"status": status}),

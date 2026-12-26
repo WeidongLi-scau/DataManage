@@ -59,8 +59,6 @@ def project_plan(request, group_id):
     data = dict(group=group, can_manage=can_manage, can_advance=role != ROLE_VIEWER, today=today, views=views)
     task_id = params.get("item") if params.get("edit") == "task" else params.get("task")
     origin = agenda_origin(request, "task", parse_ascii_int(task_id, min_value=1), group.pk)
-    if origin:
-        data.update(agenda_back=origin.back(), agenda_params=origin.params())
     status = 200
     if request.method == "POST":
         kind = request.POST.get("kind")
@@ -108,8 +106,6 @@ def project_plan(request, group_id):
         data.update(task_detail(group, params["task"]))
         task = data["task"]
         data["delivery"] = task_source(user, task)
-        if origin and (task.status not in ACTIVE or task.assignee_id != user.pk):
-            data["agenda_back"] = origin.adjacent(user)
         if can_manage:
             task.unavailable = task.status in ACTIVE and pending_reassignment(group).filter(pk=task.pk).exists()
         elif task.assignee_id == user.pk and task.status in ACTIVE:
@@ -132,5 +128,7 @@ def project_plan(request, group_id):
         data.update(board(request, group, today, view == "archive", can_manage))
         if can_manage and view == "board":
             data["pending"] = mark_pending_tasks(group, data["page"])
+    if origin:
+        data.update(agenda_back=origin.resolve_back(user), agenda_params=origin.params())
     data.update(view=view, heading=views[view])
     return render(request, "library/project_plan.html", data, status=status)

@@ -10,6 +10,76 @@ ensure_e2e_django()
 
 
 class AgendaBrowserTests(unittest.TestCase):
+    def test_rescheduled_and_renamed_task_returns_to_current_results_without_js(self):
+        from django.utils import timezone
+
+        from library.models import ProjectTask, UserAccountState
+
+        server = LiveE2EServer(isolated=True).start()
+        self.addCleanup(server.stop)
+        owner = SeedFactory.create_user("agenda_editor")
+        UserAccountState.objects.filter(user=owner).update(onboarding_dismissed=True)
+        group = SeedFactory.create_group("项目校对", managers=[owner])
+        today = timezone.localdate()
+        tasks = ProjectTask.objects.bulk_create(
+            [
+                ProjectTask(
+                    group=group,
+                    title=f"校对样本 {i}",
+                    assignee=owner,
+                    start_date=today,
+                    deadline=today + timedelta(days=1),
+                )
+                for i in range(21)
+            ]
+        )
+        run_node_playwright(
+            self,
+            r"""
+            const ctx = await browser.newContext({
+              baseURL:payload.baseUrl, javaScriptEnabled:false, hasTouch:true, viewport:{width:320,height:640},
+            });
+            try {
+              const page = await ctx.newPage();
+              page.setDefaultTimeout(7000);
+              const main = page.getByRole('main');
+              const link = name => main.getByRole('link',{name, exact:true});
+              const click = el => Promise.all([page.waitForNavigation({waitUntil:'load'}),el.click()]);
+              const update = async (field, value, expectedPage, target) => {
+                await click(link(payload.first));
+                await click(link('编辑'));
+                await main.locator('#plan-form [name='+field+']').fill(value);
+                await click(main.getByRole('button',{name:'保存修改',exact:true}));
+                await click(link('返回我的日程'));
+                await main.getByRole('heading',{name:'我的日程',exact:true}).waitFor();
+                const params=new URL(page.url()).searchParams;
+                if (params.get('project')!==payload.project || params.get('q')!=='校对' ||
+                    params.get('due')!=='soon' || params.get('page')!==expectedPage ||
+                    !await main.locator('li:target').getByRole('link',{name:target, exact:true}).count())
+                  throw Error('Wrong task or page at '+page.url());
+                if (await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))
+                  throw Error('Horizontal overflow at '+page.url());
+              };
+              await page.goto('/login/');
+              await page.fill('input[name=username]',payload.user);
+              await page.fill('input[name=password]',payload.password);
+              await click(page.locator('button[type=submit]'));
+              await page.goto('/workbench/agenda/?due=soon&project='+payload.project+'&q=校对');
+              await update('deadline',payload.later,'2',payload.first);
+              await update('title','汇总记录','1',payload.last);
+            } finally {await ctx.close();}
+            """,
+            dict(
+                baseUrl=server.base_url,
+                user=owner.username,
+                password=DEFAULT_E2E_PASSWORD,
+                project=str(group.pk),
+                first=tasks[0].title,
+                last=tasks[-1].title,
+                later=(today + timedelta(days=2)).isoformat(),
+            ),
+        )
+
     def test_member_agenda(self):
         from django.utils import timezone
 

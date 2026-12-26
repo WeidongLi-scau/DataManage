@@ -3,6 +3,8 @@
 from collections import defaultdict
 from datetime import timedelta
 
+from django.core.exceptions import EmptyResultSet
+from django.db import connections
 from django.db.models import BigIntegerField, Count, Exists, F, OuterRef, Q, Value
 from django.http import Http404
 from django.shortcuts import get_object_or_404
@@ -82,6 +84,39 @@ def agenda_reviews(user, filters, today):
     if due := filters.get("due"):
         records = records.filter(_dates(today)[due])
     return records.order_by(F("due_date").asc(nulls_last=True), "pk")
+
+
+def agenda_position(user, filters, today, source, item_id, position):
+    """Locate a signed origin or its former slot in the live, permission-scoped agenda."""
+    queues = _queues(user, filters.get("project"), filters.get("q"))
+    due = _dates(today).get(filters.get("due"), Q())
+    keys = [
+        records.filter(due).order_by().values("agenda_date", source=Value(kind), item_id=F("pk"))
+        for kind, records in queues.items()
+        if not filters.get("source") or kind == filters["source"]
+    ]
+    rows = keys[0].union(*keys[1:], all=True) if len(keys) > 1 else keys[0]
+    # Django cannot annotate a UNION. Rank the same narrow keys as the listing
+    # in one snapshot, then prefer the item, its old slot or the last row.
+    try:
+        sql, params = rows.query.get_compiler(using=rows.db).as_sql()
+    except EmptyResultSet:
+        return None
+    with connections[rows.db].cursor() as cursor:
+        cursor.execute(
+            f"""
+            SELECT source, item_id, row_num
+            FROM (
+                SELECT source, item_id,
+                    ROW_NUMBER() OVER (ORDER BY agenda_date ASC NULLS LAST, source, item_id) AS row_num
+                FROM ({sql}) agenda_keys
+            ) ranked
+            ORDER BY CASE WHEN source = %s AND item_id = %s THEN 0 ELSE 1 END, ABS(row_num - %s)
+            LIMIT 1
+            """,
+            [*params, source, item_id, position],
+        )
+        return cursor.fetchone()
 
 
 def agenda(user, params, today):

@@ -360,15 +360,16 @@
 
   <details class="detail-card inspector-group" open>
     <summary class="inspector-group-summary">
-      <h2 class="detail-inspector-heading">生命周期</h2>
+      <h2 class="detail-inspector-heading">{% if reviewer_only %}我的审阅{% else %}生命周期{% endif %}</h2>
       <span class="inspector-group-chevron" aria-hidden="true"></span>
     </summary>
     <div class="inspector-group-body">
     <section class="detail-section detail-section-first detail-governance-section">
       {% if can_edit or reviewer_only %}
-        <form method="post" action="{% url 'material_lifecycle_transition' material.pk %}{% if review_nav %}?{{ review_nav.params }}{% elif agenda_params %}?{{ agenda_params }}{% endif %}" class="lifecycle-form" {% if not review_nav and not agenda_params %}data-lifecycle-form{% endif %}>
-          {% csrf_token %}{% if review_nav %}<input type="hidden" name="review_position" value="{{ review_nav.position }}"><p class="muted">{% if review_nav.agenda and not review_nav.next %}保存成功后返回我的日程。{% else %}保存成功后继续审阅下一项。{% endif %}</p>{% endif %}
+        <form method="post" action="{% url 'material_lifecycle_transition' material.pk %}{% if review_nav %}?{{ review_nav.params }}{% elif agenda_params %}?{{ agenda_params }}{% elif dashboard_back %}?dashboard={{ request.GET.dashboard|urlencode }}{% endif %}" class="lifecycle-form" {% if can_edit and not review_nav and not agenda_params %}data-lifecycle-form{% endif %}>
+          {% csrf_token %}{% if review_nav %}<input type="hidden" name="review_position" value="{{ review_nav.position }}"><p class="muted">{{ review_hint }}</p>{% endif %}
           <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}" data-expected-token-input>
+          {% if can_edit %}
           <div class="alert error" role="alert" data-lifecycle-conflict-alert{% if not lifecycle_conflict %} hidden{% endif %}>
             <span>该资料刚被其他成员更新，请确认后再覆盖生命周期状态。</span>
           </div>
@@ -376,9 +377,10 @@
             <input id="id_lifecycle_force" type="checkbox" name="force_overwrite" value="1">
             <span>确认覆盖当前状态</span>
           </label>
+          {% endif %}
           <div class="lifecycle-control-row">
             <label for="detail-lifecycle-select" class="visually-hidden">{% if reviewer_only %}审阅结果{% else %}生命周期状态{% endif %}</label>
-            <select id="detail-lifecycle-select" name="lifecycle_status"{% if reviewer_only %} required{% endif %}{% if agenda_params %} data-native-select="true"{% endif %}>
+            <select id="detail-lifecycle-select" name="lifecycle_status"{% if reviewer_only %} required{% endif %}{% if agenda_params or can_submit_review %} data-native-select="true"{% endif %}>
               {% if reviewer_only %}
                 <option value="" selected disabled>选择审阅结果</option>
                 <option value="approved">已审定</option>
@@ -426,7 +428,7 @@
         <details class="quick-edit-details"{% if review_conflict or review_error %} open{% endif %}>
           <summary>设置审阅人 / 截止日期</summary>
           <form method="post" action="{% url 'material_detail' material.pk %}{% if review_nav %}?{{ review_nav.params }}{% elif agenda_params %}?{{ agenda_params }}{% endif %}" class="quick-edit-form">
-            {% csrf_token %}{% if review_nav %}<input type="hidden" name="review_position" value="{{ review_nav.position }}"><p class="muted">{% if review_nav.agenda and not review_nav.next %}保存成功后返回我的日程。{% else %}保存成功后继续审阅下一项。{% endif %}</p>{% endif %}
+            {% csrf_token %}{% if review_nav %}<input type="hidden" name="review_position" value="{{ review_nav.position }}"><p class="muted">{{ review_hint }}</p>{% endif %}
             <input type="hidden" name="action" value="review_metadata">
             <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}" data-expected-token-input>
             {% if review_conflict or review_error %}

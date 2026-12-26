@@ -21,6 +21,7 @@ from library.permissions import (
 )
 from library.services.agenda import agenda_reviews
 from library.services.agenda_navigation import agenda_origin
+from library.services.dashboard_navigation import dashboard_back
 from library.services.validation import parse_ascii_int
 
 
@@ -143,7 +144,7 @@ def navigation(request, material, *, origin=None):
         remaining=total - position,
         total=total,
         position=position,
-        params=urlencode(dict(params, successor=next_id or "")),
+        params=urlencode(params),
         back=reverse("workbench")
         + "?"
         + urlencode(dict(params, page=(position - 1) // 20 + 1))
@@ -174,17 +175,47 @@ def _advance_agenda(request, material_id):
     return redirect(reverse("my_agenda") + "?" + urlencode(origin.filters))
 
 
-def advance(request, material_id):
-    if "agenda" in request.GET:
-        return _advance_agenda(request, material_id)
+def _submitted_queue(request):
+    # A project filter can expire while the material remains accessible through
+    # another project. Do not show a 404 after the decision has already saved.
+    try:
+        return scope(request.user, request.GET, review_queues(request.user, accessible_materials(request.user)))
+    except Http404:
+        return None, None
 
-    qs, params = scope(request.user, request.GET, review_queues(request.user, accessible_materials(request.user)))
-    # When a completed row has left the queue, its successor takes the same slot.
-    slot = parse_ascii_int(request.POST.get("review_position"), min_value=1) or 1
-    successor = parse_ascii_int(request.GET.get("successor"), min_value=1)
-    if not successor or successor == material_id or not qs.filter(pk=successor).exists():
-        row = _neighbors(qs, material_id)
-        successor = row[1] if row else qs.values_list("pk", flat=True)[slot - 1 : slot].first()
+
+def review_detail(request, material_id):
+    """Stay on this submission with its validated origin, without advancing."""
+    if origin := agenda_origin(request, "review", material_id):
+        return redirect(origin.url())
+    url = reverse("material_detail", args=[material_id])
+    if request.GET.get("focus") == "1" and "agenda" not in request.GET:
+        _, params = _submitted_queue(request)
+        if params:
+            url += "?" + urlencode(params)
+    elif dashboard_back(request, material_id=material_id):
+        url += "?" + urlencode({"dashboard": request.GET["dashboard"]})
+    return redirect(url)
+
+
+def advance(request, material):
+    if "agenda" in request.GET:
+        return _advance_agenda(request, material.pk)
+
+    qs, params = _submitted_queue(request)
+    if qs is None:
+        return redirect("material_detail", material_id=material.pk)
+    # Use the pre-save sort key. Both neighbors and the current row can leave
+    # the filtered queue between rendering and submission.
+    later = Q(updated_at__lt=material.updated_at) | Q(updated_at=material.updated_at, pk__lt=material.pk)
+    if material.due_date:
+        later = Q(due_date__gt=material.due_date) | Q(due_date=None) | (Q(due_date=material.due_date) & later)
+    else:
+        later &= Q(due_date=None)
+    successor = qs.filter(later).exclude(pk=material.pk).values_list("pk", flat=True).first()
     if successor:
         return redirect(reverse("material_detail", args=[successor]) + "?" + urlencode(params))
-    return redirect(reverse("workbench") + "?" + urlencode(dict(params, page=max(1, (slot - 1) // 20 + 1))))
+    last = qs.annotate(size=Window(Count("pk"))).values_list("pk", "size").last()
+    params["page"] = (last[1] - 1) // 20 + 1 if last else 1
+    anchor = f"#review-{last[0]}" if last else ""
+    return redirect(reverse("workbench") + "?" + urlencode(params) + anchor)

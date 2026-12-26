@@ -2067,6 +2067,7 @@
   .lifecycle-control-row select {
     flex: 1 1 10rem;
     min-inline-size: 0;
+    scroll-margin-block-start: 9rem;
   }
 
   .reading-list-add-form,

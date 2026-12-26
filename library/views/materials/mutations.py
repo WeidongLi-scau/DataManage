@@ -33,7 +33,6 @@ from ...permissions import (
     is_unrestricted_staff,
     requires_public_exposure_confirmation,
 )
-from ...services.agenda_navigation import agenda_origin
 from ...services.archives import extract_archive_to_folder, is_extractable_archive
 from ...services.audit import build_audit_diff
 from ...services.folders import visible_folders
@@ -55,6 +54,7 @@ from ...services.material_ops import (
     upsert_collection_item,
 )
 from ...services.metadata_schemas import build_extra_metadata_form_groups, extract_extra_metadata_from_post
+from ...services.review_queue import advance, review_detail
 from ...services.uploads import (
     ContentSecurityBlockedError,
     format_size_limit,
@@ -783,7 +783,7 @@ def material_lifecycle_transition(request, material_id):
     )
     previous_status = material.lifecycle_status
     new_status = (request.POST.get("lifecycle_status") or "").strip()
-    force_overwrite = request.POST.get("force_overwrite") == "1"
+    force_overwrite = request.POST.get("force_overwrite") == "1" and can_modify_material_content(request.user, material)
     expected_token = None if force_overwrite else ((request.POST.get("expected_updated_at") or "").strip() or None)
     transition_fn = _pkg_attr("transition_material_lifecycle", transition_material_lifecycle)
     enqueue_idx_fn = _pkg_attr("_call_enqueue_index_materials", _call_enqueue_index_materials)
@@ -810,12 +810,8 @@ def material_lifecycle_transition(request, material_id):
             )
         messages.success(request, f"资料生命周期状态已更新为「{updated.get_lifecycle_status_display()}」。")
         if request.GET.get("focus") == "1" and request.POST.get("review_position"):
-            from library.services.review_queue import advance
-
-            return advance(request, material.pk)
-        if origin := agenda_origin(request, "review", material.pk):
-            return redirect(origin.url())
-        return redirect("material_detail", material_id=material.pk)
+            return advance(request, material)
+        return review_detail(request, material.pk)
     except BulkOrganizeConflictError:
         latest_material = get_object_or_404(
             accessible_materials(request.user)
@@ -852,9 +848,7 @@ def material_lifecycle_transition(request, material_id):
         if is_json:
             return JsonResponse({"ok": False, "error": str(exc)}, status=400)
         messages.error(request, str(exc))
-        if origin := agenda_origin(request, "review", material.pk):
-            return redirect(origin.url())
-        return redirect("material_detail", material_id=material.pk)
+        return review_detail(request, material.pk)
 
 
 @login_required

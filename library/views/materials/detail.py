@@ -15,7 +15,7 @@ from django.views.decorators.cache import never_cache
 
 from library.services.agenda_navigation import agenda_origin
 from library.services.dashboard_navigation import dashboard_back
-from library.services.review_queue import navigation
+from library.services.review_queue import advance, navigation, review_detail
 
 from ...forms import VersionNotesForm
 from ...models import (
@@ -665,16 +665,23 @@ def _build_material_detail_context(
     origin = agenda_origin(request, "review", material.pk)
     review_nav = navigation(request, material, origin=origin)
     agenda_back = None
-    reviewer_only = False
     if origin:
-        assigned = (
-            material.assigned_reviewer_id == request.user.pk
-            and material.lifecycle_status == Material.LifecycleStatus.IN_REVIEW
-        )
-        agenda_back = origin.back() if assigned else origin.adjacent(request.user)
-        # The lifecycle service separately permits the assigned reviewer to
-        # decide an unlocked submission. This never grants metadata editing.
-        reviewer_only = assigned and not can_edit and not is_restricted and not _material_is_locked(material)
+        agenda_back = review_nav["back"] if review_nav else origin.resolve_back(request.user)
+    # The entry point only determines navigation. An assigned reviewer may
+    # decide an unlocked submission without acquiring any editing controls.
+    assigned = (
+        material.assigned_reviewer_id == request.user.pk
+        and material.lifecycle_status == Material.LifecycleStatus.IN_REVIEW
+    )
+    reviewer_only = assigned and not can_edit and not is_restricted and not _material_is_locked(material)
+    review_hint = ""
+    if review_nav:
+        if review_nav["next"]:
+            review_hint = "保存成功后继续审阅下一项。"
+        elif review_nav.get("agenda"):
+            review_hint = "保存成功后返回我的日程。"
+        else:
+            review_hint = "保存成功后返回队列。"
     return {
         "material": material,
         "versions": versions,
@@ -682,6 +689,8 @@ def _build_material_detail_context(
         "can_manage": can_manage,
         "can_edit": can_edit,
         "reviewer_only": reviewer_only,
+        "can_submit_review": reviewer_only or (assigned and can_edit),
+        "review_hint": review_hint,
         "can_lock_material": can_lock_material,
         "can_annotate": can_annotate,
         "can_add_relation": not is_restricted,
@@ -1153,9 +1162,7 @@ def material_detail(request, material_id):
             if is_json:
                 return JsonResponse({"ok": False, "error": str(exc)}, status=403)
             messages.error(request, str(exc))
-            if origin := agenda_origin(request, "review", material.pk):
-                return redirect(origin.url())
-            return redirect("material_detail", material_id=material.pk)
+            return review_detail(request, material.pk)
         except BulkOrganizeValidationError as exc:
             if is_json:
                 return JsonResponse({"ok": False, "error": str(exc)}, status=400)
@@ -1218,12 +1225,8 @@ def material_detail(request, material_id):
             )
         messages.success(request, "审阅信息与截止日期已更新。")
         if request.GET.get("focus") == "1" and request.POST.get("review_position"):
-            from library.services.review_queue import advance
-
-            return advance(request, material.pk)
-        if origin := agenda_origin(request, "review", material.pk):
-            return redirect(origin.url())
-        return redirect("material_detail", material_id=material.pk)
+            return advance(request, material)
+        return review_detail(request, material.pk)
 
     recent_cls = _pkg_attr("RecentMaterialAccess", RecentMaterialAccess)
     orig_recent_record = _pkg_attr("_ORIG_RECENT_RECORD", _ORIG_RECENT_RECORD)

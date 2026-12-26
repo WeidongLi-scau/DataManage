@@ -892,6 +892,7 @@
       const conflictAlert = lifecycleForm.querySelector("[data-lifecycle-conflict-alert]");
       const submitBtn = lifecycleForm.querySelector('button[type="submit"]');
       const heroBadge = document.querySelector(".detail-hero-card .lifecycle-badge");
+      const reviewShortcut = document.querySelector("[data-review-shortcut]");
 
       const postLifecycle = async (statusVal, { force = false } = {}) => {
         const csrf = getCsrfToken() || lifecycleForm.querySelector('input[name="csrfmiddlewaretoken"]')?.value || "";
@@ -921,6 +922,7 @@
       };
 
       const applyLifecycleDom = (statusVal, labelText, nextToken) => {
+        if (reviewShortcut) reviewShortcut.hidden = statusVal !== "in_review";
         if (selectEl) {
           selectEl.value = statusVal;
           window.TeamInfoUIControls?.refreshSelect?.(selectEl);

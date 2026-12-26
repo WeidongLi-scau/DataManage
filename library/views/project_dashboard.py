@@ -14,7 +14,6 @@ from library.permissions import accessible_groups, accessible_materials, can_man
 from library.services.dashboard_navigation import attach_returns
 from library.services.exports import sanitize_csv_cell
 from library.services.project_dashboard import PERSONAL, drilldown, overview
-from library.services.project_plan import plan_groups, plan_summary
 from library.services.validation import parse_ascii_int, strip_nul
 from library.templatetags.library_extras import display_name
 
@@ -50,9 +49,24 @@ def _snapshot(request, group, now, data):
     response.write("\ufeff")
     writer = csv.writer(response)
     writer.writerow(
-        ["项目", "截至时间", "类别", "项目指标或成员", "数量", "待审阅", "未完成任务", "已逾期", "近期到期"]
+        [
+            "项目",
+            "截至时间",
+            "类别",
+            "项目指标或成员",
+            "数量",
+            "待审阅",
+            "未完成组会任务",
+            "已逾期",
+            "近期到期",
+            "未完成项目任务",
+        ]
     )
     prefix = [sanitize_csv_cell(group.name), now.isoformat(timespec="seconds")]
+
+    def metric(kind, label, count):
+        writer.writerow([*prefix, kind, label, count, "", "", "", "", ""])
+
     for key, label in data["labels"].items():
         if key.startswith("year_") or key in {"undated", "other_years"}:
             kind = "发文年份"
@@ -64,11 +78,15 @@ def _snapshot(request, group, now, data):
             kind = "资料类型"
         else:
             kind = "资料"
-        writer.writerow([*prefix, kind, label, data["counts"][key], "", "", "", ""])
-    writer.writerow([*prefix, "资料", "进入调度队列的审阅", data["dispatch_count"], "", "", "", ""])
+        metric(kind, label, data["counts"][key])
+    metric("资料", "进入调度队列的审阅", data["dispatch_count"])
+    if plan := data["plan"]:
+        for key, label in [("active", "未完成"), ("done", "已完成"), ("overdue", "已逾期")]:
+            metric("项目任务", label, plan[key])
+        metric("项目任务", "待改派", data["team"]["pending"])
     if folders := data["folders"]:
         for label, key in [("已齐套", "completed_required"), ("必交目录", "total_required")]:
-            writer.writerow([*prefix, "目录", label, folders[key], "", "", "", ""])
+            metric("目录", label, folders[key])
     for row in data["team"]["rows"]:
         person = row["person"]
         name = f"{display_name(person)} (@{person.username})"
@@ -82,6 +100,7 @@ def _snapshot(request, group, now, data):
                 row["tasks"],
                 row["overdue"],
                 row["upcoming"],
+                row["project_tasks"],
             ]
         )
     _audit(request, "research.dashboard.export", group, group_id=group.pk, count=data["counts"]["total"])
@@ -123,6 +142,4 @@ def project_dashboard(request):
                     raise Http404
                 return _snapshot(request, group, now, data)
             context.update(**data, can_manage=data["team"]["can_manage"])
-            if plan_groups(user).filter(pk=group.pk).exists():
-                context["plan"] = plan_summary(group, today)
     return render(request, template, context)

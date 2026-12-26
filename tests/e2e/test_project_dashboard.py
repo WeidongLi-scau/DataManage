@@ -13,12 +13,13 @@ class ProjectDashboardBrowserTests(unittest.TestCase):
     def test_switch_projects_and_open_overdue_reviews(self):
         from django.utils import timezone
 
-        from library.models import UserAccountState
+        from library.models import ProjectTask, UserAccountState
 
         server = LiveE2EServer(isolated=True).start()
         self.addCleanup(server.stop)
         manager = SeedFactory.create_user("dashboard_manager", is_staff=True)
         UserAccountState.objects.filter(user=manager).update(onboarding_dismissed=True)
+        former = SeedFactory.create_user("dashboard_former")
         projects = []
         today = timezone.localdate()
         for name, title in (("传感器标定", "传感器误差分析"), ("海洋观测", "近岸潮位观测记录")):
@@ -35,7 +36,11 @@ class ProjectDashboardBrowserTests(unittest.TestCase):
             upcoming.lifecycle_status = "in_review"
             upcoming.due_date = today + timedelta(days=7)
             upcoming.save()
-            projects.append({"id": str(group.pk), "title": title, "upcoming": upcoming.title})
+            for user in (manager, former):
+                ProjectTask.objects.create(
+                    group=group, title=f"{name} · {user.username}", assignee=user, start_date=today, deadline=today
+                )
+            projects.append({"id": str(group.pk), "title": title, "upcoming": upcoming.title, "name": name})
 
         path = f"/projects/dashboard/?project={projects[0]['id']}"
         reports = audit_routes_matrix(
@@ -95,6 +100,20 @@ class ProjectDashboardBrowserTests(unittest.TestCase):
                         await team.focus();
                         await page.keyboard.press('Enter');
                         await page.waitForURL(url => url.hash === '#team');
+                        const plan = "/projects/" + project.id + "/plan/";
+                        await main.getByRole('link', {name: payload.user + ' 项目任务 1', exact:true}).click();
+                        await page.waitForURL(url => url.pathname === plan && url.searchParams.get('due') === 'open'
+                          && url.searchParams.get('member') === payload.member);
+                        await main.getByText(project.name + ' · ' + payload.user, {exact:true}).waitFor();
+                        if (await main.getByText(project.name + ' · ' + payload.former, {exact:true}).count())
+                          throw Error('Removed member task included in current workload');
+                        await page.goBack();
+                        await checkPage(project, other);
+                        await main.getByRole('link', {name:'待改派 1 项'}).click();
+                        await page.waitForURL(url => url.pathname === plan && url.searchParams.get('view') === 'responsibilities');
+                        await main.getByText(project.name + ' · ' + payload.former, {exact:true}).waitFor();
+                        await page.goBack();
+                        await checkPage(project, other);
                         const overdue = main.locator('[data-queue=overdue]');
                         await overdue.focus();
                         await page.keyboard.press('Enter');
@@ -127,6 +146,8 @@ class ProjectDashboardBrowserTests(unittest.TestCase):
                         "projects": projects,
                         "js": js,
                         "user": manager.username,
+                        "member": str(manager.pk),
+                        "former": former.username,
                         "password": DEFAULT_E2E_PASSWORD,
                     },
                 )

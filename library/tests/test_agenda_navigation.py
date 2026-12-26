@@ -2,10 +2,13 @@ from datetime import timedelta
 from urllib.parse import parse_qs, urlsplit
 
 from django.contrib.auth import get_user_model
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from library.models import ArchiveGroup, Material, MaterialVersion, MeetingTask, ProjectTask, ReadingMeeting
+from library.services.agenda_navigation import AgendaOrigin
 
 User = get_user_model()
 
@@ -101,6 +104,107 @@ class AgendaNavigationTests(TestCase):
         values = parse_qs(parts.query)
         self.assertEqual(values, {k: [str(v)] for k, v in (filters | {"page": page}).items()})
 
+    def assertTarget(self, link, filters, page, source, item):
+        self.assertBack(link, filters, page)
+        self.assertEqual(urlsplit(link).fragment, f"agenda-{source}-{item.pk}")
+        self.assertContains(self.client.get(link), f'id="{urlsplit(link).fragment}"')
+
+    def test_task_reschedule_across_pages_and_leave_title_filter(self):
+        tasks = ProjectTask.objects.bulk_create(
+            [
+                ProjectTask(
+                    group=self.project,
+                    title=f"光 & 样本 {i}",
+                    assignee=self.owner,
+                    start_date=self.today,
+                    deadline=self.today + timedelta(days=2),
+                )
+                for i in range(21)
+            ]
+        )
+        first = tasks[0]
+        filters = self.filters | {"source": "task"}
+        url = self.client.get(self.path, filters).context["page"][0]["url"]
+        edit = url.replace("?task=", "?edit=task&item=")
+        data = dict(
+            kind="task",
+            action="save",
+            item=first.pk,
+            snapshot=first.updated_at.isoformat(),
+            title=first.title,
+            assignee=self.owner.pk,
+            start_date=self.today,
+            deadline=self.today + timedelta(days=3),
+            priority=1,
+        )
+        moved = self.client.post(edit, data, follow=True)
+        self.assertTarget(moved.context["agenda_back"], filters, 2, "task", first)
+        self.assertTarget(self.client.get(edit).context["agenda_back"], filters, 2, "task", first)
+        first.refresh_from_db()
+        data.update(title="核对数据", snapshot=first.updated_at.isoformat())
+        renamed = self.client.post(edit, data, follow=True)
+        self.assertTarget(renamed.context["agenda_back"], filters, 1, "task", tasks[1])
+        for change in (dict(assignee=self.member), dict(deadline=self.today)):
+            with self.subTest(change=change):
+                ProjectTask.objects.filter(pk=first.pk).update(title=first.title, assignee=self.owner)
+                ProjectTask.objects.filter(pk=first.pk).update(**change)
+                self.assertTarget(self.client.get(url).context["agenda_back"], filters, 1, "task", tasks[1])
+
+    def test_meeting_position_changes_with_mixed_queue_and_current_project_permissions(self):
+        material = self.review(1)
+        meeting = ReadingMeeting.objects.create(
+            group=self.project,
+            title="光 & 样本",
+            organizer=self.owner,
+            presenter=self.member,
+            date=self.today,
+            closed_at=timezone.now(),
+            version=MaterialVersion.objects.create(material=material, created_by=self.member, version_number=1),
+        )
+        action = MeetingTask.objects.create(
+            meeting=meeting, description="清点", assignee=self.owner, deadline=self.today + timedelta(days=1)
+        )
+        filters = {"q": "光 & 样本"}
+        url = self.client.get(self.path, filters).context["page"][0]["url"]
+        for _ in range(20):
+            self.review(0, group=self.other)
+        self.review(None)
+        self.review(0, title="其他事项")
+        self.assertTarget(self.client.get(url).context["agenda_back"], filters, 2, "meeting", action)
+        self.other.managers.remove(self.owner)
+        self.assertTarget(self.client.get(url).context["agenda_back"], filters, 1, "meeting", action)
+        meeting.title = "不再匹配"
+        meeting.save(update_fields=["title"])
+        self.assertTarget(self.client.get(url).context["agenda_back"], filters, 1, "review", material)
+        Material.objects.update(assigned_reviewer=None)
+        back = self.client.get(url).context["agenda_back"]
+        self.assertBack(back, filters, 1)
+        self.assertFalse(urlsplit(back).fragment)
+
+    def test_mixed_undated_review_uses_live_position_and_fixed_query_count(self):
+        review = self.review(None)
+        url = self.client.get(self.path).context["page"][0]["url"]
+        origin = AgendaOrigin(self.owner.pk, "review", review.pk, None, {}, 1)
+
+        def resolve():
+            user = User.objects.get(pk=self.owner.pk)
+            with CaptureQueriesContext(connection) as captured:
+                link = origin.resolve_back(user)
+            self.assertFalse(any("extracted_text" in q["sql"] for q in captured))
+            return link, len(captured)
+
+        original, count = resolve()
+        self.assertTarget(original, {}, 1, "review", review)
+        for _ in range(20):
+            self.review(2)
+        self.review(None)
+        self.review(0, assigned=False)
+        shifted, after = resolve()
+        self.assertEqual(count, after)
+        self.assertLessEqual(after, 2)
+        self.assertTarget(shifted, {}, 2, "review", review)
+        self.assertEqual(self.client.get(url).context["agenda_back"], shifted)
+
     def test_review_navigation_matches_dates_title_project_and_sort_across_pages(self):
         for day in (0, 8, None):
             self.review(day)
@@ -169,7 +273,7 @@ class AgendaNavigationTests(TestCase):
         self.client.force_login(self.member)
         rows = self.client.get(self.path, self.filters).context["page"]
         self.assertNotContains(self.client.get(rows[1]["url"]), 'id="detail-lifecycle-select"')
-        self.assertNotContains(self.client.get(f"/materials/{first.pk}/"), 'id="detail-lifecycle-select"')
+        self.assertContains(self.client.get(f"/materials/{first.pk}/"), 'id="detail-lifecycle-select"')
         page = self.client.get(rows[0]["url"])
         self.assertFalse(page.context["can_edit"])
         self.assertContains(page, 'id="detail-lifecycle-select"')

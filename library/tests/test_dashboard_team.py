@@ -14,6 +14,7 @@ from library.models import (
     Material,
     MaterialVersion,
     MeetingTask,
+    ProjectTask,
     ReadingMeeting,
     UserAccountState,
 )
@@ -78,9 +79,9 @@ class DashboardTeamTests(TestCase):
         self.assertEqual(
             summary["rows"],
             [
-                dict(person=self.bob, reviews=5, tasks=4, total=9, overdue=2, upcoming=4),
-                dict(person=self.alice, reviews=0, tasks=0, total=0, overdue=0, upcoming=0),
-                dict(person=self.lead, reviews=0, tasks=0, total=0, overdue=0, upcoming=0),
+                dict(person=self.bob, reviews=5, tasks=4, project_tasks=0, total=9, overdue=2, upcoming=4),
+                dict(person=self.alice, reviews=0, tasks=0, project_tasks=0, total=0, overdue=0, upcoming=0),
+                dict(person=self.lead, reviews=0, tasks=0, project_tasks=0, total=0, overdue=0, upcoming=0),
             ],
         )
 
@@ -110,19 +111,23 @@ class DashboardTeamTests(TestCase):
         )
         summary = team_summary(self.lead, self.project, self.today)
         self.assertFalse(summary["can_manage"])
-        self.assertEqual(summary["rows"], [dict(person=self.lead, reviews=1, tasks=1, total=2, overdue=1, upcoming=1)])
+        self.assertEqual(
+            summary["rows"],
+            [dict(person=self.lead, reviews=1, tasks=1, project_tasks=0, total=2, overdue=1, upcoming=1)],
+        )
         self.assertEqual((summary["outside_reviews"], summary["outside_tasks"]), (0, 0))
         self.project.is_public = True
         self.project.save()
         public = team_summary(self.outside, self.project, self.today)
         self.assertEqual(
-            public["rows"], [dict(person=self.outside, reviews=1, tasks=0, total=1, overdue=0, upcoming=0)]
+            public["rows"],
+            [dict(person=self.outside, reviews=1, tasks=0, project_tasks=0, total=1, overdue=0, upcoming=0)],
         )
 
     def test_hidden_projects_never_disclose_shared_work_or_roster(self):
         self.review(self.outside).groups.add(self.other)
         self.other.members.add(self.outside)
-        empty = dict(can_manage=False, rows=[], outside_reviews=0, outside_tasks=0)
+        empty = dict(can_manage=False, internal=False, rows=[], outside_reviews=0, outside_tasks=0, pending=0)
         for actor in (self.outside, AnonymousUser()):
             self.assertEqual(team_summary(actor, self.project, self.today), empty)
         ArchiveGroup.objects.filter(pk=self.project.pk).update(is_active=False)
@@ -141,7 +146,10 @@ class DashboardTeamTests(TestCase):
         self.task(self.meeting(shared, self.other), self.bob)
         Material.objects.filter(pk=self.review(self.bob).pk).update(lifecycle_status="approved")
         summary = team_summary(self.lead, self.project, self.today)
-        self.assertEqual(summary["rows"][0], dict(person=self.bob, reviews=1, tasks=0, total=1, overdue=0, upcoming=0))
+        self.assertEqual(
+            summary["rows"][0],
+            dict(person=self.bob, reviews=1, tasks=0, project_tasks=0, total=1, overdue=0, upcoming=0),
+        )
 
     def test_restricted_staff_see_neither_secret_work_nor_other_people(self):
         self.other.sensitivity = ArchiveGroup.Sensitivity.SECRET
@@ -157,7 +165,9 @@ class DashboardTeamTests(TestCase):
         actor = User.objects.get(pk=self.lead.pk)
         summary = team_summary(actor, self.project, self.today)
         self.assertFalse(summary["can_manage"])
-        self.assertEqual(summary["rows"], [dict(person=actor, reviews=1, tasks=0, total=1, overdue=0, upcoming=0)])
+        self.assertEqual(
+            summary["rows"], [dict(person=actor, reviews=1, tasks=0, project_tasks=0, total=1, overdue=0, upcoming=0)]
+        )
 
     def test_query_count_is_independent_of_team_size(self):
         get_security_role(self.lead)
@@ -172,6 +182,9 @@ class DashboardTeamTests(TestCase):
             self.project.members.add(member)
             self.review(member)
             self.task(meeting, member)
+            ProjectTask.objects.create(
+                group=self.project, title="任务", assignee=member, start_date=self.today, deadline=self.today
+            )
         with self.assertNumQueries(len(initial)):
             summary = team_summary(self.lead, self.project, self.today)
-            self.assertEqual(sum(row["total"] for row in summary["rows"]), 26)
+            self.assertEqual(sum(row["total"] for row in summary["rows"]), 38)

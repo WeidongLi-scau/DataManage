@@ -8,7 +8,8 @@ from django.http import Http404
 from library.models import Material, MaterialVersion
 from library.permissions import accessible_materials
 from library.services.dashboard_delivery import delivery_queue, delivery_summary
-from library.services.dashboard_team import team_summary
+from library.services.dashboard_team import roster, team_summary
+from library.services.project_plan import plan_summary
 from library.services.research import experiments_for, tasks_for
 from library.services.review_queue import review_queues
 from library.services.validation import parse_ascii_int
@@ -107,19 +108,20 @@ def overview(user, group, today):
         years=years,
         year_scale=max(1, max(row["count"] for row in years)),
         team=team,
+        plan=plan_summary(group, today) if team["internal"] else None,
         team_scale=max([1] + [row["total"] for row in team["rows"]]),
         folders=delivery["folders"],
         dispatch_count=dispatch_count,
     )
 
 
-def _assignments(user, group, today, queue, member):
+def _assignments(user, group, queue, member):
     # Use the current list even when a user reopens a bookmarked member URL.
-    team = team_summary(user, group, today)
-    people = {r["person"].pk: r["person"] for r in team["rows"]}
+    manage, _, members = roster(user, group)
+    people = {person.pk: person for person in members}
     tasks = queue.endswith("_tasks")
     if tasks:
-        qs = _tasks(user, group, mine=not team["can_manage"]).filter(closed_at=None)
+        qs = _tasks(user, group, mine=not manage).filter(closed_at=None)
         owner = "assignee_id"
     else:
         qs = _materials(user, group).filter(
@@ -127,7 +129,7 @@ def _assignments(user, group, today, queue, member):
         )
         owner = "assigned_reviewer_id"
     if queue in OUTSIDE:
-        if not team["can_manage"]:
+        if not manage:
             raise Http404
         return OUTSIDE[queue], qs.exclude(**{owner + "__in": list(people)})
     person = people.get(parse_ascii_int(member, min_value=1))
@@ -151,7 +153,7 @@ def drilldown(user, group, today, queue, member, query):
     elif queue in DELIVERY:
         label, qs = DELIVERY[queue], delivery_queue(user, group, queue, query=query)
     elif queue in PERSONAL or queue in OUTSIDE:
-        label, qs = _assignments(user, group, today, queue, member)
+        label, qs = _assignments(user, group, queue, member)
     else:
         raise Http404
     if qs.model is Material:

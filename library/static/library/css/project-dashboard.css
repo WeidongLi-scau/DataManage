@@ -116,6 +116,20 @@
   .pd-divider { border-block-start: 1px solid var(--border); padding-block-start: var(--space-3); }
   .pd-divider .pd-between + :is(.pd-links, .pd-note) { margin-block-start: var(--space-2); }
   .pd-folder { grid-template-columns: minmax(0,1fr) auto; }
+  .pd-plan {
+    display: flex;
+    gap: var(--space-1) var(--space-4);
+    padding-block: var(--space-3);
+  }
+  .pd-plan .pd-line { gap: var(--space-1) var(--space-4); }
+  .pd-pending {
+    padding-inline: var(--space-2);
+    border-radius: var(--radius-sm);
+    background: var(--warn-bg);
+    font-weight: var(--fw-medium);
+  }
+  .pd-workload { column-gap: var(--space-3); }
+  .pd-dates { display: inline-flex; gap: var(--space-3); margin-inline-start: auto; flex-wrap: wrap; }
   .pd-team, .pd-list { list-style: none; }
   .pd-team li + li { margin-block-start: var(--space-2); padding-block-start: var(--space-2); }
   .pd-name { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(2ch, auto); min-block-size: var(--control-sm); }
@@ -150,6 +164,7 @@
     .pd-metrics span { gap: var(--space-1); }
     .pd-inbox > .pd-links { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 0 var(--space-2); }
     .pd-links { column-gap: var(--space-3); }
+    .pd-dates { flex-basis: 100%; }
     .pd-search { inline-size: 100%; }
     .pd :is(input,select,.button,.pd-links a,.pd-folder a,.pd-search a,.pd-between a,.pd-chart a,.pd-categories a,.pd-item a,summary) { min-block-size: 44px; }
     .pd-categories { display: block; }

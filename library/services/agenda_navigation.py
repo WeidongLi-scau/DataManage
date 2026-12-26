@@ -8,7 +8,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from library.permissions import accessible_groups
-from library.services.agenda import PAGE_SIZE, agenda
+from library.services.agenda import PAGE_SIZE, agenda_position
 from library.services.task_calendar import agenda_item_url
 
 SALT = "library.agenda.navigation.v1"
@@ -36,14 +36,11 @@ class AgendaOrigin:
         params = self.filters | {"page": (self.position - 1) // PAGE_SIZE + 1}
         return reverse("my_agenda") + "?" + urlencode(params) + f"#agenda-{self.source}-{self.item_id}"
 
-    def adjacent(self, user):
-        """After removal, target the item that filled this slot or the last remaining row."""
-        data = agenda(user, self.filters, timezone.localdate())
-        position = min(self.position, data["totals"][data["due"] or "all"])
-        if position:
-            row = data["rows"][position - 1 : position].first()
-            if row:
-                return replace(self, position=position, source=row["source"], item_id=row["item_id"]).back()
+    def resolve_back(self, user):
+        row = agenda_position(user, self.filters, timezone.localdate(), self.source, self.item_id, self.position)
+        if row:
+            source, item_id, position = row
+            return replace(self, position=position, source=source, item_id=item_id).back()
         return reverse("my_agenda") + "?" + urlencode(self.filters | {"page": 1})
 
 

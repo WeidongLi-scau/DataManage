@@ -4,11 +4,14 @@
 {% block extra_js %}<script src="{% static 'library/js/detail-workspace.js' %}" defer></script><script src="{% static 'library/js/list-actions.js' %}" defer></script>{% if preview_kind == 'markdown' or preview_kind == 'ipynb' %}<script src="{% static 'library/vendor/katex/katex.min.js' %}" defer></script><script src="{% static 'library/vendor/katex/katex-render.js' %}" defer></script>{% endif %}{% if preview_kind == 'pdf' %}<script type="module" src="{% static 'library/vendor/pdfjs/teaminfo-pdf-viewer.mjs' %}"></script>{% endif %}{% endblock %}
 {% block content %}
 {% archive_location material as location %}
-{% if review_nav %}<nav class="heading-actions{% if review_nav.agenda %} detail-agenda{% endif %}" aria-label="连续审阅">
+{% if lifecycle_conflict and not can_edit %}
+  <p class="alert error" role="alert">资料已更新，审阅结果未提交。{% if reviewer_only %}请核对最新内容后重新选择审阅结果。{% else %}当前已无法提交审阅结果，请核对资料状态和审阅人。{% endif %}</p>
+{% endif %}
+{% if review_nav %}<nav class="heading-actions detail-agenda" aria-label="连续审阅">
 <a class="button secondary" href="{{ review_nav.back }}">{% if review_nav.agenda %}返回我的日程{% else %}返回队列{% endif %}</a>
 {% if review_nav.previous %}<a class="button secondary" href="{{ review_nav.previous }}">上一篇</a>{% endif %}
 <span class="tabular">{{ review_nav.position }} / {{ review_nav.total }} · 后续 {{ review_nav.remaining }} 项</span>
-{% if review_nav.agenda and can_edit or reviewer_only %}<a class="button secondary" href="#detail-lifecycle-select">填写审阅结果</a>{% endif %}
+{% if can_submit_review %}<a class="button secondary" href="#detail-lifecycle-select">填写审阅结果</a>{% endif %}
 {% if review_nav.next %}<a class="button primary" href="{{ review_nav.next }}">{% if review_nav.agenda %}处理下一份{% else %}下一篇{% endif %}</a>{% endif %}
 </nav>{% endif %}
 <div class="detail-top">
@@ -64,6 +67,9 @@
       </div>
     </div>
     <div class="detail-actions">
+      {% if can_submit_review and not review_nav %}
+        <a class="button sm secondary" href="#detail-lifecycle-select" data-review-shortcut>填写审阅结果</a>
+      {% endif %}
       <form method="post" action="{% url 'material_star_toggle' material.pk %}" class="inline-action-form" data-star-form>
         {% csrf_token %}
         <input type="hidden" name="next" value="{{ request.get_full_path }}">
