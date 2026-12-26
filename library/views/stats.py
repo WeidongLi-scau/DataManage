@@ -314,15 +314,19 @@ def research_stats(request):
     for row in stats["author_role_summary"]:
         row["url"] = _build_pub_url(author_role=str(row.get("key") or ""))
 
+    def detail_link(kind):
+        params = {"kind": kind, **pub_query_params}
+        return reverse("research_breakdown") + "?" + urlencode(params)
+
     sla_review_url = _build_home_url(lifecycle_status="in_review")
     sla_urls = {
-        "on_track_url": sla_review_url,
-        "due_soon_url": sla_review_url,
-        "overdue_url": sla_review_url,
+        "on_track_url": detail_link("on_track"),
+        "due_soon_url": detail_link("due_soon"),
+        "overdue_url": detail_link("overdue"),
         "all_materials_url": _build_home_url(),
         "draft_url": _build_home_url(lifecycle_status="draft"),
         "in_review_url": sla_review_url,
-        "approved_url": _build_home_url(lifecycle_status="approved"),
+        "approved_url": detail_link("approved"),
     }
     stats["review_sla"].update(sla_urls)
 
@@ -354,6 +358,8 @@ def research_stats(request):
             "max_stats_year": MAX_STATS_YEAR,
             "has_active_filters": has_active_filters,
             "filter_error": filter_error,
+            "missing_file_url": detail_link("missing_file"),
+            "missing_year_url": detail_link("missing_year"),
             "publications_filtered_url": publications_filtered_url,
             "compile_filtered_url": compile_filtered_url,
             "can_manage_journals": can_manage_journals,

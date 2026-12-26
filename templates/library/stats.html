@@ -46,7 +46,7 @@
   <div class="stats-kpi-card">
     <span class="stats-kpi-label">已发表成果</span>
     <span class="stats-kpi-value tabular">{{ stats.overview.total_publications }}</span>
-    <span class="stats-kpi-sub tabular">含附件 {{ stats.overview.publications_with_file }} · 仅书目 {{ stats.overview.publications_without_file }}</span>
+    <span class="stats-kpi-sub tabular">含附件 {{ stats.overview.publications_with_file }} · <a class="stats-table-link" href="{{ missing_file_url }}">仅书目 {{ stats.overview.publications_without_file }}</a></span>
   </div>
   <div class="stats-kpi-card">
     <span class="stats-kpi-label">统计项目组</span>
@@ -77,7 +77,7 @@
     <section class="manage-panel stats-panel is-wide" aria-labelledby="stats-year-heading">
       <div class="stats-panel-head">
         <h2 id="stats-year-heading">年度发文趋势</h2>
-        <span class="stats-panel-scope tabular">共 {{ stats.overview.total_publications }} 篇{% if stats.overview.undated_publications %}（含未标注年份 {{ stats.overview.undated_publications }} 篇）{% endif %}</span>
+        <span class="stats-panel-scope tabular">共 {{ stats.overview.total_publications }} 篇{% if stats.overview.undated_publications %}（含<a class="stats-table-link" href="{{ missing_year_url }}">未标注年份 {{ stats.overview.undated_publications }} 篇</a>）{% endif %}</span>
       </div>
       {% if year_chart %}
         <div class="stats-chart-frame{% if year_chart.is_compact %} is-compact{% endif %}">

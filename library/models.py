@@ -443,6 +443,7 @@ class Material(models.Model):
         TEACHING = "teaching", "教学材料"
 
     LifecycleStatus = MaterialLifecycleStatus
+    delivery_required = models.JSONField(default=list, blank=True)
 
     title = models.CharField(max_length=255)
     folder = models.ForeignKey(Folder, null=True, blank=True, on_delete=models.PROTECT, related_name="materials")
@@ -789,6 +790,7 @@ class UserAccountState(models.Model):
 
     user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="account_state")
     must_change_password = models.BooleanField(default=True)
+    start_on_workbench = models.BooleanField(default=False)
     onboarding_dismissed = models.BooleanField(default=False)
     security_role = models.CharField(
         max_length=16,
@@ -1361,6 +1363,8 @@ class PersonalAccessToken(models.Model):
 
 class Notification(models.Model):
     class Kind(models.TextChoices):
+        RESEARCH = "research", "科研协作"
+        SUBSCRIPTION = "subscription", "检索订阅"
         MENTION = "mention", "提及"
         ANNOTATION_REPLY = "annotation_reply", "批注回复"
         REVIEW_ASSIGNED = "review_assigned", "指派审阅"
@@ -1726,3 +1730,153 @@ models.signals.post_save.connect(
     sender=Folder,
     dispatch_uid="library_folder_save_reindex",
 )
+
+
+class DeliveryCheck(models.Model):
+    """Append-only evidence for one requirement, scoped to a particular source version."""
+
+    class Kind(models.TextChoices):
+        FINAL = "final", "定稿文件"
+        SOURCE = "source", "来源与书目"
+        CODE = "code", "代码与环境"
+        DATA = "data", "实验数据"
+        SLIDES = "slides", "汇报材料"
+
+    material = models.ForeignKey(Material, on_delete=models.CASCADE, related_name="delivery_checks")
+    version = models.ForeignKey(MaterialVersion, on_delete=models.CASCADE)
+    kind = models.CharField(max_length=12, choices=Kind.choices)
+    evidence = models.ForeignKey(MaterialVersion, on_delete=models.SET_NULL, related_name="+", null=True)
+    note = models.CharField(max_length=500, blank=True)
+    waived = models.BooleanField(default=False)
+    fingerprint = models.CharField(max_length=64)
+    required = models.BooleanField(default=False)
+    checked_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-pk"]
+        indexes = [models.Index(fields=["material", "kind", "-id"], name="delivery_latest_idx")]
+
+
+class RevisionResponse(models.Model):
+    class Decision(models.TextChoices):
+        OPEN = "open", "待复审"
+        RETURNED = "returned", "退回修改"
+        ACCEPTED = "accepted", "已通过"
+
+    annotation = models.ForeignKey(MaterialAnnotation, on_delete=models.CASCADE, related_name="revision_responses")
+    version = models.ForeignKey(MaterialVersion, on_delete=models.CASCADE)
+    response = models.TextField(max_length=3000)
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    created_at = models.DateTimeField(auto_now_add=True)
+    decision = models.CharField(max_length=12, choices=Decision.choices, default=Decision.OPEN)
+    reviewer = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.PROTECT, related_name="+")
+    reviewed_at = models.DateTimeField(null=True)
+    feedback = models.CharField(max_length=500, blank=True)
+
+    class Meta:
+        ordering = ["-pk"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["annotation", "version"], condition=models.Q(decision="open"), name="unique_pending_revision"
+            )
+        ]
+
+
+class ExperimentRecord(models.Model):
+    version = models.ForeignKey(MaterialVersion, on_delete=models.CASCADE, related_name="experiments")
+    code = models.ForeignKey(MaterialVersion, on_delete=models.CASCADE, related_name="+")
+    dataset = models.ForeignKey(MaterialVersion, on_delete=models.CASCADE, related_name="+")
+    output = models.ForeignKey(MaterialVersion, on_delete=models.CASCADE, related_name="+")
+    commit = models.CharField("代码提交号", max_length=80)
+    environment = models.TextField("运行环境与依赖", max_length=2000)
+    parameters = models.TextField("参数与执行步骤", max_length=4000)
+    seed = models.CharField("随机种子（确定性实验可填无）", max_length=100)
+    result = models.TextField("结果与复现标准", max_length=2000)
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    created_at = models.DateTimeField(auto_now_add=True)
+    verified_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, related_name="+")
+    verified_at = models.DateTimeField(null=True)
+    verification = models.CharField(max_length=500, blank=True)
+    reproduced = models.BooleanField(null=True)
+
+    class Meta:
+        ordering = ["-pk"]
+
+
+class ReadingMeeting(models.Model):
+    group = models.ForeignKey(ArchiveGroup, on_delete=models.CASCADE)
+    version = models.ForeignKey(MaterialVersion, on_delete=models.CASCADE)
+    title = models.CharField("组会主题", max_length=160)
+    date = models.DateField("会议日期")
+    presenter = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    pages = models.CharField("导读页码或章节", max_length=100)
+    questions = models.TextField("讨论问题", max_length=2000)
+    organizer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    conclusion = models.TextField(max_length=3000, blank=True)
+    follow_up = models.CharField(max_length=500, blank=True)
+    closed_at = models.DateTimeField(null=True)
+
+    class Meta:
+        ordering = ["-date", "-pk"]
+
+
+class ResearchHandover(models.Model):
+    class State(models.TextChoices):
+        PENDING = "pending", "待接收"
+        ACCEPTED = "accepted", "已接收"
+        COMPLETED = "completed", "已移交"
+        CANCELLED = "cancelled", "已撤销"
+
+    group = models.ForeignKey(ArchiveGroup, on_delete=models.CASCADE)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    recipient = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    manager = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    manifest = models.JSONField(default=list)
+    state = models.CharField(max_length=12, choices=State.choices, default=State.PENDING)
+    created_at = models.DateTimeField(auto_now_add=True)
+    accepted_at = models.DateTimeField(null=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-pk"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["group", "owner"],
+                condition=models.Q(state__in=["pending", "accepted"]),
+                name="one_active_handover",
+            )
+        ]
+
+
+class QualityDecision(models.Model):
+    material = models.ForeignKey(Material, on_delete=models.CASCADE, related_name="quality_decisions")
+    issue = models.CharField(max_length=20)
+    reason = models.CharField(max_length=300)
+    reviewer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    reviewed_at = models.DateTimeField(auto_now_add=True)
+    snapshot = models.DateTimeField()
+
+    class Meta:
+        indexes = [models.Index(fields=["material", "issue", "snapshot"], name="quality_decision_idx")]
+
+
+class FilterSubscription(models.Model):
+    started_at = models.DateTimeField(default=timezone.now)
+    saved_filter = models.OneToOneField(SavedFilter, on_delete=models.CASCADE, related_name="subscription")
+    next_run = models.DateTimeField(db_index=True)
+    last_run = models.DateTimeField()
+    weekly = models.BooleanField(default=True)
+
+
+class SubscriptionHit(models.Model):
+    subscription = models.ForeignKey(FilterSubscription, on_delete=models.CASCADE, related_name="hits")
+    material = models.ForeignKey(Material, on_delete=models.CASCADE)
+    version_key = models.PositiveBigIntegerField(default=0)
+    delivered_at = models.DateTimeField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["subscription", "material", "version_key"], name="unique_subscription_hit")
+        ]
+        indexes = [models.Index(fields=["subscription", "delivered_at"], name="subscription_batch_idx")]

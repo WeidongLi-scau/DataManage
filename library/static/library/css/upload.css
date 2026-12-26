@@ -812,3 +812,13 @@
     margin-block-start: var(--space-3);
   }
 }
+
+@layer pages {
+  .upload-destination {
+    background: var(--surface-accent);
+    color: var(--accent-ink);
+    border-inline-start: 3px solid var(--accent);
+    padding: var(--space-3) var(--space-4);
+    overflow-wrap: anywhere;
+  }
+}

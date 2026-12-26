@@ -242,7 +242,7 @@ docker compose exec web python manage.py bootstrap_admin
   30 3 * * 0 root cd /opt/TeamInfo && docker compose exec -T web python manage.py gc_storage --grace-hours 24 >/var/log/teaminfo-gc.log 2>&1
   ```
   如需使用 `systemd` 定时器，可分别创建 `teaminfo-maintenance.service`（`ExecStart=/usr/bin/docker compose -f /opt/TeamInfo/compose.yaml exec -T web sh -c "python manage.py clearsessions && python manage.py gc_storage --grace-hours 24"`）与每日 `OnCalendar=03:30` 的 `teaminfo-maintenance.timer`。
-- **拓扑验证、恢复演练与规模基准门禁脚本**：[`scripts/verify_topology.sh`](../../scripts/verify_topology.sh) 用于验证完整容器拓扑（临时环境变量对齐 `compose.yaml` 的 `TRUSTED_PROXY_CIDRS=127.0.0.1/32,10.250.10.0/24`，并以只读挂载 `./tests/integration:/app/tests/integration:ro` 向 `web` 容器注入集成测试），[`scripts/restore-check.sh`](../../scripts/restore-check.sh) 用于执行非破坏性恢复演练；[`scripts/benchmark_scale.py`](../../scripts/benchmark_scale.py) 支持 SQLite 与临时 PostgreSQL 引擎（`--db-engine sqlite|postgres`）、真实 UTF-8 大正文与分块造数（`--realistic-text-kb`、`--stored-files`）及 33 条核心 Web/API 路由的 SQL 查询上限校验（`--assert-sql-budget`，覆盖 `SQL_QUERY_BUDGETS`）。CI（[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)）在每次构建自动执行 `pip-audit` 依赖审计、`Validate Agent Skill, CLI, and Plugin Manifest`（校验 `SKILL.md < 500` 词、`marketplace.json`、CLI/安装器、`teaminfo_mcp.py` JSON-RPC `initialize`+`tools/list`+`resources/templates/list`+`prompts/list`+`--profile read` 禁令牌/禁硬删 Schema 与 `install.py --home` 安装/校验/卸载闭环）、真跑 `scripts/backup.sh --mode postgres` → `restore-check.sh` → `pg_restore` DR 演练，以及 `Scale SQL regression benchmark`（SQLite 与 PostgreSQL 32 KB 真实正文 `--assert-sql-budget` 门禁）。
+- **拓扑验证、恢复演练与规模基准门禁脚本**：[`scripts/verify_topology.sh`](../../scripts/verify_topology.sh) 用于验证完整容器拓扑（临时环境变量对齐 `compose.yaml` 的 `TRUSTED_PROXY_CIDRS=127.0.0.1/32,10.250.10.0/24`，并以只读挂载 `./tests/integration:/app/tests/integration:ro` 向 `web` 容器注入集成测试），[`scripts/restore-check.sh`](../../scripts/restore-check.sh) 用于执行非破坏性恢复演练；[`scripts/benchmark_scale.py`](../../scripts/benchmark_scale.py) 支持 SQLite 与临时 PostgreSQL 引擎（`--db-engine sqlite|postgres`）、真实 UTF-8 大正文与分块造数（`--realistic-text-kb`、`--stored-files`）及 37 条核心 Web/API 路由的 SQL 查询上限校验（`--assert-sql-budget`，覆盖 `SQL_QUERY_BUDGETS`）。CI（[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)）在每次构建自动执行 `pip-audit` 依赖审计、`Validate Agent Skill, CLI, and Plugin Manifest`（校验 `SKILL.md < 500` 词、`marketplace.json`、CLI/安装器、`teaminfo_mcp.py` JSON-RPC `initialize`+`tools/list`+`resources/templates/list`+`prompts/list`+`--profile read` 禁令牌/禁硬删 Schema 与 `install.py --home` 安装/校验/卸载闭环）、真跑 `scripts/backup.sh --mode postgres` → `restore-check.sh` → `pg_restore` DR 演练，以及 `Scale SQL regression benchmark`（SQLite 与 PostgreSQL 32 KB 真实正文 `--assert-sql-budget` 门禁）。
 
 ## 7. 备份与恢复
 
@@ -283,3 +283,10 @@ bash scripts/restore.sh --mode sqlite --archive ./backups/teaminfo-backup-sqlite
 ```
 
 > **说明**：Redis（临时队列）与 Meilisearch（可由 `rebuild_search_index` 重建）不纳入备份范围；PostgreSQL 数据库与 `files/` 目录共同构成完整事实源。
+
+## 8. 科研协作版本升级
+
+1. 备份数据库和文件，先在隔离副本检查 `python manage.py migrate --plan`。迁移 0030 建立科研协作记录，0031 增加必交规则、登录偏好、书目例外与订阅命中。默认登录资料检索，既有筛选不自动订阅。
+2. 在使用新代码的应用环境执行 `python manage.py migrate --noinput` 和 `python manage.py collectstatic --noinput`，按部署方式重启 Web、工作进程和维护服务。检查 `python manage.py check --deploy`，核对静态资源与上传存储挂载。
+3. 按第 6 节启用周期维护。用 `python manage.py run_maintenance --dry-run --json` 检查配置，演练不会发通知或推进订阅时间。正式运行的 `subscription_alerts_created` 为新建通知数。每天或每周为最小投递间隔，实际投递取决于维护调度。单条异常保持到期以便重试。科研和订阅通知仅进站内收件箱。
+4. 验收时用两组账号检查交付导出、撤权、旧批注复审、接收确认和订阅打开。大于 8 MiB 的 ZIP 可落到临时盘，注意容量与请求超时。生产回退前保留新增科研数据，逆迁移会删除相应表及字段，应优先恢复成套副本并核对附件。

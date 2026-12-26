@@ -65,6 +65,7 @@ _KV_SECRET_RE = re.compile(
     re.IGNORECASE,
 )
 
+INBOX_ONLY_KINDS = frozenset({Notification.Kind.SUBSCRIPTION, Notification.Kind.RESEARCH})
 NOTIFICATION_KIND_LABELS = {str(choice.value): str(choice.label) for choice in Notification.Kind}
 
 
@@ -1112,7 +1113,7 @@ def _is_webhook_creator_valid(webhook: NotificationWebhook) -> bool:
 
 
 def _matching_webhooks_for_notification(notification: Notification) -> list[NotificationWebhook]:
-    if not is_notification_accessible(notification):
+    if notification.kind in INBOX_ONLY_KINDS or not is_notification_accessible(notification):
         return []
 
     linked_groups = _notification_linked_groups(notification)
@@ -1183,6 +1184,7 @@ def _load_notification_for_dispatch(notification_id: int) -> Notification | None
         )
         .prefetch_related("material__groups")
         .filter(pk=notification_id)
+        .exclude(kind__in=INBOX_ONLY_KINDS)
         .first()
     )
 

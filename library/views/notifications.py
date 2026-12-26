@@ -24,6 +24,7 @@ from ..permissions import is_restricted_security_role, is_unrestricted_staff, ma
 from ..services import notifications as notifications_svc
 from ..services.audit import scrub_sensitive_audit_value
 from ..services.notifications import (
+    INBOX_ONLY_KINDS,
     NOTIFICATION_KIND_LABELS,
     WebhookSSRFError,
     _PinnedIPAdapter,
@@ -541,7 +542,7 @@ def manage_webhooks(request):
             raw_events = [strip_nul(v).strip() for v in request.POST.getlist("event_types") if strip_nul(v).strip()]
             is_active = request.POST.get("is_active") in {"on", "true", "1", "yes"}
 
-            valid_kinds = set(Notification.Kind.values)
+            valid_kinds = set(Notification.Kind.values) - INBOX_ONLY_KINDS
             selected_events = [ev for ev in dict.fromkeys(raw_events) if ev in valid_kinds]
 
             submitted_values = {
@@ -661,7 +662,7 @@ def manage_webhooks(request):
         )
     page_obj = Paginator(webhooks_qs, 30).get_page(request.GET.get("page"))
 
-    event_choices = [(str(k.value), str(k.label)) for k in Notification.Kind]
+    event_choices = [(str(k.value), str(k.label)) for k in Notification.Kind if k not in INBOX_ONLY_KINDS]
     webhook_rows = []
     for hook in page_obj.object_list:
         ev_list = hook.event_types if isinstance(hook.event_types, list) else []

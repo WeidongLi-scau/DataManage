@@ -1,0 +1,32 @@
+<section class="rd-panel">
+  <h2>从原文寻找答案</h2>
+  <p class="muted">在已提取的当前版本正文中匹配关键词，按相关度摘录原句。仅提供可追溯证据，未找到匹配时不推断结论。</p>
+  <form method="post">{% csrf_token %}
+    {% for item in selected %}<label class="rd-check"><input type="checkbox" checked name="material" value="{{ item.pk }}">{{ item.title }}</label>{% endfor %}
+    {% if not selected %}<label>查找范围<select name="collection"><option value="">全部授权资料</option>{% for c in collections %}<option value="{{ c.pk }}" {% if c == collection %}selected{% endif %}>{{ c.name }}</option>{% endfor %}</select></label>
+    {% else %}{% if collection %}<input type="hidden" name="collection" value="{{ collection.pk }}">{% endif %}<p class="muted">取消所有勾选后将检索{% if collection %}当前阅读清单{% else %}全部授权资料{% endif %}。</p>{% endif %}
+    <label>问题或关键词<input name="question" required maxlength="200" value="{{ question }}" placeholder="例如：tactile 或 触觉 滑移"></label>
+    <div class="rd-actions">{% for key,value in topics.items %}<label class="rd-check"><input type="radio" name="topic" value="{{ key }}" {% if key == topic %}checked{% endif %}>{{ value.0 }}</label>{% endfor %}</div>
+    <div class="rd-actions"><button class="button primary">查找证据</button>{% if rows %}<button name="export" value="1" class="button secondary">导出摘录与出处</button>{% endif %}<a href="{% url 'research_home' %}">选择多篇对比</a></div>
+  </form>
+</section>
+{% if question %}
+{% if comparison %}
+<section class="rd-panel"><h2>逐篇对照 · {{ comparison|length }} 篇</h2>
+  <div class="rd-grid">{% for item,hits in comparison %}
+    <article class="rd-item"><h3>{{ item.title }}</h3>
+      {% for hit in hits %}<p><a href="#evidence-{{ hit.ref }}">[{{ hit.ref }}]</a> {{ hit.sentence|truncatechars:130 }}</p>{% empty %}<p>无匹配证据</p>{% endfor %}
+    </article>
+  {% endfor %}</div>
+</section>
+{% endif %}
+<section class="rd-panel"><h2>原文摘录 · {{ rows|length }} 条</h2>
+  <p class="muted">匹配词 {{ terms }} · 每篇最多两条。省略号表示截断，请打开来源核实上下文。</p>
+  {% for row in rows %}<article id="evidence-{{ row.ref }}" class="rd-item">
+    <h3><a href="{% url 'material_detail' row.material_id %}?q={{ terms|urlencode }}{% if row.page_number %}&amp;page={{ row.page_number }}{% endif %}#sec-preview">[{{ forloop.counter }}] {{ row.title }}</a></h3>
+    <blockquote>{{ row.sentence }}</blockquote>
+    <a href="{% url 'version_preview' row.material_id row.version_id %}{% if row.page_number %}#page={{ row.page_number }}{% endif %}">原始版本 v{{ row.version_number }} · {% if row.page_number %}第 {{ row.page_number }} 页{% else %}无页码{% endif %} · 段落索引 {{ row.chunk_index }}</a>
+  </article>{% empty %}<p>没有足够的匹配证据。尝试缩短关键词、切换到研究问题或检查文件解析状态。</p>{% endfor %}
+  {% for item in missing %}<p class="muted">{{ item.title }} · 本次未提取到可引用的证据</p>{% endfor %}
+</section>
+{% endif %}

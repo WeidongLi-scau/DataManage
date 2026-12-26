@@ -150,6 +150,9 @@
                     </div>
                     <div class="nav-group" role="group" aria-labelledby="nav-group-collab">
                       <div id="nav-group-collab" class="nav-section-label">协作与工具</div>
+                      <a href="{% url 'research_home' %}" {% if url_name|slice:":9" == "research_" and url_name != "research_stats" %}aria-current="page"{% endif %} title="科研协作">
+                        {% ui_icon 'i-workbench' 'icon icon-nav' %}<span>科研协作</span>
+                      </a>
                       {% url 'notifications' as notifications_url %}
                       {% include 'library/partials/notification_bell.html' with notifications_url=notifications_url unread_notification_count=unread_notification_count %}
                       <a href="{% url 'collections_index' %}" {% if url_name == 'collections_index' or url_name == 'collection_detail' or url_name == 'manage_collections' or url_name == 'edit_collection' %}aria-current="page"{% endif %} title="合集与阅读清单">
@@ -320,6 +323,8 @@
         <a class="cmd-item" role="option" href="{% url 'projects' %}" data-cmd-keywords="项目 目录 文件夹 projects folders"><span class="cmd-item-main">{% ui_icon 'i-folder' %}项目资料与目录</span><small>目录</small></a>
         <a class="cmd-item" role="option" href="{% url 'publications' %}" data-cmd-keywords="成果 论文 引用 publications bibtex"><span class="cmd-item-main">{% ui_icon 'i-book' %}已发表成果</span><small>书目与引用</small></a>
         <a class="cmd-item" role="option" href="{% url 'publications_import_bib' %}" data-cmd-keywords="导入 bibtex 批量 import"><span class="cmd-item-main">{% ui_icon 'i-upload' %}批量导入 BibTeX</span><small>成果录入</small></a>
+        <a class="cmd-item" role="option" href="{% url 'research_home' %}" data-cmd-keywords="科研 交付 实验 组会 毕业 交接 复现 复审 research"><span class="cmd-item-main">{% ui_icon 'i-workbench' %}科研协作</span><small>交付、复现与组会</small></a>
+        <a class="cmd-item" role="option" href="{% url 'research_evidence' %}" data-cmd-keywords="证据 原文 对比 助手 evidence"><span class="cmd-item-main">{% ui_icon 'i-search' %}证据助手</span><small>查找带出处的原句</small></a>
         <a class="cmd-item" role="option" href="{% url 'research_stats' %}" data-cmd-keywords="科研 统计 看板 分区 ccf stats"><span class="cmd-item-main">{% ui_icon 'i-bar-chart' %}科研统计看板</span><small>年度发文与审阅</small></a>
         <a class="cmd-item" role="option" href="{% url 'upload' %}" data-cmd-keywords="上传 新增 文件 upload"><span class="cmd-item-main">{% ui_icon 'i-upload' %}上传资料</span><small>批量上传</small></a>
         <a class="cmd-item" role="option" href="{% url 'my_upload_batches' %}" data-cmd-keywords="我的上传 批次 batches"><span class="cmd-item-main">{% ui_icon 'i-list' %}我的上传批次</span><small>上传记录</small></a>

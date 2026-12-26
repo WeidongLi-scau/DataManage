@@ -19,6 +19,14 @@
             <code class="saved-filter-query">{{ sf.query_string }}</code>
           </div>
           <div class="saved-filter-manage-actions">
+            <form method="post" class="inline-action-form" action="{% url 'research_subscribe' sf.pk %}">{% csrf_token %}
+              <select name="frequency" aria-label="{{ sf.name }} 的站内订阅频率">
+                <option value="off">不订阅</option>
+                <option value="daily" {% if sf.subscription and not sf.subscription.weekly %}selected{% endif %}>每天</option>
+                <option value="weekly" {% if sf.subscription.weekly %}selected{% endif %}>每周</option>
+              </select>
+              <button class="button sm secondary">保存订阅</button>
+            </form>
             <a class="button sm secondary" href="{{ sf.target_base_url }}?{{ sf.query_string }}">应用筛选</a>
             <details class="saved-filter-rename-disclosure">
               <summary class="button sm ghost">重命名<span class="visually-hidden"> {{ sf.name }}</span></summary>

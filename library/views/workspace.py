@@ -9,7 +9,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Exists, F, OuterRef, Prefetch, Q
-from django.http import HttpResponse, JsonResponse, QueryDict
+from django.http import Http404, HttpResponse, JsonResponse, QueryDict
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import NoReverseMatch, reverse
 from django.utils import timezone
@@ -530,67 +530,73 @@ def workbench(request):
         .defer("current_version__extracted_text")
     )
 
-    assigned_reviews = list(
-        base_materials.filter(
-            assigned_reviewer=request.user,
-            lifecycle_status=Material.LifecycleStatus.IN_REVIEW,
-        ).order_by("due_date", "-updated_at", "-pk")[:12]
-    )
-    for item in assigned_reviews:
-        item.is_overdue = bool(item.due_date and item.due_date < today)
+    pages = {}
+    counts = {}
 
-    unassigned_in_review = []
+    def queue(key, queryset, size=12):
+        # Avoid a separate COUNT for the common single-page case.
+        items = list(queryset[: size + 1])
+        if len(items) > size:
+            paginator = Paginator(queryset, size)
+            page = paginator.get_page(request.GET.get("page") if request.GET.get("queue") == key else 1)
+            counts[key] = paginator.count
+            pages[key] = page
+            return items[:size] if page.number == 1 else list(page)
+        counts[key] = len(items)
+        return items
+
+    reviews = base_materials.filter(lifecycle_status=Material.LifecycleStatus.IN_REVIEW).order_by(
+        F("due_date").asc(nulls_last=True), "-updated_at", "-pk"
+    )
+    mine = reviews.filter(assigned_reviewer=request.user)
+    unassigned = reviews.filter(assigned_reviewer__isnull=True)
     can_manage_any_group = False
-    managed_ids_for_queue = None
     if not is_restricted_security_role(request.user):
         if is_unrestricted_staff(request.user):
             can_manage_any_group = True
-            unassigned_in_review = list(
-                base_materials.filter(
-                    lifecycle_status=Material.LifecycleStatus.IN_REVIEW,
-                    assigned_reviewer__isnull=True,
-                ).order_by("due_date", "-updated_at", "-pk")[:12]
-            )
-        else:
-            managed_ids = managed_group_id_set(request.user)
-            if managed_ids:
-                can_manage_any_group = True
-                managed_ids_for_queue = managed_ids
-                unassigned_in_review = list(
-                    base_materials.filter(
-                        lifecycle_status=Material.LifecycleStatus.IN_REVIEW,
-                        assigned_reviewer__isnull=True,
-                    )
-                    .filter(
-                        Exists(
-                            Material.groups.through.objects.filter(
-                                material_id=OuterRef("pk"),
-                                archivegroup_id__in=managed_ids,
-                            )
-                        )
-                    )
-                    .order_by("due_date", "-updated_at", "-pk")[:12]
+        elif managed_ids := managed_group_id_set(request.user):
+            can_manage_any_group = True
+            unassigned = unassigned.filter(
+                Exists(
+                    Material.groups.through.objects.filter(material_id=OuterRef("pk"), archivegroup_id__in=managed_ids)
                 )
-    for item in unassigned_in_review:
+            )
+            unassigned = unassigned.exclude(
+                Exists(
+                    Material.groups.through.objects.filter(
+                        material_id=OuterRef("pk"), archivegroup__is_active=True
+                    ).exclude(archivegroup_id__in=managed_ids)
+                )
+            )
+    focus = request.GET.get("queue")
+    if focus in {"reviews", "unassigned_reviews"} and request.GET.get("focus") == "1":
+        if focus == "unassigned_reviews" and not can_manage_any_group:
+            raise Http404
+        qs = mine if focus == "reviews" else unassigned
+        due = request.GET.get("due", "")
+        if due == "late":
+            qs = qs.filter(due_date__lt=today)
+        elif due == "today":
+            qs = qs.filter(due_date=today)
+        elif due == "none":
+            qs = qs.filter(due_date=None)
+        else:
+            due = ""
+        page = Paginator(qs, 20).get_page(request.GET.get("page"))
+        return render(request, "library/review_queue.html", dict(page=page, focus=focus, due=due, today=today))
+    assigned_reviews = queue("reviews", mine)
+    unassigned_in_review = queue("unassigned_reviews", unassigned if can_manage_any_group else reviews.none())
+    for item in assigned_reviews + unassigned_in_review:
         item.is_overdue = bool(item.due_date and item.due_date < today)
-    unassigned_queue_params = {"lifecycle_status": Material.LifecycleStatus.IN_REVIEW, "view": "table"}
-    if managed_ids_for_queue and len(managed_ids_for_queue) == 1:
-        unassigned_queue_params["group"] = str(next(iter(managed_ids_for_queue)))
-    home_base_url = _safe_reverse("home") or "/"
-    unassigned_review_queue_url = f"{home_base_url}?{urlencode(unassigned_queue_params)}"
-
-    my_drafts = list(
-        base_materials.filter(
-            uploaded_by=request.user,
-            lifecycle_status=Material.LifecycleStatus.DRAFT,
-        ).order_by("-updated_at", "-pk")[:12]
+    unassigned_review_queue_url = "?queue=unassigned_reviews&lifecycle_status=in_review&focus=1"
+    my_drafts = queue(
+        "drafts",
+        base_materials.filter(uploaded_by=request.user, lifecycle_status=Material.LifecycleStatus.DRAFT).order_by(
+            "-updated_at", "-pk"
+        ),
     )
-
-    upcoming_deadlines = list(
-        base_materials.filter(
-            due_date__isnull=False,
-            due_date__lte=deadline_cutoff,
-        ).order_by("due_date", "-updated_at", "-pk")[:15]
+    upcoming_deadlines = queue(
+        "deadlines", base_materials.filter(due_date__lte=deadline_cutoff).order_by("due_date", "-updated_at", "-pk"), 15
     )
     for item in upcoming_deadlines:
         item.is_overdue = item.due_date < today
@@ -603,12 +609,9 @@ def workbench(request):
         .defer(None)
         .values("pk")
     )
-    mention_token = f"@{request.user.username}"
-    mention_re = re.compile(
-        rf"(?<![A-Za-z0-9_@.-])@{re.escape(request.user.username)}(?![A-Za-z0-9_.-])",
-        re.IGNORECASE,
-    )
-    raw_annotations = list(
+    mention = rf"(^|[^A-Za-z0-9_@.-])@{re.escape(request.user.username)}($|[^A-Za-z0-9_.-])"
+    raw_annotations = queue(
+        "annotations",
         MaterialAnnotation.objects.filter(
             is_resolved=False,
             parent__isnull=True,
@@ -619,8 +622,8 @@ def workbench(request):
             | Q(material__assigned_reviewer=request.user)
             | Q(author=request.user)
             | Q(replies__author=request.user)
-            | Q(body__icontains=mention_token)
-            | Q(replies__body__icontains=mention_token)
+            | Q(body__iregex=mention)
+            | Q(replies__body__iregex=mention)
         )
         .distinct()
         .select_related("material", "material__folder", "material__folder__group", "author")
@@ -630,22 +633,10 @@ def workbench(request):
                 queryset=MaterialAnnotation.objects.select_related("author").order_by("created_at", "pk"),
             )
         )
-        .order_by("-updated_at", "-pk")[:24]
+        .order_by("-updated_at", "-pk"),
     )
     unresolved_annotations = []
     for ann in raw_annotations:
-        is_direct = (
-            ann.author_id == request.user.pk
-            or ann.material.uploaded_by_id == request.user.pk
-            or ann.material.assigned_reviewer_id == request.user.pk
-            or any(rep.author_id == request.user.pk for rep in ann.replies.all())
-        )
-        if not is_direct:
-            is_mentioned = bool(
-                mention_re.search(ann.body or "") or any(mention_re.search(rep.body or "") for rep in ann.replies.all())
-            )
-            if not is_mentioned:
-                continue
         ann.reply_count = len(ann.replies.all())
         hint_target = parse_location_hint(ann.location_hint)
         ann.target_page = hint_target["num"] if (hint_target and hint_target["kind"] == "page") else None
@@ -657,8 +648,6 @@ def workbench(request):
         else:
             ann.jump_url = ""
         unresolved_annotations.append(ann)
-        if len(unresolved_annotations) >= 12:
-            break
 
     notif_qs = Notification.objects.filter(recipient=request.user, is_read=False).filter(
         Q(material__isnull=True) | Q(material_id__in=accessible_mat_pks)
@@ -668,23 +657,26 @@ def workbench(request):
             notif_qs = notif_qs.filter(Q(group__isnull=True) | Q(group_id__in=allowed_group_ids))
         else:
             notif_qs = notif_qs.filter(group__isnull=True)
-    unread_notifications = list(
-        notif_qs.select_related("actor", "material", "group").order_by("-created_at", "-pk")[:10]
+    unread_notifications = queue(
+        "notifications", notif_qs.select_related("actor", "material", "group").order_by("-created_at", "-pk"), 10
     )
 
-    expiring_pats = list(
+    expiring_pats = queue(
+        "tokens",
         PersonalAccessToken.objects.filter(
             user=request.user,
             revoked_at__isnull=True,
             expires_at__isnull=False,
             expires_at__gt=now,
             expires_at__lte=pat_cutoff,
-        ).order_by("expires_at", "-pk")[:10]
+        ).order_by("expires_at", "-pk"),
+        10,
     )
     for tok in expiring_pats:
         tok.days_remaining = max(0, (tok.expires_at - now).days)
 
-    pending_batches = list(
+    pending_batches = queue(
+        "batches",
         UploadBatch.objects.filter(created_by=request.user)
         .annotate(
             total_count=Count("items"),
@@ -708,7 +700,8 @@ def workbench(request):
             ),
         )
         .filter(Q(failed_count__gt=0) | Q(pending_count__gt=0))
-        .order_by("-created_at", "-pk")[:10]
+        .order_by("-created_at", "-pk"),
+        10,
     )
 
     if allowed_group_ids is not None and not allowed_group_ids:
@@ -758,15 +751,7 @@ def workbench(request):
             }
         )
 
-    wb_card_counts = {
-        "reviews": len(assigned_reviews),
-        "unassigned_reviews": len(unassigned_in_review),
-        "drafts": len(my_drafts),
-        "deadlines": len(upcoming_deadlines),
-        "annotations": len(unresolved_annotations),
-        "notifications": len(unread_notifications),
-        "tokens": len(expiring_pats),
-    }
+    wb_card_counts = counts
     wb_empty_cards = []
     if not assigned_reviews:
         wb_empty_cards.append({"key": "reviews", "anchor_id": "wb-reviews", "label": "待审任务", "count": 0})
@@ -815,6 +800,7 @@ def workbench(request):
             "continue_reading_items": recent_visits,
             "wb_empty_cards": wb_empty_cards,
             "wb_card_counts": wb_card_counts,
+            "pages": pages,
             "notifications_url": notifications_url,
             "workbench_url": _safe_reverse("workbench"),
         },
@@ -914,7 +900,7 @@ def saved_filters(request):
         messages.success(request, f"已保存筛选组合“{sf.name}”。")
         return redirect(next_url)
 
-    qs = SavedFilter.objects.filter(user=request.user)
+    qs = SavedFilter.objects.filter(user=request.user).select_related("subscription")
     raw_scope_filter = request.GET.get("scope")
     if raw_scope_filter is not None and strip_nul(raw_scope_filter).strip():
         scope_filter = parse_saved_filter_scope(raw_scope_filter, default=None)

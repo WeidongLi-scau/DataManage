@@ -1,0 +1,38 @@
+{% load library_extras %}
+{% if groups %}
+<section class="rd-panel">
+  <h2>发起离组交接</h2>
+  <p>发起后由接收人逐项核对，再由负责人执行。只移交单项目资料的所有权，跨项目资料须另行核查。审阅职责和成员权限保持不变。</p>
+  <form method="get" class="rd-search"><label>项目<select name="group" required><option value="">请选择项目</option>{% for g in groups %}<option value="{{ g.pk }}" {% if group == g %}selected{% endif %}>{{ g }}</option>{% endfor %}</select></label><button class="button secondary">查看成员</button></form>
+  {% if group %}<form method="post">{% csrf_token %}<input type="hidden" name="group" value="{{ group.pk }}">
+    <div class="rd-grid">
+    <label>离组成员<select name="owner" required><option value="">请选择</option>{% for person in people %}<option value="{{ person.pk }}">{{ person|display_name }} ({{ person.username }})</option>{% endfor %}</select></label>
+    <label>接收人<select name="recipient" required><option value="">请选择</option>{% for person in people %}<option value="{{ person.pk }}">{{ person|display_name }} ({{ person.username }})</option>{% endfor %}</select></label>
+    </div>
+    <button class="button primary" name="action" value="start">生成清单并请接收人核对</button>
+  </form>{% endif %}
+</section>
+{% endif %}
+<section class="rd-panel">
+  <h2>交接记录</h2>
+  {% for t in page %}
+  <article class="rd-item">
+    <div class="rd-line"><h3>{{ t.group }} · {{ t.owner|display_name }} → {{ t.recipient|display_name }}</h3><span class="badge-neutral">{{ t.get_state_display }}</span></div>
+    <p>发起人 {{ t.manager|display_name }} · {{ t.created_at|date:"Y-m-d H:i" }} {% if t.accepted_at %}· 接收确认 {{ t.accepted_at|date:"Y-m-d H:i" }}{% endif %}</p>
+    <p>原成员当前尚有 {{ t.reviews }} 条待审任务，请单独改派。</p>
+    {% if t.items %}<p>缺附件 {{ t.missing }} 份 · 交接不补齐附件，请单独核查。</p><details><summary>核对 {{ t.items|length }} 份资料</summary>
+      {% for m in t.items %}<p><a href="{% url 'research_record' m.pk %}">{{ m.title }}</a> · {% if m.current_version_id %}v{{ m.current_version.version_number }}{% else %}缺附件{% endif %} · {{ m.get_lifecycle_status_display }}{% if m.changed %} · 已换版{% endif %}</p>{% endfor %}
+    </details>{% else %}<p>清单范围已变化，请联系负责人。</p>{% endif %}
+    {% if t.state == 'pending' or t.state == 'accepted' %}
+    <form method="post">{% csrf_token %}<input type="hidden" name="ticket" value="{{ t.pk }}"><input type="hidden" name="group" value="{{ t.group_id }}">
+      {% if t.items and t.recipient == request.user and t.state == 'pending' %}<button class="button secondary" name="action" value="receive">已核对清单，确认接收</button>{% endif %}
+      {% if t.recipient == request.user and t.state == 'pending' %}<button class="button ghost" name="action" value="decline">退回交接</button>{% endif %}
+      {% if t.can_manage %}
+        {% if t.items and t.state == 'accepted' %}<label class="rd-check"><input type="checkbox" name="confirm" value="yes" required>确认变更以上资料的所有权</label><button class="button secondary" name="action" value="complete">执行移交</button>{% endif %}
+        <button class="button ghost" formnovalidate name="action" value="cancel">撤销本次交接</button>
+      {% endif %}
+    </form>
+    {% endif %}
+  </article>
+  {% empty %}<p class="muted">暂无交接记录。</p>{% endfor %}
+</section>

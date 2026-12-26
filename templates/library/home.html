@@ -242,7 +242,7 @@
       <a class="clear-filters" href="{% url 'home' %}">重置全部</a>
       {% if current_filter_query %}
         <details class="save-filter-disclosure" data-save-filter-disclosure>
-          <summary class="button sm ghost" data-save-preset>保存筛选组合</summary>
+          <summary class="button sm ghost" data-save-preset aria-label="保存筛选组合">保存<span class="filter-save-suffix">筛选组合</span></summary>
           <form method="post" action="{% url 'saved_filters' %}" class="save-filter-form" data-save-filter-form>
             {% csrf_token %}
             <input type="hidden" name="scope" value="home">
@@ -275,7 +275,7 @@
     {% elif passage_hits %}
       <ol id="passage-results-list" class="passage-list" data-kbd-list data-quick-preview-scope>
         {% for hit in passage_hits %}
-          <li class="passage-card{% if hit.same_doc_prev %} is-same-doc-continuation{% endif %}" data-kbd-item>
+          <li id="hit-{{ forloop.counter }}" tabindex="-1" class="passage-card{% if hit.same_doc_prev %} is-same-doc-continuation{% endif %}" data-kbd-item>
             <div class="passage-card-head">
               <div class="passage-card-title-wrap">
                 {% if hit.same_doc_prev %}
@@ -347,7 +347,9 @@
           {% endif %}
           <label class="select-all-inline" data-js-only><input type="checkbox" data-select-page> 全选本页</label>
         </div>
-        <div class="results-controls">
+        <details class="responsive-tools result-options" data-responsive-tools open>
+          <summary class="button sm secondary">排序与视图</summary>
+          <div class="results-controls">
           <label class="results-sort-control">
             <span class="visually-hidden">排序方式</span>
             <select name="sort" form="home-search-form" data-searchable="false" data-sort-autosubmit aria-label="排序方式">
@@ -371,7 +373,8 @@
             <button type="button" data-density-set="compact" aria-pressed="{% if ui_density == 'compact' %}true{% else %}false{% endif %}" title="紧凑密度 (44px)" aria-label="紧凑行高">{% ui_icon 'i-density-compact' %}</button>
           </div>
           {% include 'library/partials/search_view_toggle.html' %}
-        </div>
+          </div>
+        </details>
       </div>
 
       <div class="bulk-selection-toolbar" data-sticky-bar>

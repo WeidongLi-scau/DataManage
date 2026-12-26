@@ -31,13 +31,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--routes",
         default="",
-        help="Comma-separated route names to capture (default: all 15 routes). Login always runs if auth is needed.",
+        help="Comma-separated route names to capture (default: all routes). Login always runs if auth is needed.",
     )
     parser.add_argument(
         "--contexts",
         default="",
-        help="Comma-separated context labels from {1440-light,1440-dark,390-light} (default: all 3).",
+        help="Comma-separated context labels from {1440-light,1440-dark,1280-light,390-light,320-light} (default: all 5).",
     )
+    parser.add_argument("--busy", action="store_true", help="Include 20 pending reviews with a single overdue item.")
+    parser.add_argument("--member", action="store_true", help="Capture a non-manager's authorized routes.")
     return parser.parse_args()
 
 
@@ -357,6 +359,18 @@ def main() -> int:
             is_resolved=False,
         )
 
+        actor = li if args.member else admin
+        if args.busy:
+            from django.utils import timezone
+
+            for n in range(20):
+                Material.objects.create(
+                    title=f"实验方案 {n + 1:02d} · 多传感器标定与多模态模型消融实验",
+                    assigned_reviewer=actor,
+                    uploaded_by=wang,
+                    lifecycle_status="in_review",
+                    due_date=timezone.localdate() - datetime.timedelta(days=1) if n == 0 else None,
+                ).groups.add(g1)
         all_routes = [
             ("login", "/login/", False),
             ("home", "/", True),
@@ -372,11 +386,23 @@ def main() -> int:
             ("manage_home", "/manage/", True),
             ("upload", "/upload/", True),
             ("starred", "/workspace/starred/", True),
+            ("research", "/research/", True),
+            ("record", f"/research/materials/{pdf_main.pk}/", True),
+            ("evidence", "/research/evidence/?question=tactile", True),
+            ("quality", "/research/quality/", True),
+            ("handover", f"/research/handover/?group={g1.pk}", True),
+            ("meetings", "/research/meetings/", True),
             ("account", "/account/", True),
         ]
+        if args.member:
+            all_routes = [row for row in all_routes if row[0] not in {"manage_home", "handover"}]
+        if args.busy:
+            all_routes.append(("review_queue", "/workbench/?queue=reviews&focus=1", True))
         all_contexts = [
             {"label": "1440-light", "w": 1440, "h": 900, "scheme": "light"},
             {"label": "1440-dark", "w": 1440, "h": 900, "scheme": "dark"},
+            {"label": "1280-light", "w": 1280, "h": 800, "scheme": "light"},
+            {"label": "320-light", "w": 320, "h": 640, "scheme": "light"},
             {"label": "390-light", "w": 390, "h": 844, "scheme": "light"},
         ]
 
@@ -422,7 +448,14 @@ for (const c of payload.contexts) {
         const h1 = document.querySelector("main h1, h1");
         const h1Top = h1 ? Math.round(h1.getBoundingClientRect().top) : null;
         const out = { overflow, h1Top };
-        if (routeName === "home") {
+        if (routeName === "workbench") {
+          out.firstReview = document.querySelector("#wb-reviews li")?.getBoundingClientRect().top;
+        }
+        if (routeName === "directory_folder") {
+          out.firstFolder = document.querySelector(".folder-select-form li")?.getBoundingClientRect().top;
+          out.firstMaterial = document.querySelector(".material-row")?.getBoundingClientRect().top;
+        }
+        if (routeName === "home" || routeName === "search_tactile") {
           const list = document.querySelector("#material-results-list, .material-list, .results-list");
           out.resultsTop = list ? Math.round(list.getBoundingClientRect().top) : null;
           const rows = Array.from(document.querySelectorAll(".material-row, .material-card, [data-material-row]"));
@@ -471,7 +504,7 @@ return { results, metrics };
                     "routes": routes,
                     "contexts": [ctx_cfg],
                     "out": str(out_dir),
-                    "user": admin.username,
+                    "user": actor.username,
                     "pw": DEFAULT_E2E_PASSWORD,
                     "captureLogin": capture_login,
                 },
@@ -485,7 +518,10 @@ return { results, metrics };
             encoding="utf-8",
         )
         print(json.dumps({"results": all_results, "metrics": all_metrics}, ensure_ascii=False, indent=1))
-        return 0
+        return int(
+            any(line.startswith("ERR ") for line in all_results)
+            or any(row.get("overflow") for row in all_metrics.values())
+        )
     finally:
         server.stop()
 

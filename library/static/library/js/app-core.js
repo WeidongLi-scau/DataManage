@@ -2402,3 +2402,25 @@
     initStatusPolling(document);
   });
 })();
+
+// Keep native disclosures operable without JavaScript. Desktop restores the
+// full toolbar, while mobile remembers each explicit expansion until navigation.
+(() => {
+  const tools = document.querySelectorAll?.("details[data-responsive-tools]") || [];
+  if (!tools.length || !window.matchMedia) return;
+  const narrow = window.matchMedia("(max-width: 48rem)");
+  for (const tool of tools) {
+    let expanded = tool.hasAttribute("data-keep-open");
+    const summary = tool.querySelector("summary");
+    summary.addEventListener("click", () => {
+      if (narrow.matches) expanded = !tool.open;
+    });
+    const sync = () => {
+      const wasFocused = tool.contains(document.activeElement);
+      tool.open = !narrow.matches || expanded || wasFocused;
+      tool.dataset.ready = "1";
+    };
+    sync();
+    narrow.addEventListener?.("change", sync);
+  }
+})();

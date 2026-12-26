@@ -1,0 +1,105 @@
+{% extends 'library/base.html' %}{% load static library_extras %}
+{% block title %}{% if material %}{{ material.title }} · {% endif %}科研协作 · 组内资料库{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/research.css' %}">{% endblock %}
+{% block content %}
+<div class="research">
+  <header class="page-heading page-header">
+    <div class="page-header-main"><h1>{% if material %}{{ material.title }}{% elif saved %}{{ saved.name }} · 订阅更新{% else %}科研协作{% endif %}</h1></div>
+    <div class="heading-actions">
+      {% if material %}<a class="button secondary" href="{% url 'material_detail' material.pk %}">返回资料</a>
+      {% else %}<a class="button secondary" href="{% url 'saved_filters' %}">管理订阅</a>{% endif %}
+    </div>
+  </header>
+  <nav class="rd-nav" aria-label="科研协作栏目">
+    <a href="{% url 'research_home' %}" {% if active == 'records' %}aria-current="true"{% endif %}>科研档案</a>
+    <a href="{% url 'research_evidence' %}" {% if active == 'evidence' %}aria-current="true"{% endif %}>证据助手</a>
+    <a href="{% url 'research_meetings' %}" {% if active == 'meetings' %}aria-current="true"{% endif %}>组会</a>
+    <a href="{% url 'research_handover' %}" {% if active == 'handover' %}aria-current="true"{% endif %}>毕业交接</a>
+    <a href="{% url 'research_quality' %}" {% if active == 'quality' %}aria-current="true"{% endif %}>书目核对</a>
+  </nav>
+  {% if material %}
+    {% include 'library/partials/research_record.html' %}
+  {% elif active == 'evidence' %}
+    {% include 'library/partials/research_evidence.html' %}
+  {% elif active == 'handover' %}
+    {% include 'library/partials/research_handover.html' %}
+  {% elif active == 'meetings' %}
+    <section class="rd-panel">
+      <h2>组会与导读</h2>
+      <nav class="rd-actions" aria-label="组会状态"><a class="button sm secondary" href="?" {% if not status %}aria-current="true"{% endif %}>全部</a><a class="button sm secondary" href="?status=open" {% if status == 'open' %}aria-current="true"{% endif %}>待讨论</a><a class="button sm secondary" href="?status=closed" {% if status == 'closed' %}aria-current="true"{% endif %}>已记录</a></nav><p class="muted">从科研档案选择资料并安排导读。每次讨论保留原始版本、结论和后续行动。</p>
+      {% for meeting in page %}
+        <article class="rd-item">
+          <div class="rd-line"><h3>{{ meeting.title }}</h3><span class="badge-neutral">{{ meeting.date|date:"Y-m-d" }}</span></div>
+          <p>{{ meeting.group }} · 导读人 {{ meeting.presenter|display_name }} · {{ meeting.pages }}</p>
+          <a href="{% url 'version_preview' meeting.version.material_id meeting.version_id %}">{{ meeting.version }}</a>
+          <p>{{ meeting.questions|linebreaksbr }}</p>
+          {% if meeting.closed_at %}<h4>讨论结论</h4><p>{{ meeting.conclusion|linebreaksbr }}</p><p>后续行动 · {{ meeting.follow_up }}</p>
+          {% elif request.user == meeting.presenter or request.user == meeting.organizer %}
+            <details><summary>记录会议结论</summary>
+              <form method="post">{% csrf_token %}<input type="hidden" name="meeting" value="{{ meeting.pk }}">
+                <label>讨论结论<textarea required name="conclusion" maxlength="3000"></textarea></label>
+                <label>后续行动与责任人<input required name="follow_up" maxlength="500"></label>
+                <button class="button secondary">完成组会</button>
+              </form>
+            </details>
+          {% endif %}
+        </article>
+      {% empty %}<p>还没有组会安排。<a href="{% url 'research_home' %}">选择导读资料</a></p>{% endfor %}
+    </section>
+  {% else %}
+    {% if active == 'quality' %}
+      <section class="rd-panel"><h2>书目质量检查</h2>
+        <p class="muted">同一成果可能有多个缺项。按原文核对后编辑，系统不会自动改写书目。</p>
+        <div class="rd-actions">{% for key,label,count in issues %}<a class="button secondary" href="?issue={{ key }}&amp;reviewed={{ reviewed|yesno:'1,0' }}" {% if issue == key %}aria-current="true"{% endif %}>{{ label }} · {{ count }}</a>{% endfor %}</div>
+        <a href="?issue={{ issue }}&amp;reviewed={{ reviewed|yesno:'0,1' }}">{% if reviewed %}返回待核对{% else %}查看已说明的例外{% endif %}</a>
+        <div class="rd-actions"><a href="{% url 'suggested_metadata_queue' %}">核对提取建议</a><a href="{% url 'publications_match_pdfs' %}">批量匹配 PDF</a></div>
+      </section>
+    {% elif breakdown %}
+      <div class="rd-line"><h2>{{ breakdown }}</h2><a href="{{ stats_url }}">返回同范围统计</a></div>
+    {% elif active == 'records' %}
+      {% if collection %}<div class="rd-line"><h2>阅读清单 · {{ collection.name }}</h2><a href="{% url 'collection_detail' collection.pk %}">返回清单</a></div>{% endif %}
+      <form class="rd-panel rd-search" method="get">{% if collection %}<input type="hidden" name="collection" value="{{ collection.pk }}">{% endif %}<label>查找研究资料<input type="search" name="q" maxlength="160" placeholder="标题、文件名或 DOI" value="{{ query }}"></label><button class="button primary">搜索</button></form>
+    {% endif %}
+    <section class="rd-panel">
+      <div class="rd-line"><h2>{% if saved %}新增与换版{% else %}资料{% endif %} · {{ page.paginator.count }}</h2></div>
+      {% if active == "quality" %}
+        {% for item in page %}
+          <article class="rd-item">
+            <h3><a href="{% url 'material_detail' item.pk %}#sec-metadata">{{ item.title }}</a></h3>
+            <p class="muted">当前书目 · 年份 {{ item.publication.publication_year|default:"未填" }} · 出版日期 {{ item.publication.publication_date|date:"Y-m-d"|default:"未填" }} · DOI {{ item.publication.doi|default:"未填" }} · {% firstof item.publication.journal_name item.publication.booktitle "未填来源" %}</p>
+            {% if item.decision %}<p>例外说明 · {{ item.decision.reason }}</p>{% endif %}
+            <div class="rd-actions">
+              <a href="{% url 'material_detail' item.pk %}#sec-metadata">查看与修订</a>
+              {% if item.can_review %}
+                <details><summary>{% if reviewed %}恢复核对{% else %}标记例外{% endif %}</summary>
+                  <form method="post">{% csrf_token %}<input type="hidden" name="material" value="{{ item.pk }}"><input type="hidden" name="snapshot" value="{{ item.updated_at.isoformat }}">
+                    {% if not reviewed %}<label>原因（资料更新后重新检查）<input name="reason" required maxlength="300"></label>{% endif %}
+                    <button class="button secondary">{% if reviewed %}移回待核对{% else %}记录例外{% endif %}</button>
+                  </form>
+                </details>
+              {% endif %}
+            </div>
+          </article>
+        {% empty %}<p>当前没有符合条件的成果。</p>{% endfor %}
+      {% else %}
+      <form action="{% url 'research_evidence' %}" method="get">
+        <div class="rd-line"><p class="muted">打开档案核对交付、答复批注、登记复现或安排导读。</p><button class="button secondary">对比所选资料（最多 6 项）</button></div>
+        {% for item in page %}
+          <div class="rd-row">
+            <input aria-label="选择 {{ item.title }}" type="checkbox" name="material" value="{{ item.pk }}">
+            <div><a class="rd-title" href="{% url 'research_record' item.pk %}">{{ item.title }}</a>
+            <p class="muted">{{ item.get_record_type_display }} · {% if item.current_version_id %}v{{ item.current_version.version_number }}{% else %}仅书目{% endif %} · {{ item.get_lifecycle_status_display }} · {{ item.updated_at|date:"Y-m-d" }}</p></div>
+            {% if collection %}<a class="button sm ghost" href="{% url 'research_record' item.pk %}#schedule">安排导读</a>{% else %}<a class="button sm ghost" href="{% url 'material_detail' item.pk %}">查看资料</a>{% endif %}
+          </div>
+        {% empty %}<p class="muted">当前范围内没有符合条件的资料。</p>{% endfor %}
+      </form>
+      {% endif %}
+    </section>
+  {% endif %}
+  {% if page.has_other_pages %}<nav class="rd-actions" aria-label="翻页">
+    {% if page.has_previous %}<a class="button secondary" href="?{{ params }}&amp;page={{ page.previous_page_number }}">上一页</a>{% endif %}
+    <span>{{ page.number }} / {{ page.paginator.num_pages }}</span>
+    {% if page.has_next %}<a class="button secondary" href="?{{ params }}&amp;page={{ page.next_page_number }}">下一页</a>{% endif %}
+  </nav>{% endif %}
+</div>
+{% endblock %}

@@ -17,6 +17,7 @@
     </div>
   </div>
   <div class="heading-actions">
+    <a class="button ghost" href="{% url 'research_quality' %}">书目核对</a>
     <a class="button primary" href="{% url 'publications_import_bib' %}">批量导入 BibTeX / RIS</a>
     <button type="button" class="button secondary pub-export-trigger" command="toggle-popover" commandfor="pub-export-popover" data-popover-trigger="pub-export-popover" aria-haspopup="menu" aria-expanded="false" aria-controls="pub-export-popover" data-js-only>导出 {% ui_icon 'i-chevron-down' %}</button>
     <div id="pub-export-popover" popover="auto" class="action-popover" data-anchored-popover role="menu" aria-label="导出成果格式">
@@ -202,6 +203,8 @@
 </search>
 
 {% if year_summary or journal_summary or role_summary or partition_summary or ccf_summary %}
+  <details class="responsive-tools publication-insights" data-responsive-tools open>
+    <summary class="button secondary">查看成果分布</summary>
   <section class="pub-overview-strip" aria-label="成果分布概览">
     {% if role_summary %}
       <div class="pub-overview-group">
@@ -254,6 +257,7 @@
       </div>
     {% endif %}
   </section>
+  </details>
 {% endif %}
 
 <section class="workflow-section" aria-labelledby="pub-list-heading">

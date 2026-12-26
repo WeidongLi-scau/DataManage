@@ -11,8 +11,8 @@ from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Count, Exists, OuterRef, Prefetch, Q, Sum, Value
-from django.db.models.functions import Concat
+from django.db.models import Count, Exists, Min, OuterRef, Prefetch, Q, Subquery, Sum, Value
+from django.db.models.functions import Coalesce, Concat
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import NoReverseMatch, reverse
@@ -237,6 +237,7 @@ def management_home(request):
             Q(material__folder__isnull=True) | Q(material__folder__deleted_at__isnull=True)
         )
         ver_agg = MaterialVersion.objects.aggregate(
+            oldest_pending=Min("created_at", filter=visible_version_q & Q(status=MaterialVersion.Status.PENDING)),
             failed_count=Count("pk", filter=visible_version_q & Q(status=MaterialVersion.Status.FAILED)),
             pending_count=Count(
                 "pk",
@@ -255,6 +256,7 @@ def management_home(request):
             "queue_mode": "RQ 异步队列" if getattr(settings, "USE_RQ", False) else "同步处理",
             "storage_bytes": storage_bytes,
             "disk_free_bytes": disk_free_bytes,
+            "oldest_pending": ver_agg["oldest_pending"],
             "pending_count": int(ver_agg.get("pending_count") or 0),
             "failed_count": int(ver_agg.get("failed_count") or 0),
         }
@@ -939,15 +941,26 @@ def manage_groups(request, group_id=None):
         messages.success(request, "项目/课题分组已保存。")
         return redirect("manage_groups")
     query = _clean_query(request)
+    # Aggregate separately to avoid multiplying members by documents per group.
+    material_counts = (
+        Material.groups.through.objects.filter(archivegroup_id=OuterRef("pk"), material__deleted_at__isnull=True)
+        .filter(Q(material__folder__isnull=True) | Q(material__folder__deleted_at__isnull=True))
+        .order_by()
+        .values("archivegroup_id")
+        .annotate(total=Count("pk"))
+        .values("total")
+    )
+    member_counts = (
+        ArchiveGroup.members.through.objects.filter(archivegroup_id=OuterRef("pk"))
+        .order_by()
+        .values("archivegroup_id")
+        .annotate(total=Count("pk"))
+        .values("total")
+    )
     groups_qs = (
         ArchiveGroup.objects.annotate(
-            member_count=Count("members", distinct=True),
-            material_count=Count(
-                "materials",
-                filter=Q(materials__deleted_at__isnull=True)
-                & (Q(materials__folder__isnull=True) | Q(materials__folder__deleted_at__isnull=True)),
-                distinct=True,
-            ),
+            member_count=Coalesce(Subquery(member_counts), 0),
+            material_count=Coalesce(Subquery(material_counts), 0),
         )
         .prefetch_related("managers")
         .order_by("-is_public", "name", "pk")

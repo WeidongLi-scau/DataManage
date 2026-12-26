@@ -578,3 +578,18 @@
     text-decoration: underline;
   }
 }
+
+@layer pages {
+  .workbench-summary:has(.workbench-stat:not(.is-zero)) .workbench-stat.is-zero { display: none; }
+  .workbench-summary:has(.workbench-stat:not(.is-zero)) {
+    grid-template-columns: repeat(auto-fit,minmax(min(100%,8rem),1fr));
+  }
+  .workbench-item .workbench-item-title { color: var(--text); font-weight: var(--fw-medium); }
+  .workbench-item .workbench-item-title:hover { color: var(--accent-ink); }
+  @media (max-width: 36rem) {
+    .workbench-summary:has(.workbench-stat:not(.is-zero)) {
+      grid-template-columns: repeat(auto-fit,minmax(min(100%,6rem),1fr));
+    }
+    .workbench-summary .workbench-stat { padding: var(--space-2); }
+  }
+}

@@ -106,9 +106,9 @@
         {% elif folder.is_locked %}
           <p class="muted">此目录处于锁定状态，仅项目负责人或系统管理员可上传、修改或移入资料。</p>
         {% elif can_publish and folder %}
-          <p class="muted">支持直接拖拽文件或文件夹至此区域快速上传，或拖拽资料条目到左侧目录树移动。</p>
+          <p class="muted drag-instructions">支持直接拖拽文件或文件夹至此区域快速上传，或拖拽资料条目到左侧目录树移动。</p>
         {% elif can_publish %}
-          <p class="muted">支持直接拖拽文件或文件夹至此项目快速上传，或拖拽待整理资料到左侧目录树归档。</p>
+          <p class="muted drag-instructions">支持直接拖拽文件或文件夹至此项目快速上传，或拖拽待整理资料到左侧目录树归档。</p>
         {% endif %}
       </div>
       <div class="directory-toolbar">
@@ -118,6 +118,12 @@
           {% else %}
             <a class="button primary" href="{% url 'upload' %}?group={{ group.pk }}">上传到此项目</a>
           {% endif %}
+        {% endif %}
+        {% if can_publish or can_create or folder or can_apply_templates %}
+        <details class="responsive-tools folder-options" data-responsive-tools open>
+          <summary class="button secondary">目录操作</summary>
+          <div class="directory-toolbar">
+        {% if can_publish %}
           <input type="file" multiple class="visually-hidden" tabindex="-1" aria-label="选择本地文件上传" data-dir-file-input>
           <input type="file" webkitdirectory directory multiple class="visually-hidden" tabindex="-1" aria-label="选择本地文件夹上传" data-dir-folder-input>
           <details class="toolbar-disclosure">
@@ -171,6 +177,12 @@
             </div>
           </details>
         {% endif %}
+          </div>
+          {% if not deliverable_missing_count and not template_preview and not has_bound_templates %}
+            {% include "library/partials/directory_governance.html" %}
+          {% endif %}
+        </details>
+        {% endif %}
       </div>
     </div>
 
@@ -181,78 +193,8 @@
       <button type="button" class="button sm secondary" data-drop-retry hidden>重试</button>
     </div>
 
-    {% if can_apply_templates %}
-      {% if folder_templates or has_bound_templates or deliverable_missing_count %}
-        <details class="manage-panel template-governance-card template-governance-disclosure"{% if deliverable_missing_count or template_preview %} open{% endif %} aria-label="目录模板绑定与补齐">
-          <summary class="template-governance-head">
-            <span class="template-governance-title">应用 / 关联目录模板</span>
-            <span class="template-governance-meta">
-              {% if deliverable_missing_count %}
-                <span class="workbench-pill is-overdue tabular">缺失 {{ deliverable_missing_count }} 项必交目录</span>
-              {% elif has_bound_templates %}
-                <span class="workbench-pill is-ok">已关联目录模板</span>
-              {% endif %}
-              <span class="template-governance-chevron" aria-hidden="true"></span>
-            </span>
-          </summary>
-          <div class="template-governance-body">
-            <div class="template-governance-forms">
-              {% if folder_templates %}
-                <form method="post" action="{% if folder %}{% url 'apply_folder_template' group.pk folder.pk %}{% else %}{% url 'apply_group_folder_template' group.pk %}{% endif %}" class="template-governance-form">
-                  {% csrf_token %}
-                  <input type="hidden" name="next" value="{{ request.path }}">
-                  <label class="template-governance-field" for="dir-gov-folder-template">选择目录模板
-                    <select id="dir-gov-folder-template" name="template_id" required>
-                      {% for tpl in folder_templates %}
-                        <option value="{{ tpl.pk }}"{% if preview_template_id == tpl.pk %} selected{% endif %}>{{ tpl.name }}{% if not tpl.group_id %}（全局）{% endif %}</option>
-                      {% endfor %}
-                    </select>
-                  </label>
-                  <button type="submit" name="action" value="preview" class="button sm secondary">预览匹配与缺口</button>
-                  <button type="submit" name="action" value="apply" class="button sm primary">应用并关联模板</button>
-                </form>
-              {% endif %}
-              {% if has_bound_templates or deliverable_missing_count %}
-                <form method="post" action="{% if folder %}{% url 'backfill_folder_template' group.pk folder.pk %}{% else %}{% url 'backfill_group_folder_template' group.pk %}{% endif %}" class="template-governance-form">
-                  {% csrf_token %}
-                  <input type="hidden" name="next" value="{{ request.path }}">
-                  {% if preview_template_id %}
-                    <input type="hidden" name="template_id" value="{{ preview_template_id }}">
-                  {% endif %}
-                  <button type="submit" class="button sm secondary">一键补齐缺失必交目录{% if deliverable_missing_count %}（{{ deliverable_missing_count }}）{% endif %}</button>
-                </form>
-              {% endif %}
-            </div>
-            {% if template_preview %}
-              <div class="template-preview-box" role="region" aria-label="模板应用预览">
-                <p class="muted">模板「<strong>{{ template_preview.template_name }}</strong>」预览：将关联复用 <strong class="tabular">{{ template_preview.matched_count }}</strong> 个已有目录，新建 <strong class="tabular">{{ template_preview.missing_count }}</strong> 个目录。</p>
-                <div class="template-preview-grid">
-                  <div>
-                    <strong>将关联复用已有目录（{{ template_preview.matched_count }}）</strong>
-                    {% if template_preview.matched_items %}
-                      <ul class="template-preview-list">
-                        {% for item in template_preview.matched_items %}<li>{{ item.path }}{% if item.required %}（必交）{% endif %}</li>{% endfor %}
-                      </ul>
-                    {% else %}
-                      <p class="muted">暂无可复用的同名目录。</p>
-                    {% endif %}
-                  </div>
-                  <div>
-                    <strong>将新建目录（{{ template_preview.missing_count }}）</strong>
-                    {% if template_preview.missing_items %}
-                      <ul class="template-preview-list">
-                        {% for item in template_preview.missing_items %}<li>{{ item.path }}{% if item.required %}（必交）{% endif %}</li>{% endfor %}
-                      </ul>
-                    {% else %}
-                      <p class="muted">所有模板目录均已存在，可直接关联。</p>
-                    {% endif %}
-                  </div>
-                </div>
-              </div>
-            {% endif %}
-          </div>
-        </details>
-      {% endif %}
+    {% if deliverable_missing_count or template_preview or has_bound_templates %}
+      {% include "library/partials/directory_governance.html" %}
     {% endif %}
 
     {% if deliverable_progress and deliverable_progress.total_required %}
@@ -286,6 +228,8 @@
       </section>
     {% endif %}
 
+    <details class="responsive-tools directory-options" data-responsive-tools open{% if query or scope != 'subtree' or sort_key != '-updated_at' %} data-keep-open="1"{% endif %}>
+      <summary class="button secondary">搜索与排序{% if query or scope != 'subtree' or sort_key != '-updated_at' %} · 已调整{% endif %}</summary>
     <form method="get" action="{% if folder %}{% url 'folder_browse' group.pk folder.pk %}{% else %}{% url 'folder_root' group.pk %}{% endif %}" class="directory-search">
       <label for="directory-query">搜索文件或文件夹<input id="directory-query" name="q" type="search" value="{{ query }}" placeholder="标题、说明、标签或正文…"></label>
       <label for="directory-scope">搜索范围
@@ -309,6 +253,7 @@
       </label>
       <button class="button secondary" type="submit">搜索</button>
     </form>
+    </details>
 
     {% if query %}
       <p role="status" class="muted">匹配 <strong class="tabular">{{ page_obj.paginator.count }}</strong> 份资料及 <strong class="tabular">{{ folder_page_obj.paginator.count }}</strong> 个文件夹。</p>

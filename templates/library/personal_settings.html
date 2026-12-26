@@ -6,6 +6,10 @@
 {% url 'home' as home_url %}
 {% include 'library/partials/page_header.html' with header_title="个人设置" header_meta=request.user.username header_meta_inline=True header_secondary_url=agent_skill_url header_secondary_label="Agent Skill 接入引导" header_ghost_url=home_url header_ghost_label="返回资料库" %}
 
+<nav class="section-jumps" aria-label="设置分区">
+  <a href="#profile-heading">个人信息</a><a href="#appearance-heading">外观与密度</a>
+  <a href="#change-heading">修改密码</a><a href="#account-security-summary-heading">登录安全</a><a href="#pat-heading">令牌管理</a>
+</nav>
 <div class="settings-columns">
   <div class="settings-col-stack">
     <section class="manage-panel">
@@ -39,6 +43,14 @@
       </form>
     </section>
 
+    <section class="manage-panel">
+      <form method="post" class="manage-form">{% csrf_token %}
+        <input type="hidden" name="section" value="landing">
+        <label for="login-landing">登录后首页（从资料链接登录时仍返回原页）</label>
+        <select id="login-landing" name="landing"><option value="home">资料检索</option><option value="workbench" {% if request.user.account_state.start_on_workbench %}selected{% endif %}>我的工作台</option></select>
+        <button class="button secondary">保存首页</button>
+      </form>
+    </section>
     <section class="manage-panel settings-appearance-panel">
       <div class="settings-appearance-copy">
         <h2 id="appearance-heading">外观主题偏好</h2>

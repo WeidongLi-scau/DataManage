@@ -274,7 +274,7 @@ home, directory, starred, recent, publications, and similar recommendations.
     </div>
 
     {% if row_mode == 'home' and material.search_snippet %}
-      <p class="material-row-snippet">{% if material.search_snippet_source %}<span class="snippet-source">{{ material.search_snippet_source }}</span> {% endif %}{{ material.search_snippet }}</p>
+      <p class="material-row-snippet{% if material.duplicate_excerpt %} repeated-excerpt{% endif %}">{% if material.search_snippet_source %}<span class="snippet-source">{{ material.search_snippet_source }}</span> {% endif %}{{ material.search_snippet }}</p>
     {% endif %}
   </div>
 

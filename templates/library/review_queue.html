@@ -1,0 +1,31 @@
+{% extends 'library/base.html' %}{% load static library_extras %}
+{% block title %}审阅队列 · 组内资料库{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/research.css' %}">{% endblock %}
+{% block content %}
+<div class="research">
+  <header class="page-heading rd-line"><h1>{% if focus == "reviews" %}待我审阅{% else %}待指派审阅{% endif %} · {{ page.paginator.count }}</h1><a href="{% url 'workbench' %}">返回工作台</a></header>
+  <nav class="rd-nav" aria-label="截止日期">
+    <a href="?focus=1&amp;queue={{ focus }}" {% if not due %}aria-current="true"{% endif %}>全部</a>
+    <a href="?focus=1&amp;queue={{ focus }}&amp;due=late" {% if due == 'late' %}aria-current="true"{% endif %}>已逾期</a>
+    <a href="?focus=1&amp;queue={{ focus }}&amp;due=today" {% if due == 'today' %}aria-current="true"{% endif %}>今天截止</a>
+    <a href="?focus=1&amp;queue={{ focus }}&amp;due=none" {% if due == 'none' %}aria-current="true"{% endif %}>无期限</a>
+  </nav>
+  <form class="rd-panel" action="{% url 'bulk_materials' %}" method="post">{% csrf_token %}
+    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+    {% for item in page %}
+      <div class="rd-line rd-item">
+        {% if focus == 'unassigned_reviews' %}<input type="checkbox" name="materials" value="{{ item.pk }}" aria-label="选择 {{ item.title }}">{% endif %}
+        <a class="rd-title" href="{% url 'material_detail' item.pk %}">{{ item.title }}</a>
+        <span>{{ item.uploaded_by|display_name }} · {% if item.due_date < today %}已逾期 · {% endif %}{{ item.due_date|date:"Y-m-d"|default:"无期限" }}</span>
+        <a href="{% url 'research_record' item.pk %}#review">复审答复</a>
+      </div>
+    {% empty %}<p>该范围内没有待审资料。</p>{% endfor %}
+    {% if page and focus == 'unassigned_reviews' %}<button class="button primary">批量指派 / 整理所选</button>{% endif %}
+  </form>
+  <nav class="rd-actions" aria-label="队列分页">
+    {% if page.has_previous %}<a href="{% querystring page=page.previous_page_number %}">上一页</a>{% endif %}
+    <span>{{ page.number }} / {{ page.paginator.num_pages }}</span>
+    {% if page.has_next %}<a href="{% querystring page=page.next_page_number %}">下一页</a>{% endif %}
+  </nav>
+</div>
+{% endblock %}

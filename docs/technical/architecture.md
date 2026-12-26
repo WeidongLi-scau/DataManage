@@ -44,7 +44,7 @@ maintenance（按需启用 --profile maintenance，基于 target: web，支持 S
   - `urls.py`：挂载 Django Admin（`/admin/`）、Agent REST API（`/api/v1/` → `library.api.urls`）及主应用路由（`/` → `library.urls`）。
 - `library/`
   - `data/journal_rankings.json`：内置离线期刊/会议分级参考库（`CCF-6th & CAS-2025 Builtin Reference`，131 条 CCF A/B/C 与中科院分区/Top/ISSN/会议系列别名条目），纯内网离线可用。
-  - `models.py`：核心领域模型（含 `ArchiveGroup`、`GroupMembership`、`Tag`、`MaterialCategory`、`Journal`、`MaterialCollection`、`CollectionItem`、`FolderTemplate`、`UploadBatch`、`ChunkedUploadSession`、`StoredFile`、`Folder`、`Material`、`MaterialVersion`、`MaterialTextChunk`、`UploadBatchItem`、`PublicationMetadata`、`UserAccountState`、`ExternalIdentity`、`UserTOTPDevice`、`UserSession`、`ExternalShareLink`、`Notification`、`NotificationWebhook`、`SearchSynonym`、`AuditLog`、`StarredMaterial`、`RecentMaterialAccess`、`SavedFilter`、`MaterialAnnotation`、`MaterialRelation`、`PersonalAccessToken`），对应增量迁移 `0001`–`0029`（保留 `0001`–`0017` 历史基线不可变；`0018`–`0029` 依次涵盖发布日期索引、`version_label`/`change_note`、四级分组角色与成员回填、`Tag` 模型、职责分离 `security_role`、2FA/会话、期刊计量与 OCR 元数据、审阅截止期/通知/同义词、页码索引、密级/外链/分片上传过渡态、密钥加密存储与 `ExternalIdentity`、数据库唯一性/完整性约束、跨设备续读与作用域已存筛选、`Journal` 别名/`is_top`/分级来源字段及 `ArchiveGroup.publication_author_rules` 默认作者匹配规则 JSON 字段）。`MaterialRelation.relation_pairs_for` 预加载双方 `uploaded_by` 并延迟 `extracted_text`。
+  - `models.py`：核心领域模型（含 `ArchiveGroup`、`GroupMembership`、`Tag`、`MaterialCategory`、`Journal`、`MaterialCollection`、`CollectionItem`、`FolderTemplate`、`UploadBatch`、`ChunkedUploadSession`、`StoredFile`、`Folder`、`Material`、`MaterialVersion`、`MaterialTextChunk`、`UploadBatchItem`、`PublicationMetadata`、`UserAccountState`、`ExternalIdentity`、`UserTOTPDevice`、`UserSession`、`ExternalShareLink`、`Notification`、`NotificationWebhook`、`SearchSynonym`、`AuditLog`、`StarredMaterial`、`RecentMaterialAccess`、`SavedFilter`、`MaterialAnnotation`、`MaterialRelation`、`PersonalAccessToken`），对应增量迁移 `0001`–`0031`（保留 `0001`–`0017` 历史基线不可变；`0018`–`0029` 依次涵盖发布日期索引、`version_label`/`change_note`、四级分组角色与成员回填、`Tag` 模型、职责分离 `security_role`、2FA/会话、期刊计量与 OCR 元数据、审阅截止期/通知/同义词、页码索引、密级/外链/分片上传过渡态、密钥加密存储与 `ExternalIdentity`、数据库唯一性/完整性约束、跨设备续读与作用域已存筛选、`Journal` 别名/`is_top`/分级来源字段及 `ArchiveGroup.publication_author_rules` 默认作者匹配规则 JSON 字段）。`MaterialRelation.relation_pairs_for` 预加载双方 `uploaded_by` 并延迟 `extracted_text`。
   - `api/`：版本化 Agent REST API（`/api/v1/`）
     - `auth.py`：Bearer PAT 解析（`ti_pat_<8hex>_<secret>`）、单次 `select_related("user", "user__account_state")` 鉴权、鉴权全部通过后再按需预取 `allowed_groups`、可选 `allowed_cidrs` 校验、`last_used_at` ≥60s 节流更新、URL 令牌与 Session 回退拦截、`AGENT_API_ALLOWED_CIDRS` 网段校验、查库前来源 IP 连续失败限流（`AGENT_API_IP_FAIL_LIMIT` / `AGENT_API_IP_FAIL_WINDOW_SECONDS`，达阈值零数据库查询返 `429 RATE_LIMITED`）、单令牌限流（`429 + Retry-After`）与统一 JSON 错误信封。
     - `serializers.py`：能力自发现、`/me/`、资料（支持按 `fields` 裁剪跳过 `folder` 路径计算与 `extracted_text` 延迟）、目录、版本、批注、关联、已存筛选与成果（含 `cas_partition`/`ccf_rank`/`year_from`/`year_to`）序列化器。
@@ -215,3 +215,18 @@ maintenance（按需启用 --profile maintenance，基于 target: web，支持 S
 ## 7. 历史规格归档
 
 项目初期原始需求与方案文档集中归档在 [`docs/specs/README.md`](../specs/README.md)，仅供设计溯源参考。
+
+## 8. 科研协作与权限投影
+
+`library/views/research.py` 提供登录态 SSR 页面。写入使用 CSRF、事务和对象资格检查。资料身份由 `accessible_materials` 确定，合集、关联关系、统计链接和站内通知本身均不授予阅读权。资料级写入核对当前版本。审计记录操作和对象标识，不写入问题原文、复现实验内容或批注答复。
+
+|模块|数据与失效规则|
+|---|---|
+|交付|DeliveryCheck 追加记录。先确定各项最新记录，再投影可见性。来源指纹覆盖版本、摘要、书目和交付要求。失效证据不会回退到旧核对。打包重查版本和授权，复用已有水印写入与 BibTeX 生成逻辑。|
+|复审与复现|RevisionResponse 关联旧批注及答复版本，禁止自审。ExperimentRecord 固定成果与三项依赖版本，展示时取四者权限交集。|
+|组会与交接|ReadingMeeting 同时要求项目可见和资料仍属该组。ResearchHandover 保存单组资料、版本、状态及审阅人，接收和执行时重算，复用原有批量移交事务。|
+|书目|QualityDecision 按资料、问题和更新时间匹配。标记例外不会改写出版字段。|
+|订阅|FilterSubscription 关联个人 SavedFilter。SubscriptionHit 用订阅、资料和版本唯一约束去重，仅书目版本键为 0。每次最多处理 500 项，余项留待下次。批次按发送时间分组，读取时重新应用检索与 ACL。取消后级联清理命中记录。|
+|证据|services/evidence.py 调用本地段落检索，在候选窗口中按问题词和主题信号排序，不发送给外部模型。正文提取及断句可能有误，摘录附来源供人工确认。|
+
+SQLite 对可直接计数的关键词第一页用窗口计数，带去重或分组的查询保留原分页路径。项目组管理单独聚合活跃资料，避免成员和资料同时连接。规模测试覆盖科研档案列表、单项、书目核对和证据助手。数据库差异用独立 PostgreSQL 测试库复验。

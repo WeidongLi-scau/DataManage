@@ -207,3 +207,10 @@ Full: .impeccable/design-full.md (read a section when you need its detail)
 - **光学与阅读表面令牌**：全局 `:root` 在 [`app.css`](library/static/library/css/app.css) 定义 `--pdf-paper-bg: #ffffff` 与 `--media-backdrop: #0b0d10`，页面 CSS（如 [`detail.css`](library/static/library/css/detail.css)）严禁硬编码 `#fff` / `#000`。PDF 阅读器（[`teaminfo-pdf-viewer.mjs`](library/static/library/vendor/pdfjs/teaminfo-pdf-viewer.mjs)）支持 Strict-CSP 独立叠加 `<canvas>` 命中高亮、可复制当前页文本摘录抽屉、90° 顺/逆时针旋转、带视口虚拟化的连续垂直滚动模式、缩略图侧栏、当前页批注数量徽章、跨设备续读进度同步，以及纯 CSS 类 `.is-eyecare-paper` 护眼纸面切换（`@media (forced-colors: active)` 下强制重置为 `filter: none; background: Canvas; border-color: CanvasText;`）。
 - **跨浏览器 Popover / Anchor Positioning 与移动端抽屉无障碍**：严禁 `.detail-card` 嵌套 `.detail-card`（如详情页外部分享收拢为 `.detail-section` + `<details class="detail-shares-details">`）。全局唯一菜单使用 `@supports ((position-area: block-end) and (position-anchor: --a))`，同一列表多实例作用域菜单使用 `@supports ((position-area: block-end) and (position-anchor: --a) and (anchor-scope: --a))`，并在缺失支持时由 [`app-core.js`](library/static/library/js/app-core.js) 与 [`teaminfo-pdf-viewer.mjs`](library/static/library/vendor/pdfjs/teaminfo-pdf-viewer.mjs) 统一执行无内联 `style` 的定位回退与无 Popover API 回退（`ui-controls.js` 对挂入 `document.body` 的回退浮层排除 `popover.contains(event.target)` 点击误闭）。移动端导航抽屉展开时，为 `#workspace-nav-panel` 设置 `aria-modal="true"` 并对 `.workspace-content-col` 设置 `inert`。
 - **严格 `aria-current` 语义分层**：全页严格保持**唯一 1 个 `aria-current="page"`**（仅作用于左侧壳层 `<nav class="main-nav">` 或 `<nav class="sidebar-account-nav">` 当前路由）；`<main>` 内面包屑使用 `aria-current="location"`，筛选标签页、视图切换器、目录树节点、版本标签与目录大纲激活项使用 `aria-current="true"`。
+
+## 科研档案与窄屏操作
+
+- 资料详情的科研档案入口放在章节导航，保持 PDF 首屏空间。档案用同一导航和页内锚点区分交付、复审、实验、组会。进度与结论始终有文本说明，原句与出处成对呈现。
+- 检索、目录和成果共用原生 details。宽屏显示控件，窄屏按需展开。禁用脚本时仍能用键盘操作。权限、缺交、锁定、当前筛选与返回路径保持可见。
+- 工作台概览显示实际总量。空类别可在摘要中核对。分页携带队列名和锚点，未设期限排在有日期的任务后面。
+- 使用 `scripts/ui_snapshots.py --busy --member` 检查普通成员有二十项待审的状态。复验 320、390、1280、1440 宽度，记录首项位置、完整行数和页面横向溢出。强制颜色与无脚本路径另用浏览器测试。

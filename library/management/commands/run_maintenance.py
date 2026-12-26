@@ -18,6 +18,7 @@ from library.services.storage_governance import (
     refresh_orphan_storage_cache,
     run_storage_gc,
 )
+from library.services.subscriptions import dispatch_subscriptions
 from library.services.tasks import recover_stale_processing_versions
 from library.services.watermark import (
     WATERMARK_DISK_CACHE_MAX_BYTES,
@@ -322,6 +323,7 @@ class Command(BaseCommand):
                 logger.warning("Failed to dispatch review deadline alerts during maintenance", exc_info=True)
 
         summary = {
+            "subscription_alerts_created": dispatch_subscriptions(now=now, dry_run=dry_run),
             "dry_run": dry_run,
             "grace_hours": grace_hours,
             "gc_locked": gc_locked,
@@ -372,6 +374,7 @@ class Command(BaseCommand):
             f"  purged_notifications: {summary['purged_notifications']}",
             f"  recovered_stale_tasks: {summary['recovered_stale_tasks']}",
             f"  orphan_cache_refreshed: {summary['orphan_cache_refreshed']}",
+            f"  subscription_alerts_created: {summary['subscription_alerts_created']}",
             f"  review_deadline_alerts_created: {summary['review_deadline_alerts_created']}",
             f"  review_deadline_alerts_skipped: {summary['review_deadline_alerts_skipped']}",
         ]

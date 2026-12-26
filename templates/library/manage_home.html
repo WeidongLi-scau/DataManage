@@ -16,6 +16,8 @@
       <span>检索：<strong>{{ system_health.search_mode }}</strong></span>
       <span>队列：<strong>{{ system_health.queue_mode }}</strong></span>
       <span>存储：<strong class="tabular">{{ system_health.storage_bytes|filesizeformat }}</strong>{% if system_health.disk_free_bytes is not None %}（可用 <span class="tabular">{{ system_health.disk_free_bytes|filesizeformat }}</span>）{% endif %}</span>
+      {% if system_health.oldest_pending %}<span>最早排队 · {{ system_health.oldest_pending|timesince }}前</span>{% endif %}
+      {% if system_health.failed_count %}<a href="{% url 'home' %}?status=failed">排查当前版本失败项</a>{% endif %}
       <span>解析任务：<strong class="tabular{% if system_health.failed_count %} is-bad{% endif %}">{% if system_health.failed_count %}失败 {{ system_health.failed_count }}{% elif system_health.pending_count %}处理中 {{ system_health.pending_count }}{% else %}正常{% endif %}</strong></span>
     </div>
     <a class="button sm ghost" href="{% url 'system_status' %}">查看详情 {% ui_icon 'i-arrow-right' %}</a>

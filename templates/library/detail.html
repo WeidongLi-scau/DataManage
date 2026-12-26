@@ -6,7 +6,7 @@
 {% archive_location material as location %}
 <div class="detail-top">
   <div class="heading-actions detail-nav-group">
-    <a class="back-link" href="{% url 'home' %}">{% ui_icon 'i-arrow-left' %} 返回资料列表</a>
+    <a class="back-link" href="{% url 'home' %}{% if request.GET.results %}?{{ request.GET.results|urlencode:'=&%' }}#hit-{{ request.GET.hit|urlencode }}{% endif %}">{% ui_icon 'i-arrow-left' %} {% if request.GET.results %}返回段落结果 · 第 {{ request.GET.hit }} 处{% else %}返回资料列表{% endif %}</a>
     {% if location %}
       <span class="detail-top-sep" aria-hidden="true"></span>
       <a class="back-link detail-path-link" href="{% url 'folder_browse' location.folder.group_id location.folder.pk %}">{{ location.path }}</a>
@@ -129,6 +129,7 @@
         <a href="#sec-preview">已提取全文</a>
       {% endif %}
       <a href="#sec-metadata">元数据</a>
+      <a href="{% url 'research_record' material.pk %}">科研档案</a>
       <a href="#sec-versions">版本对比</a>
       <a href="#sec-annotations">版本批注 <span class="detail-nav-count tabular" data-nav-ann-count title="未解决批注 {{ unresolved_annotation_count }} 条">{{ unresolved_annotation_count }}</span></a>
       <a href="#sec-relations">关联资料 <span class="detail-nav-count tabular">{{ relation_pairs|length }}</span></a>

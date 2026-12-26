@@ -6,8 +6,8 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.core.paginator import Paginator
-from django.db import transaction
-from django.db.models import Case, Exists, IntegerField, OuterRef, Q, TextField, Value, When
+from django.db import connection, transaction
+from django.db.models import Case, Count, Exists, IntegerField, OuterRef, Q, TextField, Value, When, Window
 from django.db.models.functions import Cast
 from django.http import Http404, JsonResponse
 from django.shortcuts import redirect, render
@@ -655,7 +655,7 @@ def home(request):
                 if mid is not None:
                     doc_hit_counts[mid] = doc_hit_counts.get(mid, 0) + 1
 
-            q_qs = urlencode({"q": query})
+            q_qs = urlencode({"q": query, "results": request.GET.urlencode()})
             prev_mid = None
             for hit in raw_hits:
                 mid = hit["material_id"]
@@ -702,7 +702,7 @@ def home(request):
                         "highlighted_title": highlight_text(hit.get("title", ""), query),
                         "highlighted_snippet": highlight_text(hit.get("snippet", ""), query),
                         "detail_url": detail_url,
-                        "jump_url": f"{detail_url}?{q_qs}{anchor}",
+                        "jump_url": f"{detail_url}?{q_qs}&hit={len(passage_hits) + 1}{anchor}",
                         "preview_url": preview_url,
                         "can_preview": can_prev,
                         "extension": ext_raw,
@@ -888,7 +888,24 @@ def home(request):
                 page_obj = paginator.get_page(request.GET.get("page"))
             else:
                 raw_page = strip_nul(request.GET.get("page") or "").strip()
-                if raw_page in ("", "1"):
+                if (
+                    raw_page in ("", "1")
+                    and query
+                    and connection.vendor == "sqlite"
+                    and not results.query.distinct
+                    and not results.query.group_by
+                ):
+                    # Count eligible rows in the same scan as the ordered first page.
+                    window_rows = list(
+                        results.select_related(None)
+                        .defer(None)
+                        .annotate(_total=Window(expression=Count("pk")))
+                        .values_list("pk", "record_type", "_total")[:20]
+                    )
+                    page_rows = [(pk, kind) for pk, kind, _ in window_rows]
+                    paginator = _PagedSearchPaginator(window_rows[0][2] if window_rows else 0, 20)
+                    page_num = 1
+                elif raw_page in ("", "1"):
                     probe_rows = list(results.select_related(None).defer(None).values_list("pk", "record_type")[:21])
                     if len(probe_rows) <= 20:
                         page_rows = probe_rows
@@ -1071,6 +1088,17 @@ def home(request):
             item.overflow_tag_count = max(0, len(all_tags) - 2)
             item.overflow_tag_names = "、".join(all_tags[2:])
             item.has_tag_row = bool(item.tag_list or item.overflow_tag_count)
+            source = getattr(item, "search_snippet_source", "")
+            item.duplicate_excerpt = (
+                source == "标题"
+                or (source == "文件名" and item.original_name == item.title)
+                or (
+                    source == "标签"
+                    and bool(all_tags)
+                    and not item.overflow_tag_count
+                    and any(query.casefold() in tag.casefold() for tag in all_tags)
+                )
+            )
 
     pagination_params = request.GET.copy()
     pagination_params.pop("page", None)

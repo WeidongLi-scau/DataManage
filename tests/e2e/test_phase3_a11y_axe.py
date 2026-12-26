@@ -246,7 +246,14 @@ class Phase3A11yAndUxPlaywrightTests(unittest.TestCase):
         super().tearDownClass()
 
     def test_wcag22_aa_all_20_core_routes_light_dark_and_forced_colors(self) -> None:
-        nf_cm: Any = IsolatedSubprocessServer(debug=False) if settings.DEBUG else nullcontext(self.server)
+        # The outer server already owns an isolated, seeded SQLite copy. Creating a
+        # second copy here switches the parent WSGI process away from that fixture.
+        # Only the subprocess serving the production 404 should disable DEBUG.
+        nf_cm: Any = (
+            IsolatedSubprocessServer(isolated=False, extra_env={"DJANGO_DEBUG": "0"})
+            if settings.DEBUG
+            else nullcontext(self.server)
+        )
         with nf_cm as nf_srv:
             reports = run_canonical_a11y_audit(
                 base_url=self.server.base_url,

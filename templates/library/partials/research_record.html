@@ -1,0 +1,125 @@
+{% load library_extras %}
+<div class="rd-line">
+  <div class="rd-actions"><span class="badge-neutral">{{ material.get_lifecycle_status_display }}</span>
+    {% if material.current_version_id %}<span>v{{ material.current_version.version_number }}</span>{% endif %}
+    <a href="{% url 'material_detail' material.pk %}#sec-relations">管理关联资料</a>
+    <a href="{% url 'research_evidence' %}?material={{ material.pk }}">查找原文证据</a>
+  </div>
+  <a href="{% url 'upload' %}{% if material.folder_id %}?folder={{ material.folder_id }}{% endif %}">补交资料</a>
+</div>
+{% if not material.current_version_id %}
+  <section class="rd-panel"><h2>尚未关联附件</h2><p>请先添加附件，再进行交付核对、复审或导读。</p><a href="{% url 'material_detail' material.pk %}">查看书目与版本</a></section>
+{% else %}
+<nav class="rd-actions" aria-label="资料协作任务">
+  <a class="button sm secondary" href="#delivery">交付 {{ complete }}/{{ rows|length }}</a>
+  <a class="button sm secondary" href="#review">跨版本复审</a>
+  <a class="button sm secondary" href="#experiments">实验复现</a>
+  <a class="button sm secondary" href="#schedule">组会导读</a>
+</nav>
+<section class="rd-panel" id="delivery">
+  <div class="rd-line"><h2>成果交付检查</h2><a class="button secondary" href="?export=manifest">导出核对清单</a></div>
+  {% if complete == 5 %}<a class="button secondary" href="?export=zip">下载交付包（含清单与可用引文）</a>{% endif %}
+  {% if can_check %}
+    <details><summary>设置本成果的必交项</summary>
+      <form method="post">{% csrf_token %}<input type="hidden" name="signature" value="{{ signature }}"><input type="hidden" name="version" value="{{ material.current_version_id }}">
+        <p>定稿和来源始终必交。调整要求后全部重新核对。</p>
+        {% for row in rows %}{% if row.optional %}<label class="rd-check"><input type="checkbox" name="required" value="{{ row.kind }}" {% if row.kind in material.delivery_required %}checked{% endif %}>{{ row.label }}必交</label>{% endif %}{% endfor %}
+        <button class="button secondary" name="action" value="rules">保存要求</button>
+      </form>
+    </details>
+  {% endif %}
+  <progress value="{{ complete }}" max="{{ rows|length }}" aria-label="已核对交付项"></progress>
+  <p class="muted">当前可见范围已核对 {{ complete }}/{{ rows|length }} 项（含说明不适用）。负责人按当前版本核对，换版后重新确认。缺少材料时请先上传并建立关联。</p>
+  {% for row in rows %}
+  <div class="rd-item">
+    <div class="rd-line"><h3>{{ row.label }}{% if not row.optional or row.kind in material.delivery_required %} · 必交{% endif %}</h3>
+      {% if row.valid %}<span class="badge-status is-ok">{% if row.check.waived %}不适用{% else %}已核对{% endif %}</span>
+      {% elif row.check %}<span class="badge-neutral">需复核</span>{% else %}<span class="muted">待核对</span>{% endif %}
+    </div>
+    {% if row.check %}<p>{{ row.check.checked_by|display_name }} · {{ row.check.created_at|date:"Y-m-d H:i" }} · v{{ row.check.version.version_number }} {{ row.check.note }}</p>
+      {% if row.evidence %}<a href="{% url 'version_preview' row.evidence.pk row.check.evidence_id %}">{{ row.evidence.title }} · v{{ row.check.evidence.version_number }}</a>{% endif %}
+    {% endif %}
+    {% if can_check %}
+    <details><summary>{% if row.check %}重新核对{% else %}核对{{ row.label }}{% endif %}</summary>
+      <form method="post">{% csrf_token %}<input type="hidden" name="signature" value="{{ signature }}"><input type="hidden" name="version" value="{{ material.current_version_id }}"><input type="hidden" name="kind" value="{{ row.kind }}">
+        {% if row.optional %}
+          <label>证据版本<select name="evidence"><option value="">选择已关联的附件</option>{% for obj in related %}<option value="{{ obj.current_version_id }}">{{ obj.title }} · v{{ obj.current_version.version_number }}</option>{% endfor %}</select></label>
+          {% if row.kind not in material.delivery_required %}<label class="rd-check"><input type="checkbox" name="waived" value="1">本项不适用（须填写理由）</label>{% endif %}
+        {% endif %}
+        <label>{% if row.kind == 'source' %}来源、DOI 或书目核查依据{% else %}核对说明{% endif %}<input maxlength="500" name="note" {% if row.kind == 'source' %}required{% endif %}></label>
+        <button class="button secondary" name="action" value="check">确认核对</button>
+      </form>
+    </details>
+    {% endif %}
+  </div>
+  {% endfor %}
+  {% if history %}<details><summary>核对历史</summary>
+    {% for item in history %}<p>v{{ item.version.version_number }} · {{ item.get_kind_display }} · {{ item.required|yesno:"必交,可选" }} · {{ item.checked_by|display_name }} · {{ item.created_at|date:"Y-m-d H:i" }} {% if item.waived %}不适用{% endif %} {{ item.note }} {% if item.evidence_id %}<a href="{% url 'version_preview' item.evidence.material_id item.evidence_id %}">证据 v{{ item.evidence.version_number }}</a>{% endif %}</p>{% endfor %}
+  </details>{% endif %}
+</section>
+
+<section class="rd-panel" id="review">
+  <h2>跨版本复审</h2>
+  {% for ann in annotations %}
+    <article class="rd-item"><h3>v{{ ann.version_number }} · {{ ann.author|display_name }} · {{ ann.location_hint }}</h3>
+      <blockquote>{{ ann.body|linebreaksbr }}</blockquote>
+      {% if ann.version_id %}<a href="{% url 'version_preview' material.pk ann.version_id %}">打开批注原版 v{{ ann.version_number }}</a>{% endif %}
+      <a href="{% url 'material_detail' material.pk %}#annotation-{{ ann.pk }}">查看原批注</a>
+      {% for reply in ann.revision_responses.all %}<p><strong>v{{ reply.version.version_number }} · {{ reply.author|display_name }}</strong> {{ reply.response|linebreaksbr }}</p>
+        <p class="muted">{% if reply.decision == 'open' and reply.version_id != material.current_version_id %}旧版答复，需重新提交{% else %}{{ reply.get_decision_display }}{% endif %} {% if reply.reviewer %}· {{ reply.reviewer|display_name }} {{ reply.feedback }}{% endif %}</p>
+      {% endfor %}
+      {% if not ann.is_resolved %}
+        {% if ann.can_decide %}
+          <form method="post">{% csrf_token %}<input type="hidden" name="version" value="{{ material.current_version_id }}"><input type="hidden" name="annotation" value="{{ ann.pk }}"><input type="hidden" name="revision" value="{{ ann.pending.pk }}">
+            <label>复审意见（退回时必填）<input name="feedback" maxlength="500"></label>
+            <div class="rd-actions"><button name="action" value="accept" class="button secondary">通过并解决批注</button><button name="action" value="return" class="button ghost">退回修改</button></div>
+          </form>
+        {% elif can_edit and not ann.pending %}
+          <form method="post">{% csrf_token %}<input type="hidden" name="version" value="{{ material.current_version_id }}"><input type="hidden" name="annotation" value="{{ ann.pk }}">
+            <label>当前版本如何回应这条意见？<textarea name="response" required rows="3" maxlength="3000"></textarea></label>
+            <button class="button secondary" name="action" value="respond">提交复审</button>
+          </form>
+        {% endif %}
+      {% endif %}
+    </article>
+  {% empty %}<p class="muted">暂无需要跨版本处理的批注。上传新版本后，未解决的旧版意见将出现在这里。</p>{% endfor %}
+</section>
+
+<section id="experiments" class="rd-panel">
+  <h2>实验复现档案</h2>
+  {% if can_edit %}
+    <details{% if experiment_form.is_bound %} open{% endif %}><summary>登记实验</summary>
+      <p class="muted">从已关联的资料中指定代码、数据与结果版本。此处只记录复现步骤，不执行代码。</p>
+      <form method="post">{% csrf_token %}<input type="hidden" name="version" value="{{ material.current_version_id }}">
+        <div class="rd-grid">{{ experiment_form.as_div }}</div>
+        <button class="button secondary" name="action" value="experiment">保存实验记录</button>
+      </form>
+    </details>
+  {% endif %}
+  {% for exp in experiments %}
+    <article class="rd-item">
+      <h3>v{{ exp.version.version_number }} · {{ exp.author|display_name }} · {{ exp.created_at|date:"Y-m-d H:i" }}</h3>
+      <p>代码 <a href="{% url 'version_preview' exp.code.material_id exp.code_id %}">{{ exp.code }}</a> · {{ exp.commit }}</p>
+      <p>数据 <a href="{% url 'version_preview' exp.dataset.material_id exp.dataset_id %}">{{ exp.dataset }}</a></p>
+      <p>输出 <a href="{% url 'version_preview' exp.output.material_id exp.output_id %}">{{ exp.output }}</a></p>
+      <p>环境 · {{ exp.environment|linebreaksbr }}</p><p>参数 · {{ exp.parameters|linebreaksbr }}</p><p>随机种子 · {{ exp.seed }}</p><p>复现标准 · {{ exp.result|linebreaksbr }}</p>
+      {% if exp.verified_at %}<p>{{ exp.verified_by|display_name }} · {{ exp.reproduced|yesno:"复现通过,未复现" }} · {{ exp.verification }}</p>
+      {% elif can_comment and exp.author != request.user and exp.version_id == material.current_version_id %}
+        <form method="post">{% csrf_token %}<input type="hidden" name="version" value="{{ material.current_version_id }}"><input type="hidden" name="experiment" value="{{ exp.pk }}">
+          <label>复现结论<select name="result"><option value="yes">通过</option><option value="no">未复现</option></select></label>
+          <label>实测结果<input name="verification" required maxlength="500"></label><button name="action" value="verify" class="button secondary">确认复现结果</button>
+        </form>
+      {% else %}<p class="muted">待其他成员独立复验</p>{% endif %}
+    </article>
+  {% empty %}<p class="muted">暂无可见复现记录。</p>{% endfor %}
+</section>
+<section id="schedule" class="rd-panel">
+  <div class="rd-line"><h2>组会导读</h2><a href="{% url 'research_meetings' %}">全部组会与纪要</a></div>
+  {% for group in groups %}<details{% if group.meeting_form.is_bound %} open{% endif %}><summary>在 {{ group }} 安排导读</summary>
+    <form method="post">{% csrf_token %}<input type="hidden" name="version" value="{{ material.current_version_id }}"><input type="hidden" name="group" value="{{ group.pk }}">
+      {{ group.meeting_form.as_div }}<button class="button secondary" name="action" value="meeting">安排组会并通知导读人</button>
+    </form>
+  </details>{% endfor %}
+  {% for meeting in meetings %}<p>{{ meeting.date|date:"Y-m-d" }} · {{ meeting.title }} · {{ meeting.presenter|display_name }} · v{{ meeting.version.version_number }}</p>{% endfor %}
+</section>
+{% endif %}

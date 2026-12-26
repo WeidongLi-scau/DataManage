@@ -25,6 +25,7 @@
     {% endif %}
   </div>
   <div class="heading-actions">
+    <a class="button secondary" href="{% url 'research_home' %}?collection={{ collection.pk }}">组会导读与对比</a>
     <details class="export-popover toolbar-disclosure">
       <summary class="button secondary">导出 {% ui_icon 'i-chevron-down' %}</summary>
       <div class="export-popover-menu" role="menu" aria-label="导出阅读清单">

@@ -14,6 +14,7 @@
     </div>
   </div>
   <div class="heading-actions">
+    {% if can_transfer %}<a class="button secondary" href="{% url 'research_handover' %}?group={{ group.pk }}">毕业交接</a>{% endif %}
     <a class="button secondary" href="{% url 'folder_root' group.pk %}">打开项目目录</a>
     <a class="button ghost" href="{% url 'project_detail' group.pk %}">返回项目概览</a>
   </div>

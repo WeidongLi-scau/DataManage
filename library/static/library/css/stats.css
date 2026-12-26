@@ -584,3 +584,10 @@
     }
   }
 }
+
+@layer pages {
+  :is(.stats-kpi-sub, .stats-panel-scope) .stats-table-link {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+}

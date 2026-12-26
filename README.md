@@ -6,13 +6,15 @@ DataManage（TeamInfo）是一套面向课题组与科研团队的内部资料�
 
 ## 核心能力
 
+- **科研协作工作区**　登录后进入 `/research/`，按成果管理交付包、跨版本复审、实验复现与组会，按项目执行毕业交接。支持书目缺项核对、已存筛选站内订阅及带版本出处的本地摘录对比。见[协作手册](docs/guide/04-publications-and-collab.md)与[升级说明](docs/technical/deployment.md)。
+
 - **安全认证与严格访问隔离**：支持一次性强随机初始密码、强制首次改密、职责分离（`standard`/`ops_admin`/`auditor`）、可选 TOTP 双因素认证（独立密钥轮换）、OIDC（PKCE + JWKS + `ExternalIdentity`）/LDAP（StartTLS）登录及活跃会话管理；项目组为唯一权限边界，无权访问的资源在页面、搜索、统计与导出中均隐匿存在性。
 - **多级项目空间与目录治理**：每个项目组内支持最多 20 层嵌套目录，提供目录结构模板（支持存量项目关联复用与必交目录缺口一键补齐）与必交文件进度追踪、密级徽章与名称不匹配告警；支持整文件夹上传、2 GiB 可断点续传分片上传、递归祖先链目录锁定、批量整理/审阅指派以及项目间安全移动。
 - **多类型科研档案与版本管理**：内置一般资料、已发表成果、专利软著、科研项目、学位论文、代码数据及教学材料 7 类结构化档案；按 SHA-256 去重保存底层文件，支持历史版本追踪、单遍差异对比、编辑冲突保护、建议元数据待核对队列与回收站恢复。
 - **多格式在线预览与中英文检索**：原生离线预览 PDF（含 Strict-CSP 命中高亮叠加画布、可复制/引用为批注的文本摘录抽屉、页码批注筛选徽章、旋转、连续滚动、缩略图侧栏、单文件强制重提 OCR 与跨设备续读同步）、音视频、办公文档、Markdown/KaTeX/Mermaid、Jupyter Notebook、表格、源码与常见压缩包（`.zip`/`.tar*`/`.7z`/`.rar` 单成员沙箱预览与下载），支持逐页选择性 OCR、基于 Meilisearch/PostgreSQL `ts_rank_cd` 的中英双语段落协同检索与检索模式透明提示。
 - **成果管理、科研统计与团队协作**：支持离线期刊/会议分级库同步与重复合并、中科院分区/CCF 等级/年份区间（含 `unclassified`/`unspecified` 缺项）筛选、无附件与替换已有 PDF 批量拖拽智能匹配挂载、批量导入 BibTeX、可选外部 DOI/arXiv 全字段书目补全与查重/引文推荐、作者署名角色智能预填、导出 GB/T 7714 / APA / IEEE / BibTeX / RIS / CSL-JSON 引用与 Markdown 阅读笔记（`notes.md`）、可配置成果汇编向导及图表可点击下钻的 ACL 隔离科研统计看板（`/publications/stats/` 原生语义 SVG 图表）、基于版本的批注与 `@` 提醒、审阅截止期提醒、双向关联图谱与专题合集。
 - **规范的 AI 助手接入能力**：提供无状态 `/api/v1/` 接口（95 路径 / 119 操作）、零依赖 Python 命令行工具（`teaminfo_cli.py`，含期刊同步合并、建议元数据审校、单文件重提 OCR、批量审阅、模板缺口补齐与安全增量 `sync push`/`pull`）、88 工具零依赖 MCP 适配脚本（`teaminfo_mcp.py`，支持 `--profile` 上下文裁剪、Tool Annotations、`resources` 与 `prompts`）与跨平台 `teaminfo-library` Skill，支持精细到项目组与 IP 网段的访问令牌管控。
-- **供应链加固、高可用拓扑与站内手册**：`Dockerfile` 锁定基础镜像摘要与 `pip --require-hashes`、`compose.yaml` 拆分 RQ 队列 Redis（`noeviction`）与缓存 Redis（`allkeys-lru`）并提供 `compose.egress.yaml` 可选出站网络、`backup.sh` 支持 `format=3` 流式归档与 `--pg-direct`，配合 1030 项单测（覆盖率 `>= 86%`）与 401 项 Playwright/axe-core E2E 验证（44 个测试模块）；使用手册以 [`docs/guide/`](docs/guide/README.md) 为单一来源，登录后可在 `/guide/` 查阅。
+- **供应链加固、高可用拓扑与站内手册**：`Dockerfile` 锁定基础镜像摘要与 `pip --require-hashes`、`compose.yaml` 拆分 RQ 队列 Redis（`noeviction`）与缓存 Redis（`allkeys-lru`）并提供 `compose.egress.yaml` 可选出站网络、`backup.sh` 支持 `format=3` 流式归档与 `--pg-direct`，配合 Django 单测与 Playwright/axe-core 端到端验证；使用手册以 [`docs/guide/`](docs/guide/README.md) 为单一来源，登录后可在 `/guide/` 查阅。
 
 ## 顶层目录
 

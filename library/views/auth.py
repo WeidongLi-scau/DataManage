@@ -294,7 +294,7 @@ def _complete_user_login(request, user, *, client_ip: str, next_url: str = "", a
         return redirect("first_password_change")
     if next_url and url_has_allowed_host_and_scheme(next_url, {request.get_host()}, require_https=request.is_secure()):
         return redirect(next_url)
-    return redirect("home")
+    return redirect("workbench" if account_state.start_on_workbench else "home")
 
 
 def _begin_2fa_or_complete_login(request, user, *, client_ip: str, next_url: str = "", auth_method: str = "password"):
@@ -1051,6 +1051,12 @@ def personal_settings(request):
     pat_form = PersonalAccessTokenCreateForm(user=request.user)
     created_token = None
     if request.method == "POST":
+        if section == "landing":
+            state, _ = UserAccountState.objects.get_or_create(user=request.user)
+            state.start_on_workbench = request.POST.get("landing") == "workbench"
+            state.save(update_fields=["start_on_workbench"])
+            messages.success(request, "已保存登录后首页。")
+            return redirect("personal_settings")
         if section == "density":
             density_val = "compact" if request.POST.get("density") == "compact" else "default"
             is_ajax = request.headers.get("X-Requested-With") == "XMLHttpRequest"

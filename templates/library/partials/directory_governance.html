@@ -1,0 +1,73 @@
+    {% if can_apply_templates %}
+      {% if folder_templates or has_bound_templates or deliverable_missing_count %}
+        <details class="manage-panel template-governance-card template-governance-disclosure"{% if deliverable_missing_count or template_preview %} open{% endif %} aria-label="目录模板绑定与补齐">
+          <summary class="template-governance-head">
+            <span class="template-governance-title">应用 / 关联目录模板</span>
+            <span class="template-governance-meta">
+              {% if deliverable_missing_count %}
+                <span class="workbench-pill is-overdue tabular">缺失 {{ deliverable_missing_count }} 项必交目录</span>
+              {% elif has_bound_templates %}
+                <span class="workbench-pill is-ok">已关联目录模板</span>
+              {% endif %}
+              <span class="template-governance-chevron" aria-hidden="true"></span>
+            </span>
+          </summary>
+          <div class="template-governance-body">
+            <div class="template-governance-forms">
+              {% if folder_templates %}
+                <form method="post" action="{% if folder %}{% url 'apply_folder_template' group.pk folder.pk %}{% else %}{% url 'apply_group_folder_template' group.pk %}{% endif %}" class="template-governance-form">
+                  {% csrf_token %}
+                  <input type="hidden" name="next" value="{{ request.path }}">
+                  <label class="template-governance-field" for="dir-gov-folder-template">选择目录模板
+                    <select id="dir-gov-folder-template" name="template_id" required>
+                      {% for tpl in folder_templates %}
+                        <option value="{{ tpl.pk }}"{% if preview_template_id == tpl.pk %} selected{% endif %}>{{ tpl.name }}{% if not tpl.group_id %}（全局）{% endif %}</option>
+                      {% endfor %}
+                    </select>
+                  </label>
+                  <button type="submit" name="action" value="preview" class="button sm secondary">预览匹配与缺口</button>
+                  <button type="submit" name="action" value="apply" class="button sm primary">应用并关联模板</button>
+                </form>
+              {% endif %}
+              {% if has_bound_templates or deliverable_missing_count %}
+                <form method="post" action="{% if folder %}{% url 'backfill_folder_template' group.pk folder.pk %}{% else %}{% url 'backfill_group_folder_template' group.pk %}{% endif %}" class="template-governance-form">
+                  {% csrf_token %}
+                  <input type="hidden" name="next" value="{{ request.path }}">
+                  {% if preview_template_id %}
+                    <input type="hidden" name="template_id" value="{{ preview_template_id }}">
+                  {% endif %}
+                  <button type="submit" class="button sm secondary">一键补齐缺失必交目录{% if deliverable_missing_count %}（{{ deliverable_missing_count }}）{% endif %}</button>
+                </form>
+              {% endif %}
+            </div>
+            {% if template_preview %}
+              <div class="template-preview-box" role="region" aria-label="模板应用预览">
+                <p class="muted">模板「<strong>{{ template_preview.template_name }}</strong>」预览：将关联复用 <strong class="tabular">{{ template_preview.matched_count }}</strong> 个已有目录，新建 <strong class="tabular">{{ template_preview.missing_count }}</strong> 个目录。</p>
+                <div class="template-preview-grid">
+                  <div>
+                    <strong>将关联复用已有目录（{{ template_preview.matched_count }}）</strong>
+                    {% if template_preview.matched_items %}
+                      <ul class="template-preview-list">
+                        {% for item in template_preview.matched_items %}<li>{{ item.path }}{% if item.required %}（必交）{% endif %}</li>{% endfor %}
+                      </ul>
+                    {% else %}
+                      <p class="muted">暂无可复用的同名目录。</p>
+                    {% endif %}
+                  </div>
+                  <div>
+                    <strong>将新建目录（{{ template_preview.missing_count }}）</strong>
+                    {% if template_preview.missing_items %}
+                      <ul class="template-preview-list">
+                        {% for item in template_preview.missing_items %}<li>{{ item.path }}{% if item.required %}（必交）{% endif %}</li>{% endfor %}
+                      </ul>
+                    {% else %}
+                      <p class="muted">所有模板目录均已存在，可直接关联。</p>
+                    {% endif %}
+                  </div>
+                </div>
+              </div>
+            {% endif %}
+          </div>
+        </details>
+      {% endif %}
+    {% endif %}

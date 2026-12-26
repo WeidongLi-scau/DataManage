@@ -1,7 +1,7 @@
 from django.urls import path
 
 from . import views
-from .views import files, notes, publications_match, reading_progress, stats, suggested_metadata
+from .views import files, notes, publications_match, reading_progress, research, stats, suggested_metadata
 from .views.auth import (
     account_onboarding_dismiss,
     account_security,
@@ -40,6 +40,15 @@ from .views.workflows import (
 from .views.workspace import workbench
 
 urlpatterns = [
+    path("research/evidence/", research.evidence, name="research_evidence"),
+    path("research/updates/<int:filter_id>/", research.updates, name="research_updates"),
+    path("research/breakdown/", research.breakdown, name="research_breakdown"),
+    path("research/", research.research_home, name="research_home"),
+    path("research/materials/<int:material_id>/", research.research_record, name="research_record"),
+    path("research/quality/", research.quality, name="research_quality"),
+    path("research/meetings/", research.meetings, name="research_meetings"),
+    path("research/handover/", research.handover, name="research_handover"),
+    path("filters/saved/<int:filter_id>/subscribe/", research.subscribe, name="research_subscribe"),
     path("folders/batch/", views.batch_folders, name="batch_folders"),
     path("projects/<int:group_id>/files/", views.browse, name="folder_root"),
     path("projects/<int:group_id>/files/<int:folder_id>/", views.browse, name="folder_browse"),

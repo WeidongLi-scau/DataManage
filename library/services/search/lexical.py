@@ -321,6 +321,7 @@ def search_materials(
     token=None,
     allowed_group_ids=_UNSET,
     telemetry_out=None,
+    database_only=False,
 ):
     if limit is None:
         limit = max(1, int(getattr(settings, "MEILI_MAX_TOTAL_HITS", 50000)))
@@ -337,7 +338,7 @@ def search_materials(
         return queryset.none()
 
     meili_failed = False
-    if settings.MEILI_ENABLED:
+    if settings.MEILI_ENABLED and not database_only:
         url = f"{settings.MEILI_URL}/indexes/{settings.MEILI_INDEX}/search"
         clauses = ["is_deleted = false"]
         if not is_unrestricted:

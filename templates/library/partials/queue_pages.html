@@ -1,0 +1,7 @@
+{% if page %}
+<footer class="queue-pages">
+  {% if page.has_previous %}<a class="button sm secondary" href="?queue={{ key }}&amp;page={{ page.previous_page_number }}#{{ anchor }}">上一页</a>{% endif %}
+  <span class="tabular">{{ page.start_index }}–{{ page.end_index }} / {{ page.paginator.count }}</span>
+  {% if page.has_next %}<a class="button sm secondary" href="?queue={{ key }}&amp;page={{ page.next_page_number }}#{{ anchor }}">下一页</a>{% endif %}
+</footer>
+{% endif %}

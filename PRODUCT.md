@@ -47,8 +47,12 @@ DataManage（TeamInfo）是课题组内部的高信息密度科研归档与知�
 
 - 站内使用手册：`docs/guide/`（总览 + 6 章，共 7 篇，映射 `/guide/`）。
 - 架构与规范文档：`README.md`、`DESIGN.md`、`SECURITY.md`、`docs/technical/`。
-- 自动化基线：1030 项 Django 并行单测（覆盖率门禁 `>= 86%`，涵盖迁移 `0001`–`0029`、全链路 SoD/SSRF/分片投毒安全对抗测试、科研工作流及页码分块/OCR/检索/阅读器回归套件）与 401 项 Playwright + 自托管 `axe-core` v4.14.1 端到端用例（覆盖 44 个 E2E 测试模块，支持 `run_e2e.py` `--shard k/N`、`-j N` 本地并行及 `--full-a11y` 全矩阵审计），以及 CI 3 分片并行流水线、`pip-audit`/哈希锁定供应链门禁、Agent Skill/CLI/MCP 门禁与 SQLite/PostgreSQL 规模 SQL 预算基准（`scripts/benchmark_scale.py`）。
+- 自动化基线：Django 并行单测（覆盖率门禁 `>= 85%`，涵盖迁移 `0001`–`0031`、全链路 SoD/SSRF/分片投毒安全对抗测试、科研工作流及页码分块/OCR/检索/阅读器回归套件）与 Playwright + 自托管 `axe-core` v4.14.1 端到端用例（支持 `run_e2e.py` `--shard k/N`、`-j N` 本地并行及 `--full-a11y` 全矩阵审计），以及 CI 3 分片并行流水线、`pip-audit`/哈希锁定供应链门禁、Agent Skill/CLI/MCP 门禁与 SQLite/PostgreSQL 规模 SQL 预算基准（`scripts/benchmark_scale.py`）。
 - 不得编造外部客户案例、指标背书或不存在的功能承诺。
+
+## Research workflows
+
+工作台支持按期限查阅完整队列。科研档案围绕一份资料及其版本组织交付、复审和复现。阅读清单是安排组会与对比原文的入口。交接保留责任分工，订阅由成员主动开启。证据助手按权限提取原文，标明版本、段落与可用页码，缺少证据时明确提示。
 
 ## Product Principles
 

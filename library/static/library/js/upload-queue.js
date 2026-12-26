@@ -1917,3 +1917,24 @@
     },
   };
 })();
+
+(() => {
+  const destination = document.querySelector("[data-upload-destination]");
+  const groups = document.querySelector("#upload-groups");
+  const folder = document.querySelector("#upload-folder");
+  if (!destination || !groups) return;
+  const publicIds = new Set((groups.dataset.publicGroupIds || "").split(","));
+  function describeDestination() {
+    const selected = Array.from(groups.querySelectorAll('input[name="groups"]:checked'));
+    const names = selected.map((input) => input.labels?.[0]?.textContent.trim() || input.value);
+    const path = folder?.value ? folder.selectedOptions[0].textContent.trim() : "待整理资料";
+    const audience = selected.some((input) => publicIds.has(input.value)) ? "全站启用成员可见" : "所选项目成员可见";
+    destination.textContent = selected.length
+      ? "归档至 " + path + " · " + names.join("、") + " · " + audience
+      : "请选择归档项目，提交前请核对访问范围。";
+    destination.hidden = false;
+  }
+  groups.addEventListener("change", describeDestination);
+  folder?.addEventListener("change", describeDestination);
+  describeDestination();
+})();
