@@ -1,0 +1,49 @@
+{% load library_extras %}
+<section class="pd-panel pd-results" aria-labelledby="results-heading">
+  <div class="pd-between">
+    <a class="pd-back" href="?project={{ group.pk }}">{% ui_icon 'i-arrow-left' %} 返回总览</a>
+    <span class="pd-note">{{ group.name }} · 共 {{ page.paginator.count }} {% if is_tasks %}项{% else %}份{% endif %}</span>
+  </div>
+  <div class="pd-between">
+    <h2 id="results-heading">{{ heading }}</h2>
+    <form method="get" class="pd-search">
+      <input type="hidden" name="project" value="{{ group.pk }}">
+      <input type="hidden" name="queue" value="{{ queue }}">
+      {% if member %}<input type="hidden" name="member" value="{{ member }}">{% endif %}
+      <input type="search" name="q" maxlength="120" aria-label="搜索当前明细" placeholder="{% if is_tasks %}任务内容或组会主题{% else %}搜索资料标题{% endif %}" value="{{ query }}">
+      <button class="button secondary">搜索</button>
+      {% if query %}<a href="{% querystring q=None page=None %}">清除</a>{% endif %}
+    </form>
+  </div>
+  <ol class="pd-list" start="{{ page.start_index }}">
+    {% for item in page %}
+    <li class="pd-item" id="pd-item-{{ item.pk }}" tabindex="-1">
+      {% if is_tasks %}
+        <div>
+          <a href="{% url 'research_meetings' %}?meeting={{ item.meeting_id }}&amp;dashboard={{ item.dashboard_token|urlencode }}#task-{{ item.pk }}">{{ item.description }}</a>
+          <p class="pd-note">{{ item.meeting.title }}</p>
+        </div>
+        {% if item.closed_at %}<span class="pd-ok">已完成 · {{ item.closed_at|date:"Y-m-d" }}</span>
+        {% else %}{% include "library/partials/project_dashboard_due.html" with due=item.deadline %}{% endif %}
+      {% else %}
+        <div>
+          <a href="{% url 'material_detail' item.pk %}?dashboard={{ item.dashboard_token|urlencode }}">{{ item.title }}</a>
+          <p class="pd-note">{{ item.get_record_type_display }} · {{ item.get_lifecycle_status_display }} · {{ item.updated_at|date:"Y-m-d" }} 更新</p>
+        </div>
+        {% if record_anchor %}
+          <a href="{% url 'research_record' item.pk %}?dashboard={{ item.dashboard_token|urlencode }}#{{ record_anchor }}">{% if record_anchor == 'delivery' %}交付核对{% else %}实验复验{% endif %}</a>
+        {% elif item.lifecycle_status == 'in_review' %}
+          {% include "library/partials/project_dashboard_due.html" with due=item.due_date %}
+        {% endif %}
+      {% endif %}
+    </li>
+    {% empty %}<li class="pd-note">没有符合条件的{% if is_tasks %}任务{% else %}资料{% endif %}。</li>{% endfor %}
+  </ol>
+  {% if page.has_other_pages %}
+  <nav class="pd-line" aria-label="明细翻页">
+    {% if page.has_previous %}<a class="button secondary" href="{% querystring page=page.previous_page_number %}">上一页</a>{% endif %}
+    <span>{{ page.number }} / {{ page.paginator.num_pages }}</span>
+    {% if page.has_next %}<a class="button secondary" href="{% querystring page=page.next_page_number %}">下一页</a>{% endif %}
+  </nav>
+  {% endif %}
+</section>

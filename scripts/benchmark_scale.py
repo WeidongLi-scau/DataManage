@@ -68,6 +68,14 @@ SQL_QUERY_BUDGETS: dict[str, int] = {
     "home_year_filter": 20,
     "publications_year_filter": 20,
     "workbench": 18,
+    "review_dispatch": 18,
+    "dashboard": 22,
+    "dashboard_overdue": 10,
+    "plan": 12,
+    "timeline": 12,
+    "targets": 10,
+    "report": 16,
+    "portfolio": 16,
     "research_home": 12,
     "research_record": 36,
     "research_quality": 18,
@@ -356,6 +364,75 @@ def _build_realistic_academic_text(idx: int, target_kb: int) -> str:
     return "".join(chunks)
 
 
+def _seed_planning_data(groups, members, total_tasks, now):
+    """Keep half the tasks in the measured project and spread the rest over the portfolio."""
+    from django.utils import timezone
+
+    from library.models import Material, ProjectMilestone, ProjectTarget, ProjectTask
+
+    today = timezone.localdate(now)
+    start = today - timedelta(days=14)
+    statuses = ProjectTask.Status
+    cycle = (statuses.DONE, statuses.DOING, statuses.TODO, statuses.TODO)
+    milestones = []
+    tasks = []
+    targets = []
+    dependencies = []
+    per_group, remainder = divmod(total_tasks // 2, len(groups) - 1)
+    for index, group in enumerate(groups):
+        count = total_tasks - total_tasks // 2 if index == 0 else per_group + int(index <= remainder)
+        roster = members[group.pk]
+        targets.extend(
+            ProjectTarget(group=group, year=today.year, category=category, quantity=12)
+            for category in (Material.RecordType.PUBLICATION, Material.RecordType.PATENT)
+        )
+        for i in range(count):
+            if i % 40 == 0:
+                milestones.append(
+                    ProjectMilestone(
+                        group=group,
+                        title=f"阶段验收 {i // 40 + 1}",
+                        status=statuses.DOING,
+                        start_date=start,
+                        deadline=today + timedelta(days=21),
+                    )
+                )
+            status = cycle[i % len(cycle)]
+            # Chain a completed, a running and a blocked task, then leave one ready to start.
+            if i % len(cycle) in (1, 2):
+                dependencies.append((len(tasks), len(tasks) - 1))
+            tasks.append(
+                ProjectTask(
+                    group=group,
+                    milestone=milestones[-1],
+                    title=f"实验任务 {i + 1}",
+                    assignee_id=roster[i % len(roster)],
+                    start_date=start,
+                    deadline=today + timedelta(days=i % 28 - 7),
+                    priority=1 + i % 3,
+                    status=status,
+                    completed_at=now if status == statuses.DONE else None,
+                )
+            )
+    ProjectTarget.objects.bulk_create(targets)
+    ProjectMilestone.objects.bulk_create(milestones)
+    ProjectTask.objects.bulk_create(tasks, batch_size=500)
+    through = ProjectTask.dependencies.through
+    through.objects.bulk_create(
+        [
+            through(from_projecttask_id=tasks[child].pk, to_projecttask_id=tasks[parent].pk)
+            for child, parent in dependencies
+        ],
+        batch_size=500,
+    )
+    return {
+        "project_milestones": len(milestones),
+        "project_tasks": len(tasks),
+        "task_dependencies": len(dependencies),
+        "project_targets": len(targets),
+    }
+
+
 def seed_benchmark_data(
     scale: int = 5200,
     realistic_text_kb: int = 0,
@@ -490,6 +567,13 @@ def seed_benchmark_data(
             for gid, uid in sorted({(row.archivegroup_id, row.user_id) for row in member_links} - manager_pairs)
         ]
         GroupMembership.objects.bulk_create(membership_rows, ignore_conflicts=True, batch_size=500)
+
+        active_users = {user.pk for user in all_users if user.is_active}
+        rosters = {group.pk: [] for group in groups}
+        for link in member_links:
+            if link.user_id in active_users:
+                rosters[link.archivegroup_id].append(link.user_id)
+        planning_counts = _seed_planning_data(groups, rosters, total_materials, now)
 
         # 3. Categories (15), Journals (300), Collections (20)
         categories = MaterialCategory.objects.bulk_create(
@@ -629,7 +713,8 @@ def seed_benchmark_data(
             if not is_deleted and record_type == Material.RecordType.MATERIAL and idx in (10, 11, 12, 13):
                 lifecycle_status = Material.LifecycleStatus.IN_REVIEW
                 assigned_reviewer = staff_user if idx in (10, 11) else None
-                due_date = now.date() + timedelta(days=3)
+                # Item 12 is shared with the public project. Exercise a nonempty overdue page.
+                due_date = timezone.localdate() + timedelta(days=-1 if idx == 12 else 3)
             materials.append(
                 Material(
                     title=title,
@@ -957,6 +1042,7 @@ def seed_benchmark_data(
         "bench_pat": bench_pat,
         "sample_material_id": sample_material_id,
         "sample_group_id": sample_group_id,
+        "dashboard_group_id": groups[0].pk,
         "sample_folder_id": sample_folder_id,
         "sample_batch_id": bench_batch.pk,
         "seed_elapsed_s": round(seed_elapsed_s, 3),
@@ -971,6 +1057,7 @@ def seed_benchmark_data(
             "folders_active": Folder.objects.filter(deleted_at__isnull=True).count(),
             "folders_deleted": len(deleted_folders),
             "groups": ArchiveGroup.objects.count(),
+            **planning_counts,
             "users": user_model.objects.count(),
             "journals": Journal.objects.count(),
             "categories": MaterialCategory.objects.count(),
@@ -1006,6 +1093,17 @@ def check_sql_hygiene(label: str, path: str, captured_queries: list[dict[str, An
     return violations
 
 
+def _planning_routes(group_id: int) -> list[tuple[str, str]]:
+    plan = f"/projects/{group_id}/plan/"
+    return [
+        ("plan", plan),
+        ("timeline", f"{plan}?view=timeline"),
+        ("targets", f"{plan}?view=targets"),
+        ("report", f"/projects/{group_id}/report/"),
+        ("portfolio", "/projects/portfolio/"),
+    ]
+
+
 def measure_sql_queries(
     seed_info: dict[str, Any],
     *,
@@ -1022,6 +1120,7 @@ def measure_sql_queries(
     member_user = user_model.objects.get(username=seed_info["member_username"])
 
     pat_headers = {"Authorization": f"Bearer {seed_info['bench_pat']}"}
+    dashboard = f"/projects/dashboard/?project={seed_info['dashboard_group_id']}"
     routes: list[tuple[str, str, Any, dict[str, str] | None]] = [
         ("home_staff", "/", staff_user, None),
         ("home_search_staff", "/?q=tactile", staff_user, None),
@@ -1050,6 +1149,10 @@ def measure_sql_queries(
         ("api_materials", "/api/v1/materials/?q=tactile", None, pat_headers),
         ("api_workspace_recent", "/api/v1/workspace/recent/", None, pat_headers),
         ("workbench", "/workbench/", staff_user, None),
+        ("review_dispatch", "/workbench/dispatch/", staff_user, None),
+        ("dashboard", dashboard, staff_user, None),
+        ("dashboard_overdue", f"{dashboard}&queue=overdue", staff_user, None),
+        *((label, path, staff_user, None) for label, path in _planning_routes(seed_info["dashboard_group_id"])),
         ("research_home", "/research/", staff_user, None),
         ("research_record", f"/research/materials/{seed_info['sample_material_id']}/", staff_user, None),
         ("research_quality", "/research/quality/", staff_user, None),
@@ -1159,6 +1262,7 @@ def measure_http_latencies(base_url: str, seed_info: dict[str, Any], runs: int) 
     member_sess = _login_requests_session(base_url, seed_info["member_username"], seed_info["password"])
     api_sess = requests.Session()
     api_sess.headers.update({"Authorization": f"Bearer {seed_info['bench_pat']}"})
+    dashboard = f"/projects/dashboard/?project={seed_info['dashboard_group_id']}"
 
     targets = [
         ("home_staff", "/", staff_sess),
@@ -1187,6 +1291,10 @@ def measure_http_latencies(base_url: str, seed_info: dict[str, Any], runs: int) 
         ("api_materials", "/api/v1/materials/?q=tactile", api_sess),
         ("api_workspace_recent", "/api/v1/workspace/recent/", api_sess),
         ("workbench", "/workbench/", staff_sess),
+        ("review_dispatch", "/workbench/dispatch/", staff_sess),
+        ("dashboard", dashboard, staff_sess),
+        ("dashboard_overdue", f"{dashboard}&queue=overdue", staff_sess),
+        *((label, path, staff_sess) for label, path in _planning_routes(seed_info["dashboard_group_id"])),
         ("research_home", "/research/", staff_sess),
         ("research_record", f"/research/materials/{seed_info['sample_material_id']}/", staff_sess),
         ("research_quality", "/research/quality/", staff_sess),

@@ -119,7 +119,7 @@
                         {% ui_icon 'i-search' 'icon icon-nav' %}
                         <span>资料检索</span>
                       </a>
-                      <a href="{% url 'workbench' %}" {% if url_name == 'workbench' %}aria-current="page"{% endif %} title="我的工作台">
+                      <a href="{% url 'workbench' %}" {% if url_name == 'workbench' or url_name == 'review_dispatch' %}aria-current="page"{% endif %} title="我的工作台">
                         {% ui_icon 'i-workbench' 'icon icon-nav' %}
                         <span>我的工作台</span>
                       </a>
@@ -131,7 +131,7 @@
                         {% ui_icon 'i-clock' 'icon icon-nav' %}
                         <span>最近动态</span>
                       </a>
-                      <a href="{% url 'projects' %}" {% if url_name == 'projects' or url_name == 'project_detail' or url_name == 'folder_root' or url_name == 'folder_browse' or url_name == 'move_materials' or url_name == 'batch_folders' or url_name == 'group_membership_manage' %}aria-current="page"{% endif %} title="项目资料">
+                      <a href="{% url 'projects' %}" {% if url_name == 'projects' or url_name == 'project_detail' or url_name == 'project_dashboard' or url_name == 'project_plan' or url_name == 'project_report' or url_name == 'project_portfolio' or url_name == 'folder_root' or url_name == 'folder_browse' or url_name == 'move_materials' or url_name == 'batch_folders' or url_name == 'group_membership_manage' %}aria-current="page"{% endif %} title="项目资料">
                         {% ui_icon 'i-folder' 'icon icon-nav' %}
                         <span>项目资料</span>
                       </a>
@@ -321,6 +321,8 @@
         <a class="cmd-item" role="option" href="{% url 'workspace_recent' %}" data-cmd-keywords="最近 动态 访问 recent activity"><span class="cmd-item-main">{% ui_icon 'i-clock' %}最近动态</span><small>个人与团队</small></a>
         <a class="cmd-item" role="option" href="{% url 'saved_filters' %}" data-cmd-keywords="筛选 预设 saved filters"><span class="cmd-item-main">{% ui_icon 'i-sliders' %}已存筛选管理</span><small>检索预设</small></a>
         <a class="cmd-item" role="option" href="{% url 'projects' %}" data-cmd-keywords="项目 目录 文件夹 projects folders"><span class="cmd-item-main">{% ui_icon 'i-folder' %}项目资料与目录</span><small>目录</small></a>
+        <a class="cmd-item" role="option" href="{% url 'project_portfolio' %}" data-cmd-keywords="项目 计划 里程碑 甘特图 年度成果 周报 月报 负载 portfolio"><span class="cmd-item-main">{% ui_icon 'i-folder' %}项目总览</span><small>项目计划与跨项目负载</small></a>
+        <a class="cmd-item" role="option" href="{% url 'project_dashboard' %}" data-cmd-keywords="项目 驾驶舱 进度 负载 风险 dashboard"><span class="cmd-item-main">{% ui_icon 'i-activity' %}项目驾驶舱</span><small>进度、负载与交付</small></a>
         <a class="cmd-item" role="option" href="{% url 'publications' %}" data-cmd-keywords="成果 论文 引用 publications bibtex"><span class="cmd-item-main">{% ui_icon 'i-book' %}已发表成果</span><small>书目与引用</small></a>
         <a class="cmd-item" role="option" href="{% url 'publications_import_bib' %}" data-cmd-keywords="导入 bibtex 批量 import"><span class="cmd-item-main">{% ui_icon 'i-upload' %}批量导入 BibTeX</span><small>成果录入</small></a>
         <a class="cmd-item" role="option" href="{% url 'research_home' %}" data-cmd-keywords="科研 交付 实验 组会 毕业 交接 复现 复审 research"><span class="cmd-item-main">{% ui_icon 'i-workbench' %}科研协作</span><small>交付、复现与组会</small></a>

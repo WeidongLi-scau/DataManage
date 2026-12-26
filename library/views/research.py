@@ -38,6 +38,7 @@ from ..permissions import (
 )
 from ..research_forms import ExperimentForm, MeetingForm
 from ..services import research as desk
+from ..services.dashboard_navigation import dashboard_back
 from ..services.material_ops import BulkOrganizeError, batch_transfer_material_ownership
 from ..services.validation import parse_ascii_int, strip_nul
 from ._helpers import _audit, _call_enqueue_index_materials
@@ -318,7 +319,10 @@ def research_record(request, material_id):
     user = request.user
     data = request.GET
     suffix = ""
-    if page := parse_ascii_int(data.get("page"), min_value=1):
+    back = dashboard_back(request, material_id=material_id)
+    if back:
+        suffix = "?" + urlencode({"dashboard": data["dashboard"]})
+    elif page := parse_ascii_int(data.get("page"), min_value=1):
         status = data.get("status")
         suffix = "?" + urlencode(
             {
@@ -444,7 +448,8 @@ def research_record(request, material_id):
     return _render(
         request,
         "records",
-        back_to_records=reverse("research_home") + suffix + f"#record-{material_id}" if suffix else None,
+        dashboard_back=back,
+        back_to_records=reverse("research_home") + suffix + f"#record-{material_id}" if suffix and not back else None,
         material=material,
         related=related,
         rows=rows,
@@ -603,8 +608,9 @@ def meetings(request):
         else:
             messages.success(request, "组会任务已更新。")
         return redirect(request.get_full_path())
-    if request.GET.get("meeting"):
-        qs = qs.filter(pk=_id(request.GET, "meeting"))
+    meeting_id = _id(request.GET, "meeting") if request.GET.get("meeting") else None
+    if meeting_id:
+        qs = qs.filter(pk=meeting_id)
     if request.method == "POST":
         with transaction.atomic():
             meeting = get_object_or_404(
@@ -650,6 +656,7 @@ def meetings(request):
         "meetings",
         page=page,
         open_tasks=pending[:5],
+        dashboard_back=dashboard_back(request, meeting_id=meeting_id),
         status=status,
         params=urlencode({"status": status}),
     )

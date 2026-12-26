@@ -1,0 +1,9 @@
+<div class="pd-chart">
+  {% for row in rows %}
+    <a href="?project={{ group.pk }}&amp;queue={{ row.key }}">
+      <span>{{ row.label }}</span>
+      <progress value="{{ row.count }}" max="{{ scale }}" aria-hidden="true"></progress>
+      <b>{{ row.count }}</b>
+    </a>
+  {% endfor %}
+</div>

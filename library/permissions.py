@@ -246,7 +246,7 @@ def token_allowed_group_id_set(user, token=None) -> set[int] | None:
     return set(accessible_groups(user, token=token).values_list("pk", flat=True))
 
 
-def accessible_groups(user, *, token=None):
+def accessible_groups(user, *, token=None, include_public=True):
     if not _is_active_user(user):
         return ArchiveGroup.objects.none()
     groups = ArchiveGroup.objects.filter(is_active=True)
@@ -254,9 +254,10 @@ def accessible_groups(user, *, token=None):
     if restricted:
         groups = groups.exclude(sensitivity=SENSITIVITY_SECRET)
     if not ((user.is_superuser or user.is_staff) and not restricted):
-        groups = groups.filter(
-            Q(members=user) | Q(managers=user) | Q(memberships__user=user) | Q(is_public=True)
-        ).distinct()
+        allowed = Q(members=user) | Q(managers=user) | Q(memberships__user=user)
+        if include_public:
+            allowed |= Q(is_public=True)
+        groups = groups.filter(allowed).distinct()
     if token is not None and token.is_group_scoped:
         scoped_ids = token.configured_allowed_group_ids()
         if not scoped_ids:

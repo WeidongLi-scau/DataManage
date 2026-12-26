@@ -1,0 +1,41 @@
+<div class="pp-between">
+  <div class="pp-line">
+    <h2>{{ start|date:"Y 年 n 月" }} · 甘特图</h2>
+    {% if previous %}<a href="?view=timeline&amp;month={{ previous|date:'Y-m' }}">上月</a>{% endif %}
+    <a href="?view=timeline">本月</a>
+    {% if following %}<a href="?view=timeline&amp;month={{ following|date:'Y-m' }}">下月</a>{% endif %}
+  </div>
+  <form class="pp-line" method="get">
+    <input type="hidden" name="view" value="timeline">
+    <label class="sr-only" for="pp-month">排期月份</label>
+    <input id="pp-month" type="month" name="month" value="{{ month }}" min="1900-01" max="9998-12" required>
+    <button class="button secondary">查看排期</button>
+  </form>
+</div>
+<div class="pp-between pp-meta">
+  <span>本月覆盖 {{ page.paginator.count }} 项 · 条带按当月显示，日期为完整计划区间。已取消的安排不显示。</span>
+  <div class="pp-line"><span class="pp-dot"></span>里程碑<span class="pp-dot pp-doing"></span>项目任务<span class="pp-dot pp-done"></span>已完成</div>
+</div>
+{% if timeline %}
+<section class="pp-gantt" aria-label="月度排期">
+  <div class="pp-gantt-head pp-gantt-row" aria-hidden="true">
+    <span>里程碑 / 项目任务</span>
+    <div class="pp-days">{% for d in ticks %}<span{% if today_x == forloop.counter0 %} class="pp-today"{% endif %}>{{ d }}</span>{% endfor %}</div>
+  </div>
+  {% for row in timeline %}{% with item=row.item %}
+  <div class="pp-gantt-row">
+    <div class="pp-list">
+      <a href="?{% if row.is_task %}task{% else %}milestone{% endif %}={{ item.pk }}">{% if not row.is_task %}里程碑 · {% endif %}{{ item.title }}</a>
+      <div class="pp-meta">{{ item.start_date|date:"Y-m-d" }} 至 {{ item.deadline|date:"Y-m-d" }} · {{ item.get_status_display }}{% if item.blocked %} · 前置未完成{% endif %}</div>
+    </div>
+    <svg viewBox="0 0 {{ timeline_days }} 1" preserveAspectRatio="none" aria-hidden="true" class="pp-bar{% if row.is_task %} pp-doing{% endif %}{% if item.status == 'done' %} pp-done{% endif %}">
+      {% for d in ticks %}{% if forloop.counter0|divisibleby:"7" %}<line x1="{{ forloop.counter0 }}" y1="0" x2="{{ forloop.counter0 }}" y2="1"/>{% endif %}{% endfor %}
+      <rect x="{{ row.x }}" y=".29" width="{{ row.width }}" height=".42" rx=".12" ry=".075"/>
+      {% if today_x != None %}<rect x="{{ today_x }}" y="0" width="1" height="1" class="pp-now"/>{% endif %}
+    </svg>
+  </div>
+  {% endwith %}{% endfor %}
+</section>
+{% else %}
+<div class="empty-state">本月暂无排期。<a href="?view=milestones">查看全部里程碑</a></div>
+{% endif %}

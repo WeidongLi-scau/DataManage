@@ -1,0 +1,100 @@
+@layer pages {
+  .project-report {
+    --pr-space: var(--space-5);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    max-inline-size: 80rem;
+    gap: var(--space-4);
+    margin-inline: auto;
+    font-size: var(--fs-13);
+    line-height: var(--lh-13);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+  .project-report :is(div, nav, form, a, input, select) { min-inline-size: 0; }
+  .project-report h1 { font-size: var(--fs-20); line-height: var(--lh-20); }
+  .project-report h2 { font-size: var(--fs-16); line-height: var(--lh-16); }
+  .project-report h3 { font-size: var(--fs-13); color: var(--text); }
+  .pr-meta, .pr-notes { font-size: var(--fs-12); line-height: var(--lh-12); color: var(--muted); }
+  .pr-row, .pr-tools, .pr-dates a, .pr-risks a {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .pr-row { justify-content: space-between; }
+  .pr-dates { column-gap: var(--space-4); }
+  .pr-dates a, .pr-risks a { min-block-size: var(--control-sm); gap: var(--space-1); text-decoration: none; }
+  .pr-dates a:hover, .pr-risks a:hover { text-decoration: underline; }
+  .pr-tools :is(input, select) { inline-size: auto; max-inline-size: 100%; }
+  .pr-content {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(16rem, 0.37fr);
+    align-items: start;
+    gap: var(--space-4);
+  }
+  .pr-paper {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-4);
+    padding: var(--pr-space);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    scroll-margin-block-start: 5rem;
+  }
+  .pr-metrics { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--space-1); }
+  .pr-metrics a {
+    display: grid;
+    align-content: space-between;
+    padding: var(--space-3);
+    border-block-end: 2px solid var(--border);
+    color: var(--text-secondary);
+    text-decoration: none;
+  }
+  .pr-metrics strong { font-size: var(--fs-24); line-height: var(--lh-24); color: var(--text); }
+  .pr-metrics a:is(:hover, [aria-current]) { background: var(--surface-accent); color: var(--accent-ink); }
+  .pr-metrics [aria-current] { border-color: currentColor; }
+  .pr-metrics [aria-current] strong { color: inherit; }
+  .pr-events, .pr-risks, .pr-risks dd { list-style: none; margin: 0; padding: 0; }
+  .pr-events li {
+    display: grid;
+    grid-template-columns: 6rem 6.5em minmax(0, 1fr);
+    gap: var(--space-1) var(--space-3);
+    padding-block: var(--space-3);
+    border-block-start: 1px solid var(--border);
+    align-items: baseline;
+  }
+  .pr-events li:last-child { padding-block-end: 0; }
+  .pr-events li.pr-empty { display: block; text-align: center; padding-block: var(--space-8); }
+  .pr-events .pr-result { padding-inline-start: var(--space-2); font-size: var(--fs-12); }
+  .pr-risks .pr-row { border-block-start: 1px solid var(--border); padding-block: var(--space-1); }
+  .pr-risks a { color: var(--text-secondary); }
+  .pr-risks dd { font-weight: var(--fw-strong); }
+  .pr-late { color: var(--bad-ink); }
+  .pr-notes { display: grid; gap: var(--space-2); }
+  @media (max-width: 72rem) {
+    .pr-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .pr-events li { grid-template-columns: auto 1fr; }
+    .pr-events li div { grid-column: 1 / -1; }
+  }
+  @media (max-width: 58rem) {
+    .pr-content { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (max-width: 48rem), (pointer: coarse) {
+    .project-report :is(input, select, button, .pr-tools a, .pr-risks a) { min-block-size: 44px; }
+    .pr-events li { padding-block: var(--space-1); }
+    .pr-events li a { display: inline-flex; align-items: center; min-block-size: 44px; max-inline-size: 100%; }
+  }
+  @media (max-width: 36rem) {
+    .project-report { --pr-space: var(--space-3); }
+    .pr-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .pr-metrics a { padding: var(--space-2); }
+    .pr-tools :is(input, select, button) { flex: 1 1 auto; }
+  }
+  @media print {
+    .project-report :is(.pr-tools, header nav, svg) { display: none; }
+    .pr-content { grid-template-columns: minmax(0, 1fr); }
+    .pr-events li, .pr-risks { break-inside: avoid; }
+  }
+}

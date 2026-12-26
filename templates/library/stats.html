@@ -51,7 +51,7 @@
   <div class="stats-kpi-card">
     <span class="stats-kpi-label">统计项目组</span>
     <span class="stats-kpi-value tabular">{{ stats.overview.target_group_count }}</span>
-    <span class="stats-kpi-sub">{% if selected_group %}{{ selected_group.name }}{% else %}全部授权范围{% endif %}</span>
+    <span class="stats-kpi-sub">{% if selected_group %}{{ selected_group.name }} · <a class="stats-table-link" href="{% url 'project_dashboard' %}?project={{ selected_group.id }}">项目驾驶舱</a>{% else %}全部授权范围{% endif %}</span>
   </div>
   <div class="stats-kpi-card{% if stats.overview.template_total_required and stats.overview.template_completed_required == stats.overview.template_total_required %} is-ok{% endif %}">
     <span class="stats-kpi-label">必交目录齐套率</span>

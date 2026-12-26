@@ -1,0 +1,101 @@
+{% extends 'library/base.html' %}{% load static library_extras %}
+{% block title %}{{ period.title }} · {{ group.name }} · 组内资料库{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/project-report.css' %}">{% endblock %}
+{% block content %}
+<div class="project-report">
+  <header class="pr-row">
+    <div>
+      <p class="pr-meta">{{ group.name }}</p>
+      <h1>{{ period.title }}</h1>
+    </div>
+    <nav class="pr-tools" aria-label="项目操作">
+      <a class="button ghost" href="{% url 'project_dashboard' %}?project={{ group.pk }}">项目驾驶舱</a>
+      <a class="button secondary" href="{% url 'project_plan' group.pk %}">项目计划</a>
+      {% if can_manage %}
+        <a class="button primary" href="?period={{ period.kind }}&amp;date={{ period.anchor|date:'Y-m-d' }}&amp;export=md" download title="包含本期全部分类和明细">{% ui_icon 'i-download' %} 导出 Markdown</a>
+      {% endif %}
+    </nav>
+  </header>
+  <section class="pr-paper" aria-label="报告周期与进展">
+    <div class="pr-row">
+      <div>
+        <h2><time datetime="{{ period.start|date:'Y-m-d' }}">{{ period.start|date:"Y-m-d" }}</time> 至 <time datetime="{{ period.end|date:'Y-m-d' }}">{{ period.end|date:"Y-m-d" }}</time></h2>
+        <nav class="pr-tools pr-dates" aria-label="切换周期">
+          {% if period.previous %}<a href="?period={{ period.kind }}&amp;date={{ period.previous|date:'Y-m-d' }}{% if section %}&amp;section={{ section }}{% endif %}">{% ui_icon 'i-arrow-left' %} 上期</a>{% endif %}
+          <a href="?period={{ period.kind }}{% if section %}&amp;section={{ section }}{% endif %}">当前周期</a>
+          {% if period.following %}<a href="?period={{ period.kind }}&amp;date={{ period.following|date:'Y-m-d' }}{% if section %}&amp;section={{ section }}{% endif %}">下期 {% ui_icon 'i-arrow-right' %}</a>{% endif %}
+        </nav>
+      </div>
+      <form method="get" class="pr-tools">
+        <label class="sr-only" for="report-kind">报告周期</label>
+        <select id="report-kind" name="period" data-native-select="true">
+          <option value="week"{% if period.kind == 'week' %} selected{% endif %}>周报</option>
+          <option value="month"{% if period.kind == 'month' %} selected{% endif %}>月报</option>
+        </select>
+        <label class="sr-only" for="report-day">选择日期</label>
+        <input id="report-day" name="date" type="date" value="{{ period.anchor|date:'Y-m-d' }}" min="{{ min_date|date:'Y-m-d' }}" max="{{ max_date|date:'Y-m-d' }}" required>
+        {% if section %}<input type="hidden" name="section" value="{{ section }}">{% endif %}
+        <button class="button secondary">查看报告</button>
+      </form>
+    </div>
+    <nav class="pr-metrics" aria-label="按类别筛选本期明细">
+      <a href="?period={{ period.kind }}&amp;date={{ period.anchor|date:'Y-m-d' }}" {% if not section %}aria-current="true"{% endif %}><span>全部进展</span><strong>{{ total }}</strong></a>
+      {% for s in sections %}
+      <a href="?period={{ period.kind }}&amp;date={{ period.anchor|date:'Y-m-d' }}&amp;section={{ s.key }}" {% if section == s.key %}aria-current="true"{% endif %}><span>{{ s.label }}</span><strong>{{ s.count }}</strong></a>
+      {% endfor %}
+    </nav>
+  </section>
+  <div class="pr-content">
+    <section class="pr-paper" id="report-events" aria-labelledby="events-title">
+      <div class="pr-row">
+        <h2 id="events-title">{{ heading }}</h2>
+        <span class="pr-meta">本期共 {{ page.paginator.count }} 条</span>
+      </div>
+      <ol class="pr-events" start="{{ page.start_index }}">
+        {% for event in page %}
+        <li>
+          <time class="pr-meta" datetime="{{ event.event_at|date:'c' }}">{{ event.event_at|date:"m-d H:i" }}</time>
+          <span>{{ event.label }}</span>
+          <div>
+            <a href="{{ event.url }}">{{ event.event_title }}</a>
+            {% if event.outcome %}<span class="pr-result{% if event.outcome == '未复现' %} pr-late{% endif %}">{{ event.outcome }}</span>{% endif %}
+          </div>
+        </li>
+        {% empty %}
+        <li class="pr-empty">
+          <strong>本期暂无记录</strong>
+          <p class="pr-meta">{% if section %}<a href="?period={{ period.kind }}&amp;date={{ period.anchor|date:'Y-m-d' }}">查看全部进展</a>{% else %}可切换日期，查看其他周期的项目进展。{% endif %}</p>
+        </li>
+        {% endfor %}
+      </ol>
+      {% if page.has_other_pages %}
+      <nav class="pr-tools" aria-label="明细翻页">
+        {% if page.has_previous %}<a class="button secondary" href="{% querystring period=period.kind date=period.anchor.isoformat page=page.previous_page_number %}#report-events">上一页</a>{% endif %}
+        <span>{{ page.number }} / {{ page.paginator.num_pages }}</span>
+        {% if page.has_next %}<a class="button secondary" href="{% querystring period=period.kind date=period.anchor.isoformat page=page.next_page_number %}#report-events">下一页</a>{% endif %}
+      </nav>
+      {% endif %}
+    </section>
+    <aside class="pr-paper">
+      <div>
+        <h2>当前逾期</h2>
+        <p class="pr-meta">截至 {{ today|date:"Y-m-d" }}，不随报告周期变化</p>
+      </div>
+      <dl class="pr-risks">
+        {% for s in sections %}{% if s.risk %}
+        <div class="pr-row">
+          <dt><a href="{{ s.risk_link }}">{{ s.risk }} {% ui_icon 'i-arrow-right' %}</a></dt>
+          <dd{% if s.overdue %} class="pr-late"{% endif %}>{{ s.overdue }}</dd>
+        </div>
+        {% endif %}{% endfor %}
+      </dl>
+      <div class="pr-notes">
+        <h3>统计口径</h3>
+        <p>周报从周一到周日，月报按自然月统计。新增资料按创建时间计算，不代表当期发表。</p>
+        <p>任务和里程碑按完成时间、实验按复验时间统计。只显示当前可见的记录，重新打开任务或调整权限后会重新计算。</p>
+        {% if can_manage %}<p>导出包含本期全部分类和明细。</p>{% endif %}
+      </div>
+    </aside>
+  </div>
+</div>
+{% endblock %}

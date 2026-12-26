@@ -20,6 +20,11 @@ from .views.notifications import (
     notification_mark_all_read,
     notification_mark_read,
 )
+from .views.project_dashboard import project_dashboard
+from .views.project_plan import project_plan
+from .views.project_portfolio import project_portfolio
+from .views.project_report import project_report
+from .views.review_dispatch import review_dispatch
 from .views.search import manage_synonyms
 from .views.shares import material_shares_view, public_share_view
 from .views.system import health_live, health_ready, metrics_view
@@ -107,6 +112,10 @@ urlpatterns = [
     path("guide/", views.user_guide, name="user_guide"),
     path("guide/<slug:slug>/", views.user_guide, name="user_guide_chapter"),
     path("projects/", views.projects, name="projects"),
+    path("projects/portfolio/", project_portfolio, name="project_portfolio"),
+    path("projects/<int:group_id>/plan/", project_plan, name="project_plan"),
+    path("projects/<int:group_id>/report/", project_report, name="project_report"),
+    path("projects/dashboard/", project_dashboard, name="project_dashboard"),
     path("projects/<int:group_id>/", views.projects, name="project_detail"),
     path("projects/<int:group_id>/members/", views.group_membership_manage, name="group_membership_manage"),
     path("collections/", views.collections_index, name="collections_index"),
@@ -129,6 +138,7 @@ urlpatterns = [
     path("publications/stats/", stats.research_stats, name="research_stats"),
     path("export/search/", export_search_results, name="export_search"),
     path("workspace/starred/", views.workspace_starred, name="workspace_starred"),
+    path("workbench/dispatch/", review_dispatch, name="review_dispatch"),
     path("workbench/", workbench, name="workbench"),
     path("notifications/", notification_list, name="notifications"),
     path("notifications/<int:pk>/read/", notification_mark_read, name="notification_mark_read"),

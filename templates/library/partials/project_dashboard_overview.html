@@ -1,0 +1,181 @@
+{% load library_extras %}
+{% if plan %}
+{% url 'project_plan' group.pk as plan_url %}
+<section class="pd-panel pd-between" aria-labelledby="project-plan">
+  <div class="pd-line"><h2 id="project-plan"><a href="{{ plan_url }}">项目计划 {% ui_icon 'i-arrow-right' %}</a></h2>
+    <span class="pd-note">未完成 {{ plan.active }} · 已完成 {{ plan.done }}</span>
+    {% if plan.overdue %}<a href="{{ plan_url }}?due=late">逾期 {{ plan.overdue }}</a>{% endif %}
+  </div>
+  <nav class="pd-line" aria-label="项目计划">
+    <a href="{{ plan_url }}?view=timeline">甘特图</a><a href="{{ plan_url }}?view=targets">年度成果</a>
+    <a href="{% url 'project_report' group.pk %}">周月报</a><a href="{% url 'project_portfolio' %}">项目总览</a>
+  </nav>
+</section>
+{% endif %}
+{% if not counts.total %}
+  <section class="empty-state">
+    <h2>暂无可见资料 · {{ group.name }}</h2>
+    <p>当前项目还没有可统计的资料。可切换项目或查看项目目录。</p>
+    <a class="button secondary" href="{% url 'folder_root' group.pk %}">查看项目目录</a>
+  </section>
+{% else %}
+<nav class="pd-jump" aria-label="驾驶舱分区">
+  <a href="#progress">进度</a><a href="#publications">发文</a><a href="#categories">类型</a><a href="#delivery">交付</a><a href="#team">负载</a>
+</nav>
+<section class="pd-panel pd-inbox" aria-labelledby="attention">
+  <div class="pd-between">
+    <h2 id="attention" tabindex="-1">优先处理 · {{ group.name }}</h2>
+    <span class="pd-note">近期到期范围为 {{ today|date:"n月j日" }} 至 {{ through|date:"n月j日" }}，同一份资料可能出现在多项中。</span>
+  </div>
+  <div class="pd-metrics">
+    <a data-queue="overdue" href="?project={{ group.pk }}&amp;queue=overdue"{% if counts.overdue %} class="pd-late"{% endif %}>
+      <span>{% ui_icon 'i-clock' %} 审阅逾期</span><strong>{{ counts.overdue }}</strong>
+      <span class="pd-note">待审阅 {{ counts.stage_in_review }} 份</span>
+    </a>
+    <a href="?project={{ group.pk }}&amp;queue=unassigned"{% if counts.unassigned %} class="pd-soon"{% endif %}>
+      <span>{% ui_icon 'i-user' %} 审阅未指派</span><strong>{{ counts.unassigned }}</strong>
+      <span class="pd-note">{% if can_manage %}调度队列 {{ dispatch_count }} 份{% elif counts.unassigned %}等待负责人分配{% else %}无需分配{% endif %}</span>
+    </a>
+    <a href="?project={{ group.pk }}&amp;queue=tasks_overdue"{% if counts.tasks_overdue %} class="pd-late"{% endif %}>
+      <span>{% ui_icon 'i-calendar' %} 组会任务逾期</span><strong>{{ counts.tasks_overdue }}</strong>
+      <span class="pd-note">未完成 {{ counts.tasks_open }} 项</span>
+    </a>
+    <a href="?project={{ group.pk }}&amp;queue=changed"{% if counts.changed %} class="pd-soon"{% endif %}>
+      <span>{% ui_icon 'i-layers' %} 核对后版本有变</span><strong>{{ counts.changed }}</strong>
+      <span class="pd-note">含关联证据更新</span>
+    </a>
+  </div>
+  <div class="pd-links">
+    <a href="?project={{ group.pk }}&amp;queue=upcoming">近期审阅到期 <b>{{ counts.upcoming }}</b></a>
+    <a href="?project={{ group.pk }}&amp;queue=no_due">审阅未设期限 <b>{{ counts.no_due }}</b></a>
+    <a href="?project={{ group.pk }}&amp;queue=tasks_upcoming">近期任务到期 <b>{{ counts.tasks_upcoming }}</b></a>
+    <a href="?project={{ group.pk }}&amp;queue=failed">解析失败 <b>{{ counts.failed }}</b></a>
+    <a href="?project={{ group.pk }}&amp;queue=no_file">未关联附件 <b>{{ counts.no_file }}</b></a>
+    <a href="?project={{ group.pk }}&amp;queue=experiments">待复验资料 <b>{{ counts.experiments }}</b></a>
+  </div>
+</section>
+<div class="pd-grid">
+  <section class="pd-panel" aria-labelledby="progress">
+    <div class="pd-between">
+      <h2 id="progress" tabindex="-1">资料阶段</h2>
+      <a href="?project={{ group.pk }}&amp;queue=total">全部 {{ counts.total }} 份</a>
+    </div>
+    {% include "library/partials/project_dashboard_bars.html" with rows=stages scale=counts.total %}
+    <div class="pd-divider">
+      <div class="pd-between">
+        <h3>组会任务</h3>
+        <a href="{% url 'research_meetings' %}?status=tasks&amp;project={{ group.pk }}">查看任务 {% ui_icon 'i-chevron-right' %}</a>
+      </div>
+      {% if counts.tasks %}
+      <progress class="pd-completion" value="{{ counts.tasks_done }}" max="{{ counts.tasks }}" aria-label="有效组会任务完成情况"></progress>
+      <div class="pd-links">
+        <a href="?project={{ group.pk }}&amp;queue=tasks_done">已完成 <b>{{ counts.tasks_done }}</b></a>
+        <a href="?project={{ group.pk }}&amp;queue=tasks_open">未完成 <b>{{ counts.tasks_open }}</b></a>
+        <a href="?project={{ group.pk }}&amp;queue=tasks">有效任务 <b>{{ counts.tasks }}</b></a>
+      </div>
+      {% else %}<p class="pd-note">暂无有效任务，已取消的任务不计入进度。</p>{% endif %}
+    </div>
+  </section>
+  <section class="pd-panel" aria-labelledby="publications">
+    <div class="pd-between">
+      <h2 id="publications" tabindex="-1">近五年发文</h2>
+      <a href="{% url 'research_stats' %}?group={{ group.pk }}">科研统计 {% ui_icon 'i-chevron-right' %}</a>
+    </div>
+    {% include "library/partials/project_dashboard_bars.html" with rows=years scale=year_scale %}
+    <div class="pd-divider">
+      <div class="pd-between">
+        <h3>全部年份</h3>
+        <a href="?project={{ group.pk }}&amp;queue=type_publication">已发表 {{ counts.type_publication }} 篇</a>
+      </div>
+      <div class="pd-links">
+        <a href="?project={{ group.pk }}&amp;queue=undated">未标年份 <b>{{ counts.undated }}</b></a>
+        <a href="?project={{ group.pk }}&amp;queue=other_years">其他年份 <b>{{ counts.other_years }}</b></a>
+      </div>
+    </div>
+  </section>
+  <section class="pd-panel" aria-labelledby="categories">
+    <div class="pd-between">
+      <h2 id="categories" tabindex="-1">资料类型</h2>
+      <span class="pd-note">单位为份</span>
+    </div>
+    <div class="pd-categories">
+      {% for row in categories %}
+        <a href="?project={{ group.pk }}&amp;queue={{ row.key }}">{{ row.label }}<b>{{ row.count }}</b>{% ui_icon 'i-chevron-right' %}</a>
+      {% endfor %}
+    </div>
+  </section>
+</div>
+{% endif %}
+<div class="pd-bottom">
+  <section class="pd-panel" aria-labelledby="delivery">
+    <div class="pd-between">
+      <h2 id="delivery" tabindex="-1">交付核对</h2>
+      <a href="{% url 'folder_root' group.pk %}">项目目录 {% ui_icon 'i-chevron-right' %}</a>
+    </div>
+    {% if counts.total %}
+      <div>
+        <div class="pd-between"><h3>已核齐必交项的资料</h3><a href="?project={{ group.pk }}&amp;queue=complete">{{ counts.complete }} / {{ counts.total }} 份</a></div>
+        <progress class="pd-completion" value="{{ counts.complete }}" max="{{ counts.total }}" aria-label="资料必交项核对情况"></progress>
+        <div class="pd-links">
+          <a href="?project={{ group.pk }}&amp;queue=missing">必交项未齐 <b>{{ counts.missing }}</b></a>
+          <a href="?project={{ group.pk }}&amp;queue=unchecked">其中从未核对 <b>{{ counts.unchecked }}</b></a>
+        </div>
+      </div>
+    {% endif %}
+    <div class="pd-divider">
+      <div class="pd-between">
+        <h3>必交目录齐套情况</h3>
+        {% if folders %}<span>{{ folders.completed_required }} / {{ folders.total_required }} 项</span>{% endif %}
+      </div>
+      {% if folders %}
+        <progress class="pd-completion" value="{{ folders.completed_required }}" max="{{ folders.total_required }}" aria-label="必交目录齐套情况"></progress>
+        {% for item in folders.items %}
+        <div class="pd-folder">
+          {% if item.folder_url %}<a href="{{ item.folder_url }}">{{ item.path }}</a>{% else %}<span>{{ item.path }}</span>{% endif %}
+          {% if item.completed %}<span class="pd-ok">已齐 · {{ item.material_count }} 份</span>
+          {% elif item.missing %}{% if can_manage %}<a href="{% url 'project_detail' group.pk %}#project-templates" class="pd-soon">补齐目录</a>{% else %}<span class="pd-soon">缺少目录</span>{% endif %}
+          {% else %}<span class="pd-soon">待补资料</span>{% endif %}
+        </div>
+        {% endfor %}
+      {% else %}<p class="pd-note">当前项目尚未配置必交目录。</p>{% endif %}
+    </div>
+  </section>
+  <section class="pd-panel" aria-labelledby="team">
+    <div class="pd-between">
+      <h2 id="team" tabindex="-1">{% if can_manage %}成员负载{% else %}我的负载{% endif %}</h2>
+      <span class="pd-note">待审阅资料与未完成组会任务{% if can_manage %} · 按总量排序{% endif %}</span>
+    </div>
+    <ul class="pd-team">
+    {% for row in team.rows %}
+      <li>
+        <div class="pd-name{% if not can_manage %} pd-self{% endif %}">
+          <strong>{{ row.person|display_name }}{% if row.person.first_name or row.person.last_name %} <small class="pd-note">@{{ row.person.username }}</small>{% endif %}</strong>
+          {% if can_manage %}<progress value="{{ row.total }}" max="{{ team_scale }}" aria-label="{{ row.person|display_name }} 的负载"></progress>{% endif %}
+          <b>{{ row.total }} 项</b>
+        </div>
+        <div class="pd-links">
+          <a href="?project={{ group.pk }}&amp;queue=person_reviews&amp;member={{ row.person.pk }}" aria-label="{{ row.person|display_name }} 待审 {{ row.reviews }}">待审 <b>{{ row.reviews }}</b></a>
+          <a href="?project={{ group.pk }}&amp;queue=person_tasks&amp;member={{ row.person.pk }}" aria-label="{{ row.person|display_name }} 任务 {{ row.tasks }}">任务 <b>{{ row.tasks }}</b></a>
+          <span{% if row.overdue %} class="pd-late"{% endif %}>逾期 {{ row.overdue }}</span>
+          <span>近期到期 {{ row.upcoming }}</span>
+        </div>
+      </li>
+    {% empty %}<li class="pd-note">暂无可参与分配的项目成员。</li>{% endfor %}
+    </ul>
+    {% if team.outside_reviews or team.outside_tasks %}
+      <div class="pd-links pd-divider">
+        <span class="pd-soon">当前名单外</span>
+        <a href="?project={{ group.pk }}&amp;queue=outside_reviews">待审 <b>{{ team.outside_reviews }}</b></a>
+        <a href="?project={{ group.pk }}&amp;queue=outside_tasks">任务 <b>{{ team.outside_tasks }}</b></a>
+      </div>
+    {% endif %}
+  </section>
+</div>
+<details class="pd-help">
+  <summary>统计口径{% if can_manage %}与导出范围{% endif %}</summary>
+  <p>按本项目当前可见资料统计，每份只计一次。阶段反映资料现状，发文按成果的发表年份统计。组会进度排除已取消任务。</p>
+  {% if can_manage %}<p>负载条形长度以名单中最多的待办数为基准，仅比较数量，不代表工时或可用时间。</p>{% endif %}
+  <p>逾期指截止日期早于今天。近期含今天和之后七天。待复验按当前版本存在未复验实验的资料计数。</p>
+  <p>必交项按资料当前版本、核对记录及关联证据判断。必交目录只检查目录及其子目录是否有可见资料。</p>
+  {% if can_manage %}<p>共享资料需具备全部相关项目的管理权限才能进入调度队列。候选人资格和锁定状态在调度页核对。快照 CSV 包含本项目实时汇总和当前成员负载，不含资料正文或任务内容。导出会记录在审计日志中。</p>{% endif %}
+</details>

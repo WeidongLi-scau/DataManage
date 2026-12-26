@@ -1,0 +1,69 @@
+{% extends 'library/base.html' %}{% load static library_extras %}
+{% block title %}{% if task %}{{ task.title }}{% elif form %}{% if form.instance.pk %}编辑{% else %}新建{% endif %}{% if kind == 'task' %}任务{% else %}里程碑{% endif %}{% else %}{{ heading }}{% endif %} · {{ group.name }} · 项目计划{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/project-plan.css' %}">{% endblock %}
+{% block content %}
+{% url 'project_plan' group.pk as plan_url %}
+<div class="pp">
+  <header class="pp-between">
+    <div>
+      <nav aria-label="项目路径" class="pp-line pp-meta"><a href="{% url 'project_portfolio' %}">项目总览</a><span aria-hidden="true">/</span><a href="{% url 'project_dashboard' %}?project={{ group.pk }}">{{ group.name }}</a></nav>
+      <h1>项目计划</h1>
+    </div>
+    {% if can_manage and not form %}
+    <div class="pp-line">
+      <a class="button secondary" href="{{ plan_url }}?new=milestone">新建里程碑</a>
+      {% if not milestone or milestone.status == 'todo' or milestone.status == 'doing' %}<a class="button primary" href="{{ plan_url }}?new=task{% if milestone %}&amp;milestone={{ milestone.pk }}{% endif %}">{% ui_icon 'i-plus' %} 新建任务</a>{% endif %}
+    </div>
+    {% endif %}
+  </header>
+  <nav class="pp-tabs" aria-label="计划视图">
+    {% for key,label in views.items %}
+      <a href="{{ plan_url }}{% if key != 'board' %}?view={{ key }}{% endif %}"{% if view == key and not form and not task %} aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+    <a href="{% url 'project_report' group.pk %}">周月报 {% ui_icon 'i-arrow-right' %}</a>
+  </nav>
+  {% if error %}
+    <div class="pp-box pp-line pp-alert" role="alert">{{ error }} <a href="{{ request.get_full_path }}">重新加载</a></div>
+  {% endif %}
+  {% if form %}
+    <section class="pp-box pp-editor">
+      <h2>{% if form.instance.pk %}编辑{% else %}新建{% endif %}{% if kind == 'task' %}任务{% else %}里程碑{% endif %}</h2>
+      {% include 'library/partials/plan_form.html' %}
+    </section>
+  {% elif task %}
+    {% include 'library/partials/plan_task.html' with detail=True %}
+    <div class="pp-relations" id="relations">
+    {% for label,items in relations %}
+      <section class="pp-box"><h2>{{ label }}</h2>
+        {% for other in items %}
+          <div class="pp-between"><a href="?task={{ other.pk }}">{{ other.title }}</a><span class="pp-meta">{{ other.get_status_display }}</span></div>
+        {% empty %}<p class="pp-meta">暂无{{ label }}</p>{% endfor %}
+      </section>
+    {% endfor %}
+    </div>
+  {% elif targets %}
+    {% include 'library/partials/plan_targets.html' %}
+  {% elif not error %}
+    {% if view == 'timeline' %}
+      {% include 'library/partials/plan_timeline.html' %}
+    {% elif view == 'milestones' %}
+      <div class="pp-between"><h2>{% if due == 'late' %}逾期{% elif due == 'open' %}未完成{% else %}全部{% endif %}里程碑 · {{ page.paginator.count }}</h2>
+        <div class="pp-line"><a href="?view=milestones">全部</a><a href="?view=milestones&amp;due=open">未完成</a><a href="?view=milestones&amp;due=late">已逾期</a></div><span class="pp-meta">按截止日期排序，完成进度不含已取消任务。</span></div>
+      {% for milestone in page %}
+        {% include 'library/partials/plan_milestone.html' %}
+      {% empty %}
+        <div class="empty-state">暂无符合条件的里程碑。{% if can_manage %}<a href="?new=milestone">新建里程碑</a>{% endif %}</div>
+      {% endfor %}
+    {% else %}
+      {% include 'library/partials/plan_board.html' %}
+    {% endif %}
+  {% endif %}
+  {% if page.has_other_pages %}
+  <nav class="pp-line pp-pagination" aria-label="翻页">
+    {% if page.has_previous %}<a class="button secondary" href="{% querystring page=page.previous_page_number %}">上一页</a>{% endif %}
+    <span>{{ page.number }} / {{ page.paginator.num_pages }}</span>
+    {% if page.has_next %}<a class="button secondary" href="{% querystring page=page.next_page_number %}">下一页</a>{% endif %}
+  </nav>
+  {% endif %}
+</div>
+{% endblock %}

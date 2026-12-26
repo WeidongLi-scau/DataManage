@@ -121,6 +121,7 @@ from ..services.metadata_extract import (
     merge_suggested_metadata,
     normalize_doi_value,
 )
+from ..services.project_plan import plan_groups
 from ..services.publication_compile import (
     VALID_COMPILE_CITATION_FORMATS,
     build_configured_compilation_bundle,
@@ -211,6 +212,7 @@ def projects(request, group_id=None):
             "collections": collections,
             "page_obj": page_obj,
             "material_count": page_obj.paginator.count,
+            "can_plan": can_manage_grp or plan_groups(request.user).filter(pk=group.pk).exists(),
             "can_manage_group": can_manage_grp,
             "can_apply_templates": can_apply_templates,
             "folder_templates": folder_templates,

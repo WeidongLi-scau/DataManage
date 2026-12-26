@@ -19,6 +19,8 @@
   </div>
   <div class="heading-actions">
     <a class="button primary" href="{% url 'folder_root' group.pk %}">打开项目目录</a>
+    <a class="button secondary" href="{% url 'project_dashboard' %}?project={{ group.pk }}">项目驾驶舱</a>
+    {% if can_plan %}<a class="button secondary" href="{% url 'project_plan' group.pk %}">项目计划</a>{% endif %}
     {% if can_manage_group %}
       <a class="button secondary" href="{% url 'group_membership_manage' group.pk %}">成员角色与移交</a>
     {% endif %}
@@ -41,7 +43,7 @@
 </section>
 {% if can_apply_templates %}
   {% if folder_templates or has_bound_templates or deliverable_missing_count %}
-    <section class="manage-panel template-governance-card" aria-label="目录模板绑定与补齐">
+    <section id="project-templates" class="manage-panel template-governance-card" aria-label="目录模板绑定与补齐">
       <div class="template-governance-head">
         <h2>应用 / 关联目录模板</h2>
         {% if deliverable_missing_count %}

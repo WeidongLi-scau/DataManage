@@ -1,0 +1,129 @@
+{% extends 'library/base.html' %}{% load static library_extras %}
+{% block title %}审阅调度 · 组内资料库{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/review-dispatch.css' %}">{% endblock %}
+{% block extra_js %}<script defer src="{% static 'library/js/review-dispatch.js' %}"></script>{% endblock %}
+{% block content %}
+<div class="dispatch">
+  <header class="dispatch-line">
+    <h1>审阅调度</h1>
+    <nav class="heading-actions" aria-label="审阅调度导航">
+      <a href="{% url 'project_dashboard' %}?project={{ group.pk }}">项目驾驶舱</a>
+      <a href="{% url 'workbench' %}#wb-unassigned-reviews">返回工作台</a>
+    </nav>
+  </header>
+  {% if conflict %}
+    <section class="dispatch-sheet">
+      <h2>需要重新核对分配</h2>
+      <p role="alert">资料、权限或人选已变化，或预览已过期。本次没有写入任何指派。</p>
+      <a class="button secondary" href="{{ url }}">刷新待指派资料</a>
+    </section>
+  {% else %}
+    {% if not preview %}
+    <form method="get" class="dispatch-filter">
+      <label>项目 · 待指派
+        <select name="project" data-native-select="true">{% for g in projects %}<option value="{{ g.pk }}"{% if g == group %} selected{% endif %}>{{ g.name }} · {{ g.pending }}</option>{% endfor %}</select>
+      </label>
+      <label>原截止日期
+        <select name="due" data-native-select="true">
+          <option value="">全部期限</option><option value="none"{% if due == 'none' %} selected{% endif %}>无期限</option>
+          <option value="late"{% if due == 'late' %} selected{% endif %}>已逾期</option><option value="today"{% if due == 'today' %} selected{% endif %}>今天截止</option>
+        </select>
+      </label>
+      <label>资料标题<input type="search" name="q" maxlength="120" value="{{ query }}" placeholder="搜索待指派资料"></label>
+      <button class="button secondary">筛选</button>
+    </form>
+    {% endif %}
+    {% if error %}<p role="alert" class="dispatch-error">{{ error }}</p>{% endif %}
+    <div class="dispatch-grid">
+      <section class="dispatch-sheet dispatch-main" aria-labelledby="batch-title">
+        <div class="dispatch-line">
+          <h2 id="batch-title" tabindex="-1">{% if preview %}核对分配 · {{ group.name }}{% else %}待指派 <span class="tabular">{{ page.paginator.count }}</span>{% endif %}</h2>
+          <a class="dispatch-jump" href="#load-heading">查看负载</a>
+          {% if rows and has_options %}<span class="dispatch-count" aria-live="polite">本批 <strong data-pick-count>{{ count }}</strong> / {{ rows|length }} 份</span>{% endif %}
+        </div>
+        {% if rows %}
+        <form method="post" action="{{ url }}&amp;page={{ page.number }}" class="dispatch-form">
+          {% csrf_token %}<input type="hidden" name="ticket" value="{{ ticket }}">
+          {% if preview %}
+            <p class="dispatch-hint">请核对审阅人和最终截止日期。确认后将保存指派并按现有规则通知审阅人。</p>
+          {% elif has_options %}
+            <div class="dispatch-dates">
+              <label>统一截止日期<input type="date" name="deadline" min="{{ today|date:'Y-m-d' }}" value="{{ plan.deadline }}"></label>
+              <div><label class="dispatch-check"><input type="checkbox" name="replace" value="yes"{% if plan.replace %} checked{% endif %}>覆盖已有日期</label>
+              <p class="dispatch-hint">默认仅补空缺，留空则保持原日期。</p></div>
+            </div>
+            <div class="dispatch-line dispatch-tools">
+              <p class="dispatch-hint">已按负载建议人选，可逐条修改或跳过。</p>
+              <div hidden data-batch-tools>
+                <button type="button" class="button sm ghost" data-fill="suggest">恢复建议</button>
+                <button type="button" class="button sm ghost" data-fill="skip">全部跳过</button>
+              </div>
+            </div>
+          {% endif %}
+          <ol class="dispatch-list">
+            {% for row in rows %}
+            <li>
+              <div class="dispatch-info">
+                <a class="dispatch-title" href="{% url 'material_detail' row.item.pk %}">{{ row.item.title }}</a>
+                <p class="dispatch-hint">{{ row.item.get_record_type_display }} · {{ row.item.uploaded_by|display_name }} 上传 · {% if row.locked %}已锁定 · {% endif %}
+                {% if row.item.due_date %}<span{% if row.item.due_date < today %} class="dispatch-late"{% endif %}>{% if row.item.due_date < today %}已逾期 · {% endif %}{{ row.item.due_date|date:"Y-m-d" }} 截止</span>{% else %}无期限{% endif %}</p>
+              </div>
+              {% if preview %}
+                {% if row.reviewer %}<div class="dispatch-result"><strong>{{ row.reviewer|display_name }}</strong> <span class="dispatch-hint">@{{ row.reviewer.username }}</span>
+                  <p>{% if row.deadline %}截止 {{ row.deadline|date:"Y-m-d" }}{% if row.deadline != row.item.due_date %} · 新日期{% endif %}{% else %}无期限{% endif %}</p>
+                </div>{% else %}<span class="dispatch-hint">本次跳过</span>{% endif %}
+              {% elif row.options %}
+                <select data-native-select="true" name="reviewer_{{ row.item.pk }}" aria-label="{{ row.item.title }} 的审阅人" data-suggestion="{{ row.suggested }}">
+                  <option value="">本次跳过</option>
+                  {% for p in row.options %}<option value="{{ p.pk }}"{% if row.selected == p.pk %} selected{% endif %}>{{ p|display_name }}{% if p.first_name or p.last_name %} · {{ p.username }}{% endif %}{% if row.suggested == p.pk %}（建议）{% endif %}</option>{% endfor %}
+                </select>
+              {% else %}<span class="dispatch-hint">暂无合适的审阅人</span>{% endif %}
+            </li>
+            {% endfor %}
+          </ol>
+          {% if has_options %}
+            <div class="dispatch-actions">
+              {% if preview %}
+                <button class="button secondary" name="action" value="edit">返回调整</button>
+                <button class="button primary" name="action" value="confirm">确认指派</button>
+              {% else %}
+                <span class="dispatch-hint">仅处理本页，预览不会发送通知。</span>
+                <button class="button primary" name="action" value="preview">预览分配</button>
+              {% endif %}
+            </div>
+          {% else %}<p class="dispatch-hint">请先核对成员资格。上传者、停用账号和受限角色不参与调度。</p>{% endif %}
+        </form>
+        {% if not preview and page.has_other_pages %}
+          <nav class="dispatch-line" aria-label="待指派翻页">
+            {% if page.has_previous %}<a href="{{ url }}&amp;page={{ page.previous_page_number }}">上一页</a>{% endif %}
+            <span>{{ page.number }} / {{ page.paginator.num_pages }}</span>
+            {% if page.has_next %}<a href="{{ url }}&amp;page={{ page.next_page_number }}">下一页</a>{% endif %}
+          </nav>
+        {% endif %}
+        {% else %}
+          {% if query or due %}<p>没有符合筛选条件的待审资料。<a href="?project={{ group.pk }}">清除筛选</a></p>
+          {% else %}<p>本项目暂无待指派的资料。</p>{% endif %}
+        {% endif %}
+      </section>
+      <aside class="dispatch-sheet dispatch-load" aria-labelledby="load-heading">
+        <div class="dispatch-line"><h2 id="load-heading" tabindex="-1">项目审阅负载</h2><a class="dispatch-jump" href="#batch-title">返回列表</a></div>
+        <p class="dispatch-hint">当前待审 + 本批新增 → 分配后总量。仅统计本项目可见的资料。</p>
+        {% for s in stats %}
+          <div class="dispatch-person" data-person="{{ s.person.pk }}" data-current="{{ s.current.total }}">
+            <div class="dispatch-line">
+              <strong>{{ s.person|display_name }}{% if s.person.first_name or s.person.last_name %} <small>@{{ s.person.username }}</small>{% endif %}</strong>
+              <span class="tabular">{{ s.current.total }} <b data-added{% if not s.added %} hidden{% endif %}>+{{ s.added }}</b> → <strong data-after>{{ s.after }}</strong> 份</span>
+            </div>
+            <progress value="{{ s.after }}" max="{{ scale }}" aria-label="{{ s.person|display_name }} 分配后待审量">{{ s.after }}</progress>
+            <p class="dispatch-hint"><span{% if s.current.overdue %} class="dispatch-late"{% endif %}>逾期 {{ s.current.overdue }}</span> · 近期到期 {{ s.current.upcoming }} · 无期限 {{ s.current.undated }}</p>
+          </div>
+        {% empty %}<p>暂无可用的项目成员。</p>{% endfor %}
+        <details><summary>分配依据与统计范围</summary>
+          <p>先处理本页候选人较少的资料，再优先选择分配后待审量较少的成员。遇到并列依次比较逾期量、近期到期量和账号编号。上传者不参与本人资料的审阅。</p>
+          <p>期限统计只含当前已指派资料，近期指今天至第七天。锁定的资料仅供具备管理权限的成员审阅。跨项目资料需满足所有相关私有项目的访问条件。</p>
+        </details>
+      </aside>
+    </div>
+  {% endif %}
+</div>
+{% endblock %}

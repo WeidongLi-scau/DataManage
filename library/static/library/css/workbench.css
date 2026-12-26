@@ -588,8 +588,9 @@
   .workbench-item .workbench-item-title:hover { color: var(--accent-ink); }
   @media (max-width: 36rem) {
     .workbench-summary:has(.workbench-stat:not(.is-zero)) {
-      grid-template-columns: repeat(auto-fit,minmax(min(100%,6rem),1fr));
+      display: flex;
+      flex-wrap: wrap;
     }
-    .workbench-summary .workbench-stat { padding: var(--space-2); }
+    .workbench-summary .workbench-stat { flex: 1 1 7rem; padding: var(--space-2); }
   }
 }

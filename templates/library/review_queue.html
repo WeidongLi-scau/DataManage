@@ -3,7 +3,7 @@
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/research.css' %}">{% endblock %}
 {% block content %}
 <div class="research">
-  <header class="page-heading rd-line"><h1>{% if focus == "reviews" %}待我审阅{% else %}待指派审阅{% endif %} · {{ page.paginator.count }}</h1><a href="{% url 'workbench' %}">返回工作台</a></header>
+  <header class="page-heading rd-line"><h1>{% if focus == "reviews" %}待我审阅{% else %}待指派审阅{% endif %} · {{ page.paginator.count }}</h1>{% if focus == 'unassigned_reviews' %}<a class="button secondary" href="{% url 'review_dispatch' %}?due={{ due }}{% if project and dispatch_project %}&amp;project={{ project }}{% endif %}">审阅调度</a>{% endif %}<a href="{% url 'workbench' %}">返回工作台</a></header>
   <form method="get" class="rd-panel"><input type="hidden" name="focus" value="1"><input type="hidden" name="queue" value="{{ focus }}"><input type="hidden" name="due" value="{{ due }}">
     <div class="rd-actions"><label>项目<select name="project"><option value="">全部项目</option>{% for group in projects %}<option value="{{ group.pk }}"{% if group.pk == project %} selected{% endif %}>{{ group.name }}</option>{% endfor %}</select></label><button class="button secondary">筛选项目</button></div></form>
   <nav class="rd-nav" aria-label="截止日期">

@@ -24,6 +24,7 @@ from ..models import (
     MaterialVersion,
     Notification,
     PersonalAccessToken,
+    ProjectTask,
     RecentMaterialAccess,
     SavedFilter,
     StarredMaterial,
@@ -32,6 +33,7 @@ from ..models import (
 from ..permissions import (
     _UNSET,
     accessible_materials,
+    manageable_groups,
     visible_group_id_set,
 )
 from ..services.bibliography import (
@@ -556,7 +558,16 @@ def workbench(request):
         return render(
             request,
             "library/review_queue.html",
-            dict(page=page, today=today, projects=accessible_groups(request.user), params=urlencode(params), **params),
+            dict(
+                page=page,
+                today=today,
+                projects=accessible_groups(request.user),
+                dispatch_project=focus == "unassigned_reviews"
+                and params.get("project")
+                and manageable_groups(request.user).filter(pk=params["project"]).exists(),
+                params=urlencode(params),
+                **params,
+            ),
         )
     assigned_reviews = queue("reviews", mine)
     unassigned_in_review = queue("unassigned_reviews", unassigned)
@@ -739,8 +750,15 @@ def workbench(request):
 
     from django.db.models import Window
 
+    from ..services.project_plan import ACTIVE, plan_groups
     from ..services.research import tasks_for
 
+    plan_tasks = list(
+        ProjectTask.objects.filter(assignee=request.user, group__in=plan_groups(request.user), status__in=ACTIVE)
+        .select_related("group")
+        .annotate(total=Window(expression=Count("pk")))
+        .order_by("deadline", "priority", "pk")[:5]
+    )
     meeting_tasks = list(
         tasks_for(request.user, mine=True).filter(closed_at=None).annotate(total=Window(expression=Count("pk")))[:5]
     )
@@ -755,6 +773,7 @@ def workbench(request):
             expiring_pats,
             pending_batches,
             recent_visits,
+            plan_tasks,
             meeting_tasks,
         )
     )
@@ -766,6 +785,7 @@ def workbench(request):
         {
             "today": today,
             "now": now,
+            "plan_tasks": plan_tasks,
             "meeting_tasks": meeting_tasks,
             "meeting_count": meeting_tasks[0].total if meeting_tasks else 0,
             "workbench_is_all_empty": workbench_is_all_empty,

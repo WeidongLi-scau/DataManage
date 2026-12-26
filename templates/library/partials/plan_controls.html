@@ -1,0 +1,26 @@
+<form method="post" class="pp-line pp-controls" aria-label="更新 {{ item.title }}">
+  {% csrf_token %}
+  <input type="hidden" name="kind" value="{{ kind }}">
+  <input type="hidden" name="item" value="{{ item.pk }}">
+  <input type="hidden" name="snapshot" value="{{ item.updated_at.isoformat }}">
+  {% if item.status == 'todo' or item.status == 'doing' %}
+    {% if not item.blocked %}
+      {% if item.status == 'todo' %}<button class="button sm secondary" name="action" value="start">开始</button>{% endif %}
+      {% if kind == 'task' or item.total == item.finished %}<button class="button sm secondary" name="action" value="finish">完成</button>{% endif %}
+    {% endif %}
+  {% endif %}
+  {% if can_manage %}
+    <a class="button sm ghost" href="?edit={{ kind }}&amp;item={{ item.pk }}">编辑</a>
+    {% if item.status == 'done' or item.status == 'cancelled' %}
+      <button class="button sm ghost" name="action" value="reopen">重新打开</button>
+    {% else %}
+      {% if item.status == "doing" or kind == "task" or item.total == item.finished %}<details>
+        <summary>更多</summary>
+        <div class="pp-line">
+          {% if item.status == 'doing' %}<button class="button sm ghost" name="action" value="reopen">退回待开始</button>{% endif %}
+          {% if kind == 'task' or item.total == item.finished %}<button class="button sm ghost" name="action" value="cancel">取消{% if kind == 'task' %}任务{% else %}里程碑{% endif %}</button>{% endif %}
+        </div>
+      </details>{% endif %}
+    {% endif %}
+  {% endif %}
+</form>

@@ -1898,3 +1898,66 @@ class SubscriptionHit(models.Model):
             models.UniqueConstraint(fields=["subscription", "material", "version_key"], name="unique_subscription_hit")
         ]
         indexes = [models.Index(fields=["subscription", "delivered_at"], name="subscription_batch_idx")]
+
+
+class ProjectPlanItem(models.Model):
+    class Status(models.TextChoices):
+        TODO = "todo", "待开始"
+        DOING = "doing", "进行中"
+        DONE = "done", "已完成"
+        CANCELLED = "cancelled", "已取消"
+
+    group = models.ForeignKey(ArchiveGroup, on_delete=models.CASCADE)
+    title = models.CharField("标题", max_length=160)
+    description = models.TextField("说明", max_length=2000, blank=True)
+    start_date = models.DateField("开始日期")
+    deadline = models.DateField("截止日期")
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.TODO)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        abstract = True
+        ordering = ["deadline", "pk"]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(start_date__lte=models.F("deadline")), name="%(class)s_dates"),
+        ]
+        indexes = [models.Index(fields=["group", "status", "deadline"], name="%(class)s_queue")]
+
+    def __str__(self):
+        return self.title
+
+
+class ProjectMilestone(ProjectPlanItem):
+    pass
+
+
+class ProjectTask(ProjectPlanItem):
+    class Priority(models.IntegerChoices):
+        HIGH = 1, "高"
+        NORMAL = 2, "中"
+        LOW = 3, "低"
+
+    assignee = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, verbose_name="负责人")
+    milestone = models.ForeignKey(
+        ProjectMilestone, null=True, blank=True, on_delete=models.RESTRICT, related_name="tasks", verbose_name="里程碑"
+    )
+    priority = models.PositiveSmallIntegerField("优先级", choices=Priority.choices, default=Priority.NORMAL)
+    dependencies = models.ManyToManyField(
+        "self", symmetrical=False, blank=True, related_name="dependents", verbose_name="前置任务"
+    )
+
+
+class ProjectTarget(models.Model):
+    group = models.ForeignKey(ArchiveGroup, on_delete=models.CASCADE)
+    year = models.PositiveSmallIntegerField("年度")
+    category = models.CharField("成果类型", max_length=20, choices=Material.RecordType.choices)
+    quantity = models.PositiveIntegerField("目标数量")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["group", "year", "category"], name="project_target_year_category"),
+            models.CheckConstraint(condition=models.Q(quantity__gt=0), name="project_target_positive"),
+        ]

@@ -1,0 +1,47 @@
+{% load library_extras %}
+{% if milestone %}{% include 'library/partials/plan_milestone.html' %}{% endif %}
+<form method="get" class="pp-filters" aria-label="筛选项目任务">
+  {% if view == 'archive' %}<input type="hidden" name="view" value="archive">{% endif %}
+  <label>搜索任务<input type="search" name="q" maxlength="120" placeholder="标题或说明" value="{{ query }}"></label>
+  <label>里程碑<select name="milestone" data-native-select="true"><option value="">全部里程碑</option>
+    {% for m in milestones %}<option value="{{ m.pk }}"{% if m == milestone %} selected{% endif %}>{{ m.title }}</option>{% endfor %}
+  </select></label>
+  {% if can_manage and not mine %}
+  <label>负责人<select name="member" data-native-select="true"><option value="">全部成员</option>
+    {% for p in people %}<option value="{{ p.pk }}"{% if p.pk == member %} selected{% endif %}>{{ p|display_name }} · @{{ p.username }}</option>{% endfor %}
+  </select></label>
+  {% endif %}
+  <label>优先级<select name="priority" data-native-select="true"><option value="">全部优先级</option>
+    {% for key,label in priorities %}<option value="{{ key }}"{% if key == priority %} selected{% endif %}>{{ label }}</option>{% endfor %}
+  </select></label>
+  {% if view == 'board' %}
+  <label>进度<select name="due" data-native-select="true"><option value="">全部进度</option>
+    <option value="open"{% if due == 'open' %} selected{% endif %}>未完成</option>
+    <option value="late"{% if due == 'late' %} selected{% endif %}>已逾期</option>
+    <option value="soon"{% if due == 'soon' %} selected{% endif %}>未来 7 天到期</option>
+    <option value="blocked"{% if due == 'blocked' %} selected{% endif %}>前置未完成</option>
+  </select></label>
+  {% endif %}
+  {% if mine %}<input type="hidden" name="mine" value="1">{% endif %}
+  <div class="pp-line"><button class="button secondary">筛选</button><a href="?view={{ view }}">重置</a></div>
+</form>
+<div class="pp-between">
+  <h2>{{ heading }} · {{ page.paginator.count }} 项{% if page.has_other_pages %}<span class="pp-meta"> · 本页 {{ page.start_index }}–{{ page.end_index }}</span>{% endif %}</h2>
+  {% if mine %}<a href="{% querystring mine=None page=None %}">查看全部负责人</a>{% else %}<a href="{% querystring mine='1' member=None page=None %}">只看我的任务</a>{% endif %}
+</div>
+{% if not page %}
+<div class="empty-state">暂无符合条件的任务。{% if can_manage and view == 'board' and milestone.status != 'done' and milestone.status != 'cancelled' %}<a href="?new=task{% if milestone %}&amp;milestone={{ milestone.pk }}{% endif %}">新建任务</a>{% endif %}</div>
+{% elif view == 'archive' %}
+  <div class="pp-archive">{% for task in page %}{% include 'library/partials/plan_task.html' %}{% endfor %}</div>
+{% else %}
+  <div class="pp-board">
+    {% for col in columns %}
+    <section class="pp-column pp-{{ col.status }}" aria-labelledby="column-{{ col.status }}">
+      <h3 id="column-{{ col.status }}" class="pp-line"><span class="pp-dot"></span>{{ col.status.label }} <span class="pp-meta">{% if page.has_other_pages %}本页 {% endif %}{{ col.tasks|length }}</span></h3>
+      {% for task in col.tasks %}
+        {% include 'library/partials/plan_task.html' %}
+      {% empty %}<p class="pp-meta">{% if page.has_other_pages %}本页{% endif %}暂无任务</p>{% endfor %}
+    </section>
+    {% endfor %}
+  </div>
+{% endif %}

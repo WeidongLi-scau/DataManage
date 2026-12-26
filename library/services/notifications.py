@@ -139,9 +139,13 @@ def accessible_notifications(user, *, token=None):
         return Notification.objects.none()
     allowed_material_ids = accessible_materials(user, token=token).values("pk")
     allowed_group_ids = accessible_groups(user, token=token).values("pk")
+    # Project task notices have a group but no material. Public archive access
+    # alone must not keep an old link visible after the recipient leaves.
+    internal_ids = accessible_groups(user, token=token, include_public=False).values("pk")
     return Notification.objects.filter(recipient=user).filter(
         Q(material_id__isnull=False, material_id__in=allowed_material_ids)
-        | Q(material_id__isnull=True, group_id__isnull=False, group_id__in=allowed_group_ids)
+        | (Q(material_id__isnull=True, group_id__in=allowed_group_ids) & ~Q(kind=Notification.Kind.RESEARCH))
+        | Q(material_id__isnull=True, kind=Notification.Kind.RESEARCH, group_id__in=internal_ids)
         | Q(material_id__isnull=True, group_id__isnull=True)
     )
 
@@ -160,6 +164,7 @@ def is_notification_accessible(
     *,
     accessible_material_ids: set[int] | None = None,
     accessible_group_ids: set[int] | None = None,
+    internal_group_ids: set[int] | None = None,
     token=None,
 ) -> bool:
     target_user = user if user is not None else getattr(notification, "recipient", None)
@@ -172,6 +177,14 @@ def is_notification_accessible(
             return notification.material_id in accessible_material_ids
         return accessible_materials(target_user, token=token).filter(pk=notification.material_id).exists()
     if notification.group_id is not None:
+        if notification.kind == Notification.Kind.RESEARCH:
+            if internal_group_ids is not None:
+                return notification.group_id in internal_group_ids
+            return (
+                accessible_groups(target_user, token=token, include_public=False)
+                .filter(pk=notification.group_id)
+                .exists()
+            )
         if accessible_group_ids is not None:
             return notification.group_id in accessible_group_ids
         return accessible_groups(target_user, token=token).filter(pk=notification.group_id).exists()
@@ -184,6 +197,7 @@ def serialize_notification(
     user=None,
     accessible_material_ids: set[int] | None = None,
     accessible_group_ids: set[int] | None = None,
+    internal_group_ids: set[int] | None = None,
     token=None,
 ) -> dict | None:
     target_user = user if user is not None else getattr(notification, "recipient", None)
@@ -192,6 +206,7 @@ def serialize_notification(
         target_user,
         accessible_material_ids=accessible_material_ids,
         accessible_group_ids=accessible_group_ids,
+        internal_group_ids=internal_group_ids,
         token=token,
     ):
         return None
@@ -262,6 +277,14 @@ def sanitize_notifications_for_user(user, notifications, *, token=None) -> list[
         else set()
     )
 
+    internal_ids = set()
+    if any(item.kind == Notification.Kind.RESEARCH and not item.material_id and item.group_id for item in items):
+        internal_ids = set(
+            accessible_groups(user, token=token, include_public=False)
+            .filter(pk__in=grp_ids)
+            .values_list("pk", flat=True)
+        )
+
     result: list[dict] = []
     for item in items:
         serialized = serialize_notification(
@@ -269,6 +292,7 @@ def sanitize_notifications_for_user(user, notifications, *, token=None) -> list[
             user=user,
             accessible_material_ids=allowed_mat_ids,
             accessible_group_ids=allowed_grp_ids,
+            internal_group_ids=internal_ids,
             token=token,
         )
         if serialized is not None:

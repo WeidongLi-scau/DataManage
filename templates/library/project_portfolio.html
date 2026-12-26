@@ -1,0 +1,146 @@
+{% extends 'library/base.html' %}{% load static library_extras %}
+{% block title %}项目总览 · 组内资料库{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/project-portfolio.css' %}">{% endblock %}
+{% block content %}
+<div class="pf">
+  <header class="pf-between">
+    <div class="pf-line">
+      <h1>项目总览</h1>
+      <time class="pf-note" datetime="{{ today|date:'Y-m-d' }}">{{ today|date:"Y年n月j日" }}</time>
+    </div>
+    {% if projects or query %}
+    <form method="get" class="pf-search" role="search" aria-label="筛选项目">
+      <label for="pf-query" class="sr-only">项目名称</label>
+      <input type="search" name="q" value="{{ query }}" maxlength="120" id="pf-query" placeholder="按项目名称搜索">
+      <button class="button secondary">筛选</button>
+      {% if query %}<a class="button ghost" href="{% url 'project_portfolio' %}">重置</a>{% endif %}
+    </form>
+    {% endif %}
+  </header>
+  {% if not projects %}
+    <section class="empty-state">
+      {% if query %}
+        <h2>没有匹配的项目</h2>
+        <a href="{% url 'project_portfolio' %}">查看全部项目</a>
+      {% else %}
+        <h2>暂无可查看的项目</h2>
+        <p>加入项目后，可以在这里查看进度和自己的待办。</p>
+        <a href="{% url 'workbench' %}">返回工作台</a>
+      {% endif %}
+    </section>
+  {% else %}
+    <section class="pf-panel" aria-labelledby="pf-summary">
+      <div class="pf-between">
+        <h2 id="pf-summary">{% if query %}筛选结果{% else %}项目进展{% endif %} · {{ projects|length }} 个项目</h2>
+        {% if team %}<a href="#pf-team">跨项目负载 {% ui_icon 'i-chevron-right' %}</a>{% endif %}
+      </div>
+      <dl class="pf-summary">
+        <div{% if totals.overdue %} class="pf-late"{% endif %}><dt>已逾期</dt><dd>{{ totals.overdue }}</dd></div>
+        <div><dt>项目任务</dt><dd>{{ totals.tasks }}</dd></div>
+        <div><dt>里程碑</dt><dd>{{ totals.milestones }}</dd></div>
+        <div><dt>组会任务</dt><dd>{{ totals.meetings }}</dd></div>
+        <div><dt>待审阅</dt><dd>{{ totals.reviews }}</dd></div>
+        <div><dt>资料总数</dt><dd>{{ totals.materials }}</dd></div>
+      </dl>
+      <div class="pf-line pf-mine">
+        <h3>我的待办 · {{ mine.total }} 项</h3>
+        <span{% if mine.overdue %} class="pf-late"{% endif %}>已逾期 <b>{{ mine.overdue }}</b></span>
+        <span>近期到期 <b>{{ mine.upcoming }}</b></span>
+        <span>项目任务 <b>{{ mine.tasks }}</b></span>
+        <span>组会任务 <b>{{ mine.meetings }}</b></span>
+        <span>待审阅 <b>{{ mine.reviews }}</b></span>
+        <a href="{% url 'workbench' %}">我的工作台 {% ui_icon 'i-chevron-right' %}</a>
+      </div>
+      <p class="pf-note">任务和里程碑仅计未完成且未取消的事项。逾期含任务、里程碑和待审阅资料。近期到期为今天至 7 天后。</p>
+    </section>
+
+    <section class="pf-panel" aria-labelledby="pf-projects">
+      <div class="pf-between">
+        <h2 id="pf-projects" tabindex="-1">项目明细</h2>
+        <p class="pf-note">按逾期数排序。共享资料在各项目分别显示，汇总时只计一次。</p>
+      </div>
+      <div class="pf-grid pf-head" aria-hidden="true">
+        <span>项目</span><span>已逾期</span><span>项目任务</span><span>里程碑</span><span>组会任务</span><span>待审阅</span><span>资料总数</span>
+      </div>
+      <ul class="pf-list">
+        {% url 'project_dashboard' as dashboard %}
+        {% for row in projects_page %}
+          {% url 'project_plan' row.group.pk as plan %}
+          <li class="pf-grid">
+            <div class="pf-name">
+              <h3><a href="{{ dashboard }}?project={{ row.group.pk }}">{{ row.group.name }}</a></h3>
+              <a href="{{ plan }}"><span class="sr-only">{{ row.group.name }}</span>项目计划 {% ui_icon 'i-chevron-right' %}</a>
+            </div>
+            <span{% if row.overdue %} class="pf-late"{% endif %}><span class="pf-label">已逾期</span><b>{{ row.overdue }}</b></span>
+            <a href="{{ plan }}?due=open"><span class="pf-label"><span class="sr-only">{{ row.group.name }} </span>项目任务</span><b>{{ row.tasks }}</b></a>
+            <a href="{{ plan }}?view=milestones&amp;due=open"><span class="pf-label"><span class="sr-only">{{ row.group.name }} </span>里程碑</span><b>{{ row.milestones }}</b></a>
+            <a href="{{ dashboard }}?project={{ row.group.pk }}&amp;queue=tasks_open"><span class="pf-label"><span class="sr-only">{{ row.group.name }} </span>组会任务</span><b>{{ row.meetings }}</b></a>
+            <a href="{{ dashboard }}?project={{ row.group.pk }}&amp;queue=stage_in_review"><span class="pf-label"><span class="sr-only">{{ row.group.name }} </span>待审阅</span><b>{{ row.reviews }}</b></a>
+            <a href="{{ dashboard }}?project={{ row.group.pk }}&amp;queue=total"><span class="pf-label"><span class="sr-only">{{ row.group.name }} </span>资料总数</span><b>{{ row.materials }}</b></a>
+          </li>
+        {% endfor %}
+      </ul>
+      {% if projects_page.has_other_pages %}
+        <nav class="pf-line" aria-label="项目翻页">
+          {% if projects_page.has_previous %}<a class="button secondary" href="{% querystring projects_page=projects_page.previous_page_number %}#pf-projects">上一页</a>{% endif %}
+          <span>{{ projects_page.number }} / {{ projects_page.paginator.num_pages }}</span>
+          {% if projects_page.has_next %}<a class="button secondary" href="{% querystring projects_page=projects_page.next_page_number %}#pf-projects">下一页</a>{% endif %}
+        </nav>
+      {% endif %}
+    </section>
+
+    {% if team %}
+      <section class="pf-panel" aria-labelledby="pf-team">
+        <div class="pf-between">
+          <h2 id="pf-team" tabindex="-1">跨项目负载</h2>
+          <span class="pf-note">我管理的 {{ managed_count }} 个项目 · {{ team|length }} 名成员</span>
+        </div>
+        <p class="pf-note">按成员当前负责的任务和审阅合计排序。仅列出在组成员，未指派的审阅和里程碑不计入个人负载。条形长度以最多待办数为基准。</p>
+        <ol class="pf-list">
+          {% for row in team_page %}
+            <li class="pf-person">
+              <div>
+                <h3>{{ row.person|display_name }}{% if row.person.pk == request.user.pk %}（我）{% endif %}</h3>
+                {% if row.person.first_name or row.person.last_name %}<span class="pf-note">@{{ row.person.username }}</span>{% endif %}
+              </div>
+              <div>
+                <div class="pf-line">
+                  <strong>{{ row.total }} 项</strong>
+                  <span{% if row.overdue %} class="pf-late"{% endif %}>已逾期 {{ row.overdue }}</span>
+                  <span>近期到期 {{ row.upcoming }}</span>
+                </div>
+                <progress aria-label="{{ row.person|display_name }}的待办数量" value="{{ row.total }}" max="{{ team_scale }}" aria-valuetext="{{ row.total }} 项"></progress>
+              </div>
+              <div>
+                <div class="pf-line">
+                  <span>项目任务 <b>{{ row.tasks }}</b></span><span>组会任务 <b>{{ row.meetings }}</b></span><span>待审阅 <b>{{ row.reviews }}</b></span>
+                </div>
+                {% if row.links %}
+                  <details>
+                    <summary>查看<span class="sr-only">{{ row.person|display_name }}在</span> {{ row.links|length }} 个项目的待办</summary>
+                    {% for group, kinds in row.links %}
+                      <div class="pf-line">
+                        <strong>{{ group.name }}</strong>
+                        {% if 'tasks' in kinds %}<a href="{% url 'project_plan' group.pk %}?member={{ row.person.pk }}&amp;due=open"><span class="sr-only">{{ group.name }} · {{ row.person|display_name }}</span>项目任务</a>{% endif %}
+                        {% if 'meetings' in kinds %}<a href="{{ dashboard }}?project={{ group.pk }}&amp;queue=person_tasks&amp;member={{ row.person.pk }}"><span class="sr-only">{{ group.name }} · {{ row.person|display_name }}</span>组会任务</a>{% endif %}
+                        {% if 'reviews' in kinds %}<a href="{{ dashboard }}?project={{ group.pk }}&amp;queue=person_reviews&amp;member={{ row.person.pk }}"><span class="sr-only">{{ group.name }} · {{ row.person|display_name }}</span>待审阅</a>{% endif %}
+                      </div>
+                    {% endfor %}
+                  </details>
+                {% endif %}
+              </div>
+            </li>
+          {% endfor %}
+        </ol>
+        {% if team_page.has_other_pages %}
+          <nav class="pf-line" aria-label="成员翻页">
+            {% if team_page.has_previous %}<a class="button secondary" href="{% querystring team_page=team_page.previous_page_number %}#pf-team">上一页</a>{% endif %}
+            <span>{{ team_page.number }} / {{ team_page.paginator.num_pages }}</span>
+            {% if team_page.has_next %}<a class="button secondary" href="{% querystring team_page=team_page.next_page_number %}#pf-team">下一页</a>{% endif %}
+          </nav>
+        {% endif %}
+      </section>
+    {% endif %}
+  {% endif %}
+</div>
+{% endblock %}

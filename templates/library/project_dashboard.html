@@ -1,0 +1,39 @@
+{% extends 'library/base.html' %}{% load static library_extras %}
+{% block title %}{% if heading %}{{ heading }} · {% endif %}{% if group %}{{ group.name }} · {% endif %}项目驾驶舱 · 组内资料库{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/project-dashboard.css' %}">{% endblock %}
+{% block content %}
+<div class="pd">
+  <header class="pd-head">
+    <div class="pd-line">
+      <h1>项目驾驶舱</h1>
+      {% if group %}<span class="pd-note">截至 <time datetime="{{ now|date:'c' }}">{{ now|date:"Y-m-d H:i" }}</time></span>{% endif %}
+    </div>
+    {% if group %}
+    <form method="get" class="pd-switch">
+      <label for="project-choice" class="sr-only">当前项目</label>
+      <select name="project" id="project-choice" data-native-select="true">{% for p in projects %}<option value="{{ p.pk }}"{% if p == group %} selected{% endif %}>{{ p.name }}</option>{% endfor %}</select>
+      <button class="button secondary">切换项目</button>
+    </form>
+    <nav class="pd-line pd-tools" aria-label="项目操作">
+      <a class="button ghost" href="{% url 'project_detail' group.pk %}">{% ui_icon 'i-folder' %} 项目资料</a>
+      {% if can_manage %}
+        {% if not queue %}<a class="button secondary" href="?project={{ group.pk }}&amp;export=csv" download>{% ui_icon 'i-download' %} 导出快照</a>{% endif %}
+        <a class="button primary" href="{% url 'review_dispatch' %}?project={{ group.pk }}">审阅调度 {% ui_icon 'i-arrow-right' %}</a>
+      {% endif %}
+    </nav>
+    <strong class="pd-print">{{ group.name }}</strong>
+    {% endif %}
+  </header>
+  {% if not group %}
+    <section class="empty-state">
+      <h2>暂无可查看的项目</h2>
+      <p>加入项目后，即可在这里查看项目进展和个人待办。</p>
+      <a href="{% url 'workbench' %}">返回工作台</a>
+    </section>
+  {% elif queue %}
+    {% include 'library/partials/project_dashboard_results.html' %}
+  {% else %}
+    {% include 'library/partials/project_dashboard_overview.html' %}
+  {% endif %}
+</div>
+{% endblock %}

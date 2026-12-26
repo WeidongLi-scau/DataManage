@@ -297,6 +297,15 @@ bash scripts/restore.sh --mode sqlite --archive ./backups/teaminfo-backup-sqlite
 
 先备份并完成归档检查。在隔离副本运行迁移计划，确认迁移窗口内暂停写入。0032 添加组会任务和订阅进度字段。默认不重写段落表。可选加速仅适用于 PostgreSQL，在维护窗口执行 `python manage.py passage_rank_vector install`，运行 `python manage.py passage_rank_vector status` 确认 installed=True，再设置 `PASSAGE_RANK_VECTOR=1` 并重启所有应用服务。恢复副本后也要核对列是否存在。先关掉该设置并重启所有服务，再用 `python manage.py passage_rank_vector remove` 移除加速列。PostgreSQL 添加列会重写段落表并获取排他锁，需按实际库规模预留表重写、索引和 WAL 空间。升级前先在相近规模副本测量，不要在高峰时直接执行。先迁移，再发布新版 Web、Worker、维护服务和静态资源。回退应用先使用旧镜像，保留新表和字段；移除生成列不会立即释放全部空间。已写入的组会任务在回退 0032 时会被删除。运行维护服务可按第 6 节启用 maintenance 配置。
 
+### 升级到项目计划
+
+迁移 `0033_project_planning` 依赖 0032，创建项目任务、前置关系、里程碑和年度目标表。旧组会任务保留原导读关联，不自动复制。项目负责人可以在升级后按需创建计划。
+
+1. 在备份副本执行 `python manage.py migrate --plan` 核对待执行迁移。按上述维护流程完成备份、暂停写入，使用新版本执行 `python manage.py migrate --noinput`，用 `python manage.py showmigrations library` 确认 0033 已应用。
+2. 执行 `python manage.py collectstatic --noinput`，发布同一版本的应用和静态资源。项目计划与周月报不需要新增计划任务。
+3. 用负责人账号进入项目总览，验证创建里程碑、分配任务、更新目标和导出报告。用成员账号核对任务通知和状态更新，使用仅能访问公开资料的账号确认无法查看内部计划。
+4. 如需应用回退，保留 0033 的新表并恢复上一版本应用与静态资源。直接逆迁移会删除全部新计划、依赖和目标数据。需要恢复数据库时，先保全升级后新增记录，再按备份恢复流程操作。
+
 ### 可选的 Nginx 直接 TLS
 
 已有 TLS 网关的环境继续使用第 5 节中的代理配置。没有网关的独立部署可使用 Docker Compose 2.24.4 或更新版本合并 [compose.https.yaml](../../compose.https.yaml)。默认 compose.yaml 仍提供原 HTTP 入口。切换前确保 443 可用、DNS 正确，客户端信任证书链；使用签发给实际域名的证书。不要将证书私钥放入仓库、构建目录或静态文件。将 fullchain.pem 和 privkey.pem 放到专用的外部目录中，挂载目录要能独立读取文件，不能包含指向挂载范围之外的符号链接。

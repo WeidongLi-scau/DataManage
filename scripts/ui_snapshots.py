@@ -38,7 +38,9 @@ def parse_args() -> argparse.Namespace:
         default="",
         help="Comma-separated context labels from {1440-light,1440-dark,1280-light,390-light,320-light} (default: all 5).",
     )
-    parser.add_argument("--busy", action="store_true", help="Include 20 pending reviews with a single overdue item.")
+    parser.add_argument(
+        "--busy", action="store_true", help="Include 20 personal reviews, project tasks and delivery data."
+    )
     parser.add_argument("--member", action="store_true", help="Capture a non-manager's authorized routes.")
     return parser.parse_args()
 
@@ -363,7 +365,94 @@ def main() -> int:
         if args.busy:
             from django.utils import timezone
 
-            from library.models import MeetingTask, ReadingMeeting
+            from library.models import (
+                DeliveryCheck,
+                Folder,
+                FolderTemplate,
+                MeetingTask,
+                ProjectMilestone,
+                ProjectTarget,
+                ProjectTask,
+                ReadingMeeting,
+            )
+            from library.services.research import fingerprint
+
+            day = timezone.localdate()
+
+            def offset(n):
+                return day + datetime.timedelta(days=n)
+
+            milestone = ProjectMilestone.objects.create(
+                group=g1, title="第一阶段 · 原型与实验验证", start_date=offset(-18), deadline=offset(16), status="doing"
+            )
+            ProjectMilestone.objects.create(
+                group=g1, title="阶段报告与数据归档", start_date=offset(6), deadline=offset(22)
+            )
+            planning = []
+            for title, status, person, priority, begin, end in [
+                ("复核传感器漂移与标定参数", "doing", li, 1, -8, -1),
+                ("完成触觉信号对照实验", "todo", wang, 1, 0, 5),
+                ("整理可复现实验脚本与环境说明", "todo", admin, 2, 2, 8),
+                ("核对跨批次误差分布", "doing", admin, 2, -2, 4),
+                ("冻结第一版采集协议", "done", wang, 1, -14, -6),
+                ("确认受试样本分组", "done", li, 2, -6, 0),
+            ]:
+                planning.append(
+                    ProjectTask.objects.create(
+                        group=g1,
+                        milestone=milestone,
+                        title=title,
+                        status=status,
+                        assignee=person,
+                        priority=priority,
+                        start_date=offset(begin),
+                        deadline=offset(end),
+                        completed_at=timezone.now() if status == "done" else None,
+                    )
+                )
+            planning[1].dependencies.add(planning[0])
+            planning[3].dependencies.add(planning[4])
+            for key, n in [("publication", 4), ("patent", 2), ("code_data", 1)]:
+                ProjectTarget.objects.create(group=g1, year=day.year, category=key, quantity=n)
+            for key in ["patent", "code_data"]:
+                obj = Material.objects.create(
+                    title="传感器组件" if key == "patent" else "采集工具集",
+                    record_type=key,
+                    document_date=day,
+                    lifecycle_status="final",
+                    uploaded_by=li,
+                )
+                obj.groups.add(g1)
+
+            # Exercise both checklist scopes: one missing directory and several verified files.
+            roots = [f[key] for key in ("papers", "data", "code", "slides")]
+            template = FolderTemplate.objects.create(
+                name="课题归档",
+                group=g1,
+                structure_json=[{"name": folder.name, "required": True} for folder in roots]
+                + [{"name": "05_结题报告", "required": True}],
+            )
+            Folder.objects.filter(pk__in=[folder.pk for folder in roots]).update(template=template)
+            Material.objects.filter(folder=f["final"]).update(lifecycle_status="final")
+            Material.objects.filter(folder=f["slides"]).update(lifecycle_status="archived")
+            Material.objects.filter(folder=f["data"]).update(lifecycle_status="approved")
+            for item in Material.objects.filter(folder__in=[f["final"], f["slides"]]).select_related(
+                "publication", "current_version"
+            ):
+                for kind in ("final", "source"):
+                    DeliveryCheck.objects.create(
+                        material=item,
+                        version=item.current_version,
+                        kind=kind,
+                        fingerprint=fingerprint(item),
+                        checked_by=admin,
+                    )
+            # Give the other two members live work without changing the 20-item personal queue.
+            for item in Material.objects.filter(folder=f["code"]):
+                item.lifecycle_status = "in_review"
+                item.assigned_reviewer = wang if item.uploaded_by_id == li.pk else (admin if args.member else li)
+                item.due_date = timezone.localdate() + datetime.timedelta(days=5)
+                item.save(update_fields=["lifecycle_status", "assigned_reviewer", "due_date"])
 
             meet = ReadingMeeting.objects.create(
                 group=g1,
@@ -384,6 +473,13 @@ def main() -> int:
                 description=meet.follow_up,
                 deadline=timezone.localdate() + datetime.timedelta(days=3),
             )
+            MeetingTask.objects.create(
+                meeting=meet,
+                assignee=wang,
+                description="整理滑移检测基线",
+                deadline=timezone.localdate(),
+                closed_at=timezone.now(),
+            )
             for days, label in [(-2, "检查传感器标定误差"), (0, "上传实验记录与环境配置")]:
                 MeetingTask.objects.create(
                     meeting=meet,
@@ -400,11 +496,37 @@ def main() -> int:
                     due_date=timezone.localdate() - datetime.timedelta(days=1) if n == 0 else None,
                 )
                 review.groups.add(g1)
+            if not args.member:
+                for n, title in enumerate(
+                    [
+                        "柔性传感器标定实验记录与误差分析",
+                        "多模态模型消融实验 · 第二轮结果",
+                        "不同温度下的触觉阵列响应",
+                        "机械臂抓取策略训练脚本",
+                        "数据采集与设备校准规范",
+                        "组会汇报 · 跨模态特征融合",
+                    ]
+                ):
+                    pending = Material.objects.create(
+                        title=title,
+                        uploaded_by=wang if n % 2 else admin,
+                        lifecycle_status="in_review",
+                        due_date=timezone.localdate() + datetime.timedelta(days=n - 1) if n < 3 else None,
+                    )
+                    pending.groups.add(g1)
         all_routes = [
             ("login", "/login/", False),
             ("home", "/", True),
             ("workbench", "/workbench/", True),
             ("projects", "/projects/", True),
+            ("portfolio", "/projects/portfolio/", True),
+            ("plan", f"/projects/{g1.pk}/plan/", True),
+            ("milestones", f"/projects/{g1.pk}/plan/?view=milestones", True),
+            ("timeline", f"/projects/{g1.pk}/plan/?view=timeline", True),
+            ("targets", f"/projects/{g1.pk}/plan/?view=targets", True),
+            ("report", f"/projects/{g1.pk}/report/", True),
+            ("dashboard", f"/projects/dashboard/?project={g1.pk}", True),
+            ("dashboard_overdue", f"/projects/dashboard/?project={g1.pk}&queue=overdue", True),
             ("directory_root", f"/projects/{g1.pk}/files/", True),
             ("directory_folder", f"/projects/{g1.pk}/files/{f['papers'].pk}/", True),
             ("search_tactile", "/?q=tactile", True),
@@ -424,9 +546,15 @@ def main() -> int:
             ("tasks", "/research/meetings/?status=mine", True),
             ("account", "/account/", True),
         ]
+        if not args.member:
+            all_routes.append(("plan_new", f"/projects/{g1.pk}/plan/?new=task", True))
+            all_routes.append(("dispatch", f"/workbench/dispatch/?project={g1.pk}", True))
+            if args.busy:
+                all_routes.append(("dispatch_preview", f"/workbench/dispatch/?project={g1.pk}", True))
         if args.member:
             all_routes = [row for row in all_routes if row[0] not in {"manage_home", "handover"}]
         if args.busy:
+            all_routes.append(("plan_detail", f"/projects/{g1.pk}/plan/?task={planning[1].pk}", True))
             all_routes.append(("review_detail", f"/materials/{review.pk}/?queue=reviews&focus=1", True))
             all_routes.append(("review_queue", "/workbench/?queue=reviews&focus=1", True))
         all_contexts = [
@@ -472,6 +600,11 @@ for (const c of payload.contexts) {
     }
     try {
       await helpers.gotoReady(page, payload.baseUrl + path);
+      if (name === "dispatch_preview") {
+        await page.locator('input[name=deadline]').fill(payload.deadline);
+        await page.getByRole('button', {name: '预览分配'}).click();
+        await page.getByRole('button', {name: '确认指派'}).waitFor();
+      }
       await page.waitForTimeout(400);
       await page.screenshot({ path: `${payload.out}/${name}__${c.label}.png`, fullPage: true });
       const m = await page.evaluate(({ routeName, vw, vh }) => {
@@ -481,6 +614,12 @@ for (const c of payload.contexts) {
         const out = { overflow, h1Top };
         if (routeName === "workbench") {
           out.firstReview = document.querySelector("#wb-reviews li")?.getBoundingClientRect().top;
+        }
+        if (routeName === "dashboard") {
+          out.overdueTop = document.querySelector('[data-queue="overdue"]')?.getBoundingClientRect().top;
+        }
+        if (routeName === "dashboard_overdue") {
+          out.resultsTop = document.querySelector(".pd-results")?.getBoundingClientRect().top;
         }
         if (routeName === "directory_folder") {
           out.firstFolder = document.querySelector(".folder-select-form li")?.getBoundingClientRect().top;
@@ -533,6 +672,7 @@ return { results, metrics };
                 {
                     "baseUrl": server.base_url,
                     "routes": routes,
+                    "deadline": (datetime.date.today() + datetime.timedelta(days=7)).isoformat(),
                     "contexts": [ctx_cfg],
                     "out": str(out_dir),
                     "user": actor.username,

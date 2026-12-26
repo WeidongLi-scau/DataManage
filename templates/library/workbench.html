@@ -6,10 +6,11 @@
 {% url 'upload' as wb_upload_url %}
 {% url 'suggested_metadata_queue' as wb_queue_url %}
 {% url 'home' as wb_home_url %}
+{% url 'project_dashboard' as wb_dashboard_url %}
 {% if workbench_is_all_empty %}
-  {% include 'library/partials/page_header.html' with header_title="我的工作台" %}
+  {% include 'library/partials/page_header.html' with header_title="我的工作台" header_ghost_url=wb_dashboard_url header_ghost_label="项目驾驶舱" %}
 {% else %}
-  {% include 'library/partials/page_header.html' with header_title="我的工作台" header_primary_url=wb_upload_url header_primary_label="上传新资料" header_secondary_url=wb_queue_url header_secondary_label="待核对建议元数据" header_ghost_url=wb_home_url header_ghost_label="进入资料检索" %}
+  {% include 'library/partials/page_header.html' with header_title="我的工作台" header_primary_url=wb_upload_url header_primary_label="上传新资料" header_secondary_url=wb_queue_url header_secondary_label="待核对建议元数据" header_ghost_url=wb_dashboard_url header_ghost_label="项目驾驶舱" header_ghost2_url=wb_home_url header_ghost2_label="进入资料检索" %}
 {% endif %}
 
 {% if workbench_is_all_empty %}
@@ -22,6 +23,7 @@
     <div class="empty-actions">
       <a class="button primary" href="{% url 'upload' %}">{% ui_icon 'i-upload' %} 上传资料</a>
       <a class="button secondary" href="{% url 'projects' %}">{% ui_icon 'i-folder' %} 浏览项目资料</a>
+      {% if can_manage_any_group %}<a class="button secondary" href="{% url 'review_dispatch' %}">审阅调度</a>{% endif %}
       <a class="button ghost" href="{% url 'home' %}">{% ui_icon 'i-search' %} 进入资料检索</a>
     </div>
   </section>
@@ -37,6 +39,7 @@
       <strong class="workbench-stat-value tabular">{{ wb_card_counts.unassigned_reviews }}</strong>
     </a>
   {% endif %}
+  {% if plan_tasks %}<a class="workbench-stat" href="#wb-plan"><span class="workbench-stat-label">项目任务</span><strong class="workbench-stat-value tabular">{{ plan_tasks.0.total }}</strong></a>{% endif %}
   {% if meeting_tasks %}<a class="workbench-stat" href="#wb-meetings"><span class="workbench-stat-label">组会任务</span><strong class="workbench-stat-value tabular">{{ meeting_count }}</strong></a>{% endif %}
   <a class="workbench-stat{% if not my_drafts %} is-zero{% endif %}" href="#wb-drafts">
     <span class="workbench-stat-label">我的草稿</span>
@@ -107,6 +110,7 @@
         <h2 id="wb-unassigned-reviews-heading">未指派审阅人的待审资料</h2>
         <div class="workbench-card-head-actions">
           <span class="workbench-card-count tabular">{{ wb_card_counts.unassigned_reviews }}</span>
+          <a class="button sm secondary" href="{% url 'review_dispatch' %}">审阅调度</a>
           <a class="table-action" href="{{ unassigned_review_queue_url|default:'/?lifecycle_status=in_review&view=table' }}">待审筛选队列</a>
           <form method="post" action="{% url 'bulk_materials' %}" class="inline-action-form">
             {% csrf_token %}
@@ -169,6 +173,18 @@
     </article>
   {% endif %}
 
+  {% if plan_tasks %}
+    <article class="workbench-card" id="wb-plan" aria-labelledby="wb-plan-heading">
+      <div class="workbench-card-head"><h2 id="wb-plan-heading">项目任务 · {{ plan_tasks.0.total }}</h2>
+        <a class="table-action" href="{% url 'project_portfolio' %}">项目总览</a></div>
+      <ul class="workbench-list">{% for task in plan_tasks %}
+        <li class="workbench-item">
+          <a class="workbench-item-title" href="{% url 'project_plan' task.group_id %}?task={{ task.pk }}">{{ task.title }}</a>
+          <div class="workbench-item-meta">{{ task.group.name }} · {{ task.get_status_display }} · {% if task.deadline < today %}已逾期 · {% endif %}{{ task.deadline|date:"Y-m-d" }}</div>
+        </li>
+      {% endfor %}</ul>
+    </article>
+  {% endif %}
   {% if meeting_tasks %}
     <article class="workbench-card" id="wb-meetings" aria-labelledby="wb-meeting-heading">
       <div class="workbench-card-head"><h2 id="wb-meeting-heading">组会任务</h2>
@@ -379,6 +395,7 @@
             <span id="wb-reviews" class="workbench-empty-chip" tabindex="-1">待审任务</span>
           {% endif %}
           {% if can_manage_any_group and not unassigned_in_review %}
+            <a class="workbench-empty-chip" href="{% url 'review_dispatch' %}">审阅调度</a>
             <a id="wb-unassigned-reviews" class="workbench-empty-chip" href="{{ unassigned_review_queue_url|default:'/?lifecycle_status=in_review&view=table' }}">待指派审阅</a>
           {% endif %}
           {% if not my_drafts %}

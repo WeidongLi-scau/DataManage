@@ -6,6 +6,7 @@
   <header class="page-heading page-header">
     <div class="page-header-main"><h1>{% if material %}{{ material.title }}{% elif saved %}{{ saved.name }} · 订阅更新{% else %}科研协作{% endif %}</h1></div>
     <div class="heading-actions">
+      {% if dashboard_back %}<a class="button secondary" href="{{ dashboard_back }}">{% ui_icon 'i-arrow-left' %} 返回驾驶舱明细</a>{% endif %}
       {% if material %}<a class="button secondary" href="{% url 'material_detail' material.pk %}">返回资料</a>
       {% else %}<a class="button secondary" href="{% url 'saved_filters' %}">管理订阅</a>{% endif %}
     </div>

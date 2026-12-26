@@ -1,0 +1,4 @@
+{% if not due %}<span class="pd-note">未设期限</span>
+{% elif due < today %}<span class="pd-late">已逾期 · {{ due|date:"Y-m-d" }} 截止</span>
+{% elif due == today %}<span class="pd-soon">今天截止</span>
+{% else %}<span>{{ due|date:"Y-m-d" }} 截止</span>{% endif %}

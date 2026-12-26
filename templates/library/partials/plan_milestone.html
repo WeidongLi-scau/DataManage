@@ -1,0 +1,15 @@
+<article class="pp-box" id="milestone-{{ milestone.pk }}">
+  <div class="pp-between">
+    {% if view == 'milestones' %}<h3><a href="?milestone={{ milestone.pk }}">{{ milestone.title }}</a></h3>{% else %}<h2>{{ milestone.title }}</h2>{% endif %}
+    <span class="pp-meta">{{ milestone.get_status_display }} · {{ milestone.start_date|date:"Y-m-d" }} 至 {{ milestone.deadline|date:"Y-m-d" }}
+    {% if milestone.deadline < today and milestone.status != 'done' and milestone.status != 'cancelled' %}<strong class="pp-late">已逾期</strong>{% endif %}</span>
+  </div>
+  {% if milestone.description %}<div class="pp-text">{{ milestone.description }}</div>{% endif %}
+  <div class="pp-line">
+    {% if milestone.total %}<progress value="{{ milestone.finished }}" max="{{ milestone.total }}" aria-label="{{ milestone.title }} 的任务进度"></progress>
+    <a href="?milestone={{ milestone.pk }}">已完成 {{ milestone.finished }} / {{ milestone.total }} 项任务</a>
+    {% else %}<span class="pp-meta">暂无计入进度的任务</span>{% endif %}
+    {% if can_manage and milestone.status != 'done' and milestone.status != 'cancelled' %}<a href="?new=task&amp;milestone={{ milestone.pk }}">添加任务</a>{% endif %}
+  </div>
+  {% if can_manage %}{% include 'library/partials/plan_controls.html' with kind='milestone' item=milestone %}{% endif %}
+</article>

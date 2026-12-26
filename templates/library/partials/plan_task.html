@@ -1,0 +1,32 @@
+{% load library_extras %}
+<article class="pp-box pp-task" id="task-{{ task.pk }}" aria-labelledby="task-title-{{ task.pk }}">
+  <div class="pp-between pp-meta">
+    <span class="pp-priority pp-p{{ task.priority }}">{{ task.get_priority_display }}优先级</span>
+    {% if detail or view == 'archive' %}<span>{{ task.get_status_display }}</span>{% endif %}
+    <span>#{{ task.pk }}</span>
+  </div>
+  {% if detail %}
+    <h2 id="task-title-{{ task.pk }}">{{ task.title }}</h2>
+    {% if task.description %}<div class="pp-text">{{ task.description }}</div>{% endif %}
+  {% else %}
+    {% if view == 'archive' %}<h3 id="task-title-{{ task.pk }}"><a href="?task={{ task.pk }}">{{ task.title }}</a></h3>{% else %}<h4 id="task-title-{{ task.pk }}"><a href="?task={{ task.pk }}">{{ task.title }}</a></h4>{% endif %}
+  {% endif %}
+  {% if task.milestone_id and task.milestone.group_id == group.pk %}
+    <a class="pp-meta" href="?milestone={{ task.milestone_id }}">里程碑 · {{ task.milestone.title }}</a>
+  {% endif %}
+  <div class="pp-between pp-meta">
+    <span>{{ task.assignee|display_name }}{% if detail %} · @{{ task.assignee.username }}{% endif %}</span>
+    <span>{% if detail %}{{ task.start_date|date:"Y-m-d" }} 至 {% endif %}{{ task.deadline|date:"Y-m-d" }} 截止</span>
+  </div>
+  {% if task.status == 'todo' or task.status == 'doing' %}
+    {% if task.deadline < today or task.blocked %}
+    <div class="pp-line pp-meta">
+      {% if task.deadline < today %}<strong class="pp-late">已逾期</strong>{% endif %}
+      {% if task.blocked %}<a class="pp-blocked" href="{% if detail %}#relations{% else %}?task={{ task.pk }}{% endif %}">前置未完成</a>{% endif %}
+    </div>
+    {% endif %}
+  {% elif detail and task.completed_at %}<span class="pp-meta">完成于 {{ task.completed_at|date:"Y-m-d H:i" }}</span>{% endif %}
+  {% if can_manage or can_advance and task.assignee_id == user.pk and task.status != 'done' and task.status != 'cancelled' and not task.blocked %}
+    {% include 'library/partials/plan_controls.html' with kind='task' item=task %}
+  {% endif %}
+</article>

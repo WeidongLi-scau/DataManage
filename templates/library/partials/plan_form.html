@@ -1,0 +1,34 @@
+<form method="post" class="plan-form" id="plan-form">
+  {% csrf_token %}
+  <input type="hidden" name="action" value="save">
+  <input type="hidden" name="kind" value="{{ kind }}">
+  {% if form.instance.pk %}
+    <input type="hidden" name="item" value="{{ form.instance.pk }}">
+    <input type="hidden" name="snapshot" value="{{ form.instance.updated_at.isoformat }}">
+  {% endif %}
+  {% if form.non_field_errors %}
+    <div class="plan-field-wide" role="alert">{{ form.non_field_errors }}</div>
+  {% endif %}
+  {% for field in form.visible_fields %}
+    {% if field.name == 'dependencies' %}
+      <fieldset class="plan-field plan-field-wide plan-dependencies" aria-describedby="{{ field.auto_id }}_helptext">
+        <legend>{{ field.label }}</legend>
+        <small class="muted" id="{{ field.auto_id }}_helptext">{{ field.help_text }}</small>
+        {% if field.errors %}<div role="alert">{{ field.errors }}</div>{% endif %}
+        <div id="{{ field.auto_id }}">
+          {% for option in field %}{{ option }}{% empty %}<p class="muted">暂无其他任务可选</p>{% endfor %}
+        </div>
+      </fieldset>
+    {% else %}
+      <div class="plan-field{% if field.name == 'title' or field.name == 'description' or field.name == 'milestone' %} plan-field-wide{% endif %}">
+        <label for="{{ field.id_for_label }}">{{ field.label }}{% if not field.field.required %}<span class="muted">（选填）</span>{% endif %}</label>
+        {{ field }}
+        {% if field.errors %}<div role="alert">{{ field.errors }}</div>{% endif %}
+      </div>
+    {% endif %}
+  {% endfor %}
+  <div class="plan-actions plan-field-wide">
+    <button class="button primary" type="submit">{% if form.instance.pk %}保存修改{% elif kind == 'task' %}创建任务{% else %}创建里程碑{% endif %}</button>
+    <a class="button secondary" href="{{ plan_url }}{% if kind == 'milestone' %}?view=milestones{% elif form.instance.pk %}?task={{ form.instance.pk }}{% endif %}">取消</a>
+  </div>
+</form>

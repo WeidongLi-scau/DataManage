@@ -1,8 +1,9 @@
 {% extends 'library/base.html' %}{% load library_extras %}
 {% block title %}项目资料 · 组内资料库{% endblock %}
 {% block content %}
+{% url 'project_portfolio' as portfolio_url %}
 {% with count_str=groups|length|stringformat:"s" %}
-  {% include 'library/partials/page_header.html' with header_title="项目资料" header_meta=count_str|add:" 个可访问项目" header_meta_inline=True %}
+  {% include 'library/partials/page_header.html' with header_title="项目资料" header_meta=count_str|add:" 个可访问项目" header_meta_inline=True header_secondary_url=portfolio_url header_secondary_label="项目总览" %}
 {% endwith %}
 <section aria-labelledby="accessible-projects-heading">
   <div class="results-head projects-results-head">
@@ -28,6 +29,7 @@
             <small class="muted tabular">{% if group.is_public %}全体已登录成员可见{% else %}负责人：{% for manager in group.managers.all %}{{ manager|display_name }}{% if not forloop.last %}、{% endif %}{% empty %}未指定{% endfor %}{% endif %} · {{ group.visible_material_count }} 份资料</small>
             <div class="heading-actions">
               <a class="button sm ghost" href="{% url 'project_detail' group.pk %}">项目概览<span class="visually-hidden"> {{ group.name }}</span></a>
+              <a class="button sm ghost" href="{% url 'project_dashboard' %}?project={{ group.pk }}">驾驶舱<span class="visually-hidden"> {{ group.name }}</span></a>
               <a class="button sm secondary" href="{% url 'folder_root' group.pk %}">打开目录</a>
             </div>
           </div>

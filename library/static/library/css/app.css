@@ -1,6 +1,6 @@
 @layer reset, tokens, base, layout, components, pages, utilities;
 
-@media (prefers-reduced-motion: no-preference) {
+@media (prefers-reduced-motion: no-preference) and (scripting: enabled) {
   @view-transition {
     navigation: auto;
   }

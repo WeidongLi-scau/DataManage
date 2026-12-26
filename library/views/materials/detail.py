@@ -13,6 +13,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.views.decorators.cache import never_cache
 
+from library.services.dashboard_navigation import dashboard_back
 from library.services.review_queue import navigation
 
 from ...forms import VersionNotesForm
@@ -734,6 +735,7 @@ def _build_material_detail_context(
         "review_conflict": review_conflict,
         "review_error": review_error,
         "review_nav": navigation(request, material),
+        "dashboard_back": dashboard_back(request, material_id=material.pk),
         "is_review_overdue": is_review_overdue,
         "extra_metadata_rows": build_extra_metadata_display(material),
         "folder_path_map": folder_path_map,

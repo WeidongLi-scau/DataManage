@@ -1,0 +1,46 @@
+<div class="pp-between">
+  <h2>{{ year }} 年成果进度</h2>
+  <form method="get" class="pp-line">
+    <input type="hidden" name="view" value="targets">
+    <label for="pp-year">年度</label>
+    <input id="pp-year" type="number" name="year" min="1900" max="9998" value="{{ year }}" required>
+    <button class="button secondary">切换年度</button>
+  </form>
+</div>
+<div class="pp-box">
+  <p class="pp-meta">仅统计可见的已审定、定稿和已归档资料。已发表成果按发表年份，其他类别按资料日期，缺少对应日期的不计入。</p>
+  {% if can_manage %}
+  <form method="post" class="pp-list">
+    {% csrf_token %}
+    <input type="hidden" name="kind" value="targets">
+    <input type="hidden" name="action" value="save">
+    <input type="hidden" name="year" value="{{ year }}">
+    <input type="hidden" name="snapshot" value="{{ target_snapshot }}">
+  {% endif %}
+    {% for r in targets %}
+    <div class="pp-goal">
+      <div><h3>{{ r.kind.label }}</h3><a href="?view=targets&amp;year={{ year }}&amp;category={{ r.kind }}#evidence">实际 {{ r.actual }} 份<span class="sr-only"> · 查看{{ r.kind.label }}</span></a></div>
+      <div>
+        {% if r.goal %}
+          <div class="pp-between pp-meta"><span>目标 {{ r.goal }} 份</span>{% if r.gap %}<span>还差 {{ r.gap }} 份</span>{% else %}<strong class="pp-met">已达标</strong>{% endif %}</div>
+          <progress aria-label="{{ r.kind.label }}达成进度" value="{{ r.progress }}" max="{{ r.goal }}"></progress>
+        {% else %}<span class="pp-meta">尚未设置目标</span>{% endif %}
+      </div>
+      {% if can_manage %}<label class="pp-meta">年度目标<span class="sr-only"> · {{ r.kind.label }}</span>
+        <input type="number" min="1" max="999999" name="{{ r.kind }}" value="{{ r.value }}" placeholder="未设置">
+      </label>{% endif %}
+    </div>
+    {% endfor %}
+  {% if can_manage %}
+    <div class="pp-between"><span class="pp-meta">以份为单位，清空数字后保存可移除该项目标。</span><button class="button primary">保存目标</button></div>
+  </form>
+  {% endif %}
+</div>
+{% if category %}
+<section class="pp-box" id="evidence">
+  <h2>{{ category.label }} · {{ page.paginator.count }} 份</h2>
+  {% for record in page %}
+    <div class="pp-between"><a href="{% url 'material_detail' record.pk %}">{{ record.title }}</a><span class="pp-meta">{% if category == 'publication' %}{{ year }} 年发表{% else %}{{ record.document_date|date:"Y-m-d" }}{% endif %}</span></div>
+  {% empty %}<p class="pp-meta">本年度暂无符合条件的资料。</p>{% endfor %}
+</section>
+{% endif %}
